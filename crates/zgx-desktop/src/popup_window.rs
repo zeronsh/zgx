@@ -2756,6 +2756,7 @@ mod x11 {
                     )?);
                 }
                 let renderer = popup.renderer.as_mut().expect("made above");
+                renderer.set_scale_factor(scale);
                 renderer.set_popup(root, bounds);
                 let rect = renderer.plane_rect().unwrap_or(bounds);
                 // A drag preview's window goes where the drag puts it (and
@@ -2784,8 +2785,8 @@ mod x11 {
                     // The window to the popup's box, in whole device pixels,
                     // before its surface draws at that size.
                     let size = PhysicalSize::new(
-                        (rect.width * scale).round() as u32,
-                        (rect.height * scale).round() as u32,
+                        ((rect.width * scale).round() as u32).max(1),
+                        ((rect.height * scale).round() as u32).max(1),
                     );
                     let _ = popup.window.request_inner_size(size);
                     let radius = if composited {
@@ -2823,7 +2824,8 @@ mod x11 {
                         crate::contain::queue,
                         || {
                             renderer.repaint_all();
-                            renderer.render(scene, &[])
+                            renderer.render(scene, &[])?;
+                            renderer.present()
                         },
                     );
                     for issue in renderer.take_issues() {
@@ -2831,7 +2833,6 @@ mod x11 {
                     }
                     if let Some(drawn) = drawn {
                         drawn?;
-                        renderer.present()?;
                     }
                 }
                 // Onto the screen once its frame is there.
