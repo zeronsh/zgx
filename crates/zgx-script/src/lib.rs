@@ -1690,17 +1690,37 @@ fn require_module<const LENDING: bool>(
         Some(package) => package.bytecode(),
         None => compiled.as_deref().and_then(sources::Compiled::bytecode),
     };
-    let loaded = match bytecode {
-        Some(bytecode) => lua.load(bytecode).set_mode(mlua::chunk::ChunkMode::Binary),
-        None => files.chunk(lua.load(code)),
+    let run = || {
+        let loaded = match bytecode {
+            Some(bytecode) => lua.load(bytecode).set_mode(mlua::chunk::ChunkMode::Binary),
+            None => files.chunk(lua.load(code.as_slice())),
+        };
+        // Its top level's registrations are its own, and so are the globals
+        // it sets (the sandbox's one table: every chunk's).
+        let globals_before = tracker.as_ref().map(|tracker| entered(tracker, &path, lua));
+        let evaluated = loaded.set_name(format!("@{chunk}")).eval::<mlua::Value>();
+        if let (Some(tracker), Some(before)) = (&tracker, globals_before) {
+            left(tracker, lua, before);
+        }
+        evaluated
     };
-    // Its top level's registrations are its own, and so are the globals it
-    // sets (the sandbox's one table: every chunk's).
-    let globals_before = tracker.as_ref().map(|tracker| entered(tracker, &path, lua));
-    let evaluated = loaded.set_name(format!("@{chunk}")).eval::<mlua::Value>();
-    if let (Some(tracker), Some(before)) = (&tracker, globals_before) {
-        left(tracker, lua, before);
-    }
+    // An app module's first run is a load, whoever asks for it: on the
+    // load's budget (`Limits::load`), its own, with the caller's clock
+    // stopped meanwhile (`Vm::guard`, as for a nested call). A handler or
+    // a timer requiring a large module the first time is not a runaway
+    // handler; a runaway module is still stopped, within its own budget.
+    // A module runs once a VM, so this gives an app no more than a load
+    // per file. A plugin's modules stay on its caller's budget.
+    let module_budget = if LENDING {
+        None
+    } else {
+        let vm = node::env(lua).ok().and_then(|env| env.vm.upgrade());
+        vm.zip(host.upgrade().map(|host| host.limits.load))
+    };
+    let evaluated = match module_budget {
+        Some((vm, budget)) => vm.guard(budget, run),
+        None => run(),
+    };
     let value = match evaluated {
         Ok(mlua::Value::Nil) => mlua::Value::Boolean(true),
         Ok(value) => value,
