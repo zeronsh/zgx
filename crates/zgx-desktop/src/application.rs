@@ -4201,8 +4201,11 @@ impl Host {
         let early = self.context.windows.early_gpu.borrow_mut().take();
         #[cfg(any(target_os = "macos", windows))]
         if let Some(Ok(context)) = early.map(zgx_gpu::PendingGpuContext::join) {
+            // As `add_font` gives a font: to its canvases too, which draw
+            // their text into their rasters (`Canvas::raster_text`) in the
+            // fonts the context was given, not in its text system's.
             for font in self.context.windows.fonts.borrow().iter() {
-                font.install(&mut context.text_system().borrow_mut());
+                context.add_font(font);
             }
             if let Some(language) = &*self.context.windows.text_language.borrow() {
                 context.set_text_language(Some(language));
@@ -4222,7 +4225,7 @@ impl Host {
         }
         let renderer = (self.native).renderer_for(window.clone(), None, transparent)?;
         for font in self.context.windows.fonts.borrow().iter() {
-            font.install(&mut renderer.text_system().borrow_mut());
+            renderer.context().add_font(font);
         }
         if let Some(language) = &*self.context.windows.text_language.borrow() {
             renderer.context().set_text_language(Some(language));
