@@ -1,0 +1,4 @@
+---
+section: fixed
+---
+- **Sans-serif and serif text on Linux is drawn in an installed family** (zgx-text): cosmic-text names Open Sans and DejaVu Serif for them, which many systems lack, and with no desktop portal to name the interface face the missing family stood: text at a weight its stand-ins lacked (600) drew in any face with that weight, a Latin label in Noto Serif CJK SemiBold and its digits in the colour emoji font. A family not installed now takes the face fontconfig matches for it (`fc-match`, as GTK and Qt apps get it: Liberation Sans where a distribution's configuration prefers it), else a common family (Noto Sans, DejaVu Sans…), else any upright face; the desktop's face still wins where the portal gives one. The choice is made as the fonts load and kept in the system font cache (`system-fonts-v5`), whose generic families are now the ones used rather than cosmic-text's named over them.

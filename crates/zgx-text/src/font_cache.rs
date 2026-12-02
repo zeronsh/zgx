@@ -9,7 +9,7 @@
 //! after launch, off the main thread: one changed in place drops the cache
 //! for the next launch. On Linux fontdb takes its directories from
 //! fontconfig's configuration: the cache watches the files it read, and keeps
-//! the generic families its aliases chose.
+//! the generic families chosen as the fonts loaded.
 use cosmic_text::{
     FontSystem,
     fontdb::{self, Language, Source, Stretch, Style, Weight},
@@ -23,12 +23,14 @@ use std::{
 /// with `FILE`.
 /// 3: macOS's PingFang, outside the font directories, is loaded too.
 /// 4: the environment fontdb reads and the generic families it chose.
-const FORMAT: &[u8] = b"zgx system fonts 4\n";
+/// 5: on Linux, sans-serif and serif name installed families
+/// (`installed_generic_families`), and those kept are the ones used.
+const FORMAT: &[u8] = b"zgx system fonts 5\n";
 
 /// The cache file's name, one per format: apps built on zgx versions that
 /// read different formats keep a cache each, where with one file each
 /// rewrote what the other wrote and both loaded every font at every launch.
-const FILE: &str = "system-fonts-v4";
+const FILE: &str = "system-fonts-v5";
 
 /// How long another format's cache file (or one left half-written) stays
 /// unchanged before it is removed. An app on this format keeps its own file
@@ -157,8 +159,8 @@ fn platform_families(fonts: &mut FontSystem) {
         }
     }
     // The desktop's interface face, as GTK and Qt apps take it, where the
-    // host learned one; cosmic-text's Open Sans is seldom installed, and
-    // its stand-in rarely the desktop's.
+    // host learned one, over the family the fonts loaded with
+    // (`installed_generic_families`).
     #[cfg(not(windows))]
     if let Some(family) = DESKTOP_SANS.lock().unwrap().clone() {
         let db = fonts.db_mut();
@@ -188,9 +190,152 @@ pub fn set_desktop_sans_serif(family: Option<String>) {
     let _ = family;
 }
 
+/// The system's fonts, loaded from their files.
+fn loaded_system_fonts() -> FontSystem {
+    #[allow(unused_mut)]
+    let mut fonts = FontSystem::new();
+    #[cfg(all(unix, not(any(target_os = "macos", target_os = "android"))))]
+    installed_generic_families(fonts.db_mut(), fc_match);
+    fonts
+}
+
+/// Sans-serif's and serif's families as installed ones. cosmic-text names
+/// Open Sans and DejaVu Serif, over the families fontdb read from
+/// fontconfig's aliases, and many Linux systems have neither: text in a
+/// family not installed has no face of its own, and at a weight its stand-ins
+/// lack (600) drew in any face with that weight, a Latin label in Noto Serif
+/// CJK SemiBold. One missing takes the face fontconfig matches for it, as
+/// GTK and Qt apps do (`fontconfig`, asked by generic name), then a common
+/// family, then any upright face. Only as the fonts load: the cache keeps
+/// the families chosen, and is rebuilt when fontconfig's configuration or
+/// the fonts change.
+#[cfg(all(unix, not(any(target_os = "macos", target_os = "android"))))]
+fn installed_generic_families(
+    db: &mut fontdb::Database,
+    fontconfig: impl FnOnce(&[&str]) -> Vec<Vec<String>>,
+) {
+    let installed = |db: &fontdb::Database, name: &str| {
+        db.faces()
+            .any(|face| face.families.iter().any(|(family, _)| family == name))
+    };
+    // As fontconfig's 60-latin.conf prefers them, with the families of
+    // its metric aliases (30-metric-aliases.conf) and common desktops'.
+    let sans_serif = [
+        "Noto Sans",
+        "DejaVu Sans",
+        "Liberation Sans",
+        "Cantarell",
+        "Ubuntu",
+        "Roboto",
+        "Arial",
+        "Nimbus Sans",
+        "Helvetica",
+        "FreeSans",
+    ];
+    let serif = [
+        "Noto Serif",
+        "DejaVu Serif",
+        "Liberation Serif",
+        "Times New Roman",
+        "Nimbus Roman",
+        "Times",
+        "FreeSerif",
+    ];
+    let missing: Vec<_> = [
+        (
+            fontdb::Family::SansSerif,
+            "sans-serif",
+            &sans_serif[..],
+            "Sans",
+        ),
+        (fontdb::Family::Serif, "serif", &serif[..], "Serif"),
+    ]
+    .into_iter()
+    .filter(|(family, ..)| !installed(db, db.family_name(family)))
+    .collect();
+    if missing.is_empty() {
+        return;
+    }
+    let names: Vec<_> = missing.iter().map(|(_, name, ..)| *name).collect();
+    let mut matched = fontconfig(&names).into_iter();
+    for (family, _, common, word) in missing {
+        let upright = |face: &&fontdb::FaceInfo| {
+            face.style == Style::Normal
+                && !face.monospaced
+                && !face.post_script_name.contains("Emoji")
+        };
+        let first_name = |face: &fontdb::FaceInfo| face.families.first().map(|(n, _)| n.clone());
+        let chosen = matched
+            .next()
+            .unwrap_or_default()
+            .into_iter()
+            .find(|name| installed(db, name))
+            .or_else(|| {
+                common
+                    .iter()
+                    .find(|name| installed(db, name))
+                    .map(|name| name.to_string())
+            })
+            .or_else(|| {
+                // A family named for the kind (Noto Sans CJK JP), else any.
+                db.faces()
+                    .filter(upright)
+                    .find(|face| first_name(face).is_some_and(|n| n.split(' ').any(|w| w == word)))
+                    .or_else(|| db.faces().find(upright))
+                    .and_then(first_name)
+            });
+        match (chosen, family) {
+            (Some(name), fontdb::Family::Serif) => db.set_serif_family(name),
+            (Some(name), _) => db.set_sans_serif_family(name),
+            (None, _) => {}
+        }
+    }
+}
+
+/// The names of the face fontconfig matches for each of `generic` (an empty
+/// list where it can't be asked), as `fc-match` gives them: its matching
+/// weighs every rule of its configuration, which fontdb's reading of the
+/// aliases alone misses (a `<match>` assigning the family, as distributions
+/// and desktops write). For Latin text (`lang=en`), so the cache keeping
+/// the result holds under any locale; other scripts fall back by their own
+/// lists. Run together, some 15 ms, and only as the fonts load.
+#[cfg(all(unix, not(any(target_os = "macos", target_os = "android"))))]
+fn fc_match(generic: &[&str]) -> Vec<Vec<String>> {
+    use std::process::{Command, Stdio};
+    let children: Vec<_> = generic
+        .iter()
+        .map(|name| {
+            Command::new("fc-match")
+                .arg("--format=%{[]family{%{family}\n}}")
+                .arg(format!("{name}:lang=en"))
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .spawn()
+                .ok()
+        })
+        .collect();
+    children
+        .into_iter()
+        .map(|child| {
+            child
+                .and_then(|child| child.wait_with_output().ok())
+                .filter(|output| output.status.success())
+                .map(|output| {
+                    String::from_utf8_lossy(&output.stdout)
+                        .lines()
+                        .filter(|line| !line.is_empty())
+                        .map(str::to_owned)
+                        .collect()
+                })
+                .unwrap_or_default()
+        })
+        .collect()
+}
+
 fn cached_system_fonts() -> FontSystem {
     let Some(cache) = cache_file() else {
-        return FontSystem::new();
+        return loaded_system_fonts();
     };
     if let Some((fonts, files)) = std::fs::read(&cache)
         .ok()
@@ -199,7 +344,7 @@ fn cached_system_fonts() -> FontSystem {
         check_later(cache, files);
         return fonts;
     }
-    let mut fonts = FontSystem::new();
+    let mut fonts = loaded_system_fonts();
     if let Some(bytes) = encode(&mut fonts, &environment()) {
         // Written whole and renamed, so another process never reads half.
         let partial = cache.with_extension(format!("{}.partial", std::process::id()));
@@ -615,17 +760,19 @@ fn decode(bytes: &[u8], env: &Environment) -> Option<(FontSystem, Stamps)> {
         });
         axes.push((id, axis));
     }
-    // As the load that wrote it chose them (on Linux, fontconfig's aliases).
+    // As the load that wrote it chose them, set past `new_with_db`, which
+    // names cosmic-text's own for serif, sans-serif and monospace.
     let generic: Vec<&str> = GENERIC.iter().map(|_| input.str()).collect::<Option<_>>()?;
     if !input.0.is_empty() {
         return None;
     }
+    let mut fonts = FontSystem::new_with_db(db);
+    let db = fonts.db_mut();
     db.set_serif_family(generic[0]);
     db.set_sans_serif_family(generic[1]);
     db.set_cursive_family(generic[2]);
     db.set_fantasy_family(generic[3]);
     db.set_monospace_family(generic[4]);
-    let mut fonts = FontSystem::new_with_db(db);
     for (id, axis) in axes {
         fonts.set_weight_axis(id, axis);
     }
@@ -755,6 +902,105 @@ mod tests {
             fonts.db().family_name(&fontdb::Family::SansSerif),
             installed
         );
+    }
+
+    /// A generic family that isn't installed takes the face fontconfig
+    /// matches for it, then a common family, then a family named for its
+    /// kind, then any upright face; one installed is kept, and fontconfig
+    /// isn't asked.
+    #[cfg(all(unix, not(any(target_os = "macos", target_os = "android"))))]
+    #[test]
+    fn a_generic_family_not_installed_takes_an_installed_one() {
+        let face = |family: &str, style: Style, monospaced: bool| fontdb::FaceInfo {
+            id: fontdb::ID::dummy(),
+            source: Source::File(format!("/fonts/{family}.ttf").into()),
+            index: 0,
+            families: vec![(family.to_owned(), Language::English_UnitedStates)],
+            post_script_name: family.replace(' ', ""),
+            style,
+            weight: Weight::NORMAL,
+            stretch: Stretch::Normal,
+            monospaced,
+        };
+        let database = |families: &[(&str, Style, bool)]| {
+            let mut db = fontdb::Database::new();
+            for &(family, style, monospaced) in families {
+                db.push_face_info(face(family, style, monospaced));
+            }
+            db.set_sans_serif_family("Open Sans");
+            db.set_serif_family("DejaVu Serif");
+            db
+        };
+        let generic = |db: &fontdb::Database| {
+            [fontdb::Family::SansSerif, fontdb::Family::Serif]
+                .map(|family| db.family_name(&family).to_owned())
+        };
+        let upright = Style::Normal;
+        let installed = [
+            ("Noto Sans Mono", upright, true),
+            ("Noto Color Emoji", upright, false),
+            ("Noto Serif CJK JP", upright, false),
+            ("Noto Sans", upright, false),
+            ("Liberation Sans", upright, false),
+            ("Liberation Serif", upright, false),
+        ];
+
+        // fontconfig's match, past a name of it fontdb doesn't know.
+        let mut db = database(&installed);
+        installed_generic_families(&mut db, |asked| {
+            assert_eq!(asked, ["sans-serif", "serif"]);
+            vec![
+                vec!["Liberation Sans Unknown".into(), "Liberation Sans".into()],
+                vec!["Liberation Serif".into()],
+            ]
+        });
+        assert_eq!(generic(&db), ["Liberation Sans", "Liberation Serif"]);
+
+        // fontconfig gone, or matching what fontdb didn't load: a common
+        // family, else one named for its kind.
+        for fontconfig in [vec![], vec![vec!["Not Loaded".into()], vec![]]] {
+            let mut db = database(&installed[..4]);
+            installed_generic_families(&mut db, |_| fontconfig);
+            assert_eq!(generic(&db), ["Noto Sans", "Noto Serif CJK JP"]);
+        }
+
+        // Else any upright face, not a monospaced, slanted or emoji one.
+        let mut db = database(&[
+            ("Noto Sans Mono", upright, true),
+            ("Noto Color Emoji", upright, false),
+            ("Slanted", Style::Italic, false),
+            ("Inter", upright, false),
+        ]);
+        installed_generic_families(&mut db, |_| vec![]);
+        assert_eq!(generic(&db), ["Inter", "Inter"]);
+
+        // Installed families stay, unasked.
+        let mut db = database(&[
+            ("Open Sans", upright, false),
+            ("DejaVu Serif", upright, false),
+        ]);
+        installed_generic_families(&mut db, |_| panic!("fontconfig asked"));
+        assert_eq!(generic(&db), ["Open Sans", "DejaVu Serif"]);
+        // Only the one missing is asked for.
+        let mut db = database(&[
+            ("Open Sans", upright, false),
+            ("Noto Serif", upright, false),
+        ]);
+        installed_generic_families(&mut db, |asked| {
+            assert_eq!(asked, ["serif"]);
+            vec![vec!["Noto Serif".into()]]
+        });
+        assert_eq!(generic(&db), ["Open Sans", "Noto Serif"]);
+    }
+
+    /// fontconfig answers once for each family asked, with no answer where
+    /// `fc-match` is missing or fails.
+    #[cfg(all(unix, not(any(target_os = "macos", target_os = "android"))))]
+    #[test]
+    fn fontconfig_is_asked_for_each_generic_family() {
+        let matched = fc_match(&["sans-serif", "serif"]);
+        assert_eq!(matched.len(), 2);
+        assert!(fc_match(&[]).is_empty());
     }
 
     /// As fontdb reads fontconfig's configuration: its directories, and as
@@ -920,7 +1166,7 @@ mod tests {
             return; // No system fonts cache on this platform.
         };
         let (mut cached, files) = decode(&bytes, &env).expect("an unchanged system decodes");
-        // Its generic families, as the load chose them (fontconfig's aliases).
+        // Its generic families, as the load chose them.
         for family in GENERIC {
             assert_eq!(
                 loaded.db().family_name(&family),
@@ -985,6 +1231,22 @@ mod tests {
                 decode(&changed, &env).is_none(),
                 "a changed directory reloads"
             );
+        }
+        // The families kept are the ones used: cosmic-text's own aren't
+        // named over them.
+        let chosen = [
+            (fontdb::Family::Serif, "Chosen Serif zgx"),
+            (fontdb::Family::SansSerif, "Chosen Sans zgx"),
+            (fontdb::Family::Monospace, "Chosen Mono zgx"),
+        ];
+        let db = loaded.db_mut();
+        db.set_serif_family(chosen[0].1);
+        db.set_sans_serif_family(chosen[1].1);
+        db.set_monospace_family(chosen[2].1);
+        let bytes = encode(&mut loaded, &env).unwrap();
+        let (kept, _) = decode(&bytes, &env).expect("an unchanged system decodes");
+        for (family, name) in chosen {
+            assert_eq!(kept.db().family_name(&family), name);
         }
     }
 }
