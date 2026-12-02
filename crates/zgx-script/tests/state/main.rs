@@ -27,6 +27,8 @@ mod large_data;
 mod load_font;
 #[path = "../markdown_incremental.rs"]
 mod markdown_incremental;
+#[path = "../module_load_budget.rs"]
+mod module_load_budget;
 #[path = "../module_overrides.rs"]
 mod module_overrides;
 #[path = "../notify.rs"]
