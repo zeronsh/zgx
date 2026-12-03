@@ -542,7 +542,7 @@ impl ShapedText {
             if run.glyphs.is_empty() && cursor.byte_index == offset {
                 return Some(Rect::new(0., run.line_top, 1., run.line_height));
             }
-            for glyph in run.glyphs {
+            for glyph in run.glyphs.iter().filter(|g| g.metadata != usize::MAX) {
                 let start = offset + glyph.start;
                 let end = offset + glyph.end;
                 if cursor.byte_index < start || cursor.byte_index > end {
@@ -582,7 +582,7 @@ impl ShapedText {
         let mut before: Option<(usize, Rect)> = None;
         for run in self.buffer.layout_runs() {
             let offset = self.line_offsets[run.line_i];
-            for glyph in run.glyphs {
+            for glyph in run.glyphs.iter().filter(|g| g.metadata != usize::MAX) {
                 let end = offset + glyph.end;
                 if end <= byte_index && before.is_none_or(|(at, _)| end >= at) {
                     let x = if glyph.level.is_rtl() {
@@ -800,6 +800,7 @@ impl zgx::text_layout::TextLayout for ShapedText {
             let mut clusters: Vec<(usize, usize, f32, f32, bool)> = run
                 .glyphs
                 .iter()
+                .filter(|g| g.metadata != usize::MAX)
                 .map(|g| (offset + g.start, offset + g.end, g.x, g.w, g.level.is_rtl()))
                 .collect();
             #[cfg(test)]
@@ -862,7 +863,7 @@ impl zgx::text_layout::TextLayout for ShapedText {
         let mut clusters: Vec<(usize, usize, f32, f32, bool)> = Vec::new();
         for run in self.buffer.layout_runs() {
             let offset = self.line_offsets[run.line_i];
-            for glyph in run.glyphs {
+            for glyph in run.glyphs.iter().filter(|g| g.metadata != usize::MAX) {
                 clusters.push((
                     offset + glyph.start,
                     offset + glyph.end,
@@ -1499,6 +1500,46 @@ mod visual_line_tests {
             start = next;
         }
         lines
+    }
+
+    #[test]
+    fn an_ellipsis_glyph_takes_no_caret_in_the_text_it_cuts() {
+        use zgx::rich_text::{RichText, TextRun};
+        use zgx::text_layout::{TextOptions, TextOverflow};
+        let mut fonts = FontSystem::new();
+        let text = "ô".repeat(60);
+        let rich = RichText::new(
+            text.as_str(),
+            vec![TextRun {
+                range: 0..text.len(),
+                font_size: 16.,
+                ..Default::default()
+            }],
+        )
+        .unwrap()
+        .with_options(TextOptions {
+            overflow: TextOverflow::Ellipsis,
+            line_clamp: None,
+        });
+        let layout = ShapedText::with_runs(&mut fonts, &rich, Some(120.));
+        assert!(
+            layout
+                .buffer
+                .layout_runs()
+                .flat_map(|row| row.glyphs)
+                .any(|g| g.metadata == usize::MAX),
+            "the text is cut with an ellipsis"
+        );
+        let lines = layout.line_carets(&text).expect("its own text");
+        for line in &lines {
+            assert!(text.is_char_boundary(line.range.start));
+            assert!(text.is_char_boundary(line.range.end));
+        }
+        let offsets: Vec<usize> = text.char_indices().map(|(i, _)| i).collect();
+        assert_eq!(layout.carets_x(&offsets).len(), offsets.len());
+        for at in offsets {
+            TextLayout::caret(&layout, at);
+        }
     }
 
     #[test]
