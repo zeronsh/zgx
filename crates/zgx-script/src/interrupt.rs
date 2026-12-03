@@ -800,13 +800,58 @@ impl Installed {
         }
         self.watch.set_memory_alarm();
     }
-    /// Re-arm the alarm for `due` if it was disarmed while an outer budgeted
-    /// call was paused (e.g. a finite call nested inside an unbudgeted frame
-    /// that was itself nested inside a budgeted parent).
+    /// Advance the native watchdog wakeup if a nested finite call's deadline is
+    /// earlier than the currently published alarm (and the alarm has not
+    /// already fired), so a shorter child budget (e.g. a 20 ms `call` nested
+    /// under a 10 s `load`) still stops on time. Returns `true` if the alarm
+    /// was modified and the parent should restore its own deadline on exit.
+    /// Costs a single relaxed atomic load when the child is due no earlier
+    /// than the parent (the common same-budget nested call).
     #[inline]
-    pub(crate) fn ensure_published(&self, due: Instant) {
-        if self.watch.alarm.due.load(Ordering::Relaxed) == 0 {
-            self.publish(Some(due));
+    pub(crate) fn publish_if_earlier(&self, deadline: Instant) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let due = nanos(deadline).saturating_sub(EARLY).max(1);
+            let current = self.watch.alarm.due.load(Ordering::Relaxed);
+            if current == 0 || (current & FIRED == 0 && due < current) {
+                self.publish(Some(deadline));
+                return true;
+            }
+            false
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            if self.watch.alarm.due.load(Ordering::Relaxed) == 0 {
+                self.publish(Some(deadline));
+                return true;
+            }
+            false
+        }
+    }
+    /// Suspend an active parent time alarm while an unbudgeted nested call
+    /// runs, clearing the interrupt hook unless a memory collection is pending.
+    #[inline]
+    pub(crate) fn suspend_time_alarm(&self) {
+        let alarm = &self.watch.alarm;
+        alarm.due.store(0, Ordering::SeqCst);
+        if !self.watch.collect.get() || self.watch.alarm_tightens.get() {
+            alarm.set(false);
+        }
+    }
+    /// Restore a parent call's published alarm after a nested call suspended
+    /// or advanced it. On native, clears any hook left set for the child's
+    /// earlier expiry while preserving any pending memory alarm and re-checking
+    /// `fired()` so a concurrent firing of the restored deadline is never lost.
+    #[inline]
+    pub(crate) fn restore_alarm(&self, deadline: Instant) {
+        self.publish(Some(deadline));
+        #[cfg(not(target_arch = "wasm32"))]
+        if !self.watch.collect.get() || self.watch.alarm_tightens.get() {
+            let alarm = &self.watch.alarm;
+            alarm.set(false);
+            if alarm.fired() {
+                alarm.set(true);
+            }
         }
     }
     /// End a published budgeted call: disarm the watchdog alarm and, if
@@ -1671,5 +1716,47 @@ mod tests {
             "VM1 cleared after service"
         );
         assert_eq!(slot_of(&vm2), normal_ptr, "VM2 unchanged");
+    }
+
+    /// Suspending and restoring a parent time alarm preserves any pending
+    /// memory-collection hook while disarming and re-arming the watchdog.
+    #[test]
+    fn suspend_and_restore_time_alarm_preserve_pending_memory_hook() {
+        let lua = Lua::new();
+        let limit = 8 << 20;
+        lua.set_memory_limit(limit).unwrap();
+        let deadline: Rc<Cell<Option<Deadline>>> = Rc::default();
+        let installed = install(&lua, Some(deadline), limit, None);
+        let due = Deadline::start(Duration::from_secs(10)).due().unwrap();
+        installed.publish(Some(due));
+        assert_eq!(installed.state(), (true, false));
+
+        // Simulate a pending memory-collection alarm: suspending the parent's
+        // time alarm disarms `due` while leaving the memory hook armed.
+        unsafe { on_memory(std::ptr::from_ref(&*installed.watch).cast()) };
+        installed.suspend_time_alarm();
+        assert_eq!(
+            installed.state(),
+            (false, true),
+            "due disarmed while pending memory collection keeps hook armed"
+        );
+
+        // Restoring the parent alarm re-arms `due` and keeps the pending
+        // memory hook intact until the next collection runs.
+        installed.restore_alarm(due);
+        assert_eq!(
+            installed.state(),
+            (true, true),
+            "restored alarm preserves pending memory collection hook"
+        );
+
+        // Running Luau services the pending collection and clears the hook,
+        // leaving only the unfired parent alarm armed.
+        lua.load("local n = 0 for i = 1, 200 do n += i end")
+            .exec()
+            .unwrap();
+        assert_eq!(installed.state(), (true, false));
+        installed.publish(None);
+        assert_eq!(installed.state(), (false, false));
     }
 }

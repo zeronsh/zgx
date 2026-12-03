@@ -742,20 +742,44 @@ impl Vm {
             }
             (Some(outer), Some(budget)) => {
                 let started = Deadline::start(budget);
+                let due = started.due();
                 if let Some(slot) = &self.deadline {
-                    slot.set(started.due().map(|_| started));
+                    slot.set(due.map(|_| started));
                 }
-                CallEndKind::Nested(outer, started)
+                let restore_alarm = match (&self.interrupt, due) {
+                    (Some(interrupt), Some(due)) => interrupt.publish_if_earlier(due),
+                    (Some(interrupt), None) => {
+                        interrupt.suspend_time_alarm();
+                        true
+                    }
+                    (None, _) => false,
+                };
+                CallEndKind::Nested {
+                    outer,
+                    started,
+                    restore_alarm,
+                }
             }
             (Some(outer), None) => {
                 // Unbudgeted call nested inside a budgeted one (for example a
                 // `call: None` callback invoked during a budgeted `load`):
-                // pause the outer call's clock meanwhile.
+                // pause the outer call's clock and suspend its time alarm
+                // meanwhile so the unbudgeted child pays no safepoint hook.
                 let started = Deadline::start(Duration::ZERO);
                 if let Some(slot) = &self.deadline {
                     slot.set(None);
                 }
-                CallEndKind::Nested(outer, started)
+                let restore_alarm = if let Some(interrupt) = &self.interrupt {
+                    interrupt.suspend_time_alarm();
+                    true
+                } else {
+                    false
+                };
+                CallEndKind::Nested {
+                    outer,
+                    started,
+                    restore_alarm,
+                }
             }
         };
         // Ended as the call returns or a host function's panic unwinds out
@@ -977,8 +1001,13 @@ enum CallEndKind {
     /// A call that published a finite deadline to the interrupt watchdog.
     Published,
     /// A call nested inside an outer budgeted call: restore `outer` shifted by
-    /// the time `started` ran.
-    Nested(Deadline, Deadline),
+    /// the time `started` ran, and restore its published alarm if the nested
+    /// frame suspended or advanced it.
+    Nested {
+        outer: Deadline,
+        started: Deadline,
+        restore_alarm: bool,
+    },
 }
 /// A call's end (`Vm::guard`): the outer call's clock runs again, shifted
 /// by the time this one took; with none, the watchdog hears the call ended,
@@ -1007,15 +1036,25 @@ impl Drop for CallEnd<'_> {
                     interrupt.finish_published(outermost);
                 }
             }
-            CallEndKind::Nested(outer, started) => {
+            CallEndKind::Nested {
+                outer,
+                started,
+                restore_alarm,
+            } => {
                 let shifted = outer.shifted(&started);
+                let due = shifted.due();
                 if let Some(slot) = &self.vm.deadline {
-                    slot.set(shifted.due().map(|_| shifted));
+                    slot.set(due.map(|_| shifted));
                 }
                 if let Some(interrupt) = &self.vm.interrupt {
                     let _ = interrupt.exit_call();
-                    if let Some(due) = shifted.due() {
-                        interrupt.ensure_published(due);
+                    match due {
+                        Some(due) if restore_alarm => interrupt.restore_alarm(due),
+                        Some(due) => {
+                            let _ = interrupt.publish_if_earlier(due);
+                        }
+                        None if restore_alarm => interrupt.suspend_time_alarm(),
+                        None => {}
                     }
                 }
             }
@@ -6200,6 +6239,170 @@ mod tests {
             assert!(
                 installed.state().0,
                 "outer alarm re-armed when returning from paused middle frame"
+            );
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(installed.state(), (false, false));
+    }
+
+    /// A shorter finite call nested under a longer finite load (such as a
+    /// synchronous `ui.task` with a 20 ms call budget running during a 10 s
+    /// load) wakes the watchdog for its own earlier deadline rather than
+    /// waiting for the parent's, and restores the parent's shifted alarm
+    /// (with no leftover hook) when it exits.
+    #[test]
+    fn shorter_nested_call_budget_wakes_watchdog_under_longer_finite_load() {
+        let runtime = Runtime::new();
+        let host = ScriptHost::inline(
+            &runtime,
+            "shorter-child-under-longer-load",
+            r#"
+            ui.task(function()
+                while true do end
+            end)
+            return ui.div {}
+            "#,
+        )
+        .limits(Limits {
+            load: Some(Duration::from_secs(10)),
+            call: Some(Duration::from_millis(20)),
+            ..Limits::default()
+        });
+        let started = Instant::now();
+        host.reload().expect("load itself completes");
+        let elapsed = started.elapsed();
+        let error = host
+            .error()
+            .get()
+            .expect("shorter nested task was stopped by its call budget");
+        assert!(error.contains("time budget"), "{error}");
+        assert!(
+            elapsed < Duration::from_secs(2),
+            "watchdog should wake for the 20 ms child budget, not the 10 s load ({elapsed:?})"
+        );
+
+        // Exiting a shorter nested call restores the parent's later alarm and
+        // leaves no leftover interrupt hook while the parent continues.
+        let lua = Lua::new();
+        let deadline: Rc<Cell<Option<Deadline>>> = Rc::default();
+        let vm = Vm {
+            name: "restore-parent".into(),
+            interrupt: Some(interrupt::install(&lua, Some(deadline.clone()), 0, None)),
+            lua,
+            base: None,
+            deadline: Some(deadline),
+            budget: Some(Duration::from_millis(20)),
+            runtime: runtime.clone(),
+            errors: runtime.signal(None),
+            layout_ids: Default::default(),
+            locate: Rc::default(),
+            warnings: Rc::default(),
+            point: Default::default(),
+            gc_mark: Default::default(),
+        };
+        let installed = vm.interrupt.as_ref().unwrap();
+        vm.guard(Some(Duration::from_secs(10)), || {
+            // Case 1: shorter child returns quickly -> parent alarm restored
+            // to 10 s (does not fire after 45 ms).
+            vm.guard(Some(Duration::from_millis(20)), || Ok(()))?;
+            std::thread::sleep(Duration::from_millis(45));
+            assert_eq!(
+                installed.state(),
+                (true, false),
+                "restored 10 s parent alarm must not fire at the child's 20 ms mark"
+            );
+
+            // Case 2: shorter child times out (watchdog fired its hook) ->
+            // exiting clears the hook and restores the parent's 10 s alarm.
+            let child_err = vm
+                .guard(Some(Duration::from_millis(20)), || {
+                    vm.lua.load("while true do end").exec()
+                })
+                .expect_err("shorter child must time out");
+            assert!(child_err.to_string().contains("time budget"), "{child_err}");
+            assert_eq!(
+                installed.state(),
+                (true, false),
+                "parent alarm restored without leftover fired hook after timed-out child"
+            );
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(installed.state(), (false, false));
+    }
+
+    /// An unbudgeted call nested under a finite budgeted parent suspends the
+    /// parent's time alarm while it runs (so the unbudgeted child pays no
+    /// safepoint hook even past the parent's original due time) and restores
+    /// the parent's shifted alarm on normal return or panic unwind.
+    #[test]
+    fn unbudgeted_nested_call_suspends_parent_time_alarm_and_restores_on_exit() {
+        let runtime = Runtime::new();
+        let lua = Lua::new();
+        let deadline: Rc<Cell<Option<Deadline>>> = Rc::default();
+        let vm = Vm {
+            name: "suspend-parent".into(),
+            interrupt: Some(interrupt::install(&lua, Some(deadline.clone()), 0, None)),
+            lua,
+            base: None,
+            deadline: Some(deadline),
+            budget: None,
+            runtime: runtime.clone(),
+            errors: runtime.signal(None),
+            layout_ids: Default::default(),
+            locate: Rc::default(),
+            warnings: Rc::default(),
+            point: Default::default(),
+            gc_mark: Default::default(),
+        };
+        let installed = vm.interrupt.as_ref().unwrap();
+        let outer_err = vm
+            .guard(Some(Duration::from_millis(25)), || {
+                assert!(installed.state().0, "parent alarm armed");
+                vm.guard(None, || {
+                    assert_eq!(
+                        installed.state(),
+                        (false, false),
+                        "parent time alarm and hook suspended during unbudgeted child"
+                    );
+                    // Wait well past the parent's original 25 ms due time and
+                    // execute Luau loops: neither watchdog nor hook may arm.
+                    std::thread::sleep(Duration::from_millis(60));
+                    vm.lua
+                        .load("local s = 0 for i = 1, 5000 do s += i end")
+                        .exec()?;
+                    assert_eq!(
+                        installed.state(),
+                        (false, false),
+                        "unbudgeted child stays hook-free past parent's original due time"
+                    );
+                    Ok(())
+                })?;
+                assert!(
+                    installed.state().0,
+                    "parent alarm restored after unbudgeted child exits"
+                );
+                // The restored 25 ms parent budget still enforces its timeout.
+                vm.lua.load("while true do end").exec()
+            })
+            .expect_err("restored parent budget must stop runaway loop");
+        assert!(outer_err.to_string().contains("time budget"), "{outer_err}");
+        assert_eq!(installed.state(), (false, false));
+
+        // A panic inside the unbudgeted child caught inside the parent still
+        // restores the parent's alarm via `CallEnd::drop`.
+        vm.guard(Some(Duration::from_secs(5)), || {
+            let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let _ = vm.guard(None, || -> mlua::Result<()> {
+                    assert_eq!(installed.state(), (false, false));
+                    panic!("unbudgeted child panic")
+                });
+            }));
+            assert!(panicked.is_err());
+            assert!(
+                installed.state().0,
+                "parent alarm restored even when unbudgeted child unwinds"
             );
             Ok(())
         })
