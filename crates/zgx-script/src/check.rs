@@ -97,6 +97,111 @@ impl Report {
     }
 }
 
+/// The errors each script may keep, for a codebase moving to strict mode
+/// a file at a time (`zgx check --baseline`): a check fails only where a
+/// script has more errors than its count, and the counts are lowered as
+/// they are fixed. Saved as JSON, `{ "path": count }`, each path relative
+/// to the file's directory with `/` between its parts; a script at zero is
+/// left out.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Baseline {
+    /// Errors allowed, by script.
+    pub counts: std::collections::BTreeMap<String, usize>,
+}
+
+/// A script with more errors than its [`Baseline`] allows.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Regression {
+    /// The script, as the report names it.
+    pub file: PathBuf,
+    /// What the baseline allows it.
+    pub allowed: usize,
+    /// What it has.
+    pub found: usize,
+}
+
+impl Baseline {
+    /// The report's errors, counted by script, for a baseline file in `dir`.
+    pub fn of(report: &Report, dir: &Path) -> Self {
+        let mut counts = std::collections::BTreeMap::new();
+        for d in report
+            .diagnostics
+            .iter()
+            .filter(|d| d.severity == Severity::Error)
+        {
+            *counts.entry(baseline_key(&d.file, dir)).or_insert(0) += 1;
+        }
+        Baseline { counts }
+    }
+    /// The baseline saved at `path`.
+    pub fn load(path: &Path) -> std::io::Result<Self> {
+        let text = std::fs::read_to_string(path)?;
+        let counts = serde_json::from_str(&text)
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+        Ok(Baseline { counts })
+    }
+    /// Saves it at `path`, sorted, scripts at zero left out.
+    pub fn save(&self, path: &Path) -> std::io::Result<()> {
+        let counts: std::collections::BTreeMap<_, _> =
+            self.counts.iter().filter(|(_, n)| **n > 0).collect();
+        let mut text = serde_json::to_string_pretty(&counts).map_err(std::io::Error::other)?;
+        text.push('\n');
+        std::fs::write(path, text)
+    }
+    /// The scripts in `report` with more errors than this baseline (in
+    /// `dir`) allows them. luau-lsp can't say which errors are new, so a
+    /// regression is a count.
+    pub fn regressions(&self, report: &Report, dir: &Path) -> Vec<Regression> {
+        let found = Baseline::of(report, dir);
+        let mut out = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        for d in report
+            .diagnostics
+            .iter()
+            .filter(|d| d.severity == Severity::Error)
+        {
+            let key = baseline_key(&d.file, dir);
+            let allowed = self.counts.get(&key).copied().unwrap_or(0);
+            let count = found.counts[&key];
+            if count > allowed && seen.insert(key) {
+                out.push(Regression {
+                    file: d.file.clone(),
+                    allowed,
+                    found: count,
+                });
+            }
+        }
+        out.sort_by(|a, b| a.file.cmp(&b.file));
+        out
+    }
+    /// How many errors it allows in all.
+    pub fn total(&self) -> usize {
+        self.counts.values().sum()
+    }
+}
+
+/// `file` as a baseline in `dir` names it: relative to `dir`, `/`-separated
+/// (the same on every platform), or as it is when it is outside `dir`.
+fn baseline_key(file: &Path, dir: &Path) -> String {
+    let dir = if dir.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        dir
+    };
+    let relative = match (file.canonicalize(), dir.canonicalize()) {
+        (Ok(file), Ok(dir)) => match file.strip_prefix(&dir) {
+            Ok(rest) => rest.to_path_buf(),
+            Err(_) => return file.to_string_lossy().into_owned(),
+        },
+        _ => file.to_path_buf(),
+    };
+    relative
+        .components()
+        .map(|c| c.as_os_str().to_string_lossy())
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
 /// Why scripts could not be checked.
 #[derive(Debug)]
 pub enum CheckError {
@@ -776,6 +881,67 @@ mod tests {
         let fourth = started()[3];
         drop(waiting);
         assert!(until(&|| !alive(fourth)), "an orphan luau-lsp");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    #[test]
+    fn a_baseline_fails_only_scripts_over_their_count_and_saves_by_relative_path() {
+        let dir = std::env::temp_dir().join(format!("zgx-check-baseline-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("kit")).unwrap();
+        let (app, button) = (dir.join("app.luau"), dir.join("kit/button.luau"));
+        std::fs::write(&app, "").unwrap();
+        std::fs::write(&button, "").unwrap();
+        let at = |file: &Path, line: u32, severity: Severity| Diagnostic {
+            file: file.to_path_buf(),
+            line,
+            column: 1,
+            severity,
+            code: "TypeError".into(),
+            message: "x".into(),
+        };
+        let report = |diagnostics: Vec<Diagnostic>| Report {
+            files: 2,
+            diagnostics,
+        };
+        let first = report(vec![
+            at(&app, 1, Severity::Error),
+            at(&app, 2, Severity::Error),
+            at(&button, 1, Severity::Error),
+            at(&button, 2, Severity::Warning),
+        ]);
+        let baseline = Baseline::of(&first, &dir);
+        let counts: Vec<_> = baseline
+            .counts
+            .iter()
+            .map(|(k, n)| (k.as_str(), *n))
+            .collect();
+        assert_eq!(
+            counts,
+            [("app.luau", 2), ("kit/button.luau", 1)],
+            "warnings don't count"
+        );
+        let file = dir.join("baseline.json");
+        baseline.save(&file).unwrap();
+        assert_eq!(Baseline::load(&file).unwrap(), baseline);
+        // One fixed in app.luau, one more in kit/button.luau: only the button fails.
+        let later = report(vec![
+            at(&app, 1, Severity::Error),
+            at(&button, 1, Severity::Error),
+            at(&button, 3, Severity::Error),
+        ]);
+        assert_eq!(
+            baseline.regressions(&later, &dir),
+            [Regression {
+                file: button.clone(),
+                allowed: 1,
+                found: 2,
+            }]
+        );
+        assert!(baseline.regressions(&first, &dir).is_empty());
+        // A script fixed to zero leaves the file.
+        let fixed = Baseline::of(&report(vec![at(&button, 1, Severity::Error)]), &dir);
+        fixed.save(&file).unwrap();
+        let saved = std::fs::read_to_string(&file).unwrap();
+        assert!(!saved.contains("app.luau"), "{saved}");
         let _ = std::fs::remove_dir_all(&dir);
     }
     #[test]

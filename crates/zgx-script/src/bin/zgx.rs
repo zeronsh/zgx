@@ -13,9 +13,10 @@
 //! writes the app as a bundle (`zgx_script::app_bundle`), which `zgx-run
 //! <bundle>` runs.
 //!
-//! `zgx check [--nonstrict] <file-or-dir>...` type checks Luau scripts
-//! with luau-lsp and the bundled `ui`/`anime` definitions, printing
-//! `file:line:col` findings; it exits 1 when there are errors.
+//! `zgx check [--nonstrict] [--baseline <file> [--update-baseline]]
+//! <file-or-dir>...` type checks Luau scripts with luau-lsp and the bundled
+//! `ui`/`anime` definitions, printing `file:line:col` findings; it exits 1
+//! when there are errors (with a baseline, more than it allows).
 //!
 //! `zgx lint <file-or-dir>...` reports patterns that cost far more than
 //! they look or do not do what they look like (`zgx_script::lint`); it
@@ -35,12 +36,12 @@
 //! --inspect`): its tree, nodes, states and errors, and clicks, typing and
 //! keys (`zgx_script::inspect`; `docs/agents/inspect.md`).
 use std::{path::PathBuf, process::ExitCode};
-use zgx_script::check::{CheckError, Options, Report, check};
+use zgx_script::check::{Baseline, CheckError, Options, Report, check};
 
 const USAGE: &str = "usage: zgx new <name> [--template basic|router|list|form|plugins] [--i18n]
        zgx run [--inspect] [--release] [--window <name>] <app.luau-or-dir> [args...]
        zgx build [--out <dir>] [--target <triple>]... [--version <v>] [--ui <bytecode|source>] [--allow <file>]... <app-dir>
-       zgx check [--nonstrict] <file-or-dir>...
+       zgx check [--nonstrict] [--baseline <file> [--update-baseline]] <file-or-dir>...
        zgx lint [--format text|json] <file-or-dir>...
        zgx lint --rules
        zgx types <dir>...
@@ -75,6 +76,11 @@ named_windows first.
 check: type checks zgx Luau scripts with luau-lsp, the bundled ui/anime
 types, the standard platform and the new type solver. Strict mode applies
 unless a .luaurc (languageMode) or a --!nonstrict comment says otherwise.
+--baseline <file> is for moving an existing app to strict mode a file at a
+time: the errors each script may keep, as JSON ({ \"path\": count }). It
+fails only where a script has more than its count, and prints just those
+scripts' errors. --update-baseline writes the counts found; it refuses to
+raise one (delete the file to start again).
 
 lint: zgx's best-practice rules (no luau-lsp needed). A finding names the
 cheaper way to write it; `-- zgx-lint: allow(rule)` on its line or the
@@ -643,10 +649,20 @@ fn main() -> ExitCode {
     }
     let mut options = Options::default();
     let mut paths = Vec::new();
-    for arg in args {
+    let mut baseline: Option<PathBuf> = None;
+    let mut update_baseline = false;
+    while let Some(arg) = args.next() {
         match arg.as_str() {
             "--nonstrict" | "--non-strict" => options.strict = false,
             "--strict" => options.strict = true,
+            "--baseline" => match args.next() {
+                Some(file) => baseline = Some(PathBuf::from(file)),
+                None => {
+                    eprintln!("zgx check: --baseline needs a file\n\n{USAGE}");
+                    return ExitCode::from(2);
+                }
+            },
+            "--update-baseline" => update_baseline = true,
             "-h" | "--help" => {
                 println!("{USAGE}");
                 return ExitCode::SUCCESS;
@@ -658,11 +674,15 @@ fn main() -> ExitCode {
             path => paths.push(PathBuf::from(path)),
         }
     }
-    if paths.is_empty() {
+    if paths.is_empty() || (update_baseline && baseline.is_none()) {
         eprintln!("{USAGE}");
         return ExitCode::from(2);
     }
     match check(&paths, &options) {
+        Ok(report) if baseline.is_some() => {
+            let file = baseline.unwrap_or_default();
+            against_baseline(&report, &file, update_baseline)
+        }
         Ok(report) => {
             print_report(&report);
             if report.errors() > 0 {
@@ -680,6 +700,88 @@ fn main() -> ExitCode {
             ExitCode::from(2)
         }
     }
+}
+
+/// `zgx check --baseline <file> [--update-baseline]`: fails only where a
+/// script has more errors than the baseline allows, printing those
+/// scripts' errors; or writes the counts found.
+fn against_baseline(report: &Report, file: &std::path::Path, update: bool) -> ExitCode {
+    let dir = file.parent().unwrap_or(std::path::Path::new(""));
+    let saved = match Baseline::load(file) {
+        Ok(saved) => Some(saved),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => {
+            eprintln!("zgx check: {}: {e}", file.display());
+            return ExitCode::from(2);
+        }
+    };
+    if saved.is_none() && !update {
+        eprintln!(
+            "zgx check: no baseline at {}; write one with --update-baseline",
+            file.display()
+        );
+        return ExitCode::from(2);
+    }
+    // A first baseline takes whatever there is.
+    let worse = saved
+        .as_ref()
+        .map(|s| s.regressions(report, dir))
+        .unwrap_or_default();
+    let saved = saved.unwrap_or_default();
+    let found = Baseline::of(report, dir);
+    let plural = |n: usize| if n == 1 { "" } else { "s" };
+    if !worse.is_empty() {
+        for d in &report.diagnostics {
+            if worse.iter().any(|r| r.file == d.file) {
+                println!("{d}");
+            }
+        }
+        for r in &worse {
+            eprintln!(
+                "{}: {} error{} (the baseline allows {})",
+                r.file.display(),
+                r.found,
+                plural(r.found),
+                r.allowed
+            );
+        }
+        if update {
+            eprintln!(
+                "zgx check: not written: {} script{} gained errors",
+                worse.len(),
+                plural(worse.len())
+            );
+        }
+        return ExitCode::FAILURE;
+    }
+    if update {
+        if let Err(e) = found.save(file) {
+            eprintln!("zgx check: {}: {e}", file.display());
+            return ExitCode::from(2);
+        }
+        eprintln!(
+            "{} now allows {} error{} in {} script{} (was {})",
+            file.display(),
+            found.total(),
+            plural(found.total()),
+            found.counts.len(),
+            plural(found.counts.len()),
+            saved.total()
+        );
+        return ExitCode::SUCCESS;
+    }
+    let fixed = saved.total().saturating_sub(found.total());
+    eprintln!(
+        "{} error{}, none over the baseline{}",
+        found.total(),
+        plural(found.total()),
+        if fixed > 0 {
+            format!("; {fixed} fewer than it allows (--update-baseline lowers it)")
+        } else {
+            String::new()
+        }
+    );
+    ExitCode::SUCCESS
 }
 
 fn print_report(report: &Report) {
