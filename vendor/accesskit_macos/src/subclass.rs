@@ -79,11 +79,15 @@ impl AssociatedObject {
     }
 }
 
-fn associated_object(view: &NSView) -> Option<&AssociatedObject> {
+// zgx patch: take an owned retain across Objective-C callbacks so a
+// synchronous `ActivationHandler` that drops the owning `SubclassingAdapter`
+// cannot free `AssociatedObject` while its `RefMut` is still in use.
+fn associated_object(view: &NSView) -> Option<Id<AssociatedObject>> {
     unsafe {
-        (objc_getAssociatedObject(view as *const NSView as *const _, associated_object_key())
-            as *const AssociatedObject)
-            .as_ref()
+        let ptr =
+            objc_getAssociatedObject(view as *const NSView as *const _, associated_object_key())
+                as *mut AssociatedObject;
+        Id::retain(ptr)
     }
 }
 
@@ -197,7 +201,7 @@ fn subclass_of(prev_class: &'static AnyClass) -> &'static AnyClass {
 pub struct SubclassingAdapter {
     view: Id<NSView>,
     associated: Id<AssociatedObject>,
-    attached: bool,
+    subclass_installed: bool,
 }
 
 impl SubclassingAdapter {
@@ -234,13 +238,26 @@ impl SubclassingAdapter {
             panic!("subclassing adapter already instantiated on view {view:?}");
         }
         let view_ref = unsafe { &*view };
+        let initial_prev =
+            installed_subclass(view_ref).map_or_else(|| runtime_class(view_ref), |(prev, _)| prev);
         let adapter = unsafe { Adapter::new(view as *mut c_void, false, action_handler) };
-        let associated =
-            AssociatedObject::new(adapter, activation_handler, runtime_class(view_ref));
+        let associated = AssociatedObject::new(adapter, activation_handler, initial_prev);
+        // zgx patch (AccessKit #823): reserve the associated-object key at
+        // construction even when dynamic subclassing must wait for a
+        // pre-existing KVO observer to leave, so a duplicate adapter on the
+        // same view fails immediately at construction.
+        unsafe {
+            objc_setAssociatedObject(
+                view as *mut _,
+                associated_object_key(),
+                Id::as_ptr(&associated) as *mut _,
+                OBJC_ASSOCIATION_RETAIN_NONATOMIC,
+            )
+        };
         let mut this = Self {
             view: retained_view,
             associated,
-            attached: false,
+            subclass_installed: false,
         };
         this.try_attach();
         this
@@ -254,17 +271,10 @@ impl SubclassingAdapter {
     // lifecycle updates so temporary pre-existing observations do not disable
     // accessibility permanently.
     fn try_attach(&mut self) {
-        if self.attached {
+        if self.subclass_installed {
             return;
         }
         let view = Id::as_ptr(&self.view) as *mut NSView;
-        if !unsafe {
-            objc_getAssociatedObject(view as *const NSView as *const _, associated_object_key())
-        }
-        .is_null()
-        {
-            panic!("subclassing adapter already instantiated on view {view:?}");
-        }
         let view_ref = unsafe { &*view };
         let installed = installed_subclass(view_ref);
         if installed.is_none() {
@@ -279,21 +289,13 @@ impl SubclassingAdapter {
             (prev_class, subclass_of(prev_class))
         });
         self.associated.ivars().prev_class.set(prev_class);
-        unsafe {
-            objc_setAssociatedObject(
-                view as *mut _,
-                associated_object_key(),
-                Id::as_ptr(&self.associated) as *mut _,
-                OBJC_ASSOCIATION_RETAIN_NONATOMIC,
-            )
-        };
         // SAFETY: Changing the view's class is only safe because
         // the subclass doesn't add any instance variables;
         // it uses an associated object instead.
         if installed.is_none() {
             unsafe { object_setClass(view as *mut _, (subclass as *const AnyClass).cast()) };
         }
-        self.attached = true;
+        self.subclass_installed = true;
     }
 
     /// Create an adapter that dynamically subclasses the content view
@@ -349,11 +351,9 @@ impl SubclassingAdapter {
 
 impl Drop for SubclassingAdapter {
     fn drop(&mut self) {
-        if !self.attached {
-            return;
-        }
-        let prev_class = self.associated.ivars().prev_class.get();
         let view = Id::as_ptr(&self.view) as *mut NSView;
+        // Always release our associated-object reservation, even if dynamic
+        // subclassing remained deferred while KVO was active.
         unsafe {
             objc_setAssociatedObject(
                 view as *mut _,
@@ -362,6 +362,10 @@ impl Drop for SubclassingAdapter {
                 OBJC_ASSOCIATION_RETAIN_NONATOMIC,
             )
         };
+        if !self.subclass_installed {
+            return;
+        }
+        let prev_class = self.associated.ivars().prev_class.get();
         // zgx patch (AccessKit #823): key-value observing may have subclassed
         // our subclass in turn (AppKit's `_NSTouchBarFinderObservation`
         // observes the first responder), and resetting the class would then

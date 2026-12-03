@@ -142,6 +142,19 @@ fn main() {
                 self.proxy.clone(),
             );
             assert_eq!(runtime_class_name(observed_view), kvo_original);
+            // Even while subclassing is deferred, the view is reserved so a
+            // second adapter fails immediately at construction.
+            let duplicate = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let _second = accesskit_winit::Adapter::with_event_loop_proxy(
+                    event_loop,
+                    &observed_window,
+                    self.proxy.clone(),
+                );
+            }));
+            assert!(
+                duplicate.is_err(),
+                "constructing a second adapter while deferred must panic immediately"
+            );
             drop(adapter);
             assert_eq!(runtime_class_name(observed_view), kvo_original);
             // SAFETY: removes the KVO observation added above.
@@ -197,6 +210,44 @@ fn main() {
             );
             drop(adapter);
             assert_eq!(runtime_class_name(observed_view), original_class);
+
+            // 4. Synchronous adapter teardown inside an ActivationHandler:
+            //    retaining the associated object keeps callback state valid
+            //    until the Objective-C method returns.
+            thread_local! {
+                static REENTRANT_ADAPTER: std::cell::RefCell<Option<accesskit_winit::Adapter>> =
+                    const { std::cell::RefCell::new(None) };
+            }
+            struct DropOnActivate(std::sync::Arc<std::sync::atomic::AtomicBool>);
+            impl accesskit::ActivationHandler for DropOnActivate {
+                fn request_initial_tree(&mut self) -> Option<accesskit::TreeUpdate> {
+                    self.0.store(true, std::sync::atomic::Ordering::SeqCst);
+                    let dropped = REENTRANT_ADAPTER.with(|slot| slot.borrow_mut().take());
+                    assert!(dropped.is_some(), "adapter should be live on activation");
+                    None
+                }
+            }
+            let reentrant_window = event_loop
+                .create_window(Window::default_attributes().with_visible(false))
+                .expect("third hidden window");
+            let reentrant_view = ns_view(&reentrant_window);
+            let dropped_during_callback =
+                std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let reentrant_adapter = accesskit_winit::Adapter::with_mixed_handlers(
+                event_loop,
+                &reentrant_window,
+                DropOnActivate(std::sync::Arc::clone(&dropped_during_callback)),
+                self.proxy.clone(),
+            );
+            REENTRANT_ADAPTER.with(|slot| *slot.borrow_mut() = Some(reentrant_adapter));
+            // SAFETY: standard NSAccessibility selector on a live NSView.
+            let _children: *mut AnyObject =
+                unsafe { msg_send![reentrant_view, accessibilityChildren] };
+            assert!(
+                dropped_during_callback.load(std::sync::atomic::Ordering::SeqCst),
+                "activation handler should have run and dropped the adapter"
+            );
+            assert_eq!(runtime_class_name(reentrant_view), original_class);
 
             println!("macos_kvo_teardown: KVO observer survives AccessKit teardown");
             event_loop.exit();

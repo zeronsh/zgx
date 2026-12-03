@@ -12357,9 +12357,14 @@ impl GpuRenderer {
         if !self.in_layer
             && let Some(present) = &mut self.layer_present
         {
-            present.changed.extend(regions.iter().map(|(_, s)| *s));
-            present.changed.extend(copies.iter().map(|(s, _)| *s));
-            collapse_scissors(&mut present.changed);
+            extend_scissors_bounded(
+                &mut present.changed,
+                regions
+                    .iter()
+                    .map(|(_, s)| *s)
+                    .chain(copies.iter().map(|(s, _)| *s)),
+                CATCH_UP_MAX,
+            );
         }
         // And for the swap chain's images, which take it at the present
         // (a configured window surface alone: unconfigured surfaces forget
@@ -19408,18 +19413,47 @@ fn scissor_holds(outer: Scissor, inner: Scissor) -> bool {
         && outer.1 + outer.3 >= inner.1 + inner.3
 }
 #[cfg_attr(not(any(own_surfaces, target_os = "linux")), allow(dead_code))]
-fn scissor_union_all(rects: &[Scissor]) -> Option<Scissor> {
-    let &(mut x0, mut y0, w, h) = rects.first()?;
-    let (mut x1, mut y1) = (x0.saturating_add(w), y0.saturating_add(h));
-    for &(rx, ry, rw, rh) in &rects[1..] {
-        x0 = x0.min(rx);
-        y0 = y0.min(ry);
-        x1 = x1.max(rx.saturating_add(rw));
-        y1 = y1.max(ry.saturating_add(rh));
-    }
-    Some((x0, y0, x1 - x0, y1 - y0))
+fn scissor_union(a: Scissor, b: Scissor) -> Scissor {
+    let x0 = a.0.min(b.0);
+    let y0 = a.1.min(b.1);
+    let x1 = a.0.saturating_add(a.2).max(b.0.saturating_add(b.2));
+    let y1 = a.1.saturating_add(a.3).max(b.1.saturating_add(b.3));
+    (x0, y0, x1 - x0, y1 - y0)
 }
 #[cfg_attr(not(any(own_surfaces, target_os = "linux")), allow(dead_code))]
+fn scissor_union_all(rects: &[Scissor]) -> Option<Scissor> {
+    let mut iter = rects.iter().copied();
+    let first = iter.next()?;
+    Some(iter.fold(first, scissor_union))
+}
+/// Append `incoming` into `rects` without growing past `limit` entries:
+/// once `limit` rectangles are stored, fold any overflow into a single
+/// bounding rectangle as it arrives so a fragmented batch never spikes
+/// backing capacity.
+#[cfg_attr(not(any(own_surfaces, target_os = "linux")), allow(dead_code))]
+fn extend_scissors_bounded(
+    rects: &mut Vec<Scissor>,
+    incoming: impl IntoIterator<Item = Scissor>,
+    limit: usize,
+) {
+    debug_assert!(limit > 0);
+    let mut overflow: Option<Scissor> = None;
+    for rect in incoming {
+        if let Some(bounds) = overflow.as_mut() {
+            *bounds = scissor_union(*bounds, rect);
+        } else if rects.len() < limit {
+            rects.push(rect);
+        } else {
+            let base = scissor_union_all(rects).map_or(rect, |b| scissor_union(b, rect));
+            rects.clear();
+            overflow = Some(base);
+        }
+    }
+    if let Some(bounds) = overflow {
+        rects.push(bounds);
+    }
+}
+#[cfg_attr(not(own_surfaces), allow(dead_code))]
 fn collapse_scissors(rects: &mut Vec<Scissor>) {
     if rects.len() > CATCH_UP_MAX
         && let Some(bounds) = scissor_union_all(rects)
@@ -22431,12 +22465,11 @@ impl SwapHistory {
         self.history.clear();
         self.changed.clear();
     }
-    /// Record rectangles changed since the last present, collapsing to their
-    /// bounding union once fragmentation exceeds `SWAP_COPIES` so repeated
-    /// unpresented renders cannot grow pending damage without bound.
+    /// Record rectangles changed since the last present, folding overflow into
+    /// a bounding rectangle as it arrives so neither length nor backing
+    /// capacity grows past `SWAP_COPIES`.
     fn record(&mut self, rects: impl IntoIterator<Item = Scissor>) {
-        self.changed.extend(rects);
-        collapse_scissors(&mut self.changed);
+        extend_scissors_bounded(&mut self.changed, rects, SWAP_COPIES);
     }
     /// What `image` lacks of the frame drawn, within `size`: the changes of
     /// every frame since the one it holds, and the frame's own; `None`
@@ -22547,6 +22580,18 @@ mod swap_history_tests {
         swap.forget();
         assert!(swap.changed.is_empty());
         assert_eq!(swap.lacks(1, size), None);
+
+        // A single heavily fragmented batch must also fold overflow in place
+        // without allocating backing capacity past `SWAP_COPIES`.
+        let mut batched = SwapHistory::default();
+        batched.presented(1);
+        batched.record((0..500_u32).map(|i| (i * 2, i, 4, 4)));
+        assert_eq!(batched.changed, vec![(0, 0, 1002, 503)]);
+        assert!(
+            batched.changed.capacity() <= super::SWAP_COPIES,
+            "backing capacity must stay bounded: {}",
+            batched.changed.capacity()
+        );
     }
 }
 /// A Vulkan swap chain image's handle, `None` on another backend.
@@ -25718,5 +25763,21 @@ mod geometry_budget_and_surface_tests {
         super::record_acquire_oom("after unwind");
         let guard = super::AcquireOomGuard::enter();
         assert_eq!(guard.finish(), None);
+    }
+
+    #[test]
+    fn extend_scissors_bounded_folds_large_batches_without_growing_capacity() {
+        let mut rects = Vec::new();
+        super::extend_scissors_bounded(
+            &mut rects,
+            (0..500_u32).map(|i| (i * 2, i, 4, 4)),
+            super::CATCH_UP_MAX,
+        );
+        assert_eq!(rects, vec![(0, 0, 1002, 503)]);
+        assert!(
+            rects.capacity() <= super::CATCH_UP_MAX,
+            "backing capacity must stay within CATCH_UP_MAX: {}",
+            rects.capacity()
+        );
     }
 }

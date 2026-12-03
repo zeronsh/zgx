@@ -48,7 +48,11 @@ their `AXValue`, which VoiceOver reads ("heading level 2").
    `NSRangeException` in `removeObserver:forKeyPath:context:` during
    `NSDisplayCycleFlush`. When the associated object is gone, the subclass's
    methods forward to `prev_class`; if a view is already KVO-observed before
-   attachment, subclassing is deferred and retried on subsequent main-thread
-   lifecycle updates once the KVO observation ends.
+   attachment, the associated-object key is still reserved at construction
+   (and released on drop) while subclassing is deferred and retried on
+   subsequent main-thread lifecycle updates once the KVO observation ends.
+   Objective-C callbacks retain the associated object for the duration of the
+   call so synchronous teardown inside an `ActivationHandler` cannot free the
+   borrowed adapter state.
 
 Drop the patch when an upstream release does the same.
