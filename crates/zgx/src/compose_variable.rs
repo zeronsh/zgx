@@ -795,6 +795,7 @@ fn variable_list<K: Eq + std::hash::Hash + Clone + 'static, W: WatchKind>(
             let mut entries: crate::compose::RowEntries<K, Entry> = Default::default();
             // Each run's number, which the rows it shows are stamped with.
             let mut run = 0_u64;
+            let mut last_structure = heights.structure.get();
             let mut order = Vec::new();
             let mounted_revision = ui.signal(0_u64);
             // With spare time its overscan is spare time's too: the frame
@@ -852,6 +853,10 @@ fn variable_list<K: Eq + std::hash::Hash + Clone + 'static, W: WatchKind>(
                 let (serial, row, align) = reveal.get();
                 let mut pending_measurement = false;
                 let mut measurement_changed = false;
+                let mut deferred_duplicate_measurement = false;
+                let structure = heights.structure.get();
+                let structure_changed = structure != last_structure;
+                last_structure = structure;
                 if measured {
                     // Read every mounted observation in this effect so one
                     // batched layout publication produces one measurement pass.
@@ -876,6 +881,13 @@ fn variable_list<K: Eq + std::hash::Hash + Clone + 'static, W: WatchKind>(
                             // newly reordered item at its former position.
                             && key(index) == *entry_key
                         {
+                            // Wait until reconciliation updates duplicate
+                            // occurrence slots before accepting measurements
+                            // from previously duplicated keys.
+                            if structure_changed && entries.has_duplicate(entry_key) {
+                                deferred_duplicate_measurement = true;
+                                continue;
+                            }
                             updates.push((index, observed_height));
                         }
                     }
@@ -1288,7 +1300,7 @@ fn variable_list<K: Eq + std::hash::Hash + Clone + 'static, W: WatchKind>(
                             reindexed = true;
                         }
                     }
-                    if reindexed && measured {
+                    if (reindexed || deferred_duplicate_measurement) && measured {
                         mounted_revision.update(|value| *value = value.wrapping_add(1));
                     }
                     {

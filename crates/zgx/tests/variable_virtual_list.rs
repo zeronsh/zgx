@@ -775,6 +775,30 @@ fn measured_rows_disambiguates_duplicate_keys_without_panicking() {
     assert_eq!(heights.row_height(20), Some(55.));
     assert_eq!(heights.content_height(), extent_before + 20. + 35. + 55.);
 
+    // Scroll back to top, measure [dup(20), dup(40), ...] again, then in a
+    // single reactive batch replace [dup, dup, ...] with [other, dup, ...]
+    // while scrolling away so both old duplicate nodes unmount: the stale
+    // old `(dup, 1)` measurement (40px) must not overwrite index 1's
+    // preserved `(dup, 0)` height (20px).
+    offset.set(0.);
+    keys.set(initial.clone());
+    ui.prepare_frame();
+    ui.prepare_frame();
+    assert_eq!(heights.row_height(0), Some(20.));
+    assert_eq!(heights.row_height(1), Some(40.));
+    let mut shifted = initial;
+    shifted[0] = "other".into();
+    ui.runtime.batch(|| {
+        keys.set(shifted);
+        offset.set(240.);
+    });
+    ui.prepare_frame();
+    assert_eq!(
+        heights.row_height(1),
+        Some(20.),
+        "stale measurement from old (dup, 1) must not overwrite (dup, 0)'s preserved height"
+    );
+
     // Scroll back to top, add a third `"dup"`, then remove duplicates.
     offset.set(0.);
     ui.prepare_frame();

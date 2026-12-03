@@ -4533,6 +4533,17 @@ impl<K, V> RowEntries<K, V> {
     }
 }
 impl<K: Eq + std::hash::Hash, V> RowEntries<K, V> {
+    /// Whether `key` currently has duplicate occurrences (`occ >= 1`) mounted
+    /// in `overflow`.
+    #[inline]
+    pub(crate) fn has_duplicate(&self, key: &K) -> bool
+    where
+        K: Clone,
+    {
+        self.overflow
+            .as_deref()
+            .is_some_and(|extra| extra.contains_key(&(key.clone(), 1)))
+    }
     /// Whether `key` is currently mounted, and if so whether it maps uniquely
     /// to a single node or has duplicate occurrences in `overflow`.
     #[inline]
@@ -4544,11 +4555,7 @@ impl<K: Eq + std::hash::Hash, V> RowEntries<K, V> {
     where
         K: Clone,
     {
-        if self
-            .overflow
-            .as_deref()
-            .is_some_and(|extra| extra.contains_key(&(key.clone(), 1)))
-        {
+        if self.has_duplicate(key) {
             return crate::spare::Mounted::Duplicate;
         }
         match self.main.get(key) {
