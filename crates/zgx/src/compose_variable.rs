@@ -576,7 +576,7 @@ fn merge_kept<K: Eq + std::hash::Hash + Clone>(
                         .row_height(row)
                         .is_some_and(|height| height >= THINNEST_ROW)
             },
-            &|key| entries.get_primary(key).map(|entry| entry.node),
+            &|key| entries.mounted(key, |entry| entry.node),
         )
     });
     let model = index.borrow();
@@ -726,7 +726,7 @@ fn variable_list<K: Eq + std::hash::Hash + Clone + 'static, W: WatchKind>(
             let mut entries: crate::compose::RowEntries<K, Entry> = Default::default();
             // Each run's number, which the rows it shows are stamped with.
             let mut run = 0_u64;
-            let (mut occ, mut order) = (Vec::new(), Vec::new());
+            let mut order = Vec::new();
             let mounted_revision = ui.signal(0_u64);
             // With spare time its overscan is spare time's too: the frame
             // builds what shows alone. (Its turn wakes the pass by this.)
@@ -1085,12 +1085,11 @@ fn variable_list<K: Eq + std::hash::Hash + Clone + 'static, W: WatchKind>(
                 // Rows kept are stamped with this run; repeated keys are
                 // disambiguated by occurrence index so every row keeps a
                 // distinct entry without panicking.
-                let _ = crate::compose::stamp_rows(
+                let (_, occ) = crate::compose::stamp_rows(
                     &mut entries,
                     &keys,
                     |(key, ..)| key,
                     &mut run,
-                    &mut occ,
                     |entry| &mut entry.run,
                 );
                 // Measured, anchor on the first row in view measured at this

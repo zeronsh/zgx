@@ -4532,9 +4532,28 @@ impl<K, V> RowEntries<K, V> {
     }
 }
 impl<K: Eq + std::hash::Hash, V> RowEntries<K, V> {
+    /// Whether `key` is currently mounted, and if so whether it maps uniquely
+    /// to a single node or has duplicate occurrences in `overflow`.
     #[inline]
-    pub(crate) fn get_primary(&self, key: &K) -> Option<&V> {
-        self.main.get(key)
+    pub(crate) fn mounted(
+        &self,
+        key: &K,
+        node_of: impl FnOnce(&V) -> NodeId,
+    ) -> crate::spare::Mounted
+    where
+        K: Clone,
+    {
+        if self
+            .overflow
+            .as_deref()
+            .is_some_and(|extra| extra.contains_key(&(key.clone(), 1)))
+        {
+            return crate::spare::Mounted::Duplicate;
+        }
+        match self.main.get(key) {
+            Some(entry) => crate::spare::Mounted::Unique(node_of(entry)),
+            None => crate::spare::Mounted::None,
+        }
     }
     #[inline]
     pub(crate) fn get(&self, key: &K, occ: u32) -> Option<&V>
@@ -4595,22 +4614,19 @@ impl<K: Eq + std::hash::Hash, V> RowEntries<K, V> {
         }
     }
 }
-/// Stamp kept rows in `entries` with `*run`, filling `occ` only when `keys`
-/// contains repeated keys. Returns how many rows in `keys` need to be built.
-/// On the happy path (unique keys), `occ` stays empty with zero heap
-/// allocations and every row lives directly in `entries.main`.
+/// Stamp kept rows in `entries` with `*run`, returning how many rows in
+/// `keys` need to be built and a pass-local occurrence vector (empty with zero
+/// heap allocations on the unique-key happy path).
 pub(crate) fn stamp_rows<K, V, T>(
     entries: &mut RowEntries<K, V>,
     keys: &[T],
     key_of: impl Fn(&T) -> &K,
     run: &mut u64,
-    occ: &mut Vec<u32>,
     run_of: impl Fn(&mut V) -> &mut u64,
-) -> usize
+) -> (usize, Vec<u32>)
 where
     K: Eq + std::hash::Hash + Clone,
 {
-    occ.clear();
     *run += 1;
     let current = *run;
     let mut fresh = 0;
@@ -4640,12 +4656,9 @@ where
         }
     }
     if !duplicate {
-        if occ.capacity() > 0 {
-            *occ = Vec::new();
-        }
-        return fresh;
+        return (fresh, Vec::new());
     }
-    stamp_duplicates(entries, keys, key_of, run, occ, run_of)
+    stamp_duplicates(entries, keys, key_of, run, run_of)
 }
 #[cold]
 #[inline(never)]
@@ -4654,30 +4667,29 @@ fn stamp_duplicates<K, V, T>(
     keys: &[T],
     key_of: impl Fn(&T) -> &K,
     run: &mut u64,
-    occ: &mut Vec<u32>,
     run_of: impl Fn(&mut V) -> &mut u64,
-) -> usize
+) -> (usize, Vec<u32>)
 where
     K: Eq + std::hash::Hash + Clone,
 {
     *run += 1;
     let current = *run;
     let mut fresh = 0;
-    occ.resize(keys.len(), 0);
+    let mut occ = Vec::with_capacity(keys.len());
     let mut seen: HashMap<&K, u32, rustc_hash::FxBuildHasher> =
         HashMap::with_capacity_and_hasher(keys.len(), Default::default());
-    for (i, row) in keys.iter().enumerate() {
+    for row in keys {
         let key = key_of(row);
         let count = seen.entry(key).or_insert(0);
         let at = *count;
         *count += 1;
-        occ[i] = at;
+        occ.push(at);
         match entries.get_mut(key, at) {
             Some(entry) => *run_of(entry) = current,
             None => fresh += 1,
         }
     }
-    fresh
+    (fresh, occ)
 }
 /// `keys`, with what spare time adds (`crate::spare`).
 #[allow(clippy::too_many_arguments)]
@@ -4705,7 +4717,7 @@ fn merge_kept<K: Eq + std::hash::Hash + Clone>(
             key,
             &|y| Some(((y.max(0.) as f64 / row_height as f64) as usize).min(last)),
             &|_| true,
-            &|key| entries.get_primary(key).map(|entry| entry.0),
+            &|key| entries.mounted(key, |entry| entry.0),
         )
     });
 }
@@ -4942,7 +4954,7 @@ pub fn virtual_list<K: Eq + std::hash::Hash + Clone + 'static>(
             let mut entries: RowEntries<K, (NodeId, Signal<usize>, Placed)> = RowEntries::default();
             // Each run's number, which the rows it shows are stamped with.
             let mut run = 0_u64;
-            let (mut keys, mut occ, mut order) = (Vec::new(), Vec::new(), Vec::new());
+            let (mut keys, mut order) = (Vec::new(), Vec::new());
             let mut handled_request = 0;
             // Scroll-to-row requests (`NodeHandle::scroll_to_row`).
             let reveal = list_reveal(
@@ -5027,12 +5039,11 @@ pub fn virtual_list<K: Eq + std::hash::Hash + Clone + 'static>(
                 // Rows kept are stamped with this run; repeated keys are
                 // disambiguated by occurrence index so every row keeps a
                 // distinct entry without panicking.
-                let fresh = stamp_rows(
+                let (fresh, occ) = stamp_rows(
                     &mut entries,
                     &keys,
                     |(key, _)| key,
                     &mut run,
-                    &mut occ,
                     |(.., placed)| &mut placed.run,
                 );
                 let Some(mut ui) = weak.upgrade() else {

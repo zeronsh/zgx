@@ -950,3 +950,145 @@ fn a_list_scrolled_by_the_view_around_it_keeps_a_finite_place() {
         heights.set_heights(&[(0, 20.), (1, 20.), (2, 20.), (3, 20.), (4, 20.)]);
     }
 }
+
+/// Duplicate keys are never kept offscreen as spare rows via their primary
+/// node: scrolling two rows that share a key out of view (still within the
+/// keep ring) releases focus and closes popovers held by either occurrence,
+/// in both fixed and variable virtual lists.
+#[test]
+fn duplicate_offscreen_rows_evict_focus_and_popovers_for_all_occurrences() {
+    for focused_row in [1usize, 0usize] {
+        for with_popover in [false, true] {
+            // Fixed virtual_list.
+            {
+                let mut ui = hosted();
+                let offset = ui.signal(0.);
+                let open = ui.signal(false);
+                let rows = Rows::default();
+                let built = rows.clone();
+                let showing = open.clone();
+                let view = ui.mount(
+                    virtual_list(
+                        offset.clone(),
+                        20.,
+                        0,
+                        || 1000,
+                        |i| if i <= 1 { 0 } else { i },
+                        move |index, _, cx| {
+                            let i = index.with_untracked(|i| *i);
+                            built.row(i, 20., cx);
+                            if i != focused_row {
+                                return div().w_full().h(20.);
+                            }
+                            let control = button().id("anchor").size(100., 20.).child(text("Open"));
+                            if with_popover {
+                                popover("Details", showing.clone(), control)
+                                    .id("popup")
+                                    .size(100., 40.)
+                            } else {
+                                control
+                            }
+                        },
+                    )
+                    .keyboard_navigation(!with_popover)
+                    .w(400.)
+                    .h(100.),
+                );
+                ui.prepare_frame();
+                moves(&ui, &offset);
+                spare(&ui);
+                let anchor = view.find("anchor").expect("anchor mounted");
+                ui.input.focus(&ui.scene, Some(anchor));
+                if with_popover {
+                    open.set(true);
+                    ui.prepare_frame();
+                    assert!(view.find("popup").is_some());
+                } else {
+                    assert_eq!(ui.input.focused(), Some(anchor));
+                }
+                // Scroll both duplicate rows out of view while staying well inside the keep ring.
+                scroll_to(&ui, &offset, 200.);
+                if with_popover {
+                    assert!(
+                        view.find("popup").is_none(),
+                        "fixed list kept popup on duplicate row {focused_row}"
+                    );
+                }
+                assert!(
+                    view.find("anchor").is_none(),
+                    "fixed list kept offscreen duplicate row {focused_row} (popover={with_popover})"
+                );
+                assert_ne!(
+                    ui.input.focused(),
+                    Some(anchor),
+                    "fixed list kept focus on offscreen duplicate row {focused_row}"
+                );
+            }
+
+            // Variable virtual_list.
+            {
+                let mut ui = hosted();
+                let offset = ui.signal(0.);
+                let heights = VariableHeights::new(&ui.runtime, 1000, 20.);
+                let open = ui.signal(false);
+                let rows = Rows::default();
+                let built = rows.clone();
+                let showing = open.clone();
+                let view = ui.mount(
+                    variable_virtual_list(
+                        offset.clone(),
+                        heights,
+                        0,
+                        |i| if i <= 1 { 0 } else { i },
+                        move |index, _, cx| {
+                            let i = index.with_untracked(|i| *i);
+                            built.row(i, 20., cx);
+                            if i != focused_row {
+                                return div().w_full().h(20.);
+                            }
+                            let control = button().id("anchor").size(100., 20.).child(text("Open"));
+                            if with_popover {
+                                popover("Details", showing.clone(), control)
+                                    .id("popup")
+                                    .size(100., 40.)
+                            } else {
+                                control
+                            }
+                        },
+                    )
+                    .keyboard_navigation(!with_popover)
+                    .w(400.)
+                    .h(100.),
+                );
+                ui.prepare_frame();
+                moves(&ui, &offset);
+                spare(&ui);
+                let anchor = view.find("anchor").expect("anchor mounted");
+                ui.input.focus(&ui.scene, Some(anchor));
+                if with_popover {
+                    open.set(true);
+                    ui.prepare_frame();
+                    assert!(view.find("popup").is_some());
+                } else {
+                    assert_eq!(ui.input.focused(), Some(anchor));
+                }
+                scroll_to(&ui, &offset, 200.);
+                if with_popover {
+                    assert!(
+                        view.find("popup").is_none(),
+                        "variable list kept popup on duplicate row {focused_row}"
+                    );
+                }
+                assert!(
+                    view.find("anchor").is_none(),
+                    "variable list kept offscreen duplicate row {focused_row} (popover={with_popover})"
+                );
+                assert_ne!(
+                    ui.input.focused(),
+                    Some(anchor),
+                    "variable list kept focus on offscreen duplicate row {focused_row}"
+                );
+            }
+        }
+    }
+}
