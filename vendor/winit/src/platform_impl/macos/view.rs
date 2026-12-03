@@ -3,6 +3,8 @@ use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, VecDeque};
 use std::ptr;
 
+use core_foundation::base::{CFRelease, TCFType};
+use core_foundation::string::{CFString, CFStringRef};
 use objc2::rc::{Retained, WeakId};
 use objc2::runtime::{AnyObject, Sel};
 use objc2::{declare_class, msg_send_id, mutability, sel, ClassType, DeclaredClass};
@@ -22,6 +24,7 @@ use super::event::{
     code_to_key, code_to_location, create_key_event, event_mods, lalt_pressed, ralt_pressed,
     scancode_to_physicalkey, KeyEventExtra,
 };
+use super::ffi;
 use super::window::WinitWindow;
 use super::DEVICE_ID;
 use crate::dpi::{LogicalPosition, LogicalSize};
@@ -454,9 +457,22 @@ declare_class!(
 
             let is_control = string.chars().next().is_some_and(|c| c.is_control());
 
-            // Commit only if we have marked text.
-            if unsafe { self.hasMarkedText() } && self.is_ime_enabled() && !is_control {
-                self.queue_event(WindowEvent::Ime(Ime::Preedit(String::new(), None)));
+            // zgx patch: an input method that commits with no marked text
+            // committed too. macOS's Chinese input methods send the
+            // punctuation their mode maps (，。、) straight through
+            // `insertText:` without a composition; dropping it here let the
+            // key event that follows put the US layout's `,` in its place.
+            // An input method is what Carbon says it is: a keyboard
+            // layout's own characters come with the key event, an input
+            // method's come from here.
+            let marked = unsafe { self.hasMarkedText() };
+            if (marked || self.input_method_is_active()) && self.ivars().ime_allowed.get() && !is_control {
+                if marked {
+                    self.queue_event(WindowEvent::Ime(Ime::Preedit(String::new(), None)));
+                }
+                // The commit is this press's; the key event after it must not
+                // send a character of its own.
+                *self.ivars().input_source.borrow_mut() = self.current_input_source();
                 self.queue_event(WindowEvent::Ime(Ime::Commit(string)));
                 self.ivars().ime_state.set(ImeState::Committed);
             }
@@ -1021,6 +1037,36 @@ impl WinitView {
             .selectedKeyboardInputSource()
             .map(|input_source| input_source.to_string())
             .unwrap_or_default()
+    }
+
+    /// zgx patch: whether an input method is the input source, rather than
+    /// a keyboard layout. Carbon says which it is
+    /// (`TISPropertyInputSourceType`), so this asks it: a keyboard layout's
+    /// characters come with the key event, an input method's come from
+    /// `insertText:`.
+    fn input_method_is_active(&self) -> bool {
+        unsafe {
+            let source = ffi::TISCopyCurrentKeyboardInputSource();
+            if source.is_null() {
+                return false;
+            }
+            let property = CFString::new("TISPropertyInputSourceType");
+            let kind = ffi::TISGetInputSourceProperty(
+                source,
+                property.as_concrete_TypeRef() as CFStringRef,
+            );
+            CFRelease(source as *mut std::ffi::c_void);
+            if kind.is_null() {
+                return false;
+            }
+            // A keyboard layout (`TISTypeKeyboardLayout`: ABC, U.S., Dvorak…)
+            // types its own characters; every other kind is an input method's
+            // (`TISTypeKeyboardInputMode`: Pinyin, Wubi, a third-party IME;
+            // `TISTypeKeyboardInputMethodModeEnabled`; the character palette).
+            // The property is borrowed: the input source owns it.
+            let kind = CFString::wrap_under_get_rule(kind as CFStringRef);
+            kind.to_string() != "TISTypeKeyboardLayout"
+        }
     }
 
     pub(super) fn cursor_icon(&self) -> Retained<NSCursor> {

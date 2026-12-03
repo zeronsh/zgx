@@ -444,3 +444,17 @@ on a menu at rest stayed in zgx's queue until something else woke the loop.
 `platform::wayland::wake_for_own_queue` gives the loop a check, asked after a
 read when winit has heard nothing else, whose `true` runs a turn. No check, no
 cost. `scripts/wayland_popups_smoke.py` clicks a menu at rest.
+
+
+## macOS: an input method's punctuation arrives as the input method wrote it
+
+macOS's Chinese input methods send their punctuation (，。、) straight through
+`insertText:`, with no composition to show. winit committed only what came
+with marked text, so that text was dropped, and the key event after it put the
+US layout's `,` in its place: a Chinese comma became an English one. Carbon
+says what kind of input source is in use (`TISPropertyInputSourceType`), and
+a keyboard layout (`TISTypeKeyboardLayout`) is the one whose own characters
+come with the key event: every other kind — an input mode, Pinyin's and a
+third-party IME's alike — is an input method's, and its commit is reported
+now while the key event after it is not (`insert_text` in
+`platform_impl/macos/view.rs`).

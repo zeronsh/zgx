@@ -196,6 +196,12 @@ extern "C" {
 
     pub fn TISCopyCurrentKeyboardLayoutInputSource() -> TISInputSourceRef;
 
+    /// The input source in use, an input method (a Chinese, Japanese or
+    /// Korean one) as well as a keyboard layout. Carbon's `TISCopyCurrent-
+    /// KeyboardLayoutInputSource` answers with the layout behind it, which
+    /// is a keyboard layout whatever the input method is.
+    pub fn TISCopyCurrentKeyboardInputSource() -> TISInputSourceRef;
+
     pub fn LMGetKbdType() -> u8;
 
     #[allow(non_snake_case)]
