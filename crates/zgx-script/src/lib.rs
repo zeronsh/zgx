@@ -9,8 +9,8 @@
 //! run without calling the script.
 //!
 //! State is Rust-owned and keyed, so a hot reload keeps it. Each script gets
-//! its own VM, within the memory limit and time budget per call its host
-//! sets, so one failing or stopped leaves the others running.
+//! its own VM, with optional memory and time limits its host may set, so one
+//! failing or stopped leaves the others running.
 //!
 //! ```lua
 //! local count = ui.state("count", 0)
@@ -220,18 +220,19 @@ use zgx::{
     reactive::{Runtime, Signal},
 };
 
-/// What a script may use, as its host sets it: none of them unless set.
+/// What a script may use, as its host sets it: unbounded unless explicitly set.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Limits {
     /// Its VM's heap, in bytes: past it an allocation fails as a script
     /// error. What its states hold (values Rust keeps, outside the VM) is
-    /// counted in only with `count_state`.
+    /// counted in only with `count_state`. Unbounded (`None`) by default.
     pub memory: Option<usize>,
-    /// How long evaluating the script as it loads may take.
+    /// How long evaluating the script as it loads may take. Unbounded
+    /// (`None`) by default.
     pub load: Option<Duration>,
     /// How long one handler or computed call may take. Budgets count the CPU
     /// time from a reading up to 1 ms old, so a script may be stopped up to
-    /// 1 ms short of one, never past it.
+    /// 1 ms short of one, never past it. Unbounded (`None`) by default.
     pub call: Option<Duration>,
     /// How many sounds it plays at once (`audio.play`, `audio.music`, a
     /// control's sound), streams among them: past them a play is a voice
@@ -243,27 +244,12 @@ pub struct Limits {
     pub count_state: bool,
 }
 impl Limits {
-    /// The time budgets `zgx run` and `zgx test` give an app's own script: 500
-    /// ms to load and 50 ms a call, ten times that in a debug build, where the
-    /// same script runs several times slower (a budget is to stop a runaway
-    /// script, which half a second still does). No memory limit.
+    /// Default limits for apps (`zgx run`, `zgx test`, `zgx audit`):
+    /// unbounded memory and no scene-aborting time budgets. Hosts that want
+    /// hard bounds set explicit [`Limits`] fields.
     #[doc(hidden)]
     pub fn app_budgets() -> Self {
-        let scale = if cfg!(debug_assertions) { 10 } else { 1 };
-        Self {
-            load: Some(Duration::from_millis(500 * scale)),
-            call: Some(Duration::from_millis(50 * scale)),
-            ..Self::default()
-        }
-    }
-    /// A budget that never runs out, for a script with none: a deadline is
-    /// kept all the same, so a call costs what it does with one.
-    pub(crate) const NO_BUDGET: Duration = Duration::from_secs(u32::MAX as u64);
-    pub(crate) fn load_budget(&self) -> Duration {
-        self.load.unwrap_or(Self::NO_BUDGET)
-    }
-    pub(crate) fn call_budget(&self) -> Duration {
-        self.call.unwrap_or(Self::NO_BUDGET)
+        Self::default()
     }
 }
 
@@ -453,8 +439,9 @@ impl Deadline {
     }
     /// When its wall time passes its budget: it is exceeded from then on,
     /// once its CPU time has too (the watchdog sets the interrupt then).
-    pub(crate) fn due(&self) -> Instant {
-        self.wall + self.budget
+    /// `None` if adding the budget overflows `Instant`.
+    pub(crate) fn due(&self) -> Option<Instant> {
+        self.wall.checked_add(self.budget)
     }
     /// The CPU time it has used.
     pub(crate) fn cpu_used(&self) -> Duration {
@@ -493,7 +480,7 @@ const CPU_GRAIN: Duration = Duration::from_micros(15_625);
 /// budget, and a runaway one stops up to a grain late.
 #[inline]
 fn past_budget(wall: Duration, cpu: Duration, budget: Duration, grain: Duration) -> bool {
-    wall > budget && cpu > budget + grain
+    wall > budget && cpu > budget.saturating_add(grain)
 }
 /// How the last call stopped for its time on this thread was stopped: how
 /// late the watchdog woke, how long the interrupt took after, and the CPU
@@ -637,14 +624,18 @@ fn on_virtual_clock(lua: &Lua) -> mlua::Result<()> {
 
 pub(crate) struct Vm {
     name: String,
-    /// The time budget and memory watch (see `interrupt`).
-    interrupt: interrupt::Installed,
+    /// The time budget and memory watch (see `interrupt`): `None` when the VM
+    /// has no memory limit, no large-heap goal and no load/call budget, so
+    /// calls run without watchdog or interrupt overhead.
+    interrupt: Option<interrupt::Installed>,
     /// Keeps the state alive: script values only hold weak references to it.
     pub(crate) lua: Lua,
     /// Where relative image and SVG paths resolve from.
     pub(crate) base: Option<PathBuf>,
-    deadline: Rc<Cell<Option<Deadline>>>,
-    pub(crate) budget: Duration,
+    /// Active call deadline, allocated only when a load or call time budget is
+    /// configured.
+    deadline: Option<Rc<Cell<Option<Deadline>>>>,
+    pub(crate) budget: Option<Duration>,
     pub(crate) runtime: Runtime,
     errors: Signal<Option<String>>,
     /// The script's mounted `layout_id` nodes: ids are scoped per script.
@@ -700,50 +691,88 @@ impl Vm {
             )),
         }
     }
-    /// Runs `f` with its own budget. A nested call (a component built
-    /// while a handler runs) stops the outer call's clock meanwhile.
+    /// Runs `f` with its own time budget, if one is set. A nested call (a
+    /// component built while a budgeted handler runs) stops the outer call's
+    /// clock meanwhile. When no budget or watch is configured, calls run
+    /// directly without reading clocks or waking the watchdog.
+    #[inline]
     pub(crate) fn guard<R>(
         &self,
-        budget: Duration,
+        budget: Option<Duration>,
         f: impl FnOnce() -> mlua::Result<R>,
     ) -> mlua::Result<R> {
         let _span = zgx::profile::span(zgx::profile::Phase::Script);
         self.warnings.calls.set(self.warnings.calls.get() + 1);
-        // Outermost, nothing shifts by this start: a recent reading will do.
-        let outer = self.deadline.get();
-        let started = match outer {
-            None => Deadline::start_recent(budget),
-            Some(_) => Deadline::start(budget),
-        };
-        self.deadline.set(Some(started));
-        // The watchdog hears of outermost calls alone: nested calls (and
-        // work off the clock) only move the budget's end later, and an
-        // interrupt set early just checks it sooner.
-        if outer.is_none() {
-            self.interrupt.publish(Some(started.due()));
+        if budget.is_none() && self.interrupt.is_none() && self.deadline.is_none() {
+            return f();
         }
+        let _end = self.enter_guard(budget);
+        f()
+    }
+    /// Non-generic setup for [`guard`] when a time budget, outer deadline, or
+    /// memory watch (`large_heap_goal`) is active on this VM.
+    fn enter_guard(&self, budget: Option<Duration>) -> CallEnd<'_> {
+        let outer = self.deadline.as_ref().and_then(|d| d.get());
+        let kind = match (outer, budget) {
+            (None, None) => CallEndKind::Unbudgeted,
+            (None, Some(budget)) => {
+                // Outermost, nothing shifts by this start: a recent reading will do.
+                let started = Deadline::start_recent(budget);
+                if let Some(slot) = &self.deadline {
+                    slot.set(Some(started));
+                }
+                // The watchdog hears of outermost calls alone: nested calls (and
+                // work off the clock) only move the budget's end later, and an
+                // interrupt set early just checks it sooner.
+                if let Some(due) = started.due()
+                    && let Some(interrupt) = &self.interrupt
+                {
+                    interrupt.publish(Some(due));
+                }
+                CallEndKind::Published
+            }
+            (Some(outer), Some(budget)) => {
+                let started = Deadline::start(budget);
+                if let Some(slot) = &self.deadline {
+                    slot.set(Some(started));
+                }
+                CallEndKind::Nested(outer, started)
+            }
+            (Some(outer), None) => {
+                // Unbudgeted call nested inside a budgeted one (for example a
+                // `call: None` callback invoked during a budgeted `load`):
+                // pause the outer call's clock meanwhile.
+                let started = Deadline::start(Duration::ZERO);
+                if let Some(slot) = &self.deadline {
+                    slot.set(None);
+                }
+                CallEndKind::Nested(outer, started)
+            }
+        };
         // Ended as the call returns or a host function's panic unwinds out
         // of it (caught by the app's turn or an effect): no call is left
         // running, with its budget passing for good.
-        let _end = CallEnd {
-            vm: self,
-            nested: outer.map(|outer| (outer, started)),
-        };
-        f()
+        CallEnd { vm: self, kind }
     }
     /// Runs Rust work a script asked for (a state write and the interface
     /// it rebuilds) off the script's clock: the budget stops runaway
-    /// scripts, not the updates they cause.
+    /// scripts, not the updates they cause. With no active budget, runs `f`
+    /// directly without reading any clocks.
     pub(crate) fn off_clock<R>(&self, f: impl FnOnce() -> R) -> R {
-        // A budget not yet started has nothing to take off.
-        #[cfg(target_arch = "wasm32")]
-        if self.deadline.get().is_some_and(|d| d.lazy()) {
+        let Some(slot) = &self.deadline else {
             return f();
+        };
+        match slot.get() {
+            None => return f(),
+            // A budget not yet started has nothing to take off.
+            #[cfg(target_arch = "wasm32")]
+            Some(d) if d.lazy() => return f(),
+            Some(_) => {}
         }
         let started = Deadline::start(Duration::ZERO);
         let result = f();
-        if let Some(d) = self.deadline.get() {
-            self.deadline.set(Some(d.shifted(&started)));
+        if let Some(d) = slot.get() {
+            slot.set(Some(d.shifted(&started)));
         }
         result
     }
@@ -752,7 +781,7 @@ impl Vm {
     /// then nothing is taken off, and the thread's CPU time (read twice,
     /// which costs more than the write) is not read.
     pub(crate) fn write_off_clock<R>(&self, write: impl FnOnce() -> R) -> R {
-        if self.runtime.deferring() {
+        if self.deadline.is_none() || self.runtime.deferring() {
             return write();
         }
         self.off_clock(write)
@@ -932,20 +961,45 @@ fn report(errors: &Signal<Option<String>>, message: String) {
     });
 }
 
+/// How [`CallEnd`] finishes a guarded call.
+enum CallEndKind {
+    /// An unbudgeted outermost call on a VM with a memory watch (`large_heap_goal`).
+    Unbudgeted,
+    /// An outermost call that started a deadline (and published it if finite).
+    Published,
+    /// A call nested inside an outer budgeted call: restore `outer` shifted by
+    /// the time `started` ran.
+    Nested(Deadline, Deadline),
+}
 /// A call's end (`Vm::guard`): the outer call's clock runs again, shifted
-/// by the time this one took; with none, the watchdog hears the call ended.
+/// by the time this one took; with none, the watchdog hears the call ended,
+/// or a large-heap goal tightens if the heap crossed its threshold.
 struct CallEnd<'a> {
     vm: &'a Vm,
-    nested: Option<(Deadline, Deadline)>,
+    kind: CallEndKind,
 }
 impl Drop for CallEnd<'_> {
     #[inline]
     fn drop(&mut self) {
-        self.vm
-            .deadline
-            .set(self.nested.map(|(outer, started)| outer.shifted(&started)));
-        if self.nested.is_none() {
-            self.vm.interrupt.publish(None);
+        match self.kind {
+            CallEndKind::Unbudgeted => {
+                if let Some(interrupt) = &self.vm.interrupt {
+                    interrupt.finish_unbudgeted_call();
+                }
+            }
+            CallEndKind::Published => {
+                if let Some(slot) = &self.vm.deadline {
+                    slot.set(None);
+                }
+                if let Some(interrupt) = &self.vm.interrupt {
+                    interrupt.publish(None);
+                }
+            }
+            CallEndKind::Nested(outer, started) => {
+                if let Some(slot) = &self.vm.deadline {
+                    slot.set(Some(outer.shifted(&started)));
+                }
+            }
         }
     }
 }
@@ -4944,7 +4998,7 @@ impl ScriptHost {
         tracker.begin_kept(self.app_key(), &last, ran);
         let (app, files) = (self.app(), self.files());
         let loaded = app.code(&files).and_then(|code| {
-            let load = self.0.limits.load_budget();
+            let load = self.0.limits.load;
             let (root, contributions, added) =
                 self.evaluate(&vm, &app, files.clone(), &code, load)?;
             let empty = (node::Slots::new(), lower::Hooks::default());
@@ -5125,18 +5179,19 @@ impl ScriptHost {
         // not, and the VM frees all it holds when the last one goes.
         mlua::pool_pages(zgx::idle::heap_returns_whole_runs());
         let lua = Lua::new().clone();
-        // No limit: 0, as Luau and the meter read it.
+        // No limit: 0, as Luau and the meter read it. A fresh Luau state
+        // already starts with limit 0 and `unlikely_memory_error = true`.
         let memory = limits.memory.unwrap_or(0);
-        lua.set_memory_limit(memory).map_err(fail)?;
-        lua.set_app_data(MemoryLimit(memory));
-        let deadline: Rc<Cell<Option<Deadline>>> = Rc::default();
-        let interrupt = interrupt::install(
-            &lua,
-            deadline.clone(),
-            memory,
-            self.0.large_heap_goal.map(std::ffi::c_int::from),
-        );
-        let watch = interrupt.watch();
+        if memory > 0 {
+            lua.set_memory_limit(memory).map_err(fail)?;
+            lua.set_app_data(MemoryLimit(memory));
+        }
+        let large_goal = self.0.large_heap_goal.map(std::ffi::c_int::from);
+        let has_budget = limits.load.is_some() || limits.call.is_some();
+        let deadline = has_budget.then(Rc::default);
+        let interrupt = (memory > 0 || large_goal.is_some() || has_budget)
+            .then(|| interrupt::install(&lua, deadline.clone(), memory, large_goal));
+        let watch = interrupt.as_ref().map(interrupt::Installed::watch);
         #[cfg(test)]
         tests::count_closing(&lua);
         let vm = Rc::new(Vm {
@@ -5145,7 +5200,7 @@ impl ScriptHost {
             interrupt,
             base: script.dir(),
             deadline,
-            budget: limits.call_budget(),
+            budget: limits.call,
             runtime: self.0.runtime.clone(),
             errors: self.0.error.clone(),
             layout_ids: Default::default(),
@@ -5190,8 +5245,9 @@ impl ScriptHost {
                 Entry::Named { .. } => script.key().into(),
                 _ => name.as_str().into(),
             },
-            meter: (memory > 0 && limits.count_state)
-                .then(|| meter::Meter::new(&lua, memory, watch)),
+            meter: watch
+                .filter(|_| memory > 0 && limits.count_state)
+                .map(|watch| meter::Meter::new(&lua, memory, watch)),
             assets: self.0.assets.clone(),
         });
         // A script beside the root always loads again in full: nothing of it
@@ -5336,7 +5392,7 @@ impl ScriptHost {
             on_virtual_clock(&lua).map_err(fail)?;
         }
         lua.sandbox(true).map_err(fail)?;
-        let load = limits.load_budget();
+        let load = limits.load;
         let (root, contributions, hooks) = self.evaluate(&vm, script, files, &code, load)?;
         Ok((vm, root, contributions, hooks))
     }
@@ -5350,7 +5406,7 @@ impl ScriptHost {
         script: &Entry,
         files: Files,
         code: &[u8],
-        load: Duration,
+        load: Option<Duration>,
     ) -> Result<
         (
             Option<Rc<node::Node>>,
@@ -5509,7 +5565,9 @@ fn collect_garbage(inner: &Inner) {
         collect_fully(&vm.lua);
         value::sweep_idle(&vm.lua);
         collect_fully(&vm.lua);
-        vm.interrupt.heap_settled(vm.lua.used_memory());
+        if let Some(interrupt) = &vm.interrupt {
+            interrupt.heap_settled(vm.lua.used_memory());
+        }
     }
     // Sounds only the scripts' collected garbage held.
     #[cfg(feature = "audio")]
@@ -5648,7 +5706,10 @@ mod tests {
         let tight = |host: &ScriptHost| {
             host.reload().expect("loads");
             let current = host.0.current.borrow().clone().expect("loaded");
-            current._vms[0].interrupt.goal_is_tight()
+            current._vms[0]
+                .interrupt
+                .as_ref()
+                .is_some_and(interrupt::Installed::goal_is_tight)
         };
         let asked = ScriptHost::inline(&runtime, "large", script).large_heap_goal(150);
         assert!(tight(&asked), "tightened past the line");
@@ -5806,11 +5867,11 @@ mod tests {
         let deadline: Rc<Cell<Option<Deadline>>> = Rc::default();
         let vm = Vm {
             name: "panics".into(),
-            interrupt: interrupt::install(&lua, deadline.clone(), 0, None),
+            interrupt: Some(interrupt::install(&lua, Some(deadline.clone()), 0, None)),
             lua,
             base: None,
-            deadline,
-            budget: Duration::from_millis(50),
+            deadline: Some(deadline),
+            budget: Some(Duration::from_millis(50)),
             runtime: runtime.clone(),
             errors: runtime.signal(None),
             layout_ids: Default::default(),
@@ -5829,9 +5890,279 @@ mod tests {
         for run in [&call as &dyn Fn() -> mlua::Result<()>, &nested] {
             let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(run));
             assert!(caught.is_err(), "the panic reaches the caller");
-            assert!(vm.deadline.get().is_none(), "no call left running");
-            assert_eq!(vm.interrupt.state(), (false, false));
+            assert!(
+                vm.deadline.as_ref().unwrap().get().is_none(),
+                "no call left running"
+            );
+            assert_eq!(vm.interrupt.as_ref().unwrap().state(), (false, false));
         }
+    }
+
+    /// Default and app limits are unbounded: a VM with no memory cap, no
+    /// large-heap goal and no time budgets installs no interrupt watch,
+    /// allocates no deadline, and never reads the thread CPU clock on calls or
+    /// unbatched state writes.
+    #[test]
+    fn unbounded_defaults_skip_interrupt_watchdog_and_cpu_clock() {
+        assert_eq!(Limits::app_budgets(), Limits::default());
+        assert_eq!(
+            Limits::default(),
+            Limits {
+                memory: None,
+                load: None,
+                call: None,
+                voices: None,
+                count_state: false,
+            }
+        );
+
+        #[cfg(any(unix, windows))]
+        struct Restore(Option<(Option<Instant>, Duration)>);
+        #[cfg(any(unix, windows))]
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                CPU_READING.set(self.0);
+            }
+        }
+        #[cfg(any(unix, windows))]
+        let _restore = Restore(CPU_READING.replace(None));
+
+        for limits in [Limits::default(), Limits::app_budgets()] {
+            #[cfg(any(unix, windows))]
+            CPU_READING.set(None);
+            let h = testing::TestApp::new(move |runtime| {
+                ScriptHost::inline(
+                    runtime,
+                    "unbounded",
+                    r#"
+                    local count = ui.state("count", 0)
+                    ui.command { id = "bump", run = function()
+                        for i = 1, 10 do count:set(i) end
+                    end }
+                    return ui.text { "{count}", id = "label" }
+                    "#,
+                )
+                .limits(limits)
+            });
+            let current = h.host.0.current.borrow().clone().expect("loaded");
+            let vm = &current._vms[0];
+            assert!(vm.interrupt.is_none(), "no interrupt watch installed");
+            assert!(vm.deadline.is_none(), "no deadline slot allocated");
+            assert!(vm.budget.is_none(), "no call budget");
+            assert!(
+                vm.lua.app_data_ref::<MemoryLimit>().is_none(),
+                "no MemoryLimit app data retained"
+            );
+            assert!(
+                vm.lua.app_data_ref::<node::Env>().unwrap().meter.is_none(),
+                "no state meter retained"
+            );
+            assert!(h.host.run_command("bump"));
+            h.settle();
+            // Exercise `off_clock` / `write_off_clock` directly too.
+            let ran = vm.off_clock(|| 42);
+            assert_eq!(ran, 42);
+            let wrote = vm.write_off_clock(|| 7);
+            assert_eq!(wrote, 7);
+            #[cfg(any(unix, windows))]
+            assert!(
+                CPU_READING.get().is_none(),
+                "unbounded load, call and state writes must not touch the CPU clock"
+            );
+            assert_eq!(h.host.error().get(), None);
+        }
+    }
+
+    /// Memory limits or a large-heap goal without time budgets install the
+    /// memory watch without attaching a watchdog thread or reading CPU clocks.
+    #[test]
+    fn memory_limit_or_large_heap_goal_without_time_budget_uses_no_watchdog() {
+        #[cfg(any(unix, windows))]
+        struct Restore(Option<(Option<Instant>, Duration)>);
+        #[cfg(any(unix, windows))]
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                CPU_READING.set(self.0);
+            }
+        }
+        #[cfg(any(unix, windows))]
+        let _restore = Restore(CPU_READING.replace(None));
+
+        let runtime = Runtime::new();
+        let script = r#"
+            local n = ui.state("n", 0)
+            ui.command { id = "bump", run = function() n:set(n:peek() + 1) end }
+            return ui.text { "{n}" }
+        "#;
+        let mem_only = ScriptHost::inline(&runtime, "mem", script).limits(Limits {
+            memory: Some(64 << 20),
+            ..Limits::default()
+        });
+        mem_only.reload().expect("loads");
+        let current = mem_only.0.current.borrow().clone().expect("loaded");
+        let vm = &current._vms[0];
+        let installed = vm
+            .interrupt
+            .as_ref()
+            .expect("memory limit installs memory watch");
+        assert!(!installed.has_watchdog(), "no watchdog without time budget");
+        assert!(vm.deadline.is_none());
+        assert!(mem_only.run_command("bump"));
+        #[cfg(any(unix, windows))]
+        assert!(
+            CPU_READING.get().is_none(),
+            "memory-only VM must not read the CPU clock"
+        );
+
+        let large = ScriptHost::inline(
+            &runtime,
+            "large",
+            "big = {} for i = 1, 1500000 do big[i] = tostring(i) end return ui.column {}",
+        )
+        .large_heap_goal(150);
+        large.reload().expect("loads");
+        let current = large.0.current.borrow().clone().expect("loaded");
+        let vm = &current._vms[0];
+        let installed = vm
+            .interrupt
+            .as_ref()
+            .expect("large_heap_goal installs memory watch");
+        assert!(!installed.has_watchdog(), "no watchdog without time budget");
+        assert!(installed.goal_is_tight(), "tightened after unbudgeted load");
+        assert!(vm.deadline.is_none());
+        #[cfg(any(unix, windows))]
+        assert!(
+            CPU_READING.get().is_none(),
+            "large_heap_goal-only VM must not read the CPU clock"
+        );
+    }
+
+    /// An unbudgeted call nested inside a budgeted call pauses the outer
+    /// call's deadline while it runs and restores it (shifted) when done,
+    /// including on panic unwind.
+    #[test]
+    fn unbudgeted_call_nested_in_budgeted_call_pauses_and_restores_outer_clock() {
+        let runtime = Runtime::new();
+        let lua = Lua::new();
+        let deadline: Rc<Cell<Option<Deadline>>> = Rc::default();
+        let vm = Vm {
+            name: "nested".into(),
+            interrupt: Some(interrupt::install(&lua, Some(deadline.clone()), 0, None)),
+            lua,
+            base: None,
+            deadline: Some(deadline),
+            budget: None,
+            runtime: runtime.clone(),
+            errors: runtime.signal(None),
+            layout_ids: Default::default(),
+            locate: Rc::default(),
+            warnings: Rc::default(),
+            point: Default::default(),
+            gc_mark: Default::default(),
+        };
+        let slot = vm.deadline.as_ref().unwrap();
+        vm.guard(Some(Duration::from_secs(5)), || {
+            let before = slot.get().expect("outer deadline active");
+            vm.guard(None, || {
+                assert!(slot.get().is_none(), "outer deadline paused during inner");
+                std::thread::sleep(Duration::from_millis(5));
+                Ok(())
+            })?;
+            let after = slot.get().expect("outer deadline restored");
+            assert!(
+                after.wall >= before.wall,
+                "outer deadline shifted forward after unbudgeted inner call"
+            );
+            Ok(())
+        })
+        .unwrap();
+        assert!(slot.get().is_none());
+        assert_eq!(vm.interrupt.as_ref().unwrap().state(), (false, false));
+
+        // Unwinding from the unbudgeted inner call still cleans up the outer call.
+        let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = vm.guard(Some(Duration::from_secs(5)), || {
+                vm.guard(None, || -> mlua::Result<()> { panic!("inner panic") })
+            });
+        }));
+        assert!(caught.is_err());
+        assert!(slot.get().is_none());
+        assert_eq!(vm.interrupt.as_ref().unwrap().state(), (false, false));
+    }
+
+    /// Explicit huge budgets (`Duration::MAX`) do not overflow `Instant` or
+    /// panic during load, call, or budget comparison.
+    #[test]
+    fn huge_explicit_budget_does_not_overflow_or_panic() {
+        assert!(!past_budget(
+            Duration::from_secs(1),
+            Duration::from_secs(1),
+            Duration::MAX,
+            Duration::from_millis(16),
+        ));
+        let h = testing::TestApp::new(|runtime| {
+            ScriptHost::inline(
+                runtime,
+                "huge",
+                r#"
+                local n = ui.state("n", 0)
+                ui.command { id = "bump", run = function() n:set(n:peek() + 1) end }
+                return ui.text { "{n}", id = "label" }
+                "#,
+            )
+            .limits(Limits {
+                load: Some(Duration::MAX),
+                call: Some(Duration::MAX),
+                ..Limits::default()
+            })
+        });
+        assert!(h.host.run_command("bump"));
+        h.settle();
+        assert_eq!(h.host.error().get(), None);
+    }
+
+    /// With unbounded memory (`Limits::default()`), Luau's own GC still
+    /// collects temporary garbage during execution and `collect_garbage`
+    /// (run on idle) returns the heap to baseline without retaining meter or
+    /// watch state.
+    #[test]
+    fn unbounded_vm_runs_gc_and_reclaims_heap_when_idle() {
+        let h = testing::TestApp::new(|runtime| {
+            ScriptHost::inline(
+                runtime,
+                "gc",
+                r#"
+                local held = nil
+                ui.command { id = "alloc", run = function()
+                    local t = {}
+                    for i = 1, 20 do
+                        t[i] = string.rep("a", 1024 * 1024) .. i
+                    end
+                    held = t
+                end }
+                ui.command { id = "drop", run = function()
+                    held = nil
+                end }
+                return ui.div {}
+                "#,
+            )
+        });
+        h.host.collect_garbage();
+        let baseline = h.host.script_heap();
+        assert!(h.host.run_command("alloc"));
+        let peak = h.host.script_heap();
+        assert!(
+            peak >= baseline + (16 << 20),
+            "allocated ~20 MB: baseline={baseline}, peak={peak}"
+        );
+        assert!(h.host.run_command("drop"));
+        h.host.collect_garbage();
+        let idle = h.host.script_heap();
+        assert!(
+            idle < baseline + (2 << 20),
+            "idle GC reclaimed dropped heap: baseline={baseline}, peak={peak}, idle={idle}"
+        );
+        assert_eq!(h.host.error().get(), None);
     }
 }
 

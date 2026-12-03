@@ -144,17 +144,6 @@ pub fn run(
     Ok(report)
 }
 
-/// The time budgets of an app under test: a test's fixtures can be heavy and
-/// the machine busy (CPU time grows under load too), so a call gets seconds
-/// where an app gets milliseconds; a loop that never ends is still stopped.
-fn test_limits() -> crate::Limits {
-    crate::Limits {
-        load: Some(std::time::Duration::from_secs(30)),
-        call: Some(std::time::Duration::from_secs(5)),
-        ..crate::Limits::default()
-    }
-}
-
 /// Removes the storage directories of runs that were killed (`SIGKILL`, a
 /// crash, a power cut), which could not remove their own: those of a process
 /// that is gone, or older than a day where that can't be told.
@@ -403,7 +392,6 @@ fn load(
             let app = TestApp::try_with_desktop(|runtime| {
                 host.apply(ScriptHost::new(runtime, &path))
                     .storage(storage)
-                    .limits(test_limits())
             })
             .map_err(|error| mlua::Error::runtime(format!("mount: {error}")))?;
             launches.hosts.borrow_mut().push(app.host.clone());

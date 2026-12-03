@@ -163,6 +163,40 @@ return router.view {
     );
 }
 
+/// `zgx audit` runs apps with unbounded defaults (`Limits::default()`), so a
+/// slow handler or load (>50 ms) is never aborted mid-scene.
+#[test]
+fn slow_scenes_are_not_aborted_during_audit() {
+    let dir = tempfile_dir::Dir::new("zgx-audit-slow");
+    std::fs::write(
+        dir.path().join("app.luau"),
+        r#"local open = ui.state("open", false)
+local function spin(secs)
+	local start = os.clock()
+	while os.clock() - start < secs do end
+end
+spin(0.08)
+return ui.column {
+	p = 16,
+	ui.button { id = "go", "Run", on_click = function()
+		spin(0.08)
+		open:set(true)
+	end },
+	ui.show(open, ui.text { "Done" }),
+}
+"#,
+    )
+    .unwrap();
+    let audit = audit_app(dir.path()).unwrap();
+    assert!(audit.errors.is_empty(), "{}", audit.to_json());
+    assert!(audit.findings.is_empty(), "{}", audit.to_json());
+    assert!(
+        audit.states.iter().any(|s| s == "press:#go"),
+        "{:?}",
+        audit.states
+    );
+}
+
 /// A directory removed with the test.
 mod tempfile_dir {
     pub struct Dir(std::path::PathBuf);

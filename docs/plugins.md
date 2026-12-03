@@ -47,7 +47,7 @@ host.set_scripts(vec![
 
 `count_state` counts what the script's states hold in Rust against `memory` too (sounds and effects with them): the meter, which weighs each state write, so it's off unless set.
 
-`Limits::default()` has none of them: a script given no limits has no limit at all. `Limits::app_budgets()` is what `zgx run`, `zgx test` and `zgx audit` give the root script: 500 ms to load and 50 ms a call (ten times that in a debug build), no memory limit.
+`Limits::default()` has none of them: a script given no limits has no memory cap and no time budget, and pays no watchdog or clock overhead per call. `zgx run`, `zgx test` and `zgx audit` run the root script with `Limits::default()` (as does `Limits::app_budgets()`); hosts that want hard bounds opt in with explicit `Limits` fields.
 
 ## Rules are the app's
 
