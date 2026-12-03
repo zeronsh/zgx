@@ -4620,19 +4620,22 @@ fn request_device(
     {
         let lost = lost.clone();
         device.on_uncaptured_error(Arc::new(move |error: wgpu::Error| {
-            if lost.lock().map_or(true, |lost| lost.is_some()) {
-                return;
-            }
-            if cfg!(debug_assertions) && matches!(error, wgpu::Error::Validation { .. }) {
-                panic!("wgpu: {error}");
-            }
-            if matches!(error, wgpu::Error::OutOfMemory { .. }) {
-                record_acquire_oom(&error.to_string());
-            }
-            eprintln!("zgx: GPU error: {error}");
+            report_uncaptured_gpu_error(&lost, &error);
         }));
     }
     Ok((device, queue, lost))
+}
+fn report_uncaptured_gpu_error(lost: &LostCell, error: &wgpu::Error) {
+    if lost.lock().map_or(true, |lost| lost.is_some()) {
+        return;
+    }
+    if cfg!(debug_assertions) && matches!(error, wgpu::Error::Validation { .. }) {
+        panic!("wgpu: {error}");
+    }
+    if matches!(error, wgpu::Error::OutOfMemory { .. }) {
+        record_acquire_oom(&error.to_string());
+    }
+    eprintln!("zgx: GPU error: {error}");
 }
 /// Why a device was lost, once it is (set from any thread).
 type LostCell = Arc<std::sync::Mutex<Option<String>>>;
@@ -6105,7 +6108,7 @@ impl GpuRenderer {
                 }
             }
             if !own_surfaces {
-                match configure_surface(&device, s, &c) {
+                match configure_surface(context, &device, s, &c) {
                     Ok(()) => surface_configured = true,
                     Err(error) => configure_error = Some(error),
                 }
@@ -7100,7 +7103,10 @@ impl GpuRenderer {
     /// Whether the size changed.
     pub fn resize(&mut self, width: u32, height: u32) -> bool {
         let max_dim = self.device.limits().max_texture_dimension_2d.max(1);
-        let (width, height) = (width.clamp(1, max_dim), height.clamp(1, max_dim));
+        let offscreen = self.window.is_none() && self.surface.is_none() && self.config.is_none();
+        let Some((width, height)) = effective_resize_size(width, height, max_dim, offscreen) else {
+            return false;
+        };
         if (width, height) == (self.width, self.height) {
             return false;
         }
@@ -7174,7 +7180,7 @@ impl GpuRenderer {
             c.width = width;
             c.height = height;
             if let Some(s) = &self.surface {
-                match configure_surface(&self.device, s, c) {
+                match configure_surface(&self.context, &self.device, s, c) {
                     Ok(()) => {
                         self.surface_configured = true;
                         self.surface_fatal_error = None;
@@ -22264,15 +22270,48 @@ impl Drop for AcquireOomGuard {
     }
 }
 
+/// Native surface-backed targets clamp oversized requests to the device's
+/// maximum 2D texture dimension; exact-size offscreen targets reject oversized
+/// requests so callers never silently receive a smaller readback buffer.
+fn effective_resize_size(
+    width: u32,
+    height: u32,
+    max_dim: u32,
+    offscreen: bool,
+) -> Option<(u32, u32)> {
+    let max_dim = max_dim.max(1);
+    if offscreen && (width > max_dim || height > max_dim) {
+        return None;
+    }
+    Some((width.clamp(1, max_dim), height.clamp(1, max_dim)))
+}
+
+fn is_surface_configure_error(error: &wgpu::Error) -> bool {
+    let source: &(dyn std::error::Error + 'static) = match error {
+        wgpu::Error::OutOfMemory { source }
+        | wgpu::Error::Validation { source, .. }
+        | wgpu::Error::Internal { source, .. } => source.as_ref(),
+    };
+    source.to_string().starts_with("In Surface::configure")
+}
+
 /// Configure `surface` under error scopes so any validation, OOM, or internal
-/// error is returned to the caller instead of silently leaving the surface
-/// unconfigured (which would make a subsequent `get_current_texture` panic in
-/// wgpu when the surface has never been configured).
+/// error from `Surface::configure` is returned to the caller instead of
+/// silently leaving the surface unconfigured (which would make a subsequent
+/// `get_current_texture` panic in wgpu when the surface has never been
+/// configured). Pending device callbacks are drained beforehand and any
+/// unrelated error that still lands in a scope is routed to the normal device
+/// error handler.
 fn configure_surface(
+    context: &GpuContext,
     device: &wgpu::Device,
     surface: &wgpu::Surface<'_>,
     config: &wgpu::SurfaceConfiguration,
 ) -> Result<(), wgpu::Error> {
+    // `Surface::configure` waits for the device to go idle and fires pending
+    // mapping/submission callbacks; drain them first so callback errors stay
+    // outside the configuration scopes.
+    let _ = device.poll(wgpu::PollType::wait_indefinitely());
     let internal = device.push_error_scope(wgpu::ErrorFilter::Internal);
     let oom = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
     let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
@@ -22280,10 +22319,18 @@ fn configure_surface(
     let validation = pollster::block_on(validation.pop());
     let oom = pollster::block_on(oom.pop());
     let internal = pollster::block_on(internal.pop());
-    if let Some(error) = validation.or(oom).or(internal) {
-        return Err(error);
+    let mut configure_error = None;
+    for error in [validation, oom, internal].into_iter().flatten() {
+        if is_surface_configure_error(&error) {
+            configure_error.get_or_insert(error);
+        } else {
+            report_uncaptured_gpu_error(&context.inner.lost, &error);
+        }
     }
-    Ok(())
+    match configure_error {
+        Some(error) => Err(error),
+        None => Ok(()),
+    }
 }
 
 impl surface::SurfaceSource for GpuRenderer {
@@ -22395,7 +22442,7 @@ impl surface::SurfaceSource for GpuRenderer {
             self.surface_configured = false;
             return Ok(false);
         };
-        if let Err(error) = configure_surface(&self.device, surface, config) {
+        if let Err(error) = configure_surface(&self.context, &self.device, surface, config) {
             self.surface_configured = false;
             if let Some(reason) = self.context.lost() {
                 return Err(GpuError::device_lost(&reason));
@@ -25710,19 +25757,211 @@ mod geometry_budget_and_surface_tests {
     }
 
     #[test]
-    fn oversized_resize_clamps_to_device_texture_limit() {
+    fn oversized_offscreen_resize_is_rejected_while_native_surfaces_clamp() {
         let mut gpu = GpuRenderer::new(64, 64).expect("a renderer");
         let max_dim = gpu.device.limits().max_texture_dimension_2d;
         // Shrink to 0 clamps to 1 without validation errors.
         assert!(gpu.resize(0, 0));
         assert_eq!((gpu.width, gpu.height), (1, 1));
-        // Clamping checks that the target texture stays within device limits.
-        let clamped_w = max_dim.min(128);
-        assert!(gpu.resize(clamped_w, 64));
-        assert_eq!((gpu.width, gpu.height), (clamped_w, 64));
-        // Requesting above max_texture_dimension_2d clamps rather than failing.
-        assert!(gpu.resize(max_dim.saturating_add(100), 1));
-        assert_eq!((gpu.width, gpu.height), (max_dim, 1));
+        // Supported sizes resize normally.
+        let supported_w = max_dim.min(128);
+        assert!(gpu.resize(supported_w, 64));
+        assert_eq!((gpu.width, gpu.height), (supported_w, 64));
+        // Exact-size offscreen renderers reject above-limit resizes without
+        // mutating or shrinking the current target.
+        assert!(!gpu.resize(max_dim.saturating_add(100), 64));
+        assert_eq!((gpu.width, gpu.height), (supported_w, 64));
+        assert!(!gpu.resize(64, max_dim.saturating_add(1)));
+        assert_eq!((gpu.width, gpu.height), (supported_w, 64));
+        // Native surface-backed renderers still clamp safely to 1..=max_dim.
+        assert_eq!(
+            super::effective_resize_size(max_dim.saturating_add(100), 0, max_dim, false),
+            Some((max_dim, 1))
+        );
+    }
+
+    #[test]
+    fn configure_error_filter_distinguishes_surface_configure_from_device_errors() {
+        #[derive(Debug)]
+        struct FakeSource(&'static str);
+        impl std::fmt::Display for FakeSource {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str(self.0)
+            }
+        }
+        impl std::error::Error for FakeSource {}
+
+        let configure_oom = wgpu::Error::OutOfMemory {
+            source: Box::new(FakeSource("In Surface::configure")),
+        };
+        assert!(super::is_surface_configure_error(&configure_oom));
+        let callback_oom = wgpu::Error::OutOfMemory {
+            source: Box::new(FakeSource("In Device::create_buffer")),
+        };
+        assert!(!super::is_surface_configure_error(&callback_oom));
+
+        // Verify against a real wgpu device validation error.
+        let gpu = GpuRenderer::new(32, 32).expect("a renderer");
+        let scope = gpu.device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let _bad = gpu.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("invalid probe texture"),
+            size: wgpu::Extent3d {
+                width: 0,
+                height: 0,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        let device_error = pollster::block_on(scope.pop()).expect("expected validation error");
+        assert!(
+            !super::is_surface_configure_error(&device_error),
+            "unrelated device error must not be treated as Surface::configure: {device_error}"
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "requires an owned X11 display and GPU; run alone with --test-threads=1"]
+    fn linux_native_surface_recovers_from_rejected_initial_configuration() {
+        use std::sync::Arc;
+        use winit::{
+            application::ApplicationHandler,
+            dpi::PhysicalSize,
+            event::WindowEvent,
+            event_loop::{ActiveEventLoop, EventLoop},
+            platform::{run_on_demand::EventLoopExtRunOnDemand, x11::EventLoopBuilderExtX11},
+            window::{Window, WindowId},
+        };
+        use zgx::scene::{Color, Rect, Scene};
+
+        struct Probe {
+            result: Option<Result<(), String>>,
+        }
+
+        impl ApplicationHandler for Probe {
+            fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+                if self.result.is_some() {
+                    return;
+                }
+                self.result = Some((|| {
+                    let window = Arc::new(
+                        event_loop
+                            .create_window(
+                                Window::default_attributes()
+                                    .with_title("zgx surface recovery probe")
+                                    .with_inner_size(PhysicalSize::new(200, 120)),
+                            )
+                            .map_err(|e| format!("create window: {e}"))?,
+                    );
+                    let mut gpu =
+                        GpuRenderer::for_window_with_transparency(window.clone(), None, false)
+                            .map_err(|e| format!("create renderer: {e}"))?;
+
+                    // Replace the surface with a brand-new, never-configured
+                    // native surface and force an unsupported initial
+                    // configuration (`0x0` -> `ConfigureSurfaceError::ZeroArea`).
+                    let saved_config = gpu
+                        .config
+                        .clone()
+                        .ok_or_else(|| "window renderer missing surface config".to_string())?;
+                    gpu.surface = None;
+                    gpu.surface_configured = false;
+                    gpu.swap.forget();
+                    gpu.surface = Some(
+                        gpu.instance
+                            .create_surface(window.clone())
+                            .map_err(|e| format!("create fresh surface: {e}"))?,
+                    );
+                    let mut invalid_config = saved_config.clone();
+                    invalid_config.width = 0;
+                    invalid_config.height = 0;
+                    gpu.config = Some(invalid_config);
+
+                    // 1. Initial invalid configuration is captured by error
+                    //    scopes without triggering debug `on_uncaptured_error`
+                    //    panics, and leaves `surface_configured == false`.
+                    let configured = super::surface::SurfaceSource::configure(&mut gpu)
+                        .map_err(|e| format!("unexpected fatal error on zero-area config: {e}"))?;
+                    if configured || gpu.surface_configured {
+                        return Err("zero-area surface configuration unexpectedly succeeded".into());
+                    }
+
+                    // 2. Rendering and presenting while unconfigured guards
+                    //    acquisition (avoiding wgpu `handle_error_fatal`),
+                    //    skips cleanly with `Timeout`, and does not grow Linux
+                    //    swap damage.
+                    gpu.set_background(Color(24, 36, 48, 255));
+                    let scene = Scene::new(200., 120.);
+                    gpu.render(&scene, &[Rect::new(0., 0., 200., 120.)])
+                        .map_err(|e| format!("render while unconfigured: {e}"))?;
+                    if !gpu.swap.changed.is_empty() {
+                        return Err(format!(
+                            "unconfigured render appended Linux swap damage: {}",
+                            gpu.swap.changed.len()
+                        ));
+                    }
+                    let skipped = gpu
+                        .present_with_notify(|| {})
+                        .map_err(|e| format!("present while unconfigured: {e}"))?;
+                    if skipped != super::PresentationStatus::Timeout || gpu.surface_configured {
+                        return Err(format!(
+                            "expected guarded Timeout while unconfigured, got {skipped:?}"
+                        ));
+                    }
+
+                    // 3. Restoring a supported configuration recovers the real
+                    //    native surface and presents a frame cleanly.
+                    gpu.config = Some(saved_config);
+                    let mut presented = false;
+                    for _ in 0..4 {
+                        match gpu
+                            .present_with_notify(|| {})
+                            .map_err(|e| format!("present after recovery: {e}"))?
+                        {
+                            super::PresentationStatus::Presented => {
+                                presented = true;
+                                break;
+                            }
+                            super::PresentationStatus::Timeout => continue,
+                            other => {
+                                return Err(format!(
+                                    "unexpected status after restoring valid config: {other:?}"
+                                ));
+                            }
+                        }
+                    }
+                    if !presented || !gpu.surface_configured {
+                        return Err(format!(
+                            "surface did not present after recovery (presented={presented}, configured={})",
+                            gpu.surface_configured
+                        ));
+                    }
+                    Ok(())
+                })());
+                event_loop.exit();
+            }
+
+            fn window_event(&mut self, _: &ActiveEventLoop, _: WindowId, _: WindowEvent) {}
+        }
+
+        let mut event_loop = EventLoop::builder()
+            .with_any_thread(true)
+            .with_x11()
+            .build()
+            .expect("X11 event loop");
+        let mut probe = Probe { result: None };
+        event_loop
+            .run_app_on_demand(&mut probe)
+            .expect("run X11 probe");
+        probe
+            .result
+            .expect("resumed never ran")
+            .expect("native Linux surface recovery failed");
     }
 
     #[test]

@@ -508,6 +508,7 @@ jobs:
           cargo build -p zgx-desktop --example web_view_probe --example web_view_schemes --features webkitgtk --locked
           cargo build -p zgx-run --locked
           cargo test -p zgx-desktop --lib --no-run --locked
+          cargo test -p zgx-gpu --lib --no-run --locked
       # X11, Wayland, IME, clipboard, DPI, accessibility and input probes. Each
       # owns its display or compositor, so they run side by side, eight at
       # once on four cores (they mostly wait: 150 s at four, 80 at eight);
