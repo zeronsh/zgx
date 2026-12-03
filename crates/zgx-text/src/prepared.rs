@@ -103,12 +103,7 @@ impl Key {
                 {
                     range.end = run.range.end;
                 }
-                _ => spans.push((
-                    run.range.clone(),
-                    run.font.clone(),
-                    run.font_size,
-                    across,
-                )),
+                _ => spans.push((run.range.clone(), run.font.clone(), run.font_size, across)),
             }
         }
         Self {
