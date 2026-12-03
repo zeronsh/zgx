@@ -4494,6 +4494,191 @@ pub(crate) fn list_reveal(
     ui.retain(root, forget);
     reveal
 }
+/// Mounted virtual list rows keyed by `K`, with a lazily allocated overflow
+/// map for repeated occurrences of the same key (`occ >= 1`). Lists with
+/// unique keys pay zero extra heap allocations and zero bytes per row.
+pub(crate) struct RowEntries<K, V> {
+    main: HashMap<K, V, rustc_hash::FxBuildHasher>,
+    overflow: Option<Box<HashMap<(K, u32), V, rustc_hash::FxBuildHasher>>>,
+}
+impl<K, V> Default for RowEntries<K, V> {
+    fn default() -> Self {
+        Self {
+            main: HashMap::default(),
+            overflow: None,
+        }
+    }
+}
+impl<K, V> RowEntries<K, V> {
+    #[inline]
+    pub(crate) fn len(&self) -> usize {
+        self.main.len() + self.overflow.as_deref().map_or(0, HashMap::len)
+    }
+    pub(crate) fn iter(&self) -> impl Iterator<Item = (&K, &V)> {
+        self.main.iter().chain(
+            self.overflow
+                .as_deref()
+                .into_iter()
+                .flat_map(|extra| extra.iter().map(|((key, _), value)| (key, value))),
+        )
+    }
+    pub(crate) fn values(&self) -> impl Iterator<Item = &V> {
+        self.main.values().chain(
+            self.overflow
+                .as_deref()
+                .into_iter()
+                .flat_map(|extra| extra.values()),
+        )
+    }
+}
+impl<K: Eq + std::hash::Hash, V> RowEntries<K, V> {
+    #[inline]
+    pub(crate) fn get_primary(&self, key: &K) -> Option<&V> {
+        self.main.get(key)
+    }
+    #[inline]
+    pub(crate) fn get(&self, key: &K, occ: u32) -> Option<&V>
+    where
+        K: Clone,
+    {
+        if occ == 0 {
+            self.main.get(key)
+        } else {
+            self.overflow
+                .as_deref()
+                .and_then(|extra| extra.get(&(key.clone(), occ)))
+        }
+    }
+    #[inline]
+    pub(crate) fn get_mut(&mut self, key: &K, occ: u32) -> Option<&mut V>
+    where
+        K: Clone,
+    {
+        if occ == 0 {
+            self.main.get_mut(key)
+        } else {
+            self.overflow
+                .as_deref_mut()
+                .and_then(|extra| extra.get_mut(&(key.clone(), occ)))
+        }
+    }
+    #[inline]
+    pub(crate) fn contains(&self, key: &K, occ: u32) -> bool
+    where
+        K: Clone,
+    {
+        if occ == 0 {
+            self.main.contains_key(key)
+        } else {
+            self.overflow
+                .as_deref()
+                .is_some_and(|extra| extra.contains_key(&(key.clone(), occ)))
+        }
+    }
+    #[inline]
+    pub(crate) fn insert(&mut self, key: K, occ: u32, value: V) {
+        if occ == 0 {
+            self.main.insert(key, value);
+        } else {
+            self.overflow
+                .get_or_insert_default()
+                .insert((key, occ), value);
+        }
+    }
+    pub(crate) fn retain(&mut self, mut keep: impl FnMut(&K, &mut V) -> bool) {
+        self.main.retain(|key, value| keep(key, value));
+        if let Some(extra) = self.overflow.as_mut() {
+            extra.retain(|(key, _), value| keep(key, value));
+            if extra.is_empty() {
+                self.overflow = None;
+            }
+        }
+    }
+}
+/// Stamp kept rows in `entries` with `*run`, filling `occ` only when `keys`
+/// contains repeated keys. Returns how many rows in `keys` need to be built.
+/// On the happy path (unique keys), `occ` stays empty with zero heap
+/// allocations and every row lives directly in `entries.main`.
+pub(crate) fn stamp_rows<K, V, T>(
+    entries: &mut RowEntries<K, V>,
+    keys: &[T],
+    key_of: impl Fn(&T) -> &K,
+    run: &mut u64,
+    occ: &mut Vec<u32>,
+    run_of: impl Fn(&mut V) -> &mut u64,
+) -> usize
+where
+    K: Eq + std::hash::Hash + Clone,
+{
+    occ.clear();
+    *run += 1;
+    let current = *run;
+    let mut fresh = 0;
+    let mut duplicate = false;
+    for row in keys {
+        let key = key_of(row);
+        match entries.main.get_mut(key) {
+            Some(entry) => {
+                let stamped = run_of(entry);
+                if *stamped == current {
+                    duplicate = true;
+                } else {
+                    *stamped = current;
+                }
+            }
+            None => fresh += 1,
+        }
+    }
+    if !duplicate && fresh > 1 {
+        let mut new: std::collections::HashSet<&K, rustc_hash::FxBuildHasher> = Default::default();
+        for row in keys {
+            let key = key_of(row);
+            if !entries.main.contains_key(key) && !new.insert(key) {
+                duplicate = true;
+                break;
+            }
+        }
+    }
+    if !duplicate {
+        if occ.capacity() > 0 {
+            *occ = Vec::new();
+        }
+        return fresh;
+    }
+    stamp_duplicates(entries, keys, key_of, run, occ, run_of)
+}
+#[cold]
+#[inline(never)]
+fn stamp_duplicates<K, V, T>(
+    entries: &mut RowEntries<K, V>,
+    keys: &[T],
+    key_of: impl Fn(&T) -> &K,
+    run: &mut u64,
+    occ: &mut Vec<u32>,
+    run_of: impl Fn(&mut V) -> &mut u64,
+) -> usize
+where
+    K: Eq + std::hash::Hash + Clone,
+{
+    *run += 1;
+    let current = *run;
+    let mut fresh = 0;
+    occ.resize(keys.len(), 0);
+    let mut seen: HashMap<&K, u32, rustc_hash::FxBuildHasher> =
+        HashMap::with_capacity_and_hasher(keys.len(), Default::default());
+    for (i, row) in keys.iter().enumerate() {
+        let key = key_of(row);
+        let count = seen.entry(key).or_insert(0);
+        let at = *count;
+        *count += 1;
+        occ[i] = at;
+        match entries.get_mut(key, at) {
+            Some(entry) => *run_of(entry) = current,
+            None => fresh += 1,
+        }
+    }
+    fresh
+}
 /// `keys`, with what spare time adds (`crate::spare`).
 #[allow(clippy::too_many_arguments)]
 #[inline(never)]
@@ -4501,7 +4686,7 @@ fn merge_kept<K: Eq + std::hash::Hash + Clone>(
     kept: &mut crate::spare::Kept<K>,
     keys: &mut Vec<(K, usize)>,
     weak: &WeakUi,
-    entries: &HashMap<K, (NodeId, Signal<usize>, Placed), rustc_hash::FxBuildHasher>,
+    entries: &RowEntries<K, (NodeId, Signal<usize>, Placed)>,
     key: &mut dyn FnMut(usize) -> K,
     view: crate::spare::KeptView,
     row_height: f32,
@@ -4520,7 +4705,7 @@ fn merge_kept<K: Eq + std::hash::Hash + Clone>(
             key,
             &|y| Some(((y.max(0.) as f64 / row_height as f64) as usize).min(last)),
             &|_| true,
-            &|key| entries.get(key).map(|entry| entry.0),
+            &|key| entries.get_primary(key).map(|entry| entry.0),
         )
     });
 }
@@ -4554,19 +4739,20 @@ pub fn virtual_list_passes() -> u64 {
 /// holding `keys` alone (each a row already), each placed at its index and
 /// at `width`.
 #[inline(never)]
-fn placed_as<K: Eq + std::hash::Hash>(
+fn placed_as<K: Eq + std::hash::Hash + Clone>(
     scene: &crate::scene::Scene,
     viewport: NodeId,
     height: f32,
-    entries: &HashMap<K, (NodeId, Signal<usize>, Placed), rustc_hash::FxBuildHasher>,
+    entries: &RowEntries<K, (NodeId, Signal<usize>, Placed)>,
     keys: &[(K, usize)],
+    occ: &[u32],
     width: f32,
 ) -> bool {
     scene.given_size(viewport) == (Some(width), Some(height))
         && entries.len() == keys.len()
-        && keys.iter().all(|(key, index)| {
+        && keys.iter().enumerate().all(|(i, (key, index))| {
             entries
-                .get(key)
+                .get(key, occ.get(i).copied().unwrap_or(0))
                 .is_some_and(|(.., placed)| placed.at == Some((*index, width.to_bits())))
         })
 }
@@ -4574,19 +4760,25 @@ fn placed_as<K: Eq + std::hash::Hash>(
 /// index. A function of its own: in the pass's closure the loop shared
 /// registers with all the rest, and paid for it each row.
 #[inline(never)]
-fn index_rows<K: Eq + std::hash::Hash>(
-    entries: &HashMap<K, (NodeId, Signal<usize>, Placed), rustc_hash::FxBuildHasher>,
+fn index_rows<K: Eq + std::hash::Hash + Clone>(
+    entries: &RowEntries<K, (NodeId, Signal<usize>, Placed)>,
     keys: &[(K, usize)],
+    occ: &[u32],
 ) {
-    for (key, index) in keys {
-        entries[key].1.set(*index);
+    for (i, (key, index)) in keys.iter().enumerate() {
+        entries
+            .get(key, occ.get(i).copied().unwrap_or(0))
+            .expect("a row")
+            .1
+            .set(*index);
     }
 }
 /// Fixed-height keyed rows; only the visible range plus overscan is mounted.
 /// `count` and `key` track reactive reads. `build` runs once per mounted key;
 /// its index signal updates when that key moves. Offscreen rows are disposed,
-/// so persistent row state belongs in the model. Keys must be unique among
-/// visible rows. `offset` is a bidirectional logical-pixel scroll position.
+/// so persistent row state belongs in the model. Repeated keys among visible
+/// rows are disambiguated deterministically by occurrence index. `offset` is a
+/// bidirectional logical-pixel scroll position.
 pub fn virtual_list<K: Eq + std::hash::Hash + Clone + 'static>(
     offset: Signal<f32>,
     row_height: f32,
@@ -4747,14 +4939,10 @@ pub fn virtual_list<K: Eq + std::hash::Hash + Clone + 'static>(
             }
             let weak = ui.downgrade();
             let runtime = ui.runtime.clone();
-            let mut entries: HashMap<
-                K,
-                (NodeId, Signal<usize>, Placed),
-                rustc_hash::FxBuildHasher,
-            > = HashMap::default();
+            let mut entries: RowEntries<K, (NodeId, Signal<usize>, Placed)> = RowEntries::default();
             // Each run's number, which the rows it shows are stamped with.
             let mut run = 0_u64;
-            let (mut keys, mut order) = (Vec::new(), Vec::new());
+            let (mut keys, mut occ, mut order) = (Vec::new(), Vec::new(), Vec::new());
             let mut handled_request = 0;
             // Scroll-to-row requests (`NodeHandle::scroll_to_row`).
             let reveal = list_reveal(
@@ -4836,28 +5024,17 @@ pub fn virtual_list<K: Eq + std::hash::Hash + Clone + 'static>(
                         &runtime,
                     );
                 }
-                // Rows kept are stamped with this run: one shown twice is a
-                // key repeated, and those left unstamped go below.
-                run += 1;
-                let mut fresh = 0;
-                for (key, _) in &keys {
-                    match entries.get_mut(key) {
-                        Some((.., placed)) => {
-                            assert!(placed.run != run, "duplicate virtual list child key");
-                            placed.run = run;
-                        }
-                        None => fresh += 1,
-                    }
-                }
-                if fresh > 1 {
-                    let mut new: std::collections::HashSet<&K, rustc_hash::FxBuildHasher> =
-                        Default::default();
-                    for (key, _) in &keys {
-                        if !entries.contains_key(key) {
-                            assert!(new.insert(key), "duplicate virtual list child key");
-                        }
-                    }
-                }
+                // Rows kept are stamped with this run; repeated keys are
+                // disambiguated by occurrence index so every row keeps a
+                // distinct entry without panicking.
+                let fresh = stamp_rows(
+                    &mut entries,
+                    &keys,
+                    |(key, _)| key,
+                    &mut run,
+                    &mut occ,
+                    |(.., placed)| &mut placed.run,
+                );
                 let Some(mut ui) = weak.upgrade() else {
                     return;
                 };
@@ -4876,6 +5053,7 @@ pub fn virtual_list<K: Eq + std::hash::Hash + Clone + 'static>(
                             model.content_height(),
                             &entries,
                             &keys,
+                            &occ,
                             width,
                         ))
                 {
@@ -4889,8 +5067,9 @@ pub fn virtual_list<K: Eq + std::hash::Hash + Clone + 'static>(
                     // Construct first: a failed row constructor leaves old rows intact.
                     if fresh != 0 {
                         let mut added = Vec::new();
-                        for (key, index) in &keys {
-                            if entries.contains_key(key) {
+                        for (i, (key, index)) in keys.iter().enumerate() {
+                            let at = occ.get(i).copied().unwrap_or(0);
+                            if entries.contains(key, at) {
                                 continue;
                             }
                             let index_signal = ui.signal(*index);
@@ -4903,10 +5082,15 @@ pub fn virtual_list<K: Eq + std::hash::Hash + Clone + 'static>(
                             if let Some(navigation) = &navigation {
                                 navigation.mount_row(&mut ui, row, row_height);
                             }
-                            added
-                                .push((key.clone(), (row, index_signal, Placed { run, at: None })));
+                            added.push((
+                                key.clone(),
+                                at,
+                                (row, index_signal, Placed { run, at: None }),
+                            ));
                         }
-                        entries.extend(added);
+                        for (key, at, entry) in added {
+                            entries.insert(key, at, entry);
+                        }
                     }
                     let mut removed_focus = false;
                     if entries.len() > keys.len() {
@@ -4929,7 +5113,7 @@ pub fn virtual_list<K: Eq + std::hash::Hash + Clone + 'static>(
                             }
                         });
                     }
-                    index_rows(&entries, &keys);
+                    index_rows(&entries, &keys, &occ);
                     {
                         let mut scene = ui.scene.borrow_mut();
                         // Scrolled with the view around it: as tall as its
@@ -4950,8 +5134,10 @@ pub fn virtual_list<K: Eq + std::hash::Hash + Clone + 'static>(
                         );
                         stretch.place(&mut scene, if ancestor { 0. } else { position });
                         order.clear();
-                        for (key, index) in &keys {
-                            let (node, _, placed) = entries.get_mut(key).expect("a row");
+                        for (i, (key, index)) in keys.iter().enumerate() {
+                            let (node, _, placed) = entries
+                                .get_mut(key, occ.get(i).copied().unwrap_or(0))
+                                .expect("a row");
                             // A row placed as it was, at the same width, stays.
                             let at = Some((*index, width.to_bits()));
                             if placed.at != at {
@@ -4988,17 +5174,33 @@ pub fn virtual_list<K: Eq + std::hash::Hash + Clone + 'static>(
                             root,
                             length,
                             keys.iter()
-                                .map(|(key, index)| (*index, entries[key].0))
+                                .enumerate()
+                                .map(|(i, (key, index))| {
+                                    (
+                                        *index,
+                                        entries
+                                            .get(key, occ.get(i).copied().unwrap_or(0))
+                                            .expect("a row")
+                                            .0,
+                                    )
+                                })
                                 .collect(),
                         );
                         if let Some((serial, _)) = request {
                             handled_request = serial;
                         }
                         if let Some(index) = target.filter(|_| unchanged_request) {
-                            if let Some((key, _)) =
-                                keys.iter().find(|(_, candidate)| *candidate == index)
+                            if let Some((i, (key, _))) = keys
+                                .iter()
+                                .enumerate()
+                                .find(|(_, (_, candidate))| *candidate == index)
                             {
-                                let item = navigation.item(entries[key].0);
+                                let item = navigation.item(
+                                    entries
+                                        .get(key, occ.get(i).copied().unwrap_or(0))
+                                        .expect("a row")
+                                        .0,
+                                );
                                 ui.input.focus(&ui.scene, Some(item));
                             }
                         } else if removed_focus && ui.input.focused().is_none() {

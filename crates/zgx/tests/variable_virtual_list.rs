@@ -372,9 +372,9 @@ fn duplicate_visible_keys_preserve_existing_rows_and_ownership() {
             heights,
             0,
             move |index| read.with(|keys| keys[index]),
-            move |_, item, cx| {
+            move |index, item, cx| {
                 cx.retain(DropCount(disposed.clone()));
-                text(item.to_string()).id(format!("key-{item}"))
+                text_signal(move || format!("{item}@{}", index.get())).id(format!("key-{item}"))
             },
         )
         .size(200., 60.)
@@ -386,22 +386,24 @@ fn duplicate_visible_keys_preserve_existing_rows_and_ownership() {
     ui.input.focus(&ui.scene, Some(focused));
     let node_count = ui.scene.borrow().len();
     let effect_count = ui.runtime.effect_count();
-    let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        order.set(vec![10, 10, 12]);
-    }));
-    assert!(failed.is_err());
+    // Repeated keys disambiguate cleanly without panicking: the first
+    // occurrence retains its node and focus, the second mounts its own row,
+    // and the removed key is disposed cleanly.
+    order.set(vec![10, 10, 12]);
+    ui.prepare_frame();
     assert_eq!(view.find("key-10"), Some(retained));
-    assert!(view.find("key-11").is_some());
+    assert!(view.find("key-11").is_none());
     assert_eq!(ui.input.focused(), Some(focused));
     assert_eq!(ui.scene.borrow().len(), node_count);
     assert_eq!(ui.runtime.effect_count(), effect_count);
-    assert_eq!(drops.get(), 0);
+    assert_eq!(drops.get(), 1);
     order.set(vec![11, 10, 12]);
     ui.prepare_frame();
     assert_eq!(view.find("key-10"), Some(retained));
     assert_eq!(position(&ui), Some(2));
+    assert_eq!(drops.get(), 2);
     view.unmount();
-    assert_eq!(drops.get(), 3);
+    assert_eq!(drops.get(), 5);
 }
 
 #[test]
@@ -696,5 +698,112 @@ fn rows_folded_to_nothing_are_never_built() {
     );
     ui.prepare_frame();
     assert_eq!(builds.get(), 3, "folded away, never built");
+    view.unmount();
+}
+
+/// `measured_rows` handles duplicate keys on both initial mount and reactive
+/// updates without panicking, preserving each occurrence's measured height.
+#[test]
+fn measured_rows_disambiguates_duplicate_keys_without_panicking() {
+    let mut ui = Ui::new(240., 160.);
+    let heights = VariableHeights::new(&ui.runtime, 0, 20.);
+    let keys = ui.signal(vec!["dup", "dup", "other"]);
+    let read = keys.clone();
+    let builds = Rc::new(Cell::new(0));
+    let drops = Rc::new(Cell::new(0));
+    let built = builds.clone();
+    let disposed = drops.clone();
+    let view = ui.mount(
+        measured_rows(
+            ui.signal(0.),
+            heights.clone(),
+            0,
+            move || read.get(),
+            |_, _| f32::NAN,
+            move |index, key, cx| {
+                built.set(built.get() + 1);
+                cx.retain(DropCount(disposed.clone()));
+                let h = if index.with_untracked(|i| *i) == 1 {
+                    40.
+                } else {
+                    20.
+                };
+                text_signal(move || format!("{key}#{}", index.get())).h(h)
+            },
+        )
+        .size(200., 120.),
+    );
+    ui.prepare_frame();
+    ui.prepare_frame();
+    assert_eq!(builds.get(), 3);
+    // Adding another duplicate of an already-mounted key stays safe and
+    // preserves earlier occurrences.
+    keys.set(vec!["dup", "other", "dup", "dup"]);
+    ui.prepare_frame();
+    assert_eq!(builds.get(), 4);
+    assert_eq!(drops.get(), 0);
+    // Removing the duplicates disposes only those occurrences.
+    keys.set(vec!["other", "dup"]);
+    ui.prepare_frame();
+    assert_eq!(drops.get(), 2);
+    view.unmount();
+    assert_eq!(drops.get(), builds.get());
+}
+
+/// Tabbing out of a mounted virtual list row into an unmounted row whose view
+/// mounts a nested virtual list must not panic with a re-entrant `list_reveals`
+/// `RefCell` borrow.
+#[test]
+fn tab_to_row_mounting_nested_virtual_list_does_not_reborrow_list_reveals() {
+    let mut ui = Ui::new(240., 120.);
+    let heights = VariableHeights::new(&ui.runtime, 2, 40.);
+    let outer_offset = ui.signal(0.);
+    let inner_heights = VariableHeights::new(&ui.runtime, 2, 20.);
+    let inner_offset = ui.signal(0.);
+    let view = ui.mount(
+        column()
+            .size(240., 120.)
+            .child(
+                variable_virtual_list(
+                    outer_offset,
+                    heights,
+                    0,
+                    |index| index,
+                    move |_, key, _| {
+                        if key == 0 {
+                            button().id("row-0-btn").h(40.).child(text("Row 0"))
+                        } else {
+                            column()
+                                .h(40.)
+                                .child(button().id("row-1-btn").h(20.).child(text("Row 1")))
+                                .child(
+                                    variable_virtual_list(
+                                        inner_offset.clone(),
+                                        inner_heights.clone(),
+                                        0,
+                                        |i| i,
+                                        |_, i, _| text(format!("Inner {i}")).h(20.),
+                                    )
+                                    .size(200., 20.),
+                                )
+                        }
+                    },
+                )
+                .size(200., 40.),
+            )
+            .child(button().id("after-list").h(20.).child(text("After"))),
+    );
+    ui.prepare_frame();
+    let first = view.find("row-0-btn").expect("row 0 mounted");
+    assert!(view.find("row-1-btn").is_none(), "row 1 not yet mounted");
+    ui.input.focus(&ui.scene, Some(first));
+    ui.dispatch(InputEvent::KeyDown {
+        key: Key::Tab,
+        modifiers: Modifiers::default(),
+        repeat: false,
+    });
+    ui.prepare_frame();
+    let second = view.find("row-1-btn").expect("row 1 mounted on Tab");
+    assert_eq!(ui.input.focused(), Some(second));
     view.unmount();
 }

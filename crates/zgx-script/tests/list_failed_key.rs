@@ -57,3 +57,57 @@ fn a_failed_key_keeps_the_keys_rows_had_so_they_keep_their_state() {
     h.frames(3);
     assert_eq!(h.text("row-2"), "marked", "nor when its key came back");
 }
+
+const DUPLICATES: &str = r#"
+local rows = ui.shared("rows", {})
+return ui.list {
+    id = "list", w = 400, h = 300, height = 20,
+    data = rows,
+    measured = true,
+    key = function(item) return item.id end,
+    row = function(item, index)
+        return ui.text {
+            id = item.label,
+            h = 20,
+            function() return `{item.label}@{index:get()}` end,
+        }
+    end,
+}
+"#;
+
+#[test]
+fn duplicate_and_missing_item_keys_do_not_panic_in_measured_list() {
+    let mut h = Harness::inline(DUPLICATES);
+    h.frames(2);
+    let item = |id: Option<&str>, label: &str| {
+        let mut fields = vec![("label", Value::from(label))];
+        if let Some(id) = id {
+            fields.push(("id", Value::from(id)));
+        }
+        Value::record(fields)
+    };
+    let shared = h.host.shared("rows", Value::Nil);
+    // Initial render with duplicate keys.
+    shared.set(Value::List(Slice::from(vec![
+        item(Some("same"), "first"),
+        item(Some("same"), "second"),
+        item(Some("other"), "third"),
+    ])));
+    h.frames(3);
+    assert_eq!(h.text("first"), "first@1");
+    assert_eq!(h.text("second"), "second@2");
+    assert_eq!(h.text("third"), "third@3");
+
+    // Items without keys (`nil` -> index fallback) shifted down by an inserted
+    // keyless item must not collide on a stale cached `ListKey::Index(0)`.
+    let keyless = item(None, "moved");
+    shared.set(Value::List(Slice::from(vec![keyless.clone()])));
+    h.frames(3);
+    shared.set(Value::List(Slice::from(vec![
+        item(None, "prepended"),
+        keyless,
+    ])));
+    h.frames(3);
+    assert_eq!(h.text("prepended"), "prepended@1");
+    assert_eq!(h.text("moved"), "moved@2");
+}

@@ -149,7 +149,8 @@ struct Anchor {
 ///
 /// Rows take their allocated height from `heights`; child constructors run once
 /// per mounted key. Point height updates keep the first visible index anchored,
-/// unless the caller also changes `offset`. Keys are unique among mounted rows.
+/// unless the caller also changes `offset`. Repeated keys among mounted rows
+/// are disambiguated deterministically by occurrence index.
 /// Reordering data must also reorder its indexed heights. Rows added or removed
 /// above the first visible row keep it where it shows when its key is found as
 /// many rows on (CSS's scroll anchoring); resting at the top, nothing anchors.
@@ -225,10 +226,7 @@ pub fn measured_rows_watched<K: Eq + std::hash::Hash + Clone + 'static>(
 }
 /// The keys of `entries`' rows that hold the node a drag under way (or
 /// starting) started from.
-fn dragged_rows<K: Clone>(
-    ui: &Ui,
-    entries: &HashMap<K, Entry, rustc_hash::FxBuildHasher>,
-) -> Vec<K> {
+fn dragged_rows<K: Clone>(ui: &Ui, entries: &crate::compose::RowEntries<K, Entry>) -> Vec<K> {
     let Some(source) = ui.input.drag_source() else {
         return Vec::new();
     };
@@ -406,7 +404,7 @@ fn anchor_moved<K: Eq + Clone>(
     previous: &Anchor,
     length: usize,
     kept: Option<&Option<K>>,
-    entries: &HashMap<K, Entry, rustc_hash::FxBuildHasher>,
+    entries: &crate::compose::RowEntries<K, Entry>,
     key: &mut impl FnMut(usize) -> K,
 ) -> Option<usize> {
     // An anchor with no position (a list scrolled by the view around it)
@@ -465,17 +463,17 @@ pub trait RowsWatch {
 /// A list's watch, as a type: one with none has none of this in its code.
 trait WatchKind: 'static {
     const ON: bool;
-    fn pass<K>(&self, width: f32, entries: &HashMap<K, Entry, rustc_hash::FxBuildHasher>);
+    fn pass<K>(&self, width: f32, entries: &crate::compose::RowEntries<K, Entry>);
 }
 struct NoWatch;
 impl WatchKind for NoWatch {
     const ON: bool = false;
-    fn pass<K>(&self, _: f32, _: &HashMap<K, Entry, rustc_hash::FxBuildHasher>) {}
+    fn pass<K>(&self, _: f32, _: &crate::compose::RowEntries<K, Entry>) {}
 }
 struct Watched(Rc<dyn RowsWatch>);
 impl WatchKind for Watched {
     const ON: bool = true;
-    fn pass<K>(&self, width: f32, entries: &HashMap<K, Entry, rustc_hash::FxBuildHasher>) {
+    fn pass<K>(&self, width: f32, entries: &crate::compose::RowEntries<K, Entry>) {
         let mut mounted = entries
             .values()
             .map(|entry| entry.index.with_untracked(|i| *i));
@@ -551,7 +549,7 @@ fn merge_kept<K: Eq + std::hash::Hash + Clone>(
     keys: &mut Vec<(K, usize, f32, f32)>,
     weak: &crate::widgets::WeakUi,
     heights: &VariableHeights,
-    entries: &HashMap<K, Entry, rustc_hash::FxBuildHasher>,
+    entries: &crate::compose::RowEntries<K, Entry>,
     key: &mut dyn FnMut(usize) -> K,
     view: crate::spare::KeptView,
     measured: bool,
@@ -578,7 +576,7 @@ fn merge_kept<K: Eq + std::hash::Hash + Clone>(
                         .row_height(row)
                         .is_some_and(|height| height >= THINNEST_ROW)
             },
-            &|key| entries.get(key).map(|entry| entry.node),
+            &|key| entries.get_primary(key).map(|entry| entry.node),
         )
     });
     let model = index.borrow();
@@ -725,10 +723,10 @@ fn variable_list<K: Eq + std::hash::Hash + Clone + 'static, W: WatchKind>(
             }
             let weak = ui.downgrade();
             let runtime = ui.runtime.clone();
-            let mut entries: HashMap<K, Entry, rustc_hash::FxBuildHasher> = HashMap::default();
+            let mut entries: crate::compose::RowEntries<K, Entry> = Default::default();
             // Each run's number, which the rows it shows are stamped with.
             let mut run = 0_u64;
-            let mut order = Vec::new();
+            let (mut occ, mut order) = (Vec::new(), Vec::new());
             let mounted_revision = ui.signal(0_u64);
             // With spare time its overscan is spare time's too: the frame
             // builds what shows alone. (Its turn wakes the pass by this.)
@@ -789,7 +787,7 @@ fn variable_list<K: Eq + std::hash::Hash + Clone + 'static, W: WatchKind>(
                     // Read every mounted observation in this effect so one
                     // batched layout publication produces one measurement pass.
                     let mut updates = Vec::new();
-                    for (entry_key, entry) in &entries {
+                    for (entry_key, entry) in entries.iter() {
                         // (This pass alone writes it, and goes round again when
                         // it does: `reindexed`.)
                         let index = entry.index.with_untracked(|index| *index);
@@ -1084,37 +1082,26 @@ fn variable_list<K: Eq + std::hash::Hash + Clone + 'static, W: WatchKind>(
                         &runtime,
                     );
                 }
-                // Rows kept are stamped with this run: one shown twice is a
-                // key repeated, and those left unstamped go below.
-                run += 1;
-                let mut fresh = 0;
-                for (key, ..) in &keys {
-                    match entries.get_mut(key) {
-                        Some(entry) => {
-                            assert!(entry.run != run, "duplicate virtual list child key");
-                            entry.run = run;
-                        }
-                        None => fresh += 1,
-                    }
-                }
-                if fresh > 1 {
-                    let mut new: std::collections::HashSet<&K, rustc_hash::FxBuildHasher> =
-                        Default::default();
-                    for (key, ..) in &keys {
-                        if !entries.contains_key(key) {
-                            assert!(new.insert(key), "duplicate virtual list child key");
-                        }
-                    }
-                }
+                // Rows kept are stamped with this run; repeated keys are
+                // disambiguated by occurrence index so every row keeps a
+                // distinct entry without panicking.
+                let _ = crate::compose::stamp_rows(
+                    &mut entries,
+                    &keys,
+                    |(key, ..)| key,
+                    &mut run,
+                    &mut occ,
+                    |entry| &mut entry.run,
+                );
                 // Measured, anchor on the first row in view measured at this
                 // width: rows coming into view above it, estimates until
                 // measured, grow above it rather than push it down. Resting
                 // at the top, nothing anchors: a row come in above (a feed's
                 // newest) shows from the top as it is measured.
                 let next_anchor = next_anchor.map(|mut anchor| {
-                    let measured_row = |key: &K| {
+                    let measured_row = |i: usize, key: &K| {
                         entries
-                            .get(key)
+                            .get(key, occ.get(i).copied().unwrap_or(0))
                             .and_then(|entry| entry.measurement.as_ref())
                             .is_some_and(|m| {
                                 m.with_untracked(|(w, h)| {
@@ -1124,10 +1111,12 @@ fn variable_list<K: Eq + std::hash::Hash + Clone + 'static, W: WatchKind>(
                     };
                     if measured
                         && anchor.position > 0.
-                        && let Some((_, index, top, _)) =
-                            keys.iter().find(|(key, _, top, row_height)| {
-                                top + row_height > anchor.position && measured_row(key)
-                            })
+                        && let Some((_, (_, index, top, _))) =
+                            keys.iter()
+                                .enumerate()
+                                .find(|(i, (key, _, top, row_height))| {
+                                    top + row_height > anchor.position && measured_row(*i, key)
+                                })
                     {
                         anchor.index = *index;
                         anchor.within = anchor.position - top;
@@ -1167,8 +1156,9 @@ fn variable_list<K: Eq + std::hash::Hash + Clone + 'static, W: WatchKind>(
                     let mut transaction = MountTransaction::new(&ui, content);
                     // Construct first: a failed row constructor leaves old rows intact.
                     let mut added = Vec::new();
-                    for (key, index, _, row_height) in &keys {
-                        if entries.contains_key(key) {
+                    for (i, (key, index, _, row_height)) in keys.iter().enumerate() {
+                        let at = occ.get(i).copied().unwrap_or(0);
+                        if entries.contains(key, at) {
                             continue;
                         }
                         let index_signal = ui.signal(*index);
@@ -1188,6 +1178,7 @@ fn variable_list<K: Eq + std::hash::Hash + Clone + 'static, W: WatchKind>(
                         let measurement = measured.then(|| ui.observe_content_size_deferred(row));
                         added.push((
                             key.clone(),
+                            at,
                             Entry {
                                 node: row,
                                 index: index_signal,
@@ -1198,7 +1189,9 @@ fn variable_list<K: Eq + std::hash::Hash + Clone + 'static, W: WatchKind>(
                         ));
                     }
                     let added_measurements = measured && !added.is_empty();
-                    entries.extend(added);
+                    for (key, at, entry) in added {
+                        entries.insert(key, at, entry);
+                    }
                     let mut removed_focus = false;
                     entries.retain(|_, entry| {
                         let node = &entry.node;
@@ -1220,8 +1213,10 @@ fn variable_list<K: Eq + std::hash::Hash + Clone + 'static, W: WatchKind>(
                         }
                     });
                     let mut reindexed = false;
-                    for (key, index, ..) in &keys {
-                        let entry = &entries[key];
+                    for (i, (key, index, ..)) in keys.iter().enumerate() {
+                        let entry = entries
+                            .get(key, occ.get(i).copied().unwrap_or(0))
+                            .expect("a row");
                         if entry.index.with_untracked(|was| was != index) {
                             entry.index.set(*index);
                             reindexed = true;
@@ -1266,8 +1261,10 @@ fn variable_list<K: Eq + std::hash::Hash + Clone + 'static, W: WatchKind>(
                         scene.set_style(content, crate::widgets::fixed(width, total));
                         stretch.place(&mut scene, if ancestor { 0. } else { position });
                         order.clear();
-                        for (key, _, top, row_height) in &keys {
-                            let entry = entries.get_mut(key).expect("a row");
+                        for (i, (key, _, top, row_height)) in keys.iter().enumerate() {
+                            let entry = entries
+                                .get_mut(key, occ.get(i).copied().unwrap_or(0))
+                                .expect("a row");
                             // A row placed as it was, at the same width, stays.
                             let at = Some((top.to_bits(), row_height.to_bits(), width.to_bits()));
                             if entry.at != at {
@@ -1323,17 +1320,33 @@ fn variable_list<K: Eq + std::hash::Hash + Clone + 'static, W: WatchKind>(
                             root,
                             length,
                             keys.iter()
-                                .map(|(key, index, ..)| (*index, entries[key].node))
+                                .enumerate()
+                                .map(|(i, (key, index, ..))| {
+                                    (
+                                        *index,
+                                        entries
+                                            .get(key, occ.get(i).copied().unwrap_or(0))
+                                            .expect("a row")
+                                            .node,
+                                    )
+                                })
                                 .collect(),
                         );
                         if let Some((serial, _)) = request {
                             handled_request = serial;
                         }
                         if let Some((index, _, true)) = target.filter(|_| request_unchanged) {
-                            if let Some((key, ..)) =
-                                keys.iter().find(|(_, candidate, ..)| *candidate == index)
+                            if let Some((i, (key, ..))) = keys
+                                .iter()
+                                .enumerate()
+                                .find(|(_, (_, candidate, ..))| *candidate == index)
                             {
-                                requested_focus = Some(entries[key].node);
+                                requested_focus = Some(
+                                    entries
+                                        .get(key, occ.get(i).copied().unwrap_or(0))
+                                        .expect("a row")
+                                        .node,
+                                );
                                 ui.input.focus(&ui.scene, requested_focus);
                             }
                         } else if removed_focus && ui.input.focused().is_none() {

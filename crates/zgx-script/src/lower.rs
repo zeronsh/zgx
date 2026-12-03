@@ -8480,22 +8480,29 @@ fn same_item(was: &Value, now: &Value) -> bool {
 /// streaming in) asks `key` of that row's item alone.
 #[derive(Default)]
 struct KeptKeys {
-    keys: HashMap<usize, (Value, ListKey)>,
+    /// Cached key per table address (`None` means `key(item)` returned no
+    /// usable key, so the item uses its current index rather than a stale one).
+    keys: HashMap<usize, (Value, Option<ListKey>)>,
     /// `key` read past an item's short fields (`KeyViews`): it's given the
     /// items themselves from then on.
     whole_items: bool,
 }
 impl KeptKeys {
-    fn get(&self, item: &Value) -> Option<ListKey> {
+    fn get(&self, item: &Value, index: usize) -> Option<ListKey> {
         let at = crate::value::identity(item);
         (at != 0)
-            .then(|| self.keys.get(&at).map(|(_, k)| k.clone()))
+            .then(|| {
+                self.keys
+                    .get(&at)
+                    .map(|(_, k)| k.clone().unwrap_or(ListKey::Index(index)))
+            })
             .flatten()
     }
     fn keep(&mut self, item: &Value, key: &ListKey) {
         let at = crate::value::identity(item);
         if at != 0 {
-            self.keys.insert(at, (item.clone(), key.clone()));
+            let stored = (!matches!(key, ListKey::Index(_))).then(|| key.clone());
+            self.keys.insert(at, (item.clone(), stored));
         }
     }
 }
@@ -8585,7 +8592,11 @@ fn asked_keys(
 fn item_keys(vm: &Vm, key: &mlua::Function, items: &Value, kept: &mut KeptKeys) -> Vec<ListKey> {
     const LOOP: &str = "zgx_item_keys";
     let list = items.list();
-    let mut keys: Vec<Option<ListKey>> = list.iter().map(|item| kept.get(item)).collect();
+    let mut keys: Vec<Option<ListKey>> = list
+        .iter()
+        .enumerate()
+        .map(|(i, item)| kept.get(item, i))
+        .collect();
     let missing: Vec<usize> = (0..list.len()).filter(|&i| keys[i].is_none()).collect();
     let mut unknown = Vec::new();
     if missing.len() <= 8 {
@@ -8751,7 +8762,7 @@ fn lower_item_list(
                 return ListKey::Index(index);
             };
             let item = items.with(|l| l.item(index).cloned().unwrap_or(Value::Nil));
-            if let Some(known) = kept.borrow().get(&item) {
+            if let Some(known) = kept.borrow().get(&item, index) {
                 return known;
             }
             let mut whole_items = kept.borrow().whole_items;

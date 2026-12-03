@@ -278,3 +278,47 @@ fn a_virtual_list_sizes_as_a_scroll_view_does() {
     assert_eq!(size("stretched"), (500., 240.));
     assert_eq!(size("sized"), (200., 100.));
 }
+
+#[test]
+fn duplicate_visible_keys_disambiguate_without_panicking() {
+    let mut ui = Ui::new(240., 120.);
+    let keys = ui.signal(vec![10, 10, 12]);
+    let count = keys.clone();
+    let read = keys.clone();
+    let builds = Rc::new(Cell::new(0));
+    let drops = Rc::new(Cell::new(0));
+    let built = builds.clone();
+    let disposed = drops.clone();
+    let view = ui.mount(
+        virtual_list(
+            ui.signal(0.),
+            20.,
+            0,
+            move || count.with(Vec::len),
+            move |index| read.with(|v| v[index]),
+            move |index, key, cx| {
+                built.set(built.get() + 1);
+                cx.retain(DropCount(disposed.clone()));
+                text_signal(move || format!("{key}:{}", index.get())).id(format!("row-{key}"))
+            },
+        )
+        .w(200.)
+        .h(60.),
+    );
+    ui.prepare_frame();
+    assert_eq!(builds.get(), 3);
+    let first = view.find("row-10").unwrap();
+    // Updating to a different duplicate arrangement retains the first
+    // occurrence's node and disposes only removed occurrences.
+    keys.set(vec![10, 12, 10]);
+    ui.prepare_frame();
+    assert_eq!(view.find("row-10"), Some(first));
+    assert_eq!(builds.get(), 3);
+    assert_eq!(drops.get(), 0);
+    keys.set(vec![12, 10]);
+    ui.prepare_frame();
+    assert_eq!(view.find("row-10"), Some(first));
+    assert_eq!(drops.get(), 1);
+    view.unmount();
+    assert_eq!(drops.get(), builds.get());
+}
