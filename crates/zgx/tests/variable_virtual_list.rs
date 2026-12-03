@@ -799,6 +799,40 @@ fn measured_rows_disambiguates_duplicate_keys_without_panicking() {
         "stale measurement from old (dup, 1) must not overwrite (dup, 0)'s preserved height"
     );
 
+    // Inverse transition: a previously unique `"dup"` at index 1 (measured at
+    // 40px) becomes the second occurrence when `[other, dup, ...]` changes to
+    // `[dup, dup, ...]` in the same batch that scrolls both out of view.
+    // Occurrence 0 at index 0 inherits 40px and the new occurrence 1 at
+    // index 1 keeps its 20px default estimate without being overwritten by the
+    // stale node's 40px observation.
+    let mut unique_then_dup: Vec<String> = vec!["other".into(), "dup".into()];
+    for i in 0..16 {
+        unique_then_dup.push(format!("row-{i}"));
+    }
+    offset.set(0.);
+    keys.set(unique_then_dup.clone());
+    ui.prepare_frame();
+    ui.prepare_frame();
+    assert_eq!(heights.row_height(0), Some(20.));
+    assert_eq!(heights.row_height(1), Some(40.));
+    let mut gained_dup = unique_then_dup;
+    gained_dup[0] = "dup".into();
+    ui.runtime.batch(|| {
+        keys.set(gained_dup);
+        offset.set(240.);
+    });
+    ui.prepare_frame();
+    assert_eq!(
+        heights.row_height(0),
+        Some(40.),
+        "(dup, 0) inherits the previous unique dup's 40px height"
+    );
+    assert_eq!(
+        heights.row_height(1),
+        Some(20.),
+        "stale observation from the old unique dup must not overwrite new (dup, 1)'s 20px estimate"
+    );
+
     // Scroll back to top, add a third `"dup"`, then remove duplicates.
     offset.set(0.);
     ui.prepare_frame();

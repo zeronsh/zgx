@@ -853,7 +853,7 @@ fn variable_list<K: Eq + std::hash::Hash + Clone + 'static, W: WatchKind>(
                 let (serial, row, align) = reveal.get();
                 let mut pending_measurement = false;
                 let mut measurement_changed = false;
-                let mut deferred_duplicate_measurement = false;
+                let mut deferred_measurement = false;
                 let structure = heights.structure.get();
                 let structure_changed = structure != last_structure;
                 last_structure = structure;
@@ -881,11 +881,11 @@ fn variable_list<K: Eq + std::hash::Hash + Clone + 'static, W: WatchKind>(
                             // newly reordered item at its former position.
                             && key(index) == *entry_key
                         {
-                            // Wait until reconciliation updates duplicate
-                            // occurrence slots before accepting measurements
-                            // from previously duplicated keys.
-                            if structure_changed && entries.has_duplicate(entry_key) {
-                                deferred_duplicate_measurement = true;
+                            // Wait until reconciliation updates or unmounts
+                            // entries after a structural height update before
+                            // accepting differing mounted observations.
+                            if structure_changed {
+                                deferred_measurement = true;
                                 continue;
                             }
                             updates.push((index, observed_height));
@@ -1300,7 +1300,7 @@ fn variable_list<K: Eq + std::hash::Hash + Clone + 'static, W: WatchKind>(
                             reindexed = true;
                         }
                     }
-                    if (reindexed || deferred_duplicate_measurement) && measured {
+                    if (reindexed || deferred_measurement) && measured {
                         mounted_revision.update(|value| *value = value.wrapping_add(1));
                     }
                     {
