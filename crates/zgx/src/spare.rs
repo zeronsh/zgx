@@ -211,6 +211,44 @@ impl Mounted {
         }
     }
 }
+/// Collect mounted offscreen candidates in `rings.keep` after a structural
+/// move, checking for repeated keys on the stack without heap allocations when
+/// all keys are unique.
+#[inline(never)]
+fn collect_moved_kept<K: Eq + Hash + Clone>(
+    kept: &mut Vec<(K, usize)>,
+    keep: Range<usize>,
+    range: &Range<usize>,
+    can: &dyn Fn(usize) -> bool,
+    key: &mut dyn FnMut(usize) -> K,
+    mounted: &dyn Fn(&K) -> Mounted,
+) {
+    let mut seen_nodes = [0u64; KEPT_ROWS * 2];
+    let mut seen_len = 0usize;
+    let mut has_duplicate = false;
+    for index in keep {
+        if !range.contains(&index) && can(index) {
+            let row = key(index);
+            if let Some(node) = mounted(&row).unique() {
+                kept.push((row, index));
+                if seen_len < seen_nodes.len() {
+                    seen_nodes[seen_len] = node.to_bits();
+                    seen_len += 1;
+                } else {
+                    has_duplicate = true;
+                }
+            }
+        }
+    }
+    if !has_duplicate && seen_len > 1 {
+        let slice = &mut seen_nodes[..seen_len];
+        slice.sort_unstable();
+        has_duplicate = slice.windows(2).any(|pair| pair[0] == pair[1]);
+    }
+    if has_duplicate {
+        evict_duplicate_keys(kept);
+    }
+}
 /// Remove all occurrences of any key repeated inside `kept` so offscreen
 /// spare rows always map uniquely to a single mounted node.
 #[cold]
@@ -344,17 +382,7 @@ impl<K: Eq + Hash + Clone> Kept<K> {
         let mut kept: Vec<(K, usize)> = Vec::new();
         let was = std::mem::take(&mut self.rows);
         if same_width && moved {
-            for index in rings.keep.clone() {
-                if !range.contains(&index) && can(index) {
-                    let row = key(index);
-                    if mounted(&row).unique().is_some() {
-                        kept.push((row, index));
-                    }
-                }
-            }
-            if kept.len() > 1 {
-                evict_duplicate_keys(&mut kept);
-            }
+            collect_moved_kept(&mut kept, rings.keep.clone(), &range, can, key, mounted);
         } else if same_width {
             kept.extend(was.into_iter().filter(|(row, index)| {
                 rings.keep.contains(index)

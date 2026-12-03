@@ -65,11 +65,16 @@ return ui.list {
     data = rows,
     measured = true,
     key = function(item) return item.id end,
-    row = function(item, index)
-        return ui.text {
-            id = item.label,
+    row = function(_item, index, live)
+        local marked = ui.use_state(false)
+        return ui.button {
+            id = `slot-{index:get()}`,
             h = 20,
-            function() return `{item.label}@{index:get()}` end,
+            on_click = function() marked:set(true) end,
+            function()
+                local tag = if marked:get() then "marked" else "plain"
+                return `{live:get().label}@{index:get()}:{tag}`
+            end,
         }
     end,
 }
@@ -94,20 +99,40 @@ fn duplicate_and_missing_item_keys_do_not_panic_in_measured_list() {
         item(Some("other"), "third"),
     ])));
     h.frames(3);
-    assert_eq!(h.text("first"), "first@1");
-    assert_eq!(h.text("second"), "second@2");
-    assert_eq!(h.text("third"), "third@3");
+    assert_eq!(h.text("slot-1"), "first@1:plain");
+    assert_eq!(h.text("slot-2"), "second@2:plain");
+    assert_eq!(h.text("slot-3"), "third@3:plain");
 
-    // Items without keys (`nil` -> index fallback) shifted down by an inserted
-    // keyless item must not collide on a stale cached `ListKey::Index(0)`.
-    let keyless = item(None, "moved");
-    shared.set(Value::List(Slice::from(vec![keyless.clone()])));
-    h.frames(3);
+    // Items without keys (`nil` -> index fallback) shifted down by a prepended
+    // keyless item must take their current index key rather than reusing a
+    // stale cached `ListKey::Index(i)` that steals or drops slot-local state.
+    let first_keyless = item(None, "first-keyless");
+    let second_keyless = item(None, "second-keyless");
     shared.set(Value::List(Slice::from(vec![
-        item(None, "prepended"),
-        keyless,
+        first_keyless.clone(),
+        second_keyless.clone(),
     ])));
     h.frames(3);
-    assert_eq!(h.text("prepended"), "prepended@1");
-    assert_eq!(h.text("moved"), "moved@2");
+    h.click("slot-2");
+    h.frames(2);
+    assert_eq!(h.text("slot-1"), "first-keyless@1:plain");
+    assert_eq!(h.text("slot-2"), "second-keyless@2:marked");
+
+    shared.set(Value::List(Slice::from(vec![
+        item(None, "prepended"),
+        first_keyless,
+        second_keyless,
+    ])));
+    h.frames(3);
+    assert_eq!(h.text("slot-1"), "prepended@1:plain");
+    assert_eq!(
+        h.text("slot-2"),
+        "first-keyless@2:marked",
+        "keyless item moved to slot 2 must inherit slot 2's index key"
+    );
+    assert_eq!(
+        h.text("slot-3"),
+        "second-keyless@3:plain",
+        "keyless item moved to slot 3 must take slot 3's fresh index key"
+    );
 }

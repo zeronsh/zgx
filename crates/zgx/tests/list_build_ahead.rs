@@ -1092,3 +1092,65 @@ fn duplicate_offscreen_rows_evict_focus_and_popovers_for_all_occurrences() {
         }
     }
 }
+
+/// On a same-width structural move, offscreen rows with unique keys remain
+/// retained while offscreen rows that newly collide on the same key are both
+/// evicted.
+#[test]
+fn structural_move_keeps_unique_offscreen_rows_and_evicts_newly_duplicated_ones() {
+    let mut ui = hosted();
+    let offset = ui.signal(0.);
+    let count = ui.signal(1000usize);
+    let duplicate_offscreen = ui.signal(false);
+    let rows = Rows::default();
+    let built = rows.clone();
+    let len = count.clone();
+    let dup = duplicate_offscreen.clone();
+    let view = ui.mount(
+        virtual_list(
+            offset.clone(),
+            20.,
+            0,
+            move || len.get(),
+            move |i| {
+                if dup.get() && (i == 2 || i == 3) {
+                    2
+                } else {
+                    i
+                }
+            },
+            move |_, k, cx| {
+                built.row(k, 20., cx);
+                div().id(format!("row-{k}")).w_full().h(20.)
+            },
+        )
+        .w(400.)
+        .h(100.),
+    );
+    ui.prepare_frame();
+    moves(&ui, &offset);
+    spare(&ui);
+    // Scroll down so rows 0..10 are offscreen inside the keep ring, rows 10..15 in view.
+    scroll_to(&ui, &offset, 200.);
+    assert!(view.find("row-2").is_some(), "unique row 2 stays kept");
+    assert!(view.find("row-4").is_some(), "unique row 4 stays kept");
+
+    // Structural move (`count` changes, same width) with all keys still unique.
+    count.set(1001);
+    ui.prepare_frame();
+    assert!(view.find("row-2").is_some(), "unique row 2 survives move");
+    assert!(view.find("row-4").is_some(), "unique row 4 survives move");
+
+    // Structural move where offscreen rows 2 and 3 collide on key `2`.
+    duplicate_offscreen.set(true);
+    count.set(1002);
+    ui.prepare_frame();
+    assert!(
+        view.find("row-2").is_none(),
+        "colliding offscreen rows for key 2 are evicted"
+    );
+    assert!(
+        view.find("row-4").is_some(),
+        "unaffected unique row 4 stays kept"
+    );
+}

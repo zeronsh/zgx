@@ -7925,6 +7925,7 @@ fn swept(view: View, low: &Lowering) -> View {
 /// A list row's key: its index, or (`key`) its item's key, a number,
 /// string or boolean (any other kind keys by index).
 #[derive(Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(test, derive(Debug))]
 enum ListKey {
     Index(usize),
     Num(u64),
@@ -10682,4 +10683,21 @@ fn a_list_keeping_its_first_items_passes_over_the_rest_as_the_full_pass_does() {
             assert!(skipped > 0, "seed {seed}");
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn kept_keys_resolves_keyless_items_to_current_index() {
+    let mut kept = KeptKeys::default();
+    let keyless = Value::record([("label", Value::from("moved"))]);
+    assert_ne!(crate::value::identity(&keyless), 0);
+    kept.keep(&keyless, &ListKey::Index(0));
+    assert_eq!(kept.get(&keyless, 0), Some(ListKey::Index(0)));
+    assert_eq!(kept.get(&keyless, 1), Some(ListKey::Index(1)));
+    assert_eq!(kept.get(&keyless, 7), Some(ListKey::Index(7)));
+
+    let keyed = Value::record([("id", Value::from("row-a"))]);
+    kept.keep(&keyed, &ListKey::Str("row-a".into()));
+    assert_eq!(kept.get(&keyed, 0), Some(ListKey::Str("row-a".into())));
+    assert_eq!(kept.get(&keyed, 5), Some(ListKey::Str("row-a".into())));
 }
