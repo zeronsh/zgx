@@ -243,6 +243,47 @@ fn dragged_rows<K: Clone>(ui: &Ui, entries: &crate::compose::RowEntries<K, Entry
         .collect()
 }
 
+type KeyCounts<'a, K> = HashMap<&'a K, u32, rustc_hash::FxBuildHasher>;
+/// Unestimated row keys waiting for `refine`, keeping primary (`occ == 0`)
+/// keys in `main` and repeated occurrences in `overflow` (empty and
+/// unallocated for unique-key lists).
+struct PendingRows<K> {
+    main: Vec<K>,
+    overflow: Vec<(K, u32)>,
+}
+impl<K> Default for PendingRows<K> {
+    fn default() -> Self {
+        Self {
+            main: Vec::new(),
+            overflow: Vec::new(),
+        }
+    }
+}
+impl<K> PendingRows<K> {
+    #[inline]
+    fn is_empty(&self) -> bool {
+        self.main.is_empty() && self.overflow.is_empty()
+    }
+    #[inline]
+    fn push(&mut self, key: K, occ: u32) {
+        if occ == 0 {
+            self.main.push(key);
+        } else {
+            self.overflow.push((key, occ));
+        }
+    }
+    #[inline]
+    fn pop(&mut self) -> Option<(K, u32)> {
+        if let Some(entry) = self.overflow.pop() {
+            if self.overflow.is_empty() {
+                self.overflow = Vec::new();
+            }
+            return Some(entry);
+        }
+        self.main.pop().map(|key| (key, 0))
+    }
+}
+
 fn rows_of<K: Eq + std::hash::Hash + Clone + 'static, W: WatchKind>(
     watch: W,
     offset: Signal<f32>,
@@ -256,9 +297,9 @@ fn rows_of<K: Eq + std::hash::Hash + Clone + 'static, W: WatchKind>(
         // The keys `heights` describes, in order, and where each is: kept
         // with them, as a slice of estimates can't afford to index them all.
         let described: Rc<RefCell<Vec<K>>> = Rc::default();
-        let positions: Rc<RefCell<HashMap<K, usize>>> = Rc::default();
+        let positions: Rc<RefCell<crate::compose::RowEntries<K, usize>>> = Rc::default();
         // Keys still at the default height, awaiting their estimate.
-        let pending: Rc<RefCell<Vec<K>>> = Rc::default();
+        let pending: Rc<RefCell<PendingRows<K>>> = Rc::default();
         let estimate = Rc::new(RefCell::new(estimate));
         // Estimate pending rows, newest first, while `slice` allows.
         let refine = {
@@ -280,10 +321,10 @@ fn rows_of<K: Eq + std::hash::Hash + Clone + 'static, W: WatchKind>(
                     let mut pending = pending.borrow_mut();
                     let mut estimate = estimate.borrow_mut();
                     while slice.is_none_or(|slice| started.elapsed() < slice)
-                        && let Some(key) = pending.pop()
+                        && let Some((key, occ)) = pending.pop()
                     {
                         // Rows mounted since were measured.
-                        if let Some(&i) = index.get(&key)
+                        if let Some(&i) = index.get(&key, occ)
                             && heights.index.borrow().row_height(i) == Some(default)
                         {
                             let height = estimate(&described, i);
@@ -343,34 +384,61 @@ fn rows_of<K: Eq + std::hash::Hash + Clone + 'static, W: WatchKind>(
                     // those kept out of view are where they were.
                     let same =
                         (heights.keeps.get() && old == current).then(|| heights.structure.get());
-                    let known: HashMap<&K, f32> = {
+                    let mut known: crate::compose::RowEntries<&K, f32> = Default::default();
+                    known.reserve_primary(old.len());
+                    {
                         let index = heights.index.borrow();
-                        old.iter()
+                        let mut known_counts: Option<KeyCounts<'_, K>> = None;
+                        for (i, key) in old.iter().enumerate() {
+                            let Some(height) = index.row_height(i) else {
+                                continue;
+                            };
+                            if !known.try_insert_primary(key, height) {
+                                let occ = known_counts
+                                    .get_or_insert_default()
+                                    .entry(key)
+                                    .and_modify(|n| *n += 1)
+                                    .or_insert(1);
+                                known.insert(key, *occ, height);
+                            }
+                        }
+                    }
+                    let mut added_any = false;
+                    let rows: Vec<f32> = {
+                        let mut positions = positions.borrow_mut();
+                        positions.clear();
+                        positions.reserve_primary(current.len());
+                        let mut pending = pending.borrow_mut();
+                        let mut current_counts: Option<KeyCounts<'_, K>> = None;
+                        current
+                            .iter()
                             .enumerate()
-                            .filter_map(|(i, key)| Some((key, index.row_height(i)?)))
+                            .map(|(i, key)| {
+                                let occ = if positions.try_insert_primary(key.clone(), i) {
+                                    0
+                                } else {
+                                    let occ = current_counts
+                                        .get_or_insert_default()
+                                        .entry(key)
+                                        .and_modify(|n| *n += 1)
+                                        .or_insert(1);
+                                    let at = *occ;
+                                    positions.insert(key.clone(), at, i);
+                                    at
+                                };
+                                known.get(&key, occ).copied().unwrap_or_else(|| {
+                                    pending.push(key.clone(), occ);
+                                    added_any = true;
+                                    default
+                                })
+                            })
                             .collect()
                     };
-                    let mut added = Vec::new();
-                    let rows: Vec<f32> = current
-                        .iter()
-                        .map(|key| {
-                            known.get(key).copied().unwrap_or_else(|| {
-                                added.push(key.clone());
-                                default
-                            })
-                        })
-                        .collect();
                     heights.replace(rows).expect("finite heights");
                     if let Some(structure) = same {
                         heights.structure.set(structure);
                     }
-                    {
-                        let mut positions = positions.borrow_mut();
-                        positions.clear();
-                        positions.extend(current.iter().cloned().zip(0..));
-                    }
-                    if !added.is_empty() {
-                        pending.borrow_mut().extend(added);
+                    if added_any {
                         schedule();
                     }
                 });

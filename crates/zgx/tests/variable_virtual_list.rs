@@ -702,12 +702,19 @@ fn rows_folded_to_nothing_are_never_built() {
 }
 
 /// `measured_rows` handles duplicate keys on both initial mount and reactive
-/// updates without panicking, preserving each occurrence's measured height.
+/// updates without panicking, preserving each occurrence's measured and
+/// estimated height even after duplicates scroll offscreen and unrelated rows
+/// are appended.
 #[test]
 fn measured_rows_disambiguates_duplicate_keys_without_panicking() {
     let mut ui = Ui::new(240., 160.);
+    let offset = ui.signal(0.);
     let heights = VariableHeights::new(&ui.runtime, 0, 20.);
-    let keys = ui.signal(vec!["dup", "dup", "other"]);
+    let mut initial: Vec<String> = vec!["dup".into(), "dup".into()];
+    for i in 0..16 {
+        initial.push(format!("row-{i}"));
+    }
+    let keys = ui.signal(initial.clone());
     let read = keys.clone();
     let builds = Rc::new(Cell::new(0));
     let drops = Rc::new(Cell::new(0));
@@ -715,11 +722,18 @@ fn measured_rows_disambiguates_duplicate_keys_without_panicking() {
     let disposed = drops.clone();
     let view = ui.mount(
         measured_rows(
-            ui.signal(0.),
+            offset.clone(),
             heights.clone(),
             0,
             move || read.get(),
-            |_, _| f32::NAN,
+            |all, i| {
+                // Distinct offscreen estimates for repeated `"est"` keys.
+                if all[i] == "est" {
+                    if i == all.len() - 1 { 55. } else { 35. }
+                } else {
+                    f32::NAN
+                }
+            },
             move |index, key, cx| {
                 built.set(built.get() + 1);
                 cx.retain(DropCount(disposed.clone()));
@@ -735,17 +749,46 @@ fn measured_rows_disambiguates_duplicate_keys_without_panicking() {
     );
     ui.prepare_frame();
     ui.prepare_frame();
-    assert_eq!(builds.get(), 3);
-    // Adding another duplicate of an already-mounted key stays safe and
-    // preserves earlier occurrences.
-    keys.set(vec!["dup", "other", "dup", "dup"]);
+    assert_eq!(heights.row_height(0), Some(20.));
+    assert_eq!(heights.row_height(1), Some(40.));
+
+    // Scroll far enough down that both `"dup"` rows unmount offscreen.
+    offset.set(240.);
     ui.prepare_frame();
-    assert_eq!(builds.get(), 4);
-    assert_eq!(drops.get(), 0);
-    // Removing the duplicates disposes only those occurrences.
-    keys.set(vec!["other", "dup"]);
+    assert!(drops.get() >= 2, "both duplicate rows unmounted offscreen");
+
+    // Append unrelated rows (plus two offscreen `"est"` duplicates with
+    // distinct estimates): the offscreen `"dup"` rows must keep [20., 40.]
+    // rather than collapsing to [40., 40.], and the new `"est"` duplicates
+    // must receive their own distinct estimates [35., 55.].
+    let extent_before = heights.content_height();
+    let mut appended = initial.clone();
+    appended.push("tail".into());
+    appended.push("est".into());
+    appended.push("est".into());
+    keys.set(appended);
     ui.prepare_frame();
-    assert_eq!(drops.get(), 2);
+    assert_eq!(heights.row_height(0), Some(20.));
+    assert_eq!(heights.row_height(1), Some(40.));
+    assert_eq!(heights.row_height(18), Some(20.));
+    assert_eq!(heights.row_height(19), Some(35.));
+    assert_eq!(heights.row_height(20), Some(55.));
+    assert_eq!(heights.content_height(), extent_before + 20. + 35. + 55.);
+
+    // Scroll back to top, add a third `"dup"`, then remove duplicates.
+    offset.set(0.);
+    ui.prepare_frame();
+    keys.set(vec![
+        "dup".into(),
+        "other".into(),
+        "dup".into(),
+        "dup".into(),
+    ]);
+    ui.prepare_frame();
+    let drops_before = drops.get();
+    keys.set(vec!["other".into(), "dup".into()]);
+    ui.prepare_frame();
+    assert_eq!(drops.get(), drops_before + 2);
     view.unmount();
     assert_eq!(drops.get(), builds.get());
 }

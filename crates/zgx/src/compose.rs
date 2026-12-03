@@ -4609,6 +4609,27 @@ impl<K: Eq + std::hash::Hash, V> RowEntries<K, V> {
         }
     }
     #[inline]
+    pub(crate) fn clear(&mut self) {
+        self.main.clear();
+        self.overflow = None;
+    }
+    #[inline]
+    pub(crate) fn reserve_primary(&mut self, additional: usize) {
+        self.main.reserve(additional);
+    }
+    /// Insert `value` at occurrence `0` when `key` is absent from `main`,
+    /// returning `true` if inserted or `false` if `key` already exists.
+    #[inline]
+    pub(crate) fn try_insert_primary(&mut self, key: K, value: V) -> bool {
+        match self.main.entry(key) {
+            std::collections::hash_map::Entry::Vacant(slot) => {
+                slot.insert(value);
+                true
+            }
+            std::collections::hash_map::Entry::Occupied(_) => false,
+        }
+    }
+    #[inline]
     pub(crate) fn insert(&mut self, key: K, occ: u32, value: V) {
         if occ == 0 {
             self.main.insert(key, value);
