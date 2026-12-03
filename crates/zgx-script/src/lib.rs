@@ -712,6 +712,9 @@ impl Vm {
     /// Non-generic setup for [`guard`] when a time budget, outer deadline, or
     /// memory watch (`large_heap_goal`) is active on this VM.
     fn enter_guard(&self, budget: Option<Duration>) -> CallEnd<'_> {
+        if let Some(interrupt) = &self.interrupt {
+            interrupt.enter_call();
+        }
         let outer = self.deadline.as_ref().and_then(|d| d.get());
         let kind = match (outer, budget) {
             (None, None) => CallEndKind::Unbudgeted,
@@ -983,7 +986,9 @@ impl Drop for CallEnd<'_> {
     fn drop(&mut self) {
         match self.kind {
             CallEndKind::Unbudgeted => {
-                if let Some(interrupt) = &self.vm.interrupt {
+                if let Some(interrupt) = &self.vm.interrupt
+                    && interrupt.exit_call()
+                {
                     interrupt.finish_unbudgeted_call();
                 }
             }
@@ -992,12 +997,16 @@ impl Drop for CallEnd<'_> {
                     slot.set(None);
                 }
                 if let Some(interrupt) = &self.vm.interrupt {
-                    interrupt.publish(None);
+                    let outermost = interrupt.exit_call();
+                    interrupt.finish_published(outermost);
                 }
             }
             CallEndKind::Nested(outer, started) => {
                 if let Some(slot) = &self.vm.deadline {
                     slot.set(Some(outer.shifted(&started)));
+                }
+                if let Some(interrupt) = &self.vm.interrupt {
+                    let _ = interrupt.exit_call();
                 }
             }
         }
@@ -6163,6 +6172,97 @@ mod tests {
             "idle GC reclaimed dropped heap: baseline={baseline}, peak={peak}, idle={idle}"
         );
         assert_eq!(h.host.error().get(), None);
+    }
+
+    /// On a VM with `large_heap_goal` and no time budgets, a nested guarded
+    /// call exiting mid-parent must not tighten the collector's goal until
+    /// the outermost call finishes (both unbudgeted-in-unbudgeted and
+    /// budgeted-in-unbudgeted).
+    #[test]
+    fn nested_unbudgeted_call_defers_large_heap_goal_tightening_to_outermost() {
+        // Case 1: unbudgeted inside unbudgeted (e.g. synchronous `ui.task`
+        // resume during load when `Limits::default()` + `large_heap_goal`).
+        let runtime = Runtime::new();
+        let lua = Lua::new();
+        let vm = Vm {
+            name: "nested-large".into(),
+            interrupt: Some(interrupt::install(&lua, None, 0, Some(150))),
+            lua,
+            base: None,
+            deadline: None,
+            budget: None,
+            runtime: runtime.clone(),
+            errors: runtime.signal(None),
+            layout_ids: Default::default(),
+            locate: Rc::default(),
+            warnings: Rc::default(),
+            point: Default::default(),
+            gc_mark: Default::default(),
+        };
+        let installed = vm.interrupt.as_ref().unwrap();
+        vm.guard(None, || {
+            vm.lua
+                .load("big = {} for i = 1, 1500000 do big[i] = tostring(i) end")
+                .exec()?;
+            assert!(vm.lua.used_memory() > interrupt::GC_TIGHT_FROM);
+            assert!(!installed.goal_is_tight(), "not during outer call");
+            // Nested unbudgeted call exits while outer call is still running.
+            vm.guard(None, || vm.lua.load("local x = 1").exec())?;
+            assert!(
+                !installed.goal_is_tight(),
+                "nested unbudgeted exit must not tighten while parent is still active"
+            );
+            Ok(())
+        })
+        .unwrap();
+        assert!(
+            installed.goal_is_tight(),
+            "tightens once the outermost unbudgeted call finishes"
+        );
+
+        // Case 2: budgeted call nested inside an unbudgeted outer call
+        // (`load: None, call: Some(...)` + `large_heap_goal`).
+        let lua = Lua::new();
+        let deadline: Rc<Cell<Option<Deadline>>> = Rc::default();
+        let vm = Vm {
+            name: "nested-mixed".into(),
+            interrupt: Some(interrupt::install(
+                &lua,
+                Some(deadline.clone()),
+                0,
+                Some(150),
+            )),
+            lua,
+            base: None,
+            deadline: Some(deadline),
+            budget: Some(Duration::from_secs(5)),
+            runtime: runtime.clone(),
+            errors: runtime.signal(None),
+            layout_ids: Default::default(),
+            locate: Rc::default(),
+            warnings: Rc::default(),
+            point: Default::default(),
+            gc_mark: Default::default(),
+        };
+        let installed = vm.interrupt.as_ref().unwrap();
+        vm.guard(None, || {
+            vm.guard(vm.budget, || {
+                vm.lua
+                    .load("big = {} for i = 1, 1500000 do big[i] = tostring(i) end")
+                    .exec()
+            })?;
+            assert!(
+                !installed.goal_is_tight(),
+                "inner budgeted exit must not tighten while outer unbudgeted call runs"
+            );
+            assert_eq!(installed.state(), (false, false), "inner alarm cleared");
+            Ok(())
+        })
+        .unwrap();
+        assert!(
+            installed.goal_is_tight(),
+            "tightens once the outermost call exits"
+        );
     }
 }
 

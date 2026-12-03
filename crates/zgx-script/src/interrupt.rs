@@ -115,6 +115,10 @@ pub(crate) struct Watch {
     /// the collector's differ, and one just past the line by the first may be
     /// just short of it by the second.
     alarm_tightens: Cell<bool>,
+    /// In the browser, whether this watch has incremented
+    /// `WasmLooks::memory_pending` for an unserviced collection alarm.
+    #[cfg(target_arch = "wasm32")]
+    memory_queued: Cell<bool>,
 }
 /// `LUA_GCSETGOAL`, in percent: Luau's own.
 pub(crate) const GC_GOAL_DEFAULT: c_int = 200;
@@ -138,7 +142,32 @@ impl Watch {
         let live = self.live.get();
         self.limit.set(limit);
         self.collect_at.set(live + limit.saturating_sub(live) / 2);
+        #[cfg(target_arch = "wasm32")]
+        if limit == 0 {
+            self.clear_memory();
+        }
         self.set_memory_alarm();
+    }
+    /// Record an unserviced collection alarm on this thread so the browser's
+    /// time-budget stride does not delay servicing it.
+    #[cfg(target_arch = "wasm32")]
+    fn queue_memory(&self) {
+        if !self.memory_queued.replace(true) {
+            let _ = WASM_LOOKS.try_with(|looks| {
+                looks.memory_pending.set(looks.memory_pending.get() + 1);
+            });
+        }
+    }
+    /// Clear this watch's queued collection alarm count, if any.
+    #[cfg(target_arch = "wasm32")]
+    fn clear_memory(&self) {
+        if self.memory_queued.replace(false) {
+            let _ = WASM_LOOKS.try_with(|looks| {
+                looks
+                    .memory_pending
+                    .set(looks.memory_pending.get().saturating_sub(1));
+            });
+        }
     }
     /// The collector's goal for a heap of `used` bytes, set on `state` (the
     /// VM's, between instructions or between calls) if it changes. The goal
@@ -182,8 +211,13 @@ impl Watch {
             (Some(a), Some(b)) => Some(a.min(b)),
             (a, b) => a.or(b),
         };
-        self.alarm_tightens
-            .set(tighten.is_some() && at == tighten && collect.is_none_or(|c| c > GC_TIGHT_FROM));
+        let alarm_tightens =
+            tighten.is_some() && at == tighten && collect.is_none_or(|c| c > GC_TIGHT_FROM);
+        self.alarm_tightens.set(alarm_tightens);
+        #[cfg(target_arch = "wasm32")]
+        if alarm_tightens {
+            self.clear_memory();
+        }
         let alarm = at.map(|_| mlua::MemoryAlarm {
             call: on_memory,
             data: std::ptr::from_ref(self).cast(),
@@ -213,6 +247,8 @@ unsafe fn on_memory(data: *const c_void) {
     // The line where the goal tightens: for the call's end (`publish`), the
     // interrupt left as it is; `collect_at`: for the interrupt's next check.
     if !watch.alarm_tightens.get() {
+        #[cfg(target_arch = "wasm32")]
+        watch.queue_memory();
         watch.alarm.set(true);
     }
 }
@@ -323,8 +359,27 @@ const WASM_SECOND_LOOK: u32 = 16;
 const WASM_LOOK_GAP: Duration = Duration::from_millis(1);
 /// In the browser, a call found out of time: every check looks until the
 /// next call starts (`check`).
-#[cfg(target_arch = "wasm32")]
+#[cfg(any(target_arch = "wasm32", test))]
 const OUT_OF_TIME: u32 = u32::MAX;
+/// In the browser, decide whether an interrupt check should inspect the time
+/// budget (`time`) and/or service a pending memory alarm (`memory`).
+/// Memory alarms bypass the time-budget stride so memory-only VMs (which have
+/// no deadline and never call `publish` or `pace`) collect immediately on the
+/// next 64-safepoint cadence, while budgeted VMs still advance their stride
+/// cleanly without distorting `pace()`.
+#[cfg(any(target_arch = "wasm32", test))]
+fn wasm_should_check(checks: &Cell<u32>, stride: u32, memory_pending: u32) -> (bool, bool) {
+    let memory = memory_pending > 0;
+    let time = match checks.get() {
+        OUT_OF_TIME => true,
+        n => {
+            let next = n + 1;
+            checks.set(if next >= stride { 0 } else { next });
+            n == 0
+        }
+    };
+    (time, memory)
+}
 /// In the browser, how the thread's checks look (`check`), set afresh as
 /// each call starts (`Interrupts::publish`).
 #[cfg(target_arch = "wasm32")]
@@ -342,6 +397,8 @@ struct WasmLooks {
     /// How many safepoints into this call its first look was (`first`, as
     /// it was when the call started).
     call_first: Cell<u32>,
+    /// Unserviced allocator collection alarms on this thread (`Watch::queue_memory`).
+    memory_pending: Cell<u32>,
 }
 /// In the browser, how the looks went for the last call stopped for its
 /// time (`last_looks`): what a test of the stop's promptness reads, as time
@@ -374,6 +431,7 @@ thread_local! {
             first: Cell::new(WASM_FIRST_LOOK),
             looked: Cell::new(None),
             call_first: Cell::new(WASM_FIRST_LOOK),
+            memory_pending: Cell::new(0),
         }
     };
 }
@@ -681,11 +739,28 @@ pub(crate) struct Installed {
     /// Shared watchdog thread: `None` when the VM has no time budget (memory
     /// alarm / `large_heap_goal` only).
     watchdog: Option<&'static Watchdog>,
+    /// Active `Vm::guard` nesting depth on this VM, tracked whenever an
+    /// `Installed` watch exists so `large_heap_goal` tightening always waits
+    /// until the outermost call finishes even when no deadline is configured.
+    guard_depth: Cell<u32>,
 }
 impl Installed {
     /// What the interrupt checks, to change the limit it collects by.
     pub(crate) fn watch(&self) -> Rc<Watch> {
         self.watch.clone()
+    }
+    /// Record entry into a guarded call on this watched VM.
+    #[inline]
+    pub(crate) fn enter_call(&self) {
+        self.guard_depth.set(self.guard_depth.get() + 1);
+    }
+    /// Record exit from a guarded call; returns `true` when the outermost
+    /// call on this VM just finished.
+    #[inline]
+    pub(crate) fn exit_call(&self) -> bool {
+        let next = self.guard_depth.get().saturating_sub(1);
+        self.guard_depth.set(next);
+        next == 0
     }
     /// The VM's heap settled at `used` bytes after a collection between
     /// calls (`collect_garbage`): a goal tightened for a heap that has since
@@ -705,6 +780,8 @@ impl Installed {
     #[inline(never)]
     fn tighten(&self) {
         self.watch.collect.set(false);
+        #[cfg(target_arch = "wasm32")]
+        self.watch.clear_memory();
         if let Some(goal) = self.watch.large_goal {
             // SAFETY: the VM's main thread, alive while this is (`Drop`),
             // between calls into it.
@@ -723,21 +800,38 @@ impl Installed {
         }
     }
     /// Cold path for [`finish_unbudgeted_call`]: only tighten when no outer
-    /// budgeted call is active on this VM (otherwise that call's `publish(None)`
-    /// tightens when it ends, without clearing its interrupt prematurely).
+    /// guarded or budgeted call is active on this VM.
     #[cold]
     #[inline(never)]
     fn tighten_unbudgeted(&self) {
-        if self.watch.alarm.due.load(Ordering::Relaxed) != 0 {
+        if self.guard_depth.get() != 0 || self.watch.alarm.due.load(Ordering::Relaxed) != 0 {
             return;
         }
         self.watch.collect.set(false);
+        #[cfg(target_arch = "wasm32")]
+        self.watch.clear_memory();
         if let Some(goal) = self.watch.large_goal {
             // SAFETY: the VM's main thread, alive while this is (`Drop`),
             // between calls into it.
             unsafe { self.watch.set_goal(self.main as *mut ffi::lua_State, goal) };
         }
         self.watch.set_memory_alarm();
+    }
+    /// End a published budgeted call: disarm the watchdog alarm and, if
+    /// `outermost` (`guard_depth == 0`), tighten any pending large-heap goal.
+    #[inline]
+    pub(crate) fn finish_published(&self, outermost: bool) {
+        let alarm = &self.watch.alarm;
+        alarm.due.store(0, Ordering::SeqCst);
+        if !self.watch.collect.get() {
+            alarm.set(false);
+        } else if self.watch.alarm_tightens.get() {
+            if outermost {
+                self.tighten();
+            } else {
+                alarm.set(false);
+            }
+        }
     }
     /// Whether the collector's goal is the tight one, for tests.
     #[cfg(test)]
@@ -799,12 +893,7 @@ impl Installed {
                 }
             }
             None => {
-                alarm.due.store(0, Ordering::SeqCst);
-                if !self.watch.collect.get() {
-                    alarm.set(false);
-                } else if self.watch.alarm_tightens.get() {
-                    self.tighten();
-                }
+                self.finish_published(true);
             }
         }
     }
@@ -828,6 +917,8 @@ impl Drop for Installed {
         }
         // SAFETY: the VM is alive (it drops after this) and not allocating.
         unsafe { mlua::set_memory_alarm(self.watch.main, 0, None) };
+        #[cfg(target_arch = "wasm32")]
+        self.watch.clear_memory();
         self.watch.alive.set(false);
         let _ = WATCHES.try_with(|w| {
             w.borrow_mut()
@@ -891,6 +982,8 @@ fn install_on(
         large_goal,
         tight: Cell::new(false),
         alarm_tightens: Cell::new(false),
+        #[cfg(target_arch = "wasm32")]
+        memory_queued: Cell::new(false),
     });
     watch.set_memory_alarm();
     if let Some(watchdog) = watchdog {
@@ -906,6 +999,7 @@ fn install_on(
         main,
         watch,
         watchdog,
+        guard_depth: Cell::new(0),
     }
 }
 
@@ -1042,21 +1136,19 @@ unsafe fn check(state: *mut ffi::lua_State) -> Verdict {
     // of time every check looks, as on the desktop: the safepoint after a
     // `pcall` that caught the stop raises it again, outside it.
     #[cfg(target_arch = "wasm32")]
-    {
-        let skip = WASM_LOOKS.with(|looks| match looks.checks.get() {
-            OUT_OF_TIME => false,
-            n => {
-                let next = n + 1;
-                looks
-                    .checks
-                    .set(if next >= looks.stride.get() { 0 } else { next });
-                n != 0
-            }
+    let check_time = {
+        let (time, memory) = WASM_LOOKS.with(|looks| {
+            wasm_should_check(
+                &looks.checks,
+                looks.stride.get(),
+                looks.memory_pending.get(),
+            )
         });
-        if skip {
+        if !time && !memory {
             return Verdict::Continue;
         }
-    }
+        time
+    };
     // SAFETY: reads the thread's VM's main thread.
     let main = unsafe { ffi::lua_mainthread(state) } as usize;
     let watch = WATCHES
@@ -1079,6 +1171,8 @@ unsafe fn check(state: *mut ffi::lua_State) -> Verdict {
     };
     if watch.collect.get() && !watch.alarm_tightens.get() && limit > 0 {
         watch.collect.set(false);
+        #[cfg(target_arch = "wasm32")]
+        watch.clear_memory();
         // SAFETY: the full collection runs at a safepoint, where the VM has
         // saved its frame and keeps the thread's top above every live
         // register, as it does for the collection steps its own instructions
@@ -1096,6 +1190,10 @@ unsafe fn check(state: *mut ffi::lua_State) -> Verdict {
         watch.set_memory_alarm();
     }
     let current = watch.deadline.as_ref().and_then(|d| d.get());
+    // When woken early by a memory alarm in the browser (`!check_time`), skip
+    // the time-budget check so `pace()` is not distorted by the shorter gap.
+    #[cfg(target_arch = "wasm32")]
+    let current = if check_time { current } else { None };
     // In the browser, one reading of the clock per look: it starts a lazy
     // budget, paces the stride and decides.
     #[cfg(target_arch = "wasm32")]
@@ -1473,5 +1571,28 @@ mod tests {
         installed.finish_unbudgeted_call();
         assert!(installed.goal_is_tight());
         assert_eq!(luau_goal(&installed), 150);
+    }
+
+    /// In the browser (wasm32), pending memory alarms must be serviced on the
+    /// next 64-safepoint interrupt without waiting for the time-budget stride,
+    /// while budgeted calls still follow their stride without distorting pace.
+    #[test]
+    fn wasm_memory_alarm_bypasses_time_budget_stride_without_losing_pacing() {
+        let checks = Cell::new(0);
+        // First check with a pending memory alarm: both time (n == 0) and memory fire.
+        assert_eq!(wasm_should_check(&checks, 256, 1), (true, true));
+        assert_eq!(checks.get(), 1);
+        // Next check with no memory alarm: skipped until stride elapses.
+        assert_eq!(wasm_should_check(&checks, 256, 0), (false, false));
+        assert_eq!(checks.get(), 2);
+        // A second memory alarm fires immediately even mid-stride (`checks == 2`),
+        // while keeping `check_time == false` so `pace()` is not called early.
+        assert_eq!(wasm_should_check(&checks, 256, 1), (false, true));
+        assert_eq!(checks.get(), 3);
+        // Repeated memory alarms mid-stride continue to be serviced immediately.
+        assert_eq!(wasm_should_check(&checks, 256, 1), (false, true));
+        // Once out of time, every check inspects the time budget.
+        checks.set(OUT_OF_TIME);
+        assert_eq!(wasm_should_check(&checks, 256, 0), (true, false));
     }
 }

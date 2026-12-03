@@ -413,6 +413,30 @@ fn runaway_luau_is_stopped_by_its_budget_in_the_browser() {
 }
 
 #[wasm_bindgen_test]
+fn memory_only_luau_collects_repeatedly_without_time_budget_in_the_browser() {
+    // A browser VM with an explicit heap cap and no time budget must service
+    // allocator memory alarms immediately on every collection burst rather
+    // than waiting on the time-budget stride.
+    let runtime = Runtime::new();
+    let limits = zgx_script::Limits {
+        memory: Some(4 << 20),
+        ..zgx_script::Limits::default()
+    };
+    let host = ScriptHost::inline(
+        &runtime,
+        "churn",
+        r#"local big = {}
+        for i = 1, 1000 do big["k" .. i] = i end
+        local map = ui.state("map", big)
+        for _ = 1, 250 do map:set(table.clone(map:peek())) end
+        return ui.div {}"#,
+    )
+    .limits(limits);
+    host.reload()
+        .expect("repeated garbage bursts are collected");
+}
+
+#[wasm_bindgen_test]
 async fn a_cleared_list_is_collected_as_the_page_goes_idle() {
     // The idle trim runs the host's full collection, as the desktop's does:
     // what a script let go of doesn't stay held until it next allocates.

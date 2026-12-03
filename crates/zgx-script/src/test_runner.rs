@@ -390,8 +390,7 @@ fn load(
                 .map_err(|error| mlua::Error::runtime(format!("mount: {error}")))?;
             let storage = launches.next();
             let app = TestApp::try_with_desktop(|runtime| {
-                host.apply(ScriptHost::new(runtime, &path))
-                    .storage(storage)
+                host.apply(ScriptHost::new(runtime, &path)).storage(storage)
             })
             .map_err(|error| mlua::Error::runtime(format!("mount: {error}")))?;
             launches.hosts.borrow_mut().push(app.host.clone());
