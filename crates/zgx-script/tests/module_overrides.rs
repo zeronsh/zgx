@@ -170,3 +170,183 @@ fn an_override_names_a_root_module_and_a_file_of_the_script() {
         assert!(error.contains(says), "{code}: {error}");
     }
 }
+
+/// An app whose `ds/map` moved into a script (`ds/` keeps a module of its
+/// own), and the script: its `app/` laid out as the app's root.
+fn moved(name: &str, script_init: &str) -> (PathBuf, PathBuf) {
+    let app = files(
+        &format!("{name}-app"),
+        &[
+            (
+                "main.luau",
+                r#"
+local map = require("@app/ds/map")
+local own = require("./ds/own")
+return ui.column { map(), own() }
+"#,
+            ),
+            (
+                "ds/own.luau",
+                r#"
+local open = ui.state("open", "app")
+return function() return ui.text { id = "own", "{open}" } end
+"#,
+            ),
+        ],
+    );
+    let script = files(
+        &format!("{name}-script"),
+        &[
+            ("init.luau", script_init),
+            (
+                "app/ds/map.luau",
+                r#"
+local parts = require("./parts")
+local tone = require("@self/../shared/tone")
+local open = ui.state("open", "map")
+local saved = ui.persist("saved", "kept")
+return function()
+    return ui.row { ui.text { id = "map", "{open} {saved}" }, parts(), tone() }
+end
+"#,
+            ),
+            (
+                "app/ds/parts.luau",
+                r#"
+local own = require("./own")
+local count = ui.state("count", 3)
+return function() return ui.column { ui.text { id = "parts", "{count}" }, own() } end
+"#,
+            ),
+            // A name the app's own file has: the app's stays its own.
+            (
+                "app/ds/own.luau",
+                r#"
+local open = ui.state("open", "script")
+return function() return ui.text { id = "script-own", "{open}" } end
+"#,
+            ),
+            (
+                "app/shared/tone.luau",
+                r#"
+local tone = ui.state("tone", "calm")
+return function() return ui.text { id = "tone", "{tone}" } end
+"#,
+            ),
+        ],
+    );
+    (app.join("main.luau"), script)
+}
+
+const MOVED: &str = r#"ui.override { module = "@app/ds/map", with = "./app/ds/map" }"#;
+
+/// The moved app's script, its `app/` its `app_root` when `app_root`.
+fn moved_script(script: &Path, app_root: bool) -> Script {
+    let moved = Script::file("moved", script.join("init.luau"));
+    match app_root {
+        true => moved.app_root(script.join("app")),
+        false => moved,
+    }
+}
+
+fn moved_host(name: &str, app_root: bool) -> (Harness, PathBuf) {
+    let (app, script) = moved(name, MOVED);
+    let moved = moved_script(&script, app_root);
+    let h = Harness::new(move |runtime| {
+        let host = ScriptHost::new(runtime, &app);
+        host.set_scripts(vec![moved]);
+        host
+    });
+    h.ui.prepare_frame();
+    (h, script.canonicalize().unwrap())
+}
+
+fn names(h: &Harness) -> Vec<String> {
+    h.host.states().into_iter().map(|(name, _)| name).collect()
+}
+
+/// A script's `app_root`: the modules the app runs from it are named by
+/// their path in it, as the app's are, and so are their states; their
+/// requires still resolve from where their files are.
+#[test]
+fn modules_from_a_scripts_app_root_are_named_as_the_apps() {
+    let (mut h, script) = moved_host("app-root", true);
+    assert_eq!(h.error(), None);
+    assert_eq!(h.text("map"), "map kept");
+    assert_eq!(h.text("parts"), "3");
+    assert_eq!(h.text("tone"), "calm");
+    // The script's `ds/own` keeps its full path: the app has its own.
+    assert_eq!(h.text("own"), "app");
+    assert_eq!(h.text("script-own"), "script");
+    let own = format!("{}::open", script.join("app/ds/own.luau").display());
+    let mut want = vec![
+        "ds/map.luau::open".to_owned(),
+        "ds/map.luau::saved".to_owned(),
+        "ds/own.luau::open".to_owned(),
+        "ds/parts.luau::count".to_owned(),
+        "shared/tone.luau::tone".to_owned(),
+        own,
+    ];
+    want.sort();
+    assert_eq!(names(&h), want);
+}
+
+/// Without one, a script's modules are named by their full path, as before.
+#[test]
+fn without_an_app_root_a_scripts_modules_keep_their_paths() {
+    let (h, script) = moved_host("no-app-root", false);
+    assert_eq!(h.error(), None);
+    let full = |file: &str, key: &str| format!("{}::{key}", script.join(file).display());
+    let mut want = vec![
+        full("app/ds/map.luau", "open"),
+        full("app/ds/map.luau", "saved"),
+        full("app/ds/own.luau", "open"),
+        full("app/ds/parts.luau", "count"),
+        full("app/shared/tone.luau", "tone"),
+        "ds/own.luau::open".to_owned(),
+    ];
+    want.sort();
+    assert_eq!(names(&h), want);
+}
+
+/// An error in such a module names it by its path in the `app_root`, not
+/// by a folder of the machine's.
+#[test]
+fn an_app_root_modules_error_names_it_as_the_apps() {
+    let (app, script) = moved("app-root-error", MOVED);
+    std::fs::write(script.join("app/ds/parts.luau"), r#"error("broken")"#).unwrap();
+    let runtime = zgx::reactive::Runtime::new();
+    let host = ScriptHost::new(&runtime, &app);
+    host.set_scripts(vec![moved_script(&script, true)]);
+    let error = host.reload().unwrap_err();
+    assert!(error.contains("ds/parts.luau:1: broken"), "{error}");
+    assert!(!error.contains("app-root-error-script"), "{error}");
+}
+
+/// The script's own VM names its files by their path in its folder, as
+/// before: an `app_root` is for what the app runs.
+#[test]
+fn a_scripts_own_requires_keep_their_names() {
+    let (app, script) = moved(
+        "app-root-own",
+        &format!(
+            "{MOVED}\nlocal tone = require(\"./app/shared/tone\")\n\
+             ui.contribute {{ target = \"#own\", after = tone() }}"
+        ),
+    );
+    let moved = moved_script(&script, true);
+    let mut h = Harness::new(move |runtime| {
+        let host = ScriptHost::new(runtime, &app);
+        host.set_scripts(vec![moved]);
+        host
+    });
+    h.ui.prepare_frame();
+    assert_eq!(h.error(), None);
+    assert_eq!(h.text("map"), "map kept");
+    let names = names(&h);
+    assert!(
+        names.iter().any(|n| n == "app/shared/tone.luau::tone")
+            && names.iter().any(|n| n == "shared/tone.luau::tone"),
+        "{names:?}"
+    );
+}

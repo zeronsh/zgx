@@ -1422,6 +1422,16 @@ pub struct Script {
     pub source: Source,
     /// What it may use (none of them limited unless set).
     pub limits: Limits,
+    /// A directory of its own laid out as the root script's: the modules
+    /// the root script's VM runs from it (a replacement, `ui.override`, and
+    /// the files that requires) are named by their path in it, as the root
+    /// script's are in its directory (`ds/map.luau`), and so are their
+    /// states (`ui.state`, `ui.persist`: `ds/map.luau::open`). An app
+    /// moving its modules into a script keeps their saved state so, and its
+    /// errors name no folder of the machine's. A name one of the root
+    /// script's own files has stays that file's: the script's keeps its full
+    /// path. None: its full path.
+    pub app_root: Option<PathBuf>,
 }
 /// Where a script's code is.
 #[doc(hidden)]
@@ -1439,6 +1449,7 @@ impl Script {
             name: name.into(),
             source: Source::File(path.into()),
             limits: Limits::default(),
+            app_root: None,
         }
     }
     /// A script from source, with no limits.
@@ -1447,11 +1458,20 @@ impl Script {
             name: name.into(),
             source: Source::Code(code.into()),
             limits: Limits::default(),
+            app_root: None,
         }
     }
     /// The same, within `limits`.
     pub fn limits(self, limits: Limits) -> Self {
         Self { limits, ..self }
+    }
+    /// The same, its modules the root script runs named by their path in
+    /// `dir` (`Script::app_root`).
+    pub fn app_root(self, dir: impl Into<PathBuf>) -> Self {
+        Self {
+            app_root: Some(dir.into()),
+            ..self
+        }
     }
     fn entry(self) -> (Entry, Limits) {
         let entry = match self.source {
@@ -1628,6 +1648,13 @@ impl Files {
     fn read_to_string(&self, path: &std::path::Path) -> std::io::Result<String> {
         String::from_utf8(self.read(path)?).map_err(std::io::Error::other)
     }
+    fn is_file(&self, path: &std::path::Path) -> bool {
+        match self {
+            Files::Disk | Files::Folder(..) => path.is_file(),
+            Files::Bundle(bundle, _) => bundle.get(path).is_some(),
+            Files::Memory(files, _) => files.get(path).is_some(),
+        }
+    }
     fn is_dir(&self, path: &std::path::Path) -> bool {
         match self {
             Files::Disk | Files::Folder(..) => path.is_dir(),
@@ -1698,18 +1725,23 @@ struct Require {
     packages: Vec<(String, PathBuf)>,
     files: Files,
     recorded: bool,
+    /// The real files of the modules named otherwise than by their path in
+    /// the root (`Script::app_root`), by name: what their own requires
+    /// resolve from.
+    named: RefCell<HashMap<String, PathBuf>>,
 }
 
 /// `require(name)` from a VM.
 fn require_module(state: &Require, lua: &Lua, name: String) -> mlua::Result<mlua::Value> {
     let fail = |why: String| mlua::Error::runtime(format!("require(\"{name}\"): {why}"));
-    let (path, files) = resolve(state, lua, &name, false, &fail)?;
+    let (path, files, replacing) = resolve(state, lua, &name, false, &fail)?;
     let Require {
         host,
         modules,
         root,
         packages,
         recorded,
+        named,
         ..
     } = state;
     let Some(root) = &root else {
@@ -1734,15 +1766,40 @@ fn require_module(state: &Require, lua: &Lua, name: String) -> mlua::Result<mlua
         .map_err(|e| fail(format!("{}: {e}", path.display())))?;
     if let Some(host) = host.upgrade() {
         host.required.borrow_mut().push(path.clone());
+        // Watched from now on, though no load required it: a module
+        // required later (a `require` in a build or a handler) reloads
+        // when edited too. A load's many sends come to one look (`latest`).
+        if let Some(rewatch) = &*host.rewatch.borrow() {
+            rewatch.send(());
+        }
     }
+    // A replacement and what it requires, in the root script's VM (the one
+    // whose requires are recorded), named by their path in their script's
+    // `app_root`, if it has one: unless one of the root script's own files
+    // (or another script's module) has that name.
+    let as_app = replacing
+        .filter(|_| *recorded)
+        .and_then(|owner| host.upgrade()?.app_roots.borrow().get(&*owner).cloned())
+        .and_then(|dir| Some(path.strip_prefix(&dir).ok()?.to_string_lossy().into_owned()))
+        .filter(|rel| {
+            !state.files.is_file(&root.join(rel))
+                && named.borrow().get(rel).is_none_or(|file| *file == path)
+        });
     modules.borrow_mut().insert(path.clone(), None);
-    // Named by its path in the root: errors show it, and its own
-    // requires resolve from it.
-    let chunk = path
-        .strip_prefix(root)
-        .unwrap_or(&path)
-        .to_string_lossy()
-        .into_owned();
+    // Named by its path in the root (or its script's `app_root`): errors
+    // show it, its states start with it, and its own requires resolve
+    // from it.
+    let chunk = match as_app {
+        Some(rel) => {
+            named.borrow_mut().insert(rel.clone(), path.clone());
+            rel
+        }
+        None => path
+            .strip_prefix(root)
+            .unwrap_or(&path)
+            .to_string_lossy()
+            .into_owned(),
+    };
     // Otherwise compiled once while its bytes stay the same (a
     // hot-reloading host's): a reload compiles only the files that changed.
     // A package's module: compiled once for every host and VM until
@@ -1806,7 +1863,7 @@ fn require_module(state: &Require, lua: &Lua, name: String) -> mlua::Result<mlua
 /// `ui.json.data` reads it. Read once per load, and watched as modules are.
 fn load_json(state: &Require, lua: &Lua, name: String) -> mlua::Result<mlua::Value> {
     let fail = |why: String| mlua::Error::runtime(format!("ui.json.load(\"{name}\"): {why}"));
-    let (path, files) = resolve(state, lua, &name, true, &fail)?;
+    let (path, files, _) = resolve(state, lua, &name, true, &fail)?;
     let Require {
         host,
         modules,
@@ -1835,14 +1892,15 @@ fn load_json(state: &Require, lua: &Lua, name: String) -> mlua::Result<mlua::Val
 }
 
 /// Where `require(name)` (or `ui.json.load(name)`, `json`) finds its file,
-/// and how it reads it: the sandbox's checks passed.
+/// and how it reads it: the sandbox's checks passed. With the script whose
+/// replacement (`ui.override`) it is, or whose replacement requires it.
 fn resolve(
     state: &Require,
     lua: &Lua,
     name: &str,
     json: bool,
     fail: &dyn Fn(String) -> mlua::Error,
-) -> mlua::Result<(PathBuf, Files)> {
+) -> mlua::Result<(PathBuf, Files, Option<Rc<str>>)> {
     // (As `within` has it, each folder followed once a load.)
     use real_paths::within;
     let Require {
@@ -1852,6 +1910,7 @@ fn resolve(
         aliases,
         packages,
         files,
+        named,
         ..
     } = state;
     let files = files.clone();
@@ -1862,11 +1921,18 @@ fn resolve(
             "require needs a script loaded from a file"
         }));
     };
-    // The requiring file, from its chunk name (its path in the root).
+    // The requiring file, from its chunk name (its path in the root, or
+    // in a script's `app_root`).
     let caller = lua
         .inspect_stack(1, |d| d.source().source.map(|s| s.into_owned()))
         .flatten()
-        .and_then(|s| s.strip_prefix('@').map(|rel| root.join(rel)));
+        .and_then(|s| {
+            let rel = s.strip_prefix('@')?;
+            Some(match named.borrow().get(rel) {
+                Some(file) => file.clone(),
+                None => root.join(rel),
+            })
+        });
     let here = caller
         .as_deref()
         .and_then(std::path::Path::parent)
@@ -1982,7 +2048,8 @@ fn resolve(
             _ => files,
         },
     };
-    Ok((path, files))
+    let owner = replacing.map(|r| r.owner.clone());
+    Ok((path, files, owner))
 }
 
 /// `path` as `require` keys the modules it ran: canonical (a temporary
@@ -2266,6 +2333,9 @@ struct Inner {
     /// name (`components/card` for `@app/components/card`): gathered as the
     /// other scripts load, before the root, and read by every `require`.
     overrides: RefCell<HashMap<String, node::ModuleOverride>>,
+    /// Each script's directory laid out as the root script's
+    /// (`Script::app_root`), canonical, by name.
+    app_roots: RefCell<HashMap<String, PathBuf>>,
     /// Terminal sessions (`ui.term`): they outlive reloads.
     terms: Rc<term::Terms>,
     /// Web pages by id (`ui.web(id)`): they outlive reloads too.
@@ -2462,6 +2532,7 @@ impl ScriptHost {
             package_hits: Cell::new(0),
             sources: sources::Sources::default(),
             overrides: RefCell::default(),
+            app_roots: RefCell::default(),
             terms: Rc::default(),
             webs: Rc::default(),
             commands: Rc::new(command::Commands::new(runtime)),
@@ -3315,6 +3386,13 @@ impl ScriptHost {
     /// effects, timers, windows, sockets and calls ended first).
     #[doc(hidden)]
     pub fn set_scripts(&self, scripts: Vec<Script>) {
+        *self.0.app_roots.borrow_mut() = scripts
+            .iter()
+            .filter_map(|script| {
+                let dir = script.app_root.clone()?;
+                Some((script.name.clone(), dir.canonicalize().unwrap_or(dir)))
+            })
+            .collect();
         *self.0.managed.borrow_mut() = scripts.into_iter().map(Script::entry).collect();
     }
     /// The script calling the host now: its name, inside a host action,
@@ -5069,6 +5147,7 @@ impl ScriptHost {
             packages,
             files,
             recorded: root_script,
+            named: RefCell::default(),
         };
         let state = Rc::new(state);
         let loads = state.clone();
