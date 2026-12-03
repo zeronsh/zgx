@@ -336,8 +336,9 @@ impl<K: Eq + Hash + Clone> Kept<K> {
     }
     /// The rows this pass goes through, by index: `shown` (those in view, by
     /// index), those that stay, and at spare time's turn the next to build.
-    /// `row_at`, `can` and `mounted` say where rows are, whether one can be
-    /// built, and whether a key is uniquely mounted.
+    /// `row_at`, `can`, `mounted` and `node_at` say where rows are, whether
+    /// one can be built, whether a key is uniquely mounted, and the node for
+    /// a specific occurrence of a key.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn merge(
         &mut self,
@@ -348,6 +349,7 @@ impl<K: Eq + Hash + Clone> Kept<K> {
         row_at: &dyn Fn(f32) -> Option<usize>,
         can: &dyn Fn(usize) -> bool,
         mounted: &dyn Fn(&K) -> Mounted,
+        node_at: &dyn Fn(&K, u32) -> Option<NodeId>,
     ) -> Vec<(K, usize)> {
         if let Some(was) = self.top.replace(view.top)
             && was != view.top
@@ -416,13 +418,43 @@ impl<K: Eq + Hash + Clone> Kept<K> {
             });
         }
         // Past what a list keeps, the farthest go.
-        {
+        let shown_nodes: Vec<usize> = {
             let scene = ui.scene.borrow();
-            for (row, _) in shown.iter().chain(&kept) {
-                if let Some(node) = mounted(row).unique()
-                    && !self.nodes.contains_key(&node)
-                {
-                    self.nodes.insert(node, nodes_under(&scene, node));
+            let mut count_of = |node: NodeId| -> usize {
+                if let Some(&count) = self.nodes.get(&node) {
+                    count
+                } else {
+                    let count = nodes_under(&scene, node);
+                    self.nodes.insert(node, count);
+                    count
+                }
+            };
+            let shown_counts: Vec<usize> = if shown_has_duplicate {
+                let mut seen: std::collections::HashMap<&K, u32, rustc_hash::FxBuildHasher> =
+                    std::collections::HashMap::with_capacity_and_hasher(
+                        shown.len(),
+                        Default::default(),
+                    );
+                shown
+                    .iter()
+                    .map(|(row, _)| {
+                        let occ = seen.entry(row).or_insert(0);
+                        let at = *occ;
+                        *occ += 1;
+                        node_at(row, at).map_or(1, &mut count_of)
+                    })
+                    .collect()
+            } else {
+                for (row, _) in &shown {
+                    if let Some(node) = node_at(row, 0) {
+                        count_of(node);
+                    }
+                }
+                Vec::new()
+            };
+            for (row, _) in &kept {
+                if let Some(node) = mounted(row).unique() {
+                    count_of(node);
                 }
             }
             if self.nodes.len() > shown.len() + kept.len() {
@@ -431,8 +463,9 @@ impl<K: Eq + Hash + Clone> Kept<K> {
             if self.pictures.len() > shown.len() + kept.len() {
                 self.pictures.retain(|node, _| scene.contains(*node));
             }
-        }
-        let nodes = |row: &K| {
+            shown_counts
+        };
+        let kept_nodes = |row: &K| {
             mounted(row)
                 .unique()
                 .and_then(|node| self.nodes.get(&node).copied())
@@ -440,8 +473,18 @@ impl<K: Eq + Hash + Clone> Kept<K> {
         };
         let all = shown
             .iter()
-            .chain(&kept)
-            .map(|(row, index)| (*index, nodes(row)));
+            .enumerate()
+            .map(|(i, (row, index))| {
+                let count = if shown_has_duplicate {
+                    shown_nodes[i]
+                } else {
+                    node_at(row, 0)
+                        .and_then(|node| self.nodes.get(&node).copied())
+                        .unwrap_or(1)
+                };
+                (*index, count)
+            })
+            .chain(kept.iter().map(|(row, index)| (*index, kept_nodes(row))));
         if let Some(cut) = rings.cut(&range, all) {
             kept.retain(|(_, index)| !rings.beyond(&range, *index, cut));
         }

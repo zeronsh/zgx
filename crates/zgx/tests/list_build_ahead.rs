@@ -1154,3 +1154,59 @@ fn structural_move_keeps_unique_offscreen_rows_and_evicts_newly_duplicated_ones(
         "unaffected unique row 4 stays kept"
     );
 }
+
+/// Visible duplicate-key rows count their real scene-node subtrees toward the
+/// spare-row node budget (`KEPT_NODES`), evicting eligible offscreen unique
+/// rows once the combined node count exceeds the budget.
+#[test]
+fn visible_duplicate_rows_count_toward_spare_node_budget() {
+    let mut ui = hosted();
+    let offset = ui.signal(0.);
+    let view = ui.mount(
+        virtual_list(
+            offset.clone(),
+            20.,
+            0,
+            || 1000,
+            |i| if i == 20 || i == 21 { 999 } else { i },
+            |index, k, _| {
+                let i = index.with_untracked(|i| *i);
+                if k == 999 {
+                    // Two heavy duplicate rows together exceed `KEPT_NODES` (8_000).
+                    div()
+                        .id(format!("dup-{i}"))
+                        .w_full()
+                        .h(20.)
+                        .children((0..4_000).map(|_| div()))
+                } else if i == 10 {
+                    // Unique row outside the build ring once scrolled to row 20.
+                    div()
+                        .id("offscreen-unique")
+                        .w_full()
+                        .h(20.)
+                        .children((0..200).map(|_| div()))
+                } else {
+                    div().w_full().h(20.)
+                }
+            },
+        )
+        .w(400.)
+        .h(100.),
+    );
+    ui.prepare_frame();
+    moves(&ui, &offset);
+    // Visit row 10 so `offscreen-unique` is mounted and retained in the keep ring.
+    scroll_to(&ui, &offset, 200.);
+    assert!(view.find("offscreen-unique").is_some());
+    // Scroll to rows 20..25 (the two heavy duplicates), keeping row 10 outside
+    // the build ring (15..30) but inside the keep ring (0..45).
+    scroll_to(&ui, &offset, 400.);
+    assert!(view.find("dup-20").is_some());
+    assert!(view.find("dup-21").is_some());
+    // Next pass measures the mounted duplicates' subtrees and enforces `KEPT_NODES`.
+    scroll_to(&ui, &offset, 404.);
+    assert!(
+        view.find("offscreen-unique").is_none(),
+        "heavy visible duplicate rows must count toward KEPT_NODES and evict offscreen-unique"
+    );
+}

@@ -4555,6 +4555,19 @@ impl<K: Eq + std::hash::Hash, V> RowEntries<K, V> {
             None => crate::spare::Mounted::None,
         }
     }
+    /// Look up the mounted node for occurrence `occ` of `key`.
+    #[inline]
+    pub(crate) fn node_at(
+        &self,
+        key: &K,
+        occ: u32,
+        node_of: impl FnOnce(&V) -> NodeId,
+    ) -> Option<NodeId>
+    where
+        K: Clone,
+    {
+        self.get(key, occ).map(node_of)
+    }
     #[inline]
     pub(crate) fn get(&self, key: &K, occ: u32) -> Option<&V>
     where
@@ -4602,6 +4615,21 @@ impl<K: Eq + std::hash::Hash, V> RowEntries<K, V> {
             self.overflow
                 .get_or_insert_default()
                 .insert((key, occ), value);
+        }
+    }
+    /// Insert a constructed batch of rows, reserving primary capacity up front
+    /// while keeping `overflow` unallocated when all inserted keys are primary.
+    pub(crate) fn extend(&mut self, added: Vec<(K, u32, V)>) {
+        let primary = added.iter().filter(|(_, occ, _)| *occ == 0).count();
+        if primary != 0 {
+            self.main.reserve(primary);
+        }
+        let overflow = added.len() - primary;
+        if overflow != 0 {
+            self.overflow.get_or_insert_default().reserve(overflow);
+        }
+        for (key, occ, value) in added {
+            self.insert(key, occ, value);
         }
     }
     pub(crate) fn retain(&mut self, mut keep: impl FnMut(&K, &mut V) -> bool) {
@@ -4718,6 +4746,7 @@ fn merge_kept<K: Eq + std::hash::Hash + Clone>(
             &|y| Some(((y.max(0.) as f64 / row_height as f64) as usize).min(last)),
             &|_| true,
             &|key| entries.mounted(key, |entry| entry.0),
+            &|key, occ| entries.node_at(key, occ, |entry| entry.0),
         )
     });
 }
@@ -5099,9 +5128,7 @@ pub fn virtual_list<K: Eq + std::hash::Hash + Clone + 'static>(
                                 (row, index_signal, Placed { run, at: None }),
                             ));
                         }
-                        for (key, at, entry) in added {
-                            entries.insert(key, at, entry);
-                        }
+                        entries.extend(added);
                     }
                     let mut removed_focus = false;
                     if entries.len() > keys.len() {

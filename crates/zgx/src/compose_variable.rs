@@ -577,6 +577,7 @@ fn merge_kept<K: Eq + std::hash::Hash + Clone>(
                         .is_some_and(|height| height >= THINNEST_ROW)
             },
             &|key| entries.mounted(key, |entry| entry.node),
+            &|key, occ| entries.node_at(key, occ, |entry| entry.node),
         )
     });
     let model = index.borrow();
@@ -1188,9 +1189,7 @@ fn variable_list<K: Eq + std::hash::Hash + Clone + 'static, W: WatchKind>(
                         ));
                     }
                     let added_measurements = measured && !added.is_empty();
-                    for (key, at, entry) in added {
-                        entries.insert(key, at, entry);
-                    }
+                    entries.extend(added);
                     let mut removed_focus = false;
                     entries.retain(|_, entry| {
                         let node = &entry.node;
