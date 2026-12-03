@@ -20,7 +20,11 @@ use objc2::{
 };
 use objc2_app_kit::{NSView, NSWindow};
 use objc2_foundation::{NSArray, NSObject, NSPoint};
-use std::{cell::RefCell, ffi::c_void, sync::Mutex};
+use std::{
+    cell::{Cell, RefCell},
+    ffi::c_void,
+    sync::Mutex,
+};
 
 use crate::{Adapter, event::QueuedEvents};
 
@@ -39,7 +43,7 @@ struct AssociatedObjectState {
 
 struct AssociatedObjectIvars {
     state: RefCell<AssociatedObjectState>,
-    prev_class: &'static AnyClass,
+    prev_class: Cell<&'static AnyClass>,
 }
 
 declare_class!(
@@ -66,7 +70,10 @@ impl AssociatedObject {
             adapter,
             activation_handler: Box::new(activation_handler),
         });
-        let this = Self::alloc().set_ivars(AssociatedObjectIvars { state, prev_class });
+        let this = Self::alloc().set_ivars(AssociatedObjectIvars {
+            state,
+            prev_class: Cell::new(prev_class),
+        });
 
         unsafe { msg_send_id![super(this), init] }
     }
@@ -113,7 +120,7 @@ fn prev_class(view: &NSView) -> &'static AnyClass {
 // Give them the answer they need.
 unsafe extern "C" fn superclass(this: &NSView, _cmd: Sel) -> Option<&AnyClass> {
     let prev_class = match associated_object(this) {
-        Some(associated) => associated.ivars().prev_class,
+        Some(associated) => associated.ivars().prev_class.get(),
         None => prev_class(this),
     };
     prev_class.superclass()
@@ -226,41 +233,57 @@ impl SubclassingAdapter {
         {
             panic!("subclassing adapter already instantiated on view {view:?}");
         }
-        // zgx patch (AccessKit #823): a previous adapter may have left its
-        // subclass on the view if key-value observing had subclassed it in
-        // turn. If KVO is already observing an un-subclassed view, leave the
-        // view's class untouched instead of installing our subclass on top of
-        // KVO's (`NSKVONotifying_...`), which crashes when KVO removes its
-        // observers.
+        let view_ref = unsafe { &*view };
+        let adapter = unsafe { Adapter::new(view as *mut c_void, false, action_handler) };
+        let associated =
+            AssociatedObject::new(adapter, activation_handler, runtime_class(view_ref));
+        let mut this = Self {
+            view: retained_view,
+            associated,
+            attached: false,
+        };
+        this.try_attach();
+        this
+    }
+
+    // zgx patch (AccessKit #823): a previous adapter may have left its
+    // subclass on the view if key-value observing had subclassed it in turn.
+    // If KVO is already observing an un-subclassed view, defer subclassing
+    // instead of installing our subclass on top of KVO's (`NSKVONotifying_...`),
+    // which crashes when KVO removes its observers. Retry on later main-thread
+    // lifecycle updates so temporary pre-existing observations do not disable
+    // accessibility permanently.
+    fn try_attach(&mut self) {
+        if self.attached {
+            return;
+        }
+        let view = Id::as_ptr(&self.view) as *mut NSView;
+        if !unsafe {
+            objc_getAssociatedObject(view as *const NSView as *const _, associated_object_key())
+        }
+        .is_null()
+        {
+            panic!("subclassing adapter already instantiated on view {view:?}");
+        }
         let view_ref = unsafe { &*view };
         let installed = installed_subclass(view_ref);
-        let already_observed = if installed.is_none() {
+        if installed.is_none() {
             let reported_class: &AnyClass = unsafe { msg_send![view, class] };
             let actual_class = runtime_class(view_ref);
-            !std::ptr::eq(reported_class, actual_class)
-        } else {
-            false
-        };
-        let adapter = unsafe { Adapter::new(view as *mut c_void, false, action_handler) };
-        if already_observed {
-            let actual_class = runtime_class(view_ref);
-            let associated = AssociatedObject::new(adapter, activation_handler, actual_class);
-            return Self {
-                view: retained_view,
-                associated,
-                attached: false,
-            };
+            if !std::ptr::eq(reported_class, actual_class) {
+                return;
+            }
         }
         let (prev_class, subclass) = installed.unwrap_or_else(|| {
             let prev_class = runtime_class(view_ref);
             (prev_class, subclass_of(prev_class))
         });
-        let associated = AssociatedObject::new(adapter, activation_handler, prev_class);
+        self.associated.ivars().prev_class.set(prev_class);
         unsafe {
             objc_setAssociatedObject(
                 view as *mut _,
                 associated_object_key(),
-                Id::as_ptr(&associated) as *mut _,
+                Id::as_ptr(&self.associated) as *mut _,
                 OBJC_ASSOCIATION_RETAIN_NONATOMIC,
             )
         };
@@ -270,11 +293,7 @@ impl SubclassingAdapter {
         if installed.is_none() {
             unsafe { object_setClass(view as *mut _, (subclass as *const AnyClass).cast()) };
         }
-        Self {
-            view: retained_view,
-            associated,
-            attached: true,
-        }
+        self.attached = true;
     }
 
     /// Create an adapter that dynamically subclasses the content view
@@ -312,6 +331,7 @@ impl SubclassingAdapter {
         &mut self,
         update_factory: impl FnOnce() -> TreeUpdate,
     ) -> Option<QueuedEvents> {
+        self.try_attach();
         let mut state = self.associated.ivars().state.borrow_mut();
         state.adapter.update_if_active(update_factory)
     }
@@ -321,6 +341,7 @@ impl SubclassingAdapter {
     /// If a [`QueuedEvents`] instance is returned, the caller must call
     /// [`QueuedEvents::raise`] on it.
     pub fn update_view_focus_state(&mut self, is_focused: bool) -> Option<QueuedEvents> {
+        self.try_attach();
         let mut state = self.associated.ivars().state.borrow_mut();
         state.adapter.update_view_focus_state(is_focused)
     }
@@ -331,7 +352,7 @@ impl Drop for SubclassingAdapter {
         if !self.attached {
             return;
         }
-        let prev_class = self.associated.ivars().prev_class;
+        let prev_class = self.associated.ivars().prev_class.get();
         let view = Id::as_ptr(&self.view) as *mut NSView;
         unsafe {
             objc_setAssociatedObject(

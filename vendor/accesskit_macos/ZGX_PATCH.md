@@ -48,6 +48,7 @@ their `AXValue`, which VoiceOver reads ("heading level 2").
    `NSRangeException` in `removeObserver:forKeyPath:context:` during
    `NSDisplayCycleFlush`. When the associated object is gone, the subclass's
    methods forward to `prev_class`; if a view is already KVO-observed before
-   attachment, subclassing is skipped cleanly.
+   attachment, subclassing is deferred and retried on subsequent main-thread
+   lifecycle updates once the KVO observation ends.
 
 Drop the patch when an upstream release does the same.

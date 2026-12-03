@@ -4626,6 +4626,9 @@ fn request_device(
             if cfg!(debug_assertions) && matches!(error, wgpu::Error::Validation { .. }) {
                 panic!("wgpu: {error}");
             }
+            if matches!(error, wgpu::Error::OutOfMemory { .. }) {
+                record_acquire_oom(&error.to_string());
+            }
             eprintln!("zgx: GPU error: {error}");
         }));
     }
@@ -5335,6 +5338,10 @@ pub struct GpuRenderer {
     /// `Surface::get_current_texture` on a never-configured surface panics in
     /// wgpu (`handle_error_fatal`), so acquisition guards on this flag.
     surface_configured: bool,
+    /// A fatal surface error observed during a non-fallible call such as
+    /// `resize` (for example `wgpu::Error::OutOfMemory`), retained until the
+    /// next fallible presentation or a subsequent successful configuration.
+    surface_fatal_error: Option<String>,
     /// DXGI's account of shown presents (`ZGX_PRESENT_LOG`).
     #[cfg(windows)]
     dxgi_stats: dxgi::PresentStats,
@@ -6255,6 +6262,7 @@ impl GpuRenderer {
             info,
             surface,
             surface_configured,
+            surface_fatal_error: None,
             config,
             width,
             height,
@@ -7167,9 +7175,16 @@ impl GpuRenderer {
             c.height = height;
             if let Some(s) = &self.surface {
                 match configure_surface(&self.device, s, c) {
-                    Ok(()) => self.surface_configured = true,
+                    Ok(()) => {
+                        self.surface_configured = true;
+                        self.surface_fatal_error = None;
+                    }
                     Err(error) => {
                         self.surface_configured = false;
+                        if matches!(error, wgpu::Error::OutOfMemory { .. }) {
+                            self.surface_fatal_error =
+                                Some(format!("surface configuration out of memory: {error}"));
+                        }
                         eprintln!("zgx: surface reconfiguration deferred: {error}");
                     }
                 }
@@ -12347,9 +12362,10 @@ impl GpuRenderer {
             collapse_scissors(&mut present.changed);
         }
         // And for the swap chain's images, which take it at the present
-        // (a window's alone: offscreen, nothing presents).
+        // (a configured window surface alone: unconfigured surfaces forget
+        // their swap history once configuration succeeds).
         #[cfg(target_os = "linux")]
-        if self.surface.is_some() {
+        if self.surface.is_some() && self.surface_configured {
             self.swap_changes(&regions, &copies);
         }
         // A clean filter elsewhere in the retained target needs no replay and
@@ -18220,8 +18236,12 @@ impl GpuRenderer {
     #[cold]
     #[inline(never)]
     fn swap_changes(&mut self, regions: &[(Rect, Scissor)], copies: &[ScrollCopy]) {
-        self.swap.changed.extend(regions.iter().map(|(_, s)| *s));
-        self.swap.changed.extend(copies.iter().map(|(s, _)| *s));
+        self.swap.record(
+            regions
+                .iter()
+                .map(|(_, s)| *s)
+                .chain(copies.iter().map(|(s, _)| *s)),
+        );
     }
     /// `frame`'s image now holds the frame drawn; what it changed since the
     /// last present is the next present's regions.
@@ -18241,7 +18261,7 @@ impl GpuRenderer {
                 .changed
                 .iter()
                 .any(|r| r.2 >= size.width && r.3 >= size.height);
-            if !whole && self.swap.changed.len() <= SWAP_COPIES {
+            if !self.swap.changed.is_empty() && !whole && self.swap.changed.len() <= SWAP_COPIES {
                 hal.set_next_present_regions(
                     self.swap
                         .changed
@@ -19387,7 +19407,7 @@ fn scissor_holds(outer: Scissor, inner: Scissor) -> bool {
         && outer.0 + outer.2 >= inner.0 + inner.2
         && outer.1 + outer.3 >= inner.1 + inner.3
 }
-#[cfg_attr(not(own_surfaces), allow(dead_code))]
+#[cfg_attr(not(any(own_surfaces, target_os = "linux")), allow(dead_code))]
 fn scissor_union_all(rects: &[Scissor]) -> Option<Scissor> {
     let &(mut x0, mut y0, w, h) = rects.first()?;
     let (mut x1, mut y1) = (x0.saturating_add(w), y0.saturating_add(h));
@@ -19399,7 +19419,7 @@ fn scissor_union_all(rects: &[Scissor]) -> Option<Scissor> {
     }
     Some((x0, y0, x1 - x0, y1 - y0))
 }
-#[cfg_attr(not(own_surfaces), allow(dead_code))]
+#[cfg_attr(not(any(own_surfaces, target_os = "linux")), allow(dead_code))]
 fn collapse_scissors(rects: &mut Vec<Scissor>) {
     if rects.len() > CATCH_UP_MAX
         && let Some(bounds) = scissor_union_all(rects)
@@ -22170,6 +22190,46 @@ fn create_quad_pipelines(
     (group_layout, viewport_layout, layout)
 }
 
+thread_local! {
+    /// Scoped around `Surface::get_current_texture` so synchronous uncaptured
+    /// `wgpu::Error::OutOfMemory` callbacks on this thread are preserved
+    /// instead of collapsed into `CurrentSurfaceTexture::Validation`, without
+    /// pushing per-frame wgpu error scopes in release builds.
+    static ACQUIRE_OOM: std::cell::RefCell<Option<Option<String>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+fn record_acquire_oom(message: &str) {
+    ACQUIRE_OOM.with(|slot| {
+        if let Ok(mut slot) = slot.try_borrow_mut()
+            && let Some(capture) = slot.as_mut()
+        {
+            *capture = Some(message.to_owned());
+        }
+    });
+}
+
+struct AcquireOomGuard;
+
+impl AcquireOomGuard {
+    fn enter() -> Self {
+        ACQUIRE_OOM.with(|slot| *slot.borrow_mut() = Some(None));
+        Self
+    }
+
+    fn finish(self) -> Option<String> {
+        let oom = ACQUIRE_OOM.with(|slot| slot.borrow_mut().take().flatten());
+        std::mem::forget(self);
+        oom
+    }
+}
+
+impl Drop for AcquireOomGuard {
+    fn drop(&mut self) {
+        ACQUIRE_OOM.with(|slot| *slot.borrow_mut() = None);
+    }
+}
+
 /// Configure `surface` under error scopes so any validation, OOM, or internal
 /// error is returned to the caller instead of silently leaving the surface
 /// unconfigured (which would make a subsequent `get_current_texture` panic in
@@ -22196,6 +22256,13 @@ impl surface::SurfaceSource for GpuRenderer {
     type Frame = wgpu::SurfaceTexture;
     fn acquire(&mut self) -> Result<surface::Acquisition<Self::Frame>, GpuError> {
         use surface::Acquisition;
+        if let Some(reason) = self.context.lost() {
+            self.surface_fatal_error = None;
+            return Err(GpuError::device_lost(&reason));
+        }
+        if let Some(error) = self.surface_fatal_error.take() {
+            return Err(GpuError(error));
+        }
         #[cfg(windows)]
         self.match_background()?;
         let Some(surface) = self.surface.as_ref() else {
@@ -22210,9 +22277,14 @@ impl surface::SurfaceSource for GpuRenderer {
         // around `get_current_texture` so `on_uncaptured_error` does not panic
         // before `CurrentSurfaceTexture::Validation` reaches recovery; release
         // builds stay allocation- and scope-free on the hot presentation path.
+        // `AcquireOomGuard` captures synchronous uncaptured OOM callbacks on
+        // this thread so acquisition OOM is never misclassified as recoverable
+        // `CurrentSurfaceTexture::Validation`.
         #[cfg(debug_assertions)]
         let validation_scope = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let oom_guard = AcquireOomGuard::enter();
         let acquired = surface.get_current_texture();
+        let acquire_oom = oom_guard.finish();
         #[cfg(debug_assertions)]
         if let Some(error) = pollster::block_on(validation_scope.pop())
             && !matches!(acquired, wgpu::CurrentSurfaceTexture::Validation)
@@ -22222,6 +22294,12 @@ impl surface::SurfaceSource for GpuRenderer {
         }
         if let Some(reason) = self.context.lost() {
             return Err(GpuError::device_lost(&reason));
+        }
+        if let Some(error) = acquire_oom {
+            self.surface_configured = false;
+            return Err(GpuError(format!(
+                "surface acquisition out of memory: {error}"
+            )));
         }
         Ok(match acquired {
             wgpu::CurrentSurfaceTexture::Success(frame) => Acquisition::Frame(frame),
@@ -22297,6 +22375,7 @@ impl surface::SurfaceSource for GpuRenderer {
             return Ok(false);
         }
         self.surface_configured = true;
+        self.surface_fatal_error = None;
         #[cfg(target_os = "linux")]
         self.swap.forget();
         // A new swap chain shows in its visual once the tree commits.
@@ -22350,6 +22429,14 @@ impl SwapHistory {
     fn forget(&mut self) {
         self.held.clear();
         self.history.clear();
+        self.changed.clear();
+    }
+    /// Record rectangles changed since the last present, collapsing to their
+    /// bounding union once fragmentation exceeds `SWAP_COPIES` so repeated
+    /// unpresented renders cannot grow pending damage without bound.
+    fn record(&mut self, rects: impl IntoIterator<Item = Scissor>) {
+        self.changed.extend(rects);
+        collapse_scissors(&mut self.changed);
     }
     /// What `image` lacks of the frame drawn, within `size`: the changes of
     /// every frame since the one it holds, and the frame's own; `None`
@@ -22434,6 +22521,32 @@ mod swap_history_tests {
         // A new swap chain: nothing is known.
         swap.forget();
         assert_eq!(swap.lacks(2, size), None);
+    }
+
+    #[test]
+    fn repeated_unpresented_changes_stay_bounded_and_forget_clears_pending() {
+        let size = (400, 300);
+        let mut swap = SwapHistory::default();
+        swap.presented(1);
+        for i in 0..256_u32 {
+            swap.record([(i % 200, (i * 3) % 150, 8, 8)]);
+            assert!(
+                swap.changed.len() <= super::SWAP_COPIES,
+                "pending Linux swap damage must stay bounded at frame {i}: {}",
+                swap.changed.len()
+            );
+        }
+        let lacking = swap.lacks(1, size).expect("image 1 is still tracked");
+        assert!(lacking.len() <= super::SWAP_COPIES);
+        // Bounding union covers the earliest and latest rectangles recorded.
+        let min_x = lacking.iter().map(|r| r.0).min().unwrap();
+        let max_x = lacking.iter().map(|r| r.0 + r.2).max().unwrap();
+        assert_eq!(min_x, 0);
+        assert_eq!(max_x, 207);
+
+        swap.forget();
+        assert!(swap.changed.is_empty());
+        assert_eq!(swap.lacks(1, size), None);
     }
 }
 /// A Vulkan swap chain image's handle, `None` on another backend.
@@ -25565,5 +25678,45 @@ mod geometry_budget_and_surface_tests {
         // Requesting above max_texture_dimension_2d clamps rather than failing.
         assert!(gpu.resize(max_dim.saturating_add(100), 1));
         assert_eq!((gpu.width, gpu.height), (max_dim, 1));
+    }
+
+    #[test]
+    fn deferred_resize_oom_propagates_on_acquire_and_clears() {
+        let mut gpu = GpuRenderer::new(64, 64).expect("a renderer");
+        gpu.surface_fatal_error = Some("surface configuration out of memory: oom".into());
+        let Err(err) = super::surface::acquire(&mut gpu) else {
+            panic!("deferred fatal resize error must surface on acquisition");
+        };
+        assert!(
+            err.to_string().contains("out of memory"),
+            "unexpected error: {err}"
+        );
+        assert!(gpu.surface_fatal_error.is_none());
+    }
+
+    #[test]
+    fn acquire_oom_guard_captures_and_resets_cleanly() {
+        // Unrelated OOM outside any guard must not linger into a later guard.
+        super::record_acquire_oom("stale oom");
+        let guard = super::AcquireOomGuard::enter();
+        assert_eq!(guard.finish(), None);
+
+        // Synchronous OOM during acquisition is captured and returned.
+        let guard = super::AcquireOomGuard::enter();
+        super::record_acquire_oom("swapchain allocation failed");
+        assert_eq!(
+            guard.finish().as_deref(),
+            Some("swapchain allocation failed")
+        );
+
+        // Unwinding inside a guard resets the thread-local capture slot.
+        let _ = std::panic::catch_unwind(|| {
+            let _guard = super::AcquireOomGuard::enter();
+            super::record_acquire_oom("before panic");
+            panic!("simulated unwind");
+        });
+        super::record_acquire_oom("after unwind");
+        let guard = super::AcquireOomGuard::enter();
+        assert_eq!(guard.finish(), None);
     }
 }

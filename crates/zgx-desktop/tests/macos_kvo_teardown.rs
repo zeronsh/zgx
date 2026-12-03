@@ -119,7 +119,8 @@ fn main() {
             drop(window);
 
             // 2. View already KVO-observed before the adapter attaches:
-            //    subclassing is skipped cleanly and observer removal still succeeds.
+            //    subclassing is deferred cleanly while observed, and dropping
+            //    the adapter leaves KVO intact so observer removal succeeds.
             let observed_window = event_loop
                 .create_window(Window::default_attributes().with_visible(false))
                 .expect("second hidden window");
@@ -147,6 +148,54 @@ fn main() {
             unsafe {
                 observed_view.removeObserver_forKeyPath(&observer, &key_path);
             }
+            assert_eq!(runtime_class_name(observed_view), original_class);
+
+            // 3. Pre-existing KVO removed while the adapter stays alive:
+            //    the next main-thread lifecycle update attaches AccessKit and
+            //    accessibility queries then reach its ActivationHandler.
+            struct FlagActivation(std::sync::Arc<std::sync::atomic::AtomicBool>);
+            impl accesskit::ActivationHandler for FlagActivation {
+                fn request_initial_tree(&mut self) -> Option<accesskit::TreeUpdate> {
+                    self.0.store(true, std::sync::atomic::Ordering::SeqCst);
+                    None
+                }
+            }
+            // SAFETY: main-thread KVO registration on a live NSView, removed below.
+            unsafe {
+                observed_view.addObserver_forKeyPath_options_context(
+                    &observer,
+                    &key_path,
+                    NSKeyValueObservingOptions::empty(),
+                    std::ptr::null_mut(),
+                );
+            }
+            assert_eq!(runtime_class_name(observed_view), kvo_original);
+            let activated = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let mut adapter = accesskit_winit::Adapter::with_mixed_handlers(
+                event_loop,
+                &observed_window,
+                FlagActivation(std::sync::Arc::clone(&activated)),
+                self.proxy.clone(),
+            );
+            // While still observed, lifecycle events must keep KVO intact.
+            adapter.process_event(&observed_window, &WindowEvent::Focused(true));
+            assert_eq!(runtime_class_name(observed_view), kvo_original);
+            // Once the temporary observer leaves, the next lifecycle update attaches.
+            // SAFETY: removes the KVO observation added above.
+            unsafe {
+                observed_view.removeObserver_forKeyPath(&observer, &key_path);
+            }
+            assert_eq!(runtime_class_name(observed_view), original_class);
+            adapter.process_event(&observed_window, &WindowEvent::Focused(true));
+            assert_eq!(runtime_class_name(observed_view), subclass_name);
+            // SAFETY: standard NSAccessibility selector on a live NSView.
+            let _children: *mut AnyObject =
+                unsafe { msg_send![observed_view, accessibilityChildren] };
+            assert!(
+                activated.load(std::sync::atomic::Ordering::SeqCst),
+                "re-attached adapter must receive accessibility queries"
+            );
+            drop(adapter);
             assert_eq!(runtime_class_name(observed_view), original_class);
 
             println!("macos_kvo_teardown: KVO observer survives AccessKit teardown");
