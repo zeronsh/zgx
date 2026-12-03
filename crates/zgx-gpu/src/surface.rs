@@ -257,11 +257,14 @@ mod tests {
     }
     #[test]
     fn fatal_configure_error_propagates_without_retry() {
-        let mut source = Fake::new([Acquisition::Unconfigured]);
-        source
-            .configure_outcomes
-            .push_back(Err(GpuError::device_lost("lost")));
-        assert!(acquire(&mut source).is_err());
-        assert_eq!(source.calls, ["acquire", "configure"]);
+        for err in [
+            GpuError::device_lost("lost"),
+            GpuError("surface configuration out of memory: oom".into()),
+        ] {
+            let mut source = Fake::new([Acquisition::Unconfigured]);
+            source.configure_outcomes.push_back(Err(err));
+            assert!(acquire(&mut source).is_err());
+            assert_eq!(source.calls, ["acquire", "configure"]);
+        }
     }
 }

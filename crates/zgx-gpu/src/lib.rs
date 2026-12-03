@@ -5966,6 +5966,14 @@ impl GpuRenderer {
             ));
         }
         let max_dim = device.limits().max_texture_dimension_2d.max(1);
+        // Exact-size offscreen renderers (such as `zgx-video` export stages)
+        // must reject unsupported dimensions rather than silently shrinking the
+        // target buffer; native window/popup surfaces clamp safely.
+        if window.is_none() && surface.is_none() && (width > max_dim || height > max_dim) {
+            return Err(GpuError(format!(
+                "offscreen target size {width}x{height} exceeds device maximum texture dimension {max_dim}"
+            )));
+        }
         let width = width.clamp(1, max_dim);
         let height = height.clamp(1, max_dim);
         // Windows: a swap chain of the renderer's own, whose buffers are the
@@ -6101,7 +6109,7 @@ impl GpuRenderer {
             if let Some(reason) = context.lost() {
                 return Err(GpuError::device_lost(&reason));
             }
-            if window.is_none() {
+            if matches!(error, wgpu::Error::OutOfMemory { .. }) || window.is_none() {
                 return Err(GpuError(format!("surface configuration: {error}")));
             }
             eprintln!("zgx: initial surface configuration deferred: {error}");
@@ -22198,9 +22206,20 @@ impl surface::SurfaceSource for GpuRenderer {
         }
         // `surface_configured` guarantees `configure_surface` succeeded on this
         // surface, so wgpu's `CoreSurface` has an error sink and will not panic
-        // via `handle_error_fatal`. Avoid pushing per-frame error scopes on the
-        // hot presentation path.
+        // via `handle_error_fatal`. In debug builds, capture validation errors
+        // around `get_current_texture` so `on_uncaptured_error` does not panic
+        // before `CurrentSurfaceTexture::Validation` reaches recovery; release
+        // builds stay allocation- and scope-free on the hot presentation path.
+        #[cfg(debug_assertions)]
+        let validation_scope = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
         let acquired = surface.get_current_texture();
+        #[cfg(debug_assertions)]
+        if let Some(error) = pollster::block_on(validation_scope.pop())
+            && !matches!(acquired, wgpu::CurrentSurfaceTexture::Validation)
+            && self.context.lost().is_none()
+        {
+            panic!("wgpu: {error}");
+        }
         if let Some(reason) = self.context.lost() {
             return Err(GpuError::device_lost(&reason));
         }
@@ -22268,6 +22287,11 @@ impl surface::SurfaceSource for GpuRenderer {
             self.surface_configured = false;
             if let Some(reason) = self.context.lost() {
                 return Err(GpuError::device_lost(&reason));
+            }
+            if matches!(error, wgpu::Error::OutOfMemory { .. }) {
+                return Err(GpuError(format!(
+                    "surface configuration out of memory: {error}"
+                )));
             }
             eprintln!("zgx: surface configuration failed, retrying later: {error}");
             return Ok(false);
@@ -25508,6 +25532,23 @@ mod geometry_budget_and_surface_tests {
         let mut fresh = GpuRenderer::new_with_context(640, 480, &gpu.context()).unwrap();
         fresh.render(&scene, &full).unwrap();
         assert_eq!(actual, fresh.readback().unwrap());
+    }
+
+    #[test]
+    fn oversized_offscreen_constructor_returns_error() {
+        let probe = GpuRenderer::new(16, 16).expect("a renderer");
+        let max_dim = probe.device.limits().max_texture_dimension_2d;
+        let ctx = probe.context();
+        let wide = GpuRenderer::new_with_context(max_dim.saturating_add(1), 64, &ctx);
+        assert!(
+            wide.is_err(),
+            "oversized offscreen width should return an error instead of shrinking"
+        );
+        let tall = GpuRenderer::new_with_context(64, max_dim.saturating_add(1), &ctx);
+        assert!(
+            tall.is_err(),
+            "oversized offscreen height should return an error instead of shrinking"
+        );
     }
 
     #[test]
