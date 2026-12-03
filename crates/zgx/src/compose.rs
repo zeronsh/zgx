@@ -4494,12 +4494,13 @@ pub(crate) fn list_reveal(
     ui.retain(root, forget);
     reveal
 }
+type RowOverflow<K, V> = HashMap<(K, u32), V, rustc_hash::FxBuildHasher>;
 /// Mounted virtual list rows keyed by `K`, with a lazily allocated overflow
 /// map for repeated occurrences of the same key (`occ >= 1`). Lists with
 /// unique keys pay zero extra heap allocations and zero bytes per row.
 pub(crate) struct RowEntries<K, V> {
     main: HashMap<K, V, rustc_hash::FxBuildHasher>,
-    overflow: Option<Box<HashMap<(K, u32), V, rustc_hash::FxBuildHasher>>>,
+    overflow: Option<Box<RowOverflow<K, V>>>,
 }
 impl<K, V> Default for RowEntries<K, V> {
     fn default() -> Self {

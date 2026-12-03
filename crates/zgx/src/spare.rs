@@ -267,7 +267,8 @@ fn evict_duplicate_keys<K: Eq + Hash + Clone>(kept: &mut Vec<(K, usize)>) {
     if duplicate {
         let repeated: std::collections::HashSet<K, rustc_hash::FxBuildHasher> = counts
             .into_iter()
-            .filter_map(|(row, count)| (count > 1).then(|| row.clone()))
+            .filter(|&(_, count)| count > 1)
+            .map(|(row, _)| row.clone())
             .collect();
         kept.retain(|(row, _)| !repeated.contains(row));
     }
