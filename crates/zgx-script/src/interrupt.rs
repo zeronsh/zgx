@@ -115,10 +115,6 @@ pub(crate) struct Watch {
     /// the collector's differ, and one just past the line by the first may be
     /// just short of it by the second.
     alarm_tightens: Cell<bool>,
-    /// In the browser, whether this watch has incremented
-    /// `WasmLooks::memory_pending` for an unserviced collection alarm.
-    #[cfg(target_arch = "wasm32")]
-    memory_queued: Cell<bool>,
 }
 /// `LUA_GCSETGOAL`, in percent: Luau's own.
 pub(crate) const GC_GOAL_DEFAULT: c_int = 200;
@@ -142,32 +138,7 @@ impl Watch {
         let live = self.live.get();
         self.limit.set(limit);
         self.collect_at.set(live + limit.saturating_sub(live) / 2);
-        #[cfg(target_arch = "wasm32")]
-        if limit == 0 {
-            self.clear_memory();
-        }
         self.set_memory_alarm();
-    }
-    /// Record an unserviced collection alarm on this thread so the browser's
-    /// time-budget stride does not delay servicing it.
-    #[cfg(target_arch = "wasm32")]
-    fn queue_memory(&self) {
-        if !self.memory_queued.replace(true) {
-            let _ = WASM_LOOKS.try_with(|looks| {
-                looks.memory_pending.set(looks.memory_pending.get() + 1);
-            });
-        }
-    }
-    /// Clear this watch's queued collection alarm count, if any.
-    #[cfg(target_arch = "wasm32")]
-    fn clear_memory(&self) {
-        if self.memory_queued.replace(false) {
-            let _ = WASM_LOOKS.try_with(|looks| {
-                looks
-                    .memory_pending
-                    .set(looks.memory_pending.get().saturating_sub(1));
-            });
-        }
     }
     /// The collector's goal for a heap of `used` bytes, set on `state` (the
     /// VM's, between instructions or between calls) if it changes. The goal
@@ -211,13 +182,8 @@ impl Watch {
             (Some(a), Some(b)) => Some(a.min(b)),
             (a, b) => a.or(b),
         };
-        let alarm_tightens =
-            tighten.is_some() && at == tighten && collect.is_none_or(|c| c > GC_TIGHT_FROM);
-        self.alarm_tightens.set(alarm_tightens);
-        #[cfg(target_arch = "wasm32")]
-        if alarm_tightens {
-            self.clear_memory();
-        }
+        self.alarm_tightens
+            .set(tighten.is_some() && at == tighten && collect.is_none_or(|c| c > GC_TIGHT_FROM));
         let alarm = at.map(|_| mlua::MemoryAlarm {
             call: on_memory,
             data: std::ptr::from_ref(self).cast(),
@@ -248,7 +214,8 @@ unsafe fn on_memory(data: *const c_void) {
     // interrupt left as it is; `collect_at`: for the interrupt's next check.
     if !watch.alarm_tightens.get() {
         #[cfg(target_arch = "wasm32")]
-        watch.queue_memory();
+        watch.alarm.set_hook(Hook::Memory);
+        #[cfg(not(target_arch = "wasm32"))]
         watch.alarm.set(true);
     }
 }
@@ -269,6 +236,18 @@ pub(crate) struct Alarm {
 /// Marks a due time the watchdog has set the interrupt for (`Alarm::due`;
 /// nanoseconds from `epoch` reach it after 292 years).
 const FIRED: u64 = 1 << 63;
+/// Which interrupt hook function is installed in a VM's `lua_Callbacks::interrupt` slot.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Hook {
+    Off,
+    Normal,
+    /// In the browser (wasm32), installed on the specific VM whose allocator
+    /// memory alarm fired so its next 64-safepoint check services the
+    /// collection without waiting on the thread's time-budget stride and
+    /// without affecting any other VM on the same thread.
+    #[cfg(any(target_arch = "wasm32", test))]
+    Memory,
+}
 impl Alarm {
     /// The watchdog set the interrupt for the running call: it stays set.
     fn fired(&self) -> bool {
@@ -277,14 +256,25 @@ impl Alarm {
     /// Set the interrupt (or clear it): an atomic store, as Luau allows
     /// from any thread.
     fn set(&self, on: bool) {
+        self.set_hook(if on { Hook::Normal } else { Hook::Off });
+    }
+    /// Install `hook` in this VM's interrupt slot: an atomic store, as Luau
+    /// allows from any thread.
+    fn set_hook(&self, hook: Hook) {
         let slot = self.slot.load(Ordering::Acquire);
         if slot.is_null() {
             return;
         }
-        let hook = if on {
-            interrupt as unsafe extern "C-unwind" fn(*mut ffi::lua_State, c_int) as *mut c_void
-        } else {
-            std::ptr::null_mut()
+        let ptr = match hook {
+            Hook::Off => std::ptr::null_mut(),
+            Hook::Normal => {
+                interrupt as unsafe extern "C-unwind" fn(*mut ffi::lua_State, c_int) as *mut c_void
+            }
+            #[cfg(any(target_arch = "wasm32", test))]
+            Hook::Memory => {
+                interrupt_memory as unsafe extern "C-unwind" fn(*mut ffi::lua_State, c_int)
+                    as *mut c_void
+            }
         };
         // SAFETY: `slot` points at the interrupt slot of a VM that is alive:
         // it is nulled before the VM goes, under the watchdog's lock, which
@@ -295,8 +285,8 @@ impl Alarm {
         // `check`'s clearing: the watchdog's, after its mark, sees a
         // clearing ordered before the mark rather than the hook it cleared.
         let slot = unsafe { &*slot };
-        if slot.load(Ordering::SeqCst) != hook {
-            slot.store(hook, Ordering::SeqCst);
+        if slot.load(Ordering::SeqCst) != ptr {
+            slot.store(ptr, Ordering::SeqCst);
         }
     }
 }
@@ -361,24 +351,18 @@ const WASM_LOOK_GAP: Duration = Duration::from_millis(1);
 /// next call starts (`check`).
 #[cfg(any(target_arch = "wasm32", test))]
 const OUT_OF_TIME: u32 = u32::MAX;
-/// In the browser, decide whether an interrupt check should inspect the time
-/// budget (`time`) and/or service a pending memory alarm (`memory`).
-/// Memory alarms bypass the time-budget stride so memory-only VMs (which have
-/// no deadline and never call `publish` or `pace`) collect immediately on the
-/// next 64-safepoint cadence, while budgeted VMs still advance their stride
-/// cleanly without distorting `pace()`.
+/// In the browser, advance the time-budget check counter and report whether
+/// this 64-safepoint check should inspect the clock.
 #[cfg(any(target_arch = "wasm32", test))]
-fn wasm_should_check(checks: &Cell<u32>, stride: u32, memory_pending: u32) -> (bool, bool) {
-    let memory = memory_pending > 0;
-    let time = match checks.get() {
+fn wasm_should_check_time(checks: &Cell<u32>, stride: u32) -> bool {
+    match checks.get() {
         OUT_OF_TIME => true,
         n => {
             let next = n + 1;
             checks.set(if next >= stride { 0 } else { next });
             n == 0
         }
-    };
-    (time, memory)
+    }
 }
 /// In the browser, how the thread's checks look (`check`), set afresh as
 /// each call starts (`Interrupts::publish`).
@@ -397,8 +381,12 @@ struct WasmLooks {
     /// How many safepoints into this call its first look was (`first`, as
     /// it was when the call started).
     call_first: Cell<u32>,
-    /// Unserviced allocator collection alarms on this thread (`Watch::queue_memory`).
-    memory_pending: Cell<u32>,
+}
+#[cfg(target_arch = "wasm32")]
+impl WasmLooks {
+    fn should_check_time(&self) -> bool {
+        wasm_should_check_time(&self.checks, self.stride.get())
+    }
 }
 /// In the browser, how the looks went for the last call stopped for its
 /// time (`last_looks`): what a test of the stop's promptness reads, as time
@@ -431,7 +419,6 @@ thread_local! {
             first: Cell::new(WASM_FIRST_LOOK),
             looked: Cell::new(None),
             call_first: Cell::new(WASM_FIRST_LOOK),
-            memory_pending: Cell::new(0),
         }
     };
 }
@@ -780,8 +767,6 @@ impl Installed {
     #[inline(never)]
     fn tighten(&self) {
         self.watch.collect.set(false);
-        #[cfg(target_arch = "wasm32")]
-        self.watch.clear_memory();
         if let Some(goal) = self.watch.large_goal {
             // SAFETY: the VM's main thread, alive while this is (`Drop`),
             // between calls into it.
@@ -808,14 +793,21 @@ impl Installed {
             return;
         }
         self.watch.collect.set(false);
-        #[cfg(target_arch = "wasm32")]
-        self.watch.clear_memory();
         if let Some(goal) = self.watch.large_goal {
             // SAFETY: the VM's main thread, alive while this is (`Drop`),
             // between calls into it.
             unsafe { self.watch.set_goal(self.main as *mut ffi::lua_State, goal) };
         }
         self.watch.set_memory_alarm();
+    }
+    /// Re-arm the alarm for `due` if it was disarmed while an outer budgeted
+    /// call was paused (e.g. a finite call nested inside an unbudgeted frame
+    /// that was itself nested inside a budgeted parent).
+    #[inline]
+    pub(crate) fn ensure_published(&self, due: Instant) {
+        if self.watch.alarm.due.load(Ordering::Relaxed) == 0 {
+            self.publish(Some(due));
+        }
     }
     /// End a published budgeted call: disarm the watchdog alarm and, if
     /// `outermost` (`guard_depth == 0`), tighten any pending large-heap goal.
@@ -889,7 +881,12 @@ impl Installed {
                         looks.stride.set(first);
                         looks.looked.set(None);
                     });
-                    alarm.set(true);
+                    let hook = if self.watch.collect.get() && !self.watch.alarm_tightens.get() {
+                        Hook::Memory
+                    } else {
+                        Hook::Normal
+                    };
+                    alarm.set_hook(hook);
                 }
             }
             None => {
@@ -917,8 +914,6 @@ impl Drop for Installed {
         }
         // SAFETY: the VM is alive (it drops after this) and not allocating.
         unsafe { mlua::set_memory_alarm(self.watch.main, 0, None) };
-        #[cfg(target_arch = "wasm32")]
-        self.watch.clear_memory();
         self.watch.alive.set(false);
         let _ = WATCHES.try_with(|w| {
             w.borrow_mut()
@@ -982,8 +977,6 @@ fn install_on(
         large_goal,
         tight: Cell::new(false),
         alarm_tightens: Cell::new(false),
-        #[cfg(target_arch = "wasm32")]
-        memory_queued: Cell::new(false),
     });
     watch.set_memory_alarm();
     if let Some(watchdog) = watchdog {
@@ -1086,6 +1079,22 @@ unsafe extern "C-unwind" fn interrupt(state: *mut ffi::lua_State, gc: c_int) {
     }
 }
 
+/// In the browser (wasm32), the VM-local hook installed while a memory alarm
+/// is pending on this VM: counts 64 safepoints like `interrupt`, then services
+/// the pending collection without waiting on the thread's time-budget stride.
+#[cfg(any(target_arch = "wasm32", test))]
+unsafe extern "C-unwind" fn interrupt_memory(state: *mut ffi::lua_State, gc: c_int) {
+    if gc >= 0 {
+        return;
+    }
+    let ticks = (unsafe { ffi::lua_getthreaddata(state) } as usize).wrapping_add(1);
+    unsafe { ffi::lua_setthreaddata(state, ticks as *mut c_void) };
+    if ticks.is_multiple_of(64) {
+        // SAFETY: as for `interrupt`.
+        unsafe { every_64th_memory(state) }
+    }
+}
+
 /// One interrupt in 64: check, and raise the error when out of time.
 ///
 /// # Safety
@@ -1095,7 +1104,26 @@ unsafe extern "C-unwind" fn interrupt(state: *mut ffi::lua_State, gc: c_int) {
 #[inline(never)]
 unsafe extern "C-unwind" fn every_64th(state: *mut ffi::lua_State) {
     // SAFETY: `state` is the running thread of a VM Luau is executing.
-    let verdict = unsafe { check(state) };
+    unsafe { every_64th_with(state, false) }
+}
+
+/// One interrupt in 64 on a VM with `Hook::Memory` installed.
+///
+/// # Safety
+///
+/// As for `interrupt_memory`, from which alone it is called (`gc < 0`).
+#[cfg(any(target_arch = "wasm32", test))]
+#[cold]
+#[inline(never)]
+unsafe extern "C-unwind" fn every_64th_memory(state: *mut ffi::lua_State) {
+    // SAFETY: `state` is the running thread of a VM Luau is executing.
+    unsafe { every_64th_with(state, true) }
+}
+
+#[inline(always)]
+unsafe extern "C-unwind" fn every_64th_with(state: *mut ffi::lua_State, memory_alarm: bool) {
+    // SAFETY: `state` is the running thread of a VM Luau is executing.
+    let verdict = unsafe { check(state, memory_alarm) };
     if let Verdict::OutOfTime = verdict {
         // Out of time, the next interrupt checks again: a script catching
         // the error with `pcall` meets it at its next loop or call, rather
@@ -1125,30 +1153,24 @@ unsafe extern "C-unwind" fn every_64th(state: *mut ffi::lua_State) {
 /// # Safety
 ///
 /// `state` is the running thread of a VM Luau is executing, at a safepoint.
-unsafe fn check(state: *mut ffi::lua_State) -> Verdict {
+unsafe fn check(state: *mut ffi::lua_State, memory_alarm: bool) -> Verdict {
+    #[cfg(not(target_arch = "wasm32"))]
+    let _ = memory_alarm;
     // No watchdog in the browser: a call runs with its interrupt set from
     // its start (`publish`), so every safepoint lands here, and reading the
     // clock there (`performance.now`, through JS) cost more than the short
     // calls it watched. One check in a stride looks, up to `WASM_CHECK_EVERY`
     // where safepoints are quick, fewer where they are slow (`pace`): a
     // runaway loop is stopped about `WASM_LOOK_GAP` after its budget, and a
-    // collection the allocator asked for waits as long. Once a call is out
-    // of time every check looks, as on the desktop: the safepoint after a
-    // `pcall` that caught the stop raises it again, outside it.
+    // collection the allocator asked for uses this VM's `Hook::Memory` so it
+    // runs on the next 64-safepoint check without disturbing other VMs or the
+    // stride counter when no deadline is active. Once a call is out of time
+    // every check looks, as on the desktop: the safepoint after a `pcall`
+    // that caught the stop raises it again, outside it.
     #[cfg(target_arch = "wasm32")]
-    let check_time = {
-        let (time, memory) = WASM_LOOKS.with(|looks| {
-            wasm_should_check(
-                &looks.checks,
-                looks.stride.get(),
-                looks.memory_pending.get(),
-            )
-        });
-        if !time && !memory {
-            return Verdict::Continue;
-        }
-        time
-    };
+    if !memory_alarm && !WASM_LOOKS.with(WasmLooks::should_check_time) {
+        return Verdict::Continue;
+    }
     // SAFETY: reads the thread's VM's main thread.
     let main = unsafe { ffi::lua_mainthread(state) } as usize;
     let watch = WATCHES
@@ -1171,8 +1193,6 @@ unsafe fn check(state: *mut ffi::lua_State) -> Verdict {
     };
     if watch.collect.get() && !watch.alarm_tightens.get() && limit > 0 {
         watch.collect.set(false);
-        #[cfg(target_arch = "wasm32")]
-        watch.clear_memory();
         // SAFETY: the full collection runs at a safepoint, where the VM has
         // saved its frame and keeps the thread's top above every live
         // register, as it does for the collection steps its own instructions
@@ -1189,11 +1209,31 @@ unsafe fn check(state: *mut ffi::lua_State) -> Verdict {
         unsafe { watch.steer_goal(state, live) };
         watch.set_memory_alarm();
     }
-    let current = watch.deadline.as_ref().and_then(|d| d.get());
-    // When woken early by a memory alarm in the browser (`!check_time`), skip
-    // the time-budget check so `pace()` is not distorted by the shorter gap.
+    // In the browser, once this VM's pending memory collection is serviced,
+    // downgrade its VM-local `Hook::Memory` back to `Hook::Normal` (if a
+    // budgeted call is active) or clear it (if unbudgeted).
     #[cfg(target_arch = "wasm32")]
-    let current = if check_time { current } else { None };
+    if memory_alarm && (!watch.collect.get() || watch.alarm_tightens.get() || limit == 0) {
+        watch.alarm.set_hook(if watch.alarm.fired() {
+            Hook::Normal
+        } else {
+            Hook::Off
+        });
+    }
+    let current = watch.deadline.as_ref().and_then(|d| d.get());
+    // When woken early by this VM's `Hook::Memory`, only inspect the time
+    // budget (and advance `WASM_LOOKS`) if this VM actually has an active
+    // deadline and its stride says it is time to look, so `pace()` is not
+    // distorted and an unbudgeted VM never perturbs another VM's stride.
+    #[cfg(target_arch = "wasm32")]
+    let current = if memory_alarm && current.is_some() {
+        WASM_LOOKS
+            .with(WasmLooks::should_check_time)
+            .then_some(current)
+            .flatten()
+    } else {
+        current
+    };
     // In the browser, one reading of the clock per look: it starts a lazy
     // budget, paces the stride and decides.
     #[cfg(target_arch = "wasm32")]
@@ -1575,24 +1615,61 @@ mod tests {
 
     /// In the browser (wasm32), pending memory alarms must be serviced on the
     /// next 64-safepoint interrupt without waiting for the time-budget stride,
-    /// while budgeted calls still follow their stride without distorting pace.
+    /// while staying strictly VM-local so an idle VM with a pending memory
+    /// alarm never forces another budgeted VM off its cheap skip path.
     #[test]
     fn wasm_memory_alarm_bypasses_time_budget_stride_without_losing_pacing() {
         let checks = Cell::new(0);
-        // First check with a pending memory alarm: both time (n == 0) and memory fire.
-        assert_eq!(wasm_should_check(&checks, 256, 1), (true, true));
+        // First check on a budgeted VM (`n == 0`): inspects the time budget.
+        assert!(wasm_should_check_time(&checks, 256));
         assert_eq!(checks.get(), 1);
-        // Next check with no memory alarm: skipped until stride elapses.
-        assert_eq!(wasm_should_check(&checks, 256, 0), (false, false));
+        // Subsequent checks on a VM with `Hook::Normal` skip immediately until
+        // the stride wraps, even if another idle VM holds `Hook::Memory`.
+        assert!(!wasm_should_check_time(&checks, 256));
         assert_eq!(checks.get(), 2);
-        // A second memory alarm fires immediately even mid-stride (`checks == 2`),
-        // while keeping `check_time == false` so `pace()` is not called early.
-        assert_eq!(wasm_should_check(&checks, 256, 1), (false, true));
+        assert!(!wasm_should_check_time(&checks, 256));
         assert_eq!(checks.get(), 3);
-        // Repeated memory alarms mid-stride continue to be serviced immediately.
-        assert_eq!(wasm_should_check(&checks, 256, 1), (false, true));
         // Once out of time, every check inspects the time budget.
         checks.set(OUT_OF_TIME);
-        assert_eq!(wasm_should_check(&checks, 256, 0), (true, false));
+        assert!(wasm_should_check_time(&checks, 256));
+
+        // Two-VM slot isolation: VM1 holds `Hook::Memory` (pending alarm on an
+        // idle VM) while VM2 keeps `Hook::Normal` untouched in its own slot.
+        let lua1 = Lua::new();
+        let limit = 8 << 20;
+        lua1.set_memory_limit(limit).unwrap();
+        let vm1 = install(&lua1, None, limit, None);
+        let lua2 = Lua::new();
+        let deadline2: Rc<Cell<Option<Deadline>>> = Rc::default();
+        let vm2 = install(&lua2, Some(deadline2), 0, None);
+        let slot_of = |installed: &Installed| {
+            let slot = installed.watch.alarm.slot.load(Ordering::Acquire);
+            // SAFETY: the VM is alive.
+            unsafe { (*slot).load(Ordering::Acquire) }
+        };
+        let normal_ptr =
+            interrupt as unsafe extern "C-unwind" fn(*mut ffi::lua_State, c_int) as *mut c_void;
+        let memory_ptr = interrupt_memory as unsafe extern "C-unwind" fn(*mut ffi::lua_State, c_int)
+            as *mut c_void;
+        vm1.watch.collect.set(true);
+        vm1.watch.alarm.set_hook(Hook::Memory);
+        vm2.watch.alarm.set_hook(Hook::Normal);
+        assert_eq!(slot_of(&vm1), memory_ptr, "VM1 carries Hook::Memory");
+        assert_eq!(
+            slot_of(&vm2),
+            normal_ptr,
+            "VM2 keeps Hook::Normal, unaffected by idle VM1's pending alarm"
+        );
+        // Running VM1 through its `Hook::Memory` services the collection and
+        // clears VM1's slot, leaving VM2's slot intact.
+        lua1.load("local n = 0 for i = 1, 200 do n += i end")
+            .exec()
+            .unwrap();
+        assert_eq!(
+            slot_of(&vm1),
+            std::ptr::null_mut(),
+            "VM1 cleared after service"
+        );
+        assert_eq!(slot_of(&vm2), normal_ptr, "VM2 unchanged");
     }
 }

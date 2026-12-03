@@ -721,23 +721,29 @@ impl Vm {
             (None, Some(budget)) => {
                 // Outermost, nothing shifts by this start: a recent reading will do.
                 let started = Deadline::start_recent(budget);
-                if let Some(slot) = &self.deadline {
-                    slot.set(Some(started));
+                if let Some(due) = started.due() {
+                    if let Some(slot) = &self.deadline {
+                        slot.set(Some(started));
+                    }
+                    // The watchdog hears of outermost calls alone: nested calls (and
+                    // work off the clock) only move the budget's end later, and an
+                    // interrupt set early just checks it sooner.
+                    if let Some(interrupt) = &self.interrupt {
+                        interrupt.publish(Some(due));
+                    }
+                    CallEndKind::Published
+                } else {
+                    // A budget whose deadline overflows `Instant` can never
+                    // expire: leave the deadline slot empty so any finite nested
+                    // call (e.g. a synchronous `ui.task` during load) arms and
+                    // disarms its own alarm.
+                    CallEndKind::Unbudgeted
                 }
-                // The watchdog hears of outermost calls alone: nested calls (and
-                // work off the clock) only move the budget's end later, and an
-                // interrupt set early just checks it sooner.
-                if let Some(due) = started.due()
-                    && let Some(interrupt) = &self.interrupt
-                {
-                    interrupt.publish(Some(due));
-                }
-                CallEndKind::Published
             }
             (Some(outer), Some(budget)) => {
                 let started = Deadline::start(budget);
                 if let Some(slot) = &self.deadline {
-                    slot.set(Some(started));
+                    slot.set(started.due().map(|_| started));
                 }
                 CallEndKind::Nested(outer, started)
             }
@@ -968,7 +974,7 @@ fn report(errors: &Signal<Option<String>>, message: String) {
 enum CallEndKind {
     /// An unbudgeted outermost call on a VM with a memory watch (`large_heap_goal`).
     Unbudgeted,
-    /// An outermost call that started a deadline (and published it if finite).
+    /// A call that published a finite deadline to the interrupt watchdog.
     Published,
     /// A call nested inside an outer budgeted call: restore `outer` shifted by
     /// the time `started` ran.
@@ -1002,11 +1008,15 @@ impl Drop for CallEnd<'_> {
                 }
             }
             CallEndKind::Nested(outer, started) => {
+                let shifted = outer.shifted(&started);
                 if let Some(slot) = &self.vm.deadline {
-                    slot.set(Some(outer.shifted(&started)));
+                    slot.set(shifted.due().map(|_| shifted));
                 }
                 if let Some(interrupt) = &self.vm.interrupt {
                     let _ = interrupt.exit_call();
+                    if let Some(due) = shifted.due() {
+                        interrupt.ensure_published(due);
+                    }
                 }
             }
         }
@@ -6128,6 +6138,73 @@ mod tests {
         assert!(h.host.run_command("bump"));
         h.settle();
         assert_eq!(h.host.error().get(), None);
+    }
+
+    /// A finite nested call (such as a synchronous `ui.task` started during
+    /// load) still enforces its configured call budget when the parent load
+    /// budget overflows `Instant` (`Duration::MAX`), and a paused outer
+    /// finite deadline re-arms its watchdog if an inner frame published and
+    /// disarmed its own alarm.
+    #[test]
+    fn finite_nested_task_budget_enforced_when_parent_load_budget_overflows() {
+        let runtime = Runtime::new();
+        let host = ScriptHost::inline(
+            &runtime,
+            "overflow-parent",
+            r#"
+            ui.task(function()
+                while true do end
+            end)
+            return ui.div {}
+            "#,
+        )
+        .limits(Limits {
+            load: Some(Duration::MAX),
+            call: Some(Duration::from_millis(20)),
+            ..Limits::default()
+        });
+        host.reload().expect("load itself completes");
+        let error = host.error().get().expect("finite task call was stopped");
+        assert!(error.contains("time budget"), "{error}");
+
+        // 3-level mixed nesting (`Some(5s) -> None -> Some(5s)`): exiting the
+        // middle unbudgeted frame restores and re-arms the outer alarm.
+        let lua = Lua::new();
+        let deadline: Rc<Cell<Option<Deadline>>> = Rc::default();
+        let vm = Vm {
+            name: "mixed3".into(),
+            interrupt: Some(interrupt::install(&lua, Some(deadline.clone()), 0, None)),
+            lua,
+            base: None,
+            deadline: Some(deadline),
+            budget: Some(Duration::from_secs(5)),
+            runtime: runtime.clone(),
+            errors: runtime.signal(None),
+            layout_ids: Default::default(),
+            locate: Rc::default(),
+            warnings: Rc::default(),
+            point: Default::default(),
+            gc_mark: Default::default(),
+        };
+        let installed = vm.interrupt.as_ref().unwrap();
+        vm.guard(Some(Duration::from_secs(5)), || {
+            assert!(installed.state().0, "outer alarm published");
+            vm.guard(None, || {
+                vm.guard(Some(Duration::from_secs(5)), || {
+                    assert!(installed.state().0, "inner finite alarm published");
+                    Ok(())
+                })?;
+                assert!(!installed.state().0, "inner finite alarm disarmed");
+                Ok(())
+            })?;
+            assert!(
+                installed.state().0,
+                "outer alarm re-armed when returning from paused middle frame"
+            );
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(installed.state(), (false, false));
     }
 
     /// With unbounded memory (`Limits::default()`), Luau's own GC still
