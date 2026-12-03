@@ -7725,11 +7725,14 @@ impl Ui {
                     })
                 {
                     let atoms = code.atoms_made();
-                    let mut wanted: Vec<(
+                    // A picture's box, its drawing, and an atom icon's well
+                    // (`ShownAtomIcon::well`).
+                    type Wanted = (
                         Rect,
                         std::sync::Arc<crate::svg::SvgData>,
                         Option<(Color, f32, f32)>,
-                    )> = Vec::new();
+                    );
+                    let mut wanted: Vec<Wanted> = Vec::new();
                     if pictured && let Some(lines) = &long_lines {
                         let shown = draw_hint.line_cache().pictures_between(
                             lines,
