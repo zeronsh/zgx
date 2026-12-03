@@ -348,6 +348,20 @@ const SHAPE_BUDGET: usize = 8 * 1024 * 1024;
 /// Shaping frames a cached word survives without being used.
 const SHAPE_RUN_AGES: u64 = 2;
 const VERTEX_BUDGET: usize = 32 * 1024 * 1024;
+/// Maximum kept quads allowed before recycling a kept frame, leaving headroom
+/// under `VERTEX_BUDGET` for effect and catch-up quads.
+const KEPT_QUAD_LIMIT: usize = (VERTEX_BUDGET / std::mem::size_of::<Quad>()) * 7 / 8;
+/// Dead-hole quad count at which a kept frame is recycled once dead holes
+/// make up at least half of `kept.quads`.
+const KEPT_WASTE_MIN: usize = 1024;
+/// Cap on catch-up and accumulated changed rectangles so `scissor_minus`
+/// cannot fragment exponentially.
+const CATCH_UP_MAX: usize = 64;
+
+fn kept_overgrown(total_quads: usize, wasted_quads: usize) -> bool {
+    total_quads > KEPT_QUAD_LIMIT
+        || (wasted_quads >= KEPT_WASTE_MIN && wasted_quads.saturating_mul(2) >= total_quads)
+}
 /// Image textures a renderer holds at once, each with its own bind group (a
 /// view in Direct3D 12's fixed-size heap; see `GpuContext::create`).
 const MAX_IMAGES: usize = 16_384;
@@ -2706,6 +2720,8 @@ struct Kept {
     /// texts outgrowing their room move past them, to its end, where a
     /// subtree's quads no longer lie together.
     ordered: u32,
+    /// Dead zeroed quad slots abandoned when growing texts moved to the tail.
+    wasted: usize,
 }
 /// Each node's first item in a kept frame (`Kept::by_node`): a node's slot
 /// number indexes a dense table while the frame's nodes are numbered close
@@ -5314,6 +5330,11 @@ pub struct GpuRenderer {
     queue: wgpu::Queue,
     info: wgpu::AdapterInfo,
     surface: Option<wgpu::Surface<'static>>,
+    /// Whether `surface` has a live wgpu configuration (`configure_surface`
+    /// succeeded and it has not been recreated or invalidated since). Calling
+    /// `Surface::get_current_texture` on a never-configured surface panics in
+    /// wgpu (`handle_error_fatal`), so acquisition guards on this flag.
+    surface_configured: bool,
     /// DXGI's account of shown presents (`ZGX_PRESENT_LOG`).
     #[cfg(windows)]
     dxgi_stats: dxgi::PresentStats,
@@ -5944,8 +5965,9 @@ impl GpuRenderer {
                 "surface is incompatible with the shared GPU adapter".into(),
             ));
         }
-        let width = width.max(1);
-        let height = height.max(1);
+        let max_dim = device.limits().max_texture_dimension_2d.max(1);
+        let width = width.clamp(1, max_dim);
+        let height = height.clamp(1, max_dim);
         // Windows: a swap chain of the renderer's own, whose buffers are the
         // retained frame (dxgi_present.rs); wgpu's surface then stays
         // unconfigured. Without one, wgpu's.
@@ -6000,6 +6022,8 @@ impl GpuRenderer {
         #[cfg(not(windows))]
         let own_surfaces = false;
         let mut translucent_alpha = wgpu::CompositeAlphaMode::Auto;
+        let mut surface_configured = false;
+        let mut configure_error = None;
         let config = surface.as_ref().map(|s| {
             let mut c = s
                 .get_default_config(adapter, width, height)
@@ -6066,10 +6090,22 @@ impl GpuRenderer {
                 }
             }
             if !own_surfaces {
-                s.configure(&device, &c);
+                match configure_surface(&device, s, &c) {
+                    Ok(()) => surface_configured = true,
+                    Err(error) => configure_error = Some(error),
+                }
             }
             c
         });
+        if let Some(error) = configure_error {
+            if let Some(reason) = context.lost() {
+                return Err(GpuError::device_lost(&reason));
+            }
+            if window.is_none() {
+                return Err(GpuError(format!("surface configuration: {error}")));
+            }
+            eprintln!("zgx: initial surface configuration deferred: {error}");
+        }
         // Direct3D 11's swap chain is configured as wgpu's would be on
         // Direct3D 12 (what is read of it: its alpha, `match_background`).
         #[cfg(d3d11)]
@@ -6210,6 +6246,7 @@ impl GpuRenderer {
             queue,
             info,
             surface,
+            surface_configured,
             config,
             width,
             height,
@@ -6926,7 +6963,7 @@ impl GpuRenderer {
         // go before the new one is made.
         self.surface = None;
         surface::SurfaceSource::recreate(self)?;
-        surface::SurfaceSource::configure(self);
+        let _ = surface::SurfaceSource::configure(self)?;
         Ok(())
     }
     /// Whether its window's swap chain presents opaque (the compositor
@@ -7046,7 +7083,8 @@ impl GpuRenderer {
     }
     /// Whether the size changed.
     pub fn resize(&mut self, width: u32, height: u32) -> bool {
-        let (width, height) = (width.max(1), height.max(1));
+        let max_dim = self.device.limits().max_texture_dimension_2d.max(1);
+        let (width, height) = (width.clamp(1, max_dim), height.clamp(1, max_dim));
         if (width, height) == (self.width, self.height) {
             return false;
         }
@@ -7116,10 +7154,20 @@ impl GpuRenderer {
             }
         }
         let own_chain = cfg!(windows) && layered;
-        if !own_chain && let (Some(s), Some(c)) = (&self.surface, &mut self.config) {
+        if !own_chain && let Some(c) = &mut self.config {
             c.width = width;
             c.height = height;
-            s.configure(&self.device, c);
+            if let Some(s) = &self.surface {
+                match configure_surface(&self.device, s, c) {
+                    Ok(()) => self.surface_configured = true,
+                    Err(error) => {
+                        self.surface_configured = false;
+                        eprintln!("zgx: surface reconfiguration deferred: {error}");
+                    }
+                }
+            } else {
+                self.surface_configured = false;
+            }
         }
         // A new swap chain: what its images hold is unknown.
         #[cfg(target_os = "linux")]
@@ -9484,6 +9532,7 @@ impl GpuRenderer {
             patched: false,
             upload: upload::KeptQuads::new(),
             ordered: len as u32,
+            wasted: 0,
         }));
         Ok(drawn)
     }
@@ -9717,6 +9766,7 @@ impl GpuRenderer {
                     (len <= item.room || moves(item, len))
                         && end - first == item.draws.end - item.draws.start
                 });
+        let mut overflowed = false;
         if fits {
             for (&(start, len, _, first, end), &place) in ranges.iter().zip(&places) {
                 let item = &mut kept.items[place];
@@ -9730,10 +9780,23 @@ impl GpuRenderer {
                     let room = len + text_room(len);
                     // At the physical tail its room grows where it is;
                     // otherwise emptied where it was, at the end again.
-                    if item.start + item.room != kept.quads.len() as u32 {
+                    let at_tail = item.start + item.room == kept.quads.len() as u32;
+                    let new_start = if at_tail {
+                        item.start as usize
+                    } else {
+                        kept.quads.len()
+                    };
+                    let new_len = new_start.saturating_add(room as usize);
+                    let added_waste = if at_tail { 0 } else { item.room as usize };
+                    if kept_overgrown(new_len, kept.wasted.saturating_add(added_waste)) {
+                        overflowed = true;
+                        break;
+                    }
+                    if !at_tail {
                         let old = item.start as usize..(item.start + item.len) as usize;
                         kept.upload.wrote(item.start, item.start + item.len);
                         kept.quads[old].fill(bytemuck::Zeroable::zeroed());
+                        kept.wasted = kept.wasted.saturating_add(item.room as usize);
                         item.start = kept.quads.len() as u32;
                     }
                     (item.len, item.room) = (0, room);
@@ -9763,11 +9826,13 @@ impl GpuRenderer {
                     };
                 }
             }
-            stats.patched_items = places.len();
+            if !overflowed {
+                stats.patched_items = places.len();
+            }
         }
         self.item_ranges = ranges;
         (self.box_quads, self.box_draws) = (box_quads, box_draws);
-        let fits = fits && boxes_fit;
+        let fits = fits && boxes_fit && !overflowed;
         if fits {
             stats.patched_items += boxes;
         }
@@ -9787,6 +9852,11 @@ impl GpuRenderer {
         if !splices.is_empty() {
             match self.splice(scene, &mut kept, &splices, viewport)? {
                 Some(made) => {
+                    if kept_overgrown(kept.quads.len(), kept.wasted) {
+                        stats.patched_items = 0;
+                        self.patch_stats = stats;
+                        return Ok(self.recycle_kept(*kept));
+                    }
                     kept.ordered = kept.quads.len() as u32;
                     stats.add_made(&made);
                     stats.patched_items += made.patched_items;
@@ -12236,21 +12306,6 @@ impl GpuRenderer {
                 kept.extend(regions.iter().map(|(region, _)| *region));
             }
         }
-        // What this frame changes in the retained target, for surfaces that
-        // must catch up later (`begin_layer_frame`).
-        #[cfg(own_surfaces)]
-        if !self.in_layer
-            && let Some(present) = &mut self.layer_present
-        {
-            present.changed.extend(regions.iter().map(|(_, s)| *s));
-            present.changed.extend(copies.iter().map(|(s, _)| *s));
-        }
-        // And for the swap chain's images, which take it at the present
-        // (a window's alone: offscreen, nothing presents).
-        #[cfg(target_os = "linux")]
-        if self.surface.is_some() {
-            self.swap_changes(&regions, &copies);
-        }
         // What the surface lacks: changes since it was last shown that this
         // frame doesn't repaint, and scrolled content; both drawn from the
         // shown surface at the start of the frame's first pass, as instances
@@ -12269,7 +12324,25 @@ impl GpuRenderer {
         });
         let needed = quads.len() * std::mem::size_of::<Quad>();
         if needed > VERTEX_BUDGET {
+            self.fresh = true;
             return Err(GpuError("frame geometry exceeds 32 MiB budget".into()));
+        }
+        // What this frame changes in the retained target, for surfaces that
+        // must catch up later (`begin_layer_frame`). Recorded only once the
+        // frame is within budget so skipped frames do not grow `changed`.
+        #[cfg(own_surfaces)]
+        if !self.in_layer
+            && let Some(present) = &mut self.layer_present
+        {
+            present.changed.extend(regions.iter().map(|(_, s)| *s));
+            present.changed.extend(copies.iter().map(|(s, _)| *s));
+            collapse_scissors(&mut present.changed);
+        }
+        // And for the swap chain's images, which take it at the present
+        // (a window's alone: offscreen, nothing presents).
+        #[cfg(target_os = "linux")]
+        if self.surface.is_some() {
+            self.swap_changes(&regions, &copies);
         }
         // A clean filter elsewhere in the retained target needs no replay and
         // must not force every unrelated quad into its own render pass.
@@ -16911,33 +16984,17 @@ impl GpuRenderer {
         copies: &[ScrollCopy],
         regions: &[(Rect, Scissor)],
     ) -> Option<(wgpu::BindGroup, Vec<ScrollCopy>)> {
-        let mut missing = self
+        let missing = self
             .layer_present
             .as_mut()
             .map(|present| std::mem::take(&mut present.catch_up))
             .unwrap_or_default();
-        let mut rest = Vec::new();
         // Whatever this frame repaints or copies over needs nothing first.
         let cuts = regions
             .iter()
             .map(|(_, s)| *s)
             .chain(copies.iter().map(|(s, _)| *s));
-        for cut in cuts {
-            for rect in missing.drain(..) {
-                scissor_minus(rect, cut, &mut rest);
-            }
-            std::mem::swap(&mut missing, &mut rest);
-        }
-        // Frames often change the same places: draw each pixel once where
-        // one rectangle holds another.
-        missing
-            .sort_unstable_by_key(|&(_, _, w, h)| std::cmp::Reverse(u64::from(w) * u64::from(h)));
-        let mut kept: Vec<Scissor> = Vec::with_capacity(missing.len());
-        for rect in missing {
-            if !kept.iter().any(|&outer| scissor_holds(outer, rect)) {
-                kept.push(rect);
-            }
-        }
+        let kept = prune_catch_up(missing, cuts);
         if kept.is_empty() && copies.is_empty() {
             return None;
         }
@@ -18206,7 +18263,7 @@ impl GpuRenderer {
         if self.layer_present.is_some() {
             return self.present_layer(before_present);
         }
-        if self.surface.is_none() {
+        if self.surface.is_none() && self.config.is_none() {
             return Ok(PresentationStatus::Offscreen);
         }
         let frame = match surface::acquire(self)? {
@@ -19321,6 +19378,53 @@ fn scissor_holds(outer: Scissor, inner: Scissor) -> bool {
         && outer.1 <= inner.1
         && outer.0 + outer.2 >= inner.0 + inner.2
         && outer.1 + outer.3 >= inner.1 + inner.3
+}
+#[cfg_attr(not(own_surfaces), allow(dead_code))]
+fn scissor_union_all(rects: &[Scissor]) -> Option<Scissor> {
+    let &(mut x0, mut y0, w, h) = rects.first()?;
+    let (mut x1, mut y1) = (x0.saturating_add(w), y0.saturating_add(h));
+    for &(rx, ry, rw, rh) in &rects[1..] {
+        x0 = x0.min(rx);
+        y0 = y0.min(ry);
+        x1 = x1.max(rx.saturating_add(rw));
+        y1 = y1.max(ry.saturating_add(rh));
+    }
+    Some((x0, y0, x1 - x0, y1 - y0))
+}
+#[cfg_attr(not(own_surfaces), allow(dead_code))]
+fn collapse_scissors(rects: &mut Vec<Scissor>) {
+    if rects.len() > CATCH_UP_MAX
+        && let Some(bounds) = scissor_union_all(rects)
+    {
+        rects.clear();
+        rects.push(bounds);
+    }
+}
+/// Subtract `cuts` from `missing` while bounding fragmentation to `CATCH_UP_MAX`.
+#[cfg_attr(not(own_surfaces), allow(dead_code))]
+fn prune_catch_up(mut missing: Vec<Scissor>, cuts: impl Iterator<Item = Scissor>) -> Vec<Scissor> {
+    collapse_scissors(&mut missing);
+    let mut rest = Vec::new();
+    for cut in cuts {
+        for rect in missing.drain(..) {
+            scissor_minus(rect, cut, &mut rest);
+        }
+        std::mem::swap(&mut missing, &mut rest);
+        if missing.len() > CATCH_UP_MAX {
+            collapse_scissors(&mut missing);
+            break;
+        }
+    }
+    // Frames often change the same places: draw each pixel once where
+    // one rectangle holds another.
+    missing.sort_unstable_by_key(|&(_, _, w, h)| std::cmp::Reverse(u64::from(w) * u64::from(h)));
+    let mut kept: Vec<Scissor> = Vec::with_capacity(missing.len());
+    for rect in missing {
+        if !kept.iter().any(|&outer| scissor_holds(outer, rect)) {
+            kept.push(rect);
+        }
+    }
+    kept
 }
 /// A texture draws sample and the CPU writes (glyph cells, images): with
 /// `cpu_writes` on macOS, in shared memory written in place
@@ -22058,13 +22162,49 @@ fn create_quad_pipelines(
     (group_layout, viewport_layout, layout)
 }
 
+/// Configure `surface` under error scopes so any validation, OOM, or internal
+/// error is returned to the caller instead of silently leaving the surface
+/// unconfigured (which would make a subsequent `get_current_texture` panic in
+/// wgpu when the surface has never been configured).
+fn configure_surface(
+    device: &wgpu::Device,
+    surface: &wgpu::Surface<'_>,
+    config: &wgpu::SurfaceConfiguration,
+) -> Result<(), wgpu::Error> {
+    let internal = device.push_error_scope(wgpu::ErrorFilter::Internal);
+    let oom = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+    let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
+    surface.configure(device, config);
+    let validation = pollster::block_on(validation.pop());
+    let oom = pollster::block_on(oom.pop());
+    let internal = pollster::block_on(internal.pop());
+    if let Some(error) = validation.or(oom).or(internal) {
+        return Err(error);
+    }
+    Ok(())
+}
+
 impl surface::SurfaceSource for GpuRenderer {
     type Frame = wgpu::SurfaceTexture;
     fn acquire(&mut self) -> Result<surface::Acquisition<Self::Frame>, GpuError> {
         use surface::Acquisition;
         #[cfg(windows)]
         self.match_background()?;
-        Ok(match self.surface.as_ref().unwrap().get_current_texture() {
+        let Some(surface) = self.surface.as_ref() else {
+            return Ok(Acquisition::Lost);
+        };
+        if !self.surface_configured {
+            return Ok(Acquisition::Unconfigured);
+        }
+        // `surface_configured` guarantees `configure_surface` succeeded on this
+        // surface, so wgpu's `CoreSurface` has an error sink and will not panic
+        // via `handle_error_fatal`. Avoid pushing per-frame error scopes on the
+        // hot presentation path.
+        let acquired = surface.get_current_texture();
+        if let Some(reason) = self.context.lost() {
+            return Err(GpuError::device_lost(&reason));
+        }
+        Ok(match acquired {
             wgpu::CurrentSurfaceTexture::Success(frame) => Acquisition::Frame(frame),
             wgpu::CurrentSurfaceTexture::Suboptimal(frame) => {
                 // The swap chain is about to change: what its images hold
@@ -22077,10 +22217,18 @@ impl surface::SurfaceSource for GpuRenderer {
             wgpu::CurrentSurfaceTexture::Occluded => Acquisition::Occluded,
             wgpu::CurrentSurfaceTexture::Lost => Acquisition::Lost,
             wgpu::CurrentSurfaceTexture::Outdated => Acquisition::Outdated,
-            other => return Err(GpuError(format!("surface acquisition: {other:?}"))),
+            wgpu::CurrentSurfaceTexture::Validation => {
+                self.surface_configured = false;
+                Acquisition::Unconfigured
+            }
         })
     }
     fn recreate(&mut self) -> Result<(), GpuError> {
+        self.surface_configured = false;
+        // Release the old swapchain/surface before creating a new one on the
+        // same native handle (Vulkan/Wayland/DXGI reject two swapchains on one
+        // window).
+        self.surface = None;
         #[cfg(all(windows, feature = "composition"))]
         if let Some(target) = &self.composition {
             self.surface = Some(target.surface(&self.instance)?);
@@ -22111,11 +22259,20 @@ impl surface::SurfaceSource for GpuRenderer {
         }
         Ok(())
     }
-    fn configure(&mut self) {
-        self.surface
-            .as_ref()
-            .unwrap()
-            .configure(&self.device, self.config.as_ref().unwrap());
+    fn configure(&mut self) -> Result<bool, GpuError> {
+        let (Some(surface), Some(config)) = (&self.surface, &self.config) else {
+            self.surface_configured = false;
+            return Ok(false);
+        };
+        if let Err(error) = configure_surface(&self.device, surface, config) {
+            self.surface_configured = false;
+            if let Some(reason) = self.context.lost() {
+                return Err(GpuError::device_lost(&reason));
+            }
+            eprintln!("zgx: surface configuration failed, retrying later: {error}");
+            return Ok(false);
+        }
+        self.surface_configured = true;
         #[cfg(target_os = "linux")]
         self.swap.forget();
         // A new swap chain shows in its visual once the tree commits.
@@ -22128,6 +22285,7 @@ impl surface::SurfaceSource for GpuRenderer {
         if self.wide_until.is_some() {
             self.set_drawable_count(3);
         }
+        Ok(true)
     }
 }
 
@@ -25225,5 +25383,146 @@ mod queue_rest_tests {
         gpu.rest_queue();
         let after = raw(&gpu);
         assert!(!std::ptr::eq(&*before, &*after), "rested, another queue");
+    }
+}
+
+#[cfg(test)]
+mod geometry_budget_and_surface_tests {
+    use super::{
+        CATCH_UP_MAX, GpuRenderer, KEPT_QUAD_LIMIT, KEPT_WASTE_MIN, collapse_scissors,
+        kept_overgrown, prune_catch_up,
+    };
+    use zgx::scene::{Color, NodeKind, Rect, Scene, Style};
+
+    #[test]
+    fn kept_overgrown_detects_budget_and_dead_hole_waste() {
+        assert!(!kept_overgrown(500, 400));
+        assert!(!kept_overgrown(2_000, KEPT_WASTE_MIN - 1));
+        assert!(kept_overgrown(KEPT_WASTE_MIN * 2, KEPT_WASTE_MIN));
+        assert!(!kept_overgrown(KEPT_WASTE_MIN * 3, KEPT_WASTE_MIN));
+        assert!(kept_overgrown(KEPT_QUAD_LIMIT + 1, 0));
+    }
+
+    #[test]
+    fn prune_catch_up_bounds_fragmentation_under_many_cuts() {
+        // One full-surface catch-up cut by many disjoint interior regions
+        // would fragment quadratically/exponentially without collapsing.
+        let missing = vec![(0, 0, 1000, 1000)];
+        let cuts = (0..30).map(|i| (i * 25 + 10, i * 25 + 10, 10, 10));
+        let pruned = prune_catch_up(missing, cuts);
+        assert!(
+            pruned.len() <= CATCH_UP_MAX,
+            "catch-up should stay bounded, got {}",
+            pruned.len()
+        );
+        assert!(!pruned.is_empty());
+
+        // Overlapping input rects past CATCH_UP_MAX collapse to their union.
+        let mut changed: Vec<_> = (0..CATCH_UP_MAX + 16)
+            .map(|i| (i as u32 * 4, i as u32 * 2, 10, 10))
+            .collect();
+        collapse_scissors(&mut changed);
+        assert_eq!(changed.len(), 1);
+    }
+
+    #[test]
+    fn alternating_growing_texts_recycle_kept_frame_instead_of_leaking_holes() {
+        let mut gpu = GpuRenderer::new(640, 480).expect("a renderer");
+        let mut scene = Scene::new(640., 480.);
+        gpu.install_text(&mut scene);
+        let fixed = |w, h| Style {
+            width: Some(w),
+            height: Some(h),
+            ..Default::default()
+        };
+        let a = scene.append(
+            scene.root(),
+            NodeKind::Text {
+                text: "alpha".into(),
+                font_size: 10.,
+                color: Color(220, 230, 240, 255),
+            },
+            fixed(640., 230.),
+        );
+        let b = scene.append(
+            scene.root(),
+            NodeKind::Text {
+                text: "beta".into(),
+                font_size: 10.,
+                color: Color(200, 220, 250, 255),
+            },
+            fixed(640., 230.),
+        );
+        let full = [Rect::new(0., 0., 640., 480.)];
+        scene.flush();
+        gpu.render(&scene, &full).unwrap();
+
+        // Alternate growing two text nodes past their spare room so neither
+        // remains at the tail of `kept.quads`. Without recycling, dead zeroed
+        // holes would grow quadratically toward the 32 MiB vertex budget.
+        let mut recycled = false;
+        let mut prev_wasted = 0usize;
+        let mut len_a = 40usize;
+        let mut len_b = 40usize;
+        for step in 0..24 {
+            let (target, len) = if step % 2 == 0 {
+                len_a = (len_a * 4) / 3 + 24;
+                (a, len_a)
+            } else {
+                len_b = (len_b * 4) / 3 + 24;
+                (b, len_b)
+            };
+            let value: String = (0..len)
+                .map(|i| match i % 10 {
+                    9 => ' ',
+                    _ => char::from(b'a' + ((i + step) % 26) as u8),
+                })
+                .collect();
+            scene.set_kind(
+                target,
+                NodeKind::Text {
+                    text: value.into(),
+                    font_size: 10.,
+                    color: Color(220, 230, 240, 255),
+                },
+            );
+            scene.flush();
+            gpu.render(&scene, &full).unwrap();
+            if let Some(kept) = &gpu.kept {
+                if kept.wasted < prev_wasted {
+                    recycled = true;
+                }
+                prev_wasted = kept.wasted;
+                assert!(
+                    !kept_overgrown(kept.quads.len(), kept.wasted),
+                    "kept frame stayed overgrown: len={}, wasted={}",
+                    kept.quads.len(),
+                    kept.wasted
+                );
+            }
+        }
+        assert!(recycled, "dead holes should trigger kept-frame recycling");
+
+        // Final image matches a freshly rendered frame.
+        let actual = gpu.readback().unwrap();
+        let mut fresh = GpuRenderer::new_with_context(640, 480, &gpu.context()).unwrap();
+        fresh.render(&scene, &full).unwrap();
+        assert_eq!(actual, fresh.readback().unwrap());
+    }
+
+    #[test]
+    fn oversized_resize_clamps_to_device_texture_limit() {
+        let mut gpu = GpuRenderer::new(64, 64).expect("a renderer");
+        let max_dim = gpu.device.limits().max_texture_dimension_2d;
+        // Shrink to 0 clamps to 1 without validation errors.
+        assert!(gpu.resize(0, 0));
+        assert_eq!((gpu.width, gpu.height), (1, 1));
+        // Clamping checks that the target texture stays within device limits.
+        let clamped_w = max_dim.min(128);
+        assert!(gpu.resize(clamped_w, 64));
+        assert_eq!((gpu.width, gpu.height), (clamped_w, 64));
+        // Requesting above max_texture_dimension_2d clamps rather than failing.
+        assert!(gpu.resize(max_dim.saturating_add(100), 1));
+        assert_eq!((gpu.width, gpu.height), (max_dim, 1));
     }
 }

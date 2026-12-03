@@ -39,4 +39,15 @@ their `AXValue`, which VoiceOver reads ("heading level 2").
    nodes far larger than its nodes gives back its room, as the consumer's does
    (vendor/accesskit_consumer/ZGX_PATCH.md).
 
+6. `SubclassingAdapter` (`src/subclass.rs`, AccessKit #823): AppKit attaches
+   key-value observers (`_NSTouchBarFinderObservation`) to the window's first
+   responder, wrapping our dynamic subclass in `NSKVONotifying_...`. On drop,
+   detaching the associated object and restoring the previous class only when
+   the view's runtime `isa` (`AnyObject::class`, bypassing KVO's `-class`
+   override) is still our subclass prevents AppKit from throwing an uncaught
+   `NSRangeException` in `removeObserver:forKeyPath:context:` during
+   `NSDisplayCycleFlush`. When the associated object is gone, the subclass's
+   methods forward to `prev_class`; if a view is already KVO-observed before
+   attachment, subclassing is skipped cleanly.
+
 Drop the patch when an upstream release does the same.

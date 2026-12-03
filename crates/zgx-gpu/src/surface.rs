@@ -21,6 +21,10 @@ pub(crate) enum Acquisition<T> {
     Occluded,
     Lost,
     Outdated,
+    /// The surface is not configured (a previous configure failed or wgpu
+    /// reported `CurrentSurfaceTexture::Validation`). Reconfigure, or
+    /// recreate and reconfigure, before acquiring again.
+    Unconfigured,
 }
 pub(crate) enum Acquired<T> {
     Frame(T),
@@ -30,7 +34,11 @@ pub(crate) trait SurfaceSource {
     type Frame;
     fn acquire(&mut self) -> Result<Acquisition<Self::Frame>, GpuError>;
     fn recreate(&mut self) -> Result<(), GpuError>;
-    fn configure(&mut self);
+    /// Configure the surface for presentation. Returns `Ok(true)` when the
+    /// surface is ready to acquire, `Ok(false)` when configuration failed
+    /// transiently (surface stays unconfigured, do not call `acquire`), or
+    /// `Err` on fatal/device-lost failure.
+    fn configure(&mut self) -> Result<bool, GpuError>;
 }
 
 pub(crate) fn acquire<S: SurfaceSource>(source: &mut S) -> Result<Acquired<S::Frame>, GpuError> {
@@ -39,18 +47,33 @@ pub(crate) fn acquire<S: SurfaceSource>(source: &mut S) -> Result<Acquired<S::Fr
             Acquisition::Frame(frame) => return Ok(Acquired::Frame(frame)),
             Acquisition::Timeout => return Ok(Acquired::Skipped(PresentationStatus::Timeout)),
             Acquisition::Occluded => return Ok(Acquired::Skipped(PresentationStatus::Occluded)),
-            Acquisition::Lost | Acquisition::Outdated if attempt == 1 => break,
+            Acquisition::Lost | Acquisition::Outdated | Acquisition::Unconfigured
+                if attempt == 1 =>
+            {
+                break;
+            }
             Acquisition::Lost => {
                 source.recreate()?;
-                source.configure();
+                if !source.configure()? {
+                    break;
+                }
             }
-            Acquisition::Outdated => source.configure(),
+            Acquisition::Outdated | Acquisition::Unconfigured => {
+                if !source.configure()? {
+                    source.recreate()?;
+                    if !source.configure()? {
+                        break;
+                    }
+                }
+            }
         }
     }
-    // Another resize or surface change can race the recovery above. Keep the
-    // retained frame and yield to the host's bounded retry scheduler instead of
-    // turning another recoverable acquisition result into an application error.
-    // Recreation/validation errors still propagate through the `?` paths above.
+    // Another resize or surface change can race the recovery above, or surface
+    // configuration may fail transiently while the native surface settles. Keep
+    // the retained frame and yield to the host's bounded retry scheduler instead
+    // of calling `get_current_texture` on an unconfigured surface or turning a
+    // recoverable acquisition result into an application error.
+    // Recreation/device-lost errors still propagate through the `?` paths above.
     Ok(Acquired::Skipped(PresentationStatus::Timeout))
 }
 
@@ -60,6 +83,7 @@ mod tests {
     use std::collections::VecDeque;
     struct Fake {
         outcomes: VecDeque<Result<Acquisition<u32>, GpuError>>,
+        configure_outcomes: VecDeque<Result<bool, GpuError>>,
         calls: Vec<&'static str>,
         recreate_fails: bool,
     }
@@ -67,6 +91,7 @@ mod tests {
         fn new(outcomes: impl IntoIterator<Item = Acquisition<u32>>) -> Self {
             Self {
                 outcomes: outcomes.into_iter().map(Ok).collect(),
+                configure_outcomes: VecDeque::new(),
                 calls: vec![],
                 recreate_fails: false,
             }
@@ -88,8 +113,9 @@ mod tests {
                 Ok(())
             }
         }
-        fn configure(&mut self) {
+        fn configure(&mut self) -> Result<bool, GpuError> {
             self.calls.push("configure");
+            self.configure_outcomes.pop_front().unwrap_or(Ok(true))
         }
     }
     #[test]
@@ -186,5 +212,56 @@ mod tests {
             .push_back(Err(GpuError("validation failed".into())));
         assert!(acquire(&mut source).is_err());
         assert_eq!(source.calls, ["acquire"]);
+    }
+    #[test]
+    fn unconfigured_surface_reconfigures_and_acquires() {
+        let mut source = Fake::new([Acquisition::Unconfigured, Acquisition::Frame(31)]);
+        assert!(matches!(acquire(&mut source).unwrap(), Acquired::Frame(31)));
+        assert_eq!(source.calls, ["acquire", "configure", "acquire"]);
+    }
+    #[test]
+    fn failed_configure_after_lost_skips_without_reacquiring() {
+        let mut source = Fake::new([Acquisition::Lost]);
+        source.configure_outcomes.push_back(Ok(false));
+        assert!(matches!(
+            acquire(&mut source).unwrap(),
+            Acquired::Skipped(PresentationStatus::Timeout)
+        ));
+        assert_eq!(source.calls, ["acquire", "recreate", "configure"]);
+    }
+    #[test]
+    fn failed_configure_on_outdated_or_unconfigured_recreates_before_yielding() {
+        for first in [Acquisition::Outdated, Acquisition::Unconfigured] {
+            // Reconfigure fails -> recreate + reconfigure succeeds -> acquires frame.
+            let mut source = Fake::new([first, Acquisition::Frame(37)]);
+            source.configure_outcomes.extend([Ok(false), Ok(true)]);
+            assert!(matches!(acquire(&mut source).unwrap(), Acquired::Frame(37)));
+            assert_eq!(
+                source.calls,
+                ["acquire", "configure", "recreate", "configure", "acquire"]
+            );
+        }
+        for first in [Acquisition::Outdated, Acquisition::Unconfigured] {
+            // Both configure attempts fail -> skip without calling acquire on an unconfigured surface.
+            let mut source = Fake::new([first]);
+            source.configure_outcomes.extend([Ok(false), Ok(false)]);
+            assert!(matches!(
+                acquire(&mut source).unwrap(),
+                Acquired::Skipped(PresentationStatus::Timeout)
+            ));
+            assert_eq!(
+                source.calls,
+                ["acquire", "configure", "recreate", "configure"]
+            );
+        }
+    }
+    #[test]
+    fn fatal_configure_error_propagates_without_retry() {
+        let mut source = Fake::new([Acquisition::Unconfigured]);
+        source
+            .configure_outcomes
+            .push_back(Err(GpuError::device_lost("lost")));
+        assert!(acquire(&mut source).is_err());
+        assert_eq!(source.calls, ["acquire", "configure"]);
     }
 }

@@ -2102,6 +2102,18 @@ fn show_pointer(window: &Window, shown: bool) {
     #[cfg(not(target_os = "macos"))]
     window.set_cursor_visible(shown);
 }
+fn make_accessibility_adapter(
+    event_loop: &ActiveEventLoop,
+    window: &Window,
+    proxy: EventLoopProxy<Event>,
+) -> Option<accesskit_winit::Adapter> {
+    // ZGX_ACCESSIBILITY=0: no provider at all, to size what assistive
+    // clients cost (a measurement's diagnostic: users get one).
+    zgx::env::var_os("ZGX_ACCESSIBILITY")
+        .is_none_or(|value| value != "0")
+        .then(|| accesskit_winit::Adapter::with_event_loop_proxy(event_loop, window, proxy))
+}
+
 struct Host {
     #[cfg(target_os = "linux")]
     file_surface: Option<u32>,
@@ -4704,6 +4716,10 @@ impl Host {
             None => attributes,
         };
         let window = Arc::new(event_loop.create_window(attributes)?);
+        // On macOS, attach AccessKit's subclassing adapter right after creating
+        // the hidden window, before chrome/toolbar/placement calls touch AppKit.
+        #[cfg(target_os = "macos")]
+        let adapter = make_accessibility_adapter(event_loop, &window, self.proxy.clone());
         // Made again, it keeps the light or dark it was asked for.
         if let Some(theme) = self.state.theme {
             window.set_theme(Some(native_theme(theme)));
@@ -4829,17 +4845,8 @@ impl Host {
         self.context
             .ui
             .set_popup_previews(self.x11 && crate::popup_window::enabled());
-        // ZGX_ACCESSIBILITY=0: no provider at all, to size what assistive
-        // clients cost (a measurement's diagnostic: users get one).
-        let adapter = zgx::env::var_os("ZGX_ACCESSIBILITY")
-            .is_none_or(|value| value != "0")
-            .then(|| {
-                accesskit_winit::Adapter::with_event_loop_proxy(
-                    event_loop,
-                    &window,
-                    self.proxy.clone(),
-                )
-            });
+        #[cfg(not(target_os = "macos"))]
+        let adapter = make_accessibility_adapter(event_loop, &window, self.proxy.clone());
         zgx::profile::mark("window created");
         let mut renderer = self.make_window_renderer(&window)?;
         zgx::profile::mark("renderer made");
