@@ -737,6 +737,8 @@ pub(crate) struct ColdStyles {
     pub(crate) grid_place: Option<std::sync::Arc<crate::grid_tracks::GridPlace>>,
     /// `Styled::z`.
     pub(crate) z: Option<i32>,
+    /// `Styled::corner_curve`.
+    pub(crate) corner_curve: Option<crate::decoration::CornerCurve>,
     /// `Styled::display_contents`.
     pub(crate) display_contents: bool,
     /// `Styled::sticky_top`.
@@ -1024,6 +1026,9 @@ impl RareStyles {
             if theirs.z.is_some() {
                 mine.z = theirs.z;
             }
+            if theirs.corner_curve.is_some() {
+                mine.corner_curve = theirs.corner_curve;
+            }
             mine.display_contents |= theirs.display_contents;
             if let Some(template) = &theirs.grid_template {
                 match &mut mine.grid_template {
@@ -1296,11 +1301,12 @@ impl Styles {
         if other.overflow().layout.is_some() {
             self.fields_mut(bit::LAYOUT).overflow_mut().layout = other.overflow().layout;
         }
-        if other.width.is_some() || other.width_percent.is_some() {
+        // Set, not only given: `auto` and a calculated width clear a width under them.
+        if other.set & (bit::WIDTH | bit::WIDTH_PERCENT) != 0 {
             self.fields_mut(bit::WIDTH).width = other.width;
             self.fields_mut(bit::WIDTH_PERCENT).width_percent = other.width_percent;
         }
-        if other.height.is_some() || other.height_percent.is_some() {
+        if other.set & (bit::HEIGHT | bit::HEIGHT_PERCENT) != 0 {
             self.fields_mut(bit::HEIGHT).height = other.height;
             self.fields_mut(bit::HEIGHT_PERCENT).height_percent = other.height_percent;
         }
@@ -2085,6 +2091,25 @@ pub trait Styled: Sized {
             .height_percent = Opt32::none();
         self
     }
+    /// The width the layout gives it from what it holds (CSS `auto`), over a
+    /// default or an earlier width.
+    #[doc(hidden)]
+    fn w_auto(mut self) -> Self {
+        self.styles_mut().fields_mut(bit::WIDTH).width = Opt32::none();
+        self.styles_mut()
+            .fields_mut(bit::WIDTH_PERCENT)
+            .width_percent = Opt32::none();
+        self
+    }
+    /// The height the layout gives it from what it holds (CSS `auto`).
+    #[doc(hidden)]
+    fn h_auto(mut self) -> Self {
+        self.styles_mut().fields_mut(bit::HEIGHT).height = Opt32::none();
+        self.styles_mut()
+            .fields_mut(bit::HEIGHT_PERCENT)
+            .height_percent = Opt32::none();
+        self
+    }
     /// Width as a percentage of the parent's definite content width; 100 fills it.
     /// Indefinite parent widths use intrinsic sizing. Flex allocation and min/max
     /// constraints still apply. Negative and non-finite values normalize to zero.
@@ -2446,6 +2471,14 @@ pub trait Styled: Sized {
     fn clip_feather(mut self, px: f32) -> Self {
         self.styles_mut().rare_mut().clip_feather =
             Some(if px.is_finite() { px.max(0.) } else { 0. });
+        self
+    }
+    /// The shape of its rounded corners (see `Scene::set_corner_curve`,
+    /// which says why apps shouldn't ask for the continuous one yet).
+    #[doc(hidden)]
+    fn corner_curve(mut self, curve: crate::decoration::CornerCurve) -> Self {
+        let cold = self.styles_mut().rare_mut().cold.get_or_insert_default();
+        cold.corner_curve = Some(curve);
         self
     }
     /// Shadows inside the box (CSS's `inset`): see `Decoration::inset_shadows`.
@@ -3549,6 +3582,23 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn auto_and_a_calculated_width_replace_a_width_they_merge_over() {
+        let mut base = Styles::new().w(240.);
+        base.merge(&Styles::new().w_auto());
+        assert!(base.width.is_none() && base.width_percent.is_none());
+        let mut base = Styles::new().h(40.);
+        base.merge(&Styles::new().h_auto());
+        assert!(base.height.is_none() && base.height_percent.is_none());
+        // A style that sets neither leaves them.
+        let mut base = Styles::new().w(240.);
+        base.merge(&Styles::new().p(4.));
+        assert!(base.width.is_some());
+        let mut base = Styles::new().w(240.);
+        base.merge(&Styles::new().w_percent(50.));
+        assert!(base.width.is_none() && base.width_percent.is_some());
+    }
 
     /// A style setting none of the properties few set (`Overflow`) holds
     /// no allocation for them, nor does one given their paint unset; one

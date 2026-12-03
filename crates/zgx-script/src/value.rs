@@ -228,6 +228,13 @@ impl Folded {
         let opened = self.opened.get_or_init(Box::default);
         opened.kept.get_or_init(|| self.opened()).field(key)
     }
+    /// What it opens to, opened for good: a reader given a reference (a
+    /// native module's).
+    #[cfg(feature = "modules")]
+    pub(crate) fn kept(&self) -> &Value {
+        let opened = self.opened.get_or_init(Box::default);
+        opened.kept.get_or_init(|| self.opened())
+    }
     /// The value it opens to, opened again only if nothing holds the last.
     fn opened(&self) -> Value {
         if let Some(value) = self.held() {
@@ -448,7 +455,7 @@ impl Value {
         }
         convert(self).to_string()
     }
-    /// About what the value holds on the heap, in bytes, for a plugin's
+    /// About what the value holds on the heap, in bytes, for a script's
     /// memory limit (`meter`): a list or map its items and their slots, a
     /// string its text. A map's keys count as pointers alone: rows share
     /// them (one string for 100,000 rows' `id`).
@@ -666,6 +673,15 @@ impl Value {
         match self {
             Value::Folded(folded) => std::borrow::Cow::Owned(folded.read()),
             _ => std::borrow::Cow::Borrowed(self),
+        }
+    }
+    /// A folded value as the table it opens to, kept open; none for any
+    /// other value.
+    #[cfg(feature = "modules")]
+    pub(crate) fn read_through(&self) -> Option<&Value> {
+        match self {
+            Value::Folded(folded) => Some(folded.kept()),
+            _ => None,
         }
     }
     /// Whether Luau counts it as true: anything but `nil` and `false`.
@@ -1024,6 +1040,10 @@ fn convert_in(value: mlua::Value, old: Option<&Value>, depth: u32) -> mlua::Resu
         },
         mlua::Value::UserData(ud) if ud.is::<State>() => ud.borrow::<State>()?.0.get(),
         mlua::Value::UserData(ud) if ud.is::<ReadState>() => ud.borrow::<ReadState>()?.0.0.get(),
+        // `ui.json.data`'s list or object: its value, never walked.
+        mlua::Value::UserData(ud) if ud.is::<crate::json::Data>() => {
+            ud.borrow::<crate::json::Data>()?.0.clone()
+        }
         // `ui.raw(value, reason)` is its value; only the design lint looks.
         mlua::Value::UserData(ud) if ud.is::<crate::design::RawUd>() => {
             ud.borrow::<crate::design::RawUd>()?.0.clone()
@@ -2804,6 +2824,419 @@ fn raw_path(lua: &Lua, t: &Table) -> Option<Vec<PathKey>> {
     read.ok().and(path)
 }
 
+/// `rows` written into the list `signal` holds, each by its `key` field (a
+/// string): a row whose key a row of the list has replaces the first such
+/// row, kept where it is (reconciled: its equal parts stay); the others
+/// are added at the end, in the order given. Of two rows of `rows` with
+/// one key, the last is written. The list's other rows are shared, and the
+/// list is written in place where nothing else holds it and nothing is
+/// added. One pass over the list, whatever the number of rows (their keys
+/// are looked up, not searched for). What isn't a list counts as an empty
+/// one. Whether anything changed; an error naming a row with no string at
+/// `key`, writing nothing.
+pub(crate) fn upsert_rows(
+    signal: &Signal<Value>,
+    key: &str,
+    rows: Vec<Value>,
+) -> Result<bool, String> {
+    // The rows by key, the last of a key kept, in the order first given.
+    let mut given: Vec<(Str, Value)> = Vec::with_capacity(rows.len());
+    let mut at: rustc_hash::FxHashMap<Str, usize> = Default::default();
+    at.reserve(rows.len());
+    for (i, row) in rows.into_iter().enumerate() {
+        let Some(Value::Str(id)) = row.field(key) else {
+            return Err(format!("row {} has no string `{key}`", i + 1));
+        };
+        let id = id.clone();
+        match at.get(&id) {
+            Some(&n) => given[n].1 = row,
+            None => {
+                at.insert(id.clone(), given.len());
+                given.push((id, row));
+            }
+        }
+    }
+    // A list, or nothing yet (`nil`, or `{}`: both) to be one.
+    let listed = signal.with_untracked(|held| match held {
+        Value::List(_) | Value::Nil => true,
+        Value::Map(fields) => fields.is_empty(),
+        _ => false,
+    });
+    if !listed {
+        return Err("it holds no list".into());
+    }
+    if given.is_empty() {
+        return Ok(false);
+    }
+    let mut written = vec![false; given.len()];
+    let changed = signal.mutate(|held| {
+        // Where each given row goes: the first row of its key.
+        let mut matched: Vec<(usize, usize)> = Vec::new();
+        if let Value::List(items) = &*held {
+            for (i, item) in items.iter().enumerate() {
+                if let Some(Value::Str(id)) = item.field(key)
+                    && let Some(&n) = at.get(&**id)
+                    && !written[n]
+                {
+                    written[n] = true;
+                    matched.push((i, n));
+                }
+            }
+        }
+        let added: Vec<usize> = (0..given.len()).filter(|n| !written[*n]).collect();
+        // A row reconciled to its own is that row again (`reconcile` gives
+        // the old back when equal): told by identity, not compared again.
+        let kept = |row: &Value, was: &Value| match (row, was) {
+            (Value::Map(a), Value::Map(b)) => Slice::ptr_eq(a, b),
+            (Value::List(a), Value::List(b)) => Slice::ptr_eq(a, b),
+            (a, b) => a == b,
+        };
+        let mut changed = false;
+        // In place: nothing added, and the list held here alone.
+        if added.is_empty()
+            && let Value::List(list) = held
+            && let Some(items) = Slice::get_mut(list)
+        {
+            for (i, n) in matched {
+                let row = std::mem::replace(&mut given[n].1, Value::Nil).reconcile(&items[i]);
+                if !kept(&row, &items[i]) {
+                    items[i] = row;
+                    changed = true;
+                }
+            }
+            return changed;
+        }
+        let mut next: Vec<Value> = match &*held {
+            Value::List(items) => items.to_vec(),
+            _ => Vec::new(),
+        };
+        for (i, n) in matched {
+            let row = std::mem::replace(&mut given[n].1, Value::Nil).reconcile(&next[i]);
+            if !kept(&row, &next[i]) {
+                next[i] = row;
+                changed = true;
+            }
+        }
+        for n in added {
+            next.push(std::mem::replace(&mut given[n].1, Value::Nil));
+            changed = true;
+        }
+        if changed {
+            *held = Value::List(Slice::from(next));
+        }
+        changed
+    });
+    Ok(changed)
+}
+
+/// Where a row given to [`Shared::upsert_at`] goes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Place {
+    /// Where the list's row of its key is, or at the end if it has none:
+    /// as [`Shared::upsert`] writes it.
+    Stay,
+    /// Just before the row with this key: one of the list's, or one given
+    /// with it (placed where that one goes).
+    Before(String),
+    /// At the end of the list.
+    End,
+}
+
+/// Whether `row` is `was` still: the same parts (as `reconcile` gives an
+/// equal one back), told without comparing them again.
+fn same_row(row: &Value, was: &Value) -> bool {
+    match (row, was) {
+        (Value::Map(a), Value::Map(b)) => Slice::ptr_eq(a, b),
+        (Value::List(a), Value::List(b)) => Slice::ptr_eq(a, b),
+        (a, b) => a == b,
+    }
+}
+
+/// Puts the rows placed before `key` (`anchored`'s, in the order given),
+/// each after the rows placed before it in turn, by `put`: no recursion,
+/// so a long chain (a burst of rows each before the next) costs no stack.
+fn put_before(
+    key: &str,
+    anchored: &mut rustc_hash::FxHashMap<Str, Vec<usize>>,
+    ids: &[Str],
+    mut put: impl FnMut(usize),
+) {
+    let Some(first) = anchored.remove(key) else {
+        return;
+    };
+    let mut stack: Vec<(Option<usize>, std::vec::IntoIter<usize>)> =
+        vec![(None, first.into_iter())];
+    while let Some((_, rows)) = stack.last_mut() {
+        match rows.next() {
+            Some(n) => {
+                let before = anchored.remove(&*ids[n]).unwrap_or_default();
+                stack.push((Some(n), before.into_iter()));
+            }
+            None => {
+                if let Some((Some(n), _)) = stack.pop() {
+                    put(n);
+                }
+            }
+        }
+    }
+}
+
+/// [`upsert_rows`] with a place for each row ([`Place`]): a row placed
+/// before a key goes just before that key's row (the list's first of it,
+/// or one given, wherever that goes), one placed at the end at the end,
+/// each in the order given; one that stays is written as `upsert` writes
+/// it. A row of the list given with a place moves there. The list is
+/// walked once, and the rest of it shared. Of two rows given with one key
+/// the last is written, with its place. An error, nothing written, if a
+/// row has no string at `key`, is placed before itself, before a key
+/// neither the list nor the rows have, or rows are placed before one
+/// another (`a` before `b` before `a`). Whether anything changed.
+pub(crate) fn place_rows(
+    signal: &Signal<Value>,
+    key: &str,
+    given: Vec<(Value, Place)>,
+) -> Result<bool, String> {
+    use rustc_hash::{FxHashMap, FxHashSet};
+    // Nothing placed (rows that changed where they are): `upsert`, which
+    // writes a list held nowhere else in place.
+    if given.iter().all(|(_, place)| *place == Place::Stay) {
+        return upsert_rows(signal, key, given.into_iter().map(|(row, _)| row).collect());
+    }
+    // The rows by key, the last of a key kept (with its place), in the
+    // order first given; `said` is the row's number as given.
+    let mut ids: Vec<Str> = Vec::with_capacity(given.len());
+    let mut rows: Vec<Value> = Vec::with_capacity(given.len());
+    let mut places: Vec<Place> = Vec::with_capacity(given.len());
+    let mut said: Vec<usize> = Vec::with_capacity(given.len());
+    let mut at: FxHashMap<Str, usize> = Default::default();
+    at.reserve(given.len());
+    for (i, (row, place)) in given.into_iter().enumerate() {
+        let Some(Value::Str(id)) = row.field(key) else {
+            return Err(format!("row {} has no string `{key}`", i + 1));
+        };
+        let id = id.clone();
+        match at.get(&id) {
+            Some(&n) => (rows[n], places[n], said[n]) = (row, place, i + 1),
+            None => {
+                at.insert(id.clone(), ids.len());
+                ids.push(id);
+                rows.push(row);
+                places.push(place);
+                said.push(i + 1);
+            }
+        }
+    }
+    let listed = signal.with_untracked(|held| match held {
+        Value::List(_) | Value::Nil => true,
+        Value::Map(fields) => fields.is_empty(),
+        _ => false,
+    });
+    if !listed {
+        return Err("it holds no list".into());
+    }
+    if ids.is_empty() {
+        return Ok(false);
+    }
+    // Before itself, or before one another: told from the rows alone. A
+    // row placed before one that stays or goes to the end is placed where
+    // that one is; before one placed before another, it follows it.
+    let anchor = |n: usize| match &places[n] {
+        Place::Before(key) => Some(key.as_str()),
+        _ => None,
+    };
+    for n in 0..ids.len() {
+        if anchor(n) == Some(&*ids[n]) {
+            return Err(format!(
+                "row {} is placed before itself (`{}`)",
+                said[n], ids[n]
+            ));
+        }
+    }
+    let placed_before = |n: usize| {
+        anchor(n)
+            .and_then(|key| at.get(key).copied())
+            .filter(|m| anchor(*m).is_some())
+    };
+    // 0 not yet seen, 1 on the chain being followed, 2 followed.
+    let mut seen = vec![0u8; ids.len()];
+    for start in 0..ids.len() {
+        let mut chain = Vec::new();
+        let mut n = Some(start);
+        while let Some(at_n) = n {
+            match seen[at_n] {
+                2 => break,
+                1 => {
+                    let from = chain.iter().position(|m| *m == at_n).unwrap_or(0);
+                    let mut keys: Vec<String> = chain[from..]
+                        .iter()
+                        .map(|m: &usize| format!("`{}`", ids[*m]))
+                        .collect();
+                    keys.push(format!("`{}`", ids[at_n]));
+                    return Err(format!(
+                        "rows are placed before one another: {}",
+                        keys.join(" before ")
+                    ));
+                }
+                _ => {
+                    seen[at_n] = 1;
+                    chain.push(at_n);
+                    n = placed_before(at_n);
+                }
+            }
+        }
+        for m in chain {
+            seen[m] = 2;
+        }
+    }
+    // The rows placed before each key, in the order given.
+    let mut anchored: FxHashMap<Str, Vec<usize>> = Default::default();
+    for n in 0..ids.len() {
+        if let Some(key) = anchor(n) {
+            anchored.entry(Str::from(key)).or_default().push(n);
+        }
+    }
+    let placed: FxHashSet<usize> = (0..ids.len())
+        .filter(|n| places[*n] != Place::Stay)
+        .collect();
+    /// The list being made, and where each given row is in it.
+    struct Making<'a> {
+        items: &'a [Value],
+        next: Vec<Value>,
+        rows: Vec<Value>,
+        /// Where its row was in the list, once the walk has met it.
+        old: Vec<Option<usize>>,
+        /// Where it is in `next`, once put.
+        put_at: Vec<Option<usize>>,
+    }
+    impl Making<'_> {
+        /// Given row `n` put next: reconciled with its old one if that is
+        /// known yet (a row moved up meets it later, in the walk).
+        fn put(&mut self, n: usize) {
+            let row = std::mem::replace(&mut self.rows[n], Value::Nil);
+            let row = match self.old[n] {
+                Some(i) => row.reconcile(&self.items[i]),
+                None => row,
+            };
+            self.put_at[n] = Some(self.next.len());
+            self.next.push(row);
+        }
+    }
+    let mut failed = None;
+    let count = ids.len();
+    let changed = signal.mutate(|held| {
+        let items: &[Value] = match &*held {
+            Value::List(items) => items,
+            _ => &[],
+        };
+        let mut m = Making {
+            items,
+            next: Vec::with_capacity(items.len() + count),
+            rows: std::mem::take(&mut rows),
+            old: vec![None; count],
+            put_at: vec![None; count],
+        };
+        for (i, item) in items.iter().enumerate() {
+            let id = match item.field(key) {
+                Some(Value::Str(id)) => Some(&**id),
+                _ => None,
+            };
+            if let Some(id) = id {
+                if let Some(&n) = at.get(id)
+                    && m.old[n].is_none()
+                {
+                    m.old[n] = Some(i);
+                    if placed.contains(&n) {
+                        // Moved: put where it goes (already, if that came
+                        // first: reconciled now).
+                        if let Some(pos) = m.put_at[n] {
+                            m.next[pos] =
+                                std::mem::replace(&mut m.next[pos], Value::Nil).reconcile(item);
+                        }
+                        continue;
+                    }
+                    put_before(id, &mut anchored, &ids, |r| m.put(r));
+                    m.put(n);
+                    continue;
+                }
+                put_before(id, &mut anchored, &ids, |r| m.put(r));
+            }
+            m.next.push(item.clone());
+        }
+        // At the end, in the order given: the new rows that stay, and the
+        // rows placed at the end (each after the rows placed before it).
+        for n in 0..ids.len() {
+            let ends = match places[n] {
+                Place::End => true,
+                Place::Stay => m.old[n].is_none(),
+                Place::Before(_) => false,
+            };
+            if ends {
+                put_before(&ids[n], &mut anchored, &ids, |r| m.put(r));
+                m.put(n);
+            }
+        }
+        // A row placed before a key neither the list nor the rows have
+        // was never put.
+        if let Some(n) = (0..count).find(|n| m.put_at[*n].is_none()) {
+            failed = Some(format!(
+                "row {} is placed before `{}`, which isn't in the list",
+                said[n],
+                anchor(n).unwrap_or("")
+            ));
+            return false;
+        }
+        let next = m.next;
+        let changed = next.len() != items.len()
+            || next.iter().zip(items).any(|(row, was)| !same_row(row, was));
+        if changed {
+            *held = Value::List(Slice::from(next));
+        }
+        changed
+    });
+    match failed {
+        Some(why) => Err(why),
+        None => Ok(changed),
+    }
+}
+
+/// The rows of the list `signal` holds whose `key` field is one of `keys`
+/// removed, every such row; one pass. Whether any was.
+pub(crate) fn remove_rows(signal: &Signal<Value>, key: &str, keys: &[&str]) -> bool {
+    if keys.is_empty() {
+        return false;
+    }
+    let gone: rustc_hash::FxHashSet<&str> = keys.iter().copied().collect();
+    signal.mutate(|held| {
+        let Value::List(items) = held else {
+            return false;
+        };
+        let goes =
+            |item: &Value| matches!(item.field(key), Some(Value::Str(id)) if gone.contains(&**id));
+        // One pass: the rows before the first to go are kept as they are.
+        let Some(first) = items.iter().position(goes) else {
+            return false;
+        };
+        let mut kept: Vec<Value> = Vec::with_capacity(items.len() - 1);
+        kept.extend_from_slice(&items[..first]);
+        kept.extend(
+            items[first + 1..]
+                .iter()
+                .filter(|item| !goes(item))
+                .cloned(),
+        );
+        *held = Value::List(Slice::from(kept));
+        true
+    })
+}
+
+/// `signal` set to `value`, keeping the parts of what it held that are
+/// equal (`Shared::set`, and a native module's): whether anything changed.
+#[inline]
+pub(crate) fn set_reconciled(signal: &Signal<Value>, value: Value) -> bool {
+    let next = signal.with_untracked(|old| value.reconcile(old));
+    signal.set(next)
+}
+
 /// Shared state (`ui.shared`) as Rust holds it: a signal whose `set`
 /// reconciles (`Value::reconcile`), so a model republished whole keeps the
 /// parts that did not change, and what reads them does no work for them.
@@ -2814,8 +3247,32 @@ impl Shared {
     /// Sets the value, keeping the current one's parts where they are
     /// equal; whether anything changed.
     pub fn set(&self, value: Value) -> bool {
-        let next = self.0.with_untracked(|old| value.reconcile(old));
-        self.0.set(next)
+        set_reconciled(&self.0, value)
+    }
+    /// `rows` written into the list it holds by their `key` field (a
+    /// string), one pass over the list: a row whose key the list has
+    /// replaces the first row of that key where it is (its equal parts
+    /// kept), the others are added at the end in the order given, and of
+    /// two rows given with one key the last is written. What a model
+    /// diffed elsewhere publishes: only the rows that changed. Whether
+    /// anything changed. Holding nothing (`nil`) yet, it becomes a list of
+    /// them; an error, writing nothing, if it holds something else or a row
+    /// has no string at `key`.
+    pub fn upsert(&self, key: &str, rows: Vec<Value>) -> Result<bool, String> {
+        upsert_rows(&self.0, key, rows)
+    }
+    /// [`Shared::upsert`] with a place for each row ([`Place`]): before a
+    /// key's row, at the end, or where its key's row is. A row the list has
+    /// moves to its place; the list is walked once. An error, nothing
+    /// written, if a row is placed before itself, before a key neither the
+    /// list nor the rows have, or rows are placed before one another.
+    pub fn upsert_at(&self, key: &str, rows: Vec<(Value, Place)>) -> Result<bool, String> {
+        place_rows(&self.0, key, rows)
+    }
+    /// The rows of the list it holds whose `key` field is one of `keys`
+    /// removed (every such row); whether any was.
+    pub fn remove_rows(&self, key: &str, keys: &[&str]) -> bool {
+        remove_rows(&self.0, key, keys)
     }
     /// The signal itself (its `set` replaces without reconciling).
     pub fn signal(&self) -> Signal<Value> {
@@ -2902,8 +3359,8 @@ impl State {
             None => self.0.set(value),
         };
     }
-    /// A plugin's state to hold what `bytes` makes of what it is counted
-    /// as holding (`meter`): an error if the plugin has no room for it.
+    /// A metered script's state to hold what `bytes` makes of what it is
+    /// counted as holding (`meter`): an error if the script has no room.
     /// `leaf` written at `path`, where `at` was: in place while nothing
     /// else holds the list (no script has read it since the last write), so
     /// a batch of row writes to a list of 100,000 copies it once, not once
@@ -2981,7 +3438,7 @@ impl State {
     fn change(&self, lua: &Lua, f: impl FnOnce(&Value) -> mlua::Result<Value>) -> mlua::Result<()> {
         self.change_by(lua, f, |next, _| next.weight())
     }
-    /// `change`, a plugin's state then holding what `bytes` makes of the
+    /// `change`, a metered script's state then holding what `bytes` makes of the
     /// next value and what it held.
     fn change_by(
         &self,
@@ -3159,14 +3616,13 @@ impl UserData for State {
         });
     }
 }
-/// A plugin's handle to shared state the host exposes read only
-/// (`ScriptHost::expose_shared_read`): it reads and follows the state as a
-/// `State` does, and writing it is an error naming the key. Its own type,
-/// so the app's states write without a check.
+/// A handle to state a script reads and follows, as a `State` does, but
+/// may not write (a window's `active`, a sound's `ready`): writing it is an
+/// error naming it. Its own type, so other states write without a check.
 #[derive(Clone)]
 pub(crate) struct ReadState(pub State, pub Rc<str>);
-/// The state a handle is (`ui.state`'s, a computed's, or a plugin's
-/// read-only one), to read as its `get` reads it ([`State::read`]); `None`
+/// The state a handle is (`ui.state`'s, a computed's, or a read-only
+/// one), to read as its `get` reads it ([`State::read`]); `None`
 /// for anything else.
 pub(crate) fn state_handle(value: &mlua::Value) -> Option<State> {
     let mlua::Value::UserData(ud) = value else {
@@ -3187,7 +3643,7 @@ impl UserData for ReadState {
         for name in WRITES {
             methods.add_method(name, move |_, s, _: mlua::MultiValue| -> mlua::Result<()> {
                 Err(mlua::Error::runtime(format!(
-                    "`{name}` on shared state `{}`: the app shares it with plugins read only",
+                    "`{name}` on `{}`: it is read only",
                     s.1
                 )))
             });
@@ -3547,8 +4003,8 @@ fn list_of<'a>(value: &'a Value, method: &str) -> mlua::Result<&'a [Value]> {
 pub struct Store {
     runtime: Runtime,
     signals: RefCell<HashMap<String, Signal<Value>>>,
-    /// Keys a plugin's default made (`shared`), which the app's own default
-    /// replaces.
+    /// Keys another script's default made (`shared`), which the root's own
+    /// default replaces.
     provisional: RefCell<std::collections::HashSet<String>>,
 }
 impl Store {
@@ -3560,21 +4016,22 @@ impl Store {
             provisional: RefCell::default(),
         }
     }
-    /// Shared state `key` (`ui.shared`), as [`Store::state`], except that a
-    /// plugin's default gives way to the app's: plugins load before the app,
-    /// so without a host's value (`ScriptHost::shared`) the app's own
-    /// default is what shows, as a Luau app run by `zgx run` declares it.
-    pub(crate) fn shared(&self, key: &str, initial: Value, plugin: bool) -> Signal<Value> {
+    /// Shared state `key` (`ui.shared`), as [`Store::state`], except that
+    /// another script's default gives way to the `root` script's: they load
+    /// before the root, so without a host's value (`ScriptHost::shared`) the
+    /// root's own default is what shows, as a Luau app run by `zgx run`
+    /// declares it.
+    pub(crate) fn shared(&self, key: &str, initial: Value, root: bool) -> Signal<Value> {
         let existing = self.signals.borrow().get(key).cloned();
         match existing {
             Some(signal) => {
-                if !plugin && self.provisional.borrow_mut().remove(key) {
+                if root && self.provisional.borrow_mut().remove(key) {
                     signal.set(initial);
                 }
                 signal
             }
             None => {
-                if plugin {
+                if !root {
                     self.provisional.borrow_mut().insert(key.to_owned());
                 }
                 self.state(key, initial)

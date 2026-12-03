@@ -16,7 +16,7 @@ The Mac validation bundle runs the complete GPU rendering suite, including nativ
 
 # Web views by platform
 
-A web view (`zgx::web_view`, `ui.webview`) is the platform's own page, laid out as a node. How each platform shows it, and what that leaves out:
+A web view (`zgx::web_view`, `ui.webview`) is the platform's own page, laid out as a node. How each platform shows it, and what that leaves out (a page can run in Ladybird instead, the same on every platform: see [Ladybird pages](ladybird.md)):
 
 | | macOS | Windows | Linux |
 | --- | --- | --- | --- |
@@ -36,15 +36,32 @@ A web view (`zgx::web_view`, `ui.webview`) is the platform's own page, laid out 
 | Drags out of the page | the platform's | the platform's | zgx's: links, images (their bytes) and text, to zgx's targets and other apps |
 | Files dropped on it, drags within it | the platform's | the platform's | the page's `dragover` and `drop`: its own drags' data, zgx's text, other apps' files as `File`s |
 | Downloads (`WebView::set_download_handler`, Luau `on_download`) | the app's: saved where it says (`WKDownload`), else none | the app's: saved where it says, WebView2's download bar hidden, else none | the app's: saved where it says (`WebKitDownload`), else none |
+| Certificate errors (`WebView::set_certificate_handler`) | told, never proceeded past: the load cancelled (WKWebView would need the server trusted for the whole session) | told, never proceeded past: the load cancelled (its proceed outlives the load: [below](#certificate-errors-and-credentials)) | told, never proceeded past: the load fails (WebKitGTK can only trust a certificate for the host for the session) |
+| Credentials a server asks for (`WebView::set_auth_handler`) | the app's: Basic, Digest, NTLM and Negotiate, else none | the app's: Basic, else none | the app's: Basic, Digest, NTLM and Negotiate, else none |
 | Context menu (a right click) | WebKit's | WebView2's | WebKit's items for what's clicked (a link, an image, media, a selection, a field, the page) as a zgx menu where the click was; spelling, font and media-control items left out |
 | Script dialogs (`alert`, `confirm`, `prompt`) | alert sheets on the window, the page's origin under the message | WebView2's dialogs | WebKit's, drawn in the page |
 | Full screen (`requestFullscreen`) | WebKit's window over the screen | the element fills the node | the element fills the node |
 | File inputs (`<input type=file>`) | the window's file dialog, a sheet | WebView2's picker | the window's file dialog (the desktop portal's, or zenity's) |
 | Printing (`WebView::print`, the page's `window.print()`) | the print panel, a sheet on the window | WebView2's print preview | GTK's print dialog, transient for the window on X11 |
 | Find in page (`WebView::find`) | WebKit's, without a count of matches | WebView2's, counting matches; its own find bar and browser keys off | WebKit's, counting matches (up to 1,000) |
+| Hovered link (`WebViewState::hovered_link`, Luau `web.hovered_link`) | none: WKWebView doesn't say | the status bar's text (its bar hidden) | the link under the pointer (`mouse-target-changed`) |
+| Theme colour (`WebViewState::theme_color`, Luau `web.theme_color`) | WebKit's `themeColor` (macOS 12) | none: WebView2 doesn't say | WebKit's `theme-color` (WebKitGTK 2.38); none for a page painted on the CPU (`accelerated: false`) |
+| The page's icon (`WebViewOptions::favicons`, `WebViewState::favicon`, Luau `favicons`, `web.favicon`) | none: WKWebView doesn't give it | `FaviconChanged`, then `GetFavicon` as PNG | WebKit's favicon database, turned on for views that ask (`notify::favicon`); icons over http(s) only, not `data:` or an app scheme's |
+| Snapshots (`WebView::snapshot`, Luau `web:snapshot`) | what shows (`takeSnapshot`); the whole page not | what shows and the whole page (DevTools' `Page.captureScreenshot`) | what shows and the whole page (`webkit_web_view_get_snapshot`) |
+| Editing commands (`WebView::edit`, Luau `web:edit`) | AppKit's `copy:`, `cut:`, `paste:`, `selectAll:` and the undo manager's | Chromium's editing commands, through DevTools | WebKit's (`webkit_web_view_execute_editing_command`), the clipboard bridged on Wayland |
+| Reload ignoring the cache (`WebView::reload_ignoring_cache`) | `reloadFromOrigin` | DevTools' `Page.reload` with `ignoreCache` | `webkit_web_view_reload_bypass_cache` |
+| A page that stops answering (`WebViewEvent::Unresponsive`, `WebViewState::unresponsive`) | not said | `Unresponsive` (no `Responsive` follows: WebView2 doesn't say) | both (`is-web-process-responsive`) |
+| Why a page's process ended (`WebViewState::termination`) | unknown: WebKit doesn't say | crashed, out of memory, killed | crashed, out of memory, killed |
+| Visits (`WebViewEvent::Visited`, Luau `on_visit`) | each finished navigation, with its title then | the same | the same |
 | Missing engine | — | placeholder | placeholder (the library is opened as the first page shows) |
 
 A page never saves a file into the person's folders unless the app decides it. Each download it starts (a `download` link, an attachment, a response the page can't show) goes to the app's handler with its URL, suggested name and type; the app saves it at a file the person chose (its save dialog: Luau's `d:ask()`, through the window's file dialogs, so a sandboxed macOS app saves where the person picked) or not. With no handler, or a responder dropped unanswered, it's cancelled. How a saved one goes (bytes received, the end, a failure) reaches the handler's status callback on every platform. A host can also name a folder of its own for them (`ScriptHost::download_dir`, internal for now): Luau's `d:save_temp()` saves there with no dialog, under the suggested name made unique, through the same responder (`save_to`), so the page's session and cookies fetch it on all three desktop backends; zgx-dom shows no web view, so it has no such path.
+
+### Certificate errors and credentials
+
+A server whose certificate isn't trusted, and a server asking for credentials, are the app's to answer, and neither is answered for it. Each certificate error reaches the handler with the page's URL, the server's host, the error in words and `can_proceed`: whether the engine can load past it for that one load alone. Proceeding is never for the host or the session. No engine zgx uses today can hold a proceed to one load, so on all of them (WKWebView, WebView2, WebKitGTK, Ladybird) `can_proceed` is false and the load is cancelled whatever the app answers; the app can say so and offer nothing more. With no handler, or a responder dropped unanswered, the load is cancelled. Each credentials challenge reaches its handler with the URL, host, realm, scheme, whether a proxy asks and whether earlier credentials were refused; the app answers with a user name and password, or cancels. With no handler, or a responder dropped, the page gets the server's refusal. Credentials the app gives are stored nowhere, on disk or in a keychain, but the engine keeps using them for that server for the rest of the session, as browsers do: once answered, WebKitGTK (libsoup) sends them with later requests to the same server and realm without a new challenge, so the handler isn't asked again. WebKitGTK has no call that forgets them; a new profile (data folder) starts without them.
+
+WebView2 keeps a proceed for the host and certificate for the session. zgx tried holding one to a single load by clearing it (`ClearServerCertificateErrorActions`) the moment it was given. Another view on the profile was then asked again, but the same view's next load from that server went through unasked (on CI's Windows runner: no error raised, the page loaded), the TLS session or connection kept. With no way to stop that, WebView2 reports `can_proceed` false and cancels, as the others do; `windows_webview_smoke.py` checks a proceed loads nothing and later loads, in either view, are still asked.
 
 Linux's choice: Wayland cannot embed another client's surface, an X11 child window can't be faded or rounded smoothly or covered by translucent zgx content, and WPE WebKit isn't packaged on Ubuntu 24.04; drawing offscreen behaves the same on X11 and Wayland. See [the Linux notes](linux.md#web-views).
 

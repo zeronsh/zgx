@@ -3,6 +3,10 @@
 // Each file loads its own `common` (a Harness of its own, which files
 // add methods to), as it did as a binary of its own.
 #![allow(clippy::duplicate_mod)]
+#[path = "../atom_clipboard.rs"]
+mod atom_clipboard;
+#[path = "../atom_names.rs"]
+mod atom_names;
 #[path = "../atom_pointer.rs"]
 mod atom_pointer;
 #[path = "../atom_style.rs"]
@@ -14,8 +18,6 @@ mod audio;
 mod components;
 #[path = "../container_queries.rs"]
 mod container_queries;
-#[path = "../decision.rs"]
-mod decision;
 #[path = "../decode_image.rs"]
 mod decode_image;
 #[path = "../dim.rs"]
@@ -28,10 +30,20 @@ mod drag_declined;
 mod driver;
 #[path = "../each_reorder.rs"]
 mod each_reorder;
+#[path = "../editor_fence_above.rs"]
+mod editor_fence_above;
+#[path = "../editor_group_leaves.rs"]
+mod editor_group_leaves;
+#[path = "../editor_grows_by_metrics.rs"]
+mod editor_grows_by_metrics;
 #[path = "../editor_metrics.rs"]
 mod editor_metrics;
+#[path = "../editor_metrics_when.rs"]
+mod editor_metrics_when;
 #[path = "../editor_props.rs"]
 mod editor_props;
+#[path = "../editor_text_metrics.rs"]
+mod editor_text_metrics;
 #[path = "../exiting_rows.rs"]
 mod exiting_rows;
 #[path = "../failures.rs"]
@@ -40,6 +52,8 @@ mod failures;
 mod file_drop;
 #[path = "../focus_snapshot.rs"]
 mod focus_snapshot;
+#[path = "../frames_measure.rs"]
+mod frames_measure;
 #[path = "../grid_areas.rs"]
 mod grid_areas;
 #[path = "../grid_tracks.rs"]
@@ -52,6 +66,8 @@ mod hit_target;
 mod host_surfaces;
 #[path = "../host_top_layer.rs"]
 mod host_top_layer;
+#[path = "../host_view.rs"]
+mod host_view;
 #[path = "../i18n_script.rs"]
 mod i18n_script;
 #[path = "../idle_gc.rs"]
@@ -100,8 +116,14 @@ mod list_tab_rows;
 mod list_thin_rows;
 #[path = "../markdown_lazy.rs"]
 mod markdown_lazy;
+#[path = "../measure_text.rs"]
+mod measure_text;
 #[path = "../mentions.rs"]
 mod mentions;
+#[path = "../modal_focus.rs"]
+mod modal_focus;
+#[path = "../panel_width_auto.rs"]
+mod panel_width_auto;
 #[path = "../pointer_lock.rs"]
 mod pointer_lock;
 #[path = "../pointer_through.rs"]
@@ -126,8 +148,6 @@ mod script_crashes;
 mod scroll_into_view_script;
 #[path = "../scrollbar_style.rs"]
 mod scrollbar_style;
-#[path = "../sealed.rs"]
-mod sealed;
 #[path = "../selection.rs"]
 mod selection;
 #[path = "../size_calc.rs"]
@@ -150,8 +170,12 @@ mod text_fade;
 mod text_props;
 #[path = "../theme.rs"]
 mod theme;
+#[path = "../transcript_over_composer.rs"]
+mod transcript_over_composer;
 #[path = "../ui.rs"]
 mod ui;
+#[path = "../ui_controls.rs"]
+mod ui_controls;
 #[path = "../ui_map.rs"]
 mod ui_map;
 #[path = "../variants.rs"]

@@ -51,25 +51,16 @@ pub(crate) struct Assets {
     files: std::cell::RefCell<HashMap<String, (std::path::PathBuf, Option<std::time::SystemTime>)>>,
     /// Where they are read from: the disk, or the app's bundle.
     source: std::cell::RefCell<Option<crate::Files>>,
-    /// Remote sources (`https://…`) by `remote_key`: fetched once by each
-    /// asking (the app, or a plugin), so each request is its own to allow, and
-    /// what comes is shared (`images`, `svgs`). What shows one follows its
-    /// status (`LOADING`, `READY`, `FAILED`).
+    /// Remote sources (`https://…`) by URL: fetched once, and what
+    /// comes is shared (`images`, `svgs`). What shows one follows its status
+    /// (`LOADING`, `READY`, `FAILED`).
     remote: std::cell::RefCell<HashMap<String, zgx::reactive::Signal<u8>>>,
-    /// Failed remote sources by `remote_key`: when, how many times in a row,
-    /// why. Asked for again after a backoff, they're fetched again (as a
-    /// browser retries a broken image when a new element shows it). A plugin's
-    /// failure is its own: refused by the app's policy, or without the proxy
-    /// the app's requests take, it holds up no one else showing the URL.
+    /// Failed remote sources by URL: when, how many times in a row, why.
+    /// Asked for again after a backoff, they're fetched again (as a browser
+    /// retries a broken image when a new element shows it).
     failed: std::cell::RefCell<HashMap<String, Failure>>,
     /// The host's tasks and transport, which remote sources go through.
-    links: std::cell::RefCell<
-        Option<(
-            Rc<crate::timers::Timers>,
-            crate::calls::SharedFetcher,
-            crate::fetch_policy::SharedPolicy,
-        )>,
-    >,
+    links: std::cell::RefCell<Option<(Rc<crate::timers::Timers>, crate::calls::SharedFetcher)>>,
     /// Images the host made (`ScriptHost::image`), as `host:<name>`
     /// sources: what shows one follows its version.
     hosted: std::cell::RefCell<HashMap<String, zgx::reactive::Signal<u64>>>,
@@ -315,6 +306,13 @@ impl Assets {
         let version = self.hosted(&src, runtime);
         version.update(|v| *v = v.wrapping_add(1));
     }
+    /// The image `host:<name>` is now, if the host (or a module) set one.
+    pub(crate) fn hosted_image(&self, name: &str) -> Option<Arc<ImageData>> {
+        self.images
+            .borrow()
+            .get(&format!("host:{name}"))
+            .map(|cached| cached.value.clone())
+    }
     /// The host sets (or, with None, clears) the frame `host:<name>`
     /// shows as it is.
     #[cfg(target_os = "macos")]
@@ -375,9 +373,8 @@ impl Assets {
         &self,
         timers: Rc<crate::timers::Timers>,
         fetcher: crate::calls::SharedFetcher,
-        policy: crate::fetch_policy::SharedPolicy,
     ) {
-        *self.links.borrow_mut() = Some((timers, fetcher, policy));
+        *self.links.borrow_mut() = Some((timers, fetcher));
     }
     pub(crate) fn set_files(&self, files: crate::Files) {
         *self.source.borrow_mut() = Some(files);
@@ -428,11 +425,11 @@ impl Assets {
     }
 }
 
-/// What plugins add at the app's elements (`ui.contribute { target }`),
+/// What scripts add at the app's elements (`ui.contribute { target }`),
 /// indexed so an element looks up only what could match it: the targets
 /// naming its id, its declared hook, and those naming neither (a role or a
 /// name alone). Matched as the interface is built, never per frame; empty,
-/// as without plugins, it costs a length compare per element.
+/// as without scripts, it costs a length compare per element.
 #[derive(Default)]
 pub(crate) struct Hooks {
     all: Vec<crate::node::HookContribution>,
@@ -447,7 +444,7 @@ pub(crate) struct Hooks {
     /// or that are private.
     pub(crate) mounted: std::cell::RefCell<HashMap<zgx::scene::NodeId, Rc<Node>>>,
     /// The application's script: only its elements are targets, not what
-    /// plugins add (a replacement that matched its own target would
+    /// scripts add (a replacement that matched its own target would
     /// replace itself without end).
     app: std::rc::Weak<Vm>,
 }
@@ -479,7 +476,7 @@ impl Hooks {
             self.all.push(hook);
         }
     }
-    /// The application script's VM, whose elements plugins target.
+    /// The application script's VM, whose elements scripts target.
     pub(crate) fn set_app(&mut self, app: &Rc<Vm>) {
         self.app = Rc::downgrade(app);
     }
@@ -502,26 +499,23 @@ impl Hooks {
             && (node.id.is_some()
                 || !node.classes.is_empty()
                 || node.hook().is_some()
-                || node.rare().provide.is_some()
-                || node.private)
+                || node.rare().provide.is_some())
     }
     /// Every contribution, in the order the scripts made them.
     pub(crate) fn all(&self) -> &[crate::node::HookContribution] {
         &self.all
     }
     /// What is added at `node`, in the order the scripts added it: none at
-    /// a `private` element, inside one, or at one a plugin made.
+    /// one another script added (a replacement that matched its own target
+    /// would replace itself without end).
     /// `by_name`: whether its name may match (not the text that names its
     /// parent, the button and its label being one thing).
     fn at(
         &self,
         node: &Node,
         by_name: bool,
-        low: &Lowering,
     ) -> smallvec::SmallVec<[&crate::node::HookContribution; 2]> {
         if (node.id.is_none() && node.hook().is_none() && self.loose.is_empty())
-            || node.private
-            || low.sealed.get() > 0
             || !std::rc::Weak::ptr_eq(&node.owner, &self.app)
         {
             return smallvec::SmallVec::new();
@@ -539,52 +533,7 @@ impl Hooks {
             .into_iter()
             .map(|at| &self.all[at])
             .filter(|hook| (by_name || hook.target.text.is_none()) && targets(&hook.target, node))
-            .filter(|hook| !removes_decision(hook, node))
             .collect()
-    }
-}
-/// Whether `hook` would take away a decision control `node` declares
-/// (`ui.decision`) by replacing, hiding or disabling it: it does nothing
-/// then, and the plugin is told. What only a builder knows of is for
-/// `ScriptHost::decision_shown`.
-fn removes_decision(hook: &crate::node::HookContribution, node: &Node) -> bool {
-    use crate::node::{Adds, Filtered, Place};
-    let removes = match &hook.adds {
-        Adds::Node(place, _) => *place == Place::Replace,
-        Adds::Filters(filters) => filters
-            .iter()
-            .any(|(what, _)| matches!(what, Filtered::Hidden | Filtered::Disabled)),
-    };
-    if !removes || !holds_decision(node) {
-        return false;
-    }
-    if hook.stats.error.borrow().is_none() {
-        let message = format!(
-            "ui.contribute {{ target = \"{}\" }}: refused, it holds a decision control \
-             (ui.decision), which no plugin removes",
-            hook.target_text()
-        );
-        *hook.stats.error.borrow_mut() = Some(message.clone());
-        if let Some(vm) = hook.vm.upgrade() {
-            vm.report(mlua::Error::runtime(message));
-        }
-    }
-    true
-}
-/// Whether `node`'s declared tree has a decision control in it.
-fn holds_decision(node: &Node) -> bool {
-    if matches!(node.kind, Kind::Decision(_)) || node.children.iter().any(|c| holds_decision(c)) {
-        return true;
-    }
-    match &node.kind {
-        Kind::Show {
-            then, otherwise, ..
-        } => holds_decision(then) || otherwise.as_deref().is_some_and(holds_decision),
-        Kind::Switch { cases, default, .. } => {
-            cases.iter().any(|(_, case)| holds_decision(case))
-                || default.as_deref().is_some_and(holds_decision)
-        }
-        _ => false,
     }
 }
 /// Whether `node` is what `target` names, by what is known of it before it
@@ -711,15 +660,14 @@ fn static_name(node: &Node) -> Option<&str> {
     }
     literal(node).or_else(|| node.children.first().and_then(|child| literal(child)))
 }
-/// A plugin's node at an element of the app's: lowered as its own, and
-/// told apart as the plugin's, so a contributed "Confirm" beside the app's
-/// is traced to it (assistive technology hears whose it is; the layout
-/// inspector shows the plugin's line that made it).
+/// A script's node at an element of the app's: lowered as its own, and
+/// counted for its script (`ScriptHost::contributions`); the layout
+/// inspector shows the script's line that made it.
 fn contributed(hook: &crate::node::HookContribution, node: &Rc<Node>, low: &Rc<Lowering>) -> View {
     if !hook.chain.is_empty() {
         return chained_contribution(hook, node, low);
     }
-    contributed_now(&hook.owner, &hook.stats, node, low)
+    contributed_now(&hook.stats, node, low)
 }
 /// `contributed` for a chained target (`a >> b`): drawn where its
 /// ancestors hold, as it mounts; else nothing, not even a flex item.
@@ -730,224 +678,39 @@ fn chained_contribution(
     node: &Rc<Node>,
     low: &Rc<Lowering>,
 ) -> View {
-    let (owner, stats, chain) = (hook.owner.clone(), hook.stats.clone(), hook.chain.clone());
+    let (stats, chain) = (hook.stats.clone(), hook.chain.clone());
     let (node, low) = (node.clone(), low.clone());
     component(
         move |cx| match chain_holds(&chain, cx.try_service::<Ancestry>()) {
-            true => contributed_now(&owner, &stats, &node, &low),
+            true => contributed_now(&stats, &node, &low),
             false => div().hidden(),
         },
     )
 }
 fn contributed_now(
-    owner: &str,
     stats: &Rc<crate::node::ContributionStats>,
     node: &Rc<Node>,
     low: &Rc<Lowering>,
 ) -> View {
-    let view = counted(lower(node, low), stats);
-    let from = format!("from the plugin {owner}");
-    let described = match node
-        .a11y
-        .as_ref()
-        .and_then(|a11y| a11y.description.as_deref())
-    {
-        Some(own) => format!("{own}, {from}"),
-        None => format!("From the plugin {owner}"),
-    };
-    plugin_view(view.accessible_description(described), low)
-}
-/// `view`, a plugin's among the app's: its popups stay in the window while a
-/// decision control shows (`Decisions::showing`).
-fn plugin_view(view: View, low: &Lowering) -> View {
-    zgx::compose::provide(
-        zgx::compose::PopupsInWindow(low.decisions.showing.clone()),
-        view,
-    )
-}
-/// Whether `node` is a plugin's, not the application's.
-fn plugin_owned(node: &Node) -> bool {
-    node.owner.upgrade().is_some_and(|vm| {
-        crate::node::env(&vm.lua).is_ok_and(|env| matches!(&*env.grants, crate::Grants::Only(_)))
-    })
-}
-/// Whether a decision key's control shows, and how many are mounted.
-type DecisionKey = (Signal<bool>, u32);
-/// The decision controls mounted (`ui.decision`), for
-/// `ScriptHost::decision_shown`, and across loads.
-pub(crate) struct Decisions {
-    runtime: zgx::reactive::Runtime,
-    keys: std::cell::RefCell<HashMap<Rc<str>, DecisionKey>>,
-    /// Whether one is mounted, a plugin's popups held in the window then.
-    showing: Signal<bool>,
-}
-impl Decisions {
-    pub(crate) fn new(runtime: &zgx::reactive::Runtime) -> Self {
-        Self {
-            runtime: runtime.clone(),
-            keys: Default::default(),
-            showing: runtime.signal(false),
-        }
-    }
-    /// Whether at least half of decision `key` shows (false until it does).
-    pub(crate) fn shown(&self, key: &str) -> Signal<bool> {
-        let mut keys = self.keys.borrow_mut();
-        if let Some((shown, _)) = keys.get(key) {
-            return shown.clone();
-        }
-        let shown = self.runtime.signal(false);
-        keys.insert(key.into(), (shown.clone(), 0));
-        shown
-    }
-    fn mounted(self: &Rc<Self>, key: &Rc<str>) -> impl Drop + 'static {
-        struct Mounted(Rc<Decisions>, Rc<str>);
-        impl Drop for Mounted {
-            fn drop(&mut self) {
-                let mut keys = self.0.keys.borrow_mut();
-                if let Some((shown, count)) = keys.get_mut(&self.1) {
-                    *count -= 1;
-                    if *count == 0 {
-                        shown.set(false);
-                    }
-                }
-                let any = keys.values().any(|(_, count)| *count > 0);
-                drop(keys);
-                if !any {
-                    self.0.showing.set(false);
-                }
-            }
-        }
-        self.shown(key);
-        self.keys.borrow_mut().get_mut(key).expect("just made").1 += 1;
-        if self.showing.with_untracked(|on| !*on) {
-            self.showing.set(true);
-        }
-        Mounted(self.clone(), key.clone())
-    }
+    counted(lower(node, low), stats)
 }
 /// What a slot shows for one contribution. Apart from `kind_view`, as few
 /// elements are a slot.
 #[cold]
 #[inline(never)]
 fn slot_item(n: &Rc<Node>, context: Option<&Value>, low: &Rc<Lowering>) -> View {
-    let view = match context {
+    match context {
         // What is contributed here hears it (`props.slot`).
         Some(context) => zgx::compose::provide(SlotContext(context.clone()), lower(n, low)),
         None => lower(n, low),
-    };
-    match plugin_owned(n) {
-        true => plugin_view(view, low),
-        false => view,
     }
 }
-/// `ui.decision`: what it holds lowered out of plugins' reach, hoisted over
-/// the box in flow its own props style.
-#[cold]
-#[inline(never)]
-fn decision(node: &Node, held: &crate::node::Decision, low: &Rc<Lowering>) -> View {
-    let crate::node::Decision {
-        key,
-        label,
-        content,
-        sealed,
-    } = held;
-    let has = |props: &[Prop]| node.props.iter().any(|(prop, _)| props.contains(prop));
-    let fills = (
-        has(&[Prop::W, Prop::WFull, Prop::Size]),
-        has(&[Prop::H, Prop::HFull, Prop::Size]),
-    );
-    // Lowered without what plugins add, then and whenever a part of it builds
-    // later (a row, a branch, a component).
-    let alone = Rc::new(Lowering {
-        slots: match *sealed {
-            // Under a name no script can write: no `ui.slot` shows them.
-            true => Some(low.slots.get(PLUGIN_PAGE).cloned().unwrap_or_default()),
-            false => low.slots.get(PAGES).cloned(),
-        }
-        .map(|pages| [(PAGES.to_owned(), pages)].into())
-        .unwrap_or_default(),
-        hooks: None,
-        sealed: Default::default(),
-        decisions: low.decisions.clone(),
-        actions: low.actions.clone(),
-        elements: low.elements.clone(),
-        runtime: low.runtime.clone(),
-        assets: low.assets.clone(),
-        inspector: low.inspector.clone(),
-        depth: std::cell::Cell::new(low.depth.get()),
-        #[cfg(feature = "components")]
-        commands: low.commands.clone(),
-    });
-    let mut held = column().children(content.iter().map(|child| lower(child, &alone)));
-    if fills.0 {
-        held = held.w_full();
-    }
-    if fills.1 {
-        held = held.h_full();
-    }
-    let decisions = low.decisions.clone();
-    let key = key.clone();
-    zgx::compose::hoist(
-        &low.runtime,
-        div(),
-        held,
-        label.as_str(),
-        fills,
-        Some(low.decisions.shown(&key)),
-    )
-    .on_mount(move |handle| handle.retain(decisions.mounted(&key)))
-}
-/// `ui.plugin_page`: what `plugin` alone gave its page, confined to this box:
-/// clipped, its portals with it, and its popups in the window. Lowered as the
-/// rest of its region, with no hook of another plugin's on it.
-#[cold]
-#[inline(never)]
-fn plugin_page(plugin: &Rc<str>, node: &Node, low: &Rc<Lowering>) -> View {
-    let Some(pages) = low.slots.get(PAGES) else {
-        if let Some(vm) = node.owner.upgrade() {
-            vm.report(mlua::Error::runtime(
-                "ui.plugin_page: it shows in a ui.sealed region alone",
-            ));
-        }
-        return div();
-    };
-    let page = column().w_full().h_full().children(
-        pages
-            .iter()
-            .filter(|(owner, _, _)| **owner == **plugin)
-            .map(|(_, n, stats)| counted(lower(n, low), stats)),
-    );
-    // An isolated group: all it can read of what's behind it (`zgx_backdrop`,
-    // a backdrop blur) is its own, never the sealed region's under it.
-    div().child(zgx::compose::confined(plugin_view(
-        page.isolated(true),
-        low,
-    )))
-}
-/// The slot a plugin's page goes to: `ui.contribute("plugin_page", …)`.
-const PLUGIN_PAGE: &str = "plugin_page";
-/// Where a `ui.sealed` region holds them, for the `ui.plugin_page`s in it.
-const PAGES: &str = "\0plugin_pages";
-/// A component inside a `private` element: built later, as it mounts,
-/// and still sealed from plugins then.
-#[cold]
-#[inline(never)]
-fn sealed_component(node: &Rc<Node>, vm: &Rc<Vm>, low: &Rc<Lowering>, sealed: u32) -> View {
-    let (node, low, vm) = (node.clone(), low.clone(), vm.clone());
-    component(move |cx| {
-        let outer = low.sealed.replace(sealed);
-        let view = build(&node, &vm, &low, Some(cx));
-        low.sealed.set(outer);
-        view
-    })
-}
-/// `node`'s children, with what plugins add before and after each or in
-/// its place (the last script's replacement if several); none inside a
-/// `private` element, which seals what it holds as it lowers. A child whose
+/// `node`'s children, with what scripts add before and after each or in
+/// its place (the last script's replacement if several). A child whose
 /// text is its parent's name is not matched by that name (the parent is: a
 /// button and its label are one thing). `flow`: the container's, for
 /// regions among them. Apart from `build`, which lowers children without
-/// plugins as before.
+/// contributions as before.
 #[cold]
 #[inline(never)]
 fn hooked_children(
@@ -964,17 +727,11 @@ fn hooked_children(
             _ => view,
         }
     };
-    if node.private {
-        low.sealed.set(low.sealed.get() + 1);
-        let view = view.children(node.children.iter().map(lowered));
-        low.sealed.set(low.sealed.get() - 1);
-        return view;
-    }
     let parent = static_name(node);
     let mut children = Vec::with_capacity(node.children.len());
     for child in &node.children {
         let names_parent = parent.is_some_and(|name| static_name(child) == Some(name));
-        let at = hooks.at(child, !names_parent, low);
+        let at = hooks.at(child, !names_parent);
         let place = |place| {
             at.iter()
                 .filter_map(move |hook| Some((*hook, hook.placed(place)?)))
@@ -1039,7 +796,7 @@ fn chained_element(
             return lowered(&child);
         };
         let at: Vec<_> = hooks
-            .at(&child, by_name, &low)
+            .at(&child, by_name)
             .into_iter()
             .filter(|hook| chain_holds(&hook.chain, above.clone()))
             .collect();
@@ -1048,7 +805,7 @@ fn chained_element(
             .rev()
             .find_map(|hook| Some((*hook, hook.placed(crate::node::Place::Replace)?)))
         {
-            return contributed_now(&hook.owner, &hook.stats, node, &low);
+            return contributed_now(&hook.stats, node, &low);
         }
         let filters = filters_in(&at);
         match filters.is_empty() {
@@ -1074,7 +831,7 @@ fn filters_in<'a>(
         .flat_map(|(hook, filters)| filters.iter().map(move |(what, f)| (hook, *what, f)))
         .collect()
 }
-/// What a `ui.show` or `ui.switch` shows now, with what plugins put in its
+/// What a `ui.show` or `ui.switch` shows now, with what scripts put in its
 /// place or filter of it. Nothing goes before or after it: it lays out as
 /// the one element it shows.
 fn shown(node: &Rc<Node>, low: &Rc<Lowering>) -> View {
@@ -1086,9 +843,9 @@ fn shown(node: &Rc<Node>, low: &Rc<Lowering>) -> View {
 #[cold]
 #[inline(never)]
 fn hooked_shown(node: &Rc<Node>, low: &Rc<Lowering>, hooks: &Hooks) -> View {
-    // Plugins add beside it: in a node of the app's laid out in its place,
+    // Scripts add beside it: in a node of the app's laid out in its place,
     // where it is a child as any other (`beside_a_branch`).
-    if adds_beside(hooks, node, low) {
+    if adds_beside(hooks, node) {
         return lower(&Rc::new(in_place(node)), low);
     }
     let marks = hooks.marks_of(node);
@@ -1099,7 +856,7 @@ fn hooked_shown(node: &Rc<Node>, low: &Rc<Lowering>, hooks: &Hooks) -> View {
     }
 }
 fn shown_element(node: &Rc<Node>, low: &Rc<Lowering>, hooks: &Hooks) -> View {
-    let at = hooks.at(node, true, low);
+    let at = hooks.at(node, true);
     if at.iter().any(|hook| !hook.chain.is_empty()) {
         return chained_element(node, low, None, true);
     }
@@ -1116,23 +873,23 @@ fn shown_element(node: &Rc<Node>, low: &Rc<Lowering>, hooks: &Hooks) -> View {
         false => counted_filters(filtered(node, &filters, low, None), &filters),
     }
 }
-/// A value passed through a plugin's filter, by its script: what it
+/// A value passed through a script's filter, by its script: what it
 /// returns, or (when it fails, reported as its error) the value as it was.
-fn passed(plugin: &std::rc::Weak<Vm>, f: &mlua::Function, value: Value) -> Value {
-    let Some(vm) = plugin.upgrade() else {
+fn passed(filterer: &std::rc::Weak<Vm>, f: &mlua::Function, value: Value) -> Value {
+    let Some(vm) = filterer.upgrade() else {
         return value;
     };
     match vm.call::<Value>(f, value.clone()) {
         Ok(returned) => returned,
         Err(error) => {
-            vm.report(error);
+            vm.report_as(error, "a filter function", f);
             value
         }
     }
 }
 /// A function of the app's script returning what `value` returns now: a
 /// computed source of its, followed as any is (what `value` reads, the
-/// app's state and the plugin's, makes it run again).
+/// app's state and the script's, makes it run again).
 fn computed_fn(app: &Vm, value: impl Fn() -> Value + 'static) -> Option<mlua::Function> {
     app.lua
         .create_function(move |_, ()| Ok(value()))
@@ -1153,13 +910,13 @@ fn filtered_source(
     source: Option<&Source>,
     default: Value,
     ty: Ty,
-    plugin: &std::rc::Weak<Vm>,
+    filterer: &std::rc::Weak<Vm>,
     f: &mlua::Function,
     app: &Rc<Vm>,
 ) -> Option<Source> {
-    let (source, plugin, f, vm) = (
+    let (source, filterer, f, vm) = (
         source.map(resolve_owned),
-        plugin.clone(),
+        filterer.clone(),
         f.clone(),
         Rc::downgrade(app),
     );
@@ -1168,20 +925,20 @@ fn filtered_source(
             (Some(source), Some(vm)) => value_now(source, ty, &vm),
             _ => default.clone(),
         };
-        passed(&plugin, &f, now)
+        passed(&filterer, &f, now)
     })
     .map(Source::Computed)
 }
 /// `text` passed through `f`, as text the app's script computes.
 fn filtered_text(
     text: &Text,
-    plugin: &std::rc::Weak<Vm>,
+    filterer: &std::rc::Weak<Vm>,
     f: &mlua::Function,
     app: &Rc<Vm>,
 ) -> Option<Text> {
-    let (text, plugin, f, vm) = (
+    let (text, filterer, f, vm) = (
         copy_text(text),
-        plugin.clone(),
+        filterer.clone(),
         f.clone(),
         Rc::downgrade(app),
     );
@@ -1190,7 +947,7 @@ fn filtered_text(
             .upgrade()
             .map(|vm| render_text(&text, &vm))
             .unwrap_or_default();
-        match passed(&plugin, &f, Value::Str(now.into())) {
+        match passed(&filterer, &f, Value::Str(now.into())) {
             Value::Str(text) => Value::Str(text),
             Value::Nil => Value::Str("".into()),
             other => Value::Str(other.to_string().into()),
@@ -1198,7 +955,7 @@ fn filtered_text(
     })
     .map(|f| Text::Computed(Computed::Script(f)))
 }
-/// `node` lowered with its props passed through plugins' filters
+/// `node` lowered with its props passed through scripts' filters
 /// (`ui.filter`), in the order the scripts filter them: a copy of it, the
 /// app's own node left as it is. Its text is its own or (a button's, an
 /// item's) its first child's.
@@ -1229,18 +986,18 @@ fn filtered(
     let mut copy = (**node).clone();
     let (mut items, mut order) = (Vec::new(), Vec::new());
     for &(hook, what, f) in filters {
-        let plugin = &hook.vm;
+        let filterer = &hook.vm;
         match what {
             Filtered::Text => match &copy.kind {
                 Kind::Text(text) => {
-                    if let Some(text) = filtered_text(text, plugin, f, &app) {
+                    if let Some(text) = filtered_text(text, filterer, f, &app) {
                         copy.kind = Kind::Text(text);
                     }
                 }
                 _ => {
                     if let Some(first) = copy.children.first()
                         && let Kind::Text(text) = &first.kind
-                        && let Some(text) = filtered_text(text, plugin, f, &app)
+                        && let Some(text) = filtered_text(text, filterer, f, &app)
                     {
                         let mut child = (**first).clone();
                         child.kind = Kind::Text(text);
@@ -1255,14 +1012,15 @@ fn filtered(
                     .map(|label| Source::Lit(Lit::Str(label.into())));
                 let a11y = copy.a11y.get_or_insert_default();
                 let source = a11y.label.take().or(written);
-                a11y.label = filtered_source(source.as_ref(), Value::Nil, Ty::Str, plugin, f, &app);
+                a11y.label =
+                    filtered_source(source.as_ref(), Value::Nil, Ty::Str, filterer, f, &app);
             }
             Filtered::Disabled => {
                 copy.rare_mut().disabled = filtered_source(
                     copy.rare().disabled.as_ref(),
                     Value::Bool(false),
                     Ty::Bool,
-                    plugin,
+                    filterer,
                     f,
                     &app,
                 );
@@ -1274,7 +1032,7 @@ fn filtered(
                     .position(|(prop, _)| *prop == Prop::Hidden);
                 let source = at.map(|at| &copy.props[at].1);
                 if let Some(source) =
-                    filtered_source(source, Value::Bool(false), Ty::Bool, plugin, f, &app)
+                    filtered_source(source, Value::Bool(false), Ty::Bool, filterer, f, &app)
                 {
                     match at {
                         Some(at) => copy.props[at].1 = source,
@@ -1288,7 +1046,7 @@ fn filtered(
                 if let Some(tooltip) = copy.rare.as_deref_mut().and_then(|r| r.tooltip.as_mut())
                     && let Some(TooltipContent::Text(text)) = &mut tooltip.content
                 {
-                    let value = passed(plugin, f, Value::Str(text.as_str().into()));
+                    let value = passed(filterer, f, Value::Str(text.as_str().into()));
                     *text = match value {
                         Value::Str(passed) => passed.to_string(),
                         Value::Nil => String::new(),
@@ -1298,12 +1056,12 @@ fn filtered(
             }
             Filtered::Items => {
                 if items_of(&mut copy.kind).is_some() {
-                    items.push((plugin.clone(), f.clone()));
+                    items.push((filterer.clone(), f.clone()));
                 }
             }
             Filtered::Order => {
                 if !copy.children.is_empty() {
-                    order.push((plugin.clone(), f.clone()));
+                    order.push((filterer.clone(), f.clone()));
                 }
             }
         }
@@ -1331,8 +1089,8 @@ fn filtered(
     switch(
         move || {
             let mut value = Value::List(Slice::from(ids.as_slice()));
-            for (plugin, f) in &order {
-                value = passed(plugin, f, value);
+            for (filterer, f) in &order {
+                value = passed(filterer, f, value);
             }
             reordered(&ids, &value)
         },
@@ -1398,8 +1156,8 @@ fn filtered_items(
         let out = shown.clone();
         let effect = runtime.effect_now(move || {
             let mut value = original.get();
-            for (plugin, f) in &items {
-                value = passed(plugin, f, value);
+            for (filterer, f) in &items {
+                value = passed(filterer, f, value);
             }
             out.set(value);
         });
@@ -1412,12 +1170,8 @@ fn filtered_items(
 pub(crate) struct Lowering {
     /// What each slot shows: its contributions and who made them.
     pub slots: crate::node::Slots,
-    /// What plugins add at the app's elements.
+    /// What scripts add at the root script's elements.
     pub hooks: Option<Box<Hooks>>,
-    /// How many `private` elements the lowering running now is inside:
-    /// nothing in them is a plugin's target.
-    pub sealed: std::cell::Cell<u32>,
-    pub decisions: Rc<Decisions>,
     pub actions: Actions,
     pub elements: Rc<crate::element::Elements>,
     pub runtime: zgx::reactive::Runtime,
@@ -1444,13 +1198,8 @@ fn lower_node(node: &Rc<Node>, low: &Rc<Lowering>) -> View {
         return div();
     };
     let view = if node.needs_context() {
-        match low.sealed.get() {
-            0 => {
-                let (node, low, vm) = (node.clone(), low.clone(), vm.clone());
-                component(move |cx| build(&node, &vm, &low, Some(cx)))
-            }
-            sealed => sealed_component(node, &vm, low, sealed),
-        }
+        let (node, low, vm) = (node.clone(), low.clone(), vm.clone());
+        component(move |cx| build(&node, &vm, &low, Some(cx)))
     } else {
         build(node, &vm, low, None)
     };
@@ -1557,7 +1306,7 @@ fn themed(spec: &crate::node::ThemeSpec, vm: &Rc<Vm>, view: View) -> View {
             zgx::compose::theme_scope_with(
                 move || {
                     let value = vm.call::<Value>(&f, ()).unwrap_or_else(|e| {
-                        vm.report(e);
+                        vm.report_as(e, "the theme function", &f);
                         Value::Nil
                     });
                     compute(value, &vm)
@@ -2030,7 +1779,7 @@ impl ItemKeys {
                         k
                     }
                     Err(e) => {
-                        vm.report(e);
+                        vm.report_as(e, EACH_KEY, key);
                         i.to_string()
                     }
                 }
@@ -2437,10 +2186,11 @@ pub(crate) fn build_scoped(
     vm: &Rc<Vm>,
     cx: &mut Context,
     low: &Rc<Lowering>,
+    role: &'static str,
     f: &mlua::Function,
     args: impl mlua::IntoLuaMulti,
 ) -> View {
-    build_scoped_seeing(vm, cx, low, f, args, |_| {})
+    build_scoped_seeing(vm, cx, low, role, f, args, |_| {})
 }
 
 /// A component given an `id` lays out as its root under that id: one set on
@@ -2475,12 +2225,12 @@ fn warn_replaced_id(vm: &Vm, given: &str, site: Option<&str>, root: &mlua::Value
     );
 }
 
-/// A `ui.each`'s or `ui.list`'s row builder, with plugins: wrapped so a row
-/// whose root plugins add before or after (or replace, or filter) is that
+/// A `ui.each`'s or `ui.list`'s row builder, with scripts: wrapped so a row
+/// whose root scripts add before or after (or replace, or filter) is that
 /// root inside a `display = "contents"` node of the app's, where it is a
 /// child as any other: what is added lays out as the list's own items,
 /// keyed with the row (it moves and goes with it), and reads what the
-/// row's root provides. Without plugins, the builder itself: rows build as
+/// row's root provides. Without scripts, the builder itself: rows build as
 /// they always have.
 #[inline(always)]
 fn row_builder(builder: &mlua::Function, vm: &Rc<Vm>, low: &Rc<Lowering>) -> mlua::Function {
@@ -2489,16 +2239,16 @@ fn row_builder(builder: &mlua::Function, vm: &Rc<Vm>, low: &Rc<Lowering>) -> mlu
     }
     wrapped_builder(builder, vm, low, Built::Row)
 }
-/// What a builder builds, for what plugins add at its root
+/// What a builder builds, for what scripts add at its root
 /// (`wrapped_builder`).
 #[derive(Clone, Copy, PartialEq)]
 enum Built {
-    /// A list's row: in place where plugins add at it or a host lists it.
+    /// A list's row: in place where scripts add at it or a host lists it.
     Row,
-    /// A component's root: in place where plugins add beside it.
+    /// A component's root: in place where scripts add beside it.
     Component,
     /// A presence's content: it can't have siblings (its region lays out
-    /// one piece of content, what leaves over what enters), so plugins
+    /// one piece of content, what leaves over what enters), so scripts
     /// adding beside it are told so.
     Presence,
 }
@@ -2514,6 +2264,16 @@ fn wrapped_builder(
     vm.lua
         .create_function(move |lua, args: mlua::MultiValue| {
             let root: mlua::Value = inner.call(args)?;
+            // What isn't a node is the builder's to answer for, named as
+            // it is defined (this wrapper is defined nowhere a script has).
+            if !matches!(&root, mlua::Value::UserData(ud) if ud.is::<NodeUd>()) {
+                let role = match built {
+                    Built::Row => "the row function",
+                    Built::Component => "the component's function",
+                    Built::Presence => "the content function of ui.presence",
+                };
+                return Err(crate::returned(role, &inner, &root, "a ui node"));
+            }
             match low.upgrade() {
                 Some(low) => hooked_root(lua, root, &low, built),
                 None => Ok(root),
@@ -2521,8 +2281,8 @@ fn wrapped_builder(
         })
         .unwrap_or_else(|_| builder.clone())
 }
-/// `root`, as `built` says, in a `display = "contents"` node if plugins add
-/// at it (`in_place`), or with the plugins told it can't take siblings.
+/// `root`, as `built` says, in a `display = "contents"` node if scripts add
+/// at it (`in_place`), or with the scripts told it can't take siblings.
 fn hooked_root(
     lua: &mlua::Lua,
     root: mlua::Value,
@@ -2539,19 +2299,19 @@ fn hooked_root(
         return Ok(root);
     };
     let held = match built {
-        // Rows plugins add at, or a host lists (`ScriptHost::elements`).
-        Built::Row => !hooks.at(&node, true, low).is_empty() || hooks.listed(&node),
-        Built::Component => adds_beside(hooks, &node, low),
+        // Rows scripts add at, or a host lists (`ScriptHost::elements`).
+        Built::Row => !hooks.at(&node, true).is_empty() || hooks.listed(&node),
+        Built::Component => adds_beside(hooks, &node),
         // In place, its additions enter and leave with it: the region and
         // the entry lay out flat over it (`Scene::flat_item`), and as it
         // leaves it is kept where it lay (`pin_in_place`). A replacement
-        // too: held so, the root is a child as any other, which plugins
+        // too: held so, the root is a child as any other, which scripts
         // replace (or filter) where it is built, each branch anew.
-        Built::Presence => !hooks.at(&node, true, low).is_empty(),
+        Built::Presence => !hooks.at(&node, true).is_empty(),
     };
     // A root that is a component, a presence or a branching region gets
     // what `hooked_lower` gives it among children: as in place, it's one.
-    let node = match held || beside_a_branch(hooks, &node, low) {
+    let node = match held || beside_a_branch(hooks, &node) {
         true => Rc::new(in_place(&node)),
         false => match &node.kind {
             Kind::Component { .. } | Kind::Presence { .. } => rebuilt(&node, low),
@@ -2560,11 +2320,11 @@ fn hooked_root(
     };
     lua.create_userdata(NodeUd(node)).map(mlua::Value::UserData)
 }
-/// What plugins add before or after `node`, which can't have siblings
+/// What scripts add before or after `node`, which can't have siblings
 /// (`what` it is): an error, once each, in `ScriptHost::contributions` and
-/// to the plugin, never nothing in silence.
-pub(crate) fn no_siblings(hooks: &Hooks, node: &Node, low: &Lowering, what: &str) {
-    for hook in hooks.at(node, true, low) {
+/// to the script, never nothing in silence.
+pub(crate) fn no_siblings(hooks: &Hooks, node: &Node, what: &str) {
+    for hook in hooks.at(node, true) {
         let place = match () {
             _ if hook.placed(crate::node::Place::Before).is_some() => "before",
             _ if hook.placed(crate::node::Place::After).is_some() => "after",
@@ -2574,8 +2334,9 @@ pub(crate) fn no_siblings(hooks: &Hooks, node: &Node, low: &Lowering, what: &str
             continue;
         }
         let message = format!(
-            "ui.contribute {{ target = \"{}\", {place} = … }}: its target is {what}, which \
+            "{}ui.contribute {{ target = \"{}\", {place} = … }}: its target is {what}, which \
              can't have siblings. Target an element inside it",
+            site_of(hook),
             hook.target_text()
         );
         *hook.stats.error.borrow_mut() = Some(message.clone());
@@ -2585,7 +2346,7 @@ pub(crate) fn no_siblings(hooks: &Hooks, node: &Node, low: &Lowering, what: &str
     }
 }
 /// A node of the app's holding `node`, laid out in its place (`display =
-/// "contents"`), providing what `node` provides: what plugins add beside
+/// "contents"`), providing what `node` provides: what scripts add beside
 /// `node` is then its sibling as in any container's children, and reads
 /// what it would inside it.
 fn in_place(node: &Rc<Node>) -> Node {
@@ -2598,16 +2359,16 @@ fn in_place(node: &Rc<Node>) -> Node {
     held.children = vec![node.clone()];
     held
 }
-/// Whether plugins add before or after `node`.
-fn adds_beside(hooks: &Hooks, node: &Node, low: &Lowering) -> bool {
-    hooks.at(node, true, low).iter().any(|hook| {
+/// Whether scripts add before or after `node`.
+fn adds_beside(hooks: &Hooks, node: &Node) -> bool {
+    hooks.at(node, true).iter().any(|hook| {
         hook.placed(crate::node::Place::Before).is_some()
             || hook.placed(crate::node::Place::After).is_some()
     })
 }
-/// `node` lowered where plugins are loaded, so lowering without them is
+/// `node` lowered where scripts are loaded, so lowering without them is
 /// as it was: a component's or a presence's builder wrapped for what
-/// plugins add at its root (`rebuilt`), and a `ui.show` or `ui.switch`
+/// scripts add at its root (`rebuilt`), and a `ui.show` or `ui.switch`
 /// whose branch root they add beside laid out in its place
 /// (`display_contents`), the additions siblings in its parent's flow.
 #[cold]
@@ -2619,7 +2380,7 @@ fn hooked_lower(node: &Rc<Node>, low: &Rc<Lowering>, hooks: &Hooks) -> View {
             copy = rebuilt(node, low);
             (&copy, false)
         }
-        _ => (node, beside_a_branch(hooks, node, low)),
+        _ => (node, beside_a_branch(hooks, node)),
     };
     // One call of `lower`: a second sways how it inlines elsewhere.
     let view = lower(node, low);
@@ -2628,8 +2389,8 @@ fn hooked_lower(node: &Rc<Node>, low: &Rc<Lowering>, hooks: &Hooks) -> View {
         false => view,
     }
 }
-/// `node` lowered, by `hooked_lower` where plugins are loaded: for the
-/// plugin-only paths, which may run without them (a reload dropped them).
+/// `node` lowered, by `hooked_lower` where scripts are loaded: for the
+/// contribution-only paths, which may run without them (a reload dropped them).
 #[cold]
 #[inline(never)]
 pub(crate) fn plugged(node: &Rc<Node>, low: &Rc<Lowering>) -> View {
@@ -2638,9 +2399,9 @@ pub(crate) fn plugged(node: &Rc<Node>, low: &Rc<Lowering>) -> View {
         None => lower(node, low),
     }
 }
-/// Whether `node` is a `ui.show` or `ui.switch` plugins add beside a
+/// Whether `node` is a `ui.show` or `ui.switch` scripts add beside a
 /// branch root of.
-fn beside_a_branch(hooks: &Hooks, node: &Node, low: &Lowering) -> bool {
+fn beside_a_branch(hooks: &Hooks, node: &Node) -> bool {
     let roots: Vec<&Rc<Node>> = match &node.kind {
         Kind::Show {
             then, otherwise, ..
@@ -2650,10 +2411,10 @@ fn beside_a_branch(hooks: &Hooks, node: &Node, low: &Lowering) -> bool {
         }
         _ => return false,
     };
-    roots.into_iter().any(|root| adds_beside(hooks, root, low))
+    roots.into_iter().any(|root| adds_beside(hooks, root))
 }
 /// A component or a presence as `node`, its builder wrapped for what
-/// plugins add at the root it builds (`wrapped_builder`).
+/// scripts add at the root it builds (`wrapped_builder`).
 fn rebuilt(node: &Rc<Node>, low: &Rc<Lowering>) -> Rc<Node> {
     let Some(vm) = node.owner.upgrade() else {
         return node.clone();
@@ -2686,7 +2447,7 @@ fn counted(view: View, stats: &Rc<crate::node::ContributionStats>) -> View {
         handle.retain(Live(stats, node));
     })
 }
-/// `view`, an element plugins filter, counted for each filtering script.
+/// `view`, an element scripts filter, counted for each filtering script.
 fn counted_filters(
     mut view: View,
     filters: &[(
@@ -2710,6 +2471,7 @@ fn build_scoped_seeing(
     vm: &Rc<Vm>,
     cx: &mut Context,
     low: &Rc<Lowering>,
+    role: &'static str,
     f: &mlua::Function,
     args: impl mlua::IntoLuaMulti,
     see: impl FnOnce(&mlua::Value),
@@ -2726,6 +2488,7 @@ fn build_scoped_seeing(
         .lua
         .app_data_ref::<crate::node::Env>()
         .map(|env| env.scope.replace(Some(scope.clone())));
+    // As before: the role is added only once there is an error to name.
     let result = vm.call::<mlua::Value>(f, args);
     if let Ok(root) = &result {
         see(root);
@@ -2737,14 +2500,14 @@ fn build_scoped_seeing(
         cx.retain(resource);
     }
     let mounted: Vec<mlua::Function> = scope.mounted.borrow_mut().drain(..).collect();
-    let view = built(vm, result, low);
+    let view = built(vm, result, low, role, f);
     if mounted.is_empty() {
         return view;
     }
     let vm = vm.clone();
     view.on_mount(move |_| {
         for f in mounted {
-            if let Err(e) = vm.call::<()>(&f, ()) {
+            if let Err(e) = vm.call_as::<()>("an on_mount function", &f, ()) {
                 vm.report(e);
             }
         }
@@ -2815,9 +2578,11 @@ fn drive_of(
     let mut last = literal.unwrap_or_default();
     let make: Box<dyn FnMut() -> zgx::shader_drive::ShaderDrive> = Box::new(move || {
         if let Some(f) = &params_of {
-            let read = vm.call::<mlua::Value>(f, ()).and_then(|value| {
-                crate::node::shader_params(&vm.lua, &value, "layer_params", None)
-            });
+            let read = vm
+                .call_as::<mlua::Value>("the shader drive's function", f, ())
+                .and_then(|value| {
+                    crate::node::shader_params(&vm.lua, &value, "layer_params", None)
+                });
             match read {
                 Ok(params) => last = params,
                 Err(e) => vm.report(e),
@@ -2844,31 +2609,14 @@ fn web_view_of(spec: &crate::node::WebSpec, vm: &Rc<Vm>, low: &Rc<Lowering>) -> 
     let web = spec.web.clone();
     let view = match (&spec.src, &spec.html) {
         (Some(src), _) => {
-            let (src, vm, id) = (resolve_owned(src), vm.clone(), spec.id.clone());
-            // Refused, it stays where it is (blank, the first time).
-            let mut shown = "about:blank".to_owned();
+            let (src, vm) = (resolve_owned(src), vm.clone());
             web_view_src(&web, move || match resolve(&src, Ty::Str, None, &vm) {
-                Some(Lit::Str(url)) => {
-                    match crate::rules::guard_web(&vm.lua, id.as_deref(), &url) {
-                        Ok(()) => {
-                            shown = url.to_string();
-                            shown.clone()
-                        }
-                        Err(error) => {
-                            vm.report(error);
-                            shown.clone()
-                        }
-                    }
-                }
+                Some(Lit::Str(url)) => url.to_string(),
                 _ => String::new(),
             })
         }
         (None, Some((html, base))) => {
-            let name = base.as_deref().unwrap_or("about:blank");
-            match crate::rules::guard_web(&vm.lua, spec.id.as_deref(), name) {
-                Ok(()) => web.load_html(html.clone(), base.as_deref()),
-                Err(error) => vm.report(error),
-            }
+            web.load_html(html.clone(), base.as_deref());
             web_view(&web)
         }
         (None, None) => web_view(&web),
@@ -2884,10 +2632,9 @@ fn web_view_of(spec: &crate::node::WebSpec, vm: &Rc<Vm>, low: &Rc<Lowering>) -> 
                     let Some(vm) = vm.upgrade() else { return };
                     let download = crate::io::DownloadUd::new(request, responder);
                     vm.runtime.clone().batch(|| {
-                        let called = vm
-                            .lua
-                            .create_userdata(download)
-                            .and_then(|d| vm.call::<()>(&on_download, d));
+                        let called = vm.lua.create_userdata(download).and_then(|d| {
+                            vm.call_as::<()>("the web view's on_download handler", &on_download, d)
+                        });
                         if let Err(e) = called {
                             vm.report(e);
                         }
@@ -2904,19 +2651,20 @@ fn web_view_of(spec: &crate::node::WebSpec, vm: &Rc<Vm>, low: &Rc<Lowering>) -> 
         spec.on_message.clone(),
         spec.on_error.clone(),
         spec.on_new_window.clone(),
+        spec.on_visit.clone(),
     ];
     if handlers.iter().all(Option::is_none) {
         return view;
     }
     let (vm, _low) = (vm.clone(), low.clone());
     view.on_mount(move |handle| {
-        let [navigate, load, title, message, error, new_window] = handlers;
+        let [navigate, load, title, message, error, new_window, visit] = handlers;
         let vm = Rc::downgrade(&vm);
         let subscription = web.on_event(move |event| {
             let Some(vm) = vm.upgrade() else { return };
             let call = |f: &Option<mlua::Function>, args: mlua::MultiValue| {
                 if let Some(f) = f
-                    && let Err(e) = vm.call::<()>(f, args)
+                    && let Err(e) = vm.call_as::<()>("a web view handler", f, args)
                 {
                     vm.report(e);
                 }
@@ -2952,6 +2700,7 @@ fn web_view_of(spec: &crate::node::WebSpec, vm: &Rc<Vm>, low: &Rc<Lowering>) -> 
                 WebViewEvent::TitleChanged { title: t } => call(&title, pack(&[t])),
                 WebViewEvent::NavigationFailed { url, error: e } => call(&error, pack(&[url, e])),
                 WebViewEvent::NewWindowRequested { url } => call(&new_window, pack(&[url])),
+                WebViewEvent::Visited { url, title: t } => call(&visit, pack(&[url, t])),
                 WebViewEvent::ProcessTerminated => {
                     call(&error, pack(&["", "the page's process ended"]))
                 }
@@ -2963,7 +2712,11 @@ fn web_view_of(spec: &crate::node::WebSpec, vm: &Rc<Vm>, low: &Rc<Lowering>) -> 
                     if let Some(f) = &message {
                         let value = crate::node::json_value(body);
                         // Who sent it: check before acting on it.
-                        if let Err(e) = vm.call::<()>(f, (value, origin.as_str(), *main_frame)) {
+                        if let Err(e) = vm.call_as::<()>(
+                            "the web view's on_message handler",
+                            f,
+                            (value, origin.as_str(), *main_frame),
+                        ) {
                             vm.report(e);
                         }
                     }
@@ -2975,24 +2728,52 @@ fn web_view_of(spec: &crate::node::WebSpec, vm: &Rc<Vm>, low: &Rc<Lowering>) -> 
     })
 }
 
-/// Builds a node a script function returned.
-fn built(vm: &Rc<Vm>, result: mlua::Result<mlua::Value>, low: &Rc<Lowering>) -> View {
-    match result.and_then(|v| match v {
-        mlua::Value::UserData(ud) => ud.borrow::<NodeUd>().map(|n| n.0.clone()),
-        mlua::Value::Nil => Err(mlua::Error::runtime(
-            "the function returned nothing; return a ui node",
-        )),
-        other => Err(mlua::Error::runtime(format!(
-            "expected a ui node, got {}",
-            other.type_name()
-        ))),
-    }) {
-        Ok(node) => lower(&node, low),
+/// Where `hook` was added, as an error leads with it (`app.luau:12: `):
+/// nothing if the line wasn't known.
+fn site_of(hook: &crate::node::HookContribution) -> String {
+    hook.site
+        .as_deref()
+        .map(|site| format!("{site}: "))
+        .unwrap_or_default()
+}
+
+/// What a script function is to zgx, as an error about it names it.
+/// A computed style's function (`resolve`).
+const PROPERTY: &str = "a property's function";
+pub(crate) const EACH_ROW: &str = "the row function of ui.each";
+pub(crate) const LIST_ROW: &str = "the row function of ui.list";
+pub(crate) const EACH_KEY: &str = "the key function of ui.each";
+pub(crate) const LIST_KEY: &str = "the key function of ui.list";
+
+/// Builds a node script function `f` returned, called as `role`: what
+/// else it returned is an error naming it and where it is defined.
+fn built(
+    vm: &Rc<Vm>,
+    result: mlua::Result<mlua::Value>,
+    low: &Rc<Lowering>,
+    role: &'static str,
+    f: &mlua::Function,
+) -> View {
+    match result {
+        // One type check, as before: what isn't a node fails to borrow.
+        Ok(mlua::Value::UserData(ud)) => match ud.borrow::<NodeUd>() {
+            Ok(node) => lower(&node.0.clone(), low),
+            Err(_) => not_a_node(vm, role, f, mlua::Value::UserData(ud.clone())),
+        },
+        Ok(other) => not_a_node(vm, role, f, other),
         Err(error) => {
-            vm.report(error);
+            vm.report_as(error, role, f);
             div()
         }
     }
+}
+
+/// What a build function returned in place of a node, reported.
+#[cold]
+#[inline(never)]
+fn not_a_node(vm: &Vm, role: &str, f: &mlua::Function, got: mlua::Value) -> View {
+    vm.report(crate::returned(role, f, &got, "a ui node"));
+    div()
 }
 
 /// The view a node's kind makes, before its styles, handlers and
@@ -3113,6 +2894,7 @@ fn kind_view(
             .on_mount(move |handle| handle.retain(sweeper.sweeper()))
         }
         Kind::WebView(spec) => web_view_of(spec, vm, low),
+        Kind::Host(name) => crate::host_views::view(name),
         Kind::Terminal(term) => zgx::terminal::terminal(term),
         #[cfg(feature = "scene3d")]
         Kind::Scene3d(spec) => crate::scene3d::lower(spec, vm, &low.assets, need(&mut cx)),
@@ -3132,8 +2914,16 @@ fn kind_view(
                     let recorder = crate::canvas::Recorder(Default::default());
                     let result = vm.lua.create_userdata(recorder).and_then(|ud| {
                         crate::canvas::draw_in(drawn_theme.clone(), || match args {
-                            None => vm.call::<()>(draw, (ud.clone(), w, h)),
-                            Some(item) => vm.call::<()>(draw, (ud.clone(), item.clone(), w, h)),
+                            None => vm.call_as::<()>(
+                                "the canvas's draw function",
+                                draw,
+                                (ud.clone(), w, h),
+                            ),
+                            Some(item) => vm.call_as::<()>(
+                                "the canvas's draw function",
+                                draw,
+                                (ud.clone(), item.clone(), w, h),
+                            ),
                         })?;
                         ud.take::<crate::canvas::Recorder>()
                     });
@@ -3644,7 +3434,7 @@ fn kind_view(
                     let item =
                         items.with_untracked(|list| list.item(index).cloned().unwrap_or_default());
                     if !live {
-                        return build_scoped(&vm, cx, &low, &builder, (item, index + 1));
+                        return build_scoped(&vm, cx, &low, EACH_ROW, &builder, (item, index + 1));
                     }
                     let signal = vm.runtime.signal(item.clone());
                     if let Some(state) = rows.borrow_mut().get_mut(&row) {
@@ -3654,6 +3444,7 @@ fn kind_view(
                         &vm,
                         cx,
                         &low,
+                        EACH_ROW,
                         &builder,
                         (item, index + 1, crate::value::State::new(signal)),
                     )
@@ -3677,6 +3468,7 @@ fn kind_view(
             autofocus,
             layer,
             dismiss,
+            on_close,
         } => {
             // Built when it first opens (`View::lazy`), as every script
             // overlay: closed, a list's menus and cards cost nothing.
@@ -3693,6 +3485,18 @@ fn kind_view(
             let view = if *layer { view.layer() } else { view };
             let view = match dismiss {
                 Some(d) => view.dismiss_on_backdrop(*d),
+                None => view,
+            };
+            let view = match on_close {
+                Some(on_close) => {
+                    let (on_close, vm) = (on_close.clone(), Rc::downgrade(vm));
+                    view.on_dismiss(move || {
+                        let Some(vm) = vm.upgrade() else { return };
+                        if let Err(error) = vm.call::<()>(&on_close, ()) {
+                            vm.report(error);
+                        }
+                    })
+                }
                 None => view,
             };
             match placement {
@@ -3762,7 +3566,7 @@ fn kind_view(
             if let Some(over) = over.clone() {
                 let vm = vm.clone();
                 view = view.open_over(move || {
-                    vm.call::<Option<String>>(&over, ())
+                    vm.call_as::<Option<String>>("the open_over function", &over, ())
                         .ok()
                         .flatten()
                         .unwrap_or_default()
@@ -3822,9 +3626,10 @@ fn kind_view(
         Kind::Component {
             build: builder,
             props,
+            of,
         } => {
-            let (builder, props, vm, low) =
-                (builder.clone(), props.clone(), vm.clone(), low.clone());
+            let (builder, props, vm, low, of) =
+                (builder.clone(), props.clone(), vm.clone(), low.clone(), *of);
             let (given, site) = (node.id.clone(), node.source.clone());
             component(move |cx| {
                 // Contributed to a slot with a context: its own props, with
@@ -3839,7 +3644,7 @@ fn kind_view(
                     },
                     None => props.clone(),
                 };
-                build_scoped_seeing(&vm, cx, &low, &builder, props, |root| {
+                build_scoped_seeing(&vm, cx, &low, of.role(), &builder, props, |root| {
                     if let Some(given) = &given {
                         warn_replaced_id(&vm, given, site.as_deref(), root);
                     }
@@ -3877,8 +3682,6 @@ fn kind_view(
                 .filter(|(owner, _, _)| from.as_deref().is_none_or(|from| **owner == *from))
                 .map(|(_, n, stats)| counted(slot_item(n, context.as_ref(), low), stats)),
         ),
-        Kind::Decision(held) => decision(node, held, low),
-        Kind::PluginPage(plugin) => plugin_page(plugin, node, low),
     }
 }
 
@@ -3935,7 +3738,7 @@ fn build(node: &Rc<Node>, vm: &Rc<Vm>, low: &Rc<Lowering>, mut cx: Option<&mut C
                 }
                 view = view.children_vec(children);
             }
-            // What plugins add at an element is its sibling, or in its place.
+            // What scripts add at an element is its sibling, or in its place.
             Some(hooks) => view = hooked_children(view, node, low, hooks, flow.as_deref()),
         }
     }
@@ -4348,7 +4151,7 @@ fn styled(
                     Owned::Computed(f, _) => match vm.call::<Value>(f, ()) {
                         Ok(value) => value,
                         Err(error) => {
-                            vm.report(error);
+                            vm.report_as(error, "the pointer_events function", f);
                             return true;
                         }
                     },
@@ -4477,7 +4280,9 @@ fn styled(
             }
             if let Some(f) = mount {
                 let arg = vm.lua.create_userdata(ElementUd(element.clone()));
-                if let Err(e) = arg.and_then(|arg| vm.call::<()>(&f, arg)) {
+                if let Err(e) =
+                    arg.and_then(|arg| vm.call_as::<()>("the on_mount handler", &f, arg))
+                {
                     vm.report(e);
                 }
             }
@@ -4503,7 +4308,7 @@ fn styled(
                         size.set("w", w)?;
                         size.set("h", h)?;
                         let el = vm.lua.create_userdata(ElementUd(element.clone()))?;
-                        vm.call::<()>(&f, (size, el))
+                        vm.call_as::<()>("the on_resize handler", &f, (size, el))
                     };
                     if let Err(e) = vm.runtime.untracked(call) {
                         vm.report(e);
@@ -4537,7 +4342,7 @@ fn styled(
                         }
                         let call = || -> mlua::Result<()> {
                             let el = vm.lua.create_userdata(ElementUd(element.clone()))?;
-                            vm.call::<()>(&f, (on, el))
+                            vm.call_as::<()>("the on_visible handler", &f, (on, el))
                         };
                         if let Err(e) = vm.runtime.untracked(call) {
                             vm.report(e);
@@ -5245,51 +5050,24 @@ fn placeholder() -> Arc<ImageData> {
     }
     EMPTY.with(Clone::clone)
 }
-/// An image's path, from the script's directory. A plugin's come from its
-/// own directory or below, as its modules do, not from anywhere the user
-/// can read.
+/// An image's path, from the script's directory.
 pub(crate) fn resolve_path(vm: &Vm, path: &str) -> Result<std::path::PathBuf, String> {
     resolve_path_of(vm, path, "images")
 }
-/// A file's path as `resolve_path` finds an image's: `what` names what a
-/// plugin's come from its directory (`"fonts"`).
+/// A file's path as `resolve_path` finds an image's: from the script's
+/// directory, or as written if absolute. (`what` names the files, for a
+/// message.)
 pub(crate) fn resolve_path_of(
     vm: &Vm,
     path: &str,
     what: &str,
 ) -> Result<std::path::PathBuf, String> {
+    let _ = what;
     let given = std::path::Path::new(path);
-    let resolved = match (&vm.base, given.is_relative()) {
+    Ok(match (&vm.base, given.is_relative()) {
         (Some(base), true) => base.join(given),
         _ => given.to_path_buf(),
-    };
-    let plugin = vm
-        .lua
-        .app_data_ref::<crate::node::Env>()
-        .is_some_and(|env| matches!(*env.grants, crate::Grants::Only(_)));
-    if !plugin {
-        return Ok(resolved);
-    }
-    // A file its host's grant let it pick (a dialog's, a folder's).
-    let picked = vm
-        .lua
-        .app_data_ref::<crate::node::Env>()
-        .is_some_and(|env| env.picked.borrow().contains(&resolved));
-    if picked {
-        return Ok(resolved);
-    }
-    let root = vm
-        .base
-        .as_ref()
-        .map(|base| base.canonicalize().unwrap_or_else(|_| base.clone()));
-    match root {
-        Some(root) if crate::within(&root, &crate::normalize(&root.join(given))) => {
-            Ok(crate::normalize(&root.join(given)))
-        }
-        _ => Err(format!(
-            "{path}: a plugin's {what} come from its directory or below"
-        )),
-    }
+    })
 }
 fn is_remote(src: &str) -> bool {
     src.starts_with("https://") || src.starts_with("http://")
@@ -5314,14 +5092,6 @@ const FAILED: u8 = 2;
 fn backoff(times: u32) -> std::time::Duration {
     std::time::Duration::from_secs((5u64 << times.saturating_sub(1).min(6)).min(300))
 }
-/// Remote `src`'s key in `Assets::remote` and `failed`: its URL for the app,
-/// apart for each plugin (a URL starts `http`, never with this `\0`).
-fn remote_key<'a>(vm: &Vm, src: &'a str) -> std::borrow::Cow<'a, str> {
-    match crate::fetch_policy::caller_of(&vm.lua) {
-        None => src.into(),
-        Some(plugin) => format!("\0{plugin}\0{src}").into(),
-    }
-}
 fn remote_ready(vm: &Rc<Vm>, low: &Lowering, src: &str, svg: bool) -> bool {
     remote_status(vm, low, src, svg) == READY
 }
@@ -5339,36 +5109,16 @@ fn remote_status_in(
     src: &str,
     svg: bool,
 ) -> u8 {
-    // A remote source is a request to the network: a plugin makes it only
-    // if granted it, as `ui.fetch` (else an image's URL would carry out what
-    // the plugin read).
-    let fetches = vm
-        .lua
-        .app_data_ref::<crate::node::Env>()
-        .is_none_or(|env| env.grants.allows(&crate::Capability::Fetch));
-    if !fetches {
-        vm.report(mlua::Error::runtime(format!(
-            "{src}: a plugin shows remote images only if the host grants it \
-             (`ScriptHost::grant(plugin, Capability::Fetch)`)"
-        )));
-        return FAILED;
-    }
-    let key = remote_key(vm, src);
-    let existing = assets.remote.borrow().get(&*key).cloned();
+    let key = src;
+    let existing = assets.remote.borrow().get(key).cloned();
     if let Some(status) = &existing {
         if status.get() != FAILED {
             return status.get();
         }
-        let failed = (assets.failed.borrow().get(&*key)).map(|(at, times, _)| (*at, *times));
+        let failed = (assets.failed.borrow().get(key)).map(|(at, times, _)| (*at, *times));
         if failed.is_some_and(|(at, times)| at.elapsed() < backoff(times)) {
             return FAILED;
         }
-    }
-    // Before anything is recorded: refused, it is asked again the next time,
-    // and a picture that can't be shown shows what such a picture does.
-    if let Err(error) = crate::rules::guard(&vm.lua, crate::GuardKind::Picture, src) {
-        vm.report(error);
-        return FAILED;
     }
     let ready = match existing {
         Some(status) => {
@@ -5380,23 +5130,23 @@ fn remote_status_in(
             assets
                 .remote
                 .borrow_mut()
-                .insert(key.clone().into_owned(), ready.clone());
+                .insert(key.to_owned(), ready.clone());
             ready
         }
     };
     let links = assets.links.borrow().clone();
     let fetch = links
         .as_ref()
-        .and_then(|(_, fetcher, _)| fetcher.borrow().clone());
-    let (Some((timers, _, policy)), Some(fetch)) = (links, fetch) else {
+        .and_then(|(_, fetcher)| fetcher.borrow().clone());
+    let (Some((timers, _)), Some(fetch)) = (links, fetch) else {
         vm.report(mlua::Error::runtime(format!(
             "{src}: remote sources need the host's fetcher (`ScriptHost::fetcher`)"
         )));
         return ready.get();
     };
-    // Asked for by a plugin, the request is that plugin's, as its `ui.fetch`.
+    // The request is the script's, as its `ui.fetch` is.
     let body = crate::calls::Body::kept();
-    body.asked_by(&vm.lua, &policy);
+    body.asked_by(&vm.lua);
     let future = fetch(
         crate::calls::Request {
             url: src.to_owned(),
@@ -5410,7 +5160,7 @@ fn remote_status_in(
         assets.clone(),
         Rc::downgrade(vm),
         src.to_owned(),
-        key.into_owned(),
+        key.to_owned(),
         runtime.clone(),
     );
     let arriving = ready.clone();
@@ -5555,21 +5305,17 @@ pub(crate) fn try_load_image_in(
     if vm
         .lua
         .app_data_ref::<crate::node::Env>()
-        .is_some_and(|env| matches!(*env.grants, crate::Grants::Only(_)))
+        .is_some_and(|env| !env.root)
     {
-        return try_load_plugin_image(vm, assets, runtime, src);
+        return try_load_beside_image(vm, assets, runtime, src);
     }
     if let Some(image) = assets.image(src) {
         return Ok(Some(image));
     }
     if is_remote(src) {
         if remote_status_in(vm, assets, runtime, src, false) == FAILED {
-            let key = remote_key(vm, src);
-            let why = assets
-                .failed
-                .borrow()
-                .get(&*key)
-                .map(|(.., why)| why.clone());
+            let key = src;
+            let why = assets.failed.borrow().get(key).map(|(.., why)| why.clone());
             return Err(format!(
                 "{src} didn't load: {}",
                 why.as_deref().unwrap_or("refused")
@@ -5581,8 +5327,6 @@ pub(crate) fn try_load_image_in(
     if src.is_empty() {
         return Ok(None);
     }
-    // A path the script may not reach (a plugin's outside its directory)
-    // is the script's doing: its error, as before.
     let path = match resolve_path(vm, src) {
         Ok(path) => path,
         Err(refused) => {
@@ -5607,15 +5351,12 @@ pub(crate) fn try_load_image_in(
         }),
     }
 }
-/// `try_load_image_in` for a plugin: what it may reach is asked before the
-/// cache, which the app and every plugin share. Else a plugin would be
-/// shown (and with `c:image` and `ui.render_canvas`, read back) a picture
-/// the app fetched for a URL the plugin may not fetch, or the app's own
-/// file named by the same relative `src`. A file is kept by its path, a
-/// remote picture once the plugin's own request for it came.
+/// `try_load_image_in` for a script beside the root, whose relative `src`
+/// names a file of its own folder: kept by its path, never by a `src` the
+/// root (or another script) names a file of its own by.
 #[cold]
 #[inline(never)]
-fn try_load_plugin_image(
+fn try_load_beside_image(
     vm: &Rc<Vm>,
     assets: &Rc<Assets>,
     runtime: &zgx::reactive::Runtime,
@@ -5628,12 +5369,8 @@ fn try_load_plugin_image(
         return match remote_status_in(vm, assets, runtime, src, false) {
             READY => Ok(assets.image(src)),
             FAILED => {
-                let key = remote_key(vm, src);
-                let why = assets
-                    .failed
-                    .borrow()
-                    .get(&*key)
-                    .map(|(.., why)| why.clone());
+                let key = src;
+                let why = assets.failed.borrow().get(key).map(|(.., why)| why.clone());
                 Err(format!(
                     "{src} didn't load: {}",
                     why.as_deref().unwrap_or("refused")
@@ -5650,7 +5387,7 @@ fn try_load_plugin_image(
         }
     };
     // Its path is its key: an absolute path, never a relative `src` the
-    // app (or another plugin) names a file of its own by.
+    // root (or another script) names a file of its own by.
     let key = path.to_string_lossy();
     if let Some(image) = assets.image(&key) {
         return Ok(Some(image));
@@ -6255,15 +5992,15 @@ fn with_drag(
     use zgx::input::DragPhase;
     let events = node.events();
     fn call(vm: &Rc<Vm>, f: &mlua::Function, args: impl mlua::IntoLuaMulti) -> Option<mlua::Value> {
-        vm.runtime
-            .clone()
-            .batch(|| match vm.call::<mlua::Value>(f, args) {
+        vm.runtime.clone().batch(
+            || match vm.call_as::<mlua::Value>("a drag handler", f, args) {
                 Ok(value) => Some(value),
                 Err(error) => {
                     vm.report(error);
                     None
                 }
-            })
+            },
+        )
     }
     if let Some(drag) = events.drags().drag.clone() {
         let vm = vm.clone();
@@ -6278,8 +6015,9 @@ fn with_drag(
     if let Some(preview) = events.drags().drag_preview.clone() {
         let (vm, low) = (vm.clone(), low.clone());
         let build = move |payload: &Value| {
-            let result = vm.call::<mlua::Value>(&preview, payload.clone());
-            built(&vm, result, &low)
+            const ROLE: &str = "the drag_preview function";
+            let result = vm.call_as::<mlua::Value>(ROLE, &preview, payload.clone());
+            built(&vm, result, &low, ROLE, &preview)
         };
         view = match (
             events.drags().drag_preview_anchor,
@@ -6433,7 +6171,7 @@ fn run(
         Handler::Lua(f) => match vm.call::<mlua::Value>(f, args) {
             Ok(v) => Some(v),
             Err(error) => {
-                vm.report(error);
+                vm.report_as(error, "an event handler", f);
                 None
             }
         },
@@ -6450,14 +6188,13 @@ fn run(
                 }
                 Action::Host(name, arg) => {
                     let action = actions.borrow().get(&**name).cloned();
-                    let guarded = crate::rules::guard(&vm.lua, crate::GuardKind::Action, name);
                     match action {
-                        _ if guarded.is_err() => {
-                            if let Err(error) = guarded {
+                        Some(action) => {
+                            crate::calling(crate::script_of(&vm.lua), || action(arg.clone()));
+                            if let Some(error) = crate::modules::failure() {
                                 vm.report(error);
                             }
                         }
-                        Some(action) => action(arg.clone()),
                         None => vm.report(mlua::Error::runtime(format!(
                             "no host action named `{name}`"
                         ))),
@@ -6499,7 +6236,7 @@ fn resolve_style(source: &Owned, prop: Prop, scalar: Option<&Signal<f32>>, vm: &
     {
         let value = vm
             .call::<mlua::Value>(f, ())
-            .map_err(|e| vm.report(e))
+            .map_err(|e| vm.report_as(e, "a style's function", f))
             .ok()?;
         let raw = crate::design::is_raw(&value);
         let value = vm.lua.unpack::<Value>(value).ok()?;
@@ -6572,6 +6309,19 @@ fn line_insets_of(
                 if table.raw_get::<Option<bool>>("hidden").ok().flatten() == Some(true) {
                     inset = zgx::widgets::LineInset::hidden();
                 }
+                // A code block's lines: one scroll group, never wrapped.
+                if let Ok(Some(group)) = table.raw_get::<Option<f64>>("group")
+                    && group.is_finite()
+                    && group >= 0.
+                {
+                    inset = inset.in_group(group.min(u32::MAX as f64) as u32);
+                }
+                if matches!(
+                    table.raw_get::<mlua::Value>("nowrap"),
+                    Ok(mlua::Value::Boolean(true))
+                ) {
+                    inset = inset.unwrapped();
+                }
                 inset
             }
             Ok(None) => zgx::widgets::LineInset::default(),
@@ -6587,6 +6337,105 @@ fn line_insets_of(
         known.1 += 1;
         known.0.entry(state).or_default().insert(line.into(), inset);
         inset
+    }
+}
+/// A textarea's `line_marks` as its lines' marks: asked once for each line
+/// text and state (the state `highlight` was given for it) while the
+/// theme's tokens stay the same, and kept.
+fn line_marks_of<C: Fn(&str) -> Option<zgx::scene::Color> + 'static>(
+    marks: mlua::Function,
+    vm: Rc<Vm>,
+    states: Rc<std::cell::RefCell<LineStates>>,
+    color_of: Rc<C>,
+    theme: Rc<zgx::theme::ThemeScope>,
+) -> impl Fn(usize, &str, u32) -> Rc<[zgx::widgets::LineMark]> + 'static {
+    /// Line texts and states kept, at most: about a long note's lines.
+    const KEPT_MARKS: usize = 4096;
+    // By state, then text; how many, and the theme's revision they're of.
+    type Known = HashMap<u32, HashMap<Box<str>, Rc<[zgx::widgets::LineMark]>>>;
+    type Kept = std::cell::RefCell<(Known, usize, u64)>;
+    let known: Kept = Kept::default();
+    move |_, line, state| {
+        {
+            let mut known = known.borrow_mut();
+            if known.2 != theme.revision() {
+                *known = (HashMap::new(), 0, theme.revision());
+            } else if let Some(marks) = known.0.get(&state).and_then(|by| by.get(line)) {
+                return marks.clone();
+            }
+        }
+        let called = if state & KEPT == 0 {
+            vm.call::<Option<mlua::Table>>(&marks, (line, state))
+        } else {
+            let before = states.borrow().value(state);
+            vm.call::<Option<mlua::Table>>(&marks, (line, before))
+        };
+        let list = match called {
+            Ok(list) => list,
+            Err(error) => {
+                vm.report(error);
+                None
+            }
+        };
+        let mut out = Vec::new();
+        for mark in (list.iter())
+            .flat_map(|list| list.sequence_values::<mlua::Table>())
+            .flatten()
+        {
+            let number = |key: &str, none: f32| {
+                mark.raw_get::<Option<f64>>(key)
+                    .ok()
+                    .flatten()
+                    .filter(|v| !v.is_nan())
+                    .map_or(none, |v| v as f32)
+            };
+            let yes = |key: &str| mark.raw_get::<Option<bool>>(key).ok().flatten() == Some(true);
+            let color = |key: &str| {
+                mark.raw_get::<Option<mlua::LuaString>>(key)
+                    .ok()
+                    .flatten()
+                    .and_then(|text| text.to_str().ok().and_then(|text| color_of(&text[..])))
+            };
+            let clear = zgx::scene::Color(0, 0, 0, 0);
+            // `w` or `h` "fill": to the area's right edge, the line's bottom.
+            let length = |key: &str| match mark.raw_get::<mlua::Value>(key) {
+                Ok(mlua::Value::String(text)) if text.as_bytes() == b"fill" => f32::INFINITY,
+                _ => number(key, 0.).max(0.),
+            };
+            let mut made = zgx::widgets::LineMark::new(
+                number("x", 0.),
+                number("y", 0.),
+                length("w"),
+                length("h"),
+                color("fill").unwrap_or(clear),
+            );
+            made.bottom = number("bottom", 0.);
+            made.radius = number("radius", 0.).max(0.);
+            made.border_color = color("border_color").unwrap_or(clear);
+            made.border_width = number("border_width", 0.).max(0.);
+            made.from_right = yes("from_right");
+            made = made.mono(yes("mono")).tabular(yes("tabular"));
+            made.over_text = yes("over_text");
+            made.pinned = yes("pinned");
+            if let Ok(Some(label)) = mark.raw_get::<Option<String>>("label") {
+                made.label = Some((
+                    std::sync::Arc::from(label),
+                    color("label_color").unwrap_or(zgx::scene::Color(0, 0, 0, 255)),
+                    number("label_size", 13.).clamp(1., 512.),
+                ));
+            }
+            out.push(made);
+        }
+        let mut known = known.borrow_mut();
+        if known.1 >= KEPT_MARKS {
+            known.0.clear();
+            known.1 = 0;
+        }
+        known.1 += 1;
+        let kept: Rc<[zgx::widgets::LineMark]> = out.into();
+        let by = known.0.entry(state).or_default();
+        by.insert(line.into(), kept.clone());
+        kept
     }
 }
 /// What a `highlight` leaves the next line, read where it lies: a whole
@@ -6835,16 +6684,96 @@ fn code_editor(
             states.clone(),
         ));
     }
-    if let Some(highlight) = &code.highlight {
+    if let Some(line_marks) = &code.line_marks {
+        view = view.kept_line_marks(line_marks_of(
+            line_marks.clone(),
+            vm.clone(),
+            states.clone(),
+            color_of.clone(),
+            theme.clone(),
+        ));
+    }
+    if code.group_scrollbar.get() {
+        view = view.group_scrollbar();
+    }
+    if let Some(native) = &code.native_highlight {
+        // The textarea's states are the highlighter's plus one; its first
+        // line's (0) is the highlighter's `start`. Failed, it is off for this
+        // textarea, said once as a script's error is.
+        let (native, color_of, theme, vm) =
+            (native.clone(), color_of.clone(), theme.clone(), vm.clone());
+        let colors: std::cell::RefCell<(u64, Vec<Option<zgx::scene::Color>>)> =
+            std::cell::RefCell::new((u64::MAX, Vec::new()));
+        let (spans, off) = (
+            std::cell::RefCell::new(Vec::new()),
+            std::cell::Cell::new(false),
+        );
+        view = view.span_highlighter(move |line, state| {
+            if off.get() {
+                return (Vec::new(), 0);
+            }
+            let mut kept = colors.borrow_mut();
+            if kept.0 != theme.revision() {
+                *kept = (
+                    theme.revision(),
+                    native
+                        .colors
+                        .iter()
+                        .map(|c| c.as_deref().and_then(|c| color_of(c)))
+                        .collect(),
+                );
+            }
+            let from = if state == 0 {
+                native.start.get()
+            } else {
+                state - 1
+            };
+            let mut spans = spans.borrow_mut();
+            let next = match native.native.spans(line.as_bytes(), from, &mut spans) {
+                Ok(next) => next,
+                Err(why) => {
+                    off.set(true);
+                    vm.report(mlua::Error::runtime(why));
+                    return (Vec::new(), 0);
+                }
+            };
+            let out = spans
+                .iter()
+                .filter_map(|(range, kind)| {
+                    let color = (*kept.1.get(*kind)?)?;
+                    // (Within the line's characters: a span's ends are bytes.)
+                    let (mut start, mut end) = (range.start, range.end);
+                    while !line.is_char_boundary(start) {
+                        start -= 1;
+                    }
+                    while !line.is_char_boundary(end) {
+                        end += 1;
+                    }
+                    let mut style = zgx::widgets::SpanStyle::default();
+                    style.color = Some(color);
+                    Some((start..end, style))
+                })
+                .collect();
+            (out, next + 1)
+        });
+    } else if let Some(highlight) = &code.highlight {
         let (highlight, vm, states) = (highlight.clone(), vm.clone(), states.clone());
         view = view.span_highlighter(move |line, state| {
             // A whole number is passed as itself (most highlighters' states,
             // no table touched); anything else from the side table.
             let called = if state & KEPT == 0 {
-                vm.call::<(Option<mlua::Table>, Next)>(&highlight, (line, state))
+                vm.call_as::<(Option<mlua::Table>, Next)>(
+                    "the code editor's highlight function",
+                    &highlight,
+                    (line, state),
+                )
             } else {
                 let before = states.borrow().value(state);
-                vm.call::<(Option<mlua::Table>, Next)>(&highlight, (line, before))
+                vm.call_as::<(Option<mlua::Table>, Next)>(
+                    "the code editor's highlight function",
+                    &highlight,
+                    (line, before),
+                )
             };
             match called {
                 Ok((list, next)) => (
@@ -6873,7 +6802,9 @@ fn code_editor(
                 crate::node::Readable::State(state) => {
                     state.with(|value| crate::value::to_lua(value, &vm.lua, false).ok())
                 }
-                crate::node::Readable::Function(f) => vm.call::<mlua::Value>(f, ()).ok(),
+                crate::node::Readable::Function(f) => vm
+                    .call_as::<mlua::Value>("a code editor's function", f, ())
+                    .ok(),
             };
             match list {
                 Some(mlua::Value::Table(list)) => ranges(&list, 0, fallback),
@@ -6953,7 +6884,9 @@ fn code_editor(
                 crate::node::Readable::State(state) => {
                     state.with(|value| crate::value::to_lua(value, &vm.lua, false).ok())
                 }
-                crate::node::Readable::Function(f) => vm.call::<mlua::Value>(f, ()).ok(),
+                crate::node::Readable::Function(f) => vm
+                    .call_as::<mlua::Value>("a code editor's function", f, ())
+                    .ok(),
             };
             let Some(mlua::Value::Table(list)) = list else {
                 return Vec::new();
@@ -7023,9 +6956,18 @@ fn code_editor(
             crate::node::atom_look_of(style)
                 .map(|look| Arc::new(atom_style_of(&look, &vm, &low, &theme)))
         };
+        let look_of = Rc::new(look_of);
+        let follow = (color_of.clone(), look_of.clone());
         view = view.atoms_when(move |editor| {
             let list = state.with(Clone::clone);
-            crate::atoms::from_list(&list, editor, &*color_of, &look_of)
+            crate::atoms::from_list(&list, editor, &*follow.0, &*follow.1)
+        });
+        // Its atoms on the clipboard beyond the app: names, data and looks.
+        view = view.atom_codec(zgx::widgets::AtomCodec {
+            encode: Box::new(crate::atoms::clipboard_json),
+            decode: Box::new(move |json, existing| {
+                crate::atoms::from_clipboard(json, existing, &*color_of, &*look_of)
+            }),
         });
     }
     if code.atoms.is_some() || code.on_atoms.is_some() {
@@ -7079,7 +7021,7 @@ fn code_editor(
                     }
                     change.set("added", list(&vm.lua, added)?)?;
                     change.set("removed", list(&vm.lua, removed)?)?;
-                    vm.call::<()>(told, change)
+                    vm.call_as::<()>("the on_atoms handler", told, change)
                 })();
                 if let Err(error) = result {
                     vm.report(error);
@@ -7095,7 +7037,7 @@ fn code_editor(
                 let at = vm.lua.create_table()?;
                 at.set("x", press.x)?;
                 at.set("y", press.y)?;
-                vm.call(&told, (atom, at))
+                vm.call_as("the on_atom_press handler", &told, (atom, at))
             })();
             match result {
                 Ok(taken) => taken == Some(true),
@@ -7125,7 +7067,7 @@ fn code_editor(
                     }
                     None => mlua::Value::Nil,
                 };
-                vm.call(&told, (atom, area))
+                vm.call_as("the on_atom_hover handler", &told, (atom, area))
             })();
             if let Err(error) = result {
                 vm.report(error);
@@ -7136,7 +7078,7 @@ fn code_editor(
         let (told, vm) = (told.clone(), vm.clone());
         view = view.on_caret(move |caret| {
             let args = (caret.line, caret.column, caret.anchor, caret.focus);
-            if let Err(error) = vm.call::<()>(&told, args) {
+            if let Err(error) = vm.call_as::<()>("the on_caret handler", &told, args) {
                 vm.report(error);
             }
         });
@@ -7144,7 +7086,7 @@ fn code_editor(
     if let Some(told) = &code.on_top_line {
         let (told, vm) = (told.clone(), vm.clone());
         view = view.on_top_line(move |line| {
-            if let Err(error) = vm.call::<()>(&told, line) {
+            if let Err(error) = vm.call_as::<()>("the on_top_line handler", &told, line) {
                 vm.report(error);
             }
         });
@@ -7317,12 +7259,25 @@ impl mlua::FromLua for ComputedColor {
 /// where a literal one would have stopped the script (`node::source`).
 #[cold]
 #[inline(never)]
-fn refused(value: &Value, ty: Ty, vm: &Vm) -> Option<Lit> {
+fn refused(value: &Value, ty: Ty, vm: &Vm, from: Option<&mlua::Function>) -> Option<Lit> {
+    // A function's: named where it is defined, what it returned.
+    let by = || match from {
+        Some(f) => format!(
+            "{}a property's function returned \"{value}\": ",
+            crate::defined_at(f)
+                .map(|at| format!("{at}: "))
+                .unwrap_or_default()
+        ),
+        None => String::new(),
+    };
     if ty == Ty::Tracks
         && let Value::Str(text) = value
         && let Err(why) = text.parse::<zgx::grid_tracks::GridTracks>()
     {
-        vm.report(mlua::Error::runtime(format!("a grid's tracks: {why}")));
+        vm.report(mlua::Error::runtime(format!(
+            "{}a grid's tracks: {why}",
+            by()
+        )));
     }
     if ty == Ty::Len
         && let Value::Str(text) = value
@@ -7330,7 +7285,7 @@ fn refused(value: &Value, ty: Ty, vm: &Vm) -> Option<Lit> {
         return match text.parse::<zgx::size_calc::SizeCalc>() {
             Ok(_) => crate::node::size_math(value),
             Err(why) => {
-                vm.report(mlua::Error::runtime(format!("a length: {why}")));
+                vm.report(mlua::Error::runtime(format!("{}a length: {why}", by())));
                 None
             }
         };
@@ -7375,7 +7330,7 @@ fn resolve(source: &Owned, ty: Ty, scalar: Option<&Signal<f32>>, vm: &Vm) -> Opt
             .props
             .iter()
             .find_map(|(p, l)| (p == prop).then(|| l.clone())),
-        Owned::State(s) => s.with(|v| lit(v, ty).or_else(|| refused(v, ty, vm))),
+        Owned::State(s) => s.with(|v| lit(v, ty).or_else(|| refused(v, ty, vm, None))),
         // Mapped in Rust from the states it reads: no script runs.
         Owned::Map(spec) => mapped(spec, ty),
         // A colour or a number (most computed styles): read from what the
@@ -7398,20 +7353,22 @@ fn resolve(source: &Owned, ty: Ty, scalar: Option<&Signal<f32>>, vm: &Vm) -> Opt
                 Ok(ComputedColor::Other(mlua::Value::Number(n))) => lit(&Value::Num(n), ty),
                 Ok(ComputedColor::Other(mlua::Value::Integer(n))) => lit(&Value::Num(n as f64), ty),
                 Ok(ComputedColor::Other(other)) => crate::value::convert(other, None)
-                    .map_err(|e| vm.report(e))
+                    .map_err(|e| vm.report_as(e, PROPERTY, f))
                     .ok()
                     .and_then(|v| lit(&v, ty)),
+                // Named in the error arm alone: the call that succeeds is
+                // as it was (a style function runs each time it reads).
                 Err(e) => {
-                    vm.report(e);
+                    vm.report_as(e, PROPERTY, f);
                     None
                 }
             }
         }
         Owned::Computed(f, _) => vm
             .call::<Value>(f, ())
-            .map_err(|e| vm.report(e))
+            .map_err(|e| vm.report_as(e, PROPERTY, f))
             .ok()
-            .and_then(|v| lit(&v, ty).or_else(|| refused(&v, ty, vm))),
+            .and_then(|v| lit(&v, ty).or_else(|| refused(&v, ty, vm, None))),
         Owned::Anim(from, to) => {
             let t = scalar?.get();
             match (from, to) {
@@ -7433,6 +7390,8 @@ fn resolve_value(source: &Owned, vm: &Vm) -> Value {
         Owned::Lit(Lit::Num(n)) => Value::Num(*n as f64),
         Owned::Lit(Lit::Bool(b)) => Value::Bool(*b),
         Owned::State(s) => s.get(),
+        // As it was: an error a value's function raises names its line in
+        // its traceback (this runs as often as what it reads changes).
         Owned::Computed(f, _) => vm.call::<Value>(f, ()).unwrap_or_else(|e| {
             vm.report(e);
             Value::Nil
@@ -7540,7 +7499,7 @@ fn render_text(text: &Text, vm: &Vm) -> String {
         Text::Computed(Computed::Script(f)) => match vm.call::<ComputedText>(f, ()) {
             Ok(v) => v.into_string(),
             Err(error) => {
-                vm.report(error);
+                vm.report_as(error, "the text function of ui.text", f);
                 "⚠".into()
             }
         },
@@ -7605,7 +7564,7 @@ fn picture_of(src: &Owned, vm: &Vm) -> Option<Picture> {
     };
     match src {
         Owned::State(state) => state.with(of),
-        Owned::Computed(f, _) => match vm.call::<mlua::Value>(f, ()) {
+        Owned::Computed(f, _) => match vm.call_as::<mlua::Value>("the image's function", f, ()) {
             Ok(returned) => crate::value::convert(returned, None)
                 .map_err(|e| vm.report(e))
                 .ok()
@@ -7913,7 +7872,7 @@ impl Told {
             let size = vm.lua.create_table()?;
             size.raw_set("w", w)?;
             size.raw_set("h", h)?;
-            vm.call::<()>(&on_load, size)
+            vm.call_as::<()>("the on_load handler", &on_load, size)
         });
     }
     #[cold]
@@ -7922,7 +7881,9 @@ impl Told {
             return;
         }
         match self.0.events.as_ref().and_then(|e| e.on_error.clone()) {
-            Some(on_error) => self.later(vm, move |vm| vm.call::<()>(&on_error, why)),
+            Some(on_error) => self.later(vm, move |vm| {
+                vm.call_as::<()>("the on_error handler", &on_error, why)
+            }),
             // (A remote one's failure was logged as it failed.)
             None if !is_remote(&src) => unshown(vm, why),
             None => {}
@@ -8012,7 +7973,7 @@ fn list_keys(vm: &Vm, key: &mlua::Function, count: usize, last: &mut Vec<ListKey
             lua.set_named_registry_value(LOOP, &all)?;
             Ok::<_, mlua::Error>(all)
         });
-    let keys = all.and_then(|all| vm.call::<mlua::Table>(&all, (key, count)));
+    let keys = all.and_then(|all| vm.call_as::<mlua::Table>(LIST_KEY, &all, (key, count)));
     let keys = match keys {
         Ok(keys) => keys,
         Err(e) => {
@@ -8045,6 +8006,7 @@ fn list_keys(vm: &Vm, key: &mlua::Function, count: usize, last: &mut Vec<ListKey
 /// has not mounted.
 fn described(
     vm: &Rc<Vm>,
+    role: &'static str,
     builder: &mlua::Function,
     args: impl mlua::IntoLuaMulti,
 ) -> Option<Rc<Node>> {
@@ -8057,12 +8019,14 @@ fn described(
         .lua
         .app_data_ref::<crate::node::Env>()
         .map(|env| env.scope.replace(Some(scope.clone())));
-    let result = vm.call::<mlua::Value>(builder, args);
+    let result = vm.call_as::<mlua::Value>(role, builder, args);
     if let (Some(previous), Some(env)) = (previous, vm.lua.app_data_ref::<crate::node::Env>()) {
         *env.scope.borrow_mut() = previous;
     }
     match result {
         Ok(mlua::Value::UserData(ud)) => ud.borrow::<NodeUd>().ok().map(|n| n.0.clone()),
+        // A row's text, for a list not showing it: the row itself says
+        // what it returned when it shows.
         Ok(_) => None,
         Err(e) => {
             vm.report(e);
@@ -8132,7 +8096,7 @@ fn canvas_options(
                 Readable::State(s) => s.get(),
                 Readable::Function(f) => vm
                     .call::<Value>(f, ())
-                    .map_err(|e| vm.report(e))
+                    .map_err(|e| vm.report_as(e, "the canvas's view function", f))
                     .unwrap_or_default(),
             };
             let field = |name: &str| value.field(name).and_then(Value::as_f64).map(|n| n as f32);
@@ -8180,7 +8144,7 @@ fn list_edges(mut list: View, rare: &crate::node::ListRare, vm: &Rc<Vm>) -> View
     let call = |f: &mlua::Function| {
         let (f, vm) = (f.clone(), vm.clone());
         move || {
-            if let Err(e) = vm.call::<()>(&f, ()) {
+            if let Err(e) = vm.call_as::<()>("the list's on_end or on_start handler", &f, ()) {
                 vm.report(e);
             }
         }
@@ -8235,7 +8199,7 @@ fn list_heights(
             crate::node::Heights::State(s) => s.get(),
             crate::node::Heights::Computed(f) => heights_vm
                 .call::<Value>(f, ())
-                .map_err(|e| heights_vm.report(e))
+                .map_err(|e| heights_vm.report_as(e, "the heights function of ui.list", f))
                 .unwrap_or_default(),
         };
         let values = value.list().iter().map(|v| match v {
@@ -8329,7 +8293,7 @@ fn lower_list(kind: &Kind, vm: &Rc<Vm>, low: &Rc<Lowering>, cx: &mut Option<&mut
             Some((key, vm)) => match vm.call::<Value>(key, index + 1) {
                 Ok(value) => ListKey::of(&value).unwrap_or(ListKey::Index(index)),
                 Err(e) => {
-                    vm.report(e);
+                    vm.report_as(e, LIST_KEY, key);
                     ListKey::Index(index)
                 }
             },
@@ -8343,14 +8307,28 @@ fn lower_list(kind: &Kind, vm: &Rc<Vm>, low: &Rc<Lowering>, cx: &mut Option<&mut
     let plain_row = {
         let (builder, vm, low) = (builder.clone(), vm.clone(), low.clone());
         move |index: Signal<usize>, _: usize, cx: &mut Context| -> View {
-            build_scoped(&vm, cx, &low, &builder, index.with_untracked(|i| *i) + 1)
+            build_scoped(
+                &vm,
+                cx,
+                &low,
+                LIST_ROW,
+                &builder,
+                index.with_untracked(|i| *i) + 1,
+            )
         }
     };
     let row = {
         let (builder, vm, low, keyed) = (builder.clone(), vm.clone(), low.clone(), key.is_some());
         move |index: Signal<usize>, key: ListKey, cx: &mut Context| -> View {
             if !keyed {
-                return build_scoped(&vm, cx, &low, &builder, index.with_untracked(|i| *i) + 1);
+                return build_scoped(
+                    &vm,
+                    cx,
+                    &low,
+                    LIST_ROW,
+                    &builder,
+                    index.with_untracked(|i| *i) + 1,
+                );
             }
             // The row's index, from 1, following its row.
             let shown = cx
@@ -8361,7 +8339,7 @@ fn lower_list(kind: &Kind, vm: &Rc<Vm>, low: &Rc<Lowering>, cx: &mut Option<&mut
                 follow.set(Value::Num((index.get() + 1) as f64));
             }));
             let state = crate::value::State(shown, None);
-            build_scoped(&vm, cx, &low, &builder, (key.value(), state))
+            build_scoped(&vm, cx, &low, LIST_ROW, &builder, (key.value(), state))
         }
     };
     let keyboard = *keyboard;
@@ -8396,7 +8374,7 @@ fn lower_list(kind: &Kind, vm: &Rc<Vm>, low: &Rc<Lowering>, cx: &mut Option<&mut
                     Ok(Value::Nil) => String::new(),
                     Ok(value) => value.to_string(),
                     Err(e) => {
-                        vm.report(e);
+                        vm.report_as(e, "the row text function of ui.list", text);
                         String::new()
                     }
                 });
@@ -8404,9 +8382,9 @@ fn lower_list(kind: &Kind, vm: &Rc<Vm>, low: &Rc<Lowering>, cx: &mut Option<&mut
             let node = if keyed {
                 let shown = runtime.signal(Value::Num((index + 1) as f64));
                 let args = (list_key(index).value(), crate::value::State(shown, None));
-                described(&vm, &builder, args)
+                described(&vm, LIST_ROW, &builder, args)
             } else {
-                described(&vm, &builder, index + 1)
+                described(&vm, LIST_ROW, &builder, index + 1)
             };
             Some(node.map_or_else(String::new, |node| node_text(&node, &vm)))
         }
@@ -8556,7 +8534,7 @@ fn item_key(
     match asked.unwrap_or_else(|| vm.call::<Value>(key, item.clone())) {
         Ok(value) => ListKey::of(&value).unwrap_or(ListKey::Index(index)),
         Err(e) => {
-            vm.report(e);
+            vm.report_as(e, LIST_KEY, key);
             ListKey::Index(index)
         }
     }
@@ -8588,7 +8566,7 @@ fn asked_keys(
             };
             items.raw_set(n + 1, view)?;
         }
-        let keys = vm.call::<mlua::Table>(all, (key, items));
+        let keys = vm.call_as::<mlua::Table>(LIST_KEY, all, (key, items));
         if !views.read_past() {
             return keys;
         }
@@ -8598,7 +8576,7 @@ fn asked_keys(
     // Made into a table before the call: the host's work, which the script's
     // budget isn't for, and a long list's is most of it.
     let items = mlua::IntoLua::into_lua(Value::List(items.into()), &vm.lua)?;
-    vm.call::<mlua::Table>(all, (key, items))
+    vm.call_as::<mlua::Table>(LIST_KEY, all, (key, items))
 }
 
 /// The keys of `items`, `key(item)` asked only of the items not kept from
@@ -8734,14 +8712,14 @@ fn lower_item_list(
             if live {
                 let value = item.with_untracked(Clone::clone);
                 let row = crate::value::State(item, None);
-                return build_scoped(&vm, cx, &low, &builder, (value, index, row));
+                return build_scoped(&vm, cx, &low, LIST_ROW, &builder, (value, index, row));
             }
             let (builder, vm, low) = (builder.clone(), vm.clone(), low.clone());
             switch(
                 move || changes.get(),
                 move |_, cx| {
                     let value = item.with_untracked(Clone::clone);
-                    build_scoped(&vm, cx, &low, &builder, (value, index.clone()))
+                    build_scoped(&vm, cx, &low, LIST_ROW, &builder, (value, index.clone()))
                 },
             )
             .contents()
@@ -8810,7 +8788,7 @@ fn lower_item_list(
                     Ok(Value::Nil) => String::new(),
                     Ok(value) => value.to_string(),
                     Err(e) => {
-                        vm.report(e);
+                        vm.report_as(e, "the row text function of ui.list", text);
                         String::new()
                     }
                 });
@@ -8818,9 +8796,9 @@ fn lower_item_list(
             let shown = crate::value::State(runtime.signal(Value::Num((index + 1) as f64)), None);
             let node = if live {
                 let row = crate::value::State(runtime.signal(item.clone()), None);
-                described(&vm, &builder, (item, shown, row))
+                described(&vm, LIST_ROW, &builder, (item, shown, row))
             } else {
-                described(&vm, &builder, (item, shown))
+                described(&vm, LIST_ROW, &builder, (item, shown))
             };
             Some(node.map_or_else(String::new, |node| node_text(&node, &vm)))
         }
@@ -8952,7 +8930,7 @@ fn sticky_list<K: PartialEq + Clone + 'static>(
                 crate::node::Heights::State(s) => s.get(),
                 crate::node::Heights::Computed(f) => vm
                     .call::<Value>(f, ())
-                    .map_err(|e| vm.report(e))
+                    .map_err(|e| vm.report_as(e, "the heights function of ui.list", f))
                     .unwrap_or_default(),
             };
             let mut list: Vec<usize> = value
@@ -9044,7 +9022,7 @@ fn context_menu_items(
     let items = point.and_then(|p| {
         vm.runtime
             .clone()
-            .batch(|| vm.call::<Option<mlua::Table>>(build, p))
+            .batch(|| vm.call_as::<Option<mlua::Table>>("the context_menu function", build, p))
     });
     match items {
         Ok(Some(items)) => items
@@ -9659,8 +9637,10 @@ fn apply<S: Styled>(s: S, prop: Prop, lit: &Lit) -> S {
         match (prop, l) {
             (W, Length::Px(v)) => return s.w(v),
             (W, Length::Percent(p)) => return s.w_percent(pct(p)),
+            (W, Length::Auto) => return s.w_auto(),
             (H, Length::Px(v)) => return s.h(v),
             (H, Length::Percent(p)) => return s.h_percent(pct(p)),
+            (H, Length::Auto) => return s.h_auto(),
             (MinW, Length::Px(v)) => return s.min_w(v),
             (MinW, Length::Percent(p)) => return s.min_w_percent(pct(p)),
             (MaxW, Length::Px(v)) => return s.max_w(v),
@@ -9906,6 +9886,10 @@ fn apply<S: Styled>(s: S, prop: Prop, lit: &Lit) -> S {
         }
         // Points inside its rounded clip that its content fades out over.
         (ClipFeather, Lit::Num(v)) => s.clip_feather(*v),
+        (CornerCurve, Lit::Str(name)) => s.corner_curve(match &**name {
+            "continuous" => zgx::decoration::CornerCurve::Continuous,
+            _ => zgx::decoration::CornerCurve::Circular,
+        }),
         // `{ top, right, bottom, left }`; 0 keeps an edge sharp.
         (FadeSides, Lit::Corners(c)) => {
             s.fade_sides(c.top_left, c.top_right, c.bottom_right, c.bottom_left)
@@ -10298,7 +10282,14 @@ fn presence(
             let content = if value == Value::Nil {
                 div()
             } else {
-                build_scoped(&vm, cx, &low, &builder, value)
+                build_scoped(
+                    &vm,
+                    cx,
+                    &low,
+                    "the content function of ui.presence",
+                    &builder,
+                    value,
+                )
             };
             let element = Element::new(&low.runtime, None, Rc::new([]), "presence");
             let (state, enter, play, vm) = (state.clone(), enter.clone(), play.clone(), vm.clone());
@@ -10335,7 +10326,7 @@ fn presence(
 }
 
 /// What a leaving presence entry holds laid out in its place (content
-/// plugins add beside, `in_place`), kept where it lies as it leaves: each
+/// scripts add beside, `in_place`), kept where it lies as it leaves: each
 /// piece absolute at the offset and size it had in the parent's flow, in
 /// a box of its own, so the one-cell grid that holds what leaves doesn't
 /// stack them. Content alone is left as it is.
@@ -10410,7 +10401,9 @@ fn on_paste(view: View, hook: mlua::Function, vm: &Rc<Vm>) -> View {
             event.set("files", crate::io::pasted_files(&vm.lua)?)?;
             Ok(event)
         });
-        match event.and_then(|event| vm.call::<mlua::Value>(&hook, event)) {
+        match event
+            .and_then(|event| vm.call_as::<mlua::Value>("the on_paste handler", &hook, event))
+        {
             Ok(mlua::Value::Nil | mlua::Value::Boolean(false)) => false,
             Ok(_) => true,
             Err(error) => {
@@ -10482,7 +10475,9 @@ fn on_selection_copy(
             event.set("rows", rows)?;
             Ok(event)
         })();
-        match event.and_then(|event| vm.call::<mlua::Value>(&hook, event)) {
+        match event.and_then(|event| {
+            vm.call_as::<mlua::Value>("the on_selection_copy handler", &hook, event)
+        }) {
             Ok(mlua::Value::Table(content)) => {
                 let text: Option<String> = content.get("text").unwrap_or(None);
                 let html: Option<String> = content.get("html").unwrap_or(None);

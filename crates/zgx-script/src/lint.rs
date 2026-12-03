@@ -35,6 +35,8 @@
 //! - `computed-markdown-rewrite`: `ui.markdown` given a computed's text, or a
 //!   rewrite of a state's text in a computed: each chunk rewrites the whole
 //!   reply and the parser can't follow its appends.
+//! - `json-data-raw`: `ui.json.data`'s (or `load`'s) lists and objects,
+//!   which aren't tables, given to `pairs`, `ipairs`, `next` or `table.*`.
 //! - `list-key`: a positional `ui.list` over a list the file removes from or
 //!   inserts into: every row after the change is written again.
 //! - `list-measured`: a `ui.list` of fixed heights whose rows wrap text: a
@@ -71,10 +73,14 @@
 //!   (`lint_app`): one may declare what another uses.
 //! - `unknown-target`: a `ui.contribute` or `ui.filter` target `"#id"` or `"hook:name"`
 //!   that no script declares with a literal `id` or `hook` (`"#sav"`: did
-//!   you mean `#save`?). Read across the app's and its plugins' scripts as
+//!   you mean `#save`?). Read across all the app's scripts as
 //!   `unknown-token` is; for an app past luau-lsp's union limit (where
-//!   `zgx types` leaves `target` a string) and for plugins nobody
+//!   `zgx types` leaves `target` a string) and for scripts nobody
 //!   type-checks. A selector (`ui.selector(…)`) is not checked.
+//! - `removed-api`: `ui.decision`, `ui.sealed`, `ui.plugin_page`, and an
+//!   element's `private = …` or `hook = false`, which zgx removed: every script
+//!   reaches every element. The finding names what to use instead, if
+//!   anything.
 //! - `unknown-route`: a literal route name given to a router's `navigate`,
 //!   `replace` or `is`, or a case of its `view`, that no literal
 //!   `ui.router { routes = … }` declares (`"thraed"`: did you mean
@@ -98,18 +104,6 @@
 
 use crate::check::{CheckError, Diagnostic, Report, Severity, scripts};
 use std::path::{Path, PathBuf};
-
-/// What `ui.window { … }` reads (`WindowOptions`).
-const WINDOW_OPTIONS: &[&str] = &[
-    "id",
-    "title",
-    "width",
-    "height",
-    "open",
-    "frame_autosave",
-    "under_pointer",
-    "tabbing",
-];
 
 /// Every rule's name and a one-line summary.
 pub const RULES: &[(&str, &str)] = &[
@@ -176,6 +170,10 @@ pub const RULES: &[(&str, &str)] = &[
     (
         "computed-markdown-rewrite",
         "ui.markdown given text a computed rewrites whole each chunk",
+    ),
+    (
+        "json-data-raw",
+        "ui.json.data's lists and objects given to pairs, ipairs, next or the table library",
     ),
     (
         "list-key",
@@ -247,6 +245,10 @@ pub const RULES: &[(&str, &str)] = &[
         "unknown-route",
         "a route name given to a router's navigate, replace, is or view that no ui.router declares",
     ),
+    (
+        "removed-api",
+        "an API zgx removed: ui.decision, ui.sealed, ui.plugin_page, `private`, `hook = false`",
+    ),
     #[cfg(feature = "audio")]
     (
         "audio-load-in-builder",
@@ -273,6 +275,30 @@ pub const RULES: &[(&str, &str)] = &[
         "bus:add_effect or bus:duck in a component or row adds one for every instance",
     ),
 ];
+
+/// What an element's `private` says now: zgx removed it.
+pub(crate) const GONE_PRIVATE: &str =
+    "`private` is gone, with no replacement: every script reaches every element; leave it out";
+/// What an element's `hook = false` says now: zgx removed it.
+pub(crate) const GONE_HOOK_FALSE: &str =
+    "`hook = false` is gone, with no replacement: every script reaches every element; leave it out";
+/// What `ui.<name>` says, if zgx removed it.
+fn gone_api(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "decision" => {
+            "`ui.decision` is gone: every script reaches every element. Use your own \
+             component; a host draws over every script with `top_layer`"
+        }
+        "sealed" => {
+            "`ui.sealed` is gone: every script reaches every element. Use your own component"
+        }
+        "plugin_page" => {
+            "`ui.plugin_page` is gone: give each script a slot of your own (`ui.slot(name)`), \
+             which it fills with `ui.contribute(name, node)`"
+        }
+        _ => return None,
+    })
+}
 
 /// `ui.*` calls that do not build interface (`ui.state`, `ui.set`,
 /// `ui.effect`, a file read in a handler…); the rest do, and values given to
@@ -313,12 +339,17 @@ const NOT_ELEMENTS: &[&str] = &[
     "path",
     "linear",
     "render_canvas",
+    "measure_text",
+    "frames",
     "radial",
     "conic",
     "sort",
     "number",
     "toast",
     "dismiss_toast",
+    "controls",
+    "press",
+    "text_of",
     "shader",
     "layer_shader",
     "bitmap",
@@ -345,6 +376,8 @@ const NOT_ELEMENTS: &[&str] = &[
     "now",
     "object",
     "call_sync",
+    "module",
+    "highlighter",
     "task",
     "router",
     "async",
@@ -682,6 +715,7 @@ fn lint_tokens(file: &Path, tokens: &[Token], comments: &[(u32, String)]) -> Vec
     linter.run();
     linter.list_key();
     linter.markdown_computed_text();
+    linter.json_data_raw();
     linter.component_id();
     linter.list_measured();
     linter.reserved_system_key();
@@ -1791,14 +1825,35 @@ impl Linter<'_> {
             && frame.callee.as_deref() == Some("ui.window")
             && self.is(at + 1, "=")
             && let Some(key) = self.name(at)
-            && !WINDOW_OPTIONS.contains(&key)
+            && !crate::windows::window_options().contains(&key)
         {
-            let known = WINDOW_OPTIONS.join("`, `");
+            let known = crate::windows::window_options().join("`, `");
             self.report(
                 at,
                 "window-option",
                 format!("`ui.window` has no option `{key}`: it takes `{known}`."),
             );
+        }
+        // `ui.decision`, `ui.sealed`, `ui.plugin_page`: gone.
+        if self.is(at, "ui")
+            && self.is(at + 1, ".")
+            && !self.is(at.wrapping_sub(1), ".")
+            && let Some(name) = self.name(at + 2)
+            && let Some(message) = gone_api(name)
+        {
+            self.report(at, "removed-api", message.to_owned());
+        }
+        // An element's `private = …` or `hook = false`: gone.
+        if let Some(frame) = stack.last()
+            && frame.open == Open::Brace
+            && self.is(at + 1, "=")
+            && !self.is(at.wrapping_sub(1), ".")
+        {
+            if self.is(at, "private") {
+                self.report(at, "removed-api", GONE_PRIVATE.to_owned());
+            } else if self.is(at, "hook") && self.is(at + 2, "false") {
+                self.report(at, "removed-api", GONE_HOOK_FALSE.to_owned());
+            }
         }
         // `ui.text { size = 14 }`: a box's size, on what has none to set.
         if let Some(frame) = stack.last()
@@ -2341,6 +2396,58 @@ impl Linter<'_> {
             }
         }
     }
+    /// `ui.json.data`'s (or `load`'s) list or object, or a part of one, given
+    /// to what takes a table: `pairs`, `ipairs`, `next`, `rawget`, `rawlen`,
+    /// the `table` library. It isn't one, and fails there.
+    fn json_data_raw(&mut self) {
+        let made = |j: usize| {
+            self.is(j, "ui")
+                && self.is(j + 1, ".")
+                && self.is(j + 2, "json")
+                && self.is(j + 3, ".")
+                && (self.is(j + 4, "data") || self.is(j + 4, "load"))
+                && self.is(j + 5, "(")
+        };
+        let handles: Vec<String> = (0..self.tokens.len())
+            .filter(|&j| self.is(j + 1, "=") && (made(j + 2) || self.is(j + 2, "(") && made(j + 3)))
+            .filter_map(|j| self.name(j).map(str::to_owned))
+            .collect();
+        if handles.is_empty() {
+            return;
+        }
+        for at in 0..self.tokens.len() {
+            let arg = if self.is(at, "table")
+                && self.is(at + 1, ".")
+                && self.name(at + 2).is_some()
+                && self.is(at + 3, "(")
+            {
+                at + 4
+            } else if ["pairs", "ipairs", "next", "rawget", "rawlen"]
+                .iter()
+                .any(|f| self.is(at, f))
+                && self.is(at + 1, "(")
+                && !self.is(at.wrapping_sub(1), ".")
+                && !self.is(at.wrapping_sub(1), ":")
+            {
+                at + 2
+            } else {
+                continue;
+            };
+            if self
+                .name(arg)
+                .is_some_and(|name| handles.iter().any(|h| h == name))
+            {
+                self.report(
+                    at,
+                    "json-data-raw",
+                    "`ui.json.data`'s lists and objects aren't tables, so this fails on one: loop \
+                     `for k, v in data do` (and index it, or take `#`), or take \
+                     `ui.json.decode`'s tables for `pairs`, `ipairs` and the `table` library."
+                        .into(),
+                );
+            }
+        }
+    }
     /// Whether the call opening at `open` has a first argument that calls
     /// something on a state's read, rather than being that read alone.
     fn rewrites_a_read(&self, open: usize) -> bool {
@@ -2601,6 +2708,8 @@ mod tests {
         let source = r##"
 ui.window { id = "a", titel = "A", open = open, ui.text { "x", color = "#fff" } }
 ui.window { id = "b", title = "B", width = 300, height = 200, open = open, tabbing = "preferred" }
+ui.window { id = "c", open = open, visible = false, min_width = 300, min_height = 200, glass = true,
+    decorations = false, level = "always_on_top", macos = { decorations = true }, ui.text { "c" } }
 "##;
         assert_eq!(rules(source), one(2, "window-option"));
     }
@@ -3047,6 +3156,34 @@ return ui.column {
 }
 "##;
         assert_eq!(rules(source), vec![]);
+    }
+
+    #[test]
+    fn json_data_read_raw_is_reported() {
+        let source = r##"
+local data = ui.json.data(text)
+local feed = (ui.json.load("./feed.json") :: any)
+local tags = table.concat(data.tags, ", ")
+local first = next(feed)
+local copy = table.clone(feed.items)
+local n = #data.items -- fine
+for _, item in feed.items do end -- fine
+for _, item in ipairs(feed.items) do end
+for k in pairs(data) do end
+local decoded = ui.json.decode(text)
+local joined = table.concat(decoded.tags) -- fine: decode's tables
+local mine = {} table.insert(mine, data.n) -- fine: into a table of its own
+"##;
+        assert_eq!(
+            rules(source),
+            vec![
+                (4, "json-data-raw".into()),
+                (5, "json-data-raw".into()),
+                (6, "json-data-raw".into()),
+                (9, "json-data-raw".into()),
+                (10, "json-data-raw".into())
+            ]
+        );
     }
 
     #[test]

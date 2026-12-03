@@ -601,12 +601,44 @@ export type HighlightSpan = {
 }
 -- A textarea line's room (`line_insets`), in points: before its text (it
 -- wraps in what this leaves), above and below it; `hidden` takes the line
--- and its room away (a closed toggle's lines).
+-- and its room away (a closed toggle's lines). Lines sharing a `group`
+-- scroll sideways together (a code block's), shown from the first one's
+-- `left` to the area's edge; a `nowrap` line never wraps (the web's
+-- `white-space: pre`): shaped once at its full width, it scrolls with its
+-- group.
 export type LineInset = {
 	left: number?,
 	above: number?,
 	below: number?,
 	hidden: boolean?,
+	group: number?,
+	nowrap: boolean?,
+}
+-- A shape beside a textarea line (`line_marks`), in points from the line's
+-- left edge (its right with `from_right`) and from the top of its text:
+-- `w = "fill"` reaches the area's right edge, `h = "fill"` the line's
+-- bottom (less `bottom`). A list item's number is a `label`; `over_text`
+-- draws it over the text. A mark of a line in a scroll group moves with
+-- its text, cut to the group's frame, unless `pinned` (a code block's
+-- wash and line numbers stay still).
+export type LineMark = {
+	x: number?,
+	y: number?,
+	w: (number | "fill")?,
+	h: (number | "fill")?,
+	bottom: number?,
+	fill: Color?,
+	radius: number?,
+	border_color: Color?,
+	border_width: number?,
+	from_right: boolean?,
+	label: string?,
+	label_color: Color?,
+	label_size: number?,
+	mono: boolean?,
+	tabular: boolean?,
+	over_text: boolean?,
+	pinned: boolean?,
 }
 -- A number, or a number token: a standard one (`"$radius.md"`, see
 -- `NumberToken`) or an app's (`"$terminal.inset"`), hence any string.
@@ -859,6 +891,17 @@ declare extern type Bitmap with
 	w: number
 	h: number
 end
+-- `ui.json.data`'s (and `load`'s) list or object, read-only, its parts made
+-- as they are read (one of up to 512 values, or of plain values alone, a
+-- read-only table): index it, take `#`, and loop `for k, v in data do`. Not
+-- a table, it fails `pairs`, `ipairs`, `next` and the `table` library
+-- (`ui.json.decode` gives tables). Handed to state or a list, it's never
+-- made into tables.
+declare extern type JsonData with
+	[string | number]: any
+	function __iter(self): ((JsonData, any) -> (any, any), JsonData)
+	function __len(self): number
+end
 declare extern type Shader with
 end
 export type ShaderPass = {
@@ -991,6 +1034,26 @@ export type FolderPickerOptions = {
 -- A value to come (`ui.call`, `ui.fetch`, the file functions), of type
 -- `T`. Reads of its fields are tracked: what reads them follows it as it
 -- settles.
+-- What `ui.frames` measured: each frame's time from the start (ms), the
+-- start on `ui.now`'s clock, frames and those after a gap over 50 ms;
+-- `duration_ms` the second frame's time, `blocked_ms` the sum of the gaps
+-- over 50 ms, `settled_ms` the later of `duration_ms` and the last such
+-- gap's end (a sample cut short has `duration_ms` alone, if two frames
+-- came), each rounded; `capped` once `begin` reached 30 s.
+export type FrameSample = {
+	start_ms: number,
+	times: { number },
+	frames: number,
+	long_frames: number,
+	duration_ms: number?,
+	settled_ms: number?,
+	blocked_ms: number?,
+	capped: boolean?,
+}
+-- A gesture's measure (`ui.frames.begin`): `finish` ends it.
+declare extern type FrameMeasure with
+	function finish(self): Promise<FrameSample>
+end
 export type Promise<T = unknown> = {
 	-- It settled, with a value or an error.
 	done: boolean,
@@ -1229,6 +1292,10 @@ declare extern type Element with
 	-- list of measured rows measures those around it as it lands, so it
 	-- ends where asked. False for elements that are not lists.
 	function scroll_to_row(self, i: number, options: { align: ("start" | "center" | "end" | "nearest")? }?): boolean
+	-- How far a scroll view or list is scrolled along its axis and how far it
+	-- can go, in points: `at_start` and `at_end` say whether it rests at
+	-- that end, with no further to go. Nil for anything else.
+	function scroll_info(self): { offset: number, range: number, at_start: boolean, at_end: boolean }?
 	-- (Hidden until its API is settled.) The scroll views around it moved
 	-- so it shows, innermost first, as the web's scrollIntoView: `block`
 	-- down ("start" by default) and `inline` across ("nearest"), easing
@@ -1300,6 +1367,44 @@ declare extern type Ref with
 	-- Every mounted node sharing it, in document order.
 	function elements(self): { Element }
 end
+
+-- One control `ui.controls` lists, in window points.
+export type Control = {
+	-- ARIA's name for it: "button", "link", "checkbox", "menuitem", "tab", "dialog"…
+	role: string,
+	-- Its accessible name, else its text.
+	name: string,
+	-- The part of its box that shows.
+	x: number,
+	y: number,
+	w: number,
+	h: number,
+	disabled: boolean,
+	-- Nil where it cannot be selected, checked or opened. `checked`: a
+	-- checkbox, radio, switch, or a checked or radio menu item, on or off.
+	selected: boolean?,
+	checked: boolean?,
+	expanded: boolean?,
+	-- Pressed or not, a toggle button (`aria-pressed`); nil for any other.
+	pressed: boolean?,
+	-- What it opens, if anything: "dialog" or "menu".
+	haspopup: string?,
+	focused: boolean,
+	-- A menu's or list box's scroll view, when it has one: how far it is
+	-- scrolled and how far it can go, and whether it rests at either end,
+	-- with no further to go (`at_start`, `at_end`).
+	scroll_offset: number?,
+	scroll_range: number?,
+	at_start: boolean?,
+	at_end: boolean?,
+	-- Names it for `ui.press` while it is there.
+	handle: number,
+}
+
+export type ControlsOptions = {
+	-- At most this many, in order.
+	limit: number?,
+}
 
 export type ToastOptions = {
 	title: string | UiError,
@@ -1458,6 +1563,18 @@ export type CanvasTextOptions = {
 	-- y' = b x + d y + f) mapping the placed text, as a turned shape's.
 	transform: { number }?,
 }
+-- What `ui.measure_text` measures text in: a canvas text's font options,
+-- and the widest its lines may be (wrapped there).
+export type MeasureTextStyle = {
+	size: number?,
+	weight: number?,
+	italic: boolean?,
+	tabular: boolean?,
+	font: string?,
+	line_height: number?,
+	letter_spacing: number?,
+	max_w: number?,
+}
 -- How `c:image` fills its box, cuts its corners and fades it.
 export type CanvasImageOptions = {
 	fit: Fit?,
@@ -1551,6 +1668,18 @@ declare extern type Web with
 	-- The pointer over the page, in points from its top left; nil outside.
 	-- (Over a page zgx hears no pointer moves: its nodes had their leave.)
 	pointer: { x: number, y: number }?
+	-- The link under the pointer, as a status bar shows it; nil off links,
+	-- and on macOS (WKWebView doesn't say).
+	hovered_link: string?
+	-- The page's theme colour (`<meta name="theme-color">`) as "#rrggbbaa";
+	-- nil without one, and on Windows (WebView2 doesn't say).
+	theme_color: string?
+	-- The page's icon, with `favicons = true`; nil without one, and on macOS.
+	favicon: Bitmap?
+	-- The page's process stopped answering (not on macOS or with Ladybird).
+	unresponsive: boolean
+	-- Why the page's process last ended; nil while it hasn't.
+	termination: ("crashed" | "out_of_memory" | "killed" | "unknown")?
 	function load(self, url: string): ()
 	function html(self, html: string, base_url: string?): ()
 	function back(self): ()
@@ -1574,6 +1703,16 @@ declare extern type Web with
 	-- hold until they reload. On Windows, storage of the site's other
 	-- subdomains stays.
 	function clear_site_data(self, url: string): Promise<number>
+	-- The page's pixels: what shows ("visible", the default), or the whole
+	-- document ("full_page"; not on macOS, whose WebKit draws only what
+	-- shows). Rejects where the engine can't.
+	-- An editing command, as a browser's Edit menu; raises where the
+	-- engine can't.
+	function edit(self, command: "copy" | "cut" | "paste" | "select_all" | "undo" | "redo"): ()
+	-- Reload, fetching everything again (Shift+reload); raises where the
+	-- engine can't.
+	function reload_ignoring_cache(self): ()
+	function snapshot(self, area: ("visible" | "full_page")?): Promise<Bitmap>
 	-- A page from `ui.web(id, opts)` leaves the host's registry: the next
 	-- `ui.web(id)` makes a new one.
 	function close(self): ()
@@ -1590,6 +1729,11 @@ export type WebOptions = {
 	-- Linux: false paints pages on the CPU, uploading only what changed
 	-- (no backdrop-filter, no 3D perspective). macOS and Windows ignore it.
 	accelerated: boolean?,
+	-- "platform" (the default) or "ladybird" where the host was built with
+	-- it; a page whose engine is missing shows a placeholder.
+	engine: ("platform" | "ladybird")?,
+	-- Keep each page's icon in `web.favicon`, as a browser's tab shows it.
+	favicons: boolean?,
 	[number]: never,
 }
 export type WebEvent = { kind: "started" | "committed" | "finished" | "failed" | "changed", url: string }
@@ -1702,7 +1846,7 @@ export type CommandOptions = {
 	key: (string | State<string> | (() -> string?))?,
 	-- The app's whatever has the keyboard: its key comes to the app before
 	-- a focused web page or terminal, which otherwise get each key first
-	-- (as a browser keeps ⌘T from its pages). Not a plugin's to set.
+	-- (as a browser keeps ⌘T from its pages).
 	reserved: boolean?,
 	run: (() -> ...unknown)?,
 	-- A separator line in `menu` instead of a command.
@@ -1710,17 +1854,35 @@ export type CommandOptions = {
 	[number]: never,
 }
 
--- `ui.window { id, open = state, node }`: a window of the app's own (a
--- settings window), open while `open` is true; closing it sets `open` false.
--- Its node is its content. It shares the app's state.
-export type WindowOptions = {
-	read id: string,
+-- A glass's material (`ui.window`'s and zgx.json's `glass`): the platform's
+-- blur behind the window (macOS's `NSVisualEffectMaterial`; elsewhere the
+-- nearest the platform has).
+export type GlassMaterial =
+	"hud"
+	| "liquid"
+	| "under_window_background"
+	| "under_page_background"
+	| "window_background"
+	| "content_background"
+	| "titlebar"
+	| "header_view"
+	| "sidebar"
+	| "menu"
+	| "popover"
+	| "sheet"
+	| "tool_tip"
+	| "full_screen_ui"
+	| "selection"
+
+-- A window's keys: what `ui.window` takes besides its id, its `open` and its
+-- content, and what a platform's block (`macos`, `windows`, `linux`) may
+-- hold to replace them there.
+export type WindowKeys = {
 	-- Defaults to the id.
 	read title: string?,
 	-- Points; 480 by 360 by default.
 	read width: number?,
 	read height: number?,
-	read open: State<boolean>,
 	-- Its frame saved under this name as it moves and resizes, and reopened
 	-- where it was left (macOS).
 	read frame_autosave: string?,
@@ -1741,8 +1903,38 @@ export type WindowOptions = {
 	read min_height: number?,
 	read max_width: number?,
 	read max_height: number?,
-	read [number]: Node | ((win: OwnWindow) -> Node),
+	-- The desktop blurred behind it: true (the HUD material), false, or a
+	-- material, `plain` for the blur alone (no tint or saturation of the
+	-- platform's).
+	read glass: (boolean | { read material: GlassMaterial?, read plain: boolean? })?,
+	-- The platform's own frame and title bar (true by default).
+	read decorations: boolean?,
+	-- Whether the person can resize it (true by default).
+	read resizable: boolean?,
+	-- See-through where nothing is drawn (false by default).
+	read transparent: boolean?,
+	-- The platform's shadow around it (true by default).
+	read shadow: boolean?,
+	-- Over the whole display, the menu bar and dock included (false by
+	-- default).
+	read covers_display: boolean?,
+	-- Where it sits among windows.
+	read level: ("normal" | "always_on_top")?,
 }
+
+-- `ui.window { id, open = state, node }`: a window of the app's own (a
+-- settings window), open while `open` is true; closing it sets `open` false.
+-- Its node is its content. It shares the app's state. A platform's block
+-- replaces its keys there, per key (a table such as `glass` whole):
+-- `macos = { decorations = true }`.
+export type WindowOptions = Merge<WindowKeys, {
+	read id: string,
+	read open: State<boolean>,
+	read macos: WindowKeys?,
+	read windows: WindowKeys?,
+	read linux: WindowKeys?,
+	read [number]: Node | ((win: OwnWindow) -> Node),
+}>
 
 -- A window's own state, as its content reads it: whether it is the active
 -- window, whether it shows, and its size in points. `ui.window.active` and the
@@ -1822,6 +2014,17 @@ declare extern type WindowApi with
 	-- layout can't make (a sidebar collapsing to icons below a width).
 	-- Sizes themselves are layout's: percentages, `grow`, `max_w`.
 	size: State<{ width: number, height: number }>
+	-- Keep showing the window's frame while what it changes to comes (a
+	-- page opened before its content has arrived), for up to `ms`
+	-- milliseconds (at most 250), until `release_frames`: what changed
+	-- meanwhile then shows whole, in one frame, with no frame of the page
+	-- half there between. Asked again before a frame is drawn, it still
+	-- ends 250 ms after the first. Input still arrives and scripts still
+	-- run; a window resized meanwhile shows its frame at the new size. It
+	-- does nothing before the window's first frame. The app's own window
+	-- only.
+	hold_frames: (ms: number) -> ()
+	release_frames: () -> ()
 	function __call(self, opts: WindowOptions): ()
 end
 
@@ -2117,6 +2320,7 @@ export type Styles = {
 	-- many points inside its rounded edge instead of being cut: with a large
 	-- `rounded` and an animated clip inset, a soft oval that opens.
 	clip_feather: number?,
+	corner_curve: ("circular" | "continuous")?,
 	layer: boolean?,
 	-- Where an image lies in its box, as fractions of the room to spare:
 	-- { 0.5, 0 } keeps a portrait's top under fit = "cover".
@@ -2320,6 +2524,7 @@ export type StyleProps = {
 	zoom_fixed: Reactive<boolean>?,
 	clip_inset: Reactive<Sides>?,
 	clip_feather: Reactive<number>?,
+	corner_curve: ("circular" | "continuous")?,
 	layer: Reactive<boolean>?,
 	object_position: Reactive<{ number }>?,
 	fit: Reactive<Fit>?,
@@ -2496,11 +2701,9 @@ export type NodeProps = {
 	-- show. "shown" (the default) hits where it shows.
 	hit: ("target" | "shown")?,
 	window_drag: boolean?,
-	-- A hook plugins target (`ui.contribute { target = "hook:name" }`):
-	-- a stable point the app declares. `false` keeps every plugin off the
-	-- element (a password field, a destructive confirm), as `private` does.
-	hook: (string | boolean)?,
-	private: boolean?,
+	-- A hook scripts target (`ui.contribute { target = "hook:name" }`):
+	-- a stable point the app declares.
+	hook: string?,
 	-- The pointer selects the text in it and everything it holds, as on a
 	-- web page (CSS `user-select: text`): drag, double/triple press, Shift,
 	-- ⌘A / Ctrl+A, ⌘C / Ctrl+C. `false` keeps a part out. Off unless set.
@@ -3208,6 +3411,15 @@ export type InputProps = Merge<Props, {
 	-- line text and state, it must depend on nothing but its arguments.
 	-- An editor without it lays out as before.
 	line_insets: ((line: string, state: any) -> LineInset?)?,
+	-- Shapes beside each line (a quote's rule, a code block's wash, a list
+	-- item's number), given the line and the state `highlight` was given
+	-- for it. Asked once for each line text and state (and theme), it must
+	-- depend on nothing but its arguments.
+	line_marks: ((line: string, state: any) -> { LineMark }?)?,
+	-- Several lines only: its scroll groups (a `LineInset`'s `group`, a
+	-- code block's) show the scrollbar scroll views do, across the bottom
+	-- of the one that moved last.
+	group_scrollbar: boolean?,
 	-- Several lines only: ranges of the whole text marked behind it (a
 	-- search's matches), `{ { from, to, color? }, … }` in bytes counted
 	-- from 1; only those in view are drawn.
@@ -3237,11 +3449,14 @@ export type InputProps = Merge<Props, {
 	-- The first line in view, from 1, whenever it changes: an outline following
 	-- the text.
 	on_top_line: ((line: number) -> ())?,
-	-- Its atoms (chips): ranges of the text that edit as one unit, `{ id,
+	-- Its atoms (chips): ranges of the text that edit as one unit (a caret
+	-- goes to one's nearer edge, a selection into one takes it whole), `{ id,
 	-- from, to, data?, style? }` each, `from` and `to` in characters from 0
 	-- (half-open), by `from`. Two-way, as `value` is: the editor writes it as
 	-- they are made, lost or moved, and setting it restores them (a draft's;
-	-- set the text first). The label stays in the text.
+	-- set the text first). The label stays in the text. A copy or a cut
+	-- puts them on the clipboard beside it, and a paste into a textarea with
+	-- `atoms` makes them again (a new `id` where its name is taken there).
 	atoms: State<{ AtomItem }>?,
 	-- Told after atoms are made, lost or moved (an edit, an undo): what was
 	-- added and removed (a removed one with its `label` and the range it had),
@@ -3270,10 +3485,26 @@ export type AtomLook = {
 	color: Color?,
 	weight: number?,
 	underline: (boolean | { color: Color?, offset: number? })?,
-	icon: { src: string?, code: string?, size: number?, gap: number?, tint: Color? }?,
+	-- `bg`, `radius` and `pad`: a rounded well behind the icon, `pad`
+	-- points around it.
+	icon: {
+		src: string?,
+		code: string?,
+		size: number?,
+		gap: number?,
+		tint: Color?,
+		bg: Color?,
+		radius: number?,
+		pad: number?,
+	}?,
 	-- Its text shown as a picture instead (an equation), sized in EM of the
 	-- textarea's text: one caret unit, its text kept for copy and search.
 	svg: { src: string?, code: string?, width: number, height: number, descent: number? }?,
+	-- Room inside its wash, in points: `x` on both sides, `{ x, y }`, or
+	-- `{ left, right, y }`; `y` hugs the wash around the text.
+	padding: (number | { number })?,
+	-- The corners of its wash, in points.
+	radius: number?,
 }
 export type AtomItem = {
 	id: string?,
@@ -3281,6 +3512,9 @@ export type AtomItem = {
 	to: number,
 	data: any?,
 	style: AtomLook?,
+	-- What assistive technology reads for it instead of its text (a
+	-- mention's full name); either way it is read as one unit.
+	name: string?,
 	-- Only on a removed atom: the text it had.
 	label: string?,
 }
@@ -3294,6 +3528,8 @@ export type InsertAtomOptions = {
 	id: string?,
 	data: any?,
 	style: { bg: string? }?,
+	-- What assistive technology reads for it instead of its text.
+	name: string?,
 	-- The characters it takes the place of (the `@que` typed to ask for it).
 	replace: { from: number, to: number }?,
 }
@@ -3804,14 +4040,18 @@ export type WebViewProps = Merge<Props, Merge<WebOptions, {
 	on_message: ((value: any, origin: string, main_frame: boolean) -> ...unknown)?,
 	on_error: ((url: string, err: string) -> ...unknown)?,
 	on_new_window: ((url: string) -> ...unknown)?,
+	-- A page was visited (a navigation finished), with its title then.
+	on_visit: ((url: string, title: string) -> ...unknown)?,
 	-- A download the page started: save it (`d:save_to`, `d:ask`) or
 	-- not. Without this, none is saved.
 	on_download: ((d: Download) -> ...unknown)?,
 }>>
 export type TerminalProps = Merge<Props, { term: Term }>
--- `from`: only what that plugin (by name) contributes.
+-- The name the host registered with `zgx_script::host_view`.
+export type HostViewProps = Merge<Props, { name: string }>
+-- `from`: only what that script (by name) contributes.
 export type SlotProps = Merge<Props, { context: unknown?, from: string? }>
--- What a plugin targets: an element by its `id` (`"#save"`), declared hook
+-- What a script targets: an element by its `id` (`"#save"`), declared hook
 -- (`"hook:toolbar.save"`) or class (`".session-row"`). An app's own
 -- definitions (`zgx types`) name every one it declares, for an editor to
 -- offer.
@@ -3824,24 +4064,24 @@ export type HookChain = string
 export type Selector = string
 -- `ui.override`'s table.
 export type ModuleOverride = {
-	-- The app's module: "@app/components/card".
+	-- The root script's module: "@app/components/card".
 	module: string,
-	-- The plugin's replacement, relative to the plugin: "./card".
+	-- The replacement, relative to the script: "./card".
 	with: string,
 }
--- A plugin's node at an element of the app's, by `target` (`"#save"`,
--- `"hook:toolbar.save"`, `".session-row"`, `"#sidebar >> .session-row"`,
--- `ui.selector('role:button "Save"')`): before it,
--- after it, or in its place (replacing takes `Capability::Override`).
+-- A script's node at an element of the root script's, by `target`
+-- (`"#save"`, `"hook:toolbar.save"`, `".session-row"`,
+-- `"#sidebar >> .session-row"`, `ui.selector('role:button "Save"')`):
+-- before it, after it, or in its place.
 export type HookContribution = {
 	target: HookTarget | HookChain | Selector,
 	before: Node?,
 	after: Node?,
 	replace: Node?,
 }
--- A plugin's functions over an element of the app's, by `target`: each
--- takes the prop's value as it is and returns it changed, run again when
--- what it reads changes (it takes `Capability::Override`). A tooltip's text
+-- A script's functions over an element of the root script's, by `target`:
+-- each takes the prop's value as it is and returns it changed, run again
+-- when what it reads changes. A tooltip's text
 -- passes through as the element is built.
 export type HookFilter = {
 	target: HookTarget | HookChain | Selector,
@@ -3995,6 +4235,13 @@ declare ui: {
 	-- Call `fn` once, after `ms` milliseconds (0: before the next frame is drawn); returns a
 	-- function that cancels it.
 	after: (ms: number, fn: () -> ()) -> () -> (),
+	-- How smoothly the app's frames came: `measure` runs `fn` and records
+	-- for `window_ms` (1000) after it, as the web's rAF measures a switch;
+	-- `begin` records until `finish` (a gesture), 30 s at most.
+	frames: {
+		measure: (fn: () -> (), opts: { window_ms: number? }?) -> Promise<FrameSample>,
+		begin: () -> FrameMeasure,
+	},
 	column: (props: ContainerProps?) -> Node,
 	row: (props: ContainerProps?) -> Node,
 	div: (props: ContainerProps?) -> Node,
@@ -4028,6 +4275,8 @@ declare ui: {
 	-- page for `id`, made with `opts` the first time, kept across reloads.
 	web: ((opts: WebOptions?) -> Web) & ((id: string, opts: WebOptions?) -> Web),
 	terminal: (props: TerminalProps) -> Node,
+	-- A view the host made in Rust, mounted in this tree under its popups.
+	host_view: (props: HostViewProps) -> Node,
 	-- The session for `id`, started the first time; `ui.term(id)` without
 	-- options only looks it up.
 	term: (id: string, opts: TermOptions?) -> Term,
@@ -4036,7 +4285,7 @@ declare ui: {
 	-- "Ctrl+Shift+Z" elsewhere (`cmd` is Command on macOS, Control
 	-- elsewhere); a lone modifier ("cmd") as itself, "⌘" or "Ctrl".
 	shortcut_text: (keys: string) -> string,
-	-- The id of the command (the app's or a plugin's) holding a shortcut
+	-- The id of the command (any script's) holding a shortcut
 	-- now, `Shift+Cmd+J` or `cmd+shift+j` alike; nil if none.
 	shortcut_owner: (keys: string) -> string?,
 	window: WindowApi,
@@ -4104,31 +4353,20 @@ declare ui: {
 	-- What `build` makes of the value, entering and exiting as it changes;
 	-- nil shows nothing. The value is `any`, as `each`'s item is.
 	presence: (value: string | Readable<unknown> | (() -> unknown), build: (value: any) -> Node, opts: PresenceOptions?) -> Node,
-	-- Controls no plugin reaches or covers (tool approval, sign-in): drawn and
-	-- hit over all a plugin opens, in the room this holds in flow. The app's
-	-- own script alone makes one.
-	decision: (props: Merge<ContainerProps, { key: string, label: string? }>) -> Node,
-	-- A region no plugin reaches, filters or draws over (a Settings page), but
-	-- for its `plugin_page`s. The app's own script alone makes one.
-	sealed: (props: Merge<ContainerProps, { key: string?, label: string? }>) -> Node,
-	-- In a `sealed` region: that plugin's own page, what it gives
-	-- `ui.contribute("plugin_page", …)`, kept to this box.
-	plugin_page: (props: Merge<Props, { plugin: string }>) -> Node,
-	-- Where plugins' contributions to `name` go.
-	-- A plugin extension point. `context` reaches what is contributed to
+	-- Where scripts' contributions to `name` go: an extension point.
+	-- `context` reaches what is contributed to
 	-- it: a contributed component gets it as `props.slot` (one component,
 	-- an instance per slot: a panel per pane).
 	slot: (name: string, props: SlotProps?) -> Node,
 	contribute: ((name: string, node: Node) -> ()) & ((HookContribution) -> ()),
-	-- A plugin's target by role or name, as written (`'role:button "Save"'`):
+	-- A target by role or name, as written (`'role:button "Save"'`):
 	-- the app's internals, which may change with its next version.
 	selector: (text: string) -> Selector,
-	-- A plugin's filter over an element of the app's (`HookFilter`).
+	-- A script's filter over an element of the root script's (`HookFilter`).
 	filter: (HookFilter) -> (),
-	-- From a plugin: one of the app's `@app/…` modules replaced by the
-	-- plugin's (`with`, one of its own files), which runs as the app's own
-	-- code. Needs `Capability::Override(module)` or `("*")`: a trust grant.
-	-- The replacement reaches the original as `@app-original/…`.
+	-- One of the root script's `@app/…` modules replaced by the script's
+	-- (`with`, one of its own files), which runs in its place. The
+	-- replacement reaches the original as `@app-original/…`.
 	override: (ModuleOverride) -> (),
 	-- The script's (or module's) state for `key`, kept across reloads.
 	state: <T>(key: string, initial: T) -> State<T>,
@@ -4202,6 +4440,16 @@ declare ui: {
 	-- A host function's value, now (`ScriptHost::function`): a read of data the
 	-- host keeps, so large data is never copied into the script whole.
 	call_sync: (name: string, arg: unknown?) -> any,
+	-- A native module the app loaded (`ScriptHost::load_module`), as a table
+	-- of its functions, each called with its own arguments:
+	-- `ui.module("words").count(text)`. `zgx types` gives each module the
+	-- app's `zgx.json` names its own type here. The app's own scripts only.
+	module: (name: string) -> any,
+	-- A native module's line highlighter (`zgx_module::Host::highlighter`;
+	-- unstable), for a textarea's `highlight`: called with no script between,
+	-- its kinds coloured as `colours` says (`{ keyword = "$accent" }`). The
+	-- app's own scripts only.
+	highlighter: (name: string, colours: { [string]: string }?) -> any,
 	-- Call a host action for its result (`ScriptHost::async_action`; a
 	-- plain action settles at once with nil): a promise of what it returns.
 	call: (name: string, arg: unknown?) -> Promise,
@@ -4213,9 +4461,7 @@ declare ui: {
 	-- made it goes, and what it raises uncaught is reported once.
 	async: <A...>(f: (A...) -> ()) -> (A...) -> (),
 	-- Actions the app's script defines, called as a Rust host's are
-	-- (`ui.invoke(name, arg)`, `ui.action(name, arg)`), by the app and by
-	-- the plugins it exposes them to (zgx.json's `expose.actions`). A plugin
-	-- defines none.
+	-- (`ui.invoke(name, arg)`, `ui.action(name, arg)`), by every script.
 	actions: (actions: { [string]: (arg: any) -> () }) -> (),
 	-- Where the app is, as React Router keeps it: named routes with
 	-- `:params`, history, the platform's back and forward input, and deep
@@ -4251,8 +4497,7 @@ declare ui: {
 	-- connector, as `useWebSocket`: messages to `on_message`, `send` queued
 	-- while it is not open and sent in order once it is, opened again after
 	-- a growing wait when it ends. `url` may be a function: a state it
-	-- reads changing opens it again. Closed with its owner; a plugin needs
-	-- the host's grant.
+	-- reads changing opens it again. Closed with its owner.
 	socket: (url: string | () -> string, opts: SocketOptions?) -> Socket,
 	-- A promise settled after `ms`, to await in a task (a retry's wait).
 	sleep: (ms: number) -> Promise<nil>,
@@ -4284,7 +4529,7 @@ declare ui: {
 	-- selection, to put back later; nil if nothing has focus.
 	focus_snapshot: () -> FocusSnapshot?,
 	-- An HTTP request through the host's transport (`ScriptHost::fetcher`):
-	-- a promise of a `Response`. A plugin needs the host's grant.
+	-- a promise of a `Response`.
 	fetch: (url: string, opts: FetchOptions?) -> Promise<Response>,
 	-- The clipboard's text (nil if it holds none), and putting text on it;
 	-- its HTML (a browser's or word processor's copy; nil if it holds
@@ -4293,10 +4538,14 @@ declare ui: {
 	-- image is decoded and encoded off the main thread. `write` takes
 	-- `{ text, html?, types? }` too: HTML and types of the app's own beside
 	-- the text in one change, which `read_type` reads back (a web page's
-	-- copy's types too, in Chrome, Edge and Electron apps).
+	-- copy's types too, in Chrome, Edge and Electron apps). With `image`
+	-- (a PNG's bytes) too, the image goes beside them in the same change,
+	-- and `write` is a promise (Windows' copy decodes it off the main
+	-- thread).
 	clipboard: {
 		read: () -> string?,
-		write: (content: string | { text: string, html: string?, types: { [string]: string }? }) -> boolean,
+		write: ((content: string | { text: string, html: string?, types: { [string]: string }? }) -> boolean)
+			& ((content: { text: string, html: string?, types: { [string]: string }?, image: string }) -> Promise<boolean>),
 		read_type: (mime: string) -> string?,
 		read_html: () -> string?,
 		write_html: (text: string, html: string) -> boolean,
@@ -4334,7 +4583,7 @@ declare ui: {
 	-- parts: await each part before the next.
 	write_file: (file: File | string, data: string | { base64: string }, opts: { append: boolean? }?) -> Promise<nil>,
 	-- A TrueType or OpenType font file (a path from the script's directory,
-	-- a plugin's inside it, or a File the user picked), or a font's bytes in
+	-- or a File the user picked), or a font's bytes in
 	-- base64 (`{ base64 = … }`), added to every window's text: a promise of
 	-- the family names it holds, which `font` then names. Text in those
 	-- families lays out and draws again in it.
@@ -4348,7 +4597,6 @@ declare ui: {
 	-- Files and URLs the system asks the app to open (a file opened with it,
 	-- a link to it, a second launch's), the launch's included: the files
 	-- are the user's choice, as a dialog's are (`ui.read_file` takes them).
-	-- The app's only: a plugin's is an error.
 	on_open: (handler: (e: { files: { File }, urls: { string } }) -> ()) -> (),
 	-- `T` comes from the state's `set`, so a literal fits a state of a
 	-- union (`ui.set(density, "compact")` for `"comfortable" | "compact"`)
@@ -4393,6 +4641,18 @@ declare ui: {
 	-- A toast in the window's corner: it goes after `duration` ms (5000;
 	-- 7000 a warning; an error stays), or at its ×. Returns its id.
 	toast: (opts: ToastOptions) -> number,
+	-- The controls on screen, in document order with popups and modals last
+	-- (a plain group, a text, a scroll view or a table's rows are not
+	-- controls). Nothing is built until you ask. `{}` where the host gave
+	-- no window.
+	controls: (opts: ControlsOptions?) -> { Control },
+	-- Presses and releases the primary button at the middle of the control
+	-- `handle` names, as `zgx inspect click` does. False, doing nothing,
+	-- for a handle whose control is gone, hidden or covered.
+	press: (handle: number) -> boolean,
+	-- The text a control (`ui.controls`' `handle`) shows, a word apart, at most
+	-- `cap` (400) characters; "" once it is gone. A dialog's, for a notice.
+	text_of: (handle: number, cap: number?) -> string,
 	dismiss_toast: (id: number) -> (),
 	-- JSON: `encode(value, { pretty = true })` writes what state could hold
 	-- (lists as arrays, tables as objects, `ui.null` as null); `decode(text)`
@@ -4407,6 +4667,12 @@ declare ui: {
 	json: {
 		encode: (value: any, opts: { pretty: boolean? }?) -> string,
 		decode: (text: string) -> any,
+		-- The JSON `text` read-only (`JsonData`), its parts made as they are
+		-- read: a document handed to `ui.state` or a list whole is never
+		-- made into tables. `load` reads a file, found as `require` finds a
+		-- module ("./feed.json"; `.json` when it has no extension).
+		data: (text: string) -> JsonData,
+		load: (path: string) -> JsonData,
 	},
 	-- `n` formatted, as `Intl.NumberFormat` would: `ui.number(1234.5)` is
 	-- "1,234.50", `{ style = "percent" }` takes a fraction (0.05 is "5%"),
@@ -4418,6 +4684,10 @@ declare ui: {
 	-- `width * scale` by `height * scale` pixels, `x`, `y` at its top left.
 	-- (nil with `file`; a `RenderedFile` with `file` and `append`.)
 	render_canvas: (draw: (c: Canvas, w: number, h: number) -> (), opts: RenderCanvasOptions) -> Promise<any>,
+	-- The points `text` takes in `style` (a canvas text's options: size,
+	-- font, weight, italic, tabular, line_height, letter_spacing), wrapped
+	-- at `max_w` if given, as the app lays text out; nothing is mounted.
+	measure_text: (text: string, style: MeasureTextStyle?) -> { w: number, h: number },
 	-- Out from (`cx`, `cy`) to radius `r` (`ry` down, for an ellipse), the
 	-- last colour past it; `transform` ({ a, b, c, d, e, f }) maps it after.
 	radial: (cx: number, cy: number, r: number, colors: { read [number]: Color }, opts: GradientOptions?) -> Brush,
@@ -5238,7 +5508,7 @@ declare audio: {
 	play: (sound: Sound, opts: PlayOptions?) -> Voice,
 	-- For `sound =`: `f` chooses the sound as the control is activated.
 	choose: (f: () -> Sound | SoundWith | false | nil) -> SoundChoice,
-	-- A plugin's `audio.bus()` is its own bus, the only one it reaches.
+	-- A bus by name: "master", "ui", "music", "world" or one added.
 	bus: (name: string?) -> Bus?,
 	-- Under `master` unless `parent` says.
 	add_bus: (name: string, opts: { parent: string? }?) -> Bus,

@@ -56,7 +56,7 @@ A text editor bound to a string state: selection, undo, clipboard and IME includ
 | `caret_width` | `number` | the app's (`1`, or the system's text-cursor width) | the caret's width in points |
 | `select_on_focus` | `boolean` | `false` | focusing selects all the text (an address bar) |
 | `inputmode` | `"text" \| "decimal" \| "numeric" \| "tel" \| "search" \| "email" \| "url" \| "none"` | `"text"` | what kind of text it takes (HTML's `inputmode`): which touch keyboard Windows shows (digits, `@`, `.com`) and what a Wayland input method offers; `"none"` shows no virtual keyboard, for a field with its own keypad. A hint, never a check of what is typed |
-| `on_paste` | `(e: { text: string?, files: { File } }) -> boolean?` | none | hears a person's paste before it goes in, from a key, a menu or a middle click (HTML's `paste` event): `e.text` is the clipboard's, `nil` where it holds no text, as with an image (`ui.clipboard.read_image`), and `e.files` the files copied in Finder, Explorer or a file manager, readable as `ui.open_files`'s are (a copied file may also put its name in `e.text`: look at `files` first). A plugin hears files with both the `Clipboard` and `Files` grants. Returning `true` takes the paste, so nothing goes in; otherwise the text goes in as usual. With it, the context menu's Paste stays enabled on a clipboard without text. It isn't called for a read-only field, or for `el:replace_selection` |
+| `on_paste` | `(e: { text: string?, files: { File } }) -> boolean?` | none | hears a person's paste before it goes in, from a key, a menu or a middle click (HTML's `paste` event): `e.text` is the clipboard's, `nil` where it holds no text, as with an image (`ui.clipboard.read_image`), and `e.files` the files copied in Finder, Explorer or a file manager, readable as `ui.open_files`'s are (a copied file may also put its name in `e.text`: look at `files` first). Returning `true` takes the paste, so nothing goes in; otherwise the text goes in as usual. With it, the context menu's Paste stays enabled on a clipboard without text. It isn't called for a read-only field, or for `el:replace_selection` |
 | `spellcheck` | `boolean \| Readable<boolean> \| (() -> boolean)` | `false` | check the spelling as it is typed (HTML's `spellcheck`): misspelled words get a dotted line (not the word being typed), and the context menu offers the system checker's guesses, Learn Spelling and Ignore Spelling. Never in a password field |
 | `autocorrect` | `boolean` | `false` | correct a misspelled word as it ends and expand the person's text replacements ("omw" to "On my way!"), as the system's own fields do where the person has them on (macOS: System Settings, Keyboard, Text Input). Windows' spelling checker (`ISpellChecker`) carries no corrections of its own and has no smart quotes, so on Windows and Linux both options change nothing. Each is an undo step of its own: undo puts back what was typed, and it stays. Never in a password field |
 | `smart_punctuation` | `boolean` | `false` | curly quotes and dashes for straight ones as they are typed (“ ” ‘ ’ for `"` and `'`, — for `--`), in the forms the person chose, where they have the system's smart quotes and dashes on (macOS). Undo puts back what was typed. Leave it off for code and data |
@@ -87,7 +87,7 @@ Its element (`on_mount`, a [ref](state.md#refs)) selects text: `el:select_all()`
 
 `el:text_metrics(width)` measures the editor's text as if it were laid out `width` points wide, whatever its own size: `{ width, unwrapped_width, wrapped_height, line_height, revision, exact = true }`, in points, without borders, padding, the line-number gutter or the placeholder (an empty field measures one empty line, as does a final line break). `unwrapped_width` is its widest hard line, `wrapped_height` its height wrapped at `width`. It is nil for an element that is not an editor, one not mounted, a password field, and a `width` that is not a positive, finite number. Rust has it as `EditorHandle::text_metrics`.
 
-It measures what shows: styled spans that shape (`weight`, `italic`), and an IME composition in place of the selection, though not committed (moving only the composition's cursor is no change). Read in an effect or a computed, it runs again when the text or its typography changes, once laid out, not for focus, selection, scrolling or the field's own size; read through a ref's `get()`, as it mounts and unmounts too. `revision` changes with what it measures.
+It measures what shows: styled spans that shape (`weight`, `italic`), and an IME composition in place of the selection, though not committed (moving only the composition's cursor is no change). Read in an effect or a computed, it runs again when the text or its typography changes, once laid out, not for focus, selection, scrolling or the field's own size; read through a ref's `get()`, as it mounts and unmounts too. `revision` changes with what it measures. `exact` is always true: the height is laid out, not estimated, for the text the field has when it is asked. An edit (typing, undo, a paste) is in it by the time `on_change` and the effects on the field's state run. A value the app sets may not be: an effect on that state made before the field runs before the field takes it, gets the height before, and runs again with the new one once the frame is laid out; asked after the `set`, or in `ui.after(0)`, it is the new height. Asked from inside the field's own callbacks (a `highlight`, `line_insets`, or `set_caret_edges` in Rust), it may be the last measured height, or nil at a width not measured yet.
 
 The first query at a new width, or after an edit, lays out every line (in a cache of its own, so the field's view keeps its own lines); asking again is free. A long document pays for that on each edit it is asked after, so keep `width` steady while the field animates. That time is the calling script's, counted in its budget: a loop measuring at width after width is stopped as any runaway loop is.
 
@@ -154,6 +154,55 @@ return ui.textarea {
 			return { above = 16, below = 6 }
 		elseif string.sub(line, 1, 2) == "- " then
 			return { left = 20 }
+		end
+		return nil
+	end,
+}
+```
+
+### Line marks
+
+`line_marks = function(line, state) return { { x, y, w, h, fill, … } } end` draws shapes beside a textarea's line: a quote's rule, the wash behind a code block's line, a horizontal rule, a list item's number. Each is a box in points from the line's left edge (`from_right = true`: its right edge from the area's right edge) and from the top of its text, under any room above it; `w = "fill"` reaches the area's right edge and `h = "fill"` the line's bottom, its wrapped rows and room below included (less `bottom`). It takes `fill`, `radius`, `border_color` and `border_width`, and a `label` (`label_color`, `label_size`; `mono` for the monospaced font, `tabular` for figures of one width, so a list's numbers line up). Marks scroll with their lines, under the text (`over_text = true`: over it). Like `line_insets`, it's given the state `highlight` was given for the line, asked once for each line text and state, and must depend on nothing but its arguments. A textarea without it draws as before. In the browser, lines show no marks yet ([zgx-dom](../dom.md#what-doesnt-map)).
+
+```lua
+return ui.textarea {
+	value = ui.state("note", "> quoted\n---\nplain"),
+	wrap = true,
+	line_marks = function(line, state)
+		if string.sub(line, 1, 2) == "> " then
+			return { { x = 0, w = 3, h = "fill", fill = "$border.strong" } }
+		elseif line == "---" then
+			return { { x = 0, y = 9, w = "fill", h = 1, fill = "$border" } }
+		end
+		return nil
+	end,
+}
+```
+
+### Code blocks
+
+A `line_insets` line with a `group` (a number) scrolls sideways with the other lines of that group, as the web's `overflow-x: auto` does; with `nowrap = true` it never wraps (`white-space: pre`): it's shaped once at its full width and shows from the group's first line's `left` to the area's right edge. A sideways wheel or trackpad motion over a group's line, or a mouse wheel with Shift held, scrolls that group and nothing else; a caret moved into what the group cuts off brings it into view, and one scrolled out of it hides. Carets, clicks and selection follow the group's offset, and its text moves without being laid out again. A mark of a grouped line moves with its text, cut to the group's frame, unless it's `pinned = true` (a block's wash and line numbers stay still). `group_scrollbar = true` shows the scrollbar scroll views do across the bottom of the group that moved last; its drag scrolls it. A textarea without groups lays out and draws as before. In the browser, lines scroll with the text area ([zgx-dom](../dom.md#what-doesnt-map)).
+
+```lua
+return ui.textarea {
+	value = ui.state("note", "Some prose that wraps.\n```\nlocal wide = 'a line wider than the note'\n```"),
+	wrap = true,
+	group_scrollbar = true,
+	highlight = function(line, state)
+		if line == "```" then
+			return {}, if state == "code" then 0 else "code"
+		end
+		return {}, state
+	end,
+	line_insets = function(line, state)
+		if state == "code" and line ~= "```" then
+			return { left = 12, group = 1, nowrap = true }
+		end
+		return nil
+	end,
+	line_marks = function(line, state)
+		if state == "code" and line ~= "```" then
+			return { { x = 0, w = "fill", h = "fill", fill = "$surface.sunken", pinned = true } }
 		end
 		return nil
 	end,

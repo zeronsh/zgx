@@ -58,9 +58,6 @@ pub(crate) struct Node {
     /// `window_drag = true` (`WINDOW_DRAG`) and `focus_on_press = false`
     /// (`KEEPS_FOCUS`): rare, tested together where the node is styled.
     pub press_flags: u8,
-    /// `hook = false` or `private = true`: no plugin may target it
-    /// (`ui.contribute { target }`), whatever matches it.
-    pub private: bool,
     /// `selectable = true`: the pointer selects the text in it (`false`
     /// keeps a part of a selectable node out).
     pub selectable: Option<bool>,
@@ -160,8 +157,6 @@ pub(crate) struct ImageEvents {
 pub(crate) struct WebSpec {
     /// Shared with `ui.web()` when given, so the page outlives this node.
     pub web: zgx::web_view::WebView,
-    /// The id it was made under (`ui.web(id)`), what `web_guard` is told.
-    pub id: Option<String>,
     pub src: Option<Source>,
     pub html: Option<(String, Option<String>)>,
     pub on_navigate: Option<Function>,
@@ -170,6 +165,7 @@ pub(crate) struct WebSpec {
     pub on_message: Option<Function>,
     pub on_error: Option<Function>,
     pub on_new_window: Option<Function>,
+    pub on_visit: Option<Function>,
     pub on_download: Option<Function>,
 }
 
@@ -189,38 +185,18 @@ pub(crate) struct Webs(RefCell<std::collections::HashMap<String, zgx::web_view::
 
 /// Installs `ui.web`: `ui.web(opts)` makes a page for this run;
 /// `ui.web(id, opts)` returns the host's page for `id`, making it (with
-/// `opts`) the first time. A plugin's pages are its own: its ids and its
-/// stores (cookies, storage) are apart from the app's and other plugins',
-/// so `web` lets it show pages, not reach the user's.
-/// A web view made by a script. The app VM's asks the host's guard of each
-/// navigation the platform starts (a plugin's goes by its grants).
-fn guarded_web(
+/// `opts`) the first time.
+/// A web view made by a script.
+fn made_web(
     lua: &Lua,
     options: zgx::web_view::WebViewOptions,
-    id: Option<&str>,
 ) -> mlua::Result<zgx::web_view::WebView> {
-    let env = env(lua)?;
-    let web = zgx::web_view::WebView::new(&env.runtime, options);
-    if matches!(*env.grants, crate::Grants::All) {
-        let (vm, id) = (env.vm.clone(), id.map(str::to_owned));
-        web.set_navigation_policy(move |request| {
-            crate::rules::navigation_allowed(&vm, id.as_deref(), request)
-        });
-    }
-    Ok(web)
+    Ok(zgx::web_view::WebView::new(&env(lua)?.runtime, options))
 }
 pub(crate) fn install_web(lua: &Lua, ui: &Table, webs: Rc<Webs>) -> mlua::Result<()> {
     ui.set(
         "web",
         lua.create_function(move |lua, (first, opts): (mlua::Value, Option<Table>)| {
-            let plugin = {
-                let env = env(lua)?;
-                env.may(crate::Capability::Web, "ui.web")?;
-                match &*env.grants {
-                    crate::Grants::All => None,
-                    crate::Grants::Only(_) => Some(env.owner.clone()),
-                }
-            };
             let (id, opts) = match first {
                 mlua::Value::String(id) => (Some(id.to_str()?.to_owned()), opts),
                 mlua::Value::Table(opts) => (None, Some(opts)),
@@ -232,35 +208,21 @@ pub(crate) fn install_web(lua: &Lua, ui: &Table, webs: Rc<Webs>) -> mlua::Result
                     )));
                 }
             };
-            let id = match (&plugin, id) {
-                (Some(plugin), Some(id)) => Some(format!("plugin:{plugin}/{id}")),
-                (_, id) => id,
-            };
-            let make = |lua: &Lua, id: Option<&str>| -> mlua::Result<zgx::web_view::WebView> {
-                let mut options: zgx::web_view::WebViewOptions = match &opts {
+            let make = |lua: &Lua| -> mlua::Result<zgx::web_view::WebView> {
+                let options: zgx::web_view::WebViewOptions = match &opts {
                     Some(t) => web_options(t)?,
                     None => Default::default(),
                 };
-                if let Some(plugin) = &plugin {
-                    use zgx::web_view::WebProfile;
-                    options.profile = match options.profile {
-                        WebProfile::Default => WebProfile::Named(format!("plugin:{plugin}")),
-                        WebProfile::Named(name) => {
-                            WebProfile::Named(format!("plugin:{plugin}/{name}"))
-                        }
-                        WebProfile::Ephemeral => WebProfile::Ephemeral,
-                    };
-                }
-                guarded_web(lua, options, id)
+                made_web(lua, options)
             };
             let Some(id) = id else {
-                return Ok(WebUd(make(lua, None)?, None));
+                return Ok(WebUd(make(lua)?, None));
             };
             let existing = webs.0.borrow().get(&id).cloned();
             let web = match existing {
                 Some(web) => web,
                 None => {
-                    let web = make(lua, Some(&id))?;
+                    let web = make(lua)?;
                     webs.0.borrow_mut().insert(id.clone(), web.clone());
                     web
                 }
@@ -275,12 +237,6 @@ pub(crate) fn install_web(lua: &Lua, ui: &Table, webs: Rc<Webs>) -> mlua::Result
         })?,
     )
 }
-impl WebUd {
-    /// The id it was made under (`ui.web(id)`), none for an anonymous one.
-    fn id(&self) -> Option<&str> {
-        self.1.as_ref().map(|key| key.id.as_str())
-    }
-}
 impl UserData for WebUd {
     fn add_fields<F: mlua::UserDataFields<Self>>(fields: &mut F) {
         // Reads are tracked: a text or computed that reads them follows them.
@@ -291,6 +247,38 @@ impl UserData for WebUd {
         fields.add_field_method_get("can_go_back", |_, w| Ok(w.0.can_go_back()));
         fields.add_field_method_get("can_go_forward", |_, w| Ok(w.0.can_go_forward()));
         fields.add_field_method_get("focused", |_, w| Ok(w.0.focused()));
+        // The page's process stopped answering (not on macOS or with Ladybird).
+        fields.add_field_method_get("unresponsive", |_, w| {
+            Ok(w.0.state().with(|state| state.unresponsive))
+        });
+        // Why the page's process last ended: "crashed", "out_of_memory",
+        // "killed" or "unknown"; nil while it hasn't.
+        fields.add_field_method_get("termination", |_, w| {
+            Ok(w.0.state().with(|state| {
+                state.termination.map(|termination| match termination {
+                    zgx::web_view::Termination::Crashed => "crashed",
+                    zgx::web_view::Termination::OutOfMemory => "out_of_memory",
+                    zgx::web_view::Termination::Killed => "killed",
+                    _ => "unknown",
+                })
+            }))
+        });
+        // The page's icon as a bitmap, with `favicons = true`; nil without
+        // one, and on macOS.
+        fields.add_field_method_get("favicon", |_, w| {
+            Ok(w.0
+                .state()
+                .with(|state| state.favicon.clone())
+                .map(Value::Image))
+        });
+        // The link under the pointer, or nil (WKWebView doesn't say).
+        fields.add_field_method_get("hovered_link", |_, w| Ok(w.0.hovered_link()));
+        // The page's theme colour as "#rrggbbaa", or nil.
+        fields.add_field_method_get("theme_color", |_, w| {
+            Ok(w.0
+                .theme_color()
+                .map(|zgx::scene::Color(r, g, b, a)| format!("#{r:02x}{g:02x}{b:02x}{a:02x}")))
+        });
         fields.add_field_method_get("error", |_, w| Ok(w.0.state().get().error));
         fields.add_field_method_get("full_screen", |_, w| {
             Ok(w.0.state().with(|state| state.full_screen))
@@ -308,14 +296,11 @@ impl UserData for WebUd {
         });
     }
     fn add_methods<M: mlua::UserDataMethods<Self>>(methods: &mut M) {
-        methods.add_method("load", |lua, w, url: String| {
-            crate::rules::guard_web(lua, w.id(), &url)?;
+        methods.add_method("load", |_, w, url: String| {
             w.0.load_url(url);
             Ok(())
         });
-        methods.add_method("html", |lua, w, (html, base): (String, Option<String>)| {
-            let name = base.as_deref().unwrap_or("about:blank");
-            crate::rules::guard_web(lua, w.id(), name)?;
+        methods.add_method("html", |_, w, (html, base): (String, Option<String>)| {
             w.0.load_html(html, base.as_deref());
             Ok(())
         });
@@ -379,8 +364,14 @@ impl UserData for WebUd {
                     return;
                 };
                 let outcome = match result {
-                    Ok(json) => vm.call::<()>(&reply, (json_value(&json), mlua::Value::Nil)),
-                    Err(error) => vm.call::<()>(&reply, (Value::Nil, error)),
+                    Ok(json) => vm.call_as::<()>(
+                        "the reply function",
+                        &reply,
+                        (json_value(&json), mlua::Value::Nil),
+                    ),
+                    Err(error) => {
+                        vm.call_as::<()>("the reply function", &reply, (Value::Nil, error))
+                    }
                 };
                 if let Err(e) = outcome {
                     vm.report(e);
@@ -399,6 +390,63 @@ impl UserData for WebUd {
             crate::calls::settle_failing(lua, &promise, async move {
                 match heard.recv().await {
                     Some(Ok(count)) => Ok(Value::Num(count as f64)),
+                    Some(Err(message)) => Err(crate::errors::Failure::new(
+                        crate::errors::Kind::Io,
+                        message,
+                    )),
+                    None => Err(crate::errors::Failure::new(
+                        crate::errors::Kind::Io,
+                        "the web view went before it answered".to_owned(),
+                    )),
+                }
+            })?;
+            Ok(crate::calls::PromiseUd(promise))
+        });
+        // An editing command, as a browser's Edit menu: "copy", "cut",
+        // "paste", "select_all", "undo" or "redo". Raises where the engine
+        // can't.
+        methods.add_method("edit", |_, w, command: String| {
+            use zgx::web_view::EditCommand;
+            let command = match command.as_str() {
+                "copy" => EditCommand::Copy,
+                "cut" => EditCommand::Cut,
+                "paste" => EditCommand::Paste,
+                "select_all" => EditCommand::SelectAll,
+                "undo" => EditCommand::Undo,
+                "redo" => EditCommand::Redo,
+                other => {
+                    return Err(mlua::Error::runtime(format!(
+                        "web:edit(`{other}`): \"copy\", \"cut\", \"paste\", \"select_all\", \"undo\" or \"redo\""
+                    )));
+                }
+            };
+            w.0.edit(command).map_err(mlua::Error::runtime)
+        });
+        // Reload, fetching the page and what it loads again (Shift+reload).
+        // Raises where the engine can't.
+        methods.add_method("reload_ignoring_cache", |_, w, ()| {
+            w.0.reload_ignoring_cache().map_err(mlua::Error::runtime)
+        });
+        // The page's pixels as an image: what shows (`"visible"`, the
+        // default), or the whole document (`"full_page"`) where the engine can.
+        methods.add_method("snapshot", |lua, w, area: Option<String>| {
+            let area = match area.as_deref() {
+                None | Some("visible") => zgx::web_view::SnapshotArea::Visible,
+                Some("full_page") => zgx::web_view::SnapshotArea::FullPage,
+                Some(other) => {
+                    return Err(mlua::Error::runtime(format!(
+                        "web:snapshot(`{other}`): \"visible\" or \"full_page\""
+                    )));
+                }
+            };
+            let (tell, mut heard) = zgx::task::latest::<zgx::web_view::SnapshotResult>();
+            let promise = crate::calls::pending(lua, "web:snapshot".to_owned())?;
+            w.0.snapshot(area, move |result| {
+                tell.send(result);
+            });
+            crate::calls::settle_failing(lua, &promise, async move {
+                match heard.recv().await {
+                    Some(Ok(image)) => Ok(Value::Image(image)),
                     Some(Err(message)) => Err(crate::errors::Failure::new(
                         crate::errors::Kind::Io,
                         message,
@@ -451,7 +499,20 @@ fn web_options(table: &Table) -> mlua::Result<zgx::web_view::WebViewOptions> {
         Some("ephemeral") => WebProfile::Ephemeral,
         Some(name) => WebProfile::Named(name.to_owned()),
     };
+    let engine = match table.get::<Option<String>>("engine")?.as_deref() {
+        None | Some("platform") => zgx::web_view::WebEngine::Platform,
+        Some("ladybird") => zgx::web_view::WebEngine::Ladybird,
+        Some(other) => {
+            return Err(mlua::Error::runtime(format!(
+                "web view engine `{other}`: \"platform\" or \"ladybird\""
+            )));
+        }
+    };
     Ok(WebViewOptions {
+        engine,
+        favicons: table
+            .get::<Option<bool>>("favicons")?
+            .unwrap_or(defaults.favicons),
         transparent: table
             .get::<Option<bool>>("transparent")?
             .unwrap_or(defaults.transparent),
@@ -474,6 +535,24 @@ fn web_options(table: &Table) -> mlua::Result<zgx::web_view::WebViewOptions> {
     })
 }
 
+/// `ui.host_view`, made at a script's first read of it (`lazy`): a VM whose
+/// scripts show no view of the host's holds no closure for it.
+pub(crate) fn install_host_view(lua: &Lua, ui: &Table) -> mlua::Result<()> {
+    ui.set(
+        "host_view",
+        lua.create_function(|lua, table: Table| {
+            let name: String = table.get("name")?;
+            table.raw_set("name", mlua::Value::Nil)?;
+            let node = fill(
+                lua,
+                Node::new(owner(lua)?, Kind::Host(name.into())),
+                Some(&table),
+            )?;
+            node_ud(lua, node)
+        })?,
+    )?;
+    Ok(())
+}
 /// `ui.shader(source, { fps })`: a WGSL fill, compiled once per source.
 #[derive(Clone)]
 pub(crate) struct ShaderUd(pub Arc<zgx::decoration::FillShader>);
@@ -802,7 +881,6 @@ impl Node {
             focusable: None,
             shaders: None,
             press_flags: 0,
-            private: false,
             selectable: None,
             source: None,
             rare: None,
@@ -916,6 +994,7 @@ impl Node {
             #[cfg(feature = "scene3d")]
             Kind::Scene3d(_) => "scene3d",
             Kind::WebView(_) => "webview",
+            Kind::Host(_) => "host_view",
             Kind::Terminal(_) => "terminal",
             Kind::Checkbox { .. } => "checkbox",
             Kind::Input { .. } => "input",
@@ -936,24 +1015,8 @@ impl Node {
             Kind::Component { .. } => "component",
             Kind::Presence { .. } => "presence",
             Kind::Slot { .. } => "slot",
-            Kind::Decision(ref decision) => match decision.sealed {
-                true => "sealed",
-                false => "decision",
-            },
-            Kind::PluginPage(_) => "plugin_page",
         }
     }
-}
-
-/// A `ui.decision`: boxed, as few elements are one and every `Kind` is as
-/// large as the largest.
-#[derive(Clone)]
-pub struct Decision {
-    pub key: Rc<str>,
-    pub label: String,
-    pub content: Vec<Rc<Node>>,
-    /// `ui.sealed`: a region, where `ui.plugin_page` shows a plugin's.
-    pub sealed: bool,
 }
 
 /// Script handlers for input and lifecycle events.
@@ -1238,6 +1301,30 @@ pub(crate) struct InputRare {
     pub(crate) no_drop_caret: bool,
 }
 
+/// What a component node's function builds (`Kind::Component`): a
+/// component's root, or a branch of `ui.show` or `ui.switch` given as a
+/// function. Named in an error about the function.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum BuildOf {
+    Component,
+    ShowContent,
+    ShowAlternative,
+    SwitchCase,
+    SwitchDefault,
+}
+impl BuildOf {
+    /// The function's role, as an error names it.
+    pub(crate) fn role(self) -> &'static str {
+        match self {
+            BuildOf::Component => "the component's function",
+            BuildOf::ShowContent => "the content function of ui.show",
+            BuildOf::ShowAlternative => "the alternative function of ui.show",
+            BuildOf::SwitchCase => "a case function of ui.switch",
+            BuildOf::SwitchDefault => "the default function of ui.switch",
+        }
+    }
+}
+
 #[derive(Clone)]
 pub(crate) enum Kind {
     Column,
@@ -1408,6 +1495,9 @@ pub(crate) enum Kind {
         /// `dismiss_on_backdrop = false`: a click outside doesn't close it
         /// (a dialog that must be answered).
         dismiss: Option<bool>,
+        /// `on_close` beside a state `open`: runs as the person closes it
+        /// (Escape, the backdrop); a controlled `open` has its own.
+        on_close: Option<Function>,
     },
     Popover {
         label: String,
@@ -1448,6 +1538,8 @@ pub(crate) enum Kind {
     Component {
         build: Function,
         props: Table,
+        /// What its function is, named in an error about it.
+        of: BuildOf,
     },
     /// `ui.presence(value, build, { enter, exit, mode })`: content for the
     /// current value, entering and exiting with animations as it changes.
@@ -1461,19 +1553,12 @@ pub(crate) enum Kind {
         /// `initial = true`: the first content enters too.
         initial: bool,
     },
-    /// `ui.decision`: controls no plugin reaches or covers, drawn and hit
-    /// over all it opens (`zgx::compose::hoist`), with what holds them in
-    /// flow. Its children are here: a plugin's hooks walk `Node::children`.
-    Decision(Box<Decision>),
-    /// `ui.plugin_page`: what that plugin (its name) gave `ui.contribute(
-    /// "plugin_page", …)`, in a `ui.sealed` region, confined to this box.
-    PluginPage(Rc<str>),
-    /// A plugin extension point; `context` reaches what is contributed to it
+    /// An extension point; `context` reaches what is contributed to it
     /// (`props.slot` of a contributed component).
     Slot {
         name: String,
         context: Option<Value>,
-        /// Only what this script (a plugin's name) contributes.
+        /// Only what this script (by its name) contributes.
         from: Option<String>,
     },
     /// `ui.scene3d { … }`: a 3D scene (zgx-3d) in a GPU view. Last: one in
@@ -1482,6 +1567,8 @@ pub(crate) enum Kind {
     /// scene on screen or not.
     #[cfg(feature = "scene3d")]
     Scene3d(Rc<crate::scene3d::Scene3dSpec>),
+    /// `ui.host_view { name }`: the view the host registered under `name` (`zgx_script::host_view`).
+    Host(Rc<str>),
 }
 impl Kind {
     fn takes_children(&self) -> bool {
@@ -1500,7 +1587,6 @@ impl Kind {
                 | Kind::Menu { .. }
                 | Kind::Submenu { .. }
                 | Kind::MenuItem(..)
-                | Kind::Decision(_)
         ) || self.library_takes_children()
     }
     /// A component of the library holding children (a disclosure's content,
@@ -1894,10 +1980,22 @@ pub(crate) struct CodeProps {
     /// line's colours, `{ { from, to, color }, … }` (bytes, as
     /// `string.find` gives them), and what it leaves the next line.
     pub highlight: Option<Function>,
+    /// `highlight = ui.highlighter(…)`: a native highlighter, called with
+    /// no script between (`native_highlight`).
+    pub native_highlight: Option<std::rc::Rc<crate::native_highlight::Highlighter>>,
     /// `line_insets = function(line, state) return { left, above, below,
     /// hidden } end`: a line's room, given what `highlight` was given for
     /// it (0 without one).
     pub line_insets: Option<Function>,
+    /// `line_marks = function(line, state) return { { x, y, w, h, fill, … } }
+    /// end`: shapes beside a line (a quote's rule, a code block's wash),
+    /// given what `highlight` was given for it (0 without one).
+    pub line_marks: Option<Function>,
+    /// `group_scrollbar = true`: its scroll groups (a `line_insets` line's
+    /// `group`, a code block's) show the scrollbar scroll views do, across
+    /// the bottom of the one that moved last. Read past the style keys
+    /// (`late_field`), as few textareas have one.
+    pub group_scrollbar: std::cell::Cell<bool>,
     /// `decorations`: a state or function of `{ { from, to, color }, … }`,
     /// bytes of the whole text marked behind it (a search's matches).
     pub decorations: Option<Readable>,
@@ -2275,6 +2373,7 @@ props! {
     "drop_shadow" => DropShadow: Shadow,
     "slice" => Slice: Corners,
     "geometry" => Geometry: Str,
+    "corner_curve" => CornerCurve: Str,
     // Transforms: after layout, about `origin` (fractions of the node).
     // Last, so that `is_transform` is a single comparison.
     "x" => X: Num, "y" => Y: Num,
@@ -2320,22 +2419,16 @@ pub(crate) struct Env {
     pub warnings: crate::SharedWarnings,
     /// Where `ui.every` and `ui.after` run.
     pub timers: Rc<crate::timers::Timers>,
-    /// What the script may do beyond its sandbox.
-    pub grants: Rc<crate::Grants>,
-    /// Host actions and shared keys plugins reach.
-    pub exposed_actions: crate::Exposed,
-    pub exposed_shared: crate::Exposed,
-    /// Of those, the keys plugins only read (`expose_shared_read`).
-    pub read_only_shared: crate::ReadOnly,
-    /// Targets whose before/after need a capability (`expose_hook`).
-    pub exposed_hooks: crate::Exposed,
-    /// The script's name (a plugin's): what it contributes is its own.
+    /// Whether it is the root script, whose view mounts (its `ui.shared`
+    /// defaults come first).
+    pub root: bool,
+    /// The script's name: what it contributes is its own.
     pub owner: Rc<str>,
     /// Whose `ui.persist` state it reads: the script's name, or for a
-    /// plugin the app loads (`set_plugins`) one no script of the app's can
-    /// have (a plugin named `app.luau` does not read the app's).
+    /// script the host names (`set_scripts`) one no file script can have
+    /// (a script named `app.luau` does not read the root's).
     pub persist_as: Rc<str>,
-    /// A plugin's: what its states hold, counted against its memory limit.
+    /// With a memory limit: what its states hold, counted against it.
     pub meter: Option<Rc<crate::meter::Meter>>,
     /// The images the host sets (`host:` sources): pictures scripts take.
     pub assets: Rc<crate::lower::Assets>,
@@ -2345,7 +2438,7 @@ pub(crate) struct Env {
 /// What a script adds to a slot: the slot, who added it (`ui.slot`'s
 /// `from`) and the node.
 pub(crate) type Contribution = (String, Rc<str>, Rc<Node>);
-/// Where a plugin's node goes against the element it targets.
+/// Where a script's node goes against the element it targets.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Place {
     Before,
@@ -2366,6 +2459,9 @@ pub(crate) struct HookContribution {
     /// Its target's ancestors (`a >> b`) as the `Hooks` they were added to
     /// number them (`Hooks::marks`), outermost first: empty for one part.
     pub chain: Vec<usize>,
+    /// The script line that added it (`app.luau:12`), which an error about
+    /// it, found as the interface builds, names.
+    pub site: Option<String>,
 }
 /// A contribution's live state: the elements it applies at, mounted now,
 /// and its latest error.
@@ -2414,7 +2510,7 @@ impl HookContribution {
         }
     }
 }
-/// What a plugin's `ui.filter` may pass through a function of its own: the
+/// What a script's `ui.filter` may pass through a function of its own: the
 /// element's text and name, whether it is hidden or disabled, its tooltip's
 /// text, the items a `ui.each` or a `ui.list` (`data`) shows and the order
 /// of its children. Nothing else of the element's: its
@@ -2450,40 +2546,6 @@ impl Env {
         self.assets.set_hosted(name, Some(image), &self.runtime);
         format!("host:{name}")
     }
-    /// Whether the script may reach `key` of what the app `exposed`
-    /// (`what` says which, for the error): the app's scripts always.
-    pub(crate) fn permits(
-        &self,
-        exposed: &crate::Exposed,
-        key: &str,
-        what: &str,
-    ) -> mlua::Result<()> {
-        if matches!(*self.grants, crate::Grants::All) {
-            return Ok(());
-        }
-        match exposed.borrow().get(key) {
-            None => Err(mlua::Error::runtime(format!(
-                "{what} `{key}`: the app does not expose it to plugins"
-            ))),
-            Some(Some(capability)) if !self.grants.allows(capability) => {
-                Err(mlua::Error::runtime(format!(
-                    "{what} `{key}`: a plugin reaches it only if the host grants it ({capability:?})"
-                )))
-            }
-            Some(_) => Ok(()),
-        }
-    }
-    /// Whether the script may use `capability` (`what` says how, for the
-    /// error).
-    pub(crate) fn may(&self, capability: crate::Capability, what: &str) -> mlua::Result<()> {
-        if self.grants.allows(&capability) {
-            Ok(())
-        } else {
-            Err(mlua::Error::runtime(format!(
-                "{what}: a plugin does this only if the host grants it (`Capability::{capability:?}`)"
-            )))
-        }
-    }
 }
 
 /// What a component instance owns while it is mounted.
@@ -2497,8 +2559,8 @@ pub(crate) struct Scope {
 /// A value a node provides its subtree, by its name.
 pub(crate) type Given = (Rc<str>, (Weak<Vm>, mlua::Value));
 /// The values a subtree was provided, its own over its ancestors', each
-/// with the VM that gave it: a plugin's node reads them converted into its
-/// own (`ui.use_context`).
+/// with the VM that gave it: another script's node reads them converted
+/// into its own (`ui.use_context`).
 #[derive(Default)]
 pub(crate) struct Provided(pub std::collections::HashMap<Rc<str>, (Weak<Vm>, mlua::Value)>);
 
@@ -2731,7 +2793,7 @@ fn controlled(
                     *last.borrow_mut() = value.clone();
                     shown.set(value);
                 }
-                Err(error) => vm.report(error),
+                Err(error) => vm.report_as(error, "the control's value function", &show),
             }
         })
     };
@@ -2745,7 +2807,8 @@ fn controlled(
             }
             runtime2.untracked(|| {
                 if let (Some(vm), Some(on_change)) = (vm.upgrade(), &on_change)
-                    && let Err(error) = vm.call::<()>(on_change, now)
+                    && let Err(error) =
+                        vm.call_as::<()>("the control's on_change handler", on_change, now)
                 {
                     vm.report(error);
                 }
@@ -2756,10 +2819,10 @@ fn controlled(
     retain(&env, Box::new((showing, changing)));
     Ok(shown)
 }
-/// What another VM provided (the app, to a plugin's node), in `lua`'s
-/// terms: a state as the same state, read only as a plugin's shared state
-/// is, so what reads it follows it; anything else as a plain value. A
-/// function or handle can't cross: an error naming it.
+/// What another VM provided (the root script, to another script's node), in
+/// `lua`'s terms: a state as the same state, which it reads, follows and
+/// writes; anything else as a plain value. A function or handle can't
+/// cross: an error naming it.
 #[cold]
 #[inline(never)]
 fn crossed(
@@ -2769,22 +2832,22 @@ fn crossed(
     name: &str,
 ) -> mlua::Result<mlua::Value> {
     if let Some(signal) = state_of(value) {
-        let read = crate::value::ReadState(crate::value::State::new(signal), name.into());
-        return lua.create_userdata(read).map(mlua::Value::UserData);
+        let state = crate::value::State::new(signal);
+        return lua.create_userdata(state).map(mlua::Value::UserData);
     }
     let Some(owner) = owner.upgrade() else {
         return Ok(mlua::Value::Nil);
     };
     let plain: Value = owner.lua.unpack(value.clone()).map_err(|_| {
         mlua::Error::runtime(format!(
-            "ui.use_context(\"{name}\"): what the app provides there is a function or a \
-             handle, which can't reach a plugin; provide a value or a state"
+            "ui.use_context(\"{name}\"): what is provided there is a function or a handle of \
+             another script's, which can't cross into this one; provide a value or a state"
         ))
     })?;
     mlua::IntoLua::into_lua(plain, lua)
 }
 /// `provide = { name = value }`'s values, each with the VM that gives it:
-/// a plugin's node reads them converted (`ui.use_context`).
+/// another script's node reads them converted (`ui.use_context`).
 #[cold]
 #[inline(never)]
 fn provided(lua: &Lua, value: mlua::Value) -> mlua::Result<Rc<[Given]>> {
@@ -2801,8 +2864,7 @@ fn provided(lua: &Lua, value: mlua::Value) -> mlua::Result<Rc<[Given]>> {
     }
     Ok(provided.into())
 }
-/// The state `value` holds, to read and follow: a plugin's read-only
-/// shared state too.
+/// The state `value` holds, to read and follow: a read-only one too.
 pub(crate) fn state_of(value: &mlua::Value) -> Option<Signal<Value>> {
     match value {
         mlua::Value::UserData(ud) => match ud.borrow::<State>() {
@@ -2819,7 +2881,7 @@ fn read_state_of(ud: &mlua::AnyUserData) -> Option<Signal<Value>> {
         .map(|s| s.0.0.clone())
 }
 /// The state `value` holds, to write as well (a two-way binding, an
-/// action's target): never a plugin's read-only shared state.
+/// action's target): never a read-only one.
 pub(crate) fn writable_state_of(value: &mlua::Value) -> Option<Signal<Value>> {
     match value {
         mlua::Value::UserData(ud) => ud.borrow::<State>().ok().map(|s| s.0.clone()),
@@ -2828,14 +2890,12 @@ pub(crate) fn writable_state_of(value: &mlua::Value) -> Option<Signal<Value>> {
 }
 pub(crate) fn expect_state(value: &mlua::Value, what: &str) -> mlua::Result<Signal<Value>> {
     writable_state_of(value).ok_or_else(|| match read_only_key(value) {
-        Some(key) => mlua::Error::runtime(format!(
-            "{what} is written, and shared state `{key}` is read only to plugins"
-        )),
+        Some(key) => mlua::Error::runtime(format!("{what} is written, and `{key}` is read only")),
         None => mlua::Error::runtime(format!("{what} must be a ui.state")),
     })
 }
 /// A state that is only read (what a list shows, an animation's source):
-/// a plugin's read-only shared state too.
+/// a read-only one too.
 pub(crate) fn expect_readable(value: &mlua::Value, what: &str) -> mlua::Result<Signal<Value>> {
     state_of(value).ok_or_else(|| mlua::Error::runtime(format!("{what} must be a ui.state")))
 }
@@ -2849,9 +2909,9 @@ fn read_only_key(value: &mlua::Value) -> Option<Rc<str>> {
         _ => None,
     }
 }
-/// A plugin's module in place of one of the app's (`ui.override`): its file,
-/// the plugin's directory (what its own requires reach) and the plugin's
-/// name. It runs in the app's VM, as the app's own code.
+/// A script's module in place of one of the root script's (`ui.override`):
+/// its file, the script's directory (what its own requires reach) and the
+/// script's name. It runs in the root's VM, in place of the module.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct ModuleOverride {
     pub with: std::path::PathBuf,
@@ -2869,41 +2929,28 @@ pub(crate) fn module_name(path: &str) -> String {
     path.to_owned()
 }
 
-/// `ui.override { module = "@app/…", with = "./mine" }` from a plugin: the
-/// app's module replaced by the plugin's, which runs as the app's own code
-/// and may require the original as `@app-original/…`. Takes
-/// `Capability::OverrideModule` of the module as written, or of `"*"`: a trust
-/// grant, not a permission over the interface. The older
-/// `Capability::Override` of the module as written takes it too; its `"*"`
-/// is for elements alone.
+/// `ui.override { module = "@app/…", with = "./mine" }` from a script: the
+/// root script's module replaced by the script's, which runs in place of it
+/// and may require the original as `@app-original/…`.
 #[cold]
 fn module_override(env: &Env, table: &Table) -> mlua::Result<(String, ModuleOverride)> {
     let module: String = table.get::<Option<String>>("module")?.ok_or_else(|| {
-        mlua::Error::runtime("ui.override: `module` names the app's module (\"@app/…\")")
+        mlua::Error::runtime("ui.override: `module` names the root script's module (\"@app/…\")")
     })?;
     let Some(rest) = module.strip_prefix("@app/") else {
         return Err(mlua::Error::runtime(format!(
-            "ui.override {{ module = \"{module}\" }}: only the app's `@app/…` modules are overridden"
+            "ui.override {{ module = \"{module}\" }}: only the root script's `@app/…` modules are \
+             overridden"
         )));
     };
-    let own = crate::Capability::OverrideModule(module.clone());
-    let any = crate::Capability::OverrideModule("*".into());
-    let older = crate::Capability::Override(module.clone());
-    if !env.grants.allows(&own) && !env.grants.allows(&any) && !env.grants.allows(&older) {
-        return Err(mlua::Error::runtime(format!(
-            "ui.override {{ module = \"{module}\" }}: {} needs {own:?}, a trust grant: the \
-             module would run as the app's own code",
-            env.owner
-        )));
-    }
     let with: String = table
         .get::<Option<String>>("with")?
-        .ok_or_else(|| mlua::Error::runtime("ui.override: `with` names the plugin's module"))?;
+        .ok_or_else(|| mlua::Error::runtime("ui.override: `with` names the script's module"))?;
     let base = env
         .vm
         .upgrade()
         .and_then(|vm| vm.base.clone())
-        .ok_or_else(|| mlua::Error::runtime("ui.override needs a plugin loaded from a file"))?;
+        .ok_or_else(|| mlua::Error::runtime("ui.override needs a script loaded from a file"))?;
     let dir = base.canonicalize().unwrap_or(base);
     let mut path = crate::normalize(&dir.join(&with));
     if path.is_dir() {
@@ -2913,7 +2960,7 @@ fn module_override(env: &Env, table: &Table) -> mlua::Result<(String, ModuleOver
     }
     if !crate::within(&dir, &path) {
         return Err(mlua::Error::runtime(format!(
-            "ui.override {{ with = \"{with}\" }}: the replacement is one of the plugin's own files"
+            "ui.override {{ with = \"{with}\" }}: the replacement is one of the script's own files"
         )));
     }
     Ok((
@@ -2927,10 +2974,7 @@ fn module_override(env: &Env, table: &Table) -> mlua::Result<(String, ModuleOver
 }
 
 /// `ui.contribute { target, before | after | replace }`: the target read,
-/// one place, and what the script may do there. Adding before or after an
-/// element is open, unless the host asks a capability for that target
-/// (`expose_hook`); replacing one takes `Capability::OverrideElement` of the
-/// target as written, or of `"*"`.
+/// and one place.
 fn hook_contribution(env: &Env, table: &Table, owner: Rc<str>) -> mlua::Result<HookContribution> {
     let written: String = table
         .get::<Option<String>>("target")?
@@ -2952,15 +2996,6 @@ fn hook_contribution(env: &Env, table: &Table, owner: Rc<str>) -> mlua::Result<H
             "ui.contribute {{ target = \"{written}\" }}: one of `before`, `after` or `replace`"
         ))
     })?;
-    let needs = match place {
-        Place::Replace => overrides(env, &written),
-        Place::Before | Place::After => contribution_needs(env, &written),
-    };
-    if let Some(needed) = needs {
-        return Err(mlua::Error::runtime(format!(
-            "ui.contribute {{ target = \"{written}\" }}: {owner} needs {needed:?}"
-        )));
-    }
     Ok(HookContribution {
         target,
         adds: Adds::Node(place, node),
@@ -2968,39 +3003,11 @@ fn hook_contribution(env: &Env, table: &Table, owner: Rc<str>) -> mlua::Result<H
         vm: env.vm.clone(),
         stats: Rc::default(),
         chain: Vec::new(),
+        site: None,
     })
 }
-/// The capability adding at `exposed` (a target as written, or `slot:name`)
-/// takes, if the script lacks it: what the host asked of it (`expose_hook`),
-/// else of every contribution (`require_contribution_capability`, kept as
-/// `"*"`), else none.
-fn contribution_needs(env: &Env, exposed: &str) -> Option<crate::Capability> {
-    let hooks = env.exposed_hooks.borrow();
-    let asked = match hooks.get(exposed) {
-        Some(asked) => asked.clone(),
-        None => hooks.get("*").cloned().flatten(),
-    };
-    asked.filter(|needed| !env.grants.allows(needed))
-}
-/// The capability replacing or filtering `written` takes, if the script
-/// lacks it: `OverrideElement` of the target as written, or of `"*"` (or the
-/// older `Override` of either).
-fn overrides(env: &Env, written: &str) -> Option<crate::Capability> {
-    use crate::Capability::{Override, OverrideElement};
-    let own = OverrideElement(written.into());
-    let granted = [
-        &own,
-        &OverrideElement("*".into()),
-        &Override(written.into()),
-        &Override("*".into()),
-    ]
-    .into_iter()
-    .any(|capability| env.grants.allows(capability));
-    (!granted).then_some(own)
-}
-/// `ui.filter { target, text = fn, … }`: the target read, the props it
-/// passes through functions (`Filtered`), and the capability it takes,
-/// `Override`'s as replacing does.
+/// `ui.filter { target, text = fn, … }`: the target read, and the props it
+/// passes through functions (`Filtered`).
 fn hook_filter(env: &Env, table: &Table, owner: Rc<str>) -> mlua::Result<HookContribution> {
     let written: String = table
         .get::<Option<String>>("target")?
@@ -3034,11 +3041,6 @@ fn hook_filter(env: &Env, table: &Table, owner: Rc<str>) -> mlua::Result<HookCon
             "ui.filter {{ target = \"{written}\" }}: name what it filters (text = function(text) … end)"
         )));
     }
-    if let Some(needed) = overrides(env, &written) {
-        return Err(mlua::Error::runtime(format!(
-            "ui.filter {{ target = \"{written}\" }}: {owner} needs {needed:?}"
-        )));
-    }
     Ok(HookContribution {
         target,
         adds: Adds::Filters(filters),
@@ -3046,6 +3048,7 @@ fn hook_filter(env: &Env, table: &Table, owner: Rc<str>) -> mlua::Result<HookCon
         vm: env.vm.clone(),
         stats: Rc::default(),
         chain: Vec::new(),
+        site: None,
     })
 }
 
@@ -3053,13 +3056,14 @@ fn hook_filter(env: &Env, table: &Table, owner: Rc<str>) -> mlua::Result<HookCon
 /// called only when the branch shows (each time it does) and in a scope of
 /// its own, as a component's builder is: a row's branches that never show
 /// are never built.
-fn expect_branch(lua: &Lua, value: mlua::Value, what: &str) -> mlua::Result<Rc<Node>> {
+fn expect_branch(lua: &Lua, value: mlua::Value, what: &str, of: BuildOf) -> mlua::Result<Rc<Node>> {
     match value {
         mlua::Value::Function(build) => Ok(Rc::new(Node::new(
             owner(lua)?,
             Kind::Component {
                 build,
                 props: lua.create_table()?,
+                of,
             },
         ))),
         other => expect_node(other, what),
@@ -3507,12 +3511,6 @@ fn template(lua: &Lua, text: &str) -> mlua::Result<Text> {
     }
     let env = env(lua)?;
     let prefix = module_prefix(lua, &env);
-    let script = || {
-        env.vm
-            .upgrade()
-            .map(|vm| vm.name.clone())
-            .unwrap_or_default()
-    };
     let mut segments = Vec::new();
     let mut literal = String::new();
     let mut rest = text;
@@ -3551,43 +3549,32 @@ fn template(lua: &Lua, text: &str) -> mlua::Result<Text> {
                 let own = format!("{prefix}{name}");
                 env.store
                     .get(&own)
-                    .or_else(|| env.persist.get(&script(), &own))
+                    .or_else(|| env.persist.get(&env.persist_as, &own))
             })
             .or_else(|| env.store.get(name))
-            .or_else(|| env.persist.get(&script(), name));
-        // Shared state, as `ui.shared` reaches it: a plugin, only what the
-        // app exposes.
+            .or_else(|| env.persist.get(&env.persist_as, name));
+        // Shared state, as `ui.shared` reaches it.
         let state = match state {
             Some(state) => state,
-            None => {
-                let shared = env.shared.get(name).ok_or_else(|| {
-                    let hint = if path.is_empty() {
-                        String::new()
-                    } else {
-                        // `"{state.status}"`, a Luau path, for `{status}`.
-                        format!(
-                            " (a template names a state by its key, and a field of it after a dot: \
+            None => env.shared.get(name).ok_or_else(|| {
+                let hint = if path.is_empty() {
+                    String::new()
+                } else {
+                    // `"{state.status}"`, a Luau path, for `{status}`.
+                    format!(
+                        " (a template names a state by its key, and a field of it after a dot: \
                              `{{{}}}` is state `{}`'s field `{}`)",
-                            [name]
-                                .into_iter()
-                                .chain(path.iter().map(|p| &**p))
-                                .collect::<Vec<_>>()
-                                .join("."),
-                            name,
-                            path.join(".")
-                        )
-                    };
-                    mlua::Error::runtime(format!(
-                        "text `{text}` names unknown state `{name}`{hint}"
-                    ))
-                })?;
-                env.permits(
-                    &env.exposed_shared,
-                    name,
-                    &format!("text `{text}` names shared state"),
-                )?;
-                shared
-            }
+                        [name]
+                            .into_iter()
+                            .chain(path.iter().map(|p| &**p))
+                            .collect::<Vec<_>>()
+                            .join("."),
+                        name,
+                        path.join(".")
+                    )
+                };
+                mlua::Error::runtime(format!("text `{text}` names unknown state `{name}`{hint}"))
+            })?,
         };
         if !literal.is_empty() {
             segments.push(Segment::Literal(std::mem::take(&mut literal)));
@@ -3785,7 +3772,7 @@ pub(crate) struct A11y {
     /// What is wrong with its value (`aria-invalid`), followed: nil while
     /// it is fine.
     pub error: Option<Source>,
-    /// `hook = "toolbar.save"`: a point the app declares for plugins, as
+    /// `hook = "toolbar.save"`: a point the app declares for scripts, as
     /// they target it (`hook:toolbar.save`). Here, with what else names the
     /// element to its readers, as few elements have one.
     pub hook: Option<Rc<str>>,
@@ -4077,6 +4064,7 @@ const WIDGET_FIELDS: &[&str] = &[
     "line_numbers",
     "highlight",
     "line_insets",
+    "line_marks",
     "decorations",
     "underlines",
     "find",
@@ -4131,11 +4119,11 @@ const WIDGET_FIELDS: &[&str] = &[
 #[cfg(test)]
 const LATE_FIELDS: &[&str] = &[
     "hit",
+    "group_scrollbar",
     "inputmode",
     "caret_color",
     "caret_width",
     "hook",
-    "private",
     "reorder",
     "item_label",
     "on_end",
@@ -4202,8 +4190,8 @@ fn atom_field(
 }
 /// A key no style property names, taken where it lies once the walk finds
 /// it, so no style key compares against it: an input's caret (few set it,
-/// read only from those that do), whether plugins may target the node
-/// (`hook`, `private`), an input's `on_paste`, `active_descendant`, `read_only`,
+/// read only from those that do), the node's declared point (`hook`), an
+/// input's `on_paste`, `active_descendant`, `read_only`,
 /// `autocorrect`, `smart_punctuation` and `drop_caret`, a
 /// popover's `at_caret`; `inputmode` is read by `ui.input` itself, `on_end` and
 /// `end_distance` by `ui.list`. Any other key is unknown.
@@ -4222,6 +4210,15 @@ fn late_field(lua: &Lua, node: &mut Node, name: &str, value: mlua::Value) -> mlu
             let radius = source(lua, Ty::Num, name, value)?;
             let given = node.rare_mut().theme.take();
             node.rare_mut().theme = Some(ThemeSpec::SelectionRadius(Box::new((given, radius))));
+        }
+        // A code textarea's (one with `line_insets`) group scrollbar.
+        "group_scrollbar" => {
+            if let Kind::Input {
+                code: Some(code), ..
+            } = &node.kind
+            {
+                code.group_scrollbar.set(lua.unpack::<bool>(value)?);
+            }
         }
         "caret_color" | "caret_width" => {
             let Kind::Input { rare, .. } = &mut node.kind else {
@@ -4426,15 +4423,17 @@ fn late_field(lua: &Lua, node: &mut Node, name: &str, value: mlua::Value) -> mlu
                 *at_caret = lua.unpack::<Option<bool>>(value)?.unwrap_or(false);
             }
         }
-        "private" => node.private = lua.unpack(value)?,
+        "private" => return Err(mlua::Error::runtime(crate::lint::GONE_PRIVATE)),
         "hook" => match value {
             mlua::Value::String(name) => {
                 node.a11y.get_or_insert_default().hook = Some(name.to_str()?.as_ref().into())
             }
-            mlua::Value::Boolean(false) => node.private = true,
+            mlua::Value::Boolean(false) => {
+                return Err(mlua::Error::runtime(crate::lint::GONE_HOOK_FALSE));
+            }
             other => {
                 return Err(mlua::Error::runtime(format!(
-                    "`hook` takes a name (a hook plugins target) or false (none may), not {}",
+                    "`hook` takes a name (a point scripts target as `hook:name`), not {}",
                     other.type_name()
                 )));
             }
@@ -5644,79 +5643,7 @@ fn span_icon(lua: &Lua, given: mlua::Value, span: &mut Span) -> mlua::Result<()>
     Ok(())
 }
 
-/// Installs the read-only `ui` global.
-/// `ui.override`, `ui.contribute` and `ui.filter`: what plugins (and an
-/// app's own extensions) hand the app, made once a script names one.
-/// An error unless the script running is the application's: `what` no
-/// plugin makes.
-fn app_alone(lua: &Lua, what: &str) -> mlua::Result<()> {
-    if matches!(&*env(lua)?.grants, crate::Grants::Only(_)) {
-        return Err(mlua::Error::runtime(format!(
-            "{what}: only the app's own script makes this"
-        )));
-    }
-    Ok(())
-}
-/// `ui.decision`, or `ui.sealed` for a region (its key optional).
-fn decision_node(lua: &Lua, table: Table, sealed: bool) -> mlua::Result<mlua::AnyUserData> {
-    app_alone(lua, if sealed { "ui.sealed" } else { "ui.decision" })?;
-    let key: Option<String> = table.get("key")?;
-    if key.is_none() && !sealed {
-        return Err(mlua::Error::runtime("ui.decision needs a `key`"));
-    }
-    let label = table
-        .get::<Option<String>>("label")?
-        .unwrap_or_else(|| if sealed { "Sealed" } else { "Decision" }.to_owned());
-    let mut node = fill(
-        lua,
-        Node::new(
-            owner(lua)?,
-            Kind::Decision(Box::new(Decision {
-                key: key.unwrap_or_default().into(),
-                label,
-                content: Vec::new(),
-                sealed,
-            })),
-        ),
-        Some(&table),
-    )?;
-    node.private = true;
-    let content = std::mem::take(&mut node.children);
-    if let Kind::Decision(decision) = &mut node.kind {
-        decision.content = content;
-    }
-    node_ud(lua, node)
-}
-/// `ui.decision`, `ui.sealed` and `ui.plugin_page`, set the first time one is
-/// read: a script that never asks makes no function for them.
-pub(crate) fn install_decisions(lua: &Lua, ui: &Table) -> mlua::Result<()> {
-    ui.raw_set(
-        "decision",
-        lua.create_function(|lua, table: Table| decision_node(lua, table, false))?,
-    )?;
-    ui.raw_set(
-        "sealed",
-        lua.create_function(|lua, table: Table| decision_node(lua, table, true))?,
-    )?;
-    ui.raw_set(
-        "plugin_page",
-        lua.create_function(|lua, table: Table| {
-            app_alone(lua, "ui.plugin_page")?;
-            let plugin: Rc<str> = table
-                .get::<Option<String>>("plugin")?
-                .ok_or_else(|| mlua::Error::runtime("ui.plugin_page needs a `plugin`"))?
-                .into();
-            table.raw_set("plugin", mlua::Value::Nil)?;
-            let node = fill(
-                lua,
-                Node::new(owner(lua)?, Kind::PluginPage(plugin)),
-                Some(&table),
-            )?;
-            node_ud(lua, node)
-        })?,
-    )
-}
-pub(crate) fn install_plugins(lua: &Lua, ui: &Table) -> mlua::Result<()> {
+pub(crate) fn install_composition(lua: &Lua, ui: &Table) -> mlua::Result<()> {
     ui.set(
         "override",
         lua.create_function(|lua, table: Table| {
@@ -5737,17 +5664,13 @@ pub(crate) fn install_plugins(lua: &Lua, ui: &Table) -> mlua::Result<()> {
                 (mlua::Value::String(slot), Some(node)) => {
                     let node = expect_node(node, "a contribution")?;
                     let slot = slot.to_str()?.to_string();
-                    if let Some(needed) = contribution_needs(&env, &format!("slot:{slot}")) {
-                        return Err(mlua::Error::runtime(format!(
-                            "ui.contribute(\"{slot}\", …): {owner} needs {needed:?}"
-                        )));
-                    }
                     env.contributions.borrow_mut().push((slot, owner, node));
                     drop(env);
                     crate::reloads::per_load(lua, "ui.contribute");
                 }
                 (mlua::Value::Table(table), None) => {
-                    let hook = hook_contribution(&env, &table, owner)?;
+                    let mut hook = hook_contribution(&env, &table, owner)?;
+                    hook.site = crate::call_site(lua);
                     env.hooks.borrow_mut().push(hook);
                     drop(env);
                     crate::reloads::per_load(lua, "ui.contribute");
@@ -5766,7 +5689,8 @@ pub(crate) fn install_plugins(lua: &Lua, ui: &Table) -> mlua::Result<()> {
         "filter",
         lua.create_function(|lua, table: Table| {
             let env = env(lua)?;
-            let hook = hook_filter(&env, &table, env.owner.clone())?;
+            let mut hook = hook_filter(&env, &table, env.owner.clone())?;
+            hook.site = crate::call_site(lua);
             env.hooks.borrow_mut().push(hook);
             drop(env);
             crate::reloads::per_load(lua, "ui.filter");
@@ -6134,8 +6058,8 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
                     v => InputValue::State {
                         value: writable_state_of(&v).ok_or_else(|| match read_only_key(&v) {
                             Some(key) => mlua::Error::runtime(format!(
-                                "`value` is written as it is typed, and shared state `{key}` is \
-                                 read only to plugins: give a function with on_change instead"
+                                "`value` is written as it is typed, and `{key}` is read only: \
+                                 give a function with on_change instead"
                             )),
                             None => mlua::Error::runtime(
                                 "`value` must be a ui.state (two-way), or a function with \
@@ -6194,8 +6118,21 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
                     },
                     line_numbers: table.get::<Option<bool>>("line_numbers")?.unwrap_or(false),
                     code: {
-                        let highlight = table.raw_get::<Option<Function>>("highlight")?;
+                        let (highlight, native_highlight) =
+                            match table.raw_get::<mlua::Value>("highlight")? {
+                                mlua::Value::Function(f) => (Some(f), None),
+                                mlua::Value::UserData(u) => (
+                                    None,
+                                    Some(
+                                        u.borrow::<crate::native_highlight::HighlighterUd>()?
+                                            .0
+                                            .clone(),
+                                    ),
+                                ),
+                                _ => (None, None),
+                            };
                         let line_insets = table.raw_get::<Option<Function>>("line_insets")?;
+                        let line_marks = table.raw_get::<Option<Function>>("line_marks")?;
                         let decorations = match table.raw_get::<mlua::Value>("decorations")? {
                             mlua::Value::Nil => None,
                             mlua::Value::Function(f) => Some(Readable::Function(f)),
@@ -6242,7 +6179,9 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
                             }
                         };
                         (highlight.is_some()
+                            || native_highlight.is_some()
                             || line_insets.is_some()
+                            || line_marks.is_some()
                             || decorations.is_some()
                             || underlines.is_some()
                             || current_line.is_some()
@@ -6253,7 +6192,9 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
                         .then(|| {
                             Rc::new(CodeProps {
                                 highlight,
+                                native_highlight,
                                 line_insets,
+                                line_marks,
                                 decorations,
                                 underlines,
                                 current_line,
@@ -6355,9 +6296,16 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
         lua.create_function(
             |lua, (when, then, otherwise): (mlua::Value, mlua::Value, mlua::Value)| {
                 let when = source(lua, Ty::Bool, "show condition", when)?;
-                let then = expect_branch(lua, then, "ui.show's content")?;
+                let then = expect_branch(lua, then, "ui.show's content", BuildOf::ShowContent)?;
                 let otherwise = (!otherwise.is_nil())
-                    .then(|| expect_branch(lua, otherwise, "ui.show's alternative"))
+                    .then(|| {
+                        expect_branch(
+                            lua,
+                            otherwise,
+                            "ui.show's alternative",
+                            BuildOf::ShowAlternative,
+                        )
+                    })
                     .transpose()?;
                 node_ud(
                     lua,
@@ -6626,10 +6574,15 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
                 let mut list = Vec::new();
                 for pair in cases.pairs::<Value, mlua::Value>() {
                     let (key, node) = pair?;
-                    list.push((key, expect_branch(lua, node, "a switch case")?));
+                    list.push((
+                        key,
+                        expect_branch(lua, node, "a switch case", BuildOf::SwitchCase)?,
+                    ));
                 }
                 let default = (!default.is_nil())
-                    .then(|| expect_branch(lua, default, "a switch default"))
+                    .then(|| {
+                        expect_branch(lua, default, "a switch default", BuildOf::SwitchDefault)
+                    })
                     .transpose()?;
                 node_ud(
                     lua,
@@ -6648,6 +6601,10 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
     ui.set(
         "modal",
         lua.create_function(|lua, table: Table| {
+            let on_close = match table.get::<mlua::Value>("open")? {
+                mlua::Value::Function(_) => None,
+                _ => table.get::<Option<Function>>("on_close")?,
+            };
             let open = open_of(lua, &table)?;
             let mut node = fill(
                 lua,
@@ -6660,6 +6617,7 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
                         autofocus: table.get::<Option<bool>>("autofocus")?.unwrap_or(true),
                         layer: false,
                         dismiss: table.get("dismiss_on_backdrop")?,
+                        on_close,
                     },
                 ),
                 Some(&table),
@@ -6692,6 +6650,7 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
                             autofocus: false,
                             layer: true,
                             dismiss: None,
+                            on_close: None,
                         },
                     ),
                     Some(&table),
@@ -6836,6 +6795,7 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
                     Kind::Component {
                         build: build.clone(),
                         props: props.clone(),
+                        of: BuildOf::Component,
                     },
                 );
                 if let Some(id) = props.get::<Option<String>>("id")? {
@@ -6879,7 +6839,7 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
                 if let Some(vm) = vm.upgrade()
                     && let Err(e) = vm.call::<()>(&f, ())
                 {
-                    vm.report(e);
+                    vm.report_as(e, "the body of ui.effect", &f);
                 }
             });
             // Named for devtools' traces by where the script made it.
@@ -6977,7 +6937,11 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
             };
             // The writes inside count; the updates after them do not.
             match vm {
-                Some(vm) => vm.off_clock(|| runtime.batch(|| vm.call::<mlua::MultiValue>(&f, ()))),
+                Some(vm) => vm.off_clock(|| {
+                    runtime.batch(|| {
+                        vm.call_as::<mlua::MultiValue>("the function given to ui.batch", &f, ())
+                    })
+                }),
                 None => runtime.batch(|| f.call::<mlua::MultiValue>(())),
             }
         })?,
@@ -6989,13 +6953,9 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
     ui.set(
         "webview",
         lua.create_function(|lua, table: Table| {
-            env(lua)?.may(crate::Capability::Web, "ui.webview")?;
-            let (web, id) = match table.get::<mlua::Value>("web")? {
-                mlua::Value::Nil => (guarded_web(lua, web_options(&table)?, None)?, None),
-                mlua::Value::UserData(ud) => {
-                    let web = ud.borrow::<WebUd>()?;
-                    (web.0.clone(), web.id().map(str::to_owned))
-                }
+            let web = match table.get::<mlua::Value>("web")? {
+                mlua::Value::Nil => made_web(lua, web_options(&table)?)?,
+                mlua::Value::UserData(ud) => ud.borrow::<WebUd>()?.0.clone(),
                 other => {
                     return Err(mlua::Error::runtime(format!(
                         "`web` takes a ui.web(), not {}",
@@ -7016,7 +6976,6 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
             let handler = |key: &str| table.get::<Option<Function>>(key);
             let spec = WebSpec {
                 web,
-                id,
                 src,
                 html,
                 on_navigate: handler("on_navigate")?,
@@ -7025,6 +6984,7 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
                 on_message: handler("on_message")?,
                 on_error: handler("on_error")?,
                 on_new_window: handler("on_new_window")?,
+                on_visit: handler("on_visit")?,
                 on_download: handler("on_download")?,
             };
             // What the constructor read is not a style.
@@ -7040,12 +7000,15 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
                 "messages",
                 "new_windows",
                 "accelerated",
+                "engine",
+                "favicons",
                 "on_navigate",
                 "on_load",
                 "on_title",
                 "on_message",
                 "on_error",
                 "on_new_window",
+                "on_visit",
                 "on_download",
             ] {
                 table.raw_set(key, mlua::Value::Nil)?;
@@ -7062,16 +7025,14 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
     ui.set(
         "invoke",
         lua.create_function(|lua, (name, arg): (String, Option<Value>)| {
-            let action = {
+            let (action, who) = {
                 let env = env(lua)?;
-                env.permits(&env.exposed_actions, &name, "ui.invoke")?;
-                env.actions.borrow().get(&name).cloned()
+                (env.actions.borrow().get(&name).cloned(), env.owner.clone())
             };
-            crate::rules::guard(lua, crate::GuardKind::Action, &name)?;
             match action {
                 Some(action) => {
-                    action(arg.unwrap_or(Value::Nil));
-                    Ok(())
+                    crate::calling(Some(who), || action(arg.unwrap_or(Value::Nil)));
+                    crate::modules::failure().map_or(Ok(()), Err)
                 }
                 None => Err(mlua::Error::runtime(format!(
                     "no host action named `{name}`"
@@ -7083,14 +7044,22 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
     ui.set(
         "call_sync",
         lua.create_function(|lua, (name, arg): (String, Option<Value>)| {
-            let function = {
+            let (function, who) = {
                 let env = env(lua)?;
-                env.permits(&env.exposed_actions, &name, "ui.call_sync")?;
-                env.functions.borrow().get(&name).cloned()
+                (
+                    env.functions.borrow().get(&name).cloned(),
+                    env.owner.clone(),
+                )
             };
-            crate::rules::guard(lua, crate::GuardKind::Function, &name)?;
             match function {
-                Some(function) => Ok(function(arg.unwrap_or(Value::Nil))),
+                Some(function) => {
+                    let value = crate::calling(Some(who), || function(arg.unwrap_or(Value::Nil)));
+                    // (A module's function says so when it can't answer.)
+                    match crate::modules::failure() {
+                        None => Ok(value),
+                        Some(error) => Err(error),
+                    }
+                }
                 None => Err(mlua::Error::runtime(format!(
                     "no host function named `{name}`"
                 ))),
@@ -7136,9 +7105,12 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
             }
             // A shader that does not compile is the script's error, shown
             // with its line, not a plain fill.
-            crate::gpu::check_fill_shader(&source)
-                .map_err(|e| mlua::Error::runtime(format!("ui.shader: {e}")))?;
             let key = (source, fps.map(f32::to_bits));
+            let made = SHADERS.with_borrow(|shaders| shaders.contains_key(&key));
+            if !made {
+                crate::gpu::check_fill_shader(&key.0)
+                    .map_err(|e| mlua::Error::runtime(format!("ui.shader: {e}")))?;
+            }
             let shader = SHADERS.with(|shaders| {
                 shaders
                     .borrow_mut()
@@ -7179,9 +7151,12 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
             }
             // A shader that does not compile is the script's error, shown
             // with its line, not a layer composited as painted.
-            crate::gpu::check_layer_shader(&source)
-                .map_err(|e| mlua::Error::runtime(format!("ui.layer_shader: {e}")))?;
             let key = (source, fps.map(f32::to_bits));
+            let made = LAYER_SHADERS.with_borrow(|shaders| shaders.contains_key(&key));
+            if !made {
+                crate::gpu::check_layer_shader(&key.0)
+                    .map_err(|e| mlua::Error::runtime(format!("ui.layer_shader: {e}")))?;
+            }
             let shader = LAYER_SHADERS.with(|shaders| {
                 shaders
                     .borrow_mut()
@@ -7239,7 +7214,7 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
             crate::work::run(move || {
                 tell.send(decode_image(&encoded));
             });
-            // A plugin's picture is held in Rust, counted against its
+            // A metered script's picture is held in Rust, counted against its
             // memory as its states are, for as long as it is kept.
             let meter = env(lua)?.meter.clone();
             crate::calls::settle_with(lua, &promise, crate::errors::Kind::Io, async move {
@@ -7261,12 +7236,6 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
     ui.set(
         "slot",
         lua.create_function(|lua, (name, table): (String, Option<Table>)| {
-            {
-                let env = env(lua)?;
-                if !matches!(*env.grants, crate::Grants::All) {
-                    crate::rules::plugin_offers(lua, &env.owner, &name)?;
-                }
-            }
             let (context, from) = match &table {
                 Some(table) => {
                     let context: Option<Value> = table.get("context")?;
@@ -7322,9 +7291,6 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
         lua.create_function(|lua, (key, initial): (String, Value)| {
             let env = env(lua)?;
             let key = module_key(lua, &env, key);
-            if let Some(held) = crate::rules::held_persist(lua, &env, &key, &initial) {
-                return Ok(State::new(held));
-            }
             if let Some(meter) = &env.meter
                 && env.persist.get(&env.persist_as, &key).is_none()
             {
@@ -7346,16 +7312,10 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
         "shared",
         lua.create_function(|lua, (key, initial): (String, Value)| {
             let env = env(lua)?;
-            env.permits(&env.exposed_shared, &key, "ui.shared")?;
-            let plugin = matches!(*env.grants, crate::Grants::Only(_));
             let made = env.journal.active() && env.shared.get(&key).is_none();
-            let state = State::new(env.shared.shared(&key, initial, plugin));
+            let state = State::new(env.shared.shared(&key, initial, env.root));
             if made {
                 env.journal.made_state(&env.shared, &key);
-            }
-            if plugin && env.read_only_shared.borrow().contains(&key) {
-                let read = crate::value::ReadState(state, key.as_str().into());
-                return lua.create_userdata(read);
             }
             lua.create_userdata(state)
         })?,
@@ -7502,7 +7462,9 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
                 let vm = env.vm.clone();
                 let done = std::cell::RefCell::new(done);
                 let elapsed_cell = std::cell::Cell::new(0f64);
-                let began = crate::time::Instant::now();
+                // The interface's clock (`zgx::clock`): a window's is the
+                // wall clock; a test's or an offline render's, its own.
+                let began = zgx::clock::now();
                 let (speed_from, shown_from) = (
                     velocity.get(),
                     state
@@ -7525,7 +7487,8 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
                     // and `delay` is how long after the call it starts, as UIKit's do.
                     // (A test's clock runs ahead of it.)
                     elapsed_cell.set(
-                        (elapsed_cell.get() + dt_ms / 1000.).max(began.elapsed().as_secs_f64()),
+                        (elapsed_cell.get() + dt_ms / 1000.)
+                            .max(zgx::clock::now().duration_since(began).as_secs_f64()),
                     );
                     // Where the spring is at this time, whatever the frames: the same
                     // curve on any display, and through a late one.
@@ -7548,7 +7511,7 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
                     if settled {
                         running.set(0.);
                         if let (Some(done), Some(vm)) = (done.borrow_mut().take(), vm.upgrade())
-                            && let Err(error) = vm.call::<()>(&done, ())
+                            && let Err(error) = vm.call_as::<()>("the on_done function", &done, ())
                         {
                             vm.report(error);
                         }
@@ -7607,10 +7570,6 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
     ui.set(
         "action",
         lua.create_function(move |lua, (name, arg): (String, Value)| {
-            {
-                let env = env(lua)?;
-                env.permits(&env.exposed_actions, &name, "ui.action")?;
-            }
             action(lua, Action::Host(name.into(), arg))
         })?,
     )?;
@@ -7648,7 +7607,8 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
             impl Drop for Cleanup {
                 fn drop(&mut self) {
                     if let (Some(vm), Some(f)) = (self.0.upgrade(), self.1.take())
-                        && let Err(error) = vm.call::<()>(&f, ())
+                        && let Err(error) =
+                            vm.call_as::<()>("the function given to ui.on_cleanup", &f, ())
                     {
                         vm.report(error);
                     }
@@ -7670,16 +7630,21 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
         })?,
     )?;
     // `print` to stderr, a line at a time (stdout is buffered whole when an
-    // app's output goes to a file, so prints never showed in its log).
+    // app's output goes to a file, so prints never showed in its log), the
+    // line and its newline in one write: another thread's output (C's, as
+    // libwayland's `WAYLAND_DEBUG` trace, which takes no lock of Rust's)
+    // otherwise lands between them, inside the line.
     lua.globals().set(
         "print",
         lua.create_function(|_, args: mlua::Variadic<mlua::Value>| {
-            let line = args
+            let mut line = args
                 .iter()
                 .map(|v| v.to_string().unwrap_or_else(|_| format!("{v:?}")))
                 .collect::<Vec<_>>()
                 .join("\t");
-            eprintln!("{line}");
+            line.push('\n');
+            use std::io::Write;
+            let _ = std::io::stderr().lock().write_all(line.as_bytes());
             Ok(())
         })?,
     )?;
@@ -7746,7 +7711,9 @@ pub(crate) fn computed_state(lua: &Lua, env: &Env, f: Function) -> crate::value:
                 Ok(v) => {
                     out.set(v);
                 }
-                Err(e) => vm.report(e),
+                // The call's error or its value's (no traceback is left
+                // for that): named as the function is, in this arm alone.
+                Err(e) => vm.report_as(e, "the function of ui.computed", &f),
             }
         }
     });
@@ -8093,7 +8060,9 @@ impl ScrollbarSpec {
         let mut style = self.style.clone();
         fn now(vm: &crate::Vm, source: &mlua::Value) -> mlua::Result<mlua::Value> {
             match source {
-                mlua::Value::Function(f) => vm.call::<mlua::Value>(f, ()),
+                mlua::Value::Function(f) => {
+                    vm.call_as::<mlua::Value>("the scrollbar's style function", f, ())
+                }
                 other => match state_of(other) {
                     Some(state) => mlua::IntoLua::into_lua(state.get(), &vm.lua),
                     None => Ok(other.clone()),
@@ -8142,7 +8111,9 @@ pub(crate) fn scroll_padding_now(
     source: &mlua::Value,
 ) -> mlua::Result<zgx::scene::Insets> {
     let value = match source {
-        mlua::Value::Function(f) => vm.call::<mlua::Value>(f, ())?,
+        mlua::Value::Function(f) => {
+            vm.call_as::<mlua::Value>("the scroll_padding function", f, ())?
+        }
         other => match state_of(other) {
             Some(state) => mlua::IntoLua::into_lua(state.get(), &vm.lua)?,
             None => other.clone(),

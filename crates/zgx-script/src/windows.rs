@@ -55,6 +55,9 @@ pub struct WindowExtras {
     /// content reads (`win.active`, `win.shown`, `win.size`); none for a
     /// window whose content never asked.
     pub state: Option<WindowState>,
+    /// Its glass, frame and level (`ui.window { glass, decorations, … }`,
+    /// this platform's block's over its own).
+    pub look: crate::window_look::WindowLook,
 }
 /// A window's own `active`, `shown` and `size`, as its host keeps them.
 #[derive(Clone)]
@@ -161,9 +164,6 @@ pub(crate) struct Windows {
     /// The published windows' content, by id.
     pub content: RefCell<HashMap<String, Content>>,
     pub list: Signal<Vec<Window>>,
-    /// What says a plugin's windows are open: each window's `open`, each
-    /// group's list. The load's.
-    plugin_opens: RefCell<Vec<Signal<Value>>>,
     /// Each window's own state (`win`), by id: the same across loads, as
     /// the host bound it when the window opened.
     states: RefCell<HashMap<String, WindowState>>,
@@ -178,7 +178,6 @@ impl Windows {
             first_errors: RefCell::default(),
             content: RefCell::default(),
             list: runtime.signal(Vec::new()),
-            plugin_opens: RefCell::default(),
             states: RefCell::default(),
         }
     }
@@ -196,18 +195,8 @@ impl Windows {
             .borrow_mut()
             .retain(|id, _| list.iter().any(|w| &w.id == id));
     }
-    /// Whether a plugin has a window open, followed where read reactively.
-    pub fn plugin_window_open(&self) -> bool {
-        self.plugin_opens.borrow().iter().any(|open| {
-            open.with(|value| match value {
-                Value::List(items) => !items.is_empty(),
-                other => other.truthy(),
-            })
-        })
-    }
     /// A load begins: what it declares replaces what is published.
     pub fn begin(&self) {
-        self.plugin_opens.borrow_mut().clear();
         self.pending.borrow_mut().clear();
         self.pending_groups.borrow_mut().clear();
     }
@@ -301,7 +290,11 @@ impl Windows {
                         if let Some(on_close) = &group.on_close {
                             let item = b.item.clone();
                             runtime.untracked(|| {
-                                if let Err(error) = vm.call::<()>(on_close, item) {
+                                if let Err(error) = vm.call_as::<()>(
+                                    "the window's on_close handler",
+                                    on_close,
+                                    item,
+                                ) {
                                     vm.report(error);
                                 }
                             });
@@ -352,19 +345,58 @@ fn extras_moved(old: &HashMap<String, Content>, new: &HashMap<String, Content>) 
 /// An item's window id: `key(item)`, else its `id` field.
 fn key_of(vm: &crate::Vm, group: &Group, n: usize, item: &Value) -> Option<String> {
     let key = match &group.key {
-        Some(key) => match vm.call::<mlua::Value>(key, item.clone()) {
-            Ok(mlua::Value::String(s)) => s.to_string_lossy(),
-            Ok(mlua::Value::Integer(i)) => i.to_string(),
-            Ok(mlua::Value::Number(f)) => f.to_string(),
-            Ok(_) => return None,
-            Err(error) => {
-                vm.report(error);
-                return None;
+        Some(key) => {
+            match vm.call_as::<mlua::Value>("the key function of ui.windows", key, item.clone()) {
+                Ok(mlua::Value::String(s)) => s.to_string_lossy(),
+                Ok(mlua::Value::Integer(i)) => i.to_string(),
+                Ok(mlua::Value::Number(f)) => f.to_string(),
+                Ok(_) => return None,
+                Err(error) => {
+                    vm.report(error);
+                    return None;
+                }
             }
-        },
+        }
         None => item.field("id").map(Value::to_string)?,
     };
     Some(format!("windows{n}:{key}"))
+}
+
+/// `ui.window`'s keys a platform's block may hold, besides the look's
+/// (`window_look::LOOK_KEYS`).
+const WINDOW_KEYS: [&str; 11] = [
+    "title",
+    "width",
+    "height",
+    "frame_autosave",
+    "tabbing",
+    "under_pointer",
+    "visible",
+    "min_width",
+    "min_height",
+    "max_width",
+    "max_height",
+];
+
+/// Every key `ui.window { … }` takes (`WindowOptions`): its own, the look's,
+/// the platforms' blocks, `id` and `open`.
+pub(crate) fn window_options() -> Vec<&'static str> {
+    let mut keys = vec!["id", "open"];
+    keys.extend(WINDOW_KEYS);
+    keys.extend(crate::window_look::LOOK_KEYS.iter().map(|key| key.name));
+    keys.extend(crate::window_look::PLATFORMS);
+    keys
+}
+
+/// Window key `key`: the platform's block's (`block`), if it has it, else
+/// the window's own.
+fn field<T: mlua::FromLua>(table: &Table, block: Option<&Table>, key: &str) -> mlua::Result<T> {
+    if let Some(block) = block
+        && block.contains_key(key)?
+    {
+        return block.get(key);
+    }
+    table.get(key)
 }
 
 /// `build(item)`'s window, as `ui.window`'s options give one.
@@ -378,8 +410,16 @@ fn build(
     // `win` only for a build that takes it: the window's own, across loads.
     let state = (group.build.info().num_params >= 2).then(|| windows.state(id));
     let table: Table = match &state {
-        Some(state) => vm.call(&group.build, (item.clone(), state.table(&vm.lua)?))?,
-        None => vm.call(&group.build, item.clone())?,
+        Some(state) => vm.call_as(
+            "the build function of ui.windows",
+            &group.build,
+            (item.clone(), state.table(&vm.lua)?),
+        )?,
+        None => vm.call_as(
+            "the build function of ui.windows",
+            &group.build,
+            item.clone(),
+        )?,
     };
     let open = vm.runtime.signal(Value::Bool(true));
     let (window, mut content) = window_of(&table, id.to_owned(), open, false, None, &vm.runtime)?;
@@ -410,14 +450,61 @@ fn window_of(
         (content, _) => content,
     };
     let node = expect_node(content, &what("content ([1])"))?;
-    let number = |key: &str, default: f64| -> mlua::Result<f64> {
-        Ok(table.get::<Option<f64>>(key)?.unwrap_or(default))
+    // Its keys may differ by platform: each block holds window keys, and
+    // this platform's replace the window's own, per key (a table whole).
+    let mut blocks = Vec::new();
+    for name in crate::window_look::PLATFORMS {
+        match table.get::<mlua::Value>(name)? {
+            mlua::Value::Nil => {}
+            mlua::Value::Table(block) => blocks.push((name, block)),
+            _ => {
+                return Err(mlua::Error::runtime(format!(
+                    "{} is not a table of window keys",
+                    what(name)
+                )));
+            }
+        }
+    }
+    let block = blocks
+        .iter()
+        .find(|(name, _)| *name == crate::window_look::this_platform())
+        .map(|(_, block)| block.clone());
+    let look_in = |block: Option<&Table>| -> mlua::Result<crate::window_look::WindowLook> {
+        crate::window_look::WindowLook::parse(|key| {
+            let value: mlua::Value = field(table, block, key).ok()?;
+            (!value.is_nil()).then(|| crate::window_look::Given::from(&value))
+        })
+        .map_err(|e| mlua::Error::runtime(format!("ui.window `{id}`: {e}")))
     };
-    let under_pointer = match table.get::<Option<Table>>("under_pointer")? {
+    let look = look_in(block.as_ref())?;
+    let window_keys: Vec<&str> = WINDOW_KEYS
+        .iter()
+        .copied()
+        .chain(crate::window_look::LOOK_KEYS.iter().map(|key| key.name))
+        .collect();
+    for (name, other) in &blocks {
+        let keys: Vec<String> = other
+            .pairs::<mlua::Value, mlua::Value>()
+            .filter_map(Result::ok)
+            .map(|(key, _)| match key {
+                mlua::Value::String(key) => key.to_string_lossy(),
+                other => format!("{other:?}"),
+            })
+            .collect();
+        crate::window_look::check_block(name, keys.iter().map(String::as_str), &window_keys)
+            .map_err(|e| mlua::Error::runtime(format!("ui.window `{id}`: {e}")))?;
+        // (What it says wrong, told on every platform.)
+        look_in(Some(other))?;
+    }
+    let block = block.as_ref();
+    let number = |key: &str, default: f64| -> mlua::Result<f64> {
+        Ok(field::<Option<f64>>(table, block, key)?.unwrap_or(default))
+    };
+    let under_pointer = match field::<Option<Table>>(table, block, "under_pointer")? {
         Some(at) => Some((at.get::<f64>(1)?, at.get::<f64>(2)?)),
         None => None,
     };
-    let visible = match table.get::<mlua::Value>("visible")? {
+    let visible = match field::<mlua::Value>(table, block, "visible")? {
         mlua::Value::Nil => None,
         mlua::Value::Boolean(visible) => Some(signals.signal(Value::Bool(visible))),
         state => Some(crate::node::state_of(&state).ok_or_else(|| {
@@ -429,7 +516,10 @@ fn window_of(
     };
     // Each a width and a height, given together.
     let size = |w: &str, h: &str| -> mlua::Result<Option<(f64, f64)>> {
-        match (table.get::<Option<f64>>(w)?, table.get::<Option<f64>>(h)?) {
+        match (
+            field::<Option<f64>>(table, block, w)?,
+            field::<Option<f64>>(table, block, h)?,
+        ) {
             (Some(w), Some(h)) if w.is_finite() && h.is_finite() && w > 0. && h > 0. => {
                 Ok(Some((w, h)))
             }
@@ -445,14 +535,12 @@ fn window_of(
         size("max_width", "max_height")?,
     );
     let window = Window {
-        title: table
-            .get::<Option<String>>("title")?
-            .unwrap_or_else(|| id.clone()),
+        title: field::<Option<String>>(table, block, "title")?.unwrap_or_else(|| id.clone()),
         width: number("width", 480.)?,
         height: number("height", 360.)?,
         open,
-        frame_autosave: table.get::<Option<String>>("frame_autosave")?,
-        tabbing: match table.get::<Option<String>>("tabbing")? {
+        frame_autosave: field::<Option<String>>(table, block, "frame_autosave")?,
+        tabbing: match field::<Option<String>>(table, block, "tabbing")? {
             Some(tabbing) if !["automatic", "preferred", "disallowed"].contains(&&*tabbing) => {
                 return Err(mlua::Error::runtime(format!(
                     "{}: \"automatic\", \"preferred\" or \"disallowed\", not \"{tabbing}\"",
@@ -467,38 +555,15 @@ fn window_of(
         under_pointer,
         visible,
         state,
+        look,
     };
-    let known: &[&str] = if declared {
-        &[
-            "id",
-            "title",
-            "width",
-            "height",
-            "open",
-            "frame_autosave",
-            "tabbing",
-            "under_pointer",
-            "visible",
-            "min_width",
-            "min_height",
-            "max_width",
-            "max_height",
-        ]
-    } else {
-        &[
-            "title",
-            "width",
-            "height",
-            "frame_autosave",
-            "tabbing",
-            "under_pointer",
-            "visible",
-            "min_width",
-            "min_height",
-            "max_width",
-            "max_height",
-        ]
-    };
+    // Its keys: the window's (a platform's block may hold them), the
+    // blocks, and `ui.window`'s own `id` and `open`.
+    let mut known = window_keys;
+    known.extend(crate::window_look::PLATFORMS);
+    if declared {
+        known.extend(["id", "open"]);
+    }
     for key in table.pairs::<mlua::Value, mlua::Value>() {
         let (key, _) = key?;
         if let mlua::Value::String(key) = key {
@@ -568,6 +633,10 @@ pub(crate) const SIZE: &str = "zgx.window.size";
 /// (`ScriptHost::window_visible`): `ui.window.visible`, which a script reads
 /// and sets, to show a window that zgx.json opened hidden.
 pub(crate) const VISIBLE: &str = "zgx.window.visible";
+/// The shared key a script asks the app's window to hold its frame through
+/// (`ui.window.hold_frames`, `ui.window.release_frames`): `{ serial, ms }`,
+/// 0 ms letting it go (`ScriptHost::window_hold`).
+pub(crate) const HOLD: &str = "zgx.window.hold";
 
 /// A window's size as `ui.window.size` holds it.
 pub(crate) fn size(width: f32, height: f32) -> Value {
@@ -605,22 +674,48 @@ pub(crate) fn install(
         })?,
     )?;
     let window = lua.create_table()?;
-    // The app's own window's title bar: the app's, not a plugin's to read
-    // or to move.
-    let plugin =
-        crate::node::env(lua).is_ok_and(|env| matches!(*env.grants, crate::Grants::Only(_)));
-    if !plugin {
+    // The window's title bar.
+    {
         window.set(
             "titlebar_area",
             State::new(shared.state(TITLEBAR_AREA, Value::Nil)),
         )?;
         window.set("controls", State::new(shared.state(CONTROLS, Value::Nil)))?;
+        // `ui.window.hold_frames(ms)` and `ui.window.release_frames()`: the
+        // window keeps showing its frame while what it changes to comes
+        // (`ScriptHost::window_hold`, `Ui::hold_frames`). Each call is a
+        // new value, so asking twice holds twice.
+        let hold = shared.state(HOLD, Value::Nil);
+        let ask = move |ms: f64| {
+            let serial = hold.with_untracked(|was| match was {
+                Value::List(was) => match was.first() {
+                    Some(Value::Num(serial)) => serial + 1.,
+                    _ => 1.,
+                },
+                _ => 1.,
+            });
+            let ms = if ms.is_finite() { ms.max(0.) } else { 0. };
+            hold.set(Value::List([Value::Num(serial), Value::Num(ms)].into()));
+        };
+        let held = ask.clone();
+        window.set(
+            "hold_frames",
+            lua.create_function(move |_, ms: f64| {
+                held(ms);
+                Ok(())
+            })?,
+        )?;
+        window.set(
+            "release_frames",
+            lua.create_function(move |_, ()| {
+                ask(0.);
+                Ok(())
+            })?,
+        )?;
     }
     let meta = lua.create_table()?;
     // `zoom` and `zoomable` made as a script first reads them: a script that
-    // never does makes neither. A plugin reads the size of the window it
-    // draws in (a picture fitted to it), and nothing else here: the rest
-    // is the app's.
+    // never does makes neither.
     let shared = shared.clone();
     meta.set(
         "__index",
@@ -628,7 +723,6 @@ pub(crate) fn install(
             let name = key.as_string().map(|key| key.to_string_lossy());
             let state = match name.as_deref() {
                 Some("size") => None,
-                _ if plugin => return Ok(mlua::Value::Nil),
                 Some("zoom") => Some(shared.state(ZOOM, Value::Num(1.))),
                 Some("zoomable") => Some(shared.state(ZOOMABLE, Value::Bool(true))),
                 Some("visible") => Some(shared.state(VISIBLE, Value::Bool(true))),
@@ -664,18 +758,13 @@ pub(crate) fn install(
     meta.set(
         "__call",
         lua.create_function(move |lua, (_, table): (Table, Table)| {
-            crate::node::env(lua)?.may(crate::Capability::Windows, "ui.window")?;
             crate::reloads::per_load(lua, "ui.window");
             let id: String = table
                 .get::<Option<String>>("id")?
                 .ok_or_else(|| mlua::Error::runtime("ui.window needs an `id`"))?;
-            crate::rules::guard(lua, crate::GuardKind::Window, &id)?;
             let what = |field: &str| format!("ui.window `{id}`'s `{field}`");
             let open = expect_state(&table.get::<mlua::Value>("open")?, &what("open"))?;
             let runtime = crate::node::env(lua)?.runtime.clone();
-            if matches!(&*crate::node::env(lua)?.grants, crate::Grants::Only(_)) {
-                windows.plugin_opens.borrow_mut().push(open.clone());
-            }
             let (window, node) =
                 window_of(&table, id, open, true, Some((lua, &windows)), &runtime)?;
             let mut pending = windows.pending.borrow_mut();
@@ -698,7 +787,6 @@ pub(crate) fn install(
         lua.create_function(
             move |lua, (list, build, options): (mlua::Value, Function, Option<Table>)| {
                 let env = crate::node::env(lua)?;
-                env.may(crate::Capability::Windows, "ui.windows")?;
                 let list = crate::node::state_of(&list).ok_or_else(|| {
                     mlua::Error::runtime("ui.windows' list must be a ui.state of items")
                 })?;
@@ -706,9 +794,6 @@ pub(crate) fn install(
                     Some(options) => (options.get("key")?, options.get("on_close")?),
                     None => (None, None),
                 };
-                if matches!(&*env.grants, crate::Grants::Only(_)) {
-                    groups.plugin_opens.borrow_mut().push(list.clone());
-                }
                 groups.pending_groups.borrow_mut().push(Group {
                     list,
                     build,

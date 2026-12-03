@@ -29,7 +29,7 @@ context_menu_open: State<boolean>? -- internal, subject to change
 | Option | Type | Default | |
 | --- | --- | --- | --- |
 | `open` | `State<boolean>`, or `() -> boolean` | required (not `menu_item`) | true while shown; written back as it closes. A function controls it: it shows while the function says so, and its closing (Escape, the backdrop, a choice) goes to `on_close` (a modal route, [routing](state.md#routing)) |
-| `on_close` | `() -> ()` | none | a controlled overlay's closing |
+| `on_close` | `() -> ()` | none | a controlled overlay's closing; on a `modal` whose `open` is a state, it runs as the person closes it (Escape, a press on the backdrop), after the state has been written, and not when the app sets the state itself |
 | `build` (`modal`, `popover`, `menu`) | `() -> Node` | none | its content, built each time it opens and kept while it closes: a form starts from what it edits, its components' state new (as React's conditionally rendered dialog). Children given as well come before it, built once |
 | `anchor` (`popover`, `menu`) | `Node` | required | the trigger, laid out where the popover is |
 | `autofocus` (`modal`, `popover`, `menu`) | `boolean` | `true` | focus its first control as it opens; `false` keeps the panel itself focused (keys still reach it) |
@@ -198,43 +198,6 @@ return ui.popover {
 ## layer
 
 `ui.layer { open?, placement?, … }` is a non-modal layer over the window, for toasts and other heads-up content: it takes no focus and has no backdrop, the pointer passes through it except over what it holds, and what it holds stays clickable while a dialog holds focus. It is raised over everything (dialogs included) each time it opens, so toasts shown while a dialog is open draw over the dialog's backdrop. `open` is a state (open when not given); `placement` sits it in the window as a modal's does (`{ x = "end", y = "end", inset = { 0, 24, 16, 0 } }` for a bottom-right stack).
-
-## decision
-
-`ui.decision { key, label?, … }` holds controls no plugin may reach or cover: tool approval, sign-in, keeping or reverting a template. Only the app's own script makes one (from a plugin it is an error).
-
-```lua
-local answer = ui.state("answer", "")
-return ui.decision { key = "approve",
-    ui.row { gap = 8,
-        ui.button { "Allow", on_click = function() answer:set("allow") end },
-        ui.button { "Deny", on_click = function() answer:set("deny") end },
-    },
-}
-```
-
-What it holds is drawn and hit over everything in the window, a plugin's `ui.modal` and `ui.layer` included, and stays live under them. It stays out of plugins' reach however it builds: no contribution, replacement, filter or slot gets in, rows and components included.
-
-The element itself stays in flow and holds the room its content takes, across and down; give it `w`, `h`, `w_full` or `h_full` and its content takes that size instead. The content scrolls with it and is cut to what shows of it. Its own props style only that box in flow: put what paints (a background) on what it holds. Effects on its ancestors (a fade, a filter) don't reach its content.
-
-While a keyboard modal of a plugin's is up, the pointer reaches a decision but Tab stays in the modal.
-
-See [plugins](../plugins.md) for what a plugin is refused and what a host checks (`ScriptHost::decision_shown`).
-
-## sealed
-
-`ui.sealed { key?, label?, … }` is a region no plugin reaches or draws over, as a [decision](#decision) is, for what is bigger than a few controls: a Settings page. Give it its size (`w_full`, `h_full`). Only the app's own script makes one.
-
-`ui.plugin_page { plugin = name, … }` inside it is that plugin's own page: what that plugin alone gave `ui.contribute("plugin_page", …)`. Everything it draws and opens (a modal, a layer, a popover) is cut to this box, and its popups stay in the window. Outside a `ui.sealed` region it shows nothing, and reports an error.
-
-```lua
-return ui.sealed { w_full = true, h_full = true,
-    ui.column { w_full = true, h_full = true,
-        ui.text { "Settings" },
-        ui.plugin_page { plugin = "spell-check", w_full = true, h = 200 },
-    },
-}
-```
 
 ## toast
 

@@ -1,6 +1,6 @@
 mod common;
 use common::Harness;
-use zgx_script::Value;
+use zgx_script::{Limits, ScriptHost, Value};
 
 fn metric(h: &Harness) -> Value {
     h.host
@@ -91,8 +91,7 @@ fn a_loop_of_widths_is_stopped_by_the_script_budget() {
     // Each new width lays out every line: on the clock, a loop of them ends
     // as any runaway loop does. Off it, the loop's own instructions are all
     // that count, and its 2,000 layouts (seconds) finish unchecked.
-    let h = Harness::inline(
-        r#"
+    let code = r#"
         local ref = ui.ref()
         local go = ui.state("go", false)
         local text = string.rep("a line of words that wraps at some width\n", 2000)
@@ -104,8 +103,11 @@ fn a_loop_of_widths_is_stopped_by_the_script_budget() {
             end
         end)
         return ui.textarea { ref = ref, value = text, w = 300, h = 100 }
-    "#,
-    );
+    "#;
+    // The budget an app runs with (`zgx run`'s).
+    let h = Harness::new(|runtime| {
+        ScriptHost::inline(runtime, "app", code).limits(Limits::app_budgets())
+    });
     h.frames(3);
     h.host.set_state("go", Value::Bool(true)).unwrap();
     h.frames(1);
@@ -225,4 +227,110 @@ fn line_insets_give_lines_room_by_their_text_and_state() {
     // Five lines of 20 (the sixth hidden), and 10 above "b" and the
     // closing fence.
     assert_eq!(height(&h), 120.);
+}
+
+/// `line_marks` draws shapes beside lines, given each line's text and the
+/// state `highlight` was given for it: a fenced block's lines, inside it by
+/// their state, each take a numbered label.
+#[test]
+fn line_marks_draw_beside_lines_by_their_text_and_state() {
+    let mut h = Harness::inline(
+        r##"
+        return ui.textarea { value = ui.state("text", "a\n```\nb\nc\n```\nd"),
+            w = 300, h = 200, text_size = 10, line_height = 20,
+            highlight = function(line, state)
+                if line == "```" then
+                    return {}, if state == "code" then 0 else "code"
+                end
+                return {}, state
+            end,
+            line_marks = function(line, state)
+                if state == "code" and line ~= "```" then
+                    return { { x = 0, w = "fill", h = "fill", fill = "#eeeeee",
+                        label = "#" .. line, label_color = "#112233", label_size = 10,
+                        mono = true } }
+                end
+                return nil
+            end }
+    "##,
+    );
+    h.frames(4);
+    assert_eq!(h.error(), None);
+    let texts = h.texts();
+    assert!(texts.iter().any(|t| t == "#b"), "b's label: {texts:?}");
+    assert!(texts.iter().any(|t| t == "#c"), "c's label: {texts:?}");
+    assert!(
+        !texts.iter().any(|t| t == "#a" || t == "#d"),
+        "outside: {texts:?}"
+    );
+}
+
+/// A fenced code block's lines, put in one scroll group and never wrapped
+/// by `line_insets` (by their state), scroll sideways together under a
+/// wheel's sideways motion; its wash, `pinned`, stays where it is, and the
+/// prose around it wraps and stays.
+#[test]
+fn a_code_blocks_lines_scroll_sideways_in_a_group() {
+    let wide = "x".repeat(120);
+    let mut h = Harness::inline(&format!(
+        r##"
+        return ui.textarea {{ id = "note", value = ui.state("text", "a\n```\n{wide}\nb\n```\n{prose}"),
+            w = 300, h = 200, p = 0, text_size = 10, line_height = 20, wrap = true,
+            group_scrollbar = true,
+            highlight = function(line, state)
+                if line == "```" then
+                    return {{}}, if state == "code" then 0 else "code"
+                end
+                return {{}}, state
+            end,
+            line_insets = function(line, state)
+                if state == "code" and line ~= "```" then
+                    return {{ left = 20, group = 7, nowrap = true }}
+                end
+                return nil
+            end,
+            line_marks = function(line, state)
+                if state == "code" and line ~= "```" then
+                    return {{ {{ x = 0, w = "fill", h = "fill", fill = "#eeeeee", pinned = true }},
+                        {{ x = 20, w = 4, h = 4, fill = "#ff0000" }} }}
+                end
+                return nil
+            end }}
+    "##,
+        prose = "word ".repeat(40),
+    ));
+    h.frames(4);
+    assert_eq!(h.error(), None);
+    let node = h.find("note").expect("the note");
+    let editor = h.ui.editor(node).expect("an editor");
+    let (view, content) = editor.group_extent(7).expect("its block's group");
+    assert_eq!(view, 280.);
+    assert!(content > view, "the wide line reaches past it: {content}");
+    let start = 6;
+    assert_eq!(
+        editor.range_boxes(start..start + 120).len(),
+        1,
+        "the wide line is one row"
+    );
+    // "a\n```\n", the wide line, "\nb\n```\n", then the prose.
+    let prose = start + 120 + 7;
+    let rows = editor.range_boxes(prose..prose + 200).len();
+    assert!(rows >= 2, "the prose wraps");
+    let before = editor.range_boxes(start + 40..start + 41)[0];
+    let at = h.ui.scene.borrow().transformed_bounds(node);
+    h.ui.dispatch(zgx::input::InputEvent::Scroll {
+        x: at.x + 100.,
+        y: at.y + before.y + 5.,
+        delta_x: 30.,
+        delta_y: 0.,
+    });
+    h.frames(2);
+    assert_eq!(editor.group_scroll(7), 30.);
+    let after = editor.range_boxes(start + 40..start + 41)[0];
+    assert!(
+        (before.x - after.x - 30.).abs() < 0.01,
+        "{before:?} {after:?}"
+    );
+    assert_eq!(editor.scroll_offset(), (0., 0.), "the note didn't move");
+    assert_eq!(h.error(), None);
 }

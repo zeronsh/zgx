@@ -52,6 +52,15 @@ webview2 = ["dep:webview2-com", "zgx-gpu/composition", "windows/Win32_Graphics_D
 # (libwebkit2gtk-4.1-0) is opened at run time: building needs none of it,
 # and where it is missing pages are placeholders.
 webkitgtk = []
+# Web views whose options ask for Ladybird (`WebEngine::Ladybird`): pages run
+# in zgx-ladybird-host, a process of zgx's that links Ladybird's LibWebView,
+# and are drawn as images in the window's own paint
+# (src/native_host/ladybird). Linux and macOS. The host is found at run time,
+# in `ZGX_LADYBIRD_DIR` or a `zgx-ladybird` folder beside the executable:
+# building needs none of it, and where it is missing Ladybird pages are
+# placeholders. crates/zgx-ladybird-sys builds the host, with Ladybird from a
+# pinned release (an hour or more the first time, then cached).
+ladybird = ["dep:libc"]
 # mimalloc as the program's allocator, in place of the system's: 1-10%
 # fewer cycles in zgx's headless scenes (text 7%, layout 6%, animation
 # 9%), for up to 3 MB more resident memory. A program has one allocator:
@@ -65,16 +74,16 @@ mimalloc = ["dep:mimalloc"]
 audio = ["dep:zgx-audio", "zgx-audio/device"]
 
 [dependencies]
-zgx = { path = "../zgx", version = "0.1.10", default-features = false }
-zgx-terminal = { path = "../zgx-terminal", version = "0.1.10", optional = true }
-zgx-audio = { path = "../zgx-audio", version = "0.1.10", optional = true }
+zgx = { path = "../zgx", version = "0.2.0", default-features = false }
+zgx-terminal = { path = "../zgx-terminal", version = "0.2.0", optional = true }
+zgx-audio = { path = "../zgx-audio", version = "0.2.0", optional = true }
 mimalloc = { version = "0.1", default-features = false, optional = true }
-zgx-gpu = { path = "../zgx-gpu", version = "0.1.10", default-features = false }
+zgx-gpu = { path = "../zgx-gpu", version = "0.2.0", default-features = false }
 winit = "0.30.13"
 softbuffer = "0.4.8"
 fontdue = "0.9.3"
 cosmic-text = { package = "zgx-cosmic-text", version = "0.19.14", path = "../../vendor/cosmic-text" }
-arboard = { package = "zgx-arboard", version = "3.6.2", path = "../../vendor/arboard", default-features = false, features = ["image-data"] }
+arboard = { package = "zgx-arboard", version = "3.6.3", path = "../../vendor/arboard", default-features = false, features = ["image-data"] }
 accesskit = "0.24.1"
 # The adapters' (through accesskit_winit), named for its `links` metadata:
 # with the repository's (vendor/accesskit_consumer) a field's error message
@@ -119,7 +128,7 @@ webview2-com = { version = "0.39", optional = true }
 # A drag handed to Windows (src/native_drag.rs) is a COM drop source.
 windows-core = "0.62"
 # Popup windows draw into DirectComposition visuals (src/popup_window/win32.rs).
-zgx-gpu = { path = "../zgx-gpu", version = "0.1.10", default-features = false, features = ["composition"] }
+zgx-gpu = { path = "../zgx-gpu", version = "0.2.0", default-features = false, features = ["composition"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 muda = { version = "=0.18.0", default-features = false }
@@ -128,7 +137,7 @@ objc2-app-kit = { version = "=0.3.2", default-features = false, features = ["std
 objc2-foundation = { version = "=0.3.2", default-features = false, features = ["std", "NSArray", "NSObject", "NSString", "NSURL", "NSAppleEventManager", "NSAppleEventDescriptor", "objc2-core-services", "NSDictionary", "NSError", "NSURLRequest", "NSUUID", "NSKeyValueObserving", "NSValue", "NSData", "NSJSONSerialization", "NSGeometry", "objc2-core-foundation", "NSAttributedString", "NSRange", "NSURLResponse", "NSNotification", "NSOperation", "block2", "NSOrthography", "NSTextCheckingResult", "NSLocale", "NSBundle", "NSProgress"] }
 # System notifications (src/notify.rs).
 objc2-user-notifications = { version = "=0.3.2", default-features = false, features = ["std", "block2", "UNUserNotificationCenter", "UNNotificationContent", "UNNotificationRequest", "UNNotificationTrigger", "UNNotification", "UNNotificationResponse"] }
-zgx-ghostty-sys = { path = "../zgx-ghostty-sys", version = "0.1.10", optional = true }
+zgx-ghostty-sys = { path = "../zgx-ghostty-sys", version = "0.2.0", optional = true }
 libc = { version = "0.2", optional = true }
 # Native views over zgx (src/native_host): web pages, clipping masks, backdrops.
 objc2-web-kit = { version = "=0.3.2", default-features = false, features = ["std", "block2", "objc2-app-kit", "objc2-core-foundation", "WKWebView", "WKWebViewConfiguration", "WKBackForwardList", "WKBackForwardListItem", "WKNavigationDelegate", "WKNavigation", "WKNavigationAction", "WKNavigationResponse", "WKWebsiteDataStore", "WKWebsiteDataRecord", "WKUserContentController", "WKUserScript", "WKScriptMessageHandler", "WKScriptMessage", "WKUIDelegate", "WKWindowFeatures", "WKFrameInfo", "WKSecurityOrigin", "WKPreferences", "WKURLSchemeHandler", "WKURLSchemeTask", "WKOpenPanelParameters", "WKFindConfiguration", "WKFindResult", "WKDownload", "WKDownloadDelegate"] }
@@ -161,11 +170,16 @@ required-features = ["terminal"]
 
 [build-dependencies]
 # `terminal-bundle`: compiles the terminal example's scripts (build.rs).
-zgx-script = { path = "../zgx-script", version = "0.1.10", optional = true }
+zgx-script = { path = "../zgx-script", version = "0.2.0", optional = true }
 
 # On the main thread, where AppKit's menus are made (`fn main`).
 [[test]]
 name = "menu_services"
+harness = false
+
+# Quits processes of its own, each an app on the main thread.
+[[test]]
+name = "quit"
 harness = false
 
 # `ZGX_OFFSCREEN`, read once: a process of its own.

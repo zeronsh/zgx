@@ -497,7 +497,7 @@ fn unit(v: Vec3) -> [f32; 3] {
 ///   `flat = true`, draws each triangle flat on vertices of its own.
 ///
 /// What it holds lives outside the VM, so it's asked of what the script may
-/// hold (`Limits::memory`) and, for a plugin, counted with its VM's and its
+/// hold (`Limits::memory`) and, for a script, counted with its VM's and its
 /// states' (`meter`) for as long as anything holds the geometry.
 fn own_geometry(lua: &Lua, spec: &Table) -> mlua::Result<Geometry> {
     let Some(positions) = flat_numbers(spec, "positions")? else {
@@ -563,8 +563,8 @@ fn own_geometry(lua: &Lua, spec: &Table) -> mlua::Result<Geometry> {
         Some(meter) => meter.room(bytes).map_err(|_| {
             let mb = |bytes: usize| bytes as f64 / f64::from(1 << 20);
             wrong(format_args!(
-                "ui.mesh geometry needs {:.1} MB: a plugin's memory is {:.0} MB at most \
-                 (`Limits::plugin_memory`), with {:.1} MB of it held",
+                "ui.mesh geometry needs {:.1} MB: the script's memory is {:.0} MB at most \
+                 (`Limits::memory`), with {:.1} MB of it held",
                 mb(bytes),
                 mb(meter.limit()),
                 mb(meter.used()),
@@ -747,7 +747,6 @@ fn group(lua: &Lua, table: Table) -> mlua::Result<mlua::AnyUserData> {
 
 /// `ui.model { src, fit, position, rotation, scale, on_click, on_hover }`.
 fn model(lua: &Lua, table: Table) -> mlua::Result<mlua::AnyUserData> {
-    crate::node::env(lua)?.may(crate::Capability::Scene3d, "ui.model")?;
     if !cfg!(feature = "gltf") {
         return Err(wrong(format_args!(
             "ui.model needs zgx-script's `gltf` feature (zgx-run has it)"
@@ -809,7 +808,6 @@ fn model(lua: &Lua, table: Table) -> mlua::Result<mlua::AnyUserData> {
 
 /// `ui.scene3d { camera, orbit, background, label, …objects, …box props }`.
 fn scene3d(lua: &Lua, table: Table) -> mlua::Result<mlua::AnyUserData> {
-    crate::node::env(lua)?.may(crate::Capability::Scene3d, "ui.scene3d")?;
     let camera: Option<Table> = table.get("camera")?;
     let (fov, position, target) = match &camera {
         Some(camera) => (
@@ -980,7 +978,7 @@ impl Live {
             Self::Fn(f) => vm
                 .call::<Value>(f, ())
                 .map(|v| crate::lower::number(&v))
-                .map_err(|e| vm.report(e))
+                .map_err(|e| vm.report_as(e, "a 3D property's function", f))
                 .unwrap_or(0.),
             Self::Driven(s, None) => s.get(),
             Self::Driven(s, Some((from, to))) => from + (to - from) * s.get(),
@@ -1014,7 +1012,7 @@ impl LiveVec {
                     crate::node::Readable::State(s) => s.get(),
                     crate::node::Readable::Function(f) => vm
                         .call::<Value>(f, ())
-                        .map_err(|e| vm.report(e))
+                        .map_err(|e| vm.report_as(e, "a 3D property's function", f))
                         .unwrap_or_default(),
                 };
                 let at = |i: usize| value.list().get(i).map(crate::lower::number).unwrap_or(0.);
@@ -1045,7 +1043,7 @@ impl LiveColor {
             Self::State(s) => value_color(&s.get(), theme),
             Self::Fn(f) => vm
                 .call::<Value>(f, ())
-                .map_err(|e| vm.report(e))
+                .map_err(|e| vm.report_as(e, "a 3D property's function", f))
                 .ok()
                 .and_then(|v| value_color(&v, theme)),
         };
@@ -1359,7 +1357,9 @@ pub(crate) fn lower(
             // Where it is now, as the camera's effect last set it (a target
             // the script moves included).
             controls.orbit = orbit.with_untracked(|o| *o);
-            let answer = controls.handle(&event.event, modifiers, crate::time::Instant::now());
+            // On the interface's clock: a flick's speed and whether it was
+            // held still before letting go, as its coast runs on frames.
+            let answer = controls.handle(&event.event, modifiers, zgx::clock::now());
             if answer.moved {
                 orbit.set(controls.orbit);
             }
@@ -1491,7 +1491,7 @@ fn hearing(
 /// Call a script's handler `f` with `arg`, in one batch, its error reported.
 fn call(vm: &Rc<Vm>, f: &Function, arg: mlua::Value) {
     vm.runtime.clone().batch(|| {
-        if let Err(error) = vm.call::<()>(f, arg) {
+        if let Err(error) = vm.call_as::<()>("a 3D event handler", f, arg) {
             vm.report(error);
         }
     });

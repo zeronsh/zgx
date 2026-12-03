@@ -3,8 +3,15 @@
 //! `zgx new <name> [--template T] [--i18n]` writes a Luau app that runs at
 //! once, with its tests and a CI workflow (`zgx_script::scaffold`).
 //!
-//! `zgx run [--inspect] <app> [args…]` runs the app by zgx-run (beside this
-//! binary, or on PATH), as `zgx audit` audits it.
+//! `zgx run [--inspect] [--release] [--window <name>] <app> [args…]` runs the app by zgx-run
+//! (beside this binary, or on PATH), as `zgx audit` audits it: first
+//! building each native module zgx.json names whose sources changed
+//! (`zgx_script::module_build`), and building one again and restarting the
+//! app as its sources change.
+//!
+//! `zgx build [--out <dir>] [--target <triple>]… [--version <v>] <app>`
+//! writes the app as a bundle (`zgx_script::app_bundle`), which `zgx-run
+//! <bundle>` runs.
 //!
 //! `zgx check [--nonstrict] <file-or-dir>...` type checks Luau scripts
 //! with luau-lsp and the bundled `ui`/`anime` definitions, printing
@@ -31,7 +38,8 @@ use std::{path::PathBuf, process::ExitCode};
 use zgx_script::check::{CheckError, Options, Report, check};
 
 const USAGE: &str = "usage: zgx new <name> [--template basic|router|list|form|plugins] [--i18n]
-       zgx run [--inspect] <app.luau-or-dir> [args...]
+       zgx run [--inspect] [--release] [--window <name>] <app.luau-or-dir> [args...]
+       zgx build [--out <dir>] [--target <triple>]... [--version <v>] [--ui <bytecode|source>] [--allow <file>]... <app-dir>
        zgx check [--nonstrict] <file-or-dir>...
        zgx lint [--format text|json] <file-or-dir>...
        zgx lint --rules
@@ -48,7 +56,21 @@ are clean. --i18n writes its text as ui.t messages with locales/en.json.
 
 run: opens the app in a window and reloads it as its files change
 (zgx-run, beside zgx or on PATH; `zgx-run --help` says what zgx.json sets).
+The native modules zgx.json names are built first if their sources changed
+(cached by a hash of them; --release builds them for release), and as their
+sources change while it runs, built again and the app restarted.
+
+build: the app as a bundle (dist/<app_id>, or --out): its scripts compiled
+to bytecode, its other files as they are, each native module's library for
+each --target (the host's by default; built for release if its sources
+changed, else from the cache) and a manifest of hashes. `zgx-run <bundle>`
+runs it. --ui source keeps its scripts as source, unchecked, for an app whose
+files are laid over or edited where it is installed: every file of the folder
+ships, so one that looks like a secret (.env, *.pem, *.key, id_rsa and such)
+fails the build unless --allow names it.
 --inspect serves devtools (`zgx inspect help`).
+--window <name> opens the window of that name among zgx.json's
+named_windows first.
 
 check: type checks zgx Luau scripts with luau-lsp, the bundled ui/anime
 types, the standard platform and the new type solver. Strict mode applies
@@ -85,11 +107,11 @@ fn types(args: Vec<String>) -> ExitCode {
             eprintln!("zgx types: {} is not an app's directory", dir.display());
             return ExitCode::from(2);
         }
-        match zgx_script::app_types::write_lent_aliases(&dir) {
+        match zgx_script::app_types::write_package_aliases(&dir) {
             Ok(added) if !added.is_empty() => {
                 let names: Vec<String> = added.iter().map(|n| format!("@{n}")).collect();
                 println!(
-                    "added {} to {} (lent to this plugin by the app's zgx.json)",
+                    "added {} to {} (the app's packages, from its zgx.json)",
                     names.join(", "),
                     dir.join(".luaurc").display()
                 );
@@ -108,6 +130,24 @@ fn types(args: Vec<String>) -> ExitCode {
                     if changed { "wrote" } else { "unchanged:" },
                     file.display()
                 );
+                // A native module `zgx.json` names that has no library to
+                // read (not built yet) is left untyped: say which.
+                let (modules, untyped) = zgx_script::module_types::of_app(&dir);
+                for (library, manifest) in &modules {
+                    if let Some(name) = zgx_script::module_types::name_of(manifest) {
+                        println!("  module `{name}`: {}", library.display());
+                    }
+                }
+                let manifests: Vec<String> = modules
+                    .iter()
+                    .map(|(_, manifest)| manifest.clone())
+                    .collect();
+                for why in untyped
+                    .into_iter()
+                    .chain(zgx_script::module_types::notes(&manifests))
+                {
+                    eprintln!("zgx types: {why}");
+                }
             }
             Err(error) => {
                 eprintln!("zgx types: {error}");
@@ -256,30 +296,305 @@ fn zgx_run() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("zgx-run"))
 }
 
-/// `zgx run [--inspect] <app.luau-or-dir> [args…]`: the app in a window,
-/// reloading as it changes, by zgx-run. On Unix zgx-run takes this
-/// process's place, so signals and the exit status are its own.
+/// `zgx run [--inspect] [--release] [--window <name>] <app.luau-or-dir> [args…]`: the app in a
+/// window, reloading as it changes, by zgx-run. An app with no native
+/// modules has zgx-run take this process's place (on Unix), so signals and
+/// the exit status are its own. One with modules is watched from here: each
+/// is built if its sources changed and handed to zgx-run, and as a
+/// module's sources change it is built again and the app started again.
 fn run(args: Vec<String>) -> ExitCode {
-    if args.is_empty() {
+    let release = args.iter().any(|a| a == "--release");
+    let args: Vec<String> = args.into_iter().filter(|a| a != "--release").collect();
+    // The app: the first word that isn't a flag or a flag's value
+    // (`--window <name>`).
+    let Some(app) = args
+        .iter()
+        .enumerate()
+        .find(|(i, a)| !a.starts_with("--") && (*i == 0 || args[i - 1] != "--window"))
+        .map(|(_, a)| a)
+    else {
         eprintln!("{USAGE}");
         return ExitCode::from(2);
-    }
-    let run = zgx_run();
-    let mut command = std::process::Command::new(&run);
-    command.args(&args);
-    #[cfg(unix)]
-    let error = std::os::unix::process::CommandExt::exec(&mut command);
-    #[cfg(not(unix))]
-    let error = match command.status() {
-        Ok(status) => return ExitCode::from(status.code().unwrap_or(2).clamp(0, 255) as u8),
-        Err(error) => error,
     };
+    let path = PathBuf::from(app);
+    let dir = if path.is_dir() {
+        path.clone()
+    } else {
+        path.parent()
+            .map_or_else(|| PathBuf::from("."), PathBuf::from)
+    };
+    let modules = match zgx_script::module_build::modules_of(&dir) {
+        Ok(modules) => modules,
+        Err(error) => {
+            eprintln!("zgx run: {error}");
+            return ExitCode::from(2);
+        }
+    };
+    let run = zgx_run();
+    if modules.is_empty() {
+        let mut command = std::process::Command::new(&run);
+        command.args(&args);
+        #[cfg(unix)]
+        let error = std::os::unix::process::CommandExt::exec(&mut command);
+        #[cfg(not(unix))]
+        let error = match command.status() {
+            Ok(status) => return ExitCode::from(status.code().unwrap_or(2).clamp(0, 255) as u8),
+            Err(error) => error,
+        };
+        return cannot_run(&run, &error);
+    }
+    let profile = if release {
+        zgx_script::module_build::Profile::Release
+    } else {
+        zgx_script::module_build::Profile::Dev
+    };
+    supervise(&run, &args, &modules, profile)
+}
+
+fn cannot_run(run: &std::path::Path, error: &std::io::Error) -> ExitCode {
     eprintln!(
         "zgx run: couldn't run {} ({error}); install zgx-run beside zgx or on PATH \
          (cargo install zgx-run)",
         run.display()
     );
     ExitCode::from(2)
+}
+
+/// Each module's library for this run: built if its sources changed, a
+/// library zgx.json names as it is. None if one didn't build (cargo said
+/// why).
+fn modules_built(
+    modules: &[(String, zgx_script::module_build::Source)],
+    profile: zgx_script::module_build::Profile,
+) -> Option<Vec<(String, PathBuf)>> {
+    use zgx_script::module_build::{Source, ensure};
+    let mut libraries = Vec::new();
+    for (name, source) in modules {
+        match source {
+            Source::Library(library) => libraries.push((name.clone(), library.clone())),
+            Source::Crate(dir) => match ensure(name, dir, profile, None) {
+                Ok(built) => {
+                    if built.built {
+                        eprintln!(
+                            "zgx run: module `{name}` built in {:.2} s",
+                            built.built_in.as_secs_f64()
+                        );
+                    }
+                    libraries.push((name.clone(), built.library));
+                }
+                Err(error) => {
+                    eprintln!("zgx run: {error}");
+                    return None;
+                }
+            },
+        }
+    }
+    Some(libraries)
+}
+
+/// A source file as last looked at: its path, length and time of change.
+type Stamp = (PathBuf, u64, Option<std::time::SystemTime>);
+
+/// What each crate's sources were when last looked at.
+fn stamps(modules: &[(String, zgx_script::module_build::Source)]) -> Vec<(String, Vec<Stamp>)> {
+    modules
+        .iter()
+        .filter_map(|(name, source)| match source {
+            zgx_script::module_build::Source::Crate(dir) => Some((
+                name.clone(),
+                zgx_script::module_build::sources(dir)
+                    .into_iter()
+                    .map(|file| {
+                        let meta = std::fs::metadata(&file).ok();
+                        let len = meta.as_ref().map_or(0, |m| m.len());
+                        let modified = meta.and_then(|m| m.modified().ok());
+                        (file, len, modified)
+                    })
+                    .collect(),
+            )),
+            zgx_script::module_build::Source::Library(_) => None,
+        })
+        .collect()
+}
+
+/// zgx-run with the modules' libraries, started again with a notice each
+/// time a module's sources change and it builds; ends as the app does.
+fn supervise(
+    run: &std::path::Path,
+    args: &[String],
+    modules: &[(String, zgx_script::module_build::Source)],
+    profile: zgx_script::module_build::Profile,
+) -> ExitCode {
+    let Some(mut libraries) = modules_built(modules, profile) else {
+        return ExitCode::from(1);
+    };
+    let start = |libraries: &[(String, PathBuf)], notice: Option<&str>| {
+        let mut command = std::process::Command::new(run);
+        for (name, library) in libraries {
+            command
+                .arg("--module")
+                .arg(format!("{name}={}", library.display()));
+        }
+        if let Some(notice) = notice {
+            command.arg("--notice").arg(notice);
+        }
+        command.args(args).spawn()
+    };
+    let mut child = match start(&libraries, None) {
+        Ok(child) => child,
+        Err(error) => return cannot_run(run, &error),
+    };
+    let mut seen = stamps(modules);
+    loop {
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        if let Ok(Some(status)) = child.try_wait() {
+            return ExitCode::from(status.code().unwrap_or(1).clamp(0, 255) as u8);
+        }
+        let now = stamps(modules);
+        if now == seen {
+            continue;
+        }
+        let changed: Vec<String> = now
+            .iter()
+            .filter(|(name, files)| {
+                seen.iter()
+                    .find(|(n, _)| n == name)
+                    .is_none_or(|(_, before)| before != files)
+            })
+            .map(|(name, _)| name.clone())
+            .collect();
+        // An editor's save can be several writes: once they stop.
+        std::thread::sleep(std::time::Duration::from_millis(150));
+        seen = stamps(modules);
+        let names = changed
+            .iter()
+            .map(|name| format!("`{name}`"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let Some(rebuilt) = modules_built(modules, profile) else {
+            eprintln!(
+                "zgx run: module {names} changed and didn't build: the app runs on as it was"
+            );
+            continue;
+        };
+        // The same libraries (a change that made the same key: a file
+        // saved unchanged): nothing to start again.
+        if rebuilt == libraries {
+            continue;
+        }
+        libraries = rebuilt;
+        let notice = format!("module {names} changed, restarting");
+        eprintln!("zgx run: {notice}");
+        let _ = child.kill();
+        let _ = child.wait();
+        child = match start(
+            &libraries,
+            Some(&format!("module {names} changed: restarted")),
+        ) {
+            Ok(child) => child,
+            Err(error) => return cannot_run(run, &error),
+        };
+    }
+}
+
+/// How many of the files `zgx build` left out it names.
+const LEFT_OUT_SHOWN: usize = 50;
+
+/// `zgx build [--out <dir>] [--target <triple>]… [--version <v>]
+/// [--ui <bytecode|source>] [--allow <file>]… <app-dir>`.
+fn build(args: Vec<String>) -> ExitCode {
+    let mut options = zgx_script::app_bundle::Options::default();
+    let mut app = None;
+    let mut args = args.into_iter();
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--out" => options.out = args.next().map(PathBuf::from),
+            "--target" => options.targets.extend(args.next()),
+            "--version" => options.version = args.next(),
+            "--allow" => match args.next() {
+                Some(file) => {
+                    let file = file.replace('\\', "/");
+                    let file = file.strip_prefix("./").unwrap_or(&file);
+                    options.allow.push(file.to_owned());
+                }
+                None => {
+                    eprintln!("zgx build: --allow names a file");
+                    return ExitCode::from(2);
+                }
+            },
+            "--ui" => {
+                options.ui = match args.next().as_deref() {
+                    Some("bytecode") => zgx_script::app_bundle::Ui::Bytecode,
+                    Some("source") => zgx_script::app_bundle::Ui::Source,
+                    other => {
+                        eprintln!(
+                            "zgx build: --ui is `bytecode` or `source`, not {}",
+                            other.map_or("nothing".into(), |other| format!("`{other}`"))
+                        );
+                        return ExitCode::from(2);
+                    }
+                }
+            }
+            _ if app.is_none() && !arg.starts_with("--") => app = Some(PathBuf::from(arg)),
+            _ => {
+                eprintln!("{USAGE}");
+                return ExitCode::from(2);
+            }
+        }
+    }
+    let Some(app) = app else {
+        eprintln!("{USAGE}");
+        return ExitCode::from(2);
+    };
+    let started = std::time::Instant::now();
+    let ui = options.ui;
+    match zgx_script::app_bundle::write(&app, &options) {
+        Ok(written) => {
+            for module in &written.modules {
+                println!(
+                    "module `{}`: {} ({})",
+                    module.name,
+                    if module.built {
+                        format!("built in {:.2} s", module.built_in.as_secs_f64())
+                    } else {
+                        "unchanged, from the cache".into()
+                    },
+                    module.library.display()
+                );
+            }
+            println!(
+                "wrote {} in {:.2} s: {} files, {} scripts {} in {:.2} s",
+                written.dir.display(),
+                started.elapsed().as_secs_f64(),
+                written.files,
+                written.scripts,
+                match ui {
+                    zgx_script::app_bundle::Ui::Bytecode => "compiled",
+                    zgx_script::app_bundle::Ui::Source => "as source",
+                },
+                written.ui_in.as_secs_f64()
+            );
+            // Told, so a file the app reads at run time isn't missed there.
+            if !written.left_out.is_empty() {
+                println!(
+                    "left out {} of the app's files, not of a kind a host reads, or hidden \
+                     (--ui source keeps every file):",
+                    written.left_out.len()
+                );
+                for file in written.left_out.iter().take(LEFT_OUT_SHOWN) {
+                    println!("  {file}");
+                }
+                if written.left_out.len() > LEFT_OUT_SHOWN {
+                    println!("  and {} more", written.left_out.len() - LEFT_OUT_SHOWN);
+                }
+            }
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            eprintln!("zgx build: {error}");
+            ExitCode::FAILURE
+        }
+    }
 }
 
 /// `zgx video …`: handed to zgx-video (beside this binary, or on PATH), which
@@ -296,7 +611,7 @@ fn video(args: Vec<String>) -> ExitCode {
         Err(error) => {
             eprintln!(
                 "zgx video: couldn't run {} ({error}); install zgx-video beside zgx or on PATH \
-                 (cargo install zgx-video)",
+                 (from zgx's repository: cargo install --path crates/zgx-video)",
                 video.display()
             );
             ExitCode::from(2)
@@ -315,6 +630,7 @@ fn main() -> ExitCode {
         Some("inspect") => return inspect(args.collect()),
         Some("audit") => return audit(args.collect()),
         Some("run") => return run(args.collect()),
+        Some("build") => return build(args.collect()),
         Some("video") => return video(args.collect()),
         Some("-h" | "--help" | "help") => {
             println!("{USAGE}");
@@ -478,8 +794,8 @@ another of its windows (an id from `windows`, or an item's key in ui.windows).
   prefers reduced-motion on|off|system   what zgx reads as the system's (never its setting)
   scroll <target|x,y> <dy> [dx]  command <id>
   errors               lint
-  contributions        each plugin's targets: where, live matches, error (JSON)
-  elements             named elements by the context they read, for plugins (JSON)
+  contributions        each script's targets: where, live matches, error (JSON)
+  elements             named elements by the context they read, for scripts (JSON)
   frames [n] [--runs N] [--all] [--since MARK|FRAME] [--until MARK|FRAME] [--summary] [--keep N]
   reloads              each hot reload's path, partial or full, and why
   mark [name]          switch [name] [on|off]
@@ -1013,13 +1329,13 @@ const TOOLS: &[Tool] = &[
         "zgx_elements",
         "elements",
         &[],
-        "Where a plugin can put something and what it can read there: the app's ids, classes and hooks grouped by each element that provides context (`provide`), outermost the root, each group with a selector that reaches it and the context names it provides and inherits. Repeated rows are one entry with a count; private elements list nothing inside; names the source declares that aren't showing are `mounted: false`. A summary, then the same as JSON.",
+        "Where a script can put something and what it can read there: the app's ids, classes and hooks grouped by each element that provides context (`provide`), outermost the root, each group with a selector that reaches it and the context names it provides and inherits. Repeated rows are one entry with a count; names the source declares that aren't showing are `mounted: false`. A summary, then the same as JSON.",
     ),
     (
         "zgx_contributions",
         "contributions",
         &[],
-        "Each plugin contribution at the app's elements (ui.contribute, ui.filter): plugin, target, place (before, after, replace, filter), how many elements it applies at now (0: its target matches nothing shown), and its latest error. A line each, then the same as JSON.",
+        "Each script's contribution at the app's elements (ui.contribute, ui.filter): script, target, place (before, after, replace, filter), how many elements it applies at now (0: its target matches nothing shown), and its latest error. A line each, then the same as JSON.",
     ),
     (
         "zgx_lint",
@@ -1045,7 +1361,7 @@ const TOOLS: &[Tool] = &[
         "zgx_reloads",
         "reloads",
         &[],
-        "Each hot reload since the app began watching its files: the files that changed, then `partial` (the app's VM kept: the modules that ran again, what changed and what requires it, and how many were kept) or `full` (everything loaded again) and why; a partial reload is taken only with ZGX_RELOAD=partial in the app's environment, else it's what the reload would have done (a plugin, a global set or a task started at a module's top level, a command or on_mount a kept module declares, a file that isn't a module, a template swapped whole, a failed reload). A line each, then the same as JSON.",
+        "Each hot reload since the app began watching its files: the files that changed, then `partial` (the app's VM kept: the modules that ran again, what changed and what requires it, and how many were kept) or `full` (everything loaded again) and why; a partial reload is taken only with ZGX_RELOAD=partial in the app's environment, else it's what the reload would have done (a script beside the root, a global set or a task started at a module's top level, a command or on_mount a kept module declares, a file that isn't a module, a template swapped whole, a failed reload). A line each, then the same as JSON.",
     ),
     (
         "zgx_mark",

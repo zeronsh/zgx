@@ -18,6 +18,8 @@ mod editor_atom_pointer;
 mod editor_atom_style;
 #[path = "../editor_atom_svg.rs"]
 mod editor_atom_svg;
+#[path = "../editor_atom_units.rs"]
+mod editor_atom_units;
 #[path = "../editor_atoms.rs"]
 mod editor_atoms;
 #[path = "../editor_autocorrect.rs"]
@@ -30,6 +32,8 @@ mod editor_blur_selection;
 mod editor_caret_blink;
 #[path = "../editor_caret_width.rs"]
 mod editor_caret_width;
+#[path = "../editor_chip_marks.rs"]
+mod editor_chip_marks;
 #[path = "../editor_code.rs"]
 mod editor_code;
 #[path = "../editor_context_menu.rs"]
@@ -42,10 +46,14 @@ mod editor_drag_source;
 mod editor_edge_caret;
 #[path = "../editor_external_edits.rs"]
 mod editor_external_edits;
+#[path = "../editor_fence_above.rs"]
+mod editor_fence_above;
 #[path = "../editor_focus_snapshot.rs"]
 mod editor_focus_snapshot;
 #[path = "../editor_gap_cursor.rs"]
 mod editor_gap_cursor;
+#[path = "../editor_group_leaves.rs"]
+mod editor_group_leaves;
 #[path = "../editor_hints.rs"]
 mod editor_hints;
 #[path = "../editor_ingress_normalization.rs"]
@@ -54,8 +62,18 @@ mod editor_ingress_normalization;
 mod editor_input_mode;
 #[path = "../editor_layer_scroll.rs"]
 mod editor_layer_scroll;
+#[path = "../editor_line_builders.rs"]
+mod editor_line_builders;
+#[path = "../editor_line_marks.rs"]
+mod editor_line_marks;
 #[path = "../editor_long_documents.rs"]
 mod editor_long_documents;
+#[path = "../editor_mark_turn.rs"]
+mod editor_mark_turn;
+#[path = "../editor_metrics_borrowed.rs"]
+mod editor_metrics_borrowed;
+#[path = "../editor_metrics_when.rs"]
+mod editor_metrics_when;
 #[path = "../editor_model_normalization.rs"]
 mod editor_model_normalization;
 #[path = "../editor_native_caret.rs"]
@@ -70,6 +88,10 @@ mod editor_pointer_selection;
 mod editor_primary_paste;
 #[path = "../editor_read_only.rs"]
 mod editor_read_only;
+#[path = "../editor_scroll_groups.rs"]
+mod editor_scroll_groups;
+#[path = "../editor_scrollbar.rs"]
+mod editor_scrollbar;
 #[path = "../editor_selection_theme.rs"]
 mod editor_selection_theme;
 #[path = "../editor_shape_reuse.rs"]
@@ -84,6 +106,8 @@ mod editor_streaming_history;
 mod editor_text_drag;
 #[path = "../editor_text_drag_windows.rs"]
 mod editor_text_drag_windows;
+#[path = "../editor_text_metrics.rs"]
+mod editor_text_metrics;
 #[path = "../editor_theme_marks.rs"]
 mod editor_theme_marks;
 #[path = "../editor_undo_keys.rs"]

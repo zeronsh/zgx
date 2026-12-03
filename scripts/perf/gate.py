@@ -99,6 +99,25 @@ FUNCTIONS_MAX = int(os.environ.get('ZGX_GATE_FUNCTIONS_MAX', '10'))
 # its time limit after the table and ended with no verdict (#1534, #1586).
 FUNCTIONS_FLOOR = float(os.environ.get('ZGX_GATE_FUNCTIONS_FLOOR', '0.02'))
 FUNCTIONS_BUDGET = float(os.environ.get('ZGX_GATE_FUNCTIONS_BUDGET', '600'))
+# A cell that grew with none of it zgx's own can be the heap's: where things
+# lie changes what `memcmp` and `memcpy` cost, and how often the allocator
+# splits, at the same calls and bytes (`README.md`, "Heap layout"). Such a
+# cell is asked how far its base moves by that alone: counted again with one
+# block kept from before it starts, at `SHIFTS` (spread over a page, an
+# allocation's own chunk a step), and the base's range over them is what a
+# rise may be. `ZGX_GATE_LAYOUT=0` leaves it out.
+LAYOUT = os.environ.get('ZGX_GATE_LAYOUT', '1') != '0'
+SHIFTS = (16, 528, 1040, 1552, 2064, 2576, 3088, 3600)
+# No more than this of the cell may be zgx's own work, Luau's or Rust's.
+LAYOUT_OURS = 0.02
+# Calls and bytes the same to this, and to a handful (what a binary does as
+# it starts differs by one or two calls).
+LAYOUT_SAME, LAYOUT_FEW = 0.02, 8
+# However wide the base's range, a rise past this is for a person to read.
+LAYOUT_CEILING = 0.3
+# At most so many cells, the widest rise first, within so many seconds.
+LAYOUT_MAX = int(os.environ.get('ZGX_GATE_LAYOUT_MAX', '8'))
+LAYOUT_BUDGET = float(os.environ.get('ZGX_GATE_LAYOUT_BUDGET', '300'))
 
 # name, package, example, environment: sized to a few billion instructions.
 # The windowed scenes' headless twins run with RENDER=0: update, layout and
@@ -163,6 +182,17 @@ SCENES = [
     # growing paragraph's chunks cost the text cache; the bench asserts the
     # cache shaped them.
     ('md-stream-text', 'zgx-script', 'md_stream_text_bench', {}),
+    # A 300-line note with a code block, its lines' room and marks from
+    # Luau by their highlighter's state (note_bench): letters typed in its
+    # prose and its block, the block scrolled sideways and the note down, no
+    # fence changed; and a fence typed at its top and undone, over and over,
+    # which puts every line below in a block and back.
+    ('note-letters', 'zgx-script', 'note_bench', {}),
+    ('note-fence', 'zgx-script', 'note_bench', {'SCENE': 'fence'}),
+    # A text area's marks a Rust closure gives (marks_bench): a wash, a rule
+    # and a number beside each of 400 lines, made at each call, scrolled a
+    # line a frame.
+    ('marks-rust', 'zgx-script', 'marks_bench', {}),
     ('style', 'zgx', 'style_bench', {}),
     # A terminal streaming a build log (16, 256 and true colours, styles,
     # wrapping, a progress line rewritten), its output replayed on the
@@ -267,6 +297,14 @@ SCENES = [
     # The same table with its branches as functions (`ui.switch`'s cases,
     # `ui.show`'s rarely shown content): built only when they show.
     ('library-scroll-lazy', 'zgx-script', 'library_scroll_lazy_bench', {}),
+    # A chat transcript of 2,000 steps (messages, Markdown replies drawn by the
+    # script from `ui.markdown`'s blocks, tool calls as cards) in a measured,
+    # following `ui.list`, opened at its end and scrolled back by 120 wheel
+    # events, its text shaped by `TextServices`: the rows coming into view
+    # built from Luau, mounted, laid out and shaped, and their links' boxes
+    # placed. And the same with no links, the rows' own cost apart.
+    ('transcript-scroll', 'zgx-script', 'transcript_scroll_bench', {}),
+    ('transcript-scroll-plain', 'zgx-script', 'transcript_scroll_bench', {'LINKS': '0'}),
     # New text mounting, cold: a word's first shape.
     ('mount-text', 'zgx-script', 'mount_text_bench', {}),
     # An app's cold start: a chat feed decoded from the script's source into
@@ -278,6 +316,18 @@ SCENES = [
     ('startup', 'zgx-script', 'startup_bench', {'N': '1000'}),
     # A reply's token streamed in, a composer keystroke, a switch.
     ('app-chat', 'zgx-script', 'list_state_bench', {'APP': 'chat', 'REPS': '4'}),
+    # A reply streaming into a chat's transcript (md-stream-fade): a measured
+    # list following its end, the reply parsed by `ui.markdown` and drawn by a
+    # `ui.each`, four tokens every third frame, its newest words fading in
+    # with `fade_in` (drawn in Rust). The frames a chunk comes in, and the two
+    # between chunks, where the fade alone runs, counted apart. On a clock
+    # moved 1/60 s a frame (`CLOCK=frames`), so a fade's steps fall on the
+    # same frames in every run; `READS`: a base whose bench doesn't read it
+    # counted on the wall clock, so shows these as new.
+    ('md-stream-fade', 'zgx-script', 'list_state_bench', {'APP': 'stream', 'FADE': 'native', 'COUNT': 'chunk', 'REPS': '40',
+                                                          'CLOCK': 'frames', 'READS': 'CLOCK'}),
+    ('md-stream-fade-between', 'zgx-script', 'list_state_bench', {'APP': 'stream', 'FADE': 'native', 'COUNT': 'between',
+                                                                   'REPS': '40', 'CLOCK': 'frames', 'READS': 'CLOCK'}),
     # A sort with no order kept (the honest whole sort) on its own, as the
     # code editor's new-letter search is.
     ('app-dashboard', 'zgx-script', 'list_state_bench', {'APP': 'dashboard', 'ROWS': '2000', 'REPS': '2',
@@ -287,7 +337,15 @@ SCENES = [
     ('app-sketch', 'zgx-script', 'list_state_bench', {'APP': 'sketch', 'SHAPES': '50', 'REPS': '3'}),
     # The code editor's search of a letter never searched (the whole text
     # read) on its own: added to app-code, it would count as app-code's
-    # growth against a base without it.
+    # growth against a base without it. The file they open is the bench's
+    # own, made and written uncounted (`gate_marks`) since 0.2.0: before,
+    # it was 4.9% of app-code and 5.4% of app-code-search, and searching its
+    # lines moved app-code 0.07% with their alignment in the binary (a
+    # re-baseline, not a saving). With the bench of then and of now, x86,
+    # millions: v0.1.9 app-code 94.0 and 89.5, search 84.5 and 80.1;
+    # v0.1.10 93.9 and 89.5, 84.5 and 80.0; main before this (ed1f62713)
+    # 90.0 and 85.6, 81.7 and 77.2. The 0.1.10 to 0.2.0 record is to note both
+    # as `redefined`.
     ('app-code', 'zgx-script', 'list_state_bench', {'APP': 'code', 'LINES': '5000', 'REPS': '2',
                                                      'SKIP': 'a new letter'}),
     ('app-code-search', 'zgx-script', 'list_state_bench', {'APP': 'code', 'LINES': '5000', 'REPS': '2',
@@ -314,8 +372,10 @@ SPREAD = {'app-chat': 0.2, '3d-textured': 0.06, '3d-mixed': 0.08, 'spans-md': 0.
 # startup and app-dashboard all but one run in ten). Not every Luau scene:
 # under it list-estimate's runs spread 15,227 instructions (1,319 without)
 # and app-mail's 6,421 (828).
+# md-stream-fade's cells too: on a fixed clock (`Bench::clock`), three runs
+# under it counted alike, and without it a few hundred instructions apart.
 FAIR = ('spans-plain', 'spans-md', 'spans-follow', 'micro-state-luau', 'script-update', 'md-stream', 'md-stream-text',
-        'startup', 'app-dashboard', 'app-dashboard-sort')
+        'startup', 'app-dashboard', 'app-dashboard-sort', 'md-stream-fade', 'md-stream-fade-between')
 # Built apart from the rest, each: see `build`.
 ALONE = ('zgx-3d', 'zgx-video', 'zgx-terminal')
 
@@ -364,11 +424,14 @@ def runs_scene(checkout, env, package=None, example=None):
     measured alone that its `apps.rs` lacks. A scene naming a setting new to
     its bench (`READS`) runs only where the bench's source reads it: an
     older bench would ignore it and count another workload under the name."""
-    if 'READS' in env and package and example:
-        source = checkout / 'crates' / package_in(checkout, package) / 'examples' / f'{example}.rs'
-        if not source.exists() or f'"{env["READS"]}"' not in source.read_text():
-            return False
     apps = checkout / 'crates' / package_in(checkout, 'zgx-script') / 'examples/support/apps.rs'
+    if 'READS' in env and package and example:
+        # An app scene's settings are read by `apps.rs`, its bench's.
+        sources = [checkout / 'crates' / package_in(checkout, package) / 'examples' / f'{example}.rs']
+        if 'APP' in env:
+            sources.append(apps)
+        if not any(s.exists() and f'"{env["READS"]}"' in s.read_text() for s in sources):
+            return False
     if 'APP' not in env:
         return True
     if not apps.exists():
@@ -518,19 +581,24 @@ def warm(binary, env, checkout):
     WARM.add(binary)
 
 
-def count(binary, env, checkout=None, placement=None, out='/dev/null', fair=False):
+def count(binary, env, checkout=None, placement=None, out='/dev/null', fair=False, shift=None):
     """The run's instructions (and cachegrind's file of them by function in
     `out`), the binary warmed first (`warm`). A run that fails is the gate's
     failure, not the change's: under cachegrind a script's time budget
     (`ZGX_GATE` lifts it in the benches) or a missing GPU would otherwise
     look like a result. `fair`: valgrind hands its lock to threads in the
-    order they asked (`--fair-sched=yes`, the scenes in `FAIR`)."""
+    order they asked (`--fair-sched=yes`, the scenes in `FAIR`). `shift`:
+    with a block of so many bytes kept from before it starts (`heap_shift`)."""
     warm(binary, env, checkout)
     command = ['valgrind', '--tool=cachegrind', '--cache-sim=no', *(['--fair-sched=yes'] if fair else []),
                f'--cachegrind-out-file={out}', str(binary)]
+    environ = environment(binary, env, checkout, placement)
+    if shift is not None:
+        environ['LD_PRELOAD'] = f'{heap_shift()} {environ["LD_PRELOAD"]}'
+        environ['ZGX_GATE_SHIFT'] = f'{shift:04d}'
     result = subprocess.run(
         ['setarch', '-R', *command] if shutil.which('setarch') else command,
-        env=environment(binary, env, checkout, placement), capture_output=True, text=True)
+        env=environ, capture_output=True, text=True)
     found = re.search(r'I\s+refs:\s+([\d,]+)', result.stderr)
     if result.returncode or not found:
         why = 'a script hit its time budget' if 'time budget' in result.stdout + result.stderr else 'it failed'
@@ -538,6 +606,13 @@ def count(binary, env, checkout=None, placement=None, out='/dev/null', fair=Fals
     if 'same_run: ' not in result.stderr:
         raise Infra(f'{binary.name}: ran without same_run.so preloaded\n{result.stderr[-3000:]}')
     return int(found.group(1).replace(',', ''))
+
+
+# Each scene's change in instructions, exactly: the counts' difference under
+# the placement whose percent the row shows (the median's own, for a scene
+# counted under several), for what compares it in instructions
+# (`layout_rows`).
+CHANGES = {}
 
 
 def compared(name, package, env, base, head):
@@ -551,11 +626,17 @@ def compared(name, package, env, base, head):
         return None, after, None, []
     before = count(base[0], env, base[1], fair=fair)
     deltas = [(after - before) / before * 100]
+    differences = [after - before]
     if scripted(name, package) and abs(deltas[0]) > RECOUNT:
         for placement in PLACEMENTS:
             placed = count(base[0], env, base[1], placement, fair=fair)
-            deltas.append((count(head[0], env, head[1], placement, fair=fair) - placed) / placed * 100)
-    return before, after, statistics.median(deltas), deltas
+            moved = count(head[0], env, head[1], placement, fair=fair) - placed
+            deltas.append(moved / placed * 100)
+            differences.append(moved)
+    median = statistics.median(deltas)
+    # (An odd number of counts: the median is one of them.)
+    CHANGES[name] = differences[deltas.index(median)]
+    return before, after, median, deltas
 
 
 def worth_explaining(rows, floor=None, spread=None, most=None):
@@ -569,12 +650,13 @@ def worth_explaining(rows, floor=None, spread=None, most=None):
     return sorted(grew, key=lambda row: -row[3])[:most]
 
 
-def by_function(rows, scenes, base, budget=None, clock=time.monotonic):
+def by_function(rows, scenes, base, budget=None, clock=time.monotonic, found=None):
     """For the cells that grew most, each side run again writing what it
     counted by function, and the difference (`cgdiff.py`) in the log and in
     `ZGX_GATE_FUNCTIONS`, with its totals by whose code it is for the
     table. The counts above are the first runs': these only explain them.
-    Never the gate's failure."""
+    Never the gate's failure. `found` is given each cell's totals by whose
+    code, and its total."""
     sys.path.insert(0, str(pathlib.Path(__file__).parent))
     import cgdiff
     into = pathlib.Path(FUNCTIONS)
@@ -600,6 +682,8 @@ def by_function(rows, scenes, base, budget=None, clock=time.monotonic):
             continue
         (into / f'{name}.txt').write_text(report + '\n')
         print(f'=== {name} by function\n{report}', flush=True)
+        if found is not None:
+            found[name] = (groups, total, cgdiff.luau_parts(into / f'{name}.base.cg', into / f'{name}.head.cg'))
         summary.append(f'| {name} | {total:+,} | ' + ' | '.join(f'{groups[g]:+,}' for g in cgdiff.GROUPS) + ' |')
     if not summary:
         return []
@@ -613,6 +697,158 @@ def layout_of(deltas):
     """Deltas that disagree in sign, where the heap lies: layout, not the
     change's work."""
     return '; layout' if min(deltas) < 0 < max(deltas) else ''
+
+
+def preload(name):
+    """`name`.c built for preloading, once a run."""
+    built = WORK / f'{name}.so'
+    if built not in COPIED:
+        WORK.mkdir(parents=True, exist_ok=True)
+        source = pathlib.Path(__file__).with_name(f'{name}.c')
+        subprocess.run(['cc', '-O2', '-fno-builtin', '-fno-tree-loop-distribute-patterns', '-shared', '-fPIC', '-o',
+                        str(built), str(source)], check=True)
+        COPIED.add(built)
+    return built
+
+
+def heap_shift():
+    """`heap_shift.c` built for preloading (`count`'s `shift`)."""
+    return preload('heap_shift')
+
+
+def library_calls(binary, env, checkout):
+    """What `binary` asks of the C library in the scene `env` describes
+    (`count_calls.c`): each function's calls and bytes, `{'memcpy': (calls,
+    bytes), ...}`, from a native run as `allocations` is, or None when it
+    failed."""
+    warm(binary, env, checkout)
+    out = WORK / 'calls.txt'
+    out.unlink(missing_ok=True)
+    environ = environment(binary, env, checkout)
+    environ['LD_PRELOAD'] = f'{environ["LD_PRELOAD"]} {preload("count_calls")}'
+    environ['ZGX_CALLS_OUT'] = str(out)
+    result = subprocess.run([str(binary)], env=environ, capture_output=True, text=True)
+    if result.returncode or not out.exists():
+        return None
+    found = {}
+    for line in out.read_text().splitlines():
+        name, calls, size = line.split()
+        found[name] = (int(calls), int(size))
+    return found
+
+
+def differing(before, after):
+    """What `after` asks of the C library that `before` doesn't: the copying
+    and comparing functions that do more calls or bytes than `LAYOUT_SAME`
+    allows, as (name, calls, bytes) differences, and, apart, the same of the
+    allocating ones (a change's own allocations, which it must explain)."""
+    copied, allocated = [], []
+    for name in before:
+        calls = after[name][0] - before[name][0]
+        size = after[name][1] - before[name][1]
+        few = lambda change, was: abs(change) <= max(LAYOUT_FEW, was * LAYOUT_SAME / 100)
+        bytes_few = lambda change, was: abs(change) <= max(LAYOUT_FEW * 64, was * LAYOUT_SAME / 100)
+        if few(calls, before[name][0]) and bytes_few(size, before[name][1]):
+            continue
+        (allocated if name in ('malloc', 'realloc') else copied).append((name, calls, size))
+    return copied, allocated
+
+
+def layout_rows(rows, found, scenes, base, clock=time.monotonic, counted=None, asked=None, changes=None):
+    """For each cell that grew with `LAYOUT_OURS`% or less of it zgx's,
+    Luau's or Rust's own (`other`, mostly Luau's collector's frames, is
+    compared by the range as libc is), whether the heap's layout accounts for it: its
+    base counted under each of `SHIFTS`, and what it asks of the C library
+    on both sides. The widest `LAYOUT_MAX`, within `LAYOUT_BUDGET`; lines
+    of a table, `(name, rise %, why)`. Report only: it fails nothing.
+    `counted` and `asked` are for tests (`count`, `library_calls`)."""
+    counted = count if counted is None else counted
+    changes = CHANGES if changes is None else changes
+    asked = library_calls if asked is None else asked
+    start = clock()
+    lines, taken = [], 0
+    for name, before, after, delta, _ in sorted(rows, key=lambda row: -(row[3] or 0.0)):
+        if name not in found or delta is None or not before:
+            continue
+        groups, total, *parts = found[name]
+        # `other` is mostly Luau's collector's unattributed frames, which move
+        # with the heap as libc does: compared by the range, printed below.
+        ours = {g: groups[g] for g in ('zgx', 'luau', 'rust') if groups.get(g, 0) > 0}
+        parts = parts[0] if parts else None
+        heap_luau = ''
+        if parts and 'luau' in ours:
+            # Luau's compiler hashes by address, and its tables place keys
+            # hashed so: those move with the heap as libc does, compared by
+            # the range. Its tables only while what calls them (its
+            # interpreter, the C API) did no more: more lookups cost their
+            # callers too.
+            share = lambda part: parts.get(part, 0) / before * 100
+            callers = [p for p in ('interpreter', 'api') if share(p) > LAYOUT_OURS]
+            if callers:
+                ours['luau ' + callers[0]] = parts[callers[0]]
+            moved = ['parse'] + ([] if callers else ['tables'])
+            ours['luau'] = groups['luau'] - sum(parts.get(p, 0) for p in moved)
+            if ours['luau'] <= 0:
+                del ours['luau']
+            heap_luau = ''.join(f', luau {p} {parts[p]:+,}' for p in moved if parts.get(p))
+        most = max(ours.values(), default=0) / before * 100
+        if total <= 0 or delta <= 0:
+            continue
+        if most > LAYOUT_OURS:
+            worst = max(ours, key=ours.get)
+            lines.append((name, delta, f"the change's: {worst} {ours[worst]:+,} ({most:+.3f}%)"))
+            continue
+        if delta > LAYOUT_CEILING:
+            lines.append((name, delta, f'past {LAYOUT_CEILING:g}%: read it'))
+            continue
+        if taken >= LAYOUT_MAX or clock() - start > LAYOUT_BUDGET:
+            lines.append((name, delta, 'not shifted'))
+            continue
+        taken += 1
+        _, package, example, env = scenes[name]
+        binary = WORK / 'gate-bin-base' / example
+        try:
+            fair = name in FAIR
+            base_counts = [counted(binary, env, base, fair=fair, shift=shift) for shift in SHIFTS]
+        except Infra as error:
+            lines.append((name, delta, f'no range: {str(error).splitlines()[0]}'))
+            continue
+        low, high = min(base_counts), max(base_counts)
+        # In instructions, the gate's change (the median's own difference,
+        # kept exactly) against the base's range: no percent turned back
+        # into a count decides a rise at its edge.
+        rise = changes.get(name, after - before)
+        reach = min(high - low, LAYOUT_CEILING / 100 * before)
+        spread = reach / before * 100
+        sides = [asked(WORK / side / example, env, checkout) for side, checkout in
+                 (('gate-bin-base', base), ('gate-bin-head', ROOT))]
+        if None in sides:
+            lines.append((name, delta, 'no counts of what it asks of the C library'))
+            continue
+        copied, allocated = differing(*sides)
+        over = (f'base {low / 1e6:,.2f}-{high / 1e6:,.2f} M over {len(SHIFTS)} shifts '
+                f'({reach:,.0f}, {spread:.4f}%; the rise {rise:,.0f})')
+        if copied:
+            what = ', '.join(f'{n} {c:+,} calls {b:+,} bytes' for n, c, b in copied)
+            lines.append((name, delta, f'not layout: it does more ({what}); {over}'))
+        elif rise > reach:
+            lines.append((name, delta, f"past the base's own range: {over}"))
+        else:
+            own = ''
+            if allocated:
+                own = ', given the change\'s own ' + ', '.join(
+                    f'{n} {c:+,} ({b:+,} bytes)' for n, c, b in allocated)
+            other = f", other {groups['other']:+,}" if groups.get('other') else ''
+            lines.append((name, delta, f"layout{own}: zgx {groups['zgx']:+,}{other}{heap_luau}, "
+                                       f"the same calls and bytes; {over}"))
+    return lines
+
+
+def layout_lines(found):
+    """The layout table."""
+    return ['**Heap layout** (cells that grew with none of it zgx\'s own work, asked how far their base moves by '
+            'where the heap puts things; report only, gating nothing)', '', '| scene | change | |',
+            '| --- | ---: | --- |', *(f'| {name} | {delta:+.4f}% | {why} |' for name, delta, why in found)]
 
 
 def base_checkout():
@@ -907,11 +1143,22 @@ def main():
         if args.markdown:
             with args.markdown.open('a') as out:
                 out.write('\n' + '\n'.join(lines) + '\n')
+    found = {}
     if FUNCTIONS:
-        explained = by_function(rows, {scene[0]: scene for scene in SCENES}, base)
+        explained = by_function(rows, {scene[0]: scene for scene in SCENES}, base, found=found)
         if args.markdown and explained:
             with args.markdown.open('a') as out:
                 out.write('\n'.join(explained) + '\n')
+    if LAYOUT and found:
+        started = time.monotonic()
+        told = layout_rows(rows, found, {scene[0]: scene for scene in SCENES}, base)
+        if told:
+            lines = layout_lines(told)
+            lines.append(f'\n(it took {time.monotonic() - started:.0f} s)')
+            print('\n'.join(lines), flush=True)
+            if args.markdown:
+                with args.markdown.open('a') as out:
+                    out.write('\n' + '\n'.join(lines) + '\n')
     if failed:
         sys.exit(verdict)
 

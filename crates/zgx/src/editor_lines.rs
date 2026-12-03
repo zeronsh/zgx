@@ -177,6 +177,12 @@ impl SpanStyle {
         };
     }
     /// Whether it only colours its text.
+    /// Its background, if it's a chip's (`chip`): the text area draws it
+    /// as a mark, under the selection.
+    fn chip_background(&self) -> Option<crate::scene::Color> {
+        self.background
+            .filter(|_| self.text.is_some() && self.text().padding.is_some())
+    }
     fn colors_only(&self) -> bool {
         self.weight.is_none()
             && !self.italic
@@ -313,6 +319,16 @@ pub struct LineInset {
     /// Not shown and no room taken (a closed toggle's lines): the app keeps
     /// the caret out of it.
     pub hidden: bool,
+    /// Lines sharing an id scroll sideways together (a code block's): moved
+    /// by the group's offset (`EditorHandle::set_group_scroll`) after their
+    /// own layout, as their carets, hits and selection are, and shown only
+    /// inside the group's frame (`GroupFrame`; by default from its first
+    /// line's `left` to the area's right edge). Nothing moves down.
+    pub scroll_group: Option<u32>,
+    /// It never wraps (a code block's line, the web's `white-space: pre`):
+    /// shaped once at its full width, it shows as far as its scroll group's
+    /// frame, and scrolls with it.
+    pub nowrap: bool,
 }
 impl LineInset {
     /// A line's height with its room: its text's `bare` height, or nothing
@@ -331,6 +347,8 @@ impl LineInset {
             above: 0.,
             below: 0.,
             hidden: true,
+            scroll_group: None,
+            nowrap: false,
         }
     }
     /// `left` points before the line's text, `above` over it and `below`
@@ -341,7 +359,64 @@ impl LineInset {
             above,
             below,
             hidden: false,
+            scroll_group: None,
+            nowrap: false,
         }
+    }
+    /// In scroll group `group` (`scroll_group`).
+    pub const fn in_group(mut self, group: u32) -> Self {
+        self.scroll_group = Some(group);
+        self
+    }
+    /// Never wrapped (`nowrap`).
+    pub const fn unwrapped(mut self) -> Self {
+        self.nowrap = true;
+        self
+    }
+}
+/// A scroll group's frame set by the app (`EditorHandle::set_group_frame`),
+/// in points from the text area's left content edge: each part given
+/// overrides what its lines say. All `None`: as its lines say.
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[non_exhaustive]
+pub struct GroupFrame {
+    /// Where it starts; none: its first line's `left`.
+    pub left: Option<f32>,
+    /// How wide it shows; none: what the area's width leaves right of `left`.
+    pub width: Option<f32>,
+    /// How wide its lines reach from `left`, for how far it scrolls; none:
+    /// as far as its lines reach.
+    pub content: Option<f32>,
+}
+impl GroupFrame {
+    /// A frame from `left`, `width` wide, its lines `content` wide (each
+    /// `None`: as its lines say).
+    pub const fn new(left: Option<f32>, width: Option<f32>, content: Option<f32>) -> Self {
+        Self {
+            left,
+            width,
+            content,
+        }
+    }
+    // A builder for each field, named as the field is.
+    /// With this `left` (see the field).
+    #[must_use]
+    pub fn left(mut self, left: impl Into<Option<f32>>) -> Self {
+        self.left = left.into();
+        self
+    }
+    /// With this `width` (see the field).
+    #[must_use]
+    pub fn width(mut self, width: impl Into<Option<f32>>) -> Self {
+        self.width = width.into();
+        self
+    }
+    /// With this `content` (see the field).
+    #[must_use]
+    pub fn content(mut self, content: impl Into<Option<f32>>) -> Self {
+        self.content = content.into();
+        self
     }
 }
 /// Each line's room (`LineInset`), given its index, its text and what the
@@ -350,6 +425,341 @@ impl LineInset {
 /// they are inside it as their colours do.
 #[doc(hidden)]
 pub type LineInsets = Rc<dyn Fn(usize, &str, u32) -> LineInset>;
+/// A shape drawn beside a line of a text area (`EditorHandle::set_line_marks`):
+/// a list item's bullet or number, a quote's rule, the wash behind a code
+/// block's line, a horizontal rule. It scrolls with its line, under the text
+/// (or over it, `over_text`).
+#[doc(hidden)]
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct LineMark {
+    /// Its left edge, in points from the text area's left content edge (from
+    /// its right edge with `from_right`).
+    pub x: f32,
+    /// Its top, in points from the top of the line's text (below the line's
+    /// room above).
+    pub y: f32,
+    /// Its width; infinite: to the area's right edge.
+    pub width: f32,
+    /// Its height; infinite: to the bottom of the line, its wrapped rows and
+    /// its room below too, less `bottom`.
+    pub height: f32,
+    /// With an infinite height: how far above the line's bottom it ends.
+    pub bottom: f32,
+    /// The fill colour.
+    pub fill: crate::scene::Color,
+    /// The corner radius.
+    pub radius: f32,
+    /// The border's colour.
+    pub border_color: crate::scene::Color,
+    /// The border's width.
+    pub border_width: f32,
+    /// Its `x` is how far its right edge sits from the area's right edge (a
+    /// code block's language).
+    pub from_right: bool,
+    /// Text drawn from its top left (an ordinal), its colour and size; a
+    /// finite height is its line pitch.
+    pub label: Option<(std::sync::Arc<str>, crate::scene::Color, f32)>,
+    /// Its label's font (`mono`, `tabular`).
+    pub(crate) label_font: u8,
+    /// Drawn over the text, not under it.
+    pub over_text: bool,
+    /// It stays where it is as its line's scroll group scrolls sideways (a
+    /// code block's wash and line numbers): only the text, and the marks not
+    /// pinned, move.
+    pub pinned: bool,
+    /// What few marks have (`look`); none, for a plain one.
+    pub(crate) look: Option<Arc<MarkLook>>,
+}
+/// What few line marks have (`LineMark::look`), set by `LineMark`'s builders
+/// of the same names: apart, so a plain mark (a wash, a rule, a number) is no
+/// bigger for it.
+#[doc(hidden)]
+#[derive(Clone, Debug, Default, PartialEq)]
+#[non_exhaustive]
+pub struct MarkLook {
+    /// A picture filling it (a note's image above its caption), its corners
+    /// rounded by `radius`: a negative `y` puts it in its line's room above.
+    pub image: Option<MarkImage>,
+    /// Where it sits across the line's width (left, centre or right; `x`
+    /// then offsets it); none: at `x` (or from the right edge with
+    /// `from_right`).
+    pub align: Option<crate::text_layout::TextAlign>,
+    /// A picture drawn as given in its box, in place of its fill and border.
+    pub svg: Option<Arc<crate::svg::SvgData>>,
+    /// Per-side borders and per-corner radii (a table's outer cells), over
+    /// `radius` and `border_width`.
+    pub decoration: Option<Arc<crate::decoration::Decoration>>,
+    /// Turned this far clockwise about its centre, in degrees (a toggle's
+    /// chevron, 90 open): a change eases there over `motion.duration.fast`,
+    /// easing out, unless the system reduces motion.
+    pub rotate: f32,
+}
+/// `LineMark::label_font`'s bits.
+pub(crate) const LABEL_MONO: u8 = 1;
+pub(crate) const LABEL_TABULAR: u8 = 2;
+/// A line mark's picture (`LineMark::image`): decoded pixels and how they
+/// fit the mark's box. A file is decoded by the app, as an image view's is
+/// (`zgx_gpu::assets::decode_image_kept`), and kept in its `ImageCache`.
+#[doc(hidden)]
+#[derive(Clone, Debug, PartialEq)]
+pub struct MarkImage {
+    /// The pixels.
+    pub image: Arc<crate::image::ImageData>,
+    /// How they fit the mark's box
+    /// ([`ObjectFit::Cover`](crate::style::ObjectFit::Cover): filling it,
+    /// cropped).
+    pub fit: crate::style::ObjectFit,
+}
+impl MarkImage {
+    /// `image`, fitting the mark's box as `fit`.
+    pub fn new(image: Arc<crate::image::ImageData>, fit: crate::style::ObjectFit) -> Self {
+        Self { image, fit }
+    }
+    /// With this `image` (see `MarkLook`).
+    #[must_use]
+    pub fn image(mut self, image: Arc<crate::image::ImageData>) -> Self {
+        self.image = image;
+        self
+    }
+    /// With this `fit` (see the field).
+    #[must_use]
+    pub fn fit(mut self, fit: crate::style::ObjectFit) -> Self {
+        self.fit = fit;
+        self
+    }
+    /// `image` filling the mark, cropped to its box.
+    pub fn cover(image: Arc<crate::image::ImageData>) -> Self {
+        Self {
+            image,
+            fit: crate::style::ObjectFit::Cover,
+        }
+    }
+}
+impl Default for LineMark {
+    fn default() -> Self {
+        Self {
+            x: 0.,
+            y: 0.,
+            width: 0.,
+            height: 0.,
+            bottom: 0.,
+            fill: crate::scene::Color(0, 0, 0, 0),
+            radius: 0.,
+            border_color: crate::scene::Color(0, 0, 0, 0),
+            border_width: 0.,
+            from_right: false,
+            label: None,
+            label_font: 0,
+            over_text: false,
+            pinned: false,
+            look: None,
+        }
+    }
+}
+impl LineMark {
+    /// A box `width` by `height` at `x`, `y` (see the fields), filled with
+    /// `fill`.
+    pub fn new(x: f32, y: f32, width: f32, height: f32, fill: crate::scene::Color) -> Self {
+        Self {
+            x,
+            y,
+            width,
+            height,
+            fill,
+            ..Self::default()
+        }
+    }
+    // A builder for each field, named as the field is: the struct gains
+    // fields, so code outside sets them so.
+    /// With this `x` (see the field).
+    #[must_use]
+    pub fn x(mut self, x: f32) -> Self {
+        self.x = x;
+        self
+    }
+    /// With this `y` (see the field).
+    #[must_use]
+    pub fn y(mut self, y: f32) -> Self {
+        self.y = y;
+        self
+    }
+    /// With this `width` (see the field).
+    #[must_use]
+    pub fn width(mut self, width: f32) -> Self {
+        self.width = width;
+        self
+    }
+    /// With this `height` (see the field).
+    #[must_use]
+    pub fn height(mut self, height: f32) -> Self {
+        self.height = height;
+        self
+    }
+    /// With this `bottom` (see the field).
+    #[must_use]
+    pub fn bottom(mut self, bottom: f32) -> Self {
+        self.bottom = bottom;
+        self
+    }
+    /// With this `fill` (see the field).
+    #[must_use]
+    pub fn fill(mut self, fill: crate::scene::Color) -> Self {
+        self.fill = fill;
+        self
+    }
+    /// With this `radius` (see the field).
+    #[must_use]
+    pub fn radius(mut self, radius: f32) -> Self {
+        self.radius = radius;
+        self
+    }
+    /// With this `border_color` (see the field).
+    #[must_use]
+    pub fn border_color(mut self, border_color: crate::scene::Color) -> Self {
+        self.border_color = border_color;
+        self
+    }
+    /// With this `border_width` (see the field).
+    #[must_use]
+    pub fn border_width(mut self, border_width: f32) -> Self {
+        self.border_width = border_width;
+        self
+    }
+    /// With this `from_right` (see the field).
+    #[must_use]
+    pub fn from_right(mut self, from_right: bool) -> Self {
+        self.from_right = from_right;
+        self
+    }
+    /// Its label in the monospaced font (a code block's line numbers).
+    #[must_use]
+    pub fn mono(mut self, mono: bool) -> Self {
+        self.set_label_font(LABEL_MONO, mono);
+        self
+    }
+    /// With this `label` (see the field).
+    #[must_use]
+    pub fn label(mut self, label: impl Into<Option<(Arc<str>, crate::scene::Color, f32)>>) -> Self {
+        self.label = label.into();
+        self
+    }
+    /// With this `image` (see `MarkLook`).
+    #[must_use]
+    pub fn image(self, image: impl Into<Option<MarkImage>>) -> Self {
+        let image = image.into();
+        self.with_look(|look| look.image = image)
+    }
+    /// With this `align` (see `MarkLook`).
+    #[must_use]
+    pub fn align(self, align: impl Into<Option<crate::text_layout::TextAlign>>) -> Self {
+        let align = align.into();
+        self.with_look(|look| look.align = align)
+    }
+    /// With this `svg` (see `MarkLook`).
+    #[must_use]
+    pub fn svg(self, svg: impl Into<Option<Arc<crate::svg::SvgData>>>) -> Self {
+        let svg = svg.into();
+        self.with_look(|look| look.svg = svg)
+    }
+    /// With this `decoration` (see `MarkLook`).
+    #[must_use]
+    pub fn decoration(
+        self,
+        decoration: impl Into<Option<Arc<crate::decoration::Decoration>>>,
+    ) -> Self {
+        let decoration = decoration.into();
+        self.with_look(|look| look.decoration = decoration)
+    }
+    /// With this `pinned` (see the field).
+    #[must_use]
+    pub fn pinned(mut self, pinned: bool) -> Self {
+        self.pinned = pinned;
+        self
+    }
+    /// With this `over_text` (see the field).
+    #[must_use]
+    pub fn over_text(mut self, over_text: bool) -> Self {
+        self.over_text = over_text;
+        self
+    }
+    /// With this `rotate` (see `MarkLook`).
+    #[must_use]
+    pub fn rotate(mut self, rotate: f32) -> Self {
+        // Kept at 0 too: a mark that turns back eases there.
+        match &mut self.look {
+            Some(look) => Arc::make_mut(look).rotate = rotate,
+            None => self.set_look(MarkLook {
+                rotate,
+                ..MarkLook::default()
+            }),
+        }
+        self
+    }
+    /// Its label in the monospaced font (`mono`).
+    pub fn is_mono(&self) -> bool {
+        self.label_font & LABEL_MONO != 0
+    }
+    /// Its label in tabular figures (`tabular`).
+    pub fn is_tabular(&self) -> bool {
+        self.label_font & LABEL_TABULAR != 0
+    }
+    fn set_label_font(&mut self, bit: u8, on: bool) {
+        self.label_font = match on {
+            true => self.label_font | bit,
+            false => self.label_font & !bit,
+        };
+    }
+    /// What few marks have; none, for a plain one.
+    pub fn look(&self) -> Option<&MarkLook> {
+        self.look.as_deref()
+    }
+    /// Its look changed so; a plain mark given nothing stays plain.
+    fn with_look(mut self, change: impl FnOnce(&mut MarkLook)) -> Self {
+        let mut look = MarkLook::default();
+        match &mut self.look {
+            Some(look) => change(Arc::make_mut(look)),
+            None => {
+                change(&mut look);
+                if look != MarkLook::default() {
+                    self.set_look(look);
+                }
+            }
+        }
+        self
+    }
+    fn set_look(&mut self, look: MarkLook) {
+        self.look = Some(Arc::new(look));
+    }
+    /// Its label in tabular figures (OpenType's `tnum`), each digit a
+    /// figure's width: an ordered list's numbers, lined up as the web's are.
+    #[must_use]
+    pub fn tabular(mut self, tabular: bool) -> Self {
+        self.set_label_font(LABEL_TABULAR, tabular);
+        self
+    }
+}
+/// Each line's marks (`LineMark`), given its index, its text and what the
+/// line before it left its highlighter, as `LineInsets` are.
+#[doc(hidden)]
+pub type LineMarks = Rc<dyn Fn(usize, &str, u32) -> Vec<LineMark>>;
+/// `LineMarks` whose answers are kept by who gives them, and shared: a draw
+/// copies none of them.
+#[doc(hidden)]
+pub type KeptLineMarks = Rc<dyn Fn(usize, &str, u32) -> Rc<[LineMark]>>;
+/// What gives a text area's lines their marks.
+#[derive(Clone)]
+pub(crate) enum MarksGiver {
+    /// Made at each call.
+    Each(LineMarks),
+    /// Kept, and shared.
+    Kept(KeptLineMarks),
+}
+/// A line's marks, as they were given.
+pub(crate) enum MarksOf {
+    Each(Vec<LineMark>),
+    Kept(Rc<[LineMark]>),
+}
 /// A line's styled ranges: byte ranges of the line, each with how it shows.
 pub type LineSpans = Vec<(Range<usize>, SpanStyle)>;
 /// A `Highlighter` that styles its ranges (`SpanStyle`) beyond colouring
@@ -518,22 +928,32 @@ pub(crate) fn styled_line(
             // Edge padding is room before and/or after the atom's text:
             // `padding[1] < 0` encodes `before = 2 * padding[0]`,
             // `after = -(padding[1] + 1)` (`TextRun::across_padding`). A
-            // chip span's room is round its text (`SpanStyle::chip`).
+            // chip span's room across is round its text (`SpanStyle::chip`),
+            // added to an atom's.
             let lead = look.and_then(|l| l.lead).filter(|v| *v > 0.).unwrap_or(0.);
             let trail = look.and_then(|l| l.trail).filter(|v| *v > 0.).unwrap_or(0.);
+            let across = text.padding.map_or(0., |p| p[0].max(0.));
             let padding = if lead > 0. || trail > 0. {
-                [lead / 2., -1. - trail]
+                [(lead + across) / 2., -1. - (trail + across)]
             } else {
                 text.padding.unwrap_or_default()
             };
+            // A chip's background is the text area's to draw, as an atom's
+            // wash is: a mark behind the text, under the selection
+            // (`LineCache::chips_between`). The run keeps its room.
+            let chip = text.padding.is_some();
             crate::rich_text::TextRun {
                 range,
                 font,
                 font_size: text.size.unwrap_or(size),
                 color: style.color.unwrap_or(color),
-                background: style.background,
+                background: style.background.filter(|_| !chip),
                 padding,
-                radius: text.radius.unwrap_or_default(),
+                radius: if chip {
+                    0.
+                } else {
+                    text.radius.unwrap_or_default()
+                },
                 underline: style.underline.then(|| underline(look)),
                 strikethrough: style.strike.then(|| crate::rich_text::Decoration::new(1.)),
             }
@@ -719,6 +1139,10 @@ pub(crate) struct LineCache {
     /// own (`SpanStyle::text`: a note's heading): its lines' heights
     /// differ, so each is kept, unwrapped too.
     tall: Cell<bool>,
+    /// The highlighter has given a chip span with a background
+    /// (`SpanStyle::chip`): only then does the text area look for chips to
+    /// draw (`chips_between`). One has a text style, so `tall` comes first.
+    chips: Cell<bool>,
     /// What each line leaves the next, from the first; as far as known.
     states: RefCell<Vec<u32>>,
     /// What the lines below the last edit left before it: once the lines
@@ -742,6 +1166,82 @@ struct RareLines {
     pictured: bool,
     /// Each line's room (`set_insets`): a note's list items and headings.
     insets: Option<LineInsets>,
+    /// Each line's marks (`set_marks`): a quote's rule, a code block's wash.
+    marks: Option<MarksGiver>,
+    /// Its scroll groups' offsets and frames (`LineInset::scroll_group`):
+    /// made as the first is moved, framed or listened to.
+    groups: Option<Box<GroupState>>,
+}
+/// What a text area keeps of its scroll groups (`RareLines::groups`): read
+/// as carets, hits and drawing are, so moving one lays nothing out again.
+#[derive(Default)]
+struct GroupState {
+    /// Each group's sideways offset, by its id (0 until set).
+    offsets: HashMap<u32, f32>,
+    /// Frames the app set (`EditorHandle::set_group_frame`), by id.
+    frames: HashMap<u32, GroupFrame>,
+    /// The group that moved last: the one its group scrollbar shows.
+    last: Option<u32>,
+    /// Told of each group's new offset (`EditorHandle::on_group_scroll`).
+    listener: Option<GroupListener>,
+    /// Groups brought back to their lines as they were drawn, told once the
+    /// draw is done (`LineCache::tell_settled`).
+    settled: Vec<(u32, f32)>,
+}
+/// Told of a scroll group's id and new offset (`EditorHandle::on_group_scroll`).
+pub(crate) type GroupListener = Rc<dyn Fn(u32, f32)>;
+/// A scroll group's frame and extent (`LinesLayout::group`), in points from
+/// the area's left content edge.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Group {
+    /// Where it shows from.
+    pub(crate) left: f32,
+    /// How wide it shows (infinite in a text area that doesn't wrap).
+    pub(crate) view: f32,
+    /// How wide its lines are from `left`.
+    pub(crate) content: f32,
+    /// Its first and last lines (hidden ones too).
+    pub(crate) first: usize,
+    pub(crate) last: usize,
+}
+impl Group {
+    /// The furthest it scrolls: its content past its view.
+    pub(crate) fn limit(&self) -> f32 {
+        (self.content - self.view).max(0.)
+    }
+    /// Its right edge.
+    pub(crate) fn right(&self) -> f32 {
+        self.left + self.view
+    }
+}
+/// What a scroll group's lines say of it (`LinesLayout::groups`), before
+/// the app's frame.
+#[derive(Clone, Copy, Debug)]
+struct GroupLines {
+    /// Its first line's `left`.
+    left: f32,
+    /// How far right its lines reach, estimated before they're shaped.
+    right: f32,
+    first: usize,
+    last: usize,
+}
+/// What a line's room says of its scroll group (`LayoutGroups::each`).
+#[derive(Clone, Copy, Debug, Default)]
+struct LineGroup {
+    group: Option<u32>,
+    left: f32,
+    /// How far right it reaches, estimated (none hidden).
+    right: Option<f32>,
+}
+/// A layout's scroll groups (`LinesLayout::groups`): their lines, found once
+/// asked for, and how far their unwrapped lines reach as shaped.
+#[derive(Default)]
+struct LayoutGroups {
+    /// Each line's, in an area with a line in a group: as it was measured,
+    /// so finding the groups asks no line's room again.
+    each: Vec<LineGroup>,
+    lines: Option<HashMap<u32, GroupLines>>,
+    reach: HashMap<u32, f32>,
 }
 /// What the lines below an edit left before it (`LineCache::edited`).
 struct Tail {
@@ -767,6 +1267,10 @@ impl LineCache {
     /// The last layout made: the text it shows, by its lines.
     pub(crate) fn last_layout(&self) -> Option<Rc<LinesLayout>> {
         self.last.borrow().clone()
+    }
+    /// Whether the last layout's lines are in scroll groups (`LineInset::scroll_group`).
+    pub(crate) fn last_grouped(&self) -> bool {
+        (self.last.borrow().as_ref()).is_some_and(|last| last.grouped)
     }
     /// `text` as a `Text`: the last layout's, edited to it (`Text::edited_to`),
     /// so a short text's keystroke copies a chunk of it, not all of it.
@@ -831,14 +1335,14 @@ impl LineCache {
             Some(old) => {
                 let prefix = old.text.common_prefix(&text);
                 let suffix = old.text.common_suffix(&text, prefix);
-                let layout = LinesLayout::edited(old, text, prefix, suffix);
-                self.edited(Some((old, prefix, suffix)), &layout);
-                layout
+                // Before its lines are measured: their room may depend on
+                // what the lines above leave now (`LineInsets`).
+                self.edited(Some((old, prefix, suffix)), &text);
+                LinesLayout::edited(old, text, prefix, suffix)
             }
             None => {
-                let layout = LinesLayout::new(text, wrap, shape(), self.clone());
-                self.edited(None, &layout);
-                layout
+                self.edited(None, &text);
+                LinesLayout::new(text, wrap, shape(), self.clone())
             }
         });
         *self.last.borrow_mut() = Some(layout.clone());
@@ -848,7 +1352,7 @@ impl LineCache {
     /// The text went from `old` to `new`'s: what the lines above the edit
     /// leave holds, and what those below it left is kept for when the
     /// edited lines leave what they did.
-    fn edited(&self, old: Option<(&LinesLayout, usize, usize)>, new: &LinesLayout) {
+    fn edited(&self, old: Option<(&LinesLayout, usize, usize)>, new: &Text) {
         let mut states = self.states.borrow_mut();
         let mut tail = self.tail.borrow_mut();
         *tail = None;
@@ -859,7 +1363,7 @@ impl LineCache {
         let first = new.line_of(prefix);
         let (old_last, new_last) = (
             old.line_of(old.text.len() - suffix),
-            new.line_of(new.text.len() - suffix),
+            new.line_of(new.len() - suffix),
         );
         // The lines below the edit, as far as their states were known, with
         // what entered the first of them.
@@ -928,6 +1432,158 @@ impl LineCache {
         self.rare_set.get()
             && (self.rare.borrow().as_ref()).is_some_and(|rare| rare.insets.is_some())
     }
+    /// Give each line the marks `marks` gives it (none: none).
+    pub(crate) fn set_marks(&self, marks: Option<MarksGiver>) {
+        let mut rare = self.rare.borrow_mut();
+        if marks.is_some() || rare.is_some() {
+            rare.get_or_insert_default().marks = marks;
+            self.rare_set.set(true);
+        }
+    }
+    /// Whether its lines have marks (`set_marks`).
+    pub(crate) fn has_marks(&self) -> bool {
+        self.rare_set.get()
+            && (self.rare.borrow().as_ref()).is_some_and(|rare| rare.marks.is_some())
+    }
+    /// Line `i` of `layout`'s marks (`set_marks`).
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn marks(&self, layout: &LinesLayout, i: usize) -> MarksOf {
+        let Some(marks) = (self.rare.borrow().as_ref()).and_then(|rare| rare.marks.clone()) else {
+            return MarksOf::Each(Vec::new());
+        };
+        let before = self.state_before(layout, i);
+        let text = layout.line_text(i);
+        match marks {
+            MarksGiver::Each(marks) => MarksOf::Each(marks(i, &text, before)),
+            MarksGiver::Kept(marks) => MarksOf::Kept(marks(i, &text, before)),
+        }
+    }
+    /// Scroll group `group`'s offset (0 until set).
+    pub(crate) fn group_scroll(&self, group: u32) -> f32 {
+        if !self.rare_set.get() {
+            return 0.;
+        }
+        (self.rare.borrow().as_ref())
+            .and_then(|rare| rare.groups.as_ref())
+            .and_then(|groups| groups.offsets.get(&group).copied())
+            .unwrap_or(0.)
+    }
+    /// Its scroll groups' state, made if it has none.
+    fn groups_mut<R>(&self, change: impl FnOnce(&mut GroupState) -> R) -> R {
+        let mut rare = self.rare.borrow_mut();
+        self.rare_set.set(true);
+        change(rare.get_or_insert_default().groups.get_or_insert_default())
+    }
+    /// Move scroll group `group` to `x` (clamped by the caller); whether it
+    /// moved. Its listener hears of it. Nothing is laid out again.
+    pub(crate) fn set_group_scroll(&self, group: u32, x: f32) -> bool {
+        let x = if x.is_finite() { x.max(0.) } else { 0. };
+        let moved = self.groups_mut(|groups| {
+            let previous = groups.offsets.insert(group, x).unwrap_or(0.);
+            (previous != x).then(|| {
+                groups.last = Some(group);
+                groups.listener.clone()
+            })
+        });
+        let Some(listener) = moved else {
+            return false;
+        };
+        if let Some(listener) = listener {
+            listener(group, x);
+        }
+        true
+    }
+    /// Bring each group scrolled past its lines in `layout` (an edit cut them
+    /// short) back to as far as they reach; whether any was. Its lines are
+    /// shaped first, so one not shaped since the edit counts whole. The
+    /// listener hears of it once the draw is done (`tell_settled`).
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn settle_groups(&self, layout: &LinesLayout) -> bool {
+        let scrolled: Vec<(u32, f32)> = (self.rare.borrow().as_ref())
+            .and_then(|rare| rare.groups.as_ref())
+            .map(|groups| {
+                (groups.offsets.iter())
+                    .filter(|(_, x)| **x > 0.)
+                    .map(|(id, x)| (*id, *x))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let mut settled = false;
+        for (id, x) in scrolled {
+            let past = |group: &Group| x > group.limit();
+            let Some(group) = layout.group(id).filter(past) else {
+                continue;
+            };
+            for i in group.first..=group.last {
+                if layout.line_group(i) == Some(id) {
+                    layout.line(i);
+                }
+            }
+            let Some(group) = layout.group(id).filter(past) else {
+                continue;
+            };
+            let to = group.limit();
+            self.groups_mut(|groups| {
+                groups.offsets.insert(id, to);
+                groups.settled.push((id, to));
+            });
+            settled = true;
+        }
+        settled
+    }
+    /// Tell the listener of the groups `settle_groups` moved, the draw done.
+    pub(crate) fn tell_settled(&self) {
+        let (settled, listener) = {
+            let mut rare = self.rare.borrow_mut();
+            let Some(groups) = rare.as_mut().and_then(|rare| rare.groups.as_mut()) else {
+                return;
+            };
+            if groups.settled.is_empty() {
+                return;
+            }
+            (std::mem::take(&mut groups.settled), groups.listener.clone())
+        };
+        if let Some(listener) = listener {
+            for (id, x) in settled {
+                listener(id, x);
+            }
+        }
+    }
+    /// The scroll group that moved last, if one has.
+    pub(crate) fn last_scrolled_group(&self) -> Option<u32> {
+        if !self.rare_set.get() {
+            return None;
+        }
+        (self.rare.borrow().as_ref())
+            .and_then(|rare| rare.groups.as_ref())
+            .and_then(|groups| groups.last)
+    }
+    /// Be told of each scroll group's new offset (none: no more).
+    pub(crate) fn on_group_scroll(&self, listener: Option<GroupListener>) {
+        self.groups_mut(|groups| groups.listener = listener);
+    }
+    /// Set scroll group `group`'s frame (an all-`None` one: as its lines say).
+    pub(crate) fn set_group_frame(&self, group: u32, frame: GroupFrame) {
+        self.groups_mut(|groups| {
+            if frame == GroupFrame::default() {
+                groups.frames.remove(&group);
+            } else {
+                groups.frames.insert(group, frame);
+            }
+        });
+    }
+    /// The frame the app set for scroll group `group`, if any.
+    fn group_frame(&self, group: u32) -> GroupFrame {
+        if !self.rare_set.get() {
+            return GroupFrame::default();
+        }
+        (self.rare.borrow().as_ref())
+            .and_then(|rare| rare.groups.as_ref())
+            .and_then(|groups| groups.frames.get(&group).copied())
+            .unwrap_or_default()
+    }
     /// Line `i` of `layout`'s room (`set_insets`): none for an editor
     /// without.
     #[inline]
@@ -959,6 +1615,26 @@ impl LineCache {
         self.states_through(&highlight, layout, i);
         self.states.borrow()[i - 1]
     }
+    /// The line after the last whose highlighter state before it the edit
+    /// `layout` was just made by changed, of those from line `from` on (the
+    /// first below the edit): a fence typed above lines, which are inside a
+    /// block now. What lines leave is found down to where it is what it was.
+    #[cold]
+    #[inline(never)]
+    fn restated(&self, layout: &LinesLayout, from: usize) -> usize {
+        let Some(highlight) = self.highlighter.borrow().clone() else {
+            return from;
+        };
+        let known = self.tail.borrow().is_some();
+        for i in from..layout.line_count() {
+            self.states_through(&highlight, layout, i);
+            // The lines below leave what they did again (`push_state`).
+            if known && self.tail.borrow().is_none() && self.states.borrow().len() > i {
+                return i;
+            }
+        }
+        layout.line_count()
+    }
     /// What each line above line `i` leaves the next, found as far as it.
     #[inline]
     fn states_through(&self, highlight: &SpanHighlighter, layout: &LinesLayout, i: usize) {
@@ -979,11 +1655,30 @@ impl LineCache {
     /// Style lines with `highlighter` (none: the editor's style).
     pub(crate) fn set_highlighter(&self, highlighter: Option<SpanHighlighter>) {
         *self.highlighter.borrow_mut() = highlighter;
-        // Lines with room are asked for in `styled` whatever their spans.
-        self.shapes.set(self.has_insets());
+        // Lines with room are asked for in `styled` whatever their spans, and
+        // are measured again: their room may depend on its states.
+        let room = self.has_insets();
+        self.shapes.set(room);
+        if room {
+            self.forget_last();
+        }
         self.tall.set(false);
+        self.chips.set(false);
         self.states.borrow_mut().clear();
         *self.tail.borrow_mut() = None;
+        self.colored.borrow_mut().clear();
+    }
+    /// Ask the highlighter for the colours of lines shown anew (a theme's):
+    /// what lines leave the next, and so the room of those with some, holds.
+    pub(crate) fn recolor(&self) {
+        let room = self.has_insets();
+        self.shapes.set(room);
+        self.tall.set(false);
+        self.chips.set(false);
+        if !room {
+            self.states.borrow_mut().clear();
+            *self.tail.borrow_mut() = None;
+        }
         self.colored.borrow_mut().clear();
     }
     /// Ask the highlighter for every line anew.
@@ -1069,6 +1764,40 @@ impl LineCache {
                 };
                 let rect = layout.shift(i, Rect::new(x, y, w * size, h * size));
                 shown.push((rect, svg.clone()));
+            }
+        }
+        shown
+    }
+    /// The spans styled as chips with a background (`SpanStyle::chip`) on
+    /// the lines between `top` and `bottom`: each one's range of the whole
+    /// text, its background, its padding down and its corners. The text
+    /// area draws them as it does its atoms' washes, behind the text and
+    /// under the selection.
+    pub(crate) fn chips_between(
+        &self,
+        layout: &LinesLayout,
+        top: f32,
+        bottom: f32,
+    ) -> Vec<(Range<usize>, crate::scene::Color, f32, f32)> {
+        let mut shown = Vec::new();
+        if !self.chips.get() {
+            return shown;
+        }
+        for i in layout.lines_between(top, bottom) {
+            let Some(spans) = self.spans(layout, i) else {
+                continue;
+            };
+            let start = layout.line_range(i).start;
+            for (range, style) in spans.iter() {
+                let text = style.text();
+                if let (Some(padding), Some(background)) = (text.padding, style.chip_background()) {
+                    shown.push((
+                        start + range.start..start + range.end,
+                        background,
+                        padding[1].max(0.),
+                        text.radius.unwrap_or(0.).max(0.),
+                    ));
+                }
             }
         }
         shown
@@ -1163,6 +1892,14 @@ impl LineCache {
             self.tall.set(true);
             self.restyled.set(true);
         }
+        if self.tall.get()
+            && !self.chips.get()
+            && colors
+                .iter()
+                .any(|(_, style)| style.chip_background().is_some())
+        {
+            self.chips.set(true);
+        }
         let colors = Rc::new(colors);
         let mut colored = self.colored.borrow_mut();
         if colored.len() >= SHAPED_LINES * 4 {
@@ -1212,6 +1949,12 @@ impl LineCache {
         }
         let indented;
         let (wrap, key) = match layout.wrap {
+            // Unwrapped (a code block's line): kept apart from the same text
+            // wrapped.
+            Some(_) if inset.nowrap => {
+                indented = format!("{}\u{2}{}", inset.left.to_bits(), text);
+                (None, &*indented)
+            }
             Some(_) if inset.left > 0. => {
                 indented = format!("{}\u{0}{}", inset.left.to_bits(), text);
                 (layout.draw_width(i, layout.wrap), &*indented)
@@ -1222,7 +1965,26 @@ impl LineCache {
             Some(inner) => inner,
             None => self.line_at(text, &layout.shape, (wrap, key)),
         };
-        Some(Rc::new(InsetLayout { inner, inset }))
+        // In a scroll group: moved by its offset after its own layout, and
+        // cut to its frame.
+        let group = match inset.scroll_group {
+            Some(id) => {
+                if inset.nowrap {
+                    layout.reached(id, inset.left + inner.size().0);
+                }
+                layout.group(id).map(|group| GroupShift {
+                    offset: self.group_scroll(id),
+                    left: group.left,
+                    right: group.right(),
+                })
+            }
+            None => None,
+        };
+        Some(Rc::new(InsetLayout {
+            inner,
+            inset,
+            group,
+        }))
     }
     /// `styled`, shaped at `wrap` and kept by `key` (its text, or its text
     /// and indent: `LinesLayout::line_in_room`).
@@ -1375,6 +2137,11 @@ pub(crate) struct LinesLayout {
     /// Its lines have room of their own (`set_line_insets`), as when it was
     /// made: a text area's insets set lay it out anew.
     room: bool,
+    /// A line is in a scroll group (`LineInset::scroll_group`): only then
+    /// are the groups found.
+    grouped: bool,
+    /// Its scroll groups, made as they are first asked for.
+    groups: RefCell<Option<Box<LayoutGroups>>>,
     /// Lines across chunks, joined once (a long line's every draw would
     /// copy it): a few, by number.
     joined: RefCell<HashMap<usize, Arc<str>>>,
@@ -1385,15 +2152,47 @@ pub(crate) struct LinesLayout {
 struct InsetLayout {
     inner: Rc<dyn TextLayout>,
     inset: LineInset,
+    /// Its scroll group's offset and frame, as it was asked for.
+    group: Option<GroupShift>,
+}
+/// A grouped line's offset (`LineInset::scroll_group`), applied after its
+/// own layout, and its group's frame across.
+#[derive(Clone, Copy)]
+struct GroupShift {
+    offset: f32,
+    left: f32,
+    right: f32,
 }
 impl InsetLayout {
+    /// How far across its text shows from where it was shaped: its indent,
+    /// less its group's offset.
+    fn across(&self) -> f32 {
+        match &self.group {
+            Some(group) => self.inset.left - group.offset,
+            None => self.inset.left,
+        }
+    }
     fn out(&self, r: Rect) -> Rect {
         Rect::new(
-            r.x + self.inset.left,
+            r.x + self.across(),
             r.y + self.inset.above,
             r.width,
             r.height,
         )
+    }
+    /// `rects`, placed, and cut to its group's frame: what is scrolled out
+    /// of it shows nothing.
+    fn out_all(&self, rects: Vec<Rect>) -> Vec<Rect> {
+        let placed = rects.into_iter().map(|r| self.out(r));
+        let Some(group) = self.group else {
+            return placed.collect();
+        };
+        placed
+            .filter_map(|r| {
+                let (left, right) = (r.x.max(group.left), (r.x + r.width).min(group.right));
+                (right > left).then(|| Rect::new(left, r.y, right - left, r.height))
+            })
+            .collect()
     }
 }
 impl TextLayout for InsetLayout {
@@ -1408,8 +2207,13 @@ impl TextLayout for InsetLayout {
         self.hit_position(x, y).byte_offset
     }
     fn hit_position(&self, x: f32, y: f32) -> TextPosition {
+        // What its group's frame cuts is not hit: what shows at its edge is.
+        let x = match &self.group {
+            Some(group) => x.clamp(group.left, (group.right - 0.5).max(group.left)),
+            None => x,
+        };
         self.inner
-            .hit_position(x - self.inset.left, y - self.inset.above)
+            .hit_position(x - self.across(), y - self.inset.above)
     }
     fn caret(&self, byte_offset: usize) -> Rect {
         self.out(self.inner.caret(byte_offset))
@@ -1418,35 +2222,31 @@ impl TextLayout for InsetLayout {
         self.out(self.inner.caret_position(position))
     }
     fn selection(&self, range: Range<usize>) -> Vec<Rect> {
-        self.inner
-            .selection(range)
-            .into_iter()
-            .map(|r| self.out(r))
-            .collect()
+        self.out_all(self.inner.selection(range))
     }
     fn selection_within(&self, range: Range<usize>, top: f32, bottom: f32) -> Vec<Rect> {
         let above = self.inset.above;
-        (self
-            .inner
-            .selection_within(range, top - above, bottom - above)
-            .into_iter())
-        .map(|r| self.out(r))
-        .collect()
+        self.out_all(
+            self.inner
+                .selection_within(range, top - above, bottom - above),
+        )
     }
     fn line_carets(&self, text: &str) -> Option<Vec<crate::text_layout::LineCarets>> {
         let mut lines = self.inner.line_carets(text)?;
+        let across = self.across();
         for line in &mut lines {
             line.top += self.inset.above;
             for x in &mut line.carets {
-                *x += self.inset.left;
+                *x += across;
             }
         }
         Some(lines)
     }
     fn carets_x(&self, offsets: &[usize]) -> Vec<f32> {
         let mut xs = self.inner.carets_x(offsets);
+        let across = self.across();
         for x in &mut xs {
-            *x += self.inset.left;
+            *x += across;
         }
         xs
     }
@@ -1457,8 +2257,9 @@ impl TextLayout for InsetLayout {
         self.inner.visual_line_edge(position, end)
     }
     fn inline_boxes(&self) -> Vec<(usize, f32, f32)> {
+        let across = self.across();
         (self.inner.inline_boxes().into_iter())
-            .map(|(at, x, y)| (at, x + self.inset.left, y + self.inset.above))
+            .map(|(at, x, y)| (at, x + across, y + self.inset.above))
             .collect()
     }
 }
@@ -1510,6 +2311,8 @@ impl LinesLayout {
             shape,
             rich,
             room: cache.has_insets(),
+            grouped: false,
+            groups: RefCell::default(),
             cache,
             joined: RefCell::default(),
         };
@@ -1517,23 +2320,113 @@ impl LinesLayout {
         // room of their own. Otherwise every line is a row high.
         if wrap.is_some() || layout.cache.keeps_heights() {
             let width = wrap.unwrap_or(f32::INFINITY);
+            if layout.room {
+                layout.measure_in_room(width);
+                return layout;
+            }
             let known = layout.cache.heights.borrow();
             let each = (0..layout.line_count())
-                .map(|i| {
-                    let line = layout.line_text(i);
-                    let inset = layout.inset(i);
-                    inset.height(
-                        known
-                            .get(&*line)
-                            .copied()
-                            .unwrap_or_else(|| layout.estimate(&line, width)),
-                    )
-                })
+                .map(|i| layout.bare_height(&layout.line_text(i), &known, width))
                 .collect();
             drop(known);
             layout.heights = Some(RefCell::new(Heights::new(each)));
         }
         layout
+    }
+    /// Line `line`'s height before it is shaped: as last shaped, or estimated
+    /// at `width`.
+    fn bare_height(&self, line: &str, known: &HashMap<Box<str>, f32>, width: f32) -> f32 {
+        known
+            .get(line)
+            .copied()
+            .unwrap_or_else(|| self.estimate(line, width))
+    }
+    /// Line `i`'s height with its room before it is shaped (an unwrapped
+    /// line's text, a row), and what its room says of its scroll group: its
+    /// room asked for once.
+    fn measure(&self, i: usize, width: f32) -> (f32, LineGroup) {
+        let inset = self.inset(i);
+        let bare = if inset.nowrap {
+            self.row
+        } else if inset.hidden {
+            0.
+        } else {
+            self.estimate(&self.line_text(i), width)
+        };
+        let group = LineGroup {
+            group: inset.scroll_group,
+            left: inset.left,
+            right: (inset.scroll_group.is_some() && !inset.hidden).then(|| {
+                let width = match self.wrap {
+                    Some(wrap) if !inset.nowrap => (wrap - inset.left).max(1.),
+                    _ => self.line_range(i).len() as f32 * self.advance,
+                };
+                inset.left + width
+            }),
+        };
+        (inset.height(bare), group)
+    }
+    /// Each line's height, its lines with room of their own.
+    #[cold]
+    #[inline(never)]
+    fn measure_in_room(&mut self, width: f32) {
+        let count = self.line_count();
+        let (mut each, mut groups) = (Vec::with_capacity(count), Vec::new());
+        for i in 0..count {
+            let (height, group) = self.measure(i, width);
+            each.push(height);
+            if group.group.is_some() {
+                groups.resize(i, LineGroup::default());
+                groups.push(group);
+            }
+        }
+        self.measured(each, groups);
+    }
+    /// The heights of `old`'s text edited to this one's (`edited`), its lines
+    /// with room of their own: lines `lines` measured again, the rest kept,
+    /// from `moved` of `old`'s on after them.
+    #[cold]
+    #[inline(never)]
+    fn measure_edited(&mut self, old: &LinesLayout, lines: Range<usize>, moved: usize) {
+        let Some(heights) = &old.heights else {
+            return;
+        };
+        let width = self.wrap.unwrap_or(f32::INFINITY);
+        let count = self.line_count();
+        let mut each = Vec::with_capacity(count);
+        let mut groups: Vec<LineGroup> = Vec::new();
+        for i in lines.clone() {
+            let (height, group) = self.measure(i, width);
+            each.push(height);
+            if group.group.is_some() {
+                groups.resize(i, LineGroup::default());
+                groups.push(group);
+            }
+        }
+        let (measured, old_heights) = (each, heights.borrow());
+        let mut each = Vec::with_capacity(count);
+        each.extend_from_slice(&old_heights.each[..lines.start]);
+        each.extend_from_slice(&measured);
+        each.extend_from_slice(&old_heights.each[moved..]);
+        drop(old_heights);
+        let old_groups = old.groups.borrow();
+        if let Some(old) = old_groups.as_ref().filter(|old| !old.each.is_empty()) {
+            groups.resize(lines.end, LineGroup::default());
+            groups[..lines.start].copy_from_slice(&old.each[..lines.start]);
+            groups.extend_from_slice(&old.each[moved..]);
+        }
+        drop(old_groups);
+        self.measured(each, groups);
+    }
+    /// Its lines' heights `each`, and groups `groups` (as far as any is in
+    /// one; none: no line is).
+    fn measured(&mut self, each: Vec<f32>, mut groups: Vec<LineGroup>) {
+        self.grouped = groups.iter().any(|line| line.group.is_some());
+        if self.grouped {
+            groups.resize(each.len(), LineGroup::default());
+            self.groups.get_mut().get_or_insert_default().each = groups;
+        }
+        self.heights = Some(RefCell::new(Heights::new(each)));
     }
     /// `old`'s layout of the text it became, `text`: the same as `text`'s
     /// own. The text starts with `prefix` bytes of `old`'s and ends with
@@ -1556,29 +2449,28 @@ impl LinesLayout {
             rich: old.rich.clone(),
             cache: old.cache.clone(),
             room: old.cache.has_insets(),
+            grouped: false,
+            groups: RefCell::default(),
             joined: RefCell::default(),
         };
         // The edited lines' lengths count for the longest.
         for i in kept - 1..first_moved.min(layout.line_count()) {
             layout.longest = layout.longest.max(layout.line_range(i).len());
         }
-        if let Some(heights) = &old.heights {
+        if layout.room {
+            // Those below whose state before them the edit changed too, whose
+            // room may depend on it.
+            let measured = layout.cache.restated(&layout, first_moved);
+            let moved = moved + (measured - first_moved);
+            layout.measure_edited(old, kept - 1..measured, moved);
+        } else if let Some(heights) = &old.heights {
             let width = old.wrap.unwrap_or(f32::INFINITY);
             let old_each = &heights.borrow().each;
             let known = layout.cache.heights.borrow();
             let mut each = Vec::with_capacity(layout.line_count());
             each.extend_from_slice(&old_each[..kept - 1]);
             for i in kept - 1..first_moved {
-                let line = layout.line_text(i);
-                let inset = layout.inset(i);
-                each.push(
-                    inset.height(
-                        known
-                            .get(&*line)
-                            .copied()
-                            .unwrap_or_else(|| layout.estimate(&line, width)),
-                    ),
-                );
+                each.push(layout.bare_height(&layout.line_text(i), &known, width));
             }
             each.extend_from_slice(&old_each[moved..]);
             drop(known);
@@ -1662,12 +2554,138 @@ impl LinesLayout {
     /// The width line `i` is drawn in when the text wraps at `wrap`: what
     /// its indent leaves, as it was wrapped.
     pub(crate) fn draw_width(&self, i: usize, wrap: Option<f32>) -> Option<f32> {
-        let left = self.inset(i).left;
+        let inset = self.inset(i);
+        if inset.nowrap {
+            return None;
+        }
+        let left = inset.left;
         wrap.map(|w| if left > 0. { (w - left).max(1.) } else { w })
+    }
+    /// Whether a line is in a scroll group (`LineInset::scroll_group`).
+    #[inline]
+    pub(crate) fn grouped(&self) -> bool {
+        self.grouped
+    }
+    /// Scroll group `id`'s offset.
+    pub(crate) fn group_scroll(&self, id: u32) -> f32 {
+        self.cache.group_scroll(id)
+    }
+    /// The scroll group that moved last, if one has.
+    pub(crate) fn last_scrolled_group(&self) -> Option<u32> {
+        self.cache.last_scrolled_group()
+    }
+    /// Line `i`'s scroll group, as it was measured.
+    fn line_group(&self, i: usize) -> Option<u32> {
+        (self.groups.borrow().as_ref()).and_then(|groups| groups.each.get(i)?.group)
+    }
+    /// Bring groups scrolled past their lines back (`LineCache::settle_groups`).
+    pub(crate) fn settle_groups(&self) -> bool {
+        self.cache.settle_groups(self)
+    }
+    /// Move scroll group `id` to `x` (`LineCache::set_group_scroll`).
+    pub(crate) fn set_group_scroll(&self, id: u32, x: f32) -> bool {
+        self.cache.set_group_scroll(id, x)
+    }
+    /// Scroll group `group`'s unwrapped line reaches `right`, as shaped: past
+    /// its estimate, the group scrolls that far.
+    fn reached(&self, group: u32, right: f32) {
+        let mut groups = self.groups.borrow_mut();
+        let far = groups
+            .get_or_insert_default()
+            .reach
+            .entry(group)
+            .or_insert(0.);
+        *far = far.max(right);
+    }
+    /// Each scroll group's lines, found once, as each was measured.
+    fn group_lines(&self, id: u32) -> Option<GroupLines> {
+        if let Some(lines) = (self.groups.borrow().as_ref()).and_then(|g| g.lines.as_ref()) {
+            return lines.get(&id).copied();
+        }
+        let mut found: HashMap<u32, GroupLines> = HashMap::new();
+        for (i, line) in (self.groups.borrow().iter())
+            .flat_map(|groups| &groups.each)
+            .enumerate()
+        {
+            let Some(group) = line.group else {
+                continue;
+            };
+            let lines = found.entry(group).or_insert(GroupLines {
+                left: line.left,
+                right: line.left,
+                first: i,
+                last: i,
+            });
+            lines.last = i;
+            lines.right = lines.right.max(line.right.unwrap_or(line.left));
+        }
+        let mine = found.get(&id).copied();
+        self.groups.borrow_mut().get_or_insert_default().lines = Some(found);
+        mine
+    }
+    /// Scroll group `id`'s frame and extent, if a line is in it: as its lines
+    /// say, past what the app set (`GroupFrame`).
+    pub(crate) fn group(&self, id: u32) -> Option<Group> {
+        if !self.grouped {
+            return None;
+        }
+        let lines = self.group_lines(id)?;
+        let frame = self.cache.group_frame(id);
+        let left = frame.left.unwrap_or(lines.left);
+        let view = frame
+            .width
+            .or(self.wrap.map(|w| w - left))
+            .unwrap_or(f32::INFINITY)
+            .max(1.);
+        let reach = (self.groups.borrow().as_ref())
+            .and_then(|groups| groups.reach.get(&id).copied())
+            .unwrap_or(0.);
+        let content = frame
+            .content
+            .unwrap_or(lines.right.max(reach) - left)
+            .max(0.);
+        Some(Group {
+            left,
+            view,
+            content,
+            first: lines.first,
+            last: lines.last,
+        })
+    }
+    /// Line `i`'s scroll group: its id and frame.
+    pub(crate) fn group_of(&self, i: usize) -> Option<(u32, Group)> {
+        if !self.grouped {
+            return None;
+        }
+        let id = self.inset(i).scroll_group?;
+        Some((id, self.group(id)?))
+    }
+    /// The offset line `i`'s scroll group needs for `rect` (where it shows
+    /// now: a caret) to show inside its frame, if it moves.
+    pub(crate) fn reveal_in_group(&self, i: usize, rect: Rect) -> Option<(u32, f32)> {
+        let (id, group) = self.group_of(i)?;
+        let now = self.cache.group_scroll(id);
+        let wanted = if rect.x < group.left {
+            now - (group.left - rect.x)
+        } else if rect.x + rect.width > group.right() {
+            now + (rect.x + rect.width - group.right())
+        } else {
+            return None;
+        };
+        let wanted = wanted.clamp(0., group.limit());
+        (wanted != now).then_some((id, wanted))
     }
     /// Whether its lines have room of their own (`set_line_insets`).
     pub(crate) fn has_insets(&self) -> bool {
         self.room
+    }
+    /// Whether its lines have marks (`EditorHandle::set_line_marks`).
+    pub(crate) fn has_marks(&self) -> bool {
+        self.cache.has_marks()
+    }
+    /// Line `i`'s marks (`EditorHandle::set_line_marks`).
+    pub(crate) fn marks(&self, i: usize) -> MarksOf {
+        self.cache.marks(self, i)
     }
     /// Line `i`'s room (`EditorHandle::set_line_insets`).
     #[inline]
@@ -1834,6 +2852,14 @@ impl TextLayout for LinesLayout {
 mod tests {
     use super::*;
 
+    /// A plain mark is as small as it was before marks had looks: a note's
+    /// marks are kept by their thousands.
+    #[test]
+    #[cfg(target_pointer_width = "64")]
+    fn a_plain_mark_is_no_bigger_for_the_looks_few_have() {
+        assert_eq!(std::mem::size_of::<LineMark>(), 72);
+    }
+
     /// A highlighted line's spans are this big and no bigger: main's
     /// sixteen bytes, an underline, and a four-byte name of the rare rest
     /// (`SpanLook`: an underline's colour and place, a lead, a picture). A
@@ -1893,8 +2919,8 @@ mod tests {
         );
     }
 
-    /// A chip span's background takes room across round its text and has
-    /// round corners; it shapes its line, so carets follow the room.
+    /// A chip span takes room across round its text and shapes its line, so
+    /// carets follow the room; its background is drawn as a mark.
     #[test]
     fn a_chip_span_pads_and_rounds_its_background() {
         use crate::scene::Color;
@@ -1920,8 +2946,10 @@ mod tests {
             .unwrap()
             .clone();
         assert_eq!(chip.padding, [4., 2.]);
-        assert_eq!(chip.radius, 6.);
-        assert_eq!(chip.background, Some(wash));
+        // Its background and corners are the text area's mark, under the
+        // selection (`LineCache::chips_between`): not the run's.
+        assert_eq!(chip.background, None);
+        assert_eq!(chip.radius, 0.);
         assert!(
             shape_key(&spans).is_some(),
             "its room across reshapes the line"
@@ -2374,5 +3402,436 @@ mod tests {
         let before = shaped.get();
         assert_eq!(layout.selection(at..at + 4).len(), 1);
         assert!(shaped.get() - before <= 1, "{}", shaped.get() - before);
+    }
+
+    /// A note 200 points wide: a prose line, a code block (lines 1 and 2)
+    /// unwrapped in scroll group 3 and 30 points in, its first line far
+    /// wider than the note, and a prose line after it.
+    const BLOCK: &str =
+        "intro\nlet wide = \"0123456789012345678901234567890123456789\";\nshort\nafter";
+    /// `BLOCK` laid out, its lines shaped, and how many times it shaped.
+    fn block() -> (Rc<LineCache>, Rc<LinesLayout>, Rc<Cell<usize>>) {
+        let cache = Rc::new(LineCache::default());
+        cache.set_insets(Some(Rc::new(|i, _: &str, _| match i {
+            1 | 2 => LineInset::new(30., 0., 0.).in_group(3).unwrapped(),
+            _ => LineInset::default(),
+        })));
+        let shaped = Rc::new(Cell::new(0));
+        let counted = shaped.clone();
+        let layout = cache.layout(
+            || Text::new(BLOCK),
+            None,
+            14.,
+            Some(200.),
+            &FontStyle::default(),
+            0,
+            move || {
+                let plain: LineShaper = Rc::new(move |text, width| {
+                    counted.set(counted.get() + 1);
+                    Box::new(FallbackTextLayout::new(text, 14., width))
+                });
+                (plain, rich())
+            },
+        );
+        layout.lines_between(0., 10_000.);
+        (cache, layout, shaped)
+    }
+
+    /// A code block's line never wraps: one row at its full width, its group
+    /// framed from its left to the note's edge and scrolling as far as it
+    /// reaches. The prose around it wraps as before.
+    #[test]
+    fn an_unwrapped_line_is_one_row_and_its_group_scrolls_its_width() {
+        let (_, layout, _) = block();
+        assert!(layout.grouped());
+        let wide = layout.line(1);
+        assert!(wide.size().0 > 200., "{:?}", wide.size());
+        assert_eq!(layout.height(1), layout.row, "one row");
+        let group = layout.group(3).unwrap();
+        assert_eq!((group.left, group.view), (30., 170.));
+        assert_eq!((group.first, group.last), (1, 2));
+        assert!(
+            (group.content - (wide.size().0 - 30.)).abs() < 0.5,
+            "{group:?}"
+        );
+        assert_eq!(layout.group_of(0), None, "prose is in no group");
+    }
+
+    /// Scrolled, a group's carets move by its offset and the prose's don't;
+    /// nothing is shaped again.
+    #[test]
+    fn a_groups_offset_moves_its_carets_after_their_layout() {
+        let (cache, layout, shaped) = block();
+        let at = BLOCK.find("wide").unwrap();
+        let (before, prose) = (layout.caret(at), layout.caret(BLOCK.find("after").unwrap()));
+        let shapes = shaped.get();
+        assert!(cache.set_group_scroll(3, 50.));
+        assert!(!cache.set_group_scroll(3, 50.), "the same offset: no move");
+        let after = layout.caret(at);
+        assert_eq!(after.x, before.x - 50.);
+        assert_eq!(after.y, before.y);
+        assert_eq!(layout.caret(BLOCK.find("short").unwrap()).x, 30. - 50.);
+        assert_eq!(layout.caret(BLOCK.find("after").unwrap()), prose);
+        assert_eq!(shaped.get(), shapes, "a scroll shapes nothing");
+    }
+
+    /// A click in a scrolled group lands on what shows under it; past its
+    /// frame, on what shows at the frame's edge, never on text cut off.
+    #[test]
+    fn hits_in_a_scrolled_group_land_on_what_shows() {
+        let (cache, layout, shaped) = block();
+        let shapes = shaped.get();
+        let y = layout.top(1) + 2.;
+        for offset in [0., 40., 120.] {
+            cache.set_group_scroll(3, offset);
+            let at = BLOCK.find("2345").unwrap() + 20;
+            let caret = layout.caret(at);
+            if caret.x > 30. && caret.x < 200. {
+                assert_eq!(layout.hit_test(caret.x + 0.5, y), at, "at {offset}");
+            }
+            // Left of the frame (the gutter): the first character shown.
+            let left = layout.hit_test(5., y);
+            assert!(
+                (layout.caret(left).x - 30.).abs() < 9.,
+                "at {offset}: {left} shows at {:?}",
+                layout.caret(left)
+            );
+            // Past it: the last character shown, not one cut off.
+            let right = layout.hit_test(400., y);
+            assert!(layout.caret(right).x <= 200., "at {offset}: {right}");
+        }
+        assert_eq!(shaped.get(), shapes);
+    }
+
+    /// A selection across a scrolled group's line shows only inside its
+    /// frame, moved with its text.
+    #[test]
+    fn a_selection_in_a_group_is_cut_to_its_frame() {
+        let (cache, layout, shaped) = block();
+        let line = layout.line_range(1);
+        let shapes = shaped.get();
+        for offset in [0., 60.] {
+            cache.set_group_scroll(3, offset);
+            let rects = layout.selection(line.clone());
+            assert!(!rects.is_empty());
+            for rect in &rects {
+                assert!(
+                    rect.x >= 30. - 0.01 && rect.x + rect.width <= 200. + 0.01,
+                    "at {offset}: {rect:?}"
+                );
+            }
+        }
+        // Its first characters scrolled out: none of them shows.
+        assert!(layout.selection(line.start..line.start + 3).is_empty());
+        assert_eq!(shaped.get(), shapes);
+    }
+
+    /// A caret the frame cuts asks the group to move just enough to show it,
+    /// within how far it scrolls; one it shows asks nothing.
+    #[test]
+    fn a_caret_cut_by_a_groups_frame_is_revealed() {
+        let (cache, layout, _) = block();
+        let end = layout.line_range(1).end;
+        let caret = layout.caret(end);
+        let (group, to) = layout.reveal_in_group(1, caret).expect("cut off");
+        assert_eq!(group, 3);
+        let limit = layout.group(3).unwrap().limit();
+        assert!(limit > 0.);
+        // Just enough, or as far as it goes (the caret's own width past its
+        // line's end).
+        assert_eq!(to, (caret.x + caret.width - 200.).min(limit), "{caret:?}");
+        cache.set_group_scroll(3, to);
+        assert_eq!(layout.reveal_in_group(1, layout.caret(end)), None);
+        let start = layout.line_range(1).start;
+        assert_eq!(
+            layout.reveal_in_group(1, layout.caret(start)),
+            Some((3, 0.))
+        );
+        assert_eq!(layout.reveal_in_group(0, layout.caret(0)), None);
+    }
+
+    /// The app's frame overrides what the lines say: where it starts, how
+    /// wide, how far its lines reach.
+    #[test]
+    fn an_apps_group_frame_overrides_its_lines() {
+        let (cache, layout, _) = block();
+        cache.set_group_frame(3, GroupFrame::new(Some(20.), Some(100.), Some(500.)));
+        let group = layout.group(3).unwrap();
+        assert_eq!((group.left, group.view, group.content), (20., 100., 500.));
+        assert_eq!(group.limit(), 400.);
+        cache.set_group_frame(3, GroupFrame::default());
+        assert_eq!(layout.group(3).unwrap().left, 30.);
+    }
+
+    /// A text without groups lays out, hits and selects as before whatever
+    /// offsets are set.
+    #[test]
+    fn lines_in_no_group_ignore_group_offsets() {
+        let cache = Rc::new(LineCache::default());
+        cache.set_insets(Some(Rc::new(|i, _: &str, _| {
+            if i == 1 {
+                LineInset::new(30., 0., 0.)
+            } else {
+                LineInset::default()
+            }
+        })));
+        let layout = cache.layout(
+            || Text::new(BLOCK),
+            None,
+            14.,
+            Some(200.),
+            &FontStyle::default(),
+            0,
+            shaper,
+        );
+        layout.lines_between(0., 10_000.);
+        assert!(!layout.grouped());
+        let carets: Vec<Rect> = (0..BLOCK.len()).map(|i| layout.caret(i)).collect();
+        cache.set_group_scroll(0, 50.);
+        cache.set_group_scroll(3, 120.);
+        assert_eq!(
+            carets,
+            (0..BLOCK.len())
+                .map(|i| layout.caret(i))
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(layout.group(3), None);
+    }
+
+    /// A note whose fenced lines (its highlighter's state 1) are 30 in, in
+    /// scroll group 3 and unwrapped, and a closed toggle's (state 2, from a
+    /// line `>` to one `<`) hidden; how many lines were asked for their room.
+    fn fenced() -> (Rc<LineCache>, Rc<Cell<usize>>) {
+        let cache = Rc::new(LineCache::default());
+        cache.set_highlighter(Some(fences()));
+        let asked = Rc::new(Cell::new(0));
+        let count = asked.clone();
+        cache.set_insets(Some(Rc::new(move |_, line: &str, state| {
+            count.set(count.get() + 1);
+            let mut inset = LineInset::default();
+            match state {
+                1 if line != "```" => {
+                    inset.left = 30.;
+                    inset.scroll_group = Some(3);
+                    inset.nowrap = true;
+                }
+                2 => inset.hidden = true,
+                _ => {}
+            }
+            inset
+        })));
+        (cache, asked)
+    }
+    fn fences() -> SpanHighlighter {
+        Rc::new(|line: &str, state| {
+            let leaves = match (line, state) {
+                ("```", 0) => 1,
+                ("```", 1) => 0,
+                (">", 0) => 2,
+                ("<", 2) => 0,
+                _ => state,
+            };
+            (Vec::new(), leaves)
+        })
+    }
+    fn laid(cache: &Rc<LineCache>, text: &str) -> Rc<LinesLayout> {
+        cache.layout(
+            || Text::new(text),
+            None,
+            14.,
+            Some(200.),
+            &FontStyle::default(),
+            0,
+            shaper,
+        )
+    }
+    /// What `layout` says of each line: whether it's hidden and its group
+    /// before any is shaped, and its top, height and group once all are.
+    #[allow(clippy::type_complexity)]
+    fn said(layout: &LinesLayout) -> (Vec<(bool, Option<u32>)>, Vec<(f32, f32, Option<u32>)>) {
+        let group = |i: usize| layout.group_of(i).map(|(id, _)| id);
+        let lines = 0..layout.line_count();
+        let before = (lines.clone())
+            .map(|i| (layout.height(i) == 0., group(i)))
+            .collect();
+        layout.lines_between(0., 10_000.);
+        let after = lines
+            .map(|i| (layout.top(i), layout.height(i), group(i)))
+            .collect();
+        (before, after)
+    }
+
+    /// A fence typed above lines puts them in its block: their room, height
+    /// and group follow, unshown ones' too, as a layout made new has them;
+    /// the fence closed, or gone, puts those below it back.
+    #[test]
+    fn an_edit_above_lines_remeasures_those_its_state_reaches() {
+        let long = "a line wide enough to wrap more than once in two hundred points";
+        let (cache, _) = fenced();
+        let first = laid(&cache, &format!("a\n{long}\nb\n{long}"));
+        assert!(!first.grouped());
+        for text in [
+            format!("a\n```\n{long}\nb\n{long}"),
+            format!("a\n```\n{long}\n```\nb\n{long}"),
+            format!("a\n{long}\n```\nb\n{long}"),
+            format!("a\n{long}\nb\n{long}"),
+            // A toggle closed above them: they take no room.
+            format!("a\n>\n{long}\nb\n{long}"),
+            format!("a\n>\n{long}\nb\n<\n{long}"),
+            // A whole block in one edit: its own lines are in it.
+            format!("a\n```\n{long}\n```\nb"),
+        ] {
+            let edited = laid(&cache, &text);
+            let fresh = laid(&fenced().0, &text);
+            if fresh.grouped() {
+                assert!(edited.grouped(), "{text:?}");
+            }
+            assert_eq!(said(&edited), said(&fresh), "{text:?}");
+        }
+    }
+
+    /// A typed letter asks for its own line's room alone, and a fence for
+    /// its block's, not for the text below it.
+    #[test]
+    fn an_edit_remeasures_no_line_its_state_does_not_reach() {
+        let below: String = (0..1_000).map(|i| format!("\nline {i}")).collect();
+        let (cache, asked) = fenced();
+        laid(&cache, &format!("a\nb\nc\n```\nd\n```{below}"));
+        asked.set(0);
+        laid(&cache, &format!("ax\nb\nc\n```\nd\n```{below}"));
+        assert_eq!(asked.get(), 1);
+        asked.set(0);
+        // Closed two lines on.
+        laid(&cache, &format!("ax\n```\nb\n```\nc\n```\nd\n```{below}"));
+        assert!(asked.get() < 10, "{}", asked.get());
+    }
+
+    /// A highlighter set after the lines were measured measures them again:
+    /// their room may depend on its states.
+    #[test]
+    fn a_highlighter_set_later_remeasures_lines_with_room() {
+        let (cache, _) = fenced();
+        cache.set_highlighter(None);
+        let text = "a\n```\ncode\n```\nb";
+        assert!(!laid(&cache, text).grouped());
+        cache.set_highlighter(Some(fences()));
+        let layout = laid(&cache, text);
+        assert!(layout.grouped());
+        assert_eq!(layout.group_of(2).map(|(id, _)| id), Some(3));
+    }
+
+    /// A group an edit cut short is brought back to its lines, the listener
+    /// told after; one whose widest line, wider than estimated, isn't shaped
+    /// yet in the new layout is shaped first, and left as scrolled.
+    #[test]
+    fn a_group_past_its_lines_is_settled_and_one_not_shaped_is_not() {
+        let wide: LineShaper = Rc::new(|text: &str, width| {
+            // `W` lines are three times as wide as estimated.
+            let size = if text.starts_with('W') { 42. } else { 14. };
+            Box::new(FallbackTextLayout::new(text, size, width))
+        });
+        let cache = Rc::new(LineCache::default());
+        cache.set_insets(Some(Rc::new(|i, _: &str, _| {
+            if i > 0 {
+                LineInset::new(0., 0., 0.).in_group(3).unwrapped()
+            } else {
+                LineInset::default()
+            }
+        })));
+        let lay = |text: &str| {
+            let wide = wide.clone();
+            cache.layout(
+                || Text::new(text),
+                None,
+                14.,
+                Some(200.),
+                &FontStyle::default(),
+                0,
+                move || (wide, rich()),
+            )
+        };
+        let told = Rc::new(RefCell::new(Vec::new()));
+        let heard = told.clone();
+        cache.on_group_scroll(Some(Rc::new(move |id, x| heard.borrow_mut().push((id, x)))));
+        let long = format!("a\nW{}\nb", "w".repeat(29));
+        let layout = lay(&long);
+        layout.lines_between(0., 1_000.);
+        let limit = layout.group(3).unwrap().limit();
+        assert!(limit > 500., "{limit}");
+        cache.set_group_scroll(3, limit);
+        // An edit elsewhere: the wide line is estimated again, narrower.
+        let edited = lay(&format!("ax\nW{}\nb", "w".repeat(29)));
+        assert!(edited.group(3).unwrap().limit() < limit);
+        assert!(!edited.settle_groups(), "shaped, it reaches as far");
+        assert_eq!(edited.group_scroll(3), limit);
+        let cut = lay("ax\nW\nb");
+        assert!(cut.settle_groups());
+        assert_eq!(cut.group_scroll(3), 0.);
+        assert_eq!(*told.borrow(), [(3, limit)], "not while it is drawn");
+        cache.tell_settled();
+        cache.tell_settled();
+        assert_eq!(*told.borrow(), [(3, limit), (3, 0.)], "once after");
+    }
+
+    /// New colours (a theme's) ask for the lines shown alone, and for no
+    /// line's room, as before insets; the letter typed after asks for its
+    /// own line. What lines leave is kept.
+    #[test]
+    fn new_colours_remeasure_nothing() {
+        let cache = Rc::new(LineCache::default());
+        let highlights = Rc::new(Cell::new(0));
+        let (count, fences) = (highlights.clone(), fences());
+        cache.set_highlighter(Some(Rc::new(move |line: &str, state| {
+            count.set(count.get() + 1);
+            fences(line, state)
+        })));
+        let asked = Rc::new(Cell::new(0));
+        let count = asked.clone();
+        cache.set_insets(Some(Rc::new(move |_, line: &str, state| {
+            count.set(count.get() + 1);
+            let mut inset = LineInset::default();
+            if state == 1 && line != "```" {
+                inset.scroll_group = Some(3);
+            }
+            inset
+        })));
+        let below: String = (0..1_000).map(|i| format!("\nline {i}")).collect();
+        let layout = laid(&cache, &format!("a\n```{below}"));
+        assert!(layout.grouped());
+        highlights.set(0);
+        asked.set(0);
+        cache.recolor();
+        let same = laid(&cache, &format!("a\n```{below}"));
+        assert!(Rc::ptr_eq(&layout, &same), "the layout holds");
+        for i in 0..10 {
+            cache.spans(&same, i);
+        }
+        assert_eq!((highlights.get(), asked.get()), (10, 0));
+        let typed = laid(&cache, &format!("ax\n```{below}"));
+        assert_eq!(asked.get(), 1, "its own line");
+        assert!(typed.grouped());
+    }
+
+    /// A fence typed above a block's worth of lines, and the group it makes,
+    /// ask each line's room once.
+    #[test]
+    fn a_fence_asks_each_lines_room_once() {
+        let below: String = (0..1_000).map(|i| format!("\nline {i}")).collect();
+        let (cache, asked) = fenced();
+        laid(&cache, &format!("a\n``{below}"));
+        asked.set(0);
+        let typed = laid(&cache, &format!("a\n```{below}"));
+        assert!(typed.group(3).is_some());
+        assert_eq!(asked.get(), 1_001, "the fence's line and those below");
+        asked.set(0);
+        let letter = laid(&cache, &format!("ax\n```{below}"));
+        assert!(letter.group(3).is_some());
+        assert_eq!(asked.get(), 1, "its own line, the group kept");
+        let (fresh, count) = fenced();
+        assert_eq!(
+            said(&laid(&fresh, &format!("ax\n```{below}"))),
+            said(&letter)
+        );
+        assert!(count.get() > 0);
     }
 }

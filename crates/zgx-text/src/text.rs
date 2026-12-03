@@ -106,6 +106,22 @@ pub fn smoothed(key: cosmic_text::CacheKey, smoothing: u8) -> cosmic_text::Cache
         | CacheKeyFlags::from_bits_retain(u32::from(smoothing.min(5)) << 6);
     key
 }
+/// `key` for its glyph drawn at `scale` device pixels a point on macOS:
+/// hinted at 1x, unhinted above. swash's hinting (skrifa's autohinter, on
+/// faces with no instructions such as SF) is none of macOS's: at 2x Core
+/// Text hints nothing (CoreGraphics' own autohinter runs only on whole
+/// pixel sizes from 7 to 18), and unhinted swash matches it to a mean of
+/// 0.02 a pixel where hinted it was 0.13 off. At 1x CoreGraphics does
+/// autohint, its own way, so swash's stays there for now.
+#[cfg(target_os = "macos")]
+#[doc(hidden)]
+pub fn hinted_at(key: cosmic_text::CacheKey, scale: f32) -> cosmic_text::CacheKey {
+    let mut key = key;
+    if scale != 1. {
+        key.flags |= cosmic_text::CacheKeyFlags::DISABLE_HINTING;
+    }
+    key
+}
 /// The largest glyph `glyph_image` draws, in pixels: the GPU renderer's
 /// atlas side, past which it draws none either.
 #[doc(hidden)]
@@ -582,77 +598,96 @@ impl ShapedText {
     }
     /// Returns visual rectangles, including disjoint spans for mixed-direction text.
     pub fn selection(&self, range: Range<usize>) -> Vec<Rect> {
-        let start = range.start.min(range.end);
-        let end = range.start.max(range.end).min(self.text.len());
-        if start >= end {
-            return Vec::new();
-        }
-        let mut rectangles: Vec<Rect> = Vec::new();
-        for run in self.buffer.layout_runs() {
-            let offset = self.line_offsets[run.line_i];
-            // An empty line in the selection: its line break, a little wide.
-            if run.glyphs.is_empty() && offset >= start && offset < end {
-                let width = zgx::text_layout::empty_line_width(run.line_height);
+        selection_in(
+            self.buffer.layout_runs(),
+            &self.line_offsets,
+            &self.text,
+            range,
+            |offset| {
                 let cursor = TextCursor {
                     byte_index: offset,
                     affinity: Affinity::After,
                 };
-                let x = ShapedText::caret(self, cursor).map_or(0., |caret| caret.x);
-                rectangles.push(Rect::new(x, run.line_top, width, run.line_height));
-                continue;
-            }
-            let mut spans = Vec::new();
-            for glyph in run.glyphs {
-                if glyph.metadata == usize::MAX {
-                    continue;
-                }
-                let cluster_start = offset + glyph.start;
-                let cluster_end = offset + glyph.end;
-                if cluster_start >= end || cluster_end <= start {
-                    continue;
-                }
-                let cluster = &self.text[cluster_start..cluster_end];
-                let count = cluster.graphemes(true).count().max(1);
-                for (index, (local, grapheme)) in cluster.grapheme_indices(true).enumerate() {
-                    if cluster_start + local >= end
-                        || cluster_start + local + grapheme.len() <= start
-                    {
-                        continue;
-                    }
-                    let width = glyph.w / count as f32;
-                    let x = if glyph.level.is_rtl() {
-                        glyph.x + glyph.w - (index + 1) as f32 * width
-                    } else {
-                        glyph.x + index as f32 * width
-                    };
-                    // Strong negative tracking can reverse a glyph's advance.
-                    // Selection paint rectangles still need ordered edges.
-                    spans.push(Rect::new(
-                        x.min(x + width),
-                        run.line_top,
-                        width.abs(),
-                        run.line_height,
-                    ));
-                }
-            }
-            spans.sort_by(|a, b| a.x.total_cmp(&b.x));
-            for span in spans {
-                if let Some(last) = rectangles.last_mut()
-                    && last.y == span.y
-                    && last.x + last.width >= span.x - 0.01
-                {
-                    *last = last.union(span);
-                    continue;
-                }
-                rectangles.push(span);
-            }
-        }
-        rectangles
+                ShapedText::caret(self, cursor).map_or(0., |caret| caret.x)
+            },
+        )
     }
     /// Its line pitch.
     pub fn line_height(&self) -> f32 {
         self.line_height
     }
+}
+
+/// Where `range` of `text` lies in `runs` (of lines starting at
+/// `line_starts`): visual rectangles, disjoint spans for mixed-direction
+/// text, an empty line in it a little wide at `empty_x` of its offset.
+pub(crate) fn selection_in<'a>(
+    runs: impl Iterator<Item = cosmic_text::LayoutRun<'a>>,
+    line_starts: &[usize],
+    text: &str,
+    range: Range<usize>,
+    empty_x: impl Fn(usize) -> f32,
+) -> Vec<Rect> {
+    let start = range.start.min(range.end);
+    let end = range.start.max(range.end).min(text.len());
+    if start >= end {
+        return Vec::new();
+    }
+    let mut rectangles: Vec<Rect> = Vec::new();
+    for run in runs {
+        let offset = line_starts.get(run.line_i).copied().unwrap_or(0);
+        // An empty line in the selection: its line break, a little wide.
+        if run.glyphs.is_empty() && offset >= start && offset < end {
+            let width = zgx::text_layout::empty_line_width(run.line_height);
+            let x = empty_x(offset);
+            rectangles.push(Rect::new(x, run.line_top, width, run.line_height));
+            continue;
+        }
+        let mut spans = Vec::new();
+        for glyph in run.glyphs {
+            if glyph.metadata == usize::MAX {
+                continue;
+            }
+            let cluster_start = offset + glyph.start;
+            let cluster_end = offset + glyph.end;
+            if cluster_start >= end || cluster_end <= start {
+                continue;
+            }
+            let cluster = &text[cluster_start..cluster_end];
+            let count = cluster.graphemes(true).count().max(1);
+            for (index, (local, grapheme)) in cluster.grapheme_indices(true).enumerate() {
+                if cluster_start + local >= end || cluster_start + local + grapheme.len() <= start {
+                    continue;
+                }
+                let width = glyph.w / count as f32;
+                let x = if glyph.level.is_rtl() {
+                    glyph.x + glyph.w - (index + 1) as f32 * width
+                } else {
+                    glyph.x + index as f32 * width
+                };
+                // Strong negative tracking can reverse a glyph's advance.
+                // Selection paint rectangles still need ordered edges.
+                spans.push(Rect::new(
+                    x.min(x + width),
+                    run.line_top,
+                    width.abs(),
+                    run.line_height,
+                ));
+            }
+        }
+        spans.sort_by(|a, b| a.x.total_cmp(&b.x));
+        for span in spans {
+            if let Some(last) = rectangles.last_mut()
+                && last.y == span.y
+                && last.x + last.width >= span.x - 0.01
+            {
+                *last = last.union(span);
+                continue;
+            }
+            rectangles.push(span);
+        }
+    }
+    rectangles
 }
 
 /// Where the inline boxes of `runs` (of lines starting at `line_starts`)
@@ -1966,15 +2001,25 @@ pub(crate) fn truncated(
         .unwrap_or((0, 0, 0, 0.));
     let offset = starts.get(row.0).copied().unwrap_or(0);
     let start = (offset + row.1).min(rich.text().len());
-    let raw_end = (offset + row.2).min(rich.text().len());
-    let end = rich
-        .text()
-        .grapheme_indices(true)
-        .map(|(i, _)| i)
-        .chain(std::iter::once(rich.text().len()))
-        .take_while(|i| *i <= raw_end)
-        .last()
-        .unwrap_or(0);
+    let text_len = rich.text().len();
+    // One line's ellipsis may cut inside the word that overflows, as CSS's
+    // text-overflow does: up to where the next row (the rest of its line)
+    // ends. A clip, and a clamp of several lines, cut the text of their own
+    // last row, as -webkit-line-clamp does, and take none of the next.
+    let raw_end = match rows.get(limit) {
+        Some(next) if limit == 1 && next.0 == row.0 && options.overflow != TextOverflow::Clip => {
+            (offset + next.2).min(text_len)
+        }
+        _ => (offset + row.2).min(text_len),
+    };
+    // Every grapheme boundary up to the cut, in order: the cut is the last.
+    let scan = || {
+        rich.text()
+            .grapheme_indices(true)
+            .map(|(i, _)| i)
+            .chain(std::iter::once(text_len))
+            .take_while(move |i| *i <= raw_end)
+    };
     let make = |fonts: &mut FontSystem, cut: usize, ellipsis: bool| {
         let mut content = rich.text()[..cut].to_owned();
         let mut runs: Vec<_> = rich
@@ -2021,16 +2066,20 @@ pub(crate) fn truncated(
         rich_buffer_raw(fonts, &truncated, width, None, ellipsis)
     };
     if options.overflow == TextOverflow::Clip {
-        return Some(make(fonts, end, false));
+        return Some(make(fonts, scan().last().unwrap_or(0), false));
     }
-    let mut boundaries: Vec<_> = rich
-        .text()
-        .grapheme_indices(true)
-        .map(|(i, _)| i)
-        .take_while(|i| *i < end)
-        .filter(|i| *i >= start)
-        .collect();
-    boundaries.push(end);
+    // The row's boundaries and the cut, in one pass over the text: those
+    // from where the row starts, the cut last; just the cut when it falls
+    // before the row (none of the row kept).
+    let mut boundaries: Vec<_> = scan().filter(|i| *i >= start).collect();
+    let end = match boundaries.last() {
+        Some(&end) => end,
+        None => {
+            let end = scan().last().unwrap_or(0);
+            boundaries.push(end);
+            end
+        }
+    };
     let fits = |probe: &Buffer| {
         probe.layout_runs().count() <= limit
             && width.is_none_or(|w| probe.layout_runs().all(|r| r.line_w <= w + 0.001))
@@ -2473,6 +2522,70 @@ mod rich_tests {
         );
         assert_eq!(medium, regular, "its own Book, not Geist's Medium");
     }
+    #[test]
+    fn one_line_ellipsis_cuts_inside_the_word_that_overflows() {
+        use zgx::text_layout::{TextOptions, TextOverflow};
+        let mut fonts = FontSystem::new();
+        let text = "aa bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+        let rich = RichText::new(
+            text,
+            vec![TextRun {
+                range: 0..text.len(),
+                font_size: 14.,
+                ..Default::default()
+            }],
+        )
+        .unwrap()
+        .with_options(TextOptions {
+            overflow: TextOverflow::Ellipsis,
+            line_clamp: std::num::NonZeroU32::new(1),
+        });
+        let buffer = rich_buffer(&mut fonts, &rich, Some(120.), None);
+        let shown: String = buffer
+            .lines
+            .iter()
+            .map(|line| line.text().to_owned())
+            .collect();
+        assert!(
+            shown.ends_with("b…"),
+            "cut inside the long word, not after `aa`: {shown:?}"
+        );
+    }
+    #[test]
+    fn a_clamp_of_several_lines_ends_its_ellipsis_at_a_word() {
+        use zgx::text_layout::{TextOptions, TextOverflow};
+        let mut db = cosmic_text::fontdb::Database::new();
+        db.load_font_data(
+            include_bytes!("../../zgx-gpu/tests/fonts/Geist-500-subset.ttf").to_vec(),
+        );
+        let mut fonts = FontSystem::new_with_locale_and_db("en-US".into(), db);
+        let text = "aa bb cc dd ee ff gg hh ii jj kk ll mm nn oo pp qq rr ss tt";
+        let rich = RichText::new(
+            text,
+            vec![TextRun {
+                range: 0..text.len(),
+                font_size: 14.,
+                ..Default::default()
+            }],
+        )
+        .unwrap()
+        .with_options(TextOptions {
+            overflow: TextOverflow::Ellipsis,
+            line_clamp: std::num::NonZeroU32::new(2),
+        });
+        // Whatever the width, the clamp ends at a word: no space is left before the ellipsis.
+        for width in (40..=140).step_by(10) {
+            let buffer = rich_buffer(&mut fonts, &rich, Some(width as f32), None);
+            let shown: String = buffer
+                .lines
+                .iter()
+                .map(|line| line.text().to_owned())
+                .collect();
+            assert!(shown.ends_with('\u{2026}'), "{width}: {shown:?}");
+            assert!(!shown.contains(" \u{2026}"), "{width}: {shown:?}");
+        }
+    }
+
     #[test]
     fn display_line_clamp_shapes_ellipsis_and_excludes_hidden_link_geometry() {
         use zgx::text_layout::{TextOptions, TextOverflow};
