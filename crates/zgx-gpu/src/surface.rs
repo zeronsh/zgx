@@ -42,25 +42,49 @@ pub(crate) trait SurfaceSource {
 }
 
 pub(crate) fn acquire<S: SurfaceSource>(source: &mut S) -> Result<Acquired<S::Frame>, GpuError> {
-    for attempt in 0..2 {
+    let mut recreated = false;
+    let mut reconfigured_in_place = false;
+    loop {
         match source.acquire()? {
             Acquisition::Frame(frame) => return Ok(Acquired::Frame(frame)),
             Acquisition::Timeout => return Ok(Acquired::Skipped(PresentationStatus::Timeout)),
             Acquisition::Occluded => return Ok(Acquired::Skipped(PresentationStatus::Occluded)),
-            Acquisition::Lost | Acquisition::Outdated | Acquisition::Unconfigured
-                if attempt == 1 =>
-            {
-                break;
-            }
             Acquisition::Lost => {
+                if recreated || reconfigured_in_place {
+                    break;
+                }
                 source.recreate()?;
+                recreated = true;
                 if !source.configure()? {
                     break;
                 }
             }
-            Acquisition::Outdated | Acquisition::Unconfigured => {
+            Acquisition::Outdated => {
+                if recreated || reconfigured_in_place {
+                    break;
+                }
                 if !source.configure()? {
                     source.recreate()?;
+                    recreated = true;
+                    if !source.configure()? {
+                        break;
+                    }
+                } else {
+                    reconfigured_in_place = true;
+                }
+            }
+            Acquisition::Unconfigured => {
+                if recreated {
+                    break;
+                }
+                if !reconfigured_in_place && source.configure()? {
+                    reconfigured_in_place = true;
+                } else {
+                    // Either in-place configure failed or acquisition still
+                    // reported `Unconfigured` after an in-place reconfigure:
+                    // try one replacement surface before yielding.
+                    source.recreate()?;
+                    recreated = true;
                     if !source.configure()? {
                         break;
                     }
@@ -266,5 +290,75 @@ mod tests {
             assert!(acquire(&mut source).is_err());
             assert_eq!(source.calls, ["acquire", "configure"]);
         }
+    }
+    #[test]
+    fn unconfigured_after_reconfigure_recreates_once_before_yielding() {
+        // Acquisition reports Unconfigured, in-place configure succeeds, retry
+        // still reports Unconfigured -> recreate + configure once -> acquires.
+        let mut source = Fake::new([
+            Acquisition::Unconfigured,
+            Acquisition::Unconfigured,
+            Acquisition::Frame(41),
+        ]);
+        assert!(matches!(acquire(&mut source).unwrap(), Acquired::Frame(41)));
+        assert_eq!(
+            source.calls,
+            [
+                "acquire",
+                "configure",
+                "acquire",
+                "recreate",
+                "configure",
+                "acquire"
+            ]
+        );
+
+        // If the replacement surface also reports Unconfigured, yield Timeout
+        // instead of looping indefinitely.
+        let mut source = Fake::new([
+            Acquisition::Unconfigured,
+            Acquisition::Unconfigured,
+            Acquisition::Unconfigured,
+        ]);
+        assert!(matches!(
+            acquire(&mut source).unwrap(),
+            Acquired::Skipped(PresentationStatus::Timeout)
+        ));
+        assert_eq!(
+            source.calls,
+            [
+                "acquire",
+                "configure",
+                "acquire",
+                "recreate",
+                "configure",
+                "acquire"
+            ]
+        );
+
+        // If configuring the replacement fails transiently, skip without
+        // acquiring from an unconfigured surface.
+        let mut source = Fake::new([Acquisition::Unconfigured, Acquisition::Unconfigured]);
+        source.configure_outcomes.extend([Ok(true), Ok(false)]);
+        assert!(matches!(
+            acquire(&mut source).unwrap(),
+            Acquired::Skipped(PresentationStatus::Timeout)
+        ));
+        assert_eq!(
+            source.calls,
+            ["acquire", "configure", "acquire", "recreate", "configure"]
+        );
+
+        // Fatal configure error on the replacement propagates immediately.
+        let mut source = Fake::new([Acquisition::Unconfigured, Acquisition::Unconfigured]);
+        source.configure_outcomes.extend([
+            Ok(true),
+            Err(GpuError("surface configuration out of memory: oom".into())),
+        ]);
+        assert!(acquire(&mut source).is_err());
+        assert_eq!(
+            source.calls,
+            ["acquire", "configure", "acquire", "recreate", "configure"]
+        );
     }
 }
