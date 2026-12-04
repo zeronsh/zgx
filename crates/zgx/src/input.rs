@@ -1005,9 +1005,10 @@ struct State {
     /// The system's drag threshold, once the host gives it.
     drag_threshold: Option<f32>,
     drag: Option<drag::DragSession>,
-    /// Listeners of the drag's source removed while it went on (a drop that
-    /// moves the dragged thing elsewhere): they still hear the drag end.
-    drag_orphans: Vec<Callback>,
+    /// Listeners of a drag's source removed while it went on (a drop that
+    /// moves the dragged thing elsewhere), tagged by drag session id so nested
+    /// drags never deliver End to or drain another live session's listeners.
+    drag_orphans: Vec<(u64, Callback)>,
     /// Session ids and sources of drags whose `on_drag` payload callbacks are
     /// running on this dispatcher (stacked so nested starts do not hide outer
     /// starting sessions).
@@ -1124,11 +1125,8 @@ impl Drop for InputBinding {
                     .position(|entry| entry.token == self.token)?;
                 Some(listeners.remove(index))
             });
-            if let Some(entry) = &removed
-                && (s.drag.as_ref().is_some_and(|drag| drag.source == self.node)
-                    || s.drag_ending.contains_source(self.node))
-            {
-                s.drag_orphans.push(entry.callback.clone());
+            if let Some(entry) = &removed {
+                drag::save_drag_orphan(&mut s, self.node, &entry.callback);
             }
             let mut disabled_observer = None;
             if s.entries.get(&self.node).is_some_and(Vec::is_empty) {
@@ -1817,13 +1815,8 @@ impl InputDispatcher {
     pub fn unregister(&self, node: NodeId) {
         let mut s = self.state.borrow_mut();
         let removed = s.entries.remove(&node);
-        if let Some(entries) = &removed
-            && (s.drag.as_ref().is_some_and(|drag| drag.source == node)
-                || s.drag_ending.contains_source(node))
-        {
-            let callbacks: Vec<Callback> =
-                entries.iter().map(|entry| entry.callback.clone()).collect();
-            s.drag_orphans.extend(callbacks);
+        if let Some(entries) = &removed {
+            drag::save_drag_orphans(&mut s, node, entries);
         }
         let observer = s.disabled_observers.remove(&node);
         // A hollow node has options: only one removed can be.

@@ -4715,47 +4715,112 @@ impl<K: Eq + std::hash::Hash, V> RowEntries<K, V> {
 /// Tracks the active drag session across list passes and remembers whether the
 /// dragged row's key was ever observed with multiple occurrences during that
 /// drag. Resets automatically when the drag ends or a new drag session starts.
-#[derive(Default)]
-pub(crate) struct DragMemory {
-    session: Option<u64>,
+#[derive(Clone, Copy)]
+pub(crate) struct DragSessionMemory {
+    session: u64,
     ambiguous: bool,
     end_notify_armed: bool,
+}
+/// Tracks per-session drag ambiguity and end-notification state across list
+/// passes so nested same-dispatcher drags never reset an outer session's
+/// duplicate-key history. Allocates zero heap memory when idle (`Empty`) or
+/// during ordinary single-session drags (`One`), spilling to a `Vec` only when
+/// multiple live sessions overlap in the same list and pruning ended sessions.
+#[derive(Default)]
+pub(crate) enum DragMemory {
+    #[default]
+    Empty,
+    One(DragSessionMemory),
+    Many(Vec<DragSessionMemory>),
 }
 impl DragMemory {
     #[inline]
     pub(crate) fn clear(&mut self) {
-        self.session = None;
-        self.ambiguous = false;
-        self.end_notify_armed = false;
+        *self = Self::Empty;
     }
+    /// Drop records whose drag session is no longer active on the dispatcher,
+    /// releasing any overflow buffer once nesting unwinds.
     #[inline]
-    pub(crate) fn begin_session(&mut self, session: u64) {
-        if self.session != Some(session) {
-            self.session = Some(session);
-            self.ambiguous = false;
-            self.end_notify_armed = false;
+    pub(crate) fn prune(&mut self, mut is_active: impl FnMut(u64) -> bool) {
+        match self {
+            Self::Empty => {}
+            Self::One(rec) => {
+                if !is_active(rec.session) {
+                    *self = Self::Empty;
+                }
+            }
+            Self::Many(list) => {
+                list.retain(|rec| is_active(rec.session));
+                match list.len() {
+                    0 => *self = Self::Empty,
+                    1 => *self = Self::One(list[0]),
+                    _ => {}
+                }
+            }
         }
     }
     #[inline]
-    pub(crate) fn session(&self) -> Option<u64> {
-        self.session
+    pub(crate) fn ensure(&mut self, session: u64) {
+        let fresh = DragSessionMemory {
+            session,
+            ambiguous: false,
+            end_notify_armed: false,
+        };
+        match self {
+            Self::Empty => *self = Self::One(fresh),
+            Self::One(rec) if rec.session == session => {}
+            Self::One(rec) => *self = Self::Many(vec![*rec, fresh]),
+            Self::Many(list) => {
+                if !list.iter().any(|rec| rec.session == session) {
+                    list.push(fresh);
+                }
+            }
+        }
     }
     #[inline]
-    pub(crate) fn is_ambiguous(&self) -> bool {
-        self.ambiguous
+    pub(crate) fn is_ambiguous(&self, session: u64) -> bool {
+        match self {
+            Self::Empty => false,
+            Self::One(rec) => rec.session == session && rec.ambiguous,
+            Self::Many(list) => list
+                .iter()
+                .find(|rec| rec.session == session)
+                .is_some_and(|rec| rec.ambiguous),
+        }
     }
     #[inline]
-    pub(crate) fn mark_ambiguous(&mut self) {
-        self.ambiguous = true;
+    pub(crate) fn mark_ambiguous(&mut self, session: u64) {
+        self.ensure(session);
+        match self {
+            Self::Empty => {}
+            Self::One(rec) if rec.session == session => rec.ambiguous = true,
+            Self::One(_) => {}
+            Self::Many(list) => {
+                if let Some(rec) = list.iter_mut().find(|rec| rec.session == session) {
+                    rec.ambiguous = true;
+                }
+            }
+        }
     }
     /// Returns `true` once per drag session to avoid registering duplicate
     /// session-end invalidation callbacks on repeated passes.
     #[inline]
-    pub(crate) fn arm_end_notify(&mut self) -> bool {
-        !std::mem::replace(&mut self.end_notify_armed, true)
+    pub(crate) fn arm_end_notify(&mut self, session: u64) -> bool {
+        self.ensure(session);
+        match self {
+            Self::Empty => false,
+            Self::One(rec) if rec.session == session => {
+                !std::mem::replace(&mut rec.end_notify_armed, true)
+            }
+            Self::One(_) => false,
+            Self::Many(list) => list
+                .iter_mut()
+                .find(|rec| rec.session == session)
+                .is_some_and(|rec| !std::mem::replace(&mut rec.end_notify_armed, true)),
+        }
     }
 }
-/// Identity of the mounted row holding the active (or starting) drag source.
+/// Identity of the mounted row holding a live drag source.
 pub(crate) struct DraggedRow<K> {
     pub(crate) session: u64,
     pub(crate) node: NodeId,
@@ -4763,51 +4828,79 @@ pub(crate) struct DraggedRow<K> {
     pub(crate) occ: u32,
     pub(crate) index: usize,
 }
-/// Look up the mounted row in `entries` that owns the active (or starting)
-/// drag source, updating `memory` with the current drag session and whether
-/// multiple mounted occurrences of its key were observed. Returns `None`
-/// immediately when no drag is active.
-pub(crate) fn dragged_row<K: Eq + std::hash::Hash + Clone, V>(
+/// Mounted rows in a list that own currently live drag sessions on the list's
+/// dispatcher (priority order, newest first). Zero heap allocations when idle
+/// (`Empty`) or for ordinary single-session drags (`One`).
+pub(crate) enum DraggedRows<K> {
+    Empty,
+    One(DraggedRow<K>),
+    Many(Vec<DraggedRow<K>>),
+}
+impl<K> DraggedRows<K> {
+    #[inline]
+    pub(crate) fn is_empty(&self) -> bool {
+        matches!(self, Self::Empty)
+    }
+    #[inline]
+    pub(crate) fn as_slice(&self) -> &[DraggedRow<K>] {
+        match self {
+            Self::Empty => &[],
+            Self::One(row) => std::slice::from_ref(row),
+            Self::Many(list) => list.as_slice(),
+        }
+    }
+    #[inline]
+    fn push(&mut self, row: DraggedRow<K>) {
+        match std::mem::replace(self, Self::Empty) {
+            Self::Empty => *self = Self::One(row),
+            Self::One(first) => *self = Self::Many(vec![first, row]),
+            Self::Many(mut list) => {
+                list.push(row);
+                *self = Self::Many(list);
+            }
+        }
+    }
+}
+/// Look up all mounted rows in `entries` that own currently live drag sessions
+/// on `ui.input`, pruning ended sessions from `memory` while preserving
+/// per-session ambiguity history across nested drags. Returns `Empty`
+/// immediately without scanning when no drag session exists on `ui.input`.
+pub(crate) fn dragged_rows<K: Eq + std::hash::Hash + Clone, V>(
     ui: &Ui,
     entries: &RowEntries<K, V>,
     memory: &mut DragMemory,
     node_of: impl Fn(&V) -> NodeId,
     index_of: impl Fn(&V) -> usize,
-) -> Option<DraggedRow<K>> {
+) -> DraggedRows<K> {
     if !ui.input.has_drag_session() {
         memory.clear();
-        return None;
+        return DraggedRows::Empty;
     }
+    memory.prune(|session| ui.input.is_drag_session_active(session));
     let scene = ui.scene.borrow();
-    let found = ui.input.find_drag_session(|session, source| {
-        if !scene.contains(source) {
-            return None;
+    let mut found = DraggedRows::Empty;
+    ui.input.for_each_drag_session(|session, source| {
+        if !scene.contains(source) || found.as_slice().iter().any(|row| row.session == session) {
+            return;
         }
-        entries
-            .iter_with_occ()
-            .find(|(_, _, entry)| {
-                let node = node_of(entry);
-                node == source || scene.ancestors(source).any(|a| a == node)
-            })
-            .map(|(key, occ, entry)| DraggedRow {
+        if let Some((key, occ, entry)) = entries.iter_with_occ().find(|(_, _, entry)| {
+            let node = node_of(entry);
+            node == source || scene.ancestors(source).any(|a| a == node)
+        }) {
+            let dragged = DraggedRow {
                 session,
                 node: node_of(entry),
                 key: key.clone(),
                 occ,
                 index: index_of(entry),
-            })
-    });
-    if let Some(dragged) = &found {
-        memory.begin_session(dragged.session);
-        if dragged.occ > 0 || entries.contains(&dragged.key, 1) {
-            memory.mark_ambiguous();
+            };
+            memory.ensure(session);
+            if dragged.occ > 0 || entries.contains(&dragged.key, 1) {
+                memory.mark_ambiguous(session);
+            }
+            found.push(dragged);
         }
-    } else if memory
-        .session()
-        .is_some_and(|session| !ui.input.is_drag_session_active(session))
-    {
-        memory.clear();
-    }
+    });
     found
 }
 struct ReconciledKey<K, V> {
@@ -4815,8 +4908,30 @@ struct ReconciledKey<K, V> {
     placed: Vec<(u32, u32)>,
     retired: Vec<(u32, V)>,
 }
-/// Ended or suspended folded drag source remembered so reconciliation aligns
-/// its key by row index without losing surviving duplicates.
+enum ReconciledList<K, V> {
+    Empty,
+    One(ReconciledKey<K, V>),
+    Many(Vec<ReconciledKey<K, V>>),
+}
+impl<K, V> ReconciledList<K, V> {
+    #[inline]
+    fn is_empty(&self) -> bool {
+        matches!(self, Self::Empty)
+    }
+    #[inline]
+    fn push(&mut self, record: ReconciledKey<K, V>) {
+        match std::mem::replace(self, Self::Empty) {
+            Self::Empty => *self = Self::One(record),
+            Self::One(first) => *self = Self::Many(vec![first, record]),
+            Self::Many(mut list) => {
+                list.push(record);
+                *self = Self::Many(list);
+            }
+        }
+    }
+}
+/// Ended folded drag source remembered so reconciliation aligns its key by row
+/// index without losing surviving duplicates.
 pub(crate) struct DragCleanup<K> {
     pub(crate) row: DraggedRow<K>,
     pub(crate) ambiguous: bool,
@@ -4830,29 +4945,31 @@ enum ReconcileTarget<'b, K> {
 pub(crate) struct DragReconcile<'a, K: Eq + std::hash::Hash + Clone, V> {
     entries: &'a mut RowEntries<K, V>,
     memory: &'a mut DragMemory,
-    active: Option<ReconciledKey<K, V>>,
-    cleanups: Vec<ReconciledKey<K, V>>,
+    reconciled: ReconciledList<K, V>,
 }
 impl<'a, K: Eq + std::hash::Hash + Clone, V> DragReconcile<'a, K, V> {
     pub(crate) fn new(entries: &'a mut RowEntries<K, V>, memory: &'a mut DragMemory) -> Self {
         Self {
             entries,
             memory,
-            active: None,
-            cleanups: Vec::new(),
+            reconciled: ReconciledList::Empty,
         }
     }
     #[inline]
     pub(crate) fn has_adjustment(&self) -> bool {
-        self.active.is_some() || !self.cleanups.is_empty()
+        !self.reconciled.is_empty()
     }
     #[inline]
-    pub(crate) fn is_ambiguous(&self) -> bool {
-        self.memory.is_ambiguous()
+    pub(crate) fn is_ambiguous(&self, session: u64) -> bool {
+        self.memory.is_ambiguous(session)
     }
     #[inline]
-    pub(crate) fn arm_end_notify(&mut self) -> bool {
-        self.memory.arm_end_notify()
+    pub(crate) fn mark_ambiguous(&mut self, session: u64) {
+        self.memory.mark_ambiguous(session);
+    }
+    #[inline]
+    pub(crate) fn arm_end_notify(&mut self, session: u64) -> bool {
+        self.memory.arm_end_notify(session)
     }
     /// Align mounted entries for `dragged.key` with `keys` before budgeting
     /// and `stamp_rows`, returning `true` if `dragged.key` appeared in `keys`:
@@ -4885,9 +5002,8 @@ impl<'a, K: Eq + std::hash::Hash + Clone, V> DragReconcile<'a, K, V> {
             key_at,
         )
     }
-    /// Reconcile a folded drag source's key (either ended or suspended by a
-    /// nested drag on another row) before budgeting and `stamp_rows`,
-    /// returning `true` if `cleanup.row.key` appeared in `keys`.
+    /// Reconcile an ended folded drag source's key before budgeting and
+    /// `stamp_rows`, returning `true` if `cleanup.row.key` appeared in `keys`.
     #[cold]
     #[inline(never)]
     pub(crate) fn prepare_cleanup<T>(
@@ -4918,7 +5034,9 @@ impl<'a, K: Eq + std::hash::Hash + Clone, V> DragReconcile<'a, K, V> {
         key_at: &mut dyn FnMut(usize) -> K,
     ) -> bool {
         let (dragged, active, mut ambiguous) = match target {
-            ReconcileTarget::Active(dragged) => (dragged, true, self.memory.is_ambiguous()),
+            ReconcileTarget::Active(dragged) => {
+                (dragged, true, self.memory.is_ambiguous(dragged.session))
+            }
             ReconcileTarget::Cleanup(cleanup) => (&cleanup.row, false, cleanup.ambiguous),
         };
         let mut target_count = 0u32;
@@ -4940,7 +5058,7 @@ impl<'a, K: Eq + std::hash::Hash + Clone, V> DragReconcile<'a, K, V> {
         if target_count > 1 {
             ambiguous = true;
             if active {
-                self.memory.mark_ambiguous();
+                self.memory.mark_ambiguous(dragged.session);
             }
         }
         if target_count == 0 {
@@ -4972,7 +5090,7 @@ impl<'a, K: Eq + std::hash::Hash + Clone, V> DragReconcile<'a, K, V> {
         if dragged_still_at_index && !dragged_in_targets {
             ambiguous = true;
             if active {
-                self.memory.mark_ambiguous();
+                self.memory.mark_ambiguous(dragged.session);
             }
         }
         let saved = self.entries.take_key(&dragged.key);
@@ -5015,35 +5133,28 @@ impl<'a, K: Eq + std::hash::Hash + Clone, V> DragReconcile<'a, K, V> {
         {
             return true;
         }
-        let record = ReconciledKey {
+        self.reconciled.push(ReconciledKey {
             key: dragged.key.clone(),
             placed,
             retired,
-        };
-        if active {
-            self.active = Some(record);
-        } else {
-            self.cleanups.push(record);
-        }
+        });
         true
     }
     /// Commit any slot adjustments, returning retired entries whose scene
     /// nodes the caller must dispose alongside unstamped rows.
     pub(crate) fn commit(&mut self) -> Vec<V> {
-        let mut retired = Vec::new();
-        if let Some(ReconciledKey {
-            retired: entries, ..
-        }) = self.active.take()
-        {
-            retired.extend(entries.into_iter().map(|(_, entry)| entry));
+        match std::mem::replace(&mut self.reconciled, ReconciledList::Empty) {
+            ReconciledList::Empty => Vec::new(),
+            ReconciledList::One(ReconciledKey { retired, .. }) => {
+                retired.into_iter().map(|(_, entry)| entry).collect()
+            }
+            ReconciledList::Many(records) => records
+                .into_iter()
+                .flat_map(|ReconciledKey { retired, .. }| {
+                    retired.into_iter().map(|(_, entry)| entry)
+                })
+                .collect(),
         }
-        for ReconciledKey {
-            retired: entries, ..
-        } in std::mem::take(&mut self.cleanups)
-        {
-            retired.extend(entries.into_iter().map(|(_, entry)| entry));
-        }
-        retired
     }
 }
 impl<K: Eq + std::hash::Hash + Clone, V> std::ops::Deref for DragReconcile<'_, K, V> {
@@ -5076,11 +5187,14 @@ impl<K: Eq + std::hash::Hash + Clone, V> Drop for DragReconcile<'_, K, V> {
                 entries.insert(key.clone(), old_occ, entry);
             }
         };
-        for record in std::mem::take(&mut self.cleanups).into_iter().rev() {
-            restore(self.entries, record);
-        }
-        if let Some(record) = self.active.take() {
-            restore(self.entries, record);
+        match std::mem::replace(&mut self.reconciled, ReconciledList::Empty) {
+            ReconciledList::Empty => {}
+            ReconciledList::One(record) => restore(self.entries, record),
+            ReconciledList::Many(records) => {
+                for record in records.into_iter().rev() {
+                    restore(self.entries, record);
+                }
+            }
         }
     }
 }
@@ -5491,7 +5605,7 @@ pub fn virtual_list<K: Eq + std::hash::Hash + Clone + 'static>(
                 let Some(mut ui) = weak.upgrade() else {
                     return;
                 };
-                let dragged = dragged_row(
+                let dragged = dragged_rows(
                     &ui,
                     &entries,
                     &mut drag_memory,
@@ -5499,16 +5613,28 @@ pub fn virtual_list<K: Eq + std::hash::Hash + Clone + 'static>(
                     |(_, index, _)| index.with_untracked(|i| *i),
                 );
                 let mut entries = DragReconcile::new(&mut entries, &mut drag_memory);
-                let mut dragged_in_shown = false;
-                if let Some(dragged) = &dragged {
-                    dragged_in_shown = entries.prepare(
-                        dragged,
+                let mut pending_dragged: Vec<&DraggedRow<K>> = Vec::new();
+                for (i, d) in dragged.as_slice().iter().enumerate() {
+                    if let Some(prev) = dragged.as_slice()[..i]
+                        .iter()
+                        .find(|prev| prev.key == d.key)
+                    {
+                        if entries.is_ambiguous(prev.session) {
+                            entries.mark_ambiguous(d.session);
+                        }
+                        continue;
+                    }
+                    let in_shown = entries.prepare(
+                        d,
                         &keys,
                         length,
                         |(key, index)| (key, *index),
                         |(_, index, _)| index.with_untracked(|i| *i),
                         &mut key,
                     );
+                    if !in_shown && kept.is_some() {
+                        pending_dragged.push(d);
+                    }
                 }
                 if let Some(kept) = &mut kept {
                     merge_kept(
@@ -5529,11 +5655,9 @@ pub fn virtual_list<K: Eq + std::hash::Hash + Clone + 'static>(
                         row_height,
                         &runtime,
                     );
-                    if let Some(dragged) = &dragged
-                        && !dragged_in_shown
-                    {
+                    for d in pending_dragged {
                         entries.prepare(
-                            dragged,
+                            d,
                             &keys,
                             length,
                             |(key, index)| (key, *index),

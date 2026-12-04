@@ -1823,6 +1823,122 @@ fn same_list_nested_declined_drag_keeps_outer_folded_source_mounted() {
     view.unmount();
 }
 
+/// An outer drag source that folds below `THINNEST_ROW` for the first time
+/// inside a nested same-list drag's payload callback must remain mounted until
+/// its own drag session ends, so the outer drag still starts after the inner
+/// drag finishes/declines.
+#[test]
+fn outer_row_first_folded_during_nested_same_list_drag_stays_mounted() {
+    let mut ui = Ui::new(240., 160.);
+    let heights = VariableHeights::new(&ui.runtime, 3, 20.);
+    let fold_in_nested = heights.clone();
+    let drops0 = Rc::new(Cell::new(0usize));
+    let drops0_in = drops0.clone();
+    let nested_input = ui.input.clone();
+    let nested_scene = ui.scene.clone();
+    let nested_target = Rc::new(Cell::new(None));
+    let nested_target_in = nested_target.clone();
+    let nested_ran = Rc::new(Cell::new(false));
+    let nested_ran_in = nested_ran.clone();
+
+    let view = ui.mount(
+        variable_virtual_list(
+            ui.signal(0.),
+            heights,
+            0,
+            |i| i,
+            move |_, i, cx| {
+                if i == 0 {
+                    cx.retain(DropCount(drops0_in.clone()));
+                    let input = nested_input.clone();
+                    let scene = nested_scene.clone();
+                    let target = nested_target_in.clone();
+                    button()
+                        .id("row-0")
+                        .size(200., 20.)
+                        .on_drag(move || {
+                            // Do NOT fold row 0 beforehand: row 1's nested
+                            // payload callback will fold row 0 for the first
+                            // time while row 1 is the newest starting session.
+                            let row1 = target.get().expect("row 1 mounted");
+                            input.dispatch_to(
+                                &scene,
+                                row1,
+                                InputEvent::PointerDown {
+                                    x: 20.,
+                                    y: 30.,
+                                    button: PointerButton::Primary,
+                                },
+                            );
+                            input.dispatch_to(
+                                &scene,
+                                row1,
+                                InputEvent::PointerMove { x: 40., y: 30. },
+                            );
+                            1u32
+                        })
+                        .child(text("row-0"))
+                } else if i == 1 {
+                    let fold = fold_in_nested.clone();
+                    let ran = nested_ran_in.clone();
+                    button()
+                        .id("row-1")
+                        .size(200., 20.)
+                        .on_drag_when(move || {
+                            ran.set(true);
+                            // First time row 0 folds: happens while row 1 is
+                            // the newest starting session on the same list.
+                            fold.set_height(0, 0.001).unwrap();
+                            Option::<u32>::None
+                        })
+                        .child(text("row-1"))
+                } else {
+                    div().id("row-2").size(200., 20.)
+                }
+            },
+        )
+        .size(200., 100.),
+    );
+    ui.prepare_frame();
+    let row0 = view.find("row-0").expect("row 0 mounted");
+    nested_target.set(view.find("row-1"));
+
+    ui.dispatch(InputEvent::PointerDown {
+        x: 20.,
+        y: 10.,
+        button: PointerButton::Primary,
+    });
+    ui.dispatch(InputEvent::PointerMove { x: 40., y: 10. });
+    ui.prepare_frame();
+
+    assert!(nested_ran.get(), "nested drag callback on row 1 must run");
+    assert!(
+        ui.input.is_dragging(),
+        "outer drag on row 0 must succeed when row 0 first folded during nested drag"
+    );
+    assert_eq!(
+        view.find("row-0"),
+        Some(row0),
+        "outer row 0 must stay mounted while its drag is active"
+    );
+    assert_eq!(drops0.get(), 0);
+
+    ui.dispatch(InputEvent::PointerUp {
+        x: 40.,
+        y: 10.,
+        button: PointerButton::Primary,
+    });
+    ui.prepare_frame();
+    assert!(!ui.input.is_dragging());
+    assert!(
+        view.find("row-0").is_none(),
+        "outer folded row 0 must unmount once its drag finishes"
+    );
+    assert!(!ui.scene.borrow().contains(row0));
+    assert_eq!(drops0.get(), 1);
+    view.unmount();
+}
+
 /// Deferred height estimation processes newest rows first across both primary
 /// and duplicate occurrences.
 #[test]

@@ -328,13 +328,17 @@ impl DragSlots {
             Self::Many(list) => list.iter().any(|(_, cur)| *cur == source),
         }
     }
-    /// Visit entries newest-first, returning the first `Some` match.
+    /// Visit entries newest-first.
     #[inline]
-    pub(super) fn find_rev<R>(&self, mut f: impl FnMut(u64, NodeId) -> Option<R>) -> Option<R> {
+    pub(super) fn for_each_rev(&self, mut f: impl FnMut(u64, NodeId)) {
         match self {
-            Self::Empty => None,
+            Self::Empty => {}
             Self::One(id, source) => f(*id, *source),
-            Self::Many(list) => list.iter().rev().find_map(|&(id, source)| f(id, source)),
+            Self::Many(list) => {
+                for &(id, source) in list.iter().rev() {
+                    f(id, source);
+                }
+            }
         }
     }
     #[inline]
@@ -432,24 +436,16 @@ impl InputDispatcher {
     pub(crate) fn is_drag_session_active(&self, session: u64) -> bool {
         drag_session_active(&self.state.borrow(), session)
     }
-    /// Search live drag sessions on this dispatcher in priority order (active,
-    /// starting, pending, ending; newest first within each phase) and return
-    /// the first match produced by `f`.
-    pub(crate) fn find_drag_session<R>(
-        &self,
-        mut f: impl FnMut(u64, NodeId) -> Option<R>,
-    ) -> Option<R> {
+    /// Visit every live drag session on this dispatcher in priority order
+    /// (active, starting, pending, ending; newest first within each phase).
+    pub(crate) fn for_each_drag_session(&self, mut f: impl FnMut(u64, NodeId)) {
         let state = self.state.borrow();
-        if let Some(drag) = &state.drag
-            && let Some(found) = f(drag.id, drag.source)
-        {
-            return Some(found);
+        if let Some(drag) = &state.drag {
+            f(drag.id, drag.source);
         }
-        state
-            .drag_starting
-            .find_rev(&mut f)
-            .or_else(|| state.drag_pending.find_rev(&mut f))
-            .or_else(|| state.drag_ending.find_rev(&mut f))
+        state.drag_starting.for_each_rev(&mut f);
+        state.drag_pending.for_each_rev(&mut f);
+        state.drag_ending.for_each_rev(&mut f);
     }
     /// Drain drag-end notifications deferred during a caught panic unwind.
     #[inline]
@@ -705,7 +701,8 @@ impl InputDispatcher {
             let pressed = state.pressed.take();
             state.key_pressed = None;
             state.clicks.0 = None;
-            (pressed, std::mem::take(&mut state.drag_orphans))
+            let orphans = take_dead_drag_orphans(&mut state);
+            (pressed, orphans)
         };
         // Hand off from `drag_pending` to the now-active `state.drag` before
         // `PointerCancel`, `DragPhase::Start`, or `update_drag` can cancel it.
@@ -766,7 +763,12 @@ impl InputDispatcher {
             active.y = y;
             active.left = false;
         }
-        self.to_source(scene, drag.source, drag.event(DragPhase::Move, false));
+        self.to_source(
+            scene,
+            drag.id,
+            drag.source,
+            drag.event(DragPhase::Move, false),
+        );
         // Over another window, its destinations hear it (`drag_over`).
         if drag.away {
             return;
@@ -923,13 +925,13 @@ impl InputDispatcher {
         if let InputEvent::Drag(event) = &mut end {
             event.outside = outside;
         }
-        let torn = self.to_source(scene, drag.source, end).prevented;
+        let torn = self.to_source(scene, drag.id, drag.source, end).prevented;
         // The source's orphaned listeners go out of the borrow: what they
         // hold (a preview's view, say) may reach input as it drops.
         let orphans = {
             let mut state = self.state.borrow_mut();
             state.drag_ending.remove(drag.id);
-            std::mem::take(&mut state.drag_orphans)
+            take_drag_orphans_for_session(&mut state, drag.id)
         };
         std::mem::drop(orphans);
         self.state.borrow_mut().drag_ended = Some(DragEnded {
@@ -945,18 +947,26 @@ impl InputDispatcher {
         }
     }
     /// `event` to the drag's source; or, the source gone during the drag,
-    /// to its own listeners, which still learn how it goes (and whether it
-    /// was taken), at the target phase.
+    /// to its own listeners for `session`, which still learn how it goes (and
+    /// whether it was taken), at the target phase.
     fn to_source(
         &self,
         scene: &Rc<RefCell<Scene>>,
+        session: u64,
         source: NodeId,
         event: InputEvent,
     ) -> EventContext {
         if scene.borrow().contains(source) {
             return self.route(scene, source, event);
         }
-        let orphans = self.state.borrow().drag_orphans.clone();
+        let orphans: Vec<super::Callback> = self
+            .state
+            .borrow()
+            .drag_orphans
+            .iter()
+            .filter(|(id, _)| *id == session)
+            .map(|(_, callback)| callback.clone())
+            .collect();
         let mut cx = EventContext {
             state: Some(self.state.clone()),
             ..EventContext::new(event, source)
@@ -1116,6 +1126,88 @@ pub(super) fn starting_drag<R>(
         Reset { state, id }
     });
     (id, payload())
+}
+
+/// Preserve a detached listener for every active or ending drag session whose
+/// source is `node`, tagged by session id so nested drags stay isolated.
+pub(super) fn save_drag_orphan(s: &mut State, node: NodeId, callback: &super::Callback) {
+    if let Some(drag) = &s.drag
+        && drag.source == node
+    {
+        s.drag_orphans.push((drag.id, callback.clone()));
+    }
+    let active_id = s.drag.as_ref().map(|drag| drag.id);
+    let mut ending_ids: [u64; 4] = [0; 4];
+    let mut extra_ids: Vec<u64> = Vec::new();
+    let mut count = 0usize;
+    s.drag_ending.for_each_rev(|id, source| {
+        if source == node && Some(id) != active_id {
+            if count < ending_ids.len() {
+                ending_ids[count] = id;
+                count += 1;
+            } else {
+                extra_ids.push(id);
+            }
+        }
+    });
+    for &id in &ending_ids[..count] {
+        s.drag_orphans.push((id, callback.clone()));
+    }
+    for id in extra_ids {
+        s.drag_orphans.push((id, callback.clone()));
+    }
+}
+
+/// Preserve all detached listeners of `node` for every active or ending drag
+/// session whose source is `node`, tagged by session id.
+pub(super) fn save_drag_orphans(s: &mut State, node: NodeId, entries: &[super::Entry]) {
+    if s.drag.as_ref().is_none_or(|drag| drag.source != node)
+        && !s.drag_ending.contains_source(node)
+    {
+        return;
+    }
+    for entry in entries {
+        save_drag_orphan(s, node, &entry.callback);
+    }
+}
+
+/// Take orphaned listeners belonging to `session`, preserving listeners for
+/// any other live drag session and freeing buffer capacity once empty.
+fn take_drag_orphans_for_session(s: &mut State, session: u64) -> Vec<super::Callback> {
+    if s.drag_orphans.is_empty() {
+        return Vec::new();
+    }
+    let mut taken = Vec::new();
+    let mut remaining = Vec::new();
+    for (id, callback) in std::mem::take(&mut s.drag_orphans) {
+        if id == session {
+            taken.push(callback);
+        } else {
+            remaining.push((id, callback));
+        }
+    }
+    s.drag_orphans = remaining;
+    taken
+}
+
+/// Take orphaned listeners whose drag session is no longer active or ending,
+/// preserving detached listeners belonging to any live outer ending drag.
+fn take_dead_drag_orphans(s: &mut State) -> Vec<super::Callback> {
+    if s.drag_orphans.is_empty() {
+        return Vec::new();
+    }
+    let mut dead = Vec::new();
+    let mut remaining = Vec::new();
+    for (id, callback) in std::mem::take(&mut s.drag_orphans) {
+        let live = s.drag.as_ref().is_some_and(|d| d.id == id) || s.drag_ending.contains(id);
+        if live {
+            remaining.push((id, callback));
+        } else {
+            dead.push(callback);
+        }
+    }
+    s.drag_orphans = remaining;
+    dead
 }
 
 fn drag_session_active(s: &State, session: u64) -> bool {

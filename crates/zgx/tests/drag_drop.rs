@@ -935,3 +935,136 @@ fn a_drag_preview_takes_no_room_from_the_page() {
     assert!(!ui.input.is_dragging());
     assert_eq!(bounds(&ui), before, "dropped: the page as it was");
 }
+
+/// Detached drag-source listeners are scoped by drag session id so an inner
+/// nested drag ending with a removed source delivers End only to its own
+/// listeners and leaves the outer ending drag's detached listeners intact.
+#[test]
+fn nested_drag_with_removed_sources_delivers_end_only_to_matching_session() {
+    let mut ui = Ui::new(400., 240.);
+    let show_a = ui.signal(true);
+    let show_b = ui.signal(true);
+    let show_a_read = show_a.clone();
+    let show_b_read = show_b.clone();
+    let show_a_drop = show_a.clone();
+    let show_b_drop = show_b.clone();
+    let ends = Rc::new(RefCell::new(Vec::new()));
+    let ends_a = ends.clone();
+    let ends_b = ends.clone();
+    let nested_input = ui.input.clone();
+    let nested_scene = ui.scene.clone();
+    let view =
+        ui.mount(
+            column()
+                .size(400., 240.)
+                .child(
+                    row()
+                        .size(400., 60.)
+                        .child(switch(
+                            move || show_a_read.get(),
+                            move |here, _| {
+                                if !here {
+                                    return div();
+                                }
+                                let log = ends_a.clone();
+                                div()
+                                    .id("src-a")
+                                    .size(100., 40.)
+                                    .on_drag(|| Card(10))
+                                    .on_drag_end(move |card: &Card, accepted| {
+                                        log.borrow_mut().push(("A", card.0, accepted));
+                                    })
+                            },
+                        ))
+                        .child(switch(
+                            move || show_b_read.get(),
+                            move |here, _| {
+                                if !here {
+                                    return div();
+                                }
+                                let log = ends_b.clone();
+                                div()
+                                    .id("src-b")
+                                    .size(100., 40.)
+                                    .on_drag(|| Card(20))
+                                    .on_drag_end(move |card: &Card, accepted| {
+                                        log.borrow_mut().push(("B", card.0, accepted));
+                                    })
+                            },
+                        )),
+                )
+                .child(
+                    row()
+                        .size(400., 80.)
+                        .child(
+                            div()
+                                .id("drop-a")
+                                .size(150., 60.)
+                                .on_drop(move |card: &Card, _| {
+                                    if card.0 != 10 {
+                                        return;
+                                    }
+                                    // Start nested drag B while drag A is delivering Drop.
+                                    nested_input.dispatch(
+                                        &nested_scene,
+                                        InputEvent::PointerDown {
+                                            x: 120.,
+                                            y: 20.,
+                                            button: PointerButton::Primary,
+                                        },
+                                    );
+                                    nested_input.dispatch(
+                                        &nested_scene,
+                                        InputEvent::PointerMove { x: 140., y: 20. },
+                                    );
+                                    // Remove source A while drag B is active (saving A's
+                                    // detached listeners under A's session id).
+                                    show_a_drop.set(false);
+                                    // Drop B onto drop-b (x = 150..300, y = 60..120), which
+                                    // removes source B and finishes drag B before A's Drop
+                                    // returns.
+                                    nested_input.dispatch(
+                                        &nested_scene,
+                                        InputEvent::PointerMove { x: 200., y: 90. },
+                                    );
+                                    nested_input.dispatch(
+                                        &nested_scene,
+                                        InputEvent::PointerUp {
+                                            x: 200.,
+                                            y: 90.,
+                                            button: PointerButton::Primary,
+                                        },
+                                    );
+                                }),
+                        )
+                        .child(div().id("drop-b").size(150., 60.).on_drop(
+                            move |card: &Card, _| {
+                                if card.0 == 20 {
+                                    show_b_drop.set(false);
+                                }
+                            },
+                        )),
+                ),
+        );
+    ui.prepare_frame();
+    assert!(view.find("src-a").is_some());
+    assert!(view.find("src-b").is_some());
+
+    // Start dragging A (x = 0..100, y = 0..40) and drop onto drop-a (x = 0..150, y = 60..120).
+    down(&ui, 20., 20.);
+    moved(&ui, 40., 20.);
+    assert!(ui.input.is_dragging());
+    moved(&ui, 50., 90.);
+    up(&ui, 50., 90.);
+    ui.prepare_frame();
+
+    assert!(!ui.input.is_dragging());
+    assert!(view.find("src-a").is_none());
+    assert!(view.find("src-b").is_none());
+    assert_eq!(
+        *ends.borrow(),
+        vec![("B", 20, true), ("A", 10, true)],
+        "each detached drag source must receive only its own session's End event"
+    );
+    view.unmount();
+}

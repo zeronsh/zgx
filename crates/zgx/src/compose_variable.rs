@@ -916,7 +916,6 @@ fn variable_list<K: Eq + std::hash::Hash + Clone + 'static, W: WatchKind>(
                     geometry,
                     thin,
                     dragged,
-                    live_folded,
                     ended_folded,
                     next_anchor,
                 ) = {
@@ -1052,32 +1051,24 @@ fn variable_list<K: Eq + std::hash::Hash + Clone + 'static, W: WatchKind>(
                     // row stays built even when folded thin, keeps its node if
                     // an earlier duplicate folds/unfolds, and is retired rather
                     // than rebound if it scrolls out while a duplicate enters.
-                    let dragged = weak.upgrade().and_then(|ui| {
-                        crate::compose::dragged_row(
-                            &ui,
-                            &entries,
-                            &mut drag_memory,
-                            |entry| entry.node,
-                            |entry| entry.index.with_untracked(|i| *i),
-                        )
-                    });
-                    if let Some(dragged) = &dragged
-                        && folded_drags
-                            .iter()
-                            .any(|(session, _, amb)| *session == dragged.session && *amb)
-                    {
-                        drag_memory.mark_ambiguous();
-                    }
-                    let mut live_folded = Vec::new();
+                    let dragged = weak
+                        .upgrade()
+                        .map_or(crate::compose::DraggedRows::Empty, |ui| {
+                            crate::compose::dragged_rows(
+                                &ui,
+                                &entries,
+                                &mut drag_memory,
+                                |entry| entry.node,
+                                |entry| entry.index.with_untracked(|i| *i),
+                            )
+                        });
                     let mut ended_folded = Vec::new();
-                    if !folded_drags.is_empty()
-                        && let Some(ui) = weak.upgrade()
-                    {
+                    if !folded_drags.is_empty() {
                         for &(old_session, old_node, old_ambiguous) in &folded_drags {
-                            if dragged.as_ref().is_some_and(|d| d.session == old_session) {
+                            if dragged.as_slice().iter().any(|d| d.session == old_session) {
                                 continue;
                             }
-                            let Some(cleanup) = entries
+                            if let Some(cleanup) = entries
                                 .iter_with_occ()
                                 .find(|(_, _, entry)| entry.node == old_node)
                                 .map(|(key, occ, entry)| crate::compose::DragCleanup {
@@ -1090,17 +1081,12 @@ fn variable_list<K: Eq + std::hash::Hash + Clone + 'static, W: WatchKind>(
                                     },
                                     ambiguous: old_ambiguous,
                                 })
-                            else {
-                                continue;
-                            };
-                            if ui.input.is_drag_session_active(old_session) {
-                                live_folded.push(cleanup);
-                            } else {
+                            {
                                 ended_folded.push(cleanup);
                             }
                         }
                     }
-                    if thin && dragged.is_none() && live_folded.is_empty() {
+                    if thin && dragged.is_empty() {
                         geometry.retain(|(_, _, row_height)| *row_height >= THINNEST_ROW);
                     }
                     // An empty list keeps whether it is at its end (it is):
@@ -1132,7 +1118,6 @@ fn variable_list<K: Eq + std::hash::Hash + Clone + 'static, W: WatchKind>(
                         geometry,
                         thin,
                         dragged,
-                        live_folded,
                         ended_folded,
                         next_anchor,
                     )
@@ -1142,21 +1127,23 @@ fn variable_list<K: Eq + std::hash::Hash + Clone + 'static, W: WatchKind>(
                     .into_iter()
                     .map(|(index, top, row_height)| (key(index), index, top, row_height))
                     .collect();
-                let mut kept_thin_drag = false;
-                if thin && (dragged.is_some() || !live_folded.is_empty()) {
-                    // Only check whether the dragged row moved when `keys`
-                    // contains another folded candidate with the same key; if
-                    // multiple occurrences were seen during this drag or the
-                    // dragged row still lives at its prior index, mark the drag
-                    // ambiguous and never retarget onto a folded duplicate.
-                    let allow_moved = if let Some(dragged) = &dragged {
+                let mut kept_thin: Vec<u64> = Vec::new();
+                if thin && !dragged.is_empty() {
+                    let dragged_slice = dragged.as_slice();
+                    let mut compute_allow_moved = |dragged: &crate::compose::DraggedRow<K>| {
+                        // Only check whether the dragged row moved when `keys`
+                        // contains another folded candidate with the same key;
+                        // if multiple occurrences were seen during this drag or
+                        // the dragged row still lives at its prior index, mark
+                        // the drag ambiguous and never retarget onto a folded
+                        // duplicate.
                         let has_other_thin_match =
                             keys.iter().any(|(key, index, _, row_height)| {
                                 *row_height < THINNEST_ROW
                                     && key == &dragged.key
                                     && *index != dragged.index
                             });
-                        has_other_thin_match && !drag_memory.is_ambiguous() && {
+                        has_other_thin_match && !drag_memory.is_ambiguous(dragged.session) && {
                             let multiple_in_keys = keys
                                 .iter()
                                 .filter(|(k, ..)| k == &dragged.key)
@@ -1164,7 +1151,7 @@ fn variable_list<K: Eq + std::hash::Hash + Clone + 'static, W: WatchKind>(
                                 .count()
                                 > 1;
                             if multiple_in_keys {
-                                drag_memory.mark_ambiguous();
+                                drag_memory.mark_ambiguous(dragged.session);
                                 false
                             } else {
                                 let still_at_index = match keys
@@ -1177,50 +1164,81 @@ fn variable_list<K: Eq + std::hash::Hash + Clone + 'static, W: WatchKind>(
                                     }
                                 };
                                 if still_at_index {
-                                    drag_memory.mark_ambiguous();
+                                    drag_memory.mark_ambiguous(dragged.session);
                                 }
                                 !still_at_index
                             }
                         }
-                    } else {
-                        false
                     };
-                    keys.retain(|(key, index, _, row_height)| {
-                        if *row_height >= THINNEST_ROW {
-                            true
-                        } else if let Some(dragged) = &dragged
-                            && key == &dragged.key
-                            && (allow_moved || *index == dragged.index)
-                        {
-                            kept_thin_drag = true;
-                            true
-                        } else {
-                            live_folded
-                                .iter()
-                                .any(|live| key == &live.row.key && *index == live.row.index)
+                    if dragged_slice.len() == 1 {
+                        let d = &dragged_slice[0];
+                        let allow_moved = compute_allow_moved(d);
+                        let mut kept_single = false;
+                        keys.retain(|(key, index, _, row_height)| {
+                            if *row_height >= THINNEST_ROW {
+                                true
+                            } else if key == &d.key && (allow_moved || *index == d.index) {
+                                kept_single = true;
+                                true
+                            } else {
+                                false
+                            }
+                        });
+                        if kept_single {
+                            kept_thin.push(d.session);
                         }
-                    });
+                    } else {
+                        let allow_moved: Vec<bool> =
+                            dragged_slice.iter().map(&mut compute_allow_moved).collect();
+                        keys.retain(|(key, index, _, row_height)| {
+                            if *row_height >= THINNEST_ROW {
+                                return true;
+                            }
+                            let mut keep = false;
+                            for (i, d) in dragged_slice.iter().enumerate() {
+                                if key == &d.key && (allow_moved[i] || *index == d.index) {
+                                    keep = true;
+                                    if !kept_thin.contains(&d.session) {
+                                        kept_thin.push(d.session);
+                                    }
+                                }
+                            }
+                            keep
+                        });
+                    }
                 }
                 // Reconcile dragged and folded-cleanup keys before spare-row
                 // budgeting so `merge_kept` charges the exact retained subtree
                 // for moved, promoted, or retired rows.
                 let mut entries =
                     crate::compose::DragReconcile::new(&mut entries, &mut drag_memory);
-                let mut dragged_in_shown = false;
-                if let Some(dragged) = &dragged {
-                    dragged_in_shown = entries.prepare(
-                        dragged,
+                let mut pending_dragged: Vec<&crate::compose::DraggedRow<K>> = Vec::new();
+                for (i, d) in dragged.as_slice().iter().enumerate() {
+                    if let Some(prev) = dragged.as_slice()[..i]
+                        .iter()
+                        .find(|prev| prev.key == d.key)
+                    {
+                        if entries.is_ambiguous(prev.session) {
+                            entries.mark_ambiguous(d.session);
+                        }
+                        continue;
+                    }
+                    let in_shown = entries.prepare(
+                        d,
                         &keys,
                         length,
                         |(key, index, ..)| (key, *index),
                         |entry| entry.index.with_untracked(|i| *i),
                         &mut key,
                     );
+                    if !in_shown && kept.is_some() {
+                        pending_dragged.push(d);
+                    }
                 }
                 let mut reconciled_cleanup_keys: Vec<&K> = Vec::new();
                 let mut pending_cleanups: Vec<&crate::compose::DragCleanup<K>> = Vec::new();
-                for cleanup in live_folded.iter().chain(&ended_folded) {
-                    if dragged.as_ref().is_some_and(|d| d.key == cleanup.row.key)
+                for cleanup in &ended_folded {
+                    if dragged.as_slice().iter().any(|d| d.key == cleanup.row.key)
                         || reconciled_cleanup_keys.contains(&&cleanup.row.key)
                     {
                         continue;
@@ -1261,11 +1279,9 @@ fn variable_list<K: Eq + std::hash::Hash + Clone + 'static, W: WatchKind>(
                         measured,
                         &runtime,
                     );
-                    if let Some(dragged) = &dragged
-                        && !dragged_in_shown
-                    {
+                    for d in pending_dragged {
                         entries.prepare(
-                            dragged,
+                            d,
                             &keys,
                             length,
                             |(key, index, ..)| (key, *index),
@@ -1494,23 +1510,22 @@ fn variable_list<K: Eq + std::hash::Hash + Clone + 'static, W: WatchKind>(
                         assert!(scene.reorder_children(content, &order));
                     }
                     transaction.commit();
-                    let already_tracked = dragged
-                        .as_ref()
-                        .is_some_and(|d| folded_drags.iter().any(|(s, ..)| *s == d.session));
-                    if !folded_drags.is_empty() {
-                        let scene = ui.scene.borrow();
-                        folded_drags.retain(|(session, node, _)| {
-                            live_folded.iter().any(|live| live.row.session == *session)
-                                && scene.contains(*node)
-                        });
-                    }
-                    if kept_thin_drag && let Some(dragged) = &dragged {
-                        folded_drags.push((dragged.session, dragged.node, entries.is_ambiguous()));
-                        if !already_tracked && entries.arm_end_notify() {
-                            ui.input.notify_on_drag_session_end(
-                                dragged.session,
-                                mounted_revision.clone(),
-                            );
+                    folded_drags.clear();
+                    if !kept_thin.is_empty() {
+                        for d in dragged.as_slice() {
+                            if kept_thin.contains(&d.session) {
+                                folded_drags.push((
+                                    d.session,
+                                    d.node,
+                                    entries.is_ambiguous(d.session),
+                                ));
+                                if entries.arm_end_notify(d.session) {
+                                    ui.input.notify_on_drag_session_end(
+                                        d.session,
+                                        mounted_revision.clone(),
+                                    );
+                                }
+                            }
                         }
                     }
                     if folded_drags.is_empty() {

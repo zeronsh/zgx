@@ -1000,3 +1000,143 @@ fn nested_drag_start_in_second_window_preserves_outer_windows_starting_session()
     view_a.unmount();
     view_b.unmount();
 }
+
+/// A nested drag on another row in the same fixed virtual list must not reset
+/// the outer drag session's recorded duplicate-key ambiguity history; if the
+/// duplicate disappears during the inner drag and the outer key later moves to
+/// a replacement row before End delivers, the outer source node retires rather
+/// than reusing its node for the replacement row.
+#[test]
+fn nested_drag_preserves_outer_duplicate_ambiguity_history_in_fixed_list() {
+    let mut ui = Ui::new(240., 200.);
+    let offset = ui.signal(0.);
+    let keys = ui.signal(vec![1000usize, 1000, 2000]);
+    let keys_read = keys.clone();
+    let keys_inner = keys.clone();
+    let keys_drop = keys.clone();
+    let ends: Rc<RefCell<Vec<(usize, bool)>>> = Rc::new(RefCell::new(Vec::new()));
+    let ends_in = ends.clone();
+    let mounted = Rc::new(RefCell::new(Vec::new()));
+    let mounted_in = mounted.clone();
+    let nested_input = ui.input.clone();
+    let nested_scene = ui.scene.clone();
+    let other_target = Rc::new(Cell::new(None));
+    let other_target_in = other_target.clone();
+    let inner_ran = Rc::new(Cell::new(false));
+    let inner_ran_in = inner_ran.clone();
+
+    let list = virtual_list(
+        offset.clone(),
+        20.,
+        0,
+        || 3,
+        move |i| keys_read.with(|ks| ks[i]),
+        move |index, key, _| {
+            if key == 1000 {
+                let seq = mounted_in.borrow().len();
+                mounted_in.borrow_mut().push(index);
+                let log = ends_in.clone();
+                button()
+                    .id(format!("dup-{seq}"))
+                    .size(200., 20.)
+                    .on_drag(move || seq as u32)
+                    .on_drag_end(move |_: &u32, accepted| {
+                        log.borrow_mut().push((seq, accepted));
+                    })
+                    .child(text(format!("dup-{seq}")))
+            } else if key == 2000 {
+                let inner_keys = keys_inner.clone();
+                let ran = inner_ran_in.clone();
+                button()
+                    .id("other-2")
+                    .size(200., 20.)
+                    .on_drag_when(move || {
+                        ran.set(true);
+                        // Clear the duplicate at row 1 and let the list
+                        // reconcile while this inner drag is active, then
+                        // decline the inner drag.
+                        inner_keys.set(vec![1000, 3000, 2000]);
+                        Option::<u32>::None
+                    })
+                    .child(text("other"))
+            } else {
+                div().id(format!("plain-{key}")).size(200., 20.)
+            }
+        },
+    )
+    .size(200., 80.);
+
+    let drop_zone = div()
+        .id("drop-zone")
+        .size(200., 60.)
+        .on_drop(move |_: &u32, _| {
+            let other = other_target_in.get().expect("row 2 mounted");
+            nested_input.dispatch_to(
+                &nested_scene,
+                other,
+                InputEvent::PointerDown {
+                    x: 20.,
+                    y: 50.,
+                    button: PointerButton::Primary,
+                },
+            );
+            nested_input.dispatch_to(
+                &nested_scene,
+                other,
+                InputEvent::PointerMove { x: 40., y: 50. },
+            );
+            // Replace row 0 with a new key and put 1000 on a replacement item
+            // at row 1 before the outer drag delivers End.
+            keys_drop.set(vec![4000, 1000, 2000]);
+        });
+
+    let view = ui.mount(
+        zgx::compose::column()
+            .size(200., 160.)
+            .child(list)
+            .child(drop_zone),
+    );
+    ui.prepare_frame();
+    let row0_node = view.find("dup-0").expect("dup-0 mounted");
+    other_target.set(view.find("other-2"));
+
+    // Start dragging row 0 (y = 0..20) and trigger a list pass so outer drag
+    // records ambiguity for key 1000 while row 1 is still mounted.
+    ui.dispatch(InputEvent::PointerDown {
+        x: 20.,
+        y: 10.,
+        button: PointerButton::Primary,
+    });
+    ui.dispatch(InputEvent::PointerMove { x: 40., y: 10. });
+    offset.set(1.);
+    ui.prepare_frame();
+    assert!(ui.input.is_dragging());
+
+    // Drop onto drop-zone (y = 80..140).
+    ui.dispatch(InputEvent::PointerMove { x: 40., y: 100. });
+    ui.dispatch(InputEvent::PointerUp {
+        x: 40.,
+        y: 100.,
+        button: PointerButton::Primary,
+    });
+    ui.prepare_frame();
+
+    assert!(inner_ran.get(), "nested drag on row 2 must run");
+    assert!(!ui.input.is_dragging());
+    assert!(
+        view.find("dup-0").is_none(),
+        "original outer drag source must retire instead of reusing its node for replacement row 1"
+    );
+    assert!(!ui.scene.borrow().contains(row0_node));
+    let replacement = view
+        .find("dup-2")
+        .expect("replacement row 1 must mount as a fresh node");
+    assert_ne!(replacement, row0_node);
+    assert_eq!(mounted.borrow()[2].with_untracked(|i| *i), 1);
+    assert_eq!(
+        *ends.borrow(),
+        vec![(0, true)],
+        "outer End event must deliver only to the retired original source, not the replacement row"
+    );
+    view.unmount();
+}
