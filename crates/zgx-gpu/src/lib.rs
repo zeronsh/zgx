@@ -4632,9 +4632,6 @@ fn report_uncaptured_gpu_error(lost: &LostCell, error: wgpu::Error) {
     if cfg!(debug_assertions) && matches!(error, wgpu::Error::Validation { .. }) {
         panic!("wgpu: {error}");
     }
-    if matches!(error, wgpu::Error::OutOfMemory { .. }) {
-        record_acquire_oom(&error.to_string());
-    }
     eprintln!("zgx: GPU error: {error}");
 }
 /// Why a device was lost, once it is (set from any thread).
@@ -22248,44 +22245,57 @@ fn create_quad_pipelines(
     (group_layout, viewport_layout, layout)
 }
 
-thread_local! {
-    /// Scoped around `Surface::get_current_texture` so synchronous uncaptured
-    /// `wgpu::Error::OutOfMemory` callbacks on this thread are preserved
-    /// instead of collapsed into `CurrentSurfaceTexture::Validation`, without
-    /// pushing per-frame wgpu error scopes in release builds.
-    static ACQUIRE_OOM: std::cell::RefCell<Option<Option<String>>> =
-        const { std::cell::RefCell::new(None) };
+/// Run `f` under innermost `OutOfMemory` and `Validation` scopes (pushed and
+/// popped in LIFO order) so `Surface::get_current_texture` errors are captured
+/// locally even when a caller holds an outer wgpu error scope on the shared
+/// device.
+fn run_with_acquire_scopes<T>(
+    device: &wgpu::Device,
+    f: impl FnOnce() -> T,
+) -> (T, Option<wgpu::Error>, Option<wgpu::Error>) {
+    let oom_scope = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+    let validation_scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+    let result = f();
+    let validation = pollster::block_on(validation_scope.pop());
+    let oom = pollster::block_on(oom_scope.pop());
+    (result, validation, oom)
 }
 
-fn record_acquire_oom(message: &str) {
-    ACQUIRE_OOM.with(|slot| {
-        if let Ok(mut slot) = slot.try_borrow_mut()
-            && let Some(capture) = slot.as_mut()
-        {
-            *capture = Some(message.to_owned());
+/// Resolve `Surface::get_current_texture` together with the device's lost
+/// state and our innermost acquisition error scopes. Device loss and OOM are
+/// fatal even when `wgpu` reports `CurrentSurfaceTexture::Validation` under a
+/// caller's outer `ErrorFilter::OutOfMemory` scope; recoverable validation
+/// failures map to `Acquisition::Unconfigured`.
+fn classify_acquire_outcome(
+    lost: &LostCell,
+    acquired: wgpu::CurrentSurfaceTexture,
+    acquire_validation: Option<wgpu::Error>,
+    acquire_oom: Option<wgpu::Error>,
+) -> Result<(surface::Acquisition<wgpu::SurfaceTexture>, bool), GpuError> {
+    if let Some(reason) = lost.lock().unwrap_or_else(|p| p.into_inner()).clone() {
+        return Err(GpuError::device_lost(&reason));
+    }
+    if let Some(error) = acquire_oom {
+        return Err(GpuError(format!(
+            "surface acquisition out of memory: {error}"
+        )));
+    }
+    if let Some(error) = acquire_validation
+        && !matches!(acquired, wgpu::CurrentSurfaceTexture::Validation)
+    {
+        report_uncaptured_gpu_error(lost, error);
+    }
+    Ok(match acquired {
+        wgpu::CurrentSurfaceTexture::Success(frame) => (surface::Acquisition::Frame(frame), false),
+        wgpu::CurrentSurfaceTexture::Suboptimal(frame) => {
+            (surface::Acquisition::Frame(frame), true)
         }
-    });
-}
-
-struct AcquireOomGuard;
-
-impl AcquireOomGuard {
-    fn enter() -> Self {
-        ACQUIRE_OOM.with(|slot| *slot.borrow_mut() = Some(None));
-        Self
-    }
-
-    fn finish(self) -> Option<String> {
-        let oom = ACQUIRE_OOM.with(|slot| slot.borrow_mut().take().flatten());
-        std::mem::forget(self);
-        oom
-    }
-}
-
-impl Drop for AcquireOomGuard {
-    fn drop(&mut self) {
-        ACQUIRE_OOM.with(|slot| *slot.borrow_mut() = None);
-    }
+        wgpu::CurrentSurfaceTexture::Timeout => (surface::Acquisition::Timeout, false),
+        wgpu::CurrentSurfaceTexture::Occluded => (surface::Acquisition::Occluded, false),
+        wgpu::CurrentSurfaceTexture::Lost => (surface::Acquisition::Lost, false),
+        wgpu::CurrentSurfaceTexture::Outdated => (surface::Acquisition::Outdated, false),
+        wgpu::CurrentSurfaceTexture::Validation => (surface::Acquisition::Unconfigured, false),
+    })
 }
 
 /// Native surface-backed targets clamp oversized requests to the device's
@@ -22402,6 +22412,7 @@ impl surface::SurfaceSource for GpuRenderer {
         use surface::Acquisition;
         if let Some(reason) = self.context.lost() {
             self.surface_fatal_error = None;
+            self.surface_configured = false;
             return Err(GpuError::device_lost(&reason));
         }
         if let Some(error) = self.surface_fatal_error.take() {
@@ -22417,52 +22428,40 @@ impl surface::SurfaceSource for GpuRenderer {
         }
         // `surface_configured` guarantees `configure_surface` succeeded on this
         // surface, so wgpu's `CoreSurface` has an error sink and will not panic
-        // via `handle_error_fatal`. In debug builds, capture validation errors
-        // around `get_current_texture` so `on_uncaptured_error` does not panic
-        // before `CurrentSurfaceTexture::Validation` reaches recovery; release
-        // builds stay allocation- and scope-free on the hot presentation path.
-        // `AcquireOomGuard` captures synchronous uncaptured OOM callbacks on
-        // this thread so acquisition OOM is never misclassified as recoverable
-        // `CurrentSurfaceTexture::Validation`.
-        #[cfg(debug_assertions)]
-        let validation_scope = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
-        let oom_guard = AcquireOomGuard::enter();
-        let acquired = surface.get_current_texture();
-        let acquire_oom = oom_guard.finish();
-        #[cfg(debug_assertions)]
-        if let Some(error) = pollster::block_on(validation_scope.pop())
-            && !matches!(acquired, wgpu::CurrentSurfaceTexture::Validation)
-            && self.context.lost().is_none()
-        {
-            panic!("wgpu: {error}");
-        }
-        if let Some(reason) = self.context.lost() {
-            return Err(GpuError::device_lost(&reason));
-        }
-        if let Some(error) = acquire_oom {
-            self.surface_configured = false;
-            return Err(GpuError(format!(
-                "surface acquisition out of memory: {error}"
-            )));
-        }
-        Ok(match acquired {
-            wgpu::CurrentSurfaceTexture::Success(frame) => Acquisition::Frame(frame),
-            wgpu::CurrentSurfaceTexture::Suboptimal(frame) => {
+        // via `handle_error_fatal`. Push innermost OOM and validation scopes
+        // around `get_current_texture` so acquisition OOM is always returned as
+        // a fatal `GpuError` even when a caller holds an outer OOM scope on the
+        // shared device, and recoverable `CurrentSurfaceTexture::Validation`
+        // neither triggers debug panics nor leaks into an outer validation scope.
+        let (acquired, acquire_validation, acquire_oom) =
+            run_with_acquire_scopes(&self.device, || surface.get_current_texture());
+        match classify_acquire_outcome(
+            &self.context.inner.lost,
+            acquired,
+            acquire_validation,
+            acquire_oom,
+        ) {
+            Ok((Acquisition::Frame(frame), suboptimal)) => {
                 // The swap chain is about to change: what its images hold
                 // isn't trusted (each present copies all of the frame).
                 #[cfg(target_os = "linux")]
-                self.swap.forget();
-                Acquisition::Frame(frame)
+                if suboptimal {
+                    self.swap.forget();
+                }
+                #[cfg(not(target_os = "linux"))]
+                let _ = suboptimal;
+                Ok(Acquisition::Frame(frame))
             }
-            wgpu::CurrentSurfaceTexture::Timeout => Acquisition::Timeout,
-            wgpu::CurrentSurfaceTexture::Occluded => Acquisition::Occluded,
-            wgpu::CurrentSurfaceTexture::Lost => Acquisition::Lost,
-            wgpu::CurrentSurfaceTexture::Outdated => Acquisition::Outdated,
-            wgpu::CurrentSurfaceTexture::Validation => {
+            Ok((Acquisition::Unconfigured, _)) => {
                 self.surface_configured = false;
-                Acquisition::Unconfigured
+                Ok(Acquisition::Unconfigured)
             }
-        })
+            Ok((other, _)) => Ok(other),
+            Err(err) => {
+                self.surface_configured = false;
+                Err(err)
+            }
+        }
     }
     fn recreate(&mut self) -> Result<(), GpuError> {
         self.surface_configured = false;
@@ -26105,6 +26104,9 @@ mod geometry_budget_and_surface_tests {
                         );
                     });
                     gpu.config = Some(saved_config);
+                    let outer_oom = gpu.device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+                    let outer_validation =
+                        gpu.device.push_error_scope(wgpu::ErrorFilter::Validation);
                     let mut presented = false;
                     for _ in 0..4 {
                         match gpu
@@ -26122,6 +26124,18 @@ mod geometry_budget_and_surface_tests {
                                 ));
                             }
                         }
+                    }
+                    let leaked_validation = pollster::block_on(outer_validation.pop());
+                    let leaked_oom = pollster::block_on(outer_oom.pop());
+                    if let Some(leaked) = leaked_validation {
+                        return Err(format!(
+                            "recovered present leaked into outer validation scope: {leaked}"
+                        ));
+                    }
+                    if let Some(leaked) = leaked_oom {
+                        return Err(format!(
+                            "recovered present leaked into outer OOM scope: {leaked}"
+                        ));
                     }
                     if !presented || !gpu.surface_configured {
                         return Err(format!(
@@ -26256,29 +26270,102 @@ mod geometry_budget_and_surface_tests {
     }
 
     #[test]
-    fn acquire_oom_guard_captures_and_resets_cleanly() {
-        // Unrelated OOM outside any guard must not linger into a later guard.
-        super::record_acquire_oom("stale oom");
-        let guard = super::AcquireOomGuard::enter();
-        assert_eq!(guard.finish(), None);
+    fn acquire_scopes_preserve_oom_and_validation_under_outer_scopes() {
+        #[derive(Debug)]
+        struct FakeSource(&'static str);
+        impl std::fmt::Display for FakeSource {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str(self.0)
+            }
+        }
+        impl std::error::Error for FakeSource {}
 
-        // Synchronous OOM during acquisition is captured and returned.
-        let guard = super::AcquireOomGuard::enter();
-        super::record_acquire_oom("swapchain allocation failed");
-        assert_eq!(
-            guard.finish().as_deref(),
-            Some("swapchain allocation failed")
-        );
+        let gpu = GpuRenderer::new(32, 32).expect("a renderer");
 
-        // Unwinding inside a guard resets the thread-local capture slot.
-        let _ = std::panic::catch_unwind(|| {
-            let _guard = super::AcquireOomGuard::enter();
-            super::record_acquire_oom("before panic");
-            panic!("simulated unwind");
+        // Innermost acquisition scopes capture validation errors even while
+        // callers hold active outer OOM and Validation scopes on the same
+        // device, without leaking into either outer scope.
+        let outer_oom = gpu.device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+        let outer_validation = gpu.device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let (acquired, validation, oom) = super::run_with_acquire_scopes(&gpu.device, || {
+            let _bad = gpu.device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("invalid acquire probe texture"),
+                size: wgpu::Extent3d {
+                    width: 0,
+                    height: 0,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba8Unorm,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            });
+            wgpu::CurrentSurfaceTexture::Validation
         });
-        super::record_acquire_oom("after unwind");
-        let guard = super::AcquireOomGuard::enter();
-        assert_eq!(guard.finish(), None);
+        assert!(
+            validation.is_some(),
+            "innermost validation scope must capture validation errors under outer scopes"
+        );
+        assert!(oom.is_none());
+        assert!(pollster::block_on(outer_validation.pop()).is_none());
+        assert!(pollster::block_on(outer_oom.pop()).is_none());
+
+        let lost: super::LostCell = std::sync::Arc::default();
+        assert!(matches!(
+            super::classify_acquire_outcome(&lost, acquired, validation, oom),
+            Ok((super::surface::Acquisition::Unconfigured, false))
+        ));
+
+        // Acquisition OOM captured by our innermost OOM scope must surface as a
+        // fatal `GpuError` instead of entering `Acquisition::Unconfigured`
+        // recovery, even when `get_current_texture` returned `Validation`.
+        let Err(oom_err) = super::classify_acquire_outcome(
+            &lost,
+            wgpu::CurrentSurfaceTexture::Validation,
+            None,
+            Some(wgpu::Error::OutOfMemory {
+                source: Box::new(FakeSource("In Surface::get_current_texture_view")),
+            }),
+        ) else {
+            panic!("acquisition OOM must return a fatal error");
+        };
+        assert!(
+            oom_err
+                .to_string()
+                .contains("surface acquisition out of memory"),
+            "unexpected OOM error: {oom_err}"
+        );
+        assert!(!oom_err.is_device_lost());
+
+        // Device loss takes priority over acquisition OOM.
+        let lost_device: super::LostCell =
+            std::sync::Arc::new(std::sync::Mutex::new(Some("device lost".into())));
+        let Err(lost_err) = super::classify_acquire_outcome(
+            &lost_device,
+            wgpu::CurrentSurfaceTexture::Validation,
+            None,
+            Some(wgpu::Error::OutOfMemory {
+                source: Box::new(FakeSource("In Surface::get_current_texture_view")),
+            }),
+        ) else {
+            panic!("device loss must fail acquisition");
+        };
+        assert!(lost_err.is_device_lost());
+
+        // Unwinding inside `run_with_acquire_scopes` pops both inner scopes in
+        // LIFO order so caller outer scopes remain balanced.
+        let outer_oom = gpu.device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+        let outer_validation = gpu.device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            super::run_with_acquire_scopes(&gpu.device, || -> () {
+                panic!("simulated unwind");
+            });
+        }));
+        assert!(unwound.is_err());
+        assert!(pollster::block_on(outer_validation.pop()).is_none());
+        assert!(pollster::block_on(outer_oom.pop()).is_none());
     }
 
     #[test]
