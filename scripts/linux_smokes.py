@@ -176,6 +176,7 @@ SMOKES = [
     ("held-frames", "cargo test -p zgx-desktop --lib a_held_window_rests_and_draws_as_it_is_let_go --locked -- --ignored --test-threads=1", True),
     ("exit-closes-windows", "cargo test -p zgx-desktop --lib windows_still_open_close_before_the_event_loop_ends --locked -- --ignored --test-threads=1", True),
     ("wheel-tape", "cargo test -p zgx-desktop --lib a_wheel_tape_plays_back_through_the_windows_input_path --locked -- --ignored --test-threads=1", True),
+    ("surface-recovery", "cargo test -p zgx-gpu --lib geometry_budget_and_surface_tests::linux_native_surface_recovers_from_rejected_initial_configuration --locked -- --ignored --exact --test-threads=1", True),
     ("atspi", "/usr/bin/python3 scripts/atspi_smoke.py {bin}/atspi --output {out}", False),
     ("components-atspi", "/usr/bin/python3 scripts/components_atspi_smoke.py {bin}/components_probe --output {out}", False),
     ("image-fit", "python3 scripts/image_fit_smoke.py {bin}/image_fit --output {out}", False),
@@ -226,7 +227,7 @@ COST = {
     "wayland-ime-burst": 8,
     "native-menus": 12, "native-menus-wayland": 12,
     "wayland-input": 13,
-    "clipboard-shutdown": 3, "host-suspend": 3, "exit-closes-windows": 3, "held-frames": 3, "accessibility-between-frames": 3,
+    "clipboard-shutdown": 3, "host-suspend": 3, "exit-closes-windows": 3, "held-frames": 3, "accessibility-between-frames": 3, "surface-recovery": 3,
 }
 
 
@@ -281,7 +282,22 @@ def run(smoke, args):
                     helper.kill()
     if status == 0 and "ZGX_RENDERER=raster" in command:
         status = drew_on_raster(output, probe_log, "ZGX_SHADER_LOG=1" in command)
+    if status == 0 and argv[:2] == ["cargo", "test"]:
+        status = ran_cargo_tests(probe_log, exact="--exact" in argv)
     return name, status, time.monotonic() - started, probe_log
+
+
+def ran_cargo_tests(probe_log, exact=False):
+    """A filtered `cargo test` probe must actually run its test: libtest exits
+    zero with `0 passed` when a filter matches nothing."""
+    text = probe_log.read_text(errors="replace")
+    passed = sum(int(m.group(1)) for m in re.finditer(r"test result: ok\. (\d+) passed;", text))
+    if exact:
+        if passed != 1:
+            return f"ran {passed} test(s), expected 1"
+    elif passed < 1:
+        return f"ran {passed} test(s), expected at least 1"
+    return 0
 
 
 def drew_on_raster(output, probe_log, logs_present=False):
