@@ -4699,6 +4699,9 @@ struct Prepared {
     areas: bool,
     /// The first frames' pipelines, being made (a launch's context alone).
     warm: warm::Warm,
+    /// Effective DX12 swapchain presentation mode after `with_env()` (Windows
+    /// uses DirectComposition visuals by default unless overridden to HWND).
+    dx12_presentation: wgpu::Dx12SwapchainKind,
     #[cfg(d3d11)]
     d3d11: Option<d3d11_frame::Made>,
 }
@@ -4761,6 +4764,9 @@ struct GpuContextInner {
     warm_blur: warm::Warming<BlurPipelines>,
     #[cfg(target_os = "macos")]
     warm_metal: warm::Warming<Option<metal_frame::Parts>>,
+    /// Effective DX12 swapchain presentation mode after `with_env()` (Windows
+    /// uses DirectComposition visuals by default unless overridden to HWND).
+    dx12_presentation: wgpu::Dx12SwapchainKind,
     /// With `ZGX_D3D11`, the Direct3D 11 device frames are drawn with; wgpu
     /// then runs on its no-op backend (d3d11_frame.rs).
     #[cfg(d3d11)]
@@ -4880,7 +4886,9 @@ impl GpuContext {
             {
                 descriptor = descriptor.with_display_handle(Box::new(window.clone()));
             }
-            let instance = wgpu::Instance::new(descriptor.with_env());
+            let descriptor = descriptor.with_env();
+            let dx12_presentation = descriptor.backend_options.dx12.presentation_system;
+            let instance = wgpu::Instance::new(descriptor);
             // No driver for these backends: the next.
             let surface = match window
                 .clone()
@@ -4957,12 +4965,12 @@ impl GpuContext {
                     _ => Ok(adapter),
                 });
             let areas = areas_on_gpu(backends, &compiler);
-            found = adapter.map(|adapter| (instance, adapter, areas));
+            found = adapter.map(|adapter| (instance, adapter, areas, dx12_presentation));
             if found.is_ok() {
                 break;
             }
         }
-        let (instance, adapter, areas) = found?;
+        let (instance, adapter, areas, dx12_presentation) = found?;
         let info = adapter.get_info();
         // CPU-written vertex buffers avoid a GPU copy per frame; only worth it
         // where CPU and GPU share memory.
@@ -5079,6 +5087,7 @@ impl GpuContext {
             vertex_ring,
             areas,
             warm,
+            dx12_presentation,
             #[cfg(d3d11)]
             d3d11: d3d11.map(d3d11_frame::Made),
         })
@@ -5101,6 +5110,7 @@ impl GpuContext {
             vertex_ring,
             areas,
             warm,
+            dx12_presentation,
             #[cfg(d3d11)]
             d3d11,
         } = prepared;
@@ -5145,6 +5155,7 @@ impl GpuContext {
                     warm_blur: warm.blur,
                     #[cfg(target_os = "macos")]
                     warm_metal: warm.metal,
+                    dx12_presentation,
                     #[cfg(d3d11)]
                     d3d11: d3d11.map(|made| Rc::new(made.0)),
                 }
@@ -5338,6 +5349,12 @@ pub struct GpuRenderer {
     /// `Surface::get_current_texture` on a never-configured surface panics in
     /// wgpu (`handle_error_fatal`), so acquisition guards on this flag.
     surface_configured: bool,
+    /// Whether this renderer's presentation path scales its swapchain to the
+    /// native window bounds (macOS `CAMetalLayer`/`CALayer` and Windows wgpu
+    /// `DxgiFromHwnd` swap chains), rather than presenting 1:1 in physical
+    /// pixels (Linux X11/Wayland, Windows DirectComposition visuals/chains,
+    /// and Windows Vulkan).
+    stretches_swapchain: bool,
     /// A fatal surface error observed during a non-fallible call such as
     /// `resize` (for example `wgpu::Error::OutOfMemory`), retained until the
     /// next fallible presentation or a subsequent successful configuration.
@@ -5953,7 +5970,7 @@ impl GpuRenderer {
         height: u32,
         context: &GpuContext,
         transparent: bool,
-        #[cfg_attr(not(windows), allow(unused))] own: bool,
+        own: bool,
     ) -> Result<Self, GpuError> {
         let instance = context.inner.instance.clone();
         let device = context.inner.device.clone();
@@ -5983,15 +6000,14 @@ impl GpuRenderer {
                 "offscreen target size {width}x{height} exceeds device maximum texture dimension {max_dim}"
             )));
         }
-        let (width, height) = fit_native_target_size(
-            width,
-            height,
-            max_dim,
-            cfg!(any(target_os = "macos", windows)),
-        );
+        let (raw_width, raw_height) = (width, height);
         // Windows: a swap chain of the renderer's own, whose buffers are the
         // retained frame (dxgi_present.rs); wgpu's surface then stays
-        // unconfigured. Without one, wgpu's.
+        // unconfigured. DirectComposition visuals present 1:1 in physical
+        // pixels (no stretch transform), so clamp each axis independently.
+        #[cfg(windows)]
+        let (dcomp_width, dcomp_height) =
+            fit_native_target_size(raw_width, raw_height, max_dim, false);
         #[cfg(windows)]
         let hwnd = |window: &Arc<winit::window::Window>| {
             use wgpu::rwh::HasWindowHandle;
@@ -6007,7 +6023,7 @@ impl GpuRenderer {
             .filter(|_| own && *DXGI_PRESENT && info.backend == wgpu::Backend::Dx12)
             .and_then(|window| {
                 let hwnd = hwnd(window)?;
-                dxgi_present::Chain::new(&device, hwnd, width, height, transparent)
+                dxgi_present::Chain::new(&device, hwnd, dcomp_width, dcomp_height, transparent)
                     .inspect_err(|e| {
                         eprintln!("zgx: no swap chain of its own ({e}): presenting through wgpu's")
                     })
@@ -6024,13 +6040,26 @@ impl GpuRenderer {
                     &device,
                     d3d11,
                     hwnd,
-                    width,
-                    height,
+                    dcomp_width,
+                    dcomp_height,
                     transparent,
                 )?)
             }
             _ => own_chain,
         };
+        #[cfg(windows)]
+        let own_surfaces = own_chain.is_some();
+        #[cfg(not(windows))]
+        let own_surfaces = false;
+        let stretches_swapchain = renderer_stretches_swapchain(
+            offscreen,
+            own,
+            own_surfaces,
+            info.backend,
+            context.inner.dx12_presentation,
+        );
+        let (width, height) =
+            fit_native_target_size(raw_width, raw_height, max_dim, stretches_swapchain);
         #[cfg(d3d11)]
         let d3d11 = context
             .inner
@@ -6038,10 +6067,6 @@ impl GpuRenderer {
             .clone()
             .map(d3d11_frame::State::new)
             .transpose()?;
-        #[cfg(windows)]
-        let own_surfaces = own_chain.is_some();
-        #[cfg(not(windows))]
-        let own_surfaces = false;
         let mut translucent_alpha = wgpu::CompositeAlphaMode::Auto;
         let mut surface_configured = false;
         let mut configure_error = None;
@@ -6262,6 +6287,7 @@ impl GpuRenderer {
             info,
             surface,
             surface_configured,
+            stretches_swapchain,
             surface_fatal_error: None,
             config,
             width,
@@ -7067,10 +7093,12 @@ impl GpuRenderer {
         self.shaped_bytes = 0;
         self.fresh = true;
     }
-    /// Physical pixels per logical point (at least 0.1; 1 if not finite).
+    /// Physical pixels per logical point (at least 1e-4 so fitted scales on
+    /// oversized stretched targets keep the exact logical viewport and zoom;
+    /// 1 if not finite or non-positive).
     pub fn set_scale_factor(&mut self, scale: f32) {
-        let scale = if scale.is_finite() {
-            scale.max(0.1)
+        let scale = if scale.is_finite() && scale > 0. {
+            scale.max(1e-4)
         } else {
             1.
         };
@@ -7107,13 +7135,23 @@ impl GpuRenderer {
     pub fn max_texture_dimension(&self) -> u32 {
         self.device.limits().max_texture_dimension_2d.max(1)
     }
+    /// Whether this renderer's active presentation path scales its swapchain to
+    /// the native window bounds (macOS `CAMetalLayer`/`CALayer` and Windows
+    /// wgpu `DxgiFromHwnd` swap chains), rather than presenting 1:1 in
+    /// physical pixels (Linux X11/Wayland, Windows DirectComposition
+    /// visuals/chains, and Windows Vulkan).
+    pub fn stretches_swapchain(&self) -> bool {
+        self.stretches_swapchain
+    }
     /// `Ok(true)` when the size changed, `Ok(false)` when it was unchanged, or
     /// `Err` when an exact-size offscreen request exceeds the device's maximum
     /// 2D texture dimension.
     pub fn try_resize(&mut self, width: u32, height: u32) -> Result<bool, GpuError> {
         let max_dim = self.device.limits().max_texture_dimension_2d.max(1);
         let offscreen = self.window.is_none() && self.surface.is_none() && self.config.is_none();
-        let Some((width, height)) = effective_resize_size(width, height, max_dim, offscreen) else {
+        let Some((width, height)) =
+            effective_resize_size(width, height, max_dim, offscreen, self.stretches_swapchain)
+        else {
             return Err(GpuError(format!(
                 "offscreen target size {width}x{height} exceeds device maximum texture dimension {max_dim}"
             )));
@@ -7214,7 +7252,7 @@ impl GpuRenderer {
                         self.surface_configured = false;
                         self.surface_fatal_error = None;
                     }
-                    Err(ConfigureFailure::Error(error)) => {
+                    Err(ConfigureFailure::SurfaceConfigure(error)) => {
                         self.surface_configured = false;
                         if matches!(error, wgpu::Error::OutOfMemory { .. }) {
                             self.surface_fatal_error =
@@ -22314,11 +22352,12 @@ fn classify_acquire_outcome(
 
 /// Compute the physical target size for a native surface of `width` × `height`
 /// on a device whose maximum 2D texture dimension is `max_dim`. When
-/// `preserve_aspect` is true (stretched swapchains on macOS/Windows), oversized
-/// dimensions downscale proportionally into `1..=max_dim` (rounding the
-/// non-limiting axis up) so initial swapchain configuration and desktop
-/// planning allocate the exact same target size; otherwise each axis clamps
-/// independently to `1..=max_dim`.
+/// `preserve_aspect` is true (stretched presentation paths where
+/// [`GpuRenderer::stretches_swapchain`] is true), oversized dimensions
+/// downscale proportionally into `1..=max_dim` (rounding the non-limiting axis
+/// up) so initial swapchain configuration and desktop planning allocate the
+/// exact same target size; otherwise each axis clamps independently to
+/// `1..=max_dim`.
 pub fn fit_native_target_size(
     width: u32,
     height: u32,
@@ -22336,14 +22375,52 @@ pub fn fit_native_target_size(
     (width.clamp(1, max_dim), height.clamp(1, max_dim))
 }
 
+/// On Windows, only a wgpu DX12 HWND swap chain (`DxgiFromHwnd`, without a
+/// renderer-owned DirectComposition chain or caller visual) stretches to the
+/// window bounds via `DXGI_SCALING_STRETCH`. `dxgi_present::Chain` (Direct3D
+/// 12/11), wgpu's default `DxgiFromVisual`, caller visuals
+/// (`for_window_visual`/`for_overlay_visual`), and Vulkan all present 1:1 in
+/// physical pixels without a visual scale transform.
+fn windows_stretches_swapchain(
+    own: bool,
+    has_own_chain: bool,
+    backend: wgpu::Backend,
+    dx12_presentation: wgpu::Dx12SwapchainKind,
+) -> bool {
+    own && !has_own_chain
+        && backend == wgpu::Backend::Dx12
+        && dx12_presentation == wgpu::Dx12SwapchainKind::DxgiFromHwnd
+}
+
+fn renderer_stretches_swapchain(
+    offscreen: bool,
+    own: bool,
+    has_own_chain: bool,
+    backend: wgpu::Backend,
+    dx12_presentation: wgpu::Dx12SwapchainKind,
+) -> bool {
+    if offscreen {
+        return false;
+    }
+    if cfg!(target_os = "macos") {
+        true
+    } else if cfg!(windows) {
+        windows_stretches_swapchain(own, has_own_chain, backend, dx12_presentation)
+    } else {
+        false
+    }
+}
+
 /// Native surface-backed targets fit oversized requests within the device's
-/// maximum 2D texture dimension; exact-size offscreen targets reject oversized
-/// requests so callers never silently receive a smaller readback buffer.
+/// maximum 2D texture dimension according to the renderer's active presentation
+/// mode; exact-size offscreen targets reject oversized requests so callers
+/// never silently receive a smaller readback buffer.
 fn effective_resize_size(
     width: u32,
     height: u32,
     max_dim: u32,
     offscreen: bool,
+    stretches_swapchain: bool,
 ) -> Option<(u32, u32)> {
     let max_dim = max_dim.max(1);
     if offscreen && (width > max_dim || height > max_dim) {
@@ -22353,7 +22430,7 @@ fn effective_resize_size(
         width,
         height,
         max_dim,
-        cfg!(any(target_os = "macos", windows)),
+        stretches_swapchain,
     ))
 }
 
@@ -22368,7 +22445,9 @@ fn is_surface_configure_error(error: &wgpu::Error) -> bool {
 
 enum ConfigureFailure {
     DeviceLost(String),
-    Error(wgpu::Error),
+    /// Only constructed when wgpu reports an error whose source starts with
+    /// `"In Surface::configure"`—never for unrelated callback errors.
+    SurfaceConfigure(wgpu::Error),
 }
 
 /// Device loss and OOM during initial surface configuration are fatal; other
@@ -22378,7 +22457,7 @@ enum ConfigureFailure {
 fn handle_initial_configure_failure(failure: ConfigureFailure) -> Result<(), GpuError> {
     match failure {
         ConfigureFailure::DeviceLost(reason) => Err(GpuError::device_lost(&reason)),
-        ConfigureFailure::Error(error) => {
+        ConfigureFailure::SurfaceConfigure(error) => {
             if matches!(error, wgpu::Error::OutOfMemory { .. }) {
                 return Err(GpuError(format!("surface configuration: {error}")));
             }
@@ -22462,7 +22541,7 @@ fn classify_configure_scope_errors(
         }
     }
     if let Some(error) = configure_error {
-        return Err(ConfigureFailure::Error(error));
+        return Err(ConfigureFailure::SurfaceConfigure(error));
     }
     Ok(())
 }
@@ -22608,7 +22687,7 @@ impl surface::SurfaceSource for GpuRenderer {
                 self.surface_configured = false;
                 return Err(GpuError::device_lost(&reason));
             }
-            Err(ConfigureFailure::Error(error)) => {
+            Err(ConfigureFailure::SurfaceConfigure(error)) => {
                 self.surface_configured = false;
                 if matches!(error, wgpu::Error::OutOfMemory { .. }) {
                     return Err(GpuError(format!(
@@ -25945,16 +26024,16 @@ mod geometry_budget_and_surface_tests {
         // preserving aspect ratio on stretched backends before the first
         // swapchain allocation (e.g. 16384x8000 -> 8192x4000, not 8192x8000).
         assert_eq!(
-            super::effective_resize_size(max_dim.saturating_add(100), 0, max_dim, false),
+            super::effective_resize_size(max_dim.saturating_add(100), 0, max_dim, false, false),
             Some((max_dim, 1))
         );
         assert_eq!(
-            super::fit_native_target_size(16_384, 8_000, 8_192, true),
-            (8_192, 4_000)
+            super::effective_resize_size(16_384, 8_000, 8_192, false, true),
+            Some((8_192, 4_000))
         );
         assert_eq!(
-            super::fit_native_target_size(16_384, 8_000, 8_192, false),
-            (8_192, 8_000)
+            super::effective_resize_size(16_384, 8_000, 8_192, false, false),
+            Some((8_192, 8_000))
         );
         assert_eq!(
             super::fit_native_target_size(9_000, 50, 8_192, true),
@@ -25964,6 +26043,90 @@ mod geometry_budget_and_surface_tests {
             super::fit_native_target_size(16_000, 100, 8_192, true),
             (8_192, 52)
         );
+        // Verify Windows presentation-mode classification: DirectComposition
+        // chains (`dxgi_present::Chain`), caller visuals (`own == false`),
+        // wgpu's default `DxgiFromVisual`, and Vulkan all present 1:1; only
+        // wgpu's DX12 `DxgiFromHwnd` swap chain stretches to the HWND bounds.
+        assert!(!super::windows_stretches_swapchain(
+            true,
+            true,
+            wgpu::Backend::Dx12,
+            wgpu::Dx12SwapchainKind::DxgiFromVisual,
+        ));
+        assert!(!super::windows_stretches_swapchain(
+            true,
+            true,
+            wgpu::Backend::Noop,
+            wgpu::Dx12SwapchainKind::DxgiFromVisual,
+        ));
+        assert!(!super::windows_stretches_swapchain(
+            false,
+            false,
+            wgpu::Backend::Dx12,
+            wgpu::Dx12SwapchainKind::DxgiFromVisual,
+        ));
+        assert!(!super::windows_stretches_swapchain(
+            true,
+            false,
+            wgpu::Backend::Dx12,
+            wgpu::Dx12SwapchainKind::DxgiFromVisual,
+        ));
+        assert!(!super::windows_stretches_swapchain(
+            true,
+            false,
+            wgpu::Backend::Vulkan,
+            wgpu::Dx12SwapchainKind::DxgiFromHwnd,
+        ));
+        assert!(super::windows_stretches_swapchain(
+            true,
+            false,
+            wgpu::Backend::Dx12,
+            wgpu::Dx12SwapchainKind::DxgiFromHwnd,
+        ));
+        assert!(!super::renderer_stretches_swapchain(
+            true,
+            true,
+            false,
+            wgpu::Backend::Dx12,
+            wgpu::Dx12SwapchainKind::DxgiFromHwnd,
+        ));
+
+        // Verify rendering works cleanly at sub-0.1 fitted scales (e.g.
+        // 16384x4096 at 0.25 scale on a 4096-limit GPU -> scale 0.0625) and
+        // down to the 1e-4 safety floor without panicking.
+        let mut small_scale = GpuRenderer::new(64, 16).expect("sub-0.1 scale renderer");
+        assert!(!small_scale.stretches_swapchain());
+        small_scale.set_scale_factor(0.0625);
+        assert_eq!(small_scale.scale, 0.0625);
+        let mut scene = Scene::new(1024., 256.);
+        small_scale.install_text(&mut scene);
+        scene.append(
+            scene.root(),
+            NodeKind::Text {
+                text: "sub-0.1".into(),
+                font_size: 16.,
+                color: Color(240, 240, 240, 255),
+            },
+            Style {
+                width: Some(1024.),
+                height: Some(256.),
+                ..Default::default()
+            },
+        );
+        scene.flush();
+        small_scale
+            .render(&scene, &[Rect::new(0., 0., 1024., 256.)])
+            .expect("render at sub-0.1 scale");
+        assert_eq!(small_scale.readback().unwrap().len(), 64 * 16 * 4);
+        small_scale.set_scale_factor(1e-4);
+        assert_eq!(small_scale.scale, 1e-4);
+        small_scale
+            .render(&scene, &[Rect::new(0., 0., 1024., 256.)])
+            .expect("render at minimum scale floor");
+        small_scale.set_scale_factor(0.0);
+        assert_eq!(small_scale.scale, 1.0);
+        small_scale.set_scale_factor(f32::NAN);
+        assert_eq!(small_scale.scale, 1.0);
     }
 
     #[test]
@@ -26010,11 +26173,11 @@ mod geometry_budget_and_surface_tests {
         );
 
         // Scope classification: empty scopes succeed, `Surface::configure`
-        // errors fail with `Error`, an unrelated callback validation error
-        // (which in wgpu-core 29.0.4 can only fire on the configure success
-        // path) is forwarded to the caller's outer Validation scope without
-        // panicking or invalidating the succeeded configuration, and device
-        // loss yields `DeviceLost`.
+        // errors fail with `SurfaceConfigure`, an unrelated callback validation
+        // error (which in wgpu-core 29.0.4 can only fire on the configure
+        // success path) is forwarded to the caller's outer Validation scope
+        // without panicking or invalidating the succeeded configuration, and
+        // device loss yields `DeviceLost`.
         let lost: super::LostCell = std::sync::Arc::default();
         assert!(super::classify_configure_scope_errors(&gpu.device, &lost, [None, None]).is_ok());
 
@@ -26032,7 +26195,7 @@ mod geometry_budget_and_surface_tests {
                     }),
                 ],
             ),
-            Err(super::ConfigureFailure::Error(_))
+            Err(super::ConfigureFailure::SurfaceConfigure(_))
         ));
 
         let forwarded_outer = gpu.device.push_error_scope(wgpu::ErrorFilter::Validation);
@@ -26071,7 +26234,7 @@ mod geometry_budget_and_surface_tests {
         // for all native surface targets (including raw-handle popups), while
         // keeping device loss and OOM fatal.
         assert!(
-            super::handle_initial_configure_failure(super::ConfigureFailure::Error(
+            super::handle_initial_configure_failure(super::ConfigureFailure::SurfaceConfigure(
                 wgpu::Error::Validation {
                     source: Box::new(FakeSource("In Surface::configure")),
                     description: "zero area".into(),
@@ -26085,7 +26248,7 @@ mod geometry_budget_and_surface_tests {
         .expect_err("device loss during initial configure must be fatal");
         assert!(lost_err.is_device_lost());
         assert!(
-            super::handle_initial_configure_failure(super::ConfigureFailure::Error(
+            super::handle_initial_configure_failure(super::ConfigureFailure::SurfaceConfigure(
                 wgpu::Error::OutOfMemory {
                     source: Box::new(FakeSource("In Surface::configure")),
                 },

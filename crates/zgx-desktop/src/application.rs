@@ -4664,7 +4664,7 @@ impl Host {
                     window.inner_size(),
                     self.scale_factor,
                     Some(renderer.max_texture_dimension()),
-                    SWAPCHAIN_STRETCHES_TO_WINDOW,
+                    renderer.stretches_swapchain(),
                 );
                 self.pointer_scale = plan.pointer_scale;
                 renderer.set_scale_factor(plan.gpu_scale as f32);
@@ -4913,7 +4913,9 @@ impl Host {
             size,
             self.scale_factor,
             renderer.as_ref().map(GpuRenderer::max_texture_dimension),
-            SWAPCHAIN_STRETCHES_TO_WINDOW,
+            renderer
+                .as_ref()
+                .is_some_and(GpuRenderer::stretches_swapchain),
         );
         self.pointer_scale = plan.pointer_scale;
         if let Some(renderer) = &mut renderer {
@@ -5305,7 +5307,9 @@ impl Host {
                         self.renderer
                             .as_ref()
                             .map(GpuRenderer::max_texture_dimension),
-                        SWAPCHAIN_STRETCHES_TO_WINDOW,
+                        self.renderer
+                            .as_ref()
+                            .is_some_and(GpuRenderer::stretches_swapchain),
                     );
                     if apply_viewport(
                         &mut self.options,
@@ -5792,7 +5796,9 @@ impl Host {
                     self.renderer
                         .as_ref()
                         .map(GpuRenderer::max_texture_dimension),
-                    SWAPCHAIN_STRETCHES_TO_WINDOW,
+                    self.renderer
+                        .as_ref()
+                        .is_some_and(GpuRenderer::stretches_swapchain),
                 );
                 let viewport = self.context.viewport.with_untracked(|viewport| *viewport);
                 if apply_viewport(
@@ -5860,7 +5866,9 @@ impl Host {
                     self.renderer
                         .as_ref()
                         .map(GpuRenderer::max_texture_dimension),
-                    SWAPCHAIN_STRETCHES_TO_WINDOW,
+                    self.renderer
+                        .as_ref()
+                        .is_some_and(GpuRenderer::stretches_swapchain),
                 );
                 if let Some(renderer) = &mut self.renderer {
                     renderer.set_scale_factor(scale_plan.gpu_scale as f32);
@@ -5887,7 +5895,9 @@ impl Host {
                     self.renderer
                         .as_ref()
                         .map(GpuRenderer::max_texture_dimension),
-                    SWAPCHAIN_STRETCHES_TO_WINDOW,
+                    self.renderer
+                        .as_ref()
+                        .is_some_and(GpuRenderer::stretches_swapchain),
                 );
                 self.pointer_scale = final_plan.pointer_scale;
                 self.context
@@ -6745,7 +6755,9 @@ impl Host {
                 self.renderer
                     .as_ref()
                     .map(GpuRenderer::max_texture_dimension),
-                SWAPCHAIN_STRETCHES_TO_WINDOW,
+                self.renderer
+                    .as_ref()
+                    .is_some_and(GpuRenderer::stretches_swapchain),
             )
         });
         let gpu_scale = zoom_plan.map_or(scale, |plan| plan.gpu_scale);
@@ -6768,7 +6780,9 @@ impl Host {
                     self.renderer
                         .as_ref()
                         .map(GpuRenderer::max_texture_dimension),
-                    SWAPCHAIN_STRETCHES_TO_WINDOW,
+                    self.renderer
+                        .as_ref()
+                        .is_some_and(GpuRenderer::stretches_swapchain),
                 )
             });
             self.pointer_scale = plan.pointer_scale;
@@ -9855,11 +9869,6 @@ fn decoded_budget_for(size: PhysicalSize<u32>) {
 }
 const DECODED_LEAST: usize = 64 << 20;
 const DECODED_MOST: usize = 192 << 20;
-/// macOS `CAMetalLayer` and Windows DXGI scale a swapchain uniformly to the
-/// window bounds, whereas Linux X11/Wayland present the swapchain 1:1 in
-/// physical pixels.
-const SWAPCHAIN_STRETCHES_TO_WINDOW: bool = cfg!(any(target_os = "macos", windows));
-
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct WindowTargetPlan {
     viewport_size: PhysicalSize<u32>,
@@ -9885,12 +9894,14 @@ fn native_size_changed(last: &mut Option<PhysicalSize<u32>>, size: PhysicalSize<
 /// Keep the desktop layout viewport, GPU target dimensions, and render pixel
 /// scale synchronized when a window exceeds `max_gpu_dim`:
 /// - When `size` fits within `max_gpu_dim`, all values pass through unchanged.
-/// - On compositors that stretch the swapchain to the window bounds (macOS,
-///   Windows), preserve the logical viewport and downscale `gpu_size` and
+/// - On presentation paths that stretch the swapchain to the window bounds
+///   (macOS `CAMetalLayer`/`CALayer` and Windows wgpu `DxgiFromHwnd` swap
+///   chains), preserve the logical viewport and downscale `gpu_size` and
 ///   `gpu_scale` uniformly so every control renders inside `1..=max_gpu_dim`
 ///   and stays aligned with native pointer coordinates.
-/// - On compositors that display the swapchain 1:1 in physical pixels (Linux
-///   X11/Wayland), clamp both `viewport_size` and `gpu_size` together so layout
+/// - On presentation paths that display the swapchain 1:1 in physical pixels
+///   (Linux X11/Wayland, Windows DirectComposition visuals/chains, and Windows
+///   Vulkan), clamp both `viewport_size` and `gpu_size` together so layout
 ///   never extends beyond the GPU target and 1:1 pointer coordinates match.
 fn plan_window_target(
     size: PhysicalSize<u32>,
@@ -9898,7 +9909,7 @@ fn plan_window_target(
     max_gpu_dim: Option<u32>,
     stretches_swapchain: bool,
 ) -> WindowTargetPlan {
-    const MIN_GPU_SCALE: f64 = 0.1;
+    const MIN_GPU_SCALE: f64 = 1e-4;
     let Some(max_dim) = max_gpu_dim.map(|m| m.max(1)) else {
         return WindowTargetPlan {
             viewport_size: size,
@@ -9923,13 +9934,13 @@ fn plan_window_target(
         };
     }
     if stretches_swapchain {
-        // Derive the uniform render scale from the limiting axis and reuse
-        // `zgx_gpu::fit_native_target_size` so initial swapchain configuration
-        // in `GpuRenderer` and desktop planning compute the exact same integer
-        // target dimensions. Use those final integer dimensions (`gpu_size /
-        // gpu_scale`) as the logical viewport so vertex projection and fragment
-        // SDF/clip coordinates agree, and derive per-axis `pointer_scale` so
-        // stretched presentation and native hit targets align with zero drift.
+        // Derive the unfloored uniform render scale from the limiting axis and
+        // reuse `zgx_gpu::fit_native_target_size` so initial swapchain
+        // configuration in `GpuRenderer` and desktop planning compute the exact
+        // same integer target dimensions. Keeping the unfloored fit scale
+        // preserves the selected zoom and logical viewport even below 0.1
+        // (e.g. 16384x4096 at 0.25 scale on a 4096-limit GPU -> scale 0.0625),
+        // and per-axis `pointer_scale` aligns native hit targets with zero drift.
         let ratio = (max_dim as f64 / size.width.max(1) as f64)
             .min(max_dim as f64 / size.height.max(1) as f64);
         let (gpu_w, gpu_h) =
@@ -11738,8 +11749,24 @@ mod tests {
         assert_eq!(ultra_wide.gpu_size, PhysicalSize::new(8192, 52));
         let ultra_tall = check_stretched(100, 16000, 1., 8192);
         assert_eq!(ultra_tall.gpu_size, PhysicalSize::new(52, 8192));
+        // Fitted render scale below 0.1 (16384x4096 at 0.25 scale, 4096 limit):
+        // must keep the unfloored 0.0625 scale so the logical viewport remains
+        // 65536x16384 and effective zoom stays 0.25 (not reflowed/magnified to 0.4).
+        let sub_tenth = check_stretched(16384, 4096, 0.25, 4096);
+        assert_eq!(sub_tenth.gpu_size, PhysicalSize::new(4096, 1024));
+        assert!((sub_tenth.gpu_scale - 0.0625).abs() < 1e-9);
+        assert!(
+            ((sub_tenth.viewport_size.width as f64 / sub_tenth.viewport_scale) - 65536.).abs()
+                < 1e-6
+        );
+        assert!(
+            ((sub_tenth.viewport_size.height as f64 / sub_tenth.viewport_scale) - 16384.).abs()
+                < 1e-6
+        );
+        assert!((sub_tenth.pointer_scale.0 - 0.25).abs() < 1e-9);
+        assert!((sub_tenth.pointer_scale.1 - 0.25).abs() < 1e-9);
         let extreme = check_stretched(100_000, 2000, 1., 8192);
-        assert!(extreme.gpu_scale >= 0.1);
+        assert!((extreme.gpu_scale - 0.08192).abs() < 1e-9);
 
         // Native resize tracking triggers presentation when an oversized window
         // resizes within the same clamped target (e.g. 9500x2000 -> 9000x2000),
