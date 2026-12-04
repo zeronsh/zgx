@@ -1091,6 +1091,7 @@ fn variable_list<K: Eq + std::hash::Hash + Clone + 'static, W: WatchKind>(
                     .into_iter()
                     .map(|(index, top, row_height)| (key(index), index, top, row_height))
                     .collect();
+                let mut kept_thin_drag = false;
                 if thin && let Some(dragged) = &dragged {
                     // Only check whether the dragged row moved when `keys`
                     // contains another folded candidate with the same key; if
@@ -1125,8 +1126,14 @@ fn variable_list<K: Eq + std::hash::Hash + Clone + 'static, W: WatchKind>(
                         }
                     };
                     keys.retain(|(key, index, _, row_height)| {
-                        *row_height >= THINNEST_ROW
-                            || (key == &dragged.key && (allow_moved || *index == dragged.index))
+                        if *row_height >= THINNEST_ROW {
+                            true
+                        } else if key == &dragged.key && (allow_moved || *index == dragged.index) {
+                            kept_thin_drag = true;
+                            true
+                        } else {
+                            false
+                        }
                     });
                 }
                 if let Some(kept) = &mut kept {
@@ -1380,6 +1387,13 @@ fn variable_list<K: Eq + std::hash::Hash + Clone + 'static, W: WatchKind>(
                         assert!(scene.reorder_children(content, &order));
                     }
                     transaction.commit();
+                    if kept_thin_drag
+                        && let Some(dragged) = &dragged
+                        && entries.arm_end_notify()
+                    {
+                        ui.input
+                            .notify_on_drag_session_end(dragged.session, mounted_revision.clone());
+                    }
                     if added_measurements {
                         // Subscribe to observations registered during this
                         // untracked mount transaction on the next effect pass.

@@ -1341,6 +1341,69 @@ fn drop_callback_replacing_first_duplicate_retires_drag_and_preserves_survivor()
     assert_eq!(drops[1].get(), 1);
 }
 
+/// Folding a dragged row below `THINNEST_ROW` inside `on_drag_end` keeps the
+/// row alive while callbacks run and unmounts it automatically once the drag
+/// session finishes, without requiring another scroll or data write.
+#[test]
+fn folding_dragged_row_in_on_drag_end_unmounts_after_drag_finishes() {
+    let mut ui = Ui::new(240., 160.);
+    let heights = VariableHeights::new(&ui.runtime, 2, 20.);
+    let fold_heights = heights.clone();
+    let drops = Rc::new(Cell::new(0usize));
+    let drops_in = drops.clone();
+    let view = ui.mount(
+        variable_virtual_list(
+            ui.signal(0.),
+            heights,
+            0,
+            |i| i,
+            move |_, i, cx| {
+                if i == 0 {
+                    cx.retain(DropCount(drops_in.clone()));
+                    let fold = fold_heights.clone();
+                    button()
+                        .id("drag-0")
+                        .size(200., 20.)
+                        .on_drag(|| 1u32)
+                        .on_drag_end(move |_: &u32, _| {
+                            fold.set_height(0, 0.001).unwrap();
+                        })
+                        .child(text("drag-0"))
+                } else {
+                    div().id("row-1").size(200., 20.)
+                }
+            },
+        )
+        .size(200., 100.),
+    );
+    ui.prepare_frame();
+    let row0 = view.find("drag-0").expect("row 0 mounted");
+    ui.dispatch(InputEvent::PointerDown {
+        x: 20.,
+        y: 10.,
+        button: PointerButton::Primary,
+    });
+    ui.dispatch(InputEvent::PointerMove { x: 40., y: 10. });
+    ui.prepare_frame();
+    assert!(ui.input.is_dragging());
+    // Releasing ends the drag; `on_drag_end` folds row 0 to 0.001. Without any
+    // further scroll or data write, row 0 must unmount once the session clears.
+    ui.dispatch(InputEvent::PointerUp {
+        x: 40.,
+        y: 10.,
+        button: PointerButton::Primary,
+    });
+    ui.prepare_frame();
+    assert!(!ui.input.is_dragging());
+    assert!(
+        view.find("drag-0").is_none(),
+        "folded drag source must unmount once the drag session finishes"
+    );
+    assert!(!ui.scene.borrow().contains(row0));
+    assert_eq!(drops.get(), 1);
+    view.unmount();
+}
+
 /// Deferred height estimation processes newest rows first across both primary
 /// and duplicate occurrences.
 #[test]

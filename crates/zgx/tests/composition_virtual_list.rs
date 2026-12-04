@@ -821,3 +821,182 @@ fn starting_drag_in_one_window_does_not_affect_duplicate_list_in_another_window(
     view_a.unmount();
     view_b.unmount();
 }
+
+#[test]
+fn accepted_drag_request_stays_visible_to_later_pointer_move_listeners() {
+    let mut ui = Ui::new(240., 160.);
+    let offset = ui.signal(0.);
+    let scroll_after_drag = offset.clone();
+    let mounted = Rc::new(RefCell::new(Vec::new()));
+    let mounted_in = mounted.clone();
+    let view = ui.mount(
+        virtual_list(
+            offset.clone(),
+            20.,
+            0,
+            || 20,
+            |i| if i <= 1 { 1000 } else { i },
+            move |index, key, _| {
+                if key == 1000 {
+                    let seq = mounted_in.borrow().len();
+                    mounted_in.borrow_mut().push(index);
+                    let scroll = scroll_after_drag.clone();
+                    button()
+                        .id(format!("dup-{seq}"))
+                        .size(200., 20.)
+                        .on_drag(|| 1u32)
+                        .on_event(move |cx| {
+                            // Runs right after `on_drag` accepts on the same
+                            // PointerMove, before `begin_drag` installs it.
+                            if seq == 0
+                                && cx.default_prevented()
+                                && matches!(cx.event, InputEvent::PointerMove { .. })
+                            {
+                                scroll.set(20.);
+                            }
+                        })
+                        .child(text("dup"))
+                } else {
+                    div().size(200., 20.)
+                }
+            },
+        )
+        .size(200., 100.),
+    );
+    ui.prepare_frame();
+    let row0_node = view.find("dup-0").expect("row 0 mounted");
+    let row1_node = view.find("dup-1").expect("row 1 mounted");
+    let row0_index = mounted.borrow()[0].clone();
+    let row1_index = mounted.borrow()[1].clone();
+    ui.dispatch(InputEvent::PointerDown {
+        x: 20.,
+        y: 10.,
+        button: PointerButton::Primary,
+    });
+    ui.dispatch(InputEvent::PointerMove { x: 40., y: 10. });
+    ui.prepare_frame();
+    assert!(
+        !ui.input.is_dragging(),
+        "retired row 0 must not start a drag on a recycled node"
+    );
+    assert!(!ui.scene.borrow().contains(row0_node));
+    assert_eq!(row0_index.with_untracked(|i| *i), 0);
+    assert_eq!(
+        view.find("dup-1"),
+        Some(row1_node),
+        "surviving row 1 must keep its exact mounted node"
+    );
+    assert_eq!(row1_index.with_untracked(|i| *i), 1);
+    ui.dispatch(InputEvent::PointerUp {
+        x: 40.,
+        y: 10.,
+        button: PointerButton::Primary,
+    });
+    view.unmount();
+}
+
+#[test]
+fn nested_drag_start_in_second_window_preserves_outer_windows_starting_session() {
+    let mut ui_a = Ui::new(240., 160.);
+    let offset_a = ui_a.signal(0.);
+    let a_mounted = Rc::new(RefCell::new(Vec::new()));
+    let a_mounted_in = a_mounted.clone();
+
+    let mut ui_b = Ui::new(240., 160.);
+    let scroll_a_from_b = offset_a.clone();
+    let view_b = ui_b.mount(
+        button()
+            .id("b-drag")
+            .size(200., 40.)
+            .on_drag(move || {
+                // While window B's payload callback runs inside window A's
+                // payload callback, synchronously scroll window A so row 0
+                // leaves and only row 1 remains.
+                scroll_a_from_b.set(20.);
+                2u32
+            })
+            .child(text("b")),
+    );
+    ui_b.prepare_frame();
+    // Arm a press on window B's draggable button.
+    ui_b.dispatch(InputEvent::PointerDown {
+        x: 20.,
+        y: 10.,
+        button: PointerButton::Primary,
+    });
+    let b_input = ui_b.input.clone();
+    let b_scene = ui_b.scene.clone();
+
+    let view_a = ui_a.mount(
+        virtual_list(
+            offset_a,
+            20.,
+            0,
+            || 20,
+            |i| if i <= 1 { 1000 } else { i },
+            move |index, key, _| {
+                if key == 1000 {
+                    let seq = a_mounted_in.borrow().len();
+                    a_mounted_in.borrow_mut().push(index);
+                    let b_input = b_input.clone();
+                    let b_scene = b_scene.clone();
+                    button()
+                        .id(format!("a-dup-{seq}"))
+                        .size(200., 20.)
+                        .on_drag(move || {
+                            if seq == 0 {
+                                b_input
+                                    .dispatch(&b_scene, InputEvent::PointerMove { x: 40., y: 10. });
+                            }
+                            1u32
+                        })
+                        .child(text("a"))
+                } else {
+                    div().size(200., 20.)
+                }
+            },
+        )
+        .size(200., 100.),
+    );
+    ui_a.prepare_frame();
+    let a_row0_node = view_a.find("a-dup-0").expect("window A row 0 mounted");
+    let a_row1_node = view_a.find("a-dup-1").expect("window A row 1 mounted");
+    let a_row0_index = a_mounted.borrow()[0].clone();
+    let a_row1_index = a_mounted.borrow()[1].clone();
+
+    // Start dragging window A's row 0, triggering a nested drag start in B that
+    // scrolls A's list while both starting sessions are active.
+    ui_a.dispatch(InputEvent::PointerDown {
+        x: 20.,
+        y: 10.,
+        button: PointerButton::Primary,
+    });
+    ui_a.dispatch(InputEvent::PointerMove { x: 40., y: 10. });
+    ui_a.prepare_frame();
+    ui_b.prepare_frame();
+    assert!(ui_b.input.is_dragging());
+    assert!(
+        !ui_a.input.is_dragging(),
+        "window A row 0 was scrolled out during start and must not rebind to row 1"
+    );
+    assert!(!ui_a.scene.borrow().contains(a_row0_node));
+    assert_eq!(a_row0_index.with_untracked(|i| *i), 0);
+    assert_eq!(
+        view_a.find("a-dup-1"),
+        Some(a_row1_node),
+        "window A row 1 must keep its exact mounted node"
+    );
+    assert_eq!(a_row1_index.with_untracked(|i| *i), 1);
+    ui_a.dispatch(InputEvent::PointerUp {
+        x: 40.,
+        y: 10.,
+        button: PointerButton::Primary,
+    });
+    ui_b.dispatch(InputEvent::PointerUp {
+        x: 40.,
+        y: 10.,
+        button: PointerButton::Primary,
+    });
+    view_a.unmount();
+    view_b.unmount();
+}

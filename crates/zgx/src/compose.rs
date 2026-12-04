@@ -4766,18 +4766,21 @@ impl<K: Eq + std::hash::Hash, V> RowEntries<K, V> {
 pub(crate) struct DragMemory {
     session: Option<u64>,
     ambiguous: bool,
+    end_notify_armed: bool,
 }
 impl DragMemory {
     #[inline]
     pub(crate) fn clear(&mut self) {
         self.session = None;
         self.ambiguous = false;
+        self.end_notify_armed = false;
     }
     #[inline]
     pub(crate) fn begin_session(&mut self, session: u64) {
         if self.session != Some(session) {
             self.session = Some(session);
             self.ambiguous = false;
+            self.end_notify_armed = false;
         }
     }
     #[inline]
@@ -4788,9 +4791,16 @@ impl DragMemory {
     pub(crate) fn mark_ambiguous(&mut self) {
         self.ambiguous = true;
     }
+    /// Returns `true` once per drag session to avoid registering duplicate
+    /// session-end invalidation callbacks on repeated passes.
+    #[inline]
+    pub(crate) fn arm_end_notify(&mut self) -> bool {
+        !std::mem::replace(&mut self.end_notify_armed, true)
+    }
 }
 /// Identity of the mounted row holding the active (or starting) drag source.
 pub(crate) struct DraggedRow<K> {
+    pub(crate) session: u64,
     pub(crate) key: K,
     pub(crate) occ: u32,
     pub(crate) index: usize,
@@ -4822,6 +4832,7 @@ pub(crate) fn dragged_row<K: Eq + std::hash::Hash + Clone, V>(
             node == source || scene.ancestors(source).any(|a| a == node)
         })
         .map(|(key, occ, entry)| DraggedRow {
+            session,
             key: key.clone(),
             occ,
             index: index_of(entry),
@@ -4856,6 +4867,10 @@ impl<'a, K: Eq + std::hash::Hash + Clone, V> DragReconcile<'a, K, V> {
     #[inline]
     pub(crate) fn has_adjustment(&self) -> bool {
         self.reconciled.is_some()
+    }
+    #[inline]
+    pub(crate) fn arm_end_notify(&mut self) -> bool {
+        self.memory.arm_end_notify()
     }
     /// Align mounted entries for `dragged.key` with `keys` before `stamp_rows`:
     /// - Match every mounted entry (both the dragged row and surviving
