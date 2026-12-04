@@ -14,8 +14,9 @@ fn main() {
     }
 
     use objc2::{
-        msg_send,
-        runtime::{AnyClass, AnyObject, NSObject},
+        ClassType, msg_send,
+        runtime::{AnyClass, AnyObject, ClassBuilder, NSObject, Sel},
+        sel,
     };
     use objc2_app_kit::NSView;
     use objc2_foundation::{
@@ -248,6 +249,67 @@ fn main() {
                 "activation handler should have run and dropped the adapter"
             );
             assert_eq!(runtime_class_name(reentrant_view), original_class);
+
+            // 5. Unobserved non-KVO view whose `-class` overrides its reported
+            //    class: AccessKit must NOT misclassify it as KVO-observed and
+            //    must attach to its actual runtime class immediately.
+            let masking_window = event_loop
+                .create_window(Window::default_attributes().with_visible(false))
+                .expect("fourth hidden window");
+            let masking_view = ns_view(&masking_window);
+            let masking_obj: &AnyObject = masking_view;
+            let original_any_class = masking_obj.class();
+            unsafe extern "C-unwind" fn masked_class(
+                _this: &AnyObject,
+                _cmd: Sel,
+            ) -> *const AnyClass {
+                NSView::class() as *const AnyClass
+            }
+            let masking_class = AnyClass::get(c"ZgxClassMaskingWinitView").unwrap_or_else(|| {
+                let mut builder =
+                    ClassBuilder::new(c"ZgxClassMaskingWinitView", original_any_class)
+                        .expect("register class-masking test subclass");
+                // SAFETY: `-(Class)class` takes `(self, _cmd)` and returns `Class`.
+                unsafe {
+                    builder.add_method(
+                        sel!(class),
+                        masked_class as unsafe extern "C-unwind" fn(_, _) -> _,
+                    );
+                }
+                builder.register()
+            });
+            // SAFETY: `ZgxClassMaskingWinitView` is a zero-ivar subclass of `WinitView`.
+            unsafe {
+                AnyObject::set_class(masking_obj, masking_class);
+            }
+            assert_eq!(runtime_class_name(masking_view), "ZgxClassMaskingWinitView");
+            // SAFETY: standard `-class` selector on a live NSView.
+            let reported: *const AnyClass = unsafe { msg_send![masking_view, class] };
+            assert_eq!(reported, NSView::class() as *const AnyClass);
+            let masking_activated = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let masking_adapter = accesskit_winit::Adapter::with_mixed_handlers(
+                event_loop,
+                &masking_window,
+                FlagActivation(std::sync::Arc::clone(&masking_activated)),
+                self.proxy.clone(),
+            );
+            assert_eq!(
+                runtime_class_name(masking_view),
+                "AccessKitSubclassOfZgxClassMaskingWinitView"
+            );
+            // SAFETY: standard NSAccessibility selector on a live NSView.
+            let _children: *mut AnyObject =
+                unsafe { msg_send![masking_view, accessibilityChildren] };
+            assert!(
+                masking_activated.load(std::sync::atomic::Ordering::SeqCst),
+                "unobserved class-masking view must attach and activate immediately"
+            );
+            drop(masking_adapter);
+            assert_eq!(runtime_class_name(masking_view), "ZgxClassMaskingWinitView");
+            // SAFETY: restore `WinitView` before dropping `masking_window`.
+            unsafe {
+                AnyObject::set_class(masking_obj, original_any_class);
+            }
 
             println!("macos_kvo_teardown: KVO observer survives AccessKit teardown");
             event_loop.exit();

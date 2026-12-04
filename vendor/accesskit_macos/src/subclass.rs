@@ -99,6 +99,17 @@ fn runtime_class(view: &NSView) -> &'static AnyClass {
     object.class()
 }
 
+// Foundation's KVO wraps observed views in a dynamic `NSKVONotifying_...`
+// subclass that masks itself via `-class`. Only defer attachment for KVO
+// wrappers so unobserved custom `NSView` subclasses that override `-class`
+// still receive AccessKit's accessibility methods immediately.
+fn is_kvo_observed(view: &NSView) -> bool {
+    let reported_class: &AnyClass = unsafe { msg_send![view, class] };
+    let actual_class = runtime_class(view);
+    !std::ptr::eq(reported_class, actual_class)
+        && actual_class.name().starts_with("NSKVONotifying_")
+}
+
 // Key-value observing may have subclassed our subclass in turn.
 fn installed_subclass(view: &NSView) -> Option<(&'static AnyClass, &'static AnyClass)> {
     let subclasses = SUBCLASSES.lock().unwrap();
@@ -277,12 +288,8 @@ impl SubclassingAdapter {
         let view = Id::as_ptr(&self.view) as *mut NSView;
         let view_ref = unsafe { &*view };
         let installed = installed_subclass(view_ref);
-        if installed.is_none() {
-            let reported_class: &AnyClass = unsafe { msg_send![view, class] };
-            let actual_class = runtime_class(view_ref);
-            if !std::ptr::eq(reported_class, actual_class) {
-                return;
-            }
+        if installed.is_none() && is_kvo_observed(view_ref) {
+            return;
         }
         let (prev_class, subclass) = installed.unwrap_or_else(|| {
             let prev_class = runtime_class(view_ref);
