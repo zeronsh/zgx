@@ -1151,6 +1151,85 @@ fn replacing_first_of_two_visible_duplicates_retires_drag_and_preserves_survivor
     assert_eq!(drops[1].get(), 1);
 }
 
+/// Remembering duplicate-key ambiguity across the lifetime of a drag prevents
+/// the variable list's thin-row fallback from mounting a folded sibling after
+/// that sibling unmounts and the dragged row's key is later replaced.
+#[test]
+fn drag_remembers_duplicate_ambiguity_after_folded_sibling_unmounts() {
+    let mut ui = Ui::new(240., 160.);
+    let heights = VariableHeights::new(&ui.runtime, 2, 20.);
+    let keys = ui.signal(vec!["dup", "dup"]);
+    let read_keys = keys.clone();
+    let mounted = Rc::new(RefCell::new(Vec::new()));
+    let mounted_in = mounted.clone();
+    let second_drops = Rc::new(Cell::new(0usize));
+    let drops_in = second_drops.clone();
+    let view = ui.mount(
+        variable_virtual_list(
+            ui.signal(0.),
+            heights.clone(),
+            0,
+            move |i| read_keys.with(|list| list[i]),
+            move |index, key, cx| {
+                if key == "dup" {
+                    let seq = mounted_in.borrow().len();
+                    let initial = index.with_untracked(|i| *i);
+                    mounted_in.borrow_mut().push(index);
+                    if initial == 1 {
+                        cx.retain(DropCount(drops_in.clone()));
+                    }
+                    button()
+                        .id(format!("dup-{seq}"))
+                        .size(200., 20.)
+                        .on_drag(|| 1u32)
+                        .child(text("dup"))
+                } else {
+                    div().id("other-row").size(200., 20.)
+                }
+            },
+        )
+        .size(200., 100.),
+    );
+    ui.prepare_frame();
+    let second_node = view.find("dup-1").expect("second duplicate mounted");
+    let second_index = mounted.borrow()[1].clone();
+    // Start dragging the second duplicate (y = 20..40).
+    ui.dispatch(InputEvent::PointerDown {
+        x: 20.,
+        y: 30.,
+        button: PointerButton::Primary,
+    });
+    ui.dispatch(InputEvent::PointerMove { x: 40., y: 30. });
+    ui.prepare_frame();
+    assert!(ui.input.is_dragging());
+    // Fold row 0 so row 1 collapses to occurrence 0 while keeping its node.
+    heights.set_height(0, 0.001).unwrap();
+    ui.prepare_frame();
+    assert_eq!(view.find("dup-1"), Some(second_node));
+    assert_eq!(second_drops.get(), 0);
+    // Replace row 1's key while row 0 stays folded: folded row 0 must NOT be
+    // retained by the thin-row fallback and row 1 must retire with index 1.
+    keys.set(vec!["dup", "other"]);
+    ui.prepare_frame();
+    assert!(ui.input.is_dragging());
+    assert!(!ui.scene.borrow().contains(second_node));
+    assert_eq!(second_drops.get(), 1);
+    assert_eq!(second_index.with_untracked(|i| *i), 1);
+    assert!(view.find("dup-0").is_none());
+    assert!(view.find("dup-2").is_none());
+    assert_eq!(
+        mounted.borrow().len(),
+        2,
+        "folded sibling must not be built"
+    );
+    ui.dispatch(InputEvent::PointerUp {
+        x: 40.,
+        y: 30.,
+        button: PointerButton::Primary,
+    });
+    view.unmount();
+}
+
 /// Deferred height estimation processes newest rows first across both primary
 /// and duplicate occurrences.
 #[test]

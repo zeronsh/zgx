@@ -739,6 +739,7 @@ fn variable_list<K: Eq + std::hash::Hash + Clone + 'static, W: WatchKind>(
             let weak = ui.downgrade();
             let runtime = ui.runtime.clone();
             let mut entries: crate::compose::RowEntries<K, Entry> = Default::default();
+            let mut drag_memory = crate::compose::DragMemory::default();
             // Each run's number, which the rows it shows are stamped with.
             let mut run = 0_u64;
             let mut last_structure = heights.structure.get();
@@ -1039,6 +1040,7 @@ fn variable_list<K: Eq + std::hash::Hash + Clone + 'static, W: WatchKind>(
                         crate::compose::dragged_row(
                             &ui,
                             &entries,
+                            &mut drag_memory,
                             |entry| entry.node,
                             |entry| entry.index.with_untracked(|i| *i),
                         )
@@ -1086,16 +1088,23 @@ fn variable_list<K: Eq + std::hash::Hash + Clone + 'static, W: WatchKind>(
                 if thin && let Some(dragged) = &dragged {
                     // Only check whether the dragged row moved when `keys`
                     // contains another folded candidate with the same key; if
-                    // the dragged row still lives at its prior index (in or
-                    // out of `keys`), never retarget the drag onto a different
-                    // folded duplicate.
+                    // multiple occurrences were seen during this drag or the
+                    // dragged row still lives at its prior index, mark the drag
+                    // ambiguous and never retarget onto a folded duplicate.
                     let has_other_thin_match = keys.iter().any(|(key, index, _, row_height)| {
                         *row_height < THINNEST_ROW && key == &dragged.key && *index != dragged.index
                     });
-                    let allow_moved = has_other_thin_match
-                        && dragged.occ == 0
-                        && !entries.contains(&dragged.key, 1)
-                        && {
+                    let allow_moved = has_other_thin_match && !drag_memory.is_ambiguous() && {
+                        let multiple_in_keys = keys
+                            .iter()
+                            .filter(|(k, ..)| k == &dragged.key)
+                            .take(2)
+                            .count()
+                            > 1;
+                        if multiple_in_keys {
+                            drag_memory.mark_ambiguous();
+                            false
+                        } else {
                             let still_at_index = match keys
                                 .iter()
                                 .find(|(_, index, ..)| *index == dragged.index)
@@ -1103,14 +1112,12 @@ fn variable_list<K: Eq + std::hash::Hash + Clone + 'static, W: WatchKind>(
                                 Some((k, ..)) => k == &dragged.key,
                                 None => dragged.index < length && key(dragged.index) == dragged.key,
                             };
+                            if still_at_index {
+                                drag_memory.mark_ambiguous();
+                            }
                             !still_at_index
-                                && keys
-                                    .iter()
-                                    .filter(|(k, ..)| k == &dragged.key)
-                                    .take(2)
-                                    .count()
-                                    == 1
-                        };
+                        }
+                    };
                     keys.retain(|(key, index, _, row_height)| {
                         *row_height >= THINNEST_ROW
                             || (key == &dragged.key && (allow_moved || *index == dragged.index))
@@ -1144,7 +1151,8 @@ fn variable_list<K: Eq + std::hash::Hash + Clone + 'static, W: WatchKind>(
                 // duplicate folds, unfolds, or scrolls past, and retire a
                 // scrolled-out drag node instead of rebinding it to another
                 // duplicate occurrence.
-                let mut entries = crate::compose::DragReconcile::new(&mut entries);
+                let mut entries =
+                    crate::compose::DragReconcile::new(&mut entries, &mut drag_memory);
                 if let Some(dragged) = &dragged {
                     entries.prepare(
                         dragged,

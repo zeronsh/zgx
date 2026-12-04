@@ -540,3 +540,93 @@ fn panicking_key_callback_during_drag_preserves_mounted_row_tracking() {
     });
     view.unmount();
 }
+
+#[test]
+fn drag_remembers_duplicate_ambiguity_after_sibling_unmounts() {
+    let mut ui = Ui::new(240., 160.);
+    let offset = ui.signal(100.);
+    let keys = ui.signal(
+        (0..15usize)
+            .map(|i| if i == 5 || i == 8 { 1000 } else { i })
+            .collect::<Vec<_>>(),
+    );
+    let count_keys = keys.clone();
+    let read_keys = keys.clone();
+    let mounted = Rc::new(RefCell::new(Vec::new()));
+    let mounted_in = mounted.clone();
+    let row8_drops = Rc::new(Cell::new(0usize));
+    let drops_in = row8_drops.clone();
+    let view = ui.mount(
+        virtual_list(
+            offset.clone(),
+            20.,
+            0,
+            move || count_keys.with(Vec::len),
+            move |i| read_keys.with(|list| list[i]),
+            move |index, key, cx| {
+                if key == 1000 {
+                    let seq = mounted_in.borrow().len();
+                    let initial = index.with_untracked(|i| *i);
+                    mounted_in.borrow_mut().push(index);
+                    if initial == 8 {
+                        cx.retain(DropCount(drops_in.clone()));
+                    }
+                    button()
+                        .id(format!("dup-{seq}"))
+                        .size(200., 20.)
+                        .on_drag(|| 1u32)
+                        .child(text("dup"))
+                } else {
+                    div().size(200., 20.)
+                }
+            },
+        )
+        .size(200., 100.),
+    );
+    ui.prepare_frame();
+    let row8_node = view.find("dup-1").expect("row 8 mounted");
+    let row8_index = mounted.borrow()[1].clone();
+    assert_eq!(row8_index.with_untracked(|i| *i), 8);
+    // Start dragging row 8 (y = 60..80 when offset = 100).
+    ui.dispatch(InputEvent::PointerDown {
+        x: 20.,
+        y: 70.,
+        button: PointerButton::Primary,
+    });
+    ui.dispatch(InputEvent::PointerMove { x: 40., y: 70. });
+    ui.prepare_frame();
+    assert!(ui.input.is_dragging());
+    // Scroll just enough to unmount row 5 while keeping row 8 visible,
+    // collapsing row 8 from occurrence 1 to occurrence 0.
+    offset.set(120.);
+    ui.prepare_frame();
+    assert_eq!(view.find("dup-1"), Some(row8_node));
+    assert_eq!(row8_drops.get(), 0);
+    // In one batch, replace row 8's key and scroll back so row 5 is the sole
+    // remaining target with key 1000.
+    ui.runtime.batch(|| {
+        keys.update(|list| list[8] = 8888);
+        offset.set(100.);
+    });
+    ui.prepare_frame();
+    assert!(ui.input.is_dragging());
+    assert!(
+        !ui.scene.borrow().contains(row8_node),
+        "replaced drag source must be retired rather than rebound to row 5"
+    );
+    assert_eq!(row8_drops.get(), 1);
+    assert_eq!(
+        row8_index.with_untracked(|i| *i),
+        8,
+        "retired drag source index must remain 8"
+    );
+    let row5_node = view.find("dup-2").expect("row 5 mounted separately");
+    assert_ne!(row5_node, row8_node);
+    assert_eq!(mounted.borrow()[2].with_untracked(|i| *i), 5);
+    ui.dispatch(InputEvent::PointerUp {
+        x: 40.,
+        y: 70.,
+        button: PointerButton::Primary,
+    });
+    view.unmount();
+}

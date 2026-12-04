@@ -225,6 +225,7 @@ pub(super) struct Visit {
 }
 #[derive(Clone)]
 pub(super) struct DragSession {
+    pub(super) id: u64,
     pub(super) source: NodeId,
     payload: Action,
     x: f32,
@@ -324,15 +325,15 @@ impl InputDispatcher {
             drag.preview_origin = origin;
         }
     }
-    /// The node a drag under way started from, or one starting: its source's
-    /// `on_drag` asked for its payload, and what that changed is applied
-    /// before the drag begins (`starting_drag`).
-    pub(crate) fn drag_source(&self) -> Option<NodeId> {
+    /// The session id and source node of a drag under way, or one starting:
+    /// its source's `on_drag` asked for its payload, and what that changed is
+    /// applied before the drag begins (`starting_drag`).
+    pub(crate) fn drag_session(&self) -> Option<(u64, NodeId)> {
         self.state
             .borrow()
             .drag
             .as_ref()
-            .map(|drag| drag.source)
+            .map(|drag| (drag.id, drag.source))
             .or_else(|| DRAG_STARTING.with(std::cell::Cell::get))
     }
     /// The drag under way, if any.
@@ -530,7 +531,12 @@ impl InputDispatcher {
         }
         // From where it shows: a preview goes in the window's points.
         let origin = scene.borrow().transformed_bounds(source);
+        let id = LAST_STARTING_DRAG
+            .with(std::cell::Cell::take)
+            .filter(|(_, node)| *node == source)
+            .map_or_else(next_drag_id, |(id, _)| id);
         let drag = DragSession {
+            id,
             source,
             payload,
             x,
@@ -894,19 +900,38 @@ impl InputDispatcher {
 }
 
 thread_local! {
-    /// The node whose drag is starting, while its `on_drag` makes the payload.
-    static DRAG_STARTING: std::cell::Cell<Option<NodeId>> = const { std::cell::Cell::new(None) };
+    /// Monotonic id for drag sessions so per-list drag memory resets cleanly
+    /// if a new drag starts on the same node without an intervening list pass.
+    static NEXT_DRAG_ID: std::cell::Cell<u64> = const { std::cell::Cell::new(1) };
+    /// The session id and node whose drag is starting while `on_drag` builds
+    /// its payload.
+    static DRAG_STARTING: std::cell::Cell<Option<(u64, NodeId)>> =
+        const { std::cell::Cell::new(None) };
+    /// Session id minted by the most recent `starting_drag` so the immediately
+    /// following `begin_drag` inherits the same session id.
+    static LAST_STARTING_DRAG: std::cell::Cell<Option<(u64, NodeId)>> =
+        const { std::cell::Cell::new(None) };
+}
+
+fn next_drag_id() -> u64 {
+    NEXT_DRAG_ID.with(|next| {
+        let id = next.get();
+        next.set(id.wrapping_add(1).max(1));
+        id
+    })
 }
 
 /// Run `payload`, a drag from `source` starting: a list it's in keeps its
 /// row while what the payload changes folds that row's place away.
 pub(crate) fn starting_drag<R>(source: NodeId, payload: impl FnOnce() -> R) -> R {
-    struct Reset(Option<NodeId>);
+    struct Reset(Option<(u64, NodeId)>);
     impl Drop for Reset {
         fn drop(&mut self) {
             DRAG_STARTING.with(|starting| starting.set(self.0));
         }
     }
-    let _reset = Reset(DRAG_STARTING.with(|starting| starting.replace(Some(source))));
+    let id = next_drag_id();
+    LAST_STARTING_DRAG.with(|last| last.set(Some((id, source))));
+    let _reset = Reset(DRAG_STARTING.with(|starting| starting.replace(Some((id, source)))));
     payload()
 }
