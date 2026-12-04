@@ -4646,7 +4646,27 @@ impl Host {
             .retain(|context| context.lost().is_none());
         match self.make_renderer(&window) {
             Ok(mut renderer) => {
-                renderer.set_scale_factor(self.scale_factor as f32);
+                let plan = plan_window_target(
+                    window.inner_size(),
+                    self.scale_factor,
+                    Some(renderer.max_texture_dimension()),
+                    SWAPCHAIN_STRETCHES_TO_WINDOW,
+                );
+                renderer.set_scale_factor(plan.gpu_scale as f32);
+                self.context
+                    .ui
+                    .scene
+                    .borrow_mut()
+                    .set_pixel_scale(plan.gpu_scale as f32);
+                if apply_viewport(
+                    &mut self.options,
+                    &self.context.ui,
+                    &self.context.viewport,
+                    plan.viewport_size,
+                    self.scale_factor,
+                ) {
+                    renderer.resize(plan.gpu_size.width, plan.gpu_size.height);
+                }
                 #[cfg(target_os = "macos")]
                 renderer.set_zoom(self.context.ui.zoom());
                 if self.options.is_transparent() {
@@ -4866,8 +4886,19 @@ impl Host {
         // applied, and returns before telling them).
         crate::popup_window::set_zoom(window.id(), self.context.ui.zoom());
         self.scale_factor = self.content_scale();
+        // Its first frame lays out at the size it opened at (a display it
+        // covers, bounds, a saved frame, the platform's choice), not at the
+        // size asked for and again as `Resized` reports it: one layout, and
+        // the app never sees a size the window never had.
+        let size = window.inner_size();
+        let plan = plan_window_target(
+            size,
+            self.scale_factor,
+            renderer.as_ref().map(GpuRenderer::max_texture_dimension),
+            SWAPCHAIN_STRETCHES_TO_WINDOW,
+        );
         if let Some(renderer) = &mut renderer {
-            renderer.set_scale_factor(self.scale_factor as f32);
+            renderer.set_scale_factor(plan.gpu_scale as f32);
         }
         #[cfg(target_os = "macos")]
         if let Some(renderer) = &mut renderer {
@@ -4877,25 +4908,20 @@ impl Host {
             .ui
             .scene
             .borrow_mut()
-            .set_pixel_scale(self.scale_factor as f32);
-        // Its first frame lays out at the size it opened at (a display it
-        // covers, bounds, a saved frame, the platform's choice), not at the
-        // size asked for and again as `Resized` reports it: one layout, and
-        // the app never sees a size the window never had.
-        let size = window.inner_size();
+            .set_pixel_scale(plan.gpu_scale as f32);
         if apply_viewport(
             &mut self.options,
             &self.context.ui,
             &self.context.viewport,
-            size,
+            plan.viewport_size,
             self.scale_factor,
         ) {
             match (&mut renderer, &mut self.raster) {
                 (Some(renderer), _) => {
-                    renderer.resize(size.width, size.height);
+                    renderer.resize(plan.gpu_size.width, plan.gpu_size.height);
                 }
                 (None, Some(raster)) => {
-                    raster.resize(size.width, size.height);
+                    raster.resize(plan.viewport_size.width, plan.viewport_size.height);
                 }
                 (None, None) => {}
             }
@@ -5253,21 +5279,37 @@ impl Host {
                     });
                 if let Some(size) = window.request_inner_size(
                     LogicalSize::new(width, height).to_physical::<u32>(self.display_scale),
-                ) && apply_viewport(
-                    &mut self.options,
-                    &self.context.ui,
-                    &self.context.viewport,
-                    size,
-                    self.scale_factor,
                 ) {
-                    if let Some(renderer) = &mut self.renderer {
-                        renderer.resize(size.width, size.height);
+                    let plan = plan_window_target(
+                        size,
+                        self.scale_factor,
+                        self.renderer
+                            .as_ref()
+                            .map(GpuRenderer::max_texture_dimension),
+                        SWAPCHAIN_STRETCHES_TO_WINDOW,
+                    );
+                    if apply_viewport(
+                        &mut self.options,
+                        &self.context.ui,
+                        &self.context.viewport,
+                        plan.viewport_size,
+                        self.scale_factor,
+                    ) {
+                        self.context
+                            .ui
+                            .scene
+                            .borrow_mut()
+                            .set_pixel_scale(plan.gpu_scale as f32);
+                        if let Some(renderer) = &mut self.renderer {
+                            renderer.set_scale_factor(plan.gpu_scale as f32);
+                            renderer.resize(plan.gpu_size.width, plan.gpu_size.height);
+                        }
+                        if let Some(raster) = &mut self.raster {
+                            raster.resize(plan.viewport_size.width, plan.viewport_size.height);
+                        }
+                        self.force = true;
+                        self.presentation.expose();
                     }
-                    if let Some(raster) = &mut self.raster {
-                        raster.resize(size.width, size.height);
-                    }
-                    self.force = true;
-                    self.presentation.expose();
                 }
             }
             WindowCommand::Minimized(value) => {
@@ -5725,35 +5767,47 @@ impl Host {
                     self.presentation.expose();
                 }
                 let scale = self.scale_factor;
+                let plan = plan_window_target(
+                    size,
+                    scale,
+                    self.renderer
+                        .as_ref()
+                        .map(GpuRenderer::max_texture_dimension),
+                    SWAPCHAIN_STRETCHES_TO_WINDOW,
+                );
                 let viewport = self.context.viewport.with_untracked(|viewport| *viewport);
                 if apply_viewport(
                     &mut self.options,
                     &self.context.ui,
                     &self.context.viewport,
-                    size,
+                    plan.viewport_size,
                     scale,
-                ) && (self
-                    .renderer
-                    .as_mut()
-                    .is_some_and(|renderer| renderer.resize(size.width, size.height))
-                    || self
-                        .raster
-                        .as_mut()
-                        .is_some_and(|raster| raster.resize(size.width, size.height))
-                    || self.context.viewport.with_untracked(|v| *v != viewport))
-                {
-                    // AppKit reports the size again as a window shows and as
-                    // it reaches its display: the same size repaints nothing.
-                    #[cfg(target_os = "macos")]
+                ) {
+                    self.context
+                        .ui
+                        .scene
+                        .borrow_mut()
+                        .set_pixel_scale(plan.gpu_scale as f32);
+                    if self.renderer.as_mut().is_some_and(|renderer| {
+                        renderer.set_scale_factor(plan.gpu_scale as f32);
+                        renderer.resize(plan.gpu_size.width, plan.gpu_size.height)
+                    }) || self.raster.as_mut().is_some_and(|raster| {
+                        raster.resize(plan.viewport_size.width, plan.viewport_size.height)
+                    }) || self.context.viewport.with_untracked(|v| *v != viewport)
                     {
-                        self.resized_at = Some(std::time::Instant::now());
-                    }
-                    self.force = true;
-                    // AppKit delivers live resizes synchronously and commits the
-                    // new window frame when this callback returns. Paint now so
-                    // the matching frame joins that commit instead of trailing it.
-                    if cfg!(target_os = "macos") {
-                        self.draw()?;
+                        // AppKit reports the size again as a window shows and as
+                        // it reaches its display: the same size repaints nothing.
+                        #[cfg(target_os = "macos")]
+                        {
+                            self.resized_at = Some(std::time::Instant::now());
+                        }
+                        self.force = true;
+                        // AppKit delivers live resizes synchronously and commits the
+                        // new window frame when this callback returns. Paint now so
+                        // the matching frame joins that commit instead of trailing it.
+                        if cfg!(target_os = "macos") {
+                            self.draw()?;
+                        }
                     }
                 }
             }
@@ -5775,8 +5829,18 @@ impl Host {
                 if let Some(tsf) = &self.tsf {
                     tsf.set_scale(scale_factor);
                 }
+                let scale_plan = plan_window_target(
+                    self.window
+                        .as_ref()
+                        .map_or(PhysicalSize::new(1, 1), |w| w.inner_size()),
+                    scale_factor,
+                    self.renderer
+                        .as_ref()
+                        .map(GpuRenderer::max_texture_dimension),
+                    SWAPCHAIN_STRETCHES_TO_WINDOW,
+                );
                 if let Some(renderer) = &mut self.renderer {
-                    renderer.set_scale_factor(scale_factor as f32);
+                    renderer.set_scale_factor(scale_plan.gpu_scale as f32);
                 }
                 // The raster draws at 1x alone: at another scale, the GPU.
                 if self.raster.is_some()
@@ -5792,11 +5856,22 @@ impl Host {
                             .set_popup_screens(self.popup_screens(&window));
                     }
                 }
+                let final_gpu_scale = plan_window_target(
+                    self.window
+                        .as_ref()
+                        .map_or(PhysicalSize::new(1, 1), |w| w.inner_size()),
+                    scale_factor,
+                    self.renderer
+                        .as_ref()
+                        .map(GpuRenderer::max_texture_dimension),
+                    SWAPCHAIN_STRETCHES_TO_WINDOW,
+                )
+                .gpu_scale;
                 self.context
                     .ui
                     .scene
                     .borrow_mut()
-                    .set_pixel_scale(scale_factor as f32);
+                    .set_pixel_scale(final_gpu_scale as f32);
                 // The native resize follows this notification. Applying the
                 // new scale to the old physical size creates a false logical resize.
                 self.context.ui.refresh_text_geometry();
@@ -6627,8 +6702,19 @@ impl Host {
         self.cursor.0 *= ratio;
         self.cursor.1 *= ratio;
         self.scale_factor = scale;
+        let zoom_plan = self.window.as_ref().map(|window| {
+            plan_window_target(
+                window.inner_size(),
+                scale,
+                self.renderer
+                    .as_ref()
+                    .map(GpuRenderer::max_texture_dimension),
+                SWAPCHAIN_STRETCHES_TO_WINDOW,
+            )
+        });
+        let gpu_scale = zoom_plan.map_or(scale, |plan| plan.gpu_scale);
         if let Some(renderer) = &mut self.renderer {
-            renderer.set_scale_factor(scale as f32);
+            renderer.set_scale_factor(gpu_scale as f32);
             #[cfg(target_os = "macos")]
             renderer.set_zoom(self.context.ui.zoom());
         }
@@ -6636,15 +6722,28 @@ impl Host {
             .ui
             .scene
             .borrow_mut()
-            .set_pixel_scale(scale as f32);
+            .set_pixel_scale(gpu_scale as f32);
         if let Some(window) = self.window.clone() {
-            apply_viewport(
+            let plan = zoom_plan.unwrap_or_else(|| {
+                plan_window_target(
+                    window.inner_size(),
+                    scale,
+                    self.renderer
+                        .as_ref()
+                        .map(GpuRenderer::max_texture_dimension),
+                    SWAPCHAIN_STRETCHES_TO_WINDOW,
+                )
+            });
+            if apply_viewport(
                 &mut self.options,
                 &self.context.ui,
                 &self.context.viewport,
-                window.inner_size(),
+                plan.viewport_size,
                 scale,
-            );
+            ) && let Some(renderer) = &mut self.renderer
+            {
+                renderer.resize(plan.gpu_size.width, plan.gpu_size.height);
+            }
             // The platform's buttons where the zoomed title bar has them.
             crate::window_chrome::place_buttons(
                 &window,
@@ -9712,6 +9811,81 @@ fn decoded_budget_for(size: PhysicalSize<u32>) {
 }
 const DECODED_LEAST: usize = 64 << 20;
 const DECODED_MOST: usize = 192 << 20;
+/// macOS `CAMetalLayer` and Windows DXGI scale a swapchain uniformly to the
+/// window bounds, whereas Linux X11/Wayland present the swapchain 1:1 in
+/// physical pixels.
+const SWAPCHAIN_STRETCHES_TO_WINDOW: bool = cfg!(any(target_os = "macos", windows));
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct WindowTargetPlan {
+    viewport_size: PhysicalSize<u32>,
+    gpu_size: PhysicalSize<u32>,
+    gpu_scale: f64,
+}
+
+/// Keep the desktop layout viewport, GPU target dimensions, and render pixel
+/// scale synchronized when a window exceeds `max_gpu_dim`:
+/// - When `size` fits within `max_gpu_dim`, all values pass through unchanged.
+/// - On compositors that stretch the swapchain to the window bounds (macOS,
+///   Windows), preserve the logical viewport and downscale `gpu_size` and
+///   `gpu_scale` uniformly so every control renders inside `1..=max_gpu_dim`
+///   and stays aligned with native pointer coordinates.
+/// - On compositors that display the swapchain 1:1 in physical pixels (Linux
+///   X11/Wayland), clamp both `viewport_size` and `gpu_size` together so layout
+///   never extends beyond the GPU target and 1:1 pointer coordinates match.
+fn plan_window_target(
+    size: PhysicalSize<u32>,
+    content_scale: f64,
+    max_gpu_dim: Option<u32>,
+    stretches_swapchain: bool,
+) -> WindowTargetPlan {
+    const MIN_GPU_SCALE: f64 = 0.1;
+    let Some(max_dim) = max_gpu_dim.map(|m| m.max(1)) else {
+        return WindowTargetPlan {
+            viewport_size: size,
+            gpu_size: size,
+            gpu_scale: content_scale,
+        };
+    };
+    if size.width <= max_dim && size.height <= max_dim {
+        return WindowTargetPlan {
+            viewport_size: size,
+            gpu_size: size,
+            gpu_scale: content_scale,
+        };
+    }
+    if stretches_swapchain {
+        let ratio = (max_dim as f64 / size.width.max(1) as f64)
+            .min(max_dim as f64 / size.height.max(1) as f64);
+        let gpu_w = ((size.width as f64 * ratio).floor() as u32).clamp(1, max_dim);
+        let gpu_h = ((size.height as f64 * ratio).floor() as u32).clamp(1, max_dim);
+        let actual_ratio =
+            (gpu_w as f64 / size.width.max(1) as f64).min(gpu_h as f64 / size.height.max(1) as f64);
+        let raw_gpu_scale = content_scale * actual_ratio;
+        let gpu_scale = raw_gpu_scale.max(MIN_GPU_SCALE);
+        let viewport_size =
+            if raw_gpu_scale < MIN_GPU_SCALE && content_scale.is_finite() && content_scale > 0. {
+                let max_vp_w = ((gpu_w as f64 / gpu_scale) * content_scale).floor().max(1.) as u32;
+                let max_vp_h = ((gpu_h as f64 / gpu_scale) * content_scale).floor().max(1.) as u32;
+                PhysicalSize::new(size.width.min(max_vp_w), size.height.min(max_vp_h))
+            } else {
+                size
+            };
+        WindowTargetPlan {
+            viewport_size,
+            gpu_size: PhysicalSize::new(gpu_w, gpu_h),
+            gpu_scale,
+        }
+    } else {
+        let clamped = PhysicalSize::new(size.width.min(max_dim), size.height.min(max_dim));
+        WindowTargetPlan {
+            viewport_size: clamped,
+            gpu_size: clamped,
+            gpu_scale: content_scale,
+        }
+    }
+}
+
 fn apply_viewport(
     options: &mut WindowOptions,
     ui: &Ui,
@@ -11419,6 +11593,64 @@ mod tests {
         ));
         assert_eq!((options.width, options.height), (1200., 800.));
         assert_eq!(viewport.get(), (1200., 800.));
+    }
+    #[test]
+    fn oversized_window_keeps_viewport_and_gpu_target_in_sync() {
+        // Normal window within the GPU limit passes through unchanged.
+        let normal = plan_window_target(PhysicalSize::new(1920, 1080), 2., Some(8192), false);
+        assert_eq!(normal.viewport_size, PhysicalSize::new(1920, 1080));
+        assert_eq!(normal.gpu_size, PhysicalSize::new(1920, 1080));
+        assert_eq!(normal.gpu_scale, 2.);
+
+        // 1:1 physical-pixel swapchain (Linux X11/Wayland): clamps both
+        // layout viewport and GPU target together so controls never lay out
+        // beyond the rendered target and 1:1 pointer coordinates stay aligned.
+        let linux_plan = plan_window_target(PhysicalSize::new(9000, 2000), 2., Some(8192), false);
+        assert_eq!(linux_plan.viewport_size, PhysicalSize::new(8192, 2000));
+        assert_eq!(linux_plan.gpu_size, PhysicalSize::new(8192, 2000));
+        assert_eq!(linux_plan.gpu_scale, 2.);
+        let mut options = WindowOptions::default();
+        let ui = Ui::new(960., 720.);
+        let viewport = ui.signal((960., 720.));
+        assert!(apply_viewport(
+            &mut options,
+            &ui,
+            &viewport,
+            linux_plan.viewport_size,
+            2.,
+        ));
+        assert_eq!(viewport.get(), (4096., 1000.));
+        assert!(viewport.get().0 as f64 * linux_plan.gpu_scale <= linux_plan.gpu_size.width as f64);
+        assert!(
+            viewport.get().1 as f64 * linux_plan.gpu_scale <= linux_plan.gpu_size.height as f64
+        );
+
+        // Stretched swapchain (macOS/Windows): preserves the full logical
+        // viewport while downscaling the GPU target and render pixel scale
+        // uniformly so every control renders inside the GPU limit and stays
+        // aligned with native pointer coordinates.
+        let stretched = plan_window_target(PhysicalSize::new(9000, 2000), 2., Some(8192), true);
+        assert_eq!(stretched.viewport_size, PhysicalSize::new(9000, 2000));
+        assert_eq!(stretched.gpu_size, PhysicalSize::new(8192, 1820));
+        assert!(stretched.gpu_size.width <= 8192 && stretched.gpu_size.height <= 8192);
+        let logical_w = stretched.viewport_size.width as f64 / 2.;
+        let logical_h = stretched.viewport_size.height as f64 / 2.;
+        assert!(logical_w * stretched.gpu_scale <= stretched.gpu_size.width as f64 + 1e-6);
+        assert!(logical_h * stretched.gpu_scale <= stretched.gpu_size.height as f64 + 1e-6);
+
+        // Extreme dimensions respect GpuRenderer's minimum scale floor (0.1)
+        // and still keep layout within the GPU target.
+        let extreme = plan_window_target(PhysicalSize::new(100_000, 2000), 1., Some(8192), true);
+        assert!(extreme.gpu_scale >= 0.1);
+        assert!(extreme.gpu_size.width <= 8192 && extreme.gpu_size.height <= 8192);
+        assert!(
+            (extreme.viewport_size.width as f64 / 1.) * extreme.gpu_scale
+                <= extreme.gpu_size.width as f64 + 1e-6
+        );
+        assert!(
+            (extreme.viewport_size.height as f64 / 1.) * extreme.gpu_scale
+                <= extreme.gpu_size.height as f64 + 1e-6
+        );
     }
     #[test]
     fn shortcuts_on_other_layouts_take_the_keys_us_letters() {

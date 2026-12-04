@@ -7092,6 +7092,15 @@ impl GpuRenderer {
         self.swap.forget();
     }
     /// Resize the renderer target (and native surface if present), returning
+    /// Physical pixel dimensions `(width, height)` currently used by this
+    /// renderer's target.
+    pub fn target_size(&self) -> (u32, u32) {
+        (self.width, self.height)
+    }
+    /// Maximum 2D texture dimension supported by this renderer's GPU device.
+    pub fn max_texture_dimension(&self) -> u32 {
+        self.device.limits().max_texture_dimension_2d.max(1)
+    }
     /// `Ok(true)` when the size changed, `Ok(false)` when it was unchanged, or
     /// `Err` when an exact-size offscreen request exceeds the device's maximum
     /// 2D texture dimension.
@@ -22339,27 +22348,73 @@ fn handle_initial_configure_failure(failure: ConfigureFailure) -> Result<(), Gpu
     }
 }
 
+/// Drain pending device callbacks outside our internal `Surface::configure`
+/// error scopes. A work-done callback fired by one `device.poll` can itself
+/// register a follow-up callback after that poll collected its batch, so run a
+/// bounded series of waits until callbacks settle.
+fn drain_device_callbacks(device: &wgpu::Device) {
+    const MAX_DRAIN_PASSES: usize = 8;
+    for _ in 0..MAX_DRAIN_PASSES {
+        if device.poll(wgpu::PollType::wait_indefinitely()).is_err() {
+            break;
+        }
+    }
+}
+
+/// Re-emit a non-`Surface::configure` validation error on `device` after our
+/// internal error scopes have popped so a caller's outer
+/// `ErrorFilter::Validation` scope still receives the validation signal
+/// (without panicking in debug builds), while an unguarded caller still hits
+/// the normal `on_uncaptured_error` handler.
+fn forward_unrelated_validation_error(device: &wgpu::Device, error: &wgpu::Error) {
+    let label = format!("zgx: device callback validation error during Surface::configure: {error}");
+    let _ = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some(&label),
+        size: wgpu::Extent3d {
+            width: 0,
+            height: 0,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING,
+        view_formats: &[],
+    });
+}
+
 fn classify_configure_scope_errors(
+    device: &wgpu::Device,
     lost: &LostCell,
     errors: [Option<wgpu::Error>; 2],
 ) -> Result<(), ConfigureFailure> {
     let mut configure_error = None;
-    let is_lost = lost.lock().unwrap_or_else(|p| p.into_inner()).clone();
+    let mut unrelated_errors = Vec::new();
     for error in errors.into_iter().flatten() {
         if is_surface_configure_error(&error) {
             configure_error.get_or_insert(error);
-        } else if is_lost.is_none() {
-            // In wgpu-core 29.0.4 (`Device::configure_surface`), `user_callbacks.fire()`
-            // executes only on the success path after `surface_raw.configure` succeeds
-            // and `surface.presentation` is installed—never on any `break 'error` path—
-            // and error scopes are per-thread. An unrelated callback error therefore
-            // cannot mask a `Surface::configure` failure; log it without panicking in
-            // debug builds or invalidating the succeeded configuration.
-            eprintln!("zgx: GPU error in device callback during surface configuration: {error}");
+        } else {
+            unrelated_errors.push(error);
         }
     }
-    if let Some(reason) = is_lost {
+    if let Some(reason) = lost.lock().unwrap_or_else(|p| p.into_inner()).clone() {
         return Err(ConfigureFailure::DeviceLost(reason));
+    }
+    for error in unrelated_errors {
+        // In wgpu-core 29.0.4 (`Device::configure_surface`), `user_callbacks.fire()`
+        // executes only on the success path after `surface_raw.configure` succeeds
+        // and `surface.presentation` is installed—never on any `break 'error` path—
+        // and error scopes are per-thread. An unrelated callback error therefore
+        // cannot mask a `Surface::configure` failure. Forward validation errors
+        // back through `device` now that our inner scopes are popped so any caller
+        // outer `Validation` scope still observes the failure without invalidating
+        // the succeeded configuration.
+        if matches!(error, wgpu::Error::Validation { .. }) {
+            forward_unrelated_validation_error(device, &error);
+        } else {
+            eprintln!("zgx: GPU error in device callback during surface configuration: {error}");
+        }
     }
     if let Some(error) = configure_error {
         return Err(ConfigureFailure::Error(error));
@@ -22373,22 +22428,24 @@ fn classify_configure_scope_errors(
 /// never-configured surface marked ready to acquire. `wgpu` 29.0.4 exposes only
 /// `Surface::configure -> ()` (no fallible configure method), and
 /// `ConfigureSurfaceError` emits only `DeviceLost`, `OutOfMemory`, or
-/// `Validation` (never `Internal`). Pending device callbacks are drained first
-/// via `device.poll` outside our inner scopes so their errors flow directly
-/// into any caller-held outer error scopes.
+/// `Validation` (never `Internal`). Pending and chained device callbacks are
+/// drained first outside our inner scopes, and any unrelated validation error
+/// that still arrives during `Surface::configure` is forwarded back through
+/// `device` once the inner scopes are popped so caller outer scopes do not lose
+/// the signal.
 fn configure_surface(
     context: &GpuContext,
     device: &wgpu::Device,
     surface: &wgpu::Surface<'_>,
     config: &wgpu::SurfaceConfiguration,
 ) -> Result<(), ConfigureFailure> {
-    let _ = device.poll(wgpu::PollType::wait_indefinitely());
+    drain_device_callbacks(device);
     let oom = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
     let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
     surface.configure(device, config);
     let validation = pollster::block_on(validation.pop());
     let oom = pollster::block_on(oom.pop());
-    classify_configure_scope_errors(&context.inner.lost, [validation, oom])
+    classify_configure_scope_errors(device, &context.inner.lost, [validation, oom])
 }
 
 impl surface::SurfaceSource for GpuRenderer {
@@ -25879,15 +25936,17 @@ mod geometry_budget_and_surface_tests {
         );
 
         // Scope classification: empty scopes succeed, `Surface::configure`
-        // errors fail with `Error`, an unrelated callback error alone (which in
-        // wgpu-core 29.0.4 can only fire on the configure success path) neither
-        // panics in debug builds nor invalidates a succeeded configuration, and
-        // device loss yields `DeviceLost`.
+        // errors fail with `Error`, an unrelated callback validation error
+        // (which in wgpu-core 29.0.4 can only fire on the configure success
+        // path) is forwarded to the caller's outer Validation scope without
+        // panicking or invalidating the succeeded configuration, and device
+        // loss yields `DeviceLost`.
         let lost: super::LostCell = std::sync::Arc::default();
-        assert!(super::classify_configure_scope_errors(&lost, [None, None]).is_ok());
+        assert!(super::classify_configure_scope_errors(&gpu.device, &lost, [None, None]).is_ok());
 
         assert!(matches!(
             super::classify_configure_scope_errors(
+                &gpu.device,
                 &lost,
                 [
                     Some(wgpu::Error::Validation {
@@ -25902,8 +25961,10 @@ mod geometry_budget_and_surface_tests {
             Err(super::ConfigureFailure::Error(_))
         ));
 
+        let forwarded_outer = gpu.device.push_error_scope(wgpu::ErrorFilter::Validation);
         assert!(
             super::classify_configure_scope_errors(
+                &gpu.device,
                 &lost,
                 [
                     Some(wgpu::Error::Validation {
@@ -25916,11 +25977,19 @@ mod geometry_budget_and_surface_tests {
             .is_ok(),
             "unrelated callback validation error must not panic or invalidate configuration"
         );
+        let forwarded_err = pollster::block_on(forwarded_outer.pop())
+            .expect("unrelated callback validation error must reach caller outer Validation scope");
+        assert!(
+            forwarded_err
+                .to_string()
+                .contains("callback validation error"),
+            "forwarded error should preserve original callback context: {forwarded_err}"
+        );
 
         let lost_device: super::LostCell =
             std::sync::Arc::new(std::sync::Mutex::new(Some("device lost".into())));
         assert!(matches!(
-            super::classify_configure_scope_errors(&lost_device, [None, None]),
+            super::classify_configure_scope_errors(&gpu.device, &lost_device, [None, None]),
             Err(super::ConfigureFailure::DeviceLost(_))
         ));
 
@@ -25950,31 +26019,45 @@ mod geometry_budget_and_surface_tests {
             .is_err()
         );
 
-        // Pre-polling before opening configure scopes delivers queued callback
-        // validation errors directly to the caller's outer Validation scope
-        // without panicking in debug builds.
+        // Chained callbacks: a work-done callback fired by the preliminary poll
+        // schedules a second callback that issues an invalid GPU operation.
+        // `drain_device_callbacks` drains both outside our internal scopes so
+        // the second callback's validation error reaches the caller's outer
+        // Validation scope without panicking in debug builds.
         let outer_validation = gpu.device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let first_ran = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let second_ran = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let first_flag = std::sync::Arc::clone(&first_ran);
+        let second_flag = std::sync::Arc::clone(&second_ran);
         let dev_clone = gpu.device.clone();
+        let queue_clone = gpu.queue.clone();
         gpu.queue.submit([]);
         gpu.queue.on_submitted_work_done(move || {
-            let _bad = dev_clone.create_texture(&wgpu::TextureDescriptor {
-                label: Some("queued callback validation probe"),
-                size: wgpu::Extent3d {
-                    width: 0,
-                    height: 0,
-                    depth_or_array_layers: 1,
-                },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: wgpu::TextureFormat::Rgba8Unorm,
-                usage: wgpu::TextureUsages::TEXTURE_BINDING,
-                view_formats: &[],
+            first_flag.store(true, std::sync::atomic::Ordering::SeqCst);
+            queue_clone.submit([]);
+            queue_clone.on_submitted_work_done(move || {
+                second_flag.store(true, std::sync::atomic::Ordering::SeqCst);
+                let _bad = dev_clone.create_texture(&wgpu::TextureDescriptor {
+                    label: Some("chained callback validation probe"),
+                    size: wgpu::Extent3d {
+                        width: 0,
+                        height: 0,
+                        depth_or_array_layers: 1,
+                    },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: wgpu::TextureFormat::Rgba8Unorm,
+                    usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                    view_formats: &[],
+                });
             });
         });
-        let _ = gpu.device.poll(wgpu::PollType::wait_indefinitely());
+        super::drain_device_callbacks(&gpu.device);
+        assert!(first_ran.load(std::sync::atomic::Ordering::SeqCst));
+        assert!(second_ran.load(std::sync::atomic::Ordering::SeqCst));
         let cb_err = pollster::block_on(outer_validation.pop())
-            .expect("queued callback validation error must reach caller outer scope");
+            .expect("chained callback validation error must reach caller outer scope");
         assert!(!super::is_surface_configure_error(&cb_err));
     }
 
@@ -26079,28 +26162,34 @@ mod geometry_budget_and_surface_tests {
 
                     // 3. Restoring a supported configuration recovers the real
                     //    native surface and presents a frame cleanly, while a
-                    //    queued device callback's validation error reaches the
-                    //    caller's outer Validation scope without panicking or
-                    //    invalidating the succeeded surface configuration.
+                    //    chained device callback (registered by the first
+                    //    callback during the preliminary poll) delivers its
+                    //    validation error to the caller's outer Validation
+                    //    scope without panicking or invalidating the succeeded
+                    //    surface configuration.
                     let callback_ran = Arc::new(std::sync::atomic::AtomicBool::new(false));
                     let callback_ran_clone = Arc::clone(&callback_ran);
                     let dev_clone = gpu.device.clone();
+                    let queue_clone = gpu.queue.clone();
                     gpu.queue.submit([]);
                     gpu.queue.on_submitted_work_done(move || {
-                        callback_ran_clone.store(true, std::sync::atomic::Ordering::SeqCst);
-                        let _bad = dev_clone.create_texture(&wgpu::TextureDescriptor {
-                            label: Some("surface recovery callback probe texture"),
-                            size: wgpu::Extent3d {
-                                width: 0,
-                                height: 0,
-                                depth_or_array_layers: 1,
-                            },
-                            mip_level_count: 1,
-                            sample_count: 1,
-                            dimension: wgpu::TextureDimension::D2,
-                            format: wgpu::TextureFormat::Rgba8Unorm,
-                            usage: wgpu::TextureUsages::TEXTURE_BINDING,
-                            view_formats: &[],
+                        queue_clone.submit([]);
+                        queue_clone.on_submitted_work_done(move || {
+                            callback_ran_clone.store(true, std::sync::atomic::Ordering::SeqCst);
+                            let _bad = dev_clone.create_texture(&wgpu::TextureDescriptor {
+                                label: Some("surface recovery chained callback probe texture"),
+                                size: wgpu::Extent3d {
+                                    width: 0,
+                                    height: 0,
+                                    depth_or_array_layers: 1,
+                                },
+                                mip_level_count: 1,
+                                sample_count: 1,
+                                dimension: wgpu::TextureDimension::D2,
+                                format: wgpu::TextureFormat::Rgba8Unorm,
+                                usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                                view_formats: &[],
+                            });
                         });
                     });
                     gpu.config = Some(saved_config);
