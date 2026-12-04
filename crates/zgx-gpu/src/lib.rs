@@ -105,7 +105,14 @@ mod upload;
 pub use passes::check as check_layer_inputs;
 pub mod viewport;
 pub use compile::warm_fill_shader;
-pub use surface::PresentationStatus;
+use surface::{
+    ConfigureFailure, MIN_GPU_SCALE, classify_acquire_outcome, configure_surface,
+    effective_resize_size, handle_initial_configure_failure, renderer_stretches_swapchain,
+    run_with_acquire_scopes,
+};
+pub use surface::{
+    NativeTargetPlan, PresentationStatus, fit_native_target_size, plan_native_target,
+};
 /// The wgpu this renderer draws with, for GPU views (`viewport`): an app
 /// drawing one uses it, not a wgpu of its own, whose types would not be
 /// these. A new major version of wgpu is a new major version of zgx-gpu.
@@ -4625,7 +4632,7 @@ fn request_device(
     }
     Ok((device, queue, lost))
 }
-fn report_uncaptured_gpu_error(lost: &LostCell, error: wgpu::Error) {
+pub(crate) fn report_uncaptured_gpu_error(lost: &LostCell, error: wgpu::Error) {
     if lost.lock().map_or(true, |lost| lost.is_some()) {
         return;
     }
@@ -4635,7 +4642,7 @@ fn report_uncaptured_gpu_error(lost: &LostCell, error: wgpu::Error) {
     eprintln!("zgx: GPU error: {error}");
 }
 /// Why a device was lost, once it is (set from any thread).
-type LostCell = Arc<std::sync::Mutex<Option<String>>>;
+pub(crate) type LostCell = Arc<std::sync::Mutex<Option<String>>>;
 /// The cells of the contexts sharing a device, for its loss to reach.
 type LostCells = Arc<std::sync::Mutex<Vec<std::sync::Weak<std::sync::Mutex<Option<String>>>>>>;
 /// What contexts on one device share: on Direct3D 12, every context in the
@@ -6159,7 +6166,7 @@ impl GpuRenderer {
                 }
             }
             if !own_surfaces {
-                match configure_surface(context, &device, s, &c, false) {
+                match configure_surface(&device, &queue, &context.inner.lost, s, &c, false) {
                     Ok(()) => surface_configured = true,
                     Err(error) => configure_error = Some(error),
                 }
@@ -7318,8 +7325,9 @@ impl GpuRenderer {
                 // configured surface) are forwarded back to any caller outer
                 // scope without invalidating a working swapchain.
                 match configure_surface(
-                    &self.context,
                     &self.device,
+                    &self.queue,
+                    &self.context.inner.lost,
                     s,
                     c,
                     self.surface_ever_configured,
@@ -22379,512 +22387,6 @@ fn create_quad_pipelines(
     (group_layout, viewport_layout, layout)
 }
 
-/// Run `f` under innermost `OutOfMemory` and `Validation` scopes (pushed and
-/// popped in LIFO order) so `Surface::get_current_texture` errors are captured
-/// locally even when a caller holds an outer wgpu error scope on the shared
-/// device.
-fn run_with_acquire_scopes<T>(
-    device: &wgpu::Device,
-    f: impl FnOnce() -> T,
-) -> (T, Option<wgpu::Error>, Option<wgpu::Error>) {
-    let oom_scope = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
-    let validation_scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
-    let result = f();
-    let validation = pollster::block_on(validation_scope.pop());
-    let oom = pollster::block_on(oom_scope.pop());
-    (result, validation, oom)
-}
-
-/// Resolve `Surface::get_current_texture` together with the device's lost
-/// state and our innermost acquisition error scopes. Device loss and OOM are
-/// fatal even when `wgpu` reports `CurrentSurfaceTexture::Validation` under a
-/// caller's outer `ErrorFilter::OutOfMemory` scope; recoverable validation
-/// failures map to `Acquisition::Unconfigured`.
-fn classify_acquire_outcome(
-    lost: &LostCell,
-    acquired: wgpu::CurrentSurfaceTexture,
-    acquire_validation: Option<wgpu::Error>,
-    acquire_oom: Option<wgpu::Error>,
-) -> Result<(surface::Acquisition<wgpu::SurfaceTexture>, bool), GpuError> {
-    if let Some(reason) = lost.lock().unwrap_or_else(|p| p.into_inner()).clone() {
-        return Err(GpuError::device_lost(&reason));
-    }
-    if let Some(error) = acquire_oom {
-        return Err(GpuError(format!(
-            "surface acquisition out of memory: {error}"
-        )));
-    }
-    if let Some(error) = acquire_validation
-        && !matches!(acquired, wgpu::CurrentSurfaceTexture::Validation)
-    {
-        report_uncaptured_gpu_error(lost, error);
-    }
-    Ok(match acquired {
-        wgpu::CurrentSurfaceTexture::Success(frame) => (surface::Acquisition::Frame(frame), false),
-        wgpu::CurrentSurfaceTexture::Suboptimal(frame) => {
-            (surface::Acquisition::Frame(frame), true)
-        }
-        wgpu::CurrentSurfaceTexture::Timeout => (surface::Acquisition::Timeout, false),
-        wgpu::CurrentSurfaceTexture::Occluded => (surface::Acquisition::Occluded, false),
-        wgpu::CurrentSurfaceTexture::Lost => (surface::Acquisition::Lost, false),
-        wgpu::CurrentSurfaceTexture::Outdated => (surface::Acquisition::Outdated, false),
-        wgpu::CurrentSurfaceTexture::Validation => (surface::Acquisition::Unconfigured, false),
-    })
-}
-
-/// Minimum non-zero GPU render scale used when downscaling an extreme
-/// oversized stretched target into `1..=max_gpu_dim`.
-const MIN_GPU_SCALE: f64 = 1e-4;
-
-/// Synchronized layout, GPU target, and pointer sizing plan for a native
-/// window of `width` × `height` physical pixels at `content_scale` on a device
-/// capped at `max_gpu_dim`.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct NativeTargetPlan {
-    /// Physical dimensions to pair with `viewport_scale` for logical layout.
-    /// On stretched paths this remains the exact native window size so layout
-    /// is independent of integer GPU target rounding and any render-scale
-    /// floor; on 1:1 paths it clamps to `gpu_size`.
-    pub viewport_size: (u32, u32),
-    /// Scale factor paired with `viewport_size` for logical layout.
-    pub viewport_scale: f64,
-    /// Fitted GPU swapchain / render-target physical pixel dimensions.
-    pub gpu_size: (u32, u32),
-    /// Effective GPU render scale (pixels in `gpu_size` per logical point).
-    pub gpu_scale: f64,
-    /// Per-axis native physical pixels per logical point for pointer/touch/IME
-    /// hit-testing against the presented frame.
-    pub pointer_scale: (f64, f64),
-}
-
-/// Shared native-surface target sizing plan used by both [`GpuRenderer`]
-/// (constructors, `set_scale_factor`, `try_resize`) and `zgx-desktop`:
-/// - Within `max_gpu_dim`, all dimensions and scales pass through unchanged.
-/// - On stretched presentation paths ([`GpuRenderer::stretches_swapchain`]),
-///   keeps `viewport_size`/`viewport_scale` at the exact native window size
-///   and content scale while fitting `gpu_size` proportionally into
-///   `1..=max_gpu_dim`, deriving `gpu_scale` from the limiting axis, and
-///   computing per-axis `pointer_scale` so native input aligns with the
-///   stretched presentation with zero drift.
-/// - On 1:1 physical-pixel paths, clamps both `viewport_size` and `gpu_size`
-///   independently to `1..=max_gpu_dim` at `content_scale`.
-pub fn plan_native_target(
-    width: u32,
-    height: u32,
-    content_scale: f64,
-    max_gpu_dim: u32,
-    stretches_swapchain: bool,
-) -> NativeTargetPlan {
-    let max_dim = max_gpu_dim.max(1);
-    if width == 0
-        || height == 0
-        || !content_scale.is_finite()
-        || content_scale <= 0.
-        || (width <= max_dim && height <= max_dim)
-    {
-        return NativeTargetPlan {
-            viewport_size: (width, height),
-            viewport_scale: content_scale,
-            gpu_size: (width, height),
-            gpu_scale: content_scale,
-            pointer_scale: (content_scale, content_scale),
-        };
-    }
-    if stretches_swapchain {
-        let ratio = (max_dim as f64 / width as f64).min(max_dim as f64 / height as f64);
-        let (gpu_w, gpu_h) = fit_native_target_size(width, height, max_dim, true);
-        let gpu_scale = (content_scale * ratio).max(MIN_GPU_SCALE);
-        let pointer_scale = (
-            gpu_scale * (width as f64 / gpu_w as f64),
-            gpu_scale * (height as f64 / gpu_h as f64),
-        );
-        NativeTargetPlan {
-            viewport_size: (width, height),
-            viewport_scale: content_scale,
-            gpu_size: (gpu_w, gpu_h),
-            gpu_scale,
-            pointer_scale,
-        }
-    } else {
-        let (gpu_w, gpu_h) = fit_native_target_size(width, height, max_dim, false);
-        NativeTargetPlan {
-            viewport_size: (gpu_w, gpu_h),
-            viewport_scale: content_scale,
-            gpu_size: (gpu_w, gpu_h),
-            gpu_scale: content_scale,
-            pointer_scale: (content_scale, content_scale),
-        }
-    }
-}
-
-/// Compute the physical target size for a native surface of `width` × `height`
-/// on a device whose maximum 2D texture dimension is `max_dim`. When
-/// `preserve_aspect` is true (stretched presentation paths where
-/// [`GpuRenderer::stretches_swapchain`] is true), oversized dimensions
-/// downscale proportionally into `1..=max_dim` (rounding the non-limiting axis
-/// up) so initial swapchain configuration and desktop planning allocate the
-/// exact same target size; otherwise each axis clamps independently to
-/// `1..=max_dim`.
-pub fn fit_native_target_size(
-    width: u32,
-    height: u32,
-    max_dim: u32,
-    preserve_aspect: bool,
-) -> (u32, u32) {
-    let max_dim = max_dim.max(1);
-    if preserve_aspect && (width > max_dim || height > max_dim) {
-        let ratio =
-            (max_dim as f64 / width.max(1) as f64).min(max_dim as f64 / height.max(1) as f64);
-        let w = ((width as f64 * ratio).ceil() as u32).clamp(1, max_dim);
-        let h = ((height as f64 * ratio).ceil() as u32).clamp(1, max_dim);
-        return (w, h);
-    }
-    (width.clamp(1, max_dim), height.clamp(1, max_dim))
-}
-
-/// On Windows, only a wgpu DX12 HWND swap chain (`DxgiFromHwnd`, without a
-/// renderer-owned DirectComposition chain or caller visual) stretches to the
-/// window bounds via `DXGI_SCALING_STRETCH`. `dxgi_present::Chain` (Direct3D
-/// 12/11), wgpu's default `DxgiFromVisual`, caller visuals
-/// (`for_window_visual`/`for_overlay_visual`), and Vulkan all present 1:1 in
-/// physical pixels without a visual scale transform.
-fn windows_stretches_swapchain(
-    own: bool,
-    has_own_chain: bool,
-    backend: wgpu::Backend,
-    dx12_presentation: wgpu::Dx12SwapchainKind,
-) -> bool {
-    own && !has_own_chain
-        && backend == wgpu::Backend::Dx12
-        && dx12_presentation == wgpu::Dx12SwapchainKind::DxgiFromHwnd
-}
-
-fn renderer_stretches_swapchain(
-    offscreen: bool,
-    own: bool,
-    has_own_chain: bool,
-    backend: wgpu::Backend,
-    dx12_presentation: wgpu::Dx12SwapchainKind,
-) -> bool {
-    if offscreen {
-        return false;
-    }
-    if cfg!(target_os = "macos") {
-        true
-    } else if cfg!(windows) {
-        windows_stretches_swapchain(own, has_own_chain, backend, dx12_presentation)
-    } else {
-        false
-    }
-}
-
-/// Native surface-backed targets fit oversized requests within the device's
-/// maximum 2D texture dimension according to the renderer's active presentation
-/// mode; exact-size offscreen targets reject oversized requests so callers
-/// never silently receive a smaller readback buffer.
-fn effective_resize_size(
-    width: u32,
-    height: u32,
-    max_dim: u32,
-    offscreen: bool,
-    stretches_swapchain: bool,
-) -> Option<(u32, u32)> {
-    let max_dim = max_dim.max(1);
-    if offscreen && (width > max_dim || height > max_dim) {
-        return None;
-    }
-    Some(fit_native_target_size(
-        width,
-        height,
-        max_dim,
-        stretches_swapchain,
-    ))
-}
-
-fn is_surface_configure_error(error: &wgpu::Error) -> bool {
-    let source: &(dyn std::error::Error + 'static) = match error {
-        wgpu::Error::OutOfMemory { source }
-        | wgpu::Error::Validation { source, .. }
-        | wgpu::Error::Internal { source, .. } => source.as_ref(),
-    };
-    source.to_string().starts_with("In Surface::configure")
-}
-
-enum ConfigureFailure {
-    DeviceLost(String),
-    /// Only constructed when wgpu reports an error whose source starts with
-    /// `"In Surface::configure"`—never for unrelated callback errors.
-    SurfaceConfigure(wgpu::Error),
-}
-
-/// Device loss and OOM during initial surface configuration are fatal; other
-/// rejections are deferred for all native surface targets (owned windows,
-/// raw-handle popups, and composition visuals) so presentation recovery
-/// retries cleanly once the native surface settles.
-fn handle_initial_configure_failure(failure: ConfigureFailure) -> Result<(), GpuError> {
-    match failure {
-        ConfigureFailure::DeviceLost(reason) => Err(GpuError::device_lost(&reason)),
-        ConfigureFailure::SurfaceConfigure(error) => {
-            if matches!(error, wgpu::Error::OutOfMemory { .. }) {
-                return Err(GpuError(format!("surface configuration: {error}")));
-            }
-            eprintln!("zgx: initial surface configuration deferred: {error}");
-            Ok(())
-        }
-    }
-}
-
-/// Drain pending device callbacks outside our internal `Surface::configure`
-/// error scopes. Wait at most once for GPU work already in flight so live
-/// resizes cannot be stalled across multiple newly submitted GPU batches on a
-/// shared device, then run bounded nonblocking polls to flush ready follow-up
-/// callbacks (such as a work-done callback scheduling another work-done
-/// callback) before opening the configure scopes.
-fn drain_device_callbacks(device: &wgpu::Device) {
-    const FOLLOW_UP_POLLS: usize = 7;
-    if device.poll(wgpu::PollType::wait_indefinitely()).is_err() {
-        return;
-    }
-    for _ in 0..FOLLOW_UP_POLLS {
-        if device.poll(wgpu::PollType::Poll).is_err() {
-            break;
-        }
-    }
-}
-
-/// Re-emit a non-`Surface::configure` validation error on `device` after our
-/// internal error scopes have popped so a caller's outer
-/// `ErrorFilter::Validation` scope still receives the validation signal
-/// (without panicking in debug builds), while an unguarded caller still hits
-/// the normal `on_uncaptured_error` handler.
-fn forward_unrelated_validation_error(device: &wgpu::Device, error: &wgpu::Error) {
-    let label = format!("zgx: device callback validation error during Surface::configure: {error}");
-    let _ = device.create_texture(&wgpu::TextureDescriptor {
-        label: Some(&label),
-        size: wgpu::Extent3d {
-            width: 0,
-            height: 0,
-            depth_or_array_layers: 1,
-        },
-        mip_level_count: 1,
-        sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
-        format: wgpu::TextureFormat::Rgba8Unorm,
-        usage: wgpu::TextureUsages::TEXTURE_BINDING,
-        view_formats: &[],
-    });
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum ConfigureObservation {
-    /// Patched `wgpu-hal` (or the unpatched work-done sentinel firing on the
-    /// configuring thread inside `Surface::configure`) proved this surface's
-    /// configure succeeded before post-configure callbacks ran.
-    Succeeded,
-    /// Patched `wgpu-hal` observed this surface's HAL `configure()` return `Err`.
-    HalFailed,
-    /// Neither HAL success nor another thread's poll was observed (pre-HAL
-    /// `wgpu-core` rejection, or unpatched sentinel remained pending—proving
-    /// `user_callbacks.fire()` did not run during `Surface::configure`).
-    Pending,
-    /// Unpatched fallback only: another polling thread consumed the work-done
-    /// sentinel before `Surface::configure` ran, so an `"In Surface::configure"`
-    /// error captured in our inner scopes could belong either to this surface
-    /// or to a callback configuring another surface.
-    Ambiguous,
-}
-
-fn classify_configure_scope_errors(
-    device: &wgpu::Device,
-    lost: &LostCell,
-    observation: ConfigureObservation,
-    surface_ever_configured: bool,
-    errors: [Option<wgpu::Error>; 2],
-) -> Result<(), ConfigureFailure> {
-    let mut configure_error = None;
-    let mut unrelated_errors = Vec::new();
-    let mut ambiguous_validation = None;
-    for error in errors.into_iter().flatten() {
-        if !is_surface_configure_error(&error) {
-            unrelated_errors.push(error);
-            continue;
-        }
-        match observation {
-            // Proved this surface succeeded before `user_callbacks.fire()` ran:
-            // even an `"In Surface::configure"` error belongs to a callback
-            // configuring a different surface.
-            ConfigureObservation::Succeeded => unrelated_errors.push(error),
-            // Proved `user_callbacks.fire()` did not run (or HAL failed):
-            // `"In Surface::configure"` belongs strictly to this surface.
-            ConfigureObservation::HalFailed | ConfigureObservation::Pending => {
-                configure_error.get_or_insert(error);
-            }
-            // Another polling thread consumed the unpatched work-done marker:
-            // never suppress OOM; for validation, forward to caller outer
-            // scopes and keep a previously-configured surface usable so
-            // `get_current_texture()` safely verifies it without panic or
-            // unnecessary swapchain recreation (`CoreSurface.error_sink` is
-            // already populated). On a never-configured surface, leave
-            // `surface_configured = false` so acquisition cannot hit
-            // `handle_error_fatal`.
-            ConfigureObservation::Ambiguous => {
-                if matches!(error, wgpu::Error::Validation { .. }) {
-                    if surface_ever_configured {
-                        unrelated_errors.push(error);
-                    } else {
-                        ambiguous_validation.get_or_insert(error);
-                    }
-                } else {
-                    configure_error.get_or_insert(error);
-                }
-            }
-        }
-    }
-    if let Some(reason) = lost.lock().unwrap_or_else(|p| p.into_inner()).clone() {
-        return Err(ConfigureFailure::DeviceLost(reason));
-    }
-    for error in unrelated_errors {
-        // Forward validation errors from post-configure completion callbacks
-        // back through `device` now that our inner scopes are popped so any
-        // caller outer `Validation` scope still observes the failure without
-        // invalidating this surface's succeeded configuration.
-        if matches!(error, wgpu::Error::Validation { .. }) {
-            forward_unrelated_validation_error(device, &error);
-        } else {
-            eprintln!("zgx: GPU error in device callback during surface configuration: {error}");
-        }
-    }
-    if let Some(error) = ambiguous_validation {
-        forward_unrelated_validation_error(device, &error);
-        return Err(ConfigureFailure::SurfaceConfigure(error));
-    }
-    if let Some(error) = configure_error {
-        return Err(ConfigureFailure::SurfaceConfigure(error));
-    }
-    if observation == ConfigureObservation::HalFailed {
-        return Err(ConfigureFailure::SurfaceConfigure(
-            wgpu::Error::Validation {
-                source: Box::new(std::io::Error::other(
-                    "In Surface::configure: HAL surface configuration failed",
-                )),
-                description: "HAL surface configuration failed".into(),
-            },
-        ));
-    }
-    Ok(())
-}
-
-fn run_configure_with_scopes(
-    device: &wgpu::Device,
-    lost: &LostCell,
-    surface_ever_configured: bool,
-    configure: impl FnOnce() -> ConfigureObservation,
-) -> Result<(), ConfigureFailure> {
-    let oom = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
-    let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
-    let observation = configure();
-    let validation = pollster::block_on(validation.pop());
-    let oom = pollster::block_on(oom.pop());
-    classify_configure_scope_errors(
-        device,
-        lost,
-        observation,
-        surface_ever_configured,
-        [validation, oom],
-    )
-}
-
-/// Fallback configure-outcome observer used when building against unpatched
-/// crates.io `wgpu-hal` (`not(zgx_wgpu_hal_patched)`).
-///
-/// In `wgpu-core 29.0.4` (`Device::configure_surface`), `user_callbacks.fire()`
-/// runs on the configuring thread ONLY on the success path after
-/// `surface_raw.configure` returns `Ok(())` and `surface.presentation` is
-/// installed—never on any error path. The 3-state sentinel distinguishes:
-/// - `Succeeded`: marker fired on this thread while `Surface::configure` ran.
-/// - `Pending`: marker was not consumed at all, proving `user_callbacks.fire()`
-///   did not run during `Surface::configure`.
-/// - `Ambiguous`: another thread polled the shared device and consumed the
-///   marker before `Surface::configure` ran.
-#[cfg_attr(all(zgx_wgpu_hal_patched, not(test)), allow(dead_code))]
-fn observe_configure_via_work_done(queue: &wgpu::Queue, f: impl FnOnce()) -> ConfigureObservation {
-    use std::sync::{
-        Arc,
-        atomic::{AtomicBool, AtomicU8, Ordering},
-    };
-    const PENDING: u8 = 0;
-    const FIRED_IN_CONFIGURE: u8 = 1;
-    const CONSUMED_OUTSIDE: u8 = 2;
-    struct ClearOnDrop(Arc<AtomicBool>);
-    impl Drop for ClearOnDrop {
-        fn drop(&mut self) {
-            self.0.store(false, Ordering::Release);
-        }
-    }
-    let caller_thread = std::thread::current().id();
-    let in_configure = Arc::new(AtomicBool::new(true));
-    let state = Arc::new(AtomicU8::new(PENDING));
-    let in_flag = Arc::clone(&in_configure);
-    let state_flag = Arc::clone(&state);
-    queue.on_submitted_work_done(move || {
-        let outcome =
-            if std::thread::current().id() == caller_thread && in_flag.load(Ordering::Acquire) {
-                FIRED_IN_CONFIGURE
-            } else {
-                CONSUMED_OUTSIDE
-            };
-        let _ = state_flag.compare_exchange(PENDING, outcome, Ordering::AcqRel, Ordering::Acquire);
-    });
-    let _guard = ClearOnDrop(in_configure);
-    f();
-    match state.load(Ordering::Acquire) {
-        FIRED_IN_CONFIGURE => ConfigureObservation::Succeeded,
-        CONSUMED_OUTSIDE => ConfigureObservation::Ambiguous,
-        _ => ConfigureObservation::Pending,
-    }
-}
-
-/// Configure `surface` under innermost OOM and validation error scopes so a
-/// rejected configuration is always observed (even if the caller holds an outer
-/// wgpu error scope on the same device) instead of silently leaving a
-/// never-configured surface marked ready to acquire. `wgpu` 29.0.4 exposes only
-/// `Surface::configure -> ()` (no fallible configure method), and
-/// `ConfigureSurfaceError` emits only `DeviceLost`, `OutOfMemory`, or
-/// `Validation` (never `Internal`). Pending and chained device callbacks are
-/// drained first outside our inner scopes; in workspace builds our vendored
-/// `wgpu-hal` observer (`observe_surface_configure`) records this surface's own
-/// HAL configure result before `wgpu-core` dispatches `user_callbacks.fire()`,
-/// and in unpatched crates.io builds `observe_configure_via_work_done` tracks
-/// whether the post-success callback dispatch ran on this thread or was
-/// consumed by another polling thread (`Ambiguous`).
-fn configure_surface(
-    context: &GpuContext,
-    device: &wgpu::Device,
-    surface: &wgpu::Surface<'_>,
-    config: &wgpu::SurfaceConfiguration,
-    surface_ever_configured: bool,
-) -> Result<(), ConfigureFailure> {
-    drain_device_callbacks(device);
-    run_configure_with_scopes(device, &context.inner.lost, surface_ever_configured, || {
-        #[cfg(zgx_wgpu_hal_patched)]
-        {
-            let ((), hal_outcome) =
-                wgpu::hal::observe_surface_configure(|| surface.configure(device, config));
-            match hal_outcome {
-                Some(true) => ConfigureObservation::Succeeded,
-                Some(false) => ConfigureObservation::HalFailed,
-                None => ConfigureObservation::Pending,
-            }
-        }
-        #[cfg(not(zgx_wgpu_hal_patched))]
-        {
-            observe_configure_via_work_done(&context.inner.queue, || {
-                surface.configure(device, config);
-            })
-        }
-    })
-}
-
 impl surface::SurfaceSource for GpuRenderer {
     type Frame = wgpu::SurfaceTexture;
     fn acquire(&mut self) -> Result<surface::Acquisition<Self::Frame>, GpuError> {
@@ -22986,8 +22488,9 @@ impl surface::SurfaceSource for GpuRenderer {
             return Ok(false);
         };
         match configure_surface(
-            &self.context,
             &self.device,
+            &self.queue,
+            &self.context.inner.lost,
             surface,
             config,
             self.surface_ever_configured,
@@ -26358,43 +25861,43 @@ mod geometry_budget_and_surface_tests {
         // chains (`dxgi_present::Chain`), caller visuals (`own == false`),
         // wgpu's default `DxgiFromVisual`, and Vulkan all present 1:1; only
         // wgpu's DX12 `DxgiFromHwnd` swap chain stretches to the HWND bounds.
-        assert!(!super::windows_stretches_swapchain(
+        assert!(!super::surface::windows_stretches_swapchain(
             true,
             true,
             wgpu::Backend::Dx12,
             wgpu::Dx12SwapchainKind::DxgiFromVisual,
         ));
-        assert!(!super::windows_stretches_swapchain(
+        assert!(!super::surface::windows_stretches_swapchain(
             true,
             true,
             wgpu::Backend::Noop,
             wgpu::Dx12SwapchainKind::DxgiFromVisual,
         ));
-        assert!(!super::windows_stretches_swapchain(
+        assert!(!super::surface::windows_stretches_swapchain(
             false,
             false,
             wgpu::Backend::Dx12,
             wgpu::Dx12SwapchainKind::DxgiFromVisual,
         ));
-        assert!(!super::windows_stretches_swapchain(
+        assert!(!super::surface::windows_stretches_swapchain(
             true,
             false,
             wgpu::Backend::Dx12,
             wgpu::Dx12SwapchainKind::DxgiFromVisual,
         ));
-        assert!(!super::windows_stretches_swapchain(
+        assert!(!super::surface::windows_stretches_swapchain(
             true,
             false,
             wgpu::Backend::Vulkan,
             wgpu::Dx12SwapchainKind::DxgiFromHwnd,
         ));
-        assert!(super::windows_stretches_swapchain(
+        assert!(super::surface::windows_stretches_swapchain(
             true,
             false,
             wgpu::Backend::Dx12,
             wgpu::Dx12SwapchainKind::DxgiFromHwnd,
         ));
-        assert!(!super::renderer_stretches_swapchain(
+        assert!(!super::surface::renderer_stretches_swapchain(
             true,
             true,
             false,
@@ -26510,6 +26013,12 @@ mod geometry_budget_and_surface_tests {
 
     #[test]
     fn configure_error_filter_distinguishes_surface_configure_from_device_errors() {
+        use super::surface::{
+            ConfigureAttempt, ConfigureFailure, ConfigureObservation,
+            classify_configure_scope_error, drain_device_callbacks,
+            handle_initial_configure_failure, is_surface_configure_error,
+            observe_configure_via_work_done, run_configure_attempts, run_configure_with_scopes,
+        };
         #[derive(Debug)]
         struct FakeSource(&'static str);
         impl std::fmt::Display for FakeSource {
@@ -26522,11 +26031,11 @@ mod geometry_budget_and_surface_tests {
         let configure_oom = wgpu::Error::OutOfMemory {
             source: Box::new(FakeSource("In Surface::configure")),
         };
-        assert!(super::is_surface_configure_error(&configure_oom));
+        assert!(is_surface_configure_error(&configure_oom));
         let callback_oom = wgpu::Error::OutOfMemory {
             source: Box::new(FakeSource("In Device::create_buffer")),
         };
-        assert!(!super::is_surface_configure_error(&callback_oom));
+        assert!(!is_surface_configure_error(&callback_oom));
 
         // Verify against a real wgpu device validation error.
         let gpu = GpuRenderer::new(32, 32).expect("a renderer");
@@ -26547,83 +26056,69 @@ mod geometry_budget_and_surface_tests {
         });
         let device_error = pollster::block_on(scope.pop()).expect("expected validation error");
         assert!(
-            !super::is_surface_configure_error(&device_error),
+            !is_surface_configure_error(&device_error),
             "unrelated device error must not be treated as Surface::configure: {device_error}"
         );
 
-        // Scope classification: empty scopes succeed, `Surface::configure`
-        // errors fail with `SurfaceConfigure`, an unrelated callback validation
-        // error (which in wgpu-core 29.0.4 can only fire on the configure
-        // success path) is forwarded to the caller's outer Validation scope
-        // without panicking or invalidating the succeeded configuration, and
-        // device loss yields `DeviceLost`.
         let lost: super::LostCell = std::sync::Arc::default();
-        assert!(
-            super::classify_configure_scope_errors(
+        assert!(matches!(
+            classify_configure_scope_error(
                 &gpu.device,
                 &lost,
-                super::ConfigureObservation::Succeeded,
+                ConfigureObservation::Succeeded,
                 true,
-                [None, None],
-            )
-            .is_ok()
-        );
-        assert!(
-            super::classify_configure_scope_errors(
+                None,
+            ),
+            ConfigureAttempt::Ok
+        ));
+        assert!(matches!(
+            classify_configure_scope_error(
                 &gpu.device,
                 &lost,
-                super::ConfigureObservation::Pending,
+                ConfigureObservation::Pending,
                 false,
-                [None, None],
-            )
-            .is_ok()
-        );
+                None,
+            ),
+            ConfigureAttempt::Ok
+        ));
 
         // Pre-HAL rejection (`Pending`) or HAL rejection (`HalFailed`)
         // attributes `"In Surface::configure"` errors to this surface.
         assert!(matches!(
-            super::classify_configure_scope_errors(
+            classify_configure_scope_error(
                 &gpu.device,
                 &lost,
-                super::ConfigureObservation::Pending,
+                ConfigureObservation::Pending,
                 false,
-                [
-                    Some(wgpu::Error::Validation {
-                        source: Box::new(FakeSource("In Surface::configure")),
-                        description: "zero area".into(),
-                    }),
-                    Some(wgpu::Error::OutOfMemory {
-                        source: Box::new(FakeSource("In Device::create_buffer")),
-                    }),
-                ],
+                Some(wgpu::Error::Validation {
+                    source: Box::new(FakeSource("In Surface::configure")),
+                    description: "zero area".into(),
+                }),
             ),
-            Err(super::ConfigureFailure::SurfaceConfigure(_))
+            ConfigureAttempt::Failed(ConfigureFailure::SurfaceConfigure(_))
         ));
         assert!(matches!(
-            super::classify_configure_scope_errors(
+            classify_configure_scope_error(
                 &gpu.device,
                 &lost,
-                super::ConfigureObservation::HalFailed,
+                ConfigureObservation::HalFailed,
                 true,
-                [
-                    Some(wgpu::Error::Validation {
-                        source: Box::new(FakeSource("In Surface::configure")),
-                        description: "outdated surface".into(),
-                    }),
-                    None,
-                ],
+                Some(wgpu::Error::Validation {
+                    source: Box::new(FakeSource("In Surface::configure")),
+                    description: "outdated surface".into(),
+                }),
             ),
-            Err(super::ConfigureFailure::SurfaceConfigure(_))
+            ConfigureAttempt::Failed(ConfigureFailure::SurfaceConfigure(_))
         ));
         assert!(matches!(
-            super::classify_configure_scope_errors(
+            classify_configure_scope_error(
                 &gpu.device,
                 &lost,
-                super::ConfigureObservation::HalFailed,
+                ConfigureObservation::HalFailed,
                 true,
-                [None, None],
+                None,
             ),
-            Err(super::ConfigureFailure::SurfaceConfigure(_))
+            ConfigureAttempt::Failed(ConfigureFailure::SurfaceConfigure(_))
         ));
 
         // Cross-surface callback attribution: when this surface's configure
@@ -26633,23 +26128,19 @@ mod geometry_budget_and_surface_tests {
         // invalidate surface A and MUST reach the caller's outer Validation
         // scope.
         let cross_surface_outer = gpu.device.push_error_scope(wgpu::ErrorFilter::Validation);
-        assert!(
-            super::classify_configure_scope_errors(
+        assert!(matches!(
+            classify_configure_scope_error(
                 &gpu.device,
                 &lost,
-                super::ConfigureObservation::Succeeded,
+                ConfigureObservation::Succeeded,
                 true,
-                [
-                    Some(wgpu::Error::Validation {
-                        source: Box::new(FakeSource("In Surface::configure")),
-                        description: "surface B rejected in completion callback".into(),
-                    }),
-                    None,
-                ],
-            )
-            .is_ok(),
-            "another surface's configure failure inside a callback must not invalidate surface A"
-        );
+                Some(wgpu::Error::Validation {
+                    source: Box::new(FakeSource("In Surface::configure")),
+                    description: "surface B rejected in completion callback".into(),
+                }),
+            ),
+            ConfigureAttempt::Ok
+        ));
         let cross_surface_err = pollster::block_on(cross_surface_outer.pop())
             .expect("surface B configure validation error must reach caller outer scope");
         assert!(
@@ -26663,31 +26154,24 @@ mod geometry_budget_and_surface_tests {
         // (`Ambiguous`):
         // - For a previously-configured surface (`surface_ever_configured == true`),
         //   forward the validation error to caller outer scopes AND preserve
-        //   `Ok(())` so `get_current_texture()` verifies usability without
-        //   recreating a working swapchain (safe because `CoreSurface.error_sink`
-        //   is already populated).
+        //   `Ok` so `get_current_texture()` verifies usability without
+        //   recreating a working swapchain.
         // - For a never-configured surface (`surface_ever_configured == false`),
-        //   still forward the validation error to caller outer scopes AND fail
-        //   configuration so acquisition cannot panic via `handle_error_fatal`.
-        // - OOM is always fatal.
+        //   request one bounded disambiguation pass via `NeedsDisambiguation`.
         let ambig_working_outer = gpu.device.push_error_scope(wgpu::ErrorFilter::Validation);
-        assert!(
-            super::classify_configure_scope_errors(
+        assert!(matches!(
+            classify_configure_scope_error(
                 &gpu.device,
                 &lost,
-                super::ConfigureObservation::Ambiguous,
+                ConfigureObservation::Ambiguous,
                 true,
-                [
-                    Some(wgpu::Error::Validation {
-                        source: Box::new(FakeSource("In Surface::configure")),
-                        description: "ambiguous surface B callback error".into(),
-                    }),
-                    None,
-                ],
-            )
-            .is_ok(),
-            "ambiguous validation error on an already-configured surface must not tear down a working swapchain"
-        );
+                Some(wgpu::Error::Validation {
+                    source: Box::new(FakeSource("In Surface::configure")),
+                    description: "ambiguous surface B callback error".into(),
+                }),
+            ),
+            ConfigureAttempt::Ok
+        ));
         let ambig_working_err = pollster::block_on(ambig_working_outer.pop())
             .expect("ambiguous validation error must reach caller outer scope");
         assert!(
@@ -26697,68 +26181,121 @@ mod geometry_budget_and_surface_tests {
             "forwarded error should preserve callback context: {ambig_working_err}"
         );
 
-        let ambig_fresh_outer = gpu.device.push_error_scope(wgpu::ErrorFilter::Validation);
         assert!(matches!(
-            super::classify_configure_scope_errors(
+            classify_configure_scope_error(
                 &gpu.device,
                 &lost,
-                super::ConfigureObservation::Ambiguous,
+                ConfigureObservation::Ambiguous,
                 false,
-                [
+                Some(wgpu::Error::Validation {
+                    source: Box::new(FakeSource("In Surface::configure")),
+                    description: "ambiguous fresh surface error".into(),
+                }),
+            ),
+            ConfigureAttempt::NeedsDisambiguation(_)
+        ));
+
+        // First-configure disambiguation on an unpatched build: attempt 1 has
+        // another polling thread consume the marker (`Ambiguous`) while a
+        // completion callback rejects another surface B with an
+        // `"In Surface::configure"` error; attempt 2 confirms surface A
+        // configures cleanly -> returns `Ok(())` (surface A stays ready to
+        // acquire) AND forwards surface B's validation error to the caller's
+        // outer Validation scope.
+        let disambig_outer = gpu.device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let mut attempts = 0usize;
+        let disambig_result = run_configure_attempts(&gpu.device, &lost, false, || {
+            attempts += 1;
+            if attempts == 1 {
+                let obs = observe_configure_via_work_done(&gpu.queue, || {
+                    std::thread::scope(|scope| {
+                        let device = gpu.device.clone();
+                        scope.spawn(move || {
+                            let _ = device.poll(wgpu::PollType::wait_indefinitely());
+                        });
+                    });
+                });
+                assert_eq!(obs, ConfigureObservation::Ambiguous);
+                (
+                    obs,
                     Some(wgpu::Error::Validation {
                         source: Box::new(FakeSource("In Surface::configure")),
-                        description: "ambiguous fresh surface error".into(),
+                        description: "surface B rejected during ambiguous first configure".into(),
                     }),
-                    None,
-                ],
-            ),
-            Err(super::ConfigureFailure::SurfaceConfigure(_))
-        ));
-        let ambig_fresh_err = pollster::block_on(ambig_fresh_outer.pop())
-            .expect("ambiguous validation error on fresh surface must still reach outer scope");
+                )
+            } else {
+                (ConfigureObservation::Succeeded, None)
+            }
+        });
+        assert_eq!(attempts, 2);
+        assert!(disambig_result.is_ok());
+        let disambig_err = pollster::block_on(disambig_outer.pop())
+            .expect("surface B error during ambiguous first configure must reach outer scope");
         assert!(
-            ambig_fresh_err
+            disambig_err
                 .to_string()
-                .contains("ambiguous fresh surface error"),
-            "forwarded error should preserve fresh-surface context: {ambig_fresh_err}"
+                .contains("surface B rejected during ambiguous first configure"),
+            "outer scope should receive surface B error context: {disambig_err}"
         );
 
-        assert!(matches!(
-            super::classify_configure_scope_errors(
-                &gpu.device,
-                &lost,
-                super::ConfigureObservation::Ambiguous,
-                true,
-                [
-                    None,
-                    Some(wgpu::Error::OutOfMemory {
+        // Conversely, if surface A itself genuinely failed on first configure,
+        // the disambiguation pass confirms `Pending` + failure and does not
+        // spuriously forward surface A's own error to the outer scope.
+        let fail_disambig_outer = gpu.device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let mut fail_attempts = 0usize;
+        let fail_disambig = run_configure_attempts(&gpu.device, &lost, false, || {
+            fail_attempts += 1;
+            if fail_attempts == 1 {
+                (
+                    ConfigureObservation::Ambiguous,
+                    Some(wgpu::Error::Validation {
                         source: Box::new(FakeSource("In Surface::configure")),
+                        description: "surface A zero area".into(),
                     }),
-                ],
-            ),
-            Err(super::ConfigureFailure::SurfaceConfigure(
-                wgpu::Error::OutOfMemory { .. }
-            ))
+                )
+            } else {
+                (
+                    ConfigureObservation::Pending,
+                    Some(wgpu::Error::Validation {
+                        source: Box::new(FakeSource("In Surface::configure")),
+                        description: "surface A zero area".into(),
+                    }),
+                )
+            }
+        });
+        assert_eq!(fail_attempts, 2);
+        assert!(matches!(
+            fail_disambig,
+            Err(ConfigureFailure::SurfaceConfigure(_))
         ));
+        assert!(pollster::block_on(fail_disambig_outer.pop()).is_none());
+
+        // Outer OutOfMemory scope preservation: `run_configure_with_scopes`
+        // pushes ONLY an inner Validation scope, so any caller outer
+        // `ErrorFilter::OutOfMemory` scope remains completely unobstructed for
+        // callback allocations, while a fatal `Surface::configure` OOM loses
+        // the device synchronously (`lost`) and fails with `DeviceLost`.
+        let outer_oom = gpu.device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+        assert!(
+            run_configure_with_scopes(&gpu.device, &lost, true, || ConfigureObservation::Succeeded)
+                .is_ok()
+        );
+        assert!(pollster::block_on(outer_oom.pop()).is_none());
 
         let forwarded_outer = gpu.device.push_error_scope(wgpu::ErrorFilter::Validation);
-        assert!(
-            super::classify_configure_scope_errors(
+        assert!(matches!(
+            classify_configure_scope_error(
                 &gpu.device,
                 &lost,
-                super::ConfigureObservation::Pending,
+                ConfigureObservation::Pending,
                 false,
-                [
-                    Some(wgpu::Error::Validation {
-                        source: Box::new(FakeSource("In Device::create_texture")),
-                        description: "callback validation error".into(),
-                    }),
-                    None,
-                ],
-            )
-            .is_ok(),
-            "unrelated callback validation error must not panic or invalidate configuration"
-        );
+                Some(wgpu::Error::Validation {
+                    source: Box::new(FakeSource("In Device::create_texture")),
+                    description: "callback validation error".into(),
+                }),
+            ),
+            ConfigureAttempt::Ok
+        ));
         let forwarded_err = pollster::block_on(forwarded_outer.pop())
             .expect("unrelated callback validation error must reach caller outer Validation scope");
         assert!(
@@ -26771,14 +26308,14 @@ mod geometry_budget_and_surface_tests {
         let lost_device: super::LostCell =
             std::sync::Arc::new(std::sync::Mutex::new(Some("device lost".into())));
         assert!(matches!(
-            super::classify_configure_scope_errors(
+            classify_configure_scope_error(
                 &gpu.device,
                 &lost_device,
-                super::ConfigureObservation::Succeeded,
+                ConfigureObservation::Succeeded,
                 true,
-                [None, None],
+                None,
             ),
-            Err(super::ConfigureFailure::DeviceLost(_))
+            ConfigureAttempt::Failed(ConfigureFailure::DeviceLost(_))
         ));
 
         // Verify the patched `wgpu-hal` observer directly through `DynSurface`:
@@ -26863,7 +26400,7 @@ mod geometry_budget_and_surface_tests {
         // for all native surface targets (including raw-handle popups), while
         // keeping device loss and OOM fatal.
         assert!(
-            super::handle_initial_configure_failure(super::ConfigureFailure::SurfaceConfigure(
+            handle_initial_configure_failure(ConfigureFailure::SurfaceConfigure(
                 wgpu::Error::Validation {
                     source: Box::new(FakeSource("In Surface::configure")),
                     description: "zero area".into(),
@@ -26871,13 +26408,12 @@ mod geometry_budget_and_surface_tests {
             ))
             .is_ok()
         );
-        let lost_err = super::handle_initial_configure_failure(
-            super::ConfigureFailure::DeviceLost("lost".into()),
-        )
-        .expect_err("device loss during initial configure must be fatal");
+        let lost_err =
+            handle_initial_configure_failure(ConfigureFailure::DeviceLost("lost".into()))
+                .expect_err("device loss during initial configure must be fatal");
         assert!(lost_err.is_device_lost());
         assert!(
-            super::handle_initial_configure_failure(super::ConfigureFailure::SurfaceConfigure(
+            handle_initial_configure_failure(ConfigureFailure::SurfaceConfigure(
                 wgpu::Error::OutOfMemory {
                     source: Box::new(FakeSource("In Surface::configure")),
                 },
@@ -26888,7 +26424,7 @@ mod geometry_budget_and_surface_tests {
         // Chained callbacks: a work-done callback fired by the single blocking
         // preliminary poll schedules a second work-done callback that issues an
         // invalid GPU operation. `drain_device_callbacks` flushes the follow-up
-        // callback via nonblocking polls outside our internal scopes so its
+        // callback via nonblocking polls outside our internal scope so its
         // validation error reaches the caller's outer Validation scope without
         // panicking in debug builds or blocking on newly submitted GPU batches.
         let outer_validation = gpu.device.push_error_scope(wgpu::ErrorFilter::Validation);
@@ -26919,23 +26455,23 @@ mod geometry_budget_and_surface_tests {
                 });
             });
         });
-        super::drain_device_callbacks(&gpu.device);
+        drain_device_callbacks(&gpu.device);
         assert!(first_ran.load(std::sync::atomic::Ordering::SeqCst));
         assert!(second_ran.load(std::sync::atomic::Ordering::SeqCst));
         let cb_err = pollster::block_on(outer_validation.pop())
             .expect("chained callback validation error must reach caller outer scope");
-        assert!(!super::is_surface_configure_error(&cb_err));
+        assert!(!is_surface_configure_error(&cb_err));
 
         // Post-drain worker-thread callback: a second thread submits work and
         // registers a completion callback AFTER `drain_device_callbacks`
         // returns and BEFORE `Surface::configure` runs. Even when that callback
-        // fires inside our inner configure scopes and emits a validation error,
+        // fires inside our inner configure scope and emits a validation error,
         // `run_configure_with_scopes` still returns `Ok(())` (leaving
         // `surface_configured == true`) and forwards the validation error to
         // the caller's outer Validation scope.
         let worker_outer = gpu.device.push_error_scope(wgpu::ErrorFilter::Validation);
         let worker_cb_ran = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        super::drain_device_callbacks(&gpu.device);
+        drain_device_callbacks(&gpu.device);
         std::thread::scope(|scope| {
             let queue = gpu.queue.clone();
             let device = gpu.device.clone();
@@ -26962,13 +26498,8 @@ mod geometry_budget_and_surface_tests {
             });
         });
         let configure_result =
-            super::run_configure_with_scopes(&gpu.device, &gpu.context.inner.lost, true, || {
-                // Exercises the unpatched work-done sentinel directly: the
-                // worker thread queued a completion callback after the drain,
-                // then `Device::configure_surface` succeeded and dispatched
-                // `user_callbacks.fire()` on this thread while inner scopes
-                // were active.
-                super::observe_configure_via_work_done(&gpu.queue, || {
+            run_configure_with_scopes(&gpu.device, &gpu.context.inner.lost, true, || {
+                observe_configure_via_work_done(&gpu.queue, || {
                     let _ = gpu.device.poll(wgpu::PollType::wait_indefinitely());
                 })
             });
@@ -26992,15 +26523,14 @@ mod geometry_budget_and_surface_tests {
         // When `Surface::configure` fails without firing completion callbacks,
         // the unpatched sentinel returns `Pending` and clears its active flag
         // on exit so a later poll cannot falsely mark the failed call successful.
-        let failed_sentinel = super::observe_configure_via_work_done(&gpu.queue, || {});
-        assert_eq!(failed_sentinel, super::ConfigureObservation::Pending);
+        let failed_sentinel = observe_configure_via_work_done(&gpu.queue, || {});
+        assert_eq!(failed_sentinel, ConfigureObservation::Pending);
         let _ = gpu.device.poll(wgpu::PollType::wait_indefinitely());
 
         // When a second polling thread consumes the work-done marker before
         // `Surface::configure` dispatches callbacks on the configuring thread,
-        // `observe_configure_via_work_done` reports `Ambiguous` rather than
-        // misattributing subsequent callback errors to this surface.
-        let poller_observation = super::observe_configure_via_work_done(&gpu.queue, || {
+        // `observe_configure_via_work_done` reports `Ambiguous`.
+        let poller_observation = observe_configure_via_work_done(&gpu.queue, || {
             std::thread::scope(|scope| {
                 let device = gpu.device.clone();
                 scope.spawn(move || {
@@ -27008,7 +26538,7 @@ mod geometry_budget_and_surface_tests {
                 });
             });
         });
-        assert_eq!(poller_observation, super::ConfigureObservation::Ambiguous);
+        assert_eq!(poller_observation, ConfigureObservation::Ambiguous);
     }
 
     #[cfg(target_os = "linux")]
@@ -27167,7 +26697,7 @@ mod geometry_budget_and_surface_tests {
                     let callback_validation = pollster::block_on(outer_validation.pop());
                     let leaked_oom = pollster::block_on(outer_oom.pop());
                     match callback_validation {
-                        Some(err) if !super::is_surface_configure_error(&err) => {}
+                        Some(err) if !super::surface::is_surface_configure_error(&err) => {}
                         Some(err) => {
                             return Err(format!(
                                 "surface configure error leaked into outer validation scope: {err}"

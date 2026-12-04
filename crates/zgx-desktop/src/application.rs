@@ -6699,6 +6699,18 @@ impl Host {
             .map_or(1., crate::popup_window::global_scale);
         zoomed(base, self.context.ui.zoom())
     }
+    /// Per-axis global units per logical point, matching `self.pointer_scale`
+    /// when a stretched swapchain is fitted below the GPU texture limit.
+    fn global_pointer_scale(&self) -> (f64, f64) {
+        global_pointer_scale_for(self.global_scale(), self.scale_factor, self.pointer_scale)
+    }
+    fn global_to_logical(&self, at: (f64, f64), origin: (f64, f64)) -> (f32, f32) {
+        let scale = self.global_pointer_scale();
+        (
+            ((at.0 - origin.0) / scale.0) as f32,
+            ((at.1 - origin.1) / scale.1) as f32,
+        )
+    }
     /// The scale its content draws at: the display's at 100%, exactly (no
     /// multiply), else the display's times the zoom.
     fn pointer_to_logical(&self, position: winit::dpi::PhysicalPosition<f64>) -> (f32, f32) {
@@ -6833,8 +6845,7 @@ impl Host {
             NativeDrag::DroppedIn { x, y, .. } | NativeDrag::Left { x, y } => (x, y, Some(false)),
         };
         let origin = crate::popup_window::content_origin(&window).unwrap_or((0., 0.));
-        let (x, y) = crate::popup_window::points_at((x, y), origin, self.global_scale());
-        let at = (x as f32, y as f32);
+        let at = self.global_to_logical((x, y), origin);
         let device_id = winit::event::DeviceId::dummy();
         let position = self.logical_to_pointer(at.0, at.1);
         let Some(taken) = ended else {
@@ -8146,9 +8157,14 @@ impl WindowManager {
             (left..left + width).contains(&x) && (top..top + height).contains(&y)
         };
         let at = |token: u64, rect: [f64; 4]| {
-            let scale = self.hosts.get(&token).map_or(1., Host::global_scale);
-            let (x, y) = crate::popup_window::points_at((x, y), (rect[0], rect[1]), scale);
-            (token, x as f32, y as f32)
+            let (lx, ly) = self.hosts.get(&token).map_or_else(
+                || {
+                    let (px, py) = crate::popup_window::points_at((x, y), (rect[0], rect[1]), 1.);
+                    (px as f32, py as f32)
+                },
+                |host| host.global_to_logical((x, y), (rect[0], rect[1])),
+            );
+            (token, lx, ly)
         };
         if let Some((token, rect, when)) = self.drag_over.get()
             && inside(rect)
@@ -9867,6 +9883,21 @@ struct WindowTargetPlan {
     gpu_size: PhysicalSize<u32>,
     gpu_scale: f64,
     pointer_scale: (f64, f64),
+}
+
+fn global_pointer_scale_for(
+    global_scale: f64,
+    content_scale: f64,
+    pointer_scale: (f64, f64),
+) -> (f64, f64) {
+    if content_scale.is_finite() && content_scale > 0. {
+        (
+            global_scale * (pointer_scale.0 / content_scale),
+            global_scale * (pointer_scale.1 / content_scale),
+        )
+    } else {
+        (global_scale, global_scale)
+    }
 }
 
 /// Record a nonzero native physical window size and report whether it differs
@@ -11738,6 +11769,30 @@ mod tests {
             non_divisible.viewport_scale,
         ));
         assert_eq!(nd_viewport.get(), (65536., 16388.));
+        // Cross-window / native drag coordinate mapping on an oversized
+        // stretched target must match native `pointer_to_logical` on both axes
+        // (both when global units are logical points as on macOS and when
+        // global units are physical pixels as on Windows/X11).
+        let origin = (120., 80.);
+        for (display_scale, global_base) in [(2.0_f64, 1.0_f64), (2.0_f64, 2.0_f64)] {
+            let zoom = 0.125; // content_scale = 2.0 * 0.125 = 0.25
+            let content_scale = display_scale * zoom;
+            let global_scale = global_base * zoom;
+            let gps =
+                global_pointer_scale_for(global_scale, content_scale, non_divisible.pointer_scale);
+            let phys = (16000.0_f64, 4050.0_f64);
+            let global = (
+                origin.0 + phys.0 * (global_scale / content_scale),
+                origin.1 + phys.1 * (global_scale / content_scale),
+            );
+            let drag_logical = ((global.0 - origin.0) / gps.0, (global.1 - origin.1) / gps.1);
+            let native_logical = (
+                phys.0 / non_divisible.pointer_scale.0,
+                phys.1 / non_divisible.pointer_scale.1,
+            );
+            assert!((drag_logical.0 - native_logical.0).abs() < 1e-6);
+            assert!((drag_logical.1 - native_logical.1).abs() < 1e-6);
+        }
         // Even when the fitted GPU render scale hits the 1e-4 safety floor,
         // the desktop logical viewport stays at the exact native size / scale.
         let floored = check_stretched(100_000_000, 4096, 0.25, 4096);
