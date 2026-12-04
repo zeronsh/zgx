@@ -1220,3 +1220,231 @@ fn deleting_dragged_duplicate_retires_ambiguous_source_instead_of_reusing_it() {
     );
     view.unmount();
 }
+
+/// Deleting the dragged first row when an offscreen duplicate fills the
+/// vacated visible slot keeps the visible key slots `[K@0, K@1]` unchanged;
+/// reconciliation must still retire the contracted ambiguous drag source
+/// instead of taking the unchanged-slot shortcut and leaving it attached to
+/// the shifted survivor.
+#[test]
+fn deleting_dragged_duplicate_with_offscreen_refill_retires_ambiguous_source() {
+    let mut ui = Ui::new(240., 160.);
+    let offset = ui.signal(0.);
+    let count = ui.signal(3usize);
+    let count_read = count.clone();
+    let mounted = Rc::new(RefCell::new(Vec::new()));
+    let mounted_in = mounted.clone();
+    let drops = Rc::new(Cell::new(0usize));
+    let drops_in = drops.clone();
+    let ends = Rc::new(RefCell::new(Vec::new()));
+    let ends_in = ends.clone();
+
+    // Viewport is 40px tall with 20px rows and zero overscan (visible range
+    // 0..2), so row 2 sits just below the viewport.
+    let view = ui.mount(
+        virtual_list(
+            offset,
+            20.,
+            0,
+            move || count_read.get(),
+            |_| 1000usize,
+            move |index, _, cx| {
+                let seq = mounted_in.borrow().len();
+                mounted_in.borrow_mut().push(index);
+                if seq == 0 {
+                    cx.retain(DropCount(drops_in.clone()));
+                }
+                let log = ends_in.clone();
+                button()
+                    .id(format!("dup-{seq}"))
+                    .size(200., 20.)
+                    .on_drag(move || seq as u32)
+                    .on_drag_end(move |payload: &u32, _| {
+                        log.borrow_mut().push((seq, *payload));
+                    })
+                    .child(text(format!("dup-{seq}")))
+            },
+        )
+        .size(200., 40.),
+    );
+    ui.prepare_frame();
+    let row0 = view.find("dup-0").expect("row 0 mounted");
+    let row1 = view.find("dup-1").expect("row 1 mounted");
+    assert_eq!(mounted.borrow().len(), 2, "row 2 starts offscreen");
+
+    // Start dragging item 0 (y = 0..20).
+    ui.dispatch(InputEvent::PointerDown {
+        x: 20.,
+        y: 10.,
+        button: PointerButton::Primary,
+    });
+    ui.dispatch(InputEvent::PointerMove { x: 40., y: 10. });
+    ui.prepare_frame();
+    assert!(ui.input.is_dragging());
+
+    // Delete item 0: length contracts 3 -> 2 while visible range stays 0..2
+    // with keys `[1000@0, 1000@1]`.
+    count.set(2);
+    ui.prepare_frame();
+    assert!(
+        view.find("dup-0").is_none(),
+        "contracted ambiguous drag source must retire even when visible key slots stay [K@0, K@1]"
+    );
+    assert!(!ui.scene.borrow().contains(row0));
+    assert_eq!(drops.get(), 1);
+    assert_eq!(
+        mounted.borrow()[0].with_untracked(|i| *i),
+        0,
+        "retired drag source index must not be rewritten"
+    );
+    let fresh_zero = view
+        .find("dup-2")
+        .expect("vacated visible slot 0 must mount fresh instead of reusing dragged row 0");
+    assert_ne!(fresh_zero, row0);
+    assert_eq!(mounted.borrow()[2].with_untracked(|i| *i), 0);
+    assert_eq!(
+        view.find("dup-1"),
+        Some(row1),
+        "non-dragged row at slot 1 reconciles independently"
+    );
+
+    ui.dispatch(InputEvent::PointerUp {
+        x: 40.,
+        y: 10.,
+        button: PointerButton::Primary,
+    });
+    ui.prepare_frame();
+    assert!(!ui.input.is_dragging());
+    assert_eq!(
+        *ends.borrow(),
+        vec![(0, 0)],
+        "End must deliver only to the retired source, never to the freshly mounted survivor"
+    );
+    view.unmount();
+}
+
+/// When two live drag sessions share a duplicate key (for example an outer
+/// starting drag suspended inside its payload callback and an inner active
+/// drag on another row of the same key), contracting the list must reconcile
+/// the key using every live source so the outer starting source is also
+/// retired and cannot later resume from a surviving duplicate's node.
+#[test]
+fn nested_same_key_drag_contraction_retires_outer_starting_source() {
+    let mut ui = Ui::new(240., 160.);
+    let offset = ui.signal(0.);
+    // [A(1000), C(1000), sep(2000), B(1000), D(1000)]
+    let keys = ui.signal(vec![1000usize, 1000, 2000, 1000, 1000]);
+    let count_keys = keys.clone();
+    let read_keys = keys.clone();
+    let mutate_keys = keys.clone();
+    let mounted = Rc::new(RefCell::new(Vec::new()));
+    let mounted_in = mounted.clone();
+    let nested_input = ui.input.clone();
+    let nested_scene = ui.scene.clone();
+    let a_target = Rc::new(Cell::new(None));
+    let a_target_in = a_target.clone();
+    let nested_ran = Rc::new(Cell::new(false));
+    let nested_ran_in = nested_ran.clone();
+
+    let view = ui.mount(
+        virtual_list(
+            offset,
+            20.,
+            0,
+            move || count_keys.with(Vec::len),
+            move |i| read_keys.with(|ks| ks[i]),
+            move |index, key, _| {
+                if key == 1000 {
+                    let seq = mounted_in.borrow().len();
+                    mounted_in.borrow_mut().push(index);
+                    if seq == 0 {
+                        let input = nested_input.clone();
+                        let scene = nested_scene.clone();
+                        let a_node_cell = a_target_in.clone();
+                        let keys_sig = mutate_keys.clone();
+                        let ran = nested_ran_in.clone();
+                        button()
+                            .id(format!("dup-{seq}"))
+                            .size(200., 20.)
+                            .on_drag(move || {
+                                ran.set(true);
+                                let a_node = a_node_cell.get().expect("A mounted");
+                                // Release A's pointer capture so the nested pointer gesture hits B
+                                // through normal `dispatch` + `on_drag` while A stays in
+                                // `drag_starting`.
+                                input.dispatch(&scene, InputEvent::PointerCancel);
+                                // Start nested drag on B (row 3, y = 60..80) while A is starting.
+                                input.dispatch(
+                                    &scene,
+                                    InputEvent::PointerDown {
+                                        x: 20.,
+                                        y: 70.,
+                                        button: PointerButton::Primary,
+                                    },
+                                );
+                                input.dispatch(&scene, InputEvent::PointerMove { x: 40., y: 70. });
+                                assert!(input.is_dragging(), "nested drag on B must become active");
+                                // Remove A and D: [C(1000), sep(2000), B(1000)] (indices 0 and 2).
+                                // This runs the list effect while both B (active) and A (starting)
+                                // are live on key 1000.
+                                keys_sig.set(vec![1000, 2000, 1000]);
+                                assert!(
+                                    !scene.borrow().contains(a_node),
+                                    "outer starting source A must retire alongside active B"
+                                );
+                                // End B before returning A's drag payload.
+                                input.dispatch(
+                                    &scene,
+                                    InputEvent::PointerUp {
+                                        x: 40.,
+                                        y: 70.,
+                                        button: PointerButton::Primary,
+                                    },
+                                );
+                                assert!(!input.is_dragging());
+                                99u32
+                            })
+                            .child(text(format!("dup-{seq}")))
+                    } else {
+                        button()
+                            .id(format!("dup-{seq}"))
+                            .size(200., 20.)
+                            .on_drag(move || seq as u32)
+                            .child(text(format!("dup-{seq}")))
+                    }
+                } else {
+                    div().id("sep").size(200., 20.)
+                }
+            },
+        )
+        .size(200., 120.),
+    );
+    ui.prepare_frame();
+    let node_a = view.find("dup-0").expect("A mounted at index 0");
+    assert!(view.find("dup-2").is_some(), "B mounted at index 3");
+    a_target.set(Some(node_a));
+
+    // Begin dragging A (y = 0..20): its payload callback starts nested drag B,
+    // contracts [A, C, sep, B, D] -> [C, sep, B], ends B, and returns payload.
+    ui.dispatch(InputEvent::PointerDown {
+        x: 20.,
+        y: 10.,
+        button: PointerButton::Primary,
+    });
+    ui.dispatch(InputEvent::PointerMove { x: 40., y: 10. });
+    ui.prepare_frame();
+
+    assert!(nested_ran.get(), "A's on_drag callback must run");
+    assert!(
+        !ui.input.is_dragging(),
+        "A's pending drag must not start from C's surviving row after A was retired"
+    );
+    assert!(view.find("dup-0").is_none());
+    assert!(!ui.scene.borrow().contains(node_a));
+    let fresh_c = view
+        .find("dup-4")
+        .expect("C at index 0 must mount fresh instead of inheriting A's node");
+    assert_ne!(fresh_c, node_a);
+    assert_eq!(mounted.borrow()[4].with_untracked(|i| *i), 0);
+    view.unmount();
+}

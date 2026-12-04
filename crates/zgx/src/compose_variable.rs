@@ -1128,10 +1128,21 @@ fn variable_list<K: Eq + std::hash::Hash + Clone + 'static, W: WatchKind>(
                     .into_iter()
                     .map(|(index, top, row_height)| (key(index), index, top, row_height))
                     .collect();
+                let length_changed = length != last_length;
                 let mut kept_thin: Vec<u64> = Vec::new();
                 if thin && !dragged.is_empty() {
                     let dragged_slice = dragged.as_slice();
                     let mut compute_allow_moved = |dragged: &crate::compose::DraggedRow<K>| {
+                        if !drag_memory.is_ambiguous(dragged.session)
+                            && keys
+                                .iter()
+                                .filter(|(k, ..)| k == &dragged.key)
+                                .take(2)
+                                .count()
+                                > 1
+                        {
+                            drag_memory.mark_ambiguous(dragged.session);
+                        }
                         // Only check whether the dragged row moved when `keys`
                         // contains another folded candidate with the same key;
                         // if multiple occurrences were seen during this drag or
@@ -1145,40 +1156,31 @@ fn variable_list<K: Eq + std::hash::Hash + Clone + 'static, W: WatchKind>(
                                     && *index != dragged.index
                             });
                         has_other_thin_match && !drag_memory.is_ambiguous(dragged.session) && {
-                            let multiple_in_keys = keys
+                            let still_at_index = match keys
                                 .iter()
-                                .filter(|(k, ..)| k == &dragged.key)
-                                .take(2)
-                                .count()
-                                > 1;
-                            if multiple_in_keys {
+                                .find(|(_, index, ..)| *index == dragged.index)
+                            {
+                                Some((k, ..)) => k == &dragged.key,
+                                None => dragged.index < length && key(dragged.index) == dragged.key,
+                            };
+                            if still_at_index {
                                 drag_memory.mark_ambiguous(dragged.session);
-                                false
-                            } else {
-                                let still_at_index = match keys
-                                    .iter()
-                                    .find(|(_, index, ..)| *index == dragged.index)
-                                {
-                                    Some((k, ..)) => k == &dragged.key,
-                                    None => {
-                                        dragged.index < length && key(dragged.index) == dragged.key
-                                    }
-                                };
-                                if still_at_index {
-                                    drag_memory.mark_ambiguous(dragged.session);
-                                }
-                                !still_at_index
                             }
+                            !still_at_index
                         }
                     };
                     if dragged_slice.len() == 1 {
                         let d = &dragged_slice[0];
                         let allow_moved = compute_allow_moved(d);
+                        let allow_thin = !(length_changed && drag_memory.is_ambiguous(d.session));
                         let mut kept_single = false;
                         keys.retain(|(key, index, _, row_height)| {
                             if *row_height >= THINNEST_ROW {
                                 true
-                            } else if key == &d.key && (allow_moved || *index == d.index) {
+                            } else if allow_thin
+                                && key == &d.key
+                                && (allow_moved || *index == d.index)
+                            {
                                 kept_single = true;
                                 true
                             } else {
@@ -1197,7 +1199,10 @@ fn variable_list<K: Eq + std::hash::Hash + Clone + 'static, W: WatchKind>(
                             }
                             let mut keep = false;
                             for (i, d) in dragged_slice.iter().enumerate() {
-                                if key == &d.key && (allow_moved[i] || *index == d.index) {
+                                if !(length_changed && drag_memory.is_ambiguous(d.session))
+                                    && key == &d.key
+                                    && (allow_moved[i] || *index == d.index)
+                                {
                                     keep = true;
                                     if !kept_thin.contains(&d.session) {
                                         kept_thin.push(d.session);
@@ -1214,21 +1219,17 @@ fn variable_list<K: Eq + std::hash::Hash + Clone + 'static, W: WatchKind>(
                 let mut entries = crate::compose::DragReconcile::new(
                     &mut entries,
                     &mut drag_memory,
-                    length < last_length,
+                    length_changed,
                 );
-                let mut pending_dragged: Vec<&crate::compose::DraggedRow<K>> = Vec::new();
-                for (i, d) in dragged.as_slice().iter().enumerate() {
-                    if let Some(prev) = dragged.as_slice()[..i]
-                        .iter()
-                        .find(|prev| prev.key == d.key)
-                    {
-                        if entries.is_ambiguous(prev.session) {
-                            entries.mark_ambiguous(d.session);
-                        }
+                let mut pending_dragged: Vec<&[crate::compose::DraggedRow<K>]> = Vec::new();
+                let dragged_slice = dragged.as_slice();
+                for (i, d) in dragged_slice.iter().enumerate() {
+                    if dragged_slice[..i].iter().any(|prev| prev.key == d.key) {
                         continue;
                     }
+                    let group = &dragged_slice[i..];
                     let in_shown = entries.prepare(
-                        d,
+                        group,
                         &keys,
                         length,
                         |(key, index, ..)| (key, *index),
@@ -1236,7 +1237,7 @@ fn variable_list<K: Eq + std::hash::Hash + Clone + 'static, W: WatchKind>(
                         &mut key,
                     );
                     if !in_shown && kept.is_some() {
-                        pending_dragged.push(d);
+                        pending_dragged.push(group);
                     }
                 }
                 let mut reconciled_cleanup_keys: Vec<&K> = Vec::new();
@@ -1283,9 +1284,9 @@ fn variable_list<K: Eq + std::hash::Hash + Clone + 'static, W: WatchKind>(
                         measured,
                         &runtime,
                     );
-                    for d in pending_dragged {
+                    for group in pending_dragged {
                         entries.prepare(
-                            d,
+                            group,
                             &keys,
                             length,
                             |(key, index, ..)| (key, *index),
@@ -1522,8 +1523,9 @@ fn variable_list<K: Eq + std::hash::Hash + Clone + 'static, W: WatchKind>(
                     last_length = length;
                     folded_drags.clear();
                     if !kept_thin.is_empty() {
+                        let scene = ui.scene.borrow();
                         for d in dragged.as_slice() {
-                            if kept_thin.contains(&d.session) {
+                            if kept_thin.contains(&d.session) && scene.contains(d.node) {
                                 folded_drags.push((
                                     d.session,
                                     d.node,

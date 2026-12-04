@@ -1394,3 +1394,62 @@ fn moved_heavy_unique_dragged_row_charges_retained_subtree_and_evicts_spare() {
     });
     view.unmount();
 }
+
+/// A rejected duplicate key in the build ring must be skipped rather than
+/// halting build-ahead for eligible unique rows farther out in the ring, and
+/// spare work must stop once no buildable candidate remains.
+#[test]
+fn duplicate_key_in_build_ring_does_not_stall_farther_unique_spare_rows() {
+    let mut ui = hosted();
+    let offset = ui.signal(0.);
+    let rows = Rows::default();
+    let built = rows.clone();
+    // 50 rows of 20px in a 100px viewport. Jumping from the top to the end
+    // (offset 900) evicts rows 0..5, displays rows 45..50, and puts rows 40..45
+    // in the build ring above. Row 44 builds first (key 44); row 43 collides on
+    // key 44; unique rows 42, 41, 40 farther up must still build in spare time.
+    ui.mount(
+        virtual_list(
+            offset.clone(),
+            20.,
+            0,
+            || 50,
+            |i| if i == 43 { 44 } else { i },
+            move |index, _, cx| {
+                let i = index.with_untracked(|i| *i);
+                built.row(i, 20., cx)
+            },
+        )
+        .w(400.)
+        .h(100.),
+    );
+    ui.prepare_frame();
+    // Scroll to the end of the list so build-ahead searches upward from row 44.
+    scroll_to(&ui, &offset, 900.);
+    rows.take();
+    spare(&ui);
+    let ahead = rows.take();
+    assert!(
+        ahead.contains(&44),
+        "nearest offscreen row built: {ahead:?}"
+    );
+    assert!(
+        !ahead.contains(&43),
+        "duplicate row colliding with kept row 44 must be skipped: {ahead:?}"
+    );
+    assert!(
+        ahead.contains(&42) && ahead.contains(&41) && ahead.contains(&40),
+        "unique rows farther up in the build ring must still build in spare time: {ahead:?}"
+    );
+    assert!(
+        !ui.spare_work_wanted(),
+        "list must stop requesting spare turns once no buildable candidate remains"
+    );
+    // Scrolling up to reveal row 42 must not rebuild it during the frame.
+    scroll_to(&ui, &offset, 840.);
+    let built_on_scroll = rows.take();
+    assert!(
+        !built_on_scroll.contains(&42),
+        "row 42 was already built in spare time: {built_on_scroll:?}"
+    );
+}

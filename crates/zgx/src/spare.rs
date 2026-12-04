@@ -123,6 +123,32 @@ impl ListAhead {
     }
 }
 impl Rings {
+    /// Walk candidate indices to build next of those not in `built` (sorted):
+    /// the nearest the way the view last went, then the nearest the other way.
+    /// At most `KEPT_ROWS` a side are looked at, over rows `can` says can't be,
+    /// stopping at the first index for which `visit` returns `true`.
+    fn find_candidate(
+        &self,
+        shown: &Range<usize>,
+        down: bool,
+        built: &[usize],
+        can: impl Fn(usize) -> bool,
+        mut visit: impl FnMut(usize) -> bool,
+    ) -> Option<usize> {
+        let mut check = |row: &usize| built.binary_search(row).is_err() && can(*row) && visit(*row);
+        let below = |check: &mut _| (shown.end..self.build.end).take(KEPT_ROWS).find(check);
+        let above = |check: &mut _| {
+            (self.build.start..shown.start)
+                .rev()
+                .take(KEPT_ROWS)
+                .find(check)
+        };
+        if down {
+            below(&mut check).or_else(|| above(&mut check))
+        } else {
+            above(&mut check).or_else(|| below(&mut check))
+        }
+    }
     /// The row to build next of those not in `built` (sorted): the nearest
     /// the way the view last went, then the nearest the other way. At most
     /// `KEPT_ROWS` a side are looked at, over rows `can` says can't be.
@@ -133,19 +159,7 @@ impl Rings {
         built: &[usize],
         can: impl Fn(usize) -> bool,
     ) -> Option<usize> {
-        let free = |row: &usize| built.binary_search(row).is_err() && can(*row);
-        let below = || (shown.end..self.build.end).take(KEPT_ROWS).find(free);
-        let above = || {
-            (self.build.start..shown.start)
-                .rev()
-                .take(KEPT_ROWS)
-                .find(free)
-        };
-        if down {
-            below().or_else(above)
-        } else {
-            above().or_else(below)
-        }
+        self.find_candidate(shown, down, built, can, |_| true)
     }
 }
 
@@ -492,36 +506,43 @@ impl<K: Eq + Hash + Clone> Kept<K> {
         // Spare time's row, if this is its turn.
         let mut built: Vec<usize> = shown.iter().chain(&kept).map(|(_, index)| *index).collect();
         built.sort_unstable();
-        let mut next = rings.next(&range, !self.up, &built, can);
         let turn = self.ahead.take_may_build();
         // Spare time's turn: the rows out of view ask for their pictures
         // (laid out, all: a row built this turn is only after).
-        if turn {
+        let more = if turn {
             self.unasked = self.decode_pictures(ui, &kept, &range, &|row| mounted(row).unique());
-        }
-        if turn && let Some(index) = next {
-            let row = key(index);
-            // Rows moved where nothing said so: the next pass that moves
-            // looks again.
-            if in_view.contains(&row)
-                || kept.iter().any(|(other, _)| *other == row)
-                || !matches!(mounted(&row), Mounted::None)
-            {
-                next = None;
-            } else {
-                kept.push((row, index));
-                let at = built.partition_point(|row| *row < index);
-                built.insert(at, index);
-                next = rings.next(&range, !self.up, &built, can);
-                // It asks for its pictures next turn, laid out.
-                self.unasked = true;
-            }
-        }
+            let mut picked = false;
+            // Skip duplicate or already-mounted candidates within this bounded
+            // search so one duplicate key cannot stall build-ahead for eligible
+            // unique rows farther out in the ring.
+            rings
+                .find_candidate(&range, !self.up, &built, can, |index| {
+                    if picked {
+                        return true;
+                    }
+                    let row = key(index);
+                    if in_view.contains(&row)
+                        || !matches!(mounted(&row), Mounted::None)
+                        || kept.iter().any(|(other, _)| *other == row)
+                    {
+                        false
+                    } else {
+                        kept.push((row, index));
+                        // It asks for its pictures next turn, laid out.
+                        self.unasked = true;
+                        picked = true;
+                        false
+                    }
+                })
+                .is_some()
+        } else {
+            rings.next(&range, !self.up, &built, can).is_some()
+        };
         // At rest it asks for none, as a list with no spare time: what it let
         // go of is no longer its to ask for, though room comes back for the
         // process's decodes ahead while it rests.
         let pictures = self.unasked && !self.ahead.resting.get() && crate::image::ahead_room();
-        ui.list_wants(&self.ahead, next.is_some() || pictures);
+        ui.list_wants(&self.ahead, more || pictures);
         drop(in_view);
         kept.extend(shown);
         kept.sort_unstable_by_key(|(_, index)| *index);
