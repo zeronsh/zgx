@@ -4805,11 +4805,16 @@ impl<'a, K: Eq + std::hash::Hash + Clone, V> DragReconcile<'a, K, V> {
         if single_mounted && targets.len() == 1 && targets[0] == dragged.index {
             return;
         }
+        let dragged_in_targets = targets.contains(&dragged.index);
+        // Query `key_at` before mutating `self.entries` so an unwinding
+        // application key callback leaves all mounted entries tracked.
+        let dragged_still_at_index = dragged_in_targets
+            || (single_mounted
+                && targets.len() == 1
+                && dragged.index < length
+                && key_at(dragged.index) == dragged.key);
         let saved = self.entries.take_key(&dragged.key);
         let saved_count = saved.len();
-        let dragged_in_targets = targets.contains(&dragged.index);
-        let dragged_still_at_index =
-            dragged_in_targets || (dragged.index < length && key_at(dragged.index) == dragged.key);
         let mut assigned: Vec<Option<(u32, V)>> = std::iter::repeat_with(|| None)
             .take(targets.len())
             .collect();

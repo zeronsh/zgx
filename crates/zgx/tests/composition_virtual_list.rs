@@ -465,3 +465,78 @@ fn replacing_first_of_two_visible_duplicates_retires_drag_and_preserves_survivor
     view.unmount();
     assert_eq!(drops[1].get(), 1);
 }
+
+#[test]
+fn panicking_key_callback_during_drag_preserves_mounted_row_tracking() {
+    let mut ui = Ui::new(240., 160.);
+    let offset = ui.signal(180.);
+    let panic_on_row10 = Rc::new(Cell::new(false));
+    let should_panic = panic_on_row10.clone();
+    let row10_drops = Rc::new(Cell::new(0usize));
+    let drops_in = row10_drops.clone();
+    let view = ui.mount(
+        virtual_list(
+            offset.clone(),
+            20.,
+            0,
+            || 20,
+            move |i| {
+                if i == 10 && should_panic.get() {
+                    panic!("simulated key callback failure");
+                }
+                if i == 5 || i == 10 { 1000 } else { i }
+            },
+            move |index, key, cx| {
+                if key == 1000 {
+                    if index.with_untracked(|i| *i) == 10 {
+                        cx.retain(DropCount(drops_in.clone()));
+                    }
+                    button()
+                        .id(format!("dup-at-{}", index.with_untracked(|i| *i)))
+                        .size(200., 20.)
+                        .on_drag(|| 1u32)
+                        .child(text("dup"))
+                } else {
+                    div().size(200., 20.)
+                }
+            },
+        )
+        .size(200., 100.),
+    );
+    ui.prepare_frame();
+    let row10_node = view.find("dup-at-10").expect("row 10 mounted");
+    ui.dispatch(InputEvent::PointerDown {
+        x: 20.,
+        y: 30.,
+        button: PointerButton::Primary,
+    });
+    ui.dispatch(InputEvent::PointerMove { x: 40., y: 30. });
+    ui.prepare_frame();
+    assert!(ui.input.is_dragging());
+    // Scroll row 10 out of range while duplicate row 5 enters, and have
+    // `key(10)` panic during drag reconciliation.
+    panic_on_row10.set(true);
+    let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        offset.set(40.);
+    }));
+    assert!(failed.is_err(), "expected key callback panic");
+    panic_on_row10.set(false);
+    // Original row 10 must remain mounted and tracked (not leaked untracked).
+    assert!(ui.scene.borrow().contains(row10_node));
+    assert_eq!(row10_drops.get(), 0);
+    // A subsequent healthy pass that moves away from row 10 must cleanly
+    // dispose the original row 10 node and its retained state.
+    offset.set(0.);
+    ui.prepare_frame();
+    assert!(
+        !ui.scene.borrow().contains(row10_node),
+        "original dragged row must remain tracked and be disposed on later pass"
+    );
+    assert_eq!(row10_drops.get(), 1);
+    ui.dispatch(InputEvent::PointerUp {
+        x: 40.,
+        y: 30.,
+        button: PointerButton::Primary,
+    });
+    view.unmount();
+}
