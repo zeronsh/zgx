@@ -4653,8 +4653,8 @@ impl<K: Eq + std::hash::Hash, V> RowEntries<K, V> {
             removed
         }
     }
-    /// Remove and return all mounted `(occ, value)` entries for `key` sorted
-    /// by occurrence index, clearing `overflow` if it becomes empty.
+    /// Remove and return all mounted `(occ, value)` entries for `key` in
+    /// ascending occurrence order, clearing `overflow` if it becomes empty.
     #[cold]
     #[inline(never)]
     pub(crate) fn take_key(&mut self, key: &K) -> Vec<(u32, V)>
@@ -4666,16 +4666,10 @@ impl<K: Eq + std::hash::Hash, V> RowEntries<K, V> {
             taken.push((0, value));
         }
         if let Some(extra) = self.overflow.as_mut() {
-            let mut occs: Vec<u32> = extra
-                .keys()
-                .filter(|(k, _)| k == key)
-                .map(|(_, occ)| *occ)
-                .collect();
-            occs.sort_unstable();
-            for occ in occs {
-                if let Some(value) = extra.remove(&(key.clone(), occ)) {
-                    taken.push((occ, value));
-                }
+            let mut occ = 1u32;
+            while let Some(value) = extra.remove(&(key.clone(), occ)) {
+                taken.push((occ, value));
+                occ += 1;
             }
             if extra.is_empty() {
                 self.overflow = None;
@@ -4791,47 +4785,61 @@ impl<'a, K: Eq + std::hash::Hash + Clone, V> DragReconcile<'a, K, V> {
         entry_index_of: impl Fn(&V) -> usize,
         key_at: &mut dyn FnMut(usize) -> K,
     ) {
-        let mut targets = Vec::new();
+        let mut target_count = 0u32;
+        let mut unchanged = true;
         for row in keys {
             let (key, index) = row_of(row);
             if key == &dragged.key {
-                targets.push(index);
+                if unchanged
+                    && !self
+                        .entries
+                        .get(&dragged.key, target_count)
+                        .is_some_and(|entry| entry_index_of(entry) == index)
+                {
+                    unchanged = false;
+                }
+                target_count += 1;
             }
         }
-        if targets.is_empty() {
+        if target_count == 0 || (unchanged && !self.entries.contains(&dragged.key, target_count)) {
             return;
+        }
+        let mut target_slots: HashMap<usize, usize, rustc_hash::FxBuildHasher> =
+            HashMap::with_capacity_and_hasher(target_count as usize, Default::default());
+        let mut slot = 0usize;
+        for row in keys {
+            let (key, index) = row_of(row);
+            if key == &dragged.key {
+                target_slots.entry(index).or_insert(slot);
+                slot += 1;
+            }
         }
         let single_mounted = dragged.occ == 0 && !self.entries.contains(&dragged.key, 1);
-        if single_mounted && targets.len() == 1 && targets[0] == dragged.index {
-            return;
-        }
-        let dragged_in_targets = targets.contains(&dragged.index);
+        let dragged_in_targets = target_slots.contains_key(&dragged.index);
         // Query `key_at` before mutating `self.entries` so an unwinding
         // application key callback leaves all mounted entries tracked.
         let dragged_still_at_index = dragged_in_targets
             || (single_mounted
-                && targets.len() == 1
+                && target_count == 1
                 && dragged.index < length
                 && key_at(dragged.index) == dragged.key);
         let saved = self.entries.take_key(&dragged.key);
         let saved_count = saved.len();
         let mut assigned: Vec<Option<(u32, V)>> = std::iter::repeat_with(|| None)
-            .take(targets.len())
+            .take(target_count as usize)
             .collect();
         let mut leftover = Vec::new();
         for (old_occ, entry) in saved {
             let old_index = entry_index_of(&entry);
-            if let Some(new_occ) = targets
-                .iter()
-                .enumerate()
-                .position(|(slot, idx)| assigned[slot].is_none() && *idx == old_index)
+            if let Some(&new_occ) = target_slots.get(&old_index)
+                && assigned[new_occ].is_none()
             {
                 assigned[new_occ] = Some((old_occ, entry));
             } else {
                 leftover.push((old_occ, entry));
             }
         }
-        let allow_unique_move = !dragged_still_at_index && saved_count == 1 && targets.len() == 1;
+        let allow_unique_move = !dragged_still_at_index && saved_count == 1 && target_count == 1;
         let mut retired = Vec::new();
         for (old_occ, entry) in leftover {
             if old_occ == dragged.occ && allow_unique_move && assigned[0].is_none() {
