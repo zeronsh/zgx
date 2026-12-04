@@ -1303,7 +1303,7 @@ fn variable_list<K: Eq + std::hash::Hash + Clone + 'static, W: WatchKind>(
                 // Rows kept are stamped with this run; repeated keys are
                 // disambiguated by occurrence index so every row keeps a
                 // distinct entry without panicking.
-                let (_, occ) = crate::compose::stamp_rows(
+                let (fresh, mut occ) = crate::compose::stamp_rows(
                     &mut entries,
                     &keys,
                     |(key, ..)| key,
@@ -1372,41 +1372,46 @@ fn variable_list<K: Eq + std::hash::Hash + Clone + 'static, W: WatchKind>(
                 runtime.untracked(|| {
                     let mut transaction = MountTransaction::new(&ui, content);
                     // Construct first: a failed row constructor leaves old rows intact.
-                    let mut added = Vec::new();
-                    for (i, (key, index, _, row_height)) in keys.iter().enumerate() {
-                        let at = occ.get(i).copied().unwrap_or(0);
-                        if entries.contains(key, at) {
-                            continue;
+                    let mut added_measurements = false;
+                    if fresh != 0 {
+                        let mut added = Vec::with_capacity(fresh);
+                        for (i, (key, index, _, row_height)) in keys.iter().enumerate() {
+                            let at = occ.get(i).copied().unwrap_or(0);
+                            if entries.contains(key, at) {
+                                continue;
+                            }
+                            let index_signal = ui.signal(*index);
+                            let mut cx = Context::new(runtime.clone(), environment.clone());
+                            let view = build(index_signal.clone(), key.clone(), &mut cx);
+                            let row = ui.container(
+                                content,
+                                Layout::Overlay,
+                                row_style(width, *row_height, measured),
+                            );
+                            crate::selection::mount_row(&mut ui, row, &index_signal);
+                            let node = mount(&mut ui, row, view, environment.clone());
+                            cx.finish(&mut ui, node);
+                            if let Some(navigation) = &navigation {
+                                navigation.mount_row(&mut ui, row, *row_height);
+                            }
+                            let measurement =
+                                measured.then(|| ui.observe_content_size_deferred(row));
+                            added.push((
+                                i,
+                                key.clone(),
+                                at,
+                                Entry {
+                                    node: row,
+                                    index: index_signal,
+                                    measurement,
+                                    run,
+                                    at: None,
+                                },
+                            ));
                         }
-                        let index_signal = ui.signal(*index);
-                        let mut cx = Context::new(runtime.clone(), environment.clone());
-                        let view = build(index_signal.clone(), key.clone(), &mut cx);
-                        let row = ui.container(
-                            content,
-                            Layout::Overlay,
-                            row_style(width, *row_height, measured),
-                        );
-                        crate::selection::mount_row(&mut ui, row, &index_signal);
-                        let node = mount(&mut ui, row, view, environment.clone());
-                        cx.finish(&mut ui, node);
-                        if let Some(navigation) = &navigation {
-                            navigation.mount_row(&mut ui, row, *row_height);
-                        }
-                        let measurement = measured.then(|| ui.observe_content_size_deferred(row));
-                        added.push((
-                            key.clone(),
-                            at,
-                            Entry {
-                                node: row,
-                                index: index_signal,
-                                measurement,
-                                run,
-                                at: None,
-                            },
-                        ));
+                        added_measurements = measured && !added.is_empty();
+                        entries.insert_added(added, keys.len(), &mut occ);
                     }
-                    let added_measurements = measured && !added.is_empty();
-                    entries.extend(added);
                     let retired = entries.commit();
                     let mut removed_focus = false;
                     for entry in retired {

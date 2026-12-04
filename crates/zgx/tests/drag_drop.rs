@@ -1068,3 +1068,93 @@ fn nested_drag_with_removed_sources_delivers_end_only_to_matching_session() {
     );
     view.unmount();
 }
+
+/// If a drag's End handler removes its source, starts another drag, and then
+/// panics (caught by the host), the ending guard defers its detached listeners
+/// without dropping them during unwind, and the next safe UI turn releases
+/// those listeners and their captures even if no later drag ever starts.
+#[test]
+fn panicking_drag_end_defers_and_releases_detached_listeners_on_next_frame() {
+    let mut ui = Ui::new(400., 240.);
+    let show_a = ui.signal(true);
+    let show_a_read = show_a.clone();
+    let show_a_end = show_a.clone();
+    let capture = Rc::new(());
+    let capture_weak = Rc::downgrade(&capture);
+    let capture_in = Rc::new(RefCell::new(Some(capture)));
+    let nested_input = ui.input.clone();
+    let nested_scene = ui.scene.clone();
+    let view = ui.mount(
+        column().size(400., 240.).child(
+            row()
+                .size(400., 60.)
+                .child(switch(
+                    move || show_a_read.get(),
+                    move |here, _| {
+                        if !here {
+                            return div();
+                        }
+                        let held = capture_in.borrow_mut().take();
+                        let hide = show_a_end.clone();
+                        let input = nested_input.clone();
+                        let scene = nested_scene.clone();
+                        div()
+                            .id("src-a")
+                            .size(100., 40.)
+                            .on_drag(|| Card(1))
+                            .on_drag_end(move |_: &Card, _| {
+                                let _keep = &held;
+                                // Detach source A's listeners into A's orphan slot,
+                                // start drag B (which preserves A's live ending
+                                // orphans), then unwind out of A's End handler.
+                                hide.set(false);
+                                input.dispatch(
+                                    &scene,
+                                    InputEvent::PointerDown {
+                                        x: 120.,
+                                        y: 20.,
+                                        button: PointerButton::Primary,
+                                    },
+                                );
+                                input.dispatch(&scene, InputEvent::PointerMove { x: 140., y: 20. });
+                                panic!("simulated panic in A's on_drag_end");
+                            })
+                    },
+                ))
+                .child(div().id("src-b").size(100., 40.).on_drag(|| Card(2))),
+        ),
+    );
+    ui.prepare_frame();
+    assert!(capture_weak.upgrade().is_some());
+
+    // Start dragging A, then cancel via Escape so A's End callback panics.
+    down(&ui, 20., 20.);
+    moved(&ui, 40., 20.);
+    assert!(ui.input.is_dragging());
+    let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        ui.dispatch(InputEvent::KeyDown {
+            key: zgx::input::Key::Escape,
+            modifiers: Default::default(),
+            repeat: false,
+        });
+    }));
+    assert!(caught.is_err(), "A's on_drag_end panic must be caught");
+    assert!(
+        capture_weak.upgrade().is_some(),
+        "detached listener must not be dropped while unwinding"
+    );
+
+    // Finish drag B normally without ever starting a subsequent drag.
+    assert!(
+        ui.input.is_dragging(),
+        "nested drag B should still be active"
+    );
+    up(&ui, 140., 20.);
+    assert!(!ui.input.is_dragging());
+    ui.prepare_frame();
+    assert!(
+        capture_weak.upgrade().is_none(),
+        "deferred detached listener from unwound drag A must be released on the next safe UI turn"
+    );
+    view.unmount();
+}

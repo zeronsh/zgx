@@ -4689,17 +4689,63 @@ impl<K: Eq + std::hash::Hash, V> RowEntries<K, V> {
     }
     /// Insert a constructed batch of rows, reserving primary capacity up front
     /// while keeping `overflow` unallocated when all inserted keys are primary.
-    pub(crate) fn extend(&mut self, added: Vec<(K, u32, V)>) {
-        let primary = added.iter().filter(|(_, occ, _)| *occ == 0).count();
-        if primary != 0 {
-            self.main.reserve(primary);
+    #[inline]
+    pub(crate) fn has_overflow(&self) -> bool {
+        self.overflow.is_some()
+    }
+    /// Insert newly constructed rows staged in `added`. On the unique-key fast
+    /// path (`occ.is_empty()`), detects repeated fresh keys directly via
+    /// `self.main.entry(key)` without a second scan or temporary hash set,
+    /// lazily populating `occ` and `self.overflow` only if two fresh rows in
+    /// the same pass share a key.
+    pub(crate) fn insert_added(
+        &mut self,
+        added: Vec<(usize, K, u32, V)>,
+        keys_len: usize,
+        occ: &mut Vec<u32>,
+    ) where
+        K: Clone,
+    {
+        if added.is_empty() {
+            return;
         }
-        let overflow = added.len() - primary;
-        if overflow != 0 {
-            self.overflow.get_or_insert_default().reserve(overflow);
+        if !occ.is_empty() {
+            let primary = added.iter().filter(|(_, _, at, _)| *at == 0).count();
+            if primary != 0 {
+                self.main.reserve(primary);
+            }
+            let overflow = added.len() - primary;
+            if overflow != 0 {
+                self.overflow.get_or_insert_default().reserve(overflow);
+            }
+            for (_, key, at, value) in added {
+                self.insert(key, at, value);
+            }
+            return;
         }
-        for (key, occ, value) in added {
-            self.insert(key, occ, value);
+        self.main.reserve(added.len());
+        let mut next_dup: Option<HashMap<K, u32, rustc_hash::FxBuildHasher>> = None;
+        for (pos, key, _, value) in added {
+            match self.main.entry(key) {
+                std::collections::hash_map::Entry::Vacant(slot) => {
+                    slot.insert(value);
+                }
+                std::collections::hash_map::Entry::Occupied(slot) => {
+                    let key = slot.key().clone();
+                    if occ.is_empty() {
+                        occ.resize(keys_len, 0);
+                    }
+                    let extra = self.overflow.get_or_insert_default();
+                    let next = next_dup
+                        .get_or_insert_with(Default::default)
+                        .entry(key.clone())
+                        .or_insert(1);
+                    let at = *next;
+                    *next += 1;
+                    extra.insert((key, at), value);
+                    occ[pos] = at;
+                }
+            }
         }
     }
     pub(crate) fn retain(&mut self, mut keep: impl FnMut(&K, &mut V) -> bool) {
@@ -5200,7 +5246,8 @@ impl<K: Eq + std::hash::Hash + Clone, V> Drop for DragReconcile<'_, K, V> {
 }
 /// Stamp kept rows in `entries` with `*run`, returning how many rows in
 /// `keys` need to be built and a pass-local occurrence vector (empty with zero
-/// heap allocations on the unique-key happy path).
+/// heap allocations on the unique-key happy path; repeated unmounted keys are
+/// disambiguated lazily inside `RowEntries::insert_added`).
 pub(crate) fn stamp_rows<K, V, T>(
     entries: &mut RowEntries<K, V>,
     keys: &[T],
@@ -5211,6 +5258,9 @@ pub(crate) fn stamp_rows<K, V, T>(
 where
     K: Eq + std::hash::Hash + Clone,
 {
+    if entries.has_overflow() {
+        return stamp_duplicates(entries, keys, key_of, run, run_of);
+    }
     *run += 1;
     let current = *run;
     let mut fresh = 0;
@@ -5227,16 +5277,6 @@ where
                 }
             }
             None => fresh += 1,
-        }
-    }
-    if !duplicate && fresh > 1 {
-        let mut new: std::collections::HashSet<&K, rustc_hash::FxBuildHasher> = Default::default();
-        for row in keys {
-            let key = key_of(row);
-            if !entries.main.contains_key(key) && !new.insert(key) {
-                duplicate = true;
-                break;
-            }
         }
     }
     if !duplicate {
@@ -5669,7 +5709,7 @@ pub fn virtual_list<K: Eq + std::hash::Hash + Clone + 'static>(
                 // Rows kept are stamped with this run; repeated keys are
                 // disambiguated by occurrence index so every row keeps a
                 // distinct entry without panicking.
-                let (fresh, occ) = stamp_rows(
+                let (fresh, mut occ) = stamp_rows(
                     &mut entries,
                     &keys,
                     |(key, _)| key,
@@ -5705,7 +5745,7 @@ pub fn virtual_list<K: Eq + std::hash::Hash + Clone + 'static>(
                     let mut transaction = MountTransaction::new(&ui, content);
                     // Construct first: a failed row constructor leaves old rows intact.
                     if fresh != 0 {
-                        let mut added = Vec::new();
+                        let mut added = Vec::with_capacity(fresh);
                         for (i, (key, index)) in keys.iter().enumerate() {
                             let at = occ.get(i).copied().unwrap_or(0);
                             if entries.contains(key, at) {
@@ -5722,12 +5762,13 @@ pub fn virtual_list<K: Eq + std::hash::Hash + Clone + 'static>(
                                 navigation.mount_row(&mut ui, row, row_height);
                             }
                             added.push((
+                                i,
                                 key.clone(),
                                 at,
                                 (row, index_signal, Placed { run, at: None }),
                             ));
                         }
-                        entries.extend(added);
+                        entries.insert_added(added, keys.len(), &mut occ);
                     }
                     let retired = entries.commit();
                     let mut removed_focus = false;

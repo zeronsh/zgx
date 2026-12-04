@@ -1025,6 +1025,9 @@ struct State {
     /// Drag-end notifications deferred during a caught panic unwind; drained
     /// on the next safe UI turn (`prepare_frame` or input dispatch).
     deferred_drag_end_notify: Vec<crate::reactive::Signal<u64>>,
+    /// Detached drag-source listeners deferred during a caught panic unwind;
+    /// dropped outside the dispatcher borrow on the next safe UI turn.
+    deferred_drag_orphans: Vec<Callback>,
     /// A drag from another window over this one (`drag_over`).
     visit: Option<drag::Visit>,
     /// How the last drag ended, until its host takes it (`take_drag_ended`).

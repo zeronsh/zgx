@@ -447,14 +447,13 @@ impl InputDispatcher {
         state.drag_pending.for_each_rev(&mut f);
         state.drag_ending.for_each_rev(&mut f);
     }
-    /// Drain drag-end notifications deferred during a caught panic unwind.
+    /// Drain drag-end notifications and detached source listeners deferred
+    /// during a caught panic unwind.
     #[inline]
     pub(crate) fn flush_deferred_drag_end(&self) {
-        if self
-            .state
-            .try_borrow()
-            .is_ok_and(|s| !s.deferred_drag_end_notify.is_empty())
-        {
+        if self.state.try_borrow().is_ok_and(|s| {
+            !s.deferred_drag_end_notify.is_empty() || !s.deferred_drag_orphans.is_empty()
+        }) {
             self.flush_deferred_drag_end_slow();
         }
     }
@@ -901,6 +900,7 @@ impl InputDispatcher {
                     state.drag_ending.remove(self.id);
                     if crate::reactive::unwinding() {
                         defer_drag_end_notify(&mut state, self.id);
+                        defer_drag_orphans(&mut state, self.id);
                     }
                 }
             }
@@ -1238,9 +1238,29 @@ pub(super) fn defer_drag_end_notify(s: &mut State, session: u64) -> bool {
     moved
 }
 
-/// Drain deferred drag-end notifications outside the state borrow, popping one
-/// at a time so an unwinding effect leaves any remaining notifications queued
-/// for a later turn and resets queue capacity to zero once empty.
+/// Move detached listeners belonging to `session` into the deferred-drop queue
+/// during an unwind once `session` is no longer live so their captures are
+/// released on the next safe UI turn without dropping callbacks while
+/// panicking.
+fn defer_drag_orphans(s: &mut State, session: u64) {
+    if s.drag_orphans.is_empty() || drag_session_active(s, session) {
+        return;
+    }
+    let mut remaining = Vec::new();
+    for (id, callback) in std::mem::take(&mut s.drag_orphans) {
+        if id == session {
+            s.deferred_drag_orphans.push(callback);
+        } else {
+            remaining.push((id, callback));
+        }
+    }
+    s.drag_orphans = remaining;
+}
+
+/// Drain deferred drag-end notifications and detached listeners outside the
+/// state borrow, popping one item at a time so an unwinding effect or
+/// destructor leaves any remaining entries queued for a later turn and resets
+/// queue capacity to zero once empty.
 fn drain_deferred_drag_end(state: &Rc<RefCell<State>>) {
     loop {
         let next = {
@@ -1254,9 +1274,25 @@ fn drain_deferred_drag_end(state: &Rc<RefCell<State>>) {
             next
         };
         let Some(signal) = next else {
-            return;
+            break;
         };
         signal.update(|v| *v = v.wrapping_add(1));
+    }
+    loop {
+        let next = {
+            let Ok(mut s) = state.try_borrow_mut() else {
+                return;
+            };
+            let next = s.deferred_drag_orphans.pop();
+            if s.deferred_drag_orphans.is_empty() {
+                s.deferred_drag_orphans = Vec::new();
+            }
+            next
+        };
+        let Some(orphan) = next else {
+            return;
+        };
+        drop(orphan);
     }
 }
 
