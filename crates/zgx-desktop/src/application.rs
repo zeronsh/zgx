@@ -4660,14 +4660,15 @@ impl Host {
             .retain(|context| context.lost().is_none());
         match self.make_renderer(&window) {
             Ok(mut renderer) => {
+                let size = window.inner_size();
                 let plan = plan_window_target(
-                    window.inner_size(),
+                    size,
                     self.scale_factor,
                     Some(renderer.max_texture_dimension()),
                     renderer.stretches_swapchain(),
                 );
                 self.pointer_scale = plan.pointer_scale;
-                renderer.set_scale_factor(plan.gpu_scale as f32);
+                renderer.set_scale_factor(self.scale_factor as f32);
                 self.context
                     .ui
                     .scene
@@ -4680,7 +4681,7 @@ impl Host {
                     plan.viewport_size,
                     plan.viewport_scale,
                 ) {
-                    renderer.resize(plan.gpu_size.width, plan.gpu_size.height);
+                    renderer.resize(size.width, size.height);
                 }
                 #[cfg(target_os = "macos")]
                 renderer.set_zoom(self.context.ui.zoom());
@@ -4919,7 +4920,7 @@ impl Host {
         );
         self.pointer_scale = plan.pointer_scale;
         if let Some(renderer) = &mut renderer {
-            renderer.set_scale_factor(plan.gpu_scale as f32);
+            renderer.set_scale_factor(self.scale_factor as f32);
         }
         #[cfg(target_os = "macos")]
         if let Some(renderer) = &mut renderer {
@@ -4939,7 +4940,7 @@ impl Host {
         ) {
             match (&mut renderer, &mut self.raster) {
                 (Some(renderer), _) => {
-                    renderer.resize(plan.gpu_size.width, plan.gpu_size.height);
+                    renderer.resize(size.width, size.height);
                 }
                 (None, Some(raster)) => {
                     raster.resize(plan.viewport_size.width, plan.viewport_size.height);
@@ -5326,8 +5327,8 @@ impl Host {
                             .borrow_mut()
                             .set_pixel_scale(plan.gpu_scale as f32);
                         if let Some(renderer) = &mut self.renderer {
-                            renderer.set_scale_factor(plan.gpu_scale as f32);
-                            renderer.resize(plan.gpu_size.width, plan.gpu_size.height);
+                            renderer.set_scale_factor(self.scale_factor as f32);
+                            renderer.resize(size.width, size.height);
                         }
                         if let Some(raster) = &mut self.raster {
                             raster.resize(plan.viewport_size.width, plan.viewport_size.height);
@@ -5815,8 +5816,8 @@ impl Host {
                         .borrow_mut()
                         .set_pixel_scale(plan.gpu_scale as f32);
                     if self.renderer.as_mut().is_some_and(|renderer| {
-                        renderer.set_scale_factor(plan.gpu_scale as f32);
-                        renderer.resize(plan.gpu_size.width, plan.gpu_size.height)
+                        renderer.set_scale_factor(scale as f32);
+                        renderer.resize(size.width, size.height)
                     }) || self.raster.as_mut().is_some_and(|raster| {
                         raster.resize(plan.viewport_size.width, plan.viewport_size.height)
                     }) || self.context.viewport.with_untracked(|v| *v != viewport)
@@ -5858,20 +5859,8 @@ impl Host {
                 if let Some(tsf) = &self.tsf {
                     tsf.set_scale(scale_factor);
                 }
-                let scale_plan = plan_window_target(
-                    self.window
-                        .as_ref()
-                        .map_or(PhysicalSize::new(1, 1), |w| w.inner_size()),
-                    scale_factor,
-                    self.renderer
-                        .as_ref()
-                        .map(GpuRenderer::max_texture_dimension),
-                    self.renderer
-                        .as_ref()
-                        .is_some_and(GpuRenderer::stretches_swapchain),
-                );
                 if let Some(renderer) = &mut self.renderer {
-                    renderer.set_scale_factor(scale_plan.gpu_scale as f32);
+                    renderer.set_scale_factor(scale_factor as f32);
                 }
                 // The raster draws at 1x alone: at another scale, the GPU.
                 if self.raster.is_some()
@@ -6748,9 +6737,10 @@ impl Host {
         self.cursor.0 *= ratio;
         self.cursor.1 *= ratio;
         self.scale_factor = scale;
-        let zoom_plan = self.window.as_ref().map(|window| {
+        let window_size = self.window.as_ref().map(|window| window.inner_size());
+        let zoom_plan = window_size.map(|size| {
             plan_window_target(
-                window.inner_size(),
+                size,
                 scale,
                 self.renderer
                     .as_ref()
@@ -6763,7 +6753,7 @@ impl Host {
         let gpu_scale = zoom_plan.map_or(scale, |plan| plan.gpu_scale);
         self.pointer_scale = zoom_plan.map_or((scale, scale), |plan| plan.pointer_scale);
         if let Some(renderer) = &mut self.renderer {
-            renderer.set_scale_factor(gpu_scale as f32);
+            renderer.set_scale_factor(scale as f32);
             #[cfg(target_os = "macos")]
             renderer.set_zoom(self.context.ui.zoom());
         }
@@ -6773,9 +6763,10 @@ impl Host {
             .borrow_mut()
             .set_pixel_scale(gpu_scale as f32);
         if let Some(window) = self.window.clone() {
+            let size = window_size.unwrap_or_else(|| window.inner_size());
             let plan = zoom_plan.unwrap_or_else(|| {
                 plan_window_target(
-                    window.inner_size(),
+                    size,
                     scale,
                     self.renderer
                         .as_ref()
@@ -6794,7 +6785,7 @@ impl Host {
                 plan.viewport_scale,
             ) && let Some(renderer) = &mut self.renderer
             {
-                renderer.resize(plan.gpu_size.width, plan.gpu_size.height);
+                renderer.resize(size.width, size.height);
             }
             // The platform's buttons where the zoomed title bar has them.
             crate::window_chrome::place_buttons(
@@ -9892,13 +9883,16 @@ fn native_size_changed(last: &mut Option<PhysicalSize<u32>>, size: PhysicalSize<
 }
 
 /// Keep the desktop layout viewport, GPU target dimensions, and render pixel
-/// scale synchronized when a window exceeds `max_gpu_dim`:
-/// - When `size` fits within `max_gpu_dim`, all values pass through unchanged.
+/// scale synchronized with [`zgx_gpu::plan_native_target`] when a window
+/// exceeds `max_gpu_dim`:
+/// - When `size` fits within `max_gpu_dim` (or no GPU renderer is active), all
+///   values pass through unchanged.
 /// - On presentation paths that stretch the swapchain to the window bounds
 ///   (macOS `CAMetalLayer`/`CALayer` and Windows wgpu `DxgiFromHwnd` swap
-///   chains), preserve the logical viewport and downscale `gpu_size` and
-///   `gpu_scale` uniformly so every control renders inside `1..=max_gpu_dim`
-///   and stays aligned with native pointer coordinates.
+///   chains), keep `viewport_size`/`viewport_scale` at the exact native window
+///   size and content scale so layout never shifts from integer GPU target
+///   rounding or any scale floor, while `GpuRenderer` downscales its target
+///   and render scale proportionally and `pointer_scale` aligns native input.
 /// - On presentation paths that display the swapchain 1:1 in physical pixels
 ///   (Linux X11/Wayland, Windows DirectComposition visuals/chains, and Windows
 ///   Vulkan), clamp both `viewport_size` and `gpu_size` together so layout
@@ -9909,8 +9903,7 @@ fn plan_window_target(
     max_gpu_dim: Option<u32>,
     stretches_swapchain: bool,
 ) -> WindowTargetPlan {
-    const MIN_GPU_SCALE: f64 = 1e-4;
-    let Some(max_dim) = max_gpu_dim.map(|m| m.max(1)) else {
+    let Some(max_dim) = max_gpu_dim else {
         return WindowTargetPlan {
             viewport_size: size,
             viewport_scale: content_scale,
@@ -9919,56 +9912,19 @@ fn plan_window_target(
             pointer_scale: (content_scale, content_scale),
         };
     };
-    if size.width == 0
-        || size.height == 0
-        || !content_scale.is_finite()
-        || content_scale <= 0.
-        || (size.width <= max_dim && size.height <= max_dim)
-    {
-        return WindowTargetPlan {
-            viewport_size: size,
-            viewport_scale: content_scale,
-            gpu_size: size,
-            gpu_scale: content_scale,
-            pointer_scale: (content_scale, content_scale),
-        };
-    }
-    if stretches_swapchain {
-        // Derive the unfloored uniform render scale from the limiting axis and
-        // reuse `zgx_gpu::fit_native_target_size` so initial swapchain
-        // configuration in `GpuRenderer` and desktop planning compute the exact
-        // same integer target dimensions. Keeping the unfloored fit scale
-        // preserves the selected zoom and logical viewport even below 0.1
-        // (e.g. 16384x4096 at 0.25 scale on a 4096-limit GPU -> scale 0.0625),
-        // and per-axis `pointer_scale` aligns native hit targets with zero drift.
-        let ratio = (max_dim as f64 / size.width.max(1) as f64)
-            .min(max_dim as f64 / size.height.max(1) as f64);
-        let (gpu_w, gpu_h) =
-            zgx_gpu::fit_native_target_size(size.width, size.height, max_dim, true);
-        let gpu_size = PhysicalSize::new(gpu_w, gpu_h);
-        let gpu_scale = (content_scale * ratio).max(MIN_GPU_SCALE);
-        let pointer_scale = (
-            gpu_scale * (size.width as f64 / gpu_w as f64),
-            gpu_scale * (size.height as f64 / gpu_h as f64),
-        );
-        WindowTargetPlan {
-            viewport_size: gpu_size,
-            viewport_scale: gpu_scale,
-            gpu_size,
-            gpu_scale,
-            pointer_scale,
-        }
-    } else {
-        let (gpu_w, gpu_h) =
-            zgx_gpu::fit_native_target_size(size.width, size.height, max_dim, false);
-        let clamped = PhysicalSize::new(gpu_w, gpu_h);
-        WindowTargetPlan {
-            viewport_size: clamped,
-            viewport_scale: content_scale,
-            gpu_size: clamped,
-            gpu_scale: content_scale,
-            pointer_scale: (content_scale, content_scale),
-        }
+    let plan = zgx_gpu::plan_native_target(
+        size.width,
+        size.height,
+        content_scale,
+        max_dim,
+        stretches_swapchain,
+    );
+    WindowTargetPlan {
+        viewport_size: PhysicalSize::new(plan.viewport_size.0, plan.viewport_size.1),
+        viewport_scale: plan.viewport_scale,
+        gpu_size: PhysicalSize::new(plan.gpu_size.0, plan.gpu_size.1),
+        gpu_scale: plan.gpu_scale,
+        pointer_scale: plan.pointer_scale,
     }
 }
 
@@ -11711,17 +11667,25 @@ mod tests {
             viewport.get().1 as f64 * linux_plan.gpu_scale <= linux_plan.gpu_size.height as f64
         );
 
-        // Stretched swapchain (macOS/Windows): derives logical viewport and
-        // per-axis pointer scale from the final integer swapchain dimensions so
-        // controls fill the swapchain and align with native hit targets with
-        // zero rounding drift on both axes.
+        // Stretched presentation path: keeps logical layout at the exact native
+        // size and content scale (independent of GPU target rounding and any
+        // scale floor), fits the GPU target inside `1..=max_dim` without
+        // clipping, and aligns stretched pointer hit targets with zero drift.
         let check_stretched = |w: u32, h: u32, scale: f64, max_dim: u32| {
             let plan = plan_window_target(PhysicalSize::new(w, h), scale, Some(max_dim), true);
             assert!(plan.gpu_size.width <= max_dim && plan.gpu_size.height <= max_dim);
+            assert_eq!(plan.viewport_size, PhysicalSize::new(w, h));
+            assert_eq!(plan.viewport_scale, scale);
             let logical_w = plan.viewport_size.width as f64 / plan.viewport_scale;
             let logical_h = plan.viewport_size.height as f64 / plan.viewport_scale;
-            assert!((logical_w * plan.gpu_scale - plan.gpu_size.width as f64).abs() < 1e-6);
-            assert!((logical_h * plan.gpu_scale - plan.gpu_size.height as f64).abs() < 1e-6);
+            assert!((logical_w - (w as f64 / scale)).abs() < 1e-9);
+            assert!((logical_h - (h as f64 / scale)).abs() < 1e-9);
+            if plan.gpu_scale > 1e-4 {
+                // Entire native logical viewport fits inside the GPU target
+                // without clipping on either axis.
+                assert!(logical_w * plan.gpu_scale <= plan.gpu_size.width as f64 + 1e-6);
+                assert!(logical_h * plan.gpu_scale <= plan.gpu_size.height as f64 + 1e-6);
+            }
             // Test near BOTH far edges: rendered -> stretched -> pointer hit
             // must round-trip to the exact logical coordinate with zero drift.
             let sample_x = logical_w * 0.98;
@@ -11750,21 +11714,36 @@ mod tests {
         let ultra_tall = check_stretched(100, 16000, 1., 8192);
         assert_eq!(ultra_tall.gpu_size, PhysicalSize::new(52, 8192));
         // Fitted render scale below 0.1 (16384x4096 at 0.25 scale, 4096 limit):
-        // must keep the unfloored 0.0625 scale so the logical viewport remains
-        // 65536x16384 and effective zoom stays 0.25 (not reflowed/magnified to 0.4).
+        // keeps exact 0.0625 GPU scale, 65536x16384 logical viewport, and 0.25
+        // effective pointer scale.
         let sub_tenth = check_stretched(16384, 4096, 0.25, 4096);
         assert_eq!(sub_tenth.gpu_size, PhysicalSize::new(4096, 1024));
         assert!((sub_tenth.gpu_scale - 0.0625).abs() < 1e-9);
-        assert!(
-            ((sub_tenth.viewport_size.width as f64 / sub_tenth.viewport_scale) - 65536.).abs()
-                < 1e-6
-        );
-        assert!(
-            ((sub_tenth.viewport_size.height as f64 / sub_tenth.viewport_scale) - 16384.).abs()
-                < 1e-6
-        );
         assert!((sub_tenth.pointer_scale.0 - 0.25).abs() < 1e-9);
         assert!((sub_tenth.pointer_scale.1 - 0.25).abs() < 1e-9);
+        // Non-divisible stretched window (16384x4097 at 0.25, 4096 limit ->
+        // 4096x1025 GPU target): logical viewport MUST stay 65536x16388 (from
+        // native size and content scale), NOT 65536x16400 from rounded target.
+        let non_divisible = check_stretched(16384, 4097, 0.25, 4096);
+        assert_eq!(non_divisible.gpu_size, PhysicalSize::new(4096, 1025));
+        assert!((non_divisible.gpu_scale - 0.0625).abs() < 1e-9);
+        let mut nd_options = WindowOptions::default();
+        let nd_ui = Ui::new(960., 720.);
+        let nd_viewport = nd_ui.signal((960., 720.));
+        assert!(apply_viewport(
+            &mut nd_options,
+            &nd_ui,
+            &nd_viewport,
+            non_divisible.viewport_size,
+            non_divisible.viewport_scale,
+        ));
+        assert_eq!(nd_viewport.get(), (65536., 16388.));
+        // Even when the fitted GPU render scale hits the 1e-4 safety floor,
+        // the desktop logical viewport stays at the exact native size / scale.
+        let floored = check_stretched(100_000_000, 4096, 0.25, 4096);
+        assert_eq!(floored.gpu_scale, 1e-4);
+        assert_eq!(floored.viewport_size, PhysicalSize::new(100_000_000, 4096));
+        assert_eq!(floored.viewport_scale, 0.25);
         let extreme = check_stretched(100_000, 2000, 1., 8192);
         assert!((extreme.gpu_scale - 0.08192).abs() < 1e-9);
 

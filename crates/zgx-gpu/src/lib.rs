@@ -5376,6 +5376,15 @@ pub struct GpuRenderer {
     #[cfg(all(windows, feature = "composition"))]
     composition: Option<composition::Target>,
     config: Option<wgpu::SurfaceConfiguration>,
+    /// Maximum 2D texture dimension supported by this renderer's GPU device.
+    max_dim: u32,
+    /// Requested native physical dimensions before fitting to `max_dim`.
+    /// For exact-size offscreen renderers this equals `(width, height)`.
+    native_width: u32,
+    native_height: u32,
+    /// Caller's requested logical-to-native scale factor (`set_scale_factor`),
+    /// before any stretched-swapchain downscale ratio.
+    content_scale: f32,
     width: u32,
     height: u32,
     scale: f32,
@@ -6058,8 +6067,16 @@ impl GpuRenderer {
             info.backend,
             context.inner.dx12_presentation,
         );
-        let (width, height) =
-            fit_native_target_size(raw_width, raw_height, max_dim, stretches_swapchain);
+        let (native_width, native_height) = (raw_width.max(1), raw_height.max(1));
+        let initial_plan = plan_native_target(
+            native_width,
+            native_height,
+            1.0,
+            max_dim,
+            stretches_swapchain,
+        );
+        let (width, height) = initial_plan.gpu_size;
+        let initial_scale = (initial_plan.gpu_scale as f32).max(MIN_GPU_SCALE as f32);
         #[cfg(d3d11)]
         let d3d11 = context
             .inner
@@ -6290,9 +6307,13 @@ impl GpuRenderer {
             stretches_swapchain,
             surface_fatal_error: None,
             config,
+            max_dim,
+            native_width,
+            native_height,
+            content_scale: 1.,
             width,
             height,
-            scale: 1.,
+            scale: initial_scale,
             target,
             view,
             split_shading,
@@ -7093,29 +7114,42 @@ impl GpuRenderer {
         self.shaped_bytes = 0;
         self.fresh = true;
     }
-    /// Physical pixels per logical point (at least 1e-4 so fitted scales on
-    /// oversized stretched targets keep the exact logical viewport and zoom;
-    /// 1 if not finite or non-positive).
+    /// Physical pixels per logical point at the native window surface (1 if
+    /// not finite or non-positive). On stretched presentation paths whose
+    /// native dimensions exceed [`Self::max_texture_dimension`], the renderer
+    /// derives its fitted GPU render scale automatically via
+    /// [`plan_native_target`] so both direct callers and `zgx-desktop` keep
+    /// layout, projection, and swapchain sizing consistent.
     pub fn set_scale_factor(&mut self, scale: f32) {
-        let scale = if scale.is_finite() && scale > 0. {
-            scale.max(1e-4)
+        let content_scale = if scale.is_finite() && scale > 0. {
+            scale.max(MIN_GPU_SCALE as f32)
         } else {
             1.
         };
-        if self.scale != scale {
-            self.flush_pending();
-            self.recycle_atlas();
-            self.scale = scale;
-            self.layers.clear();
-            self.shapes.clear();
-            // GPU views draw their next frames at the new scale.
-            if let Some(views) = &mut self.views {
-                for image in views.forget() {
-                    self.images.remove(&image);
-                }
-            }
-            self.fresh = true;
+        self.content_scale = content_scale;
+        let effective = self.effective_render_scale();
+        self.apply_render_scale(effective);
+    }
+    fn effective_render_scale(&self) -> f32 {
+        (self.native_target_plan().gpu_scale as f32).max(MIN_GPU_SCALE as f32)
+    }
+    fn apply_render_scale(&mut self, scale: f32) -> bool {
+        if self.scale == scale {
+            return false;
         }
+        self.flush_pending();
+        self.recycle_atlas();
+        self.scale = scale;
+        self.layers.clear();
+        self.shapes.clear();
+        // GPU views draw their next frames at the new scale.
+        if let Some(views) = &mut self.views {
+            for image in views.forget() {
+                self.images.remove(&image);
+            }
+        }
+        self.fresh = true;
+        true
     }
     /// What the window's swap chain images hold is no longer known (an
     /// expose, the window shown again, a change of mode): each present copies
@@ -7125,7 +7159,6 @@ impl GpuRenderer {
         #[cfg(target_os = "linux")]
         self.swap.forget();
     }
-    /// Resize the renderer target (and native surface if present), returning
     /// Physical pixel dimensions `(width, height)` currently used by this
     /// renderer's target.
     pub fn target_size(&self) -> (u32, u32) {
@@ -7133,7 +7166,7 @@ impl GpuRenderer {
     }
     /// Maximum 2D texture dimension supported by this renderer's GPU device.
     pub fn max_texture_dimension(&self) -> u32 {
-        self.device.limits().max_texture_dimension_2d.max(1)
+        self.max_dim
     }
     /// Whether this renderer's active presentation path scales its swapchain to
     /// the native window bounds (macOS `CAMetalLayer`/`CALayer` and Windows
@@ -7143,20 +7176,52 @@ impl GpuRenderer {
     pub fn stretches_swapchain(&self) -> bool {
         self.stretches_swapchain
     }
-    /// `Ok(true)` when the size changed, `Ok(false)` when it was unchanged, or
-    /// `Err` when an exact-size offscreen request exceeds the device's maximum
-    /// 2D texture dimension.
+    /// Synchronized layout, GPU target, and pointer sizing plan for this
+    /// renderer's requested native dimensions and content scale.
+    pub fn native_target_plan(&self) -> NativeTargetPlan {
+        plan_native_target(
+            self.native_width,
+            self.native_height,
+            f64::from(self.content_scale),
+            self.max_dim,
+            self.stretches_swapchain,
+        )
+    }
+    /// `Ok(true)` when the GPU target size or fitted render scale changed,
+    /// `Ok(false)` when unchanged, or `Err` when an exact-size offscreen
+    /// request exceeds the device's maximum 2D texture dimension.
     pub fn try_resize(&mut self, width: u32, height: u32) -> Result<bool, GpuError> {
-        let max_dim = self.device.limits().max_texture_dimension_2d.max(1);
         let offscreen = self.window.is_none() && self.surface.is_none() && self.config.is_none();
-        let Some((width, height)) =
+        self.try_resize_within(width, height, self.max_dim, offscreen)
+    }
+    fn try_resize_within(
+        &mut self,
+        width: u32,
+        height: u32,
+        max_dim: u32,
+        offscreen: bool,
+    ) -> Result<bool, GpuError> {
+        let max_dim = max_dim.max(1);
+        let Some((gpu_width, gpu_height)) =
             effective_resize_size(width, height, max_dim, offscreen, self.stretches_swapchain)
         else {
             return Err(GpuError(format!(
                 "offscreen target size {width}x{height} exceeds device maximum texture dimension {max_dim}"
             )));
         };
-        Ok(self.resize_to(width, height))
+        self.native_width = width.max(1);
+        self.native_height = height.max(1);
+        let plan = plan_native_target(
+            self.native_width,
+            self.native_height,
+            f64::from(self.content_scale),
+            max_dim,
+            self.stretches_swapchain,
+        );
+        let scale_changed =
+            self.apply_render_scale((plan.gpu_scale as f32).max(MIN_GPU_SCALE as f32));
+        let size_changed = self.resize_to(gpu_width, gpu_height);
+        Ok(size_changed || scale_changed)
     }
     /// Whether the size changed. Oversized exact-size offscreen requests leave
     /// the target unchanged and return `false`; use [`Self::try_resize`] to
@@ -22350,6 +22415,91 @@ fn classify_acquire_outcome(
     })
 }
 
+/// Minimum non-zero GPU render scale used when downscaling an extreme
+/// oversized stretched target into `1..=max_gpu_dim`.
+const MIN_GPU_SCALE: f64 = 1e-4;
+
+/// Synchronized layout, GPU target, and pointer sizing plan for a native
+/// window of `width` × `height` physical pixels at `content_scale` on a device
+/// capped at `max_gpu_dim`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct NativeTargetPlan {
+    /// Physical dimensions to pair with `viewport_scale` for logical layout.
+    /// On stretched paths this remains the exact native window size so layout
+    /// is independent of integer GPU target rounding and any render-scale
+    /// floor; on 1:1 paths it clamps to `gpu_size`.
+    pub viewport_size: (u32, u32),
+    /// Scale factor paired with `viewport_size` for logical layout.
+    pub viewport_scale: f64,
+    /// Fitted GPU swapchain / render-target physical pixel dimensions.
+    pub gpu_size: (u32, u32),
+    /// Effective GPU render scale (pixels in `gpu_size` per logical point).
+    pub gpu_scale: f64,
+    /// Per-axis native physical pixels per logical point for pointer/touch/IME
+    /// hit-testing against the presented frame.
+    pub pointer_scale: (f64, f64),
+}
+
+/// Shared native-surface target sizing plan used by both [`GpuRenderer`]
+/// (constructors, `set_scale_factor`, `try_resize`) and `zgx-desktop`:
+/// - Within `max_gpu_dim`, all dimensions and scales pass through unchanged.
+/// - On stretched presentation paths ([`GpuRenderer::stretches_swapchain`]),
+///   keeps `viewport_size`/`viewport_scale` at the exact native window size
+///   and content scale while fitting `gpu_size` proportionally into
+///   `1..=max_gpu_dim`, deriving `gpu_scale` from the limiting axis, and
+///   computing per-axis `pointer_scale` so native input aligns with the
+///   stretched presentation with zero drift.
+/// - On 1:1 physical-pixel paths, clamps both `viewport_size` and `gpu_size`
+///   independently to `1..=max_gpu_dim` at `content_scale`.
+pub fn plan_native_target(
+    width: u32,
+    height: u32,
+    content_scale: f64,
+    max_gpu_dim: u32,
+    stretches_swapchain: bool,
+) -> NativeTargetPlan {
+    let max_dim = max_gpu_dim.max(1);
+    if width == 0
+        || height == 0
+        || !content_scale.is_finite()
+        || content_scale <= 0.
+        || (width <= max_dim && height <= max_dim)
+    {
+        return NativeTargetPlan {
+            viewport_size: (width, height),
+            viewport_scale: content_scale,
+            gpu_size: (width, height),
+            gpu_scale: content_scale,
+            pointer_scale: (content_scale, content_scale),
+        };
+    }
+    if stretches_swapchain {
+        let ratio = (max_dim as f64 / width as f64).min(max_dim as f64 / height as f64);
+        let (gpu_w, gpu_h) = fit_native_target_size(width, height, max_dim, true);
+        let gpu_scale = (content_scale * ratio).max(MIN_GPU_SCALE);
+        let pointer_scale = (
+            gpu_scale * (width as f64 / gpu_w as f64),
+            gpu_scale * (height as f64 / gpu_h as f64),
+        );
+        NativeTargetPlan {
+            viewport_size: (width, height),
+            viewport_scale: content_scale,
+            gpu_size: (gpu_w, gpu_h),
+            gpu_scale,
+            pointer_scale,
+        }
+    } else {
+        let (gpu_w, gpu_h) = fit_native_target_size(width, height, max_dim, false);
+        NativeTargetPlan {
+            viewport_size: (gpu_w, gpu_h),
+            viewport_scale: content_scale,
+            gpu_size: (gpu_w, gpu_h),
+            gpu_scale: content_scale,
+            pointer_scale: (content_scale, content_scale),
+        }
+    }
+}
+
 /// Compute the physical target size for a native surface of `width` × `height`
 /// on a device whose maximum 2D texture dimension is `max_dim`. When
 /// `preserve_aspect` is true (stretched presentation paths where
@@ -26090,6 +26240,74 @@ mod geometry_budget_and_surface_tests {
             wgpu::Backend::Dx12,
             wgpu::Dx12SwapchainKind::DxgiFromHwnd,
         ));
+
+        // Verify direct `GpuRenderer` callers on a stretched path fit BOTH
+        // target size and render scale together (growing past `max_dim`,
+        // updating `content_scale` while oversized, and restoring full scale
+        // when shrinking back), and actually render the far quadrant of the
+        // logical viewport instead of clipping it.
+        let mut stretched = GpuRenderer::new(32, 16).expect("stretched target renderer");
+        stretched.max_dim = 64;
+        stretched.stretches_swapchain = true;
+        stretched.set_scale_factor(1.0);
+        assert_eq!(stretched.target_size(), (32, 16));
+        assert_eq!(stretched.scale, 1.0);
+        assert!(
+            stretched
+                .try_resize_within(128, 64, 64, false)
+                .expect("oversized native resize fits within limit")
+        );
+        assert_eq!(stretched.target_size(), (64, 32));
+        assert_eq!(stretched.scale, 0.5);
+        assert_eq!(stretched.native_target_plan().viewport_size, (128, 64));
+        assert_eq!(stretched.native_target_plan().viewport_scale, 1.0);
+        let mut full_scene = Scene::new(128., 64.);
+        let far_quad = full_scene.append(
+            full_scene.root(),
+            NodeKind::Rect(Color(240, 20, 20, 255)),
+            Style {
+                width: Some(32.),
+                height: Some(16.),
+                ..Default::default()
+            },
+        );
+        full_scene.set_transform(far_quad, zgx::scene::Transform { x: 96., y: 48. });
+        full_scene.flush();
+        stretched
+            .render(&full_scene, &[Rect::new(0., 0., 128., 64.)])
+            .expect("render full 128x64 logical viewport into fitted 64x32 target");
+        let pixels = stretched.readback().expect("readback stretched frame");
+        let sample = (28 * 64 + 56) * 4;
+        assert!(
+            pixels[sample] > 200 && pixels[sample + 1] < 50 && pixels[sample + 2] < 50,
+            "bottom-right quadrant must render inside fitted target, got {:?}",
+            &pixels[sample..sample + 4]
+        );
+        // Updating content scale while oversized scales the fitted render scale
+        // proportionally, and shrinking back below `max_dim` restores it.
+        stretched.set_scale_factor(2.0);
+        assert_eq!(stretched.scale, 1.0);
+        assert!(
+            stretched
+                .try_resize_within(128, 65, 64, false)
+                .expect("non-divisible oversized native resize")
+        );
+        assert_eq!(stretched.target_size(), (64, 33));
+        assert_eq!(stretched.scale, 1.0);
+        assert_eq!(stretched.native_target_plan().viewport_size, (128, 65));
+        assert_eq!(stretched.native_target_plan().viewport_scale, 2.0);
+        assert!(
+            !stretched
+                .try_resize_within(128, 65, 64, false)
+                .expect("duplicate oversized native resize is a no-op")
+        );
+        assert!(
+            stretched
+                .try_resize_within(32, 16, 64, false)
+                .expect("shrinking back below max_dim restores full scale")
+        );
+        assert_eq!(stretched.target_size(), (32, 16));
+        assert_eq!(stretched.scale, 2.0);
 
         // Verify rendering works cleanly at sub-0.1 fitted scales (e.g.
         // 16384x4096 at 0.25 scale on a 4096-limit GPU -> scale 0.0625) and
