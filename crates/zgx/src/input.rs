@@ -403,20 +403,17 @@ pub enum EventPhase {
 /// accepted drag request.
 type DragRequest = (NodeId, crate::actions::Action, Option<(f32, f32)>, u64);
 /// Scoped guard that clears a pending drag request from its dispatcher on drop
-/// (if that dispatcher still holds this session id) and flushes end
-/// notifications if the drag did not become active.
+/// and flushes (or defers on unwind) end notifications if the drag did not
+/// become active.
 struct PendingDragGuard {
     state: Rc<RefCell<State>>,
     id: u64,
-    previous: Option<(u64, NodeId)>,
 }
 impl Drop for PendingDragGuard {
     fn drop(&mut self) {
         let unwinding = crate::reactive::unwinding();
         if let Ok(mut s) = self.state.try_borrow_mut() {
-            if s.drag_pending.is_some_and(|(cur, _)| cur == self.id) {
-                s.drag_pending = self.previous;
-            }
+            s.drag_pending.remove(self.id);
             if unwinding {
                 drag::defer_drag_end_notify(&mut s, self.id);
             }
@@ -541,17 +538,19 @@ impl EventContext {
                 id,
             ));
             if let Some(state) = &self.state {
-                let previous = {
+                let installed = {
                     let mut s = state.borrow_mut();
-                    s.drag
-                        .is_none()
-                        .then(|| s.drag_pending.replace((id, self.current_target)))
+                    if s.drag.is_none() {
+                        s.drag_pending.push(id, self.current_target);
+                        true
+                    } else {
+                        false
+                    }
                 };
-                if let Some(previous) = previous {
+                if installed {
                     self.pending_drag_guard = Some(PendingDragGuard {
                         state: state.clone(),
                         id,
-                        previous,
                     });
                 } else {
                     drag::flush_drag_end_notify(state, id);
@@ -1009,15 +1008,16 @@ struct State {
     /// Listeners of the drag's source removed while it went on (a drop that
     /// moves the dragged thing elsewhere): they still hear the drag end.
     drag_orphans: Vec<Callback>,
-    /// The session id and source of a drag whose `on_drag` payload callback is
-    /// running on this dispatcher.
-    drag_starting: Option<(u64, NodeId)>,
-    /// The session id and source of an accepted drag request awaiting
-    /// installation by `begin_drag` on this dispatcher.
-    drag_pending: Option<(u64, NodeId)>,
-    /// The session id and source of a drag being finished (its drop and end
+    /// Session ids and sources of drags whose `on_drag` payload callbacks are
+    /// running on this dispatcher (stacked so nested starts do not hide outer
+    /// starting sessions).
+    drag_starting: drag::DragSlots,
+    /// Session ids and sources of accepted drag requests awaiting installation
+    /// by `begin_drag` on this dispatcher.
+    drag_pending: drag::DragSlots,
+    /// Session ids and sources of drags being finished (their drop and end
     /// delivering).
-    drag_ending: Option<(u64, NodeId)>,
+    drag_ending: drag::DragSlots,
     /// Signals registered by lists that kept a below-threshold row mounted
     /// because it was dragged; notified once the session clears.
     drag_end_notify: Vec<(u64, crate::reactive::Signal<u64>)>,
@@ -1125,11 +1125,8 @@ impl Drop for InputBinding {
                 Some(listeners.remove(index))
             });
             if let Some(entry) = &removed
-                && s.drag
-                    .as_ref()
-                    .map(|drag| drag.source)
-                    .or(s.drag_ending.map(|(_, source)| source))
-                    == Some(self.node)
+                && (s.drag.as_ref().is_some_and(|drag| drag.source == self.node)
+                    || s.drag_ending.contains_source(self.node))
             {
                 s.drag_orphans.push(entry.callback.clone());
             }
@@ -1821,11 +1818,8 @@ impl InputDispatcher {
         let mut s = self.state.borrow_mut();
         let removed = s.entries.remove(&node);
         if let Some(entries) = &removed
-            && s.drag
-                .as_ref()
-                .map(|drag| drag.source)
-                .or(s.drag_ending.map(|(_, source)| source))
-                == Some(node)
+            && (s.drag.as_ref().is_some_and(|drag| drag.source == node)
+                || s.drag_ending.contains_source(node))
         {
             let callbacks: Vec<Callback> =
                 entries.iter().map(|entry| entry.callback.clone()).collect();
@@ -1888,7 +1882,7 @@ impl InputDispatcher {
                 .chain(s.file_hovered.iter().copied())
                 .chain(s.scroll_latch.map(|latch| latch.node))
                 .chain(s.drag.iter().flat_map(drag::DragSession::nodes))
-                .chain(s.drag_ending.map(|(_, source)| source))
+                .chain(s.drag_ending.sources())
                 .chain(s.visit.as_ref().and_then(drag::Visit::node))
                 .chain(
                     s.scopes

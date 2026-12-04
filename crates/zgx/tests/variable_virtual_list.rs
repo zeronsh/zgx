@@ -1569,6 +1569,260 @@ fn panicking_on_drag_end_defers_folded_row_unmount_until_next_frame() {
     view.unmount();
 }
 
+/// A nested `on_drag_when` start on the same dispatcher (in another list) that
+/// triggers a reactive pass on the outer list and then declines must not mask
+/// the outer starting session or unmount its folded source row.
+#[test]
+fn nested_declined_drag_on_same_dispatcher_keeps_outer_folded_source_mounted() {
+    let mut ui = Ui::new(240., 160.);
+    let heights_a = VariableHeights::new(&ui.runtime, 2, 20.);
+    let heights_b = VariableHeights::new(&ui.runtime, 2, 20.);
+    let bump_a = ui.signal(0u32);
+    let bump_a_read = bump_a.clone();
+    let bump_a_write = bump_a.clone();
+    let fold_a = heights_a.clone();
+    let drops_a = Rc::new(Cell::new(0usize));
+    let drops_a_in = drops_a.clone();
+    let nested_input = ui.input.clone();
+    let nested_scene = ui.scene.clone();
+    let nested_target = Rc::new(Cell::new(None));
+    let nested_target_in = nested_target.clone();
+    let nested_ran = Rc::new(Cell::new(false));
+    let nested_ran_in = nested_ran.clone();
+
+    let list_a = variable_virtual_list(
+        ui.signal(0.),
+        heights_a,
+        0,
+        move |i| {
+            let _ = bump_a_read.get();
+            i
+        },
+        move |_, i, cx| {
+            if i == 0 {
+                cx.retain(DropCount(drops_a_in.clone()));
+                let fold = fold_a.clone();
+                let input = nested_input.clone();
+                let scene = nested_scene.clone();
+                let target = nested_target_in.clone();
+                button()
+                    .id("a-row-0")
+                    .size(120., 20.)
+                    .on_drag(move || {
+                        // Fold row 0 while its starting session is active,
+                        // then trigger a nested declined drag on List B on the
+                        // same dispatcher.
+                        fold.set_height(0, 0.001).unwrap();
+                        let b_node = target.get().expect("list B row 0 mounted");
+                        input.dispatch_to(
+                            &scene,
+                            b_node,
+                            InputEvent::PointerDown {
+                                x: 140.,
+                                y: 10.,
+                                button: PointerButton::Primary,
+                            },
+                        );
+                        input.dispatch_to(
+                            &scene,
+                            b_node,
+                            InputEvent::PointerMove { x: 160., y: 10. },
+                        );
+                        1u32
+                    })
+                    .child(text("a-0"))
+            } else {
+                div().id("a-row-1").size(120., 20.)
+            }
+        },
+    )
+    .size(120., 100.);
+
+    let list_b = variable_virtual_list(
+        ui.signal(0.),
+        heights_b,
+        0,
+        |i| i,
+        move |_, i, _| {
+            if i == 0 {
+                let bump = bump_a_write.clone();
+                let ran = nested_ran_in.clone();
+                button()
+                    .id("b-row-0")
+                    .size(120., 20.)
+                    .on_drag_when(move || {
+                        ran.set(true);
+                        // Force List A to reconcile while List B's nested
+                        // starting session is active on the same dispatcher.
+                        bump.set(1);
+                        Option::<u32>::None
+                    })
+                    .child(text("b-0"))
+            } else {
+                div().id("b-row-1").size(120., 20.)
+            }
+        },
+    )
+    .size(120., 100.);
+
+    let view = ui.mount(
+        zgx::compose::row()
+            .size(240., 100.)
+            .child(list_a)
+            .child(list_b),
+    );
+    ui.prepare_frame();
+    let a_row0 = view.find("a-row-0").expect("list A row 0 mounted");
+    nested_target.set(view.find("b-row-0"));
+
+    ui.dispatch(InputEvent::PointerDown {
+        x: 20.,
+        y: 10.,
+        button: PointerButton::Primary,
+    });
+    ui.dispatch(InputEvent::PointerMove { x: 40., y: 10. });
+    ui.prepare_frame();
+
+    assert!(nested_ran.get(), "nested drag callback on list B must run");
+    assert!(
+        ui.input.is_dragging(),
+        "outer drag on list A must succeed after nested drag on list B declines"
+    );
+    assert_eq!(
+        view.find("a-row-0"),
+        Some(a_row0),
+        "outer folded source row must stay mounted while its drag is active"
+    );
+    assert_eq!(drops_a.get(), 0);
+
+    ui.dispatch(InputEvent::PointerUp {
+        x: 40.,
+        y: 10.,
+        button: PointerButton::Primary,
+    });
+    ui.prepare_frame();
+    assert!(!ui.input.is_dragging());
+    assert!(
+        view.find("a-row-0").is_none(),
+        "outer folded source row must unmount once the outer drag ends"
+    );
+    assert!(!ui.scene.borrow().contains(a_row0));
+    assert_eq!(drops_a.get(), 1);
+    view.unmount();
+}
+
+/// Even within the same variable list, a nested declined drag on another row
+/// while an outer folded row's `on_drag` is suspended must keep the outer
+/// folded source mounted so the outer drag still begins and later unmounts on
+/// release.
+#[test]
+fn same_list_nested_declined_drag_keeps_outer_folded_source_mounted() {
+    let mut ui = Ui::new(240., 160.);
+    let heights = VariableHeights::new(&ui.runtime, 3, 20.);
+    let bump = ui.signal(0u32);
+    let bump_read = bump.clone();
+    let bump_write = bump.clone();
+    let fold_heights = heights.clone();
+    let drops0 = Rc::new(Cell::new(0usize));
+    let drops0_in = drops0.clone();
+    let nested_input = ui.input.clone();
+    let nested_scene = ui.scene.clone();
+    let nested_target = Rc::new(Cell::new(None));
+    let nested_target_in = nested_target.clone();
+    let nested_ran = Rc::new(Cell::new(false));
+    let nested_ran_in = nested_ran.clone();
+
+    let view = ui.mount(
+        variable_virtual_list(
+            ui.signal(0.),
+            heights,
+            0,
+            move |i| {
+                let _ = bump_read.get();
+                i
+            },
+            move |_, i, cx| {
+                if i == 0 {
+                    cx.retain(DropCount(drops0_in.clone()));
+                    let fold = fold_heights.clone();
+                    let input = nested_input.clone();
+                    let scene = nested_scene.clone();
+                    let target = nested_target_in.clone();
+                    button()
+                        .id("row-0")
+                        .size(200., 20.)
+                        .on_drag(move || {
+                            fold.set_height(0, 0.001).unwrap();
+                            let row1 = target.get().expect("row 1 mounted");
+                            input.dispatch_to(
+                                &scene,
+                                row1,
+                                InputEvent::PointerDown {
+                                    x: 20.,
+                                    y: 30.,
+                                    button: PointerButton::Primary,
+                                },
+                            );
+                            input.dispatch_to(
+                                &scene,
+                                row1,
+                                InputEvent::PointerMove { x: 40., y: 30. },
+                            );
+                            1u32
+                        })
+                        .child(text("row-0"))
+                } else if i == 1 {
+                    let bump = bump_write.clone();
+                    let ran = nested_ran_in.clone();
+                    button()
+                        .id("row-1")
+                        .size(200., 20.)
+                        .on_drag_when(move || {
+                            ran.set(true);
+                            bump.set(1);
+                            Option::<u32>::None
+                        })
+                        .child(text("row-1"))
+                } else {
+                    div().id("row-2").size(200., 20.)
+                }
+            },
+        )
+        .size(200., 100.),
+    );
+    ui.prepare_frame();
+    let row0 = view.find("row-0").expect("row 0 mounted");
+    nested_target.set(view.find("row-1"));
+
+    ui.dispatch(InputEvent::PointerDown {
+        x: 20.,
+        y: 10.,
+        button: PointerButton::Primary,
+    });
+    ui.dispatch(InputEvent::PointerMove { x: 40., y: 10. });
+    ui.prepare_frame();
+
+    assert!(nested_ran.get(), "nested drag callback on row 1 must run");
+    assert!(
+        ui.input.is_dragging(),
+        "outer drag on row 0 must succeed after nested drag on row 1 declines"
+    );
+    assert_eq!(view.find("row-0"), Some(row0));
+    assert_eq!(drops0.get(), 0);
+
+    ui.dispatch(InputEvent::PointerUp {
+        x: 40.,
+        y: 10.,
+        button: PointerButton::Primary,
+    });
+    ui.prepare_frame();
+    assert!(!ui.input.is_dragging());
+    assert!(view.find("row-0").is_none());
+    assert!(!ui.scene.borrow().contains(row0));
+    assert_eq!(drops0.get(), 1);
+    view.unmount();
+}
+
 /// Deferred height estimation processes newest rows first across both primary
 /// and duplicate occurrences.
 #[test]

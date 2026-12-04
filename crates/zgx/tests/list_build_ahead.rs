@@ -1289,3 +1289,108 @@ fn dragged_heavy_duplicate_is_budgeted_by_index_and_evicts_offscreen_row() {
     });
     view.unmount();
 }
+
+/// Reordering a uniquely keyed dragged row with a large mounted subtree to a
+/// different visible index charges its retained subtree toward `KEPT_NODES`
+/// and evicts eligible offscreen spare rows on that pass.
+#[test]
+fn moved_heavy_unique_dragged_row_charges_retained_subtree_and_evicts_spare() {
+    let mut ui = hosted();
+    let offset = ui.signal(0.);
+    let moved = ui.signal(false);
+    let moved_in = moved.clone();
+    let dragged_index = Rc::new(RefCell::new(None));
+    let dragged_index_in = dragged_index.clone();
+    let view = ui.mount(
+        virtual_list(
+            offset.clone(),
+            20.,
+            0,
+            || 1000,
+            move |i| {
+                if moved_in.get() {
+                    match i {
+                        20 => 22,
+                        22 => 999,
+                        _ => i,
+                    }
+                } else if i == 20 {
+                    999
+                } else {
+                    i
+                }
+            },
+            move |index, k, _| {
+                if k == 999 {
+                    *dragged_index_in.borrow_mut() = Some(index);
+                    button()
+                        .id("heavy-unique")
+                        .size(400., 20.)
+                        .on_drag(|| 1u32)
+                        .children((0..7_900).map(|_| div()))
+                } else if k == 10 {
+                    div()
+                        .id("offscreen-unique")
+                        .w_full()
+                        .h(20.)
+                        .children((0..200).map(|_| div()))
+                } else {
+                    div().w_full().h(20.)
+                }
+            },
+        )
+        .w(400.)
+        .h(100.),
+    );
+    ui.prepare_frame();
+    moves(&ui, &offset);
+    // Visit row 10 so `offscreen-unique` (200 nodes) is retained in the keep ring.
+    scroll_to(&ui, &offset, 200.);
+    assert!(view.find("offscreen-unique").is_some());
+    // Scroll to rows 20..25: `heavy-unique` mounts at index 20 (y = 0..20); on
+    // this initial mount pass `heavy-unique` is not yet in `entries`, so
+    // `offscreen-unique` remains retained until the next pass.
+    scroll_to(&ui, &offset, 400.);
+    let heavy = view.find("heavy-unique").expect("heavy row 20 mounted");
+    assert!(
+        view.find("offscreen-unique").is_some(),
+        "offscreen-unique should still be kept before the reorder pass"
+    );
+    // Start dragging `heavy-unique` at row 20 without running another list pass.
+    ui.dispatch(InputEvent::PointerDown {
+        x: 20.,
+        y: 10.,
+        button: PointerButton::Primary,
+    });
+    ui.dispatch(InputEvent::PointerMove { x: 40., y: 10. });
+    ui.prepare_frame();
+    assert!(ui.input.is_dragging());
+    // Reorder `heavy-unique` from index 20 to index 22 while dragging:
+    // reconciliation reuses its mounted subtree, and budgeting must charge its
+    // ~7,900 nodes on this same pass, evicting `offscreen-unique`.
+    moved.set(true);
+    ui.prepare_frame();
+    assert_eq!(
+        view.find("heavy-unique"),
+        Some(heavy),
+        "unique dragged row must retain its exact mounted subtree on reorder"
+    );
+    assert_eq!(
+        dragged_index
+            .borrow()
+            .as_ref()
+            .unwrap()
+            .with_untracked(|i| *i),
+        22
+    );
+    assert!(
+        view.find("offscreen-unique").is_none(),
+        "moved heavy unique dragged row must charge its retained subtree and evict offscreen-unique"
+    );
+    ui.dispatch(InputEvent::PointerUp {
+        x: 40.,
+        y: 10.,
+        button: PointerButton::Primary,
+    });
+    view.unmount();
+}

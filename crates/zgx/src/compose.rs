@@ -4495,7 +4495,6 @@ pub(crate) fn list_reveal(
     reveal
 }
 type RowOverflow<K, V> = HashMap<(K, u32), V, rustc_hash::FxBuildHasher>;
-pub(crate) type DragNodeMap = HashMap<usize, NodeId, rustc_hash::FxBuildHasher>;
 /// Mounted virtual list rows keyed by `K`, with a lazily allocated overflow
 /// map for repeated occurrences of the same key (`occ >= 1`). Lists with
 /// unique keys pay zero extra heap allocations and zero bytes per row.
@@ -4564,52 +4563,6 @@ impl<K: Eq + std::hash::Hash, V> RowEntries<K, V> {
             Some(entry) => crate::spare::Mounted::Unique(node_of(entry)),
             None => crate::spare::Mounted::None,
         }
-    }
-    /// Look up the mounted node for a shown `(key, occ, index)` during
-    /// spare-row budgeting. For the active drag key, matches by `index` (using
-    /// an O(1) direct probe at `occ` and a lazily built index map on mismatch)
-    /// so the budget prices the exact node `DragReconcile` will preserve
-    /// without quadratic rescans.
-    #[inline]
-    pub(crate) fn budget_node(
-        &self,
-        key: &K,
-        occ: u32,
-        index: usize,
-        dragged: Option<&DraggedRow<K>>,
-        drag_nodes: &RefCell<Option<DragNodeMap>>,
-        info_of: impl Fn(&V) -> (NodeId, usize),
-    ) -> Option<NodeId>
-    where
-        K: Clone,
-    {
-        let Some(dragged) = dragged.filter(|d| &d.key == key) else {
-            return self.node_at(key, occ, |entry| info_of(entry).0);
-        };
-        if let Some(entry) = self.get(key, occ) {
-            let (node, entry_index) = info_of(entry);
-            if entry_index == index {
-                return Some(node);
-            }
-        }
-        let mut cache = drag_nodes.borrow_mut();
-        let map = cache.get_or_insert_with(|| {
-            let mut by_index: DragNodeMap = HashMap::default();
-            if let Some(entry) = self.main.get(&dragged.key) {
-                let (node, entry_index) = info_of(entry);
-                by_index.insert(entry_index, node);
-            }
-            if let Some(extra) = self.overflow.as_deref() {
-                let mut slot = 1u32;
-                while let Some(entry) = extra.get(&(dragged.key.clone(), slot)) {
-                    let (node, entry_index) = info_of(entry);
-                    by_index.insert(entry_index, node);
-                    slot += 1;
-                }
-            }
-            by_index
-        });
-        map.get(&index).copied()
     }
     /// Look up the mounted node for occurrence `occ` of `key`.
     #[inline]
@@ -4784,6 +4737,10 @@ impl DragMemory {
         }
     }
     #[inline]
+    pub(crate) fn session(&self) -> Option<u64> {
+        self.session
+    }
+    #[inline]
     pub(crate) fn is_ambiguous(&self) -> bool {
         self.ambiguous
     }
@@ -4817,32 +4774,39 @@ pub(crate) fn dragged_row<K: Eq + std::hash::Hash + Clone, V>(
     node_of: impl Fn(&V) -> NodeId,
     index_of: impl Fn(&V) -> usize,
 ) -> Option<DraggedRow<K>> {
-    let Some((session, source)) = ui.input.drag_session() else {
+    if !ui.input.has_drag_session() {
         memory.clear();
         return None;
-    };
-    memory.begin_session(session);
-    let scene = ui.scene.borrow();
-    if !scene.contains(source) {
-        return None;
     }
-    let found = entries
-        .iter_with_occ()
-        .find(|(_, _, entry)| {
-            let node = node_of(entry);
-            node == source || scene.ancestors(source).any(|a| a == node)
-        })
-        .map(|(key, occ, entry)| DraggedRow {
-            session,
-            node: node_of(entry),
-            key: key.clone(),
-            occ,
-            index: index_of(entry),
-        });
-    if let Some(dragged) = &found
-        && (dragged.occ > 0 || entries.contains(&dragged.key, 1))
+    let scene = ui.scene.borrow();
+    let found = ui.input.find_drag_session(|session, source| {
+        if !scene.contains(source) {
+            return None;
+        }
+        entries
+            .iter_with_occ()
+            .find(|(_, _, entry)| {
+                let node = node_of(entry);
+                node == source || scene.ancestors(source).any(|a| a == node)
+            })
+            .map(|(key, occ, entry)| DraggedRow {
+                session,
+                node: node_of(entry),
+                key: key.clone(),
+                occ,
+                index: index_of(entry),
+            })
+    });
+    if let Some(dragged) = &found {
+        memory.begin_session(dragged.session);
+        if dragged.occ > 0 || entries.contains(&dragged.key, 1) {
+            memory.mark_ambiguous();
+        }
+    } else if memory
+        .session()
+        .is_some_and(|session| !ui.input.is_drag_session_active(session))
     {
-        memory.mark_ambiguous();
+        memory.clear();
     }
     found
 }
@@ -4851,8 +4815,8 @@ struct ReconciledKey<K, V> {
     placed: Vec<(u32, u32)>,
     retired: Vec<(u32, V)>,
 }
-/// Ended folded drag source remembered across a drag-end boundary so the
-/// cleanup pass can retire it while preserving any surviving duplicate.
+/// Ended or suspended folded drag source remembered so reconciliation aligns
+/// its key by row index without losing surviving duplicates.
 pub(crate) struct DragCleanup<K> {
     pub(crate) row: DraggedRow<K>,
     pub(crate) ambiguous: bool,
@@ -4866,19 +4830,21 @@ enum ReconcileTarget<'b, K> {
 pub(crate) struct DragReconcile<'a, K: Eq + std::hash::Hash + Clone, V> {
     entries: &'a mut RowEntries<K, V>,
     memory: &'a mut DragMemory,
-    reconciled: [Option<ReconciledKey<K, V>>; 2],
+    active: Option<ReconciledKey<K, V>>,
+    cleanups: Vec<ReconciledKey<K, V>>,
 }
 impl<'a, K: Eq + std::hash::Hash + Clone, V> DragReconcile<'a, K, V> {
     pub(crate) fn new(entries: &'a mut RowEntries<K, V>, memory: &'a mut DragMemory) -> Self {
         Self {
             entries,
             memory,
-            reconciled: [None, None],
+            active: None,
+            cleanups: Vec::new(),
         }
     }
     #[inline]
     pub(crate) fn has_adjustment(&self) -> bool {
-        self.reconciled.iter().any(Option::is_some)
+        self.active.is_some() || !self.cleanups.is_empty()
     }
     #[inline]
     pub(crate) fn is_ambiguous(&self) -> bool {
@@ -4888,7 +4854,8 @@ impl<'a, K: Eq + std::hash::Hash + Clone, V> DragReconcile<'a, K, V> {
     pub(crate) fn arm_end_notify(&mut self) -> bool {
         self.memory.arm_end_notify()
     }
-    /// Align mounted entries for `dragged.key` with `keys` before `stamp_rows`:
+    /// Align mounted entries for `dragged.key` with `keys` before budgeting
+    /// and `stamp_rows`, returning `true` if `dragged.key` appeared in `keys`:
     /// - Match every mounted entry (both the dragged row and surviving
     ///   duplicates) whose prior row index still appears in `keys` for
     ///   `dragged.key` into its new occurrence slot.
@@ -4908,7 +4875,7 @@ impl<'a, K: Eq + std::hash::Hash + Clone, V> DragReconcile<'a, K, V> {
         row_of: impl Fn(&T) -> (&K, usize),
         entry_index_of: impl Fn(&V) -> usize,
         key_at: &mut dyn FnMut(usize) -> K,
-    ) {
+    ) -> bool {
         self.prepare_target(
             ReconcileTarget::Active(dragged),
             keys,
@@ -4916,11 +4883,11 @@ impl<'a, K: Eq + std::hash::Hash + Clone, V> DragReconcile<'a, K, V> {
             row_of,
             entry_index_of,
             key_at,
-        );
+        )
     }
-    /// Reconcile a folded drag source's key once more after its drag session
-    /// ends so any surviving duplicate keeps its original mounted node at the
-    /// promoted occurrence slot while the folded source retires cleanly.
+    /// Reconcile a folded drag source's key (either ended or suspended by a
+    /// nested drag on another row) before budgeting and `stamp_rows`,
+    /// returning `true` if `cleanup.row.key` appeared in `keys`.
     #[cold]
     #[inline(never)]
     pub(crate) fn prepare_cleanup<T>(
@@ -4931,7 +4898,7 @@ impl<'a, K: Eq + std::hash::Hash + Clone, V> DragReconcile<'a, K, V> {
         row_of: impl Fn(&T) -> (&K, usize),
         entry_index_of: impl Fn(&V) -> usize,
         key_at: &mut dyn FnMut(usize) -> K,
-    ) {
+    ) -> bool {
         self.prepare_target(
             ReconcileTarget::Cleanup(cleanup),
             keys,
@@ -4939,7 +4906,7 @@ impl<'a, K: Eq + std::hash::Hash + Clone, V> DragReconcile<'a, K, V> {
             row_of,
             entry_index_of,
             key_at,
-        );
+        )
     }
     fn prepare_target<T>(
         &mut self,
@@ -4949,10 +4916,10 @@ impl<'a, K: Eq + std::hash::Hash + Clone, V> DragReconcile<'a, K, V> {
         row_of: impl Fn(&T) -> (&K, usize),
         entry_index_of: impl Fn(&V) -> usize,
         key_at: &mut dyn FnMut(usize) -> K,
-    ) {
-        let (slot, dragged, active, mut ambiguous) = match target {
-            ReconcileTarget::Active(dragged) => (0, dragged, true, self.memory.is_ambiguous()),
-            ReconcileTarget::Cleanup(cleanup) => (1, &cleanup.row, false, cleanup.ambiguous),
+    ) -> bool {
+        let (dragged, active, mut ambiguous) = match target {
+            ReconcileTarget::Active(dragged) => (dragged, true, self.memory.is_ambiguous()),
+            ReconcileTarget::Cleanup(cleanup) => (&cleanup.row, false, cleanup.ambiguous),
         };
         let mut target_count = 0u32;
         let mut unchanged = true;
@@ -4976,8 +4943,11 @@ impl<'a, K: Eq + std::hash::Hash + Clone, V> DragReconcile<'a, K, V> {
                 self.memory.mark_ambiguous();
             }
         }
-        if target_count == 0 || (unchanged && !self.entries.contains(&dragged.key, target_count)) {
-            return;
+        if target_count == 0 {
+            return false;
+        }
+        if unchanged && !self.entries.contains(&dragged.key, target_count) {
+            return true;
         }
         let mut target_slots: HashMap<usize, usize, rustc_hash::FxBuildHasher> =
             HashMap::with_capacity_and_hasher(target_count as usize, Default::default());
@@ -5043,25 +5013,35 @@ impl<'a, K: Eq + std::hash::Hash + Clone, V> DragReconcile<'a, K, V> {
             && placed.len() == saved_count
             && placed.iter().all(|(old, new)| old == new)
         {
-            return;
+            return true;
         }
-        self.reconciled[slot] = Some(ReconciledKey {
+        let record = ReconciledKey {
             key: dragged.key.clone(),
             placed,
             retired,
-        });
+        };
+        if active {
+            self.active = Some(record);
+        } else {
+            self.cleanups.push(record);
+        }
+        true
     }
     /// Commit any slot adjustments, returning retired entries whose scene
     /// nodes the caller must dispose alongside unstamped rows.
     pub(crate) fn commit(&mut self) -> Vec<V> {
         let mut retired = Vec::new();
-        for slot in &mut self.reconciled {
-            if let Some(ReconciledKey {
-                retired: entries, ..
-            }) = slot.take()
-            {
-                retired.extend(entries.into_iter().map(|(_, entry)| entry));
-            }
+        if let Some(ReconciledKey {
+            retired: entries, ..
+        }) = self.active.take()
+        {
+            retired.extend(entries.into_iter().map(|(_, entry)| entry));
+        }
+        for ReconciledKey {
+            retired: entries, ..
+        } in std::mem::take(&mut self.cleanups)
+        {
+            retired.extend(entries.into_iter().map(|(_, entry)| entry));
         }
         retired
     }
@@ -5079,24 +5059,28 @@ impl<K: Eq + std::hash::Hash + Clone, V> std::ops::DerefMut for DragReconcile<'_
 }
 impl<K: Eq + std::hash::Hash + Clone, V> Drop for DragReconcile<'_, K, V> {
     fn drop(&mut self) {
-        for slot in self.reconciled.iter_mut().rev() {
-            if let Some(ReconciledKey {
+        let restore = |entries: &mut RowEntries<K, V>, record: ReconciledKey<K, V>| {
+            let ReconciledKey {
                 key,
                 placed,
                 retired,
-            }) = slot.take()
-            {
-                let mut restored = Vec::with_capacity(placed.len() + retired.len());
-                for (old_occ, new_occ) in placed {
-                    if let Some(entry) = self.entries.remove(&key, new_occ) {
-                        restored.push((old_occ, entry));
-                    }
-                }
-                restored.extend(retired);
-                for (old_occ, entry) in restored {
-                    self.entries.insert(key.clone(), old_occ, entry);
+            } = record;
+            let mut restored = Vec::with_capacity(placed.len() + retired.len());
+            for (old_occ, new_occ) in placed {
+                if let Some(entry) = entries.remove(&key, new_occ) {
+                    restored.push((old_occ, entry));
                 }
             }
+            restored.extend(retired);
+            for (old_occ, entry) in restored {
+                entries.insert(key.clone(), old_occ, entry);
+            }
+        };
+        for record in std::mem::take(&mut self.cleanups).into_iter().rev() {
+            restore(self.entries, record);
+        }
+        if let Some(record) = self.active.take() {
+            restore(self.entries, record);
         }
     }
 }
@@ -5185,7 +5169,6 @@ fn merge_kept<K: Eq + std::hash::Hash + Clone>(
     keys: &mut Vec<(K, usize)>,
     weak: &WeakUi,
     entries: &RowEntries<K, (NodeId, Signal<usize>, Placed)>,
-    dragged: Option<&DraggedRow<K>>,
     key: &mut dyn FnMut(usize) -> K,
     view: crate::spare::KeptView,
     row_height: f32,
@@ -5196,7 +5179,6 @@ fn merge_kept<K: Eq + std::hash::Hash + Clone>(
     };
     kept.pass();
     let last = view.count.saturating_sub(1);
-    let drag_nodes = RefCell::new(None);
     *keys = runtime.untracked(|| {
         kept.merge(
             &ui,
@@ -5206,11 +5188,7 @@ fn merge_kept<K: Eq + std::hash::Hash + Clone>(
             &|y| Some(((y.max(0.) as f64 / row_height as f64) as usize).min(last)),
             &|_| true,
             &|key| entries.mounted(key, |entry| entry.0),
-            &|key, occ, index| {
-                entries.budget_node(key, occ, index, dragged, &drag_nodes, |(node, idx, _)| {
-                    (*node, idx.with_untracked(|i| *i))
-                })
-            },
+            &|key, occ| entries.node_at(key, occ, |entry| entry.0),
         )
     });
 }
@@ -5520,13 +5498,24 @@ pub fn virtual_list<K: Eq + std::hash::Hash + Clone + 'static>(
                     |(node, ..)| *node,
                     |(_, index, _)| index.with_untracked(|i| *i),
                 );
+                let mut entries = DragReconcile::new(&mut entries, &mut drag_memory);
+                let mut dragged_in_shown = false;
+                if let Some(dragged) = &dragged {
+                    dragged_in_shown = entries.prepare(
+                        dragged,
+                        &keys,
+                        length,
+                        |(key, index)| (key, *index),
+                        |(_, index, _)| index.with_untracked(|i| *i),
+                        &mut key,
+                    );
+                }
                 if let Some(kept) = &mut kept {
                     merge_kept(
                         kept,
                         &mut keys,
                         &weak,
                         &entries,
-                        dragged.as_ref(),
                         &mut key,
                         crate::spare::KeptView {
                             top: position,
@@ -5540,17 +5529,18 @@ pub fn virtual_list<K: Eq + std::hash::Hash + Clone + 'static>(
                         row_height,
                         &runtime,
                     );
-                }
-                let mut entries = DragReconcile::new(&mut entries, &mut drag_memory);
-                if let Some(dragged) = &dragged {
-                    entries.prepare(
-                        dragged,
-                        &keys,
-                        length,
-                        |(key, index)| (key, *index),
-                        |(_, index, _)| index.with_untracked(|i| *i),
-                        &mut key,
-                    );
+                    if let Some(dragged) = &dragged
+                        && !dragged_in_shown
+                    {
+                        entries.prepare(
+                            dragged,
+                            &keys,
+                            length,
+                            |(key, index)| (key, *index),
+                            |(_, index, _)| index.with_untracked(|i| *i),
+                            &mut key,
+                        );
+                    }
                 }
                 // Rows kept are stamped with this run; repeated keys are
                 // disambiguated by occurrence index so every row keeps a
