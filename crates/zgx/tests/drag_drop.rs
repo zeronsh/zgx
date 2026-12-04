@@ -1158,3 +1158,100 @@ fn panicking_drag_end_defers_and_releases_detached_listeners_on_next_frame() {
     );
     view.unmount();
 }
+
+/// Reentering `prepare_frame` or `InputDispatcher::dispatch` from an RAII
+/// destructor while the original panic is still unwinding must leave deferred
+/// drag cleanup queued until a non-unwinding UI turn.
+#[test]
+fn reentrant_dispatch_and_prepare_frame_from_destructor_during_unwind_keep_deferred_cleanup_queued()
+{
+    let mut ui = Ui::new(400., 240.);
+    let show_a = ui.signal(true);
+    let show_a_read = show_a.clone();
+    let show_a_end = show_a.clone();
+    let capture = Rc::new(());
+    let capture_weak = Rc::downgrade(&capture);
+    let capture_in = Rc::new(RefCell::new(Some(capture)));
+    let view = ui.mount(column().size(400., 240.).child(switch(
+        move || show_a_read.get(),
+        move |here, _| {
+            if !here {
+                return div();
+            }
+            let held = capture_in.borrow_mut().take();
+            let hide = show_a_end.clone();
+            div()
+                .id("src-a")
+                .size(100., 40.)
+                .on_drag(|| Card(1))
+                .on_drag_end(move |_: &Card, _| {
+                    let _keep = &held;
+                    hide.set(false);
+                    panic!("simulated panic in on_drag_end");
+                })
+        },
+    )));
+    ui.prepare_frame();
+    assert!(capture_weak.upgrade().is_some());
+
+    down(&ui, 20., 20.);
+    moved(&ui, 40., 20.);
+    assert!(ui.input.is_dragging());
+
+    let dtor_ran = Rc::new(std::cell::Cell::new(false));
+    let dtor_saw_alive = Rc::new(std::cell::Cell::new(false));
+    let dtor_ran_in = dtor_ran.clone();
+    let dtor_saw_alive_in = dtor_saw_alive.clone();
+    let weak_in = capture_weak.clone();
+
+    struct ReenterOnUnwind<'a> {
+        ui: &'a Ui,
+        weak: std::rc::Weak<()>,
+        ran: Rc<std::cell::Cell<bool>>,
+        still_alive: Rc<std::cell::Cell<bool>>,
+    }
+    impl Drop for ReenterOnUnwind<'_> {
+        fn drop(&mut self) {
+            self.ran.set(true);
+            self.ui.prepare_frame();
+            self.ui
+                .input
+                .dispatch(&self.ui.scene, InputEvent::PointerMove { x: 10., y: 10. });
+            self.still_alive.set(self.weak.upgrade().is_some());
+        }
+    }
+
+    let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _guard = ReenterOnUnwind {
+            ui: &ui,
+            weak: weak_in,
+            ran: dtor_ran_in,
+            still_alive: dtor_saw_alive_in,
+        };
+        ui.input.dispatch(
+            &ui.scene,
+            InputEvent::KeyDown {
+                key: zgx::input::Key::Escape,
+                modifiers: Default::default(),
+                repeat: false,
+            },
+        );
+    }));
+    assert!(caught.is_err());
+    assert!(dtor_ran.get(), "destructor must run during unwind");
+    assert!(
+        dtor_saw_alive.get(),
+        "reentrant prepare_frame/dispatch during unwind must not drop deferred listeners"
+    );
+    assert!(
+        capture_weak.upgrade().is_some(),
+        "deferred listener must remain queued until a non-unwinding turn"
+    );
+
+    ui.prepare_frame();
+    assert!(
+        capture_weak.upgrade().is_none(),
+        "next non-unwinding prepare_frame must release deferred listeners"
+    );
+    view.unmount();
+}

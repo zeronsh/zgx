@@ -663,7 +663,7 @@ fn declined_drag_does_not_leak_ambiguity_to_subsequent_direct_drag() {
                             if !direct_drag.get() {
                                 // Remove the sibling while starting so the list
                                 // reconciles under the declined session id.
-                                decline_keys.set(vec!["dup", "other"]);
+                                decline_keys.set(vec!["dup", "other-1", "other"]);
                             }
                             None::<u32>
                         })
@@ -709,7 +709,7 @@ fn declined_drag_does_not_leak_ambiguity_to_subsequent_direct_drag() {
     });
     ui.dispatch(InputEvent::PointerMove { x: 40., y: 10. });
     assert!(ui.input.is_dragging());
-    keys.set(vec!["other", "dup"]);
+    keys.set(vec!["other-1", "dup", "other"]);
     ui.prepare_frame();
     assert_eq!(
         view.find("dup-0"),
@@ -1137,6 +1137,86 @@ fn nested_drag_preserves_outer_duplicate_ambiguity_history_in_fixed_list() {
         *ends.borrow(),
         vec![(0, true)],
         "outer End event must deliver only to the retired original source, not the replacement row"
+    );
+    view.unmount();
+}
+
+/// Deleting the dragged item from a pair of equal-key rows contracts the
+/// ambiguous key's mounted occurrences; reconciliation must retire the
+/// ambiguous drag source rather than reusing its node for the shifted survivor.
+#[test]
+fn deleting_dragged_duplicate_retires_ambiguous_source_instead_of_reusing_it() {
+    let mut ui = Ui::new(240., 160.);
+    let offset = ui.signal(0.);
+    let count = ui.signal(2usize);
+    let count_read = count.clone();
+    let mounted = Rc::new(RefCell::new(Vec::new()));
+    let mounted_in = mounted.clone();
+    let ends = Rc::new(RefCell::new(Vec::new()));
+    let ends_in = ends.clone();
+
+    let view = ui.mount(
+        virtual_list(
+            offset,
+            20.,
+            0,
+            move || count_read.get(),
+            |_| 1000usize,
+            move |index, _, _| {
+                let seq = mounted_in.borrow().len();
+                mounted_in.borrow_mut().push(index);
+                let log = ends_in.clone();
+                button()
+                    .id(format!("dup-{seq}"))
+                    .size(200., 20.)
+                    .on_drag(move || seq as u32)
+                    .on_drag_end(move |payload: &u32, _| {
+                        log.borrow_mut().push((seq, *payload));
+                    })
+                    .child(text(format!("dup-{seq}")))
+            },
+        )
+        .size(200., 100.),
+    );
+    ui.prepare_frame();
+    let row0 = view.find("dup-0").expect("row 0 mounted");
+    assert!(view.find("dup-1").is_some());
+
+    // Start dragging item A at index 0.
+    ui.dispatch(InputEvent::PointerDown {
+        x: 20.,
+        y: 10.,
+        button: PointerButton::Primary,
+    });
+    ui.dispatch(InputEvent::PointerMove { x: 40., y: 10. });
+    ui.prepare_frame();
+    assert!(ui.input.is_dragging());
+
+    // Delete item A so item B shifts from index 1 to index 0.
+    count.set(1);
+    ui.prepare_frame();
+    assert!(
+        view.find("dup-0").is_none(),
+        "ambiguous dragged source must retire on contracting deletion"
+    );
+    assert!(!ui.scene.borrow().contains(row0));
+    let survivor = view
+        .find("dup-2")
+        .expect("surviving item at index 0 must mount fresh instead of inheriting A's drag node");
+    assert_ne!(survivor, row0);
+    assert_eq!(mounted.borrow()[2].with_untracked(|i| *i), 0);
+
+    ui.dispatch(InputEvent::PointerUp {
+        x: 40.,
+        y: 10.,
+        button: PointerButton::Primary,
+    });
+    ui.prepare_frame();
+    assert!(!ui.input.is_dragging());
+    assert_eq!(
+        *ends.borrow(),
+        vec![(0, 0)],
+        "End must deliver only to retired source A, never to the surviving row"
     );
     view.unmount();
 }

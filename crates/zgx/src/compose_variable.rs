@@ -740,6 +740,7 @@ fn variable_list<K: Eq + std::hash::Hash + Clone + 'static, W: WatchKind>(
             let runtime = ui.runtime.clone();
             let mut entries: crate::compose::RowEntries<K, Entry> = Default::default();
             let mut drag_memory = crate::compose::DragMemory::default();
+            let mut last_length = 0usize;
             // Folded drag sources kept mounted during drags: remembered once
             // committed so suspended sessions stay mounted across nested
             // starts and ended sessions reconcile their key by row index to
@@ -1210,8 +1211,11 @@ fn variable_list<K: Eq + std::hash::Hash + Clone + 'static, W: WatchKind>(
                 // Reconcile dragged and folded-cleanup keys before spare-row
                 // budgeting so `merge_kept` charges the exact retained subtree
                 // for moved, promoted, or retired rows.
-                let mut entries =
-                    crate::compose::DragReconcile::new(&mut entries, &mut drag_memory);
+                let mut entries = crate::compose::DragReconcile::new(
+                    &mut entries,
+                    &mut drag_memory,
+                    length < last_length,
+                );
                 let mut pending_dragged: Vec<&crate::compose::DraggedRow<K>> = Vec::new();
                 for (i, d) in dragged.as_slice().iter().enumerate() {
                     if let Some(prev) = dragged.as_slice()[..i]
@@ -1515,6 +1519,7 @@ fn variable_list<K: Eq + std::hash::Hash + Clone + 'static, W: WatchKind>(
                         assert!(scene.reorder_children(content, &order));
                     }
                     transaction.commit();
+                    last_length = length;
                     folded_drags.clear();
                     if !kept_thin.is_empty() {
                         for d in dragged.as_slice() {

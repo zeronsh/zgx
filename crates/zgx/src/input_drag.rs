@@ -448,9 +448,14 @@ impl InputDispatcher {
         state.drag_ending.for_each_rev(&mut f);
     }
     /// Drain drag-end notifications and detached source listeners deferred
-    /// during a caught panic unwind.
+    /// during a caught panic unwind. No-op while an unwind is still in flight
+    /// (for example when a destructor reenters input dispatch or frame
+    /// preparation before `catch_unwind` returns).
     #[inline]
     pub(crate) fn flush_deferred_drag_end(&self) {
+        if crate::reactive::unwinding() {
+            return;
+        }
         if self.state.try_borrow().is_ok_and(|s| {
             !s.deferred_drag_end_notify.is_empty() || !s.deferred_drag_orphans.is_empty()
         }) {
@@ -940,11 +945,11 @@ impl InputDispatcher {
             accepted,
             outside: outside && torn,
         });
-        flush_drag_end_notify(&self.state, drag.id);
-        if drop {
+        if drop && !self.is_dragging() {
             let hovered = self.hit_target(&scene.borrow(), drag.x, drag.y);
             self.set_hover(scene, hovered);
         }
+        flush_drag_end_notify(&self.state, drag.id);
     }
     /// `event` to the drag's source; or, the source gone during the drag,
     /// to its own listeners for `session`, which still learn how it goes (and
@@ -1262,6 +1267,9 @@ fn defer_drag_orphans(s: &mut State, session: u64) {
 /// destructor leaves any remaining entries queued for a later turn and resets
 /// queue capacity to zero once empty.
 fn drain_deferred_drag_end(state: &Rc<RefCell<State>>) {
+    if crate::reactive::unwinding() {
+        return;
+    }
     loop {
         let next = {
             let Ok(mut s) = state.try_borrow_mut() else {

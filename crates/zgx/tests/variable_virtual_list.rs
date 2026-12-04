@@ -1939,6 +1939,134 @@ fn outer_row_first_folded_during_nested_same_list_drag_stays_mounted() {
     view.unmount();
 }
 
+/// If a folded row's drag-end notification triggers a callback that
+/// synchronously starts a replacement drag B on the same dispatcher, drag A's
+/// finish path must not restore A's post-drop hover after B cleared hover.
+#[test]
+fn drag_end_notification_starting_replacement_drag_does_not_restore_old_hover() {
+    let mut ui = Ui::new(240., 180.);
+    let heights = VariableHeights::new(&ui.runtime, 2, 20.);
+    let armed = Rc::new(Cell::new(false));
+    let armed_in = armed.clone();
+    let started_b = Rc::new(Cell::new(false));
+    let started_b_in = started_b.clone();
+    let hovered = Rc::new(Cell::new(false));
+    let hovered_in = hovered.clone();
+    let input_cb = ui.input.clone();
+    let scene_cb = ui.scene.clone();
+    let b_node = Rc::new(Cell::new(None));
+    let b_node_in = b_node.clone();
+
+    let list = variable_virtual_list(
+        ui.signal(0.),
+        heights.clone(),
+        0,
+        move |i| {
+            // Fires synchronously when drag A's folded-row end notification
+            // bumps `mounted_revision` after A finishes (row 0 is now filtered
+            // out as thin, so row 1's key callback runs).
+            if i == 1 && armed_in.get() && !input_cb.is_dragging() && !started_b_in.get() {
+                started_b_in.set(true);
+                let target = b_node_in.get().expect("drag-b mounted");
+                input_cb.dispatch(
+                    &scene_cb,
+                    InputEvent::PointerDown {
+                        x: 20.,
+                        y: 120.,
+                        button: PointerButton::Primary,
+                    },
+                );
+                let _ = target;
+                input_cb.dispatch(&scene_cb, InputEvent::PointerMove { x: 40., y: 120. });
+            }
+            i
+        },
+        move |_, i, _| {
+            if i == 0 {
+                button()
+                    .id("drag-a")
+                    .size(200., 20.)
+                    .on_drag(|| 1u32)
+                    .child(text("a"))
+            } else {
+                div().id("row-1").size(200., 20.)
+            }
+        },
+    )
+    .size(200., 60.);
+
+    let hover_zone = div()
+        .id("hover-zone")
+        .size(200., 40.)
+        .on_event(move |cx| match cx.event {
+            InputEvent::PointerEnter => hovered_in.set(true),
+            InputEvent::PointerLeave => hovered_in.set(false),
+            _ => {}
+        });
+
+    let drag_b = button()
+        .id("drag-b")
+        .size(200., 40.)
+        .on_drag(|| 2u32)
+        .child(text("b"));
+
+    let view = ui.mount(
+        zgx::compose::column()
+            .size(200., 160.)
+            .child(list)
+            .child(hover_zone)
+            .child(drag_b),
+    );
+    ui.prepare_frame();
+    b_node.set(view.find("drag-b"));
+
+    // Start dragging A (y = 0..20) and fold A below THINNEST_ROW so release
+    // triggers A's session-end notification.
+    ui.dispatch(InputEvent::PointerDown {
+        x: 20.,
+        y: 10.,
+        button: PointerButton::Primary,
+    });
+    ui.dispatch(InputEvent::PointerMove { x: 40., y: 10. });
+    ui.prepare_frame();
+    assert!(ui.input.is_dragging());
+    heights.set_height(0, 0.001).unwrap();
+    ui.prepare_frame();
+    assert!(view.find("drag-a").is_some());
+
+    // Move over hover-zone (y = 60..100), arm the replacement drag B, and drop A.
+    ui.dispatch(InputEvent::PointerMove { x: 40., y: 80. });
+    armed.set(true);
+    ui.input.dispatch(
+        &ui.scene,
+        InputEvent::PointerUp {
+            x: 40.,
+            y: 80.,
+            button: PointerButton::Primary,
+        },
+    );
+
+    assert!(
+        started_b.get(),
+        "key callback must start replacement drag B"
+    );
+    assert!(ui.input.is_dragging(), "replacement drag B must be active");
+    assert!(
+        !hovered.get(),
+        "old drag A must not restore hover over its release point after drag B started"
+    );
+
+    ui.dispatch(InputEvent::PointerUp {
+        x: 40.,
+        y: 120.,
+        button: PointerButton::Primary,
+    });
+    ui.prepare_frame();
+    assert!(!ui.input.is_dragging());
+    assert!(view.find("drag-a").is_none());
+    view.unmount();
+}
+
 /// Deferred height estimation processes newest rows first across both primary
 /// and duplicate occurrences.
 #[test]

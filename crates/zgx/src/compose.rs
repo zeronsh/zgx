@@ -4991,13 +4991,19 @@ enum ReconcileTarget<'b, K> {
 pub(crate) struct DragReconcile<'a, K: Eq + std::hash::Hash + Clone, V> {
     entries: &'a mut RowEntries<K, V>,
     memory: &'a mut DragMemory,
+    contracted: bool,
     reconciled: ReconciledList<K, V>,
 }
 impl<'a, K: Eq + std::hash::Hash + Clone, V> DragReconcile<'a, K, V> {
-    pub(crate) fn new(entries: &'a mut RowEntries<K, V>, memory: &'a mut DragMemory) -> Self {
+    pub(crate) fn new(
+        entries: &'a mut RowEntries<K, V>,
+        memory: &'a mut DragMemory,
+        contracted: bool,
+    ) -> Self {
         Self {
             entries,
             memory,
+            contracted,
             reconciled: ReconciledList::Empty,
         }
     }
@@ -5141,13 +5147,16 @@ impl<'a, K: Eq + std::hash::Hash + Clone, V> DragReconcile<'a, K, V> {
         }
         let saved = self.entries.take_key(&dragged.key);
         let saved_count = saved.len();
+        let retire_ambiguous_drag =
+            active && self.contracted && ambiguous && (target_count as usize) < saved_count;
         let mut assigned: Vec<Option<(u32, V)>> = std::iter::repeat_with(|| None)
             .take(target_count as usize)
             .collect();
         let mut leftover = Vec::new();
         for (old_occ, entry) in saved {
             let old_index = entry_index_of(&entry);
-            if let Some(&new_occ) = target_slots.get(&old_index)
+            if !(retire_ambiguous_drag && old_occ == dragged.occ)
+                && let Some(&new_occ) = target_slots.get(&old_index)
                 && assigned[new_occ].is_none()
             {
                 assigned[new_occ] = Some((old_occ, entry));
@@ -5578,6 +5587,7 @@ pub fn virtual_list<K: Eq + std::hash::Hash + Clone + 'static>(
             let runtime = ui.runtime.clone();
             let mut entries: RowEntries<K, (NodeId, Signal<usize>, Placed)> = RowEntries::default();
             let mut drag_memory = DragMemory::default();
+            let mut last_length = 0usize;
             // Each run's number, which the rows it shows are stamped with.
             let mut run = 0_u64;
             let (mut keys, mut order) = (Vec::new(), Vec::new());
@@ -5652,7 +5662,8 @@ pub fn virtual_list<K: Eq + std::hash::Hash + Clone + 'static>(
                     |(node, ..)| *node,
                     |(_, index, _)| index.with_untracked(|i| *i),
                 );
-                let mut entries = DragReconcile::new(&mut entries, &mut drag_memory);
+                let mut entries =
+                    DragReconcile::new(&mut entries, &mut drag_memory, length < last_length);
                 let mut pending_dragged: Vec<&DraggedRow<K>> = Vec::new();
                 for (i, d) in dragged.as_slice().iter().enumerate() {
                     if let Some(prev) = dragged.as_slice()[..i]
@@ -5853,6 +5864,7 @@ pub fn virtual_list<K: Eq + std::hash::Hash + Clone + 'static>(
                         assert!(scene.reorder_children(content, &order));
                     }
                     transaction.commit();
+                    last_length = length;
                     extent.set(model.content_height());
                     let unchanged_request = offset.get().to_bits() == requested.to_bits();
                     if unchanged_request && !ancestor {
