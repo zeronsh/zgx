@@ -1929,6 +1929,30 @@ pub(crate) struct SpanRare {
     pub live_color: Option<Source>,
     pub live_color_fn: std::cell::OnceCell<LiveColorFn>,
 }
+impl SpanRare {
+    /// Whether its colour function is all it has.
+    pub(crate) fn live_color_alone(&self) -> bool {
+        let SpanRare {
+            icon,
+            padding_end,
+            menu,
+            fade,
+            boxed,
+            label,
+            line_height,
+            live_color,
+            ..
+        } = self;
+        live_color.is_some()
+            && icon.is_none()
+            && padding_end.is_none()
+            && menu.is_none()
+            && fade.is_none()
+            && !boxed
+            && label.is_none()
+            && line_height.is_none()
+    }
+}
 /// A span's colour as its function or state says now (`SpanRare::live_color`).
 pub(crate) type LiveColorFn = Rc<dyn Fn() -> Option<Themed<Color>>>;
 /// `ui.span { icon = { src = …, size = 12, gap = 4, tint = …, bg = …,

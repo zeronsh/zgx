@@ -9078,6 +9078,12 @@ fn lower_rich(spans: &[Span], vm: &Rc<Vm>, low: &Rc<Lowering>) -> View {
     // none of whose spans does builds them as before, and only one that has
     // one fades them after (`fade_spans`, out of line).
     let mut fades = false;
+    // A colour function read on its own (`TextSpan::text_color_live`) only
+    // where nothing else in the paragraph follows state: where something
+    // does, the paragraph is made again as that changes, and reading the
+    // colour as it's made (as another followed option) costs less than an
+    // effect besides.
+    let live = spans.iter().all(|s| s.followed.is_empty());
     let owned: Vec<OwnedSpan> = spans
         .iter()
         .map(|s| {
@@ -9120,10 +9126,21 @@ fn lower_rich(spans: &[Span], vm: &Rc<Vm>, low: &Rc<Lowering>) -> View {
                 lang: s.lang.clone(),
                 followed: (s.followed.iter())
                     .map(|(name, ty, source)| (*name, *ty, resolve_owned(source)))
+                    .chain(
+                        (s.rare.as_ref())
+                            .and_then(|rare| rare.live_color.as_ref())
+                            .filter(|_| !live)
+                            .map(|source| ("color", Ty::Color, resolve_owned(source))),
+                    )
                     .collect(),
                 click: s.click.clone(),
                 href: s.href.clone(),
-                rare: s.rare.clone(),
+                // Its colour followed with the rest, a span with no other
+                // rare option has none.
+                rare: s
+                    .rare
+                    .clone()
+                    .filter(|rare| live || !rare.live_color_alone()),
             }
         })
         .collect();
@@ -9269,9 +9286,9 @@ fn lower_rich(spans: &[Span], vm: &Rc<Vm>, low: &Rc<Lowering>) -> View {
                 }
                 let rare = span.rare.as_deref();
                 if let Some(rare) = rare {
-                    if let Some(live) = rare.live_color.as_ref() {
+                    if live && let Some(colour) = rare.live_color.as_ref() {
                         let read = rare.live_color_fn.get_or_init(|| {
-                            let (source, vm) = (resolve_owned(live), vm.clone());
+                            let (source, vm) = (resolve_owned(colour), vm.clone());
                             Rc::new(move || match resolve(&source, Ty::Color, None, &vm) {
                                 Some(Lit::Color(color)) => Some(zgx::theme::Themed::Value(color)),
                                 Some(Lit::Token(token)) => Some(zgx::theme::Themed::Token(token)),

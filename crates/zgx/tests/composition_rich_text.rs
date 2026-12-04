@@ -641,15 +641,15 @@ fn a_hovered_link_shows_its_hover_colour_after_a_live_recolour() {
     );
     ui.prepare_frame();
     let node = ui.scene.borrow().children(handle.find("rich").unwrap())[0];
-    let shown = || {
-        run_colours(&ui, node)
+    let shown = |ui: &Ui| {
+        run_colours(ui, node)
             .into_iter()
             .find(|c| c.0 > 0 || c.2 > 0)
     };
-    assert_eq!(shown(), Some(red));
+    assert_eq!(shown(&ui), Some(red));
     tint.set(Color(0, 0, 200, 255));
     ui.prepare_frame();
-    assert_eq!(shown(), Some(Color(0, 0, 200, 255)));
+    assert_eq!(shown(&ui), Some(Color(0, 0, 200, 255)));
     let area = ui
         .scene
         .borrow()
@@ -660,7 +660,7 @@ fn a_hovered_link_shows_its_hover_colour_after_a_live_recolour() {
         y: area.y + area.height / 2.,
     });
     ui.prepare_frame();
-    assert_eq!(shown(), Some(red), "the hover's colour shows");
+    assert_eq!(shown(&ui), Some(red), "the hover's colour shows");
 }
 
 /// A rebuild that makes a second live span non-empty, in the flush that
