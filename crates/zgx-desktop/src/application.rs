@@ -2183,6 +2183,12 @@ struct Host {
     scale_factor: f64,
     /// The display's scale: window frames, sizes and screen positions.
     display_scale: f64,
+    /// Last nonzero native physical window size observed from the platform.
+    /// Tracked separately from the clamped GPU target so a real native resize
+    /// that leaves the clamped target unchanged still schedules a presentation
+    /// (recovering an outdated swapchain) while duplicate resize notifications
+    /// remain no-ops.
+    native_size: Option<PhysicalSize<u32>>,
     /// What the window last showed, and its scale, for `Ui::snapshot`.
     #[cfg(target_os = "macos")]
     shown: std::rc::Rc<std::cell::RefCell<Option<(zgx_gpu::ShownFrame, f64)>>>,
@@ -2700,6 +2706,7 @@ impl Host {
             x11: false,
             scale_factor: 1.,
             display_scale: 1.,
+            native_size: None,
             #[cfg(target_os = "macos")]
             shown,
             force: true,
@@ -4891,6 +4898,9 @@ impl Host {
         // size asked for and again as `Resized` reports it: one layout, and
         // the app never sees a size the window never had.
         let size = window.inner_size();
+        if size.width > 0 && size.height > 0 {
+            self.native_size = Some(size);
+        }
         let plan = plan_window_target(
             size,
             self.scale_factor,
@@ -5295,6 +5305,7 @@ impl Host {
                         plan.viewport_size,
                         self.scale_factor,
                     ) {
+                        self.native_size = Some(size);
                         self.context
                             .ui
                             .scene
@@ -5766,6 +5777,7 @@ impl Host {
                 if size.width > 0 && size.height > 0 {
                     self.presentation.expose();
                 }
+                let native_changed = native_size_changed(&mut self.native_size, size);
                 let scale = self.scale_factor;
                 let plan = plan_window_target(
                     size,
@@ -5794,6 +5806,7 @@ impl Host {
                     }) || self.raster.as_mut().is_some_and(|raster| {
                         raster.resize(plan.viewport_size.width, plan.viewport_size.height)
                     }) || self.context.viewport.with_untracked(|v| *v != viewport)
+                        || native_changed
                     {
                         // AppKit reports the size again as a window shows and as
                         // it reaches its display: the same size repaints nothing.
@@ -5807,6 +5820,8 @@ impl Host {
                         // the matching frame joins that commit instead of trailing it.
                         if cfg!(target_os = "macos") {
                             self.draw()?;
+                        } else if let Some(window) = &self.window {
+                            window.request_redraw();
                         }
                     }
                 }
@@ -9823,6 +9838,19 @@ struct WindowTargetPlan {
     gpu_scale: f64,
 }
 
+/// Record a nonzero native physical window size and report whether it differs
+/// from the previously observed native size. Duplicate notifications return
+/// `false`; a genuine native resize returns `true` even when the clamped GPU
+/// target remains unchanged (so presentation recovers an outdated swapchain).
+fn native_size_changed(last: &mut Option<PhysicalSize<u32>>, size: PhysicalSize<u32>) -> bool {
+    if size.width == 0 || size.height == 0 {
+        return false;
+    }
+    let changed = *last != Some(size);
+    *last = Some(size);
+    changed
+}
+
 /// Keep the desktop layout viewport, GPU target dimensions, and render pixel
 /// scale synchronized when a window exceeds `max_gpu_dim`:
 /// - When `size` fits within `max_gpu_dim`, all values pass through unchanged.
@@ -9855,13 +9883,15 @@ fn plan_window_target(
         };
     }
     if stretches_swapchain {
+        // Derive the uniform render scale directly from the limiting axis
+        // before rounding, and round the non-limiting target dimension UP so
+        // the full logical viewport fits without shrinking the limiting axis
+        // or shifting stretched controls away from native hit targets.
         let ratio = (max_dim as f64 / size.width.max(1) as f64)
             .min(max_dim as f64 / size.height.max(1) as f64);
-        let gpu_w = ((size.width as f64 * ratio).floor() as u32).clamp(1, max_dim);
-        let gpu_h = ((size.height as f64 * ratio).floor() as u32).clamp(1, max_dim);
-        let actual_ratio =
-            (gpu_w as f64 / size.width.max(1) as f64).min(gpu_h as f64 / size.height.max(1) as f64);
-        let raw_gpu_scale = content_scale * actual_ratio;
+        let gpu_w = ((size.width as f64 * ratio).ceil() as u32).clamp(1, max_dim);
+        let gpu_h = ((size.height as f64 * ratio).ceil() as u32).clamp(1, max_dim);
+        let raw_gpu_scale = content_scale * ratio;
         let gpu_scale = raw_gpu_scale.max(MIN_GPU_SCALE);
         let viewport_size =
             if raw_gpu_scale < MIN_GPU_SCALE && content_scale.is_finite() && content_scale > 0. {
@@ -11627,16 +11657,57 @@ mod tests {
 
         // Stretched swapchain (macOS/Windows): preserves the full logical
         // viewport while downscaling the GPU target and render pixel scale
-        // uniformly so every control renders inside the GPU limit and stays
-        // aligned with native pointer coordinates.
+        // uniformly from the limiting axis so every control renders inside the
+        // GPU limit and stays aligned with native pointer coordinates.
         let stretched = plan_window_target(PhysicalSize::new(9000, 2000), 2., Some(8192), true);
         assert_eq!(stretched.viewport_size, PhysicalSize::new(9000, 2000));
-        assert_eq!(stretched.gpu_size, PhysicalSize::new(8192, 1820));
+        assert_eq!(stretched.gpu_size, PhysicalSize::new(8192, 1821));
         assert!(stretched.gpu_size.width <= 8192 && stretched.gpu_size.height <= 8192);
         let logical_w = stretched.viewport_size.width as f64 / 2.;
         let logical_h = stretched.viewport_size.height as f64 / 2.;
         assert!(logical_w * stretched.gpu_scale <= stretched.gpu_size.width as f64 + 1e-6);
         assert!(logical_h * stretched.gpu_scale <= stretched.gpu_size.height as f64 + 1e-6);
+
+        // Oversized shallow window (9000x50 at 1x, 8192 limit): rounding the
+        // non-limiting axis up keeps presented coordinates aligned with native
+        // hit targets (no ~95px horizontal drift on the limiting axis).
+        let shallow = plan_window_target(PhysicalSize::new(9000, 50), 1., Some(8192), true);
+        assert_eq!(shallow.viewport_size, PhysicalSize::new(9000, 50));
+        assert_eq!(shallow.gpu_size, PhysicalSize::new(8192, 46));
+        assert!(9000. * shallow.gpu_scale <= shallow.gpu_size.width as f64 + 1e-6);
+        assert!(50. * shallow.gpu_scale <= shallow.gpu_size.height as f64 + 1e-6);
+        let presented_x = (8500. * shallow.gpu_scale) * (9000. / shallow.gpu_size.width as f64);
+        let presented_y = (25. * shallow.gpu_scale) * (50. / shallow.gpu_size.height as f64);
+        assert!(
+            (presented_x - 8500.).abs() < 1.0,
+            "stretched control drifted horizontally from native hit target: {presented_x}"
+        );
+        assert!(
+            (presented_y - 25.).abs() < 1.0,
+            "stretched control drifted vertically from native hit target: {presented_y}"
+        );
+
+        // Native resize tracking triggers presentation when an oversized window
+        // resizes within the same clamped target (e.g. 9500x2000 -> 9000x2000),
+        // while ignoring duplicate size notifications and zero-area sizes.
+        let mut last_native = Some(PhysicalSize::new(9500, 2000));
+        assert!(!native_size_changed(
+            &mut last_native,
+            PhysicalSize::new(9500, 2000)
+        ));
+        assert!(native_size_changed(
+            &mut last_native,
+            PhysicalSize::new(9000, 2000)
+        ));
+        assert!(!native_size_changed(
+            &mut last_native,
+            PhysicalSize::new(9000, 2000)
+        ));
+        assert!(!native_size_changed(
+            &mut last_native,
+            PhysicalSize::new(0, 0)
+        ));
+        assert_eq!(last_native, Some(PhysicalSize::new(9000, 2000)));
 
         // Extreme dimensions respect GpuRenderer's minimum scale floor (0.1)
         // and still keep layout within the GPU target.

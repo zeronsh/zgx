@@ -22349,13 +22349,18 @@ fn handle_initial_configure_failure(failure: ConfigureFailure) -> Result<(), Gpu
 }
 
 /// Drain pending device callbacks outside our internal `Surface::configure`
-/// error scopes. A work-done callback fired by one `device.poll` can itself
-/// register a follow-up callback after that poll collected its batch, so run a
-/// bounded series of waits until callbacks settle.
+/// error scopes. Wait at most once for GPU work already in flight so live
+/// resizes cannot be stalled across multiple newly submitted GPU batches on a
+/// shared device, then run bounded nonblocking polls to flush ready follow-up
+/// callbacks (such as a work-done callback scheduling another work-done
+/// callback) before opening the configure scopes.
 fn drain_device_callbacks(device: &wgpu::Device) {
-    const MAX_DRAIN_PASSES: usize = 8;
-    for _ in 0..MAX_DRAIN_PASSES {
-        if device.poll(wgpu::PollType::wait_indefinitely()).is_err() {
+    const FOLLOW_UP_POLLS: usize = 7;
+    if device.poll(wgpu::PollType::wait_indefinitely()).is_err() {
+        return;
+    }
+    for _ in 0..FOLLOW_UP_POLLS {
+        if device.poll(wgpu::PollType::Poll).is_err() {
             break;
         }
     }
@@ -26019,11 +26024,12 @@ mod geometry_budget_and_surface_tests {
             .is_err()
         );
 
-        // Chained callbacks: a work-done callback fired by the preliminary poll
-        // schedules a second callback that issues an invalid GPU operation.
-        // `drain_device_callbacks` drains both outside our internal scopes so
-        // the second callback's validation error reaches the caller's outer
-        // Validation scope without panicking in debug builds.
+        // Chained callbacks: a work-done callback fired by the single blocking
+        // preliminary poll schedules a second work-done callback that issues an
+        // invalid GPU operation. `drain_device_callbacks` flushes the follow-up
+        // callback via nonblocking polls outside our internal scopes so its
+        // validation error reaches the caller's outer Validation scope without
+        // panicking in debug builds or blocking on newly submitted GPU batches.
         let outer_validation = gpu.device.push_error_scope(wgpu::ErrorFilter::Validation);
         let first_ran = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let second_ran = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -26034,7 +26040,6 @@ mod geometry_budget_and_surface_tests {
         gpu.queue.submit([]);
         gpu.queue.on_submitted_work_done(move || {
             first_flag.store(true, std::sync::atomic::Ordering::SeqCst);
-            queue_clone.submit([]);
             queue_clone.on_submitted_work_done(move || {
                 second_flag.store(true, std::sync::atomic::Ordering::SeqCst);
                 let _bad = dev_clone.create_texture(&wgpu::TextureDescriptor {
