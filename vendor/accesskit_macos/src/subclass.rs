@@ -200,6 +200,16 @@ unsafe extern "C" fn base_hit_test(this: &NSView, _cmd: Sel, point: NSPoint) -> 
         .hit_test(point, &mut *state_mut.activation_handler)
 }
 
+fn is_ancestor_of(ancestor: &AnyClass, mut descendant: Option<&AnyClass>) -> bool {
+    while let Some(current) = descendant {
+        if std::ptr::eq(current, ancestor) {
+            return true;
+        }
+        descendant = current.superclass();
+    }
+    false
+}
+
 // zgx patch (AccessKit #823): when a view is already wrapped in a dynamic
 // `NSKVONotifying_...` subclass, mutating its `isa` pointer crashes KVO on
 // observer removal. Instead, install forwarding accessibility selectors on the
@@ -225,10 +235,16 @@ fn try_install_base_hooks(base_class: &'static AnyClass) -> bool {
             return true;
         }
         if std::ptr::eq(superclass, NSView::class()) || defines_accessibility_selector(superclass) {
-            // Install on the highest non-NSView class directly below a class
-            // that defines at least one accessibility selector. At most one
-            // class in any inheritance chain enters `BASE_HOOKS`, ensuring
-            // `base_super_class` always forwards strictly upward without cycles.
+            // Enforce strictly at most one hooked class per inheritance chain
+            // in both directions (ancestor already hooked past a partial
+            // override, or descendant already hooked): otherwise a detached
+            // hook could forward through an unoverridden selector into an
+            // ancestor hook and recurse infinitely via `base_super_class`.
+            if hooks.iter().any(|entry| {
+                is_ancestor_of(entry.0, Some(target)) || is_ancestor_of(target, Some(entry.0))
+            }) {
+                return false;
+            }
             let class_ptr = target as *const AnyClass as *mut AnyClass;
             let added_children = unsafe {
                 crate::patch::try_add_method(

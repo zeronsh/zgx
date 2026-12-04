@@ -356,6 +356,101 @@ fn main() {
                 AnyObject::set_class(masking_obj, original_any_class);
             }
 
+            // 6. Subclass chain `A` (already in `BASE_HOOKS`, here `WinitView`)
+            //    -> `B` (overrides only `accessibilityChildren`) -> `C`
+            //    (KVO-observed): must NOT install a second base-class hook on
+            //    `C` (which would recurse infinitely through `B` -> `A` -> `C`
+            //    when detached `accessibilityFocusedUIElement` forwards).
+            let partial_window = event_loop
+                .create_window(Window::default_attributes().with_visible(false))
+                .expect("fifth hidden window");
+            let partial_view = ns_view(&partial_window);
+            let partial_obj: &AnyObject = partial_view;
+            unsafe extern "C-unwind" fn custom_children(
+                _this: &AnyObject,
+                _cmd: Sel,
+            ) -> *mut AnyObject {
+                std::ptr::null_mut()
+            }
+            let partial_mid_class =
+                AnyClass::get(c"ZgxPartialA11yOverrideView").unwrap_or_else(|| {
+                    let mut builder =
+                        ClassBuilder::new(c"ZgxPartialA11yOverrideView", original_any_class)
+                            .expect("register partial accessibility override subclass");
+                    // SAFETY: `-(NSArray *)accessibilityChildren` takes `(self, _cmd)`.
+                    unsafe {
+                        builder.add_method(
+                            sel!(accessibilityChildren),
+                            custom_children as unsafe extern "C-unwind" fn(_, _) -> _,
+                        );
+                    }
+                    builder.register()
+                });
+            let partial_leaf_class =
+                AnyClass::get(c"ZgxPartialA11yLeafView").unwrap_or_else(|| {
+                    ClassBuilder::new(c"ZgxPartialA11yLeafView", partial_mid_class)
+                        .expect("register partial accessibility leaf subclass")
+                        .register()
+                });
+            // SAFETY: `ZgxPartialA11yLeafView` is a zero-ivar subclass of `WinitView`.
+            unsafe {
+                AnyObject::set_class(partial_obj, partial_leaf_class);
+                partial_view.addObserver_forKeyPath_options_context(
+                    &observer,
+                    &key_path,
+                    NSKeyValueObservingOptions::empty(),
+                    std::ptr::null_mut(),
+                );
+            }
+            assert_eq!(
+                runtime_class_name(partial_view),
+                "NSKVONotifying_ZgxPartialA11yLeafView"
+            );
+            let partial_activated = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let mut partial_adapter = accesskit_winit::Adapter::with_mixed_handlers(
+                event_loop,
+                &partial_window,
+                FlagActivation(std::sync::Arc::clone(&partial_activated)),
+                self.proxy.clone(),
+            );
+            assert_eq!(
+                runtime_class_name(partial_view),
+                "NSKVONotifying_ZgxPartialA11yLeafView"
+            );
+            // Once KVO leaves, the deferred adapter attaches its dynamic
+            // subclass cleanly and activates on accessibility queries.
+            // SAFETY: removes the KVO observation added above.
+            unsafe {
+                partial_view.removeObserver_forKeyPath(&observer, &key_path);
+            }
+            assert_eq!(runtime_class_name(partial_view), "ZgxPartialA11yLeafView");
+            partial_adapter.process_event(&partial_window, &WindowEvent::Focused(true));
+            assert_eq!(
+                runtime_class_name(partial_view),
+                "AccessKitSubclassOfZgxPartialA11yLeafView"
+            );
+            // SAFETY: standard NSAccessibility selector on a live NSView.
+            let _partial_children: *mut AnyObject =
+                unsafe { msg_send![partial_view, accessibilityChildren] };
+            assert!(
+                partial_activated.load(std::sync::atomic::Ordering::SeqCst),
+                "deferred adapter below partial override must activate once attached"
+            );
+            drop(partial_adapter);
+            assert_eq!(runtime_class_name(partial_view), "ZgxPartialA11yLeafView");
+            // Detached queries on unoverridden selectors (`accessibilityFocusedUIElement`,
+            // `accessibilityHitTest:`) must forward cleanly through `B` -> `A` -> `NSView`
+            // without infinite recursion.
+            // SAFETY: standard NSAccessibility selectors on a live NSView.
+            unsafe {
+                let _focused: *mut AnyObject =
+                    msg_send![partial_view, accessibilityFocusedUIElement];
+                let _hit: *mut AnyObject =
+                    msg_send![partial_view, accessibilityHitTest: NSPoint::new(2.0, 2.0)];
+                let _children: *mut AnyObject = msg_send![partial_view, accessibilityChildren];
+                AnyObject::set_class(partial_obj, original_any_class);
+            }
+
             println!("macos_kvo_teardown: KVO observer survives AccessKit teardown");
             event_loop.exit();
         }
