@@ -29,6 +29,7 @@ use std::{
 use crate::{Adapter, event::QueuedEvents};
 
 static SUBCLASSES: Mutex<Vec<(&'static AnyClass, &'static AnyClass)>> = Mutex::new(Vec::new());
+static BASE_HOOKS: Mutex<Vec<(&'static AnyClass, &'static AnyClass)>> = Mutex::new(Vec::new());
 
 static ASSOCIATED_OBJECT_KEY: u8 = 0;
 
@@ -128,6 +129,135 @@ fn installed_subclass(view: &NSView) -> Option<(&'static AnyClass, &'static AnyC
 
 fn prev_class(view: &NSView) -> &'static AnyClass {
     installed_subclass(view).unwrap().0
+}
+
+fn defines_accessibility_selector(class: &AnyClass) -> bool {
+    let Some(superclass) = class.superclass() else {
+        return true;
+    };
+    [
+        sel!(accessibilityChildren),
+        sel!(accessibilityFocusedUIElement),
+        sel!(accessibilityHitTest:),
+    ]
+    .into_iter()
+    .any(
+        |sel| match (class.instance_method(sel), superclass.instance_method(sel)) {
+            (Some(own), Some(inherited)) => !std::ptr::eq(own, inherited),
+            (Some(_), None) => true,
+            (None, _) => false,
+        },
+    )
+}
+
+fn base_super_class(view: &NSView) -> &'static AnyClass {
+    let hooks = BASE_HOOKS.lock().unwrap();
+    let mut class: Option<&AnyClass> = Some(runtime_class(view));
+    while let Some(current) = class {
+        if let Some(entry) = hooks.iter().find(|entry| std::ptr::eq(entry.0, current)) {
+            return entry.1;
+        }
+        class = current.superclass();
+    }
+    unreachable!("base accessibility hook called on unregistered class")
+}
+
+unsafe extern "C" fn base_children(this: &NSView, _cmd: Sel) -> *mut NSArray<NSObject> {
+    let Some(associated) = associated_object(this) else {
+        return unsafe { msg_send![super(this, base_super_class(this)), accessibilityChildren] };
+    };
+    let mut state = associated.ivars().state.borrow_mut();
+    let state_mut = &mut *state;
+    state_mut
+        .adapter
+        .view_children(&mut *state_mut.activation_handler)
+}
+
+unsafe extern "C" fn base_focus(this: &NSView, _cmd: Sel) -> *mut NSObject {
+    let Some(associated) = associated_object(this) else {
+        return unsafe {
+            msg_send![
+                super(this, base_super_class(this)),
+                accessibilityFocusedUIElement
+            ]
+        };
+    };
+    let mut state = associated.ivars().state.borrow_mut();
+    let state_mut = &mut *state;
+    state_mut.adapter.focus(&mut *state_mut.activation_handler)
+}
+
+unsafe extern "C" fn base_hit_test(this: &NSView, _cmd: Sel, point: NSPoint) -> *mut NSObject {
+    let Some(associated) = associated_object(this) else {
+        return unsafe {
+            msg_send![super(this, base_super_class(this)), accessibilityHitTest: point]
+        };
+    };
+    let mut state = associated.ivars().state.borrow_mut();
+    let state_mut = &mut *state;
+    state_mut
+        .adapter
+        .hit_test(point, &mut *state_mut.activation_handler)
+}
+
+// zgx patch (AccessKit #823): when a view is already wrapped in a dynamic
+// `NSKVONotifying_...` subclass, mutating its `isa` pointer crashes KVO on
+// observer removal. Instead, install forwarding accessibility selectors on the
+// underlying stable `NSView` subclass (e.g. `WinitView`) if it does not already
+// override them. Because `NSKVONotifying_<Base>` inherits from `<Base>`,
+// accessibility queries reach the associated adapter immediately both while KVO
+// is active and after observer removal without requiring a redraw, focus event,
+// or tree update.
+fn try_install_base_hooks(base_class: &'static AnyClass) -> bool {
+    let mut hooks = BASE_HOOKS.lock().unwrap();
+    let mut target = base_class;
+    loop {
+        if hooks.iter().any(|entry| std::ptr::eq(entry.0, target)) {
+            return true;
+        }
+        if std::ptr::eq(target, NSView::class()) || defines_accessibility_selector(target) {
+            return false;
+        }
+        let Some(superclass) = target.superclass() else {
+            return false;
+        };
+        if hooks.iter().any(|entry| std::ptr::eq(entry.0, superclass)) {
+            return true;
+        }
+        if std::ptr::eq(superclass, NSView::class()) || defines_accessibility_selector(superclass) {
+            // Install on the highest non-NSView class directly below a class
+            // that defines at least one accessibility selector. At most one
+            // class in any inheritance chain enters `BASE_HOOKS`, ensuring
+            // `base_super_class` always forwards strictly upward without cycles.
+            let class_ptr = target as *const AnyClass as *mut AnyClass;
+            let added_children = unsafe {
+                crate::patch::try_add_method(
+                    class_ptr,
+                    sel!(accessibilityChildren),
+                    base_children as unsafe extern "C" fn(_, _) -> _,
+                )
+            };
+            let added_focus = unsafe {
+                crate::patch::try_add_method(
+                    class_ptr,
+                    sel!(accessibilityFocusedUIElement),
+                    base_focus as unsafe extern "C" fn(_, _) -> _,
+                )
+            };
+            let added_hit_test = unsafe {
+                crate::patch::try_add_method(
+                    class_ptr,
+                    sel!(accessibilityHitTest:),
+                    base_hit_test as unsafe extern "C" fn(_, _, _) -> _,
+                )
+            };
+            if added_children || added_focus || added_hit_test {
+                hooks.push((target, superclass));
+            }
+            return added_children && added_focus && added_hit_test;
+        }
+        target = superclass;
+    }
 }
 
 // Some view classes, like the one in winit 0.27, assume that they are the
@@ -276,11 +406,13 @@ impl SubclassingAdapter {
 
     // zgx patch (AccessKit #823): a previous adapter may have left its
     // subclass on the view if key-value observing had subclassed it in turn.
-    // If KVO is already observing an un-subclassed view, defer subclassing
-    // instead of installing our subclass on top of KVO's (`NSKVONotifying_...`),
-    // which crashes when KVO removes its observers. Retry on later main-thread
-    // lifecycle updates so temporary pre-existing observations do not disable
-    // accessibility permanently.
+    // If KVO is already observing an un-subclassed view, avoid mutating `isa`
+    // on top of `NSKVONotifying_...` (which crashes when KVO removes its
+    // observers): first try installing forwarding accessibility selectors on
+    // the stable base `NSView` subclass so queries reach the associated adapter
+    // immediately both during and after KVO without needing a redraw or focus
+    // event, and fall back to retrying dynamic subclassing on later lifecycle
+    // updates only if the base class already defines its own selectors.
     fn try_attach(&mut self) {
         if self.subclass_installed {
             return;
@@ -289,6 +421,17 @@ impl SubclassingAdapter {
         let view_ref = unsafe { &*view };
         let installed = installed_subclass(view_ref);
         if installed.is_none() && is_kvo_observed(view_ref) {
+            let mut base = runtime_class(view_ref).superclass();
+            while let Some(class) = base
+                && class.name().starts_with("NSKVONotifying_")
+            {
+                base = class.superclass();
+            }
+            if let Some(base_class) = base
+                && try_install_base_hooks(base_class)
+            {
+                self.subclass_installed = true;
+            }
             return;
         }
         let (prev_class, subclass) = installed.unwrap_or_else(|| {
