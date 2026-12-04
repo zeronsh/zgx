@@ -6120,15 +6120,7 @@ impl GpuRenderer {
             c
         });
         if let Some(failure) = configure_error {
-            match failure {
-                ConfigureFailure::DeviceLost(reason) => return Err(GpuError::device_lost(&reason)),
-                ConfigureFailure::Error(error) => {
-                    if matches!(error, wgpu::Error::OutOfMemory { .. }) || window.is_none() {
-                        return Err(GpuError(format!("surface configuration: {error}")));
-                    }
-                    eprintln!("zgx: initial surface configuration deferred: {error}");
-                }
-            }
+            handle_initial_configure_failure(failure)?;
         }
         // Direct3D 11's swap chain is configured as wgpu's would be on
         // Direct3D 12 (what is read of it: its alpha, `match_background`).
@@ -22378,6 +22370,23 @@ enum ConfigureFailure {
     Error(wgpu::Error),
 }
 
+/// Device loss and OOM during initial surface configuration are fatal; other
+/// rejections are deferred for all native surface targets (owned windows,
+/// raw-handle popups, and composition visuals) so presentation recovery retries
+/// cleanly once the native surface settles.
+fn handle_initial_configure_failure(failure: ConfigureFailure) -> Result<(), GpuError> {
+    match failure {
+        ConfigureFailure::DeviceLost(reason) => Err(GpuError::device_lost(&reason)),
+        ConfigureFailure::Error(error) => {
+            if matches!(error, wgpu::Error::OutOfMemory { .. }) {
+                return Err(GpuError(format!("surface configuration: {error}")));
+            }
+            eprintln!("zgx: initial surface configuration deferred: {error}");
+            Ok(())
+        }
+    }
+}
+
 /// Configure `surface` while capturing `Surface::configure`-originated errors
 /// directly on this thread so any validation, OOM, or internal rejection is
 /// returned to the caller instead of silently leaving the surface unconfigured
@@ -25937,6 +25946,32 @@ mod geometry_budget_and_surface_tests {
             guard.finish().is_none(),
             "unrelated callback error must not mark a valid configure as failed"
         );
+
+        // Initial surface configuration defers recoverable validation/internal
+        // errors for all native surface targets (including raw-handle popups),
+        // while keeping device loss and OOM fatal.
+        assert!(
+            super::handle_initial_configure_failure(super::ConfigureFailure::Error(
+                wgpu::Error::Validation {
+                    source: Box::new(FakeSource("In Surface::configure")),
+                    description: "zero area".into(),
+                },
+            ))
+            .is_ok()
+        );
+        let lost_err = super::handle_initial_configure_failure(
+            super::ConfigureFailure::DeviceLost("lost".into()),
+        )
+        .expect_err("device loss during initial configure must be fatal");
+        assert!(lost_err.is_device_lost());
+        assert!(
+            super::handle_initial_configure_failure(super::ConfigureFailure::Error(
+                wgpu::Error::OutOfMemory {
+                    source: Box::new(FakeSource("In Surface::configure")),
+                },
+            ))
+            .is_err()
+        );
     }
 
     #[cfg(target_os = "linux")]
@@ -26084,6 +26119,90 @@ mod geometry_budget_and_surface_tests {
                         return Err(
                             "queued submission callback did not run during surface recovery".into(),
                         );
+                    }
+
+                    // 4. Raw-handle surfaces (used by Wayland popups via
+                    //    `for_raw_surface`, where `window` is `None`) follow
+                    //    the same rejected-config guard and recreate recovery.
+                    let context = gpu.context();
+                    drop(gpu);
+                    let display = wgpu::rwh::HasDisplayHandle::display_handle(window.as_ref())
+                        .map_err(|e| format!("display handle: {e}"))?
+                        .as_raw();
+                    let raw_window = wgpu::rwh::HasWindowHandle::window_handle(window.as_ref())
+                        .map_err(|e| format!("window handle: {e}"))?
+                        .as_raw();
+                    // SAFETY: `window` and `event_loop` outlive `raw_gpu`.
+                    let mut raw_gpu = unsafe {
+                        GpuRenderer::for_raw_surface(display, raw_window, 200, 120, 1., &context)
+                    }
+                    .map_err(|e| format!("create raw-surface renderer: {e}"))?;
+                    let raw_saved = raw_gpu
+                        .config
+                        .clone()
+                        .ok_or_else(|| "raw-surface renderer missing config".to_string())?;
+                    raw_gpu.surface = None;
+                    raw_gpu.surface_configured = false;
+                    raw_gpu.swap.forget();
+                    // SAFETY: `window` and `event_loop` outlive `raw_gpu`.
+                    raw_gpu.surface = Some(
+                        unsafe {
+                            raw_gpu.instance.create_surface_unsafe(
+                                wgpu::SurfaceTargetUnsafe::RawHandle {
+                                    raw_display_handle: Some(display),
+                                    raw_window_handle: raw_window,
+                                },
+                            )
+                        }
+                        .map_err(|e| format!("create fresh raw surface: {e}"))?,
+                    );
+                    let mut raw_invalid = raw_saved.clone();
+                    raw_invalid.width = 0;
+                    raw_invalid.height = 0;
+                    raw_gpu.config = Some(raw_invalid);
+                    if super::surface::SurfaceSource::configure(&mut raw_gpu)
+                        .map_err(|e| format!("raw-surface zero-area configure: {e}"))?
+                        || raw_gpu.surface_configured
+                    {
+                        return Err("raw-surface zero-area configure unexpectedly succeeded".into());
+                    }
+                    raw_gpu
+                        .render(&scene, &[Rect::new(0., 0., 200., 120.)])
+                        .map_err(|e| format!("raw-surface render while unconfigured: {e}"))?;
+                    let raw_skipped = raw_gpu
+                        .present_with_notify(|| {})
+                        .map_err(|e| format!("raw-surface present while unconfigured: {e}"))?;
+                    if raw_skipped != super::PresentationStatus::Timeout
+                        || raw_gpu.surface_configured
+                    {
+                        return Err(format!(
+                            "expected guarded Timeout on raw surface, got {raw_skipped:?}"
+                        ));
+                    }
+                    raw_gpu.config = Some(raw_saved);
+                    let mut raw_presented = false;
+                    for _ in 0..4 {
+                        match raw_gpu
+                            .present_with_notify(|| {})
+                            .map_err(|e| format!("raw-surface present after recovery: {e}"))?
+                        {
+                            super::PresentationStatus::Presented => {
+                                raw_presented = true;
+                                break;
+                            }
+                            super::PresentationStatus::Timeout => continue,
+                            other => {
+                                return Err(format!(
+                                    "unexpected raw-surface status after recovery: {other:?}"
+                                ));
+                            }
+                        }
+                    }
+                    if !raw_presented || !raw_gpu.surface_configured {
+                        return Err(format!(
+                            "raw surface did not present after recovery (presented={raw_presented}, configured={})",
+                            raw_gpu.surface_configured
+                        ));
                     }
                     Ok(())
                 })());

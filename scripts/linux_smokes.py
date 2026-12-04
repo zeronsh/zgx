@@ -282,7 +282,22 @@ def run(smoke, args):
                     helper.kill()
     if status == 0 and "ZGX_RENDERER=raster" in command:
         status = drew_on_raster(output, probe_log, "ZGX_SHADER_LOG=1" in command)
+    if status == 0 and argv[:2] == ["cargo", "test"]:
+        status = ran_cargo_tests(probe_log, exact="--exact" in argv)
     return name, status, time.monotonic() - started, probe_log
+
+
+def ran_cargo_tests(probe_log, exact=False):
+    """A filtered `cargo test` probe must actually run its test: libtest exits
+    zero with `0 passed` when a filter matches nothing."""
+    text = probe_log.read_text(errors="replace")
+    passed = sum(int(m.group(1)) for m in re.finditer(r"test result: ok\. (\d+) passed;", text))
+    if exact:
+        if passed != 1:
+            return f"ran {passed} test(s), expected 1"
+    elif passed < 1:
+        return f"ran {passed} test(s), expected at least 1"
+    return 0
 
 
 def drew_on_raster(output, probe_log, logs_present=False):
