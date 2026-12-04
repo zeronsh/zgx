@@ -7194,6 +7194,11 @@ impl GpuRenderer {
             c.width = width;
             c.height = height;
             if let Some(s) = &self.surface {
+                // `configure_surface` returns `Err` only on device loss or an
+                // error from `Surface::configure` itself; unrelated validation
+                // errors from completion callbacks dispatched during the wait
+                // are forwarded back to any caller outer scope without
+                // invalidating `surface_configured`.
                 match configure_surface(&self.context, &self.device, s, c) {
                     Ok(()) => {
                         self.surface_configured = true;
@@ -22427,6 +22432,19 @@ fn classify_configure_scope_errors(
     Ok(())
 }
 
+fn run_configure_with_scopes(
+    device: &wgpu::Device,
+    lost: &LostCell,
+    configure: impl FnOnce(),
+) -> Result<(), ConfigureFailure> {
+    let oom = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+    let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
+    configure();
+    let validation = pollster::block_on(validation.pop());
+    let oom = pollster::block_on(oom.pop());
+    classify_configure_scope_errors(device, lost, [validation, oom])
+}
+
 /// Configure `surface` under innermost OOM and validation error scopes so a
 /// rejected configuration is always observed (even if the caller holds an outer
 /// wgpu error scope on the same device) instead of silently leaving a
@@ -22435,9 +22453,10 @@ fn classify_configure_scope_errors(
 /// `ConfigureSurfaceError` emits only `DeviceLost`, `OutOfMemory`, or
 /// `Validation` (never `Internal`). Pending and chained device callbacks are
 /// drained first outside our inner scopes, and any unrelated validation error
-/// that still arrives during `Surface::configure` is forwarded back through
-/// `device` once the inner scopes are popped so caller outer scopes do not lose
-/// the signal.
+/// that still arrives during `Surface::configure` (e.g. from a callback
+/// registered by another thread after the drain) is forwarded back through
+/// `device` once the inner scopes are popped so caller outer scopes still
+/// receive the signal and `surface_configured` is never falsely cleared.
 fn configure_surface(
     context: &GpuContext,
     device: &wgpu::Device,
@@ -22445,12 +22464,9 @@ fn configure_surface(
     config: &wgpu::SurfaceConfiguration,
 ) -> Result<(), ConfigureFailure> {
     drain_device_callbacks(device);
-    let oom = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
-    let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
-    surface.configure(device, config);
-    let validation = pollster::block_on(validation.pop());
-    let oom = pollster::block_on(oom.pop());
-    classify_configure_scope_errors(device, &context.inner.lost, [validation, oom])
+    run_configure_with_scopes(device, &context.inner.lost, || {
+        surface.configure(device, config);
+    })
 }
 
 impl surface::SurfaceSource for GpuRenderer {
@@ -26064,6 +26080,65 @@ mod geometry_budget_and_surface_tests {
         let cb_err = pollster::block_on(outer_validation.pop())
             .expect("chained callback validation error must reach caller outer scope");
         assert!(!super::is_surface_configure_error(&cb_err));
+
+        // Post-drain worker-thread callback: a second thread submits work and
+        // registers a completion callback AFTER `drain_device_callbacks`
+        // returns and BEFORE `Surface::configure` runs. Even when that callback
+        // fires inside our inner configure scopes and emits a validation error,
+        // `run_configure_with_scopes` still returns `Ok(())` (leaving
+        // `surface_configured == true`) and forwards the validation error to
+        // the caller's outer Validation scope.
+        let worker_outer = gpu.device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let worker_cb_ran = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        super::drain_device_callbacks(&gpu.device);
+        std::thread::scope(|scope| {
+            let queue = gpu.queue.clone();
+            let device = gpu.device.clone();
+            let ran = std::sync::Arc::clone(&worker_cb_ran);
+            scope.spawn(move || {
+                queue.submit([]);
+                queue.on_submitted_work_done(move || {
+                    ran.store(true, std::sync::atomic::Ordering::SeqCst);
+                    let _bad = device.create_texture(&wgpu::TextureDescriptor {
+                        label: Some("post-drain worker callback validation probe"),
+                        size: wgpu::Extent3d {
+                            width: 0,
+                            height: 0,
+                            depth_or_array_layers: 1,
+                        },
+                        mip_level_count: 1,
+                        sample_count: 1,
+                        dimension: wgpu::TextureDimension::D2,
+                        format: wgpu::TextureFormat::Rgba8Unorm,
+                        usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                        view_formats: &[],
+                    });
+                });
+            });
+        });
+        let configure_result =
+            super::run_configure_with_scopes(&gpu.device, &gpu.context.inner.lost, || {
+                // Simulates `Device::configure_surface` waiting for idle and
+                // dispatching `user_callbacks.fire()` on the configuring thread
+                // on its success path while the inner scopes are active.
+                let _ = gpu.device.poll(wgpu::PollType::wait_indefinitely());
+            });
+        assert!(
+            worker_cb_ran.load(std::sync::atomic::Ordering::SeqCst),
+            "post-drain worker callback should have run inside configure scopes"
+        );
+        assert!(
+            configure_result.is_ok(),
+            "post-drain callback error must not invalidate a succeeded surface configuration"
+        );
+        let worker_err = pollster::block_on(worker_outer.pop())
+            .expect("post-drain worker callback validation error must reach outer scope");
+        assert!(
+            worker_err
+                .to_string()
+                .contains("post-drain worker callback validation probe"),
+            "outer scope should receive forwarded callback context: {worker_err}"
+        );
     }
 
     #[cfg(target_os = "linux")]

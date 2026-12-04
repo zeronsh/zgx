@@ -2181,6 +2181,11 @@ struct Host {
     /// The scale its content draws at: the display's times the window's
     /// zoom (`Ui::zoom`), the display's itself at 100%.
     scale_factor: f64,
+    /// Per-axis physical-to-logical pointer scale `(scale_x, scale_y)`. Equals
+    /// `(scale_factor, scale_factor)` whenever the window fits within the GPU's
+    /// texture limit (or on 1:1 non-stretched swapchains), and tracks the exact
+    /// stretched-swapchain axis scales when an oversized window is downscaled.
+    pointer_scale: (f64, f64),
     /// The display's scale: window frames, sizes and screen positions.
     display_scale: f64,
     /// Last nonzero native physical window size observed from the platform.
@@ -2705,6 +2710,7 @@ impl Host {
             native_focused: false,
             x11: false,
             scale_factor: 1.,
+            pointer_scale: (1., 1.),
             display_scale: 1.,
             native_size: None,
             #[cfg(target_os = "macos")]
@@ -4148,10 +4154,11 @@ impl Host {
                 let y = if self.x11 { r.y + r.height } else { r.y };
                 zgx_gpu::present_log::log(|| format!("ime area {r:?}"));
                 window.set_ime_cursor_area(
-                    LogicalPosition::new(r.x as f64, y as f64)
-                        .to_physical::<f64>(self.scale_factor),
-                    LogicalSize::new(r.width.max(1.) as f64, r.height as f64)
-                        .to_physical::<f64>(self.scale_factor),
+                    self.logical_to_pointer(r.x, y),
+                    PhysicalSize::new(
+                        f64::from(r.width.max(1.)) * self.pointer_scale.0,
+                        f64::from(r.height) * self.pointer_scale.1,
+                    ),
                 );
                 // winit's X11 sends the spot when it next handles an event.
                 #[cfg(target_os = "linux")]
@@ -4659,6 +4666,7 @@ impl Host {
                     Some(renderer.max_texture_dimension()),
                     SWAPCHAIN_STRETCHES_TO_WINDOW,
                 );
+                self.pointer_scale = plan.pointer_scale;
                 renderer.set_scale_factor(plan.gpu_scale as f32);
                 self.context
                     .ui
@@ -4670,7 +4678,7 @@ impl Host {
                     &self.context.ui,
                     &self.context.viewport,
                     plan.viewport_size,
-                    self.scale_factor,
+                    plan.viewport_scale,
                 ) {
                     renderer.resize(plan.gpu_size.width, plan.gpu_size.height);
                 }
@@ -4907,6 +4915,7 @@ impl Host {
             renderer.as_ref().map(GpuRenderer::max_texture_dimension),
             SWAPCHAIN_STRETCHES_TO_WINDOW,
         );
+        self.pointer_scale = plan.pointer_scale;
         if let Some(renderer) = &mut renderer {
             renderer.set_scale_factor(plan.gpu_scale as f32);
         }
@@ -4924,7 +4933,7 @@ impl Host {
             &self.context.ui,
             &self.context.viewport,
             plan.viewport_size,
-            self.scale_factor,
+            plan.viewport_scale,
         ) {
             match (&mut renderer, &mut self.raster) {
                 (Some(renderer), _) => {
@@ -5303,9 +5312,10 @@ impl Host {
                         &self.context.ui,
                         &self.context.viewport,
                         plan.viewport_size,
-                        self.scale_factor,
+                        plan.viewport_scale,
                     ) {
                         self.native_size = Some(size);
+                        self.pointer_scale = plan.pointer_scale;
                         self.context
                             .ui
                             .scene
@@ -5454,19 +5464,16 @@ impl Host {
                 match TitlebarAction::current() {
                     TitlebarAction::ToggleMaximize => crate::window_chrome::double_click(&window),
                     TitlebarAction::Minimize => window.set_minimized(true),
-                    TitlebarAction::Menu => window.show_window_menu(
-                        LogicalPosition::new(f64::from(self.cursor.0), f64::from(self.cursor.1))
-                            .to_physical::<f64>(self.scale_factor),
-                    ),
+                    TitlebarAction::Menu => window
+                        .show_window_menu(self.logical_to_pointer(self.cursor.0, self.cursor.1)),
                     TitlebarAction::Nothing => {}
                 }
             }
             #[cfg(not(target_os = "linux"))]
             WindowGesture::DoubleClick => crate::window_chrome::double_click(&window),
-            WindowGesture::Menu => window.show_window_menu(
-                LogicalPosition::new(f64::from(self.cursor.0), f64::from(self.cursor.1))
-                    .to_physical::<f64>(self.scale_factor),
-            ),
+            WindowGesture::Menu => {
+                window.show_window_menu(self.logical_to_pointer(self.cursor.0, self.cursor.1))
+            }
         }
         Ok(())
     }
@@ -5582,8 +5589,8 @@ impl Host {
         }
         for event in passed {
             if let WindowEvent::CursorMoved { position, .. } = event {
-                let p = position.to_logical::<f32>(self.scale_factor);
-                self.context.ui.try_pointer_passed(p.x, p.y)?;
+                let (x, y) = self.pointer_to_logical(*position);
+                self.context.ui.try_pointer_passed(x, y)?;
             }
         }
         Ok(())
@@ -5607,7 +5614,7 @@ impl Host {
         // menu opened by its press, now heard where it was.)
         zgx_gpu::present_log::log(|| format!("window button at {own:?}, a popup's at {popup:?}"));
         self.window_event(event)?;
-        let position = LogicalPosition::new(popup.0, popup.1).to_physical(self.scale_factor);
+        let position = self.logical_to_pointer(popup.0, popup.1);
         self.window_event(WindowEvent::CursorMoved {
             device_id: winit::event::DeviceId::dummy(),
             position,
@@ -5793,8 +5800,9 @@ impl Host {
                     &self.context.ui,
                     &self.context.viewport,
                     plan.viewport_size,
-                    scale,
+                    plan.viewport_scale,
                 ) {
+                    self.pointer_scale = plan.pointer_scale;
                     self.context
                         .ui
                         .scene
@@ -5871,7 +5879,7 @@ impl Host {
                             .set_popup_screens(self.popup_screens(&window));
                     }
                 }
-                let final_gpu_scale = plan_window_target(
+                let final_plan = plan_window_target(
                     self.window
                         .as_ref()
                         .map_or(PhysicalSize::new(1, 1), |w| w.inner_size()),
@@ -5880,13 +5888,13 @@ impl Host {
                         .as_ref()
                         .map(GpuRenderer::max_texture_dimension),
                     SWAPCHAIN_STRETCHES_TO_WINDOW,
-                )
-                .gpu_scale;
+                );
+                self.pointer_scale = final_plan.pointer_scale;
                 self.context
                     .ui
                     .scene
                     .borrow_mut()
-                    .set_pixel_scale(final_gpu_scale as f32);
+                    .set_pixel_scale(final_plan.gpu_scale as f32);
                 // The native resize follows this notification. Applying the
                 // new scale to the old physical size creates a false logical resize.
                 self.context.ui.refresh_text_geometry();
@@ -5917,7 +5925,8 @@ impl Host {
             WindowEvent::CursorMoved { .. } | WindowEvent::CursorLeft { .. }
                 if self.pointer_lock.is_some() => {}
             WindowEvent::CursorMoved { position, .. } => {
-                let p = position.to_logical::<f32>(self.scale_factor);
+                let (x, y) = self.pointer_to_logical(position);
+                let p = LogicalPosition::new(x, y);
                 self.cursor = (p.x, p.y);
                 // Files dragged in hover where the drag now is: a target
                 // they move onto hears them, the one left behind its cancel.
@@ -6082,7 +6091,8 @@ impl Host {
                 }
             }
             WindowEvent::Touch(touch) => {
-                let p = touch.location.to_logical::<f32>(self.scale_factor);
+                let (x, y) = self.pointer_to_logical(touch.location);
+                let p = LogicalPosition::new(x, y);
                 self.cursor = (p.x, p.y);
                 let pen = crate::touch::is_pen(touch.id);
                 #[cfg(windows)]
@@ -6400,8 +6410,7 @@ impl Host {
                     && self.x11
                     && let (Some(window), Some(r)) = (self.window.clone(), self.ime_geometry)
                 {
-                    let mut below = LogicalPosition::new(r.x as f64, (r.y + r.height) as f64)
-                        .to_physical::<f64>(self.scale_factor);
+                    let mut below = self.logical_to_pointer(r.x, r.y + r.height);
                     below.y += 1.;
                     window.set_ime_cursor_area(below, PhysicalSize::new(1., 1.));
                     self.ime_geometry = None;
@@ -6693,6 +6702,18 @@ impl Host {
     }
     /// The scale its content draws at: the display's at 100%, exactly (no
     /// multiply), else the display's times the zoom.
+    fn pointer_to_logical(&self, position: winit::dpi::PhysicalPosition<f64>) -> (f32, f32) {
+        (
+            (position.x / self.pointer_scale.0) as f32,
+            (position.y / self.pointer_scale.1) as f32,
+        )
+    }
+    fn logical_to_pointer(&self, x: f32, y: f32) -> winit::dpi::PhysicalPosition<f64> {
+        winit::dpi::PhysicalPosition::new(
+            f64::from(x) * self.pointer_scale.0,
+            f64::from(y) * self.pointer_scale.1,
+        )
+    }
     fn content_scale(&self) -> f64 {
         zoomed(self.display_scale, self.context.ui.zoom())
     }
@@ -6728,6 +6749,7 @@ impl Host {
             )
         });
         let gpu_scale = zoom_plan.map_or(scale, |plan| plan.gpu_scale);
+        self.pointer_scale = zoom_plan.map_or((scale, scale), |plan| plan.pointer_scale);
         if let Some(renderer) = &mut self.renderer {
             renderer.set_scale_factor(gpu_scale as f32);
             #[cfg(target_os = "macos")]
@@ -6749,12 +6771,13 @@ impl Host {
                     SWAPCHAIN_STRETCHES_TO_WINDOW,
                 )
             });
+            self.pointer_scale = plan.pointer_scale;
             if apply_viewport(
                 &mut self.options,
                 &self.context.ui,
                 &self.context.viewport,
                 plan.viewport_size,
-                scale,
+                plan.viewport_scale,
             ) && let Some(renderer) = &mut self.renderer
             {
                 renderer.resize(plan.gpu_size.width, plan.gpu_size.height);
@@ -6808,7 +6831,7 @@ impl Host {
         let (x, y) = crate::popup_window::points_at((x, y), origin, self.global_scale());
         let at = (x as f32, y as f32);
         let device_id = winit::event::DeviceId::dummy();
-        let position = LogicalPosition::new(at.0, at.1).to_physical(self.scale_factor);
+        let position = self.logical_to_pointer(at.0, at.1);
         let Some(taken) = ended else {
             return self.window_event(WindowEvent::CursorMoved {
                 device_id,
@@ -6876,7 +6899,13 @@ impl Host {
         use crate::popup_window::PopupInput;
         // Winit's placeholder device, for events it did not report.
         let device_id = winit::event::DeviceId::dummy();
-        let at = |x: f32, y: f32| LogicalPosition::new(x, y).to_physical(self.scale_factor);
+        let pointer_scale = self.pointer_scale;
+        let at = |x: f32, y: f32| {
+            winit::dpi::PhysicalPosition::new(
+                f64::from(x) * pointer_scale.0,
+                f64::from(y) * pointer_scale.1,
+            )
+        };
         // Winit's point, kept for the window's own buttons (`own_event`).
         if matches!(
             input,
@@ -7111,7 +7140,7 @@ impl Host {
                 // A scripted pointer: moved there, then pressed or released,
                 // as the platform reports a hand's.
                 crate::wheel_tape::Due::Pointer((x, y), press) => {
-                    let position = LogicalPosition::new(x, y).to_physical(self.scale_factor);
+                    let position = self.logical_to_pointer(x, y);
                     self.window_event(WindowEvent::CursorMoved {
                         device_id: winit::event::DeviceId::dummy(),
                         position,
@@ -9834,8 +9863,10 @@ const SWAPCHAIN_STRETCHES_TO_WINDOW: bool = cfg!(any(target_os = "macos", window
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct WindowTargetPlan {
     viewport_size: PhysicalSize<u32>,
+    viewport_scale: f64,
     gpu_size: PhysicalSize<u32>,
     gpu_scale: f64,
+    pointer_scale: (f64, f64),
 }
 
 /// Record a nonzero native physical window size and report whether it differs
@@ -9871,47 +9902,59 @@ fn plan_window_target(
     let Some(max_dim) = max_gpu_dim.map(|m| m.max(1)) else {
         return WindowTargetPlan {
             viewport_size: size,
+            viewport_scale: content_scale,
             gpu_size: size,
             gpu_scale: content_scale,
+            pointer_scale: (content_scale, content_scale),
         };
     };
-    if size.width <= max_dim && size.height <= max_dim {
+    if size.width == 0
+        || size.height == 0
+        || !content_scale.is_finite()
+        || content_scale <= 0.
+        || (size.width <= max_dim && size.height <= max_dim)
+    {
         return WindowTargetPlan {
             viewport_size: size,
+            viewport_scale: content_scale,
             gpu_size: size,
             gpu_scale: content_scale,
+            pointer_scale: (content_scale, content_scale),
         };
     }
     if stretches_swapchain {
-        // Derive the uniform render scale directly from the limiting axis
-        // before rounding, and round the non-limiting target dimension UP so
-        // the full logical viewport fits without shrinking the limiting axis
-        // or shifting stretched controls away from native hit targets.
+        // Derive the uniform render scale from the limiting axis and round the
+        // non-limiting target dimension up into `1..=max_dim`. Use the final
+        // integer swapchain dimensions (`gpu_size / gpu_scale`) as the logical
+        // viewport so vertex projection and fragment SDF/clip coordinates agree
+        // exactly, and derive per-axis `pointer_scale` from those final integer
+        // dimensions so stretched presentation and native hit targets align
+        // with zero rounding drift on both axes.
         let ratio = (max_dim as f64 / size.width.max(1) as f64)
             .min(max_dim as f64 / size.height.max(1) as f64);
         let gpu_w = ((size.width as f64 * ratio).ceil() as u32).clamp(1, max_dim);
         let gpu_h = ((size.height as f64 * ratio).ceil() as u32).clamp(1, max_dim);
-        let raw_gpu_scale = content_scale * ratio;
-        let gpu_scale = raw_gpu_scale.max(MIN_GPU_SCALE);
-        let viewport_size =
-            if raw_gpu_scale < MIN_GPU_SCALE && content_scale.is_finite() && content_scale > 0. {
-                let max_vp_w = ((gpu_w as f64 / gpu_scale) * content_scale).floor().max(1.) as u32;
-                let max_vp_h = ((gpu_h as f64 / gpu_scale) * content_scale).floor().max(1.) as u32;
-                PhysicalSize::new(size.width.min(max_vp_w), size.height.min(max_vp_h))
-            } else {
-                size
-            };
+        let gpu_size = PhysicalSize::new(gpu_w, gpu_h);
+        let gpu_scale = (content_scale * ratio).max(MIN_GPU_SCALE);
+        let pointer_scale = (
+            gpu_scale * (size.width as f64 / gpu_w as f64),
+            gpu_scale * (size.height as f64 / gpu_h as f64),
+        );
         WindowTargetPlan {
-            viewport_size,
-            gpu_size: PhysicalSize::new(gpu_w, gpu_h),
+            viewport_size: gpu_size,
+            viewport_scale: gpu_scale,
+            gpu_size,
             gpu_scale,
+            pointer_scale,
         }
     } else {
         let clamped = PhysicalSize::new(size.width.min(max_dim), size.height.min(max_dim));
         WindowTargetPlan {
             viewport_size: clamped,
+            viewport_scale: content_scale,
             gpu_size: clamped,
             gpu_scale: content_scale,
+            pointer_scale: (content_scale, content_scale),
         }
     }
 }
@@ -11655,37 +11698,46 @@ mod tests {
             viewport.get().1 as f64 * linux_plan.gpu_scale <= linux_plan.gpu_size.height as f64
         );
 
-        // Stretched swapchain (macOS/Windows): preserves the full logical
-        // viewport while downscaling the GPU target and render pixel scale
-        // uniformly from the limiting axis so every control renders inside the
-        // GPU limit and stays aligned with native pointer coordinates.
-        let stretched = plan_window_target(PhysicalSize::new(9000, 2000), 2., Some(8192), true);
-        assert_eq!(stretched.viewport_size, PhysicalSize::new(9000, 2000));
+        // Stretched swapchain (macOS/Windows): derives logical viewport and
+        // per-axis pointer scale from the final integer swapchain dimensions so
+        // controls fill the swapchain and align with native hit targets with
+        // zero rounding drift on both axes.
+        let check_stretched = |w: u32, h: u32, scale: f64, max_dim: u32| {
+            let plan = plan_window_target(PhysicalSize::new(w, h), scale, Some(max_dim), true);
+            assert!(plan.gpu_size.width <= max_dim && plan.gpu_size.height <= max_dim);
+            let logical_w = plan.viewport_size.width as f64 / plan.viewport_scale;
+            let logical_h = plan.viewport_size.height as f64 / plan.viewport_scale;
+            assert!((logical_w * plan.gpu_scale - plan.gpu_size.width as f64).abs() < 1e-6);
+            assert!((logical_h * plan.gpu_scale - plan.gpu_size.height as f64).abs() < 1e-6);
+            // Test near BOTH far edges: rendered -> stretched -> pointer hit
+            // must round-trip to the exact logical coordinate with zero drift.
+            let sample_x = logical_w * 0.98;
+            let sample_y = logical_h * 0.98;
+            let presented_x = (sample_x * plan.gpu_scale) * (w as f64 / plan.gpu_size.width as f64);
+            let presented_y =
+                (sample_y * plan.gpu_scale) * (h as f64 / plan.gpu_size.height as f64);
+            let hit_x = presented_x / plan.pointer_scale.0;
+            let hit_y = presented_y / plan.pointer_scale.1;
+            assert!(
+                (hit_x - sample_x).abs() < 1e-6,
+                "{w}x{h}: horizontal hit target drifted: hit={hit_x}, expected={sample_x}"
+            );
+            assert!(
+                (hit_y - sample_y).abs() < 1e-6,
+                "{w}x{h}: vertical hit target drifted: hit={hit_y}, expected={sample_y}"
+            );
+            plan
+        };
+        let stretched = check_stretched(9000, 2000, 2., 8192);
         assert_eq!(stretched.gpu_size, PhysicalSize::new(8192, 1821));
-        assert!(stretched.gpu_size.width <= 8192 && stretched.gpu_size.height <= 8192);
-        let logical_w = stretched.viewport_size.width as f64 / 2.;
-        let logical_h = stretched.viewport_size.height as f64 / 2.;
-        assert!(logical_w * stretched.gpu_scale <= stretched.gpu_size.width as f64 + 1e-6);
-        assert!(logical_h * stretched.gpu_scale <= stretched.gpu_size.height as f64 + 1e-6);
-
-        // Oversized shallow window (9000x50 at 1x, 8192 limit): rounding the
-        // non-limiting axis up keeps presented coordinates aligned with native
-        // hit targets (no ~95px horizontal drift on the limiting axis).
-        let shallow = plan_window_target(PhysicalSize::new(9000, 50), 1., Some(8192), true);
-        assert_eq!(shallow.viewport_size, PhysicalSize::new(9000, 50));
+        let shallow = check_stretched(9000, 50, 1., 8192);
         assert_eq!(shallow.gpu_size, PhysicalSize::new(8192, 46));
-        assert!(9000. * shallow.gpu_scale <= shallow.gpu_size.width as f64 + 1e-6);
-        assert!(50. * shallow.gpu_scale <= shallow.gpu_size.height as f64 + 1e-6);
-        let presented_x = (8500. * shallow.gpu_scale) * (9000. / shallow.gpu_size.width as f64);
-        let presented_y = (25. * shallow.gpu_scale) * (50. / shallow.gpu_size.height as f64);
-        assert!(
-            (presented_x - 8500.).abs() < 1.0,
-            "stretched control drifted horizontally from native hit target: {presented_x}"
-        );
-        assert!(
-            (presented_y - 25.).abs() < 1.0,
-            "stretched control drifted vertically from native hit target: {presented_y}"
-        );
+        let ultra_wide = check_stretched(16000, 100, 1., 8192);
+        assert_eq!(ultra_wide.gpu_size, PhysicalSize::new(8192, 52));
+        let ultra_tall = check_stretched(100, 16000, 1., 8192);
+        assert_eq!(ultra_tall.gpu_size, PhysicalSize::new(52, 8192));
+        let extreme = check_stretched(100_000, 2000, 1., 8192);
+        assert!(extreme.gpu_scale >= 0.1);
 
         // Native resize tracking triggers presentation when an oversized window
         // resizes within the same clamped target (e.g. 9500x2000 -> 9000x2000),
@@ -11708,20 +11760,6 @@ mod tests {
             PhysicalSize::new(0, 0)
         ));
         assert_eq!(last_native, Some(PhysicalSize::new(9000, 2000)));
-
-        // Extreme dimensions respect GpuRenderer's minimum scale floor (0.1)
-        // and still keep layout within the GPU target.
-        let extreme = plan_window_target(PhysicalSize::new(100_000, 2000), 1., Some(8192), true);
-        assert!(extreme.gpu_scale >= 0.1);
-        assert!(extreme.gpu_size.width <= 8192 && extreme.gpu_size.height <= 8192);
-        assert!(
-            (extreme.viewport_size.width as f64 / 1.) * extreme.gpu_scale
-                <= extreme.gpu_size.width as f64 + 1e-6
-        );
-        assert!(
-            (extreme.viewport_size.height as f64 / 1.) * extreme.gpu_scale
-                <= extreme.gpu_size.height as f64 + 1e-6
-        );
     }
     #[test]
     fn shortcuts_on_other_layouts_take_the_keys_us_letters() {
