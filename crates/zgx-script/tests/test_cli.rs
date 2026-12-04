@@ -1269,5 +1269,15 @@ return ui.column {
     .unwrap();
     let (code, text) = run(&dir, &[]);
     assert_eq!(code, Some(0), "{text}");
+
+    // Opting back into root `limits` via `zgx.json` is enforced by `zgx test`.
+    std::fs::write(dir.join("zgx.json"), r#"{ "limits": { "call_ms": 20 } }"#).unwrap();
+    let (code, text) = run(&dir, &[]);
+    assert_eq!(
+        code,
+        Some(1),
+        "root call_ms limit should stop slow handler: {text}"
+    );
+    assert!(text.contains("time budget"), "{text}");
     let _ = std::fs::remove_dir_all(dir);
 }

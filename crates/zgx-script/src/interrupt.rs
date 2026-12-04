@@ -917,11 +917,20 @@ impl Installed {
         }
     }
     /// Restore a parent call's published alarm after a nested call suspended
-    /// or advanced it. On native, serializes with `Watchdog::scan`: if the
-    /// parent had already fired before suspension, restores `FIRED` and
-    /// installs the hook synchronously without waiting for another watchdog
-    /// scan; otherwise re-publishes the unfired deadline and clears any stale
-    /// hook left for the child (preserving any pending memory collection hook).
+    /// or advanced it. On native:
+    /// - if the parent had already fired before suspension, restores `FIRED`
+    ///   and installs the hook synchronously under the watchdog lock;
+    /// - if the parent was unfired and its shifted deadline is already due,
+    ///   records the firing and installs the hook synchronously under the
+    ///   watchdog lock (so repeated unbudgeted callbacks cannot outrun the
+    ///   watchdog);
+    /// - if an unfired suspended parent still has time left, republishes its
+    ///   deadline without taking the watchdog lock a second time (suspension
+    ///   and any inner nested completion already cleared any stale time hook
+    ///   under the lock);
+    /// - if a child advanced the alarm, serializes cleanup under the watchdog
+    ///   lock so any in-flight child firing finishes before restoring.
+    ///
     /// On wasm32, restores the parent's saved pacing state with `looked`
     /// shifted forward by `paused` so suspended callback time is excluded from
     /// clock pacing.
@@ -932,7 +941,7 @@ impl Installed {
         #[cfg(not(target_arch = "wasm32"))]
         {
             let _ = paused;
-            let was_fired = match restore {
+            match restore {
                 AlarmRestore::Suspended {
                     fired_at: Some(fired_at),
                 } => {
@@ -940,19 +949,41 @@ impl Installed {
                     alarm.fired_at.store(fired_at, Ordering::Relaxed);
                     alarm.due.store(due | FIRED, Ordering::SeqCst);
                     alarm.set(true);
-                    true
                 }
-                _ => {
-                    let _guard = self.watchdog.map(Watchdog::lock);
-                    alarm.due.store(due, Ordering::SeqCst);
-                    if !self.watch.collect.get() || self.watch.alarm_tightens.get() {
-                        alarm.set(false);
+                AlarmRestore::Suspended { fired_at: None } => {
+                    let now = nanos(Instant::now());
+                    if due <= now {
+                        let _guard = self.watchdog.map(Watchdog::lock);
+                        alarm.fired_at.store(now, Ordering::Relaxed);
+                        alarm.due.store(due | FIRED, Ordering::SeqCst);
+                        alarm.set(true);
+                    } else {
+                        alarm.due.store(due, Ordering::SeqCst);
+                        if let Some(watchdog) = self.watchdog {
+                            watchdog.wake_by(due);
+                        }
                     }
-                    false
                 }
-            };
-            if !was_fired && let Some(watchdog) = self.watchdog {
-                watchdog.wake_by(due);
+                AlarmRestore::Advanced | AlarmRestore::Unchanged => {
+                    let now = nanos(Instant::now());
+                    let overdue = due <= now;
+                    {
+                        let _guard = self.watchdog.map(Watchdog::lock);
+                        if overdue {
+                            alarm.fired_at.store(now, Ordering::Relaxed);
+                            alarm.due.store(due | FIRED, Ordering::SeqCst);
+                            alarm.set(true);
+                        } else {
+                            alarm.due.store(due, Ordering::SeqCst);
+                            if !self.watch.collect.get() || self.watch.alarm_tightens.get() {
+                                alarm.set(false);
+                            }
+                        }
+                    }
+                    if !overdue && let Some(watchdog) = self.watchdog {
+                        watchdog.wake_by(due);
+                    }
+                }
             }
         }
         #[cfg(target_arch = "wasm32")]
@@ -1933,6 +1964,46 @@ mod tests {
             installed.state(),
             (true, true),
             "hook restored synchronously without waiting for a watchdog scan"
+        );
+
+        installed.publish(None);
+        assert_eq!(installed.state(), (false, false));
+    }
+
+    /// Resuming an unfired parent whose shifted watchdog deadline is already
+    /// due arms `FIRED` and installs the hook synchronously without waiting
+    /// for another watchdog scan; a future unfired deadline restores without
+    /// arming the hook.
+    #[test]
+    fn restoring_an_overdue_unfired_parent_alarm_arms_hook_synchronously() {
+        let lua = Lua::new();
+        let deadline: Rc<Cell<Option<Deadline>>> = Rc::default();
+        // No watchdog thread: restoration itself must arm the overdue parent.
+        let installed = install_on(None, &lua, Some(deadline), 0, None);
+
+        // Future unfired parent: suspend + restore leaves it unfired & hook-free.
+        let future = Deadline::start(Duration::from_secs(10)).due().unwrap();
+        installed.publish(Some(future));
+        let saved_future = installed.suspend_time_alarm();
+        installed.restore_alarm(future, saved_future, Duration::ZERO);
+        assert!(!installed.watch.alarm.fired());
+        assert_eq!(installed.state(), (true, false));
+
+        // Overdue unfired parent (`due <= now`): suspend + restore marks FIRED
+        // and installs the hook synchronously.
+        let overdue = Deadline::start(Duration::ZERO).due().unwrap();
+        let saved_overdue = installed.suspend_time_alarm();
+        assert!(!installed.watch.alarm.fired());
+        assert_eq!(installed.state(), (false, false));
+        installed.restore_alarm(overdue, saved_overdue, Duration::ZERO);
+        assert!(
+            installed.watch.alarm.fired(),
+            "overdue parent marked FIRED synchronously"
+        );
+        assert_eq!(
+            installed.state(),
+            (true, true),
+            "overdue parent hook installed synchronously without watchdog scan"
         );
 
         installed.publish(None);

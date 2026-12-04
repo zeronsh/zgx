@@ -121,7 +121,7 @@ fn limits_schema(description: Option<&str>) -> Value {
     object.insert(
         "properties".into(),
         json!({
-            "memory_mb": { "type": "number", "minimum": 0 },
+            "memory_mb": { "type": "number", "minimum": 1.0_f64 / 1_048_576.0_f64 },
             "load_ms": { "type": "number", "minimum": 0 },
             "call_ms": { "type": "number", "minimum": 0 },
             "voices": { "type": "number", "minimum": 0 },

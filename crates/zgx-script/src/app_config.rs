@@ -39,8 +39,10 @@ pub const KEYS: &[&str] = &[
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct AppHost {
     /// Optional limits for the app's root script VM (and module overrides
-    /// evaluated in it); defaults to unbounded (`Limits::default()`).
-    pub limits: Limits,
+    /// evaluated in it): `None` leaves a host's existing limits untouched,
+    /// while `Some(limits)` applies them (including an explicit `{}` for
+    /// unbounded execution).
+    pub limits: Option<Limits>,
     /// Module folders outside the app it may require, by name.
     pub packages: Vec<(String, PathBuf)>,
     /// The scripts it loads beside its own, in order.
@@ -80,7 +82,7 @@ pub fn from_object(dir: &Path, object: &Map<String, Value>) -> Result<AppHost, S
     }
     let mut app = AppHost::default();
     if let Some(limits) = object.get("limits") {
-        app.limits = read_limits("limits", limits)?;
+        app.limits = Some(read_limits("limits", limits)?);
     }
     if let Some(listed) = object.get("packages") {
         let listed = listed
@@ -172,7 +174,15 @@ fn read_limits(path: &str, limits: &Value) -> Result<Limits, String> {
             .filter(|n| n.is_finite() && *n >= 0.)
             .ok_or_else(|| format!("`{path}.{key}` is not a number"))?;
         match key.as_str() {
-            "memory_mb" => out.memory = Some((number * 1048576.) as usize),
+            "memory_mb" => {
+                let bytes = (number * 1_048_576.) as usize;
+                if bytes == 0 {
+                    return Err(format!(
+                        "`{path}.memory_mb` must be at least 1 byte (omit `memory_mb` for no heap limit)"
+                    ));
+                }
+                out.memory = Some(bytes);
+            }
             "load_ms" => {
                 out.load = Some(
                     Duration::try_from_secs_f64(number / 1000.)
@@ -251,13 +261,12 @@ impl AppHost {
     pub fn has_scripts(&self) -> bool {
         !self.scripts.is_empty()
     }
-    /// `host` given its root limits (if set), its packages and its scripts:
-    /// call it before the host first loads.
+    /// `host` given its root limits (when present in `zgx.json`), its packages
+    /// and its scripts: call it before the host first loads.
     pub fn apply(&self, host: ScriptHost) -> ScriptHost {
-        let host = if self.limits != Limits::default() {
-            host.limits(self.limits)
-        } else {
-            host
+        let host = match self.limits {
+            Some(limits) => host.limits(limits),
+            None => host,
         };
         let host = self
             .packages
@@ -325,15 +334,68 @@ mod tests {
         .unwrap();
         std::fs::write(dir.join("ext/bad.luau"), "while true do end").unwrap();
 
-        // Missing `limits` defaults to unbounded (`Limits::default()`).
+        // Missing `limits` is `None` and leaves a preconfigured host untouched.
         std::fs::write(dir.join("zgx.json"), r#"{}"#).unwrap();
         let default_app = read(&dir).unwrap();
-        assert_eq!(default_app.limits, Limits::default());
+        assert_eq!(default_app.limits, None);
+        let runtime = zgx::reactive::Runtime::new();
+        let preconfigured = Limits {
+            load: Some(Duration::from_millis(25)),
+            call: Some(Duration::from_millis(15)),
+            ..Limits::default()
+        };
+        let kept = default_app
+            .apply(ScriptHost::new(&runtime, dir.join("app.luau")).limits(preconfigured));
+        assert_eq!(kept.0.limits, preconfigured);
 
-        // Invalid root `limits` reports clear path-scoped errors.
+        // An explicit empty `"limits": {}` parses as `Some(Limits::default())`
+        // and overrides a preconfigured host back to unbounded.
+        std::fs::write(dir.join("zgx.json"), r#"{ "limits": {} }"#).unwrap();
+        let empty_limits_app = read(&dir).unwrap();
+        assert_eq!(empty_limits_app.limits, Some(Limits::default()));
+        let cleared = empty_limits_app
+            .apply(ScriptHost::new(&runtime, dir.join("app.luau")).limits(preconfigured));
+        assert_eq!(cleared.0.limits, Limits::default());
+
+        // Invalid root `limits` and sub-byte `memory_mb` report path-scoped errors.
         std::fs::write(dir.join("zgx.json"), r#"{ "limits": { "bogus": 1 } }"#).unwrap();
         let err = read(&dir).unwrap_err();
         assert!(err.contains("unknown key `limits.bogus`"), "{err}");
+
+        for bad_memory in ["0", "0.0000001"] {
+            std::fs::write(
+                dir.join("zgx.json"),
+                format!(r#"{{ "limits": {{ "memory_mb": {bad_memory} }} }}"#),
+            )
+            .unwrap();
+            let err = read(&dir).unwrap_err();
+            assert!(
+                err.contains("`limits.memory_mb` must be at least 1 byte"),
+                "{bad_memory}: {err}"
+            );
+
+            std::fs::write(
+                dir.join("zgx.json"),
+                format!(
+                    r#"{{ "scripts": {{ "ext": {{ "path": "ext", "limits": {{ "memory_mb": {bad_memory} }} }} }} }}"#
+                ),
+            )
+            .unwrap();
+            let err = read(&dir).unwrap_err();
+            assert!(
+                err.contains("`scripts.ext.limits.memory_mb` must be at least 1 byte"),
+                "{bad_memory}: {err}"
+            );
+        }
+
+        // Exact 1-byte boundary (`2^-20` MiB) is accepted as 1 byte.
+        std::fs::write(
+            dir.join("zgx.json"),
+            r#"{ "limits": { "memory_mb": 0.00000095367431640625 } }"#,
+        )
+        .unwrap();
+        let one_byte = read(&dir).unwrap();
+        assert_eq!(one_byte.limits.unwrap().memory, Some(1));
 
         // Valid root `limits` parses all fields and stops a runaway module
         // override evaluated in the root VM.
@@ -348,16 +410,15 @@ mod tests {
         let app = read(&dir).unwrap();
         assert_eq!(
             app.limits,
-            Limits {
+            Some(Limits {
                 memory: Some(32 << 20),
                 load: Some(Duration::from_millis(25)),
                 call: Some(Duration::from_millis(15)),
                 voices: Some(4),
                 count_state: true,
-            }
+            })
         );
 
-        let runtime = zgx::reactive::Runtime::new();
         let host = app.apply(ScriptHost::new(&runtime, dir.join("app.luau")));
         let err = host
             .reload()
