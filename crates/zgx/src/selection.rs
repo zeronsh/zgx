@@ -1719,15 +1719,17 @@ impl Ui {
             })
             .collect();
         let scene = self.scene.borrow();
+        spans.retain(|span| scene.contains(span.list));
         spans.sort_by(|a, b| scene.document_order(a.list, b.list));
         spans
     }
     /// The text nodes the selection spans, in order, each once.
     fn selected_leaves(&self) -> Vec<NodeId> {
         let state = self.selection_state().borrow();
+        let scene = self.scene.borrow();
         let mut leaves: Vec<NodeId> = Vec::with_capacity(state.shown.len());
         for part in &state.shown {
-            if leaves.last() != Some(&part.node) {
+            if scene.contains(part.node) && leaves.last() != Some(&part.node) {
                 leaves.push(part.node);
             }
         }
@@ -1887,7 +1889,16 @@ impl Ui {
     /// their layout shows (see `separator`). Text that does not show is
     /// left out.
     pub fn selected_text(&self) -> String {
-        let shown = self.selection_state().borrow().shown.clone();
+        let shown: Vec<Shown> = {
+            let state = self.selection_state().borrow();
+            let scene = self.scene.borrow();
+            state
+                .shown
+                .iter()
+                .filter(|part| scene.contains(part.node))
+                .cloned()
+                .collect()
+        };
         let provided = self.provided_rows(&shown);
         let scene = self.scene.borrow();
         let mut out = String::new();
@@ -1915,12 +1926,15 @@ impl Ui {
             if let Some((before, before_size)) = previous {
                 out.push_str(separator(&scene, before, part.node, before_size.min(size)));
             }
-            let range = part.range.start.min(text.len())..part.range.end.min(text.len());
-            out.extend(
-                text[range]
-                    .chars()
-                    .filter(|c| *c != '\u{2060}' && *c != '\u{fffc}'),
-            );
+            let start = boundary(&text, part.range.start);
+            let end = boundary(&text, part.range.end);
+            if start < end {
+                out.extend(
+                    text[start..end]
+                        .chars()
+                        .filter(|c| *c != '\u{2060}' && *c != '\u{fffc}'),
+                );
+            }
             previous = Some((part.node, size));
         }
         for (_, row) in provided {
@@ -1978,7 +1992,9 @@ impl Ui {
                 .collect();
             let after_list = shown
                 .iter()
-                .position(|part| scene.document_order(part.node, *content).is_gt())
+                .position(|part| {
+                    scene.contains(part.node) && scene.document_order(part.node, *content).is_gt()
+                })
                 .unwrap_or(shown.len());
             // Bounded, should a list never end.
             let hi = hi.min(lo.saturating_add(MAX_PROVIDED_ROWS));
@@ -1994,10 +2010,11 @@ impl Ui {
                 if !mounted_ends.contains(&index) && !mounted.iter().any(|(_, m)| *m == index) {
                     let row = match (cut(&start, index), cut(&end, index)) {
                         (Some((row, from)), Some((_, to))) if from <= to && to <= row.len() => {
+                            let (from, to) = (boundary(&row, from), boundary(&row, to));
                             row[from..to].to_owned()
                         }
-                        (Some((row, from)), None) => row[from.min(row.len())..].to_owned(),
-                        (None, Some((row, to))) => row[..to.min(row.len())].to_owned(),
+                        (Some((row, from)), None) => row[boundary(&row, from)..].to_owned(),
+                        (None, Some((row, to))) => row[..boundary(&row, to)].to_owned(),
                         _ => match text.text(index) {
                             Some(row) => row,
                             None => break,
@@ -2036,7 +2053,16 @@ impl Ui {
     /// list; and the rows of virtual lists with row text that they have
     /// not mounted, as `selected_text` copies them.
     pub fn selected_html(&self) -> String {
-        let shown = self.selection_state().borrow().shown.clone();
+        let shown: Vec<Shown> = {
+            let state = self.selection_state().borrow();
+            let scene = self.scene.borrow();
+            state
+                .shown
+                .iter()
+                .filter(|part| scene.contains(part.node))
+                .cloned()
+                .collect()
+        };
         let provided = self.provided_rows(&shown);
         let state = self.selection_state().borrow();
         let scene = self.scene.borrow();
@@ -2216,10 +2242,11 @@ impl Ui {
             let links = state.links.get(&part.node);
             match scene.kind(part.node) {
                 NodeKind::Text { text, color, .. } if !scene.font(part.node).masked => {
-                    let range = part.range.start.min(text.len())..part.range.end.min(text.len());
+                    let start = boundary(text, part.range.start);
+                    let end = boundary(text, part.range.end).max(start);
                     html_run(
                         &mut out,
-                        &text[range],
+                        &text[start..end],
                         scene.font(part.node),
                         None,
                         apart(*color),
@@ -2229,8 +2256,8 @@ impl Ui {
                 }
                 NodeKind::RichText { text } => {
                     for run in text.runs() {
-                        let start = run.range.start.max(part.range.start);
-                        let end = run.range.end.min(part.range.end);
+                        let start = boundary(text.text(), run.range.start.max(part.range.start));
+                        let end = boundary(text.text(), run.range.end.min(part.range.end));
                         if start < end {
                             let href = links.and_then(|links| {
                                 links
@@ -2800,7 +2827,7 @@ fn semantic_offset(scene: &Scene, id: NodeId, offset: usize) -> usize {
         NodeKind::RichText { text } => {
             let icon = crate::compose_rich::ICON_PLACEHOLDER;
             offset
-                - text.text()[..offset.min(text.text().len())]
+                - text.text()[..boundary(text.text(), offset)]
                     .matches(icon)
                     .count()
                     * icon.len()
@@ -3038,7 +3065,7 @@ fn row_copy(scene: &Scene, row: NodeId, point: TextPoint) -> Option<(Rc<str>, us
             out.push_str(separator(scene, before, id, before_size.min(size)));
         }
         if id == point.node {
-            let cut = point.offset.min(text.len());
+            let cut = boundary(&text, point.offset);
             clean(&text[..cut], &mut out);
             at = Some(out.len());
             clean(&text[cut..], &mut out);
