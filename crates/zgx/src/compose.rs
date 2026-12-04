@@ -4653,25 +4653,35 @@ impl<K: Eq + std::hash::Hash, V> RowEntries<K, V> {
             removed
         }
     }
-    /// Exchange the entries stored at `(key, a)` and `(key, b)`, preserving
-    /// vacant slots without leaving an empty overflow map behind.
+    /// Remove and return all mounted `(occ, value)` entries for `key` sorted
+    /// by occurrence index, clearing `overflow` if it becomes empty.
     #[cold]
     #[inline(never)]
-    pub(crate) fn swap_slots(&mut self, key: &K, a: u32, b: u32)
+    pub(crate) fn take_key(&mut self, key: &K) -> Vec<(u32, V)>
     where
         K: Clone,
     {
-        if a == b {
-            return;
+        let mut taken = Vec::new();
+        if let Some(value) = self.main.remove(key) {
+            taken.push((0, value));
         }
-        let first = self.remove(key, a);
-        let second = self.remove(key, b);
-        if let Some(value) = second {
-            self.insert(key.clone(), a, value);
+        if let Some(extra) = self.overflow.as_mut() {
+            let mut occs: Vec<u32> = extra
+                .keys()
+                .filter(|(k, _)| k == key)
+                .map(|(_, occ)| *occ)
+                .collect();
+            occs.sort_unstable();
+            for occ in occs {
+                if let Some(value) = extra.remove(&(key.clone(), occ)) {
+                    taken.push((occ, value));
+                }
+            }
+            if extra.is_empty() {
+                self.overflow = None;
+            }
         }
-        if let Some(value) = first {
-            self.insert(key.clone(), b, value);
-        }
+        taken
     }
     #[inline]
     pub(crate) fn insert(&mut self, key: K, occ: u32, value: V) {
@@ -4739,37 +4749,37 @@ pub(crate) fn dragged_row<K: Clone, V>(
             index: index_of(entry),
         })
 }
-enum DragAdjustment<K, V> {
-    None,
-    Swapped { key: K, from: u32, to: u32 },
-    Retired { key: K, occ: u32, entry: V },
+struct ReconciledKey<K, V> {
+    key: K,
+    placed: Vec<(u32, u32)>,
+    retired: Vec<(u32, V)>,
 }
-/// Reverts a pre-reconciliation drag slot swap or retirement in `RowEntries`
-/// if the pass unwinds (for example on a failing row constructor) or returns
-/// early.
+/// Reverts pre-reconciliation drag slot adjustments in `RowEntries` if the
+/// pass unwinds (for example on a failing row constructor) or returns early.
 pub(crate) struct DragReconcile<'a, K: Eq + std::hash::Hash + Clone, V> {
     entries: &'a mut RowEntries<K, V>,
-    adjustment: DragAdjustment<K, V>,
+    reconciled: Option<ReconciledKey<K, V>>,
 }
 impl<'a, K: Eq + std::hash::Hash + Clone, V> DragReconcile<'a, K, V> {
     pub(crate) fn new(entries: &'a mut RowEntries<K, V>) -> Self {
         Self {
             entries,
-            adjustment: DragAdjustment::None,
+            reconciled: None,
         }
     }
     #[inline]
     pub(crate) fn has_adjustment(&self) -> bool {
-        !matches!(self.adjustment, DragAdjustment::None)
+        self.reconciled.is_some()
     }
-    /// Adjust `entries` before `stamp_rows` for an active `dragged` row:
-    /// - If `(dragged.key, dragged.index)` is in `keys` at a different
-    ///   occurrence ordinal, swap its entry into that slot so reconciliation
-    ///   preserves the drag source node.
-    /// - Otherwise, if another row in `keys` shares `dragged.key` while
-    ///   `dragged.index` is still in bounds and still maps to `dragged.key`,
-    ///   retire the scrolled-out drag entry so reconciliation mounts the
-    ///   in-range duplicate separately instead of rebinding the drag node.
+    /// Align mounted entries for `dragged.key` with `keys` before `stamp_rows`:
+    /// - Match every mounted entry (both the dragged row and surviving
+    ///   duplicates) whose prior row index still appears in `keys` for
+    ///   `dragged.key` into its new occurrence slot.
+    /// - Only rebind an unmatched dragged entry for an unambiguous unique-key
+    ///   move (single mounted entry, single target, and `dragged.index` no
+    ///   longer maps to `dragged.key`).
+    /// - Retire every other unmatched entry so reconciliation never transfers
+    ///   an active drag onto a surviving or newly scrolled-in duplicate.
     #[cold]
     #[inline(never)]
     pub(crate) fn prepare<T>(
@@ -4777,50 +4787,82 @@ impl<'a, K: Eq + std::hash::Hash + Clone, V> DragReconcile<'a, K, V> {
         dragged: &DraggedRow<K>,
         keys: &[T],
         length: usize,
-        key_of: impl Fn(&T) -> &K,
-        index_of: impl Fn(&T) -> usize,
+        row_of: impl Fn(&T) -> (&K, usize),
+        entry_index_of: impl Fn(&V) -> usize,
         key_at: &mut dyn FnMut(usize) -> K,
     ) {
-        let mut seen = 0u32;
-        let mut exact_occ = None;
+        let mut targets = Vec::new();
         for row in keys {
-            if key_of(row) == &dragged.key {
-                if index_of(row) == dragged.index {
-                    exact_occ = Some(seen);
-                    break;
-                }
-                seen += 1;
+            let (key, index) = row_of(row);
+            if key == &dragged.key {
+                targets.push(index);
             }
         }
-        if let Some(new_occ) = exact_occ {
-            if new_occ != dragged.occ {
-                debug_assert!(!self.has_adjustment());
-                self.entries.swap_slots(&dragged.key, dragged.occ, new_occ);
-                self.adjustment = DragAdjustment::Swapped {
-                    key: dragged.key.clone(),
-                    from: dragged.occ,
-                    to: new_occ,
-                };
-            }
+        if targets.is_empty() {
             return;
         }
-        if seen != 0 && dragged.index < length && key_at(dragged.index) == dragged.key {
-            debug_assert!(!self.has_adjustment());
-            if let Some(entry) = self.entries.remove(&dragged.key, dragged.occ) {
-                self.adjustment = DragAdjustment::Retired {
-                    key: dragged.key.clone(),
-                    occ: dragged.occ,
-                    entry,
-                };
+        let single_mounted = dragged.occ == 0 && !self.entries.contains(&dragged.key, 1);
+        if single_mounted && targets.len() == 1 && targets[0] == dragged.index {
+            return;
+        }
+        let saved = self.entries.take_key(&dragged.key);
+        let saved_count = saved.len();
+        let dragged_in_targets = targets.contains(&dragged.index);
+        let dragged_still_at_index =
+            dragged_in_targets || (dragged.index < length && key_at(dragged.index) == dragged.key);
+        let mut assigned: Vec<Option<(u32, V)>> = std::iter::repeat_with(|| None)
+            .take(targets.len())
+            .collect();
+        let mut leftover = Vec::new();
+        for (old_occ, entry) in saved {
+            let old_index = entry_index_of(&entry);
+            if let Some(new_occ) = targets
+                .iter()
+                .enumerate()
+                .position(|(slot, idx)| assigned[slot].is_none() && *idx == old_index)
+            {
+                assigned[new_occ] = Some((old_occ, entry));
+            } else {
+                leftover.push((old_occ, entry));
             }
         }
+        let allow_unique_move = !dragged_still_at_index && saved_count == 1 && targets.len() == 1;
+        let mut retired = Vec::new();
+        for (old_occ, entry) in leftover {
+            if old_occ == dragged.occ && allow_unique_move && assigned[0].is_none() {
+                assigned[0] = Some((old_occ, entry));
+            } else {
+                retired.push((old_occ, entry));
+            }
+        }
+        let mut placed = Vec::new();
+        for (new_occ, slot) in assigned.into_iter().enumerate() {
+            if let Some((old_occ, entry)) = slot {
+                self.entries
+                    .insert(dragged.key.clone(), new_occ as u32, entry);
+                placed.push((old_occ, new_occ as u32));
+            }
+        }
+        if retired.is_empty()
+            && placed.len() == saved_count
+            && placed.iter().all(|(old, new)| old == new)
+        {
+            return;
+        }
+        self.reconciled = Some(ReconciledKey {
+            key: dragged.key.clone(),
+            placed,
+            retired,
+        });
     }
-    /// Commit any slot swap or retirement, returning a retired entry whose
-    /// scene node the caller must dispose alongside unstamped rows.
-    pub(crate) fn commit(&mut self) -> Option<V> {
-        match std::mem::replace(&mut self.adjustment, DragAdjustment::None) {
-            DragAdjustment::None | DragAdjustment::Swapped { .. } => None,
-            DragAdjustment::Retired { entry, .. } => Some(entry),
+    /// Commit any slot adjustments, returning retired entries whose scene
+    /// nodes the caller must dispose alongside unstamped rows.
+    pub(crate) fn commit(&mut self) -> Vec<V> {
+        match self.reconciled.take() {
+            Some(ReconciledKey { retired, .. }) => {
+                retired.into_iter().map(|(_, entry)| entry).collect()
+            }
+            None => Vec::new(),
         }
     }
 }
@@ -4837,13 +4879,21 @@ impl<K: Eq + std::hash::Hash + Clone, V> std::ops::DerefMut for DragReconcile<'_
 }
 impl<K: Eq + std::hash::Hash + Clone, V> Drop for DragReconcile<'_, K, V> {
     fn drop(&mut self) {
-        match std::mem::replace(&mut self.adjustment, DragAdjustment::None) {
-            DragAdjustment::None => {}
-            DragAdjustment::Swapped { key, from, to } => {
-                self.entries.swap_slots(&key, from, to);
+        if let Some(ReconciledKey {
+            key,
+            placed,
+            retired,
+        }) = self.reconciled.take()
+        {
+            let mut restored = Vec::with_capacity(placed.len() + retired.len());
+            for (old_occ, new_occ) in placed {
+                if let Some(entry) = self.entries.remove(&key, new_occ) {
+                    restored.push((old_occ, entry));
+                }
             }
-            DragAdjustment::Retired { key, occ, entry } => {
-                self.entries.insert(key, occ, entry);
+            restored.extend(retired);
+            for (old_occ, entry) in restored {
+                self.entries.insert(key.clone(), old_occ, entry);
             }
         }
     }
@@ -5286,8 +5336,8 @@ pub fn virtual_list<K: Eq + std::hash::Hash + Clone + 'static>(
                         dragged,
                         &keys,
                         length,
-                        |(key, _)| key,
-                        |(_, index)| *index,
+                        |(key, index)| (key, *index),
+                        |(_, index, _)| index.with_untracked(|i| *i),
                         &mut key,
                     );
                 }
@@ -5356,7 +5406,7 @@ pub fn virtual_list<K: Eq + std::hash::Hash + Clone + 'static>(
                     }
                     let retired = entries.commit();
                     let mut removed_focus = false;
-                    if let Some((node, _, _)) = retired {
+                    for (node, _, _) in retired {
                         if navigation.is_some()
                             && let Some(focused) = ui.input.focused()
                         {

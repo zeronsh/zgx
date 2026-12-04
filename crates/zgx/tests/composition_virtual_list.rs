@@ -396,3 +396,72 @@ fn scrolling_dragged_row_out_of_range_does_not_rebind_duplicate() {
     });
     view.unmount();
 }
+
+#[test]
+fn replacing_first_of_two_visible_duplicates_retires_drag_and_preserves_survivor() {
+    let mut ui = Ui::new(240., 160.);
+    let keys = ui.signal(vec!["dup", "dup"]);
+    let count_keys = keys.clone();
+    let read_keys = keys.clone();
+    let mounted = Rc::new(RefCell::new(Vec::new()));
+    let mounted_in = mounted.clone();
+    let drops = [Rc::new(Cell::new(0usize)), Rc::new(Cell::new(0usize))];
+    let drops_in = drops.clone();
+    let view = ui.mount(
+        virtual_list(
+            ui.signal(0.),
+            20.,
+            0,
+            move || count_keys.with(Vec::len),
+            move |i| read_keys.with(|list| list[i]),
+            move |index, key, cx| {
+                if key == "dup" {
+                    let seq = mounted_in.borrow().len();
+                    mounted_in.borrow_mut().push(index);
+                    if let Some(counter) = drops_in.get(seq) {
+                        cx.retain(DropCount(counter.clone()));
+                    }
+                    button()
+                        .id(format!("dup-{seq}"))
+                        .size(200., 20.)
+                        .on_drag(|| 1u32)
+                        .child(text(format!("dup-{seq}")))
+                } else {
+                    div().id("other-row").size(200., 20.)
+                }
+            },
+        )
+        .size(200., 100.),
+    );
+    ui.prepare_frame();
+    let first_node = view.find("dup-0").expect("first duplicate mounted");
+    let second_node = view.find("dup-1").expect("second duplicate mounted");
+    let first_index = mounted.borrow()[0].clone();
+    let second_index = mounted.borrow()[1].clone();
+    ui.dispatch(InputEvent::PointerDown {
+        x: 20.,
+        y: 10.,
+        button: PointerButton::Primary,
+    });
+    ui.dispatch(InputEvent::PointerMove { x: 40., y: 10. });
+    ui.prepare_frame();
+    assert!(ui.input.is_dragging());
+    keys.set(vec!["other", "dup"]);
+    ui.prepare_frame();
+    assert!(ui.input.is_dragging());
+    assert!(!ui.scene.borrow().contains(first_node));
+    assert_eq!(drops[0].get(), 1);
+    assert_eq!(first_index.with_untracked(|i| *i), 0);
+    assert_eq!(view.find("dup-1"), Some(second_node));
+    assert_eq!(drops[1].get(), 0);
+    assert_eq!(second_index.with_untracked(|i| *i), 1);
+    assert!(view.find("other-row").is_some());
+    assert_eq!(mounted.borrow().len(), 2);
+    ui.dispatch(InputEvent::PointerUp {
+        x: 40.,
+        y: 10.,
+        button: PointerButton::Primary,
+    });
+    view.unmount();
+    assert_eq!(drops[1].get(), 1);
+}

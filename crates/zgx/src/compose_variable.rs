@@ -1092,20 +1092,25 @@ fn variable_list<K: Eq + std::hash::Hash + Clone + 'static, W: WatchKind>(
                     let has_other_thin_match = keys.iter().any(|(key, index, _, row_height)| {
                         *row_height < THINNEST_ROW && key == &dragged.key && *index != dragged.index
                     });
-                    let allow_moved = has_other_thin_match && {
-                        let still_at_index =
-                            match keys.iter().find(|(_, index, ..)| *index == dragged.index) {
+                    let allow_moved = has_other_thin_match
+                        && dragged.occ == 0
+                        && !entries.contains(&dragged.key, 1)
+                        && {
+                            let still_at_index = match keys
+                                .iter()
+                                .find(|(_, index, ..)| *index == dragged.index)
+                            {
                                 Some((k, ..)) => k == &dragged.key,
                                 None => dragged.index < length && key(dragged.index) == dragged.key,
                             };
-                        !still_at_index
-                            && keys
-                                .iter()
-                                .filter(|(k, ..)| k == &dragged.key)
-                                .take(2)
-                                .count()
-                                == 1
-                    };
+                            !still_at_index
+                                && keys
+                                    .iter()
+                                    .filter(|(k, ..)| k == &dragged.key)
+                                    .take(2)
+                                    .count()
+                                    == 1
+                        };
                     keys.retain(|(key, index, _, row_height)| {
                         *row_height >= THINNEST_ROW
                             || (key == &dragged.key && (allow_moved || *index == dragged.index))
@@ -1145,8 +1150,8 @@ fn variable_list<K: Eq + std::hash::Hash + Clone + 'static, W: WatchKind>(
                         dragged,
                         &keys,
                         length,
-                        |(key, ..)| key,
-                        |(_, index, ..)| *index,
+                        |(key, index, ..)| (key, *index),
+                        |entry| entry.index.with_untracked(|i| *i),
                         &mut key,
                     );
                 }
@@ -1259,7 +1264,7 @@ fn variable_list<K: Eq + std::hash::Hash + Clone + 'static, W: WatchKind>(
                     entries.extend(added);
                     let retired = entries.commit();
                     let mut removed_focus = false;
-                    if let Some(entry) = retired {
+                    for entry in retired {
                         if navigation.is_some()
                             && let Some(focused) = ui.input.focused()
                         {
