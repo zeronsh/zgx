@@ -240,7 +240,7 @@ impl Transport for Tracked {
 /// script reads (`ok` false), not an error, and a redirect one `send`
 /// follows. A read or write waits at most five minutes: a stream may be
 /// quiet a while (a model thinking), a peer gone silent for good is not
-/// waited on forever.
+/// waited on forever. TLS is `tls_config` over the webpki roots.
 fn new_agent() -> ureq::Agent {
     let minutes = |n: u64| Some(std::time::Duration::from_secs(60 * n));
     let config = ureq::Agent::config_builder()
@@ -249,12 +249,23 @@ fn new_agent() -> ureq::Agent {
         .user_agent(concat!("zgx-run/", env!("CARGO_PKG_VERSION")))
         .timeout_connect(Some(std::time::Duration::from_secs(30)))
         .timeout_per_read(minutes(5))
-        .timeout_per_write(minutes(5));
+        .timeout_per_write(minutes(5))
+        .tls_config(tls_config(ureq::tls::RootCerts::WebPki));
     ureq::Agent::with_parts(
         config.build(),
         Tracking::default(),
         DefaultResolver::default(),
     )
+}
+
+/// TLS for every agent: rustls on aws-lc-rs, the post-quantum hybrid first
+/// (`crate::tls`), trusting `roots`.
+fn tls_config(roots: ureq::tls::RootCerts) -> ureq::tls::TlsConfig {
+    ureq::tls::TlsConfig::builder()
+        .provider(ureq::tls::TlsProvider::Rustls)
+        .unversioned_rustls_crypto_provider(crate::tls::provider())
+        .root_certs(roots)
+        .build()
 }
 /// The agent every request goes on.
 fn agent() -> ureq::Agent {
@@ -483,5 +494,39 @@ impl Read for Counted {
             }
         }
         Ok(n)
+    }
+}
+
+#[cfg(test)]
+mod pq_tests {
+    use std::sync::Arc;
+
+    use crate::tls::tests::{http_ok, server};
+
+    /// The fetcher's TLS negotiates the post-quantum hybrid X25519MLKEM768
+    /// with a local rustls server, which reports the group it saw.
+    #[test]
+    fn fetch_negotiates_x25519mlkem768() {
+        let (port, cert, served) = server(http_ok);
+        let roots = ureq::tls::RootCerts::Specific(Arc::new(vec![
+            ureq::tls::Certificate::from_der(cert.as_ref()).to_owned(),
+        ]));
+        let agent: ureq::Agent = ureq::Agent::config_builder()
+            .proxy(None)
+            .tls_config(super::tls_config(roots))
+            .build()
+            .into();
+        let body = agent
+            .get(&format!("https://localhost:{port}/"))
+            .call()
+            .unwrap()
+            .body_mut()
+            .read_to_string()
+            .unwrap();
+        assert_eq!(body, "ok");
+        assert_eq!(
+            served.join().unwrap(),
+            Some(rustls::NamedGroup::X25519MLKEM768)
+        );
     }
 }

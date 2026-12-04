@@ -202,7 +202,8 @@ impl Write for Stream {
     }
 }
 
-/// TLS as browsers check it: Mozilla's roots, ring's cryptography.
+/// TLS as browsers check it: Mozilla's roots, aws-lc-rs with the
+/// post-quantum hybrid first (`crate::tls`).
 fn tls_config() -> Arc<rustls::ClientConfig> {
     static CONFIG: OnceLock<Arc<rustls::ClientConfig>> = OnceLock::new();
     CONFIG
@@ -210,11 +211,10 @@ fn tls_config() -> Arc<rustls::ClientConfig> {
             let roots = rustls::RootCertStore {
                 roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
             };
-            let provider = Arc::new(rustls::crypto::ring::default_provider());
             Arc::new(
-                rustls::ClientConfig::builder_with_provider(provider)
+                rustls::ClientConfig::builder_with_provider(crate::tls::provider())
                     .with_safe_default_protocol_versions()
-                    .expect("ring's protocol versions")
+                    .expect("aws-lc-rs's protocol versions")
                     .with_root_certificates(roots)
                     .with_no_client_auth(),
             )
@@ -404,5 +404,56 @@ fn carry(
             Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
             Err(e) => return Err(e.to_string()),
         }
+    }
+}
+
+#[cfg(test)]
+mod pq_tests {
+    use std::io::{Read, Write};
+    use std::net::TcpStream;
+    use std::sync::Arc;
+
+    use crate::tls::tests::server;
+
+    fn echo_one(stream: &mut dyn crate::tls::tests::ReadWrite) {
+        let mut buf = [0u8; 2];
+        stream.read_exact(&mut buf).unwrap();
+        stream.write_all(&buf).unwrap();
+    }
+
+    /// The socket connector's TLS (the same provider as `tls_config`, with
+    /// the test server's certificate as the only root) negotiates the
+    /// post-quantum hybrid X25519MLKEM768.
+    #[test]
+    fn socket_negotiates_x25519mlkem768() {
+        let (port, cert, served) = server(echo_one);
+        let mut roots = rustls::RootCertStore::empty();
+        roots.add(cert).unwrap();
+        let config = rustls::ClientConfig::builder_with_provider(crate::tls::provider())
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_root_certificates(roots)
+            .with_no_client_auth();
+        let name = rustls::pki_types::ServerName::try_from("localhost").unwrap();
+        let conn = rustls::ClientConnection::new(Arc::new(config), name).unwrap();
+        let mut tls =
+            rustls::StreamOwned::new(conn, TcpStream::connect(("127.0.0.1", port)).unwrap());
+        tls.write_all(b"hi").unwrap();
+        let mut echo = [0u8; 2];
+        tls.read_exact(&mut echo).unwrap();
+        assert_eq!(&echo, b"hi");
+        assert_eq!(
+            served.join().unwrap(),
+            Some(rustls::NamedGroup::X25519MLKEM768)
+        );
+        // And the connector's own config is built on that provider.
+        assert_eq!(
+            super::tls_config()
+                .crypto_provider()
+                .kx_groups
+                .first()
+                .map(|g| g.name()),
+            Some(rustls::NamedGroup::X25519MLKEM768)
+        );
     }
 }

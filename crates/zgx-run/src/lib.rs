@@ -13,6 +13,8 @@ pub mod audit;
 #[cfg(feature = "fetch")]
 mod fetch;
 pub mod schema;
+#[cfg(any(feature = "fetch", feature = "socket"))]
+mod tls;
 /// Give `host` the fetcher `run` gives a script (feature `fetch`, on by
 /// default): `ui.fetch` and remote images over HTTP and HTTPS, each request
 /// on a thread of its own, its body streamed to the script as it arrives,
