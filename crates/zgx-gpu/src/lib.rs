@@ -4626,10 +4626,6 @@ fn request_device(
     Ok((device, queue, lost))
 }
 fn report_uncaptured_gpu_error(lost: &LostCell, error: wgpu::Error) {
-    let error = match try_capture_configure_error(error) {
-        Ok(()) => return,
-        Err(error) => error,
-    };
     if lost.lock().map_or(true, |lost| lost.is_some()) {
         return;
     }
@@ -7200,6 +7196,12 @@ impl GpuRenderer {
                     Err(ConfigureFailure::DeviceLost(_)) => {
                         self.surface_configured = false;
                         self.surface_fatal_error = None;
+                    }
+                    Err(ConfigureFailure::Inconclusive) => {
+                        self.surface_configured = false;
+                        eprintln!(
+                            "zgx: surface reconfiguration deferred after unrelated device error"
+                        );
                     }
                     Err(ConfigureFailure::Error(error)) => {
                         self.surface_configured = false;
@@ -22311,72 +22313,28 @@ fn is_surface_configure_error(error: &wgpu::Error) -> bool {
     source.to_string().starts_with("In Surface::configure")
 }
 
-thread_local! {
-    /// Active while `configure_surface` runs on this thread so errors
-    /// originating in `Surface::configure` are captured directly in the
-    /// uncaptured-error callback without wgpu's single-slot error scopes
-    /// (which an unrelated reentrant callback error could otherwise occupy and
-    /// mask the real configuration failure).
-    static CONFIGURE_ERROR: std::cell::RefCell<Option<Option<wgpu::Error>>> =
-        const { std::cell::RefCell::new(None) };
-}
-
-fn try_capture_configure_error(error: wgpu::Error) -> Result<(), wgpu::Error> {
-    if !is_surface_configure_error(&error) {
-        return Err(error);
-    }
-    CONFIGURE_ERROR.with(|slot| {
-        if let Ok(mut slot) = slot.try_borrow_mut()
-            && let Some(capture) = slot.as_mut()
-        {
-            *capture = Some(error);
-            Ok(())
-        } else {
-            Err(error)
-        }
-    })
-}
-
-struct ConfigureErrorGuard {
-    prev: Option<Option<wgpu::Error>>,
-}
-
-impl ConfigureErrorGuard {
-    fn enter() -> Self {
-        let prev = CONFIGURE_ERROR.with(|slot| slot.borrow_mut().replace(None));
-        Self { prev }
-    }
-
-    fn finish(mut self) -> Option<wgpu::Error> {
-        let error = CONFIGURE_ERROR.with(|slot| {
-            let mut slot = slot.borrow_mut();
-            let current = slot.take().flatten();
-            *slot = self.prev.take();
-            current
-        });
-        std::mem::forget(self);
-        error
-    }
-}
-
-impl Drop for ConfigureErrorGuard {
-    fn drop(&mut self) {
-        CONFIGURE_ERROR.with(|slot| *slot.borrow_mut() = self.prev.take());
-    }
-}
-
 enum ConfigureFailure {
     DeviceLost(String),
     Error(wgpu::Error),
+    /// An unrelated error occupied one of the configuration error scopes while
+    /// `Surface::configure` ran, so a same-category configuration rejection
+    /// could have been masked. Keep the surface unconfigured and retry cleanly
+    /// without misattributing the unrelated error as a fatal surface failure.
+    Inconclusive,
 }
 
 /// Device loss and OOM during initial surface configuration are fatal; other
-/// rejections are deferred for all native surface targets (owned windows,
-/// raw-handle popups, and composition visuals) so presentation recovery retries
-/// cleanly once the native surface settles.
+/// rejections (and inconclusive outcomes where an unrelated error occupied a
+/// configuration scope) are deferred for all native surface targets (owned
+/// windows, raw-handle popups, and composition visuals) so presentation
+/// recovery retries cleanly once the native surface settles.
 fn handle_initial_configure_failure(failure: ConfigureFailure) -> Result<(), GpuError> {
     match failure {
         ConfigureFailure::DeviceLost(reason) => Err(GpuError::device_lost(&reason)),
+        ConfigureFailure::Inconclusive => {
+            eprintln!("zgx: initial surface configuration deferred after unrelated device error");
+            Ok(())
+        }
         ConfigureFailure::Error(error) => {
             if matches!(error, wgpu::Error::OutOfMemory { .. }) {
                 return Err(GpuError(format!("surface configuration: {error}")));
@@ -22387,29 +22345,55 @@ fn handle_initial_configure_failure(failure: ConfigureFailure) -> Result<(), Gpu
     }
 }
 
-/// Configure `surface` while capturing `Surface::configure`-originated errors
-/// directly on this thread so any validation, OOM, or internal rejection is
-/// returned to the caller instead of silently leaving the surface unconfigured
-/// (which would make a subsequent `get_current_texture` panic in wgpu when the
-/// surface has never been configured). Unrelated errors from callbacks run
-/// during `Surface::configure` stay on the device's normal error path and
-/// cannot occupy or mask the configuration result.
+fn classify_configure_scope_errors(
+    lost: &LostCell,
+    errors: [Option<wgpu::Error>; 3],
+) -> Result<(), ConfigureFailure> {
+    let mut configure_error = None;
+    let mut saw_unrelated = false;
+    for error in errors.into_iter().flatten() {
+        if is_surface_configure_error(&error) {
+            configure_error.get_or_insert(error);
+        } else {
+            saw_unrelated = true;
+            report_uncaptured_gpu_error(lost, error);
+        }
+    }
+    if let Some(reason) = lost.lock().unwrap_or_else(|p| p.into_inner()).clone() {
+        return Err(ConfigureFailure::DeviceLost(reason));
+    }
+    if let Some(error) = configure_error {
+        return Err(ConfigureFailure::Error(error));
+    }
+    if saw_unrelated {
+        return Err(ConfigureFailure::Inconclusive);
+    }
+    Ok(())
+}
+
+/// Configure `surface` under innermost validation, OOM, and internal error
+/// scopes so a rejected configuration is always observed (even if the caller
+/// holds an outer wgpu error scope on the same device) instead of silently
+/// leaving a never-configured surface marked ready to acquire. Pending device
+/// callbacks are drained first, and if an unrelated error still occupies a
+/// scope slot we route it through the normal device error handler and treat
+/// configuration as `Inconclusive` so a masked rejection never marks the
+/// surface configured.
 fn configure_surface(
     context: &GpuContext,
     device: &wgpu::Device,
     surface: &wgpu::Surface<'_>,
     config: &wgpu::SurfaceConfiguration,
 ) -> Result<(), ConfigureFailure> {
-    let guard = ConfigureErrorGuard::enter();
+    let _ = device.poll(wgpu::PollType::wait_indefinitely());
+    let internal = device.push_error_scope(wgpu::ErrorFilter::Internal);
+    let oom = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+    let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
     surface.configure(device, config);
-    let error = guard.finish();
-    if let Some(reason) = context.lost() {
-        return Err(ConfigureFailure::DeviceLost(reason));
-    }
-    match error {
-        Some(error) => Err(ConfigureFailure::Error(error)),
-        None => Ok(()),
-    }
+    let validation = pollster::block_on(validation.pop());
+    let oom = pollster::block_on(oom.pop());
+    let internal = pollster::block_on(internal.pop());
+    classify_configure_scope_errors(&context.inner.lost, [validation, oom, internal])
 }
 
 impl surface::SurfaceSource for GpuRenderer {
@@ -22526,6 +22510,13 @@ impl surface::SurfaceSource for GpuRenderer {
             Err(ConfigureFailure::DeviceLost(reason)) => {
                 self.surface_configured = false;
                 return Err(GpuError::device_lost(&reason));
+            }
+            Err(ConfigureFailure::Inconclusive) => {
+                self.surface_configured = false;
+                eprintln!(
+                    "zgx: surface configuration deferred after unrelated device error, retrying later"
+                );
+                return Ok(false);
             }
             Err(ConfigureFailure::Error(error)) => {
                 self.surface_configured = false;
@@ -25910,46 +25901,60 @@ mod geometry_budget_and_surface_tests {
             "unrelated device error must not be treated as Surface::configure: {device_error}"
         );
 
-        // An unrelated callback error arriving during an active
-        // `ConfigureErrorGuard` must neither mask a subsequent
-        // `Surface::configure` rejection nor fail a successful configuration.
+        // Scope classification: empty scopes succeed, `Surface::configure`
+        // errors fail with `Error` even alongside unrelated errors, an
+        // unrelated error alone yields `Inconclusive` (never falsely marking a
+        // surface configured when a scope slot could have been masked), and
+        // device loss yields `DeviceLost`.
         let lost: super::LostCell = std::sync::Arc::default();
-        let guard = super::ConfigureErrorGuard::enter();
-        super::report_uncaptured_gpu_error(
-            &lost,
-            wgpu::Error::Internal {
-                source: Box::new(FakeSource("In Device::create_buffer")),
-                description: "callback error".into(),
-            },
-        );
-        super::report_uncaptured_gpu_error(
-            &lost,
-            wgpu::Error::Validation {
-                source: Box::new(FakeSource("In Surface::configure")),
-                description: "zero area".into(),
-            },
-        );
-        let captured = guard
-            .finish()
-            .expect("callback error must not mask Surface::configure error");
-        assert!(super::is_surface_configure_error(&captured));
+        assert!(super::classify_configure_scope_errors(&lost, [None, None, None]).is_ok());
 
-        let guard = super::ConfigureErrorGuard::enter();
-        super::report_uncaptured_gpu_error(
-            &lost,
-            wgpu::Error::Internal {
-                source: Box::new(FakeSource("In Device::create_buffer")),
-                description: "callback error".into(),
-            },
-        );
-        assert!(
-            guard.finish().is_none(),
-            "unrelated callback error must not mark a valid configure as failed"
-        );
+        assert!(matches!(
+            super::classify_configure_scope_errors(
+                &lost,
+                [
+                    Some(wgpu::Error::Validation {
+                        source: Box::new(FakeSource("In Surface::configure")),
+                        description: "zero area".into(),
+                    }),
+                    None,
+                    Some(wgpu::Error::Internal {
+                        source: Box::new(FakeSource("In Device::create_buffer")),
+                        description: "callback error".into(),
+                    }),
+                ],
+            ),
+            Err(super::ConfigureFailure::Error(_))
+        ));
+
+        assert!(matches!(
+            super::classify_configure_scope_errors(
+                &lost,
+                [
+                    None,
+                    None,
+                    Some(wgpu::Error::Internal {
+                        source: Box::new(FakeSource("In Device::create_buffer")),
+                        description: "callback error".into(),
+                    }),
+                ],
+            ),
+            Err(super::ConfigureFailure::Inconclusive)
+        ));
+
+        let lost_device: super::LostCell =
+            std::sync::Arc::new(std::sync::Mutex::new(Some("device lost".into())));
+        assert!(matches!(
+            super::classify_configure_scope_errors(&lost_device, [None, None, None]),
+            Err(super::ConfigureFailure::DeviceLost(_))
+        ));
 
         // Initial surface configuration defers recoverable validation/internal
-        // errors for all native surface targets (including raw-handle popups),
-        // while keeping device loss and OOM fatal.
+        // errors and inconclusive scope outcomes for all native surface targets
+        // (including raw-handle popups), while keeping device loss and OOM fatal.
+        assert!(
+            super::handle_initial_configure_failure(super::ConfigureFailure::Inconclusive).is_ok()
+        );
         assert!(
             super::handle_initial_configure_failure(super::ConfigureFailure::Error(
                 wgpu::Error::Validation {
@@ -26032,13 +26037,22 @@ mod geometry_budget_and_surface_tests {
                     invalid_config.height = 0;
                     gpu.config = Some(invalid_config);
 
-                    // 1. Initial invalid configuration is captured by error
-                    //    scopes without triggering debug `on_uncaptured_error`
-                    //    panics, and leaves `surface_configured == false`.
+                    // 1. Initial invalid configuration is captured by our
+                    //    innermost error scopes even while an outer validation
+                    //    scope is open on the same device, without triggering
+                    //    debug `on_uncaptured_error` panics or leaking into the
+                    //    outer scope, and leaves `surface_configured == false`.
+                    let outer_scope = gpu.device.push_error_scope(wgpu::ErrorFilter::Validation);
                     let configured = super::surface::SurfaceSource::configure(&mut gpu)
                         .map_err(|e| format!("unexpected fatal error on zero-area config: {e}"))?;
+                    let outer_error = pollster::block_on(outer_scope.pop());
                     if configured || gpu.surface_configured {
                         return Err("zero-area surface configuration unexpectedly succeeded".into());
+                    }
+                    if let Some(leaked) = outer_error {
+                        return Err(format!(
+                            "rejected configure leaked into outer error scope: {leaked}"
+                        ));
                     }
 
                     // 2. Rendering and presenting while unconfigured guards
