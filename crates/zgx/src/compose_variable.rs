@@ -224,65 +224,24 @@ pub fn measured_rows_watched<K: Eq + std::hash::Hash + Clone + 'static>(
         build,
     )
 }
-/// The keys of `entries`' rows that hold the node a drag under way (or
-/// starting) started from.
-fn dragged_rows<K: Clone>(ui: &Ui, entries: &crate::compose::RowEntries<K, Entry>) -> Vec<K> {
-    let Some(source) = ui.input.drag_source() else {
-        return Vec::new();
-    };
+/// The key and prior index of `entries`' row holding the node a drag under way
+/// (or starting) started from.
+fn dragged_row<K: Clone>(
+    ui: &Ui,
+    entries: &crate::compose::RowEntries<K, Entry>,
+) -> Option<(K, usize)> {
+    let source = ui.input.drag_source()?;
     let scene = ui.scene.borrow();
     if !scene.contains(source) {
-        return Vec::new();
+        return None;
     }
     entries
         .iter()
-        .filter(|(_, entry)| {
-            entry.node == source || scene.ancestors(source).any(|a| a == entry.node)
-        })
-        .map(|(key, _)| key.clone())
-        .collect()
+        .find(|(_, entry)| entry.node == source || scene.ancestors(source).any(|a| a == entry.node))
+        .map(|(key, entry)| (key.clone(), entry.index.with_untracked(|i| *i)))
 }
 
 type KeyCounts<'a, K> = HashMap<&'a K, u32, rustc_hash::FxBuildHasher>;
-/// Unestimated row keys waiting for `refine`, keeping primary (`occ == 0`)
-/// keys in `main` and repeated occurrences in `overflow` (empty and
-/// unallocated for unique-key lists).
-struct PendingRows<K> {
-    main: Vec<K>,
-    overflow: Vec<(K, u32)>,
-}
-impl<K> Default for PendingRows<K> {
-    fn default() -> Self {
-        Self {
-            main: Vec::new(),
-            overflow: Vec::new(),
-        }
-    }
-}
-impl<K> PendingRows<K> {
-    #[inline]
-    fn is_empty(&self) -> bool {
-        self.main.is_empty() && self.overflow.is_empty()
-    }
-    #[inline]
-    fn push(&mut self, key: K, occ: u32) {
-        if occ == 0 {
-            self.main.push(key);
-        } else {
-            self.overflow.push((key, occ));
-        }
-    }
-    #[inline]
-    fn pop(&mut self) -> Option<(K, u32)> {
-        if let Some(entry) = self.overflow.pop() {
-            if self.overflow.is_empty() {
-                self.overflow = Vec::new();
-            }
-            return Some(entry);
-        }
-        self.main.pop().map(|key| (key, 0))
-    }
-}
 
 fn rows_of<K: Eq + std::hash::Hash + Clone + 'static, W: WatchKind>(
     watch: W,
@@ -298,8 +257,9 @@ fn rows_of<K: Eq + std::hash::Hash + Clone + 'static, W: WatchKind>(
         // with them, as a slice of estimates can't afford to index them all.
         let described: Rc<RefCell<Vec<K>>> = Rc::default();
         let positions: Rc<RefCell<crate::compose::RowEntries<K, usize>>> = Rc::default();
-        // Keys still at the default height, awaiting their estimate.
-        let pending: Rc<RefCell<PendingRows<K>>> = Rc::default();
+        // Keys still at the default height, awaiting their estimate, in a
+        // single LIFO stack so newest work is always estimated first.
+        let pending: Rc<RefCell<Vec<(K, u32)>>> = Rc::default();
         let estimate = Rc::new(RefCell::new(estimate));
         // Estimate pending rows, newest first, while `slice` allows.
         let refine = {
@@ -332,6 +292,9 @@ fn rows_of<K: Eq + std::hash::Hash + Clone + 'static, W: WatchKind>(
                                 exact.push((i, height));
                             }
                         }
+                    }
+                    if pending.is_empty() && pending.capacity() > 0 {
+                        *pending = Vec::new();
                     }
                 }
                 runtime.batch(|| {
@@ -427,7 +390,7 @@ fn rows_of<K: Eq + std::hash::Hash + Clone + 'static, W: WatchKind>(
                                     at
                                 };
                                 known.get(&key, occ).copied().unwrap_or_else(|| {
-                                    pending.push(key.clone(), occ);
+                                    pending.push((key.clone(), occ));
                                     added_any = true;
                                     default
                                 })
@@ -1090,12 +1053,11 @@ fn variable_list<K: Eq + std::hash::Hash + Clone + 'static, W: WatchKind>(
                     // and accessible element with it). Only where a row can be
                     // too thin to build: a list with none pays nothing for it.
                     let dragged = if thin {
-                        weak.upgrade()
-                            .map_or_else(Vec::new, |ui| dragged_rows(&ui, &entries))
+                        weak.upgrade().and_then(|ui| dragged_row(&ui, &entries))
                     } else {
-                        Vec::new()
+                        None
                     };
-                    if thin && dragged.is_empty() {
+                    if thin && dragged.is_none() {
                         geometry.retain(|(_, _, row_height)| *row_height >= THINNEST_ROW);
                     }
                     // An empty list keeps whether it is at its end (it is):
@@ -1134,9 +1096,15 @@ fn variable_list<K: Eq + std::hash::Hash + Clone + 'static, W: WatchKind>(
                     .into_iter()
                     .map(|(index, top, row_height)| (key(index), index, top, row_height))
                     .collect();
-                if !dragged.is_empty() {
-                    keys.retain(|(key, _, _, row_height)| {
-                        *row_height >= THINNEST_ROW || dragged.contains(key)
+                if let Some((drag_key, at)) = dragged {
+                    // For a unique key, retain the dragged row even if it moved
+                    // while folded; for a key repeated in `keys`, retain only
+                    // the dragged row's own index so folded duplicates stay
+                    // unmounted.
+                    let unique = keys.iter().filter(|(k, ..)| k == &drag_key).take(2).count() == 1;
+                    keys.retain(|(key, index, _, row_height)| {
+                        *row_height >= THINNEST_ROW
+                            || (key == &drag_key && (unique || *index == at))
                     });
                 }
                 if let Some(kept) = &mut kept {

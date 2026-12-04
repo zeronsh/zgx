@@ -1,7 +1,10 @@
-use std::{cell::Cell, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
 use zgx::{
     compose::prelude::*,
-    input::{InputEvent, Key, Modifiers},
+    input::{InputEvent, Key, Modifiers, PointerButton},
     scene::{NodeId, NodeKind},
     semantics::Role,
     widgets::Ui,
@@ -698,6 +701,94 @@ fn rows_folded_to_nothing_are_never_built() {
     );
     ui.prepare_frame();
     assert_eq!(builds.get(), 3, "folded away, never built");
+    view.unmount();
+}
+
+/// Starting a drag on a row that shares its key with folded thin rows keeps
+/// only the dragged occurrence mounted and never builds the folded duplicates.
+#[test]
+fn dragging_duplicate_row_does_not_mount_folded_duplicate_siblings() {
+    let mut ui = Ui::new(240., 160.);
+    let heights = VariableHeights::new(&ui.runtime, 500, 20.);
+    heights
+        .replace((0..500).map(|i| if i == 0 { 20. } else { 0.001 }))
+        .unwrap();
+    let builds = Rc::new(Cell::new(0));
+    let created = builds.clone();
+    let view = ui.mount(
+        variable_virtual_list(
+            ui.signal(0.),
+            heights.clone(),
+            0,
+            |_| "dup",
+            move |_, _, _| {
+                created.set(created.get() + 1);
+                button()
+                    .id("dragged")
+                    .size(200., 20.)
+                    .on_drag(|| 1u32)
+                    .child(text("drag"))
+            },
+        )
+        .size(200., 120.),
+    );
+    ui.prepare_frame();
+    assert_eq!(builds.get(), 1);
+    ui.dispatch(InputEvent::PointerDown {
+        x: 20.,
+        y: 10.,
+        button: PointerButton::Primary,
+    });
+    ui.dispatch(InputEvent::PointerMove { x: 40., y: 10. });
+    ui.prepare_frame();
+    assert!(ui.input.is_dragging());
+    let dragged = view.find("dragged").expect("dragged row mounted");
+    // Folding the dragged row away keeps the dragged node without building any
+    // of the 499 folded duplicate siblings.
+    heights.set_height(0, 0.001).unwrap();
+    ui.prepare_frame();
+    assert_eq!(
+        view.find("dragged"),
+        Some(dragged),
+        "dragged row node must stay mounted while folded"
+    );
+    assert_eq!(
+        builds.get(),
+        1,
+        "folded duplicate siblings must stay unmounted during drag"
+    );
+    ui.dispatch(InputEvent::PointerUp {
+        x: 40.,
+        y: 10.,
+        button: PointerButton::Primary,
+    });
+    view.unmount();
+}
+
+/// Deferred height estimation processes newest rows first across both primary
+/// and duplicate occurrences.
+#[test]
+fn measured_rows_estimates_newest_rows_first_across_duplicates_and_uniques() {
+    let mut ui = Ui::new(240., 160.);
+    let heights = VariableHeights::new(&ui.runtime, 0, 20.);
+    let order = Rc::new(RefCell::new(Vec::new()));
+    let recorded = order.clone();
+    let view = ui.mount(
+        measured_rows(
+            ui.signal(0.),
+            heights,
+            0,
+            || vec!["dup", "dup", "newest-unique"],
+            move |_, i| {
+                recorded.borrow_mut().push(i);
+                30. + i as f32
+            },
+            |_, key, _| text(key).h(20.),
+        )
+        .size(200., 120.),
+    );
+    ui.prepare_frame();
+    assert_eq!(*order.borrow(), vec![2, 1, 0]);
     view.unmount();
 }
 
