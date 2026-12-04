@@ -4515,6 +4515,18 @@ impl<K, V> RowEntries<K, V> {
     pub(crate) fn len(&self) -> usize {
         self.main.len() + self.overflow.as_deref().map_or(0, HashMap::len)
     }
+    #[inline]
+    pub(crate) fn has_duplicates(&self) -> bool {
+        self.overflow.is_some()
+    }
+    pub(crate) fn iter_with_occ(&self) -> impl Iterator<Item = (&K, u32, &V)> {
+        self.main.iter().map(|(key, value)| (key, 0, value)).chain(
+            self.overflow
+                .as_deref()
+                .into_iter()
+                .flat_map(|extra| extra.iter().map(|((key, occ), value)| (key, *occ, value))),
+        )
+    }
     pub(crate) fn iter(&self) -> impl Iterator<Item = (&K, &V)> {
         self.main.iter().chain(
             self.overflow
@@ -4627,6 +4639,42 @@ impl<K: Eq + std::hash::Hash, V> RowEntries<K, V> {
                 true
             }
             std::collections::hash_map::Entry::Occupied(_) => false,
+        }
+    }
+    #[inline]
+    pub(crate) fn remove(&mut self, key: &K, occ: u32) -> Option<V>
+    where
+        K: Clone,
+    {
+        if occ == 0 {
+            self.main.remove(key)
+        } else {
+            let extra = self.overflow.as_mut()?;
+            let removed = extra.remove(&(key.clone(), occ));
+            if extra.is_empty() {
+                self.overflow = None;
+            }
+            removed
+        }
+    }
+    /// Exchange the entries stored at `(key, a)` and `(key, b)`, preserving
+    /// vacant slots without leaving an empty overflow map behind.
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn swap_slots(&mut self, key: &K, a: u32, b: u32)
+    where
+        K: Clone,
+    {
+        if a == b {
+            return;
+        }
+        let first = self.remove(key, a);
+        let second = self.remove(key, b);
+        if let Some(value) = second {
+            self.insert(key.clone(), a, value);
+        }
+        if let Some(value) = first {
+            self.insert(key.clone(), b, value);
         }
     }
     #[inline]

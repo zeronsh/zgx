@@ -765,6 +765,92 @@ fn dragging_duplicate_row_does_not_mount_folded_duplicate_siblings() {
     view.unmount();
 }
 
+/// Folding or unfolding an earlier duplicate row while dragging a later
+/// duplicate preserves the dragged row's exact mounted node and local identity.
+#[test]
+fn folding_and_unfolding_earlier_duplicate_preserves_dragged_row_node() {
+    let mut ui = Ui::new(240., 160.);
+    let heights = VariableHeights::new(&ui.runtime, 2, 20.);
+    let builds = Rc::new(Cell::new(0usize));
+    let created = builds.clone();
+    let view = ui.mount(
+        variable_virtual_list(
+            ui.signal(0.),
+            heights.clone(),
+            0,
+            |_| "dup",
+            move |_, _, _| {
+                let id = created.get();
+                created.set(id + 1);
+                button()
+                    .id(format!("drag-row-{id}"))
+                    .size(200., 20.)
+                    .on_drag(|| 1u32)
+                    .child(text(format!("row-{id}")))
+            },
+        )
+        .size(200., 120.),
+    );
+    ui.prepare_frame();
+    assert_eq!(builds.get(), 2);
+    let dragged = view.find("drag-row-1").expect("second duplicate mounted");
+    // Start dragging the second duplicate row (y = 20..40).
+    ui.dispatch(InputEvent::PointerDown {
+        x: 20.,
+        y: 30.,
+        button: PointerButton::Primary,
+    });
+    ui.dispatch(InputEvent::PointerMove { x: 40., y: 30. });
+    ui.prepare_frame();
+    assert!(ui.input.is_dragging());
+    // Folding the earlier duplicate drops occurrence 0 and renumbers the
+    // dragged row from occurrence 1 to 0, while preserving its exact node.
+    heights.set_height(0, 0.001).unwrap();
+    ui.prepare_frame();
+    assert!(ui.input.is_dragging());
+    assert_eq!(
+        view.find("drag-row-1"),
+        Some(dragged),
+        "dragged duplicate node must survive folding an earlier duplicate"
+    );
+    assert!(
+        ui.scene.borrow().contains(dragged),
+        "dragged duplicate node must remain live in the scene"
+    );
+    assert!(
+        view.find("drag-row-0").is_none(),
+        "folded earlier duplicate must be removed"
+    );
+    assert_eq!(builds.get(), 2);
+    // Folding the dragged row itself while the earlier duplicate stays folded
+    // still keeps only the dragged node mounted.
+    heights.set_height(1, 0.001).unwrap();
+    ui.prepare_frame();
+    assert_eq!(view.find("drag-row-1"), Some(dragged));
+    assert_eq!(builds.get(), 2);
+    // Unfolding both rows via `replace` clears `thin` and shifts the dragged
+    // row from occurrence 0 back to occurrence 1 while keeping the same node.
+    heights.replace([20., 20.]).unwrap();
+    ui.prepare_frame();
+    assert!(ui.input.is_dragging());
+    assert_eq!(
+        view.find("drag-row-1"),
+        Some(dragged),
+        "dragged duplicate node must survive unfolding an earlier duplicate"
+    );
+    assert!(
+        view.find("drag-row-2").is_some(),
+        "unfolded earlier duplicate should mount as a fresh row"
+    );
+    assert_eq!(builds.get(), 3);
+    ui.dispatch(InputEvent::PointerUp {
+        x: 40.,
+        y: 30.,
+        button: PointerButton::Primary,
+    });
+    view.unmount();
+}
+
 /// Deferred height estimation processes newest rows first across both primary
 /// and duplicate occurrences.
 #[test]
