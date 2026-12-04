@@ -564,7 +564,7 @@ fn merge_kept<K: Eq + std::hash::Hash + Clone>(
     weak: &crate::widgets::WeakUi,
     heights: &VariableHeights,
     entries: &crate::compose::RowEntries<K, Entry>,
-    dragged: Option<&crate::compose::DraggedRow<K>>,
+    dragged: [Option<&crate::compose::DraggedRow<K>>; 2],
     key: &mut dyn FnMut(usize) -> K,
     view: crate::spare::KeptView,
     measured: bool,
@@ -577,7 +577,7 @@ fn merge_kept<K: Eq + std::hash::Hash + Clone>(
     let shown = keys.iter().map(|(key, index, ..)| (key.clone(), *index));
     let shown = shown.collect();
     let index = &heights.index;
-    let drag_nodes = RefCell::new(None);
+    let drag_nodes = [RefCell::new(None), RefCell::new(None)];
     let rows = runtime.untracked(|| {
         kept.merge(
             &ui,
@@ -594,9 +594,20 @@ fn merge_kept<K: Eq + std::hash::Hash + Clone>(
             },
             &|key| entries.mounted(key, |entry| entry.node),
             &|key, occ, row_index| {
-                entries.budget_node(key, occ, row_index, dragged, &drag_nodes, |entry| {
-                    (entry.node, entry.index.with_untracked(|i| *i))
-                })
+                if let Some(active) = dragged[0].filter(|d| &d.key == key) {
+                    entries.budget_node(
+                        key,
+                        occ,
+                        row_index,
+                        Some(active),
+                        &drag_nodes[0],
+                        |entry| (entry.node, entry.index.with_untracked(|i| *i)),
+                    )
+                } else {
+                    entries.budget_node(key, occ, row_index, dragged[1], &drag_nodes[1], |entry| {
+                        (entry.node, entry.index.with_untracked(|i| *i))
+                    })
+                }
             },
         )
     });
@@ -746,6 +757,10 @@ fn variable_list<K: Eq + std::hash::Hash + Clone + 'static, W: WatchKind>(
             let runtime = ui.runtime.clone();
             let mut entries: crate::compose::RowEntries<K, Entry> = Default::default();
             let mut drag_memory = crate::compose::DragMemory::default();
+            // Folded drag source kept mounted during a drag: remembered once
+            // committed so the first pass after its session ends reconciles
+            // its key by row index and preserves any surviving duplicate.
+            let mut folded_drag: Option<(u64, NodeId, bool)> = None;
             // Each run's number, which the rows it shows are stamped with.
             let mut run = 0_u64;
             let mut last_structure = heights.structure.get();
@@ -909,7 +924,17 @@ fn variable_list<K: Eq + std::hash::Hash + Clone + 'static, W: WatchKind>(
                     .map(|(index, align, _, _, keys)| (index, align, keys));
                 let asked = (serial != handled_reveal).then_some((row, align, false));
                 handled_reveal = serial;
-                let (length, total, position, target, geometry, thin, dragged, next_anchor) = {
+                let (
+                    length,
+                    total,
+                    position,
+                    target,
+                    geometry,
+                    thin,
+                    dragged,
+                    cleanup_drag,
+                    next_anchor,
+                ) = {
                     let model = heights.index.borrow();
                     let length = model.count();
                     let total = model.content_height();
@@ -1051,6 +1076,25 @@ fn variable_list<K: Eq + std::hash::Hash + Clone + 'static, W: WatchKind>(
                             |entry| entry.index.with_untracked(|i| *i),
                         )
                     });
+                    let cleanup_drag =
+                        folded_drag.and_then(|(old_session, old_node, old_ambiguous)| {
+                            if dragged.as_ref().is_some_and(|d| d.session == old_session) {
+                                return None;
+                            }
+                            entries
+                                .iter_with_occ()
+                                .find(|(_, _, entry)| entry.node == old_node)
+                                .map(|(key, occ, entry)| crate::compose::DragCleanup {
+                                    row: crate::compose::DraggedRow {
+                                        session: old_session,
+                                        node: old_node,
+                                        key: key.clone(),
+                                        occ,
+                                        index: entry.index.with_untracked(|i| *i),
+                                    },
+                                    ambiguous: old_ambiguous,
+                                })
+                        });
                     if thin && dragged.is_none() {
                         geometry.retain(|(_, _, row_height)| *row_height >= THINNEST_ROW);
                     }
@@ -1083,6 +1127,7 @@ fn variable_list<K: Eq + std::hash::Hash + Clone + 'static, W: WatchKind>(
                         geometry,
                         thin,
                         dragged,
+                        cleanup_drag,
                         next_anchor,
                     )
                 };
@@ -1146,7 +1191,10 @@ fn variable_list<K: Eq + std::hash::Hash + Clone + 'static, W: WatchKind>(
                         &weak,
                         &heights,
                         &entries,
-                        dragged.as_ref(),
+                        [
+                            dragged.as_ref(),
+                            cleanup_drag.as_ref().map(|cleanup| &cleanup.row),
+                        ],
                         &mut key,
                         crate::spare::KeptView {
                             top: position,
@@ -1170,6 +1218,18 @@ fn variable_list<K: Eq + std::hash::Hash + Clone + 'static, W: WatchKind>(
                 if let Some(dragged) = &dragged {
                     entries.prepare(
                         dragged,
+                        &keys,
+                        length,
+                        |(key, index, ..)| (key, *index),
+                        |entry| entry.index.with_untracked(|i| *i),
+                        &mut key,
+                    );
+                }
+                if let Some(cleanup) = &cleanup_drag
+                    && dragged.as_ref().is_none_or(|d| d.key != cleanup.row.key)
+                {
+                    entries.prepare_cleanup(
+                        cleanup,
                         &keys,
                         length,
                         |(key, index, ..)| (key, *index),
@@ -1387,12 +1447,16 @@ fn variable_list<K: Eq + std::hash::Hash + Clone + 'static, W: WatchKind>(
                         assert!(scene.reorder_children(content, &order));
                     }
                     transaction.commit();
-                    if kept_thin_drag
-                        && let Some(dragged) = &dragged
-                        && entries.arm_end_notify()
-                    {
-                        ui.input
-                            .notify_on_drag_session_end(dragged.session, mounted_revision.clone());
+                    if kept_thin_drag && let Some(dragged) = &dragged {
+                        folded_drag = Some((dragged.session, dragged.node, entries.is_ambiguous()));
+                        if entries.arm_end_notify() {
+                            ui.input.notify_on_drag_session_end(
+                                dragged.session,
+                                mounted_revision.clone(),
+                            );
+                        }
+                    } else {
+                        folded_drag = None;
                     }
                     if added_measurements {
                         // Subscribe to observations registered during this

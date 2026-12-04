@@ -412,15 +412,16 @@ struct PendingDragGuard {
 }
 impl Drop for PendingDragGuard {
     fn drop(&mut self) {
+        let unwinding = crate::reactive::unwinding();
         if let Ok(mut s) = self.state.try_borrow_mut() {
             if s.drag_pending.is_some_and(|(cur, _)| cur == self.id) {
                 s.drag_pending = self.previous;
             }
-            if std::thread::panicking() {
-                drag::drop_drag_end_notify(&mut s, self.id);
+            if unwinding {
+                drag::defer_drag_end_notify(&mut s, self.id);
             }
         }
-        if !std::thread::panicking() {
+        if !unwinding {
             drag::flush_drag_end_notify(&self.state, self.id);
         }
     }
@@ -1020,6 +1021,9 @@ struct State {
     /// Signals registered by lists that kept a below-threshold row mounted
     /// because it was dragged; notified once the session clears.
     drag_end_notify: Vec<(u64, crate::reactive::Signal<u64>)>,
+    /// Drag-end notifications deferred during a caught panic unwind; drained
+    /// on the next safe UI turn (`prepare_frame` or input dispatch).
+    deferred_drag_end_notify: Vec<crate::reactive::Signal<u64>>,
     /// A drag from another window over this one (`drag_over`).
     visit: Option<drag::Visit>,
     /// How the last drag ended, until its host takes it (`take_drag_ended`).
@@ -3309,6 +3313,7 @@ impl InputDispatcher {
             }
         }
         let _unwinding = Unwinding(&self.state);
+        self.flush_deferred_drag_end();
         if let Some(held) = modifiers {
             self.state.borrow_mut().modifiers = held;
         }

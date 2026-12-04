@@ -340,6 +340,22 @@ impl InputDispatcher {
             .or(state.drag_pending)
             .or(state.drag_ending)
     }
+    /// Drain drag-end notifications deferred during a caught panic unwind.
+    #[inline]
+    pub(crate) fn flush_deferred_drag_end(&self) {
+        if self
+            .state
+            .try_borrow()
+            .is_ok_and(|s| !s.deferred_drag_end_notify.is_empty())
+        {
+            self.flush_deferred_drag_end_slow();
+        }
+    }
+    #[cold]
+    #[inline(never)]
+    fn flush_deferred_drag_end_slow(&self) {
+        drain_deferred_drag_end(&self.state);
+    }
     /// Notify `signal` once when drag `session` finishes clearing across all
     /// lifecycle phases (so lists that kept a folded dragged row can unmount
     /// it without waiting for another scroll or data write). If `session` has
@@ -773,8 +789,8 @@ impl InputDispatcher {
                     if state.drag_ending.is_some_and(|(cur, _)| cur == self.id) {
                         state.drag_ending = self.previous;
                     }
-                    if std::thread::panicking() {
-                        drop_drag_end_notify(&mut state, self.id);
+                    if crate::reactive::unwinding() {
+                        defer_drag_end_notify(&mut state, self.id);
                     }
                 }
             }
@@ -986,8 +1002,8 @@ pub(super) fn starting_drag<R>(
                 if s.drag_starting.is_some_and(|(cur, _)| cur == self.id) {
                     s.drag_starting = self.previous;
                 }
-                if std::thread::panicking() {
-                    drop_drag_end_notify(&mut s, self.id);
+                if crate::reactive::unwinding() {
+                    defer_drag_end_notify(&mut s, self.id);
                 }
             }
         }
@@ -1011,15 +1027,46 @@ fn drag_session_active(s: &State, session: u64) -> bool {
         || s.drag_ending.is_some_and(|(id, _)| id == session)
 }
 
-/// Drop any pending end notifications for `session` during an unwind once
-/// `session` is no longer present in any lifecycle slot, releasing capacity
-/// when empty without running reactive effects while panicking.
-pub(super) fn drop_drag_end_notify(s: &mut State, session: u64) {
-    if !s.drag_end_notify.is_empty() && !drag_session_active(s, session) {
-        s.drag_end_notify.retain(|(id, _)| *id != session);
-        if s.drag_end_notify.is_empty() {
-            s.drag_end_notify = Vec::new();
+/// Move any pending end notifications for `session` into the deferred queue
+/// once `session` is no longer present in any lifecycle slot, without running
+/// reactive effects. Returns `true` if any signal was moved.
+pub(super) fn defer_drag_end_notify(s: &mut State, session: u64) -> bool {
+    if s.drag_end_notify.is_empty() || drag_session_active(s, session) {
+        return false;
+    }
+    let mut moved = false;
+    let mut remaining = Vec::new();
+    for (id, signal) in std::mem::take(&mut s.drag_end_notify) {
+        if id == session {
+            s.deferred_drag_end_notify.push(signal);
+            moved = true;
+        } else {
+            remaining.push((id, signal));
         }
+    }
+    s.drag_end_notify = remaining;
+    moved
+}
+
+/// Drain deferred drag-end notifications outside the state borrow, popping one
+/// at a time so an unwinding effect leaves any remaining notifications queued
+/// for a later turn and resets queue capacity to zero once empty.
+fn drain_deferred_drag_end(state: &Rc<RefCell<State>>) {
+    loop {
+        let next = {
+            let Ok(mut s) = state.try_borrow_mut() else {
+                return;
+            };
+            let next = s.deferred_drag_end_notify.pop();
+            if s.deferred_drag_end_notify.is_empty() {
+                s.deferred_drag_end_notify = Vec::new();
+            }
+            next
+        };
+        let Some(signal) = next else {
+            return;
+        };
+        signal.update(|v| *v = v.wrapping_add(1));
     }
 }
 
@@ -1027,26 +1074,13 @@ pub(super) fn drop_drag_end_notify(s: &mut State, session: u64) {
 /// longer present in any active, starting, pending, or ending drag slot on
 /// `state`.
 pub(super) fn flush_drag_end_notify(state: &Rc<RefCell<State>>, session: u64) {
-    let signals: Vec<crate::reactive::Signal<u64>> = {
+    let moved = {
         let Ok(mut s) = state.try_borrow_mut() else {
             return;
         };
-        if s.drag_end_notify.is_empty() || drag_session_active(&s, session) {
-            return;
-        }
-        let mut fired = Vec::new();
-        let mut remaining = Vec::new();
-        for (id, signal) in std::mem::take(&mut s.drag_end_notify) {
-            if id == session {
-                fired.push(signal);
-            } else {
-                remaining.push((id, signal));
-            }
-        }
-        s.drag_end_notify = remaining;
-        fired
+        defer_drag_end_notify(&mut s, session)
     };
-    for signal in signals {
-        signal.update(|v| *v = v.wrapping_add(1));
+    if moved {
+        drain_deferred_drag_end(state);
     }
 }

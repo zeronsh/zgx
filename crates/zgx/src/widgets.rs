@@ -5890,6 +5890,9 @@ impl Ui {
         if self.storage.preparing_frame.get() {
             return Ok(());
         }
+        // Drain any folded-row drag-end notifications deferred during a caught
+        // panic unwind before settling geometry for the next frame or event.
+        self.input.flush_deferred_drag_end();
         // A new pixel scale (the window moved to another display) places
         // scroll content afresh from the offsets it was scrolled to.
         let scale = self.scene.borrow().pixel_scale();

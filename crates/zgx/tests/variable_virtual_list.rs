@@ -1404,6 +1404,171 @@ fn folding_dragged_row_in_on_drag_end_unmounts_after_drag_finishes() {
     view.unmount();
 }
 
+/// Folding the first of two visible duplicate rows during a drag keeps both
+/// mounted while the drag is active, then retires the folded source on release
+/// while promoting the surviving duplicate's original mounted node to slot 0.
+#[test]
+fn folding_first_duplicate_during_drag_retires_source_and_preserves_survivor_on_release() {
+    let mut ui = Ui::new(240., 160.);
+    let heights = VariableHeights::new(&ui.runtime, 3, 20.);
+    let drops = [Rc::new(Cell::new(0usize)), Rc::new(Cell::new(0usize))];
+    let drops_in = drops.clone();
+    let mounted = Rc::new(RefCell::new(Vec::new()));
+    let mounted_in = mounted.clone();
+    let view = ui.mount(
+        variable_virtual_list(
+            ui.signal(0.),
+            heights.clone(),
+            0,
+            |i| if i <= 1 { 1000 } else { i },
+            move |index, key, cx| {
+                if key == 1000 {
+                    let seq = mounted_in.borrow().len();
+                    mounted_in.borrow_mut().push(index);
+                    cx.retain(DropCount(drops_in[seq].clone()));
+                    button()
+                        .id(format!("dup-{seq}"))
+                        .size(200., 20.)
+                        .on_drag(move || seq as u32)
+                        .child(text(format!("dup-{seq}")))
+                } else {
+                    div().id(format!("row-{key}")).size(200., 20.)
+                }
+            },
+        )
+        .size(200., 100.),
+    );
+    ui.prepare_frame();
+    let row0 = view.find("dup-0").expect("duplicate 0 mounted");
+    let row1 = view.find("dup-1").expect("duplicate 1 mounted");
+    let row1_index = mounted.borrow()[1].clone();
+
+    ui.dispatch(InputEvent::PointerDown {
+        x: 20.,
+        y: 10.,
+        button: PointerButton::Primary,
+    });
+    ui.dispatch(InputEvent::PointerMove { x: 40., y: 10. });
+    ui.prepare_frame();
+    assert!(ui.input.is_dragging());
+
+    // Fold the dragged first duplicate below THINNEST_ROW while leaving the
+    // second duplicate visible.
+    heights.set_height(0, 0.001).unwrap();
+    ui.prepare_frame();
+    assert_eq!(view.find("dup-0"), Some(row0));
+    assert_eq!(view.find("dup-1"), Some(row1));
+    assert_eq!(drops[0].get(), 0);
+    assert_eq!(drops[1].get(), 0);
+
+    // Releasing without scrolling or writing heights/keys must retire dup-0
+    // and keep dup-1's exact mounted node and local state intact.
+    ui.dispatch(InputEvent::PointerUp {
+        x: 40.,
+        y: 10.,
+        button: PointerButton::Primary,
+    });
+    ui.prepare_frame();
+    assert!(!ui.input.is_dragging());
+    assert!(
+        view.find("dup-0").is_none(),
+        "folded drag source must unmount on release"
+    );
+    assert!(!ui.scene.borrow().contains(row0));
+    assert_eq!(drops[0].get(), 1);
+    assert_eq!(
+        view.find("dup-1"),
+        Some(row1),
+        "surviving duplicate must keep its exact mounted node"
+    );
+    assert_eq!(drops[1].get(), 0);
+    assert_eq!(row1_index.with_untracked(|i| *i), 1);
+
+    view.unmount();
+    assert_eq!(drops[1].get(), 1);
+}
+
+/// If a drag's End callback panics while a folded source row is awaiting
+/// session-end cleanup, reactive effects stay out of the unwind and the next
+/// `prepare_frame` unmounts the folded row without another model write.
+#[test]
+fn panicking_on_drag_end_defers_folded_row_unmount_until_next_frame() {
+    let mut ui = Ui::new(240., 160.);
+    let heights = VariableHeights::new(&ui.runtime, 2, 20.);
+    let drops = Rc::new(Cell::new(0usize));
+    let drops_in = drops.clone();
+    let view = ui.mount(
+        variable_virtual_list(
+            ui.signal(0.),
+            heights.clone(),
+            0,
+            |i| i,
+            move |_, i, cx| {
+                if i == 0 {
+                    cx.retain(DropCount(drops_in.clone()));
+                    button()
+                        .id("drag-0")
+                        .size(200., 20.)
+                        .on_drag(|| 1u32)
+                        .on_drag_end(|_: &u32, _| {
+                            panic!("simulated panic in on_drag_end");
+                        })
+                        .child(text("drag-0"))
+                } else {
+                    div().id("row-1").size(200., 20.)
+                }
+            },
+        )
+        .size(200., 100.),
+    );
+    ui.prepare_frame();
+    let row0 = view.find("drag-0").expect("row 0 mounted");
+
+    ui.dispatch(InputEvent::PointerDown {
+        x: 20.,
+        y: 10.,
+        button: PointerButton::Primary,
+    });
+    ui.dispatch(InputEvent::PointerMove { x: 40., y: 10. });
+    ui.prepare_frame();
+    assert!(ui.input.is_dragging());
+
+    // Fold row 0 during the active drag; it stays mounted and arms end notify.
+    heights.set_height(0, 0.001).unwrap();
+    ui.prepare_frame();
+    assert_eq!(view.find("drag-0"), Some(row0));
+    assert_eq!(drops.get(), 0);
+
+    // Catch the End callback panic; teardown must clear the drag session
+    // without running reactive effects during the unwind.
+    let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        ui.dispatch(InputEvent::PointerUp {
+            x: 40.,
+            y: 10.,
+            button: PointerButton::Primary,
+        });
+    }));
+    assert!(caught.is_err(), "on_drag_end panic must be caught");
+    assert!(!ui.input.is_dragging());
+    assert_eq!(
+        view.find("drag-0"),
+        Some(row0),
+        "reactive cleanup must not run while unwinding"
+    );
+    assert_eq!(drops.get(), 0);
+
+    // Next safe UI turn drains the deferred invalidation and unmounts row 0
+    // without any further scroll or model write.
+    ui.prepare_frame();
+    assert!(
+        view.find("drag-0").is_none(),
+        "next frame must unmount the folded drag source after caught unwind"
+    );
+    assert!(!ui.scene.borrow().contains(row0));
+    assert_eq!(drops.get(), 1);
+    view.unmount();
+}
+
 /// Deferred height estimation processes newest rows first across both primary
 /// and duplicate occurrences.
 #[test]
