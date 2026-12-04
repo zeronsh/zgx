@@ -38,10 +38,10 @@ audio-all = ["audio-effects", "audio-vorbis", "audio-mp3", "audio-opus", "audio-
 # can drive the app, whatever its environment says.
 inspect = ["zgx-script/inspect"]
 # A fetcher for `ui.fetch` and remote images (`zgx_run::install_fetcher`):
-# HTTP and HTTPS through ureq, TLS by rustls (no OpenSSL) with Mozilla's
-# roots. An app that brings its own transport, or none, leaves it out
-# (`--no-default-features`) and with it ureq, rustls and ring.
-fetch = ["dep:ureq"]
+# HTTP and HTTPS through ureq, TLS by rustls on aws-lc-rs (no OpenSSL, the
+# post-quantum hybrid X25519MLKEM768 first, src/tls.rs) with Mozilla's roots. An app that brings its own transport, or none, leaves it out
+# (`--no-default-features`) and with it ureq, rustls and aws-lc-rs.
+fetch = ["dep:ureq", "dep:rustls"]
 # A connector for `ui.socket` (`zgx_run::install_connector`): WebSockets,
 # `ws://` and `wss://`, TLS by rustls with Mozilla's roots, each connection
 # on a thread of its own that sleeps until the network or the script wakes
@@ -75,15 +75,17 @@ zgx-script = { path = "../zgx-script", version = "0.1.10" }
 serde_json = "1"
 # `~3.5`: the fetcher's connector uses `ureq::unversioned`, which a minor
 # release may change.
-ureq = { version = "~3.5", default-features = false, features = ["rustls", "gzip"], optional = true }
+ureq = { version = "~3.5", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots", "gzip"], optional = true }
 tungstenite = { version = "0.30", default-features = false, features = ["handshake"], optional = true }
-rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"], optional = true }
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"], optional = true }
 webpki-roots = { version = "1", optional = true }
 polling = { version = "3", optional = true }
 
 [dev-dependencies]
 # Reading devtools' snapshots back.
 png = "0.18"
+# src/tls.rs: a local TLS server that reports the negotiated group.
+rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
 
 [[bin]]
 name = "zgx-run"

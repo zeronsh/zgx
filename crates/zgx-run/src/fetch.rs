@@ -304,6 +304,20 @@ impl Transport for Tracked {
 /// quiet a while (a model thinking), a peer gone silent for good is not
 /// waited on forever. A plugin's has no proxy, whatever the environment says.
 fn new_agent(plugin: bool) -> ureq::Agent {
+    new_agent_with_roots(plugin, ureq::tls::RootCerts::WebPki)
+}
+
+/// TLS for every agent: rustls on aws-lc-rs, the post-quantum hybrid first
+/// (`crate::tls`), trusting `roots`.
+fn tls_config(roots: ureq::tls::RootCerts) -> ureq::tls::TlsConfig {
+    ureq::tls::TlsConfig::builder()
+        .provider(ureq::tls::TlsProvider::Rustls)
+        .unversioned_rustls_crypto_provider(crate::tls::provider())
+        .root_certs(roots)
+        .build()
+}
+
+fn new_agent_with_roots(plugin: bool, roots: ureq::tls::RootCerts) -> ureq::Agent {
     let minutes = |n: u64| Some(std::time::Duration::from_secs(60 * n));
     let mut config = ureq::Agent::config_builder()
         .http_status_as_error(false)
@@ -311,7 +325,8 @@ fn new_agent(plugin: bool) -> ureq::Agent {
         .user_agent(concat!("zgx-run/", env!("CARGO_PKG_VERSION")))
         .timeout_connect(Some(std::time::Duration::from_secs(30)))
         .timeout_per_read(minutes(5))
-        .timeout_per_write(minutes(5));
+        .timeout_per_write(minutes(5))
+        .tls_config(tls_config(roots));
     if plugin {
         config = config.proxy(None);
     }
@@ -604,5 +619,39 @@ impl Read for Counted {
             }
         }
         Ok(n)
+    }
+}
+
+#[cfg(test)]
+mod pq_tests {
+    use std::sync::Arc;
+
+    use crate::tls::tests::{http_ok, server};
+
+    /// The fetcher's TLS negotiates the post-quantum hybrid X25519MLKEM768
+    /// with a local rustls server, which reports the group it saw.
+    #[test]
+    fn fetch_negotiates_x25519mlkem768() {
+        let (port, cert, served) = server(http_ok);
+        let roots = ureq::tls::RootCerts::Specific(Arc::new(vec![
+            ureq::tls::Certificate::from_der(cert.as_ref()).to_owned(),
+        ]));
+        let agent: ureq::Agent = ureq::Agent::config_builder()
+            .proxy(None)
+            .tls_config(super::tls_config(roots))
+            .build()
+            .into();
+        let body = agent
+            .get(&format!("https://localhost:{port}/"))
+            .call()
+            .unwrap()
+            .body_mut()
+            .read_to_string()
+            .unwrap();
+        assert_eq!(body, "ok");
+        assert_eq!(
+            served.join().unwrap(),
+            Some(rustls::NamedGroup::X25519MLKEM768)
+        );
     }
 }
