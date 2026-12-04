@@ -7106,13 +7106,27 @@ impl GpuRenderer {
         #[cfg(target_os = "linux")]
         self.swap.forget();
     }
-    /// Whether the size changed.
-    pub fn resize(&mut self, width: u32, height: u32) -> bool {
+    /// Resize the renderer target (and native surface if present), returning
+    /// `Ok(true)` when the size changed, `Ok(false)` when it was unchanged, or
+    /// `Err` when an exact-size offscreen request exceeds the device's maximum
+    /// 2D texture dimension.
+    pub fn try_resize(&mut self, width: u32, height: u32) -> Result<bool, GpuError> {
         let max_dim = self.device.limits().max_texture_dimension_2d.max(1);
         let offscreen = self.window.is_none() && self.surface.is_none() && self.config.is_none();
         let Some((width, height)) = effective_resize_size(width, height, max_dim, offscreen) else {
-            return false;
+            return Err(GpuError(format!(
+                "offscreen target size {width}x{height} exceeds device maximum texture dimension {max_dim}"
+            )));
         };
+        Ok(self.resize_to(width, height))
+    }
+    /// Whether the size changed. Oversized exact-size offscreen requests leave
+    /// the target unchanged and return `false`; use [`Self::try_resize`] to
+    /// distinguish them from an unchanged size.
+    pub fn resize(&mut self, width: u32, height: u32) -> bool {
+        self.try_resize(width, height).unwrap_or(false)
+    }
+    fn resize_to(&mut self, width: u32, height: u32) -> bool {
         if (width, height) == (self.width, self.height) {
             return false;
         }
@@ -25823,14 +25837,18 @@ mod geometry_budget_and_surface_tests {
         // Shrink to 0 clamps to 1 without validation errors.
         assert!(gpu.resize(0, 0));
         assert_eq!((gpu.width, gpu.height), (1, 1));
-        // Supported sizes resize normally.
+        // Supported sizes resize normally, and an unchanged size returns Ok(false).
         let supported_w = max_dim.min(128);
-        assert!(gpu.resize(supported_w, 64));
+        assert!(gpu.try_resize(supported_w, 64).unwrap());
         assert_eq!((gpu.width, gpu.height), (supported_w, 64));
-        // Exact-size offscreen renderers reject above-limit resizes without
-        // mutating or shrinking the current target.
+        assert!(!gpu.try_resize(supported_w, 64).unwrap());
+        // Exact-size offscreen renderers reject above-limit resizes with a
+        // descriptive error via `try_resize` (and `false` via `resize`)
+        // without mutating or shrinking the current target.
+        assert!(gpu.try_resize(max_dim.saturating_add(100), 64).is_err());
         assert!(!gpu.resize(max_dim.saturating_add(100), 64));
         assert_eq!((gpu.width, gpu.height), (supported_w, 64));
+        assert!(gpu.try_resize(64, max_dim.saturating_add(1)).is_err());
         assert!(!gpu.resize(64, max_dim.saturating_add(1)));
         assert_eq!((gpu.width, gpu.height), (supported_w, 64));
         // Native surface-backed renderers still clamp safely to 1..=max_dim.

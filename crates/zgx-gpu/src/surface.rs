@@ -50,7 +50,7 @@ pub(crate) fn acquire<S: SurfaceSource>(source: &mut S) -> Result<Acquired<S::Fr
             Acquisition::Timeout => return Ok(Acquired::Skipped(PresentationStatus::Timeout)),
             Acquisition::Occluded => return Ok(Acquired::Skipped(PresentationStatus::Occluded)),
             Acquisition::Lost => {
-                if recreated || reconfigured_in_place {
+                if recreated {
                     break;
                 }
                 source.recreate()?;
@@ -59,21 +59,7 @@ pub(crate) fn acquire<S: SurfaceSource>(source: &mut S) -> Result<Acquired<S::Fr
                     break;
                 }
             }
-            Acquisition::Outdated => {
-                if recreated || reconfigured_in_place {
-                    break;
-                }
-                if !source.configure()? {
-                    source.recreate()?;
-                    recreated = true;
-                    if !source.configure()? {
-                        break;
-                    }
-                } else {
-                    reconfigured_in_place = true;
-                }
-            }
-            Acquisition::Unconfigured => {
+            Acquisition::Outdated | Acquisition::Unconfigured => {
                 if recreated {
                     break;
                 }
@@ -81,8 +67,8 @@ pub(crate) fn acquire<S: SurfaceSource>(source: &mut S) -> Result<Acquired<S::Fr
                     reconfigured_in_place = true;
                 } else {
                     // Either in-place configure failed or acquisition still
-                    // reported `Unconfigured` after an in-place reconfigure:
-                    // try one replacement surface before yielding.
+                    // reported `Outdated`/`Unconfigured` after an in-place
+                    // reconfigure: try one replacement surface before yielding.
                     source.recreate()?;
                     recreated = true;
                     if !source.configure()? {
@@ -189,23 +175,51 @@ mod tests {
     }
     #[test]
     fn repeated_surface_changes_yield_and_can_recover_on_a_later_turn() {
-        for first_lost in [false, true] {
-            for second in [Acquisition::Lost, Acquisition::Outdated] {
-                let first = if first_lost {
-                    Acquisition::Lost
+        for second in [
+            Acquisition::Lost,
+            Acquisition::Outdated,
+            Acquisition::Unconfigured,
+        ] {
+            // Once a replacement surface was already created, a second surface
+            // change yields `Timeout` and lets the next host turn recover.
+            let mut source = Fake::new([Acquisition::Lost, second, Acquisition::Frame(29)]);
+            assert!(matches!(
+                acquire(&mut source).unwrap(),
+                Acquired::Skipped(PresentationStatus::Timeout)
+            ));
+            let expected = vec!["acquire", "recreate", "configure", "acquire"];
+            assert_eq!(source.calls, expected);
+            assert!(matches!(acquire(&mut source).unwrap(), Acquired::Frame(29)));
+            assert_eq!(source.calls.len(), expected.len() + 1);
+        }
+        for first_unconfigured in [false, true] {
+            for second in [
+                Acquisition::Lost,
+                Acquisition::Outdated,
+                Acquisition::Unconfigured,
+            ] {
+                let first = if first_unconfigured {
+                    Acquisition::Unconfigured
                 } else {
                     Acquisition::Outdated
                 };
-                let mut source = Fake::new([first, second, Acquisition::Frame(29)]);
+                // An in-place reconfigure followed by another surface change
+                // tries one replacement surface before yielding; if that
+                // replacement also changes, yield `Timeout` and recover next turn.
+                let mut source =
+                    Fake::new([first, second, Acquisition::Outdated, Acquisition::Frame(29)]);
                 assert!(matches!(
                     acquire(&mut source).unwrap(),
                     Acquired::Skipped(PresentationStatus::Timeout)
                 ));
-                let expected = if first_lost {
-                    vec!["acquire", "recreate", "configure", "acquire"]
-                } else {
-                    vec!["acquire", "configure", "acquire"]
-                };
+                let expected = vec![
+                    "acquire",
+                    "configure",
+                    "acquire",
+                    "recreate",
+                    "configure",
+                    "acquire",
+                ];
                 assert_eq!(source.calls, expected);
                 assert!(matches!(acquire(&mut source).unwrap(), Acquired::Frame(29)));
                 assert_eq!(source.calls.len(), expected.len() + 1);
@@ -292,26 +306,36 @@ mod tests {
         }
     }
     #[test]
-    fn unconfigured_after_reconfigure_recreates_once_before_yielding() {
-        // Acquisition reports Unconfigured, in-place configure succeeds, retry
-        // still reports Unconfigured -> recreate + configure once -> acquires.
-        let mut source = Fake::new([
-            Acquisition::Unconfigured,
-            Acquisition::Unconfigured,
-            Acquisition::Frame(41),
-        ]);
-        assert!(matches!(acquire(&mut source).unwrap(), Acquired::Frame(41)));
-        assert_eq!(
-            source.calls,
-            [
-                "acquire",
-                "configure",
-                "acquire",
-                "recreate",
-                "configure",
-                "acquire"
-            ]
-        );
+    fn in_place_reconfigure_followed_by_surface_change_recreates_once_before_yielding() {
+        // Acquisition reports Outdated or Unconfigured, in-place configure
+        // succeeds, retry still reports Lost/Outdated/Unconfigured -> recreate
+        // + configure once -> acquires replacement frame.
+        for first_unconfigured in [false, true] {
+            for second in [
+                Acquisition::Lost,
+                Acquisition::Outdated,
+                Acquisition::Unconfigured,
+            ] {
+                let first = if first_unconfigured {
+                    Acquisition::Unconfigured
+                } else {
+                    Acquisition::Outdated
+                };
+                let mut source = Fake::new([first, second, Acquisition::Frame(41)]);
+                assert!(matches!(acquire(&mut source).unwrap(), Acquired::Frame(41)));
+                assert_eq!(
+                    source.calls,
+                    [
+                        "acquire",
+                        "configure",
+                        "acquire",
+                        "recreate",
+                        "configure",
+                        "acquire"
+                    ]
+                );
+            }
+        }
 
         // If the replacement surface also reports Unconfigured, yield Timeout
         // instead of looping indefinitely.
