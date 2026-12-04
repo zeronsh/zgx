@@ -224,95 +224,6 @@ pub fn measured_rows_watched<K: Eq + std::hash::Hash + Clone + 'static>(
         build,
     )
 }
-/// Identity of the mounted row holding the active (or starting) drag source.
-struct DraggedRow<K> {
-    key: K,
-    occ: u32,
-    index: usize,
-}
-/// The mounted row in `entries` holding the node a drag under way (or starting)
-/// started from.
-fn dragged_row<K: Clone>(
-    ui: &Ui,
-    entries: &crate::compose::RowEntries<K, Entry>,
-) -> Option<DraggedRow<K>> {
-    let source = ui.input.drag_source()?;
-    let scene = ui.scene.borrow();
-    if !scene.contains(source) {
-        return None;
-    }
-    entries
-        .iter_with_occ()
-        .find(|(_, _, entry)| {
-            entry.node == source || scene.ancestors(source).any(|a| a == entry.node)
-        })
-        .map(|(key, occ, entry)| DraggedRow {
-            key: key.clone(),
-            occ,
-            index: entry.index.with_untracked(|i| *i),
-        })
-}
-/// Occurrence ordinal of `(target_key, target_index)` in `keys`, matching the
-/// numbering assigned by `stamp_rows`.
-fn occurrence_of<K: Eq>(
-    keys: &[(K, usize, f32, f32)],
-    target_key: &K,
-    target_index: usize,
-) -> Option<u32> {
-    let mut seen = 0u32;
-    for (key, index, ..) in keys {
-        if key == target_key {
-            if *index == target_index {
-                return Some(seen);
-            }
-            seen += 1;
-        }
-    }
-    None
-}
-/// Reverts a pre-reconciliation slot swap in `RowEntries` if the pass unwinds
-/// (for example on a failing row constructor) or returns early.
-struct SlotSwap<'a, K: Eq + std::hash::Hash + Clone, V> {
-    entries: &'a mut crate::compose::RowEntries<K, V>,
-    swap: Option<(K, u32, u32)>,
-}
-impl<'a, K: Eq + std::hash::Hash + Clone, V> SlotSwap<'a, K, V> {
-    fn new(entries: &'a mut crate::compose::RowEntries<K, V>) -> Self {
-        Self {
-            entries,
-            swap: None,
-        }
-    }
-    fn swap(&mut self, key: K, from: u32, to: u32) {
-        if from != to {
-            debug_assert!(self.swap.is_none());
-            self.entries.swap_slots(&key, from, to);
-            self.swap = Some((key, from, to));
-        }
-    }
-    fn commit(&mut self) {
-        self.swap = None;
-    }
-}
-impl<K: Eq + std::hash::Hash + Clone, V> std::ops::Deref for SlotSwap<'_, K, V> {
-    type Target = crate::compose::RowEntries<K, V>;
-    fn deref(&self) -> &Self::Target {
-        self.entries
-    }
-}
-impl<K: Eq + std::hash::Hash + Clone, V> std::ops::DerefMut for SlotSwap<'_, K, V> {
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        self.entries
-    }
-}
-impl<K: Eq + std::hash::Hash + Clone, V> Drop for SlotSwap<'_, K, V> {
-    fn drop(&mut self) {
-        if let Some((key, from, to)) = self.swap.take() {
-            self.entries.swap_slots(&key, from, to);
-        }
-    }
-}
-
 type KeyCounts<'a, K> = HashMap<&'a K, u32, rustc_hash::FxBuildHasher>;
 
 fn rows_of<K: Eq + std::hash::Hash + Clone + 'static, W: WatchKind>(
@@ -1119,16 +1030,19 @@ fn variable_list<K: Eq + std::hash::Hash + Clone + 'static, W: WatchKind>(
                     // (During a drag, the thin rows wait for their keys,
                     // below: the dragged row's is kept.)
                     let thin = !measured && model.may_have_thin_rows();
-                    // A row a drag started from stays built, thin or not: a
-                    // list's dragged row often folds its place away while
-                    // held, and dropped, it is the same node (its focus, hover
-                    // and accessible element with it). Only where a row can be
-                    // too thin to build: a list with none pays nothing for it.
-                    let dragged = if thin || entries.has_duplicates() {
-                        weak.upgrade().and_then(|ui| dragged_row(&ui, &entries))
-                    } else {
-                        None
-                    };
+                    // Track an active drag source (returns `None` immediately
+                    // without scanning when no drag is under way): a dragged
+                    // row stays built even when folded thin, keeps its node if
+                    // an earlier duplicate folds/unfolds, and is retired rather
+                    // than rebound if it scrolls out while a duplicate enters.
+                    let dragged = weak.upgrade().and_then(|ui| {
+                        crate::compose::dragged_row(
+                            &ui,
+                            &entries,
+                            |entry| entry.node,
+                            |entry| entry.index.with_untracked(|i| *i),
+                        )
+                    });
                     if thin && dragged.is_none() {
                         geometry.retain(|(_, _, row_height)| *row_height >= THINNEST_ROW);
                     }
@@ -1222,13 +1136,19 @@ fn variable_list<K: Eq + std::hash::Hash + Clone + 'static, W: WatchKind>(
                     );
                 }
                 // Preserve the active drag source node when an earlier
-                // duplicate folds, unfolds, or scrolls past and changes the
-                // dragged row's occurrence ordinal.
-                let mut entries = SlotSwap::new(&mut entries);
-                if let Some(dragged) = &dragged
-                    && let Some(new_occ) = occurrence_of(&keys, &dragged.key, dragged.index)
-                {
-                    entries.swap(dragged.key.clone(), dragged.occ, new_occ);
+                // duplicate folds, unfolds, or scrolls past, and retire a
+                // scrolled-out drag node instead of rebinding it to another
+                // duplicate occurrence.
+                let mut entries = crate::compose::DragReconcile::new(&mut entries);
+                if let Some(dragged) = &dragged {
+                    entries.prepare(
+                        dragged,
+                        &keys,
+                        length,
+                        |(key, ..)| key,
+                        |(_, index, ..)| *index,
+                        &mut key,
+                    );
                 }
                 // Rows kept are stamped with this run; repeated keys are
                 // disambiguated by occurrence index so every row keeps a
@@ -1240,17 +1160,6 @@ fn variable_list<K: Eq + std::hash::Hash + Clone + 'static, W: WatchKind>(
                     &mut run,
                     |entry| &mut entry.run,
                 );
-                // When only occurrence 0 was mounted before (`has_duplicates()`
-                // was false) and an earlier duplicate enters `keys` while not
-                // thin (for example via `replace`), move the already-stamped
-                // primary drag entry into its new occurrence slot.
-                if dragged.is_none()
-                    && !occ.is_empty()
-                    && let Some(dragged) = weak.upgrade().and_then(|ui| dragged_row(&ui, &entries))
-                    && let Some(new_occ) = occurrence_of(&keys, &dragged.key, dragged.index)
-                {
-                    entries.swap(dragged.key, dragged.occ, new_occ);
-                }
                 // Measured, anchor on the first row in view measured at this
                 // width: rows coming into view above it, estimates until
                 // measured, grow above it rather than push it down. Resting
@@ -1348,8 +1257,21 @@ fn variable_list<K: Eq + std::hash::Hash + Clone + 'static, W: WatchKind>(
                     }
                     let added_measurements = measured && !added.is_empty();
                     entries.extend(added);
-                    entries.commit();
+                    let retired = entries.commit();
                     let mut removed_focus = false;
+                    if let Some(entry) = retired {
+                        if navigation.is_some()
+                            && let Some(focused) = ui.input.focused()
+                        {
+                            let scene = ui.scene.borrow();
+                            removed_focus |= focused == entry.node
+                                || (scene.contains(focused)
+                                    && scene
+                                        .ancestors(focused)
+                                        .any(|ancestor| ancestor == entry.node));
+                        }
+                        ui.remove_in_effect(entry.node);
+                    }
                     entries.retain(|_, entry| {
                         let node = &entry.node;
                         if entry.run == run {

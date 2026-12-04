@@ -1,5 +1,13 @@
-use std::{cell::Cell, rc::Rc};
-use zgx::{compose::prelude::*, scene::NodeKind, widgets::Ui};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
+use zgx::{
+    compose::prelude::*,
+    input::{InputEvent, PointerButton},
+    scene::NodeKind,
+    widgets::Ui,
+};
 
 struct DropCount(Rc<Cell<usize>>);
 impl Drop for DropCount {
@@ -321,4 +329,70 @@ fn duplicate_visible_keys_disambiguate_without_panicking() {
     assert_eq!(drops.get(), 1);
     view.unmount();
     assert_eq!(drops.get(), builds.get());
+}
+
+#[test]
+fn scrolling_dragged_row_out_of_range_does_not_rebind_duplicate() {
+    let mut ui = Ui::new(240., 160.);
+    let offset = ui.signal(180.);
+    let mounted = Rc::new(RefCell::new(Vec::new()));
+    let mounted_in = mounted.clone();
+    let view = ui.mount(
+        virtual_list(
+            offset.clone(),
+            20.,
+            0,
+            || 20,
+            |i| if i == 5 || i == 10 { 1000 } else { i },
+            move |index, key, _| {
+                if key == 1000 {
+                    let seq = mounted_in.borrow().len();
+                    mounted_in.borrow_mut().push(index);
+                    button()
+                        .id(format!("dup-{seq}"))
+                        .size(200., 20.)
+                        .on_drag(|| 1u32)
+                        .child(text("dup"))
+                } else {
+                    div().size(200., 20.)
+                }
+            },
+        )
+        .size(200., 100.),
+    );
+    ui.prepare_frame();
+    let row10_node = view.find("dup-0").expect("row 10 mounted");
+    let row10_index = mounted.borrow()[0].clone();
+    assert_eq!(row10_index.with_untracked(|i| *i), 10);
+    ui.dispatch(InputEvent::PointerDown {
+        x: 20.,
+        y: 30.,
+        button: PointerButton::Primary,
+    });
+    ui.dispatch(InputEvent::PointerMove { x: 40., y: 30. });
+    ui.prepare_frame();
+    assert!(ui.input.is_dragging());
+    offset.set(40.);
+    ui.prepare_frame();
+    assert!(ui.input.is_dragging());
+    assert_eq!(
+        row10_index.with_untracked(|i| *i),
+        10,
+        "retired drag source must keep its original live index"
+    );
+    assert!(
+        !ui.scene.borrow().contains(row10_node),
+        "scrolled-out drag source node must be retired rather than rebound"
+    );
+    let row5_node = view
+        .find("dup-1")
+        .expect("in-range duplicate row 5 must mount separately");
+    assert_ne!(row5_node, row10_node);
+    assert_eq!(mounted.borrow()[1].with_untracked(|i| *i), 5);
+    ui.dispatch(InputEvent::PointerUp {
+        x: 40.,
+        y: 30.,
+        button: PointerButton::Primary,
+    });
+    view.unmount();
 }

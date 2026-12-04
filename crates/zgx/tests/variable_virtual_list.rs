@@ -931,6 +931,138 @@ fn scrolling_dragged_row_out_of_range_does_not_retarget_folded_duplicate() {
     view.unmount();
 }
 
+/// Scrolling a dragged row out of range while an ordinary-height duplicate
+/// enters range retires the dragged node without rewriting its live index and
+/// mounts the in-range duplicate as a separate node. A uniquely keyed row that
+/// actually moves during a drag still reuses its node and updates its index.
+#[test]
+fn scrolling_dragged_row_out_of_range_does_not_rebind_ordinary_height_duplicate() {
+    let mut ui = Ui::new(240., 160.);
+    let offset = ui.signal(180.);
+    let heights = VariableHeights::new(&ui.runtime, 20, 20.);
+    let mounted = Rc::new(RefCell::new(Vec::new()));
+    let mounted_in = mounted.clone();
+    let view = ui.mount(
+        variable_virtual_list(
+            offset.clone(),
+            heights,
+            0,
+            |i| if i == 5 || i == 10 { 1000 } else { i },
+            move |index, key, _| {
+                if key == 1000 {
+                    let seq = mounted_in.borrow().len();
+                    mounted_in.borrow_mut().push(index);
+                    button()
+                        .id(format!("dup-{seq}"))
+                        .size(200., 20.)
+                        .on_drag(|| 1u32)
+                        .child(text("dup"))
+                } else {
+                    div().size(200., 20.)
+                }
+            },
+        )
+        .size(200., 100.),
+    );
+    ui.prepare_frame();
+    let row10_node = view.find("dup-0").expect("row 10 mounted");
+    let row10_index = mounted.borrow()[0].clone();
+    assert_eq!(row10_index.with_untracked(|i| *i), 10);
+    // Start dragging row 10 (y = 20..40 when offset = 180).
+    ui.dispatch(InputEvent::PointerDown {
+        x: 20.,
+        y: 30.,
+        button: PointerButton::Primary,
+    });
+    ui.dispatch(InputEvent::PointerMove { x: 40., y: 30. });
+    ui.prepare_frame();
+    assert!(ui.input.is_dragging());
+    // Scroll upward so ordinary-height row 5 (y = 100..120) enters view while
+    // row 10 (y = 200..220) scrolls out of view.
+    offset.set(40.);
+    ui.prepare_frame();
+    assert!(ui.input.is_dragging());
+    assert_eq!(
+        row10_index.with_untracked(|i| *i),
+        10,
+        "retired drag source must keep its original live index"
+    );
+    assert!(
+        !ui.scene.borrow().contains(row10_node),
+        "scrolled-out drag source node must be retired rather than rebound"
+    );
+    let row5_node = view
+        .find("dup-1")
+        .expect("in-range duplicate row 5 must mount separately");
+    assert_ne!(row5_node, row10_node);
+    assert_eq!(mounted.borrow()[1].with_untracked(|i| *i), 5);
+    ui.dispatch(InputEvent::PointerUp {
+        x: 40.,
+        y: 30.,
+        button: PointerButton::Primary,
+    });
+    view.unmount();
+
+    // A uniquely keyed row that actually moves during a drag still keeps its
+    // node and updates its live index.
+    let offset = ui.signal(180.);
+    let moved_heights = VariableHeights::new(&ui.runtime, 20, 20.);
+    let keys = ui.signal((0..20usize).collect::<Vec<_>>());
+    let keys_for_lookup = keys.clone();
+    let moved_index = Rc::new(RefCell::new(None));
+    let moved_index_in = moved_index.clone();
+    let moved_view = ui.mount(
+        variable_virtual_list(
+            offset.clone(),
+            moved_heights,
+            0,
+            move |i| keys_for_lookup.with(|list| list[i]),
+            move |index, key, _| {
+                if key == 10 {
+                    *moved_index_in.borrow_mut() = Some(index);
+                    button()
+                        .id("moved-10")
+                        .size(200., 20.)
+                        .on_drag(|| 1u32)
+                        .child(text("moved"))
+                } else {
+                    div().size(200., 20.)
+                }
+            },
+        )
+        .size(200., 100.),
+    );
+    ui.prepare_frame();
+    let moved_node = moved_view.find("moved-10").expect("row 10 mounted");
+    let moved_live = moved_index.borrow().clone().expect("index captured");
+    ui.dispatch(InputEvent::PointerDown {
+        x: 20.,
+        y: 30.,
+        button: PointerButton::Primary,
+    });
+    ui.dispatch(InputEvent::PointerMove { x: 40., y: 30. });
+    ui.prepare_frame();
+    assert!(ui.input.is_dragging());
+    // Move unique key 10 from index 10 to index 5 and scroll up to show index 5.
+    ui.runtime.batch(|| {
+        keys.update(|list| list.swap(5, 10));
+        offset.set(40.);
+    });
+    ui.prepare_frame();
+    assert_eq!(
+        moved_view.find("moved-10"),
+        Some(moved_node),
+        "uniquely keyed moved row must keep its dragged node"
+    );
+    assert_eq!(moved_live.with_untracked(|i| *i), 5);
+    ui.dispatch(InputEvent::PointerUp {
+        x: 40.,
+        y: 30.,
+        button: PointerButton::Primary,
+    });
+    moved_view.unmount();
+}
+
 /// Deferred height estimation processes newest rows first across both primary
 /// and duplicate occurrences.
 #[test]
