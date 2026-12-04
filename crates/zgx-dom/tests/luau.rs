@@ -437,6 +437,36 @@ fn memory_only_luau_collects_repeatedly_without_time_budget_in_the_browser() {
 }
 
 #[wasm_bindgen_test]
+fn budgeted_load_times_out_despite_repeated_unbudgeted_tasks_in_the_browser() {
+    // Returning from an unbudgeted nested call (`call: None`) must preserve
+    // the browser parent's timeout-check progress and `OUT_OF_TIME` state
+    // instead of resetting its check counter back to 1.
+    let runtime = Runtime::new();
+    let limits = zgx_script::Limits {
+        load: Some(std::time::Duration::from_millis(40)),
+        call: None,
+        ..zgx_script::Limits::default()
+    };
+    let host = ScriptHost::inline(
+        &runtime,
+        "repeated-tasks",
+        r#"local sum = 0
+        while true do
+            ui.task(function() end)
+            for i = 1, 200 do sum += i end
+        end"#,
+    )
+    .limits(limits);
+    let error = host
+        .reload()
+        .expect_err("budgeted load must time out despite repeated unbudgeted tasks");
+    assert!(
+        format!("{error:?}").contains("time budget"),
+        "expected time budget error, got {error:?}"
+    );
+}
+
+#[wasm_bindgen_test]
 async fn a_cleared_list_is_collected_as_the_page_goes_idle() {
     // The idle trim runs the host's full collection, as the desktop's does:
     // what a script let go of doesn't stay held until it next allocates.

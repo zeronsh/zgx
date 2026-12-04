@@ -364,9 +364,22 @@ fn wasm_should_check_time(checks: &Cell<u32>, stride: u32) -> bool {
         }
     }
 }
+/// Snapshot of the browser's time-check pacing state across a suspended
+/// parent alarm, so returning from an unbudgeted nested call preserves check
+/// progress, stride, and any `OUT_OF_TIME` state without resetting the first
+/// look.
+#[cfg(any(target_arch = "wasm32", test))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct WasmLooksState {
+    checks: u32,
+    stride: u32,
+    first: u32,
+    looked: Option<Instant>,
+    call_first: u32,
+}
 /// In the browser, how the thread's checks look (`check`), set afresh as
 /// each call starts (`Interrupts::publish`).
-#[cfg(target_arch = "wasm32")]
+#[cfg(any(target_arch = "wasm32", test))]
 struct WasmLooks {
     /// Checks since the last that looked, or `OUT_OF_TIME`.
     checks: Cell<u32>,
@@ -382,11 +395,42 @@ struct WasmLooks {
     /// it was when the call started).
     call_first: Cell<u32>,
 }
-#[cfg(target_arch = "wasm32")]
+#[cfg(any(target_arch = "wasm32", test))]
 impl WasmLooks {
     fn should_check_time(&self) -> bool {
         wasm_should_check_time(&self.checks, self.stride.get())
     }
+    fn save(&self) -> WasmLooksState {
+        WasmLooksState {
+            checks: self.checks.get(),
+            stride: self.stride.get(),
+            first: self.first.get(),
+            looked: self.looked.get(),
+            call_first: self.call_first.get(),
+        }
+    }
+    fn restore(&self, state: WasmLooksState) {
+        self.checks.set(state.checks);
+        self.stride.set(state.stride);
+        self.first.set(state.first);
+        self.looked.set(state.looked);
+        self.call_first.set(state.call_first);
+    }
+}
+/// How a nested guarded call restores its parent's alarm on exit.
+#[derive(Clone, Copy)]
+pub(crate) enum AlarmRestore {
+    /// The nested call left the parent's alarm untouched.
+    Unchanged,
+    /// The nested call advanced the parent's alarm to an earlier deadline.
+    Advanced,
+    /// The nested call suspended the parent's time alarm; on wasm32, carries
+    /// the parent's saved pacing state so check progress and `OUT_OF_TIME`
+    /// survive across unbudgeted callbacks.
+    Suspended {
+        #[cfg(target_arch = "wasm32")]
+        looks: WasmLooksState,
+    },
 }
 /// In the browser, how the looks went for the last call stopped for its
 /// time (`last_looks`): what a test of the stop's promptness reads, as time
@@ -830,28 +874,63 @@ impl Installed {
     }
     /// Suspend an active parent time alarm while an unbudgeted nested call
     /// runs, clearing the interrupt hook unless a memory collection is pending.
+    /// On native, serializes with `Watchdog::scan` so an in-flight firing
+    /// finishes before the alarm and hook are cleared; on wasm32, snapshots
+    /// `WASM_LOOKS` so returning to the parent preserves check progress and
+    /// any `OUT_OF_TIME` state.
     #[inline]
-    pub(crate) fn suspend_time_alarm(&self) {
+    pub(crate) fn suspend_time_alarm(&self) -> AlarmRestore {
+        #[cfg(target_arch = "wasm32")]
+        let looks = WASM_LOOKS.with(WasmLooks::save);
         let alarm = &self.watch.alarm;
+        #[cfg(not(target_arch = "wasm32"))]
+        let _guard = self.watchdog.map(Watchdog::lock);
         alarm.due.store(0, Ordering::SeqCst);
         if !self.watch.collect.get() || self.watch.alarm_tightens.get() {
             alarm.set(false);
         }
+        AlarmRestore::Suspended {
+            #[cfg(target_arch = "wasm32")]
+            looks,
+        }
     }
     /// Restore a parent call's published alarm after a nested call suspended
-    /// or advanced it. On native, clears any hook left set for the child's
-    /// earlier expiry while preserving any pending memory alarm and re-checking
-    /// `fired()` so a concurrent firing of the restored deadline is never lost.
+    /// or advanced it. On native, serializes with `Watchdog::scan` while
+    /// re-publishing the parent's deadline and clearing any stale hook left
+    /// for the child (preserving any pending memory collection hook). On
+    /// wasm32, restores the parent's saved pacing state without resetting its
+    /// check counter or `OUT_OF_TIME` state.
     #[inline]
-    pub(crate) fn restore_alarm(&self, deadline: Instant) {
-        self.publish(Some(deadline));
+    pub(crate) fn restore_alarm(&self, deadline: Instant, restore: AlarmRestore) {
+        let due = nanos(deadline).saturating_sub(EARLY).max(1);
+        let alarm = &self.watch.alarm;
         #[cfg(not(target_arch = "wasm32"))]
-        if !self.watch.collect.get() || self.watch.alarm_tightens.get() {
-            let alarm = &self.watch.alarm;
-            alarm.set(false);
-            if alarm.fired() {
-                alarm.set(true);
+        {
+            let _ = restore;
+            {
+                let _guard = self.watchdog.map(Watchdog::lock);
+                alarm.due.store(due, Ordering::SeqCst);
+                if !self.watch.collect.get() || self.watch.alarm_tightens.get() {
+                    alarm.set(false);
+                }
             }
+            if let Some(watchdog) = self.watchdog {
+                watchdog.wake_by(due);
+            }
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            alarm.due.store(due | FIRED, Ordering::SeqCst);
+            alarm.fired_at.store(due, Ordering::SeqCst);
+            if let AlarmRestore::Suspended { looks } = restore {
+                WASM_LOOKS.with(|current| current.restore(looks));
+            }
+            let hook = if self.watch.collect.get() && !self.watch.alarm_tightens.get() {
+                Hook::Memory
+            } else {
+                Hook::Normal
+            };
+            alarm.set_hook(hook);
         }
     }
     /// End a published budgeted call: disarm the watchdog alarm and, if
@@ -1734,7 +1813,7 @@ mod tests {
         // Simulate a pending memory-collection alarm: suspending the parent's
         // time alarm disarms `due` while leaving the memory hook armed.
         unsafe { on_memory(std::ptr::from_ref(&*installed.watch).cast()) };
-        installed.suspend_time_alarm();
+        let saved = installed.suspend_time_alarm();
         assert_eq!(
             installed.state(),
             (false, true),
@@ -1743,7 +1822,7 @@ mod tests {
 
         // Restoring the parent alarm re-arms `due` and keeps the pending
         // memory hook intact until the next collection runs.
-        installed.restore_alarm(due);
+        installed.restore_alarm(due, saved);
         assert_eq!(
             installed.state(),
             (true, true),
@@ -1758,5 +1837,48 @@ mod tests {
         assert_eq!(installed.state(), (true, false));
         installed.publish(None);
         assert_eq!(installed.state(), (false, false));
+    }
+
+    /// Saving and restoring browser check pacing state across unbudgeted
+    /// nested calls preserves check progress (so repeated short tasks cannot
+    /// starve a budgeted parent's stride) and preserves `OUT_OF_TIME`.
+    #[test]
+    fn wasm_looks_save_and_restore_preserve_progress_and_out_of_time() {
+        let now = Instant::now();
+        let looks = WasmLooks {
+            checks: Cell::new(1),
+            stride: Cell::new(4),
+            first: Cell::new(16),
+            looked: Cell::new(Some(now)),
+            call_first: Cell::new(16),
+        };
+        // Advance through 3 checks interleaved with save/restore cycles (as if
+        // an unbudgeted callback ran and even overwrote `looks` in between):
+        // progress accumulates until the 4th check triggers a clock lookup.
+        for expected_next in [2, 3, 0] {
+            assert!(!looks.should_check_time());
+            assert_eq!(looks.checks.get(), expected_next);
+            let saved = looks.save();
+            // Simulate a nested call clobbering `WASM_LOOKS`.
+            looks.checks.set(1);
+            looks.stride.set(256);
+            looks.first.set(256);
+            looks.looked.set(None);
+            looks.call_first.set(256);
+            looks.restore(saved);
+            assert_eq!(looks.save(), saved);
+        }
+        assert!(
+            looks.should_check_time(),
+            "accumulated checks across suspensions trigger a clock lookup"
+        );
+
+        // `OUT_OF_TIME` also survives save/restore intact.
+        looks.checks.set(OUT_OF_TIME);
+        let oot = looks.save();
+        looks.checks.set(1);
+        looks.restore(oot);
+        assert_eq!(looks.checks.get(), OUT_OF_TIME);
+        assert!(looks.should_check_time());
     }
 }

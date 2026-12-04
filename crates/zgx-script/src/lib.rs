@@ -746,18 +746,21 @@ impl Vm {
                 if let Some(slot) = &self.deadline {
                     slot.set(due.map(|_| started));
                 }
-                let restore_alarm = match (&self.interrupt, due) {
-                    (Some(interrupt), Some(due)) => interrupt.publish_if_earlier(due),
-                    (Some(interrupt), None) => {
-                        interrupt.suspend_time_alarm();
-                        true
+                let restore = match (&self.interrupt, due) {
+                    (Some(interrupt), Some(due)) => {
+                        if interrupt.publish_if_earlier(due) {
+                            interrupt::AlarmRestore::Advanced
+                        } else {
+                            interrupt::AlarmRestore::Unchanged
+                        }
                     }
-                    (None, _) => false,
+                    (Some(interrupt), None) => interrupt.suspend_time_alarm(),
+                    (None, _) => interrupt::AlarmRestore::Unchanged,
                 };
                 CallEndKind::Nested {
                     outer,
                     started,
-                    restore_alarm,
+                    restore,
                 }
             }
             (Some(outer), None) => {
@@ -769,16 +772,14 @@ impl Vm {
                 if let Some(slot) = &self.deadline {
                     slot.set(None);
                 }
-                let restore_alarm = if let Some(interrupt) = &self.interrupt {
-                    interrupt.suspend_time_alarm();
-                    true
-                } else {
-                    false
+                let restore = match &self.interrupt {
+                    Some(interrupt) => interrupt.suspend_time_alarm(),
+                    None => interrupt::AlarmRestore::Unchanged,
                 };
                 CallEndKind::Nested {
                     outer,
                     started,
-                    restore_alarm,
+                    restore,
                 }
             }
         };
@@ -1006,7 +1007,7 @@ enum CallEndKind {
     Nested {
         outer: Deadline,
         started: Deadline,
-        restore_alarm: bool,
+        restore: interrupt::AlarmRestore,
     },
 }
 /// A call's end (`Vm::guard`): the outer call's clock runs again, shifted
@@ -1039,7 +1040,7 @@ impl Drop for CallEnd<'_> {
             CallEndKind::Nested {
                 outer,
                 started,
-                restore_alarm,
+                restore,
             } => {
                 let shifted = outer.shifted(&started);
                 let due = shifted.due();
@@ -1048,13 +1049,19 @@ impl Drop for CallEnd<'_> {
                 }
                 if let Some(interrupt) = &self.vm.interrupt {
                     let _ = interrupt.exit_call();
-                    match due {
-                        Some(due) if restore_alarm => interrupt.restore_alarm(due),
-                        Some(due) => {
+                    match (due, restore) {
+                        (Some(due), interrupt::AlarmRestore::Unchanged) => {
                             let _ = interrupt.publish_if_earlier(due);
                         }
-                        None if restore_alarm => interrupt.suspend_time_alarm(),
-                        None => {}
+                        (Some(due), restore) => interrupt.restore_alarm(due, restore),
+                        (None, interrupt::AlarmRestore::Advanced) => {
+                            let _ = interrupt.suspend_time_alarm();
+                        }
+                        (
+                            None,
+                            interrupt::AlarmRestore::Unchanged
+                            | interrupt::AlarmRestore::Suspended { .. },
+                        ) => {}
                     }
                 }
             }
