@@ -108,7 +108,7 @@ Before and after work among a container's children. The app's root element, and 
 
 What a script adds reads what the app provides above where it lands (`provide`, `ui.use_context`), nearest first. A value arrives as a copy in the script's own VM; a state arrives as the same state, so what reads it follows the app's changes and a write changes the app's; a name nobody provides gives the default. A function can't cross into another script: providing one where another script's node reads it is an error naming it.
 
-**A module override** runs in the app's VM, as the app's own code, wherever the app requires the module. That is why stamps' row can `require("@app-original/components/task_row")` (the module it replaces, to wrap it) and `require("@kit/badge")`. Of several scripts replacing one module, the last one's wins. `with` is one of the script's own files.
+**A module override** runs in the app's VM, as the app's own code, wherever the app requires the module—and therefore runs under the root VM's limits (top-level `limits` in `zgx.json` or `ScriptHost::limits`), not the overriding script's `scripts.<name>.limits`. That is why stamps' row can `require("@app-original/components/task_row")` (the module it replaces, to wrap it) and `require("@kit/badge")`. Of several scripts replacing one module, the last one's wins. `with` is one of the script's own files.
 
 ## Reports
 
@@ -144,6 +144,7 @@ An app run with `zgx run` has no Rust of its own. Its `zgx.json` names the scrip
 }
 ```
 
+- **`limits`** (optional) sets bounds for the app's own root script VM (and any module overrides it evaluates): `memory_mb`, `load_ms`, `call_ms`, `voices` and `count_state` (`true` or `false`); each left out is unbounded (`Limits::default()`).
 - **`scripts`** maps each script's name to its path from the app's directory: a folder with an `init.luau`, or a file. Or to `{ "path", "limits" }`, where `limits` takes `memory_mb`, `load_ms`, `call_ms`, `voices` and `count_state` (`true` or `false`); each left out has none. A missing path is an error as the app loads.
 - `plugins` and `expose`, from older zgx versions, are errors that say what replaced them.
 - **The app's script defines its actions** with `ui.actions`, as a Rust host defines its own. Every script calls them as it calls a Rust host's: `ui.invoke("complete", id)`, or `ui.action("complete", id)` as a handler.

@@ -1043,6 +1043,7 @@ impl Drop for CallEnd<'_> {
                 restore,
             } => {
                 let shifted = outer.shifted(&started);
+                let paused = shifted.wall.saturating_duration_since(outer.wall);
                 let due = shifted.due();
                 if let Some(slot) = &self.vm.deadline {
                     slot.set(due.map(|_| shifted));
@@ -1053,7 +1054,7 @@ impl Drop for CallEnd<'_> {
                         (Some(due), interrupt::AlarmRestore::Unchanged) => {
                             let _ = interrupt.publish_if_earlier(due);
                         }
-                        (Some(due), restore) => interrupt.restore_alarm(due, restore),
+                        (Some(due), restore) => interrupt.restore_alarm(due, restore, paused),
                         (None, interrupt::AlarmRestore::Advanced) => {
                             let _ = interrupt.suspend_time_alarm();
                         }

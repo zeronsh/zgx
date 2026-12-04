@@ -197,6 +197,38 @@ return ui.column {
     );
 }
 
+/// An app can opt its root VM back into time/memory limits via top-level
+/// `"limits"` in `zgx.json`, enforced by `zgx audit` (and `zgx run`/`zgx test`).
+#[test]
+fn root_limits_in_zgx_json_opt_in_during_audit() {
+    let dir = tempfile_dir::Dir::new("zgx-audit-root-limits");
+    std::fs::write(
+        dir.path().join("zgx.json"),
+        r#"{ "limits": { "call_ms": 20 } }"#,
+    )
+    .unwrap();
+    std::fs::write(
+        dir.path().join("app.luau"),
+        r#"return ui.column {
+	p = 16,
+	ui.button { id = "go", "Run", on_click = function()
+		while true do end
+	end },
+}
+"#,
+    )
+    .unwrap();
+    let audit = audit_app(dir.path()).unwrap();
+    assert!(
+        audit
+            .errors
+            .iter()
+            .any(|(state, err)| state == "press:#go" && err.contains("time budget")),
+        "expected root call_ms budget error on press:#go, got {}",
+        audit.to_json()
+    );
+}
+
 /// A directory removed with the test.
 mod tempfile_dir {
     pub struct Dir(std::path::PathBuf);
