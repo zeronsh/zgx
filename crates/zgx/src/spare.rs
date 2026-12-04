@@ -350,7 +350,7 @@ impl<K: Eq + Hash + Clone> Kept<K> {
         row_at: &dyn Fn(f32) -> Option<usize>,
         can: &dyn Fn(usize) -> bool,
         mounted: &dyn Fn(&K) -> Mounted,
-        node_at: &dyn Fn(&K, u32) -> Option<NodeId>,
+        node_at: &dyn Fn(&K, u32, usize) -> Option<NodeId>,
     ) -> Vec<(K, usize)> {
         if let Some(was) = self.top.replace(view.top)
             && was != view.top
@@ -438,16 +438,16 @@ impl<K: Eq + Hash + Clone> Kept<K> {
                     );
                 shown
                     .iter()
-                    .map(|(row, _)| {
+                    .map(|(row, index)| {
                         let occ = seen.entry(row).or_insert(0);
                         let at = *occ;
                         *occ += 1;
-                        node_at(row, at).map_or(1, &mut count_of)
+                        node_at(row, at, *index).map_or(1, &mut count_of)
                     })
                     .collect()
             } else {
-                for (row, _) in &shown {
-                    if let Some(node) = node_at(row, 0) {
+                for (row, index) in &shown {
+                    if let Some(node) = node_at(row, 0, *index) {
                         count_of(node);
                     }
                 }
@@ -479,7 +479,7 @@ impl<K: Eq + Hash + Clone> Kept<K> {
                 let count = if shown_has_duplicate {
                     shown_nodes[i]
                 } else {
-                    node_at(row, 0)
+                    node_at(row, 0, *index)
                         .and_then(|node| self.nodes.get(&node).copied())
                         .unwrap_or(1)
                 };

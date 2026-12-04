@@ -564,6 +564,7 @@ fn merge_kept<K: Eq + std::hash::Hash + Clone>(
     weak: &crate::widgets::WeakUi,
     heights: &VariableHeights,
     entries: &crate::compose::RowEntries<K, Entry>,
+    dragged: Option<&crate::compose::DraggedRow<K>>,
     key: &mut dyn FnMut(usize) -> K,
     view: crate::spare::KeptView,
     measured: bool,
@@ -576,6 +577,7 @@ fn merge_kept<K: Eq + std::hash::Hash + Clone>(
     let shown = keys.iter().map(|(key, index, ..)| (key.clone(), *index));
     let shown = shown.collect();
     let index = &heights.index;
+    let drag_nodes = RefCell::new(None);
     let rows = runtime.untracked(|| {
         kept.merge(
             &ui,
@@ -591,7 +593,11 @@ fn merge_kept<K: Eq + std::hash::Hash + Clone>(
                         .is_some_and(|height| height >= THINNEST_ROW)
             },
             &|key| entries.mounted(key, |entry| entry.node),
-            &|key, occ| entries.node_at(key, occ, |entry| entry.node),
+            &|key, occ, row_index| {
+                entries.budget_node(key, occ, row_index, dragged, &drag_nodes, |entry| {
+                    (entry.node, entry.index.with_untracked(|i| *i))
+                })
+            },
         )
     });
     let model = index.borrow();
@@ -1133,6 +1139,7 @@ fn variable_list<K: Eq + std::hash::Hash + Clone + 'static, W: WatchKind>(
                         &weak,
                         &heights,
                         &entries,
+                        dragged.as_ref(),
                         &mut key,
                         crate::spare::KeptView {
                             top: position,

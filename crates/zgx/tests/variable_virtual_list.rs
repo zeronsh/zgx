@@ -1230,6 +1230,117 @@ fn drag_remembers_duplicate_ambiguity_after_folded_sibling_unmounts() {
     view.unmount();
 }
 
+/// Replacing the first of two visible duplicates synchronously inside an
+/// `on_drop` callback still sees the ending drag session, retiring the dragged
+/// node with its original index (delivered to `on_drag_end`) and preserving
+/// the surviving duplicate's mounted node.
+#[test]
+fn drop_callback_replacing_first_duplicate_retires_drag_and_preserves_survivor() {
+    let mut ui = Ui::new(240., 160.);
+    let heights = VariableHeights::new(&ui.runtime, 2, 20.);
+    let keys = ui.signal(vec!["dup", "dup"]);
+    let read_keys = keys.clone();
+    let drop_keys = keys.clone();
+    let mounted = Rc::new(RefCell::new(Vec::new()));
+    let mounted_in = mounted.clone();
+    let end_seen_index = Rc::new(Cell::new(None::<usize>));
+    let end_seen_in = end_seen_index.clone();
+    let drops = [Rc::new(Cell::new(0usize)), Rc::new(Cell::new(0usize))];
+    let drops_in = drops.clone();
+    let view = ui.mount(
+        column()
+            .size(200., 160.)
+            .child(
+                variable_virtual_list(
+                    ui.signal(0.),
+                    heights,
+                    0,
+                    move |i| read_keys.with(|list| list[i]),
+                    move |index, key, cx| {
+                        if key == "dup" {
+                            let seq = mounted_in.borrow().len();
+                            mounted_in.borrow_mut().push(index.clone());
+                            if let Some(counter) = drops_in.get(seq) {
+                                cx.retain(DropCount(counter.clone()));
+                            }
+                            let end_index = index.clone();
+                            let end_seen = end_seen_in.clone();
+                            button()
+                                .id(format!("dup-{seq}"))
+                                .size(200., 20.)
+                                .on_drag(|| 1u32)
+                                .on_drag_end(move |_: &u32, accepted| {
+                                    assert!(accepted);
+                                    if seq == 0 {
+                                        end_seen.set(Some(end_index.with_untracked(|i| *i)));
+                                    }
+                                })
+                                .child(text(format!("dup-{seq}")))
+                        } else {
+                            div().id("other-row").size(200., 20.)
+                        }
+                    },
+                )
+                .size(200., 80.),
+            )
+            .child(
+                div()
+                    .id("drop-zone")
+                    .size(200., 60.)
+                    .on_drop(move |_: &u32, _| {
+                        drop_keys.set(vec!["other", "dup"]);
+                    }),
+            ),
+    );
+    ui.prepare_frame();
+    let first_node = view.find("dup-0").expect("first duplicate mounted");
+    let second_node = view.find("dup-1").expect("second duplicate mounted");
+    let first_index = mounted.borrow()[0].clone();
+    let second_index = mounted.borrow()[1].clone();
+    // Start dragging row 0 (y = 0..20) and move over the drop zone (y = 80..140).
+    ui.dispatch(InputEvent::PointerDown {
+        x: 20.,
+        y: 10.,
+        button: PointerButton::Primary,
+    });
+    ui.dispatch(InputEvent::PointerMove { x: 40., y: 10. });
+    ui.dispatch(InputEvent::PointerMove { x: 40., y: 110. });
+    ui.prepare_frame();
+    assert!(ui.input.is_dragging());
+    // Dropping synchronously replaces [dup, dup] with [other, dup] before End.
+    ui.dispatch(InputEvent::PointerUp {
+        x: 40.,
+        y: 110.,
+        button: PointerButton::Primary,
+    });
+    ui.prepare_frame();
+    assert!(!ui.input.is_dragging());
+    assert!(
+        !ui.scene.borrow().contains(first_node),
+        "replaced drag source must be retired during drop"
+    );
+    assert_eq!(drops[0].get(), 1);
+    assert_eq!(
+        first_index.with_untracked(|i| *i),
+        0,
+        "dragged source index must not be rebound to survivor during drop"
+    );
+    assert_eq!(
+        end_seen_index.get(),
+        Some(0),
+        "on_drag_end must see the original dragged row index"
+    );
+    assert_eq!(
+        view.find("dup-1"),
+        Some(second_node),
+        "surviving duplicate must keep its exact mounted node"
+    );
+    assert_eq!(drops[1].get(), 0);
+    assert_eq!(second_index.with_untracked(|i| *i), 1);
+    view.unmount();
+    assert_eq!(drops[1].get(), 1);
+}
+
 /// Deferred height estimation processes newest rows first across both primary
 /// and duplicate occurrences.
 #[test]

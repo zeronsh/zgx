@@ -399,8 +399,14 @@ pub enum EventPhase {
     /// Going back up from the target to the root.
     Bubble,
 }
-/// Source, payload and optional window press position of a requested drag.
-type DragRequest = (NodeId, crate::actions::Action, Option<(f32, f32)>);
+/// Source, payload, optional window press position, and optional provisional
+/// session id of a requested drag.
+type DragRequest = (
+    NodeId,
+    crate::actions::Action,
+    Option<(f32, f32)>,
+    Option<u64>,
+);
 /// An event on its route, as a listener gets it: what it is, where it is
 /// going, and what listeners so far decided.
 pub struct EventContext {
@@ -431,6 +437,8 @@ pub struct EventContext {
     key_code: Option<Rc<str>>,
     /// `take_pointer`'s taker: what the pointer was pressed on gives it up.
     take_pointer: Option<NodeId>,
+    /// Identity of the `InputDispatcher` routing this event (`0` when unset).
+    dispatcher: usize,
     /// The node whose listener first prevented the default: a scroll view
     /// that took a wheel gesture, which latches to it.
     prevented_by: Option<NodeId>,
@@ -458,24 +466,47 @@ impl EventContext {
             drag_moves_window: false,
             key_code: None,
             take_pointer: None,
+            dispatcher: 0,
             prevented_by: None,
         }
+    }
+    /// Identity of the `InputDispatcher` routing this event (`0` when unset).
+    #[inline]
+    pub(crate) fn dispatcher_id(&self) -> usize {
+        self.dispatcher
     }
     /// Request a typed drag from this listener during a pointer move.
     /// Start a drag from this pointer move; the current position is the grab point.
     pub fn start_drag<T: 'static>(&mut self, payload: T) {
-        self.request_drag(payload, None);
+        self.request_drag(payload, None, None);
     }
     /// Start a drag whose grab point is the earlier press at window `x`/`y`.
     pub fn start_drag_from<T: 'static>(&mut self, payload: T, x: f32, y: f32) {
-        self.request_drag(payload, Some((x, y)));
+        self.request_drag(payload, Some((x, y)), None);
     }
-    fn request_drag<T: 'static>(&mut self, payload: T, pressed_at: Option<(f32, f32)>) {
+    /// Start a drag from `on_drag` carrying the provisional `session` id used
+    /// while the payload callback ran.
+    pub(crate) fn start_drag_from_session<T: 'static>(
+        &mut self,
+        payload: T,
+        x: f32,
+        y: f32,
+        session: u64,
+    ) {
+        self.request_drag(payload, Some((x, y)), Some(session));
+    }
+    fn request_drag<T: 'static>(
+        &mut self,
+        payload: T,
+        pressed_at: Option<(f32, f32)>,
+        session: Option<u64>,
+    ) {
         if matches!(self.event, InputEvent::PointerMove { .. }) && self.drag_request.is_none() {
             self.drag_request = Some((
                 self.current_target,
                 crate::actions::Action::new(payload),
                 pressed_at,
+                session,
             ));
             self.prevent_default();
         }
@@ -927,8 +958,9 @@ struct State {
     /// Listeners of the drag's source removed while it went on (a drop that
     /// moves the dragged thing elsewhere): they still hear the drag end.
     drag_orphans: Vec<Callback>,
-    /// The source of a drag being finished (its drop and end delivering).
-    drag_ending: Option<NodeId>,
+    /// The session id and source of a drag being finished (its drop and end
+    /// delivering).
+    drag_ending: Option<(u64, NodeId)>,
     /// A drag from another window over this one (`drag_over`).
     visit: Option<drag::Visit>,
     /// How the last drag ended, until its host takes it (`take_drag_ended`).
@@ -1030,7 +1062,11 @@ impl Drop for InputBinding {
                 Some(listeners.remove(index))
             });
             if let Some(entry) = &removed
-                && s.drag.as_ref().map(|drag| drag.source).or(s.drag_ending) == Some(self.node)
+                && s.drag
+                    .as_ref()
+                    .map(|drag| drag.source)
+                    .or(s.drag_ending.map(|(_, source)| source))
+                    == Some(self.node)
             {
                 s.drag_orphans.push(entry.callback.clone());
             }
@@ -1722,7 +1758,11 @@ impl InputDispatcher {
         let mut s = self.state.borrow_mut();
         let removed = s.entries.remove(&node);
         if let Some(entries) = &removed
-            && s.drag.as_ref().map(|drag| drag.source).or(s.drag_ending) == Some(node)
+            && s.drag
+                .as_ref()
+                .map(|drag| drag.source)
+                .or(s.drag_ending.map(|(_, source)| source))
+                == Some(node)
         {
             let callbacks: Vec<Callback> =
                 entries.iter().map(|entry| entry.callback.clone()).collect();
@@ -1785,7 +1825,7 @@ impl InputDispatcher {
                 .chain(s.file_hovered.iter().copied())
                 .chain(s.scroll_latch.map(|latch| latch.node))
                 .chain(s.drag.iter().flat_map(drag::DragSession::nodes))
-                .chain(s.drag_ending)
+                .chain(s.drag_ending.map(|(_, source)| source))
                 .chain(s.visit.as_ref().and_then(drag::Visit::node))
                 .chain(
                     s.scopes
@@ -1968,7 +2008,10 @@ impl InputDispatcher {
                 .map(|e| (e.token, e.callback.clone()))
                 .collect()
         };
-        let mut ctx = EventContext::new(event, node);
+        let mut ctx = EventContext {
+            dispatcher: self.dispatcher_id(),
+            ..EventContext::new(event, node)
+        };
         for (token, callback) in callbacks {
             let (attached, current) = {
                 let state = self.state.borrow();
@@ -2740,6 +2783,7 @@ impl InputDispatcher {
             click_count,
             drag_threshold: self.drag_threshold(),
             key_code,
+            dispatcher: self.dispatcher_id(),
             ..EventContext::new(event, target)
         };
         let phases = path
@@ -3571,10 +3615,17 @@ impl InputDispatcher {
                         turn: 0.,
                     });
             }
-            if let Some((source, payload, pressed_at)) = ctx.drag_request.clone()
+            if let Some((source, payload, pressed_at, session)) = ctx.drag_request.clone()
                 && let InputEvent::PointerMove { x, y } = event
             {
-                self.begin_drag(scene, source, payload, x, y, pressed_at.unwrap_or((x, y)));
+                self.begin_drag(
+                    scene,
+                    source,
+                    payload,
+                    (x, y),
+                    pressed_at.unwrap_or((x, y)),
+                    session,
+                );
             }
             if let Some(taker) = ctx.take_pointer {
                 let (pressed, captured) = {

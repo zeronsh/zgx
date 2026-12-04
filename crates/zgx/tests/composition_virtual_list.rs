@@ -630,3 +630,194 @@ fn drag_remembers_duplicate_ambiguity_after_sibling_unmounts() {
     });
     view.unmount();
 }
+
+#[test]
+fn declined_drag_does_not_leak_ambiguity_to_subsequent_direct_drag() {
+    let mut ui = Ui::new(240., 160.);
+    let keys = ui.signal(vec!["dup", "dup", "other"]);
+    let count_keys = keys.clone();
+    let read_keys = keys.clone();
+    let decline_keys = keys.clone();
+    let arm_direct = Rc::new(Cell::new(false));
+    let arm_in = arm_direct.clone();
+    let mounted = Rc::new(RefCell::new(Vec::new()));
+    let mounted_in = mounted.clone();
+    let view = ui.mount(
+        virtual_list(
+            ui.signal(0.),
+            20.,
+            0,
+            move || count_keys.with(Vec::len),
+            move |i| read_keys.with(|list| list[i]),
+            move |index, key, _| {
+                if key == "dup" {
+                    let seq = mounted_in.borrow().len();
+                    mounted_in.borrow_mut().push(index);
+                    let decline_keys = decline_keys.clone();
+                    let direct_drag = arm_in.clone();
+                    let direct_event = arm_in.clone();
+                    button()
+                        .id(format!("dup-{seq}"))
+                        .size(200., 20.)
+                        .on_drag_when(move || {
+                            if !direct_drag.get() {
+                                // Remove the sibling while starting so the list
+                                // reconciles under the declined session id.
+                                decline_keys.set(vec!["dup", "other"]);
+                            }
+                            None::<u32>
+                        })
+                        .on_event(move |cx| {
+                            if direct_event.get()
+                                && matches!(cx.event, InputEvent::PointerMove { .. })
+                            {
+                                cx.start_drag_from(1u32, 20., 10.);
+                            }
+                        })
+                        .child(text("dup"))
+                } else {
+                    div().size(200., 20.)
+                }
+            },
+        )
+        .size(200., 100.),
+    );
+    ui.prepare_frame();
+    let row0_node = view.find("dup-0").expect("row 0 mounted");
+    let row0_index = mounted.borrow()[0].clone();
+    // Attempt a drag that removes the duplicate sibling during `on_drag_when`
+    // and then declines.
+    ui.dispatch(InputEvent::PointerDown {
+        x: 20.,
+        y: 10.,
+        button: PointerButton::Primary,
+    });
+    ui.dispatch(InputEvent::PointerMove { x: 40., y: 10. });
+    ui.dispatch(InputEvent::PointerUp {
+        x: 40.,
+        y: 10.,
+        button: PointerButton::Primary,
+    });
+    assert!(!ui.input.is_dragging());
+    // Without an intervening list pass, start a direct drag on the same node
+    // via `start_drag_from` and move the now-unique key from index 0 to 1.
+    arm_direct.set(true);
+    ui.dispatch(InputEvent::PointerDown {
+        x: 20.,
+        y: 10.,
+        button: PointerButton::Primary,
+    });
+    ui.dispatch(InputEvent::PointerMove { x: 40., y: 10. });
+    assert!(ui.input.is_dragging());
+    keys.set(vec!["other", "dup"]);
+    ui.prepare_frame();
+    assert_eq!(
+        view.find("dup-0"),
+        Some(row0_node),
+        "direct drag must get a fresh session id and retain the moved unique row"
+    );
+    assert_eq!(row0_index.with_untracked(|i| *i), 1);
+    ui.dispatch(InputEvent::PointerUp {
+        x: 40.,
+        y: 10.,
+        button: PointerButton::Primary,
+    });
+    view.unmount();
+}
+
+#[test]
+fn starting_drag_in_one_window_does_not_affect_duplicate_list_in_another_window() {
+    let mut ui_b = Ui::new(240., 160.);
+    let offset_b = ui_b.signal(180.);
+    let b_mounted = Rc::new(RefCell::new(Vec::new()));
+    let b_mounted_in = b_mounted.clone();
+    let view_b = ui_b.mount(
+        virtual_list(
+            offset_b.clone(),
+            20.,
+            0,
+            || 20,
+            |i| if i == 5 || i == 10 { 1000 } else { i },
+            move |index, key, _| {
+                if key == 1000 {
+                    let seq = b_mounted_in.borrow().len();
+                    b_mounted_in.borrow_mut().push(index);
+                    button()
+                        .id(format!("b-dup-{seq}"))
+                        .size(200., 20.)
+                        .on_drag(|| 1u32)
+                        .child(text("dup"))
+                } else {
+                    div().size(200., 20.)
+                }
+            },
+        )
+        .size(200., 100.),
+    );
+    ui_b.prepare_frame();
+    let b_row10_node = view_b.find("b-dup-0").expect("window B row 10 mounted");
+
+    let mut ui_a = Ui::new(240., 160.);
+    let offset_a = ui_a.signal(180.);
+    let scroll_b = offset_b.clone();
+    let view_a = ui_a.mount(
+        virtual_list(
+            offset_a,
+            20.,
+            0,
+            || 20,
+            |i| if i == 5 || i == 10 { 1000 } else { i },
+            move |_, key, _| {
+                if key == 1000 {
+                    let scroll_b = scroll_b.clone();
+                    button()
+                        .id("a-dup-0")
+                        .size(200., 20.)
+                        .on_drag(move || {
+                            // Synchronously scroll window B's list while window A's
+                            // drag is starting.
+                            scroll_b.set(40.);
+                            1u32
+                        })
+                        .child(text("dup"))
+                } else {
+                    div().size(200., 20.)
+                }
+            },
+        )
+        .size(200., 100.),
+    );
+    ui_a.prepare_frame();
+    let a_row10_node = view_a.find("a-dup-0").expect("window A row 10 mounted");
+    assert_eq!(
+        a_row10_node, b_row10_node,
+        "identical window layouts should collide on scene-local NodeId"
+    );
+
+    // Start dragging in window A; window B has no drag and must keep normal
+    // occurrence reuse rather than retiring its row 10 node.
+    ui_a.dispatch(InputEvent::PointerDown {
+        x: 20.,
+        y: 30.,
+        button: PointerButton::Primary,
+    });
+    ui_a.dispatch(InputEvent::PointerMove { x: 40., y: 30. });
+    ui_a.prepare_frame();
+    ui_b.prepare_frame();
+    assert!(ui_a.input.is_dragging());
+    assert!(!ui_b.input.is_dragging());
+    assert_eq!(
+        view_b.find("b-dup-0"),
+        Some(b_row10_node),
+        "window B must not mistake window A's starting drag for its own"
+    );
+    assert_eq!(b_mounted.borrow().len(), 1);
+    assert_eq!(b_mounted.borrow()[0].with_untracked(|i| *i), 5);
+    ui_a.dispatch(InputEvent::PointerUp {
+        x: 40.,
+        y: 30.,
+        button: PointerButton::Primary,
+    });
+    view_a.unmount();
+    view_b.unmount();
+}

@@ -62,8 +62,10 @@ impl View {
                     if let Some((px, py)) = origin.filter(|(px, py)| (x - px).hypot(y - py) > far) {
                         origin = None;
                         let source = cx.current_target;
-                        if let Some(payload) = crate::input::starting_drag(source, &mut payload) {
-                            cx.start_drag_from(payload, px, py);
+                        let (session, payload) =
+                            crate::input::starting_drag(cx.dispatcher_id(), source, &mut payload);
+                        if let Some(payload) = payload {
+                            cx.start_drag_from_session(payload, px, py, session);
                         }
                     }
                 }

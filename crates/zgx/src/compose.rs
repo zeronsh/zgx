@@ -4495,6 +4495,7 @@ pub(crate) fn list_reveal(
     reveal
 }
 type RowOverflow<K, V> = HashMap<(K, u32), V, rustc_hash::FxBuildHasher>;
+pub(crate) type DragNodeMap = HashMap<usize, NodeId, rustc_hash::FxBuildHasher>;
 /// Mounted virtual list rows keyed by `K`, with a lazily allocated overflow
 /// map for repeated occurrences of the same key (`occ >= 1`). Lists with
 /// unique keys pay zero extra heap allocations and zero bytes per row.
@@ -4563,6 +4564,52 @@ impl<K: Eq + std::hash::Hash, V> RowEntries<K, V> {
             Some(entry) => crate::spare::Mounted::Unique(node_of(entry)),
             None => crate::spare::Mounted::None,
         }
+    }
+    /// Look up the mounted node for a shown `(key, occ, index)` during
+    /// spare-row budgeting. For the active drag key, matches by `index` (using
+    /// an O(1) direct probe at `occ` and a lazily built index map on mismatch)
+    /// so the budget prices the exact node `DragReconcile` will preserve
+    /// without quadratic rescans.
+    #[inline]
+    pub(crate) fn budget_node(
+        &self,
+        key: &K,
+        occ: u32,
+        index: usize,
+        dragged: Option<&DraggedRow<K>>,
+        drag_nodes: &RefCell<Option<DragNodeMap>>,
+        info_of: impl Fn(&V) -> (NodeId, usize),
+    ) -> Option<NodeId>
+    where
+        K: Clone,
+    {
+        let Some(dragged) = dragged.filter(|d| &d.key == key) else {
+            return self.node_at(key, occ, |entry| info_of(entry).0);
+        };
+        if let Some(entry) = self.get(key, occ) {
+            let (node, entry_index) = info_of(entry);
+            if entry_index == index {
+                return Some(node);
+            }
+        }
+        let mut cache = drag_nodes.borrow_mut();
+        let map = cache.get_or_insert_with(|| {
+            let mut by_index: DragNodeMap = HashMap::default();
+            if let Some(entry) = self.main.get(&dragged.key) {
+                let (node, entry_index) = info_of(entry);
+                by_index.insert(entry_index, node);
+            }
+            if let Some(extra) = self.overflow.as_deref() {
+                let mut slot = 1u32;
+                while let Some(entry) = extra.get(&(dragged.key.clone(), slot)) {
+                    let (node, entry_index) = info_of(entry);
+                    by_index.insert(entry_index, node);
+                    slot += 1;
+                }
+            }
+            by_index
+        });
+        map.get(&index).copied()
     }
     /// Look up the mounted node for occurrence `occ` of `key`.
     #[inline]
@@ -5052,6 +5099,7 @@ fn merge_kept<K: Eq + std::hash::Hash + Clone>(
     keys: &mut Vec<(K, usize)>,
     weak: &WeakUi,
     entries: &RowEntries<K, (NodeId, Signal<usize>, Placed)>,
+    dragged: Option<&DraggedRow<K>>,
     key: &mut dyn FnMut(usize) -> K,
     view: crate::spare::KeptView,
     row_height: f32,
@@ -5062,6 +5110,7 @@ fn merge_kept<K: Eq + std::hash::Hash + Clone>(
     };
     kept.pass();
     let last = view.count.saturating_sub(1);
+    let drag_nodes = RefCell::new(None);
     *keys = runtime.untracked(|| {
         kept.merge(
             &ui,
@@ -5071,7 +5120,11 @@ fn merge_kept<K: Eq + std::hash::Hash + Clone>(
             &|y| Some(((y.max(0.) as f64 / row_height as f64) as usize).min(last)),
             &|_| true,
             &|key| entries.mounted(key, |entry| entry.0),
-            &|key, occ| entries.node_at(key, occ, |entry| entry.0),
+            &|key, occ, index| {
+                entries.budget_node(key, occ, index, dragged, &drag_nodes, |(node, idx, _)| {
+                    (*node, idx.with_untracked(|i| *i))
+                })
+            },
         )
     });
 }
@@ -5371,12 +5424,23 @@ pub fn virtual_list<K: Eq + std::hash::Hash + Clone + 'static>(
                 let range = model.visible_range(position, height);
                 keys.clear();
                 keys.extend(range.map(|index| (key(index), index)));
+                let Some(mut ui) = weak.upgrade() else {
+                    return;
+                };
+                let dragged = dragged_row(
+                    &ui,
+                    &entries,
+                    &mut drag_memory,
+                    |(node, ..)| *node,
+                    |(_, index, _)| index.with_untracked(|i| *i),
+                );
                 if let Some(kept) = &mut kept {
                     merge_kept(
                         kept,
                         &mut keys,
                         &weak,
                         &entries,
+                        dragged.as_ref(),
                         &mut key,
                         crate::spare::KeptView {
                             top: position,
@@ -5391,16 +5455,6 @@ pub fn virtual_list<K: Eq + std::hash::Hash + Clone + 'static>(
                         &runtime,
                     );
                 }
-                let Some(mut ui) = weak.upgrade() else {
-                    return;
-                };
-                let dragged = dragged_row(
-                    &ui,
-                    &entries,
-                    &mut drag_memory,
-                    |(node, ..)| *node,
-                    |(_, index, _)| index.with_untracked(|i| *i),
-                );
                 let mut entries = DragReconcile::new(&mut entries, &mut drag_memory);
                 if let Some(dragged) = &dragged {
                     entries.prepare(

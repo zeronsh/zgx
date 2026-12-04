@@ -5,7 +5,13 @@ use std::{
     rc::Rc,
     time::{Duration, Instant},
 };
-use zgx::{compose::prelude::*, reactive::Signal, scene::NodeId, widgets::Ui};
+use zgx::{
+    compose::prelude::*,
+    input::{InputEvent, PointerButton},
+    reactive::Signal,
+    scene::NodeId,
+    widgets::Ui,
+};
 
 /// All the spare time asked for.
 fn spare(ui: &Ui) {
@@ -1209,4 +1215,77 @@ fn visible_duplicate_rows_count_toward_spare_node_budget() {
         view.find("offscreen-unique").is_none(),
         "heavy visible duplicate rows must count toward KEPT_NODES and evict offscreen-unique"
     );
+}
+
+/// While dragging the heavy second occurrence of a duplicate key and scrolling
+/// the cheap first occurrence out of view, spare-row budgeting prices the
+/// surviving heavy node by row index rather than the cheap slot-0 node.
+#[test]
+fn dragged_heavy_duplicate_is_budgeted_by_index_and_evicts_offscreen_row() {
+    let mut ui = hosted();
+    let offset = ui.signal(0.);
+    let view = ui.mount(
+        virtual_list(
+            offset.clone(),
+            20.,
+            0,
+            || 1000,
+            |i| if i == 20 || i == 21 { 999 } else { i },
+            |index, k, _| {
+                let i = index.with_untracked(|i| *i);
+                if k == 999 && i == 21 {
+                    button()
+                        .id("heavy-dup-21")
+                        .size(400., 20.)
+                        .on_drag(|| 1u32)
+                        .children((0..7_900).map(|_| div()))
+                } else if k == 999 {
+                    div().id("cheap-dup-20").w_full().h(20.)
+                } else if i == 10 {
+                    div()
+                        .id("offscreen-unique")
+                        .w_full()
+                        .h(20.)
+                        .children((0..200).map(|_| div()))
+                } else {
+                    div().w_full().h(20.)
+                }
+            },
+        )
+        .w(400.)
+        .h(100.),
+    );
+    ui.prepare_frame();
+    moves(&ui, &offset);
+    // Visit row 10 so `offscreen-unique` (200 nodes) is mounted in the keep ring.
+    scroll_to(&ui, &offset, 200.);
+    assert!(view.find("offscreen-unique").is_some());
+    // Scroll to rows 20..25: cheap row 20 at y = 0..20, heavy row 21 at y = 20..40.
+    scroll_to(&ui, &offset, 400.);
+    assert!(view.find("cheap-dup-20").is_some());
+    let heavy = view.find("heavy-dup-21").expect("heavy row 21 mounted");
+    // Start dragging row 21 (y = 20..40) without another scroll pass first.
+    ui.dispatch(InputEvent::PointerDown {
+        x: 20.,
+        y: 30.,
+        button: PointerButton::Primary,
+    });
+    ui.dispatch(InputEvent::PointerMove { x: 40., y: 30. });
+    ui.prepare_frame();
+    assert!(ui.input.is_dragging());
+    // Scroll from 400 to 420 so cheap row 20 leaves the shown range while heavy
+    // row 21 remains shown: budgeting row 21 by index counts ~7,900 + 200 > 8,000
+    // and evicts `offscreen-unique` immediately on this pass.
+    scroll_to(&ui, &offset, 420.);
+    assert_eq!(view.find("heavy-dup-21"), Some(heavy));
+    assert!(
+        view.find("offscreen-unique").is_none(),
+        "heavy dragged duplicate must be priced by index and evict offscreen-unique"
+    );
+    ui.dispatch(InputEvent::PointerUp {
+        x: 40.,
+        y: 30.,
+        button: PointerButton::Primary,
+    });
+    view.unmount();
 }
