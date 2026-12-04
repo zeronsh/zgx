@@ -5973,16 +5973,22 @@ impl GpuRenderer {
             ));
         }
         let max_dim = device.limits().max_texture_dimension_2d.max(1);
+        let offscreen = window.is_none() && surface.is_none();
         // Exact-size offscreen renderers (such as `zgx-video` export stages)
         // must reject unsupported dimensions rather than silently shrinking the
-        // target buffer; native window/popup surfaces clamp safely.
-        if window.is_none() && surface.is_none() && (width > max_dim || height > max_dim) {
+        // target buffer; native surfaces fit within `1..=max_dim` before the
+        // first swapchain configuration and target allocation.
+        if offscreen && (width > max_dim || height > max_dim) {
             return Err(GpuError(format!(
                 "offscreen target size {width}x{height} exceeds device maximum texture dimension {max_dim}"
             )));
         }
-        let width = width.clamp(1, max_dim);
-        let height = height.clamp(1, max_dim);
+        let (width, height) = fit_native_target_size(
+            width,
+            height,
+            max_dim,
+            cfg!(any(target_os = "macos", windows)),
+        );
         // Windows: a swap chain of the renderer's own, whose buffers are the
         // retained frame (dxgi_present.rs); wgpu's surface then stays
         // unconfigured. Without one, wgpu's.
@@ -22306,7 +22312,31 @@ fn classify_acquire_outcome(
     })
 }
 
-/// Native surface-backed targets clamp oversized requests to the device's
+/// Compute the physical target size for a native surface of `width` × `height`
+/// on a device whose maximum 2D texture dimension is `max_dim`. When
+/// `preserve_aspect` is true (stretched swapchains on macOS/Windows), oversized
+/// dimensions downscale proportionally into `1..=max_dim` (rounding the
+/// non-limiting axis up) so initial swapchain configuration and desktop
+/// planning allocate the exact same target size; otherwise each axis clamps
+/// independently to `1..=max_dim`.
+pub fn fit_native_target_size(
+    width: u32,
+    height: u32,
+    max_dim: u32,
+    preserve_aspect: bool,
+) -> (u32, u32) {
+    let max_dim = max_dim.max(1);
+    if preserve_aspect && (width > max_dim || height > max_dim) {
+        let ratio =
+            (max_dim as f64 / width.max(1) as f64).min(max_dim as f64 / height.max(1) as f64);
+        let w = ((width as f64 * ratio).ceil() as u32).clamp(1, max_dim);
+        let h = ((height as f64 * ratio).ceil() as u32).clamp(1, max_dim);
+        return (w, h);
+    }
+    (width.clamp(1, max_dim), height.clamp(1, max_dim))
+}
+
+/// Native surface-backed targets fit oversized requests within the device's
 /// maximum 2D texture dimension; exact-size offscreen targets reject oversized
 /// requests so callers never silently receive a smaller readback buffer.
 fn effective_resize_size(
@@ -22319,7 +22349,12 @@ fn effective_resize_size(
     if offscreen && (width > max_dim || height > max_dim) {
         return None;
     }
-    Some((width.clamp(1, max_dim), height.clamp(1, max_dim)))
+    Some(fit_native_target_size(
+        width,
+        height,
+        max_dim,
+        cfg!(any(target_os = "macos", windows)),
+    ))
 }
 
 fn is_surface_configure_error(error: &wgpu::Error) -> bool {
@@ -25906,10 +25941,28 @@ mod geometry_budget_and_surface_tests {
         assert!(gpu.try_resize(64, max_dim.saturating_add(1)).is_err());
         assert!(!gpu.resize(64, max_dim.saturating_add(1)));
         assert_eq!((gpu.width, gpu.height), (supported_w, 64));
-        // Native surface-backed renderers still clamp safely to 1..=max_dim.
+        // Native surface-backed renderers fit safely within 1..=max_dim,
+        // preserving aspect ratio on stretched backends before the first
+        // swapchain allocation (e.g. 16384x8000 -> 8192x4000, not 8192x8000).
         assert_eq!(
             super::effective_resize_size(max_dim.saturating_add(100), 0, max_dim, false),
             Some((max_dim, 1))
+        );
+        assert_eq!(
+            super::fit_native_target_size(16_384, 8_000, 8_192, true),
+            (8_192, 4_000)
+        );
+        assert_eq!(
+            super::fit_native_target_size(16_384, 8_000, 8_192, false),
+            (8_192, 8_000)
+        );
+        assert_eq!(
+            super::fit_native_target_size(9_000, 50, 8_192, true),
+            (8_192, 46)
+        );
+        assert_eq!(
+            super::fit_native_target_size(16_000, 100, 8_192, true),
+            (8_192, 52)
         );
     }
 

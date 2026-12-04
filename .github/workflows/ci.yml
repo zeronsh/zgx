@@ -769,6 +769,12 @@ jobs:
       - run: scripts/unpatched_check.sh
       - run: cargo clippy --workspace --all-targets --features zgx-desktop/ladybird --locked -- -D warnings
       - run: cargo test -p zgx -p zgx-components -p zgx-desktop -p zgx-workload --all-targets --locked
+      # Confirm the patched macOS AccessKit KVO teardown probe actually ran
+      # (not its unpatched no-op stub).
+      - run: |
+          output="$(cargo test -p zgx-desktop --test macos_kvo_teardown --locked -- --nocapture)"
+          printf '%s\n' "$output"
+          printf '%s\n' "$output" | grep -Fq "macos_kvo_teardown: KVO observer survives AccessKit teardown"
       # Text in every script, shaped in the system's own fonts.
       - run: cargo test -p zgx-gpu --test text_scripts --test editor_selection --test patched_wgpu_hal --locked
       # Metal's queue really goes at rest (zgx's wgpu-hal patch).

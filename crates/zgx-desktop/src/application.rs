@@ -9923,17 +9923,17 @@ fn plan_window_target(
         };
     }
     if stretches_swapchain {
-        // Derive the uniform render scale from the limiting axis and round the
-        // non-limiting target dimension up into `1..=max_dim`. Use the final
-        // integer swapchain dimensions (`gpu_size / gpu_scale`) as the logical
-        // viewport so vertex projection and fragment SDF/clip coordinates agree
-        // exactly, and derive per-axis `pointer_scale` from those final integer
-        // dimensions so stretched presentation and native hit targets align
-        // with zero rounding drift on both axes.
+        // Derive the uniform render scale from the limiting axis and reuse
+        // `zgx_gpu::fit_native_target_size` so initial swapchain configuration
+        // in `GpuRenderer` and desktop planning compute the exact same integer
+        // target dimensions. Use those final integer dimensions (`gpu_size /
+        // gpu_scale`) as the logical viewport so vertex projection and fragment
+        // SDF/clip coordinates agree, and derive per-axis `pointer_scale` so
+        // stretched presentation and native hit targets align with zero drift.
         let ratio = (max_dim as f64 / size.width.max(1) as f64)
             .min(max_dim as f64 / size.height.max(1) as f64);
-        let gpu_w = ((size.width as f64 * ratio).ceil() as u32).clamp(1, max_dim);
-        let gpu_h = ((size.height as f64 * ratio).ceil() as u32).clamp(1, max_dim);
+        let (gpu_w, gpu_h) =
+            zgx_gpu::fit_native_target_size(size.width, size.height, max_dim, true);
         let gpu_size = PhysicalSize::new(gpu_w, gpu_h);
         let gpu_scale = (content_scale * ratio).max(MIN_GPU_SCALE);
         let pointer_scale = (
@@ -9948,7 +9948,9 @@ fn plan_window_target(
             pointer_scale,
         }
     } else {
-        let clamped = PhysicalSize::new(size.width.min(max_dim), size.height.min(max_dim));
+        let (gpu_w, gpu_h) =
+            zgx_gpu::fit_native_target_size(size.width, size.height, max_dim, false);
+        let clamped = PhysicalSize::new(gpu_w, gpu_h);
         WindowTargetPlan {
             viewport_size: clamped,
             viewport_scale: content_scale,
