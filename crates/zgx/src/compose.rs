@@ -6095,7 +6095,6 @@ fn paragraph_effect<const LOCATING: bool>(
         let mut links = Vec::new();
         let mut icons = Vec::new();
         let mut spanned = Vec::new();
-        live_colours.begin();
         for (index, mut span) in spans.into_iter().enumerate() {
             if span.text.is_empty() {
                 continue;
@@ -6121,7 +6120,19 @@ fn paragraph_effect<const LOCATING: bool>(
                     // effect following it (`LiveColours`), which colours its
                     // text's run, from here on.
                     if let Some(color) = extras.live_color {
-                        live_colours.note(runs.len() + usize::from(apart), color);
+                        let tinted = extras.icon.as_ref().is_some_and(|icon| {
+                            icon.tint.is_none() && icon.svg.follows_text_color()
+                        });
+                        if tinted {
+                            // Its icon drawn in its text's colour: read here,
+                            // as a colour of the paragraph's, for the icon to
+                            // be made in (a recolouring colours text alone).
+                            if let Some(color) = (color.0)() {
+                                span.styles = std::mem::take(&mut span.styles).text_color(color);
+                            }
+                        } else {
+                            live_colours.note(runs.len() + usize::from(apart), color);
+                        }
                     }
                     (
                         extras.hover,
@@ -6362,7 +6373,8 @@ fn paragraph_effect<const LOCATING: bool>(
         // nothing to lay out, paint, describe or relabel.
         if content_state.with_untracked(|current| {
             *current.rich == rich && current.links == links && current.icons == icons
-        }) {
+        }) && !live_colours.recoloured()
+        {
             if fading.state.is_some() {
                 fading.runs(&weak, root, paragraph);
             }
@@ -6391,6 +6403,7 @@ fn paragraph_effect<const LOCATING: bool>(
             fading.drawn(&weak, root, paragraph);
         }
         live_colours.fading(&fading);
+        live_colours.written();
         // Icons' placeholders aren't text to read out.
         let content = if icons.is_empty() {
             content
@@ -6424,6 +6437,9 @@ struct LiveState {
     held: Option<(Rc<LiveHeld>, crate::reactive::Refresh)>,
     /// The text runs this making coloured live, and by what.
     noted: Vec<(usize, crate::compose_rich::LiveColor)>,
+    /// Whether the scene was recoloured since the paragraph was last
+    /// written (`LiveHeld::recoloured`, shared by each effect in turn).
+    recoloured: Rc<std::cell::Cell<bool>>,
 }
 /// What a paragraph's live colours share with the effect reading them.
 struct LiveHeld {
@@ -6441,6 +6457,9 @@ struct LiveHeld {
     /// Fading's runs, whose base a recolouring changes (`FadingRuns::base`).
     fades: RefCell<Option<Rc<FadingRuns>>>,
     boxes: RefCell<RunBoxes>,
+    /// Set by a recolouring: the paragraph's published content
+    /// (`compose_rich::Content`) has its colours as made, not as shown.
+    recoloured: Rc<std::cell::Cell<bool>>,
 }
 impl LiveColours {
     /// Whether it has, or had, a live colour: then a making is told.
@@ -6448,16 +6467,17 @@ impl LiveColours {
     fn any(&self) -> bool {
         self.0.is_some()
     }
-    /// The paragraph is being made: a write that queued the effect has it
-    /// read now, for the paragraph to colour its runs with, rather than
-    /// recolour it after.
+    /// Whether the scene shows colours the paragraph's published content
+    /// doesn't: a making that comes out as that content writes it still.
     #[inline]
-    fn begin(&self) {
-        if let Some(state) = &self.0
-            && let Some((held, refresh)) = &state.held
-        {
-            held.making.set(true);
-            refresh.refresh();
+    fn recoloured(&self) -> bool {
+        self.0.as_ref().is_some_and(|state| state.recoloured.get())
+    }
+    /// The paragraph written: the scene shows its colours as made.
+    #[inline]
+    fn written(&self) {
+        if let Some(state) = &self.0 {
+            state.recoloured.set(false);
         }
     }
     /// Text run `run` of the paragraph being made is coloured by `color`.
@@ -6511,8 +6531,13 @@ impl LiveColours {
         if !same {
             state.follow(weak, root, paragraph, &noted, theme, own);
         }
-        if let Some((held, _)) = &state.held {
-            if held.own.replace(own) != own {
+        if let Some((held, refresh)) = &state.held {
+            // A write that queued the effect has it read now, for the runs
+            // to be coloured with, rather than recolour them after; only
+            // once its colours are known to be these runs' (`same`).
+            held.making.set(true);
+            let own_changed = held.own.replace(own) != own;
+            if !refresh.refresh() && own_changed {
                 // Read again for the paragraph's own colour (a theme's).
                 let read = || {
                     (held.live.iter())
@@ -6577,6 +6602,7 @@ impl LiveState {
             making: std::cell::Cell::new(true),
             fades: RefCell::default(),
             boxes: RefCell::default(),
+            recoloured: self.recoloured.clone(),
         });
         let (shared, weak, theme) = (held.clone(), weak.clone(), theme.clone());
         let runtime = ui.runtime.clone();
@@ -6627,11 +6653,19 @@ fn recolour_live(held: &LiveHeld, weak: &crate::widgets::WeakUi, paragraph: Node
         return;
     }
     let (at, colours) = (held.runs.borrow(), held.colours.borrow());
+    // Both in run order (`LiveColours::note`): one walk of the live runs.
+    debug_assert!(at.windows(2).all(|w| w[0] < w[1]));
     let recolour = |rich: &crate::rich_text::RichText| {
+        let mut k = 0;
         std::sync::Arc::new(rich.recoloured(|i, color| {
-            at.iter()
-                .position(|run| *run == i)
-                .map_or(color, |k| colours[k])
+            while at.get(k).is_some_and(|run| *run < i) {
+                k += 1;
+            }
+            if at.get(k) == Some(&i) {
+                colours[k]
+            } else {
+                color
+            }
         }))
     };
     let NodeKind::RichText { text: before } = scene.kind(paragraph) else {
@@ -6654,6 +6688,7 @@ fn recolour_live(held: &LiveHeld, weak: &crate::widgets::WeakUi, paragraph: Node
         .borrow_mut()
         .changed(&scene, paragraph, &before, &text);
     scene.recolour_rich_text(paragraph, text, changed.as_deref());
+    held.recoloured.set(true);
 }
 
 /// A paragraph's lines in its own space, shaped (`Scene::own_text_lines`) the
@@ -6700,10 +6735,13 @@ impl RunBoxes {
         let kept = self.size == size
             && (self.shaped.as_ref()).is_some_and(|shaped| std::sync::Arc::ptr_eq(shaped, &text));
         if !kept {
-            self.size = size;
-            self.shaped = Some(text);
-            self.lines = Some(scene.own_text_lines(paragraph)?);
+            // Key, lines and boxes together: lines it can't shape now (it's
+            // transformed) leave none kept, rather than the last under a new key.
+            let lines = scene.own_text_lines(paragraph);
             self.runs.clear();
+            self.size = lines.as_ref().and(size);
+            self.shaped = lines.as_ref().map(|_| text);
+            self.lines = lines;
         }
         let (text, lines) = self.lines.as_ref()?;
         let mut boxes = Vec::new();
@@ -6711,7 +6749,7 @@ impl RunBoxes {
             let at = match self.runs.iter().position(|(kept, _)| *kept == range) {
                 Some(at) => at,
                 None => {
-                    let pieces = crate::scene::range_pieces(text, lines, range.clone());
+                    let pieces = crate::scene::range_ink(text, lines, range.clone());
                     self.runs.push((range, pieces));
                     self.runs.len() - 1
                 }

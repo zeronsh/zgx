@@ -508,3 +508,207 @@ fn a_live_colour_recolours_the_paragraph_without_making_its_spans_again() {
     tint.set(Color(1, 2, 3, 255));
     ui.prepare_frame();
 }
+
+/// The runs of the paragraph `node` shows, by colour.
+fn run_colours(ui: &Ui, node: zgx::scene::NodeId) -> Vec<Color> {
+    let scene = ui.scene.borrow();
+    let NodeKind::RichText { text } = scene.kind(node) else {
+        panic!("not a paragraph")
+    };
+    text.runs().iter().map(|run| run.color).collect()
+}
+
+/// A live colour on a line with text both ways (`ABC אבג` live, `דהו DEF`
+/// not): the Hebrew of the live span lies right of the caret at its end,
+/// so the line's damage reaches across it all, not between the carets.
+#[test]
+fn a_live_colour_on_a_line_both_ways_damages_the_whole_line() {
+    let mut ui = Ui::new(400., 100.);
+    let tint = ui.signal(Color(200, 0, 0, 255));
+    let live = tint.clone();
+    let handle = ui.mount(
+        column().child(
+            rich_text_signal(move || {
+                let live = live.clone();
+                vec![
+                    text_span("ABC אבג").text_color_live(move || Some(live.get().into())),
+                    text_span("דהו DEF"),
+                ]
+            })
+            .id("rich"),
+        ),
+    );
+    ui.prepare_frame();
+    let node = ui.scene.borrow().children(handle.find("rich").unwrap())[0];
+    let line = ui
+        .scene
+        .borrow()
+        .text_range_area(node, 0.."ABC אבגדהו DEF".len())
+        .unwrap();
+    ui.scene.borrow_mut().flush();
+    tint.set(Color(0, 0, 200, 255));
+    ui.prepare_frame();
+    assert_eq!(run_colours(&ui, node)[0], Color(0, 0, 200, 255));
+    let report = ui.scene.borrow_mut().flush();
+    let left = report.damage.iter().map(|r| r.x).fold(f32::MAX, f32::min);
+    let right = report
+        .damage
+        .iter()
+        .map(|r| r.x + r.width)
+        .fold(f32::MIN, f32::max);
+    assert!(
+        left <= line.x && right >= line.x + line.width,
+        "damage {:?} short of the line {line:?}",
+        report.damage
+    );
+}
+
+/// A live colour on a span whose icon is drawn in its text's colour
+/// (`currentColor`): read by the paragraph, which is made again as it
+/// changes, so the icon is made in it too, not left in the colour before.
+#[test]
+fn a_live_colour_with_an_icon_in_its_colour_makes_the_paragraph_again() {
+    use std::{cell::Cell, rc::Rc};
+    let mut ui = Ui::new(400., 100.);
+    let tint = ui.signal(Color(200, 0, 0, 255));
+    let made = Rc::new(Cell::new(0));
+    let (live, count) = (tint.clone(), made.clone());
+    let svg = std::sync::Arc::new(
+        zgx::svg::SvgData::new(
+            &br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1 1"><rect width="1" height="1" fill="currentColor"/></svg>"#[..],
+        )
+        .unwrap()
+        .current_color(),
+    );
+    let handle = ui.mount(
+        column().child(
+            rich_text_signal(move || {
+                count.set(count.get() + 1);
+                let live = live.clone();
+                let icon = zgx::compose::SpanIcon {
+                    svg: svg.clone(),
+                    size: 10.,
+                    gap: 2.,
+                    tint: None,
+                    bg: None,
+                    radius: 0.,
+                    pad: 0.,
+                };
+                vec![
+                    text_span("file")
+                        .icon(icon)
+                        .text_color_live(move || Some(live.get().into())),
+                ]
+            })
+            .id("rich"),
+        ),
+    );
+    ui.prepare_frame();
+    let node = ui.scene.borrow().children(handle.find("rich").unwrap())[0];
+    assert!(run_colours(&ui, node).contains(&Color(200, 0, 0, 255)));
+    let before = made.get();
+    tint.set(Color(0, 0, 200, 255));
+    ui.prepare_frame();
+    assert_eq!(made.get(), before + 1, "made again, its icon with it");
+    assert!(run_colours(&ui, node).contains(&Color(0, 0, 200, 255)));
+}
+
+/// A link whose live colour and hover colour are both red, recoloured blue
+/// and then hovered: it shows its hover's red, though the paragraph made
+/// for the hover equals the one last written (red), as the scene doesn't.
+#[test]
+fn a_hovered_link_shows_its_hover_colour_after_a_live_recolour() {
+    let mut ui = Ui::new(400., 100.);
+    let red = Color(200, 0, 0, 255);
+    let tint = ui.signal(red);
+    let live = tint.clone();
+    let handle = ui.mount(
+        column().child(
+            rich_text_signal(move || {
+                let live = live.clone();
+                vec![
+                    text_span("link")
+                        .on_click(|| {})
+                        .hover(zgx::compose::SpanHover {
+                            underline: None,
+                            text_color: Some(red.into()),
+                        })
+                        .text_color_live(move || Some(live.get().into())),
+                ]
+            })
+            .id("rich"),
+        ),
+    );
+    ui.prepare_frame();
+    let node = ui.scene.borrow().children(handle.find("rich").unwrap())[0];
+    let shown = || {
+        run_colours(&ui, node)
+            .into_iter()
+            .find(|c| c.0 > 0 || c.2 > 0)
+    };
+    assert_eq!(shown(), Some(red));
+    tint.set(Color(0, 0, 200, 255));
+    ui.prepare_frame();
+    assert_eq!(shown(), Some(Color(0, 0, 200, 255)));
+    let area = ui
+        .scene
+        .borrow()
+        .text_range_area(node, 0.."link".len())
+        .unwrap();
+    ui.dispatch(zgx::input::InputEvent::PointerMove {
+        x: area.x + area.width / 2.,
+        y: area.y + area.height / 2.,
+    });
+    ui.prepare_frame();
+    assert_eq!(shown(), Some(red), "the hover's colour shows");
+}
+
+/// A rebuild that makes a second live span non-empty, in the flush that
+/// changes the first one's colour: the first's function runs once, for the
+/// effect made for the two, not first for the one let go.
+#[test]
+fn a_live_span_appearing_reads_the_others_colours_once() {
+    use std::{cell::Cell, rc::Rc};
+    let mut ui = Ui::new(400., 100.);
+    let on = ui.signal(false);
+    let reads = Rc::new(Cell::new(0));
+    let (first, counted) = (on.clone(), reads.clone());
+    let colour: Rc<dyn Fn() -> Option<zgx::theme::Themed<Color>>> = Rc::new(move || {
+        counted.set(counted.get() + 1);
+        Some(
+            if first.get() {
+                Color(0, 0, 200, 255)
+            } else {
+                Color(200, 0, 0, 255)
+            }
+            .into(),
+        )
+    });
+    let second: Rc<dyn Fn() -> Option<zgx::theme::Themed<Color>>> =
+        Rc::new(|| Some(Color(0, 160, 0, 255).into()));
+    let shown = on.clone();
+    let handle = ui.mount(
+        column().child(
+            rich_text_signal(move || {
+                let more = if shown.get() { "more" } else { "" };
+                vec![
+                    text_span("Row "),
+                    text_span("coloured").text_color_live_shared(colour.clone()),
+                    text_span(more).text_color_live_shared(second.clone()),
+                ]
+            })
+            .id("rich"),
+        ),
+    );
+    ui.prepare_frame();
+    let node = ui.scene.borrow().children(handle.find("rich").unwrap())[0];
+    assert_eq!(run_colours(&ui, node)[1], Color(200, 0, 0, 255));
+    let before = reads.get();
+    on.set(true);
+    ui.prepare_frame();
+    assert_eq!(
+        run_colours(&ui, node)[1..],
+        [Color(0, 0, 200, 255), Color(0, 160, 0, 255)]
+    );
+    assert_eq!(reads.get(), before + 1, "read once for the change");
+}

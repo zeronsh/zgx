@@ -1992,6 +1992,21 @@ pub(crate) fn range_pieces(
     lines: &[TextLine],
     range: std::ops::Range<usize>,
 ) -> Vec<Rect> {
+    pieces(text, lines, range, false)
+}
+/// Where bytes `range` of `text` are drawn on each line, as `lines` lay it
+/// out: `range_pieces`, but a line whose carets run both ways (left to
+/// right and right to left text on it) whole. There the two carets at the
+/// range's ends needn't enclose its glyphs: in `ABC אבג|דהו DEF`, the
+/// Hebrew of `ABC אבג` lies right of the caret at its end.
+pub(crate) fn range_ink(
+    text: &str,
+    lines: &[TextLine],
+    range: std::ops::Range<usize>,
+) -> Vec<Rect> {
+    pieces(text, lines, range, true)
+}
+fn pieces(text: &str, lines: &[TextLine], range: std::ops::Range<usize>, ink: bool) -> Vec<Rect> {
     use unicode_segmentation::UnicodeSegmentation;
     let floor = |at: usize| {
         let mut at = at.min(text.len());
@@ -2023,7 +2038,13 @@ pub(crate) fn range_pieces(
         if !on {
             continue;
         }
-        let (a, b) = (x(line, start), x(line, end));
+        let (a, b) = if ink && start != end && !one_way(&line.carets) {
+            let carets = line.carets.iter().copied();
+            let left = carets.clone().fold(line.rect.x, f32::min);
+            (left, carets.fold(line.rect.x + line.rect.width, f32::max))
+        } else {
+            (x(line, start), x(line, end))
+        };
         let piece = Rect::new(a.min(b), line.rect.y, (a - b).abs(), line.rect.height);
         pieces.push(piece);
         if start == end {
@@ -2031,6 +2052,11 @@ pub(crate) fn range_pieces(
         }
     }
     pieces
+}
+/// Whether a line's carets only ever go one way: its text all left to
+/// right, or all right to left.
+fn one_way(carets: &[f32]) -> bool {
+    carets.windows(2).all(|w| w[0] <= w[1]) || carets.windows(2).all(|w| w[0] >= w[1])
 }
 
 /// Whether `new` differs from `old` in colour alone (`PAINT_ONLY`): a rect's
