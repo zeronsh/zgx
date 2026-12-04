@@ -851,6 +851,86 @@ fn folding_and_unfolding_earlier_duplicate_preserves_dragged_row_node() {
     view.unmount();
 }
 
+/// Scrolling a dragged row out of range while an earlier folded row with the
+/// same key scrolls into range must not mount the folded duplicate or retarget
+/// the dragged node's live index onto it.
+#[test]
+fn scrolling_dragged_row_out_of_range_does_not_retarget_folded_duplicate() {
+    let mut ui = Ui::new(240., 160.);
+    let offset = ui.signal(160.001);
+    let heights = VariableHeights::new(&ui.runtime, 20, 20.);
+    heights
+        .replace((0..20).map(|i| if i == 5 { 0.001 } else { 20. }))
+        .unwrap();
+    let built = Rc::new(RefCell::new(Vec::new()));
+    let built_in = built.clone();
+    let dragged_index = Rc::new(RefCell::new(None));
+    let dragged_index_in = dragged_index.clone();
+    let view = ui.mount(
+        variable_virtual_list(
+            offset.clone(),
+            heights,
+            0,
+            |i| if i == 5 || i == 10 { 1000 } else { i },
+            move |index, key, _| {
+                let current = index.with_untracked(|i| *i);
+                built_in.borrow_mut().push(current);
+                if key == 1000 {
+                    *dragged_index_in.borrow_mut() = Some(index);
+                    button()
+                        .id("dup-node")
+                        .size(200., 20.)
+                        .on_drag(|| 1u32)
+                        .child(text("dup"))
+                } else {
+                    div().size(200., 20.)
+                }
+            },
+        )
+        .size(200., 100.),
+    );
+    ui.prepare_frame();
+    assert!(view.find("dup-node").is_some(), "row 10 mounted in view");
+    assert!(!built.borrow().contains(&5), "folded row 5 not built");
+    let live_index = dragged_index
+        .borrow()
+        .clone()
+        .expect("dragged row index signal captured");
+    assert_eq!(live_index.with_untracked(|i| *i), 10);
+    // Start dragging row 10 (y = 20..40 in the viewport).
+    ui.dispatch(InputEvent::PointerDown {
+        x: 20.,
+        y: 30.,
+        button: PointerButton::Primary,
+    });
+    ui.dispatch(InputEvent::PointerMove { x: 40., y: 30. });
+    ui.prepare_frame();
+    assert!(ui.input.is_dragging());
+    // Scroll upward so folded row 5 (y = 100..100.001) enters the viewport
+    // while row 10 (y = 180.001..200.001) leaves it.
+    offset.set(40.);
+    ui.prepare_frame();
+    assert_eq!(
+        live_index.with_untracked(|i| *i),
+        10,
+        "dragged node's live index must not be retargeted to folded row 5"
+    );
+    assert!(
+        view.find("dup-node").is_none(),
+        "folded duplicate row 5 must stay unmounted"
+    );
+    assert!(
+        !built.borrow().contains(&5),
+        "folded duplicate row 5 must never be built"
+    );
+    ui.dispatch(InputEvent::PointerUp {
+        x: 40.,
+        y: 30.,
+        button: PointerButton::Primary,
+    });
+    view.unmount();
+}
+
 /// Deferred height estimation processes newest rows first across both primary
 /// and duplicate occurrences.
 #[test]

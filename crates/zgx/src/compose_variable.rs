@@ -1170,19 +1170,31 @@ fn variable_list<K: Eq + std::hash::Hash + Clone + 'static, W: WatchKind>(
                     .map(|(index, top, row_height)| (key(index), index, top, row_height))
                     .collect();
                 if thin && let Some(dragged) = &dragged {
-                    // For a unique key, retain the dragged row even if it moved
-                    // while folded; for a key repeated in `keys`, retain only
-                    // the dragged row's own index so folded duplicates stay
-                    // unmounted.
-                    let unique = keys
-                        .iter()
-                        .filter(|(k, ..)| k == &dragged.key)
-                        .take(2)
-                        .count()
-                        == 1;
+                    // Only check whether the dragged row moved when `keys`
+                    // contains another folded candidate with the same key; if
+                    // the dragged row still lives at its prior index (in or
+                    // out of `keys`), never retarget the drag onto a different
+                    // folded duplicate.
+                    let has_other_thin_match = keys.iter().any(|(key, index, _, row_height)| {
+                        *row_height < THINNEST_ROW && key == &dragged.key && *index != dragged.index
+                    });
+                    let allow_moved = has_other_thin_match && {
+                        let still_at_index =
+                            match keys.iter().find(|(_, index, ..)| *index == dragged.index) {
+                                Some((k, ..)) => k == &dragged.key,
+                                None => dragged.index < length && key(dragged.index) == dragged.key,
+                            };
+                        !still_at_index
+                            && keys
+                                .iter()
+                                .filter(|(k, ..)| k == &dragged.key)
+                                .take(2)
+                                .count()
+                                == 1
+                    };
                     keys.retain(|(key, index, _, row_height)| {
                         *row_height >= THINNEST_ROW
-                            || (key == &dragged.key && (unique || *index == dragged.index))
+                            || (key == &dragged.key && (allow_moved || *index == dragged.index))
                     });
                 }
                 if let Some(kept) = &mut kept {
