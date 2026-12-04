@@ -28,8 +28,14 @@ use std::{
 
 use crate::{Adapter, event::QueuedEvents};
 
+struct BaseHook {
+    class: &'static AnyClass,
+    super_class: &'static AnyClass,
+    complete: bool,
+}
+
 static SUBCLASSES: Mutex<Vec<(&'static AnyClass, &'static AnyClass)>> = Mutex::new(Vec::new());
-static BASE_HOOKS: Mutex<Vec<(&'static AnyClass, &'static AnyClass)>> = Mutex::new(Vec::new());
+static BASE_HOOKS: Mutex<Vec<BaseHook>> = Mutex::new(Vec::new());
 
 static ASSOCIATED_OBJECT_KEY: u8 = 0;
 
@@ -154,8 +160,11 @@ fn base_super_class(view: &NSView) -> &'static AnyClass {
     let hooks = BASE_HOOKS.lock().unwrap();
     let mut class: Option<&AnyClass> = Some(runtime_class(view));
     while let Some(current) = class {
-        if let Some(entry) = hooks.iter().find(|entry| std::ptr::eq(entry.0, current)) {
-            return entry.1;
+        if let Some(entry) = hooks
+            .iter()
+            .find(|entry| std::ptr::eq(entry.class, current))
+        {
+            return entry.super_class;
         }
         class = current.superclass();
     }
@@ -222,8 +231,8 @@ fn try_install_base_hooks(base_class: &'static AnyClass) -> bool {
     let mut hooks = BASE_HOOKS.lock().unwrap();
     let mut target = base_class;
     loop {
-        if hooks.iter().any(|entry| std::ptr::eq(entry.0, target)) {
-            return true;
+        if let Some(entry) = hooks.iter().find(|entry| std::ptr::eq(entry.class, target)) {
+            return entry.complete;
         }
         if std::ptr::eq(target, NSView::class()) || defines_accessibility_selector(target) {
             return false;
@@ -231,8 +240,11 @@ fn try_install_base_hooks(base_class: &'static AnyClass) -> bool {
         let Some(superclass) = target.superclass() else {
             return false;
         };
-        if hooks.iter().any(|entry| std::ptr::eq(entry.0, superclass)) {
-            return true;
+        if let Some(entry) = hooks
+            .iter()
+            .find(|entry| std::ptr::eq(entry.class, superclass))
+        {
+            return entry.complete;
         }
         if std::ptr::eq(superclass, NSView::class()) || defines_accessibility_selector(superclass) {
             // Enforce strictly at most one hooked class per inheritance chain
@@ -241,7 +253,8 @@ fn try_install_base_hooks(base_class: &'static AnyClass) -> bool {
             // hook could forward through an unoverridden selector into an
             // ancestor hook and recurse infinitely via `base_super_class`.
             if hooks.iter().any(|entry| {
-                is_ancestor_of(entry.0, Some(target)) || is_ancestor_of(target, Some(entry.0))
+                is_ancestor_of(entry.class, Some(target))
+                    || is_ancestor_of(target, Some(entry.class))
             }) {
                 return false;
             }
@@ -267,10 +280,15 @@ fn try_install_base_hooks(base_class: &'static AnyClass) -> bool {
                     base_hit_test as unsafe extern "C" fn(_, _, _) -> _,
                 )
             };
+            let complete = added_children && added_focus && added_hit_test;
             if added_children || added_focus || added_hit_test {
-                hooks.push((target, superclass));
+                hooks.push(BaseHook {
+                    class: target,
+                    super_class: superclass,
+                    complete,
+                });
             }
-            return added_children && added_focus && added_hit_test;
+            return complete;
         }
         target = superclass;
     }

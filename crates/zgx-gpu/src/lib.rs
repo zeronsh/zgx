@@ -22724,6 +22724,45 @@ fn run_configure_with_scopes(
     classify_configure_scope_errors(device, lost, hal_configure, [validation, oom])
 }
 
+/// Fallback configure-outcome observer used when building against unpatched
+/// crates.io `wgpu-hal` (`not(zgx_wgpu_hal_patched)`).
+///
+/// In `wgpu-core 29.0.4` (`Device::configure_surface`), `user_callbacks.fire()`
+/// runs on the configuring thread ONLY on the success path after
+/// `surface_raw.configure` returns `Ok(())` and `surface.presentation` is
+/// installed—never on any error path. Enqueuing a thread-scoped sentinel
+/// completion callback immediately before `Surface::configure` therefore fires
+/// inside `f` on this thread if and only if `Surface::configure` succeeded,
+/// distinguishing this surface's result from any error emitted by another
+/// completion callback (including another `Surface::configure` on a different
+/// surface).
+#[cfg_attr(all(zgx_wgpu_hal_patched, not(test)), allow(dead_code))]
+fn observe_configure_via_work_done(queue: &wgpu::Queue, f: impl FnOnce()) -> Option<bool> {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+    struct ClearOnDrop(Arc<AtomicBool>);
+    impl Drop for ClearOnDrop {
+        fn drop(&mut self) {
+            self.0.store(false, Ordering::Release);
+        }
+    }
+    let caller_thread = std::thread::current().id();
+    let in_configure = Arc::new(AtomicBool::new(true));
+    let fired_in_configure = Arc::new(AtomicBool::new(false));
+    let in_flag = Arc::clone(&in_configure);
+    let fired_flag = Arc::clone(&fired_in_configure);
+    queue.on_submitted_work_done(move || {
+        if std::thread::current().id() == caller_thread && in_flag.load(Ordering::Acquire) {
+            fired_flag.store(true, Ordering::Release);
+        }
+    });
+    let _guard = ClearOnDrop(in_configure);
+    f();
+    fired_in_configure.load(Ordering::Acquire).then_some(true)
+}
+
 /// Configure `surface` under innermost OOM and validation error scopes so a
 /// rejected configuration is always observed (even if the caller holds an outer
 /// wgpu error scope on the same device) instead of silently leaving a
@@ -22731,12 +22770,15 @@ fn run_configure_with_scopes(
 /// `Surface::configure -> ()` (no fallible configure method), and
 /// `ConfigureSurfaceError` emits only `DeviceLost`, `OutOfMemory`, or
 /// `Validation` (never `Internal`). Pending and chained device callbacks are
-/// drained first outside our inner scopes; our vendored `wgpu-hal` observer
-/// (`observe_surface_configure`) records this surface's own HAL configure
-/// result before `wgpu-core` dispatches `user_callbacks.fire()`, so even a
-/// completion callback that calls `Surface::configure` on a different surface
-/// cannot invalidate a succeeded configuration and its validation error is
-/// forwarded back to caller outer scopes once the inner scopes pop.
+/// drained first outside our inner scopes; in workspace builds our vendored
+/// `wgpu-hal` observer (`observe_surface_configure`) records this surface's own
+/// HAL configure result before `wgpu-core` dispatches `user_callbacks.fire()`,
+/// and in unpatched crates.io builds `observe_configure_via_work_done` detects
+/// the post-success callback dispatch via a thread-scoped work-done sentinel,
+/// so in both builds even a completion callback that calls `Surface::configure`
+/// on a different surface cannot invalidate a succeeded configuration and its
+/// validation error is forwarded back to caller outer scopes once the inner
+/// scopes pop.
 fn configure_surface(
     context: &GpuContext,
     device: &wgpu::Device,
@@ -22753,8 +22795,9 @@ fn configure_surface(
         }
         #[cfg(not(zgx_wgpu_hal_patched))]
         {
-            surface.configure(device, config);
-            None
+            observe_configure_via_work_done(&context.inner.queue, || {
+                surface.configure(device, config);
+            })
         }
     })
 }
@@ -26723,11 +26766,14 @@ mod geometry_budget_and_surface_tests {
         });
         let configure_result =
             super::run_configure_with_scopes(&gpu.device, &gpu.context.inner.lost, || {
-                // Simulates `Device::configure_surface` succeeding in HAL and
-                // then dispatching `user_callbacks.fire()` on the configuring
-                // thread while the inner scopes are active.
-                let _ = gpu.device.poll(wgpu::PollType::wait_indefinitely());
-                Some(true)
+                // Exercises the unpatched work-done sentinel directly: the
+                // worker thread queued a completion callback after the drain,
+                // then `Device::configure_surface` succeeded and dispatched
+                // `user_callbacks.fire()` on this thread while inner scopes
+                // were active.
+                super::observe_configure_via_work_done(&gpu.queue, || {
+                    let _ = gpu.device.poll(wgpu::PollType::wait_indefinitely());
+                })
             });
         assert!(
             worker_cb_ran.load(std::sync::atomic::Ordering::SeqCst),
@@ -26745,6 +26791,13 @@ mod geometry_budget_and_surface_tests {
                 .contains("post-drain worker callback validation probe"),
             "outer scope should receive forwarded callback context: {worker_err}"
         );
+
+        // When `Surface::configure` fails without firing completion callbacks,
+        // the unpatched sentinel returns `None` and clears its active flag on
+        // exit so a later poll cannot falsely mark the failed call successful.
+        let failed_sentinel = super::observe_configure_via_work_done(&gpu.queue, || {});
+        assert_eq!(failed_sentinel, None);
+        let _ = gpu.device.poll(wgpu::PollType::wait_indefinitely());
     }
 
     #[cfg(target_os = "linux")]
