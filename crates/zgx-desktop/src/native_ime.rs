@@ -6,6 +6,9 @@ use zgx::{
     widgets::{LayoutFeedbackError, Ui},
 };
 
+#[cfg(all(target_os = "macos", zgx_winit_patched))]
+pub(crate) mod macos;
+
 /// Winit clears its marked-text buffer on disable, but macOS also retains
 /// dead-key/candidate state in NSTextInputContext. Reset that native state before
 /// enabling composition for another retained editor sharing the same NSView.
@@ -218,25 +221,47 @@ pub(crate) fn dispatch(
     session_target: Option<NodeId>,
     event: Ime,
 ) -> Result<Option<bool>, LayoutFeedbackError> {
-    if !native_focused
-        || session_target.is_none()
-        || session_target != editable_editor(ui, true).map(|editor| editor.node)
-    {
+    let Some(editor) = editable_editor(ui, native_focused) else {
+        return Ok(None);
+    };
+    if session_target != Some(editor.node) {
         return Ok(None);
     }
-    let event = match event {
+    let result = match event {
         Ime::Enabled => return Ok(None),
-        Ime::Disabled => InputEvent::ImePreedit {
+        Ime::Disabled => ui.try_dispatch(InputEvent::ImePreedit {
             text: String::new(),
             cursor: None,
-        },
-        Ime::Preedit(text, cursor) => InputEvent::ImePreedit {
+        }),
+        Ime::Preedit(text, cursor) => ui.try_dispatch(InputEvent::ImePreedit {
             cursor: preedit_cursor(&text, cursor),
             text,
-        },
-        Ime::Commit(text) => InputEvent::ImeCommit(text),
-    };
-    let result = ui.try_dispatch(event)?;
+        }),
+        Ime::Commit(text) => ui.try_dispatch(InputEvent::ImeCommit(text)),
+        #[cfg(all(target_os = "macos", zgx_winit_patched))]
+        Ime::PreeditReplacing(text, cursor, range) => {
+            let Some(range) = macos::replacement(&mut editor.editor.borrow_mut(), range, true)
+            else {
+                return Ok(None);
+            };
+            let cursor = preedit_cursor(&text, cursor);
+            ui.try_dispatch_ime_replacing(InputEvent::ImePreedit { text, cursor }, range)
+        }
+        #[cfg(all(target_os = "macos", zgx_winit_patched))]
+        Ime::CommitReplacing(text, range) => {
+            let range = {
+                let mut edit = editor.editor.borrow_mut();
+                match range {
+                    Some(range) => macos::replacement(&mut edit, range, false),
+                    None => edit.preedit_replacement(),
+                }
+            };
+            let Some(range) = range else {
+                return Ok(None);
+            };
+            ui.try_dispatch_ime_replacing(InputEvent::ImeCommit(text), range)
+        }
+    }?;
     // Custom handlers may reject or replace preedit. Keyboard suppression must
     // follow the editor's actual state, not the text of the incoming event.
     Ok(Some(
@@ -267,6 +292,71 @@ fn preedit_cursor(text: &str, cursor: Option<(usize, usize)>) -> Option<(usize, 
 mod tests {
     use super::*;
     use crate::focus_memory::FocusMemory;
+
+    #[cfg(all(target_os = "macos", zgx_winit_patched))]
+    #[test]
+    fn macos_reconversion_keeps_its_range_until_commit_or_cancellation() {
+        let mut ui = Ui::new(300., 200.);
+        let value = ui.signal("😀한!".to_owned());
+        let editor = ui.text_input(ui.root(), "Editor", value.clone(), 200., false);
+        let target = Some(editor.node);
+        ui.input.focus(&ui.scene, target);
+        editor.set_selection(7, 7);
+        assert_eq!(
+            macos::ranges(&mut editor.editor.borrow_mut()).selected,
+            3..3
+        );
+
+        let begin = Ime::PreeditReplacing("韓".into(), Some((3, 3)), 2..3);
+        assert_eq!(
+            dispatch(&mut ui, true, target, begin.clone()).unwrap(),
+            Some(true)
+        );
+        assert_eq!(value.get(), "😀한!");
+        assert_eq!(editor.selection(), (7, 7));
+        assert_eq!(
+            macos::substring(&mut editor.editor.borrow_mut(), 1..8),
+            Some(("😀韓!".into(), 0..4))
+        );
+        assert_eq!(
+            macos::ranges(&mut editor.editor.borrow_mut()).marked,
+            Some(2..3)
+        );
+        assert_eq!(
+            dispatch(&mut ui, true, target, Ime::Preedit("韓".into(), None)).unwrap(),
+            Some(true)
+        );
+        assert_eq!(editor.editor.borrow().preedit_range(), 4..7);
+        dispatch(&mut ui, true, target, Ime::Preedit(String::new(), None)).unwrap();
+        assert_eq!(value.get(), "😀한!");
+        assert!(editor.editor.borrow().preedit().is_none());
+        assert_eq!(editor.selection(), (7, 7));
+
+        dispatch(&mut ui, true, target, begin).unwrap();
+        let update = Ime::PreeditReplacing("韓國".into(), None, 0..1);
+        dispatch(&mut ui, true, target, update).unwrap();
+        assert_eq!(
+            macos::substring(&mut editor.editor.borrow_mut(), 2..5),
+            Some(("韓國!".into(), 2..5))
+        );
+        let commit = Ime::CommitReplacing("韓".into(), None);
+        assert_eq!(
+            dispatch(&mut ui, true, target, commit.clone()).unwrap(),
+            Some(false)
+        );
+        assert_eq!(value.get(), "😀韓!");
+        assert_eq!(dispatch(&mut ui, true, target, commit).unwrap(), None);
+        assert!(editor.undo());
+        assert_eq!(value.get(), "😀한!");
+        assert_eq!(editor.selection(), (7, 7));
+
+        let invalid = Ime::CommitReplacing("X".into(), Some(1..2));
+        assert_eq!(dispatch(&mut ui, true, target, invalid).unwrap(), None);
+        assert_eq!(value.get(), "😀한!");
+        let direct = Ime::CommitReplacing("國".into(), Some(2..3));
+        dispatch(&mut ui, true, target, direct).unwrap();
+        assert_eq!(value.get(), "😀國!");
+    }
 
     /// An editor's input mode is what its input method hears it takes:
     /// Wayland's content purposes, the rest normal.

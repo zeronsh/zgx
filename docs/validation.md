@@ -634,6 +634,15 @@ editor disallows it). 10 of 10 pass on an Apple M5 Max (macOS 26.4); with the
 editor made editable, 7 fail. Copying is not probed: it would write the
 user's pasteboard.
 
+## macOS Hanja conversion
+
+With Apple 2-Set Korean selected, `scripts/macos_hanja_probe.py` drives the
+`native_ime` example through AppKit. Option+Return marks 韓 over 한 in a
+single-line field and on the second line of a text area. The probe also
+converts committed and selected Hangul. Return replaces the syllable once,
+and Escape leaves the original Hangul. The desktop test covers UTF-16 ranges
+after an emoji, malformed ranges, and undo restoring the original caret.
+
 ## Initial binding ownership and disposal
 
 Failed initial bindings now clean up their public mount even after an outer
