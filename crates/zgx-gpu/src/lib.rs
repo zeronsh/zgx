@@ -11243,9 +11243,6 @@ impl GpuRenderer {
                                 {
                                     fill_shading =
                                         self.continuous_box(&mut quads, start, fill_shading, true);
-                                } else if corners_reach(style, bounds) {
-                                    fill_shading =
-                                        self.continuous_box(&mut quads, start, fill_shading, false);
                                 }
                             }
                         }

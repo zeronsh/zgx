@@ -18751,8 +18751,18 @@ fn rounded_clip(inherited: RoundedClip, node: &Node, bounds: Rect) -> RoundedCli
         .as_deref()
         .map_or(0., |detail| detail.clip_feather);
     // Fitted as CSS fits them (`native_view::corner_radii`), each held to
-    // half the box.
-    let radii = crate::native_view::corner_radii(&node.kind, bounds);
+    // half the box: one radius for all, held to half.
+    let radii = match quad.decoration.as_deref().and_then(|detail| detail.corners) {
+        None => {
+            let most = bounds.width.min(bounds.height).max(0.) / 2.;
+            let radius = match quad.radius.is_finite() {
+                true => quad.radius.clamp(0., most),
+                false => 0.,
+            };
+            [radius; 4]
+        }
+        Some(_) => crate::native_view::corner_radii(&node.kind, bounds),
+    };
     if radii.iter().all(|radius| *radius <= 0.) && feather <= 0. {
         return inherited;
     }
