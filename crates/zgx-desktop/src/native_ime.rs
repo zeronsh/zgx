@@ -11,30 +11,44 @@ use zgx::{
 /// enabling composition for another retained editor sharing the same NSView.
 pub(crate) fn discard_native_composition(window: &winit::window::Window) {
     #[cfg(target_os = "macos")]
-    {
-        use objc2::{MainThreadMarker, rc::autoreleasepool};
-        use objc2_app_kit::NSView;
-        use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
-        let Some(_main_thread) = MainThreadMarker::new() else {
-            return;
-        };
-        let Ok(handle) = window.window_handle() else {
-            return;
-        };
-        let RawWindowHandle::AppKit(handle) = handle.as_raw() else {
-            return;
-        };
-        autoreleasepool(|_| {
-            // SAFETY: The borrowed winit Window/handle keep the NSView alive;
-            // winit hands out an AppKit handle only on the main thread.
-            let view = unsafe { handle.ns_view.cast::<NSView>().as_ref() };
-            if let Some(context) = view.inputContext() {
-                context.discardMarkedText();
-            }
-        });
-    }
+    with_input_context(window, |context| context.discardMarkedText());
     #[cfg(not(target_os = "macos"))]
     let _ = window;
+}
+
+#[cfg(target_os = "macos")]
+fn with_input_context<T>(
+    window: &winit::window::Window,
+    f: impl FnOnce(&objc2_app_kit::NSTextInputContext) -> T,
+) -> Option<T> {
+    use objc2::{MainThreadMarker, rc::autoreleasepool};
+    use objc2_app_kit::NSView;
+    use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    let _main_thread = MainThreadMarker::new()?;
+    let handle = window.window_handle().ok()?;
+    let RawWindowHandle::AppKit(handle) = handle.as_raw() else {
+        return None;
+    };
+    autoreleasepool(|_| {
+        // SAFETY: The window handle keeps the NSView alive on the main thread.
+        let view = unsafe { handle.ns_view.cast::<NSView>().as_ref() };
+        view.inputContext().as_deref().map(f)
+    })
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn commits_preedit_on_move(window: &winit::window::Window, event: &Ime) -> bool {
+    // An Apple Korean preedit is a syllable that can still take another jamo.
+    // Other input sources can hold unconfirmed conversion candidates here.
+    matches!(event, Ime::Preedit(text, _) if !text.is_empty())
+        && with_input_context(window, |context| {
+            context.selectedKeyboardInputSource().is_some_and(|source| {
+                source
+                    .to_string()
+                    .starts_with("com.apple.inputmethod.Korean.")
+            })
+        })
+        .unwrap_or(false)
 }
 
 /// Native composition permission follows editability, not logical focus.
@@ -159,8 +173,8 @@ impl RestartBarrier {
     }
 }
 
-/// Tracks explicit editor cancellation independently of native preedit lifecycle.
-/// Empty native preedit and successful commit do not change this revision.
+/// Tracks local editor operations that require ending the native session.
+/// Empty native preedit and native commits do not change this revision.
 #[derive(Default)]
 pub(crate) struct CancellationTracker {
     observed: Option<(NodeId, u64)>,
@@ -217,6 +231,7 @@ pub(crate) fn dispatch(
     native_focused: bool,
     session_target: Option<NodeId>,
     event: Ime,
+    commit_preedit_on_move: bool,
 ) -> Result<Option<bool>, LayoutFeedbackError> {
     if !native_focused
         || session_target.is_none()
@@ -224,19 +239,22 @@ pub(crate) fn dispatch(
     {
         return Ok(None);
     }
-    let event = match event {
+    let result = match event {
         Ime::Enabled => return Ok(None),
-        Ime::Disabled => InputEvent::ImePreedit {
+        Ime::Disabled => ui.try_dispatch(InputEvent::ImePreedit {
             text: String::new(),
             cursor: None,
-        },
-        Ime::Preedit(text, cursor) => InputEvent::ImePreedit {
-            cursor: preedit_cursor(&text, cursor),
-            text,
-        },
-        Ime::Commit(text) => InputEvent::ImeCommit(text),
-    };
-    let result = ui.try_dispatch(event)?;
+        }),
+        Ime::Preedit(text, cursor) => {
+            let cursor = preedit_cursor(&text, cursor);
+            if commit_preedit_on_move {
+                ui.try_dispatch_committing_preedit_on_move(text, cursor)
+            } else {
+                ui.try_dispatch(InputEvent::ImePreedit { text, cursor })
+            }
+        }
+        Ime::Commit(text) => ui.try_dispatch(InputEvent::ImeCommit(text)),
+    }?;
     // Custom handlers may reject or replace preedit. Keyboard suppression must
     // follow the editor's actual state, not the text of the incoming event.
     Ok(Some(
@@ -267,6 +285,56 @@ fn preedit_cursor(text: &str, cursor: Option<(usize, usize)>) -> Option<(usize, 
 mod tests {
     use super::*;
     use crate::focus_memory::FocusMemory;
+
+    fn dispatch(
+        ui: &mut Ui,
+        native_focused: bool,
+        session_target: Option<NodeId>,
+        event: Ime,
+    ) -> Result<Option<bool>, LayoutFeedbackError> {
+        super::dispatch(ui, native_focused, session_target, event, false)
+    }
+
+    #[test]
+    fn a_locally_committed_syllable_is_not_delivered_again_after_a_caret_click() {
+        use zgx::input::PointerButton;
+
+        let mut ui = Ui::new(300., 200.);
+        let value = ui.signal("한글입".to_owned());
+        let editor = ui.text_input(ui.root(), "Editor", value.clone(), 200., false);
+        let target = Some(editor.node);
+        ui.input.focus(&ui.scene, target);
+        let mut tracker = CancellationTracker::default();
+        let mut barrier = RestartBarrier::default();
+        let mut active = false;
+        tracker.sync(&ui, true, target, &mut barrier, &mut active);
+        active = super::dispatch(&mut ui, true, target, Ime::Preedit("력".into(), None), true)
+            .unwrap()
+            .unwrap();
+        assert!(active);
+
+        ui.dispatch(InputEvent::PointerDown {
+            x: 1.,
+            y: 10.,
+            button: PointerButton::Primary,
+        });
+        assert_eq!(value.get(), "한글입력");
+        assert_eq!(ui.input.focused(), target);
+        assert!(tracker.sync(&ui, true, target, &mut barrier, &mut active));
+        assert!(!active);
+        for stale in [
+            Ime::Commit("력".into()),
+            Ime::Disabled,
+            Ime::Commit("력".into()),
+        ] {
+            assert!(!barrier.accepts(&stale));
+        }
+        barrier.accepts(&Ime::Enabled);
+        let fresh = Ime::Commit("새".into());
+        assert!(barrier.accepts(&fresh));
+        dispatch(&mut ui, true, target, fresh).unwrap();
+        assert_eq!(value.get(), "새한글입력");
+    }
 
     /// An editor's input mode is what its input method hears it takes:
     /// Wayland's content purposes, the rest normal.

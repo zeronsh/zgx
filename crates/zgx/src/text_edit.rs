@@ -393,6 +393,7 @@ pub struct TextEditor {
     text: Buffer,
     selection: Selection,
     preedit: Option<Preedit>,
+    commit_preedit_on_move: bool,
     composition_cancel_revision: u64,
     /// How many times its text changed (`revision`).
     revision: u64,
@@ -516,6 +517,7 @@ impl TextEditor {
                 focus: end,
             },
             preedit: None,
+            commit_preedit_on_move: false,
             composition_cancel_revision: 0,
             revision: 0,
             sync: None,
@@ -997,9 +999,9 @@ impl TextEditor {
     pub fn preedit(&self) -> Option<&Preedit> {
         self.preedit.as_ref()
     }
-    /// Changes only when a local editor operation cancels nonempty preedit.
+    /// Changes when a local editor operation ends nonempty preedit.
     /// This is not a model revision or native session epoch; it wraps at u64::MAX.
-    /// Native empty-preedit updates and commits do not increment this revision.
+    /// Native empty-preedit updates and native commits do not increment it.
     /// Hosts can use it to reset the native input context after external edits.
     pub fn composition_cancel_revision(&self) -> u64 {
         self.composition_cancel_revision
@@ -2184,7 +2186,15 @@ impl TextEditor {
     }
     /// Preedit is ephemeral: it never changes committed text or enters undo history.
     pub fn set_preedit(&mut self, text: impl Into<String>, cursor: Option<(usize, usize)>) {
-        let text = text.into();
+        self.set_preedit_with_policy(text.into(), cursor, false);
+    }
+    pub(crate) fn set_preedit_with_policy(
+        &mut self,
+        text: String,
+        cursor: Option<(usize, usize)>,
+        commit_on_move: bool,
+    ) {
+        self.commit_preedit_on_move = commit_on_move;
         if text.is_empty() {
             self.preedit = None;
             return;
@@ -2356,9 +2366,22 @@ impl TextEditor {
     /// Drop any preedit, advancing `composition_cancel_revision` if there
     /// was one.
     pub fn cancel_preedit(&mut self) {
-        if self.preedit.take().is_some() {
-            self.composition_cancel_revision = self.composition_cancel_revision.wrapping_add(1);
+        drop(self.take_preedit_for_reset());
+    }
+    pub(crate) fn preedit_commits_on_move(&self) -> bool {
+        self.commit_preedit_on_move && self.preedit.is_some()
+    }
+    pub(crate) fn take_preedit_for_move(&mut self) -> Option<Preedit> {
+        if self.commit_preedit_on_move {
+            self.take_preedit_for_reset()
+        } else {
+            None
         }
+    }
+    fn take_preedit_for_reset(&mut self) -> Option<Preedit> {
+        let preedit = self.preedit.take()?;
+        self.composition_cancel_revision = self.composition_cancel_revision.wrapping_add(1);
+        Some(preedit)
     }
 }
 /// The bytes Backspace takes off the end of `grapheme`. Backspace undoes a
