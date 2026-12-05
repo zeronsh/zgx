@@ -21,6 +21,16 @@ pub mod schema;
 pub fn install_fetcher(host: &ScriptHost) {
     fetch::install(host);
 }
+/// The fetcher `install_fetcher` gives, as a function: for a host whose
+/// own transport answers or refuses some requests and hands the rest
+/// here. The request starts at once, not at the first poll.
+#[cfg(feature = "fetch")]
+pub fn fetch(
+    request: zgx_script::Request,
+    body: zgx_script::Body,
+) -> impl std::future::Future<Output = Result<zgx_script::Response, String>> {
+    fetch::Fetching::start(request, body)
+}
 
 #[cfg(feature = "socket")]
 mod socket;

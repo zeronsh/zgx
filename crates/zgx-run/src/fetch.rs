@@ -59,12 +59,12 @@ type Shared = Arc<Mutex<Heard>>;
 
 /// One request: its thread reads, this future hands what it read to the
 /// script's body and answers with the head once the body ends.
-struct Fetching {
+pub(crate) struct Fetching {
     shared: Shared,
     body: Body,
 }
 impl Fetching {
-    fn start(request: Request, body: Body) -> Self {
+    pub(crate) fn start(request: Request, body: Body) -> Self {
         let shared = Shared::default();
         let heard = shared.clone();
         std::thread::Builder::new()
