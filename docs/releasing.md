@@ -1,6 +1,6 @@
 # Releasing
 
-zgx 0.2.0 is on crates.io (published 2026-11-25 to 27, tag `v0.2.0`; 0.1.0, the first, on 2026-10-25). This is how a release goes, and what it checks.
+zgx 0.2.1 is on crates.io (published 2026-12-05, tag `v0.2.1`; 0.2.0 on 2026-11-25 to 27; 0.1.0, the first, on 2026-10-25). This is how a release goes, and what it checks.
 
 ## Version scheme
 
