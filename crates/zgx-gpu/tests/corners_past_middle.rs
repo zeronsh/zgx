@@ -52,7 +52,43 @@ fn frame() -> Vec<u8> {
         gpu.render(&ui.scene.borrow(), &[Rect::new(0., 0., W, H)])
             .unwrap();
     }
+    // On macOS a frame holding such a box takes wgpu's path, whose module
+    // has them, not the direct Metal one (draw.metal holds each corner to
+    // half the box), as continuous corners do.
+    #[cfg(target_os = "macos")]
+    {
+        let direct = gpu.debug_metal_frames();
+        gpu.render(&ui.scene.borrow(), &[Rect::new(0., 0., W, H)])
+            .unwrap();
+        assert_eq!(gpu.debug_metal_frames(), direct, "drawn through wgpu");
+    }
     gpu.readback().unwrap()
+}
+
+/// A box whose corners stay within half of it draws with Metal directly,
+/// as before.
+#[cfg(target_os = "macos")]
+#[test]
+fn corners_within_the_middle_keep_the_direct_metal_path() {
+    let mut gpu = GpuRenderer::new(W as u32, H as u32).expect("a GPU adapter");
+    let mut ui = Ui::new(W, H);
+    let _handle = ui.mount(
+        div()
+            .w(W)
+            .h(H)
+            .child(shape(10., 10., 100., 60., [20., 4., 20., 4.])),
+    );
+    ui.prepare_frame();
+    let damage = ui.scene.borrow_mut().flush().damage;
+    gpu.render(&ui.scene.borrow(), &damage).unwrap();
+    let direct = gpu.debug_metal_frames();
+    gpu.render(&ui.scene.borrow(), &[Rect::new(0., 0., W, H)])
+        .unwrap();
+    assert_eq!(
+        gpu.debug_metal_frames(),
+        direct + 1,
+        "drawn with Metal directly"
+    );
 }
 
 fn blue(pixels: &[u8], x: f32, y: f32) -> bool {
