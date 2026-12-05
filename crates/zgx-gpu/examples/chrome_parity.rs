@@ -12,6 +12,12 @@
 //! is more than 2 apart, and the mean difference along edges (pixels within
 //! a pixel of a change in `b`), where antialiasing, corners and the weight of
 //! text show.
+//!
+//! `render` also writes `<name>@<scale>x.zgx.json`: where zgx laid out each
+//! element given an id, in device pixels: its box (`[x, y, width, height]`)
+//! and, for text, each line's baseline and each character's left edge (by
+//! its index in the text). Each page, opened at `#geometry`, writes the same
+//! from Chrome's layout; `run.py` compares the two.
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use zgx::canvas::GradientStop;
@@ -38,6 +44,8 @@ struct Scene {
     view: View,
     /// The elements in the page's body, each placed absolutely.
     html: String,
+    /// The ids given to elements in both, whose geometry is compared.
+    ids: Vec<String>,
 }
 
 fn css(c: Color) -> String {
@@ -64,9 +72,12 @@ fn scene(
 ) -> Scene {
     let mut view = div().w(width).h(height).bg(ground);
     let mut html = String::new();
-    for (v, h) in items {
-        view = view.child(v);
-        html.push_str(&h);
+    let mut ids = Vec::new();
+    for (k, (v, h)) in items.into_iter().enumerate() {
+        let id = k.to_string();
+        view = view.child(v.id(id.clone()));
+        html.push_str(&h.replacen("<div ", &format!("<div id=\"{id}\" "), 1));
+        ids.push(id);
     }
     Scene {
         name,
@@ -76,6 +87,7 @@ fn scene(
         ground,
         view,
         html,
+        ids,
     }
 }
 /// A solid box, filled `fill`, rounded `radius`.
@@ -554,21 +566,23 @@ fn scenes() -> Vec<Scene> {
             ],
         ),
         {
-            let chip = |label: &'static str| {
+            let chip = |i: usize, label: &'static str| {
                 (
                     div()
+                        .id(format!("chip{i}"))
                         .px(10.)
                         .py(4.)
                         .bg(Color(229, 231, 235, 255))
                         .rounded(6.)
                         .child(
                             text(label)
+                                .id(format!("chip{i}.text"))
                                 .font_family("Geist")
                                 .text_size(13.)
                                 .text_color(INK),
                         ),
                     format!(
-                        "<div style=\"padding:4px 10px;background:{};border-radius:6px;font:400 13px Geist;color:{}\">{label}</div>",
+                        "<div id=\"chip{i}\" style=\"padding:4px 10px;background:{};border-radius:6px;font:400 13px Geist;color:{}\"><span id=\"chip{i}.text\">{label}</span></div>",
                         css(Color(229, 231, 235, 255)),
                         css(INK)
                     ),
@@ -592,12 +606,12 @@ fn scenes() -> Vec<Scene> {
                 .flex_wrap()
                 .gap(6.);
             let mut html = String::new();
-            for c in chips {
-                let (v, h) = chip(c);
+            for (i, c) in chips.into_iter().enumerate() {
+                let (v, h) = chip(i, c);
                 row = row.child(v);
                 html.push_str(&h);
             }
-            scene(
+            let mut chips_scene = scene(
                 "flex_chips",
                 "layout",
                 (260., 120.),
@@ -608,22 +622,123 @@ fn scenes() -> Vec<Scene> {
                         "<div style=\"position:absolute;left:10px;top:10px;width:240px;display:flex;flex-direction:row;flex-wrap:wrap;gap:6px\">{html}</div>"
                     ),
                 )],
-            )
+            );
+            for i in 0..chips.len() {
+                chips_scene.ids.push(format!("chip{i}"));
+                chips_scene.ids.push(format!("chip{i}.text"));
+            }
+            chips_scene
         },
     ]
 }
+
+/// Opened at `#geometry`, a page writes where Chrome laid out each element
+/// with an id, as `render`'s JSON has zgx's, into a `<pre>` that
+/// `--dump-dom` shows.
+const GEOMETRY: &str = r##"<script>
+if (location.hash == "#geometry") addEventListener("load", () => document.fonts.ready.then(() => {
+  const px = devicePixelRatio, out = {};
+  for (const e of document.querySelectorAll("[id]")) {
+    const g = {}, r = e.getBoundingClientRect();
+    if (e.tagName != "SPAN") g.box = [r.left * px, r.top * px, r.width * px, r.height * px];
+    const t = e.childNodes.length == 1 && e.firstChild.nodeType == 3 ? e.firstChild : null;
+    if (t) {
+      const s = t.data, tops = [];
+      g.glyphs = {};
+      for (let i = 0; i < s.length; i++) {
+        const range = document.createRange();
+        range.setStart(t, i);
+        range.setEnd(t, i + 1);
+        const q = range.getClientRects()[0];
+        if (!q) continue;
+        g.glyphs[i] = q.left * px;
+        // A space where a line breaks may report the next line's top.
+        if (/\s/.test(s[i])) continue;
+        if (!tops.length || Math.abs(q.top - tops[tops.length - 1]) > 1) tops.push(q.top);
+      }
+      // A character's box is its font's ascent above the baseline, which an
+      // empty inline-block at the start sits on.
+      const probe = document.createElement("span");
+      probe.style.cssText = "display:inline-block;width:0;height:0";
+      e.prepend(probe);
+      const ascent = probe.getBoundingClientRect().top - tops[0];
+      probe.remove();
+      g.lines = tops.map(top => (top + ascent) * px);
+    }
+    out[e.id] = g;
+  }
+  const pre = document.createElement("pre");
+  pre.id = "geometry";
+  pre.textContent = JSON.stringify(out);
+  document.documentElement.append(pre);
+}));
+</script>"##;
 
 fn page(scene: &Scene, font: &str) -> String {
     let mut out = String::new();
     let _ = write!(
         out,
-        "<!doctype html><html><head><meta charset=\"utf-8\"><style>@font-face{{font-family:Geist;src:url(data:font/ttf;base64,{font}) format('truetype');font-weight:100 900}}html,body{{margin:0;padding:0;overflow:hidden}}body{{position:relative;width:{}px;height:{}px;background:{};-webkit-font-smoothing:antialiased}}</style></head><body>{}</body></html>",
+        "<!doctype html><html><head><meta charset=\"utf-8\"><style>@font-face{{font-family:Geist;src:url(data:font/ttf;base64,{font}) format('truetype');font-weight:100 900}}html,body{{margin:0;padding:0;overflow:hidden}}body{{position:relative;width:{}px;height:{}px;background:{};-webkit-font-smoothing:antialiased}}</style>{GEOMETRY}</head><body>{}</body></html>",
         scene.width,
         scene.height,
         css(scene.ground),
         scene.html
     );
     out
+}
+
+/// Where zgx laid out scene `name`'s elements `ids`, as JSON, in device
+/// pixels: see the module's comment.
+fn geometry(
+    name: &str,
+    ids: &[String],
+    ui: &Ui,
+    handle: &zgx::compose::ViewHandle,
+    scale: f32,
+) -> String {
+    let tree = ui.scene.borrow();
+    let mut out = Vec::new();
+    for id in ids {
+        let node = handle
+            .find(id)
+            .unwrap_or_else(|| panic!("{name}: no element {id}"));
+        let b = tree.bounds(node);
+        let mut g = String::new();
+        if !id.ends_with(".text") {
+            let _ = write!(
+                g,
+                "\"box\":[{},{},{},{}]",
+                b.x * scale,
+                b.y * scale,
+                b.width * scale,
+                b.height * scale
+            );
+        }
+        if let Some(lines) = tree.text_lines(node) {
+            let (mut baselines, mut glyphs) = (Vec::new(), Vec::new());
+            for line in &lines {
+                if let Some(((_, y), _)) = tree.text_baseline(node, line.range.start) {
+                    baselines.push(format!("{}", y * scale));
+                }
+                // The scenes' text is ASCII: a byte is a character is a
+                // grapheme, each of whose left edges `carets` holds.
+                for (k, at) in line.range.clone().enumerate() {
+                    glyphs.push(format!("\"{at}\":{}", line.carets[k] * scale));
+                }
+            }
+            if !g.is_empty() {
+                g.push(',');
+            }
+            let _ = write!(
+                g,
+                "\"lines\":[{}],\"glyphs\":{{{}}}",
+                baselines.join(","),
+                glyphs.join(",")
+            );
+        }
+        out.push(format!("\"{id}\":{{{g}}}"));
+    }
+    format!("{{{}}}", out.join(","))
 }
 
 fn base64(bytes: &[u8]) -> String {
@@ -672,6 +787,11 @@ fn render(dir: &std::path::Path, scale: f32) {
         let damage = ui.scene.borrow_mut().flush().damage;
         gpu.render(&ui.scene.borrow(), &damage).unwrap();
         let pixels = gpu.readback().unwrap();
+        std::fs::write(
+            dir.join(format!("{}@{scale}x.zgx.json", scene.name)),
+            geometry(scene.name, &scene.ids, &ui, &handle, scale),
+        )
+        .unwrap();
         drop(handle);
         image::RgbaImage::from_raw(w, h, pixels)
             .unwrap()
