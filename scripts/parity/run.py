@@ -21,15 +21,16 @@ import sys
 import tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+# GPU raster as Chrome draws on screen there: ANGLE on Metal on macOS, on GL
+# on Linux (Chrome's default there; headless falls back to software raster
+# without them).
 GPU_FLAGS = {
     "Darwin": ["--use-angle=metal", "--enable-gpu-rasterization"],
-    "Linux": [
-        "--use-angle=vulkan",
-        "--enable-features=Vulkan",
-        "--enable-gpu-rasterization",
-        "--ignore-gpu-blocklist",
-    ],
+    "Linux": ["--use-angle=gl", "--enable-gpu-rasterization", "--ignore-gpu-blocklist"],
 }
+# Ubuntu's AppArmor leaves an unpacked Chrome no sandbox; it loads only the
+# pages this writes.
+COMMON_FLAGS = {"Linux": ["--no-sandbox"]}
 
 
 def main():
@@ -67,6 +68,7 @@ def main():
                         "--hide-scrollbars",
                         "--virtual-time-budget=2000",
                         f"--user-data-dir={profile}",
+                        *COMMON_FLAGS.get(platform.system(), []),
                         *flags,
                         "file://" + os.path.join(out, f"{name}.html"),
                     ],
