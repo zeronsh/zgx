@@ -264,18 +264,19 @@ return ui.column {}"#,
         host
     });
     assert_eq!(h.host.error().get(), None);
-    let declared: Vec<(String, String)> = h
+    let mut declared: Vec<(String, String)> = h
         .host
         .commands()
         .get()
         .into_iter()
         .map(|c| (c.id, c.script))
         .collect();
+    declared.sort();
     assert_eq!(
         declared,
         [
-            ("open".to_string(), String::new()),
-            ("notes.new".to_string(), "notes".to_string())
+            ("notes.new".to_string(), "notes".to_string()),
+            ("open".to_string(), String::new())
         ]
     );
 }
