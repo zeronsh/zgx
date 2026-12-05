@@ -53,7 +53,11 @@ def main():
     profile = tempfile.mkdtemp(prefix="chrome-parity-profile-")
     report = []
     for scale in args.scales.split(","):
-        subprocess.run([args.bin, "render", out, scale], check=True)
+        drawn = subprocess.run(
+            [args.bin, "render", out, scale], check=True, capture_output=True, text=True
+        )
+        if not report:
+            report.append(drawn.stderr.strip() + "\n")
         with open(os.path.join(out, "scenes.tsv")) as f:
             scenes = [line.rstrip("\n").split("\t") for line in f if line.strip()]
         for name, _category, width, height in scenes:
