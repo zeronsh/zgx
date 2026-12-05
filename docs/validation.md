@@ -253,6 +253,14 @@ The script requires Xvfb, Openbox, xdotool, Weston, weston-screenshooter and Pyt
 - >2/255: the share of pixels with any channel more than 2 apart.
 - edges: the mean difference over pixels next to a change in Chrome's picture, where antialiasing, corners and the weight of text show.
 
+A third table compares geometry: where zgx's layout puts things against where Chrome's does, in device pixels. Elements given an id in both are measured, with Chrome's from the page opened at `#geometry` and `--dump-dom`:
+
+- boxes: each edge of an element's box (`Scene::bounds` against `getBoundingClientRect`).
+- lines: each text line's baseline (`Scene::text_baseline` at the line's start against the line's characters' top plus the font's ascent, which an empty inline-block measures).
+- glyphs: each character's left edge (the line's carets against a `Range` over the character).
+
+Each gives the largest offset, the mean offset, and how many are more than half a pixel off out of how many were measured. A line missing on one side counts as off without bound. `report.json` holds all three tables by scene and category for each scale.
+
 ```sh
 cargo build -p zgx-gpu --example chrome_parity
 python3 scripts/parity/run.py --chrome <chrome-headless-shell> [--out DIR]

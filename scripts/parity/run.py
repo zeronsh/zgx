@@ -6,7 +6,11 @@ Renders every scene of `crates/zgx-gpu/examples/chrome_parity.rs` with zgx
 raster (the reference, as Chrome draws on screen) and software raster. Prints
 two tables per scale, by scene and by category: zgx against Chrome, and
 Chrome's software raster against its GPU raster (the noise floor: a
-difference below it is Chrome's own).
+difference below it is Chrome's own). Then a third, of geometry: how far
+zgx's layout puts element boxes (each edge), text baselines and each
+character's left edge from where Chrome's does, in device pixels: the
+largest, the mean and how many are more than half a pixel off. Everything
+goes to report.txt and report.json too.
 
     cargo build -p zgx-gpu --example chrome_parity
     python3 scripts/parity/run.py --chrome <chrome-headless-shell> [--out DIR]
@@ -14,7 +18,10 @@ difference below it is Chrome's own).
 Compare each OS's zgx with Chrome on the same OS. See docs/validation.md.
 """
 import argparse
+import html
+import json
 import os
+import re
 import platform
 import subprocess
 import sys
@@ -31,6 +38,100 @@ GPU_FLAGS = {
 # Ubuntu's AppArmor leaves an unpacked Chrome no sandbox; it loads only the
 # pages this writes.
 COMMON_FLAGS = {"Linux": ["--no-sandbox"]}
+FAR = 0.5
+
+
+def chrome_geometry(chrome, flags, page, width, height, scale):
+    """Where Chrome lays out the page's elements with ids (see GEOMETRY in the example)."""
+    dom = subprocess.run(
+        [
+            chrome,
+            "--dump-dom",
+            f"--window-size={int(float(width))},{int(float(height))}",
+            f"--force-device-scale-factor={scale}",
+            "--hide-scrollbars",
+            "--virtual-time-budget=2000",
+            *flags,
+            "file://" + page + "#geometry",
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout
+    found = re.search(r'<pre id="geometry">(.*?)</pre>', dom, re.S)
+    if not found:
+        raise SystemExit(f"{page}: Chrome wrote no geometry")
+    return json.loads(html.unescape(found.group(1)))
+
+
+def offsets(zgx, chrome):
+    """How far each measure of zgx's is from Chrome's: boxes (four edges),
+    baselines (line by line) and glyphs (by character)."""
+    found = {"boxes": [], "baselines": [], "glyphs": []}
+    for id, a in zgx.items():
+        b = chrome.get(id)
+        if b is None:
+            raise SystemExit(f"Chrome has no element {id}")
+        if "box" in a and "box" in b:
+            (ax, ay, aw, ah), (bx, by, bw, bh) = a["box"], b["box"]
+            found["boxes"] += [ax - bx, ay - by, ax + aw - bx - bw, ay + ah - by - bh]
+        found["baselines"] += [p - q for p, q in zip(a.get("lines", []), b.get("lines", []))]
+        # A line missing on either side counts as off by its height, far.
+        found["baselines"] += [float("inf")] * abs(len(a.get("lines", [])) - len(b.get("lines", [])))
+        glyphs = b.get("glyphs", {})
+        found["glyphs"] += [x - glyphs[i] for i, x in a.get("glyphs", {}).items() if i in glyphs]
+    return found
+
+
+def stats(values):
+    off = [abs(v) for v in values]
+    if not off:
+        return None
+    return {
+        "max": max(off),
+        "mean": sum(off) / len(off),
+        "far": sum(1 for v in off if v > FAR),
+        "count": len(off),
+    }
+
+
+def geometry_table(rows):
+    """rows: (scene, category, offsets); a table by scene, then by category and all."""
+    kinds = ("boxes", "baselines", "glyphs")
+    cell = lambda s: "{:>6} {:>6} {:>7}".format("-", "-", "-") if s is None else "{:6.2f} {:6.2f} {:>7}".format(
+        min(s["max"], 999.99), min(s["mean"], 999.99), f"{s['far']}/{s['count']}"
+    )
+    head = "{:<22} {:<10} ".format("scene", "category") + "  ".join(
+        "{:>6} {:>6} {:>7}".format(label, "mean", f">{FAR}") for label in ("boxes", "lines", "glyphs")
+    )
+    lines = [head]
+    data = {"scenes": {}, "categories": {}}
+    totals = {}
+    for name, category, found in rows:
+        row = {k: stats(found[k]) for k in kinds}
+        data["scenes"][name] = row
+        lines.append("{:<22} {:<10} ".format(name, category) + "  ".join(cell(row[k]) for k in kinds))
+        for group in (category, "all"):
+            for k in kinds:
+                totals.setdefault(group, {k: [] for k in kinds})[k] += found[k]
+    lines.append("")
+    for group in sorted(totals, key=lambda g: (g == "all", g)):
+        row = {k: stats(totals[group][k]) for k in kinds}
+        data["categories"][group] = row
+        lines.append("{:<22} {:<10} ".format("", group) + "  ".join(cell(row[k]) for k in kinds))
+    return "\n".join(lines) + "\n", data
+
+
+def pixel_json(table):
+    """The diff table, as {scenes, categories}: mean, far (%), edges."""
+    data = {"scenes": {}, "categories": {}}
+    for line in table.splitlines()[1:]:
+        f = line.split()
+        if len(f) == 5:
+            data["scenes"][f[0]] = {"category": f[1], "mean": float(f[2]), "far": float(f[3].rstrip("%")), "edges": float(f[4])}
+        elif len(f) == 4:
+            data["categories"][f[0]] = {"mean": float(f[1]), "far": float(f[2].rstrip("%")), "edges": float(f[3])}
+    return data
 
 
 def main():
@@ -52,7 +153,9 @@ def main():
     gpu = GPU_FLAGS.get(platform.system(), [])
     profile = tempfile.mkdtemp(prefix="chrome-parity-profile-")
     report = []
+    results = {}
     for scale in args.scales.split(","):
+        results[scale] = {}
         drawn = subprocess.run(
             [args.bin, "render", out, scale], check=True, capture_output=True, text=True
         )
@@ -80,6 +183,21 @@ def main():
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.DEVNULL,
                 )
+        laid_out = []
+        for name, category, width, height in scenes:
+            with open(os.path.join(out, f"{name}@{scale}x.zgx.json")) as f:
+                zgx = json.load(f)
+            chrome = chrome_geometry(
+                args.chrome,
+                [f"--user-data-dir={profile}", *COMMON_FLAGS.get(platform.system(), []), *gpu],
+                os.path.join(out, f"{name}.html"),
+                width,
+                height,
+                scale,
+            )
+            with open(os.path.join(out, f"{name}@{scale}x.chrome.json"), "w") as f:
+                json.dump(chrome, f)
+            laid_out.append((name, category, offsets(zgx, chrome)))
         for title, a in (("zgx against Chrome", "zgx"), ("noise floor: Chrome software against GPU raster", "chrome-sw")):
             table = subprocess.run(
                 [args.bin, "diff", out, scale, a, "chrome"],
@@ -88,9 +206,15 @@ def main():
                 text=True,
             ).stdout
             report.append(f"## {title}, {scale}x\n\n{table}")
+            results[scale]["pixels" if a == "zgx" else "noise floor"] = pixel_json(table)
+        table, data = geometry_table(laid_out)
+        report.append(f"## geometry: zgx against Chrome, device pixels, {scale}x\n\n{table}")
+        results[scale]["geometry"] = data
     text = "\n".join(report)
     with open(os.path.join(out, "report.txt"), "w") as f:
         f.write(text)
+    with open(os.path.join(out, "report.json"), "w") as f:
+        json.dump(results, f, indent=1)
     print(text)
     print(f"pictures and report in {out}", file=sys.stderr)
 
