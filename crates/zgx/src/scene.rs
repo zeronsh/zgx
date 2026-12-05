@@ -5650,21 +5650,7 @@ impl Scene {
                 0 => self.world(*id).0,
                 _ => self.transformed_world_bounds(*id),
             };
-            let radii = match &self.node(*id).kind {
-                NodeKind::Panel { quad, .. } | NodeKind::Quad(quad) => {
-                    let corners = (quad.decoration.as_ref())
-                        .and_then(|decoration| decoration.corners)
-                        .unwrap_or(crate::decoration::Corners::all(quad.radius));
-                    [
-                        corners.top_left,
-                        corners.top_right,
-                        corners.bottom_right,
-                        corners.bottom_left,
-                    ]
-                    .map(|radius| radius.min(bounds.width.min(bounds.height) / 2.))
-                }
-                _ => [0.; 4],
-            };
+            let radii = crate::native_view::corner_radii(&self.node(*id).kind, bounds);
             out.push((bounds, radii));
         }
     }
@@ -18760,25 +18746,13 @@ fn rounded_clip(inherited: RoundedClip, node: &Node, bounds: Rect) -> RoundedCli
     if clip_axes(&node.style) != (true, true) && !node.corners_clip() {
         return inherited;
     }
-    let (corners, feather) = match quad.decoration.as_deref() {
-        Some(detail) => (detail.corners, detail.clip_feather),
-        None => (None, 0.),
-    };
-    let corners = corners.unwrap_or(crate::decoration::Corners::all(quad.radius));
-    let most = bounds.width.min(bounds.height).max(0.) / 2.;
-    let radius = |value: f32| {
-        if value.is_finite() {
-            value.clamp(0., most)
-        } else {
-            0.
-        }
-    };
-    let radii = [
-        radius(corners.top_left),
-        radius(corners.top_right),
-        radius(corners.bottom_right),
-        radius(corners.bottom_left),
-    ];
+    let feather = quad
+        .decoration
+        .as_deref()
+        .map_or(0., |detail| detail.clip_feather);
+    // Fitted as CSS fits them (`native_view::corner_radii`), each held to
+    // half the box.
+    let radii = crate::native_view::corner_radii(&node.kind, bounds);
     if radii.iter().all(|radius| *radius <= 0.) && feather <= 0. {
         return inherited;
     }

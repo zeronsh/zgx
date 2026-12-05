@@ -48,11 +48,12 @@ fn rounded_overflow_clips_reach_descendants_innermost_first() {
     };
     // The caption is inside the card alone.
     assert_eq!(items_rounded(&ui, "caption", &view), [Some(card), None]);
-    // The photo inside the thumbnail too, its 50 px corner held to half the
-    // thumbnail's 40 px height.
+    // The photo inside the thumbnail too, its corners fitted as CSS fits
+    // them (the left side's 50 on 40: all scaled by 0.8), the 40 px corner
+    // then held to half the thumbnail's height.
     let thumb = RoundRect {
         rect: zgx::scene::Rect::new(0., 0., 60., 40.),
-        radii: [20., 0., 6., 0.],
+        radii: [20., 0., 6. * (40. / 50.), 0.],
         feather: zgx::scene::Feather::NONE,
     };
     assert_eq!(

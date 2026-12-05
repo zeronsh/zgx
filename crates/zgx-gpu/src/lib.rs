@@ -8860,6 +8860,7 @@ impl GpuRenderer {
         quads: &mut [Quad],
         start: u32,
         fill_shading: Option<Shading>,
+        continuous: bool,
     ) -> Option<Shading> {
         if fill_shading.is_some() {
             return fill_shading;
@@ -8870,7 +8871,15 @@ impl GpuRenderer {
             self.images_awaited = true;
             return fill_shading;
         }
-        for quad in &mut quads[start as usize..] {
+        // (A box whose corners reach past the middle, `corners_reach`, takes
+        // the pipeline as it is: it draws them where `shape.w` doesn't ask
+        // for continuous ones.)
+        let shaped = if continuous {
+            &mut quads[start as usize..]
+        } else {
+            &mut [][..]
+        };
+        for quad in shaped {
             // (Not a transformed quad, whose `shape` is its matrix, nor a stroke.)
             if quad.options[2] < 0.5
                 && quad.mask[2] <= 0.
@@ -10942,7 +10951,11 @@ impl GpuRenderer {
                                 }
                             }
                             if CURVES && scene.corner_curve(item.id) == CornerCurve::Continuous {
-                                fill_shading = self.continuous_box(&mut quads, start, fill_shading);
+                                fill_shading =
+                                    self.continuous_box(&mut quads, start, fill_shading, true);
+                            } else if corners_reach(style, bounds) {
+                                fill_shading =
+                                    self.continuous_box(&mut quads, start, fill_shading, false);
                             }
                         } else {
                             // (None for a popup's panel its system shadows,
@@ -11100,7 +11113,10 @@ impl GpuRenderer {
                                 if CURVES && scene.corner_curve(item.id) == CornerCurve::Continuous
                                 {
                                     fill_shading =
-                                        self.continuous_box(&mut quads, start, fill_shading);
+                                        self.continuous_box(&mut quads, start, fill_shading, true);
+                                } else if corners_reach(style, bounds) {
+                                    fill_shading =
+                                        self.continuous_box(&mut quads, start, fill_shading, false);
                                 }
                             } else if let Some((key, uv)) = (!style.has_border() || ring)
                                 .then(|| axis_gradient(style, bounds))
@@ -11155,7 +11171,10 @@ impl GpuRenderer {
                                 if CURVES && scene.corner_curve(item.id) == CornerCurve::Continuous
                                 {
                                     fill_shading =
-                                        self.continuous_box(&mut quads, start, fill_shading);
+                                        self.continuous_box(&mut quads, start, fill_shading, true);
+                                } else if corners_reach(style, bounds) {
+                                    fill_shading =
+                                        self.continuous_box(&mut quads, start, fill_shading, false);
                                 }
                             } else if style.decoration.is_some()
                                 && bounds.width > 0.
@@ -11165,7 +11184,10 @@ impl GpuRenderer {
                                 if CURVES && scene.corner_curve(item.id) == CornerCurve::Continuous
                                 {
                                     fill_shading =
-                                        self.continuous_box(&mut quads, start, fill_shading);
+                                        self.continuous_box(&mut quads, start, fill_shading, true);
+                                } else if corners_reach(style, bounds) {
+                                    fill_shading =
+                                        self.continuous_box(&mut quads, start, fill_shading, false);
                                 }
                                 // Its border left to the border pass, when it has one.
                                 let drawn = match later {
@@ -11220,7 +11242,10 @@ impl GpuRenderer {
                                 if CURVES && scene.corner_curve(item.id) == CornerCurve::Continuous
                                 {
                                     fill_shading =
-                                        self.continuous_box(&mut quads, start, fill_shading);
+                                        self.continuous_box(&mut quads, start, fill_shading, true);
+                                } else if corners_reach(style, bounds) {
+                                    fill_shading =
+                                        self.continuous_box(&mut quads, start, fill_shading, false);
                                 }
                             }
                         }
@@ -13308,7 +13333,8 @@ impl GpuRenderer {
             }
         }
         for draw in draws.iter_mut() {
-            // draw.hlsl's corners are circular: the rest of the box is drawn.
+            // draw.hlsl's corners are circular, each held to half the box:
+            // the rest of the box is drawn.
             if draw.shading == Shading::Continuous && draw.end > draw.start {
                 d3d11_frame::left_out("continuous corners (drawn circular)");
                 draw.shading = Shading::Full;
@@ -21352,18 +21378,48 @@ const CONTINUOUS_LINES: [(&str, &str); 6] = [
         "let aa=select(max(select(dx+dy,max(dx,dy),radius<=0.),0.5),dx+dy,continuous);",
     ),
 ];
+/// draw.wgsl's lines working out a box's corners, and what they become for
+/// boxes whose corners reach past the middle (reach.wgsl), CSS fitting
+/// radii to each side rather than to half the box.
+const REACH_LINES: [(&str, &str); 4] = [
+    // Fitted as CSS fits them, once a vertex: all scaled by one factor,
+    // the least of a side's length over its two radii, where a side's
+    // overflow it.
+    (
+        "o.mask=v.mask;return o;\n}\n",
+        "o.mask=v.mask;\n if v.options.w>0.5 && v.options.z<0.5 {\n   let r=max(v.border,vec4(0.)); let s=v.fade.zw;\n   let fit=min(min(s.x/max(r.x+r.y,1e-6),s.x/max(r.w+r.z,1e-6)),min(s.y/max(r.x+r.w,1e-6),s.y/max(r.y+r.z,1e-6)));\n   o.border=r*min(fit,1.);\n }\n return o;\n}\n",
+    ),
+    (
+        "   var corner=v.shape.x;\n   if v.options.w>0.5 {\n     let right=v.point.x>v.fade.x+v.fade.z*0.5; let bottom=v.point.y>v.fade.y+v.fade.w*0.5;\n     corner=select(select(v.border.x,v.border.y,right),select(v.border.w,v.border.z,right),bottom);\n   }\n   let radius=clamp(corner,0.,min(v.fade.z,v.fade.w)*0.5);\n   // From the pixel's own centre in device pixels (exact) to the box's,\n   // on a 64th of a pixel: moved by whole pixels, the same numbers.\n   let q=centred(v.position.xy,v.fade)-(v.fade.zw*0.5-vec2(radius));\n",
+        "   var corner=v.shape.x;\n   var right=v.point.x>v.fade.x+v.fade.z*0.5; var bottom=v.point.y>v.fade.y+v.fade.w*0.5;\n   var toward=centred(v.position.xy,v.fade); var side=vec2(0.); var limit=0.5;\n   if v.options.w>0.5 {\n     corner=select(select(v.border.x,v.border.y,right),select(v.border.w,v.border.z,right),bottom);\n     if v.shape.w<1.5 && zgx_reaches(v.border,v.fade.zw*0.5) {\n       let k=zgx_past_middle(v.border,v.fade.zw,v.point-v.fade.xy,zgx_from_middle(v.position.xy,v.fade));\n       toward=k.xy; corner=k.z; right=k.w>0.; bottom=abs(k.w)>1.5;\n       side=select(vec2(-1.),vec2(1.),vec2(right,bottom)); limit=1.;\n     }\n   }\n   let radius=clamp(corner,0.,min(v.fade.z,v.fade.w)*limit);\n   let q=toward-(v.fade.zw*0.5-vec2(radius));\n",
+    ),
+    (
+        "     let right=v.point.x>v.fade.x+v.fade.z*0.5; let bottom=v.point.y>v.fade.y+v.fade.w*0.5;\n     let across=",
+        "     let across=",
+    ),
+    // A ring's inside, toward the outer edge's corner past the middle.
+    (
+        "     let inner_radius=clamp(radius-(across+down)*0.5,0.,min(box.z,box.w)*0.5);\n     let iq=centred(v.position.xy,box)-(box.zw*0.5-vec2(inner_radius));\n",
+        "     let inner_radius=clamp(radius-(across+down)*0.5,0.,min(box.z,box.w)*limit);\n     let iq=select(zgx_from_middle(v.position.xy,box)*side,centred(v.position.xy,box),side==vec2(0.))-(box.zw*0.5-vec2(inner_radius));\n",
+    ),
+];
 /// The module of `Shading::Continuous`: draw.wgsl, its corners those of
-/// continuous.wgsl where `shape.w` asks.
+/// continuous.wgsl where `shape.w` asks, and reaching past the middle where
+/// they do (reach.wgsl).
 pub(crate) fn continuous_source() -> String {
     let mut source = include_str!("draw.wgsl").to_owned();
-    for (line, continuous) in CONTINUOUS_LINES {
+    for (line, continuous) in REACH_LINES.into_iter().chain(CONTINUOUS_LINES) {
         assert!(
             source.matches(line).count() == 1,
             "draw.wgsl's corner line: {line}"
         );
         source = source.replace(line, continuous);
     }
-    format!("{source}\n{}", include_str!("continuous.wgsl"))
+    format!(
+        "{source}\n{}\n{}",
+        include_str!("continuous.wgsl"),
+        include_str!("reach.wgsl")
+    )
 }
 /// The blends quads draw with besides premultiplied alpha, by name: gradient
 /// text's (`Shading::SourceIn`, `Shading::Behind`), for `tests/every_shader.rs`
@@ -21642,6 +21698,25 @@ fn rect_outside(rect: Rect, clip: Rect) -> bool {
 }
 /// A backdrop filter's corner radii (top-left, top-right, bottom-right,
 /// bottom-left): a rounded panel blurs only inside its own curve.
+/// Whether a box's corners, fitted as CSS fits them (one factor for all
+/// where a side's two overflow it), reach past its middle: then its quads
+/// draw with the corners module (`continuous_source`, reach.wgsl), the
+/// quad shader's corners holding each to half the box. Only a box with
+/// corners of its own can: one radius for all fits within half the box.
+#[inline(always)]
+fn corners_reach(style: &zgx::scene::QuadStyle, bounds: Rect) -> bool {
+    style
+        .decoration
+        .as_ref()
+        .is_some_and(|d| d.corners.is_some())
+        && corners_past_middle(style, bounds)
+}
+#[cold]
+#[inline(never)]
+fn corners_past_middle(style: &zgx::scene::QuadStyle, bounds: Rect) -> bool {
+    let radii = decoration::shadow_corners(style, bounds.width, bounds.height, 0.);
+    radii.into_iter().fold(0f32, f32::max) > bounds.width.min(bounds.height) * 0.5
+}
 fn blur_corners(kind: &NodeKind, bounds: Rect) -> [f32; 4] {
     match kind {
         NodeKind::Panel { quad, .. } | NodeKind::Quad(quad) => {
