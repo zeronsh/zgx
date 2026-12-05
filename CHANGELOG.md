@@ -2,7 +2,7 @@
 
 zgx is on crates.io from 0.1.0 (`zgx = "0.2"`); this lists what changed for apps, newest first.
 
-## 0.2.1 (DATE)
+## 0.2.1 (2026-12-05)
 
 A patch: one fix, with nothing for an app to change. Every published crate is at 0.2.1, as they share one version; zgx-mlua is 0.12.11, and zgx-mlua-sys 0.13.1 is new.
 
