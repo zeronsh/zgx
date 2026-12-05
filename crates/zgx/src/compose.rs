@@ -8531,16 +8531,19 @@ struct ScrollReveal {
 impl ScrollReveal {
     /// Moves the view the least that shows focused `target`.
     ///
-    /// Focused while effects run, with layout to do (a modal's first control,
-    /// as the effect that opens it mounts it), after the next layout: the
-    /// effects still to run hold styles of what just mounted, this view's own
-    /// among them, so laid out now it showed its content the size a scroll
-    /// view has by default (320 wide, whatever its `w`), which observers
-    /// heard and animated from.
+    /// Focused while effects run, with layout to do or effects still to run
+    /// (a modal's first control, as the effect that opens it mounts it),
+    /// after the next layout: the effects still to run hold styles of what
+    /// just mounted, this view's own among them, so laid out now it showed
+    /// its content the size a scroll view has by default (320 wide, whatever
+    /// its `w`), which observers heard and animated from. Those effects say so
+    /// even where the layout doesn't: a text field losing the focus redraws,
+    /// laying the scene out (stale no longer) before they have run.
     #[cold]
     #[inline(never)]
     fn reveal(self, ui: &Ui, target: NodeId) {
-        if ui.runtime.flushing() && ui.scene.borrow().layout_stale() {
+        if ui.runtime.flushing() && (ui.scene.borrow().layout_stale() || !ui.runtime.nothing_due())
+        {
             self.when_settled(ui, target, None);
             return;
         }

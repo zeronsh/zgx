@@ -319,3 +319,60 @@ return ui.column { w_full = true, h_full = true,
     assert_eq!(h.ui.input.focused(), first, "focus stayed");
     assert_eq!(h.text("y"), "210");
 }
+
+/// What a ref in a modal's 250-wide `ui.scroll` reads as its width as the
+/// modal opens, its first focusable control in the scroll with the ref, and
+/// a text field outside it focused before it opens (`field`) or not.
+fn widths_past_a_field(field: bool) -> String {
+    let mut h = Harness::inline(
+        r##"
+local widths = ui.state("widths", "")
+local open = ui.state("open", false)
+local function content(): any
+    local r = ui.ref()
+    ui.effect(function() widths:set(`{widths:peek()} {r.width}`) end)
+    return ui.column { ref = r, w_full = true, ui.div { id = "first", focusable = true, w = 10, h = 10 } }
+end
+return ui.column { w_full = true, h_full = true,
+    ui.input { id = "field", value = "" },
+    ui.text { id = "widths", function() return widths:get() end },
+    ui.modal { open = open, label = "m", w = 300, p = 0, build = function()
+        return ui.column { w_full = true, ui.scroll { w = 250, h = 100, content() } }
+    end },
+}
+"##,
+    );
+    h.frames(3);
+    if field {
+        h.click("field");
+        h.frames(3);
+        assert_eq!(h.ui.input.focused(), h.find("field"));
+    }
+    h.host
+        .set_state("open", zgx_script::Value::Bool(true))
+        .expect("the state");
+    h.frames(3);
+    assert_eq!(h.error(), None);
+    assert_eq!(
+        h.ui.input.focused(),
+        h.find("first"),
+        "the modal took focus"
+    );
+    h.text("widths")
+}
+
+/// Zeron's segmented control in a dialog, whose thumb, a spring after an
+/// option's measured width, started narrower than the option as the dialog
+/// opened (and again as a reload built it open). Focus leaving a text field
+/// draws the field, laying the scene out while the effects holding the
+/// modal's styles were still to run: the layout wasn't stale, so the scroll
+/// view revealing the first control laid out and told observers at once.
+#[test]
+fn a_scroll_in_a_modal_opened_from_a_field_is_never_its_default_width() {
+    let widths = widths_past_a_field(true);
+    assert!(
+        !widths.contains("320") && widths.ends_with(" 250"),
+        "{widths}"
+    );
+    assert_eq!(widths, widths_past_a_field(false));
+}
