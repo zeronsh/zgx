@@ -1241,6 +1241,54 @@ pub fn debug_key_before_menu_bar(menus: &[AppMenu], key: &str) -> Result<bool, A
     .ok_or_else(|| AppMenuError("no key event".into()))?;
     Ok(offer_key(&event))
 }
+/// Test hook: show each of `bars` in turn as the menu bar, `rounds` times,
+/// as the app's menus changing does (`show_menus`), pressing ⌘`key` after
+/// each: through the application (`NSApplication::sendEvent`, as a key the
+/// window server hands it) when `through_app`, else offered to the menu bar.
+/// How many presses an item took. Main thread only.
+#[cfg(target_os = "macos")]
+#[doc(hidden)]
+pub fn debug_menu_swaps(
+    bars: &[Vec<AppMenu>],
+    rounds: usize,
+    key: &str,
+    through_app: bool,
+) -> Result<usize, AppMenuError> {
+    use objc2_app_kit::{NSApplication, NSEvent, NSEventModifierFlags, NSEventType};
+    use objc2_foundation::{NSPoint, NSString};
+    let mtm = objc2::MainThreadMarker::new().ok_or_else(|| AppMenuError("not the main thread".into()))?;
+    let app = NSApplication::sharedApplication(mtm);
+    let mut current = None;
+    let mut taken = 0;
+    for round in 0..rounds {
+        objc2::rc::autoreleasepool(|_| -> Result<(), AppMenuError> {
+            show_menus(&mut current, &bars[round % bars.len()])?;
+            let characters = NSString::from_str(key);
+            let event = NSEvent::keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(
+                NSEventType::KeyDown,
+                NSPoint::new(0., 0.),
+                NSEventModifierFlags::Command,
+                0.,
+                0,
+                None,
+                &characters,
+                &characters,
+                false,
+                0,
+            )
+            .ok_or_else(|| AppMenuError("no key event".into()))?;
+            if through_app {
+                app.sendEvent(&event);
+                taken += 1;
+            } else if offer_key(&event) {
+                taken += 1;
+            }
+            Ok(())
+        })?;
+    }
+    drop(current);
+    Ok(taken)
+}
 /// Show `menus` as the menu bar in `current`'s place: in place where only
 /// its items' titles and states differ (`NativeMenu::update_states`), else
 /// a new bar; whether in place. A bar AppKit can't make leaves `current` as
