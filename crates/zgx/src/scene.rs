@@ -1984,6 +1984,81 @@ const OFF_GRID: u8 = 4;
 /// lane's `OFF_GRID` (#2354). Each bit is set and cleared on its own (`|=`,
 /// `& !`), never the whole byte written.
 const DRAWING: u8 = 8;
+/// The box on each line that bytes `range` of `text` run across, as `lines`
+/// lay it out (`Scene::text_range_rects`); for an empty range, its caret's
+/// place.
+pub(crate) fn range_pieces(
+    text: &str,
+    lines: &[TextLine],
+    range: std::ops::Range<usize>,
+) -> Vec<Rect> {
+    pieces(text, lines, range, false)
+}
+/// Where bytes `range` of `text` are drawn on each line, as `lines` lay it
+/// out: `range_pieces`, but a line whose carets run both ways (left to
+/// right and right to left text on it) whole. There the two carets at the
+/// range's ends needn't enclose its glyphs: in `ABC אבג|דהו DEF`, the
+/// Hebrew of `ABC אבג` lies right of the caret at its end.
+pub(crate) fn range_ink(
+    text: &str,
+    lines: &[TextLine],
+    range: std::ops::Range<usize>,
+) -> Vec<Rect> {
+    pieces(text, lines, range, true)
+}
+fn pieces(text: &str, lines: &[TextLine], range: std::ops::Range<usize>, ink: bool) -> Vec<Rect> {
+    use unicode_segmentation::UnicodeSegmentation;
+    let floor = |at: usize| {
+        let mut at = at.min(text.len());
+        while !text.is_char_boundary(at) {
+            at -= 1;
+        }
+        at
+    };
+    let (start, end) = (floor(range.start), floor(range.end.max(range.start)));
+    // A caret's place across its line: past the graphemes before it.
+    let x = |line: &TextLine, at: usize| {
+        let at = at.clamp(line.range.start, line.range.end);
+        let index = text[line.range.start..at].graphemes(true).count();
+        line.carets
+            .get(index)
+            .or(line.carets.last())
+            .copied()
+            .unwrap_or(line.rect.x)
+    };
+    let mut pieces = Vec::new();
+    for line in lines {
+        let on = if start == end {
+            line.range.start <= start && start <= line.range.end
+        } else {
+            // A line it overlaps; an empty line within it.
+            (line.range.start < end && start < line.range.end)
+                || (line.range.is_empty() && (start..end).contains(&line.range.start))
+        };
+        if !on {
+            continue;
+        }
+        let (a, b) = if ink && start != end && !one_way(&line.carets) {
+            let carets = line.carets.iter().copied();
+            let left = carets.clone().fold(line.rect.x, f32::min);
+            (left, carets.fold(line.rect.x + line.rect.width, f32::max))
+        } else {
+            (x(line, start), x(line, end))
+        };
+        let piece = Rect::new(a.min(b), line.rect.y, (a - b).abs(), line.rect.height);
+        pieces.push(piece);
+        if start == end {
+            break;
+        }
+    }
+    pieces
+}
+/// Whether a line's carets only ever go one way: its text all left to
+/// right, or all right to left.
+fn one_way(carets: &[f32]) -> bool {
+    carets.windows(2).all(|w| w[0] <= w[1]) || carets.windows(2).all(|w| w[0] >= w[1])
+}
+
 /// Whether `new` differs from `old` in colour alone (`PAINT_ONLY`): a rect's
 /// colour, a text's colour, a box's fill or border colour (with no
 /// decoration, whose rasters are kept apart).
@@ -8137,11 +8212,34 @@ impl Scene {
             .into_iter()
             .reduce(|area, piece| area.union(piece))
     }
+    /// Paragraph `id`'s text and its lines in its own space (from its
+    /// bounds' corner), where nothing is transformed (`None` where something
+    /// is, or for a node that isn't a paragraph): from them, the boxes a
+    /// recolouring of its runs damages (`range_pieces`,
+    /// `recolour_rich_text`). Shapes the text: kept for runs recoloured many
+    /// times, not worked out each time.
+    pub(crate) fn own_text_lines(&self, id: NodeId) -> Option<(Arc<str>, Vec<TextLine>)> {
+        if self.transformed > 0 || !self.contains(id) {
+            return None;
+        }
+        let NodeKind::RichText { text } = self.kind(id) else {
+            return None;
+        };
+        let (text, mut lines) = (text.text_arc(), self.text_lines(id)?);
+        let corner = self.bounds(id);
+        for line in &mut lines {
+            line.rect.x -= corner.x;
+            line.rect.y -= corner.y;
+            for caret in &mut line.carets {
+                *caret -= corner.x;
+            }
+        }
+        Some((text, lines))
+    }
     /// [`text_range_area`](Self::text_range_area) a line at a time: a box
     /// for each line the range runs on, in order (an atom wrapped across
     /// two lines, the one under the pointer). Empty where it has none.
     pub fn text_range_rects(&self, id: NodeId, range: std::ops::Range<usize>) -> Vec<Rect> {
-        use unicode_segmentation::UnicodeSegmentation;
         if !self.contains(id) {
             return Vec::new();
         }
@@ -8150,47 +8248,10 @@ impl Scene {
             NodeKind::RichText { text } => text.text_arc(),
             _ => return Vec::new(),
         };
-        let floor = |at: usize| {
-            let mut at = at.min(text.len());
-            while !text.is_char_boundary(at) {
-                at -= 1;
-            }
-            at
-        };
-        let (start, end) = (floor(range.start), floor(range.end.max(range.start)));
         let Some(lines) = self.text_lines(id) else {
             return Vec::new();
         };
-        // A caret's place across its line: past the graphemes before it.
-        let x = |line: &TextLine, at: usize| {
-            let at = at.clamp(line.range.start, line.range.end);
-            let index = text[line.range.start..at].graphemes(true).count();
-            line.carets
-                .get(index)
-                .or(line.carets.last())
-                .copied()
-                .unwrap_or(line.rect.x)
-        };
-        let mut pieces = Vec::new();
-        for line in &lines {
-            let on = if start == end {
-                line.range.start <= start && start <= line.range.end
-            } else {
-                // A line it overlaps; an empty line within it.
-                (line.range.start < end && start < line.range.end)
-                    || (line.range.is_empty() && (start..end).contains(&line.range.start))
-            };
-            if !on {
-                continue;
-            }
-            let (a, b) = (x(line, start), x(line, end));
-            let piece = Rect::new(a.min(b), line.rect.y, (a - b).abs(), line.rect.height);
-            pieces.push(piece);
-            if start == end {
-                break;
-            }
-        }
-        pieces
+        range_pieces(&text, &lines, range)
     }
     /// Shape `text` at `size` in `font`, wrapped at `width` if given.
     pub fn shape_text_with_font(
@@ -11060,6 +11121,51 @@ impl Scene {
         node.boxed &= !HIT_INSIDE;
         self.invalidate(id, PAINT);
         self.invalidate_content_layout(id);
+    }
+    /// `set_kind` for a paragraph recoloured in place (`RichText::recoloured`:
+    /// its text and shape as they were), told the boxes of the runs whose
+    /// colours changed, in its own space (from its bounds' corner): only
+    /// those are damaged, not its box. Where they can't be placed so (a
+    /// transform, a filter, a blur, paint past its clip) or weren't given, it
+    /// is `set_kind`'s, its box damaged.
+    pub(crate) fn recolour_rich_text(
+        &mut self,
+        id: NodeId,
+        text: Arc<crate::rich_text::RichText>,
+        changed: Option<&[Rect]>,
+    ) {
+        let node = self.node(id);
+        let same = matches!(&node.kind, NodeKind::RichText { text: old }
+            if old.same_shape(&text));
+        let plain = self.transformed + self.filtered.get() == 0
+            && node.effects.blur_radius == 0.
+            && node.measurement.is_some()
+            && !self.paints_past_clip(id);
+        let (true, true, Some(changed)) = (same, plain, changed) else {
+            return self.set_kind(id, NodeKind::RichText { text });
+        };
+        if !self.damage_is_full() && self.shown(id) {
+            let (bounds, _, clip) = self.world(id);
+            let painted = self.painted(id, bounds, 0.);
+            for rect in changed {
+                // A run's glyphs reach a little past its line's box (an
+                // italic's overhang, a descender's): the box widened by a
+                // point each way, within what the paragraph paints.
+                let rect = Rect::new(
+                    bounds.x + rect.x - 1.,
+                    bounds.y + rect.y - 1.,
+                    rect.width + 2.,
+                    rect.height + 2.,
+                );
+                self.damage_within(painted.and_then(|p| p.intersection(rect)), clip);
+            }
+        }
+        // Repainted where its damage is recorded (`PAINTED`, as layout marks
+        // a node it moved), and changed itself (`CHANGED`): a renderer makes
+        // its items again rather than move them, and a flush damages no box.
+        self.node_mut(id).kind = NodeKind::RichText { text };
+        self.invalidate(id, PAINTED);
+        self.node_mut(id).dirty |= CHANGED;
     }
     /// Where a walk up from `id`'s content change stops to lay out alone:
     /// its parent or its grandparent (a text in a row, in a button in a
@@ -18997,6 +19103,41 @@ impl<'a> Iterator for PaintIter<'a> {
 
 #[cfg(test)]
 mod tests {
+    /// A range's ink on a line both ways: in `ABC אבגדהו DEF` (10 points a
+    /// grapheme), `ABC אבג`'s Hebrew is drawn right of the caret at its end
+    /// (ד's right edge, 70), out to 100: the carets' box misses it, the
+    /// ink's is the line's. On a line one way, the two are alike.
+    #[test]
+    fn a_ranges_ink_on_a_line_both_ways_is_the_lines() {
+        let text = "ABC אבגדהו DEF";
+        let carets = vec![
+            0., 10., 20., 30., 100., 90., 80., 70., 60., 50., 100., 110., 120., 130., 140.,
+        ];
+        let line = TextLine {
+            range: 0..text.len(),
+            rect: Rect::new(0., 0., 140., 20.),
+            carets,
+            rtl: false,
+        };
+        let live = 0.."ABC אבג".len();
+        let carets = range_pieces(text, std::slice::from_ref(&line), live.clone());
+        assert_eq!(carets, [Rect::new(0., 0., 70., 20.)]);
+        let ink = range_ink(text, std::slice::from_ref(&line), live);
+        assert_eq!(ink, [Rect::new(0., 0., 140., 20.)]);
+        let text = "ABC DEF";
+        let line = TextLine {
+            range: 0..text.len(),
+            rect: Rect::new(0., 0., 70., 20.),
+            carets: (0..=7).map(|i| i as f32 * 10.).collect(),
+            rtl: false,
+        };
+        let lines = std::slice::from_ref(&line);
+        assert_eq!(
+            range_ink(text, lines, 4..7),
+            range_pieces(text, lines, 4..7)
+        );
+        assert_eq!(range_ink(text, lines, 4..7), [Rect::new(40., 0., 30., 20.)]);
+    }
     /// `snap_box` rounds each edge as `ceil(v * scale - 0.5)` would, without
     /// the call: below zero, at halves, on whole pixels, at 1x and 2x.
     #[test]

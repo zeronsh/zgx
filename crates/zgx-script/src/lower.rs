@@ -9078,7 +9078,13 @@ fn lower_rich(spans: &[Span], vm: &Rc<Vm>, low: &Rc<Lowering>) -> View {
     // none of whose spans does builds them as before, and only one that has
     // one fades them after (`fade_spans`, out of line).
     let mut fades = false;
-    let owned: Vec<OwnedSpan> = spans
+    // A colour function read on its own (`TextSpan::text_color_live`) only
+    // where nothing else in the paragraph follows state: where something
+    // does, the paragraph is made again as that changes, and reading the
+    // colour as it's made (as another followed option) costs less than an
+    // effect besides.
+    let mut live = true;
+    let mut owned: Vec<OwnedSpan> = spans
         .iter()
         .map(|s| {
             if let Some(rare) = &s.rare
@@ -9086,6 +9092,7 @@ fn lower_rich(spans: &[Span], vm: &Rc<Vm>, low: &Rc<Lowering>) -> View {
             {
                 fades = true;
             }
+            live &= s.followed.is_empty();
             OwnedSpan {
                 text: match &s.text {
                     Text::Literal(l) => Text::Literal(l.clone()),
@@ -9127,6 +9134,26 @@ fn lower_rich(spans: &[Span], vm: &Rc<Vm>, low: &Rc<Lowering>) -> View {
             }
         })
         .collect();
+    /// Each colour function in `owned` followed with the rest of its span's
+    /// options; a span with no other rare option keeps none.
+    #[cold]
+    #[inline(never)]
+    fn follow_colours(owned: &mut [OwnedSpan]) {
+        for span in owned {
+            let Some(rare) = &span.rare else { continue };
+            let Some(source) = &rare.live_color else {
+                continue;
+            };
+            span.followed
+                .push(("color", Ty::Color, resolve_owned(source)));
+            if rare.live_color_alone() {
+                span.rare = None;
+            }
+        }
+    }
+    if !live {
+        follow_colours(&mut owned);
+    }
     let (vm, actions, low) = (vm.clone(), low.actions.clone(), low.clone());
     /// `spans`, made from `owned` one for one, with those whose spans fade in
     /// fading.
@@ -9269,6 +9296,17 @@ fn lower_rich(spans: &[Span], vm: &Rc<Vm>, low: &Rc<Lowering>) -> View {
                 }
                 let rare = span.rare.as_deref();
                 if let Some(rare) = rare {
+                    if live && let Some(colour) = rare.live_color.as_ref() {
+                        let read = rare.live_color_fn.get_or_init(|| {
+                            let (source, vm) = (resolve_owned(colour), vm.clone());
+                            Rc::new(move || match resolve(&source, Ty::Color, None, &vm) {
+                                Some(Lit::Color(color)) => Some(zgx::theme::Themed::Value(color)),
+                                Some(Lit::Token(token)) => Some(zgx::theme::Themed::Token(token)),
+                                _ => None,
+                            })
+                        });
+                        out = out.text_color_live_shared(read.clone());
+                    }
                     if let Some(end) = rare.padding_end.filter(|end| *end != padding[0]) {
                         out = out.padding_end(end);
                     }
