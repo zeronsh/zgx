@@ -2565,6 +2565,11 @@ impl EditorHandle {
         self.refresh();
         changed
     }
+    /// Whether leaving this caret should keep the current preedit.
+    #[doc(hidden)]
+    pub fn preedit_commits_on_move(&self) -> bool {
+        self.editor.borrow().preedit_commits_on_move()
+    }
     /// Drop the composition, inserting nothing.
     pub fn cancel_composition(&self) {
         self.editor.borrow_mut().cancel_preedit();
@@ -3853,6 +3858,19 @@ impl Ui {
                 weak.upgrade()
                     .is_some_and(|ui| ui.tab_into_next_row(focused, backward, next))
             }));
+        let weak = Rc::downgrade(&ui.storage);
+        ui.input.set_before_blur(Rc::new(move |node| {
+            let Some(storage) = weak.upgrade() else {
+                return;
+            };
+            let editor = storage.editors.borrow().get(&node).cloned();
+            if let Some(editor) = editor {
+                let preedit = editor.editor.borrow_mut().take_preedit_for_move();
+                if let Some(preedit) = preedit {
+                    editor.commit_composition(&preedit.text);
+                }
+            }
+        }));
         ui
     }
     pub(crate) fn from_storage(storage: Rc<UiStorage>) -> Self {
@@ -6855,6 +6873,23 @@ impl Ui {
         &mut self,
         event: InputEvent,
     ) -> Result<crate::input::DispatchResult, LayoutFeedbackError> {
+        self.try_dispatch_event(event, false)
+    }
+    /// Deliver marked text whose input source expects the editor to commit
+    /// it when focus moves or a click places the caret.
+    #[doc(hidden)]
+    pub fn try_dispatch_committing_preedit_on_move(
+        &mut self,
+        text: String,
+        cursor: Option<(usize, usize)>,
+    ) -> Result<crate::input::DispatchResult, LayoutFeedbackError> {
+        self.try_dispatch_event(InputEvent::ImePreedit { text, cursor }, true)
+    }
+    fn try_dispatch_event(
+        &mut self,
+        event: InputEvent,
+        commit_preedit_on_move: bool,
+    ) -> Result<crate::input::DispatchResult, LayoutFeedbackError> {
         self.prepare_for::<true>()?;
         let _span = crate::profile::span(crate::profile::Phase::Input);
         crate::profile::input_event();
@@ -6872,7 +6907,12 @@ impl Ui {
         self.storage.dispatching.set(true);
         self.tell_document(&event);
         let result = self.route(event, after, |ui, event| {
-            ui.input.dispatch(&ui.scene, event)
+            if commit_preedit_on_move {
+                ui.input
+                    .dispatch_committing_preedit_on_move(&ui.scene, event)
+            } else {
+                ui.input.dispatch(&ui.scene, event)
+            }
         });
         self.storage.dispatching.set(false);
         Ok(result)
@@ -9578,6 +9618,23 @@ impl Ui {
                 if mutation { cx.prevent_default(); return; }
             }
             let event = cx.event.clone();
+            if matches!(event, InputEvent::PointerDown {
+                button: PointerButton::Primary, ..
+            }) && !read_only.get() {
+                // Insert at the old selection before hit-testing the new caret.
+                let changed = {
+                    let mut edit = editor.borrow_mut();
+                    edit.take_preedit_for_move().is_some_and(|preedit| {
+                        edit.commit_preedit(&normalize_text(&preedit.text, multiline))
+                    })
+                };
+                if changed {
+                    hint.value.write(&editor);
+                    if !scene.borrow().contains(root) {
+                        return;
+                    }
+                }
+            }
             // The caret at a gap, or going into one (`EditorHandle::set_gaps`):
             // only a text area whose app set gaps asks.
             if let Some(gap) = hint.gap() {
@@ -9742,7 +9799,7 @@ impl Ui {
                     }
                 }
                 InputEvent::ImePreedit { text, cursor } => {
-                    editor.borrow_mut().set_preedit(text, cursor)
+                    editor.borrow_mut().set_preedit_with_policy(text, cursor, cx.commit_preedit_on_move)
                 }
                 InputEvent::SetValue(t) => {
                     let t = normalize_text(&t, multiline);

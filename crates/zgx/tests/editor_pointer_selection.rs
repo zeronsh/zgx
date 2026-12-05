@@ -54,6 +54,36 @@ fn move_to(ui: &mut Ui, x: f32, y: f32) {
 }
 
 #[test]
+fn a_click_on_a_new_line_keeps_the_syllable_at_the_old_caret() {
+    let (mut ui, editor) = fixture("한글입\nnext", 200., false);
+    editor.set_selection("한글입".len(), "한글입".len());
+    ui.try_dispatch_committing_preedit_on_move("력".into(), None)
+        .unwrap();
+    click(&mut ui, 10., 40., false);
+    assert_eq!(ui.input.focused(), Some(editor.node));
+    assert_eq!(editor.value().get(), "한글입력\nnext");
+    assert!(editor.editor.borrow().preedit().is_none());
+    assert_eq!(editor.selection(), ("한글입력\n".len(), "한글입력\n".len()));
+    assert!(editor.undo());
+    assert_eq!(editor.value().get(), "한글입\nnext");
+}
+
+#[test]
+fn a_click_on_a_new_line_keeps_unconfirmed_candidates_out_of_the_value() {
+    for candidate in ["かな", "ni hao"] {
+        let (mut ui, editor) = fixture("\nnext", 200., false);
+        ui.dispatch(InputEvent::ImePreedit {
+            text: candidate.into(),
+            cursor: None,
+        });
+        click(&mut ui, 10., 40., false);
+        assert_eq!(editor.value().get(), "\nnext");
+        assert_eq!(editor.selection(), (1, 1));
+        assert!(editor.editor.borrow().preedit().is_none());
+    }
+}
+
+#[test]
 fn shift_click_and_drag_keep_existing_anchor_while_legacy_clicks_collapse() {
     let (mut ui, editor) = fixture("abcdefghij", 200., false);
     click(&mut ui, 22., 20., false);
