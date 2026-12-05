@@ -104,6 +104,34 @@ compared with. Mutants (`test_gate.py`): +0.05% of zgx; 1% more `memcmp`
 calls; the same calls copying 1% longer: each is the change's, whatever the
 range.
 
+### video's zgx column: what moves it, and what doesn't
+
+`video` (1.2 G instructions, the gate's largest cell) has read zgx's own code
+up or down by 150,000 to 400,000 on pull requests that don't touch it, nearly
+all in `<zgx_script::Vm>::guard` (the frame each script call runs in, with
+mlua's call path inlined). #2536 read `Vm::guard` +331,608 against libc
+-567,992, over the bar. Measured since (x86, `gate.py`'s own `build` and
+`count`, Nov-Dec 2026):
+
+| asked | answer |
+| --- | --- |
+| does one binary count the same twice? | yes: 4 counts within 1,188 in all, `Vm::guard` within 214 (zgx-x86); 3 counts on a CI runner within ±100,000 in all, every bit of it libc (`memcpy`, `_int_malloc`), `Vm::guard` the same in each |
+| heap placement (`PLACEMENTS`)? | moves libc only: +63,486 and -136,232; `Vm::guard` within 200 |
+| how fast the machine runs (a CPU hog on its core)? | -22 in all, `Vm::guard` the same: `same_run`'s fixed clock keeps the watchdog's wakes (`Watchdog::wake_by`) the same |
+| the change's code? | #2536's two commits, and its gate's exact base and merge, built here: `Vm::guard`'s 27 instances disassemble the same, video -2 and -1,182 |
+| a kept base binary against the job's own build? | byte-identical (4f17849e6, sha256 `0577b293…`, a throwaway PR's job, #2548) |
+| where code and data lie (a 4,160-byte static, or a function, added in `zgx`)? | +0 and -1,467 in all, `Vm::guard` 0 and -432, its address moved by 0x1040 and 0x90 |
+| a rerun of #2536's perf job (its base then built in the job)? | video -0.00% |
+
+So: video's **libc** column is the runner's own heap noise (±0.015% on one
+binary, run to run) and placement, as md-stream-fade's (#2565). Its **zgx**
+column follows neither the code nor the layout, and doesn't move on one
+binary; it moved between two CI runs of the same commits, and not locally.
+Read a video row's zgx share past ±0.04% before chasing it, and rerun the
+perf job first: a swing that doesn't come back is the runner's. Not found:
+what, on a CI runner, makes two builds of the same code count `Vm::guard`
+differently (9.70 M there, 9.20 M on zgx-x86, for the same code).
+
 ## Where a frame's work goes: `ZGX_PROFILE=1`
 
 Any zgx app or bench run with `ZGX_PROFILE=1` prints, every 120 frames,
