@@ -294,6 +294,74 @@ fn scenes() -> Vec<Scene> {
             ],
         ),
         scene(
+            "radii_reach_styles",
+            "corners",
+            (260., 150.),
+            Color(243, 244, 246, 255),
+            vec![
+                {
+                    let (v, s) = placed(15., 15., 110., 50.);
+                    (
+                        v.bg(PAPER)
+                            .border_color(BLUE)
+                            .border_edges(Insets {
+                                top: 3.,
+                                right: 3.,
+                                bottom: 3.,
+                                left: 3.,
+                            })
+                            .rounded_corners(Corners {
+                                top_left: 60.,
+                                top_right: 60.,
+                                bottom_right: 0.,
+                                bottom_left: 0.,
+                            }),
+                        el(&format!(
+                            "{s}background:#fff;border:3px solid {};border-radius:60px 60px 0 0",
+                            css(BLUE)
+                        )),
+                    )
+                },
+                {
+                    let (v, s) = placed(145., 20., 100., 44.);
+                    (
+                        v.bg(PAPER)
+                            .rounded_corners(Corners {
+                                top_left: 0.,
+                                top_right: 44.,
+                                bottom_right: 44.,
+                                bottom_left: 0.,
+                            })
+                            .shadow(BoxShadow {
+                                color: Color(0, 0, 0, 80),
+                                offset: Transform { x: 0., y: 3. },
+                                blur_radius: 6.,
+                                spread: 0.,
+                            }),
+                        el(&format!(
+                            "{s}background:#fff;border-radius:0 44px 44px 0;box-shadow:0 3px 12px 0 {}",
+                            css(Color(0, 0, 0, 80))
+                        )),
+                    )
+                },
+                {
+                    let (v, s) = placed(20., 95., 120., 32.);
+                    (
+                        v.bg(BLUE).rounded_corners(Corners {
+                            top_left: 32.,
+                            top_right: 32.,
+                            bottom_right: 0.,
+                            bottom_left: 0.,
+                        }),
+                        el(&format!(
+                            "{s}background:{};border-radius:32px 32px 0 0",
+                            css(BLUE)
+                        )),
+                    )
+                },
+            ],
+        ),
+        scene(
             "borders_uniform",
             "borders",
             (240., 140.),
