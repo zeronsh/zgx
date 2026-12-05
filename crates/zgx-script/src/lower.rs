@@ -9083,8 +9083,8 @@ fn lower_rich(spans: &[Span], vm: &Rc<Vm>, low: &Rc<Lowering>) -> View {
     // does, the paragraph is made again as that changes, and reading the
     // colour as it's made (as another followed option) costs less than an
     // effect besides.
-    let live = spans.iter().all(|s| s.followed.is_empty());
-    let owned: Vec<OwnedSpan> = spans
+    let mut live = true;
+    let mut owned: Vec<OwnedSpan> = spans
         .iter()
         .map(|s| {
             if let Some(rare) = &s.rare
@@ -9092,6 +9092,7 @@ fn lower_rich(spans: &[Span], vm: &Rc<Vm>, low: &Rc<Lowering>) -> View {
             {
                 fades = true;
             }
+            live &= s.followed.is_empty();
             OwnedSpan {
                 text: match &s.text {
                     Text::Literal(l) => Text::Literal(l.clone()),
@@ -9126,24 +9127,33 @@ fn lower_rich(spans: &[Span], vm: &Rc<Vm>, low: &Rc<Lowering>) -> View {
                 lang: s.lang.clone(),
                 followed: (s.followed.iter())
                     .map(|(name, ty, source)| (*name, *ty, resolve_owned(source)))
-                    .chain(
-                        (s.rare.as_ref())
-                            .and_then(|rare| rare.live_color.as_ref())
-                            .filter(|_| !live)
-                            .map(|source| ("color", Ty::Color, resolve_owned(source))),
-                    )
                     .collect(),
                 click: s.click.clone(),
                 href: s.href.clone(),
-                // Its colour followed with the rest, a span with no other
-                // rare option has none.
-                rare: s
-                    .rare
-                    .clone()
-                    .filter(|rare| live || !rare.live_color_alone()),
+                rare: s.rare.clone(),
             }
         })
         .collect();
+    /// Each colour function in `owned` followed with the rest of its span's
+    /// options; a span with no other rare option keeps none.
+    #[cold]
+    #[inline(never)]
+    fn follow_colours(owned: &mut [OwnedSpan]) {
+        for span in owned {
+            let Some(rare) = &span.rare else { continue };
+            let Some(source) = &rare.live_color else {
+                continue;
+            };
+            span.followed
+                .push(("color", Ty::Color, resolve_owned(source)));
+            if rare.live_color_alone() {
+                span.rare = None;
+            }
+        }
+    }
+    if !live {
+        follow_colours(&mut owned);
+    }
     let (vm, actions, low) = (vm.clone(), low.actions.clone(), low.clone());
     /// `spans`, made from `owned` one for one, with those whose spans fade in
     /// fading.
