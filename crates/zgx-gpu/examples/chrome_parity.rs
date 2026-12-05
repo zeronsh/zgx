@@ -688,12 +688,14 @@ fn page(scene: &Scene, font: &str) -> String {
 }
 
 /// Where zgx laid out scene `name`'s elements `ids`, as JSON, in device
-/// pixels: see the module's comment.
+/// pixels: see the module's comment. Baselines are where the renderer draws
+/// them: each text laid out again in `fonts` as it is drawn.
 fn geometry(
     name: &str,
     ids: &[String],
     ui: &Ui,
     handle: &zgx::compose::ViewHandle,
+    fonts: &std::cell::RefCell<cosmic_text::FontSystem>,
     scale: f32,
 ) -> String {
     let tree = ui.scene.borrow();
@@ -714,12 +716,27 @@ fn geometry(
                 b.height * scale
             );
         }
-        if let Some(lines) = tree.text_lines(node) {
-            let (mut baselines, mut glyphs) = (Vec::new(), Vec::new());
+        if let (
+            Some(lines),
+            zgx::scene::NodeKind::Text {
+                text, font_size, ..
+            },
+        ) = (tree.text_lines(node), tree.kind(node))
+        {
+            let laid = zgx_gpu::text::ShapedText::with_font(
+                &mut fonts.borrow_mut(),
+                text.to_string(),
+                *font_size,
+                Some(b.width),
+                tree.font(node),
+            );
+            let baselines: Vec<String> = laid
+                .baselines()
+                .iter()
+                .map(|y| format!("{}", (b.y + y) * scale))
+                .collect();
+            let mut glyphs = Vec::new();
             for line in &lines {
-                if let Some(((_, y), _)) = tree.text_baseline(node, line.range.start) {
-                    baselines.push(format!("{}", y * scale));
-                }
                 // The scenes' text is ASCII: a byte is a character is a
                 // grapheme, each of whose left edges `carets` holds.
                 for (k, at) in line.range.clone().enumerate() {
@@ -789,7 +806,14 @@ fn render(dir: &std::path::Path, scale: f32) {
         let pixels = gpu.readback().unwrap();
         std::fs::write(
             dir.join(format!("{}@{scale}x.zgx.json", scene.name)),
-            geometry(scene.name, &scene.ids, &ui, &handle, scale),
+            geometry(
+                scene.name,
+                &scene.ids,
+                &ui,
+                &handle,
+                &gpu.text_system(),
+                scale,
+            ),
         )
         .unwrap();
         drop(handle);
