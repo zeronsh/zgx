@@ -616,6 +616,11 @@ impl ShapedText {
     pub fn line_height(&self) -> f32 {
         self.line_height
     }
+    /// Each visual line's baseline from its top, as it is drawn.
+    #[doc(hidden)]
+    pub fn baselines(&self) -> Vec<f32> {
+        self.buffer.layout_runs().map(|run| run.line_y).collect()
+    }
 }
 
 /// Where `range` of `text` lies in `runs` (of lines starting at
