@@ -657,6 +657,10 @@ fn render(dir: &std::path::Path, scale: f32) {
             (scene.height * scale).round() as u32,
         );
         let mut gpu = GpuRenderer::new(w, h).expect("a GPU adapter");
+        if index.is_empty() {
+            let info = gpu.adapter_info();
+            eprintln!("zgx on {} ({:?})", info.name, info.backend);
+        }
         gpu.set_scale_factor(scale);
         zgx_gpu::text::FontData::new(GEIST)
             .unwrap()
