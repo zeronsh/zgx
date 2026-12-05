@@ -32,6 +32,10 @@ pub struct Command {
     pub key: Option<String>,
     /// A separator line, not a command.
     pub separator: bool,
+    /// The script beside the root that declared it (`Script::name`); empty
+    /// for the root script's. Ids are shared by every script: this is for a
+    /// host that shows or orders a script's commands apart.
+    pub script: String,
 }
 
 /// A command's shortcut zgx dropped because a command declared before it
@@ -356,6 +360,7 @@ pub(crate) fn install(lua: &Lua, ui: &Table, commands: Rc<Commands>) -> mlua::Re
                         menu,
                         key: None,
                         separator: true,
+                        script: String::new(),
                     },
                     None,
                     None,
@@ -412,6 +417,7 @@ pub(crate) fn install(lua: &Lua, ui: &Table, commands: Rc<Commands>) -> mlua::Re
                     menu,
                     key,
                     separator: false,
+                    script: script.as_deref().unwrap_or_default().to_owned(),
                 },
                 Some((run, vm)),
                 script,

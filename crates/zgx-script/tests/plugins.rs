@@ -245,6 +245,41 @@ fn a_command_id_another_script_declared_is_declared_twice() {
     assert_eq!(titles, ["Copy"], "the first script's, no prefix");
 }
 
+/// Each command says which script declared it, the root's saying none: ids
+/// are shared, so a host showing a script's commands apart reads this.
+#[test]
+fn a_command_says_which_script_declared_it() {
+    let notes = script(
+        "notes",
+        r#"ui.command { id = "notes.new", title = "New note", run = function() end }"#,
+    );
+    let h = Harness::new(|runtime| {
+        let host = ScriptHost::inline(
+            runtime,
+            "app",
+            r#"ui.command { id = "open", title = "Open", run = function() end }
+return ui.column {}"#,
+        );
+        host.set_scripts(vec![Script::file("notes", notes)]);
+        host
+    });
+    assert_eq!(h.host.error().get(), None);
+    let declared: Vec<(String, String)> = h
+        .host
+        .commands()
+        .get()
+        .into_iter()
+        .map(|c| (c.id, c.script))
+        .collect();
+    assert_eq!(
+        declared,
+        [
+            ("open".to_string(), String::new()),
+            ("notes.new".to_string(), "notes".to_string())
+        ]
+    );
+}
+
 /// A script that fails as it loads takes everything it declared with it: no
 /// command of its stays in the menu bar unable to run, no window of its
 /// stays declared. The root script's own commands, and the error, remain.
