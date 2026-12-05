@@ -91,6 +91,26 @@ fn scene() -> View {
         .children(panels)
 }
 
+/// Whether its frames are drawn with Metal directly (macOS).
+#[cfg(target_os = "macos")]
+fn drawn_with_metal(gpu: &GpuRenderer) -> bool {
+    gpu.debug_metal_frames() > 0
+}
+#[cfg(not(target_os = "macos"))]
+fn drawn_with_metal(_: &GpuRenderer) -> bool {
+    false
+}
+
+/// The GPU time of the frame just drawn, where Metal measured it.
+#[cfg(target_os = "macos")]
+fn gpu_time(gpu: &mut GpuRenderer, metal: bool) -> Option<f64> {
+    metal.then(|| gpu.debug_take_pass_times().iter().map(|(_, us)| us).sum())
+}
+#[cfg(not(target_os = "macos"))]
+fn gpu_time(_: &mut GpuRenderer, _: bool) -> Option<f64> {
+    None
+}
+
 fn main() {
     let frames: usize = std::env::args()
         .nth(1)
@@ -109,21 +129,14 @@ fn main() {
     gpu.render(&ui.scene.borrow(), &damage).unwrap();
     gpu.readback().unwrap();
     let whole = [Rect::new(0., 0., W, H)];
-    #[cfg(target_os = "macos")]
-    let metal = gpu.debug_metal_frames() > 0;
-    #[cfg(not(target_os = "macos"))]
-    let metal = false;
+    let metal = drawn_with_metal(&gpu);
     #[cfg(target_os = "macos")]
     gpu.debug_time_passes(metal);
     let mut times = Vec::with_capacity(frames);
     for frame in 0..frames + 30 {
         let start = Instant::now();
         gpu.render(&ui.scene.borrow(), &whole).unwrap();
-        #[cfg(target_os = "macos")]
-        let gpu_us = metal.then(|| gpu.debug_take_pass_times().iter().map(|(_, us)| us).sum());
-        #[cfg(not(target_os = "macos"))]
-        let gpu_us: Option<f64> = None;
-        let us = gpu_us.unwrap_or_else(|| {
+        let us = gpu_time(&mut gpu, metal).unwrap_or_else(|| {
             gpu.readback().unwrap();
             start.elapsed().as_secs_f64() * 1e6
         });
