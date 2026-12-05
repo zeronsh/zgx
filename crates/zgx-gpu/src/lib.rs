@@ -12537,15 +12537,20 @@ impl GpuRenderer {
                     .get_or_init(|| self.make_metal_frame())
                     .as_ref()
                     .is_some_and(|frame| frame.image_effects()),
+                // The corners module (continuous corners, corners past the
+                // middle), compiled for Metal too.
+                Shading::Continuous => self
+                    .metal_frame
+                    .get_or_init(|| self.make_metal_frame())
+                    .as_ref()
+                    .is_some_and(|frame| frame.corners()),
                 // Layer shaders and blend modes take the wgpu path, as layers'
-                // own frames do (gradient text's, `!self.in_layer` above), and
-                // so do continuous corners: draw.metal draws circular ones.
+                // own frames do (gradient text's, `!self.in_layer` above).
                 Shading::Filter(_)
                 | Shading::Blend
                 | Shading::FilterBlend(_)
                 | Shading::SourceIn
-                | Shading::Behind
-                | Shading::Continuous => false,
+                | Shading::Behind => false,
                 _ => true,
             }))
             && effect_jobs.iter().all(|job| {

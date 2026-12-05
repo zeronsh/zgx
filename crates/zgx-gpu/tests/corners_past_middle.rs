@@ -2,8 +2,8 @@
 //! all are scaled by one factor, the least of a side's length over its two
 //! radii, so one may reach past the box's middle (a dome: 100 by 60 rounded
 //! 60 on top draws 50 there, as Chrome does, not 30). Such boxes draw with
-//! the corners module; the rest as they did. Clips hold each corner to half
-//! the box.
+//! the corners module, on macOS with Metal directly too; the rest as they
+//! did. Clips hold each corner to half the box.
 use zgx::compose::prelude::*;
 use zgx::decoration::Corners;
 use zgx::scene::{Color, Rect};
@@ -52,15 +52,18 @@ fn frame() -> Vec<u8> {
         gpu.render(&ui.scene.borrow(), &[Rect::new(0., 0., W, H)])
             .unwrap();
     }
-    // On macOS a frame holding such a box takes wgpu's path, whose module
-    // has them, not the direct Metal one (draw.metal holds each corner to
-    // half the box), as continuous corners do.
+    // On macOS a frame holding such a box stays on the direct Metal path,
+    // with the corners module's pipeline compiled for it.
     #[cfg(target_os = "macos")]
     {
         let direct = gpu.debug_metal_frames();
         gpu.render(&ui.scene.borrow(), &[Rect::new(0., 0., W, H)])
             .unwrap();
-        assert_eq!(gpu.debug_metal_frames(), direct, "drawn through wgpu");
+        assert_eq!(
+            gpu.debug_metal_frames(),
+            direct + 1,
+            "drawn with Metal directly"
+        );
     }
     gpu.readback().unwrap()
 }

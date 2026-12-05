@@ -94,6 +94,10 @@ pub(crate) struct MetalFrame {
     /// The image effects' pipeline (image_effects.wgsl), with the first
     /// image drawn with one (`None`: it did not compile).
     image_effects: std::cell::OnceCell<Option<Pipeline>>,
+    /// The corners module's pipeline (`crate::continuous_source`: corners
+    /// past a box's middle, continuous corners), compiled with the first
+    /// frame drawing one (`None`: it did not compile).
+    corners: std::cell::OnceCell<Option<Pipeline>>,
     /// Pixelated images' pipelines, their sampler nearest (`full`, `basic`,
     /// `opaque`), compiled with the first (`None`: they did not compile).
     nearest: std::cell::OnceCell<Option<[Pipeline; 3]>>,
@@ -287,6 +291,7 @@ impl MetalFrame {
             effects: std::cell::OnceCell::new(),
             fills: Default::default(),
             image_effects: std::cell::OnceCell::new(),
+            corners: std::cell::OnceCell::new(),
             nearest: std::cell::OnceCell::new(),
             polyline: std::cell::OnceCell::new(),
             warm: std::cell::OnceCell::new(),
@@ -408,6 +413,26 @@ impl MetalFrame {
                         &self.device,
                         "vs",
                         "zgx_image_effect",
+                        MTLPixelFormat::BGRA8Unorm,
+                        Blend::Over,
+                    )
+                    .ok()
+            })
+            .is_some()
+    }
+
+    /// Whether the corners module can draw here (`Shading::Continuous`):
+    /// its pipeline, compiled now from the same module as wgpu's if new, so
+    /// a frame holding such corners stays on this path.
+    pub(crate) fn corners(&self) -> bool {
+        self.corners
+            .get_or_init(|| {
+                Library::new(&self.device, &crate::continuous_source(), Kind::Quads)
+                    .ok()?
+                    .pipeline(
+                        &self.device,
+                        "vs",
+                        "fs",
                         MTLPixelFormat::BGRA8Unorm,
                         Blend::Over,
                     )
@@ -602,14 +627,19 @@ impl MetalFrame {
                 .cloned()
                 .flatten()
                 .unwrap_or_else(|| self.full.clone()),
+            Shading::Continuous => self
+                .corners
+                .get()
+                .cloned()
+                .flatten()
+                .unwrap_or_else(|| self.full.clone()),
             // Frames with layer shaders or blend modes take the wgpu path,
             // as layers' own frames (gradient text's) do.
             Shading::Filter(_)
             | Shading::Blend
             | Shading::FilterBlend(_)
             | Shading::SourceIn
-            | Shading::Behind
-            | Shading::Continuous => self.full.clone(),
+            | Shading::Behind => self.full.clone(),
         }
     }
 }
