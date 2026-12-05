@@ -518,51 +518,6 @@ fn run_colours(ui: &Ui, node: zgx::scene::NodeId) -> Vec<Color> {
     text.runs().iter().map(|run| run.color).collect()
 }
 
-/// A live colour on a line with text both ways (`ABC אבג` live, `דהו DEF`
-/// not): the Hebrew of the live span lies right of the caret at its end,
-/// so the line's damage reaches across it all, not between the carets.
-#[test]
-fn a_live_colour_on_a_line_both_ways_damages_the_whole_line() {
-    let mut ui = Ui::new(400., 100.);
-    let tint = ui.signal(Color(200, 0, 0, 255));
-    let live = tint.clone();
-    let handle = ui.mount(
-        column().child(
-            rich_text_signal(move || {
-                let live = live.clone();
-                vec![
-                    text_span("ABC אבג").text_color_live(move || Some(live.get().into())),
-                    text_span("דהו DEF"),
-                ]
-            })
-            .id("rich"),
-        ),
-    );
-    ui.prepare_frame();
-    let node = ui.scene.borrow().children(handle.find("rich").unwrap())[0];
-    let line = ui
-        .scene
-        .borrow()
-        .text_range_area(node, 0.."ABC אבגדהו DEF".len())
-        .unwrap();
-    ui.scene.borrow_mut().flush();
-    tint.set(Color(0, 0, 200, 255));
-    ui.prepare_frame();
-    assert_eq!(run_colours(&ui, node)[0], Color(0, 0, 200, 255));
-    let report = ui.scene.borrow_mut().flush();
-    let left = report.damage.iter().map(|r| r.x).fold(f32::MAX, f32::min);
-    let right = report
-        .damage
-        .iter()
-        .map(|r| r.x + r.width)
-        .fold(f32::MIN, f32::max);
-    assert!(
-        left <= line.x && right >= line.x + line.width,
-        "damage {:?} short of the line {line:?}",
-        report.damage
-    );
-}
-
 /// A live colour on a span whose icon is drawn in its text's colour
 /// (`currentColor`): read by the paragraph, which is made again as it
 /// changes, so the icon is made in it too, not left in the colour before.

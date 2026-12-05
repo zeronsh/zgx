@@ -19103,6 +19103,41 @@ impl<'a> Iterator for PaintIter<'a> {
 
 #[cfg(test)]
 mod tests {
+    /// A range's ink on a line both ways: in `ABC אבגדהו DEF` (10 points a
+    /// grapheme), `ABC אבג`'s Hebrew is drawn right of the caret at its end
+    /// (ד's right edge, 70), out to 100: the carets' box misses it, the
+    /// ink's is the line's. On a line one way, the two are alike.
+    #[test]
+    fn a_ranges_ink_on_a_line_both_ways_is_the_lines() {
+        let text = "ABC אבגדהו DEF";
+        let carets = vec![
+            0., 10., 20., 30., 100., 90., 80., 70., 60., 50., 100., 110., 120., 130., 140.,
+        ];
+        let line = TextLine {
+            range: 0..text.len(),
+            rect: Rect::new(0., 0., 140., 20.),
+            carets,
+            rtl: false,
+        };
+        let live = 0.."ABC אבג".len();
+        let carets = range_pieces(text, std::slice::from_ref(&line), live.clone());
+        assert_eq!(carets, [Rect::new(0., 0., 70., 20.)]);
+        let ink = range_ink(text, std::slice::from_ref(&line), live);
+        assert_eq!(ink, [Rect::new(0., 0., 140., 20.)]);
+        let text = "ABC DEF";
+        let line = TextLine {
+            range: 0..text.len(),
+            rect: Rect::new(0., 0., 70., 20.),
+            carets: (0..=7).map(|i| i as f32 * 10.).collect(),
+            rtl: false,
+        };
+        let lines = std::slice::from_ref(&line);
+        assert_eq!(
+            range_ink(text, lines, 4..7),
+            range_pieces(text, lines, 4..7)
+        );
+        assert_eq!(range_ink(text, lines, 4..7), [Rect::new(40., 0., 30., 20.)]);
+    }
     /// `snap_box` rounds each edge as `ceil(v * scale - 0.5)` would, without
     /// the call: below zero, at halves, on whole pixels, at 1x and 2x.
     #[test]
