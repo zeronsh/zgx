@@ -245,6 +245,21 @@ python3 scripts/platform_smoke.py target/debug/examples/gallery \
 
 The script requires Xvfb, Openbox, xdotool, Weston, weston-screenshooter and Python Pillow. It writes screenshots, compositor logs and `results.json`; the Wayland screenshot check rejects an absent gallery surface. X11 checks assert actual native window dimensions and the model's final logical viewport, so merely issuing a resize command cannot pass validation.
 
+## Chrome parity
+
+`crates/zgx-gpu/examples/chrome_parity.rs` holds scenes drawn twice. zgx draws each one through its GPU renderer, offscreen on the machine's real GPU. Chrome draws hand-written HTML and CSS of the same scene, Geist embedded in both. The CSS is the reference. Each scene belongs to a category: shapes, corners, borders, gradients, shadows, blur, blending, text, layout. Paint scenes place every box absolutely at a fixed size, so no layout difference reaches them. `scripts/parity/run.py` renders them at 1x and 2x, screenshots each page with Chrome's headless shell twice (GPU raster, the reference, and software raster), and prints two tables by scene and by category. The first compares zgx against Chrome. The second, the noise floor, compares Chrome's software raster against its GPU raster: a difference below the floor is Chrome's own. The table's columns:
+
+- mean: the mean difference of an RGB channel, 0–255.
+- >2/255: the share of pixels with any channel more than 2 apart.
+- edges: the mean difference over pixels next to a change in Chrome's picture, where antialiasing, corners and the weight of text show.
+
+```sh
+cargo build -p zgx-gpu --example chrome_parity
+python3 scripts/parity/run.py --chrome <chrome-headless-shell> [--out DIR]
+```
+
+Compare zgx with Chrome on the same OS. Chrome draws text and edges differently on each OS, so one OS's Chrome is no reference for another. Chrome's GPU raster runs on ANGLE: Metal on macOS, GL on Linux, Chrome's default there. Headless Chrome on Linux falls back to software raster without those flags. On Ubuntu 23.10 and later, AppArmor leaves an unpacked Chrome without a sandbox, so the script passes `--no-sandbox` on Linux. It loads only the pages the script writes. The report's first line names the adapter zgx drew on. Repeated runs on one machine give identical numbers. Nothing the harness writes is committed: no pictures and no Chrome.
+
 ## Text in every script
 
 Real text, shaped in each system's own fonts, as an editor shows, walks, selects and deletes it. [`text_scripts.rs`](../crates/zgx-gpu/tests/text_scripts.rs) runs in every platform's CI job, beside `editor_selection.rs`. The [probe](platform-validation/text-scripts/app.luau) is the same text in a real window (`zgx-run --inspect`), its marks row selected with `zgx inspect drag`. The captures are below.
