@@ -5672,8 +5672,8 @@ impl Host {
                     }
                 }
                 if std::mem::take(&mut self.frame_redraw_requested) {
-                    // Wayland: the compositor granted this frame. Let animations
-                    // step before painting it.
+                    // Wayland granted this frame. The upcoming update samples
+                    // the scroll and polls frame tasks before drawing it.
                     let now = std::time::Instant::now();
                     let mut frame = self.frame_timer.frame(now, self.frame_interval);
                     frame.time = now + self.frame_interval;
