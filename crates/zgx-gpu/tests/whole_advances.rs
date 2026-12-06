@@ -153,3 +153,22 @@ fn a_window_whose_scale_changes_lays_its_text_out_again() {
         assert_eq!(at_one, at_two);
     }
 }
+
+#[test]
+fn dbg_two_first() {
+    let services = services();
+    let (two, _two) = window(&services, 2.);
+    let (one, _one) = window(&services, 1.);
+    for size in [11., 13.] {
+        for (name, scene) in [("two", &two), ("one", &one), ("two", &two)] {
+            let shaped = scene.shape_text_with_font("iiiiiiii", size, None, &font(false)).size().0;
+            let measured = scene.measure_text_with_font("iiiiiiii", size, None, &font(false)).0;
+            let exact = scene.measure_text_with_font("iiiiiiii", size, None, &font(true)).0;
+            #[cfg(target_os = "linux")]
+            let w = services.text_system().borrow().whole_advances;
+            #[cfg(not(target_os = "linux"))]
+            let w = ();
+            eprintln!("DBG {size} {name} shaped {shaped} measured {measured} exact {exact} {w:?}");
+        }
+    }
+}
