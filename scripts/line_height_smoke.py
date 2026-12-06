@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Verify native inherited line-height changes preserve editor selection and text."""
 import argparse
+import font_pitch
 import json
 import os
 import pathlib
@@ -71,7 +72,10 @@ def main():
                 stage, height, y, anchor, focus, model = match.groups()
                 rows.append(dict(stage=int(stage), height=float(height), y=float(y), anchor=int(anchor), focus=int(focus), model=json.loads(model)))
             assert len(rows) == 4, output
-            assert [row["height"] for row in rows] == [24., 42., 12., 28.], rows
+            # The last is `normal` at 20 px: the system face's own pitch
+            # (`font_pitch.py`), as Chrome gives CSS's `normal`.
+            normal = font_pitch.pitch("sans-serif", 20)
+            assert [row["height"] for row in rows] == [24., 42., 12., normal], (normal, rows)
             for row in rows:
                 assert row["anchor"] == row["focus"] == len("First line\n"), rows
                 assert row["model"] == "First line\nSecond line\nThird line", rows

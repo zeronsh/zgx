@@ -532,11 +532,19 @@ Chrome reads them for CSS's `normal` line height: `hhea` on macOS, and
 elsewhere skrifa's metrics (OS/2's typographic ones where `USE_TYPO_METRICS`
 is set, else `hhea`), as FreeType gives Chrome. `FontSystem::primary_font`:
 the face a family's first character would take (its first face, or the
-first fallback for a family with none installed), and
-`FontSystem::primary_line_metrics` that face's metrics cached by family,
-weight and style (at most 64, forgotten in `db_mut`). zgx-text's
-`line_pitch_is_the_fonts_own` and `line_pitch_on_macos_is_chromes` check
-them.
+first fallback for a family with none installed, through the matches shaping
+keeps), and `FontSystem::primary_line_metrics` that face's metrics cached by
+family, weight and style. `FontSystem::primary_line_pitch` keeps the pitch a
+caller works out from them by a `PitchKey`, two words compared as they are
+(the caller's packing of size, weight and style, and a named family's name
+by its `Arc<str>`'s address, which the kept pitch holds), and
+`FontSystem::kept_line_pitch` reads it back: a layout checks the key it last
+found, or looks through a dense array of keys, and the family, attrs and
+name (`PitchAsk`) are asked for only where a key isn't kept, a copy of a
+name not seen before found by its letters. Each cache holds at most 64 and
+is forgotten in `db_mut`. zgx-text's `line_pitch_is_the_fonts_own`,
+`a_kept_pitch_is_the_familys_by_name` and
+`line_pitch_on_macos_is_chromes` check them.
 
 ## The platform's fallback, tracked
 

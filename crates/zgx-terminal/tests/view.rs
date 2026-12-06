@@ -392,7 +392,6 @@ fn streaming_output_is_read_at_most_once_a_refresh() {
 
 /// Every `line N` shown, with the top of its box on screen, in the order
 /// the scene paints them (which assistive technology reads).
-#[cfg(unix)]
 fn lines_shown(app: &Harness) -> Vec<(u32, f32)> {
     let scene = app.ui.scene.borrow();
     scene
