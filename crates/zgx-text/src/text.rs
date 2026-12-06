@@ -2178,7 +2178,12 @@ pub(crate) fn truncated(
     // The row's boundaries and the cut, in one pass over the text: those
     // from where the row starts, the cut last; just the cut when it falls
     // before the row (none of the row kept).
-    let mut boundaries: Vec<_> = scan().filter(|i| *i >= start).collect();
+    // Not just after a blank: the ellipsis follows the last word, as
+    // CSS's does, though the blank and it would fit.
+    let text = rich.text();
+    let mut boundaries: Vec<_> = scan()
+        .filter(|i| *i >= start && !text[..*i].ends_with(char::is_whitespace))
+        .collect();
     let end = match boundaries.last() {
         Some(&end) => end,
         None => {
@@ -2320,6 +2325,14 @@ fn ellipsis_width(fonts: &mut FontSystem, rich: &zgx::rich_text::RichText, cut: 
     else {
         return 0.;
     };
+    // On Linux its size and scale: its glyphs advance in whole device
+    // pixels there (`WholeAdvances`).
+    #[cfg(target_os = "linux")]
+    let key = (
+        run.font.clone(),
+        (run.font_size * fonts.whole_advances.scale).to_bits(),
+    );
+    #[cfg(not(target_os = "linux"))]
     let key = (run.font.clone(), run.font_size.to_bits());
     if let Some(width) = ELLIPSES.with(|known| known.borrow().get(&key).copied()) {
         return width;

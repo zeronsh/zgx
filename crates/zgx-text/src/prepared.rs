@@ -3577,7 +3577,18 @@ mod tests {
                         "{text:?} at its widest {}",
                         size.0
                     );
-                    if size.0 <= width && !text.contains("  ") {
+                    // Its widest line's last glyph: a word's, or a blank's
+                    // past its width (whole advances can make it so).
+                    let ends_in_word = cache
+                        .layout_plain(&mut fonts, &text, 14., &font, Some(width))
+                        .runs(None)
+                        .filter(|run| run.line_w == size.0)
+                        .all(|run| {
+                            run.glyphs
+                                .last()
+                                .is_some_and(|g| !text[g.start..g.end].trim().is_empty())
+                        });
+                    if size.0 <= width && !text.contains("  ") && ends_in_word {
                         let broken = (0..=40)
                             .map(|step| size.0 - step as f32 * 5e-5)
                             .find(|at| fresh(&text, *at) != size);
