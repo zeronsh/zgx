@@ -64,3 +64,45 @@ fn a_short_text_in_a_wide_box_keeps_its_one_line() {
         laid_out(text("Short").text_size(14.)).0.height
     );
 }
+
+/// Its box and line count once laid out again.
+fn relaid(ui: &mut Ui, node: zgx::scene::NodeId) -> (Rect, usize) {
+    ui.prepare_frame();
+    let scene = ui.scene.borrow();
+    (scene.bounds(node), scene.text_lines(node).unwrap().len())
+}
+
+#[test]
+fn a_wrapped_text_keeps_its_lines_as_its_text_and_width_change() {
+    let one_line = laid_out(text("Short").text_size(14.)).0.height;
+    let mut ui = Ui::new(260., 300.);
+    let mounted = ui.mount(
+        div()
+            .w(260.)
+            .h(300.)
+            .child(text(WORDS).w(220.).text_size(14.).id("t")),
+    );
+    let node = mounted.find("t").unwrap();
+    let tall = |(bounds, lines): (Rect, usize)| {
+        assert!(lines > 1, "drawn wrapped");
+        assert_eq!(bounds.height, lines as f32 * one_line, "{lines} lines");
+    };
+    tall(relaid(&mut ui, node));
+
+    // Another text as long (measured by `set_text` itself, unwrapped).
+    let same_length: String = WORDS.chars().rev().collect();
+    ui.scene.borrow_mut().set_text(node, same_length);
+    tall(relaid(&mut ui, node));
+
+    // A wider width, then a narrower one.
+    for (width, lines) in [(2000., Some(1)), (120., None)] {
+        let mut style = ui.scene.borrow().style(node);
+        style.width = Some(width);
+        ui.scene.borrow_mut().set_style(node, style);
+        let laid = relaid(&mut ui, node);
+        match lines {
+            Some(1) => assert_eq!((laid.0.height, laid.1), (one_line, 1)),
+            _ => tall(laid),
+        }
+    }
+}
