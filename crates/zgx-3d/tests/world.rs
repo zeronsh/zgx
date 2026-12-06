@@ -124,6 +124,9 @@ impl Window {
             }
             Err(_) => return None,
         };
+        Some(Self::with_gpu(world, gpu))
+    }
+    fn with_gpu(world: &World, gpu: GpuRenderer) -> Self {
         let mut ui = Ui::new(SIZE, SIZE);
         let other = ui.signal(false);
         let lit = other.clone();
@@ -145,7 +148,7 @@ impl Window {
                     })
                 })),
         );
-        Some(Self { ui, gpu, other })
+        Self { ui, gpu, other }
     }
     fn draw(&mut self) -> zgx_gpu::GpuStats {
         self.ui.prepare_frame();
@@ -186,6 +189,24 @@ fn an_unlit_mesh_shows_its_colour() {
     );
     // Outside it, transparent: the box's own background.
     assert_eq!(window.pixel(10, 90), [0, 128, 0, 255]);
+}
+
+#[test]
+fn two_frames_of_one_world_can_be_read_back_in_reverse_order() {
+    let mut material = Material::rgb(0xff0000);
+    material.unlit = true;
+    let (world, _) = one(Geometry::cuboid(1., 1., 1.), material);
+    let Some(mut first) = Window::new(&world) else {
+        return;
+    };
+    let gpu =
+        GpuRenderer::new_with_context(SIZE as u32, SIZE as u32, &first.gpu.context()).unwrap();
+    let mut second = Window::with_gpu(&world, gpu);
+    first.draw();
+    world.set_camera(Camera::looking_at([8., 0., 3.], [8., 0., 0.]));
+    second.draw();
+    assert_eq!(second.pixel(50, 50), [0, 128, 0, 255]);
+    assert_eq!(first.pixel(50, 50), [255, 0, 0, 255]);
 }
 
 #[test]
