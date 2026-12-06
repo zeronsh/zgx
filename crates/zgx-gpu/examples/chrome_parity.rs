@@ -887,6 +887,8 @@ fn render(dir: &std::path::Path, scale: f32) {
             eprintln!("zgx on {} ({:?})", info.name, info.backend);
         }
         gpu.set_scale_factor(scale);
+        // A window's text lays out at its scale, as zgx-desktop's does.
+        gpu.set_text_scale(scale);
         zgx_gpu::text::FontData::new(GEIST)
             .unwrap()
             .install(&mut gpu.text_system().borrow_mut());
