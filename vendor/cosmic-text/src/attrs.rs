@@ -104,7 +104,7 @@ impl FamilyOwned {
 //TODO: what are the edge cases of this?
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub struct CacheMetrics {
-    font_size_bits: u32,
+    pub(crate) font_size_bits: u32,
     line_height_bits: u32,
 }
 

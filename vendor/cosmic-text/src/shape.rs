@@ -335,7 +335,7 @@ fn shape_fallback(
         let y_offset = pos.y_offset as f32 / font_scale;
         #[cfg(target_os = "linux")]
         let (x_advance, x_offset, y_offset) =
-            match attrs.metrics_opt.map_or(whole.size, |m| m.font_size) * whole.scale {
+            match attrs.metrics_opt.map_or(whole.size, |m| f32::from_bits(m.font_size_bits)) * whole.scale {
                 device if device > 0.0 && rounds(attrs) => whole_glyph(
                     font,
                     info.glyph_id,

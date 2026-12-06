@@ -402,6 +402,8 @@ impl Clone for Buffer {
         Self {
             lines: self.lines.clone(),
             metrics: self.metrics,
+            #[cfg(target_os = "linux")]
+            shaped_whole: self.shaped_whole,
             width_opt: self.width_opt,
             height_opt: self.height_opt,
             scroll: self.scroll,
