@@ -54,6 +54,10 @@ Builder :: struct {
 	// Properties written before the element they're for (`ui.hover`,
 	// `ui.variant`): copied into it as it is written.
 	staged: [dynamic]Raw_Prop,
+	// How long the arrays were as the last row's tree was handed over: zgx
+	// reads it after the row returns, so it is cleared by the next row,
+	// where nothing has been written since.
+	left:   [3]int,
 }
 
 // Properties given together (`ui.hover({...})`, `ui.variant(...)`): where
@@ -99,7 +103,7 @@ string_prop :: #force_inline proc(prop: u16, s: string) -> Raw_Prop {
 }
 
 @(private)
-node :: proc(kind: u16, args: []Arg) -> Node {
+node :: proc(kind: u16, args: []Arg, own: []Raw_Prop = nil) -> Node {
 	b := builder()
 	// A string given to a container is a text child: written first, so
 	// this node's properties stay together.
@@ -116,6 +120,7 @@ node :: proc(kind: u16, args: []Arg) -> Node {
 		}
 	}
 	props := u32(len(b.props))
+	append(&b.props, ..own)
 	kids := u32(len(b.kids))
 	flags: u16
 	next_word := 0
@@ -435,11 +440,124 @@ take :: proc(root: Node) -> Raw_View {
 	return view
 }
 
+// Lists: rows made as they come into view, however many there are.
+
+// A row's item: its place, and in a keyed list its key and its place as a
+// state (`at`), which follows the item as it moves. `index` is where the
+// row was when made; `at` lives as long as the row: its elements and
+// handlers may take it.
+Row :: struct {
+	index: int,
+	key:   u64,
+	at:    Int,
+}
+
+// A list (`ui.list({count = items, row = item_row})`).
+List :: struct {
+	// How many rows: a number, or a state as items come and go.
+	count:    union {
+		int,
+		Int,
+	},
+	// What a row shows: called as it comes into view.
+	row:      proc(r: Row) -> Node,
+	// Keyed rows: each row's item's key (unique among the rows in view).
+	// A row keeps its elements as its item moves; asked for every row at
+	// once, as the count (or a state it reads) changes, never as the list
+	// scrolls.
+	key:      proc(index: int) -> u64,
+	// A row's height in points (20 if not given); measured, the estimate
+	// of rows not yet shown.
+	height:   f32,
+	// Rows of their own height, measured as they are shown (wrapped text).
+	measured: bool,
+	// Measured: kept at the end as rows are added (a chat).
+	follow:   bool,
+	// Rows made past each edge of the view (2 if not given).
+	overscan: int,
+	// Where it is scrolled to (`ui.scroll()`): one made if not given.
+	offset:   Scroll,
+}
+
+list :: proc(l: List, args: []Arg = nil) -> Node {
+	own: [9]Raw_Prop
+	n := 0
+	put :: proc(own: ^[9]Raw_Prop, n: ^int, p: Raw_Prop) {own[n^] = p; n^ += 1}
+	switch c in l.count {
+	case int:
+		put(&own, &n, {prop = EXTRA_LIST_COUNT, tag = TAG_NUM, a = transmute(u64)f64(c)})
+	case Int:
+		put(&own, &n, {prop = EXTRA_LIST_COUNT, tag = TAG_STATE_INT, a = u64(uintptr(c))})
+	}
+	if l.height > 0 {
+		put(&own, &n, {prop = EXTRA_LIST_ROW_HEIGHT, tag = TAG_NUM, a = transmute(u64)f64(l.height)})
+	}
+	if l.overscan > 0 {
+		put(&own, &n, {prop = EXTRA_LIST_OVERSCAN, tag = TAG_NUM, a = transmute(u64)f64(l.overscan)})
+	}
+	offset := l.offset if l.offset != nil else scroll()
+	put(&own, &n, {prop = EXTRA_LIST_OFFSET, tag = TAG_STATE_F32, a = u64(uintptr(offset))})
+	if l.measured {put(&own, &n, {prop = EXTRA_LIST_MEASURED, tag = TAG_BOOL, word = 1})}
+	if l.follow {put(&own, &n, {prop = EXTRA_LIST_FOLLOW, tag = TAG_BOOL, word = 1})}
+	row := u64(uintptr(rawptr(l.row)))
+	if l.key != nil {
+		put(&own, &n, {prop = EXTRA_LIST_KEYS, tag = TAG_FN, a = u64(uintptr(rawptr(call_keys))), b = u64(uintptr(rawptr(l.key)))})
+		put(&own, &n, {prop = EXTRA_LIST_KEYED_ROW, tag = TAG_FN, a = u64(uintptr(rawptr(call_keyed_row))), b = row})
+	} else {
+		put(&own, &n, {prop = EXTRA_LIST_ROW, tag = TAG_FN, a = u64(uintptr(rawptr(call_row))), b = row})
+	}
+	return node(KIND_LIST, args, own[:n])
+}
+
+// A row's tree, handed to zgx in `out`: the arrays as they are (the row's
+// root the last node), read as the row returns.
+@(private)
+row_tree :: proc(row: proc(r: Row) -> Node, r: Row, out: ^Raw_Tree) {
+	b := builder()
+	if b.left == {len(b.nodes), len(b.props), len(b.kids)} {
+		clear(&b.nodes)
+		clear(&b.props)
+		clear(&b.kids)
+		clear(&b.staged)
+	}
+	root := row(r)
+	assert(int(root) == len(b.nodes) - 1, "zgx: a row returns the last element it wrote")
+	out^ = {
+		nodes     = raw_data(b.nodes),
+		nodes_len = uint(len(b.nodes)),
+		props     = raw_data(b.props),
+		props_len = uint(len(b.props)),
+		kids      = raw_data(b.kids),
+		kids_len  = uint(len(b.kids)),
+	}
+	b.left = {len(b.nodes), len(b.props), len(b.kids)}
+}
+@(private)
+call_row :: proc "c" (data: rawptr, index: u64, out: ^Raw_Tree) {
+	context = handler_context
+	row_tree(cast(proc(r: Row) -> Node)data, {index = int(index)}, out)
+}
+@(private)
+call_keyed_row :: proc "c" (data: rawptr, key: u64, index: u64, at: rawptr, out: ^Raw_Tree) {
+	context = handler_context
+	row_tree(cast(proc(r: Row) -> Node)data, {index = int(index), key = key, at = Int(at)}, out)
+}
+@(private)
+call_keys :: proc "c" (data: rawptr, count: u64, out: [^]u64) {
+	context = handler_context
+	key := cast(proc(index: int) -> u64)data
+	for i in 0 ..< int(count) {
+		out[i] = key(i)
+	}
+}
+
 // States: one pointer each, read and set by one call.
 
 Int :: distinct rawptr
 Num :: distinct rawptr
 Bool :: distinct rawptr
+// A list's scroll position, in points from its top.
+Scroll :: distinct rawptr
 
 @(private, thread_local)
 current_runtime: Raw_Runtime
@@ -447,6 +565,8 @@ current_runtime: Raw_Runtime
 state_int :: proc(value: int) -> Int {return Int(zgx_state_int_new(current_runtime, i64(value)))}
 state_num :: proc(value: f64) -> Num {return Num(zgx_state_num_new(current_runtime, value))}
 state_bool :: proc(value: bool) -> Bool {return Bool(zgx_state_bool_new(current_runtime, value))}
+// A list's scroll position, at `y` points.
+scroll :: proc(y: f32 = 0) -> Scroll {return Scroll(zgx_state_f32_new(current_runtime, y))}
 // A state holding `value`, on the app's (or the headless interface's) runtime.
 state :: proc {
 	state_int,
@@ -457,19 +577,23 @@ state :: proc {
 get_int :: #force_inline proc(s: Int) -> int {return int(zgx_state_int_get(rawptr(s)))}
 get_num :: #force_inline proc(s: Num) -> f64 {return zgx_state_num_get(rawptr(s))}
 get_bool :: #force_inline proc(s: Bool) -> bool {return zgx_state_bool_get(rawptr(s))}
+get_scroll :: #force_inline proc(s: Scroll) -> f32 {return zgx_state_f32_get(rawptr(s))}
 get :: proc {
 	get_int,
 	get_num,
 	get_bool,
+	get_scroll,
 }
 
 set_int :: #force_inline proc(s: Int, v: int) {zgx_state_int_set(rawptr(s), i64(v))}
 set_num :: #force_inline proc(s: Num, v: f64) {zgx_state_num_set(rawptr(s), v)}
 set_bool :: #force_inline proc(s: Bool, v: bool) {zgx_state_bool_set(rawptr(s), v)}
+set_scroll :: #force_inline proc(s: Scroll, v: f32) {zgx_state_f32_set(rawptr(s), v)}
 set :: proc {
 	set_int,
 	set_num,
 	set_bool,
+	set_scroll,
 }
 
 add_int :: proc(s: Int, n: int) {set_int(s, get_int(s) + n)}

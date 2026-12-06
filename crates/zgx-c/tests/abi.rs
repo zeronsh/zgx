@@ -401,3 +401,176 @@ fn a_recipe_styles_by_the_options_picked() {
     let (button, label) = (bounds(&h, "large", 1), bounds(&h, "large", 0));
     assert_eq!(button[2] - label[2], 60.);
 }
+
+/// A row of `20 + 20 × (index % 2)` points, its words `row {index}`.
+extern "C" fn tall_row(data: *mut c_void, index: u64, out: *mut RawTree) {
+    // SAFETY: the test's scratch, live through the list.
+    let (tree, text) = unsafe { &mut *(data as *mut (Tree, String)) };
+    *tree = Tree::default();
+    *text = format!("row {index}");
+    let words = tree.node(kind::TEXT, &[str_prop(text)], &[]);
+    tree.node(
+        kind::ROW,
+        &[num("h", 20. + 20. * (index % 2) as f64)],
+        &[words],
+    );
+    // SAFETY: zgx's to write.
+    unsafe { *out = tree.raw() };
+}
+
+fn list_tree(props: &[RawProp]) -> Tree {
+    let mut t = Tree::default();
+    let fill = [
+        p(style("w_full"), tag::BOOL, 1, 0, 0, 0),
+        p(style("h_full"), tag::BOOL, 1, 0, 0, 0),
+    ];
+    let list = t.node(kind::LIST, &[props, &fill].concat(), &[]);
+    t.node(kind::COLUMN, &fill, &[list]);
+    t
+}
+
+/// Measured rows take their own heights, the estimate only until they
+/// mount.
+#[test]
+fn a_measured_list_rows_take_their_own_heights() {
+    let h = Headless::new();
+    // SAFETY: the headless interface's runtime.
+    let offset = unsafe { zgx_state_f32_new(h.runtime(), 0.) };
+    let mut scratch = Box::new((Tree::default(), String::new()));
+    let row: RowFn = tall_row;
+    let t = list_tree(&[
+        p(extra::LIST_COUNT, tag::NUM, 0, 1_000f64.to_bits(), 0, 0),
+        num_extra(extra::LIST_ROW_HEIGHT, 30.),
+        p(extra::LIST_MEASURED, tag::BOOL, 1, 0, 0, 0),
+        p(extra::LIST_OFFSET, tag::STATE_F32, 0, offset as u64, 0, 0),
+        p(
+            extra::LIST_ROW,
+            tag::FN,
+            0,
+            row as *const () as u64,
+            &mut *scratch as *mut _ as u64,
+            0,
+        ),
+    ]);
+    h.mount(&t);
+    let (first, second, third) = (
+        bounds(&h, "row 0", 1),
+        bounds(&h, "row 1", 1),
+        bounds(&h, "row 2", 1),
+    );
+    assert_eq!((first[3], second[3], third[3]), (20., 40., 20.));
+    assert_eq!(second[1] - first[1], 20.);
+    assert_eq!(third[1] - second[1], 40.);
+    assert!(!h.has("row 500"));
+    drop(h);
+    drop(scratch);
+}
+
+fn num_extra(prop: u16, v: f64) -> RawProp {
+    p(prop, tag::NUM, 0, v.to_bits(), 0, 0)
+}
+
+/// A keyed list's items, and what its rows write with.
+struct Items {
+    keys: Vec<u64>,
+    /// Read by `keys_of`, so setting it re-reads the keys.
+    version: *const c_void,
+    rows: Vec<(Tree, String)>,
+}
+extern "C" fn keys_of(data: *mut c_void, count: u64, out: *mut u64) {
+    // SAFETY: the test's items, live through the list.
+    let items = unsafe { &*(data as *const Items) };
+    // SAFETY: live; read so the keys follow it.
+    unsafe { zgx_state_int_get(items.version) };
+    // SAFETY: `count` keys' room.
+    let out = unsafe { std::slice::from_raw_parts_mut(out, count as usize) };
+    out.copy_from_slice(&items.keys[..count as usize]);
+}
+extern "C" fn keyed_row(
+    data: *mut c_void,
+    key: u64,
+    _: u64,
+    index: *const c_void,
+    out: *mut RawTree,
+) {
+    // SAFETY: the test's items, live through the list.
+    let items = unsafe { &mut *(data as *mut Items) };
+    // Each row its own arrays, as zgx reads them in the call.
+    items
+        .rows
+        .push((Tree::default(), format!("item {key} at ")));
+    let (tree, text) = items.rows.last_mut().unwrap();
+    tree.node(
+        kind::TEXT,
+        &[
+            str_prop(text),
+            p(extra::TEXT, tag::STATE_INT, 0, index as u64, 0, 0),
+        ],
+        &[],
+    );
+    // SAFETY: zgx's to write.
+    unsafe { *out = tree.raw() };
+}
+
+/// A keyed row keeps its view as its item moves, its place a state it
+/// shows; only a change of the count or of what the keys read asks for the
+/// keys again.
+#[test]
+fn a_keyed_list_row_follows_its_item() {
+    for measured in [false, true] {
+        let h = Headless::new();
+        // SAFETY: the headless interface's runtime.
+        let (offset, count, version) = unsafe {
+            (
+                zgx_state_f32_new(h.runtime(), 0.),
+                zgx_state_int_new(h.runtime(), 3),
+                zgx_state_int_new(h.runtime(), 0),
+            )
+        };
+        let mut items = Box::new(Items {
+            keys: vec![70, 80, 90, 100],
+            version,
+            rows: Vec::new(),
+        });
+        let (keys, row): (KeysFn, KeyedRowFn) = (keys_of, keyed_row);
+        let data = &mut *items as *mut Items as u64;
+        let t = list_tree(&[
+            p(extra::LIST_COUNT, tag::STATE_INT, 0, count as u64, 0, 0),
+            num_extra(extra::LIST_ROW_HEIGHT, 20.),
+            p(extra::LIST_MEASURED, tag::BOOL, measured as u32, 0, 0, 0),
+            p(extra::LIST_OFFSET, tag::STATE_F32, 0, offset as u64, 0, 0),
+            p(
+                extra::LIST_KEYS,
+                tag::FN,
+                0,
+                keys as *const () as u64,
+                data,
+                0,
+            ),
+            p(
+                extra::LIST_KEYED_ROW,
+                tag::FN,
+                0,
+                row as *const () as u64,
+                data,
+                0,
+            ),
+        ]);
+        h.mount(&t);
+        assert!(h.has("item 70 at 0") && h.has("item 90 at 2"), "{measured}");
+        assert!(!h.has("item 100 at 3"));
+        let made = items.rows.len();
+        // Moved: 90 first.
+        items.keys = vec![90, 70, 80, 100];
+        // SAFETY: live.
+        unsafe { zgx_state_int_set(version, 1) };
+        assert!(h.has("item 90 at 0") && h.has("item 70 at 1") && h.has("item 80 at 2"));
+        assert_eq!(items.rows.len(), made, "rows moved, none made ({measured})");
+        // SAFETY: live.
+        unsafe { zgx_state_int_set(count, 4) };
+        assert!(h.has("item 100 at 3"));
+        assert_eq!(items.rows.len(), made + 1);
+        drop(h);
+        drop(items);
+    }
+}
