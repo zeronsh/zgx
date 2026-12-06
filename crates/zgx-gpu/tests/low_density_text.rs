@@ -1,6 +1,8 @@
 //! Text below 2x goes on whole device pixels: a glyph repeated along a
 //! line lands on the same pixel phase each time, so it is one image in the
 //! atlas. At 2x it keeps its quarter-pixel places, one image per place.
+//! On Linux text keeps them at every scale, its coverage unfirmed, as
+//! Chrome's on a desktop hinting slightly (fontconfig's default).
 use zgx::scene::*;
 use zgx_gpu::{GpuRenderer, text::FontData};
 
@@ -40,6 +42,7 @@ fn uploads(text: &str, scale: f32) -> usize {
     gpu.render(&scene, &damage).unwrap().glyph_uploads
 }
 
+#[cfg(not(target_os = "linux"))]
 #[test]
 fn a_glyph_repeated_along_a_line_is_one_image_below_2x() {
     let line = "l".repeat(24);
@@ -51,9 +54,21 @@ fn a_glyph_repeated_along_a_line_is_one_image_below_2x() {
     );
 }
 
+/// On Linux a glyph keeps its quarter-pixel places at 1x too, as Chrome
+/// there places glyphs at fractions of a pixel.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_glyph_keeps_its_quarter_pixel_places_on_linux() {
+    let line = "l".repeat(24);
+    for scale in [1., 1.5, 2.] {
+        assert!(uploads(&line, scale) > 1, "its places at {scale}x");
+    }
+}
+
 /// A centred line whose box grows, so only its start moves, keeps its spacing
 /// below 2x: each column of its ink the same, frame after frame, not a letter
 /// a pixel nearer its neighbour as the line's start passes each half pixel.
+#[cfg(not(target_os = "linux"))]
 #[test]
 fn a_line_that_only_moves_keeps_its_spacing_below_2x() {
     use zgx::text_layout::{FontStyle, TextAlign};
@@ -150,7 +165,7 @@ fn ink(scale: f32, ground: Color, text: Color) -> f32 {
 /// does: white on black gains weight, near-black on white keeps its own. At 2x
 /// neither changes. On macOS, Core Text thickens light text at every scale,
 /// as macOS's own font smoothing does (`light_text_is_thickened_on_macos`).
-#[cfg(not(target_os = "macos"))]
+#[cfg(windows)]
 #[test]
 fn only_light_text_is_firmed_below_2x() {
     let (black, white) = (Color(0, 0, 0, 255), Color(255, 255, 255, 255));
@@ -184,5 +199,20 @@ fn light_text_is_thickened_on_macos() {
                 "{light} and {dark} at {scale}x"
             ),
         }
+    }
+}
+
+/// On Linux neither is firmed at any scale: light text on black and dark text
+/// on white carry the same ink, as Chrome's greyscale text there does.
+#[cfg(target_os = "linux")]
+#[test]
+fn text_keeps_its_own_coverage_on_linux() {
+    let (black, white) = (Color(0, 0, 0, 255), Color(255, 255, 255, 255));
+    for scale in [1., 2.] {
+        let (light, dark) = (ink(scale, black, white), ink(scale, white, black));
+        assert!(
+            (light - dark).abs() < dark * 0.002,
+            "{light} and {dark} at {scale}x"
+        );
     }
 }
