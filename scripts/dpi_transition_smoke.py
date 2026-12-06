@@ -2,6 +2,7 @@
 """Exercise a native Wayland client across live Sway output scale 1 -> 2 -> 1."""
 from sway_host import wait_for_openbox, sway_config
 import argparse
+import font_pitch
 import json
 import math
 import os
@@ -125,8 +126,12 @@ def main():
                 assert "viewport=" + expected_viewport in report, report
                 assert 'model="' + model + '"' in report and "selection=1 " in report, report
                 assert "editor=Rect { x: 20.0, y: 54.0, width: 400.0, height: 44.0 }" in report, report
-                # The single line is centred in the 44-pixel box: (44 - 23) / 2 below its top.
-                assert re.search(r"caret=Rect \{ x: [\d.]+, y: 64\.5, width: 1\.0, height: 23\.0 \}", report), report
+                # The single line, the own pitch at 16 px of the face zgx
+                # draws monospace in (`font_pitch.py`), is centred in the
+                # 44-pixel box.
+                line = font_pitch.pitch(font_pitch.zgx_monospace(), 16)
+                caret = re.search(r"caret=Rect \{ x: [\d.]+, y: ([\d.]+), width: 1\.0, height: ([\d.]+) \}", report)
+                assert caret and (float(caret[1]), float(caret[2])) == (54 + (44 - line) / 2, line), (line, report)
             # One 16px monospace advance (0.55-0.65 em, whichever system face
             # answers) past the 28px text origin, unmoved by scale changes.
             carets = {float(re.search(r"caret=Rect \{ x: ([\d.]+)", report)[1]) for report in reports}

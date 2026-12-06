@@ -141,18 +141,65 @@ pub fn line_pitch(fonts: &mut FontSystem, font: &zgx::text_layout::FontStyle, si
 }
 
 fn normal_pitch(fonts: &mut FontSystem, font: &zgx::text_layout::FontStyle, size: f32) -> f32 {
-    let size = if size.is_finite() { size.max(1.) } else { 1. };
+    use zgx::text_layout::FontFamily;
+    // Kept by the style's own fields as they are, a named family by its
+    // name's allocation, which every copy of a style shares.
+    let name = match &font.family {
+        FontFamily::Named(name) => std::sync::Arc::as_ptr(name).cast::<u8>() as usize,
+        FontFamily::SansSerif => 1,
+        FontFamily::Serif => 2,
+        FontFamily::Monospace => 3,
+    };
+    let key = cosmic_text::PitchKey {
+        words: u64::from(size.to_bits()) << 32
+            | u64::from(font.weight) << 1
+            | u64::from(font.italic),
+        name,
+    };
+    match fonts.kept_line_pitch(key) {
+        Some(pitch) => pitch,
+        None => new_pitch(fonts, font, size, key),
+    }
+}
+
+/// `normal_pitch` of a style and size not kept: worked out and kept.
+#[inline(never)]
+fn new_pitch(
+    fonts: &mut FontSystem,
+    font: &zgx::text_layout::FontStyle,
+    size: f32,
+    key: cosmic_text::PitchKey,
+) -> f32 {
+    use zgx::text_layout::FontFamily;
+    let clamped = if size.is_finite() { size.max(1.) } else { 1. };
     // On macOS Chrome, as Safari, gives Times, Helvetica and Courier the
     // vertical metrics of their Windows counterparts: 15% more ascent.
     let adjusted = |family: &str| {
         cfg!(target_os = "macos") && matches!(family, "Times" | "Helvetica" | "Courier")
     };
-    let Some(([ascent, descent, gap], adjusted)) =
-        fonts.primary_line_metrics(family_of(font), || attrs(font, size), adjusted)
-    else {
-        return font.line_height.resolve(size);
-    };
-    // Skia's rounding, half up.
+    fonts.primary_line_pitch(
+        key,
+        || cosmic_text::PitchAsk {
+            family: family_of(font),
+            attrs: attrs(font, clamped),
+            held: match &font.family {
+                FontFamily::Named(name) => Some(name),
+                _ => None,
+            },
+        },
+        adjusted,
+        |found| match found {
+            Some((metrics, adjusted)) => skia_pitch(metrics, adjusted, clamped),
+            None => font.line_height.resolve(size),
+        },
+    )
+}
+
+/// A face's pitch at `size` from its ascent, descent and line gap in ems,
+/// each rounded to a whole pixel as Skia rounds them (half up), the ascent
+/// grown by `adjusted`'s 15% (`normal_pitch`). Worked out once a face and
+/// size (`FontSystem::primary_line_pitch`).
+fn skia_pitch([ascent, descent, gap]: [f32; 3], adjusted: bool, size: f32) -> f32 {
     let round = |ems: f32| (ems * size + 0.5).floor();
     let (mut ascent, descent) = (round(ascent), round(descent));
     if adjusted {
@@ -3684,6 +3731,28 @@ mod line_pitch_tests {
             30.,
             "a set height stands"
         );
+    }
+
+    /// A kept pitch answers every copy of a style, its family named by
+    /// any allocation of the name, and is forgotten when a face is added.
+    #[test]
+    fn a_kept_pitch_is_the_familys_by_name() {
+        let mut fonts = FontSystem::new();
+        let named = |name: &str| FontStyle {
+            family: FontFamily::Named(name.into()),
+            ..Default::default()
+        };
+        let before = line_pitch(&mut fonts, &named("Geist"), 13.);
+        crate::text::FontData::new(GEIST)
+            .unwrap()
+            .install(&mut fonts);
+        assert_eq!(line_pitch(&mut fonts, &named("Geist"), 13.), 17.);
+        assert_ne!(before, 17., "Geist itself only once installed");
+        let style = named("Geist");
+        for copy in [style.clone(), named("Geist"), style] {
+            assert_eq!(line_pitch(&mut fonts, &copy, 13.), 17.);
+            assert_eq!(line_pitch(&mut fonts, &copy, 20.), 26.);
+        }
     }
 
     /// The system's interface face (SF) and Chrome's adjusted Helvetica, at
