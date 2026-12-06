@@ -5478,6 +5478,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "zgx-c"
+version = "0.2.1"
+dependencies = [
+ "zgx",
+ "zgx-desktop",
+ "zgx-fingerprint",
+ "zgx-gpu",
+ "zgx-script",
+ "zgx-workload",
+]
+
+[[package]]
 name = "zgx-components"
 version = "0.2.1"
 dependencies = [

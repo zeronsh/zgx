@@ -154,6 +154,13 @@ SCENES = [
                                                                      'WARMUP': '50', 'RENDER': '0'}),
     ('micro-vscroll-variable-luau', 'zgx-desktop', 'micro_luau_bench', {'SCENE': 'vscroll-variable', 'OPS': '300',
                                                                         'WARMUP': '50', 'RENDER': '0'}),
+    # Two of them again built through zgx-c, as the Odin bindings build
+    # them (micro_c_bench): the tree written into flat arrays and read in one
+    # call, the counter a state set by its handle, the rows written by a C
+    # callback. What a compiled app in another language pays over Rust.
+    ('micro-state-c', 'zgx-c', 'micro_c_bench', {'SCENE': 'state', 'OPS': '300', 'WARMUP': '50', 'RENDER': '0'}),
+    ('micro-vscroll-fixed-c', 'zgx-c', 'micro_c_bench', {'SCENE': 'vscroll-fixed', 'OPS': '300', 'WARMUP': '50',
+                                                         'RENDER': '0'}),
     ('mount', 'zgx-script', 'mount_bench', {}),
     # The rows it publishes, made beforehand for every update, are the
     # bench's own and uncounted (`gate_marks`: cachegrind's client requests),
@@ -377,7 +384,9 @@ SPREAD = {'app-chat': 0.2, '3d-textured': 0.06, '3d-mixed': 0.08, 'spans-md': 0.
 FAIR = ('spans-plain', 'spans-md', 'spans-follow', 'micro-state-luau', 'script-update', 'md-stream', 'md-stream-text',
         'startup', 'app-dashboard', 'app-dashboard-sort', 'md-stream-fade', 'md-stream-fade-between')
 # Built apart from the rest, each: see `build`.
-ALONE = ('zgx-3d', 'zgx-video', 'zgx-terminal')
+# zgx-c turns on zgx-script's `native`: apart, the script benches build
+# without it, as they always did.
+ALONE = ('zgx-3d', 'zgx-video', 'zgx-terminal', 'zgx-c')
 
 # A Luau scene's count follows where the heap places things (the value
 # cache and Luau's tables hash by address, its collector marks in their

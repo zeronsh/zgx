@@ -300,6 +300,32 @@ jobs:
       - run: cargo test -p zgx -p zgx-components -p zgx-desktop -p zgx-workload -p zgx-script --all-targets --features zgx-script/scene3d --locked
       # Terminal sessions on real ptys (openpty, ConPTY): exact cells, input, exits.
       - run: cargo test -p zgx-terminal --locked
+      # Apps in Odin (bindings/odin): the bindings' tests against zgx-c,
+      # headless, and the counter example built, with the static library and
+      # the shared one. Odin is a release, pinned by version and checksum and
+      # kept between runs.
+      - uses: actions/cache@v4
+        with:
+          path: ~/.local/odin-dev-2026-11a
+          key: odin-dev-2026-11a-linux-amd64
+      - name: Odin bindings
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          dir="$HOME/.local/odin-dev-2026-11a"
+          if [ ! -x "$dir/odin" ]; then
+            scripts/fetch_release.sh odin-lang/Odin dev-2026-11a odin-linux-amd64-dev-2026-11a.tar.gz "$dir.tar.gz"
+            echo "65c9f6e97d6f8a30930e151f270ce5aeaa98fe8b2ba49fe067394e2af04f7618  $dir.tar.gz" | sha256sum --check --strict -
+            mkdir -p "$dir"
+            tar xzf "$dir.tar.gz" -C "$dir" --strip-components=1
+            rm "$dir.tar.gz"
+          fi
+          ZGX_C_PROFILE=dev bindings/odin/build.sh
+          collections="-collection:lib=bindings/odin -collection:native=bindings/odin/native"
+          "$dir/odin" test bindings/odin/tests $collections
+          "$dir/odin" build bindings/odin/examples/counter $collections -out:target/counter
+          "$dir/odin" build bindings/odin/examples/counter $collections -define:ZGX_SHARED=true -out:target/counter-shared
       # Real programs on a real pty, driven by the keys the view sends
       # (zgx-terminal's ignored `real_programs` tests): vim, less and git
       # from the image, htop, tmux and fzf from linux-packages.txt, nvim and

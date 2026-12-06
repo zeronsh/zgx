@@ -70,6 +70,10 @@ webp = ["zgx-gpu/webp"]
 gif = ["zgx-gpu/gif"]
 # Windows: Vulkan where Direct3D 12 has no adapter (see zgx-gpu).
 vulkan = ["zgx-gpu/vulkan"]
+# Views built from a flat description another language writes
+# (`zgx_script::native`, for zgx-c): literal styles mean what they mean in
+# a script. Off by default: no script host links it.
+native = []
 # Devtools for agents (`zgx_script::inspect`): a running app answers
 # `zgx inspect` over a user-only local socket when its host serves it. Off
 # by default: an app shipped without it cannot be driven. zgx-run turns it

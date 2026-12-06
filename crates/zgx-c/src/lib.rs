@@ -1,0 +1,429 @@
+//! zgx for other languages: views, states and handlers through a C
+//! interface (`include/zgx.h`), as the Odin bindings (`bindings/odin/zgx`)
+//! use it.
+//!
+//! A tree is built in one call from a flat description the caller owns
+//! (`zgx_script::native`): nodes in order, each followed by its subtree, and
+//! their properties, read once, straight into zgx's views. A literal style
+//! goes through the same function a script's does, so it means the same.
+//! States are typed handles, one pointer each: a whole-number state reads
+//! and writes an `i64`, with nothing boxed and nothing looked up. A handler
+//! is a C function and its data, called directly.
+//!
+//! Every function here is `unsafe`: the caller keeps the contracts its
+//! documentation states (live handles, whole trees). Text is checked as
+//! UTF-8 where it is read.
+#![allow(clippy::missing_safety_doc)]
+use std::ffi::c_void;
+use zgx::{
+    compose::View,
+    reactive::{Runtime, Signal},
+    theme::{Themes, TokenId, TokenInput},
+};
+pub use zgx_script::native::{
+    Callback, RawNode, RawProp, RawTree, RowFn, WORDS, extra, kind, lent, prop_names, tag,
+};
+
+/// The interface's number: the Odin bindings check it as they start.
+pub const ABI: u32 = 1;
+
+/// The interface's number (`ABI`).
+#[unsafe(no_mangle)]
+pub extern "C" fn zgx_abi() -> u32 {
+    ABI
+}
+
+unsafe fn bytes<'a>(at: *const u8, len: usize) -> &'a [u8] {
+    if at.is_null() || len == 0 {
+        &[]
+    } else {
+        // SAFETY: the caller's.
+        unsafe { std::slice::from_raw_parts(at, len) }
+    }
+}
+/// The UTF-8 text at `at`, `len` long: `None` if it isn't UTF-8.
+unsafe fn text<'a>(at: *const u8, len: usize) -> Option<&'a str> {
+    // SAFETY: the caller's.
+    std::str::from_utf8(unsafe { bytes(at, len) }).ok()
+}
+
+// Views.
+
+/// The view a flat tree describes (its last node, with what it holds),
+/// boxed for `zgx_app_render` or `zgx_headless_mount`, which take it.
+///
+/// # Safety
+/// `tree`'s arrays are as long as it says, every child an earlier node;
+/// every pointer in a property is live for the call, and every state and
+/// function as long as the view.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_view_build(tree: *const RawTree) -> *mut View {
+    // SAFETY: the caller's.
+    Box::into_raw(Box::new(unsafe { zgx_script::native::build(&*tree) }))
+}
+
+/// Takes back a view `zgx_view_build` made (an empty one for null).
+///
+/// # Safety
+/// `view` came from `zgx_view_build` and is taken back once.
+pub unsafe fn take_view(view: *mut View) -> View {
+    if view.is_null() {
+        return zgx::compose::div();
+    }
+    // SAFETY: the caller's.
+    *unsafe { Box::from_raw(view) }
+}
+
+/// Drops a view `zgx_view_build` made that won't be shown.
+///
+/// # Safety
+/// As [`take_view`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_view_free(view: *mut View) {
+    // SAFETY: the caller's.
+    drop(unsafe { take_view(view) });
+}
+
+// States: one set of functions per type, each a direct call on the
+// signal's own handle.
+
+macro_rules! states {
+    ($($ty:ty: $new:ident, $get:ident, $set:ident, $release:ident;)*) => {$(
+        #[doc = concat!("A state of `", stringify!($ty), "` on `runtime`, holding `value`.")]
+        ///
+        /// # Safety
+        /// `runtime` is live (`zgx_app_runtime`, `zgx_headless_runtime`).
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn $new(runtime: *const Runtime, value: $ty) -> *const c_void {
+            // SAFETY: the caller's.
+            unsafe { &*runtime }.signal(value).into_raw().cast()
+        }
+        /// The state's value; read in a computed value or an effect, followed.
+        ///
+        /// # Safety
+        #[doc = concat!("`state` is a live `", stringify!($ty), "` state.")]
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn $get(state: *const c_void) -> $ty {
+            // SAFETY: the caller's.
+            unsafe { lent::<$ty>(state) }.get()
+        }
+        /// Sets the state: what reads it updates if it changed.
+        ///
+        /// # Safety
+        #[doc = concat!("`state` is a live `", stringify!($ty), "` state.")]
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn $set(state: *const c_void, value: $ty) {
+            // SAFETY: the caller's.
+            unsafe { lent::<$ty>(state) }.set(value);
+        }
+        /// Lets go of the caller's handle; the state lives on while views show it.
+        ///
+        /// # Safety
+        #[doc = concat!("`state` is a live `", stringify!($ty), "` state, let go once.")]
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn $release(state: *const c_void) {
+            // SAFETY: the caller's.
+            drop(unsafe { Signal::<$ty>::from_raw(state.cast()) });
+        }
+    )*};
+}
+states! {
+    i64: zgx_state_int_new, zgx_state_int_get, zgx_state_int_set, zgx_state_int_release;
+    f64: zgx_state_num_new, zgx_state_num_get, zgx_state_num_set, zgx_state_num_release;
+    f32: zgx_state_f32_new, zgx_state_f32_get, zgx_state_f32_set, zgx_state_f32_release;
+    bool: zgx_state_bool_new, zgx_state_bool_get, zgx_state_bool_set, zgx_state_bool_release;
+}
+
+// Tokens and themes.
+
+/// The number of the token `name` (`"app.card"`), named the first time it
+/// is asked for: what a token property holds. An app names its own tokens
+/// once, as it starts; the standard ones are their place in the schema.
+/// `u32::MAX` if `name` isn't UTF-8.
+///
+/// # Safety
+/// `name` is `len` bytes, live for the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_token(name: *const u8, len: usize) -> u32 {
+    // SAFETY: the caller's.
+    match unsafe { text(name, len) } {
+        Some(name) => zgx::theme::token(name).raw(),
+        None => u32::MAX,
+    }
+}
+
+/// Declares token `token`'s default, as a theme expression (`"#1a2230"`,
+/// `"{surface.raised}"`, `"alpha({text.primary}, 0.6)"`), for every theme
+/// that doesn't set it. False if the expression doesn't parse.
+///
+/// # Safety
+/// `runtime` is live; `expr` is `len` bytes, live for the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_theme_declare(
+    runtime: *const Runtime,
+    token: u32,
+    expr: *const u8,
+    len: usize,
+) -> bool {
+    // SAFETY: the caller's.
+    let (Some(expr), Some(token)) = (unsafe { text(expr, len) }, TokenId::from_raw(token)) else {
+        return false;
+    };
+    let Ok(input) = TokenInput::parse(expr) else {
+        return false;
+    };
+    // SAFETY: the caller's.
+    Themes::of(unsafe { &*runtime }).declare(token, input);
+    true
+}
+
+/// Loads a theme file (JSON, as `docs/styling.md` describes) and switches to
+/// it. False if it can't be read or isn't a theme.
+///
+/// # Safety
+/// `runtime` is live; `path` is `len` bytes, live for the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_theme_load(
+    runtime: *const Runtime,
+    path: *const u8,
+    len: usize,
+) -> bool {
+    // SAFETY: the caller's.
+    let Some(path) = (unsafe { text(path, len) }) else {
+        return false;
+    };
+    // SAFETY: the caller's.
+    let themes = Themes::of(unsafe { &*runtime });
+    match themes.load(path) {
+        Ok(name) => themes.set(&name).is_ok(),
+        Err(_) => false,
+    }
+}
+
+/// Switches to the theme named `name` (`"zgx-light"`, or one loaded).
+///
+/// # Safety
+/// `runtime` is live; `name` is `len` bytes, live for the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_theme_set(
+    runtime: *const Runtime,
+    name: *const u8,
+    len: usize,
+) -> bool {
+    // SAFETY: the caller's.
+    match unsafe { text(name, len) } {
+        // SAFETY: the caller's.
+        Some(name) => Themes::of(unsafe { &*runtime }).set(name).is_ok(),
+        None => false,
+    }
+}
+
+// An app: a window, run until it closes.
+
+/// A window to open.
+#[repr(C)]
+pub struct WindowSpec {
+    pub title: *const u8,
+    pub title_len: usize,
+    pub width: f64,
+    pub height: f64,
+}
+
+/// What an app's setup is lent: its window's runtime, and where its view goes.
+pub struct App<'a> {
+    cx: &'a mut zgx_desktop::WindowContext,
+}
+
+/// Builds the window's interface: called once, with the app to render into.
+pub type Setup = unsafe extern "C" fn(data: *mut c_void, app: *mut App<'_>);
+
+/// Opens a window and runs until it closes, `setup` building its interface.
+/// 0 when it ran; 1 when it couldn't start (printed).
+///
+/// # Safety
+/// `window`'s title is `title_len` bytes; `data` is what `setup` expects,
+/// live while the app runs.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_app_run(
+    window: *const WindowSpec,
+    setup: Setup,
+    data: *mut c_void,
+) -> i32 {
+    // SAFETY: the caller's.
+    let window = unsafe { &*window };
+    let options = zgx_desktop::WindowOptions {
+        // SAFETY: the caller's.
+        title: unsafe { text(window.title, window.title_len) }
+            .unwrap_or("")
+            .to_owned(),
+        width: window.width,
+        height: window.height,
+        ..Default::default()
+    };
+    let ran = zgx_desktop::Application::new()
+        .window(options)
+        .run(move |cx| {
+            let mut app = App { cx };
+            // SAFETY: the caller's.
+            unsafe { setup(data, &mut app) };
+        });
+    match ran {
+        Ok(()) => 0,
+        Err(why) => {
+            eprintln!("zgx: {why}");
+            1
+        }
+    }
+}
+
+/// The app's runtime, for its states and theme.
+///
+/// # Safety
+/// `app` is the one `setup` was lent.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_app_runtime(app: *mut App<'_>) -> *const Runtime {
+    // SAFETY: the caller's.
+    &unsafe { &*app }.cx.ui.runtime
+}
+
+/// Shows `view` as the window's interface (taking it).
+///
+/// # Safety
+/// `app` is the one `setup` was lent; `view` came from `zgx_view_build`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_app_render(app: *mut App<'_>, view: *mut View) {
+    // SAFETY: the caller's.
+    let (app, view) = unsafe { (&mut *app, take_view(view)) };
+    app.cx.render(view);
+}
+
+// Headless: an interface with no window, for tests.
+
+/// An interface with no window: laid out, clicked and read as a test does.
+pub struct Headless {
+    ui: zgx::widgets::Ui,
+    _text: zgx_gpu::TextServices,
+}
+
+/// A headless interface `width` by `height` points.
+#[unsafe(no_mangle)]
+pub extern "C" fn zgx_headless_new(width: f32, height: f32) -> *mut Headless {
+    let ui = zgx::widgets::Ui::new(width, height);
+    let text = zgx_gpu::TextServices::new();
+    text.install(&mut ui.scene.borrow_mut());
+    Box::into_raw(Box::new(Headless { ui, _text: text }))
+}
+
+/// Its runtime, for its states and theme.
+///
+/// # Safety
+/// `headless` is live.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_headless_runtime(headless: *mut Headless) -> *const Runtime {
+    // SAFETY: the caller's.
+    &unsafe { &*headless }.ui.runtime
+}
+
+/// Mounts `view` (taking it) and lays it out.
+///
+/// # Safety
+/// `headless` is live; `view` came from `zgx_view_build`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_headless_mount(headless: *mut Headless, view: *mut View) {
+    // SAFETY: the caller's.
+    let (headless, view) = unsafe { (&mut *headless, take_view(view)) };
+    headless.ui.mount(view);
+    headless.ui.prepare_frame();
+}
+
+/// Lays out what changed, as a frame does.
+///
+/// # Safety
+/// `headless` is live.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_headless_frame(headless: *mut Headless) {
+    // SAFETY: the caller's.
+    unsafe { &mut *headless }.ui.prepare_frame();
+}
+
+/// The first text node showing exactly `text`, depth first.
+fn find_text(
+    scene: &zgx::scene::Scene,
+    node: zgx::scene::NodeId,
+    text: &str,
+) -> Option<zgx::scene::NodeId> {
+    if let zgx::scene::NodeKind::Text { text: shown, .. } = scene.kind(node)
+        && &**shown == text
+    {
+        return Some(node);
+    }
+    scene
+        .children(node)
+        .iter()
+        .find_map(|child| find_text(scene, *child, text))
+}
+
+/// Whether a text node shows exactly `text`.
+///
+/// # Safety
+/// `headless` is live; `text` is `len` bytes, live for the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_headless_has_text(
+    headless: *mut Headless,
+    text_at: *const u8,
+    len: usize,
+) -> bool {
+    // SAFETY: the caller's.
+    let (headless, Some(text)) = (unsafe { &mut *headless }, unsafe { text(text_at, len) }) else {
+        return false;
+    };
+    headless.ui.prepare_frame();
+    let scene = headless.ui.scene.borrow();
+    find_text(&scene, scene.root(), text).is_some()
+}
+
+/// Clicks the middle of the text showing exactly `text` (a button's label
+/// clicks its button), then lays out. False if no text shows it.
+///
+/// # Safety
+/// As `zgx_headless_has_text`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_headless_click_text(
+    headless: *mut Headless,
+    text_at: *const u8,
+    len: usize,
+) -> bool {
+    use zgx::input::{InputEvent, PointerButton};
+    // SAFETY: the caller's.
+    let (headless, Some(text)) = (unsafe { &mut *headless }, unsafe { text(text_at, len) }) else {
+        return false;
+    };
+    headless.ui.prepare_frame();
+    let at = {
+        let scene = headless.ui.scene.borrow();
+        find_text(&scene, scene.root(), text).map(|node| {
+            let r = scene.bounds(node);
+            (r.x + r.width / 2., r.y + r.height / 2.)
+        })
+    };
+    let Some((x, y)) = at else {
+        return false;
+    };
+    let button = PointerButton::Primary;
+    headless
+        .ui
+        .dispatch(InputEvent::PointerDown { x, y, button });
+    headless.ui.dispatch(InputEvent::PointerUp { x, y, button });
+    headless.ui.prepare_frame();
+    true
+}
+
+/// Drops a headless interface and everything mounted on it.
+///
+/// # Safety
+/// `headless` came from `zgx_headless_new`, freed once.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_headless_free(headless: *mut Headless) {
+    // SAFETY: the caller's.
+    drop(unsafe { Box::from_raw(headless) });
+}

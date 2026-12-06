@@ -91,6 +91,9 @@ mod meter;
 mod modifiers;
 #[cfg(feature = "modules")]
 mod modules;
+#[cfg(feature = "native")]
+#[doc(hidden)]
+pub mod native;
 mod native_highlight;
 #[cfg(feature = "modules")]
 #[doc(hidden)]

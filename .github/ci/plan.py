@@ -141,6 +141,8 @@ RULES: list[tuple[tuple[str, ...], list[str]]] = [
     (("linux", "perf"), [".github/apt-install.sh", "scripts/perf/**"]),
     # The probes and checks the Linux and macOS jobs run (scripts/linux_smokes.py, component_host_smoke.py...).
     (("linux", "macos"), ["scripts/**"]),
+    # The Odin bindings: tested in the Linux job.
+    (("linux",), ["bindings/**"]),
     # Tests: each platform job builds and runs them; perf's scenes are examples, not tests.
     (PLATFORMS, ["crates/*/tests/**", "comparisons/demo/**"]),
     # Markdown nothing compiles (Markdown inside a crate's sources or templates may be include_str!'d: code).
