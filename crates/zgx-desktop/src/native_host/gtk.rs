@@ -173,6 +173,8 @@ api! {
     fn gtk_widget_get_allocated_width(Ptr) -> c_int;
     fn gtk_widget_get_allocated_height(Ptr) -> c_int;
     fn gtk_main_do_event(Ptr);
+    fn gtk_get_event_widget(Ptr) -> Ptr;
+    fn gtk_invisible_get_type() -> GType;
     fn gtk_widget_get_accessible(Ptr) -> Ptr;
     fn atk_socket_get_type() -> GType;
     fn atk_object_get_type() -> GType;
@@ -184,7 +186,9 @@ api! {
     fn atk_util_get_type() -> GType;
     fn g_type_check_instance_is_a(Ptr, GType) -> gboolean;
     fn gdk_error_trap_push();
+    fn gdk_event_handler_set(unsafe extern "C" fn(Ptr, Ptr), Ptr, Option<unsafe extern "C" fn(Ptr)>);
     fn gdk_selection_owner_get(Ptr) -> Ptr;
+    fn gdk_selection_owner_set(Ptr, Ptr, u32, gboolean) -> gboolean;
     fn gdk_event_new(c_int) -> Ptr;
     fn gdk_event_free(Ptr);
     fn gdk_event_set_device(Ptr, Ptr);
@@ -258,6 +262,9 @@ api! {
     fn webkit_file_chooser_request_cancel(Ptr);
     fn webkit_print_operation_new(Ptr) -> Ptr;
     fn webkit_print_operation_run_dialog(Ptr, Ptr) -> c_int;
+    fn webkit_editor_state_get_type() -> GType;
+    fn webkit_web_view_get_editor_state(Ptr) -> Ptr;
+    fn webkit_editor_state_is_copy_available(Ptr) -> gboolean;
     fn webkit_web_view_get_find_controller(Ptr) -> Ptr;
     fn webkit_find_controller_search(Ptr, *const c_char, c_uint, c_uint);
     fn webkit_find_controller_search_next(Ptr);
@@ -429,6 +436,14 @@ pub struct GtkTargetEntry {
 
 // GDK 3's events (gdkevents.h), filled in what `gdk_event_new` allocates.
 #[repr(C)]
+pub struct GdkEventSelection {
+    pub type_: c_int,
+    pub window: Ptr,
+    pub send_event: i8,
+    pub selection: Ptr,
+    // Only the common header and the selection atom are read.
+}
+#[repr(C)]
 pub struct GdkEventKey {
     pub type_: c_int,
     pub window: Ptr,
@@ -540,6 +555,8 @@ pub const GDK_KEY_RELEASE: c_int = 9;
 pub const GDK_ENTER_NOTIFY: c_int = 10;
 pub const GDK_LEAVE_NOTIFY: c_int = 11;
 pub const GDK_FOCUS_CHANGE: c_int = 12;
+pub const GDK_SELECTION_CLEAR: c_int = 17;
+pub const GDK_SELECTION_PRIMARY: Ptr = 1 as Ptr;
 pub const GDK_SCROLL: c_int = 31;
 pub const GDK_SCROLL_SMOOTH: c_int = 4;
 pub const GDK_SHIFT_MASK: c_uint = 1 << 0;
