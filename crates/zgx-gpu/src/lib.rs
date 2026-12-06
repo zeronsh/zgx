@@ -6853,6 +6853,10 @@ impl GpuRenderer {
             .d3d11
             .as_ref()
             .map_or(vertex_buffers, |state| state.ring.len());
+        let staged = self
+            .kept
+            .as_ref()
+            .map_or(0, |kept| kept.upload.staged_bytes());
         DebugCacheStats {
             shaped_nodes: self.shapes.len(),
             shaped_bytes: self.shapes.values().map(Shaped::bytes).sum(),
@@ -6868,8 +6872,8 @@ impl GpuRenderer {
                 .count(),
             canvas_raster_bytes: self.canvases.bytes(),
             svg_raster_bytes: self.svgs.bytes(),
-            vertex_buffer_bytes: self.vertex_capacity,
-            vertex_buffers,
+            vertex_buffer_bytes: self.vertex_capacity + staged,
+            vertex_buffers: vertex_buffers + usize::from(staged > 0),
             layer_textures: self.layers.len(),
             layers_coarser: (self.layers_coarser.iter())
                 .filter(|id| self.layers.contains_key(id))
@@ -12597,6 +12601,13 @@ impl GpuRenderer {
             };
             stats.vertex_buffer_allocations += usize::from(allocated);
             self.vertex_capacity = mapped.bytes();
+            vertices
+        } else if has_blur && let Some((kept, len)) = &mut self.kept_upload {
+            let belt = self.belt.get_mut();
+            let (vertices, allocated) =
+                kept.stage(&self.device, belt, &mut encoder, bytes, *len, &records);
+            stats.vertex_buffer_allocations += usize::from(allocated);
+            belt.finish();
             vertices
         } else {
             if needed > self.vertex_capacity {
@@ -18358,6 +18369,9 @@ impl GpuRenderer {
             format!("{plane} trim")
         });
         self.flush_pending();
+        if let Some(kept) = &mut self.kept {
+            kept.upload.trim();
+        }
         // Fade bands' textures: a window at rest shows none being drawn.
         self.release_bands();
         // The font cache read at launch, checked as the host first goes idle.
