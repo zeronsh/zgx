@@ -92,7 +92,12 @@ fn started() -> bool {
                     let name = unsafe {
                         string((api.gdk_display_get_name)((api.gdk_display_get_default)()))
                     };
-                    BRIDGED.store(!name.contains(':'), std::sync::atomic::Ordering::Relaxed);
+                    let bridged = !name.contains(':');
+                    BRIDGED.store(bridged, std::sync::atomic::Ordering::Relaxed);
+                    if bridged {
+                        // SAFETY: GTK's own thread, after opening its display.
+                        unsafe { init_paste_owner(api) };
+                    }
                     // SAFETY: ATK's socket class on GTK's thread:
                     // `AtkSocketClass` is an `AtkObjectClass` (its size
                     // GObject's registry gives), then `embed`, which ATK's
@@ -389,6 +394,8 @@ struct Gtk {
     /// The clipboard text last given to zgx's clipboard or taken from it
     /// (Wayland's bridge).
     clipboard: RefCell<String>,
+    /// Local selection owner serving the text imported for a Wayland paste.
+    paste_owner: Cell<Ptr>,
     /// The same, an image's: its PNG's hash.
     clipboard_image: Cell<u64>,
 }
@@ -1921,13 +1928,20 @@ impl Page {
                 Command::Ime(ime) => self.ime(ime),
                 Command::Choose(item) => self.choose(item),
                 Command::Clipboard(text) => {
-                    // Before the paste key that follows: GTK serves it to the page.
-                    let clipboard = (api.gtk_clipboard_get_for_display)(
-                        (api.gdk_display_get_default)(),
-                        gtk::GDK_SELECTION_CLIPBOARD,
-                    );
-                    (api.gtk_clipboard_set_text)(clipboard, c(&text).as_ptr(), -1);
-                    GTK.with(|gtk| *gtk.clipboard.borrow_mut() = text);
+                    GTK.with(|gtk| {
+                        let owner = gtk.paste_owner.get();
+                        let selection = gtk::GDK_SELECTION_CLIPBOARD;
+                        if let Some(text) = text {
+                            *gtk.clipboard.borrow_mut() = text;
+                            (api.gtk_selection_owner_set)(owner, selection, 0);
+                        } else if (api.gdk_selection_owner_get)(selection)
+                            == (api.gtk_widget_get_window)(owner)
+                        {
+                            // No text offered now: discard the previous import. A
+                            // selection WebKit owns itself may still hold an image.
+                            (api.gtk_selection_owner_set)(null_mut(), selection, 0);
+                        }
+                    });
                 }
                 Command::Authenticate {
                     challenge,
@@ -3306,6 +3320,7 @@ unsafe extern "C" fn on_context_menu(
                 continue;
             }
             items.push(OptionItem {
+                paste: matches!(stock, 16 | 45),
                 // GTK's mnemonic marks off: "_Copy" reads "Copy".
                 label: string((api.gtk_action_get_label)(action)).replace('_', ""),
                 group: false,
@@ -3491,6 +3506,7 @@ unsafe extern "C" fn on_option_menu(
             .map(|i| {
                 let item = (api.webkit_option_menu_get_item)(menu, i);
                 OptionItem {
+                    paste: false,
                     label: string((api.webkit_option_menu_item_get_label)(item)),
                     group: (api.webkit_option_menu_item_is_group_label)(item) != 0,
                     enabled: (api.webkit_option_menu_item_is_enabled)(item) != 0,
@@ -3539,6 +3555,44 @@ unsafe extern "C" fn on_option_menu_closed(menu: Ptr, data: Ptr) {
             page.show_options(None);
         }
     });
+}
+/// Register the selection targets once. Claiming this widget as GTK's local
+/// owner on paste does not publish a Wayland data source: publishing one
+/// from GTK's unfocused connection lets the compositor cancel it before
+/// WebKit's web process comes back for the text.
+unsafe fn init_paste_owner(api: &Api) {
+    unsafe extern "C" fn get(_: Ptr, selection: Ptr, _: c_uint, _: u32, _: Ptr) {
+        let api = gtk::api().expect("GTK runs");
+        GTK.with(|gtk| {
+            let text = gtk.clipboard.borrow();
+            // SAFETY: GTK's selection-get signal supplies the selection.
+            unsafe { (api.gtk_selection_data_set_text)(selection, c(&text).as_ptr(), -1) };
+        });
+    }
+    // SAFETY: the GtkInvisible is realized by its constructor and lives
+    // for GTK's main loop. The handler has selection-get's signature.
+    unsafe {
+        let owner = (api.gtk_invisible_new)();
+        let handler = std::mem::transmute::<*const (), gtk::GCallback>(get as *const ());
+        connect(api, owner, "selection-get", handler, null_mut(), false);
+        let targets = [c"text/plain;charset=utf-8", c"text/plain", c"UTF8_STRING"].map(|name| {
+            gtk::GtkTargetEntry {
+                target: name.as_ptr(),
+                flags: 0,
+                info: 0,
+            }
+        });
+        (api.gtk_selection_add_targets)(
+            owner,
+            gtk::GDK_SELECTION_CLIPBOARD,
+            targets.as_ptr(),
+            targets.len() as c_uint,
+        );
+        // Finish the one-time target announcement before claiming local
+        // ownership: on Wayland the compositor can reject that announcement.
+        (api.gdk_display_sync)((api.gdk_display_get_default)());
+        GTK.with(|gtk| gtk.paste_owner.set(owner));
+    }
 }
 /// Where GTK's clipboard reaches nothing (`BRIDGED`), what a page copies
 /// goes to zgx's: a copy (a shortcut, a page's copy button) is the web
@@ -4384,7 +4438,7 @@ enum Command {
     /// An item of the `<select>` popup chosen, or none: it closed.
     Choose(Option<u32>),
     /// zgx's clipboard text, for a paste (`BRIDGED`).
-    Clipboard(String),
+    Clipboard(Option<String>),
 }
 /// Pointer input, in the page's device pixels.
 enum Pointer {
@@ -4420,6 +4474,7 @@ struct OptionMenu {
     at: (f32, f32, f32, f32),
 }
 struct OptionItem {
+    paste: bool,
     label: String,
     group: bool,
     enabled: bool,
@@ -4586,6 +4641,18 @@ struct UiPage {
 /// transient for (none on Wayland).
 pub(crate) type WindowXid = Rc<dyn Fn() -> Option<u64>>;
 impl UiPage {
+    /// Give GTK the focused window's clipboard for the paste that follows.
+    fn prepare_paste(&self) {
+        if BRIDGED.load(std::sync::atomic::Ordering::Relaxed) {
+            let text = self
+                .clipboard
+                .borrow_mut()
+                .as_mut()
+                .and_then(|clipboard| clipboard.get_text().ok());
+            self.send(Command::Clipboard(text));
+        }
+    }
+
     /// Tell GTK's side the X11 window the box is in, for its dialogs.
     fn send_window(&self) {
         if let Some(xid) = self.window.borrow().as_ref().and_then(|window| window()) {
@@ -5036,15 +5103,8 @@ impl WebViewBackend for GtkWebView {
             _ => return Err("WebKitGTK has no such editing command".into()),
         };
         // A paste where GTK's clipboard reaches nothing: zgx's text first.
-        if command == EditCommand::Paste && BRIDGED.load(std::sync::atomic::Ordering::Relaxed) {
-            let text = page
-                .clipboard
-                .borrow_mut()
-                .as_mut()
-                .and_then(|clipboard| clipboard.get_text().ok());
-            if let Some(text) = text {
-                page.send(Command::Clipboard(text));
-            }
+        if command == EditCommand::Paste {
+            page.prepare_paste();
         }
         page.send(Command::Edit(name));
         Ok(())
@@ -5271,10 +5331,14 @@ fn option_menu(page: &Rc<UiPage>, cx: &mut zgx::compose::Context) -> View {
     let items = menu.items.iter().enumerate().map(|(i, item)| {
         let entry = menu_item(item.label.clone()).disabled(item.group || !item.enabled);
         let selected = item.selected;
+        let paste = item.paste;
         let entry = entry.checked_when(move || selected);
         let (chosen, page) = (chosen.clone(), page.clone());
         entry.on_click(move || {
             chosen.set(true);
+            if paste {
+                page.prepare_paste();
+            }
             page.send(Command::Choose(Some(i as u32)));
         })
     });
@@ -5474,15 +5538,8 @@ pub(crate) fn page_key(
     // A paste where GTK's clipboard reaches nothing: zgx's text first.
     let paste = (modifiers.control && (keyval == 0x76 || keyval == 0x56))
         || (modifiers.shift && keyval == 0xff63);
-    if press && paste && BRIDGED.load(std::sync::atomic::Ordering::Relaxed) {
-        let text = page
-            .clipboard
-            .borrow_mut()
-            .as_mut()
-            .and_then(|clipboard| clipboard.get_text().ok());
-        if let Some(text) = text {
-            page.send(Command::Clipboard(text));
-        }
+    if press && paste {
+        page.prepare_paste();
     }
     page.send(Command::Key {
         press,
