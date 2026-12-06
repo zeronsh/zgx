@@ -119,7 +119,7 @@ pub mod extra {
     pub const LIST_OVERSCAN: u16 = 0xF004;
     /// Where it is scrolled to: a 32-bit number state.
     pub const LIST_OFFSET: u16 = 0xF005;
-    /// What makes a row ([`RowFn`]), and its data.
+    /// What makes a row ([`super::RowFn`]), and its data.
     pub const LIST_ROW: u16 = 0xF006;
     /// What selectors match (`#id`, `.class`, `hook:name`, `role:… "name"`):
     /// carried for the targeting plugins use, read only once one registers.
