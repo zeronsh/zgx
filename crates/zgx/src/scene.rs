@@ -3149,6 +3149,17 @@ fn contents_style(mut own: Style, lead: &Style) -> Style {
     };
     own
 }
+/// The width a text's lines have of its own, whatever room it is given: its
+/// width (within its bounds), else its largest, inside its padding.
+fn own_text_width(style: &Style) -> Option<f32> {
+    let padding = style.padding_edges.unwrap_or(Insets::all(style.padding));
+    style
+        .width
+        .map(|w| dimension(w, style.min_width, style.max_width))
+        .or(style.max_width)
+        .map(|w| (w - padding.left.max(0.0) - padding.right.max(0.0)).max(0.0))
+}
+
 fn dimension(value: f32, min: Option<f32>, max: Option<f32>) -> f32 {
     value
         .max(0.0)
@@ -9185,11 +9196,8 @@ impl Scene {
         };
         // Wider than its own width, it is drawn wrapped there (`leaf_size`):
         // other words make other lines.
-        let wraps_in_own = (style.width.or(style.max_width)).is_some_and(|w| {
-            let padding = style.padding_edges.unwrap_or(Insets::all(style.padding));
-            size.0 > w - padding.left - padding.right
-        });
-        Some((size == was && !wraps_in_own, size))
+        let same = size == was && own_text_width(style).is_none_or(|w| size.0 <= w + 0.01);
+        Some((same, size))
     }
     /// Keep `size` as `id`'s unwrapped text size, as layout would measure it.
     fn remember_text_size(&self, id: NodeId, size: (f32, f32)) {
@@ -14048,18 +14056,7 @@ impl Scene {
         };
         children.clear();
         let (mut width, mut height) = match layout {
-            None => self.leaf_size(
-                id,
-                &style,
-                available_w,
-                // Its own width, whatever room it is given (a text
-                // that doesn't wrap reads none).
-                style
-                    .width
-                    .map(|w| dimension(w, style.min_width, style.max_width))
-                    .or(style.max_width)
-                    .map(|w| (w - horizontal_padding).max(0.0)),
-            ),
+            None => self.leaf_size(id, &style, available_w),
             // An empty box (a bar, a swatch, a spacer): its padding and size,
             // as the flex pass below works them out with nothing in it.
             Some(layout) if self.children_raw(self.tree_node(id)).is_empty() => {
@@ -15214,6 +15211,19 @@ impl Scene {
         TextSizes::remember_reach(sizes, limit, revision, measured);
         measured.0
     }
+    /// A text that doesn't wrap, `size` on one line, given a width of its
+    /// own: narrower than its line, it is still drawn wrapped at that width,
+    /// as renderers wrap at it, so its box is as tall as those lines. Out of
+    /// line: most texts have no width of their own, and `measured` pays for
+    /// none of this.
+    #[cold]
+    #[inline(never)]
+    fn text_in_own_width(&self, id: NodeId, style: &Style, size: (f32, f32)) -> (f32, f32) {
+        match own_text_width(style) {
+            Some(w) if size.0 > w + 0.01 => self.text_leaf_size(id, style, Some(w)),
+            _ => size,
+        }
+    }
     /// A text leaf's size at `limit` (wrapping there; `None`: unwrapped).
     #[inline(always)]
     fn text_leaf_size(&self, id: NodeId, style: &Style, limit: Option<f32>) -> (f32, f32) {
@@ -15276,25 +15286,14 @@ impl Scene {
     /// wider), its image's pixels, or none. Reads the kind in place:
     /// cloning it took an atomic count on every measure of text, images and
     /// decorated paint.
-    fn leaf_size(
-        &self,
-        id: NodeId,
-        style: &Style,
-        available_w: Option<f32>,
-        drawn_w: Option<f32>,
-    ) -> (f32, f32) {
+    fn leaf_size(&self, id: NodeId, style: &Style, available_w: Option<f32>) -> (f32, f32) {
         match &self.node(id).kind {
             NodeKind::Text { .. } => {
                 let wraps = style.text_wrap || style.text_options != Default::default();
                 let size = self.text_leaf_size(id, style, wraps.then_some(available_w).flatten());
-                // Not wrapping, a text in a box narrower than its line is
-                // still drawn wrapped at the box's width, as renderers wrap
-                // at it: the box is as tall as those lines.
-                match drawn_w {
-                    Some(w) if !wraps && size.0 > w + 0.01 => {
-                        self.text_leaf_size(id, style, Some(w))
-                    }
-                    _ => size,
+                match wraps || (style.width.is_none() && style.max_width.is_none()) {
+                    true => size,
+                    false => self.text_in_own_width(id, style, size),
                 }
             }
             NodeKind::RichText { text } => {
