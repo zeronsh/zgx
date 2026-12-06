@@ -1,5 +1,7 @@
 //! Layout. One test binary for the area (see AGENTS.md):
 //! a test file goes in the group for its area, listed here.
+#[path = "../absolute_text_wrap.rs"]
+mod absolute_text_wrap;
 #[path = "../advanced_layout.rs"]
 mod advanced_layout;
 #[path = "../composition_letter_spacing.rs"]

@@ -9164,7 +9164,8 @@ impl Scene {
     /// whether it is the size it has now. Such a text's size is its
     /// content's alone, whatever room its parent gives it (`leaf_size`), so
     /// one measuring as before lays out as before and its ancestors need no
-    /// relayout. `None`: it wraps, or was never measured.
+    /// relayout, unless it is wider than its own width. `None`: it wraps,
+    /// or was never measured.
     #[cold]
     #[inline(never)]
     fn unwrapped_resize(&self, id: NodeId, text: &Arc<str>) -> Option<(bool, (f32, f32))> {
@@ -9182,7 +9183,13 @@ impl Scene {
             Some(measure) => measure(text, *font_size, None, &node.font),
             None => self.measure_text_with_font(text, *font_size, None, &node.font),
         };
-        Some((size == was, size))
+        // Wider than its own width, it is drawn wrapped there (`leaf_size`):
+        // other words make other lines.
+        let wraps_in_own = (style.width.or(style.max_width)).is_some_and(|w| {
+            let padding = style.padding_edges.unwrap_or(Insets::all(style.padding));
+            size.0 > w - padding.left - padding.right
+        });
+        Some((size == was && !wraps_in_own, size))
     }
     /// Keep `size` as `id`'s unwrapped text size, as layout would measure it.
     fn remember_text_size(&self, id: NodeId, size: (f32, f32)) {
@@ -14041,7 +14048,18 @@ impl Scene {
         };
         children.clear();
         let (mut width, mut height) = match layout {
-            None => self.leaf_size(id, &style, available_w),
+            None => self.leaf_size(
+                id,
+                &style,
+                available_w,
+                // Its own width, whatever room it is given (a text
+                // that doesn't wrap reads none).
+                style
+                    .width
+                    .map(|w| dimension(w, style.min_width, style.max_width))
+                    .or(style.max_width)
+                    .map(|w| (w - horizontal_padding).max(0.0)),
+            ),
             // An empty box (a bar, a swatch, a spacer): its padding and size,
             // as the flex pass below works them out with nothing in it.
             Some(layout) if self.children_raw(self.tree_node(id)).is_empty() => {
@@ -15196,63 +15214,87 @@ impl Scene {
         TextSizes::remember_reach(sizes, limit, revision, measured);
         measured.0
     }
-    /// A leaf's own size: its text's at `available_w` (when it wraps), its
-    /// image's pixels, or none. Reads the kind in place: cloning it took an
-    /// atomic count on every measure of text, images and decorated paint.
-    fn leaf_size(&self, id: NodeId, style: &Style, available_w: Option<f32>) -> (f32, f32) {
-        match &self.node(id).kind {
-            NodeKind::Text {
-                text, font_size, ..
-            } => {
-                let limit = (style.text_wrap || style.text_options != Default::default())
-                    .then_some(available_w)
-                    .flatten();
-                let revision = self.text_shaper_revision;
-                if let Some(size) = self.node(id).text_size.get().find(limit, revision) {
-                    size
+    /// A text leaf's size at `limit` (wrapping there; `None`: unwrapped).
+    #[inline(always)]
+    fn text_leaf_size(&self, id: NodeId, style: &Style, limit: Option<f32>) -> (f32, f32) {
+        let NodeKind::Text {
+            text, font_size, ..
+        } = &self.node(id).kind
+        else {
+            return (0., 0.);
+        };
+        let revision = self.text_shaper_revision;
+        if let Some(size) = self.node(id).text_size.get().find(limit, revision) {
+            size
+        } else {
+            let size = if limit == Some(0.) && style.text_options == Default::default() {
+                // No room at all is a min-content probe: lines break
+                // at every opportunity, as CSS's min-content does,
+                // and never inside a word.
+                let font = &self.node(id).font;
+                match (&self.font_min_content, &self.font_measurer) {
+                    (Some(measure), _) => measure(text, *font_size, font),
+                    (None, Some(measure)) => {
+                        measure(&min_content_lines(text).into(), *font_size, None, font)
+                    }
+                    (None, None) => {
+                        let lines = min_content_lines(text);
+                        self.measure_text_with_font(&lines, *font_size, None, font)
+                    }
+                }
+            } else if style.text_options != Default::default() {
+                // The runs' room made once, in place: a `Vec` was copied.
+                let runs: Arc<[crate::rich_text::TextRun]> = if text.is_empty() {
+                    Arc::from([])
                 } else {
-                    let size = if limit == Some(0.) && style.text_options == Default::default() {
-                        // No room at all is a min-content probe: lines break
-                        // at every opportunity, as CSS's min-content does,
-                        // and never inside a word.
-                        let font = &self.node(id).font;
-                        match (&self.font_min_content, &self.font_measurer) {
-                            (Some(measure), _) => measure(text, *font_size, font),
-                            (None, Some(measure)) => {
-                                measure(&min_content_lines(text).into(), *font_size, None, font)
-                            }
-                            (None, None) => {
-                                let lines = min_content_lines(text);
-                                self.measure_text_with_font(&lines, *font_size, None, font)
-                            }
-                        }
-                    } else if style.text_options != Default::default() {
-                        // The runs' room made once, in place: a `Vec` was copied.
-                        let runs: Arc<[crate::rich_text::TextRun]> = if text.is_empty() {
-                            Arc::from([])
-                        } else {
-                            Arc::from([crate::rich_text::TextRun {
-                                range: 0..text.len(),
-                                font: self.node(id).font.clone(),
-                                font_size: *font_size,
-                                ..Default::default()
-                            }])
-                        };
-                        let rich = crate::rich_text::RichText::new(text.clone(), runs)
-                            .unwrap()
-                            .with_options(style.text_options);
-                        self.rich_measurer.measure_mounted(&rich, limit)
-                    } else if let (Some(reach), Some(_)) = (&self.font_reach, limit) {
-                        return self.reach_size(reach, id, text, *font_size, limit, revision);
-                    } else {
-                        let font = &self.node(id).font;
-                        match &self.font_measurer {
-                            Some(measure) => measure(text, *font_size, limit, font),
-                            None => self.measure_text_with_font(text, *font_size, limit, font),
-                        }
-                    };
-                    TextSizes::remember(&self.node(id).text_size, limit, revision, size);
-                    size
+                    Arc::from([crate::rich_text::TextRun {
+                        range: 0..text.len(),
+                        font: self.node(id).font.clone(),
+                        font_size: *font_size,
+                        ..Default::default()
+                    }])
+                };
+                let rich = crate::rich_text::RichText::new(text.clone(), runs)
+                    .unwrap()
+                    .with_options(style.text_options);
+                self.rich_measurer.measure_mounted(&rich, limit)
+            } else if let (Some(reach), Some(_)) = (&self.font_reach, limit) {
+                return self.reach_size(reach, id, text, *font_size, limit, revision);
+            } else {
+                let font = &self.node(id).font;
+                match &self.font_measurer {
+                    Some(measure) => measure(text, *font_size, limit, font),
+                    None => self.measure_text_with_font(text, *font_size, limit, font),
+                }
+            };
+            TextSizes::remember(&self.node(id).text_size, limit, revision, size);
+            size
+        }
+    }
+    /// A leaf's own size: its text's at `available_w` (when it wraps; when
+    /// it doesn't, at `drawn_w`, the width it is given, if its line is
+    /// wider), its image's pixels, or none. Reads the kind in place:
+    /// cloning it took an atomic count on every measure of text, images and
+    /// decorated paint.
+    fn leaf_size(
+        &self,
+        id: NodeId,
+        style: &Style,
+        available_w: Option<f32>,
+        drawn_w: Option<f32>,
+    ) -> (f32, f32) {
+        match &self.node(id).kind {
+            NodeKind::Text { .. } => {
+                let wraps = style.text_wrap || style.text_options != Default::default();
+                let size = self.text_leaf_size(id, style, wraps.then_some(available_w).flatten());
+                // Not wrapping, a text in a box narrower than its line is
+                // still drawn wrapped at the box's width, as renderers wrap
+                // at it: the box is as tall as those lines.
+                match drawn_w {
+                    Some(w) if !wraps && size.0 > w + 0.01 => {
+                        self.text_leaf_size(id, style, Some(w))
+                    }
+                    _ => size,
                 }
             }
             NodeKind::RichText { text } => {
