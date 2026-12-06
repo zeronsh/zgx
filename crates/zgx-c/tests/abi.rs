@@ -1,0 +1,309 @@
+//! The C interface as a caller in another language uses it: a tree written
+//! into flat arrays, built in one call and mounted headless; states set by
+//! handle, handlers and rows as C functions.
+use std::ffi::c_void;
+use zgx_c::*;
+
+fn p(prop: u16, tag: u8, word: u32, a: u64, b: u64, c: u64) -> RawProp {
+    RawProp {
+        prop,
+        tag,
+        _pad: 0,
+        word,
+        a,
+        b,
+        c,
+    }
+}
+fn str_prop(s: &str) -> RawProp {
+    p(
+        extra::TEXT,
+        tag::STR,
+        0,
+        s.as_ptr() as u64,
+        s.len() as u64,
+        0,
+    )
+}
+fn style(name: &str) -> u16 {
+    prop_names().position(|n| n == name).expect("a style") as u16
+}
+
+/// Nodes written children first, as the bindings write them.
+#[derive(Default)]
+struct Tree {
+    nodes: Vec<RawNode>,
+    props: Vec<RawProp>,
+    kids: Vec<u32>,
+}
+impl Tree {
+    fn node(&mut self, kind: u16, props: &[RawProp], kids: &[u32]) -> u32 {
+        let (at, k) = (self.props.len() as u32, self.kids.len() as u32);
+        self.props.extend_from_slice(props);
+        self.kids.extend_from_slice(kids);
+        self.nodes.push(RawNode {
+            kind,
+            flags: 0,
+            props: at,
+            props_len: props.len() as u32,
+            kids: k,
+            kids_len: kids.len() as u32,
+        });
+        self.nodes.len() as u32 - 1
+    }
+    fn raw(&self) -> RawTree {
+        RawTree {
+            nodes: self.nodes.as_ptr(),
+            nodes_len: self.nodes.len(),
+            props: self.props.as_ptr(),
+            props_len: self.props.len(),
+            kids: self.kids.as_ptr(),
+            kids_len: self.kids.len(),
+        }
+    }
+}
+
+struct Headless(*mut zgx_c::Headless);
+impl Headless {
+    fn new() -> Self {
+        Self(zgx_headless_new(400., 300.))
+    }
+    fn mount(&self, tree: &Tree) {
+        // SAFETY: a whole tree, live through the call.
+        unsafe { zgx_headless_mount(self.0, zgx_view_build(&tree.raw())) }
+    }
+    fn has(&self, s: &str) -> bool {
+        // SAFETY: live.
+        unsafe { zgx_headless_has_text(self.0, s.as_ptr(), s.len()) }
+    }
+    fn click(&self, s: &str) -> bool {
+        // SAFETY: live.
+        unsafe { zgx_headless_click_text(self.0, s.as_ptr(), s.len()) }
+    }
+    fn runtime(&self) -> *const zgx::reactive::Runtime {
+        // SAFETY: live.
+        unsafe { zgx_headless_runtime(self.0) }
+    }
+}
+impl Drop for Headless {
+    fn drop(&mut self) {
+        // SAFETY: made by `new`, freed once.
+        unsafe { zgx_headless_free(self.0) }
+    }
+}
+
+extern "C" fn add(data: *mut c_void, user: *mut c_void) {
+    // SAFETY: the state's handle, and how much to add.
+    unsafe { zgx_state_int_set(user, zgx_state_int_get(user) + data as i64) }
+}
+
+#[test]
+fn a_click_calls_its_handler_and_a_text_follows_its_state() {
+    let h = Headless::new();
+    // SAFETY: the headless interface's runtime.
+    let count = unsafe { zgx_state_int_new(h.runtime(), 0) };
+    let mut t = Tree::default();
+    let shown = t.node(
+        kind::TEXT,
+        &[
+            str_prop("Clicked "),
+            p(extra::TEXT, tag::STATE_INT, 0, count as u64, 0, 0),
+            str_prop(" times"),
+        ],
+        &[],
+    );
+    let label = t.node(kind::TEXT, &[str_prop("Add two")], &[]);
+    let callback: Callback = add;
+    let button = t.node(
+        kind::BUTTON,
+        &[
+            p(
+                extra::ON_CLICK,
+                tag::FN,
+                0,
+                callback as *const () as u64,
+                2,
+                count as u64,
+            ),
+            p(style("p"), tag::NUM, 0, 8f64.to_bits(), 0, 0),
+        ],
+        &[label],
+    );
+    t.node(
+        kind::COLUMN,
+        &[p(style("gap"), tag::NUM, 0, 4f64.to_bits(), 0, 0)],
+        &[shown, button],
+    );
+    h.mount(&t);
+    assert!(h.has("Clicked 0 times"));
+    assert!(h.click("Add two"));
+    assert!(h.click("Add two"));
+    // SAFETY: live.
+    assert_eq!(unsafe { zgx_state_int_get(count) }, 4);
+    assert!(h.has("Clicked 4 times"));
+    // SAFETY: live.
+    unsafe { zgx_state_int_set(count, -1) };
+    assert!(h.has("Clicked -1 times"));
+    // SAFETY: the handle this test made, released once.
+    unsafe { zgx_state_int_release(count) };
+}
+
+#[test]
+fn text_that_is_not_utf8_shows_nothing() {
+    let h = Headless::new();
+    let bad = [b'a', 0xff, b'b'];
+    let mut t = Tree::default();
+    let ok = t.node(kind::TEXT, &[str_prop("fine")], &[]);
+    let wrong = t.node(
+        kind::TEXT,
+        &[p(extra::TEXT, tag::STR, 0, bad.as_ptr() as u64, 3, 0)],
+        &[],
+    );
+    t.node(kind::ROW, &[], &[ok, wrong]);
+    h.mount(&t);
+    assert!(h.has("fine"));
+    assert!(!h.has("a\u{fffd}b"));
+}
+
+/// Writes row `index`: a text naming it.
+unsafe extern "C" fn row(data: *mut c_void, index: u64, out: *mut RawTree) {
+    // SAFETY: the test's scratch, alive while the list is.
+    let (tree, text) = unsafe { &mut *data.cast::<(Tree, String)>() };
+    *tree = Tree::default();
+    *text = format!("row {index}");
+    let s = p(
+        extra::TEXT,
+        tag::STR,
+        0,
+        text.as_ptr() as u64,
+        text.len() as u64,
+        0,
+    );
+    tree.node(kind::TEXT, &[s], &[]);
+    // SAFETY: zgx's to write.
+    unsafe { *out = tree.raw() };
+}
+
+#[test]
+fn a_list_writes_the_rows_in_view_as_they_scroll_in() {
+    let h = Headless::new();
+    // SAFETY: the headless interface's runtime.
+    let offset = unsafe { zgx_state_f32_new(h.runtime(), 0.) };
+    let mut scratch = Box::new((Tree::default(), String::new()));
+    let row: RowFn = row;
+    let mut t = Tree::default();
+    let list = t.node(
+        kind::LIST,
+        &[
+            p(extra::LIST_COUNT, tag::NUM, 0, 10_000f64.to_bits(), 0, 0),
+            p(extra::LIST_ROW_HEIGHT, tag::NUM, 0, 20f64.to_bits(), 0, 0),
+            p(extra::LIST_OFFSET, tag::STATE_F32, 0, offset as u64, 0, 0),
+            p(
+                extra::LIST_ROW,
+                tag::FN,
+                0,
+                row as *const () as u64,
+                &mut *scratch as *mut _ as u64,
+                0,
+            ),
+            p(style("w_full"), tag::BOOL, 1, 0, 0, 0),
+            p(style("h_full"), tag::BOOL, 1, 0, 0, 0),
+        ],
+        &[],
+    );
+    t.node(
+        kind::COLUMN,
+        &[
+            p(style("w_full"), tag::BOOL, 1, 0, 0, 0),
+            p(style("h_full"), tag::BOOL, 1, 0, 0, 0),
+        ],
+        &[list],
+    );
+    h.mount(&t);
+    assert!(h.has("row 0"));
+    assert!(h.has("row 10"));
+    assert!(!h.has("row 500"));
+    // SAFETY: live.
+    unsafe { zgx_state_f32_set(offset, 500. * 20.) };
+    assert!(h.has("row 500"));
+    assert!(!h.has("row 0"));
+    drop(h);
+    drop(scratch);
+}
+
+#[test]
+fn app_tokens_are_named_once_and_declared() {
+    let h = Headless::new();
+    let name = "test.card";
+    // SAFETY: live for the calls.
+    let card = unsafe { zgx_token(name.as_ptr(), name.len()) };
+    assert_eq!(card, unsafe { zgx_token(name.as_ptr(), name.len()) });
+    let ok = "{surface.raised}";
+    let bad = "{}";
+    // SAFETY: live.
+    unsafe {
+        assert!(zgx_theme_declare(h.runtime(), card, ok.as_ptr(), ok.len()));
+        assert!(!zgx_theme_declare(
+            h.runtime(),
+            card,
+            bad.as_ptr(),
+            bad.len()
+        ));
+        assert!(!zgx_theme_declare(
+            h.runtime(),
+            u32::MAX - 1,
+            ok.as_ptr(),
+            ok.len()
+        ));
+    }
+}
+
+/// The names in `text` that `before` and `after` surround (`fn `, `(`).
+fn names(text: &str, before: &str, after: &str) -> std::collections::BTreeSet<String> {
+    text.match_indices(before)
+        .filter_map(|(at, _)| {
+            let rest = &text[at + before.len()..];
+            let end = rest.find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))?;
+            (rest[..end].starts_with("zgx_") && rest[end..].starts_with(after))
+                .then(|| rest[..end].to_string())
+        })
+        .collect()
+}
+
+/// Every function the library exports is declared in `include/zgx.h` and in
+/// the Odin bindings, and they declare no other.
+#[test]
+fn the_header_and_the_bindings_declare_every_function() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let read = |p: &str| std::fs::read_to_string(dir.join(p)).expect(p);
+    let lib = read("src/lib.rs");
+    let mut exported = names(&lib, "extern \"C\" fn ", "(");
+    // The states' four each, the macro's.
+    exported.extend(names(&lib, ": ", ","));
+    exported.extend(names(&lib, ", ", ","));
+    exported.extend(names(&lib, ", ", ";"));
+    assert!(exported.contains("zgx_state_bool_release") && exported.contains("zgx_view_build"));
+    let header = names(&read("include/zgx.h"), " *", "(");
+    let header = &header | &names(&read("include/zgx.h"), " ", "(");
+    let odin = names(
+        &read("../../bindings/odin/zgx/foreign.odin"),
+        "\t",
+        " :: proc(",
+    );
+    assert_eq!(header, exported, "include/zgx.h");
+    assert_eq!(odin, exported, "bindings/odin/zgx/foreign.odin");
+}
+
+/// A child must be an earlier node: one later, or the node itself, is left
+/// out (a tree that names itself is never made without end).
+#[test]
+fn a_child_after_its_parent_is_left_out() {
+    let h = Headless::new();
+    let mut t = Tree::default();
+    let early = t.node(kind::TEXT, &[str_prop("early")], &[]);
+    // Names itself (1) and a node after it (2).
+    let looped = t.node(kind::ROW, &[], &[1, 2, early]);
+    t.node(kind::COLUMN, &[], &[looped]);
+    h.mount(&t);
+    assert!(h.has("early"));
+}

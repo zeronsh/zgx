@@ -1319,6 +1319,24 @@ impl<T: 'static> Signal<T> {
     pub fn is_observed(&self) -> bool {
         !self.inner.subscribers.borrow().is_empty()
     }
+    /// The handle as one pointer, for a caller in another language
+    /// (zgx-c): it keeps the signal until [`Signal::from_raw`] takes it back.
+    #[doc(hidden)]
+    pub fn into_raw(self) -> *const () {
+        Rc::into_raw(self.inner).cast()
+    }
+    /// The handle [`Signal::into_raw`] gave, taken back.
+    ///
+    /// # Safety
+    /// `raw` came from `into_raw` of a `Signal<T>` of this `T`, and is taken
+    /// back once.
+    #[doc(hidden)]
+    pub unsafe fn from_raw(raw: *const ()) -> Self {
+        // SAFETY: the caller's: an `Rc` this type gave up, once.
+        Self {
+            inner: unsafe { Rc::from_raw(raw.cast()) },
+        }
+    }
     /// Whether both handles are the same signal.
     pub fn same(&self, other: &Self) -> bool {
         Rc::ptr_eq(&self.inner, &other.inner)

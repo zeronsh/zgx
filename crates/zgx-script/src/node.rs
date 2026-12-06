@@ -2296,7 +2296,7 @@ macro_rules! props {
         pub(crate) enum Prop { $($variant),* }
         impl Prop {
             /// Every property, in order: a property's atom indexes it.
-            const ALL: &'static [Prop] = &[$(Prop::$variant),*];
+            pub(crate) const ALL: &'static [Prop] = &[$(Prop::$variant),*];
             pub(crate) fn parse(name: &str) -> Option<Self> {
                 match name { $($name => Some(Prop::$variant),)* _ => None }
             }

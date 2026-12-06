@@ -1,0 +1,103 @@
+/* zgx's C interface (crates/zgx-c): what the Odin bindings call, for any
+ * language that calls C. Every function's contract is its documentation in
+ * crates/zgx-c/src/lib.rs; the numbers (styles, words, tokens, kinds, tags)
+ * are bindings/odin/zgx/generated.odin's. */
+#ifndef ZGX_H
+#define ZGX_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define ZGX_ABI 1
+
+/* A tree: nodes after their children, the last the root. */
+typedef struct {
+	uint16_t kind;
+	uint16_t flags;
+	uint32_t props, props_len; /* into the tree's props */
+	uint32_t kids, kids_len;   /* into the tree's kids: the children's nodes */
+} zgx_node;
+
+/* A property: a style (its index) or one past them (0xF000 on), its value
+ * as its tag says: NUM, PERCENT as f64 bits in a; COLOR as 0xRRGGBBAA,
+ * TOKEN, BOOL and WORD in word; STR as UTF-8 at a, b bytes long; a state's
+ * handle in a; FN a function in a, called with b and c. */
+typedef struct {
+	uint16_t prop;
+	uint8_t tag;
+	uint8_t _pad;
+	uint32_t word;
+	uint64_t a, b, c;
+} zgx_prop;
+
+typedef struct {
+	const zgx_node *nodes;
+	size_t nodes_len;
+	const zgx_prop *props;
+	size_t props_len;
+	const uint32_t *kids;
+	size_t kids_len;
+} zgx_tree;
+
+typedef struct zgx_view zgx_view;
+typedef struct zgx_runtime zgx_runtime;
+typedef struct zgx_app zgx_app;
+typedef struct zgx_headless zgx_headless;
+
+typedef void (*zgx_callback)(void *data, void *user);
+typedef void (*zgx_row)(void *data, uint64_t index, zgx_tree *out);
+typedef void (*zgx_setup)(void *data, zgx_app *app);
+
+typedef struct {
+	const uint8_t *title;
+	size_t title_len;
+	double width, height;
+} zgx_window;
+
+uint32_t zgx_abi(void);
+zgx_view *zgx_view_build(const zgx_tree *tree);
+void zgx_view_free(zgx_view *view);
+
+const void *zgx_state_int_new(const zgx_runtime *runtime, int64_t value);
+int64_t zgx_state_int_get(const void *state);
+void zgx_state_int_set(const void *state, int64_t value);
+void zgx_state_int_release(const void *state);
+const void *zgx_state_num_new(const zgx_runtime *runtime, double value);
+double zgx_state_num_get(const void *state);
+void zgx_state_num_set(const void *state, double value);
+void zgx_state_num_release(const void *state);
+const void *zgx_state_f32_new(const zgx_runtime *runtime, float value);
+float zgx_state_f32_get(const void *state);
+void zgx_state_f32_set(const void *state, float value);
+void zgx_state_f32_release(const void *state);
+const void *zgx_state_bool_new(const zgx_runtime *runtime, bool value);
+bool zgx_state_bool_get(const void *state);
+void zgx_state_bool_set(const void *state, bool value);
+void zgx_state_bool_release(const void *state);
+
+uint32_t zgx_token(const uint8_t *name, size_t len);
+bool zgx_theme_declare(const zgx_runtime *runtime, uint32_t token, const uint8_t *expr, size_t len);
+bool zgx_theme_load(const zgx_runtime *runtime, const uint8_t *path, size_t len);
+bool zgx_theme_set(const zgx_runtime *runtime, const uint8_t *name, size_t len);
+
+int32_t zgx_app_run(const zgx_window *window, zgx_setup setup, void *data);
+const zgx_runtime *zgx_app_runtime(zgx_app *app);
+void zgx_app_render(zgx_app *app, zgx_view *view);
+
+zgx_headless *zgx_headless_new(float width, float height);
+const zgx_runtime *zgx_headless_runtime(zgx_headless *headless);
+void zgx_headless_mount(zgx_headless *headless, zgx_view *view);
+void zgx_headless_frame(zgx_headless *headless);
+bool zgx_headless_has_text(zgx_headless *headless, const uint8_t *text, size_t len);
+bool zgx_headless_click_text(zgx_headless *headless, const uint8_t *text, size_t len);
+void zgx_headless_free(zgx_headless *headless);
+
+#ifdef __cplusplus
+}
+#endif
+#endif

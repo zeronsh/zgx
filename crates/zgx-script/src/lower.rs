@@ -9477,7 +9477,7 @@ fn refine_corners(styles: &mut Styles, lits: &[(Prop, Lit)]) {
         None => rounded.rounded_corners(c),
     };
 }
-fn is_corner(prop: Prop) -> bool {
+pub(crate) fn is_corner(prop: Prop) -> bool {
     matches!(
         prop,
         Prop::RoundedTl | Prop::RoundedTr | Prop::RoundedBr | Prop::RoundedBl
@@ -9485,7 +9485,7 @@ fn is_corner(prop: Prop) -> bool {
 }
 // The transforms are the last props, so this compiles to one comparison:
 // a prop added after them costs every literal style on mount.
-fn is_transform(prop: Prop) -> bool {
+pub(crate) fn is_transform(prop: Prop) -> bool {
     matches!(
         prop,
         Prop::X
@@ -9512,7 +9512,7 @@ fn apply_all<S: Styled>(mut s: S, lits: &[(Prop, Lit)]) -> S {
 }
 /// `apply_all` in place: a view moved in and out of each setter, or of
 /// this, is 632 bytes copied twice.
-fn apply_in(styles: &mut Styles, lits: &[(Prop, Lit)]) {
+pub(crate) fn apply_in(styles: &mut Styles, lits: &[(Prop, Lit)]) {
     for (prop, lit) in lits {
         if !is_transform(*prop) {
             apply(&mut *styles, *prop, lit);
@@ -9612,7 +9612,7 @@ fn size_math<S: Styled>(s: S, prop: Prop, written: &str) -> S {
         _ => s.max_h_calc(size),
     }
 }
-fn apply<S: Styled>(s: S, prop: Prop, lit: &Lit) -> S {
+pub(crate) fn apply<S: Styled>(s: S, prop: Prop, lit: &Lit) -> S {
     use Prop::*;
     if let Lit::Token(token) = lit {
         return match token_field(prop) {
