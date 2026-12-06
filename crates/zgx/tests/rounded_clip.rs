@@ -481,3 +481,61 @@ fn a_feathered_clip_reaches_descendants_and_rounds_its_inset_box() {
         ]
     );
 }
+
+/// The scene knows whether any box has radii of its own per corner (what a
+/// renderer asks before looking for corners past a box's middle): a box
+/// given them, one taking a kind without them, and one removed.
+#[test]
+fn a_scene_counts_its_boxes_with_corners_of_their_own() {
+    use std::sync::Arc;
+    use zgx::decoration::Decoration;
+    use zgx::scene::{NodeKind, QuadStyle, Scene, Style};
+    let own = |corners: Option<Corners>| {
+        NodeKind::Quad(QuadStyle {
+            decoration: Some(Arc::new(Decoration {
+                corners,
+                ..Default::default()
+            })),
+            ..Default::default()
+        })
+    };
+    let mut scene = Scene::new(100., 100.);
+    assert!(!scene.has_corner_radii());
+    let first = scene.append(scene.root(), own(Some(Corners::all(4.))), Style::default());
+    let second = scene.append(scene.root(), own(Some(Corners::all(9.))), Style::default());
+    assert!(scene.has_corner_radii());
+    scene.set_kind(first, own(None));
+    assert!(scene.has_corner_radii(), "the second still has them");
+    scene.remove(second);
+    assert!(!scene.has_corner_radii(), "none left");
+    scene.set_kind(first, own(Some(Corners::all(2.))));
+    assert!(scene.has_corner_radii());
+}
+/// A box compose styles with corners of its own counts, told by compose
+/// (`Scene::set_kind_known`), and stops counting when its style drops them.
+#[test]
+fn a_composed_box_counts_its_corners_while_it_has_them() {
+    let mut ui = Ui::new(200., 200.);
+    let own = ui.signal(true);
+    let _view = ui.mount(div().size(100., 60.).bg(rgb(0x334455)).reactive_style({
+        let own = own.clone();
+        move || match own.get() {
+            true => Styles::new().rounded_corners(Corners {
+                top_left: 60.,
+                top_right: 60.,
+                ..Default::default()
+            }),
+            false => Styles::new().rounded(8.),
+        }
+    }));
+    ui.prepare_frame();
+    ui.scene.borrow_mut().flush();
+    assert!(ui.scene.borrow().has_corner_radii());
+    own.set(false);
+    ui.prepare_frame();
+    ui.scene.borrow_mut().flush();
+    assert!(!ui.scene.borrow().has_corner_radii(), "one radius now");
+    own.set(true);
+    ui.prepare_frame();
+    assert!(ui.scene.borrow().has_corner_radii());
+}

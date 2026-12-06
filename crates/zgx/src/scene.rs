@@ -2285,6 +2285,9 @@ struct ColdMaps {
     outline_styles: NodeMap<crate::decoration::BorderStyle>,
     /// Boxes with continuous corners (`set_corner_curve`): no circular one.
     corner_curves: NodeMap<crate::decoration::CornerCurve>,
+    /// Boxes with radii of their own per corner (a decoration's `corners`),
+    /// which alone can reach past a box's middle (`has_corner_radii`).
+    corner_radii: NodeMap<PerCorner>,
     /// Outlines' inner rings (`set_outline_inner`).
     outline_inners: NodeMap<(f32, Color)>,
     /// Boxes whose width their content doesn't size (`set_contained`).
@@ -2363,6 +2366,9 @@ impl HitTarget {
         own
     }
 }
+/// A box with radii of its own per corner (`Scene::has_corner_radii`). Its
+/// own type, not `()`, as `Flat`.
+struct PerCorner;
 /// A node whose children lay out in its place. Its own type, not `()`: a
 /// second user of `NodeMap<()>`'s insert stops it inlining into the label
 /// queue's, on every mount.
@@ -2876,6 +2882,17 @@ pub(crate) fn clips(style: &Style) -> bool {
             .layout_options
             .as_deref()
             .is_some_and(|o| o.clip_x == Some(true) || o.clip_y == Some(true))
+}
+/// Whether `kind` is a box with radii of its own per corner.
+#[inline(always)]
+fn per_corner(kind: &NodeKind) -> bool {
+    match kind {
+        NodeKind::Quad(quad) | NodeKind::Panel { quad, .. } => quad
+            .decoration
+            .as_ref()
+            .is_some_and(|detail| detail.corners.is_some()),
+        _ => false,
+    }
 }
 /// Whether a node is text that ends in an ellipsis where it overflows:
 /// CSS's `text-overflow: ellipsis`, which needs `overflow: hidden`, so it
@@ -3672,6 +3689,9 @@ pub struct Scene {
     /// `special` bit, `COLD` too (`has_special_nodes`). A scene with only
     /// cold styles (a text shadow, a grid template) keeps the first at 0.
     contents_count: u64,
+    /// How many boxes have radii of their own per corner (the cold
+    /// `corner_radii`'s), so asking whether any do is one load.
+    corner_boxes: u32,
     /// Absolute nodes whose containing block is an ancestor above their
     /// parent: their parents leave them out, and `place_escaped` positions
     /// them once the block is laid out. May hold duplicates and stale ids.
@@ -4022,6 +4042,7 @@ impl Scene {
             relative_count: 0,
             languages: false,
             contents_count: 0,
+            corner_boxes: 0,
             escaped: Vec::new(),
             #[cfg(test)]
             measure_calls: 0,
@@ -8346,11 +8367,39 @@ impl Scene {
             node.dirty |= CHANGED | PAINT_MIXED;
             return;
         }
-        self.set_kind(id, kind);
+        // A text for a text (compose's only call): no box's corners kept
+        // or let go.
+        debug_assert!(!per_corner(&self.node(id).kind) && !per_corner(&kind));
+        self.set_node_kind(id, kind);
     }
     /// Change what `id` is or paints, invalidating only what the change
     /// affects.
+    #[inline]
     pub fn set_kind(&mut self, id: NodeId, kind: NodeKind) {
+        // Asked where the kind is made: of a text, nothing.
+        let corners = per_corner(&kind);
+        self.set_kind_known(id, kind, corners);
+    }
+    /// `set_kind` where the caller knows whether `kind` is a box with radii
+    /// of its own per corner (`corners`), as compose does from its style:
+    /// the kind isn't asked again. A kind equal to the node's own changes
+    /// nothing, so `corners` can be anything for it.
+    #[inline]
+    pub(crate) fn set_kind_known(&mut self, id: NodeId, kind: NodeKind, corners: bool) {
+        debug_assert!(corners == per_corner(&kind) || self.node(id).kind == kind);
+        self.set_node_kind(id, kind);
+        // Kept or let go here, out of `set_node_kind`, whose text path
+        // (`set_text_kind`) then runs as before.
+        if corners {
+            self.set_corner_radii(id, true);
+        } else if self.has_corner_radii() {
+            self.set_corner_radii(id, false);
+        }
+    }
+    /// `set_kind` but for the boxes with corners of their own it keeps
+    /// (`set_kind_known`).
+    #[inline(never)]
+    fn set_node_kind(&mut self, id: NodeId, kind: NodeKind) {
         if self.node(id).kind == kind {
             return;
         }
@@ -8546,14 +8595,31 @@ impl Scene {
         }
     }
     /// Append a node of `kind` with `style` as `parent`'s last child.
+    #[inline]
     pub fn append(&mut self, parent: NodeId, kind: NodeKind, style: Style) -> NodeId {
+        // Asked where the kind is made: of a container or a text, nothing.
+        let corners = per_corner(&kind);
+        let id = self.append_node(parent, kind, style);
+        if corners {
+            self.set_corner_radii(id, true);
+        }
+        id
+    }
+    /// `append` but for the radii it keeps (`set_corner_radii`).
+    #[inline(never)]
+    fn append_node(&mut self, parent: NodeId, kind: NodeKind, style: Style) -> NodeId {
         self.append_as::<false>(parent, kind, style)
     }
     /// `append` into `parent`, a box of a fixed size (a canvas's labels'
     /// group): what it holds changes neither its size nor its place, so the
     /// walk stops at it (`invalidate_children_layout`).
     pub(crate) fn append_held(&mut self, parent: NodeId, kind: NodeKind, style: Style) -> NodeId {
-        self.append_as::<true>(parent, kind, style)
+        let corners = per_corner(&kind);
+        let id = self.append_as::<true>(parent, kind, style);
+        if corners {
+            self.set_corner_radii(id, true);
+        }
+        id
     }
     #[inline(always)]
     fn append_as<const HELD: bool>(
@@ -8563,17 +8629,16 @@ impl Scene {
         mut style: Style,
     ) -> NodeId {
         self.content_revision = self.content_revision.wrapping_add(1);
-        if let Some(options) = &style.layout_options {
-            let normalized = (**options).normalized();
-            if normalized != **options {
-                style.layout_options = Some(Arc::new(normalized));
-            }
+        if let Some(options) = &style.layout_options
+            && !options.is_normalized()
+        {
+            style.layout_options = Some(Arc::new((**options).normalized()));
         }
-        self.node(parent);
+        // It runs as its parent does until it says otherwise (and the
+        // parent must be live).
+        let rtl = self.node(parent).rtl;
         self.relative_count += usize::from(style.relative);
         let overflow_fade = style.fade_overflow;
-        // It runs as its parent does until it says otherwise.
-        let rtl = self.node(parent).rtl;
         let way = Way {
             own: rtl,
             parent: rtl,
@@ -8692,7 +8757,12 @@ impl Scene {
         kind: NodeKind,
         style: Style,
     ) -> NodeId {
-        self.append_as::<true>(parent, kind, style)
+        let corners = per_corner(&kind);
+        let id = self.append_as::<true>(parent, kind, style);
+        if corners {
+            self.set_corner_radii(id, true);
+        }
+        id
     }
     /// `remove_held`, for a caller off the hot path, as `append_held_aside`.
     #[cold]
@@ -9209,6 +9279,7 @@ impl Scene {
                 || cold.image_slices.contains_key(&id)
                 || cold.outline_styles.contains_key(&id)
                 || cold.corner_curves.contains_key(&id)
+                || cold.corner_radii.contains_key(&id)
                 || cold.outline_inners.contains_key(&id)
                 || cold.contained.contains_key(&id)
                 || cold.mask_gradients.contains_key(&id)
@@ -9887,6 +9958,38 @@ impl Scene {
         }
         self.sync_cold(parent);
     }
+    /// Whether box `id` has radii of its own per corner, kept for
+    /// `has_corner_radii`.
+    #[cold]
+    #[inline(never)]
+    fn set_corner_radii(&mut self, id: NodeId, has: bool) {
+        let maps = self.cold.get_or_insert_default();
+        match has {
+            true => {
+                if maps.corner_radii.insert(id, PerCorner).is_none() {
+                    self.corner_boxes += 1;
+                }
+            }
+            false => {
+                if maps.corner_radii.remove(&id).is_some() {
+                    self.corner_boxes -= 1;
+                }
+            }
+        }
+        self.sync_cold(id);
+    }
+    /// Whether any box has radii of its own per corner (a decoration's
+    /// `corners`): only such a box's corners can reach past its middle, so
+    /// a renderer asks the others nothing.
+    #[doc(hidden)]
+    #[inline(always)]
+    pub fn has_corner_radii(&self) -> bool {
+        debug_assert_eq!(
+            self.corner_boxes as usize,
+            self.cold.as_ref().map_or(0, |cold| cold.corner_radii.len())
+        );
+        self.corner_boxes != 0
+    }
     /// `id` gone: what the side maps held of it.
     #[cold]
     #[inline(never)]
@@ -9910,6 +10013,9 @@ impl Scene {
             maps.image_slices.remove(&id);
             maps.outline_styles.remove(&id);
             maps.corner_curves.remove(&id);
+            if maps.corner_radii.remove(&id).is_some() {
+                self.corner_boxes -= 1;
+            }
             maps.outline_inners.remove(&id);
             maps.steps.remove(&id);
             maps.contained.remove(&id);
@@ -10269,11 +10375,9 @@ impl Scene {
                     .layout_options
                     .as_ref()
                     .is_some_and(|old| Arc::ptr_eq(old, options))
+                && !options.is_normalized()
             {
-                let normalized = (**options).normalized();
-                if normalized != **options {
-                    style.layout_options = Some(Arc::new(normalized));
-                }
+                style.layout_options = Some(Arc::new((**options).normalized()));
             }
             let special = self.node(id).special;
             if self.contents_count > 0 && special.any() && special.laid_out() {
@@ -18746,14 +18850,42 @@ fn rounded_clip(inherited: RoundedClip, node: &Node, bounds: Rect) -> RoundedCli
     if clip_axes(&node.style) != (true, true) && !node.corners_clip() {
         return inherited;
     }
-    let feather = quad
-        .decoration
-        .as_deref()
-        .map_or(0., |detail| detail.clip_feather);
-    // Fitted as CSS fits them (`native_view::corner_radii`), each held to
-    // half the box: one radius for all, held to half.
-    let radii = match quad.decoration.as_deref().and_then(|detail| detail.corners) {
-        None => {
+    let (corners, feather) = match quad.decoration.as_deref() {
+        Some(detail) => (detail.corners, detail.clip_feather),
+        None => (None, 0.),
+    };
+    if corners.is_some() {
+        return fitted_clip(inherited, node, quad, bounds, feather);
+    }
+    own_clip::<false>(inherited, node, quad, bounds, feather)
+}
+/// `rounded_clip` for a box with radii of its own per corner, out of the
+/// way of the many with one.
+#[cold]
+#[inline(never)]
+fn fitted_clip(
+    inherited: RoundedClip,
+    node: &Node,
+    quad: &QuadStyle,
+    bounds: Rect,
+    feather: f32,
+) -> RoundedClip {
+    own_clip::<true>(inherited, node, quad, bounds, feather)
+}
+/// A box's own rounded clip ahead of `inherited`: its corners `FITTED` as
+/// CSS fits them (`native_view::corner_radii`), or its one radius, then
+/// each held to half the box.
+#[inline(always)]
+fn own_clip<const FITTED: bool>(
+    inherited: RoundedClip,
+    node: &Node,
+    quad: &QuadStyle,
+    bounds: Rect,
+    feather: f32,
+) -> RoundedClip {
+    let radii = match FITTED {
+        true => crate::native_view::corner_radii(&node.kind, bounds),
+        false => {
             let most = bounds.width.min(bounds.height).max(0.) / 2.;
             let radius = match quad.radius.is_finite() {
                 true => quad.radius.clamp(0., most),
@@ -18761,7 +18893,6 @@ fn rounded_clip(inherited: RoundedClip, node: &Node, bounds: Rect) -> RoundedCli
             };
             [radius; 4]
         }
-        Some(_) => crate::native_view::corner_radii(&node.kind, bounds),
     };
     if radii.iter().all(|radius| *radius <= 0.) && feather <= 0. {
         return inherited;
