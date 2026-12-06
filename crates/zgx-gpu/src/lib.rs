@@ -7374,7 +7374,7 @@ impl GpuRenderer {
         // For as long as this frame runs, and no longer (`images_showing`).
         self.frame_scene = Some(std::ptr::NonNull::from(scene));
         let result = self.render_frame(scene, damage);
-        if result.is_err() {
+        if self.views.is_some() && result.is_err() {
             self.flush_view_batch();
         }
         self.frame_scene = None;
@@ -7514,12 +7514,16 @@ impl GpuRenderer {
         if start.is_some_and(|root| !scene.contains(root)) {
             return Ok(GpuStats::default());
         }
-        let has_backdrop = scene.has_backdrop_blur();
-        let keep_backdrop = has_backdrop
+        let filters = scene.has_blur_filter();
+        let readers = scene.has_backdrop_readers();
+        let has_backdrop = filters || readers;
+        let keep_backdrop = filters
+            && !readers
+            && !self.bands_seen
+            && !scene.has_overflow_fades()
             && start.is_none()
             && self.plane.is_none()
-            && !self.in_layer
-            && !scene.has_backdrop_readers();
+            && !self.in_layer;
         let merged = (!self.fresh && (!has_backdrop || keep_backdrop)).then(|| {
             if keep_backdrop {
                 blur_damage(damage, &scene.backdrop_filters(), viewport, self.scale)
@@ -7581,7 +7585,7 @@ impl GpuRenderer {
         // first, a full repaint), one after a patched frame, so that
         // patching goes on after a change it can't patch, or one after
         // frames it would have patched.
-        let keep = !maintained
+        let mut keep = !maintained
             && !self.never_keep
             && !loops_baked
             && self.plane.is_none()
@@ -7600,12 +7604,23 @@ impl GpuRenderer {
                             && d.x + d.width >= viewport.width
                             && d.y + d.height >= viewport.height
                     }));
-        if !maintained {
-            self.kept = None;
-        }
         let mut inherited = Vec::new();
         scene.take_painted_fades();
+        // A first glass frame with edge fades may need whole bands. Its
+        // ordinary walk discovers them before we record inherited state.
+        let mut first_fades = false;
         let (items, merged) = match &merged {
+            _ if keep && keep_backdrop && self.fresh => {
+                let items = scene.layer_items(start);
+                first_fades = scene.take_painted_fades();
+                if first_fades {
+                    keep = false;
+                    (items, merged)
+                } else {
+                    drop(items);
+                    (scene.layer_items_recorded(&mut inherited), merged)
+                }
+            }
             _ if keep => (
                 scene.layer_items_recorded(&mut inherited),
                 merged.map(|_| vec![viewport]),
@@ -7629,7 +7644,7 @@ impl GpuRenderer {
             // With readers alone (no blur), what the frame draws is that
             // reach: `render_flat` takes it rather than work it out again.
             None if !self.fresh && start.is_none() && self.plane.is_none() && !self.in_layer => {
-                match scene.has_backdrop_readers() {
+                match readers {
                     false => {
                         let reach =
                             blur_damage(damage, &scene.backdrop_filters(), viewport, self.scale);
@@ -7644,7 +7659,7 @@ impl GpuRenderer {
         // patch would draw them item by item.
         // A frame kept to patch fades item by item: kept only where that is
         // exact (no band of a fade it walked holds items that stack).
-        let painted = scene.take_painted_fades();
+        let painted = scene.take_painted_fades() || first_fades;
         let banding = painted && self.band_capable();
         if !painted && merged.is_none() {
             self.bands_seen = false;
@@ -9538,7 +9553,6 @@ impl GpuRenderer {
             || self.plane.is_some()
             || self.in_layer
             || !self.effect_jobs.is_empty()
-            || scene.has_backdrop_readers()
             || scene.has_overflow_fades()
             || self.atlas_filling()
         {
@@ -10326,13 +10340,17 @@ impl GpuRenderer {
                 && d.x + d.width >= viewport.width
                 && d.y + d.height >= viewport.height
         });
-        let has_blur = if made {
-            !self.in_layer && scene.has_backdrop_blur()
-        } else {
-            items
-                .iter()
-                .any(|item| item.effects.opacity > 0. && item.effects.blur_radius > 0.)
-        };
+        // The scene indexes its backdrop effects. Most frames can skip the
+        // scan of their paint items entirely.
+        let has_blur = scene.has_blur_filter()
+            && if made {
+                !self.in_layer
+            } else {
+                items
+                    .iter()
+                    .rev()
+                    .any(|item| item.effects.opacity > 0. && item.effects.blur_radius > 0.)
+            };
         // Layer shaders reading what's behind them depend on it as a filter does.
         let readers = scene.has_backdrop_readers();
         // Reconstruct every sampled backdrop pixel before replaying filters. A
@@ -14216,7 +14234,7 @@ impl GpuRenderer {
         }
     }
     fn submit_frame(&self, commands: impl IntoIterator<Item = wgpu::CommandBuffer>) {
-        if let Some(views) = self.take_view_batch() {
+        if let Some(views) = self.views.as_deref().and_then(viewport::Views::take_batch) {
             self.queue.submit(std::iter::once(views).chain(commands));
         } else {
             self.queue.submit(commands);
