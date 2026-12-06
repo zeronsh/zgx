@@ -62,6 +62,15 @@ html, body { margin: 0; background: rgb(0, 0, 255); height: 3000px; }
 </style></head><body><h1 id="heading">Probe heading</h1><input id="field" aria-label="Probe field"><select id="choice"><option>Alpha</option><option>Beta</option><option>Gamma</option></select><div id="target"></div><div id="imaged"></div><a id="link" href="https://example.com/dragged">Drag me</a><div class="dot" style="left: 300px; top: 150px"></div><div class="dot" style="left: 560px; top: 250px"></div><input id="upload" type="file" multiple><a id="save" download="zgx-saved.txt" href="data:text/plain,saved">Save</a><div id="card" draggable="true"></div><div id="zone"></div><img id="pic" alt="red" src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAAAGUlEQVR42mP4z8DwnxLMMGrAqAGjBgwXAwAwxP4QisZM5QAAAABJRU5ErkJggg=="><script>
 const post = (value) => window.zgx.postMessage(value);
 const field = document.getElementById('field');
+const heading = document.getElementById('heading');
+addEventListener('load', () => {
+  const range = document.createRange();
+  range.setStart(heading.firstChild, 1);
+  range.setEnd(heading.firstChild, 10);
+  const { left, right, top, height } = range.getBoundingClientRect();
+  post({ dragRange: [left, right, top + height / 2] });
+});
+heading.addEventListener('mouseup', () => post({ selected: String(getSelection()) }));
 document.getElementById('target').addEventListener('click', (e) => post({ click: [e.offsetX, e.offsetY], detail: e.detail }));
 field.addEventListener('input', () => post({ value: field.value }));
 field.addEventListener('focus', () => post({ focused: 'field' }));

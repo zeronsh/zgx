@@ -92,7 +92,12 @@ fn started() -> bool {
                     let name = unsafe {
                         string((api.gdk_display_get_name)((api.gdk_display_get_default)()))
                     };
-                    BRIDGED.store(!name.contains(':'), std::sync::atomic::Ordering::Relaxed);
+                    let bridged = !name.contains(':');
+                    BRIDGED.store(bridged, std::sync::atomic::Ordering::Relaxed);
+                    if bridged {
+                        // SAFETY: install on the thread that owns this GTK main loop.
+                        unsafe { (api.gdk_event_handler_set)(selection_event, null_mut(), None) };
+                    }
                     // SAFETY: ATK's socket class on GTK's thread:
                     // `AtkSocketClass` is an `AtkObjectClass` (its size
                     // GObject's registry gives), then `embed`, which ATK's
@@ -391,6 +396,11 @@ struct Gtk {
     clipboard: RefCell<String>,
     /// The same, an image's: its PNG's hash.
     clipboard_image: Cell<u64>,
+    /// The page receiving host input and the PRIMARY text last relayed for it.
+    focused_page: Cell<Option<u64>>,
+    primary: RefCell<String>,
+    /// Older WebKitGTK has no editor-state changed signal.
+    poll_primary: Cell<bool>,
 }
 thread_local! {
     static GTK: Gtk = Gtk::default();
@@ -743,6 +753,24 @@ impl Gtk {
                 data,
                 false,
             );
+            if BRIDGED.load(std::sync::atomic::Ordering::Relaxed) {
+                let editor = (api.webkit_web_view_get_editor_state)(view);
+                // WebKitEditorState::changed was added in WebKitGTK 2.44.
+                if (api.g_signal_lookup)(c"changed".as_ptr(), (api.webkit_editor_state_get_type)())
+                    != 0
+                {
+                    connect(
+                        api,
+                        editor,
+                        "changed",
+                        handler(on_editor_changed as *const ()),
+                        data,
+                        false,
+                    );
+                } else {
+                    self.poll_primary.set(true);
+                }
+            }
             // The page's icon, where the app shows it: WebKit loads icons
             // only with its favicon database on, a context's own.
             if spec.favicons {
@@ -965,6 +993,9 @@ impl Gtk {
         }
     }
     fn close(&self, id: u64) {
+        if self.focused_page.get() == Some(id) {
+            self.focused_page.set(None);
+        }
         let Some(page) = self.pages.borrow_mut().remove(&id) else {
             return;
         };
@@ -986,6 +1017,7 @@ impl Gtk {
                 inspector,
                 gdk,
                 finder,
+                (api.webkit_web_view_get_editor_state)(page.view),
             ] {
                 if object.is_null() {
                     continue;
@@ -1830,10 +1862,7 @@ impl Page {
                         *self.finding.borrow_mut() = Some(search);
                     }
                 }
-                Command::Edit(command) => {
-                    (api.webkit_web_view_execute_editing_command)(view, command.as_ptr());
-                    check_clipboard();
-                }
+                Command::Edit(command) => self.edit(command),
                 // A page of HTML the app gave is given again, as `Reload` does: its
                 // base URL is only its origin, with nothing at it to fetch.
                 Command::ReloadIgnoringCache => {
@@ -1982,6 +2011,13 @@ impl Page {
     }
     fn focus(&self, focus: bool) {
         let api = gtk::api().expect("GTK runs");
+        GTK.with(|gtk| {
+            if focus {
+                gtk.focused_page.set(Some(self.id));
+            } else if gtk.focused_page.get() == Some(self.id) {
+                gtk.focused_page.set(None);
+            }
+        });
         // SAFETY: a focus event GDK allocates, for the live window's own
         // GDK window (referenced, as the event frees it), sent on GTK's thread.
         unsafe {
@@ -2184,8 +2220,25 @@ impl Page {
             }
         });
     }
+    fn edit(&self, command: &std::ffi::CStr) {
+        let api = gtk::api().expect("GTK runs");
+        if matches!(command.to_bytes(), b"Copy" | b"Cut") {
+            prepare_copy(api);
+        }
+        // SAFETY: this page owns its view and runs on GTK's thread.
+        unsafe { (api.webkit_web_view_execute_editing_command)(self.view, command.as_ptr()) };
+        check_clipboard();
+    }
     fn key(&self, press: bool, keyval: u32, keycode: u16, state: u32, time: u32) {
         let api = gtk::api().expect("GTK runs");
+        if press
+            && ((state == gtk::GDK_CONTROL_MASK
+                && matches!(keyval, 0x43 | 0x58 | 0x63 | 0x78 | 0xff63))
+                || (state == gtk::GDK_SHIFT_MASK && keyval == 0xffff))
+        {
+            // Ctrl+C, Ctrl+X, Ctrl+Insert or Shift+Delete.
+            prepare_copy(api);
+        }
         // SAFETY: a key event GDK allocates, filled as GdkEventKey lays it
         // out, for the window's live GDK window (referenced: the event frees
         // it), with the default seat's keyboard, handled on GTK's thread.
@@ -2274,10 +2327,6 @@ impl Page {
         };
         // SAFETY: WebKit's calls on this page's live view, on GTK's thread.
         unsafe {
-            let edit = |command: &std::ffi::CStr| {
-                (api.webkit_web_view_execute_editing_command)(view, command.as_ptr());
-                check_clipboard();
-            };
             match action {
                 1 => (api.webkit_web_view_load_uri)(view, c(&menu.link).as_ptr()),
                 2 => open_new(&menu.link),
@@ -2296,11 +2345,11 @@ impl Page {
                 11 => (api.webkit_web_view_go_forward)(view),
                 12 => (api.webkit_web_view_stop_loading)(view),
                 13 => (api.webkit_web_view_reload)(view),
-                14 => edit(c"Copy"),
-                15 => edit(c"Cut"),
-                16 => edit(c"Paste"),
-                17 => edit(c"Delete"),
-                18 => edit(c"SelectAll"),
+                14 => self.edit(c"Copy"),
+                15 => self.edit(c"Cut"),
+                16 => self.edit(c"Paste"),
+                17 => self.edit(c"Delete"),
+                18 => self.edit(c"SelectAll"),
                 31 => (api.webkit_web_inspector_show)((api.webkit_web_view_get_inspector)(view)),
                 32 | 33 => open_new(&menu.media),
                 34 | 35 => copy(&menu.media),
@@ -2308,7 +2357,7 @@ impl Page {
                     view,
                     c(&menu.media).as_ptr(),
                 )),
-                45 => edit(c"PasteAsPlainText"),
+                45 => self.edit(c"PasteAsPlainText"),
                 _ => {}
             }
         }
@@ -3540,6 +3589,93 @@ unsafe extern "C" fn on_option_menu_closed(menu: Ptr, data: Ptr) {
         }
     });
 }
+/// GTK's offscreen connection has no keyboard focus. Mutter rejects its
+/// PRIMARY offer and GDK queues a selection-clear for GTK's owner widget.
+/// Letting WebKit see that clear collapses the DOM range during the drag.
+unsafe extern "C" fn selection_event(event: Ptr, _: Ptr) {
+    let api = gtk::api().expect("GTK runs");
+    // SAFETY: GDK gives the dispatcher a live tagged GdkEvent. Only the
+    // selection-clear variant has its selection and owner window read here.
+    unsafe {
+        if *event.cast::<c_int>() == gtk::GDK_SELECTION_CLEAR {
+            let clear = &*event.cast::<gtk::GdkEventSelection>();
+            let widget = (api.gtk_get_event_widget)(event);
+            if (clear.selection == gtk::GDK_SELECTION_PRIMARY
+                || clear.selection == gtk::GDK_SELECTION_CLIPBOARD)
+                && !widget.is_null()
+                && (api.g_type_check_instance_is_a)(widget, (api.gtk_invisible_get_type)()) != 0
+                && GTK.with(|gtk| gtk.focused_page.get().is_some())
+            {
+                // GDK drops its local owner when the compositor rejects the
+                // source. Keep the GTK provider for in-process reads. Setting
+                // this pointer advertises no targets on the offscreen seat.
+                if (api.gdk_selection_owner_get)(clear.selection).is_null() {
+                    (api.gdk_selection_owner_set)(clear.window, clear.selection, 0, 0);
+                }
+                // The focused editor reads PRIMARY. check_clipboard reads
+                // CLIPBOARD after WebKit finishes the copy.
+                return;
+            }
+        }
+        (api.gtk_main_do_event)(event);
+    }
+}
+
+/// Compositors may silently ignore the offscreen offer. Read WebKit's own
+/// selection when its editor state changes on those compositors as well.
+unsafe extern "C" fn on_editor_changed(editor: Ptr, data: Ptr) {
+    let api = gtk::api().expect("GTK runs");
+    // SAFETY: WebKit signals the live page's editor state on GTK's thread.
+    let id = unsafe { page(data) }.id;
+    if GTK.with(|gtk| gtk.focused_page.get()) == Some(id) {
+        if unsafe { (api.webkit_editor_state_is_copy_available)(editor) } != 0 {
+            relay_primary(api);
+        } else {
+            GTK.with(|gtk| gtk.primary.borrow_mut().clear());
+        }
+    }
+}
+
+fn relay_primary(api: &Api) {
+    // SAFETY: all callers run on GTK's thread. A local GDK selection
+    // owner lets GTK serve text in-process without reading another app.
+    unsafe {
+        if !(api.gdk_selection_owner_get)(gtk::GDK_SELECTION_PRIMARY).is_null() {
+            let primary = (api.gtk_clipboard_get_for_display)(
+                (api.gdk_display_get_default)(),
+                gtk::GDK_SELECTION_PRIMARY,
+            );
+            (api.gtk_clipboard_request_text)(primary, primary_text, null_mut());
+        }
+    }
+}
+
+unsafe extern "C" fn primary_text(_: Ptr, text: *const c_char, _: Ptr) {
+    if !text.is_null() {
+        // SAFETY: GTK lends this NUL-terminated text until the callback returns.
+        let text = unsafe { string(text) };
+        if !text.is_empty() && GTK.with(|gtk| *gtk.primary.borrow() != text) {
+            GTK.with(|gtk| gtk.primary.borrow_mut().clone_from(&text));
+            to_clipboard(move |clipboard| clipboard.set_primary_text(text));
+        }
+    }
+}
+
+/// Start an explicit copy with no pending local offer. A fresh WebKit write
+/// sets the local owner again, even if the bytes are identical to a previous
+/// copy. A cancelled copy supplies no data for the delayed reads to publish.
+fn prepare_copy(api: &Api) {
+    if BRIDGED.load(std::sync::atomic::Ordering::Relaxed) {
+        // SAFETY: only detach the offscreen GDK owner, on its thread.
+        // send_event=false leaves the host's Wayland selection alone.
+        unsafe { (api.gdk_selection_owner_set)(null_mut(), gtk::GDK_SELECTION_CLIPBOARD, 0, 0) };
+        GTK.with(|gtk| {
+            gtk.clipboard.borrow_mut().clear();
+            gtk.clipboard_image.set(0);
+        });
+    }
+}
+
 /// Where GTK's clipboard reaches nothing (`BRIDGED`), what a page copies
 /// goes to zgx's: a copy (a shortcut, a page's copy button) is the web
 /// process's, done after the input that asked for it, and GTK says nothing
@@ -3568,6 +3704,20 @@ unsafe extern "C" fn read_clipboard(_: Ptr) -> gtk::gboolean {
     let api = gtk::api().expect("GTK runs");
     // SAFETY: GTK's clipboard on its thread, read in the process (a page owns it).
     unsafe {
+        let legacy_page = GTK.with(|gtk| {
+            if gtk.poll_primary.get() {
+                gtk.focused_page.get().and_then(|id| gtk.page(id))
+            } else {
+                None
+            }
+        });
+        if let Some(page) = legacy_page {
+            let editor = (api.webkit_web_view_get_editor_state)(page.view);
+            on_editor_changed(editor, Rc::as_ptr(&page) as Ptr);
+        }
+        if (api.gdk_selection_owner_get)(gtk::GDK_SELECTION_CLIPBOARD).is_null() {
+            return 0;
+        }
         let clipboard = (api.gtk_clipboard_get_for_display)(
             (api.gdk_display_get_default)(),
             gtk::GDK_SELECTION_CLIPBOARD,
