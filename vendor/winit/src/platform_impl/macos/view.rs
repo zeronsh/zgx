@@ -1,7 +1,9 @@
 #![allow(clippy::unnecessary_cast)]
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, VecDeque};
+use std::ops::Range;
 use std::ptr;
+use std::rc::Rc;
 
 use objc2::rc::{Retained, WeakId};
 use objc2::runtime::{AnyObject, Sel};
@@ -30,7 +32,7 @@ use crate::event::{
     WindowEvent,
 };
 use crate::keyboard::{Key, KeyCode, KeyLocation, ModifiersState, NamedKey};
-use crate::platform::macos::OptionAsAlt;
+use crate::platform::macos::{ImeTextInput, ImeTextRanges, OptionAsAlt};
 
 #[derive(Debug)]
 struct CursorState {
@@ -132,6 +134,7 @@ pub struct ViewState {
     forward_key_to_app: Cell<bool>,
 
     marked_text: RefCell<Retained<NSMutableAttributedString>>,
+    ime_replacing: Cell<bool>,
     accepts_first_mouse: bool,
 
     // Weak reference because the window keeps a strong reference to the view
@@ -149,6 +152,23 @@ pub struct ViewState {
 thread_local! {
     static SELECTION_SERVICES: RefCell<Option<std::rc::Rc<dyn crate::platform::macos::SelectionServices>>> =
         const { RefCell::new(None) };
+    static IME_TEXT_INPUT: RefCell<Option<Rc<dyn ImeTextInput>>> = const { RefCell::new(None) };
+}
+pub(crate) fn set_ime_text_input(input: Option<Rc<dyn ImeTextInput>>) {
+    IME_TEXT_INPUT.with(|cell| *cell.borrow_mut() = input);
+}
+
+fn ime_range(range: NSRange) -> Option<Range<usize>> {
+    if range.location == NSNotFound as NSUInteger {
+        return None;
+    }
+    Some(range.location..range.location.checked_add(range.length)?)
+}
+
+fn appkit_range(range: Option<Range<usize>>) -> NSRange {
+    range.map_or(NSRange::new(NSNotFound as NSUInteger, 0), |range| {
+        NSRange::new(range.start, range.len())
+    })
 }
 pub(crate) fn set_selection_services(
     services: Option<std::rc::Rc<dyn crate::platform::macos::SelectionServices>>,
@@ -297,6 +317,9 @@ declare_class!(
         #[method(markedRange)]
         fn marked_range(&self) -> NSRange {
             trace_scope!("markedRange");
+            if let Some(ranges) = self.ime_text_ranges() {
+                return appkit_range(ranges.marked);
+            }
             let length = self.ivars().marked_text.borrow().length();
             if length > 0 {
                 NSRange::new(0, length)
@@ -309,8 +332,7 @@ declare_class!(
         #[method(selectedRange)]
         fn selected_range(&self) -> NSRange {
             trace_scope!("selectedRange");
-            // Documented to return `{NSNotFound, 0}` if there is no selection.
-            NSRange::new(NSNotFound as NSUInteger, 0)
+            appkit_range(self.ime_text_ranges().map(|ranges| ranges.selected))
         }
 
         #[method(setMarkedText:selectedRange:replacementRange:)]
@@ -318,9 +340,8 @@ declare_class!(
             &self,
             string: &NSObject,
             selected_range: NSRange,
-            _replacement_range: NSRange,
+            replacement_range: NSRange,
         ) {
-            // TODO: Use _replacement_range, requires changing the event to report surrounding text.
             trace_scope!("setMarkedText:selectedRange:replacementRange:");
 
             // SAFETY: This method is guaranteed to get either a `NSString` or a `NSAttributedString`.
@@ -356,6 +377,7 @@ declare_class!(
             } else {
                 // In case the preedit was cleared, set IME into the Ground state.
                 self.ivars().ime_state.set(ImeState::Ground);
+                self.ivars().ime_replacing.set(false);
             }
 
             let cursor_range = if string.is_empty() {
@@ -377,14 +399,24 @@ declare_class!(
                 Some((lowerbound_utf8, upperbound_utf8))
             };
 
-            // Send WindowEvent for updating marked text
-            self.queue_event(WindowEvent::Ime(Ime::Preedit(string.to_string(), cursor_range)));
+            let text = string.to_string();
+            let replacement = (!text.is_empty() && self.ime_text_input().is_some())
+                .then(|| ime_range(replacement_range))
+                .flatten();
+            let event = if let Some(range) = replacement {
+                self.ivars().ime_replacing.set(true);
+                Ime::PreeditReplacing(text, cursor_range, range)
+            } else {
+                Ime::Preedit(text, cursor_range)
+            };
+            self.queue_event(WindowEvent::Ime(event));
         }
 
         #[method(unmarkText)]
         fn unmark_text(&self) {
             trace_scope!("unmarkText");
             *self.ivars().marked_text.borrow_mut() = NSMutableAttributedString::new();
+            self.ivars().ime_replacing.set(false);
 
             let input_context = self.inputContext().expect("input context");
             input_context.discardMarkedText();
@@ -407,11 +439,19 @@ declare_class!(
         #[method_id(attributedSubstringForProposedRange:actualRange:)]
         fn attributed_substring_for_proposed_range(
             &self,
-            _range: NSRange,
-            _actual_range: *mut NSRange,
+            range: NSRange,
+            actual_range: *mut NSRange,
         ) -> Option<Retained<NSAttributedString>> {
             trace_scope!("attributedSubstringForProposedRange:actualRange:");
-            None
+            self.ime_text_input().zip(ime_range(range)).and_then(|(input, range)| {
+                let window = crate::window::WindowId(self.window().id());
+                let (text, range) = input.substring(window, range)?;
+                if !actual_range.is_null() {
+                    // SAFETY: AppKit supplied storage for the returned range.
+                    unsafe { actual_range.write(appkit_range(Some(range))) };
+                }
+                Some(NSAttributedString::from_nsstring(&NSString::from_str(&text)))
+            })
         }
 
         #[method(characterIndexForPoint:)]
@@ -437,8 +477,7 @@ declare_class!(
         }
 
         #[method(insertText:replacementRange:)]
-        fn insert_text(&self, string: &NSObject, _replacement_range: NSRange) {
-            // TODO: Use _replacement_range, requires changing the event to report surrounding text.
+        fn insert_text(&self, string: &NSObject, replacement_range: NSRange) {
             trace_scope!("insertText:replacementRange:");
 
             // SAFETY: This method is guaranteed to get either a `NSString` or a `NSAttributedString`.
@@ -454,11 +493,30 @@ declare_class!(
 
             let is_control = string.chars().next().is_some_and(|c| c.is_control());
 
-            // Commit only if we have marked text.
-            if unsafe { self.hasMarkedText() } && self.is_ime_enabled() && !is_control {
-                self.queue_event(WindowEvent::Ime(Ime::Preedit(String::new(), None)));
-                self.queue_event(WindowEvent::Ime(Ime::Commit(string)));
+            let replacement = self.ime_text_input().and_then(|_| ime_range(replacement_range));
+            // Plain unmarked typing still comes from KeyboardInput. An explicit
+            // replacement can commit directly, even without a marked session.
+            if !is_control
+                && (replacement.is_some()
+                    || (unsafe { self.hasMarkedText() } && self.is_ime_enabled()))
+            {
+                if !self.is_ime_enabled() {
+                    self.queue_event(WindowEvent::Ime(Ime::Enabled));
+                }
                 self.ivars().ime_state.set(ImeState::Committed);
+                // AppKit can query the document and begin reconversion before
+                // interpretKeyEvents returns. The old marked text is committed.
+                *self.ivars().marked_text.borrow_mut() = NSMutableAttributedString::new();
+                // A ranged commit still needs the old preedit, including an
+                // NSNotFound commit that accepts a candidate over old text.
+                let replacing = self.ivars().ime_replacing.replace(false) || replacement.is_some();
+                let event = if replacing {
+                    Ime::CommitReplacing(string, replacement)
+                } else {
+                    self.queue_event(WindowEvent::Ime(Ime::Preedit(String::new(), None)));
+                    Ime::Commit(string)
+                };
+                self.queue_event(WindowEvent::Ime(event));
             }
         }
 
@@ -475,10 +533,13 @@ declare_class!(
                 let _: () = unsafe { objc2::msg_send![super(self), doCommandBySelector: command] };
                 return;
             }
-            // We shouldn't forward any character from just committed text, since we'll end up sending
-            // it twice with some IMEs like Korean one. We'll also always send `Enter` in that case,
-            // which is not desired given it was used to confirm IME input.
-            if self.ivars().ime_state.get() == ImeState::Committed {
+            // A commit must not forward the character or Return that accepted
+            // it. AppKit can separately ask for Tab navigation after committing
+            // a Korean syllable, and the focused editor still takes that key.
+            if self.ivars().ime_state.get() == ImeState::Committed
+                && command != sel!(insertTab:)
+                && command != sel!(insertBacktab:)
+            {
                 return;
             }
 
@@ -579,6 +640,7 @@ declare_class!(
                     *prev_input_source = current_input_source;
                     drop(prev_input_source);
                     self.ivars().ime_state.set(ImeState::Disabled);
+                    self.ivars().ime_replacing.set(false);
                     self.queue_event(WindowEvent::Ime(Ime::Disabled));
                 }
             }
@@ -597,12 +659,6 @@ declare_class!(
             if self.ivars().ime_allowed.get() {
                 let events_for_nsview = NSArray::from_slice(&[&*event]);
                 unsafe { self.interpretKeyEvents(&events_for_nsview) };
-
-                // If the text was committed we must treat the next keyboard event as IME related.
-                if self.ivars().ime_state.get() == ImeState::Committed {
-                    // Remove any marked text, so normal input can continue.
-                    *self.ivars().marked_text.borrow_mut() = NSMutableAttributedString::new();
-                }
             }
 
             self.update_modifiers(&event, false);
@@ -965,6 +1021,7 @@ impl WinitView {
             ime_allowed: Default::default(),
             forward_key_to_app: Default::default(),
             marked_text: Default::default(),
+            ime_replacing: Default::default(),
             accepts_first_mouse,
             _ns_window: WeakId::new(&window.retain()),
             option_as_alt: Cell::new(option_as_alt),
@@ -1005,6 +1062,20 @@ impl WinitView {
     /// window's keyboard focus.
     fn is_first_responder(&self) -> bool {
         self.window().firstResponder().is_some_and(|responder| *responder == ***self)
+    }
+
+    fn ime_text_input(&self) -> Option<Rc<dyn ImeTextInput>> {
+        if !self.ivars().ime_allowed.get()
+            || !self.is_first_responder()
+            || !self.window().isKeyWindow()
+        {
+            return None;
+        }
+        IME_TEXT_INPUT.with(|cell| cell.borrow().clone())
+    }
+
+    fn ime_text_ranges(&self) -> Option<ImeTextRanges> {
+        self.ime_text_input()?.ranges(crate::window::WindowId(self.window().id()))
     }
 
     fn scale_factor(&self) -> f64 {
@@ -1056,6 +1127,7 @@ impl WinitView {
 
         // Clear markedText
         *self.ivars().marked_text.borrow_mut() = NSMutableAttributedString::new();
+        self.ivars().ime_replacing.set(false);
 
         if self.ivars().ime_state.get() != ImeState::Disabled {
             self.ivars().ime_state.set(ImeState::Disabled);

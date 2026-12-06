@@ -6,6 +6,7 @@ use crate::{
 };
 use std::{
     cell::{Cell, RefCell},
+    ops::Range,
     rc::{Rc, Weak},
     time::Duration,
 };
@@ -412,6 +413,7 @@ pub struct EventContext {
     pub current_target: NodeId,
     /// Which part of the route it is in.
     pub phase: EventPhase,
+    pub(crate) ime_replacement: Option<Range<usize>>,
     stopped: bool,
     immediate: bool,
     prevented: bool,
@@ -443,6 +445,7 @@ impl EventContext {
             target,
             current_target: target,
             phase: EventPhase::Target,
+            ime_replacement: None,
             stopped: false,
             immediate: false,
             prevented: false,
@@ -743,6 +746,12 @@ type Callback = Rc<RefCell<dyn FnMut(&mut EventContext)>>;
 /// `set_tab_hook`'s: the focused node, whether backward, and where Tab
 /// would go; true if it takes the move.
 pub(crate) type TabHook = Rc<dyn Fn(NodeId, bool, Option<NodeId>) -> bool>;
+
+enum Route {
+    Normal,
+    TargetOnly,
+    ImeReplacing(Range<usize>),
+}
 struct Entry {
     token: u64,
     callback: Callback,
@@ -1421,7 +1430,7 @@ impl InputDispatcher {
                 continue;
             }
             let key_down = matches!(event, InputEvent::KeyDown { .. });
-            result = self.dispatch_impl(scene, event, None, false);
+            result = self.dispatch_impl(scene, event, None, false, Route::Normal);
             if key_down {
                 suppress_text = result.default_prevented;
             }
@@ -2218,7 +2227,7 @@ impl InputDispatcher {
                     event.clone(),
                     modifiers.unwrap_or_default(),
                     u8::from(press),
-                    false,
+                    Route::Normal,
                 );
                 match event {
                     InputEvent::PointerDown {
@@ -2682,7 +2691,7 @@ impl InputDispatcher {
         } else {
             Modifiers::default()
         };
-        self.route_pointer(scene, target, event, held, count, false)
+        self.route_pointer(scene, target, event, held, count, Route::Normal)
     }
     /// Route `event` from `target` through its ancestors (capture, target,
     /// bubble), or to `target` `alone`: a latched wheel gesture's.
@@ -2693,7 +2702,7 @@ impl InputDispatcher {
         event: InputEvent,
         modifiers: Modifiers,
         click_count: u8,
-        alone: bool,
+        route: Route,
     ) -> EventContext {
         if matches!(event, InputEvent::Blur) {
             let mut state = self.state.borrow_mut();
@@ -2721,7 +2730,7 @@ impl InputDispatcher {
             Modifiers::default()
         };
         let mut path = vec![target];
-        if !alone {
+        if !matches!(route, Route::TargetOnly) {
             let scene = scene.borrow();
             let mut id = target;
             while let Some(parent) = scene.parent(id) {
@@ -2738,6 +2747,10 @@ impl InputDispatcher {
         let mut ctx = EventContext {
             pointer_modifiers,
             click_count,
+            ime_replacement: match route {
+                Route::ImeReplacing(range) => Some(range),
+                _ => None,
+            },
             drag_threshold: self.drag_threshold(),
             key_code,
             ..EventContext::new(event, target)
@@ -3145,7 +3158,15 @@ impl InputDispatcher {
     /// Route `event` as the platform delivers it: pointer events to what is
     /// under the pointer or captures it, keys to the focused node.
     pub fn dispatch(&self, scene: &Rc<RefCell<Scene>>, event: InputEvent) -> DispatchResult {
-        self.dispatch_entry(scene, event, None)
+        self.dispatch_entry(scene, event, None, Route::Normal)
+    }
+    pub(crate) fn dispatch_ime_replacing(
+        &self,
+        scene: &Rc<RefCell<Scene>>,
+        event: InputEvent,
+        replacement: Range<usize>,
+    ) -> DispatchResult {
+        self.dispatch_entry(scene, event, None, Route::ImeReplacing(replacement))
     }
     /// Dispatch native-style pointer modifiers and multi-click recognition.
     /// Clicks cycle 1, 2, 3 within 500 ms and four logical pixels on one target/button.
@@ -3155,7 +3176,7 @@ impl InputDispatcher {
         event: InputEvent,
         modifiers: Modifiers,
     ) -> DispatchResult {
-        self.dispatch_entry(scene, event, Some(modifiers))
+        self.dispatch_entry(scene, event, Some(modifiers), Route::Normal)
     }
     /// A dispatch from outside: while a pointer lock is held or its Escape
     /// still down, the lock's routing first (`dispatch_pointer_lock`), and
@@ -3167,6 +3188,7 @@ impl InputDispatcher {
         scene: &Rc<RefCell<Scene>>,
         event: InputEvent,
         modifiers: Option<Modifiers>,
+        route: Route,
     ) -> DispatchResult {
         if (LOCKS_ENGAGED.with(Cell::get) != 0
             || matches!(
@@ -3179,7 +3201,7 @@ impl InputDispatcher {
         {
             return result;
         }
-        self.dispatch_impl(scene, event, modifiers, true)
+        self.dispatch_impl(scene, event, modifiers, true, route)
     }
     fn dispatch_impl(
         &self,
@@ -3187,6 +3209,7 @@ impl InputDispatcher {
         event: InputEvent,
         modifiers: Option<Modifiers>,
         bindings: bool,
+        route: Route,
     ) -> DispatchResult {
         // A handler that panics skips this dispatch's own clean-up (a
         // released press, a capture ending): if it unwinds, the gesture it
@@ -3370,8 +3393,14 @@ impl InputDispatcher {
             });
             if let Some(latch) = latched {
                 let node = latch.node;
-                let ctx =
-                    self.route_pointer(scene, node, event, modifiers.unwrap_or_default(), 0, true);
+                let ctx = self.route_pointer(
+                    scene,
+                    node,
+                    event,
+                    modifiers.unwrap_or_default(),
+                    0,
+                    Route::TargetOnly,
+                );
                 self.state.borrow_mut().scroll_latch = Some(ScrollLatch {
                     at: now,
                     pointer: (x, y),
@@ -3534,7 +3563,7 @@ impl InputDispatcher {
                 event.clone(),
                 modifiers.unwrap_or_default(),
                 click_count,
-                false,
+                route,
             );
             prevented = ctx.prevented;
             // The press opened a popup (a menu opens on it): its release

@@ -2,7 +2,9 @@
 //! `winit::platform::macos::set_selection_services`): a service takes the
 //! selected text, a field's or selectable text's, and one that returns
 //! text puts it in place of a field's selection, as in AppKit's text views.
-use std::{cell::RefCell, collections::HashMap};
+//! The same window lookup answers AppKit's synchronous input method queries.
+use std::{cell::RefCell, collections::HashMap, ops::Range, rc::Rc};
+use winit::platform::macos::{ImeTextInput, ImeTextRanges, SelectionServices};
 use winit::window::WindowId;
 
 thread_local! {
@@ -20,7 +22,9 @@ pub(crate) fn add(window: WindowId, ui: &zgx::widgets::Ui) {
         windows.len() == 1
     });
     if first {
-        winit::platform::macos::set_selection_services(Some(std::rc::Rc::new(Windows)));
+        let windows = Rc::new(Windows);
+        winit::platform::macos::set_selection_services(Some(windows.clone()));
+        winit::platform::macos::set_ime_text_input(Some(windows));
         register_types();
     }
 }
@@ -35,7 +39,21 @@ fn ui(window: WindowId) -> Option<zgx::widgets::Ui> {
 }
 
 struct Windows;
-impl winit::platform::macos::SelectionServices for Windows {
+impl ImeTextInput for Windows {
+    fn ranges(&self, window: WindowId) -> Option<ImeTextRanges> {
+        let editor = crate::native_ime::editable_editor(&ui(window)?, true)?;
+        let mut edit = editor.editor.try_borrow_mut().ok()?;
+        Some(crate::native_ime::macos::ranges(&mut edit))
+    }
+
+    fn substring(&self, window: WindowId, range: Range<usize>) -> Option<(String, Range<usize>)> {
+        let editor = crate::native_ime::editable_editor(&ui(window)?, true)?;
+        let mut edit = editor.editor.try_borrow_mut().ok()?;
+        crate::native_ime::macos::substring(&mut edit, range)
+    }
+}
+
+impl SelectionServices for Windows {
     fn selected_text(&self, window: WindowId) -> Option<String> {
         let ui = ui(window)?;
         // A password's `copy` is empty: its text never leaves it.
@@ -77,7 +95,6 @@ fn register_types() {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use winit::platform::macos::SelectionServices;
     use zgx::compose::prelude::*;
 
     #[test]
@@ -111,6 +128,11 @@ mod tests {
         ui.input.focus(&ui.scene, Some(field));
         ui.editor(field).unwrap().set_selection(5, 9);
         assert_eq!(services.selected_text(window).as_deref(), Some("this"));
+        assert_eq!(services.ranges(window).unwrap().selected, 5..9);
+        assert_eq!(
+            services.substring(window, 5..9),
+            Some(("this".into(), 5..9))
+        );
         assert!(services.selection_editable(window));
         assert!(services.replace_selection(window, "it"));
         assert_eq!(value.get(), "make it plain");
@@ -119,6 +141,8 @@ mod tests {
         ui.input.focus(&ui.scene, Some(secret));
         ui.editor(secret).unwrap().set_selection(0, 7);
         assert_eq!(services.selected_text(window), None);
+        assert!(services.ranges(window).is_none());
+        assert_eq!(services.substring(window, 0..7), None);
         assert!(!services.selection_editable(window));
         // Selected display text: sent, not replaced.
         ui.input.focus(&ui.scene, None);
@@ -150,5 +174,6 @@ mod tests {
         assert!(!services.replace_selection(window, "x"));
         remove(window);
         assert_eq!(services.selected_text(window), None, "closed");
+        assert!(services.ranges(window).is_none());
     }
 }

@@ -793,6 +793,16 @@ pub enum Ime {
     /// Right before this event winit will send empty [`Self::Preedit`] event.
     Commit(String),
 
+    /// A macOS composition over an explicit UTF-16 range, relative to the
+    /// start of the marked text when present, or to the start of the document.
+    #[cfg(target_os = "macos")]
+    PreeditReplacing(String, Option<(usize, usize)>, std::ops::Range<usize>),
+
+    /// A macOS commit replacing a UTF-16 document range, or accepting a
+    /// marked replacement when the input method supplies no new range.
+    #[cfg(target_os = "macos")]
+    CommitReplacing(String, Option<std::ops::Range<usize>>),
+
     /// Notifies when the IME was disabled.
     ///
     /// After receiving this event you won't get any more [`Preedit`][Self::Preedit] or
