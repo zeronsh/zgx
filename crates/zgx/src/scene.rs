@@ -15241,16 +15241,16 @@ impl Scene {
     }
     /// Text leaf `id`'s size at `limit`, measured (`leaf_size` found none
     /// kept), and kept. Out of line: `measured` holds the found size alone.
+    #[cold]
     #[inline(never)]
-    fn measure_text_leaf(
-        &self,
-        id: NodeId,
-        style: &Style,
-        text: &Arc<str>,
-        font_size: f32,
-        limit: Option<f32>,
-        revision: u32,
-    ) -> (f32, f32) {
+    fn measure_text_leaf(&self, id: NodeId, style: &Style, limit: Option<f32>) -> (f32, f32) {
+        let NodeKind::Text {
+            text, font_size, ..
+        } = &self.node(id).kind
+        else {
+            return (0., 0.);
+        };
+        let (font_size, revision) = (*font_size, self.text_shaper_revision);
         let size = if limit == Some(0.) && style.text_options == Default::default() {
             // No room at all is a min-content probe: lines break
             // at every opportunity, as CSS's min-content does,
@@ -15306,9 +15306,7 @@ impl Scene {
     /// atomic count on every measure of text, images and decorated paint.
     fn leaf_size(&self, id: NodeId, style: &Style, available_w: Option<f32>) -> (f32, f32) {
         match &self.node(id).kind {
-            NodeKind::Text {
-                text, font_size, ..
-            } => {
+            NodeKind::Text { .. } => {
                 let limit = (style.text_wrap || style.text_options != Default::default())
                     .then_some(available_w)
                     .flatten();
@@ -15316,7 +15314,7 @@ impl Scene {
                 if let Some(size) = self.node(id).text_size.get().find(limit, revision) {
                     size
                 } else {
-                    self.measure_text_leaf(id, style, text, *font_size, limit, revision)
+                    self.measure_text_leaf(id, style, limit)
                 }
             }
             NodeKind::RichText { text } => {
