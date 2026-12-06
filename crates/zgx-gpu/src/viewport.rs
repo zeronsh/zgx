@@ -28,6 +28,10 @@ pub trait Viewport: 'static {
     /// view shown by a renderer on another): drop what was made with the old
     /// one. The next `render` follows.
     fn device_changed(&mut self) {}
+    #[doc(hidden)]
+    fn supports_shared_submission(&self) -> bool {
+        false
+    }
 }
 
 /// What a [`Viewport`] draws a frame with.
@@ -359,9 +363,16 @@ fn shared_levels(
     })
 }
 
+#[derive(Default)]
+struct ViewBatch {
+    encoder: Option<wgpu::CommandEncoder>,
+    painters: Vec<u64>,
+}
+
 /// A renderer's views: the frame each one's texture is cached under.
 #[derive(Default)]
 pub(crate) struct Views {
+    batch: RefCell<ViewBatch>,
     /// By view and the box showing it: the image id its texture is cached
     /// under, and its size.
     shown: rustc_hash::FxHashMap<(u64, u64), Shown>,
@@ -591,13 +602,37 @@ impl GpuRenderer {
             painter.device = Some(Rc::downgrade(context));
         }
         let (device, queue) = self.view_device();
-        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-            label: Some("GPU view"),
-        });
+        let make_encoder = || {
+            device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("GPU view"),
+            })
+        };
+        let mut batch = if !cfg!(target_os = "macos")
+            && self.frame_scene.is_some()
+            && queue == &self.queue
+            && painter.viewport.supports_shared_submission()
+            && let Some(views) = &self.views
+        {
+            if views.batch.borrow().painters.contains(&key.0) {
+                self.flush_view_batch();
+            }
+            Some(views.batch.borrow_mut())
+        } else {
+            self.flush_view_batch();
+            None
+        };
+        let mut standalone = batch.is_none().then(make_encoder);
+        let encoder = match &mut batch {
+            Some(batch) => {
+                batch.painters.push(key.0);
+                batch.encoder.get_or_insert_with(make_encoder)
+            }
+            None => standalone.as_mut().unwrap(),
+        };
         painter.viewport.render(&mut ViewportFrame {
             device,
             queue,
-            encoder: &mut encoder,
+            encoder,
             target,
             target_srgb,
             format,
@@ -609,10 +644,26 @@ impl GpuRenderer {
         });
         // Ahead of the frame sampling it (or its drawable's present), which
         // is recorded after this and submitted later on the same queue.
-        queue.submit([encoder.finish()]);
-        self.after_view_submit(key);
+        if let Some(encoder) = standalone {
+            queue.submit([encoder.finish()]);
+            self.after_view_submit(key);
+        }
         Ok(())
     }
+    pub(crate) fn take_view_batch(&self) -> Option<wgpu::CommandBuffer> {
+        let views = self.views.as_ref()?;
+        let mut batch = views.batch.borrow_mut();
+        let encoder = batch.encoder.take()?;
+        batch.painters.clear();
+        Some(encoder.finish())
+    }
+
+    pub(crate) fn flush_view_batch(&self) {
+        if let Some(commands) = self.take_view_batch() {
+            self.queue.submit([commands]);
+        }
+    }
+
     /// The device and queue views draw with: the renderer's own, as it
     /// draws with wgpu, or under Direct3D 11 the views' own Direct3D 12
     /// device (`view_host`).

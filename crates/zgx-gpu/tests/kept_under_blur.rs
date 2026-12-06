@@ -165,7 +165,6 @@ fn streamed_frames_under_the_glass_are_the_frames_drawn_afresh() {
 /// Kept frames under a backdrop blur (docs/ROADMAP.md): the pill's frames,
 /// far from the glass, patch; so do the reply's, re-blurring what they reach.
 #[test]
-#[ignore = "kept frames under a backdrop blur: docs/ROADMAP.md"]
 fn streamed_frames_under_the_glass_patch() {
     let (patched, _) = streamed_frames();
     assert!(patched >= 4, "{patched} frames patched");

@@ -5678,11 +5678,9 @@ impl Host {
                     let mut frame = self.frame_timer.frame(now, self.frame_interval);
                     frame.time = now + self.frame_interval;
                     self.deliver_frame(frame);
-                    if self.tasks.has_ready() {
-                        self.tick_tasks();
-                    }
+                } else {
+                    self.draw()?;
                 }
-                self.draw()?;
             }
             WindowEvent::Resized(size) => {
                 #[cfg(target_os = "macos")]
