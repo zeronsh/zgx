@@ -47,10 +47,23 @@ fn font(exact: bool) -> FontStyle {
 const TEXTS: [&str; 4] = ["iiiiiiii", "nnnnnnnn", "Hello world", "AVATAR Toyota, lit."];
 const SIZES: [f32; 4] = [11., 13., 14.5, 17.];
 
-/// What Chrome on Linux advances a run of one glyph `n` times by: the
-/// glyph's exact advance rounded at its device size.
-fn whole_run(exact: f32, n: usize, scale: f32) -> f32 {
-    n as f32 * ((exact / n as f32 * scale + 0.5).floor() / scale)
+/// What Chrome on Linux lays a run of `glyph` `n` times out at: the
+/// glyph's own advance rounded (half up) at its device size, what kerning
+/// adds after each but the last, and that sum rounded.
+fn whole_run(scene: &Scene, glyph: &str, n: usize, size: f32, scale: f32) -> f32 {
+    let exact = |text: &str| {
+        scene
+            .measure_text_with_font(text, size, None, &font(true))
+            .0
+    };
+    let own = exact(glyph);
+    let kern = exact(&glyph.repeat(2)) - 2. * own;
+    let whole = (own * scale + 0.5).floor();
+    ((n - 1) as f32 * (whole + kern * scale).round() + whole) / scale
+}
+
+fn close(a: f32, b: f32) -> bool {
+    (a - b).abs() < 1e-3
 }
 
 #[test]
@@ -79,13 +92,12 @@ fn each_window_lays_its_text_out_at_its_own_scale() {
                             "{text:?} at {size} and {scale}x: caret {offset} at {x} device px"
                         );
                     }
-                    let one_glyph = text.chars().all(|c| c == text.chars().next().unwrap());
-                    if one_glyph {
-                        let n = text.chars().count();
-                        assert_eq!(
-                            width,
-                            whole_run(exact, n, scale),
-                            "{text:?} at {size} and {scale}x (exactly {exact})"
+                    let first = &text[..1];
+                    if text.chars().all(|c| c.to_string() == first) {
+                        let whole = whole_run(&one, first, text.len(), size, scale);
+                        assert!(
+                            close(width, whole),
+                            "{text:?} at {size} and {scale}x: {width}, not {whole} (exactly {exact})"
                         );
                     }
                 }
@@ -151,24 +163,5 @@ fn a_window_whose_scale_changes_lays_its_text_out_again() {
         assert_ne!(at_one, at_two, "the scale change moved its width");
     } else {
         assert_eq!(at_one, at_two);
-    }
-}
-
-#[test]
-fn dbg_two_first() {
-    let services = services();
-    let (two, _two) = window(&services, 2.);
-    let (one, _one) = window(&services, 1.);
-    for size in [11., 13.] {
-        for (name, scene) in [("two", &two), ("one", &one), ("two", &two)] {
-            let shaped = scene.shape_text_with_font("iiiiiiii", size, None, &font(false)).size().0;
-            let measured = scene.measure_text_with_font("iiiiiiii", size, None, &font(false)).0;
-            let exact = scene.measure_text_with_font("iiiiiiii", size, None, &font(true)).0;
-            #[cfg(target_os = "linux")]
-            let w = services.text_system().borrow().whole_advances;
-            #[cfg(not(target_os = "linux"))]
-            let w = ();
-            eprintln!("DBG {size} {name} shaped {shaped} measured {measured} exact {exact} {w:?}");
-        }
     }
 }
