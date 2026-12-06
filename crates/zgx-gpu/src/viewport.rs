@@ -426,6 +426,12 @@ struct Shown {
     targets: (wgpu::TextureView, Option<wgpu::TextureView>),
 }
 impl Views {
+    pub(crate) fn take_batch(&self) -> Option<wgpu::CommandBuffer> {
+        let mut batch = self.batch.borrow_mut();
+        let (_, encoder) = batch.encoder.take()?;
+        Some(encoder.finish())
+    }
+
     /// Forget views whose frames' textures are gone (pruned with their
     /// boxes): their texture views go too.
     pub(crate) fn retain_cached(&mut self, cached: impl Fn(u64) -> bool) {
@@ -666,15 +672,8 @@ impl GpuRenderer {
         }
         Ok(())
     }
-    pub(crate) fn take_view_batch(&self) -> Option<wgpu::CommandBuffer> {
-        let views = self.views.as_ref()?;
-        let mut batch = views.batch.borrow_mut();
-        let (_, encoder) = batch.encoder.take()?;
-        Some(encoder.finish())
-    }
-
     pub(crate) fn flush_view_batch(&self) {
-        if let Some(commands) = self.take_view_batch() {
+        if let Some(commands) = self.views.as_deref().and_then(Views::take_batch) {
             self.queue.submit([commands]);
         }
     }

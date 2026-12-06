@@ -17201,7 +17201,13 @@ impl Scene {
     /// True when any node applies a backdrop blur or reads the backdrop, whose
     /// output depends on pixels outside its own subtree.
     pub fn has_backdrop_blur(&self) -> bool {
-        !self.blur_nodes.is_empty() || !self.backdrop_readers().is_empty()
+        self.has_blur_filter() || !self.backdrop_readers().is_empty()
+    }
+    /// Whether any node applies a blur filter, excluding shaders that only
+    /// read the backdrop. The renderer can skip its search for filter draws.
+    #[doc(hidden)]
+    pub fn has_blur_filter(&self) -> bool {
+        !self.blur_nodes.is_empty()
     }
     /// Whether something in `id`'s subtree draws from outside it, which a
     /// copy of its pixels can't carry: a backdrop filter, or a layer shader
@@ -25955,6 +25961,7 @@ mod nonfinite_effect_tests {
         );
         scene.flush();
         assert_eq!(scene.blur_nodes, vec![node]);
+        assert!(scene.has_blur_filter());
         scene.set_effects(
             node,
             Effects {
@@ -25974,7 +25981,7 @@ mod nonfinite_effect_tests {
                 ..Default::default()
             }
         );
-        assert!(scene.blur_nodes.is_empty());
+        assert!(!scene.has_blur_filter());
         assert!(!scene.layer_items(None).iter().any(|p| p.id == node));
         scene.flush();
         scene.set_effects(
