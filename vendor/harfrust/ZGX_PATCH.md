@@ -36,6 +36,10 @@ kerning pairs and mark anchors work their deltas out again the same way.
 5. `heap_bytes` on `UnicodeBuffer` and `ShapePlan` (its OpenType and AAT
    maps): what each holds on the heap, for zgx's memory report
    (zgx-harfrust 0.5.4). Read when a report asks; nothing else changes.
+6. `zgx_h_advance` (hidden) on `Shaper`: one glyph's own advance in font
+   units, read from the kept slot when there is one, as shaping reads it
+   (zgx-harfrust 0.5.5). zgx-cosmic-text rounds it to whole device pixels
+   on Linux and keeps what kerning adds to it, as Chrome there does.
 
 A shaper's instance is fixed for its life, so a glyph's advance and a delta
 set's delta are too: neither cache changes a glyph, offset or advance.

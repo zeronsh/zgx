@@ -546,6 +546,22 @@ is forgotten in `db_mut`. zgx-text's `line_pitch_is_the_fonts_own`,
 `a_kept_pitch_is_the_familys_by_name` and
 `line_pitch_on_macos_is_chromes` check them.
 
+## Advances in whole device pixels on Linux (zgx-cosmic-text 0.19.15)
+
+Chrome on Linux positions glyphs without subpixels: Skia rounds each glyph's
+own advance to whole device pixels, HarfBuzz adds kerning, and Blink rounds
+the advance and offsets again (`RoundHarfBuzzBufferPositions`). On Linux
+`FontSystem::whole_advances` (a size and a device scale, both set by the
+caller) makes `shape_run` do the same, in `whole_glyph`: the glyph's own
+advance (harfrust's `zgx_h_advance`) rounded half up at the size times the
+scale, what shaping added to it, the sum rounded, back in ems; offsets
+rounded likewise. A mark shaping gave no advance keeps none. Letter spacing
+is added after. A run on a cell grid, or with the `_exa` feature
+(`FontFeatures::EXACT_ADVANCES`), keeps exact advances. Shaped runs are cached
+by size and scale (`ShapeRunKey::whole`), and a `Buffer` reshapes its lines
+when its size or scale changes (`reshape_whole`, out of line). Elsewhere the
+field, the key and the branch don't exist.
+
 ## The platform's fallback, tracked
 
 `FontSystem::set_platform_fallback` installs a platform's own choice of face
