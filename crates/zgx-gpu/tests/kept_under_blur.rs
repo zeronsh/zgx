@@ -120,7 +120,7 @@ enum Change {
 /// Streams the reply under the glass, changing the status pill far from it
 /// between chunks, each frame compared with the scene drawn afresh. The
 /// frames that patched, and those that blurred.
-fn streamed_frames() -> (usize, usize) {
+fn streamed_frames(trim: bool) -> (usize, usize) {
     let mut window = Window::new(1);
     window.draw();
     let (mut patched, mut blurred) = (0, 0);
@@ -134,6 +134,11 @@ fn streamed_frames() -> (usize, usize) {
         }
         if what != Change::Reply {
             status = step;
+        }
+        // A window going idle releases its vertex buffers. The first patch
+        // after that must also upload the preceding unchanged paragraphs.
+        if trim && step == steps - 1 {
+            window.gpu.trim();
         }
         let stats = window.step(step, what);
         patched += usize::from(stats.patched_items > 0);
@@ -152,7 +157,7 @@ fn streamed_frames() -> (usize, usize) {
 
 #[test]
 fn streamed_frames_under_the_glass_are_the_frames_drawn_afresh() {
-    let (_, blurred) = streamed_frames();
+    let (_, blurred) = streamed_frames(true);
     // The reply's chunks lie under the glass: their frames blur it again.
     assert!(blurred >= 4, "{blurred} frames blurred");
 }
@@ -161,6 +166,6 @@ fn streamed_frames_under_the_glass_are_the_frames_drawn_afresh() {
 /// far from the glass, patch; so do the reply's, re-blurring what they reach.
 #[test]
 fn streamed_frames_under_the_glass_patch() {
-    let (patched, _) = streamed_frames();
+    let (patched, _) = streamed_frames(false);
     assert!(patched >= 4, "{patched} frames patched");
 }
