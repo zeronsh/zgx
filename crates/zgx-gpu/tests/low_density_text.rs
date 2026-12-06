@@ -1,6 +1,8 @@
 //! Text below 2x goes on whole device pixels: a glyph repeated along a
 //! line lands on the same pixel phase each time, so it is one image in the
-//! atlas. At 2x it keeps its quarter-pixel places, one image per place.
+//! atlas. At 2x it keeps its quarter-pixel places, one image per place,
+//! but on Linux, where its advances are whole device pixels at every scale
+//! (as Chrome's there), it lands on one place.
 use zgx::scene::*;
 use zgx_gpu::{GpuRenderer, text::FontData};
 
@@ -45,10 +47,14 @@ fn a_glyph_repeated_along_a_line_is_one_image_below_2x() {
     let line = "l".repeat(24);
     assert_eq!(uploads(&line, 1.), 1, "one place, one image at 1x");
     assert_eq!(uploads(&line, 1.5), 1, "one place, one image at 1.5x");
-    assert!(
-        uploads(&line, 2.) > 1,
-        "at 2x a glyph keeps its quarter-pixel places"
-    );
+    if cfg!(target_os = "linux") {
+        assert_eq!(uploads(&line, 2.), 1, "whole advances at 2x too");
+    } else {
+        assert!(
+            uploads(&line, 2.) > 1,
+            "at 2x a glyph keeps its quarter-pixel places"
+        );
+    }
 }
 
 /// A centred line whose box grows, so only its start moves, keeps its spacing

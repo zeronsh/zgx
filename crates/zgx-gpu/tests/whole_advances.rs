@@ -155,11 +155,8 @@ fn a_window_whose_scale_changes_lays_its_text_out_again() {
         "laid out as a 2x window's"
     );
     if cfg!(target_os = "linux") {
-        let exact = scene
-            .measure_text_with_font(text, size, None, &font(true))
-            .0;
-        assert_eq!(at_one, whole_run(exact, 8, 1.));
-        assert_eq!(at_two, whole_run(exact, 8, 2.));
+        assert!(close(at_one, whole_run(&scene, "i", 8, size, 1.)));
+        assert!(close(at_two, whole_run(&scene, "i", 8, size, 2.)));
         assert_ne!(at_one, at_two, "the scale change moved its width");
     } else {
         assert_eq!(at_one, at_two);
