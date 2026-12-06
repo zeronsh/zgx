@@ -787,10 +787,14 @@ impl Buffer {
     #[cold]
     #[inline(never)]
     fn reshape_whole(&mut self, whole: crate::WholeAdvances) {
-        for line in &mut self.lines {
-            line.reset_shaping();
+        // A buffer's first: its lines are as they were given (zgx lays some
+        // out itself), shaped from now on at `whole`.
+        if self.shaped_whole != crate::WholeAdvances::default() {
+            for line in &mut self.lines {
+                line.reset_shaping();
+            }
+            self.dirty |= DirtyFlags::RELAYOUT;
         }
-        self.dirty |= DirtyFlags::RELAYOUT;
         self.shaped_whole = whole;
     }
 

@@ -4197,6 +4197,11 @@ mod tests {
                     ] {
                         let wrap = crate::text::wrap_width(width);
                         let metrics = reference.metrics();
+                        // Shaped at its size, as `TextCache::lay_out` shapes.
+                        #[cfg(target_os = "linux")]
+                        {
+                            fonts.whole_advances.size = metrics.font_size;
+                        }
                         for line in &mut reference.lines {
                             line.reset_layout();
                             line.layout(
