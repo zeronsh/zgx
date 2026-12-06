@@ -28,7 +28,9 @@ pub trait Viewport: 'static {
     /// view shown by a renderer on another): drop what was made with the old
     /// one. The next `render` follows.
     fn device_changed(&mut self) {}
-    #[doc(hidden)]
+    /// Whether this painter can record alongside independent painters. Queue
+    /// writes may update its private resources. Any resources shared between
+    /// painters must remain immutable until the submission completes.
     fn supports_shared_submission(&self) -> bool {
         false
     }
@@ -109,6 +111,7 @@ pub fn view_device_features() -> wgpu::Features {
 /// so its allocation, not its device, outlives it.
 struct Painter {
     viewport: Box<dyn Viewport>,
+    last_batch: Option<(std::rc::Weak<RefCell<ViewBatch>>, u64)>,
     device: Option<std::rc::Weak<crate::GpuContextInner>>,
 }
 
@@ -116,6 +119,7 @@ struct Painter {
 pub fn view(painter: impl Viewport) -> zgx::gpu_view::GpuView {
     zgx::gpu_view::GpuView::new(RefCell::new(Painter {
         viewport: Box::new(painter),
+        last_batch: None,
         device: None,
     }))
 }
@@ -365,14 +369,14 @@ fn shared_levels(
 
 #[derive(Default)]
 struct ViewBatch {
-    encoder: Option<wgpu::CommandEncoder>,
-    painters: Vec<u64>,
+    encoder: Option<(wgpu::Queue, wgpu::CommandEncoder)>,
+    generation: u64,
 }
 
 /// A renderer's views: the frame each one's texture is cached under.
 #[derive(Default)]
 pub(crate) struct Views {
-    batch: RefCell<ViewBatch>,
+    batch: Rc<RefCell<ViewBatch>>,
     /// By view and the box showing it: the image id its texture is cached
     /// under, and its size.
     shown: rustc_hash::FxHashMap<(u64, u64), Shown>,
@@ -594,6 +598,18 @@ impl GpuRenderer {
             .ok_or_else(|| GpuError("a GPU view's painter isn't a viewport::Viewport".into()))?;
         let mut painter = painter.borrow_mut();
         let painter = &mut *painter;
+        // A second window on this device may draw the painter before the
+        // first presents. Submit its reads before changing private uniforms.
+        if let Some((previous, generation)) = painter.last_batch.take()
+            && let Some(previous) = previous.upgrade()
+        {
+            let mut previous = previous.borrow_mut();
+            if previous.generation == generation
+                && let Some((queue, encoder)) = previous.encoder.take()
+            {
+                queue.submit([encoder.finish()]);
+            }
+        }
         let context = &self.context.inner;
         if painter.device.as_ref().map(std::rc::Weak::as_ptr) != Some(Rc::as_ptr(context)) {
             if painter.device.is_some() {
@@ -613,20 +629,20 @@ impl GpuRenderer {
             && painter.viewport.supports_shared_submission()
             && let Some(views) = &self.views
         {
-            if views.batch.borrow().painters.contains(&key.0) {
-                self.flush_view_batch();
+            let mut batch = views.batch.borrow_mut();
+            if batch.encoder.is_none() {
+                batch.generation = batch.generation.wrapping_add(1);
+                batch.encoder = Some((queue.clone(), make_encoder()));
             }
-            Some(views.batch.borrow_mut())
+            painter.last_batch = Some((Rc::downgrade(&views.batch), batch.generation));
+            Some(batch)
         } else {
             self.flush_view_batch();
             None
         };
         let mut standalone = batch.is_none().then(make_encoder);
         let encoder = match &mut batch {
-            Some(batch) => {
-                batch.painters.push(key.0);
-                batch.encoder.get_or_insert_with(make_encoder)
-            }
+            Some(batch) => &mut batch.encoder.as_mut().unwrap().1,
             None => standalone.as_mut().unwrap(),
         };
         painter.viewport.render(&mut ViewportFrame {
@@ -653,8 +669,7 @@ impl GpuRenderer {
     pub(crate) fn take_view_batch(&self) -> Option<wgpu::CommandBuffer> {
         let views = self.views.as_ref()?;
         let mut batch = views.batch.borrow_mut();
-        let encoder = batch.encoder.take()?;
-        batch.painters.clear();
+        let (_, encoder) = batch.encoder.take()?;
         Some(encoder.finish())
     }
 
