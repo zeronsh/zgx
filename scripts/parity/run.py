@@ -15,7 +15,11 @@ goes to report.txt and report.json too.
     cargo build -p zgx-gpu --example chrome_parity
     python3 scripts/parity/run.py --chrome <chrome-headless-shell> [--out DIR]
 
-Compare each OS's zgx with Chrome on the same OS. See docs/validation.md.
+Compare each OS's zgx with Chrome on the same OS. On Linux, Chrome hints
+fonts as fontconfig says (`fc-match -v sans-serif`), as a desktop Chrome
+does: the headless shell's own default, full hinting, puts every glyph on a
+whole pixel, where Chrome on a desktop hinting slightly places them at
+fractions. See docs/validation.md.
 """
 import argparse
 import html
@@ -38,6 +42,28 @@ GPU_FLAGS = {
 # Ubuntu's AppArmor leaves an unpacked Chrome no sandbox; it loads only the
 # pages this writes.
 COMMON_FLAGS = {"Linux": ["--no-sandbox"]}
+# fontconfig's hint styles, as Chrome's --font-render-hinting names them.
+HINT_STYLES = {"0": "none", "1": "slight", "2": "medium", "3": "full"}
+
+
+def linux_hinting():
+    """The hinting fontconfig gives sans-serif here, as a desktop Chrome takes it.
+
+    The headless shell hints fonts a page loads fully unless told, and Blink
+    positions glyphs on whole pixels only where hinting is full
+    (`WebFontRenderStyle::ApplyToSkFont`): on a desktop hinting slightly
+    (fontconfig's default), Chrome places them at fractions of a pixel.
+    """
+    try:
+        pattern = subprocess.run(
+            ["fc-match", "-v", "sans-serif"], capture_output=True, text=True, check=True
+        ).stdout
+    except (OSError, subprocess.CalledProcessError):
+        return None
+    if re.search(r"^\s*hinting: False", pattern, re.M):
+        return "none"
+    style = re.search(r"^\s*hintstyle: (\d)", pattern, re.M)
+    return HINT_STYLES.get(style.group(1)) if style else None
 FAR = 0.5
 
 
@@ -153,6 +179,9 @@ def main():
     gpu = GPU_FLAGS.get(platform.system(), [])
     profile = tempfile.mkdtemp(prefix="chrome-parity-profile-")
     report = []
+    if platform.system() == "Linux" and (hinting := linux_hinting()):
+        COMMON_FLAGS["Linux"].append(f"--font-render-hinting={hinting}")
+        report.append(f"Chrome hints as fontconfig does here: {hinting}")
     results = {}
     for scale in args.scales.split(","):
         results[scale] = {}
