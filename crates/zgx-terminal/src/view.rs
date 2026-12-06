@@ -2044,14 +2044,22 @@ fn view(engine: Rc<Engine>) -> View {
                 let hidden = shown.with(String::is_empty);
                 // (In the grid's font: a new one makes a new generation.)
                 let _ = font.layout.get();
-                let family = font.font.borrow().family.clone();
-                Styles::new()
+                let (family, pitch) = {
+                    let font = font.font.borrow();
+                    (font.family.clone(), font.line_height.pixels())
+                };
+                let styles = Styles::new()
                     .left(x)
                     .top(y)
                     .text_color(ink)
                     .bg(behind)
                     .font_family(family)
-                    .opacity(if hidden { 0. } else { 1. })
+                    .opacity(if hidden { 0. } else { 1. });
+                // A cell's height, as the grid's rows (`measure`).
+                match pitch {
+                    Some(pitch) => styles.line_height(pitch),
+                    None => styles,
+                }
             })
     };
     let pointer = engine.clone();

@@ -450,6 +450,23 @@ fn a_row_is_the_cells_own_pitch_not_the_fonts_normal() {
     let shown = lines_shown(&app);
     assert_eq!(shown.len(), 3, "{shown:?}");
     assert_eq!(shown[1].1 - shown[0].1, (13_f32 * 1.4).ceil(), "{shown:?}");
+    // The composition at the cursor (in the grid's font, empty and unseen
+    // until typed) is a cell high too.
+    let scene = app.ui.scene.borrow();
+    let grid = zgx::text_layout::FontFamily::from(zgx_workload::FONT);
+    let composing: Vec<f32> = scene
+        .paint_items()
+        .filter(|item| {
+            matches!(scene.kind(item.id), NodeKind::Text { text, .. } if text.is_empty())
+                && scene.font(item.id).family == grid
+        })
+        .map(|item| item.bounds.height)
+        .collect();
+    assert!(!composing.is_empty(), "no composition shown");
+    assert!(
+        composing.iter().all(|&h| h == (13_f32 * 1.4).ceil()),
+        "{composing:?}"
+    );
 }
 
 #[cfg(unix)]
