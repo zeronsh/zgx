@@ -8,7 +8,7 @@
 //! then, if it likes: "loading" until they come); the rows are virtual, so
 //! a tree of thousands builds only what shows.
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     collections::{HashMap, HashSet},
     rc::Rc,
     time::{Duration, Instant},
@@ -140,25 +140,42 @@ type Children = dyn Fn(Option<&str>) -> TreeChildren;
 struct TreeBranches {
     shown: Signal<TreeRows>,
     children: Rc<Children>,
+    reload_roots: Signal<()>,
+    initial_children: Cell<Option<TreeChildren>>,
     runtime: WeakRuntime,
     open: RefCell<HashSet<String>>,
     watches: RefCell<HashMap<String, Effect>>,
 }
 
 impl TreeBranches {
-    fn watch(self: &Rc<Self>, parent: Option<String>) -> Effect {
+    fn watch_roots(self: &Rc<Self>) -> Effect {
         let branches = Rc::downgrade(self);
         self.runtime.upgrade().unwrap().effect(move || {
             if let Some(branches) = branches.upgrade() {
-                let children = (branches.children)(parent.as_deref());
-                branches.replace_children(parent.as_deref(), children);
+                branches.reload_roots.get();
+                let children = (branches.children)(None);
+                branches.replace_children(None, children);
             }
         })
     }
 
-    fn watch_branch(self: &Rc<Self>, id: String) {
-        let watch = self.watch(Some(id.clone()));
-        self.watches.borrow_mut().insert(id, watch);
+    // Read once inside the new subscription. The caller folds these first
+    // children into the same splice as their parent. Later reads update
+    // just this branch.
+    fn subscribe(self: &Rc<Self>, id: String) -> (Effect, TreeChildren) {
+        let weak = Rc::downgrade(self);
+        let mut first = true;
+        let effect = self.runtime.upgrade().unwrap().effect_now(move || {
+            if let Some(branches) = weak.upgrade() {
+                let children = (branches.children)(Some(&id));
+                if std::mem::take(&mut first) {
+                    branches.initial_children.set(Some(children));
+                } else {
+                    branches.replace_children(Some(&id), children);
+                }
+            }
+        });
+        (effect, self.initial_children.take().unwrap())
     }
 
     fn set_open(self: &Rc<Self>, next: HashSet<String>) {
@@ -190,60 +207,78 @@ impl TreeBranches {
                 row.open = true;
                 true
             }) {
-                self.watch_branch(id.clone());
+                let (effect, children) = self.subscribe(id.clone());
+                self.watches.borrow_mut().insert(id.clone(), effect);
+                self.replace_children(Some(id), children);
             }
         }
     }
 
     fn replace_children(self: &Rc<Self>, parent: Option<&str>, children: TreeChildren) {
-        let mut expanded = Vec::new();
+        let Some((range, level)) = self.shown.with_untracked(|shown| shown.children_of(parent))
+        else {
+            return;
+        };
+        let mut rows = Vec::new();
+        let mut subscriptions = Vec::new();
+        self.flatten(parent, level, children, &mut rows, &mut subscriptions);
+        let moved = parent.is_some()
+            && self.shown.with_untracked(|shown| {
+                rows.iter()
+                    .any(|r| shown.index(&r.item.id).is_some_and(|i| !range.contains(&i)))
+            });
+        if moved {
+            // The destination ran before the old parent. Reconcile moves
+            // (including swaps) against a single snapshot of the roots.
+            self.reload_roots.mutate(|_| true);
+            return;
+        }
         self.shown.mutate(|shown| {
-            let Some((range, level)) = shown.children_of(parent) else {
-                return false;
-            };
-            let parent = parent.map(str::to_owned);
-            let rows = match children {
-                TreeChildren::Loading => vec![Row {
-                    item: TreeItem::leaf(
-                        format!("{}\u{0}loading", parent.as_deref().unwrap_or("")),
-                        "Loading…",
-                    ),
-                    level,
-                    open: false,
-                    position: 1,
-                    siblings: 1,
-                    parent,
-                    loading: true,
-                }],
-                TreeChildren::Ready(items) => {
-                    let siblings = items.len();
-                    let open = self.open.borrow();
-                    items
-                        .into_iter()
-                        .enumerate()
-                        .map(|(i, item)| {
-                            let open = item.parent && open.contains(&item.id);
-                            if open {
-                                expanded.push(item.id.clone());
-                            }
-                            Row {
-                                item,
-                                level,
-                                open,
-                                position: i + 1,
-                                siblings,
-                                parent: parent.clone(),
-                                loading: false,
-                            }
-                        })
-                        .collect()
-                }
-            };
-            shown.replace(range, rows, &mut self.watches.borrow_mut());
+            let mut watches = self.watches.borrow_mut();
+            shown.replace(range, rows, &mut watches);
+            watches.extend(subscriptions);
             true
         });
-        for id in expanded {
-            self.watch_branch(id);
+    }
+
+    fn flatten(
+        self: &Rc<Self>,
+        parent: Option<&str>,
+        level: usize,
+        children: TreeChildren,
+        rows: &mut Vec<Row>,
+        watches: &mut Vec<(String, Effect)>,
+    ) {
+        let TreeChildren::Ready(items) = children else {
+            rows.push(Row {
+                item: TreeItem::leaf(format!("{}\u{0}loading", parent.unwrap_or("")), "Loading…"),
+                level,
+                open: false,
+                position: 1,
+                siblings: 1,
+                parent: parent.map(str::to_owned),
+                loading: true,
+            });
+            return;
+        };
+        let siblings = items.len();
+        for (i, item) in items.into_iter().enumerate() {
+            let open = item.parent && self.open.borrow().contains(&item.id);
+            let branch = open.then(|| item.id.clone());
+            rows.push(Row {
+                item,
+                level,
+                open,
+                position: i + 1,
+                siblings,
+                parent: parent.map(str::to_owned),
+                loading: false,
+            });
+            if let Some(id) = branch {
+                let (effect, children) = self.subscribe(id.clone());
+                self.flatten(Some(&id), level + 1, children, rows, watches);
+                watches.push((id, effect));
+            }
         }
     }
 }
@@ -354,6 +389,8 @@ pub fn tree(
             let branches = Rc::new(TreeBranches {
                 shown: shown.clone(),
                 children: children.clone(),
+                reload_roots: runtime.signal(()),
+                initial_children: Cell::new(None),
                 runtime: runtime.downgrade(),
                 open: RefCell::default(),
                 watches: RefCell::default(),
@@ -363,7 +400,7 @@ pub fn tree(
             cx.retain(runtime.effect_now(move || {
                 state.set_open(open.get().into_iter().collect());
             }));
-            cx.retain(branches.watch(None));
+            cx.retain(branches.watch_roots());
         }
         let offset = runtime.signal(0_f32);
         let tree_node: Rc<RefCell<Option<NodeHandle>>> = Rc::default();
