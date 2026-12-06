@@ -33,7 +33,7 @@ fn prop(prop: u16, tag: u8, word: u32, a: u64) -> RawProp {
     RawProp {
         prop,
         tag,
-        _pad: 0,
+        slot: 0,
         word,
         a,
         b: 0,

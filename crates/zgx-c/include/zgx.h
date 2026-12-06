@@ -13,12 +13,13 @@
 extern "C" {
 #endif
 
-#define ZGX_ABI 1
+#define ZGX_ABI 2
+#define ZGX_NODE_STYLED 1
 
 /* A tree: nodes after their children, the last the root. */
 typedef struct {
 	uint16_t kind;
-	uint16_t flags;
+	uint16_t flags; /* ZGX_NODE_STYLED (1): a property has a slot, or a variant */
 	uint32_t props, props_len; /* into the tree's props */
 	uint32_t kids, kids_len;   /* into the tree's kids: the children's nodes */
 } zgx_node;
@@ -30,7 +31,7 @@ typedef struct {
 typedef struct {
 	uint16_t prop;
 	uint8_t tag;
-	uint8_t _pad;
+	uint8_t slot; /* 0 its own; 1 hover, 2 active, 3 focus, 4 disabled */
 	uint32_t word;
 	uint64_t a, b, c;
 } zgx_prop;
@@ -43,6 +44,23 @@ typedef struct {
 	const uint32_t *kids;
 	size_t kids_len;
 } zgx_tree;
+
+/* A recipe's layer: axis 0xFFFF its base, 0xFFFE a compound rule (applying
+ * where each axis's option is in when[axis], a mask; 0 any), else an axis's
+ * option. */
+typedef struct {
+	uint16_t axis, option;
+	uint32_t props, props_len;
+	uint32_t when[4];
+} zgx_layer;
+
+typedef struct {
+	const zgx_layer *layers;
+	size_t layers_len;
+	const zgx_prop *props;
+	size_t props_len;
+	uint16_t options[4]; /* options on each axis; 0, no such axis */
+} zgx_recipe;
 
 typedef struct zgx_view zgx_view;
 typedef struct zgx_runtime zgx_runtime;
@@ -80,6 +98,9 @@ bool zgx_state_bool_get(const void *state);
 void zgx_state_bool_set(const void *state, bool value);
 void zgx_state_bool_release(const void *state);
 
+const void *zgx_recipe_new(const zgx_recipe *recipe);
+void zgx_recipe_release(const void *recipe);
+
 uint32_t zgx_token(const uint8_t *name, size_t len);
 bool zgx_theme_declare(const zgx_runtime *runtime, uint32_t token, const uint8_t *expr, size_t len);
 bool zgx_theme_load(const zgx_runtime *runtime, const uint8_t *path, size_t len);
@@ -95,6 +116,8 @@ void zgx_headless_mount(zgx_headless *headless, zgx_view *view);
 void zgx_headless_frame(zgx_headless *headless);
 bool zgx_headless_has_text(zgx_headless *headless, const uint8_t *text, size_t len);
 bool zgx_headless_click_text(zgx_headless *headless, const uint8_t *text, size_t len);
+bool zgx_headless_hover_text(zgx_headless *headless, const uint8_t *text, size_t len);
+bool zgx_headless_bounds(zgx_headless *headless, const uint8_t *text, size_t len, uint32_t up, float *out);
 void zgx_headless_free(zgx_headless *headless);
 
 #ifdef __cplusplus

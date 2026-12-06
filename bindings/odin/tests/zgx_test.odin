@@ -82,3 +82,74 @@ numbers_follow_in_a_text :: proc(t: ^testing.T) {
 	ui.set(level, 2)
 	testing.expect(t, ui.has_text(h, "Level 2"))
 }
+
+@(test)
+hover_styles_apply_while_the_pointer_is_over :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	ui.mount(h, ui.column({
+		ui.items(.Start),
+		ui.button({ui.px(10), ui.hover({ui.px(40)}), "grows"}),
+	}))
+	before, _ := ui.bounds(h, "grows", 1)
+	testing.expect(t, ui.hover_over(h, "grows"))
+	after, _ := ui.bounds(h, "grows", 1)
+	testing.expect_value(t, after[2] - before[2], 60)
+}
+
+Tone :: enum {
+	Primary,
+	Ghost,
+}
+Size :: enum {
+	Small,
+	Large,
+}
+
+@(test)
+a_recipe_styles_an_element_by_its_options :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	style := ui.recipe2(Tone, Size,
+		base = {ui.px(4)},
+		a = {.Primary = {ui.bg(.Accent)}, .Ghost = {ui.hover({ui.px(20)})}},
+		b = {.Small = {ui.h(20)}, .Large = {ui.h(40)}},
+		compound = {ui.when2(bit_set[Tone]{.Ghost}, bit_set[Size]{.Large}, {ui.px(8)})},
+	)
+	defer ui.release_recipe(style)
+	ui.mount(h, ui.column({
+		ui.items(.Start),
+		ui.button({ui.variant(style, Tone.Primary, Size.Small), "primary small"}),
+		ui.button({ui.variant(style, Tone.Ghost, Size.Large), "ghost large"}),
+		// The element's own over the recipe's.
+		ui.button({ui.variant(style, Tone.Primary, Size.Large), ui.h(50), "own height"}),
+	}))
+	small, _ := ui.bounds(h, "primary small", 1)
+	large, _ := ui.bounds(h, "ghost large", 1)
+	own, _ := ui.bounds(h, "own height", 1)
+	label, _ := ui.bounds(h, "ghost large")
+	testing.expect_value(t, small[3], 20)
+	testing.expect_value(t, large[3], 40)
+	testing.expect_value(t, own[3], 50)
+	// The compound rule's padding over the base's.
+	testing.expect_value(t, large[2] - label[2], 16)
+	// The ghost option's hover style.
+	testing.expect(t, ui.hover_over(h, "ghost large"))
+	hovered, _ := ui.bounds(h, "ghost large", 1)
+	testing.expect_value(t, hovered[2] - label[2], 40)
+}
+
+@(test)
+a_state_picks_an_option_and_the_element_follows :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	style := ui.recipe(Size, base = {}, options = {.Small = {ui.h(20)}, .Large = {ui.h(40)}})
+	defer ui.release_recipe(style)
+	size := ui.state(int(Size.Small))
+	ui.mount(h, ui.column({ui.items(.Start), ui.button({ui.variant(style, size), "sized"})}))
+	before, _ := ui.bounds(h, "sized", 1)
+	testing.expect_value(t, before[3], 20)
+	ui.set(size, int(Size.Large))
+	after, _ := ui.bounds(h, "sized", 1)
+	testing.expect_value(t, after[3], 40)
+}

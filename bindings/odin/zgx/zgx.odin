@@ -18,6 +18,11 @@
 // hands the whole tree to zgx in one call, and zgx builds its views from it
 // once. Nothing is rebuilt as state changes: a text showing a state updates
 // itself, in zgx, when the state is set.
+//
+// In hot loops, divide and take remainders by unsigned integers (`uint`,
+// `u32`): Odin guards a signed `/` and `%` against zero and -1, which made a
+// trial-division loop a third slower than Rust's; unsigned, it costs what
+// Rust's does (measured: zgx-c's `compute_bench`).
 package zgx
 
 import "base:runtime"
@@ -31,6 +36,7 @@ Prop :: distinct Raw_Prop
 // What an element takes: properties, children and words.
 Arg :: union {
 	Prop,
+	Group,
 	Node,
 	string,
 	Int,
@@ -42,9 +48,18 @@ Arg :: union {
 // nothing once they have grown.
 @(private)
 Builder :: struct {
-	nodes: [dynamic]Raw_Node,
-	props: [dynamic]Raw_Prop,
-	kids:  [dynamic]u32,
+	nodes:  [dynamic]Raw_Node,
+	props:  [dynamic]Raw_Prop,
+	kids:   [dynamic]u32,
+	// Properties written before the element they're for (`ui.hover`,
+	// `ui.variant`): copied into it as it is written.
+	staged: [dynamic]Raw_Prop,
+}
+
+// Properties given together (`ui.hover({...})`, `ui.variant(...)`): where
+// they wait for their element.
+Group :: struct {
+	start, len: u32,
 }
 @(private, thread_local)
 building: Builder
@@ -59,6 +74,7 @@ builder :: #force_inline proc() -> ^Builder {
 		b.nodes = make([dynamic]Raw_Node, heap)
 		b.props = make([dynamic]Raw_Prop, heap)
 		b.kids = make([dynamic]u32, heap)
+		b.staged = make([dynamic]Raw_Prop, heap)
 	}
 	return b
 }
@@ -68,6 +84,7 @@ release_builder :: proc() {
 	delete(building.nodes)
 	delete(building.props)
 	delete(building.kids)
+	delete(building.staged)
 	building = {}
 }
 
@@ -100,11 +117,16 @@ node :: proc(kind: u16, args: []Arg) -> Node {
 	}
 	props := u32(len(b.props))
 	kids := u32(len(b.kids))
+	flags: u16
 	next_word := 0
 	for arg in args {
 		switch v in arg {
 		case Prop:
 			append(&b.props, Raw_Prop(v))
+		case Group:
+			// Interaction styles or a variant: styled apart.
+			append(&b.props, ..b.staged[v.start:v.start + v.len])
+			flags |= NODE_STYLED
 		case Node:
 			append(&b.kids, u32(v))
 		case string:
@@ -124,6 +146,7 @@ node :: proc(kind: u16, args: []Arg) -> Node {
 		&b.nodes,
 		Raw_Node {
 			kind = kind,
+			flags = flags,
 			props = props,
 			props_len = u32(len(b.props)) - props,
 			kids = kids,
@@ -191,6 +214,195 @@ hook :: proc(name: string) -> Prop {return Prop(string_prop(EXTRA_HOOK, name))}
 role :: proc(name: string) -> Prop {return Prop(string_prop(EXTRA_ROLE, name))}
 label :: proc(name: string) -> Prop {return Prop(string_prop(EXTRA_LABEL, name))}
 
+// Interaction styles: what an element's styles become while the pointer
+// is over it, while it is pressed, focused or disabled.
+//
+//	ui.button({ ui.bg(.Accent), ui.hover({ui.bg(.Accent_Hover)}), "Save" })
+
+@(private)
+staged :: proc(args: []Arg, slot: u8) -> Group {
+	b := builder()
+	start := u32(len(b.staged))
+	for arg in args {
+		#partial switch v in arg {
+		case Prop:
+			p := Raw_Prop(v)
+			p.slot = slot
+			append(&b.staged, p)
+		}
+	}
+	return {start, u32(len(b.staged)) - start}
+}
+hover :: proc(args: []Arg) -> Group {return staged(args, SLOT_HOVER)}
+active :: proc(args: []Arg) -> Group {return staged(args, SLOT_ACTIVE)}
+focus :: proc(args: []Arg) -> Group {return staged(args, SLOT_FOCUS)}
+disabled :: proc(args: []Arg) -> Group {return staged(args, SLOT_DISABLED)}
+
+// Recipes: a component's styles by variant, as Luau's `ui.variants`. Made
+// once; an element picks its options, its own styles over the recipe's.
+//
+//	Tone :: enum { Primary, Ghost }
+//	Size :: enum { Small, Medium }
+//	button_style := ui.recipe2(Tone, Size,
+//		base = {ui.px(12), ui.rounded(.MD)},
+//		a = {.Primary = {ui.bg(.Accent), ui.hover({ui.bg(.Accent_Hover)})},
+//		     .Ghost = {ui.hover({ui.bg(.Surface_Raised)})}},
+//		b = {.Small = {ui.h(28)}, .Medium = {ui.h(36)}},
+//		compound = {ui.when2(bit_set[Tone]{.Ghost}, bit_set[Size]{.Small}, {ui.px(8)})},
+//	)
+//	ui.button({ui.variant(button_style, .Ghost, .Small), "Cancel"})
+//
+// A pick may be an `Int` state holding the option's place: the element is
+// restyled as it changes.
+Recipe :: struct($A: typeid) {
+	handle: rawptr,
+}
+Recipe2 :: struct($A, $B: typeid) {
+	handle: rawptr,
+}
+// A compound rule: styles where each axis's option is among those given.
+Compound :: struct {
+	matches: [4]u32,
+	styles:  Group,
+}
+
+@(private)
+Recipe_Builder :: struct {
+	layers: [dynamic]Raw_Layer,
+	props:  [dynamic]Raw_Prop,
+}
+
+@(private)
+layer :: proc(r: ^Recipe_Builder, axis, option: u16, args: []Arg, matches: [4]u32 = {}) {
+	start := u32(len(r.props))
+	b := builder()
+	for arg in args {
+		#partial switch v in arg {
+		case Prop:
+			append(&r.props, Raw_Prop(v))
+		case Group:
+			append(&r.props, ..b.staged[v.start:v.start + v.len])
+		}
+	}
+	append(&r.layers, Raw_Layer{axis, option, start, u32(len(r.props)) - start, matches})
+}
+
+@(private)
+options_of :: proc(r: ^Recipe_Builder, axis: u16, options: [$E][]Arg) {
+	for e in E {
+		layer(r, axis, u16(int(e) - int(min(E))), options[e])
+	}
+}
+
+@(private)
+made_recipe :: proc(r: ^Recipe_Builder, counts: [4]u16) -> rawptr {
+	raw := Raw_Recipe {
+		layers     = raw_data(r.layers),
+		layers_len = uint(len(r.layers)),
+		props      = raw_data(r.props),
+		props_len  = uint(len(r.props)),
+		options    = counts,
+	}
+	handle := zgx_recipe_new(&raw)
+	delete(r.layers)
+	delete(r.props)
+	return handle
+}
+
+@(private)
+mask :: proc(set: bit_set[$E]) -> u32 {
+	m: u32
+	for e in E {
+		if e in set {m |= 1 << u32(int(e) - int(min(E)))}
+	}
+	return m
+}
+
+// A recipe of one axis, `A`'s members its options.
+recipe :: proc($A: typeid, base: []Arg, options: [A][]Arg) -> Recipe(A) {
+	r := Recipe_Builder {
+		layers = make([dynamic]Raw_Layer, context.temp_allocator),
+		props  = make([dynamic]Raw_Prop, context.temp_allocator),
+	}
+	layer(&r, LAYER_BASE, 0, base)
+	options_of(&r, 0, options)
+	return {made_recipe(&r, {u16(len(A)), 0, 0, 0})}
+}
+
+// A recipe of two axes, and the rules where both decide.
+recipe2 :: proc($A, $B: typeid, base: []Arg, a: [A][]Arg, b: [B][]Arg, compound: []Compound = nil) -> Recipe2(A, B) {
+	r := Recipe_Builder {
+		layers = make([dynamic]Raw_Layer, context.temp_allocator),
+		props  = make([dynamic]Raw_Prop, context.temp_allocator),
+	}
+	layer(&r, LAYER_BASE, 0, base)
+	options_of(&r, 0, a)
+	options_of(&r, 1, b)
+	waiting := builder().staged[:]
+	for rule in compound {
+		start := u32(len(r.props))
+		append(&r.props, ..waiting[rule.styles.start:rule.styles.start + rule.styles.len])
+		append(&r.layers, Raw_Layer{LAYER_COMPOUND, 0, start, u32(len(r.props)) - start, rule.matches})
+	}
+	return {made_recipe(&r, {u16(len(A)), u16(len(B)), 0, 0})}
+}
+
+// A compound rule of a two-axis recipe.
+when2 :: proc(a: bit_set[$A], b: bit_set[$B], styles: []Arg) -> Compound {
+	return {{mask(a), mask(b), 0, 0}, staged(styles, 0)}
+}
+
+release_recipe :: proc {
+	release_recipe1,
+	release_recipe2,
+}
+release_recipe1 :: proc(r: Recipe($A)) {zgx_recipe_release(r.handle)}
+release_recipe2 :: proc(r: Recipe2($A, $B)) {zgx_recipe_release(r.handle)}
+
+@(private)
+picked :: proc(handle: rawptr, picks: ..Raw_Prop) -> Group {
+	b := builder()
+	start := u32(len(b.staged))
+	append(&b.staged, Raw_Prop{prop = EXTRA_VARIANT, a = u64(uintptr(handle))})
+	append(&b.staged, ..picks)
+	return {start, u32(len(b.staged)) - start}
+}
+@(private)
+pick_fixed :: #force_inline proc(axis: u32, option: int) -> Raw_Prop {
+	return {prop = EXTRA_PICK, tag = TAG_INDEX, word = axis, a = u64(option)}
+}
+@(private)
+pick_state :: #force_inline proc(axis: u32, s: Int) -> Raw_Prop {
+	return {prop = EXTRA_PICK, tag = TAG_STATE_INT, word = axis, a = u64(uintptr(s))}
+}
+@(private)
+place :: #force_inline proc(e: $E) -> int {return int(e) - int(min(E))}
+
+variant_1 :: proc(r: Recipe($A), a: A) -> Group {return picked(r.handle, pick_fixed(0, place(a)))}
+variant_1s :: proc(r: Recipe($A), a: Int) -> Group {return picked(r.handle, pick_state(0, a))}
+variant_2 :: proc(r: Recipe2($A, $B), a: A, b: B) -> Group {
+	return picked(r.handle, pick_fixed(0, place(a)), pick_fixed(1, place(b)))
+}
+variant_2sa :: proc(r: Recipe2($A, $B), a: Int, b: B) -> Group {
+	return picked(r.handle, pick_state(0, a), pick_fixed(1, place(b)))
+}
+variant_2sb :: proc(r: Recipe2($A, $B), a: A, b: Int) -> Group {
+	return picked(r.handle, pick_fixed(0, place(a)), pick_state(1, b))
+}
+variant_2ss :: proc(r: Recipe2($A, $B), a: Int, b: Int) -> Group {
+	return picked(r.handle, pick_state(0, a), pick_state(1, b))
+}
+// The recipe's styles for these options (each an option of its axis, or
+// an `Int` state holding one's place), under the element's own.
+variant :: proc {
+	variant_1,
+	variant_1s,
+	variant_2,
+	variant_2sa,
+	variant_2sb,
+	variant_2ss,
+}
+
 // Elements.
 
 column :: proc(args: []Arg) -> Node {return node(KIND_COLUMN, args)}
@@ -219,6 +431,7 @@ take :: proc(root: Node) -> Raw_View {
 	clear(&b.nodes)
 	clear(&b.props)
 	clear(&b.kids)
+	clear(&b.staged)
 	return view
 }
 
@@ -429,6 +642,16 @@ has_text :: proc(h: Headless, s: string) -> bool {
 // Clicks the text showing exactly `s` (a button's label clicks its button).
 click :: proc(h: Headless, s: string) -> bool {
 	return zgx_headless_click_text(Raw_Headless(h), raw_data(s), uint(len(s)))
+}
+// Moves the pointer over the text showing exactly `s`.
+hover_over :: proc(h: Headless, s: string) -> bool {
+	return zgx_headless_hover_text(Raw_Headless(h), raw_data(s), uint(len(s)))
+}
+// Where the text showing exactly `s` is laid out (`up` levels above it: 1,
+// the button a label is in), as x, y, width and height.
+bounds :: proc(h: Headless, s: string, up := 0) -> (rect: [4]f32, ok: bool) {
+	ok = zgx_headless_bounds(Raw_Headless(h), raw_data(s), uint(len(s)), u32(up), &rect)
+	return
 }
 destroy :: proc(h: Headless) {
 	zgx_headless_free(Raw_Headless(h))

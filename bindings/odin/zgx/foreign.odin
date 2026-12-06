@@ -95,7 +95,7 @@ Raw_Node :: struct {
 Raw_Prop :: struct {
 	prop: u16,
 	tag:  u8,
-	_pad: u8,
+	slot: u8,
 	word: u32,
 	a:    u64,
 	b:    u64,
@@ -109,6 +109,22 @@ Raw_Tree :: struct {
 	kids:      [^]u32,
 	kids_len:  uint,
 }
+Raw_Layer :: struct {
+	axis:      u16,
+	option:    u16,
+	props:     u32,
+	props_len: u32,
+	matches:   [4]u32,
+}
+Raw_Recipe :: struct {
+	layers:     [^]Raw_Layer,
+	layers_len: uint,
+	props:      [^]Raw_Prop,
+	props_len:  uint,
+	options:    [4]u16,
+}
+#assert(size_of(Raw_Layer) == 28)
+#assert(size_of(Raw_Recipe) == 40)
 #assert(size_of(Raw_Node) == 20)
 #assert(size_of(Raw_Prop) == 32)
 #assert(size_of(Raw_Tree) == 48)
@@ -149,6 +165,9 @@ foreign lib {
 	zgx_state_bool_set :: proc(state: rawptr, value: bool) ---
 	zgx_state_bool_release :: proc(state: rawptr) ---
 
+	zgx_recipe_new :: proc(recipe: ^Raw_Recipe) -> rawptr ---
+	zgx_recipe_release :: proc(recipe: rawptr) ---
+
 	zgx_token :: proc(name: [^]u8, len: uint) -> u32 ---
 	zgx_theme_declare :: proc(runtime: Raw_Runtime, token: u32, expr: [^]u8, len: uint) -> bool ---
 	zgx_theme_load :: proc(runtime: Raw_Runtime, path: [^]u8, len: uint) -> bool ---
@@ -164,5 +183,7 @@ foreign lib {
 	zgx_headless_frame :: proc(headless: Raw_Headless) ---
 	zgx_headless_has_text :: proc(headless: Raw_Headless, text: [^]u8, len: uint) -> bool ---
 	zgx_headless_click_text :: proc(headless: Raw_Headless, text: [^]u8, len: uint) -> bool ---
+	zgx_headless_hover_text :: proc(headless: Raw_Headless, text: [^]u8, len: uint) -> bool ---
+	zgx_headless_bounds :: proc(headless: Raw_Headless, text: [^]u8, len: uint, up: u32, out: ^[4]f32) -> bool ---
 	zgx_headless_free :: proc(headless: Raw_Headless) ---
 }

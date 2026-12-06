@@ -10,10 +10,11 @@
 //! `HOOK`, `ROLE`, `LABEL`), for the targeting scripts' contributions and
 //! filters use: none of it is read while nothing is registered.
 use crate::{
-    lower::{apply, apply_in, is_corner, is_transform},
+    lower::{apply, apply_all, apply_in, is_corner, is_transform},
     node::{Lit, Prop},
+    variants::{Layer, Recipe, covers, over},
 };
-use std::{ffi::c_void, mem::ManuallyDrop};
+use std::{ffi::c_void, mem::ManuallyDrop, rc::Rc};
 use zgx::{
     compose::{View, prelude::*},
     layout::Length,
@@ -30,6 +31,7 @@ use zgx::{
 #[derive(Clone, Copy, Debug)]
 pub struct RawNode {
     pub kind: u16,
+    /// [`flag`]s: `STYLED` where any of its properties has a slot or a variant.
     pub flags: u16,
     pub props: u32,
     pub props_len: u32,
@@ -44,7 +46,10 @@ pub struct RawNode {
 pub struct RawProp {
     pub prop: u16,
     pub tag: u8,
-    pub _pad: u8,
+    /// A style's interaction slot: its own (0), or on hover, press, focus
+    /// or while disabled ([`slot`]). A node with any not its own is
+    /// [`flag::STYLED`].
+    pub slot: u8,
     /// A colour (`0xRRGGBBAA`), a token's index or a boolean.
     pub word: u32,
     /// A number, a pointer or a function.
@@ -63,6 +68,21 @@ pub mod kind {
     pub const BUTTON: u16 = 4;
     /// A virtual list: its rows made as they come into view (`extra::LIST_*`).
     pub const LIST: u16 = 5;
+}
+/// A node's `flags`.
+pub mod flag {
+    /// It has interaction styles (a property whose `slot` isn't `OWN`) or a
+    /// recipe's (`extra::VARIANT`): its styles take a path of their own. A
+    /// node without it applies every style as its own and skips variants.
+    pub const STYLED: u16 = 1;
+}
+/// When a style applies (`RawProp::slot`): zgx's interaction styles.
+pub mod slot {
+    pub const OWN: u8 = 0;
+    pub const HOVER: u8 = 1;
+    pub const ACTIVE: u8 = 2;
+    pub const FOCUS: u8 = 3;
+    pub const DISABLED: u8 = 4;
 }
 pub mod tag {
     /// A number of points (`a`, an `f64`'s bits).
@@ -85,6 +105,8 @@ pub mod tag {
     pub const STATE_F32: u8 = 10;
     /// One of a style's words (`items = "center"`): `word` indexes [`super::WORDS`].
     pub const WORD: u8 = 11;
+    /// A place among options (`a`): a variant's option.
+    pub const INDEX: u8 = 12;
 }
 
 /// The words styles take (`items`, `justify`, `direction`, `overflow`…),
@@ -121,6 +143,13 @@ pub mod extra {
     pub const LIST_OFFSET: u16 = 0xF005;
     /// What makes a row ([`super::RowFn`]), and its data.
     pub const LIST_ROW: u16 = 0xF006;
+    /// Styles from a recipe (`a`, its handle: [`super::recipe_new`]), the element's
+    /// own over them; its options chosen by `PICK`s (each axis its first
+    /// option where none is).
+    pub const VARIANT: u16 = 0xF007;
+    /// Axis `word`'s option: a place (`tag::INDEX`), or a whole-number
+    /// state holding one (followed).
+    pub const PICK: u16 = 0xF008;
     /// What selectors match (`#id`, `.class`, `hook:name`, `role:… "name"`):
     /// carried for the targeting plugins use, read only once one registers.
     pub const ID: u16 = 0xF010;
@@ -159,6 +188,110 @@ pub type RowFn = unsafe extern "C" fn(data: *mut c_void, index: u64, out: *mut R
 /// A handler: called with the two words it was given (`b` and `c`: a
 /// binding's own function and the app's data, say).
 pub type Callback = unsafe extern "C" fn(data: *mut c_void, user: *mut c_void);
+
+/// One layer of a recipe: its base (`axis` [`BASE`]), an axis's option, or
+/// a compound rule ([`COMPOUND`]) applying where each axis's option is in
+/// `when[axis]` (a mask of options; 0, any). Its styles are the recipe's
+/// properties `props..props + props_len`, interaction slots and all.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct RawLayer {
+    pub axis: u16,
+    pub option: u16,
+    pub props: u32,
+    pub props_len: u32,
+    pub when: [u32; 4],
+}
+/// A recipe's base layer.
+pub const BASE: u16 = 0xFFFF;
+/// A compound rule.
+pub const COMPOUND: u16 = 0xFFFE;
+/// A recipe: `options[axis]` options on each of up to four axes (0, no
+/// such axis), and its layers. Read once, by [`recipe_new`].
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct RawRecipe {
+    pub layers: *const RawLayer,
+    pub layers_len: usize,
+    pub props: *const RawProp,
+    pub props_len: usize,
+    pub options: [u16; 4],
+}
+
+/// The recipe `raw` describes, as `ui.variants` makes one from a script's
+/// tables: a handle the caller holds until [`recipe_release`], and every
+/// element using it holds too.
+///
+/// # Safety
+/// `raw`'s arrays are as long as it says, each layer's properties in them.
+pub unsafe fn recipe_new(raw: &RawRecipe) -> *const c_void {
+    // SAFETY: the caller's.
+    let (layers, props) = unsafe {
+        (
+            slice(raw.layers, raw.layers_len),
+            slice(raw.props, raw.props_len),
+        )
+    };
+    let axes_len = raw.options.iter().take_while(|n| **n > 0).count();
+    let mut base = Layer::default();
+    let mut axes: Vec<Vec<Layer>> = raw.options[..axes_len]
+        .iter()
+        .map(|n| vec![Layer::default(); usize::from(*n)])
+        .collect();
+    let mut compound = Vec::new();
+    for l in layers {
+        let own = props
+            .get(l.props as usize..(l.props as usize).saturating_add(l.props_len as usize))
+            .unwrap_or(&[]);
+        let mut layer = Layer::default();
+        for p in own {
+            if let (Some(prop), Some(lit)) = (Prop::ALL.get(usize::from(p.prop)), lit(p)) {
+                match p.slot {
+                    slot::OWN => layer.props.push((*prop, lit)),
+                    s @ slot::HOVER..=slot::DISABLED => {
+                        layer.interaction[usize::from(s - 1)].push((*prop, lit));
+                    }
+                    _ => {}
+                }
+            }
+        }
+        match l.axis {
+            BASE => base = layer,
+            COMPOUND => {
+                let when: Vec<(usize, Vec<u16>)> = (0..axes_len)
+                    .filter(|axis| l.when[*axis] != 0)
+                    .map(|axis| {
+                        let options = (0..raw.options[axis].min(32))
+                            .filter(|o| l.when[axis] & (1 << o) != 0)
+                            .collect();
+                        (axis, options)
+                    })
+                    .collect();
+                if !when.is_empty() {
+                    compound.push((when, layer));
+                }
+            }
+            axis => {
+                if let Some(slot) = axes
+                    .get_mut(usize::from(axis))
+                    .and_then(|options| options.get_mut(usize::from(l.option)))
+                {
+                    *slot = layer;
+                }
+            }
+        }
+    }
+    Rc::into_raw(Rc::new(crate::variants::native(base, axes, compound))).cast()
+}
+
+/// Lets go of the caller's handle to a recipe.
+///
+/// # Safety
+/// `recipe` came from [`recipe_new`], let go once.
+pub unsafe fn recipe_release(recipe: *const c_void) {
+    // SAFETY: the caller's.
+    drop(unsafe { Rc::from_raw(recipe.cast::<Recipe>()) });
+}
 
 /// Every style property's name, in the order of their indices.
 pub fn prop_names() -> impl Iterator<Item = &'static str> {
@@ -258,38 +391,44 @@ unsafe fn made(tree: &Tree, at: usize) -> View {
         kind::LIST => unsafe { list_of(own) },
         _ => column(),
     };
-    // A transform's parts and single corners combine (`apply_in`); every
-    // other style applies alone, as it is read.
-    let combined = own.iter().any(|p| {
-        Prop::ALL
-            .get(p.prop as usize)
-            .is_some_and(|prop| is_transform(*prop) || is_corner(*prop))
-    });
-    let mut lits: smallvec::SmallVec<[(Prop, Lit); 8]> = smallvec::SmallVec::new();
-    for p in own {
-        match p.prop {
-            extra::ON_CLICK if p.tag == tag::FN && p.a != 0 => {
-                // SAFETY: a function of this type, the caller's.
-                let f: Callback = unsafe { std::mem::transmute::<usize, Callback>(p.a as usize) };
-                let (data, user) = (p.b as usize as *mut c_void, p.c as usize as *mut c_void);
-                // SAFETY: the caller's: live as long as the view.
-                view = view.on_click(move || unsafe { f(data, user) });
-            }
-            // Texts, lists' settings and what selectors match: read apart.
-            0xF000.. => {}
-            prop => {
-                if let (Some(prop), Some(lit)) = (Prop::ALL.get(prop as usize), lit(p)) {
-                    if combined {
-                        lits.push((*prop, lit));
-                    } else {
-                        apply(view.styles_mut(), *prop, &lit);
+    if raw.flags & flag::STYLED != 0 {
+        // SAFETY: the caller's.
+        view = unsafe { styled(view, own) };
+    } else {
+        // A transform's parts and single corners combine (`apply_in`);
+        // every other style applies alone, as it is read.
+        let combined = own.iter().any(|p| {
+            Prop::ALL
+                .get(p.prop as usize)
+                .is_some_and(|prop| is_transform(*prop) || is_corner(*prop))
+        });
+        let mut lits: smallvec::SmallVec<[(Prop, Lit); 8]> = smallvec::SmallVec::new();
+        for p in own {
+            match p.prop {
+                extra::ON_CLICK if p.tag == tag::FN && p.a != 0 => {
+                    // SAFETY: a function of this type, the caller's.
+                    let f: Callback =
+                        unsafe { std::mem::transmute::<usize, Callback>(p.a as usize) };
+                    let (data, user) = (p.b as usize as *mut c_void, p.c as usize as *mut c_void);
+                    // SAFETY: the caller's: live as long as the view.
+                    view = view.on_click(move || unsafe { f(data, user) });
+                }
+                // Texts, lists' settings and what selectors match: read apart.
+                0xF000.. => {}
+                prop => {
+                    if let (Some(prop), Some(lit)) = (Prop::ALL.get(prop as usize), lit(p)) {
+                        if combined {
+                            lits.push((*prop, lit));
+                        } else {
+                            apply(view.styles_mut(), *prop, &lit);
+                        }
                     }
                 }
             }
         }
-    }
-    if !lits.is_empty() {
-        apply_in(view.styles_mut(), &lits);
+        if !lits.is_empty() {
+            apply_in(view.styles_mut(), &lits);
+        }
     }
     let range = raw.kids as usize..(raw.kids as usize).saturating_add(raw.kids_len as usize);
     for &kid in kids.get(range).unwrap_or(&[]) {
@@ -297,6 +436,153 @@ unsafe fn made(tree: &Tree, at: usize) -> View {
             // SAFETY: the caller's.
             view = view.child(unsafe { made(tree, kid as usize) });
         }
+    }
+    view
+}
+
+/// `view`, calling `p`'s function (an `extra::ON_CLICK`) as it's clicked:
+/// `made`'s own arm, for a styled node.
+///
+/// # Safety
+/// As [`made`]'s.
+unsafe fn clicked(view: View, p: &RawProp) -> View {
+    if p.tag != tag::FN || p.a == 0 {
+        return view;
+    }
+    // SAFETY: a function of this type, the caller's.
+    let f: Callback = unsafe { std::mem::transmute::<usize, Callback>(p.a as usize) };
+    let (data, user) = (p.b as usize as *mut c_void, p.c as usize as *mut c_void);
+    // SAFETY: the caller's: live as long as the view.
+    view.on_click(move || unsafe { f(data, user) })
+}
+
+/// How a variant's axis is chosen.
+enum Pick {
+    Fixed(u16),
+    State(Signal<i64>),
+}
+/// A node's styles where it has interaction styles or a recipe's: its own
+/// over the recipe's, chosen once or as states change, as `ui.variants`
+/// does for a script's element (`variants::apply`, `lower`'s
+/// `reactive_interaction`).
+///
+/// # Safety
+/// As [`made`]'s.
+#[cold]
+#[inline(never)]
+unsafe fn styled(mut view: View, own: &[RawProp]) -> View {
+    let mut lits: Vec<(Prop, Lit)> = Vec::new();
+    let mut slots: [Vec<(Prop, Lit)>; 4] = Default::default();
+    let mut recipe: Option<Rc<Recipe>> = None;
+    let mut picks: smallvec::SmallVec<[(usize, Pick); 4]> = smallvec::SmallVec::new();
+    for p in own {
+        match p.prop {
+            // SAFETY: the caller's.
+            extra::ON_CLICK => view = unsafe { clicked(view, p) },
+            extra::VARIANT if p.a != 0 => {
+                let raw = p.a as usize as *const Recipe;
+                // SAFETY: the caller's live handle, counted once more here.
+                recipe = Some(unsafe {
+                    Rc::increment_strong_count(raw);
+                    Rc::from_raw(raw)
+                });
+            }
+            extra::PICK => match p.tag {
+                tag::INDEX => picks.push((p.word as usize, Pick::Fixed(p.a as u16))),
+                // SAFETY: the caller's.
+                tag::STATE_INT => picks.push((p.word as usize, Pick::State(unsafe { held(p.a) }))),
+                _ => {}
+            },
+            0xF000.. => {}
+            prop => {
+                if let (Some(prop), Some(lit)) = (Prop::ALL.get(prop as usize), lit(p)) {
+                    match p.slot {
+                        slot::OWN => lits.push((*prop, lit)),
+                        s @ slot::HOVER..=slot::DISABLED => {
+                            slots[usize::from(s - 1)].push((*prop, lit));
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+    }
+    let Some(recipe) = recipe else {
+        apply_in(view.styles_mut(), &lits);
+        return interactions(view, slots);
+    };
+    let axes = recipe.axes_len();
+    let key = move |picks: &[(usize, Pick)]| -> Box<[u16]> {
+        let mut key = vec![0u16; axes];
+        for (axis, pick) in picks {
+            if let Some(at) = key.get_mut(*axis) {
+                *at = match pick {
+                    Pick::Fixed(option) => *option,
+                    // Read, so what reads the choice follows it.
+                    Pick::State(state) => u16::try_from(state.get()).unwrap_or(0),
+                };
+            }
+        }
+        key.into()
+    };
+    if picks.iter().all(|(_, p)| matches!(p, Pick::Fixed(_))) {
+        // Chosen once: the recipe's styles under the element's own, as if
+        // written out.
+        let layer = recipe.resolve(&key(&picks));
+        let mut merged = layer.props.clone();
+        over(&mut merged, &lits);
+        apply_in(view.styles_mut(), &merged);
+        let slots = std::array::from_fn(|slot| {
+            let mut merged = layer.interaction[slot].clone();
+            over(&mut merged, &slots[slot]);
+            merged
+        });
+        return interactions(view, slots);
+    }
+    // Chosen by states: restyled in place as they change.
+    apply_in(view.styles_mut(), &lits);
+    let (styles_of, picks) = (recipe.clone(), Rc::new(picks));
+    let (own_lits, picks_now) = (lits, picks.clone());
+    view = view.reactive_style(move || {
+        let layer = styles_of.resolve(&key(&picks_now));
+        let mut merged: Vec<(Prop, Lit)> = layer
+            .props
+            .iter()
+            .filter(|(p, _)| !own_lits.iter().any(|(q, _)| covers(*q, *p)))
+            .cloned()
+            .collect();
+        over(&mut merged, &own_lits);
+        apply_all(zgx::style::Styles::new(), &merged)
+    });
+    let mut last: Option<Box<[u16]>> = None;
+    view.reactive_interaction(move || {
+        let chosen = key(&picks);
+        if last.as_ref() == Some(&chosen) {
+            return None;
+        }
+        let layer = recipe.resolve(&chosen);
+        last = Some(chosen);
+        Some(std::array::from_fn(|slot| {
+            let mut lits = layer.interaction[slot].clone();
+            over(&mut lits, &slots[slot]);
+            (!lits.is_empty()).then(|| apply_all(zgx::style::Styles::new(), &lits))
+        }))
+    })
+}
+
+/// The hover, press, focus and disabled styles, each where it sets any.
+fn interactions(mut view: View, slots: [Vec<(Prop, Lit)>; 4]) -> View {
+    for (at, lits) in slots.into_iter().enumerate() {
+        if lits.is_empty() {
+            continue;
+        }
+        let style = move |s: zgx::style::Styles| apply_all(s, &lits);
+        view = match at {
+            0 => view.hover(style),
+            1 => view.active(style),
+            2 => view.focus(style),
+            _ => view.disabled_style(style),
+        };
     }
     view
 }

@@ -21,11 +21,12 @@ use zgx::{
     theme::{Themes, TokenId, TokenInput},
 };
 pub use zgx_script::native::{
-    Callback, RawNode, RawProp, RawTree, RowFn, WORDS, extra, kind, lent, prop_names, tag,
+    BASE, COMPOUND, Callback, RawLayer, RawNode, RawProp, RawRecipe, RawTree, RowFn, WORDS, extra,
+    flag, kind, lent, prop_names, slot, tag,
 };
 
 /// The interface's number: the Odin bindings check it as they start.
-pub const ABI: u32 = 1;
+pub const ABI: u32 = 2;
 
 /// The interface's number (`ABI`).
 #[unsafe(no_mangle)]
@@ -132,6 +133,30 @@ states! {
     f64: zgx_state_num_new, zgx_state_num_get, zgx_state_num_set, zgx_state_num_release;
     f32: zgx_state_f32_new, zgx_state_f32_get, zgx_state_f32_set, zgx_state_f32_release;
     bool: zgx_state_bool_new, zgx_state_bool_get, zgx_state_bool_set, zgx_state_bool_release;
+}
+
+// Recipes: styles by variant, as `ui.variants` makes them.
+
+/// A recipe (`RawRecipe`: a base, options on up to four axes, compound
+/// rules, each with interaction styles), read once. Elements use it by
+/// `extra::VARIANT`, choosing options by `extra::PICK`.
+///
+/// # Safety
+/// `recipe`'s arrays are as long as it says.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_recipe_new(recipe: *const RawRecipe) -> *const c_void {
+    // SAFETY: the caller's.
+    unsafe { zgx_script::native::recipe_new(&*recipe) }
+}
+
+/// Lets go of the caller's handle; elements using the recipe keep it.
+///
+/// # Safety
+/// `recipe` came from `zgx_recipe_new`, let go once.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_recipe_release(recipe: *const c_void) {
+    // SAFETY: the caller's.
+    unsafe { zgx_script::native::recipe_release(recipe) }
 }
 
 // Tokens and themes.
@@ -398,15 +423,7 @@ pub unsafe extern "C" fn zgx_headless_click_text(
     let (headless, Some(text)) = (unsafe { &mut *headless }, unsafe { text(text_at, len) }) else {
         return false;
     };
-    headless.ui.prepare_frame();
-    let at = {
-        let scene = headless.ui.scene.borrow();
-        find_text(&scene, scene.root(), text).map(|node| {
-            let r = scene.bounds(node);
-            (r.x + r.width / 2., r.y + r.height / 2.)
-        })
-    };
-    let Some((x, y)) = at else {
+    let Some((x, y)) = middle_of(headless, text) else {
         return false;
     };
     let button = PointerButton::Primary;
@@ -415,6 +432,77 @@ pub unsafe extern "C" fn zgx_headless_click_text(
         .dispatch(InputEvent::PointerDown { x, y, button });
     headless.ui.dispatch(InputEvent::PointerUp { x, y, button });
     headless.ui.prepare_frame();
+    true
+}
+
+/// The middle of the text showing exactly `text`, laid out first.
+fn middle_of(headless: &mut Headless, text: &str) -> Option<(f32, f32)> {
+    headless.ui.prepare_frame();
+    let scene = headless.ui.scene.borrow();
+    find_text(&scene, scene.root(), text).map(|node| {
+        let r = scene.bounds(node);
+        (r.x + r.width / 2., r.y + r.height / 2.)
+    })
+}
+
+/// Moves the pointer over the middle of the text showing exactly `text`
+/// (over a button, through its label), then lays out. False if no text
+/// shows it.
+///
+/// # Safety
+/// As `zgx_headless_has_text`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_headless_hover_text(
+    headless: *mut Headless,
+    text_at: *const u8,
+    len: usize,
+) -> bool {
+    // SAFETY: the caller's.
+    let (headless, Some(text)) = (unsafe { &mut *headless }, unsafe { text(text_at, len) }) else {
+        return false;
+    };
+    let Some((x, y)) = middle_of(headless, text) else {
+        return false;
+    };
+    headless
+        .ui
+        .dispatch(zgx::input::InputEvent::PointerMove { x, y });
+    headless.ui.prepare_frame();
+    true
+}
+
+/// Where the text showing exactly `text` is laid out, or the element `up`
+/// levels above it (1, a button holding the label): `x`, `y`, width and
+/// height into `out`. False if no text shows it.
+///
+/// # Safety
+/// As `zgx_headless_has_text`; `out` holds four `f32`s.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_headless_bounds(
+    headless: *mut Headless,
+    text_at: *const u8,
+    len: usize,
+    up: u32,
+    out: *mut f32,
+) -> bool {
+    // SAFETY: the caller's.
+    let (headless, Some(text)) = (unsafe { &mut *headless }, unsafe { text(text_at, len) }) else {
+        return false;
+    };
+    headless.ui.prepare_frame();
+    let scene = headless.ui.scene.borrow();
+    let Some(mut node) = find_text(&scene, scene.root(), text) else {
+        return false;
+    };
+    for _ in 0..up {
+        match scene.parent(node) {
+            Some(parent) => node = parent,
+            None => return false,
+        }
+    }
+    let r = scene.bounds(node);
+    // SAFETY: the caller's: four floats.
+    unsafe { std::ptr::copy_nonoverlapping([r.x, r.y, r.width, r.height].as_ptr(), out, 4) };
     true
 }
 
