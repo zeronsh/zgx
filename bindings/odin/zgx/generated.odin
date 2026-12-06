@@ -2,7 +2,7 @@
 // `ZGX_BLESS=1 cargo test -p zgx-c --test odin_generated` writes it. Don't edit.
 package zgx
 
-ABI :: 1
+ABI :: 2
 
 // A style, by its index (zgx-script's property table: the names scripts write).
 Style :: enum u16 {
@@ -348,6 +348,7 @@ TAG_STATE_NUM :: u8(8)
 TAG_FN :: u8(9)
 TAG_STATE_F32 :: u8(10)
 TAG_WORD :: u8(11)
+TAG_INDEX :: u8(12)
 EXTRA_TEXT :: u16(0xf000)
 EXTRA_ON_CLICK :: u16(0xf001)
 EXTRA_LIST_COUNT :: u16(0xf002)
@@ -355,8 +356,17 @@ EXTRA_LIST_ROW_HEIGHT :: u16(0xf003)
 EXTRA_LIST_OVERSCAN :: u16(0xf004)
 EXTRA_LIST_OFFSET :: u16(0xf005)
 EXTRA_LIST_ROW :: u16(0xf006)
+EXTRA_VARIANT :: u16(0xf007)
+EXTRA_PICK :: u16(0xf008)
 EXTRA_ID :: u16(0xf010)
 EXTRA_CLASS :: u16(0xf011)
 EXTRA_HOOK :: u16(0xf012)
 EXTRA_ROLE :: u16(0xf013)
 EXTRA_LABEL :: u16(0xf014)
+SLOT_HOVER :: u8(1)
+SLOT_ACTIVE :: u8(2)
+SLOT_FOCUS :: u8(3)
+SLOT_DISABLED :: u8(4)
+NODE_STYLED :: u16(1)
+LAYER_BASE :: u16(0xffff)
+LAYER_COMPOUND :: u16(0xfffe)

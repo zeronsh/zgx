@@ -8,7 +8,7 @@ fn p(prop: u16, tag: u8, word: u32, a: u64, b: u64, c: u64) -> RawProp {
     RawProp {
         prop,
         tag,
-        _pad: 0,
+        slot: 0,
         word,
         a,
         b,
@@ -43,7 +43,15 @@ impl Tree {
         self.kids.extend_from_slice(kids);
         self.nodes.push(RawNode {
             kind,
-            flags: 0,
+            // As a writer marks it: slotted styles or a variant.
+            flags: if props
+                .iter()
+                .any(|p| p.slot != slot::OWN || p.prop == extra::VARIANT)
+            {
+                flag::STYLED
+            } else {
+                0
+            },
             props: at,
             props_len: props.len() as u32,
             kids: k,
@@ -306,4 +314,90 @@ fn a_child_after_its_parent_is_left_out() {
     t.node(kind::COLUMN, &[], &[looped]);
     h.mount(&t);
     assert!(h.has("early"));
+}
+
+fn bounds(h: &Headless, s: &str, up: u32) -> [f32; 4] {
+    let mut out = [0f32; 4];
+    // SAFETY: live; four floats.
+    assert!(unsafe { zgx_headless_bounds(h.0, s.as_ptr(), s.len(), up, out.as_mut_ptr()) });
+    out
+}
+fn num(style_name: &str, v: f64) -> RawProp {
+    p(style(style_name), tag::NUM, 0, v.to_bits(), 0, 0)
+}
+
+/// A recipe's options style the elements that pick them, by place or by a
+/// state; the element's own styles win; hover styles apply under the pointer.
+#[test]
+fn a_recipe_styles_by_the_options_picked() {
+    let h = Headless::new();
+    // Base px 4; axis 0: option 0 h 20, option 1 h 40 and px 30 on hover.
+    let props = [
+        num("px", 4.),
+        num("h", 20.),
+        num("h", 40.),
+        RawProp {
+            slot: slot::HOVER,
+            ..num("px", 30.)
+        },
+    ];
+    let layer = |axis, option, props, props_len| RawLayer {
+        axis,
+        option,
+        props,
+        props_len,
+        when: [0; 4],
+    };
+    let layers = [layer(BASE, 0, 0, 1), layer(0, 0, 1, 1), layer(0, 1, 2, 2)];
+    let raw = RawRecipe {
+        layers: layers.as_ptr(),
+        layers_len: layers.len(),
+        props: props.as_ptr(),
+        props_len: props.len(),
+        options: [2, 0, 0, 0],
+    };
+    // SAFETY: a whole recipe, read in the call.
+    let recipe = unsafe { zgx_recipe_new(&raw) };
+    // SAFETY: the headless interface's runtime.
+    let size = unsafe { zgx_state_int_new(h.runtime(), 0) };
+    let variant = p(extra::VARIANT, 0, 0, recipe as u64, 0, 0);
+    let fixed = |option| p(extra::PICK, tag::INDEX, 0, option, 0, 0);
+    let mut t = Tree::default();
+    let button = |t: &mut Tree, label: &'static str, props: &[RawProp]| {
+        let text = t.node(kind::TEXT, &[str_prop(label)], &[]);
+        t.node(kind::BUTTON, props, &[text])
+    };
+    let small = button(&mut t, "small", &[variant, fixed(0)]);
+    let large = button(&mut t, "large", &[variant, fixed(1)]);
+    let own = button(&mut t, "own", &[variant, fixed(1), num("h", 50.)]);
+    let followed = button(
+        &mut t,
+        "followed",
+        &[
+            variant,
+            p(extra::PICK, tag::STATE_INT, 0, size as u64, 0, 0),
+        ],
+    );
+    t.node(
+        kind::COLUMN,
+        &[p(style("items"), tag::WORD, 0, 0, 0, 0)],
+        &[small, large, own, followed],
+    );
+    h.mount(&t);
+    // SAFETY: the caller's handle, let go: the elements keep the recipe.
+    unsafe { zgx_recipe_release(recipe) };
+    assert_eq!(bounds(&h, "small", 1)[3], 20.);
+    assert_eq!(bounds(&h, "large", 1)[3], 40.);
+    assert_eq!(bounds(&h, "own", 1)[3], 50.);
+    assert_eq!(bounds(&h, "followed", 1)[3], 20.);
+    // SAFETY: live.
+    unsafe { zgx_state_int_set(size, 1) };
+    assert_eq!(bounds(&h, "followed", 1)[3], 40.);
+    let (button, label) = (bounds(&h, "large", 1), bounds(&h, "large", 0));
+    assert_eq!(button[2] - label[2], 8.);
+    let run = "large";
+    // SAFETY: live.
+    assert!(unsafe { zgx_headless_hover_text(h.0, run.as_ptr(), run.len()) });
+    let (button, label) = (bounds(&h, "large", 1), bounds(&h, "large", 0));
+    assert_eq!(button[2] - label[2], 60.);
 }

@@ -4,7 +4,7 @@
 //! fails if the committed file differs (`ZGX_BLESS=1` writes it).
 use std::fmt::Write;
 use zgx::theme::TokenKind;
-use zgx_c::{WORDS, extra, kind, prop_names, tag};
+use zgx_c::{WORDS, extra, flag, kind, prop_names, slot, tag};
 
 /// `"text.primary"` → `"Text_Primary"`, `"w_full"` → `"W_Full"`.
 fn ident(name: &str) -> String {
@@ -149,6 +149,7 @@ fn generated() -> String {
         ("FN", tag::FN),
         ("STATE_F32", tag::STATE_F32),
         ("WORD", tag::WORD),
+        ("INDEX", tag::INDEX),
     ] {
         writeln!(w, "TAG_{name} :: u8({value})").unwrap();
     }
@@ -160,6 +161,8 @@ fn generated() -> String {
         ("LIST_OVERSCAN", extra::LIST_OVERSCAN),
         ("LIST_OFFSET", extra::LIST_OFFSET),
         ("LIST_ROW", extra::LIST_ROW),
+        ("VARIANT", extra::VARIANT),
+        ("PICK", extra::PICK),
         ("ID", extra::ID),
         ("CLASS", extra::CLASS),
         ("HOOK", extra::HOOK),
@@ -168,6 +171,17 @@ fn generated() -> String {
     ] {
         writeln!(w, "EXTRA_{name} :: u16({value:#06x})").unwrap();
     }
+    for (name, value) in [
+        ("HOVER", slot::HOVER),
+        ("ACTIVE", slot::ACTIVE),
+        ("FOCUS", slot::FOCUS),
+        ("DISABLED", slot::DISABLED),
+    ] {
+        writeln!(w, "SLOT_{name} :: u8({value})").unwrap();
+    }
+    writeln!(w, "NODE_STYLED :: u16({})", flag::STYLED).unwrap();
+    writeln!(w, "LAYER_BASE :: u16({:#06x})", zgx_c::BASE).unwrap();
+    writeln!(w, "LAYER_COMPOUND :: u16({:#06x})", zgx_c::COMPOUND).unwrap();
     out
 }
 

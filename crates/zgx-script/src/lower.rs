@@ -9506,7 +9506,7 @@ pub(crate) fn is_transform(prop: Prop) -> bool {
 
 /// Applies literal styles; translation and the local transform collect
 /// their parts first, so each is set once.
-fn apply_all<S: Styled>(mut s: S, lits: &[(Prop, Lit)]) -> S {
+pub(crate) fn apply_all<S: Styled>(mut s: S, lits: &[(Prop, Lit)]) -> S {
     apply_in(s.styles_mut(), lits);
     s
 }

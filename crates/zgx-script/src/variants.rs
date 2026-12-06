@@ -75,7 +75,7 @@ pub(crate) struct Recipe {
     resolved: RefCell<HashMap<Box<[u16]>, Rc<Layer>>>,
 }
 impl Recipe {
-    fn resolve(&self, key: &[u16]) -> Rc<Layer> {
+    pub(crate) fn resolve(&self, key: &[u16]) -> Rc<Layer> {
         if let Some(layer) = self.resolved.borrow().get(key) {
             return layer.clone();
         }
@@ -100,6 +100,11 @@ impl Recipe {
         let out = Rc::new(out);
         self.resolved.borrow_mut().insert(key.into(), out.clone());
         out
+    }
+    /// How many axes it has (`native`'s choices are by place).
+    #[cfg(feature = "native")]
+    pub(crate) fn axes_len(&self) -> usize {
+        self.axes.len()
     }
     fn option(&self, axis: usize, value: &Value) -> Result<u16, String> {
         let axis = &self.axes[axis];
@@ -138,6 +143,46 @@ impl Recipe {
             )),
         }
     }
+}
+
+/// A compound rule another language defines: each axis it names, with the
+/// options any of which matches, and its styles.
+#[cfg(feature = "native")]
+pub(crate) type Rule = (Vec<(usize, Vec<u16>)>, Layer);
+/// A recipe another language defines (`native`): its layers already read,
+/// its axes and options known by their places alone. Each axis defaults to
+/// its first option. Layers apply as a script's do (`resolve`).
+#[cfg(feature = "native")]
+pub(crate) fn native(base: Layer, axes: Vec<Vec<Layer>>, compound: Vec<Rule>) -> Recipe {
+    let mut recipe = Recipe {
+        base,
+        axes: axes
+            .into_iter()
+            .map(|options| Axis {
+                name: "".into(),
+                options: options.into_iter().map(|l| (Rc::from(""), l)).collect(),
+                default: 0,
+            })
+            .collect(),
+        compound: compound
+            .into_iter()
+            .map(|(when, layer)| Compound { when, layer })
+            .collect(),
+        props: Vec::new(),
+        interacts: false,
+        dim: None,
+        resolved: RefCell::default(),
+    };
+    sort(&mut recipe.base);
+    for axis in &mut recipe.axes {
+        for (_, layer) in &mut axis.options {
+            sort(layer);
+        }
+    }
+    for rule in &mut recipe.compound {
+        sort(&mut rule.layer);
+    }
+    recipe
 }
 
 /// Whether setting `a` replaces an earlier `b`: the same property, or one
