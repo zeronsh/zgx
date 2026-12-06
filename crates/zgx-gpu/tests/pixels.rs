@@ -6693,6 +6693,14 @@ fn text_lands_on_whole_device_pixels() {
         gpu.readback().unwrap()
     };
     let on = draw(10., 10.);
+    {
+        let max = on.chunks(4).map(|p| p[3]).max();
+        let full = on.chunks(4).filter(|p| p[3] == 255).count();
+        let some = on.chunks(4).filter(|p| p[3] > 0).count();
+        let cols: Vec<_> = (0..80).filter(|c| (0..40).any(|r| on[(r * 80 + c) * 4 + 3] > 0)).collect();
+        eprintln!("DBG max {max:?} full {full} some {some} cols {cols:?}");
+        for r in 10..30 { let row: String = (8..50).map(|c| { let a = on[(r * 80 + c) * 4 + 3]; if a == 255 {'#'} else if a > 127 {'+'} else if a > 0 {'.'} else {' '} }).collect(); eprintln!("DBG |{row}|"); }
+    }
     assert!(on.chunks(4).any(|p| p[3] == 255), "drawn");
     assert!(on == draw(10.3, 10.3), "0.3 off draws as on the pixel");
     assert!(draw(11., 11.) == draw(10.7, 10.7), "0.7 off as on the next");
