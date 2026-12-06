@@ -64,6 +64,8 @@ pub struct Font {
     /// zgx: whether its glyphs' shapes are only in a table swash can't draw
     /// (Apple's `hvgl`), for the platform's rasterizer.
     platform_outlines: bool,
+    /// zgx: its ascent, descent and line gap in ems, as `line_metrics` gives.
+    line_metrics: [f32; 3],
 }
 
 impl fmt::Debug for Font {
@@ -145,6 +147,16 @@ impl Font {
         &self.harfrust.borrow_owner().metrics
     }
 
+    /// zgx: its ascent, descent (positive below the baseline) and line gap,
+    /// in ems, from the tables the platform's text system reads them from,
+    /// as Chrome takes CSS's `line-height: normal` from them: on macOS Core
+    /// Text's, `hhea`'s; elsewhere FreeType's, the OS/2 table's typographic
+    /// metrics where it sets `USE_TYPO_METRICS` and `hhea`'s otherwise
+    /// (`metrics`).
+    pub fn line_metrics(&self) -> [f32; 3] {
+        self.line_metrics
+    }
+
     #[cfg(feature = "peniko")]
     pub fn as_peniko(&self) -> PenikoFont {
         self.data.clone()
@@ -206,6 +218,21 @@ impl Font {
                 .location([(Tag::new(b"wght"), weight.0 as f32)])
         };
         let metrics = font_ref.metrics(Size::unscaled(), &location);
+        let line_metrics = {
+            let em = f32::from(metrics.units_per_em.max(1));
+            let shared = [metrics.ascent, -metrics.descent, metrics.leading];
+            #[cfg(target_os = "macos")]
+            let units = font_ref.hhea().ok().map_or(shared, |hhea| {
+                [
+                    f32::from(hhea.ascender().to_i16()),
+                    -f32::from(hhea.descender().to_i16()),
+                    f32::from(hhea.line_gap().to_i16()),
+                ]
+            });
+            #[cfg(not(target_os = "macos"))]
+            let units = shared;
+            units.map(|unit| unit / em)
+        };
         // zgx: a tracking table (`trak`) applies at the point size the
         // shaper is given, as HarfBuzz applies it where Chrome shapes with
         // it, for a face asked to `track`: one the platform's fallback
@@ -307,6 +334,7 @@ impl Font {
             optical: has_optical,
             tracked,
             platform_outlines,
+            line_metrics,
             monospace_fallback,
             #[cfg(feature = "swash")]
             swash: {

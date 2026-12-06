@@ -18195,7 +18195,7 @@ export type SplitProps = {
 export type ListEstimateText = {
 	-- The field holding it.
 	field: string,
-	-- Its font's size (14), and a line's height (1.4 times that).
+	-- Its font's size (14), and a line's height (1.3 times that).
 	size: number?,
 	line: number?,
 	-- A narrow character's average width in ems (0.5); wide ones count an em.

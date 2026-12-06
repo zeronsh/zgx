@@ -11676,7 +11676,7 @@ impl GpuRenderer {
                             } else {
                                 let mut b = Buffer::new_empty(Metrics::new(
                                     font_size.max(1.),
-                                    item.font.line_height.resolve(font_size),
+                                    text::line_pitch(&mut fonts, item.font, font_size),
                                 ));
                                 b.set_size(text::wrap_width(Some(wrap)), Some(bounds.height));
                                 text::set_buffer_text(

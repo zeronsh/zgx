@@ -71,11 +71,19 @@ const RULE: &str = r#"estimate = {
     },"#;
 /// `RULE` for generated words, whose letters are wider than prose's.
 fn generated() -> String {
-    RULE.replace("LINE", "18").replace("CHAR", "0.72")
+    RULE.replace("LINE", &pitch()).replace("CHAR", "0.62")
 }
 /// `RULE` for prose.
 fn prose() -> String {
-    RULE.replace("LINE", "18").replace("CHAR", "0.47")
+    RULE.replace("LINE", &pitch()).replace("CHAR", "0.47")
+}
+/// How far apart the rows' lines of 14 are: the system face's own pitch
+/// (`line-height: normal`), which differs from one system to another.
+fn pitch() -> String {
+    let services = zgx_gpu::TextServices::new();
+    let fonts = services.text_system();
+    let pitch = zgx_gpu::text::line_pitch(&mut fonts.borrow_mut(), &Default::default(), 14.);
+    pitch.to_string()
 }
 fn mounted(code: &str, data: Value, width: f32) -> (TestApp, zgx_gpu::TextServices) {
     let app = TestApp::inline(code);

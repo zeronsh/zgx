@@ -300,8 +300,13 @@ fn image_and_svg_decoding_are_bounded_and_alpha_correct() {
 fn text_metrics_match_editor_line_pitch() {
     let _gpu_fixture = gpu_fixture();
     let mut fonts = cosmic_text::FontSystem::new();
-    assert_eq!(zgx_gpu::measure_text(&mut fonts, "", 14., None).1, 20.);
-    assert_eq!(zgx_gpu::measure_text(&mut fonts, "a\nb", 14., None).1, 40.);
+    // `normal`: the default face's own pitch (`line_pitch_is_the_fonts_own`).
+    let pitch = zgx_gpu::text::line_pitch(&mut fonts, &Default::default(), 14.);
+    assert_eq!(zgx_gpu::measure_text(&mut fonts, "", 14., None).1, pitch);
+    assert_eq!(
+        zgx_gpu::measure_text(&mut fonts, "a\nb", 14., None).1,
+        2. * pitch
+    );
 }
 
 #[test]
@@ -501,7 +506,8 @@ fn shaped_hit_caret_and_disjoint_bidi_selection_use_visual_clusters() {
         assert!([0, 3, 4].contains(&cursor.byte_index));
     }
     let lines = ShapedText::new(&mut fonts, "a\r\nb", 14., None);
-    assert_eq!(lines.hit_test(0., 25.).unwrap().byte_index, 3);
+    let pitch = zgx_gpu::text::line_pitch(&mut fonts, &Default::default(), 14.);
+    assert_eq!(lines.hit_test(0., pitch + 5.).unwrap().byte_index, 3);
     assert_eq!(
         lines
             .caret(TextCursor {
@@ -510,7 +516,7 @@ fn shaped_hit_caret_and_disjoint_bidi_selection_use_visual_clusters() {
             })
             .unwrap()
             .y,
-        20.
+        pitch
     );
 }
 
@@ -518,6 +524,7 @@ fn shaped_hit_caret_and_disjoint_bidi_selection_use_visual_clusters() {
 fn scene_installs_native_text_geometry() {
     let _gpu_fixture = gpu_fixture();
     let fonts = std::rc::Rc::new(std::cell::RefCell::new(cosmic_text::FontSystem::new()));
+    let pitch = zgx_gpu::text::line_pitch(&mut fonts.borrow_mut(), &Default::default(), 14.);
     let mut scene = Scene::new(100., 100.);
     scene.set_text_shaper(
         move |text: &str, size: f32, width: Option<f32>| -> Box<dyn zgx::text_layout::TextLayout> {
@@ -531,7 +538,7 @@ fn scene_installs_native_text_geometry() {
     );
     let layout = scene.shape_text("אבג", 14., None);
     assert!(layout.caret(0).x > layout.caret(6).x);
-    assert_eq!(scene.measure_text("a\nb", 14., None).1, 40.);
+    assert_eq!(scene.measure_text("a\nb", 14., None).1, 2. * pitch);
 }
 
 #[test]
@@ -2568,7 +2575,16 @@ fn inherited_line_height_reflows_glyphs_and_editor_without_rasterizing_again() {
     };
     let (initial, _) = render(&ui, &mut gpu);
     let mut previous = initial.clone();
-    for (height, expected) in [(Some(40.), 40.), (Some(12.), 12.), (None, 28.)] {
+    // `normal`: the monospaced face's own pitch at 20.
+    let normal = zgx_gpu::text::line_pitch(
+        &mut gpu.text_system().borrow_mut(),
+        &zgx::text_layout::FontStyle {
+            family: FontFamily::Monospace,
+            ..Default::default()
+        },
+        20.,
+    );
+    for (height, expected) in [(Some(40.), 40.), (Some(12.), 12.), (None, normal)] {
         pitch.set(height);
         let (pixels, stats) = render(&ui, &mut gpu);
         assert!(
