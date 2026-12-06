@@ -7259,7 +7259,13 @@ impl GpuRenderer {
         }
         let mut stats = {
             let _span = zgx::profile::span(zgx::profile::Phase::Paint);
-            self.render_inner(scene, damage)?
+            match self.render_inner(scene, damage) {
+                Ok(stats) => stats,
+                Err(error) => {
+                    self.flush_view_batch();
+                    return Err(error);
+                }
+            }
         };
         if self.views.is_some() {
             self.settle_planes(scene);
@@ -7374,9 +7380,6 @@ impl GpuRenderer {
         // For as long as this frame runs, and no longer (`images_showing`).
         self.frame_scene = Some(std::ptr::NonNull::from(scene));
         let result = self.render_frame(scene, damage);
-        if self.views.is_some() && result.is_err() {
-            self.flush_view_batch();
-        }
         self.frame_scene = None;
         #[cfg(target_os = "macos")]
         if let Some(cache) = &mut self.native_surfaces {
