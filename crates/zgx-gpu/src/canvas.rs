@@ -2538,7 +2538,7 @@ fn rasterize_scaled(
 ) -> Vec<(i32, i32, Arc<cosmic_text::SwashImage>)> {
     // Laid out in points once, placed at this scale each time.
     let lines = raster.layout(text, size, width, height, font);
-    let runs = lines.iter().map(crate::text::LaidLine::run);
+    let runs = crate::text::LaidRuns::new(&lines);
     let glyphs = crate::styled_glyphs(Vec::new(), runs, scale, |_, _| 0);
     let smoothing = crate::text::smoothing(color);
     glyphs
