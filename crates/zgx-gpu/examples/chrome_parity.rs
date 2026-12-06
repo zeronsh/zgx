@@ -824,9 +824,9 @@ fn geometry(
                 tree.font(node),
             );
             let baselines: Vec<String> = laid
-                .baselines()
+                .drawn_baselines(scale)
                 .iter()
-                .map(|y| format!("{}", (b.y + y) * scale))
+                .map(|y| format!("{}", (b.y * scale).round() + y))
                 .collect();
             let mut glyphs = Vec::new();
             for line in &lines {

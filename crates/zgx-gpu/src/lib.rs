@@ -1764,7 +1764,7 @@ fn spans_cover(clip: Rect, rects: impl Iterator<Item = Rect>, scale: f32) -> boo
 #[inline]
 fn glyphs_of<'a>(
     glyphs: Vec<Glyph>,
-    runs: impl Iterator<Item = cosmic_text::LayoutRun<'a>>,
+    runs: impl text::StrutRuns<'a>,
     starts: &[usize],
     rich: Option<&zgx::rich_text::RichText>,
     scale: f32,
@@ -1814,16 +1814,19 @@ fn glyph_texture(color: bool, scale: f32) -> f32 {
 /// `glyphs_of`, each glyph's run from `style` (given its line).
 fn styled_glyphs<'a>(
     mut glyphs: Vec<Glyph>,
-    runs: impl Iterator<Item = cosmic_text::LayoutRun<'a>>,
+    mut runs: impl text::StrutRuns<'a>,
     scale: f32,
     mut style: impl FnMut(usize, &cosmic_text::LayoutGlyph) -> usize,
 ) -> Vec<Glyph> {
-    for run in runs {
+    let mut baselines = text::Baselines::default();
+    while let Some(run) = runs.next() {
         // Most texts are one line: one allocation at its size.
         glyphs.reserve(run.glyphs.len());
         // Below 2x, the line's start on a whole pixel, and each glyph on one
         // counted from there: a line that only moves keeps its spacing.
         let sharp = scale < SHARP_TEXT_BELOW;
+        // Each line's baseline on a whole device pixel, where CSS puts it.
+        let baseline = baselines.of(&run, &runs, scale);
         let line_start = match run.glyphs.first() {
             Some(glyph) if sharp => (glyph.x + glyph.font_size * glyph.x_offset) * scale,
             _ => 0.,
@@ -1849,8 +1852,7 @@ fn styled_glyphs<'a>(
                 key,
                 run: run_index,
                 x: p.x as f32,
-                // Each line's baseline on a whole device pixel too.
-                y: p.y as f32 + (run.line_y * scale).round(),
+                y: p.y as f32 + baseline,
             });
         }
     }

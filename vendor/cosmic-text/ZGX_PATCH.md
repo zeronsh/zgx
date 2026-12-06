@@ -546,6 +546,19 @@ is forgotten in `db_mut`. zgx-text's `line_pitch_is_the_fonts_own`,
 `a_kept_pitch_is_the_familys_by_name` and
 `line_pitch_on_macos_is_chromes` check them.
 
+
+## A line's strut (zgx-cosmic-text 0.19.16)
+
+`LayoutRunIter::last_strut`: the ascent, descent and line height of the text
+of the line `next` last gave, its own (`max_ascent`, `max_descent`, its
+height). Asked of the iterator, not kept on each run, so walking lines pays
+nothing for it. zgx-gpu places each line's baseline from it at its own
+scale, as CSS does in device pixels (the ascent and descent each rounded, the
+half leading above floored: zgx-text's `Baselines`). A CSS line box
+(`inline_line_box`) is marked `LayoutLine::css_box` and has no strut: its
+baseline stays where layout put it. The flag sits in the line's padding, as
+any more would make every line larger and each copy of one longer.
+
 ## The platform's fallback, tracked
 
 `FontSystem::set_platform_fallback` installs a platform's own choice of face

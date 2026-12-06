@@ -722,6 +722,17 @@ impl ShapedText {
     pub fn baselines(&self) -> Vec<f32> {
         self.buffer.layout_runs().map(|run| run.line_y).collect()
     }
+    /// Each visual line's baseline from its top in device pixels at
+    /// `scale`, where the renderer draws it (`drawn_baseline`).
+    #[doc(hidden)]
+    pub fn drawn_baselines(&self, scale: f32) -> Vec<f32> {
+        let (mut runs, mut at) = (self.buffer.layout_runs(), Baselines::default());
+        let mut out = Vec::new();
+        while let Some(run) = runs.next() {
+            out.push(at.of(&run, &runs, scale));
+        }
+        out
+    }
 }
 
 /// Where `range` of `text` lies in `runs` (of lines starting at
@@ -1121,12 +1132,164 @@ impl Default for CpuTextRaster {
 /// What a text is laid out from: its text, size, box's width and height
 /// (their bits) and font.
 type LayoutKey = (String, u32, u32, u32, zgx::text_layout::FontStyle);
+/// Runs that say each one's strut (`LayoutRunIter::last_strut`): the
+/// ascent, descent and line height of the text that sets its line's
+/// baseline, from which `Baselines` places it.
+#[doc(hidden)]
+pub trait StrutRuns<'a>: Iterator<Item = cosmic_text::LayoutRun<'a>> {
+    /// The strut of the run `next` last gave (zeros: none).
+    fn strut(&self) -> [f32; 3];
+}
+impl<'a> StrutRuns<'a> for cosmic_text::LayoutRunIter<'a> {
+    #[inline]
+    fn strut(&self) -> [f32; 3] {
+        self.last_strut()
+    }
+}
+/// A canvas's cached lines (`TextRaster::layout`) as runs, each with its
+/// strut.
+#[doc(hidden)]
+pub struct LaidRuns<'a> {
+    lines: std::slice::Iter<'a, LaidLine>,
+    strut: [f32; 3],
+}
+impl<'a> LaidRuns<'a> {
+    pub fn new(lines: &'a [LaidLine]) -> Self {
+        Self {
+            lines: lines.iter(),
+            strut: [0.; 3],
+        }
+    }
+}
+impl<'a> Iterator for LaidRuns<'a> {
+    type Item = cosmic_text::LayoutRun<'a>;
+    fn next(&mut self) -> Option<Self::Item> {
+        let line = self.lines.next()?;
+        self.strut = line.strut;
+        Some(line.run())
+    }
+}
+impl<'a> StrutRuns<'a> for LaidRuns<'a> {
+    fn strut(&self) -> [f32; 3] {
+        self.strut
+    }
+}
+/// Where each line's baseline is drawn, in whole device pixels from its
+/// text's top at a scale, as CSS lays a line out there (Blink's
+/// `FontHeight`, at the zoom a device scale is): its strut's ascent and
+/// descent each rounded to a pixel, the strut's leading split with the half
+/// above floored, the baseline that half and the ascent below the line's
+/// top, and as far again below that as layout put it below the strut's own
+/// place (a box reaching above the strut in a CSS line box: none in a line
+/// of text alone). A line as tall as its strut's ascent and descent (CSS's
+/// `normal`, which Chrome works out in device pixels, so a pixel more or
+/// less than this at 2x) has no leading. A run without a strut keeps its
+/// own baseline.
+///
+/// A line's strut is looked up only when its height or its baseline's place
+/// in it differs from the line before (in any text: a terminal's rows, a
+/// list's, are mostly one); two struts of one height putting a baseline at
+/// exactly one place share a pixel.
+#[doc(hidden)]
+pub struct Baselines {
+    kept: Placed,
+}
+/// What `Baselines` last worked out, for lines of `height` with the baseline
+/// `offset` below their top at `scale`: a line's baseline, `less` above its
+/// own, `above` device pixels lower.
+#[derive(Clone, Copy)]
+struct Placed {
+    height: f32,
+    offset: f32,
+    scale: f32,
+    less: f32,
+    above: f32,
+}
+thread_local! {
+    static PLACED: std::cell::Cell<Placed> = const {
+        std::cell::Cell::new(Placed { height: f32::NAN, offset: 0., scale: 0., less: 0., above: 0. })
+    };
+}
+impl Default for Baselines {
+    fn default() -> Self {
+        Self { kept: PLACED.get() }
+    }
+}
+impl Baselines {
+    /// `run`'s baseline at `scale`, `runs` the iterator it came from.
+    #[inline]
+    pub fn of<'a>(
+        &mut self,
+        run: &cosmic_text::LayoutRun<'a>,
+        runs: &impl StrutRuns<'a>,
+        scale: f32,
+    ) -> f32 {
+        let offset = run.line_y - run.line_top;
+        let kept = self.kept;
+        if run.line_height != kept.height || offset != kept.offset || scale != kept.scale {
+            self.place(run.line_height, offset, runs.strut(), scale);
+        }
+        round_px((run.line_y - self.kept.less) * scale + self.kept.above)
+    }
+    #[cold]
+    #[inline(never)]
+    fn place(
+        &mut self,
+        height: f32,
+        offset: f32,
+        [ascent, descent, strut_height]: [f32; 3],
+        scale: f32,
+    ) {
+        let (less, above) = match strut_height > 0. {
+            // As the fork centres it (`LayoutRunIter`), so a line of text
+            // alone is exactly there.
+            true => {
+                let (a, d) = (round_px(ascent * scale), round_px(descent * scale));
+                let above = match strut_height == round_px(ascent) + round_px(descent) {
+                    true => a,
+                    false => floor_px((strut_height * scale - a - d) / 2.) + a,
+                };
+                ((strut_height - (ascent + descent)) / 2. + ascent, above)
+            }
+            false => (0., 0.),
+        };
+        self.kept = Placed {
+            height,
+            offset,
+            scale,
+            less,
+            above,
+        };
+        PLACED.set(self.kept);
+    }
+}
+/// `x.round()` for a pixel coordinate (under 2^23), without the libm call
+/// x86-64's baseline makes of it: exact, halves away from zero.
+#[inline]
+fn round_px(x: f32) -> f32 {
+    let whole = x as i32 as f32;
+    match x - whole {
+        part if part >= 0.5 => whole + 1.,
+        part if part <= -0.5 => whole - 1.,
+        _ => whole,
+    }
+}
+/// `x.floor()` for a pixel coordinate (`round_px`).
+#[inline]
+fn floor_px(x: f32) -> f32 {
+    let whole = x as i32 as f32;
+    if x < whole { whole - 1. } else { whole }
+}
 /// A line of laid-out text: its index, baseline and glyphs, in points.
 #[doc(hidden)]
 pub struct LaidLine {
     pub line_i: usize,
     pub line_y: f32,
     pub glyphs: Vec<cosmic_text::LayoutGlyph>,
+    pub line_top: f32,
+    /// Its strut (`LayoutRunIter::last_strut`), from which the renderer
+    /// places its baseline (`Baselines`).
+    pub strut: [f32; 3],
 }
 impl LaidLine {
     /// It as a buffer's layout run (without its text or decorations).
@@ -1138,8 +1301,8 @@ impl LaidLine {
             glyphs: &self.glyphs,
             decorations: &[],
             line_y: self.line_y,
-            line_top: 0.,
-            line_height: 0.,
+            line_top: self.line_top,
+            line_height: self.strut[2],
             line_w: 0.,
         }
     }
@@ -1303,14 +1466,18 @@ impl CpuTextRaster {
                 buffer.set_size(wrap_width(Some(width)), Some(height));
                 set_buffer_text(fonts, &mut buffer, text, font, size);
                 buffer.shape_until_scroll(fonts, false);
-                buffer
-                    .layout_runs()
-                    .map(|run| LaidLine {
+                let mut runs = buffer.layout_runs();
+                let mut lines = Vec::new();
+                while let Some(run) = runs.next() {
+                    lines.push(LaidLine {
                         line_i: run.line_i,
                         line_y: run.line_y,
                         glyphs: run.glyphs.to_vec(),
-                    })
-                    .collect()
+                        line_top: run.line_top,
+                        strut: runs.strut(),
+                    });
+                }
+                lines.into()
             },
             |lines| {
                 text.len()
@@ -3731,6 +3898,47 @@ mod line_pitch_tests {
             30.,
             "a set height stands"
         );
+    }
+
+    /// Each line's baseline is drawn where Chrome lays it out, at 1x and
+    /// 2x (the parity harness's text scenes, Chrome's numbers): Geist's
+    /// ascent and descent (1.005 and 0.295 em) rounded in device pixels,
+    /// the half leading above floored. Centred unrounded, as before, 13 px
+    /// in a 20 px line was drawn at 15, Chrome's 14.
+    #[test]
+    fn a_baseline_is_drawn_where_chrome_lays_it_out() {
+        let mut fonts = FontSystem::new();
+        crate::text::FontData::new(GEIST)
+            .unwrap()
+            .install(&mut fonts);
+        let geist = |line: Option<f32>| FontStyle {
+            family: FontFamily::Named("Geist".into()),
+            line_height: line.map_or(LineHeight::default(), LineHeight::px),
+            ..Default::default()
+        };
+        // Size, line height (`None`: normal), scale, and the first
+        // baseline from the text's top in device pixels.
+        for (size, line, scale, baseline) in [
+            (13., Some(20.), 1., 14.),
+            (11., Some(16.), 1., 12.),
+            (15., Some(22.), 1., 16.),
+            (13., Some(20.), 2., 29.),
+            (32., Some(40.), 2., 62.),
+            (24., Some(30.), 2., 47.),
+            (20., Some(26.), 2., 40.),
+            (13., None, 1., 13.),
+            (18., None, 2., 36.),
+        ] {
+            let laid = ShapedText::with_font(&mut fonts, "Quartz", size, None, &geist(line));
+            assert_eq!(
+                laid.drawn_baselines(scale)[0],
+                baseline,
+                "{size} px in {line:?} at {scale}x"
+            );
+        }
+        // A second line one line height below the first.
+        let two = ShapedText::with_font(&mut fonts, "Quartz\nQuartz", 15., None, &geist(Some(22.)));
+        assert_eq!(two.drawn_baselines(1.), [16., 38.]);
     }
 
     /// A kept pitch answers every copy of a style, its family named by
