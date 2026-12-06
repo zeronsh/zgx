@@ -188,6 +188,7 @@ fn an_absolute_box_sits_in_its_relative_ancestors_corner() {
 /// moves it, and a sharp one is as it was.
 #[test]
 fn an_inset_shadow_blurs_into_the_box() {
+    let _gpu_fixture = gpu_fixture();
     use std::sync::Arc;
     use zgx::decoration::Decoration;
     let render = |inset: BoxShadow| {
@@ -250,6 +251,7 @@ fn an_inset_shadow_blurs_into_the_box() {
 /// 1 point ring under a 1 point border shows its whole width just inside it.
 #[test]
 fn an_inset_shadow_starts_at_the_padding_edge_inside_the_border() {
+    let _gpu_fixture = gpu_fixture();
     use std::sync::Arc;
     use zgx::decoration::Decoration;
     let mut scene = Scene::new(140., 140.);
