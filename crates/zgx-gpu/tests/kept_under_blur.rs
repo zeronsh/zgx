@@ -2,11 +2,6 @@
 //! glass over the bottom of a streamed reply): each frame is pixel for pixel
 //! what drawing the scene afresh draws, whether its damage lies under the
 //! glass, in reach of it or far from it.
-//!
-//! Today such a window keeps no frame to patch (`render_once` keeps none
-//! where the scene has a backdrop blur), so every frame here is drawn whole
-//! within the blur's reach. Kept frames under a blur (docs/ROADMAP.md) patch
-//! them: `streamed_frames_under_the_glass_patch` says so once they do.
 use zgx::{compose::prelude::*, reactive::Signal, scene::Color, widgets::Ui};
 use zgx_gpu::{GpuRenderer, text::FontData};
 
