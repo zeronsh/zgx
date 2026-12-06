@@ -20,12 +20,22 @@ use zgx_script::Value;
 use zgx_script::testing::TestApp;
 
 const SCRIPT: &str = r##"
+-- Line heights pinned at zgx's pitch before CSS's \`normal\` (the size times
+-- 1.4, rounded up), so the instruction gate counts the same rows on main and
+-- here: 14's set once, where every row inherits it, the rest where they
+-- differ; the parity harness measures the default.
+local function lh(size: number): number
+    return math.ceil(size * 1.4)
+end
 local steps = ui.shared("bench.steps", {} :: { any })
 local ICON = [[<svg viewBox="0 0 16 16"><path d="M3 2h7l3 3v9H3z" fill="none" stroke="currentColor"/></svg>]]
 local CHEVRON = [[<svg viewBox="0 0 16 16"><path d="M6 4l4 4-4 4" fill="none" stroke="currentColor"/></svg>]]
 
 local function runs(list: { MarkdownRun }, size: number?): Node
     local props: RichProps = { wrap = true, text_size = size or 14, w_full = true }
+    if size then
+        props.line_height = lh(size)
+    end
     for _, r in list do
         if r.c then
             table.insert(props, ui.span { r.x, literal = true, font = "mono", bg = "#ffffff14", padding = { 4, 0.5 }, radius = 3 })
@@ -55,10 +65,10 @@ local function code(b: any): Node
             py = 4,
             justify = "between",
             align = "center",
-            ui.text { b.lang, text_size = 11, color = "#999999" },
-            ui.button { ui.text { "Copy", text_size = 11 }, on_click = function() end },
+            ui.text { b.lang, text_size = 11, line_height = 16, color = "#999999" },
+            ui.button { ui.text { "Copy", text_size = 11, line_height = 16 }, on_click = function() end },
         },
-        ui.column { px = 10, pb = 8, gap = 1, lines },
+        ui.column { px = 10, pb = 8, gap = 1, line_height = 17, lines },
     }
 end
 
@@ -129,22 +139,23 @@ local function tool(step: any): Node
             align = "center",
             ui.svg { code = CHEVRON, w = 12, h = 12, shrink = 0 },
             ui.svg { code = ICON, w = 14, h = 14, shrink = 0 },
-            ui.text { step.title, text_size = 13, weight = 600, shrink = 0 },
-            ui.text { step.path, font = "mono", text_size = 12, lines = 1, color = "#999999", grow = 1 },
+            ui.text { step.title, text_size = 13, line_height = 19, weight = 600, shrink = 0 },
+            ui.text { step.path, font = "mono", text_size = 12, line_height = 17, lines = 1, color = "#999999", grow = 1 },
             ui.row {
                 px = 6,
                 py = 2,
                 rounded = 8,
                 bg = if step.failed then "#5a2020" else "#203a20",
-                ui.text { if step.failed then "failed" else "done", text_size = 11 },
+                ui.text { if step.failed then "failed" else "done", text_size = 11, line_height = 16 },
             },
         },
-        ui.column { w_full = true, px = 10, pb = 8, gap = 1, preview },
+        ui.column { w_full = true, px = 10, pb = 8, gap = 1, line_height = 17, preview },
     }
 end
 
 return ui.list {
     id = "transcript",
+    line_height = 20,
     w_full = true,
     h_full = true,
     data = steps,
