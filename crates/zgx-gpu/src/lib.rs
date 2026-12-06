@@ -1792,15 +1792,22 @@ fn glyphs_of<'a>(
 /// (`FIRM_COVERAGE`). At 2x and over, where a pixel is too small to see,
 /// glyphs keep their subpixel places and outlines' plain coverage.
 const SHARP_TEXT_BELOW: f32 = 2.;
+/// Whether text below `SHARP_TEXT_BELOW` is drawn sharp at all. Not on
+/// Linux: Chrome there, on a desktop hinting slightly (fontconfig's
+/// default), places glyphs at fractions of a pixel at every scale (Blink's
+/// `WebFontRenderStyle::ApplyToSkFont`) and draws their outlines' plain
+/// coverage, and zgx draws as it does.
+const SHARP_TEXT: bool = !cfg!(target_os = "linux");
 /// A glyph quad's `options.y` below `SHARP_TEXT_BELOW`: a mask whose coverage
 /// `draw.wgsl` firms by its colour (`firm`).
 const FIRM_GLYPH: f32 = 1.25;
 /// Whether a mask glyph's coverage is firmed at `scale` (`FIRM_GLYPH`):
-/// below `SHARP_TEXT_BELOW`, but not on macOS, whose font smoothing has
-/// thickened the glyph already (`text::smoothing`). The GPU's quads
+/// below `SHARP_TEXT_BELOW` where text is drawn sharp (`SHARP_TEXT`), but
+/// not on macOS, whose font smoothing has thickened the glyph already
+/// (`text::smoothing`). The GPU's quads
 /// (`glyph_texture`) and the software raster (`glyph_coverage`) both ask.
 fn firms_glyphs(scale: f32) -> bool {
-    scale < SHARP_TEXT_BELOW && !cfg!(target_os = "macos")
+    SHARP_TEXT && scale < SHARP_TEXT_BELOW && !cfg!(target_os = "macos")
 }
 /// A glyph's `options.y`: straight alpha, firmed where `firms_glyphs` says
 /// if a mask (a colour glyph's own colours stay as they are).
@@ -1823,7 +1830,7 @@ fn styled_glyphs<'a>(
         glyphs.reserve(run.glyphs.len());
         // Below 2x, the line's start on a whole pixel, and each glyph on one
         // counted from there: a line that only moves keeps its spacing.
-        let sharp = scale < SHARP_TEXT_BELOW;
+        let sharp = SHARP_TEXT && scale < SHARP_TEXT_BELOW;
         let line_start = match run.glyphs.first() {
             Some(glyph) if sharp => (glyph.x + glyph.font_size * glyph.x_offset) * scale,
             _ => 0.,
