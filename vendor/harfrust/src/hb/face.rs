@@ -289,6 +289,34 @@ pub(crate) fn keeps_variations() -> bool {
 }
 
 impl<'a> crate::Shaper<'a> {
+    /// zgx: `glyph`'s advance in font units as positioning starts from it,
+    /// before GPOS adds anything: what a renderer without subpixel
+    /// positioning rounds before kerning is added (Blink's font functions).
+    /// A variable instance's kept advance where it has one
+    /// (`AdvanceCache`).
+    #[doc(hidden)]
+    #[inline]
+    pub fn zgx_h_advance(&self, glyph: u32) -> i32 {
+        #[cfg(feature = "std")]
+        if let Some(slot) = self
+            .advances
+            .advances
+            .get()
+            .and_then(|kept| kept.get(glyph as usize))
+        {
+            match slot.load(core::sync::atomic::Ordering::Relaxed) {
+                UNKNOWN => {}
+                advance => return advance,
+            }
+        }
+        if self.ot_tables.coords.is_empty() {
+            self.glyph_h_advance(GlyphId::new(glyph))
+        } else {
+            self.glyph_metrics
+                .populated_advance_width(GlyphId::new(glyph), self.ot_tables.coords)
+        }
+    }
+
     /// Returns font's units per EM.
     #[inline]
     pub fn units_per_em(&self) -> i32 {

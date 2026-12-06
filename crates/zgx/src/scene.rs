@@ -7951,6 +7951,18 @@ impl Scene {
     pub fn text_measure(&self) -> crate::rich_text::TextMeasure {
         self.rich_measurer.clone()
     }
+    /// Lay all its text out again: what its installed text services measure
+    /// changed, though they were not replaced (its window's text scale,
+    /// zgx-text's `TextScale`).
+    #[doc(hidden)]
+    pub fn relayout_text(&mut self) {
+        self.text_shaper_revision = self.text_shaper_revision.wrapping_add(1);
+        let ids: Vec<_> = self.ids().collect();
+        for id in ids {
+            self.invalidate(id, PAINT);
+            self.invalidate_layout(id);
+        }
+    }
     /// Changes whenever either installed shaping callback is replaced.
     pub(crate) fn text_shaper_revision(&self) -> u64 {
         u64::from(self.text_shaper_revision)

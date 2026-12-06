@@ -4635,6 +4635,9 @@ impl Host {
         match self.make_renderer(&window) {
             Ok(mut renderer) => {
                 renderer.set_scale_factor(self.scale_factor as f32);
+                // Its text laid out at the window's scale (installed below).
+                #[cfg(target_os = "linux")]
+                renderer.set_text_scale(self.scale_factor as f32);
                 #[cfg(target_os = "macos")]
                 renderer.set_zoom(self.context.ui.zoom());
                 if self.options.is_transparent() {
@@ -4861,6 +4864,9 @@ impl Host {
         self.scale_factor = self.content_scale();
         if let Some(renderer) = &mut renderer {
             renderer.set_scale_factor(self.scale_factor as f32);
+            // Its text laid out at the window's scale (installed below).
+            #[cfg(target_os = "linux")]
+            renderer.set_text_scale(self.scale_factor as f32);
         }
         #[cfg(target_os = "macos")]
         if let Some(renderer) = &mut renderer {
@@ -5768,6 +5774,12 @@ impl Host {
                 }
                 if let Some(renderer) = &mut self.renderer {
                     renderer.set_scale_factor(scale_factor as f32);
+                    // Text advances in whole pixels of the new scale: this
+                    // window's laid out again, others' as they were.
+                    #[cfg(target_os = "linux")]
+                    if renderer.set_text_scale(scale_factor as f32) {
+                        self.context.ui.scene.borrow_mut().relayout_text();
+                    }
                 }
                 // The raster draws at 1x alone: at another scale, the GPU.
                 if self.raster.is_some()
@@ -6558,6 +6570,9 @@ impl Host {
         );
         let mut renderer = GpuRenderer::new_with_context(width, height, &context).ok()?;
         renderer.set_scale_factor(scale);
+        // Laid out as the window's text is (its scene measured so).
+        #[cfg(target_os = "linux")]
+        renderer.set_text_scale(scale);
         renderer.set_popup(root, bounds);
         renderer.render(&scene, &[]).ok()?;
         let mut bgra = renderer.readback().ok()?;
@@ -6622,6 +6637,11 @@ impl Host {
             renderer.set_scale_factor(scale as f32);
             #[cfg(target_os = "macos")]
             renderer.set_zoom(self.context.ui.zoom());
+            // Zoomed text advances in whole pixels of its new scale.
+            #[cfg(target_os = "linux")]
+            if renderer.set_text_scale(scale as f32) {
+                self.context.ui.scene.borrow_mut().relayout_text();
+            }
         }
         self.context
             .ui

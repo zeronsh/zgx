@@ -213,6 +213,13 @@ fn guess_script(buffer: &mut harfrust::UnicodeBuffer, run: &str) {
     }
 }
 
+/// zgx patch: what a run's glyphs advance by (`WholeAdvances`): nothing
+/// off Linux.
+#[cfg(target_os = "linux")]
+type Whole = crate::WholeAdvances;
+#[cfg(not(target_os = "linux"))]
+type Whole = ();
+
 fn shape_fallback(
     scratch: &mut ShapeBuffer,
     glyphs: &mut Vec<ShapeGlyph>,
@@ -222,8 +229,11 @@ fn shape_fallback(
     start_run: usize,
     end_run: usize,
     span_rtl: bool,
+    whole: Whole,
 ) -> Vec<usize> {
     let run = &line[start_run..end_run];
+    #[cfg(not(target_os = "linux"))]
+    let () = whole;
 
     let font_scale = font.metrics().units_per_em as f32;
     let ascent = font.metrics().ascent / font_scale;
@@ -319,11 +329,24 @@ fn shape_fallback(
             glyph_attrs = attrs_list.get_span(start_glyph);
             &glyph_attrs
         };
-        let x_advance = pos.x_advance as f32 / font_scale
-            + attrs.letter_spacing_opt.map_or(0.0, |spacing| spacing.0);
+        let x_advance = pos.x_advance as f32 / font_scale;
         let y_advance = pos.y_advance as f32 / font_scale;
         let x_offset = pos.x_offset as f32 / font_scale;
         let y_offset = pos.y_offset as f32 / font_scale;
+        #[cfg(target_os = "linux")]
+        let (x_advance, x_offset, y_offset) =
+            match attrs.metrics_opt.map_or(whole.size, |m| m.font_size) * whole.scale {
+                device if device > 0.0 && rounds(attrs) => whole_glyph(
+                    font,
+                    info.glyph_id,
+                    pos.x_advance,
+                    font_scale,
+                    (x_advance, x_offset, y_offset),
+                    device,
+                ),
+                _ => (x_advance, x_offset, y_offset),
+            };
+        let x_advance = x_advance + attrs.letter_spacing_opt.map_or(0.0, |spacing| spacing.0);
 
         glyphs.push(ShapeGlyph {
             start: start_glyph,
@@ -594,6 +617,10 @@ fn shape_run(
     end_run: usize,
     span_rtl: bool,
 ) {
+    #[cfg(target_os = "linux")]
+    let whole = font_system.whole_advances;
+    #[cfg(not(target_os = "linux"))]
+    let whole = ();
     // Re-use the previous script buffer if possible.
     let mut scripts = {
         let mut scripts = mem::take(&mut font_system.shape_buffer.scripts);
@@ -687,7 +714,7 @@ fn shape_run(
     let mut missing = {
         let scratch = font_iter.shape_caches();
         shape_fallback(
-            scratch, glyphs, &font, line, attrs_list, start_run, end_run, span_rtl,
+            scratch, glyphs, &font, line, attrs_list, start_run, end_run, span_rtl, whole,
         )
     };
     // zgx: a cluster asking for emoji presentation is missing from a font
@@ -724,6 +751,7 @@ fn shape_run(
             start_run,
             end_run,
             span_rtl,
+            whole,
         );
         if emoji && !font.is_color() {
             emoji_presentation_missing(line, &fb_glyphs, &mut fb_missing);
@@ -934,6 +962,10 @@ fn shape_run_cached(
         }
     }
     key.rtl = span_rtl;
+    #[cfg(target_os = "linux")]
+    {
+        key.whole = font_system.whole_advances.bits();
+    }
     // As the attribute list's spans overlapping the run, in order, those
     // the defaults cover left out.
     let line_spans = &font_system.shape_buffer.line_spans;
@@ -1931,6 +1963,7 @@ impl ShapeSpan {
                                 0,
                                 probe_text.len(),
                                 false,
+                                Whole::default(),
                             );
 
                             // 1. If we have fewer glyphs than chars, it's definitely a ligature (e.g. -> becoming 1 arrow).
@@ -4843,4 +4876,45 @@ mod inline_box_tests {
         }
         assert_eq!(attrs().inline_box_of(), None);
     }
+}
+
+/// zgx patch (Linux): whether a run in `attrs` advances in whole device
+/// pixels: not on a grid of cells, which places its glyphs itself, nor
+/// asking to keep its advances (`FontFeatures::EXACT_ADVANCES`).
+#[cfg(target_os = "linux")]
+#[inline]
+fn rounds(attrs: &Attrs) -> bool {
+    attrs.padding_opt.is_none_or(|spacing| spacing.cell().is_none())
+        && !attrs
+            .font_features
+            .features
+            .iter()
+            .any(|feature| feature.tag == crate::FontFeatures::EXACT_ADVANCES)
+}
+
+/// zgx patch (Linux): a glyph's advance and offsets (in ems) in whole device
+/// pixels at `device` pixels an em (`WholeAdvances`): its advance before
+/// kerning rounded halves up (Skia's `SkScalarRoundToInt`), what positioning
+/// added to it kept, and that and each offset rounded halves away from zero
+/// (Blink's `RoundHarfBuzzPosition`). A glyph positioning gave no advance (a
+/// mark) keeps none.
+#[cfg(target_os = "linux")]
+#[inline(never)]
+fn whole_glyph(
+    font: &Font,
+    glyph_id: u32,
+    shaped: i32,
+    font_scale: f32,
+    (x_advance, x_offset, y_offset): (f32, f32, f32),
+    device: f32,
+) -> (f32, f32, f32) {
+    let whole = |em: f32| (em * device).round() / device;
+    let x_advance = match shaped {
+        0 => 0.0,
+        _ => {
+            let own = font.shaper().zgx_h_advance(glyph_id) as f32 / font_scale;
+            ((own * device + 0.5).floor() + (x_advance - own) * device).round() / device
+        }
+    };
+    (x_advance, whole(x_offset), whole(y_offset))
 }

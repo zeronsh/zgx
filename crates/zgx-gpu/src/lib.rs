@@ -9,8 +9,10 @@ use zgx::decoration::CornerCurve;
 use zgx::scene::{Color, NodeId, NodeKind, Rect, Scene};
 // Text shaping and measuring, in a crate of their own (zgx-text) that a host
 // with no renderer links alone; here as they always were.
+#[doc(hidden)]
+pub use zgx_text::TextScale;
 pub use zgx_text::{TextServices, measure_text, prepared, text};
-use zgx_text::{default_text_services, font_cache, install_text};
+use zgx_text::{default_text_services, font_cache, install_text_at};
 
 mod bands;
 mod compile;
@@ -5436,6 +5438,9 @@ pub struct GpuRenderer {
     /// of its inputs (hashed: see `render_flat`), to copy rather than shape.
     shaped_like: FxHashMap<u64, NodeId>,
     shaped_bytes: usize,
+    /// The scale its scene's text is laid out at (`set_text_scale`), shared
+    /// with the text services it installs.
+    text_scale: TextScale,
     fresh: bool,
     /// `text::font_smoothing_epoch` its text was drawn at: another, and its
     /// next frame draws all of it again (`text::set_font_smoothing`).
@@ -6300,6 +6305,7 @@ impl GpuRenderer {
             shapes: FxHashMap::default(),
             shaped_like: FxHashMap::default(),
             shaped_bytes: 0,
+            text_scale: TextScale::default(),
             fresh: true,
             #[cfg(target_os = "macos")]
             smoothing_epoch: text::font_smoothing_epoch(),
@@ -7005,7 +7011,25 @@ impl GpuRenderer {
     /// renderer's text services by itself (`GpuRenderer::new`); installing
     /// says which, and keeps them.
     pub fn install_text(&self, scene: &mut Scene) {
-        install_text(scene, &self.text_system(), &self.text_cache());
+        install_text_at(
+            scene,
+            &self.text_system(),
+            &self.text_cache(),
+            &self.text_scale,
+        );
+    }
+    /// Lay its scene's text out at `scale` (its window's: `TextScale`),
+    /// shared with the text services it installed; whether that changed,
+    /// so the scene's text is laid out again (`Scene::relayout_text`).
+    /// Headless renderers keep 1. Nothing changes off Linux.
+    #[doc(hidden)]
+    pub fn set_text_scale(&mut self, scale: f32) -> bool {
+        let changed = self.text_scale.set(scale);
+        if changed {
+            self.shapes.clear();
+            self.shaped_bytes = 0;
+        }
+        changed
     }
     /// A font its context shapes with was replaced
     /// (`GpuContext::replace_font`): the glyphs and text shapes it keeps are
@@ -11557,7 +11581,7 @@ impl GpuRenderer {
                                 spare_glyphs.clear();
                                 spare_quads.clear();
                             }
-                            let mut fonts = self.fonts.borrow_mut();
+                            let mut fonts = self.text_scale.fonts(&self.fonts);
                             // Default-option rich text: the prepared lines layout
                             // measured with, laid out at this width, no reshaping.
                             let prepared = rich

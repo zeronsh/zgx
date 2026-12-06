@@ -201,6 +201,31 @@ struct LinePitch {
 }
 
 /// Access to the system fonts.
+/// zgx patch (Linux): glyphs advance in whole device pixels at `scale`
+/// device pixels a point, as Chrome's on Linux do (no subpixel
+/// positioning): each glyph's advance before kerning rounded (Skia's
+/// advances for HarfBuzz), kerning added, and the sum and each offset
+/// rounded again (Blink's `RoundHarfBuzzBufferPositions`), in device pixels
+/// of the glyph's size (its span's, else `size`). A font system starts at
+/// a scale of 1; 0 leaves advances as shaped, as does a size of 0 for a
+/// glyph whose span sets none. Shaped runs are kept by it
+/// (`ShapeRunKey::whole`).
+#[cfg(target_os = "linux")]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct WholeAdvances {
+    /// The size of a glyph whose span sets none: its buffer's.
+    pub size: f32,
+    /// Device pixels a point; 0: off.
+    pub scale: f32,
+}
+#[cfg(target_os = "linux")]
+impl WholeAdvances {
+    /// As a key compares it.
+    pub fn bits(self) -> (u32, u32) {
+        (self.size.to_bits(), self.scale.to_bits())
+    }
+}
+
 pub struct FontSystem {
     /// The locale of the system.
     locale: String,
@@ -255,6 +280,11 @@ pub struct FontSystem {
 
     /// zgx: where a word may break with a hyphen (`FontFeatures::HYPHENS`).
     hyphenator: Option<Hyphenator>,
+
+    /// zgx patch (Linux): the device size runs are shaped for, whose
+    /// glyphs then advance in whole device pixels (`WholeAdvances`).
+    #[cfg(target_os = "linux")]
+    pub whole_advances: WholeAdvances,
 
     /// zgx patch: each face's `wght` axis range (`None`: not variable in
     /// weight), read from its file the first time a match needs it.
@@ -499,6 +529,8 @@ impl FontSystem {
             #[cfg(feature = "std")]
             platform: None,
             hyphenator: None,
+            #[cfg(target_os = "linux")]
+            whole_advances: WholeAdvances { size: 0.0, scale: 1.0 },
             weight_axes: HashMap::default(),
             font_codepoint_support_info_cache: HashMap::default(),
             monospace_fallbacks_buffer: BTreeSet::default(),

@@ -177,6 +177,12 @@ impl FontFeatures {
     /// vendors' private ones uppercase letters, neither with an underscore.
     pub const HYPHENS: FeatureTag = FeatureTag::new(b"_hyp");
 
+    /// zgx: the tag that keeps a run's advances as shaped where glyphs
+    /// would advance in whole device pixels (`WholeAdvances`, Linux): a
+    /// grid's own measure (a terminal's cell). Given to no font, as
+    /// `HYPHENS`.
+    pub const EXACT_ADVANCES: FeatureTag = FeatureTag::new(b"_exa");
+
     /// zgx: the language a line's Han characters are in, by its own kana
     /// (1, Japanese) or hangul (2, Korean), or by an app's language (3,
     /// `FontSystem::set_language`): `ShapeLine::build` sets it on

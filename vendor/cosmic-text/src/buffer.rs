@@ -378,6 +378,11 @@ pub struct Buffer {
     /// [`BufferLine`]s (or paragraphs) of text in the buffer
     pub lines: Vec<BufferLine>,
     metrics: Metrics,
+    /// zgx patch (Linux): the whole advances its lines were shaped for
+    /// (`FontSystem::whole_advances` at its font size): shaped again when
+    /// either changes.
+    #[cfg(target_os = "linux")]
+    shaped_whole: crate::WholeAdvances,
     width_opt: Option<f32>,
     height_opt: Option<f32>,
     scroll: Scroll,
@@ -437,6 +442,8 @@ impl Buffer {
             monospace_width: None,
             tab_width: 8,
             hinting: Hinting::default(),
+            #[cfg(target_os = "linux")]
+            shaped_whole: crate::WholeAdvances::default(),
             dirty: DirtyFlags::empty(),
         }
     }
@@ -736,6 +743,8 @@ impl Buffer {
         font_system: &mut FontSystem,
         line_i: usize,
     ) -> Option<&ShapeLine> {
+        #[cfg(target_os = "linux")]
+        self.whole_at(font_system);
         let line = self.lines.get_mut(line_i)?;
         Some(line.shape(font_system, self.tab_width))
     }
@@ -746,6 +755,8 @@ impl Buffer {
         font_system: &mut FontSystem,
         line_i: usize,
     ) -> Option<&[LayoutLine]> {
+        #[cfg(target_os = "linux")]
+        self.whole_at(font_system);
         let line = self.lines.get_mut(line_i)?;
         Some(line.layout(
             font_system,
@@ -757,6 +768,28 @@ impl Buffer {
             self.tab_width,
             self.hinting,
         ))
+    }
+
+    /// zgx patch (Linux): its lines shaped for `font_system`'s whole
+    /// advances at its font size (`WholeAdvances`), set there for the line
+    /// about to be shaped; a buffer shaped for others is shaped again.
+    #[cfg(target_os = "linux")]
+    #[inline]
+    fn whole_at(&mut self, font_system: &mut FontSystem) {
+        font_system.whole_advances.size = self.metrics.font_size;
+        if font_system.whole_advances != self.shaped_whole {
+            self.reshape_whole(font_system.whole_advances);
+        }
+    }
+    #[cfg(target_os = "linux")]
+    #[cold]
+    #[inline(never)]
+    fn reshape_whole(&mut self, whole: crate::WholeAdvances) {
+        for line in &mut self.lines {
+            line.reset_shaping();
+        }
+        self.dirty |= DirtyFlags::RELAYOUT;
+        self.shaped_whole = whole;
     }
 
     /// Get the current [`Metrics`]

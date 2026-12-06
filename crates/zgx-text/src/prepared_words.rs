@@ -177,7 +177,9 @@ pub(super) struct Run<'a> {
 
 /// What a word is shaped in: a style, its size, and a span's line height
 /// and metadata (`Run`).
-type Font = (FontStyle, u32, Option<(u32, usize)>);
+/// And on Linux the scale its glyphs advance in whole device pixels at
+/// (`prepared::Scale`).
+type Font = (FontStyle, u32, Option<(u32, usize)>, super::Scale);
 
 /// Every word shaped, by font, size and text.
 #[derive(Default)]
@@ -235,14 +237,14 @@ impl WordCache {
     pub fn len(&self) -> usize {
         self.shapes.len()
     }
-    fn font(&mut self, run: &Run<'_>) -> u32 {
+    fn font(&mut self, run: &Run<'_>, scale: super::Scale) -> u32 {
         let size = run.size.max(1.);
         let bits = size.to_bits();
         let span = run
             .span
             .map(|(height, metadata)| (height.to_bits(), metadata));
-        if let Some(at) = self.fonts.iter().position(|((style, size, kept), _)| {
-            *size == bits && *kept == span && style == run.font
+        if let Some(at) = self.fonts.iter().position(|((style, size, kept, at), _)| {
+            *size == bits && *kept == span && *at == scale && style == run.font
         }) {
             return at as u32;
         }
@@ -253,7 +255,8 @@ impl WordCache {
                 .metadata(metadata);
         }
         let attrs = AttrsList::new(&attrs);
-        self.fonts.push(((run.font.clone(), bits, span), attrs));
+        self.fonts
+            .push(((run.font.clone(), bits, span, scale), attrs));
         self.fonts.len() as u32 - 1
     }
     /// `text`'s words in its `runs` (in order, the last ending at its end),
@@ -286,7 +289,9 @@ impl WordCache {
             return None;
         }
         let size = font_size.max(1.);
-        let ids: smallvec::SmallVec<[u32; 4]> = runs.iter().map(|run| self.font(run)).collect();
+        let scale = super::scale_of(fonts);
+        let ids: smallvec::SmallVec<[u32; 4]> =
+            runs.iter().map(|run| self.font(run, scale)).collect();
         // A long paragraph's ranges in the room the last one left (`ranges`),
         // at least a word and its blank every six bytes: grown by doubling
         // afresh, each growth copied them, a fifth of mounting a page of
@@ -370,6 +375,11 @@ impl WordCache {
             let shape = match self.shapes.get(&hash) {
                 Some((font, text, shape)) if *font == id && **text == *word => shape.clone(),
                 _ => {
+                    // Its glyphs' size, which whole advances round at.
+                    #[cfg(target_os = "linux")]
+                    {
+                        fonts.whole_advances.size = runs[run].size.max(1.);
+                    }
                     let shaped = ShapeWord::plain(fonts, word, &self.fonts[id as usize].1, blank);
                     // A word whose glyphs set different line heights is
                     // measured from shaped lines (`Compact::of`).

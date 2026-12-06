@@ -42,6 +42,57 @@ pub fn measure_text(
     text::ShapedText::new(fonts, text, size, width).size()
 }
 
+/// The device scale a window's text is laid out at, shared by its scene's
+/// text services and its renderer: on Linux, glyphs advance in whole device
+/// pixels there, as Chrome's do (`cosmic_text::WholeAdvances`), so text
+/// measures what it draws. 1 until its host sets it (headless scenes stay
+/// there). Nothing elsewhere: text lays out in points, whatever the scale.
+#[doc(hidden)]
+#[derive(Clone)]
+pub struct TextScale(#[cfg(target_os = "linux")] Rc<std::cell::Cell<f32>>);
+impl Default for TextScale {
+    fn default() -> Self {
+        Self(
+            #[cfg(target_os = "linux")]
+            Rc::new(std::cell::Cell::new(1.)),
+        )
+    }
+}
+impl TextScale {
+    /// Lay text out at `scale` from now on; whether it changed (its
+    /// scene's text is then laid out again: `Scene::relayout_text`).
+    pub fn set(&self, scale: f32) -> bool {
+        #[cfg(target_os = "linux")]
+        {
+            let scale = if scale > 0. { scale } else { 1. };
+            self.0.replace(scale) != scale
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = scale;
+            false
+        }
+    }
+    /// The scale (1 off Linux).
+    pub fn get(&self) -> f32 {
+        #[cfg(target_os = "linux")]
+        return self.0.get();
+        #[cfg(not(target_os = "linux"))]
+        1.
+    }
+    /// `fonts`, borrowed to shape at this scale.
+    #[inline]
+    pub fn fonts<'a>(&self, fonts: &'a RefCell<FontSystem>) -> std::cell::RefMut<'a, FontSystem> {
+        #[allow(unused_mut)]
+        let mut fonts = fonts.borrow_mut();
+        #[cfg(target_os = "linux")]
+        {
+            fonts.whole_advances.scale = self.0.get();
+        }
+        fonts
+    }
+}
+
 /// Text shaping and measurement without a GPU: what a renderer installs on
 /// a scene (`GpuRenderer::install_text`), for laying out what is never drawn
 /// (measuring a scene's update, layout and damage work on its own).
@@ -113,12 +164,23 @@ pub fn install_text(
     shared_fonts: &Rc<RefCell<FontSystem>>,
     shared_cache: &Rc<RefCell<prepared::TextCache>>,
 ) {
-    let fonts = shared_fonts.clone();
+    install_text_at(scene, shared_fonts, shared_cache, &TextScale::default());
+}
+/// As `install_text`, its text laid out at `scale` (`TextScale`): its
+/// window's.
+#[doc(hidden)]
+pub fn install_text_at(
+    scene: &mut Scene,
+    shared_fonts: &Rc<RefCell<FontSystem>>,
+    shared_cache: &Rc<RefCell<prepared::TextCache>>,
+    scale: &TextScale,
+) {
+    let (fonts, at) = (shared_fonts.clone(), scale.clone());
     scene.set_text_measurer(move |text: &str, size: f32, max: Option<f32>| {
         let _span = zgx::profile::nested(zgx::profile::Phase::Text);
-        crate::measure_text(&mut fonts.borrow_mut(), text, size, max)
+        crate::measure_text(&mut at.fonts(&fonts), text, size, max)
     });
-    let fonts = shared_fonts.clone();
+    let (fonts, at) = (shared_fonts.clone(), scale.clone());
     scene.set_font_text_shaper(
         move |text: &str,
               size: f32,
@@ -127,7 +189,7 @@ pub fn install_text(
               -> Box<dyn zgx::text_layout::TextLayout> {
             let _span = zgx::profile::nested(zgx::profile::Phase::Text);
             Box::new(crate::text::ShapedText::with_font(
-                &mut fonts.borrow_mut(),
+                &mut at.fonts(&fonts),
                 text,
                 size,
                 width,
@@ -135,71 +197,69 @@ pub fn install_text(
             ))
         },
     );
-    let fonts = shared_fonts.clone();
+    let (fonts, at) = (shared_fonts.clone(), scale.clone());
     scene.set_rich_text_shaper(move |rich, width| {
         let _span = zgx::profile::nested(zgx::profile::Phase::Text);
         Box::new(crate::text::ShapedText::with_runs(
-            &mut fonts.borrow_mut(),
+            &mut at.fonts(&fonts),
             rich,
             width,
         ))
     });
     // Prepared text: shaped once, then measured at any width by line
     // breaking alone; the renderer draws from the same lines.
-    let (fonts, cache) = (shared_fonts.clone(), shared_cache.clone());
+    let (fonts, cache, at) = (shared_fonts.clone(), shared_cache.clone(), scale.clone());
     scene.set_rich_text_measurer(move |rich, width| {
         let _span = zgx::profile::nested(zgx::profile::Phase::Text);
         cache
             .borrow_mut()
-            .measure(&mut fonts.borrow_mut(), rich, width)
+            .measure(&mut at.fonts(&fonts), rich, width)
     });
     // Where a paragraph's ranges lie (its links' words), from those lines.
-    let (fonts, cache) = (shared_fonts.clone(), shared_cache.clone());
+    let (fonts, cache, at) = (shared_fonts.clone(), shared_cache.clone(), scale.clone());
     scene.set_rich_text_selection(move |rich, width, ranges| {
         let _span = zgx::profile::nested(zgx::profile::Phase::Text);
         cache
             .borrow_mut()
-            .selection(&mut fonts.borrow_mut(), rich, width, ranges)
+            .selection(&mut at.fonts(&fonts), rich, width, ranges)
     });
     // Plain text nodes, from the same prepared text.
-    let (fonts, cache) = (shared_fonts.clone(), shared_cache.clone());
+    let (fonts, cache, at) = (shared_fonts.clone(), shared_cache.clone(), scale.clone());
     scene.set_font_text_measurer(move |text, size, width, font| {
         let _span = zgx::profile::nested(zgx::profile::Phase::Text);
         cache
             .borrow_mut()
-            .measure_plain(&mut fonts.borrow_mut(), text, size, font, width)
+            .measure_plain(&mut at.fonts(&fonts), text, size, font, width)
     });
     // Wrapping plain text, with the widths its lines break the same at: a
     // window resized a few points serves them without breaking them again.
-    let (fonts, cache) = (shared_fonts.clone(), shared_cache.clone());
+    let (fonts, cache, at) = (shared_fonts.clone(), shared_cache.clone(), scale.clone());
     scene.set_font_text_reach_measurer(move |text, size, width, font| {
         let _span = zgx::profile::nested(zgx::profile::Phase::Text);
         cache
             .borrow_mut()
-            .measure_plain_reach(&mut fonts.borrow_mut(), text, size, font, width)
+            .measure_plain_reach(&mut at.fonts(&fonts), text, size, font, width)
     });
     // Plain text's min-content size, from the words it was shaped into.
-    let (fonts, cache) = (shared_fonts.clone(), shared_cache.clone());
+    let (fonts, cache, at) = (shared_fonts.clone(), shared_cache.clone(), scale.clone());
     scene.set_font_min_content_measurer(move |text, size, font| {
         let _span = zgx::profile::nested(zgx::profile::Phase::Text);
         cache
             .borrow_mut()
-            .min_content_plain(&mut fonts.borrow_mut(), text, size, font)
+            .min_content_plain(&mut at.fonts(&fonts), text, size, font)
     });
     // Rich text's, likewise.
-    let (fonts, cache) = (shared_fonts.clone(), shared_cache.clone());
+    let (fonts, cache, at) = (shared_fonts.clone(), shared_cache.clone(), scale.clone());
     scene.set_rich_min_content_measurer(move |rich| {
         let _span = zgx::profile::nested(zgx::profile::Phase::Text);
-        cache
-            .borrow_mut()
-            .min_content(&mut fonts.borrow_mut(), rich)
+        cache.borrow_mut().min_content(&mut at.fonts(&fonts), rich)
     });
     // Apps measuring what they have not mounted keep no glyphs for it.
-    let (fonts, cache) = (shared_fonts.clone(), shared_cache.clone());
+    let (fonts, cache, at) = (shared_fonts.clone(), shared_cache.clone(), scale.clone());
     scene.set_detached_rich_text_measurer(move |rich, width| {
         let _span = zgx::profile::nested(zgx::profile::Phase::Text);
         cache
             .borrow_mut()
-            .measure_detached(&mut fonts.borrow_mut(), rich, width)
+            .measure_detached(&mut at.fonts(&fonts), rich, width)
     });
 }

@@ -685,7 +685,13 @@ pub(crate) fn draw_found(
 pub(crate) fn font() -> FontStyle {
     FontStyle {
         family: FontFamily::Monospace,
-        features: FontFeatures::new([(*b"liga", 0), (*b"calt", 0), (*b"clig", 0), (*b"dlig", 0)]),
+        features: FontFeatures::new(
+            [(*b"liga", 0), (*b"calt", 0), (*b"clig", 0), (*b"dlig", 0)]
+                .into_iter()
+                // Its cell is measured from the font's own advances, not
+                // whole device pixels as other text's are on Linux.
+                .chain(cfg!(target_os = "linux").then_some((FontFeatures::EXACT_ADVANCES, 1))),
+        ),
         // What the monospaced font lacks (CJK) from the interface font's
         // fallbacks.
         fallbacks: Arc::from([FontFamily::SansSerif]),

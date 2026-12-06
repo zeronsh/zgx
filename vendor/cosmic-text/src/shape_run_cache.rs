@@ -32,6 +32,10 @@ pub struct ShapeRunKey {
     /// renderer at rest drops its words) held an id the new table could give
     /// other attributes; not compared or hashed.
     pub generation: u64,
+    /// zgx patch (Linux): the whole advances it was shaped for
+    /// (`FontSystem::whole_advances`).
+    #[cfg(target_os = "linux")]
+    pub whole: (u32, u32),
 }
 
 impl ShapeRunKey {
@@ -44,6 +48,8 @@ impl ShapeRunKey {
             attrs_spans: Vec::new(),
             rtl: false,
             generation: cache.generation,
+            #[cfg(target_os = "linux")]
+            whole: (0, 0),
         }
     }
     /// Set the default attributes, and their id with them.
@@ -60,10 +66,24 @@ impl PartialEq for ShapeRunKey {
             && self.default_attrs_id == other.default_attrs_id
             && self.rtl == other.rtl
             && self.attrs_spans == other.attrs_spans
+            && self.same_whole(other)
     }
 }
 
 impl Eq for ShapeRunKey {}
+
+impl ShapeRunKey {
+    #[cfg(target_os = "linux")]
+    #[inline]
+    fn same_whole(&self, other: &Self) -> bool {
+        self.whole == other.whole
+    }
+    #[cfg(not(target_os = "linux"))]
+    #[inline]
+    fn same_whole(&self, _: &Self) -> bool {
+        true
+    }
+}
 
 impl core::hash::Hash for ShapeRunKey {
     fn hash<H: core::hash::Hasher>(&self, state: &mut H) {
@@ -71,6 +91,8 @@ impl core::hash::Hash for ShapeRunKey {
         self.default_attrs_id.hash(state);
         self.attrs_spans.hash(state);
         self.rtl.hash(state);
+        #[cfg(target_os = "linux")]
+        self.whole.hash(state);
     }
 }
 

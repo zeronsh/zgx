@@ -236,6 +236,12 @@ impl FontFeatures {
             .iter()
             .any(|(tag, value)| *tag == Self::HYPHENS && *value != 0)
     }
+    /// zgx's own tag (as `HYPHENS`, never given to a font) that keeps its
+    /// text's advances as shaped where glyphs advance in whole device
+    /// pixels (on Linux, as Chrome's do): a grid's own measure, a
+    /// terminal's cell.
+    #[doc(hidden)]
+    pub const EXACT_ADVANCES: [u8; 4] = *b"_exa";
     /// These features, with words breaking at their hyphenation points or not.
     pub fn with_hyphens(&self, hyphens: bool) -> Self {
         if self.hyphens() == hyphens {

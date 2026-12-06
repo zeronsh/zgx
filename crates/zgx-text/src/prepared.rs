@@ -87,9 +87,44 @@ struct Key {
     /// Plain text keeps a row after a final line break, for an editor's
     /// caret (as `ShapedText::with_font` lays it out); rich text does not.
     caret_row: bool,
+    /// The scale it is laid out at (`Scale`).
+    scale: Scale,
+}
+/// The scale a text is laid out at, in its key: on Linux its glyphs advance
+/// in whole device pixels there (zgx-text's `TextScale`), the font system's
+/// at the time; nothing elsewhere.
+#[cfg(target_os = "linux")]
+pub(super) type Scale = u32;
+#[cfg(not(target_os = "linux"))]
+pub(super) type Scale = ();
+/// A font system's own scale (`Scale`): 1.
+#[cfg(test)]
+#[cfg(target_os = "linux")]
+const ONE: Scale = 1f32.to_bits();
+#[cfg(test)]
+#[cfg(not(target_os = "linux"))]
+const ONE: Scale = ();
+/// `fonts`' scale (`Scale`).
+#[inline]
+pub(super) fn scale_of(fonts: &FontSystem) -> Scale {
+    #[cfg(target_os = "linux")]
+    return fonts.whole_advances.scale.to_bits();
+    #[cfg(not(target_os = "linux"))]
+    let _ = fonts;
+}
+/// `hash` of a key at `scale`.
+#[inline]
+fn scaled(hash: u64, scale: Scale) -> u64 {
+    #[cfg(target_os = "linux")]
+    return hash ^ u64::from(scale).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    #[cfg(not(target_os = "linux"))]
+    {
+        let () = scale;
+        hash
+    }
 }
 impl Key {
-    fn of(rich: &RichText, caret_row: bool) -> Self {
+    fn of(rich: &RichText, caret_row: bool, scale: Scale) -> Self {
         let mut spans: smallvec::SmallVec<[Span; 1]> = smallvec::SmallVec::new();
         for run in rich.runs() {
             let across = run.across_padding();
@@ -110,6 +145,7 @@ impl Key {
             text: rich.text_arc(),
             spans,
             caret_row,
+            scale,
         }
     }
     /// Whether this is `older` grown at its end, its text known to start
@@ -121,6 +157,7 @@ impl Key {
             return false;
         };
         self.caret_row == older.caret_row
+            && self.scale == older.scale
             && self.text.len() > older.text.len()
             && self.spans.len() >= older.spans.len()
             && self.spans[..before.len()] == *before
@@ -140,7 +177,7 @@ impl Key {
         for (range, font, size, padding) in &self.spans {
             Self::hash_span(&mut hasher, range, font, *size, *padding);
         }
-        hasher.finish()
+        scaled(hasher.finish(), self.scale)
     }
     /// `Key::of(rich, caret_row).hash()`, its text's bytes' hash given
     /// (`TextHash`, rustc-hash's: a stream's, read on from its last state),
@@ -148,7 +185,7 @@ impl Key {
     /// merged into spans as `of` merges them, each hashed as it ends.
     #[cold]
     #[inline(never)]
-    fn rich_hash_with(text_hash: u64, rich: &RichText, caret_row: bool) -> u64 {
+    fn rich_hash_with(text_hash: u64, rich: &RichText, caret_row: bool, scale: Scale) -> u64 {
         let mut hasher = TextHash::hasher_after(text_hash);
         caret_row.hash(&mut hasher);
         // A span as `Span` is, its font borrowed from the run.
@@ -177,7 +214,7 @@ impl Key {
         if let Some((range, font, size, padding)) = span {
             Self::hash_span(&mut hasher, &range, font, size, padding);
         }
-        hasher.finish()
+        scaled(hasher.finish(), scale)
     }
     /// `hash`, for a debug build's check of a hash worked out another way:
     /// its bytes not counted as read (`HASHED_BYTES`, a test's).
@@ -205,34 +242,50 @@ impl Key {
     }
     /// Plain text's key: one run over all of it, as `Key::of` makes for
     /// that text as rich text.
-    fn plain(text: &Arc<str>, font_size: f32, font: &FontStyle, caret_row: bool) -> Self {
+    fn plain(
+        text: &Arc<str>,
+        font_size: f32,
+        font: &FontStyle,
+        caret_row: bool,
+        scale: Scale,
+    ) -> Self {
         Self {
             text: text.clone(),
             spans: smallvec::smallvec![(0..text.len(), font.clone(), font_size, (0., 0.))],
             caret_row,
+            scale,
         }
     }
     /// `hash` of plain text's key (`plain`, with its caret row), without
     /// building it.
-    fn plain_hash(text: &str, font_size: f32, font: &FontStyle) -> u64 {
+    fn plain_hash(text: &str, font_size: f32, font: &FontStyle, scale: Scale) -> u64 {
         let mut hasher = FxHasher::default();
         text.hash(&mut hasher);
         true.hash(&mut hasher);
         Self::hash_span(&mut hasher, &(0..text.len()), font, font_size, (0., 0.));
-        hasher.finish()
+        scaled(hasher.finish(), scale)
     }
     /// `plain_hash`, from `text`'s bytes' hash (`TextHash`; as `Key::rich_hash_with`).
     #[cold]
     #[inline(never)]
-    fn plain_hash_from(text_hash: u64, text: &str, font_size: f32, font: &FontStyle) -> u64 {
+    fn plain_hash_from(
+        text_hash: u64,
+        text: &str,
+        font_size: f32,
+        font: &FontStyle,
+        scale: Scale,
+    ) -> u64 {
         let mut hasher = TextHash::hasher_after(text_hash);
         true.hash(&mut hasher);
         Self::hash_span(&mut hasher, &(0..text.len()), font, font_size, (0., 0.));
-        hasher.finish()
+        scaled(hasher.finish(), scale)
     }
     /// Whether this is plain text's key (`plain_hash`).
-    fn is_plain(&self, text: &str, font_size: f32, font: &FontStyle) -> bool {
-        self.caret_row && *self.text == *text && self.plain_at(text.len(), font_size, font)
+    fn is_plain(&self, text: &str, font_size: f32, font: &FontStyle, scale: Scale) -> bool {
+        self.caret_row
+            && self.scale == scale
+            && *self.text == *text
+            && self.plain_at(text.len(), font_size, font)
     }
     /// Whether this is a plain key for a text `len` bytes long at this size
     /// and font, whatever its text.
@@ -1012,6 +1065,11 @@ impl Entry {
             return;
         }
         let lines = self.lines.as_mut().expect("shaped lines");
+        // Lines shaped again (evicted) round at its size (`WholeAdvances`).
+        #[cfg(target_os = "linux")]
+        {
+            fonts.whole_advances.size = self.metrics.font_size;
+        }
         for line in lines.iter_mut() {
             line.reset_layout();
             line.layout(
@@ -1373,7 +1431,7 @@ impl TextCache {
         rich: &RichText,
         width: Option<f32>,
     ) -> (f32, f32) {
-        let key = Key::of(rich, false);
+        let key = Key::of(rich, false, scale_of(fonts));
         let options = rich.options();
         let mut hasher = FxHasher::default();
         key.hash().hash(&mut hasher);
@@ -1650,9 +1708,10 @@ impl TextCache {
         if text.len() >= STREAMED {
             return self.plain_stream_entry(fonts, text, font_size, font, need);
         }
-        let hash = Key::plain_hash(text, font_size, font);
+        let scale = scale_of(fonts);
+        let hash = Key::plain_hash(text, font_size, font, scale);
         if let Some(entry) = self.entries.get_mut(&hash)
-            && entry.key.is_plain(text, font_size, font)
+            && entry.key.is_plain(text, font_size, font, scale)
             && (entry.shaped() || (need != Need::Layout && entry.compact.is_some()))
         {
             self.clock += 1;
@@ -1680,12 +1739,13 @@ impl TextCache {
     ) -> u64 {
         // A stream's state, or a later one: hashed on from where its last
         // one's bytes left off (no stream: never longer than `usize::MAX`).
+        let scale = scale_of(fonts);
         let hash = match text.len() >= self.stream.len {
-            true => self.plain_stream_hash(text, font_size, font),
-            false => Key::plain_hash(text, font_size, font),
+            true => self.plain_stream_hash(text, font_size, font, scale),
+            false => Key::plain_hash(text, font_size, font, scale),
         };
         if let Some(entry) = self.entries.get_mut(&hash)
-            && entry.key.is_plain(text, font_size, font)
+            && entry.key.is_plain(text, font_size, font, scale)
             && (entry.shaped() || (need != Need::Layout && entry.compact.is_some()))
         {
             self.clock += 1;
@@ -1753,16 +1813,22 @@ impl TextCache {
     /// (`stream_text_hash`).
     #[cold]
     #[inline(never)]
-    fn plain_stream_hash(&mut self, text: &str, font_size: f32, font: &FontStyle) -> u64 {
+    fn plain_stream_hash(
+        &mut self,
+        text: &str,
+        font_size: f32,
+        font: &FontStyle,
+        scale: Scale,
+    ) -> u64 {
         match self.stream_text_hash(text) {
             Some((text_hash, moved)) => {
-                let hash = Key::plain_hash_from(text_hash, text, font_size, font);
+                let hash = Key::plain_hash_from(text_hash, text, font_size, font, scale);
                 if moved {
                     self.stream.from = hash;
                 }
                 hash
             }
-            None => Key::plain_hash(text, font_size, font),
+            None => Key::plain_hash(text, font_size, font, scale),
         }
     }
     /// The hash of `rich`'s key (`Key::of`) where its text is at least as
@@ -1771,9 +1837,9 @@ impl TextCache {
     /// without building the key; none otherwise, the caller hashing its key.
     #[cold]
     #[inline(never)]
-    fn rich_stream_hash(&mut self, rich: &RichText, caret_row: bool) -> Option<u64> {
+    fn rich_stream_hash(&mut self, rich: &RichText, caret_row: bool, scale: Scale) -> Option<u64> {
         let (text_hash, moved) = self.stream_text_hash(rich.text())?;
-        let hash = Key::rich_hash_with(text_hash, rich, caret_row);
+        let hash = Key::rich_hash_with(text_hash, rich, caret_row, scale);
         if moved {
             self.stream.from = hash;
         }
@@ -1944,7 +2010,7 @@ impl TextCache {
         // hashed on from its last (plain text asks in `plain_entry`).
         let hashed = match source {
             Source::Rich(rich) if rich.text().len() >= self.stream.len => {
-                self.rich_stream_hash(rich, caret_row)
+                self.rich_stream_hash(rich, caret_row, scale_of(fonts))
             }
             _ => None,
         };
@@ -1967,12 +2033,12 @@ impl TextCache {
     ) -> u64 {
         self.clock += 1;
         let key = match source {
-            Source::Rich(rich) => Key::of(rich, caret_row),
+            Source::Rich(rich) => Key::of(rich, caret_row, scale_of(fonts)),
             Source::Plain {
                 text,
                 font_size,
                 font,
-            } => Key::plain(text, font_size, font, caret_row),
+            } => Key::plain(text, font_size, font, caret_row, scale_of(fonts)),
         };
         let hash = hashed.unwrap_or_else(|| key.hash());
         debug_assert_eq!(hash, key.hash_unread());
@@ -2049,6 +2115,10 @@ impl TextCache {
             // Shaping is all measuring needs: no line breaking by cosmic-text
             // unless the text does not qualify for arithmetic.
             let mut lines = lines;
+            #[cfg(target_os = "linux")]
+            {
+                fonts.whole_advances.size = metrics.font_size;
+            }
             for line in &mut lines {
                 line.shape(fonts, TAB_WIDTH);
             }
@@ -2885,7 +2955,7 @@ mod tests {
             let mut bucket = vec![0u32; buckets];
             let mut tags = [0u32; 128];
             for i in 0..keys {
-                let hash = Key::plain_hash(&text(i), 14., &font);
+                let hash = Key::plain_hash(&text(i), 14., &font, ONE);
                 bucket[hash as usize & (buckets - 1)] += 1;
                 tags[(hash >> 57) as usize] += 1;
             }
@@ -2912,11 +2982,11 @@ mod tests {
             let hash = cache.plain_entry(&mut fonts, text, size, &font, Need::Measure);
             assert_eq!(
                 hash,
-                Key::plain_hash(text, size, &font),
+                Key::plain_hash(text, size, &font, ONE),
                 "{:?} at {size}",
                 &text[..20]
             );
-            assert!(cache.entries[&hash].key.is_plain(text, size, &font));
+            assert!(cache.entries[&hash].key.is_plain(text, size, &font, ONE));
         };
         let kept: Arc<str> = format!("Row of the list 000: {filler}").into();
         for size in [14., 14., 16., 14., 16., 16.] {
@@ -3003,7 +3073,7 @@ mod tests {
                     "chunk {chunk}: {hashed} bytes hashed for {appended} appended"
                 );
             }
-            let whole = Key::plain_hash(&shown, 14., &font);
+            let whole = Key::plain_hash(&shown, 14., &font, ONE);
             assert!(hashes.iter().all(|hash| *hash == whole), "chunk {chunk}");
             assert_eq!(*cache.entries[&whole].key.text, *shown, "chunk {chunk}");
         }
@@ -3011,7 +3081,7 @@ mod tests {
         // paragraph): hashed whole, not on from the stream's.
         let other: Arc<str> = format!("A{text}").into();
         let hash = cache.plain_entry(&mut fonts, &other, 14., &font, Need::Measure);
-        assert_eq!(hash, Key::plain_hash(&other, 14., &font));
+        assert_eq!(hash, Key::plain_hash(&other, 14., &font, ONE));
         assert_eq!(*cache.entries[&hash].key.text, *other);
         // A few such texts in a row: the stream is let go, and its next
         // states hashed whole until it is found to grow again; then read on
@@ -3027,7 +3097,11 @@ mod tests {
             read();
             let hash = cache.plain_entry(&mut fonts, &shown, 14., &font, Need::Measure);
             let hashed = read();
-            assert_eq!(hash, Key::plain_hash(&shown, 14., &font), "again {chunk}");
+            assert_eq!(
+                hash,
+                Key::plain_hash(&shown, 14., &font, ONE),
+                "again {chunk}"
+            );
             if chunk >= 2 {
                 assert!(hashed <= 31 + 32, "again {chunk}: {hashed} bytes hashed");
             }
@@ -3089,7 +3163,7 @@ mod tests {
                     "chunk {chunk}: {hashed} bytes hashed for {appended} appended"
                 );
             }
-            let key = Key::of(&paragraph, false);
+            let key = Key::of(&paragraph, false, ONE);
             let hash = key.hash();
             assert!(cache.entries[&hash].key == key, "chunk {chunk}");
             assert!(
@@ -3115,7 +3189,12 @@ mod tests {
         let mut seen = std::collections::HashSet::new();
         let look_up = |cache: &mut TextCache, fonts: &mut FontSystem, text: &Arc<str>| {
             let hash = cache.plain_entry(fonts, text, 14., &font, Need::Measure);
-            assert_eq!(hash, Key::plain_hash(text, 14., &font), "{:?}", &text[..20]);
+            assert_eq!(
+                hash,
+                Key::plain_hash(text, 14., &font, ONE),
+                "{:?}",
+                &text[..20]
+            );
             assert_eq!(*cache.entries[&hash].key.text, **text, "{:?}", &text[..20]);
             hash
         };
@@ -3148,13 +3227,19 @@ mod tests {
         };
         for text in ["hello", "two words", "a\nb", "héllo wörld"] {
             let text: Arc<str> = text.into();
-            let key = Key::of(&plain(&text, 13., &font), true);
-            assert!(Key::plain(&text, 13., &font, true) == key, "{text:?}");
-            assert_eq!(Key::plain_hash(&text, 13., &font), key.hash(), "{text:?}");
-            assert!(key.is_plain(&text, 13., &font));
-            assert!(!key.is_plain(&text, 14., &font));
-            assert!(!key.is_plain(&text, 13., &FontStyle::default()));
-            assert!(!Key::of(&plain(&text, 13., &font), false).is_plain(&text, 13., &font));
+            let key = Key::of(&plain(&text, 13., &font), true, ONE);
+            assert!(Key::plain(&text, 13., &font, true, ONE) == key, "{text:?}");
+            assert_eq!(
+                Key::plain_hash(&text, 13., &font, ONE),
+                key.hash(),
+                "{text:?}"
+            );
+            assert!(key.is_plain(&text, 13., &font, ONE));
+            assert!(!key.is_plain(&text, 14., &font, ONE));
+            assert!(!key.is_plain(&text, 13., &FontStyle::default(), ONE));
+            assert!(
+                !Key::of(&plain(&text, 13., &font), false, ONE).is_plain(&text, 13., &font, ONE)
+            );
         }
     }
     /// Plain text prepared from its text (`Source::Plain`) lays out as the
@@ -3839,7 +3924,10 @@ mod tests {
         let mut fonts = FontSystem::new();
         let mut cache = TextCache::default();
         let first_line = |cache: &TextCache, rich: &RichText| {
-            let entry = cache.entries.get(&Key::of(rich, false).hash()).unwrap();
+            let entry = cache
+                .entries
+                .get(&Key::of(rich, false, ONE).hash())
+                .unwrap();
             let line = &entry.lines.as_ref().unwrap()[0];
             line.shape_opt().unwrap().spans[0].words.as_ptr() as usize
         };
@@ -3887,7 +3975,7 @@ mod tests {
         let empty: Arc<str> = "\n".into();
         cache.measure_plain(&mut fonts, &before, 14., &font, None);
         let size = cache.measure_plain(&mut fonts, &empty, 14., &font, None);
-        let entry = cache.remove(Key::plain_hash(&before, 14., &font));
+        let entry = cache.remove(Key::plain_hash(&before, 14., &font, ONE));
         cache.retire(entry);
         // At another width: measured from its compact, not a size kept.
         let wrapped = cache.measure_plain(&mut fonts, &empty, 14., &font, Some(200.));
