@@ -129,6 +129,11 @@ impl TextServices {
     pub fn install(&self, scene: &mut Scene) {
         install_text(scene, &self.fonts, &self.cache);
     }
+    /// As `install`, its text laid out at `scale` (a window's).
+    #[doc(hidden)]
+    pub fn install_at(&self, scene: &mut Scene, scale: &TextScale) {
+        install_text_at(scene, &self.fonts, &self.cache, scale);
+    }
     /// Let go of all the text it holds prepared and every word it shaped:
     /// a headless host returns to its baseline at once (after a batch).
     /// Text still shown is shaped again when it is next laid out.
