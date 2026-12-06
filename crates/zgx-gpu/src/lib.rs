@@ -10289,13 +10289,14 @@ impl GpuRenderer {
                 .map(|job| (job.node, job.purpose))
                 .collect(),
         };
-        // A scene with continuous corners draws with the copy that asks each
-        // box for its curve; any other with the one that has no such code.
+        // A scene with continuous corners, or with radii of a box's own per
+        // corner, draws with the copy that asks each box for its corners;
+        // any other with the one that has no such code.
         let curves = scene.has_corner_curves();
         if self.drew_curves != curves {
             self.curves_changed(curves);
         }
-        let result = match curves {
+        let result = match curves || scene.has_corner_radii() {
             false => self.render_flat_taking::<MODE, false>(scene, items, damage, merged, record),
             true => self.render_flat_taking::<MODE, true>(scene, items, damage, merged, record),
         };
@@ -10313,6 +10314,12 @@ impl GpuRenderer {
         record: bool,
     ) -> Result<GpuStats, GpuError> {
         let mut stats = GpuStats::default();
+        // The copy for scenes whose boxes may want the corners module asks
+        // each box whether it does: continuous corners, or radii of its own
+        // per corner reaching past its middle (`corners_reach`). The other
+        // copy asks nothing.
+        let continuous = CURVES && scene.has_corner_curves();
+        let reach = CURVES && scene.has_corner_radii();
         // Made already (a kept frame, patched, or one made to keep): drawn
         // as it is (it holds its background).
         let made = MODE != PATCH && std::mem::take(&mut self.draw_made);
@@ -10950,10 +10957,11 @@ impl GpuRenderer {
                                     }
                                 }
                             }
-                            if CURVES && scene.corner_curve(item.id) == CornerCurve::Continuous {
+                            if continuous && scene.corner_curve(item.id) == CornerCurve::Continuous
+                            {
                                 fill_shading =
                                     self.continuous_box(&mut quads, start, fill_shading, true);
-                            } else if corners_reach(style, bounds) {
+                            } else if reach && corners_reach(style, bounds) {
                                 fill_shading =
                                     self.continuous_box(&mut quads, start, fill_shading, false);
                             }
@@ -11110,11 +11118,12 @@ impl GpuRenderer {
                                 if ring && !later {
                                     quads.push(ring_quad(style, bounds, opacity, edge_fade));
                                 }
-                                if CURVES && scene.corner_curve(item.id) == CornerCurve::Continuous
+                                if continuous
+                                    && scene.corner_curve(item.id) == CornerCurve::Continuous
                                 {
                                     fill_shading =
                                         self.continuous_box(&mut quads, start, fill_shading, true);
-                                } else if corners_reach(style, bounds) {
+                                } else if reach && corners_reach(style, bounds) {
                                     fill_shading =
                                         self.continuous_box(&mut quads, start, fill_shading, false);
                                 }
@@ -11168,11 +11177,12 @@ impl GpuRenderer {
                                 if ring && !later {
                                     quads.push(ring_quad(style, bounds, opacity, edge_fade));
                                 }
-                                if CURVES && scene.corner_curve(item.id) == CornerCurve::Continuous
+                                if continuous
+                                    && scene.corner_curve(item.id) == CornerCurve::Continuous
                                 {
                                     fill_shading =
                                         self.continuous_box(&mut quads, start, fill_shading, true);
-                                } else if corners_reach(style, bounds) {
+                                } else if reach && corners_reach(style, bounds) {
                                     fill_shading =
                                         self.continuous_box(&mut quads, start, fill_shading, false);
                                 }
@@ -11181,11 +11191,12 @@ impl GpuRenderer {
                                 && bounds.height > 0.
                             {
                                 // (Its shadows; the raster cuts its own corners.)
-                                if CURVES && scene.corner_curve(item.id) == CornerCurve::Continuous
+                                if continuous
+                                    && scene.corner_curve(item.id) == CornerCurve::Continuous
                                 {
                                     fill_shading =
                                         self.continuous_box(&mut quads, start, fill_shading, true);
-                                } else if corners_reach(style, bounds) {
+                                } else if reach && corners_reach(style, bounds) {
                                     fill_shading =
                                         self.continuous_box(&mut quads, start, fill_shading, false);
                                 }
@@ -11206,7 +11217,7 @@ impl GpuRenderer {
                                 let before = self.canvases.rasterizations();
                                 let (width, height, scale) =
                                     (bounds.width, bounds.height, self.scale);
-                                let id = match CURVES {
+                                let id = match continuous {
                                     false => self.canvas_texture(item.id, &mut stats, |cache| {
                                         cache.get_decoration(item.id, &drawn, width, height, scale)
                                     })?,
@@ -11239,7 +11250,8 @@ impl GpuRenderer {
                                     self.scale,
                                     self.split_shading,
                                 );
-                                if CURVES && scene.corner_curve(item.id) == CornerCurve::Continuous
+                                if continuous
+                                    && scene.corner_curve(item.id) == CornerCurve::Continuous
                                 {
                                     fill_shading =
                                         self.continuous_box(&mut quads, start, fill_shading, true);
