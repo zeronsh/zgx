@@ -5,6 +5,7 @@
 //	  -collection:native=bindings/odin/native
 package zgx_test
 
+import "core:fmt"
 import "core:testing"
 import ui "lib:zgx"
 
@@ -152,4 +153,83 @@ a_state_picks_an_option_and_the_element_follows :: proc(t: ^testing.T) {
 	ui.set(size, int(Size.Large))
 	after, _ := ui.bounds(h, "sized", 1)
 	testing.expect_value(t, after[3], 40)
+}
+
+numbered :: proc(r: ui.Row) -> ui.Node {return ui.text({fmt.tprintf("row %d", r.index)})}
+
+@(test)
+a_list_makes_the_rows_in_view_as_it_scrolls :: proc(t: ^testing.T) {
+	h := ui.headless(400, 300)
+	defer ui.destroy(h)
+	offset := ui.scroll()
+	ui.mount(h, ui.column({
+		ui.w_full(), ui.h_full(),
+		ui.list({count = 10_000, height = 20, offset = offset, row = numbered}, {ui.w_full(), ui.h_full()}),
+	}))
+	testing.expect(t, ui.has_text(h, "row 0"))
+	testing.expect(t, !ui.has_text(h, "row 500"))
+	ui.set(offset, 500 * 20)
+	testing.expect(t, ui.has_text(h, "row 500"))
+	testing.expect(t, !ui.has_text(h, "row 0"))
+}
+
+tall :: proc(r: ui.Row) -> ui.Node {
+	return ui.row({ui.h(f32(20 + 20 * (r.index % 2))), fmt.tprintf("tall %d", r.index)})
+}
+
+@(test)
+measured_rows_take_their_own_heights :: proc(t: ^testing.T) {
+	h := ui.headless(400, 300)
+	defer ui.destroy(h)
+	ui.mount(h, ui.column({
+		ui.w_full(), ui.h_full(),
+		ui.list({count = 1000, height = 30, measured = true, row = tall}, {ui.w_full(), ui.h_full()}),
+	}))
+	first, _ := ui.bounds(h, "tall 0", 1)
+	second, _ := ui.bounds(h, "tall 1", 1)
+	third, _ := ui.bounds(h, "tall 2", 1)
+	testing.expect_value(t, second[3], 40)
+	testing.expect_value(t, second[1] - first[1], 20)
+	testing.expect_value(t, third[1] - second[1], 40)
+}
+
+items := [4]u64{70, 80, 90, 100}
+version: ui.Int
+rows_made: int
+
+item_key :: proc(index: int) -> u64 {
+	ui.get(version) // read: the keys follow it
+	return items[index]
+}
+item_row :: proc(r: ui.Row) -> ui.Node {
+	rows_made += 1
+	return ui.text({fmt.tprintf("item %d at ", r.key), r.at})
+}
+
+@(test)
+a_keyed_row_follows_its_item :: proc(t: ^testing.T) {
+	for measured in ([]bool{false, true}) {
+		h := ui.headless(400, 300)
+		items = {70, 80, 90, 100}
+		version = ui.state(0)
+		count := ui.state(3)
+		rows_made = 0
+		ui.mount(h, ui.column({
+			ui.w_full(), ui.h_full(),
+			ui.list(
+				{count = count, height = 20, measured = measured, key = item_key, row = item_row},
+				{ui.w_full(), ui.h_full()},
+			),
+		}))
+		testing.expect(t, ui.has_text(h, "item 70 at 0") && ui.has_text(h, "item 90 at 2"))
+		made := rows_made
+		items = {90, 70, 80, 100}
+		ui.set(version, 1)
+		testing.expect(t, ui.has_text(h, "item 90 at 0") && ui.has_text(h, "item 70 at 1"))
+		testing.expect_value(t, rows_made, made)
+		ui.set(count, 4)
+		testing.expect(t, ui.has_text(h, "item 100 at 3"))
+		testing.expect_value(t, rows_made, made + 1)
+		ui.destroy(h)
+	}
 }

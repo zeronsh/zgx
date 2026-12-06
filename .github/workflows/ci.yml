@@ -326,6 +326,7 @@ jobs:
           "$dir/odin" test bindings/odin/tests $collections
           "$dir/odin" build bindings/odin/examples/counter $collections -out:target/counter
           "$dir/odin" build bindings/odin/examples/counter $collections -define:ZGX_SHARED=true -out:target/counter-shared
+          "$dir/odin" build bindings/odin/examples/messages $collections -out:target/messages
       # Real programs on a real pty, driven by the keys the view sends
       # (zgx-terminal's ignored `real_programs` tests): vim, less and git
       # from the image, htop, tmux and fzf from linux-packages.txt, nvim and

@@ -161,6 +161,10 @@ SCENES = [
     ('micro-state-c', 'zgx-c', 'micro_c_bench', {'SCENE': 'state', 'OPS': '300', 'WARMUP': '50', 'RENDER': '0'}),
     ('micro-vscroll-fixed-c', 'zgx-c', 'micro_c_bench', {'SCENE': 'vscroll-fixed', 'OPS': '300', 'WARMUP': '50',
                                                          'RENDER': '0'}),
+    # (`READS`: a base whose bench lacks the scene counts no row of it.)
+    ('micro-vscroll-variable-c', 'zgx-c', 'micro_c_bench', {'SCENE': 'vscroll-variable', 'OPS': '300',
+                                                            'WARMUP': '50', 'RENDER': '0',
+                                                            'READS': 'vscroll-variable'}),
     ('mount', 'zgx-script', 'mount_bench', {}),
     # The rows it publishes, made beforehand for every update, are the
     # bench's own and uncounted (`gate_marks`: cachegrind's client requests),

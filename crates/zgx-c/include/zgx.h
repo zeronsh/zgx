@@ -13,7 +13,7 @@
 extern "C" {
 #endif
 
-#define ZGX_ABI 2
+#define ZGX_ABI 3
 #define ZGX_NODE_STYLED 1
 
 /* A tree: nodes after their children, the last the root. */
@@ -69,6 +69,11 @@ typedef struct zgx_headless zgx_headless;
 
 typedef void (*zgx_callback)(void *data, void *user);
 typedef void (*zgx_row)(void *data, uint64_t index, zgx_tree *out);
+/* A keyed list's keys, one a row: count written at out. */
+typedef void (*zgx_keys)(void *data, uint64_t count, uint64_t *out);
+/* A keyed list's row: its item's key and place, and its place as an int
+ * state, set as the item moves and live as long as the row. */
+typedef void (*zgx_keyed_row)(void *data, uint64_t key, uint64_t index, const void *at, zgx_tree *out);
 typedef void (*zgx_setup)(void *data, zgx_app *app);
 
 typedef struct {

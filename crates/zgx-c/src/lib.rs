@@ -21,12 +21,12 @@ use zgx::{
     theme::{Themes, TokenId, TokenInput},
 };
 pub use zgx_script::native::{
-    BASE, COMPOUND, Callback, RawLayer, RawNode, RawProp, RawRecipe, RawTree, RowFn, WORDS, extra,
-    flag, kind, lent, prop_names, slot, tag,
+    BASE, COMPOUND, Callback, KeyedRowFn, KeysFn, RawLayer, RawNode, RawProp, RawRecipe, RawTree,
+    RowFn, WORDS, extra, flag, kind, lent, prop_names, slot, tag,
 };
 
 /// The interface's number: the Odin bindings check it as they start.
-pub const ABI: u32 = 2;
+pub const ABI: u32 = 3;
 
 /// The interface's number (`ABI`).
 #[unsafe(no_mangle)]

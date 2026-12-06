@@ -436,5 +436,7 @@ italic :: #force_inline proc(on := true) -> Prop {return flag(.Italic, on)}
 
 truncate :: #force_inline proc(on := true) -> Prop {return flag(.Truncate, on)}
 
+wrap :: #force_inline proc(on := true) -> Prop {return flag(.Wrap, on)}
+
 grid :: #force_inline proc(on := true) -> Prop {return flag(.Grid, on)}
 

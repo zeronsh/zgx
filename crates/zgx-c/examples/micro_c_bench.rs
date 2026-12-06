@@ -4,7 +4,7 @@
 //! whole tree read in one call; the counter a whole-number state set by its
 //! handle; a list's rows written by a C function as they come into view.
 //!
-//!   SCENE=state|vscroll-fixed OPS=2000 cargo run --release -p zgx-c --example micro_c_bench
+//!   SCENE=state|vscroll-fixed|vscroll-variable OPS=2000 cargo run --release -p zgx-c --example micro_c_bench
 //!
 //! Prints `micro_bench`'s figures, as `"framework":"zgx-c"`.
 #[path = "../../zgx-desktop/examples/support/micro_harness.rs"]
@@ -260,13 +260,121 @@ fn fixed_list(ui: &mut zgx::widgets::Ui) -> Scene {
     (rows, step)
 }
 
+/// What the measured list's rows read: their scratch tree and style
+/// indices.
+struct Chat {
+    tree: Tree,
+    s: [u16; 8],
+}
+/// Row `index` of the measured list (`vlist_view::chat_row`), as an Odin
+/// row proc writes it.
+unsafe extern "C" fn chat_row(data: *mut c_void, index: u64, out: *mut RawTree) {
+    // SAFETY: the bench's `Chat`, alive while the list is.
+    let chat = unsafe { &mut *data.cast::<Chat>() };
+    let index = index as usize;
+    let [w_full, px, py, gap, bg, h, color_, w] = chat.s;
+    let t = &mut chat.tree;
+    t.clear();
+    t.str(extra::TEXT, vlist::author(index));
+    let author = t.element(kind::TEXT, &[color(color_, vlist::AUTHOR)], &[]);
+    t.str(extra::TEXT, vlist::time(index));
+    let time = t.element(kind::TEXT, &[color(color_, vlist::MUTED)], &[]);
+    let head = t.element(
+        kind::ROW,
+        &[num(gap, 8.), num(h, vlist::LINE_HEIGHT)],
+        &[author, time],
+    );
+    t.str(extra::TEXT, vlist::text(index));
+    let body = t.element(kind::TEXT, &[num(w, vlist::TEXT_WIDTH)], &[]);
+    let image = vlist::has_image(index).then(|| {
+        t.element(
+            kind::DIV,
+            &[
+                num(w, vlist::IMAGE.0),
+                num(h, vlist::IMAGE.1),
+                color(bg, vlist::IMAGE_COLOR),
+            ],
+            &[],
+        )
+    });
+    let kids = [head, body, image.unwrap_or(0)];
+    t.element(
+        kind::COLUMN,
+        &[
+            yes(w_full),
+            num(px, vlist::PAD.0),
+            num(py, vlist::PAD.1),
+            num(gap, vlist::GAP),
+            color(bg, vlist::ROW_COLORS[index % 2]),
+        ],
+        &kids[..if image.is_some() { 3 } else { 2 }],
+    );
+    // SAFETY: zgx's to write.
+    unsafe { *out = t.raw() };
+}
+
+fn measured_list(ui: &mut zgx::widgets::Ui) -> Scene {
+    // SAFETY: the window's runtime, live while it runs.
+    let offset = unsafe { zgx_c::zgx_state_f32_new(&ui.runtime, 0.) };
+    let mut chat = Box::new(Chat {
+        tree: Tree::default(),
+        s: ["w_full", "px", "py", "gap", "bg", "h", "color", "w"].map(style),
+    });
+    let data: *mut Chat = &mut *chat;
+    let mut t = Tree::default();
+    let list = t.element(
+        kind::LIST,
+        &[
+            num(extra::LIST_COUNT, ROWS as f32),
+            num(extra::LIST_ROW_HEIGHT, micro_harness::vlist_view::ESTIMATE),
+            yes(extra::LIST_MEASURED),
+            num(extra::LIST_OVERSCAN, 2.),
+            prop(extra::LIST_OFFSET, tag::STATE_F32, 0, offset as u64),
+            RawProp {
+                b: data as u64,
+                ..prop(extra::LIST_ROW, tag::FN, 0, chat_row as *const () as u64)
+            },
+            yes(style("w_full")),
+            yes(style("h_full")),
+        ],
+        &[],
+    );
+    t.element(
+        kind::COLUMN,
+        &[
+            yes(style("w_full")),
+            yes(style("h_full")),
+            color(style("bg"), vlist::BACKGROUND),
+            num(style("text_size"), vlist::FONT_SIZE),
+            num(style("line_height"), vlist::LINE_HEIGHT),
+            yes(style("wrap")),
+            color(style("color"), vlist::TEXT),
+        ],
+        &[list],
+    );
+    let view = t.build();
+    ui.mount(zgx::style::Styled::font_family(view, vlist::FONT));
+    // As the Luau scene's: the rows' estimated end (the runs stop short of
+    // it).
+    let end = ROWS as f32 * micro_harness::vlist_view::ESTIMATE - VIEWPORT;
+    let step: Box<dyn FnMut(usize)> = Box::new(move |_| {
+        // SAFETY: held for the bench's life.
+        unsafe {
+            let next = zgx_c::zgx_state_f32_get(offset) + STEP;
+            zgx_c::zgx_state_f32_set(offset, if next > end { 0. } else { next });
+        }
+    });
+    (chat, step)
+}
+
 fn main() {
     micro_harness::main(
         "zgx-c",
         Some(&|ui, scene| match scene {
             "state" => state(ui),
             "vscroll-fixed" => fixed_list(ui),
-            other => panic!("SCENE {other}: state or vscroll-fixed (zgx-c)"),
+            "vscroll-variable" => measured_list(ui),
+            other => panic!("SCENE {other}: state, vscroll-fixed or vscroll-variable (zgx-c)"),
         }),
     );
 }
