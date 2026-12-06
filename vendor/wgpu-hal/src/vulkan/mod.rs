@@ -1298,7 +1298,7 @@ impl crate::Queue for Queue {
         let locked_swapchain_semaphores = surface_textures
             .iter()
             .map(|st| st.metadata.get_semaphore_guard())
-            .collect::<Vec<_>>();
+            .collect::<smallvec::SmallVec<[_; 2]>>();
 
         for mut semaphores in locked_swapchain_semaphores {
             semaphores.set_used_fence_value(signal_value);
@@ -1361,7 +1361,7 @@ impl crate::Queue for Queue {
         let vk_cmd_buffers = command_buffers
             .iter()
             .map(|cmd| cmd.raw)
-            .collect::<Vec<_>>();
+            .collect::<smallvec::SmallVec<[vk::CommandBuffer; 8]>>();
 
         let mut vk_info = vk::SubmitInfo::default().command_buffers(&vk_cmd_buffers);
         let mut vk_timeline_info = mem::MaybeUninit::uninit();

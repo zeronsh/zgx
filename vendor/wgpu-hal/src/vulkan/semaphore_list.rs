@@ -1,8 +1,8 @@
 //! Definition of the [`SemaphoreList`] type.
 
-use alloc::vec::Vec;
 use ash::vk;
 use core::mem::MaybeUninit;
+use smallvec::SmallVec;
 
 #[derive(Debug, PartialEq)]
 pub enum SemaphoreListMode {
@@ -31,7 +31,7 @@ pub struct SemaphoreList {
     /// Semaphores to use.
     ///
     /// This can be a mix of binary and timeline semaphores.
-    semaphores: Vec<vk::Semaphore>,
+    semaphores: SmallVec<[vk::Semaphore; 4]>,
 
     /// Values for the timeline semaphores.
     ///
@@ -42,21 +42,21 @@ pub struct SemaphoreList {
     /// Vulkan ignores these.
     ///
     /// [`semaphores`]: Self::semaphores
-    values: Vec<u64>,
+    values: SmallVec<[u64; 4]>,
 
     /// Stage masks for wait semaphores.
     ///
     /// This is only used if `mode` is `Wait`.
-    pub stage_masks: Vec<vk::PipelineStageFlags>,
+    pub stage_masks: SmallVec<[vk::PipelineStageFlags; 4]>,
 }
 
 impl SemaphoreList {
     pub fn new(mode: SemaphoreListMode) -> Self {
         Self {
             mode,
-            semaphores: Vec::new(),
-            values: Vec::new(),
-            stage_masks: Vec::new(),
+            semaphores: SmallVec::new(),
+            values: SmallVec::new(),
+            stage_masks: SmallVec::new(),
         }
     }
 

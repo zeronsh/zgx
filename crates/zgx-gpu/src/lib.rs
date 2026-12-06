@@ -7370,6 +7370,9 @@ impl GpuRenderer {
         // For as long as this frame runs, and no longer (`images_showing`).
         self.frame_scene = Some(std::ptr::NonNull::from(scene));
         let result = self.render_frame(scene, damage);
+        if result.is_err() {
+            self.flush_view_batch();
+        }
         self.frame_scene = None;
         #[cfg(target_os = "macos")]
         if let Some(cache) = &mut self.native_surfaces {
@@ -7502,13 +7505,24 @@ impl GpuRenderer {
             self.width as f32 / self.scale,
             self.height as f32 / self.scale,
         );
-        let merged = (!self.fresh && !scene.has_backdrop_blur())
-            .then(|| merge_damage(damage, viewport, self.scale));
         // A popup window's renderer walks its root's subtree alone.
         let start = self.plane_popup();
         if start.is_some_and(|root| !scene.contains(root)) {
             return Ok(GpuStats::default());
         }
+        let has_backdrop = scene.has_backdrop_blur();
+        let keep_backdrop = has_backdrop
+            && start.is_none()
+            && self.plane.is_none()
+            && !self.in_layer
+            && !scene.has_backdrop_readers();
+        let merged = (!self.fresh && (!has_backdrop || keep_backdrop)).then(|| {
+            if keep_backdrop {
+                blur_damage(damage, &scene.backdrop_filters(), viewport, self.scale)
+            } else {
+                merge_damage(damage, viewport, self.scale)
+            }
+        });
         // Only leaves repainted since the window was drawn whole: their
         // instances patched in place, the rest drawn as they were.
         let unpatched = self.kept.as_ref().is_some_and(|kept| !kept.patched);
@@ -7569,7 +7583,7 @@ impl GpuRenderer {
             && self.plane.is_none()
             && !self.in_layer
             && !self.atlas_filling()
-            && !scene.has_backdrop_blur()
+            && (!has_backdrop || keep_backdrop)
             && !scene.has_overflow_fades()
             && !self.bands_seen
             && (self.fresh
@@ -9520,7 +9534,7 @@ impl GpuRenderer {
             || self.plane.is_some()
             || self.in_layer
             || !self.effect_jobs.is_empty()
-            || scene.has_backdrop_blur()
+            || scene.has_backdrop_readers()
             || scene.has_overflow_fades()
             || self.atlas_filling()
         {
@@ -10308,15 +10322,29 @@ impl GpuRenderer {
                 && d.x + d.width >= viewport.width
                 && d.y + d.height >= viewport.height
         });
-        let has_blur = items
-            .iter()
-            .any(|item| item.effects.opacity > 0. && item.effects.blur_radius > 0.);
+        let has_blur = if made {
+            !self.in_layer && scene.has_backdrop_blur()
+        } else {
+            items
+                .iter()
+                .any(|item| item.effects.opacity > 0. && item.effects.blur_radius > 0.)
+        };
         // Layer shaders reading what's behind them depend on it as a filter does.
         let readers = scene.has_backdrop_readers();
         // Reconstruct every sampled backdrop pixel before replaying filters. A
         // dependency can reach another filter, so expand to a fixed point.
         let damage = if self.fresh {
             vec![viewport]
+        } else if made && has_blur && !readers {
+            let filters: Vec<_> = self
+                .frame_draws
+                .iter()
+                .filter_map(|draw| {
+                    let (bounds, effects, _, _) = draw.blur.as_deref()?;
+                    Some((bounds.intersection(draw.clip)?, effects.blur_radius))
+                })
+                .collect();
+            blur_damage(damage, &filters, viewport, self.scale)
         } else if MODE != PATCH && (has_blur || readers) {
             // (Patching draws nothing: its damage is the window's.) Readers
             // alone: grown by the walk already, over all they can read.
@@ -14169,11 +14197,18 @@ impl GpuRenderer {
             };
             self.encode_damage(&mut pass, &deferred, picks, &mut stats);
         }
-        self.queue.submit([pending.finish()]);
+        self.submit_frame([pending.finish()]);
         self.belt.borrow_mut().recall();
         self.submitted();
         if let Some(mapped) = &self.mapped {
             mapped.borrow_mut().submitted();
+        }
+    }
+    fn submit_frame(&self, commands: impl IntoIterator<Item = wgpu::CommandBuffer>) {
+        if let Some(views) = self.take_view_batch() {
+            self.queue.submit(std::iter::once(views).chain(commands));
+        } else {
+            self.queue.submit(commands);
         }
     }
     fn submitted(&self) {
@@ -17675,7 +17710,7 @@ impl GpuRenderer {
                     }),
                 );
             }
-            self.queue.submit([encoder.finish()]);
+            self.submit_frame([encoder.finish()]);
             self.belt.get_mut().recall();
             self.submitted();
             if let Some(mapped) = self.mapped.as_mut() {
@@ -18268,8 +18303,7 @@ impl GpuRenderer {
             pass.set_bind_group(0, self.blit_bind.as_ref().unwrap(), &[]);
             pass.draw(0..3, 0..1);
         }
-        self.queue
-            .submit(std::iter::once(encoder.finish()).chain(raw_copy));
+        self.submit_frame(std::iter::once(encoder.finish()).chain(raw_copy));
         self.belt.get_mut().recall();
         self.submitted();
         if let Some(mapped) = self.mapped.as_mut() {
@@ -18791,7 +18825,7 @@ impl GpuRenderer {
             pass.set_bind_group(0, &bind, &[]);
             pass.draw(0..3, 0..1);
         }
-        self.queue.submit([encoder.finish()]);
+        self.submit_frame([encoder.finish()]);
         self.submitted();
         if let Some(mapped) = self.mapped.as_mut() {
             mapped.get_mut().submitted();
