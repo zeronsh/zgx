@@ -10,7 +10,7 @@ pub use command::DynCommandEncoder;
 pub use device::DynDevice;
 pub use instance::{DynExposedAdapter, DynInstance};
 pub use queue::DynQueue;
-pub use surface::{DynAcquiredSurfaceTexture, DynSurface};
+pub use surface::{observe_surface_configure, DynAcquiredSurfaceTexture, DynSurface};
 
 use alloc::boxed::Box;
 use core::{

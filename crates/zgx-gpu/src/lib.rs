@@ -105,7 +105,14 @@ mod upload;
 pub use passes::check as check_layer_inputs;
 pub mod viewport;
 pub use compile::warm_fill_shader;
-pub use surface::PresentationStatus;
+use surface::{
+    ConfigureFailure, MIN_GPU_SCALE, classify_acquire_outcome, configure_surface,
+    effective_resize_size, handle_initial_configure_failure, renderer_stretches_swapchain,
+    run_with_acquire_scopes,
+};
+pub use surface::{
+    NativeTargetPlan, PresentationStatus, fit_native_target_size, plan_native_target,
+};
 /// The wgpu this renderer draws with, for GPU views (`viewport`): an app
 /// drawing one uses it, not a wgpu of its own, whose types would not be
 /// these. A new major version of wgpu is a new major version of zgx-gpu.
@@ -348,6 +355,20 @@ const SHAPE_BUDGET: usize = 8 * 1024 * 1024;
 /// Shaping frames a cached word survives without being used.
 const SHAPE_RUN_AGES: u64 = 2;
 const VERTEX_BUDGET: usize = 32 * 1024 * 1024;
+/// Maximum kept quads allowed before recycling a kept frame, leaving headroom
+/// under `VERTEX_BUDGET` for effect and catch-up quads.
+const KEPT_QUAD_LIMIT: usize = (VERTEX_BUDGET / std::mem::size_of::<Quad>()) * 7 / 8;
+/// Dead-hole quad count at which a kept frame is recycled once dead holes
+/// make up at least half of `kept.quads`.
+const KEPT_WASTE_MIN: usize = 1024;
+/// Cap on catch-up and accumulated changed rectangles so `scissor_minus`
+/// cannot fragment exponentially.
+const CATCH_UP_MAX: usize = 64;
+
+fn kept_overgrown(total_quads: usize, wasted_quads: usize) -> bool {
+    total_quads > KEPT_QUAD_LIMIT
+        || (wasted_quads >= KEPT_WASTE_MIN && wasted_quads.saturating_mul(2) >= total_quads)
+}
 /// Image textures a renderer holds at once, each with its own bind group (a
 /// view in Direct3D 12's fixed-size heap; see `GpuContext::create`).
 const MAX_IMAGES: usize = 16_384;
@@ -2706,6 +2727,8 @@ struct Kept {
     /// texts outgrowing their room move past them, to its end, where a
     /// subtree's quads no longer lie together.
     ordered: u32,
+    /// Dead zeroed quad slots abandoned when growing texts moved to the tail.
+    wasted: usize,
 }
 /// Each node's first item in a kept frame (`Kept::by_node`): a node's slot
 /// number indexes a dense table while the frame's nodes are numbered close
@@ -4604,19 +4627,22 @@ fn request_device(
     {
         let lost = lost.clone();
         device.on_uncaptured_error(Arc::new(move |error: wgpu::Error| {
-            if lost.lock().map_or(true, |lost| lost.is_some()) {
-                return;
-            }
-            if cfg!(debug_assertions) && matches!(error, wgpu::Error::Validation { .. }) {
-                panic!("wgpu: {error}");
-            }
-            eprintln!("zgx: GPU error: {error}");
+            report_uncaptured_gpu_error(&lost, error);
         }));
     }
     Ok((device, queue, lost))
 }
+pub(crate) fn report_uncaptured_gpu_error(lost: &LostCell, error: wgpu::Error) {
+    if lost.lock().map_or(true, |lost| lost.is_some()) {
+        return;
+    }
+    if cfg!(debug_assertions) && matches!(error, wgpu::Error::Validation { .. }) {
+        panic!("wgpu: {error}");
+    }
+    eprintln!("zgx: GPU error: {error}");
+}
 /// Why a device was lost, once it is (set from any thread).
-type LostCell = Arc<std::sync::Mutex<Option<String>>>;
+pub(crate) type LostCell = Arc<std::sync::Mutex<Option<String>>>;
 /// The cells of the contexts sharing a device, for its loss to reach.
 type LostCells = Arc<std::sync::Mutex<Vec<std::sync::Weak<std::sync::Mutex<Option<String>>>>>>;
 /// What contexts on one device share: on Direct3D 12, every context in the
@@ -4680,6 +4706,9 @@ struct Prepared {
     areas: bool,
     /// The first frames' pipelines, being made (a launch's context alone).
     warm: warm::Warm,
+    /// Effective DX12 swapchain presentation mode after `with_env()` (Windows
+    /// uses DirectComposition visuals by default unless overridden to HWND).
+    dx12_presentation: wgpu::Dx12SwapchainKind,
     #[cfg(d3d11)]
     d3d11: Option<d3d11_frame::Made>,
 }
@@ -4742,6 +4771,9 @@ struct GpuContextInner {
     warm_blur: warm::Warming<BlurPipelines>,
     #[cfg(target_os = "macos")]
     warm_metal: warm::Warming<Option<metal_frame::Parts>>,
+    /// Effective DX12 swapchain presentation mode after `with_env()` (Windows
+    /// uses DirectComposition visuals by default unless overridden to HWND).
+    dx12_presentation: wgpu::Dx12SwapchainKind,
     /// With `ZGX_D3D11`, the Direct3D 11 device frames are drawn with; wgpu
     /// then runs on its no-op backend (d3d11_frame.rs).
     #[cfg(d3d11)]
@@ -4861,7 +4893,9 @@ impl GpuContext {
             {
                 descriptor = descriptor.with_display_handle(Box::new(window.clone()));
             }
-            let instance = wgpu::Instance::new(descriptor.with_env());
+            let descriptor = descriptor.with_env();
+            let dx12_presentation = descriptor.backend_options.dx12.presentation_system;
+            let instance = wgpu::Instance::new(descriptor);
             // No driver for these backends: the next.
             let surface = match window
                 .clone()
@@ -4938,12 +4972,12 @@ impl GpuContext {
                     _ => Ok(adapter),
                 });
             let areas = areas_on_gpu(backends, &compiler);
-            found = adapter.map(|adapter| (instance, adapter, areas));
+            found = adapter.map(|adapter| (instance, adapter, areas, dx12_presentation));
             if found.is_ok() {
                 break;
             }
         }
-        let (instance, adapter, areas) = found?;
+        let (instance, adapter, areas, dx12_presentation) = found?;
         let info = adapter.get_info();
         // CPU-written vertex buffers avoid a GPU copy per frame; only worth it
         // where CPU and GPU share memory.
@@ -5060,6 +5094,7 @@ impl GpuContext {
             vertex_ring,
             areas,
             warm,
+            dx12_presentation,
             #[cfg(d3d11)]
             d3d11: d3d11.map(d3d11_frame::Made),
         })
@@ -5082,6 +5117,7 @@ impl GpuContext {
             vertex_ring,
             areas,
             warm,
+            dx12_presentation,
             #[cfg(d3d11)]
             d3d11,
         } = prepared;
@@ -5126,6 +5162,7 @@ impl GpuContext {
                     warm_blur: warm.blur,
                     #[cfg(target_os = "macos")]
                     warm_metal: warm.metal,
+                    dx12_presentation,
                     #[cfg(d3d11)]
                     d3d11: d3d11.map(|made| Rc::new(made.0)),
                 }
@@ -5314,6 +5351,27 @@ pub struct GpuRenderer {
     queue: wgpu::Queue,
     info: wgpu::AdapterInfo,
     surface: Option<wgpu::Surface<'static>>,
+    /// Whether `surface` has a live wgpu configuration (`configure_surface`
+    /// succeeded and it has not been recreated or invalidated since). Calling
+    /// `Surface::get_current_texture` on a never-configured surface panics in
+    /// wgpu (`handle_error_fatal`), so acquisition guards on this flag.
+    surface_configured: bool,
+    /// Whether the current `wgpu::Surface` instance has succeeded at
+    /// `Surface::configure` at least once since it was created (reset to
+    /// `false` on `recreate`). Once true, wgpu's `CoreSurface.error_sink` is
+    /// permanently populated so `get_current_texture` cannot panic via
+    /// `handle_error_fatal` and instead reports `CurrentSurfaceTexture::Validation`.
+    surface_ever_configured: bool,
+    /// Whether this renderer's presentation path scales its swapchain to the
+    /// native window bounds (macOS `CAMetalLayer`/`CALayer` and Windows wgpu
+    /// `DxgiFromHwnd` swap chains), rather than presenting 1:1 in physical
+    /// pixels (Linux X11/Wayland, Windows DirectComposition visuals/chains,
+    /// and Windows Vulkan).
+    stretches_swapchain: bool,
+    /// A fatal surface error observed during a non-fallible call such as
+    /// `resize` (for example `wgpu::Error::OutOfMemory`), retained until the
+    /// next fallible presentation or a subsequent successful configuration.
+    surface_fatal_error: Option<String>,
     /// DXGI's account of shown presents (`ZGX_PRESENT_LOG`).
     #[cfg(windows)]
     dxgi_stats: dxgi::PresentStats,
@@ -5331,6 +5389,15 @@ pub struct GpuRenderer {
     #[cfg(all(windows, feature = "composition"))]
     composition: Option<composition::Target>,
     config: Option<wgpu::SurfaceConfiguration>,
+    /// Maximum 2D texture dimension supported by this renderer's GPU device.
+    max_dim: u32,
+    /// Requested native physical dimensions before fitting to `max_dim`.
+    /// For exact-size offscreen renderers this equals `(width, height)`.
+    native_width: u32,
+    native_height: u32,
+    /// Caller's requested logical-to-native scale factor (`set_scale_factor`),
+    /// before any stretched-swapchain downscale ratio.
+    content_scale: f32,
     width: u32,
     height: u32,
     scale: f32,
@@ -5925,7 +5992,7 @@ impl GpuRenderer {
         height: u32,
         context: &GpuContext,
         transparent: bool,
-        #[cfg_attr(not(windows), allow(unused))] own: bool,
+        own: bool,
     ) -> Result<Self, GpuError> {
         let instance = context.inner.instance.clone();
         let device = context.inner.device.clone();
@@ -5944,11 +6011,25 @@ impl GpuRenderer {
                 "surface is incompatible with the shared GPU adapter".into(),
             ));
         }
-        let width = width.max(1);
-        let height = height.max(1);
+        let max_dim = device.limits().max_texture_dimension_2d.max(1);
+        let offscreen = window.is_none() && surface.is_none();
+        // Exact-size offscreen renderers (such as `zgx-video` export stages)
+        // must reject unsupported dimensions rather than silently shrinking the
+        // target buffer; native surfaces fit within `1..=max_dim` before the
+        // first swapchain configuration and target allocation.
+        if offscreen && (width > max_dim || height > max_dim) {
+            return Err(GpuError(format!(
+                "offscreen target size {width}x{height} exceeds device maximum texture dimension {max_dim}"
+            )));
+        }
+        let (raw_width, raw_height) = (width, height);
         // Windows: a swap chain of the renderer's own, whose buffers are the
         // retained frame (dxgi_present.rs); wgpu's surface then stays
-        // unconfigured. Without one, wgpu's.
+        // unconfigured. DirectComposition visuals present 1:1 in physical
+        // pixels (no stretch transform), so clamp each axis independently.
+        #[cfg(windows)]
+        let (dcomp_width, dcomp_height) =
+            fit_native_target_size(raw_width, raw_height, max_dim, false);
         #[cfg(windows)]
         let hwnd = |window: &Arc<winit::window::Window>| {
             use wgpu::rwh::HasWindowHandle;
@@ -5964,7 +6045,7 @@ impl GpuRenderer {
             .filter(|_| own && *DXGI_PRESENT && info.backend == wgpu::Backend::Dx12)
             .and_then(|window| {
                 let hwnd = hwnd(window)?;
-                dxgi_present::Chain::new(&device, hwnd, width, height, transparent)
+                dxgi_present::Chain::new(&device, hwnd, dcomp_width, dcomp_height, transparent)
                     .inspect_err(|e| {
                         eprintln!("zgx: no swap chain of its own ({e}): presenting through wgpu's")
                     })
@@ -5981,13 +6062,34 @@ impl GpuRenderer {
                     &device,
                     d3d11,
                     hwnd,
-                    width,
-                    height,
+                    dcomp_width,
+                    dcomp_height,
                     transparent,
                 )?)
             }
             _ => own_chain,
         };
+        #[cfg(windows)]
+        let own_surfaces = own_chain.is_some();
+        #[cfg(not(windows))]
+        let own_surfaces = false;
+        let stretches_swapchain = renderer_stretches_swapchain(
+            offscreen,
+            own,
+            own_surfaces,
+            info.backend,
+            context.inner.dx12_presentation,
+        );
+        let (native_width, native_height) = (raw_width.max(1), raw_height.max(1));
+        let initial_plan = plan_native_target(
+            native_width,
+            native_height,
+            1.0,
+            max_dim,
+            stretches_swapchain,
+        );
+        let (width, height) = initial_plan.gpu_size;
+        let initial_scale = (initial_plan.gpu_scale as f32).max(MIN_GPU_SCALE as f32);
         #[cfg(d3d11)]
         let d3d11 = context
             .inner
@@ -5995,11 +6097,9 @@ impl GpuRenderer {
             .clone()
             .map(d3d11_frame::State::new)
             .transpose()?;
-        #[cfg(windows)]
-        let own_surfaces = own_chain.is_some();
-        #[cfg(not(windows))]
-        let own_surfaces = false;
         let mut translucent_alpha = wgpu::CompositeAlphaMode::Auto;
+        let mut surface_configured = false;
+        let mut configure_error = None;
         let config = surface.as_ref().map(|s| {
             let mut c = s
                 .get_default_config(adapter, width, height)
@@ -6066,10 +6166,16 @@ impl GpuRenderer {
                 }
             }
             if !own_surfaces {
-                s.configure(&device, &c);
+                match configure_surface(&device, &queue, &context.inner.lost, s, &c, false) {
+                    Ok(()) => surface_configured = true,
+                    Err(error) => configure_error = Some(error),
+                }
             }
             c
         });
+        if let Some(failure) = configure_error {
+            handle_initial_configure_failure(failure)?;
+        }
         // Direct3D 11's swap chain is configured as wgpu's would be on
         // Direct3D 12 (what is read of it: its alpha, `match_background`).
         #[cfg(d3d11)]
@@ -6210,10 +6316,18 @@ impl GpuRenderer {
             queue,
             info,
             surface,
+            surface_configured,
+            surface_ever_configured: surface_configured,
+            stretches_swapchain,
+            surface_fatal_error: None,
             config,
+            max_dim,
+            native_width,
+            native_height,
+            content_scale: 1.,
             width,
             height,
-            scale: 1.,
+            scale: initial_scale,
             target,
             view,
             split_shading,
@@ -6924,9 +7038,11 @@ impl GpuRenderer {
         }
         // The old swap chain, and the window's composition target with it,
         // go before the new one is made.
+        self.surface_configured = false;
+        self.surface_ever_configured = false;
         self.surface = None;
         surface::SurfaceSource::recreate(self)?;
-        surface::SurfaceSource::configure(self);
+        let _ = surface::SurfaceSource::configure(self)?;
         Ok(())
     }
     /// Whether its window's swap chain presents opaque (the compositor
@@ -7014,27 +7130,42 @@ impl GpuRenderer {
         self.shaped_bytes = 0;
         self.fresh = true;
     }
-    /// Physical pixels per logical point (at least 0.1; 1 if not finite).
+    /// Physical pixels per logical point at the native window surface (1 if
+    /// not finite or non-positive). On stretched presentation paths whose
+    /// native dimensions exceed [`Self::max_texture_dimension`], the renderer
+    /// derives its fitted GPU render scale automatically via
+    /// [`plan_native_target`] so both direct callers and `zgx-desktop` keep
+    /// layout, projection, and swapchain sizing consistent.
     pub fn set_scale_factor(&mut self, scale: f32) {
-        let scale = if scale.is_finite() {
-            scale.max(0.1)
+        let content_scale = if scale.is_finite() && scale > 0. {
+            scale.max(MIN_GPU_SCALE as f32)
         } else {
             1.
         };
-        if self.scale != scale {
-            self.flush_pending();
-            self.recycle_atlas();
-            self.scale = scale;
-            self.layers.clear();
-            self.shapes.clear();
-            // GPU views draw their next frames at the new scale.
-            if let Some(views) = &mut self.views {
-                for image in views.forget() {
-                    self.images.remove(&image);
-                }
-            }
-            self.fresh = true;
+        self.content_scale = content_scale;
+        let effective = self.effective_render_scale();
+        self.apply_render_scale(effective);
+    }
+    fn effective_render_scale(&self) -> f32 {
+        (self.native_target_plan().gpu_scale as f32).max(MIN_GPU_SCALE as f32)
+    }
+    fn apply_render_scale(&mut self, scale: f32) -> bool {
+        if self.scale == scale {
+            return false;
         }
+        self.flush_pending();
+        self.recycle_atlas();
+        self.scale = scale;
+        self.layers.clear();
+        self.shapes.clear();
+        // GPU views draw their next frames at the new scale.
+        if let Some(views) = &mut self.views {
+            for image in views.forget() {
+                self.images.remove(&image);
+            }
+        }
+        self.fresh = true;
+        true
     }
     /// What the window's swap chain images hold is no longer known (an
     /// expose, the window shown again, a change of mode): each present copies
@@ -7044,9 +7175,77 @@ impl GpuRenderer {
         #[cfg(target_os = "linux")]
         self.swap.forget();
     }
-    /// Whether the size changed.
+    /// Physical pixel dimensions `(width, height)` currently used by this
+    /// renderer's target.
+    pub fn target_size(&self) -> (u32, u32) {
+        (self.width, self.height)
+    }
+    /// Maximum 2D texture dimension supported by this renderer's GPU device.
+    pub fn max_texture_dimension(&self) -> u32 {
+        self.max_dim
+    }
+    /// Whether this renderer's active presentation path scales its swapchain to
+    /// the native window bounds (macOS `CAMetalLayer`/`CALayer` and Windows
+    /// wgpu `DxgiFromHwnd` swap chains), rather than presenting 1:1 in
+    /// physical pixels (Linux X11/Wayland, Windows DirectComposition
+    /// visuals/chains, and Windows Vulkan).
+    pub fn stretches_swapchain(&self) -> bool {
+        self.stretches_swapchain
+    }
+    /// Synchronized layout, GPU target, and pointer sizing plan for this
+    /// renderer's requested native dimensions and content scale.
+    pub fn native_target_plan(&self) -> NativeTargetPlan {
+        plan_native_target(
+            self.native_width,
+            self.native_height,
+            f64::from(self.content_scale),
+            self.max_dim,
+            self.stretches_swapchain,
+        )
+    }
+    /// `Ok(true)` when the GPU target size or fitted render scale changed,
+    /// `Ok(false)` when unchanged, or `Err` when an exact-size offscreen
+    /// request exceeds the device's maximum 2D texture dimension.
+    pub fn try_resize(&mut self, width: u32, height: u32) -> Result<bool, GpuError> {
+        let offscreen = self.window.is_none() && self.surface.is_none() && self.config.is_none();
+        self.try_resize_within(width, height, self.max_dim, offscreen)
+    }
+    fn try_resize_within(
+        &mut self,
+        width: u32,
+        height: u32,
+        max_dim: u32,
+        offscreen: bool,
+    ) -> Result<bool, GpuError> {
+        let max_dim = max_dim.max(1);
+        let Some((gpu_width, gpu_height)) =
+            effective_resize_size(width, height, max_dim, offscreen, self.stretches_swapchain)
+        else {
+            return Err(GpuError(format!(
+                "offscreen target size {width}x{height} exceeds device maximum texture dimension {max_dim}"
+            )));
+        };
+        self.native_width = width.max(1);
+        self.native_height = height.max(1);
+        let plan = plan_native_target(
+            self.native_width,
+            self.native_height,
+            f64::from(self.content_scale),
+            max_dim,
+            self.stretches_swapchain,
+        );
+        let scale_changed =
+            self.apply_render_scale((plan.gpu_scale as f32).max(MIN_GPU_SCALE as f32));
+        let size_changed = self.resize_to(gpu_width, gpu_height);
+        Ok(size_changed || scale_changed)
+    }
+    /// Whether the size changed. Oversized exact-size offscreen requests leave
+    /// the target unchanged and return `false`; use [`Self::try_resize`] to
+    /// distinguish them from an unchanged size.
     pub fn resize(&mut self, width: u32, height: u32) -> bool {
-        let (width, height) = (width.max(1), height.max(1));
+        self.try_resize(width, height).unwrap_or(false)
+    }
+    fn resize_to(&mut self, width: u32, height: u32) -> bool {
         if (width, height) == (self.width, self.height) {
             return false;
         }
@@ -7116,10 +7315,45 @@ impl GpuRenderer {
             }
         }
         let own_chain = cfg!(windows) && layered;
-        if !own_chain && let (Some(s), Some(c)) = (&self.surface, &mut self.config) {
+        if !own_chain && let Some(c) = &mut self.config {
             c.width = width;
             c.height = height;
-            s.configure(&self.device, c);
+            if let Some(s) = &self.surface {
+                // `configure_surface` returns `Err` only on device loss or an
+                // error attributed to this surface; callback validation errors
+                // (and ambiguous unpatched validation errors on an already-
+                // configured surface) are forwarded back to any caller outer
+                // scope without invalidating a working swapchain.
+                match configure_surface(
+                    &self.device,
+                    &self.queue,
+                    &self.context.inner.lost,
+                    s,
+                    c,
+                    self.surface_ever_configured,
+                ) {
+                    Ok(()) => {
+                        self.surface_configured = true;
+                        self.surface_ever_configured = true;
+                        self.surface_fatal_error = None;
+                    }
+                    Err(ConfigureFailure::DeviceLost(_)) => {
+                        self.surface_configured = false;
+                        self.surface_fatal_error = None;
+                    }
+                    Err(ConfigureFailure::SurfaceConfigure(error)) => {
+                        self.surface_configured = false;
+                        if matches!(error, wgpu::Error::OutOfMemory { .. }) {
+                            self.surface_fatal_error =
+                                Some(format!("surface configuration out of memory: {error}"));
+                        }
+                        eprintln!("zgx: surface reconfiguration deferred: {error}");
+                    }
+                }
+            } else {
+                self.surface_configured = false;
+                self.surface_ever_configured = false;
+            }
         }
         // A new swap chain: what its images hold is unknown.
         #[cfg(target_os = "linux")]
@@ -9484,6 +9718,7 @@ impl GpuRenderer {
             patched: false,
             upload: upload::KeptQuads::new(),
             ordered: len as u32,
+            wasted: 0,
         }));
         Ok(drawn)
     }
@@ -9717,6 +9952,7 @@ impl GpuRenderer {
                     (len <= item.room || moves(item, len))
                         && end - first == item.draws.end - item.draws.start
                 });
+        let mut overflowed = false;
         if fits {
             for (&(start, len, _, first, end), &place) in ranges.iter().zip(&places) {
                 let item = &mut kept.items[place];
@@ -9730,10 +9966,23 @@ impl GpuRenderer {
                     let room = len + text_room(len);
                     // At the physical tail its room grows where it is;
                     // otherwise emptied where it was, at the end again.
-                    if item.start + item.room != kept.quads.len() as u32 {
+                    let at_tail = item.start + item.room == kept.quads.len() as u32;
+                    let new_start = if at_tail {
+                        item.start as usize
+                    } else {
+                        kept.quads.len()
+                    };
+                    let new_len = new_start.saturating_add(room as usize);
+                    let added_waste = if at_tail { 0 } else { item.room as usize };
+                    if kept_overgrown(new_len, kept.wasted.saturating_add(added_waste)) {
+                        overflowed = true;
+                        break;
+                    }
+                    if !at_tail {
                         let old = item.start as usize..(item.start + item.len) as usize;
                         kept.upload.wrote(item.start, item.start + item.len);
                         kept.quads[old].fill(bytemuck::Zeroable::zeroed());
+                        kept.wasted = kept.wasted.saturating_add(item.room as usize);
                         item.start = kept.quads.len() as u32;
                     }
                     (item.len, item.room) = (0, room);
@@ -9763,11 +10012,13 @@ impl GpuRenderer {
                     };
                 }
             }
-            stats.patched_items = places.len();
+            if !overflowed {
+                stats.patched_items = places.len();
+            }
         }
         self.item_ranges = ranges;
         (self.box_quads, self.box_draws) = (box_quads, box_draws);
-        let fits = fits && boxes_fit;
+        let fits = fits && boxes_fit && !overflowed;
         if fits {
             stats.patched_items += boxes;
         }
@@ -9787,6 +10038,11 @@ impl GpuRenderer {
         if !splices.is_empty() {
             match self.splice(scene, &mut kept, &splices, viewport)? {
                 Some(made) => {
+                    if kept_overgrown(kept.quads.len(), kept.wasted) {
+                        stats.patched_items = 0;
+                        self.patch_stats = stats;
+                        return Ok(self.recycle_kept(*kept));
+                    }
                     kept.ordered = kept.quads.len() as u32;
                     stats.add_made(&made);
                     stats.patched_items += made.patched_items;
@@ -12236,21 +12492,6 @@ impl GpuRenderer {
                 kept.extend(regions.iter().map(|(region, _)| *region));
             }
         }
-        // What this frame changes in the retained target, for surfaces that
-        // must catch up later (`begin_layer_frame`).
-        #[cfg(own_surfaces)]
-        if !self.in_layer
-            && let Some(present) = &mut self.layer_present
-        {
-            present.changed.extend(regions.iter().map(|(_, s)| *s));
-            present.changed.extend(copies.iter().map(|(s, _)| *s));
-        }
-        // And for the swap chain's images, which take it at the present
-        // (a window's alone: offscreen, nothing presents).
-        #[cfg(target_os = "linux")]
-        if self.surface.is_some() {
-            self.swap_changes(&regions, &copies);
-        }
         // What the surface lacks: changes since it was last shown that this
         // frame doesn't repaint, and scrolled content; both drawn from the
         // shown surface at the start of the frame's first pass, as instances
@@ -12269,7 +12510,31 @@ impl GpuRenderer {
         });
         let needed = quads.len() * std::mem::size_of::<Quad>();
         if needed > VERTEX_BUDGET {
+            self.fresh = true;
             return Err(GpuError("frame geometry exceeds 32 MiB budget".into()));
+        }
+        // What this frame changes in the retained target, for surfaces that
+        // must catch up later (`begin_layer_frame`). Recorded only once the
+        // frame is within budget so skipped frames do not grow `changed`.
+        #[cfg(own_surfaces)]
+        if !self.in_layer
+            && let Some(present) = &mut self.layer_present
+        {
+            extend_scissors_bounded(
+                &mut present.changed,
+                regions
+                    .iter()
+                    .map(|(_, s)| *s)
+                    .chain(copies.iter().map(|(s, _)| *s)),
+                CATCH_UP_MAX,
+            );
+        }
+        // And for the swap chain's images, which take it at the present
+        // (a configured window surface alone: unconfigured surfaces forget
+        // their swap history once configuration succeeds).
+        #[cfg(target_os = "linux")]
+        if self.surface.is_some() && self.surface_configured {
+            self.swap_changes(&regions, &copies);
         }
         // A clean filter elsewhere in the retained target needs no replay and
         // must not force every unrelated quad into its own render pass.
@@ -16911,33 +17176,17 @@ impl GpuRenderer {
         copies: &[ScrollCopy],
         regions: &[(Rect, Scissor)],
     ) -> Option<(wgpu::BindGroup, Vec<ScrollCopy>)> {
-        let mut missing = self
+        let missing = self
             .layer_present
             .as_mut()
             .map(|present| std::mem::take(&mut present.catch_up))
             .unwrap_or_default();
-        let mut rest = Vec::new();
         // Whatever this frame repaints or copies over needs nothing first.
         let cuts = regions
             .iter()
             .map(|(_, s)| *s)
             .chain(copies.iter().map(|(s, _)| *s));
-        for cut in cuts {
-            for rect in missing.drain(..) {
-                scissor_minus(rect, cut, &mut rest);
-            }
-            std::mem::swap(&mut missing, &mut rest);
-        }
-        // Frames often change the same places: draw each pixel once where
-        // one rectangle holds another.
-        missing
-            .sort_unstable_by_key(|&(_, _, w, h)| std::cmp::Reverse(u64::from(w) * u64::from(h)));
-        let mut kept: Vec<Scissor> = Vec::with_capacity(missing.len());
-        for rect in missing {
-            if !kept.iter().any(|&outer| scissor_holds(outer, rect)) {
-                kept.push(rect);
-            }
-        }
+        let kept = prune_catch_up(missing, cuts);
         if kept.is_empty() && copies.is_empty() {
             return None;
         }
@@ -18155,8 +18404,12 @@ impl GpuRenderer {
     #[cold]
     #[inline(never)]
     fn swap_changes(&mut self, regions: &[(Rect, Scissor)], copies: &[ScrollCopy]) {
-        self.swap.changed.extend(regions.iter().map(|(_, s)| *s));
-        self.swap.changed.extend(copies.iter().map(|(s, _)| *s));
+        self.swap.record(
+            regions
+                .iter()
+                .map(|(_, s)| *s)
+                .chain(copies.iter().map(|(s, _)| *s)),
+        );
     }
     /// `frame`'s image now holds the frame drawn; what it changed since the
     /// last present is the next present's regions.
@@ -18176,7 +18429,7 @@ impl GpuRenderer {
                 .changed
                 .iter()
                 .any(|r| r.2 >= size.width && r.3 >= size.height);
-            if !whole && self.swap.changed.len() <= SWAP_COPIES {
+            if !self.swap.changed.is_empty() && !whole && self.swap.changed.len() <= SWAP_COPIES {
                 hal.set_next_present_regions(
                     self.swap
                         .changed
@@ -18206,7 +18459,7 @@ impl GpuRenderer {
         if self.layer_present.is_some() {
             return self.present_layer(before_present);
         }
-        if self.surface.is_none() {
+        if self.surface.is_none() && self.config.is_none() {
             return Ok(PresentationStatus::Offscreen);
         }
         let frame = match surface::acquire(self)? {
@@ -19321,6 +19574,82 @@ fn scissor_holds(outer: Scissor, inner: Scissor) -> bool {
         && outer.1 <= inner.1
         && outer.0 + outer.2 >= inner.0 + inner.2
         && outer.1 + outer.3 >= inner.1 + inner.3
+}
+#[cfg_attr(not(any(own_surfaces, target_os = "linux")), allow(dead_code))]
+fn scissor_union(a: Scissor, b: Scissor) -> Scissor {
+    let x0 = a.0.min(b.0);
+    let y0 = a.1.min(b.1);
+    let x1 = a.0.saturating_add(a.2).max(b.0.saturating_add(b.2));
+    let y1 = a.1.saturating_add(a.3).max(b.1.saturating_add(b.3));
+    (x0, y0, x1 - x0, y1 - y0)
+}
+#[cfg_attr(not(any(own_surfaces, target_os = "linux")), allow(dead_code))]
+fn scissor_union_all(rects: &[Scissor]) -> Option<Scissor> {
+    let mut iter = rects.iter().copied();
+    let first = iter.next()?;
+    Some(iter.fold(first, scissor_union))
+}
+/// Append `incoming` into `rects` without growing past `limit` entries:
+/// once `limit` rectangles are stored, fold any overflow into a single
+/// bounding rectangle as it arrives so a fragmented batch never spikes
+/// backing capacity.
+#[cfg_attr(not(any(own_surfaces, target_os = "linux")), allow(dead_code))]
+fn extend_scissors_bounded(
+    rects: &mut Vec<Scissor>,
+    incoming: impl IntoIterator<Item = Scissor>,
+    limit: usize,
+) {
+    debug_assert!(limit > 0);
+    let mut overflow: Option<Scissor> = None;
+    for rect in incoming {
+        if let Some(bounds) = overflow.as_mut() {
+            *bounds = scissor_union(*bounds, rect);
+        } else if rects.len() < limit {
+            rects.push(rect);
+        } else {
+            let base = scissor_union_all(rects).map_or(rect, |b| scissor_union(b, rect));
+            rects.clear();
+            overflow = Some(base);
+        }
+    }
+    if let Some(bounds) = overflow {
+        rects.push(bounds);
+    }
+}
+#[cfg_attr(not(own_surfaces), allow(dead_code))]
+fn collapse_scissors(rects: &mut Vec<Scissor>) {
+    if rects.len() > CATCH_UP_MAX
+        && let Some(bounds) = scissor_union_all(rects)
+    {
+        rects.clear();
+        rects.push(bounds);
+    }
+}
+/// Subtract `cuts` from `missing` while bounding fragmentation to `CATCH_UP_MAX`.
+#[cfg_attr(not(own_surfaces), allow(dead_code))]
+fn prune_catch_up(mut missing: Vec<Scissor>, cuts: impl Iterator<Item = Scissor>) -> Vec<Scissor> {
+    collapse_scissors(&mut missing);
+    let mut rest = Vec::new();
+    for cut in cuts {
+        for rect in missing.drain(..) {
+            scissor_minus(rect, cut, &mut rest);
+        }
+        std::mem::swap(&mut missing, &mut rest);
+        if missing.len() > CATCH_UP_MAX {
+            collapse_scissors(&mut missing);
+            break;
+        }
+    }
+    // Frames often change the same places: draw each pixel once where
+    // one rectangle holds another.
+    missing.sort_unstable_by_key(|&(_, _, w, h)| std::cmp::Reverse(u64::from(w) * u64::from(h)));
+    let mut kept: Vec<Scissor> = Vec::with_capacity(missing.len());
+    for rect in missing {
+        if !kept.iter().any(|&outer| scissor_holds(outer, rect)) {
+            kept.push(rect);
+        }
+    }
+    kept
 }
 /// A texture draws sample and the CPU writes (glyph cells, images): with
 /// `cpu_writes` on macOS, in shared memory written in place
@@ -22062,25 +22391,66 @@ impl surface::SurfaceSource for GpuRenderer {
     type Frame = wgpu::SurfaceTexture;
     fn acquire(&mut self) -> Result<surface::Acquisition<Self::Frame>, GpuError> {
         use surface::Acquisition;
+        if let Some(reason) = self.context.lost() {
+            self.surface_fatal_error = None;
+            self.surface_configured = false;
+            return Err(GpuError::device_lost(&reason));
+        }
+        if let Some(error) = self.surface_fatal_error.take() {
+            return Err(GpuError(error));
+        }
         #[cfg(windows)]
         self.match_background()?;
-        Ok(match self.surface.as_ref().unwrap().get_current_texture() {
-            wgpu::CurrentSurfaceTexture::Success(frame) => Acquisition::Frame(frame),
-            wgpu::CurrentSurfaceTexture::Suboptimal(frame) => {
+        let Some(surface) = self.surface.as_ref() else {
+            return Ok(Acquisition::Lost);
+        };
+        if !self.surface_configured {
+            return Ok(Acquisition::Unconfigured);
+        }
+        // `surface_configured` guarantees `configure_surface` succeeded on this
+        // surface, so wgpu's `CoreSurface` has an error sink and will not panic
+        // via `handle_error_fatal`. Push innermost OOM and validation scopes
+        // around `get_current_texture` so acquisition OOM is always returned as
+        // a fatal `GpuError` even when a caller holds an outer OOM scope on the
+        // shared device, and recoverable `CurrentSurfaceTexture::Validation`
+        // neither triggers debug panics nor leaks into an outer validation scope.
+        let (acquired, acquire_validation, acquire_oom) =
+            run_with_acquire_scopes(&self.device, || surface.get_current_texture());
+        match classify_acquire_outcome(
+            &self.context.inner.lost,
+            acquired,
+            acquire_validation,
+            acquire_oom,
+        ) {
+            Ok((Acquisition::Frame(frame), suboptimal)) => {
                 // The swap chain is about to change: what its images hold
                 // isn't trusted (each present copies all of the frame).
                 #[cfg(target_os = "linux")]
-                self.swap.forget();
-                Acquisition::Frame(frame)
+                if suboptimal {
+                    self.swap.forget();
+                }
+                #[cfg(not(target_os = "linux"))]
+                let _ = suboptimal;
+                Ok(Acquisition::Frame(frame))
             }
-            wgpu::CurrentSurfaceTexture::Timeout => Acquisition::Timeout,
-            wgpu::CurrentSurfaceTexture::Occluded => Acquisition::Occluded,
-            wgpu::CurrentSurfaceTexture::Lost => Acquisition::Lost,
-            wgpu::CurrentSurfaceTexture::Outdated => Acquisition::Outdated,
-            other => return Err(GpuError(format!("surface acquisition: {other:?}"))),
-        })
+            Ok((Acquisition::Unconfigured, _)) => {
+                self.surface_configured = false;
+                Ok(Acquisition::Unconfigured)
+            }
+            Ok((other, _)) => Ok(other),
+            Err(err) => {
+                self.surface_configured = false;
+                Err(err)
+            }
+        }
     }
     fn recreate(&mut self) -> Result<(), GpuError> {
+        self.surface_configured = false;
+        self.surface_ever_configured = false;
+        // Release the old swapchain/surface before creating a new one on the
+        // same native handle (Vulkan/Wayland/DXGI reject two swapchains on one
+        // window).
+        self.surface = None;
         #[cfg(all(windows, feature = "composition"))]
         if let Some(target) = &self.composition {
             self.surface = Some(target.surface(&self.instance)?);
@@ -22111,11 +22481,39 @@ impl surface::SurfaceSource for GpuRenderer {
         }
         Ok(())
     }
-    fn configure(&mut self) {
-        self.surface
-            .as_ref()
-            .unwrap()
-            .configure(&self.device, self.config.as_ref().unwrap());
+    fn configure(&mut self) -> Result<bool, GpuError> {
+        let (Some(surface), Some(config)) = (&self.surface, &self.config) else {
+            self.surface_configured = false;
+            self.surface_ever_configured = false;
+            return Ok(false);
+        };
+        match configure_surface(
+            &self.device,
+            &self.queue,
+            &self.context.inner.lost,
+            surface,
+            config,
+            self.surface_ever_configured,
+        ) {
+            Ok(()) => {}
+            Err(ConfigureFailure::DeviceLost(reason)) => {
+                self.surface_configured = false;
+                return Err(GpuError::device_lost(&reason));
+            }
+            Err(ConfigureFailure::SurfaceConfigure(error)) => {
+                self.surface_configured = false;
+                if matches!(error, wgpu::Error::OutOfMemory { .. }) {
+                    return Err(GpuError(format!(
+                        "surface configuration out of memory: {error}"
+                    )));
+                }
+                eprintln!("zgx: surface configuration failed, retrying later: {error}");
+                return Ok(false);
+            }
+        }
+        self.surface_configured = true;
+        self.surface_ever_configured = true;
+        self.surface_fatal_error = None;
         #[cfg(target_os = "linux")]
         self.swap.forget();
         // A new swap chain shows in its visual once the tree commits.
@@ -22128,6 +22526,7 @@ impl surface::SurfaceSource for GpuRenderer {
         if self.wide_until.is_some() {
             self.set_drawable_count(3);
         }
+        Ok(true)
     }
 }
 
@@ -22168,6 +22567,13 @@ impl SwapHistory {
     fn forget(&mut self) {
         self.held.clear();
         self.history.clear();
+        self.changed.clear();
+    }
+    /// Record rectangles changed since the last present, folding overflow into
+    /// a bounding rectangle as it arrives so neither length nor backing
+    /// capacity grows past `SWAP_COPIES`.
+    fn record(&mut self, rects: impl IntoIterator<Item = Scissor>) {
+        extend_scissors_bounded(&mut self.changed, rects, SWAP_COPIES);
     }
     /// What `image` lacks of the frame drawn, within `size`: the changes of
     /// every frame since the one it holds, and the frame's own; `None`
@@ -22252,6 +22658,44 @@ mod swap_history_tests {
         // A new swap chain: nothing is known.
         swap.forget();
         assert_eq!(swap.lacks(2, size), None);
+    }
+
+    #[test]
+    fn repeated_unpresented_changes_stay_bounded_and_forget_clears_pending() {
+        let size = (400, 300);
+        let mut swap = SwapHistory::default();
+        swap.presented(1);
+        for i in 0..256_u32 {
+            swap.record([(i % 200, (i * 3) % 150, 8, 8)]);
+            assert!(
+                swap.changed.len() <= super::SWAP_COPIES,
+                "pending Linux swap damage must stay bounded at frame {i}: {}",
+                swap.changed.len()
+            );
+        }
+        let lacking = swap.lacks(1, size).expect("image 1 is still tracked");
+        assert!(lacking.len() <= super::SWAP_COPIES);
+        // Bounding union covers the earliest and latest rectangles recorded.
+        let min_x = lacking.iter().map(|r| r.0).min().unwrap();
+        let max_x = lacking.iter().map(|r| r.0 + r.2).max().unwrap();
+        assert_eq!(min_x, 0);
+        assert_eq!(max_x, 207);
+
+        swap.forget();
+        assert!(swap.changed.is_empty());
+        assert_eq!(swap.lacks(1, size), None);
+
+        // A single heavily fragmented batch must also fold overflow in place
+        // without allocating backing capacity past `SWAP_COPIES`.
+        let mut batched = SwapHistory::default();
+        batched.presented(1);
+        batched.record((0..500_u32).map(|i| (i * 2, i, 4, 4)));
+        assert_eq!(batched.changed, vec![(0, 0, 1002, 503)]);
+        assert!(
+            batched.changed.capacity() <= super::SWAP_COPIES,
+            "backing capacity must stay bounded: {}",
+            batched.changed.capacity()
+        );
     }
 }
 /// A Vulkan swap chain image's handle, `None` on another backend.
@@ -25225,5 +25669,1296 @@ mod queue_rest_tests {
         gpu.rest_queue();
         let after = raw(&gpu);
         assert!(!std::ptr::eq(&*before, &*after), "rested, another queue");
+    }
+}
+
+#[cfg(test)]
+mod geometry_budget_and_surface_tests {
+    use super::{
+        CATCH_UP_MAX, GpuRenderer, KEPT_QUAD_LIMIT, KEPT_WASTE_MIN, collapse_scissors,
+        kept_overgrown, prune_catch_up,
+    };
+    use zgx::scene::{Color, NodeKind, Rect, Scene, Style};
+
+    #[test]
+    fn kept_overgrown_detects_budget_and_dead_hole_waste() {
+        assert!(!kept_overgrown(500, 400));
+        assert!(!kept_overgrown(2_000, KEPT_WASTE_MIN - 1));
+        assert!(kept_overgrown(KEPT_WASTE_MIN * 2, KEPT_WASTE_MIN));
+        assert!(!kept_overgrown(KEPT_WASTE_MIN * 3, KEPT_WASTE_MIN));
+        assert!(kept_overgrown(KEPT_QUAD_LIMIT + 1, 0));
+    }
+
+    #[test]
+    fn prune_catch_up_bounds_fragmentation_under_many_cuts() {
+        // One full-surface catch-up cut by many disjoint interior regions
+        // would fragment quadratically/exponentially without collapsing.
+        let missing = vec![(0, 0, 1000, 1000)];
+        let cuts = (0..30).map(|i| (i * 25 + 10, i * 25 + 10, 10, 10));
+        let pruned = prune_catch_up(missing, cuts);
+        assert!(
+            pruned.len() <= CATCH_UP_MAX,
+            "catch-up should stay bounded, got {}",
+            pruned.len()
+        );
+        assert!(!pruned.is_empty());
+
+        // Overlapping input rects past CATCH_UP_MAX collapse to their union.
+        let mut changed: Vec<_> = (0..CATCH_UP_MAX + 16)
+            .map(|i| (i as u32 * 4, i as u32 * 2, 10, 10))
+            .collect();
+        collapse_scissors(&mut changed);
+        assert_eq!(changed.len(), 1);
+    }
+
+    #[test]
+    fn alternating_growing_texts_recycle_kept_frame_instead_of_leaking_holes() {
+        let mut gpu = GpuRenderer::new(640, 480).expect("a renderer");
+        let mut scene = Scene::new(640., 480.);
+        gpu.install_text(&mut scene);
+        let fixed = |w, h| Style {
+            width: Some(w),
+            height: Some(h),
+            ..Default::default()
+        };
+        let a = scene.append(
+            scene.root(),
+            NodeKind::Text {
+                text: "alpha".into(),
+                font_size: 10.,
+                color: Color(220, 230, 240, 255),
+            },
+            fixed(640., 230.),
+        );
+        let b = scene.append(
+            scene.root(),
+            NodeKind::Text {
+                text: "beta".into(),
+                font_size: 10.,
+                color: Color(200, 220, 250, 255),
+            },
+            fixed(640., 230.),
+        );
+        let full = [Rect::new(0., 0., 640., 480.)];
+        scene.flush();
+        gpu.render(&scene, &full).unwrap();
+
+        // Alternate growing two text nodes past their spare room so neither
+        // remains at the tail of `kept.quads`. Without recycling, dead zeroed
+        // holes would grow quadratically toward the 32 MiB vertex budget.
+        let mut recycled = false;
+        let mut prev_wasted = 0usize;
+        let mut len_a = 40usize;
+        let mut len_b = 40usize;
+        for step in 0..24 {
+            let (target, len) = if step % 2 == 0 {
+                len_a = (len_a * 4) / 3 + 24;
+                (a, len_a)
+            } else {
+                len_b = (len_b * 4) / 3 + 24;
+                (b, len_b)
+            };
+            let value: String = (0..len)
+                .map(|i| match i % 10 {
+                    9 => ' ',
+                    _ => char::from(b'a' + ((i + step) % 26) as u8),
+                })
+                .collect();
+            scene.set_kind(
+                target,
+                NodeKind::Text {
+                    text: value.into(),
+                    font_size: 10.,
+                    color: Color(220, 230, 240, 255),
+                },
+            );
+            scene.flush();
+            gpu.render(&scene, &full).unwrap();
+            if let Some(kept) = &gpu.kept {
+                if kept.wasted < prev_wasted {
+                    recycled = true;
+                }
+                prev_wasted = kept.wasted;
+                assert!(
+                    !kept_overgrown(kept.quads.len(), kept.wasted),
+                    "kept frame stayed overgrown: len={}, wasted={}",
+                    kept.quads.len(),
+                    kept.wasted
+                );
+            }
+        }
+        assert!(recycled, "dead holes should trigger kept-frame recycling");
+
+        // Final image matches a freshly rendered frame.
+        let actual = gpu.readback().unwrap();
+        let mut fresh = GpuRenderer::new_with_context(640, 480, &gpu.context()).unwrap();
+        fresh.render(&scene, &full).unwrap();
+        assert_eq!(actual, fresh.readback().unwrap());
+    }
+
+    #[test]
+    fn oversized_offscreen_constructor_returns_error() {
+        let probe = GpuRenderer::new(16, 16).expect("a renderer");
+        let max_dim = probe.device.limits().max_texture_dimension_2d;
+        let ctx = probe.context();
+        let wide = GpuRenderer::new_with_context(max_dim.saturating_add(1), 64, &ctx);
+        assert!(
+            wide.is_err(),
+            "oversized offscreen width should return an error instead of shrinking"
+        );
+        let tall = GpuRenderer::new_with_context(64, max_dim.saturating_add(1), &ctx);
+        assert!(
+            tall.is_err(),
+            "oversized offscreen height should return an error instead of shrinking"
+        );
+    }
+
+    #[test]
+    fn oversized_offscreen_resize_is_rejected_while_native_surfaces_clamp() {
+        let mut gpu = GpuRenderer::new(64, 64).expect("a renderer");
+        let max_dim = gpu.device.limits().max_texture_dimension_2d;
+        // Shrink to 0 clamps to 1 without validation errors.
+        assert!(gpu.resize(0, 0));
+        assert_eq!((gpu.width, gpu.height), (1, 1));
+        // Supported sizes resize normally, and an unchanged size returns Ok(false).
+        let supported_w = max_dim.min(128);
+        assert!(gpu.try_resize(supported_w, 64).unwrap());
+        assert_eq!((gpu.width, gpu.height), (supported_w, 64));
+        assert!(!gpu.try_resize(supported_w, 64).unwrap());
+        // Exact-size offscreen renderers reject above-limit resizes with a
+        // descriptive error via `try_resize` (and `false` via `resize`)
+        // without mutating or shrinking the current target.
+        assert!(gpu.try_resize(max_dim.saturating_add(100), 64).is_err());
+        assert!(!gpu.resize(max_dim.saturating_add(100), 64));
+        assert_eq!((gpu.width, gpu.height), (supported_w, 64));
+        assert!(gpu.try_resize(64, max_dim.saturating_add(1)).is_err());
+        assert!(!gpu.resize(64, max_dim.saturating_add(1)));
+        assert_eq!((gpu.width, gpu.height), (supported_w, 64));
+        // Native surface-backed renderers fit safely within 1..=max_dim,
+        // preserving aspect ratio on stretched backends before the first
+        // swapchain allocation (e.g. 16384x8000 -> 8192x4000, not 8192x8000).
+        assert_eq!(
+            super::effective_resize_size(max_dim.saturating_add(100), 0, max_dim, false, false),
+            Some((max_dim, 1))
+        );
+        assert_eq!(
+            super::effective_resize_size(16_384, 8_000, 8_192, false, true),
+            Some((8_192, 4_000))
+        );
+        assert_eq!(
+            super::effective_resize_size(16_384, 8_000, 8_192, false, false),
+            Some((8_192, 8_000))
+        );
+        assert_eq!(
+            super::fit_native_target_size(9_000, 50, 8_192, true),
+            (8_192, 46)
+        );
+        assert_eq!(
+            super::fit_native_target_size(16_000, 100, 8_192, true),
+            (8_192, 52)
+        );
+        // Verify Windows presentation-mode classification: DirectComposition
+        // chains (`dxgi_present::Chain`), caller visuals (`own == false`),
+        // wgpu's default `DxgiFromVisual`, and Vulkan all present 1:1; only
+        // wgpu's DX12 `DxgiFromHwnd` swap chain stretches to the HWND bounds.
+        assert!(!super::surface::windows_stretches_swapchain(
+            true,
+            true,
+            wgpu::Backend::Dx12,
+            wgpu::Dx12SwapchainKind::DxgiFromVisual,
+        ));
+        assert!(!super::surface::windows_stretches_swapchain(
+            true,
+            true,
+            wgpu::Backend::Noop,
+            wgpu::Dx12SwapchainKind::DxgiFromVisual,
+        ));
+        assert!(!super::surface::windows_stretches_swapchain(
+            false,
+            false,
+            wgpu::Backend::Dx12,
+            wgpu::Dx12SwapchainKind::DxgiFromVisual,
+        ));
+        assert!(!super::surface::windows_stretches_swapchain(
+            true,
+            false,
+            wgpu::Backend::Dx12,
+            wgpu::Dx12SwapchainKind::DxgiFromVisual,
+        ));
+        assert!(!super::surface::windows_stretches_swapchain(
+            true,
+            false,
+            wgpu::Backend::Vulkan,
+            wgpu::Dx12SwapchainKind::DxgiFromHwnd,
+        ));
+        assert!(super::surface::windows_stretches_swapchain(
+            true,
+            false,
+            wgpu::Backend::Dx12,
+            wgpu::Dx12SwapchainKind::DxgiFromHwnd,
+        ));
+        assert!(!super::surface::renderer_stretches_swapchain(
+            true,
+            true,
+            false,
+            wgpu::Backend::Dx12,
+            wgpu::Dx12SwapchainKind::DxgiFromHwnd,
+        ));
+
+        // Verify direct `GpuRenderer` callers on a stretched path fit BOTH
+        // target size and render scale together (growing past `max_dim`,
+        // updating `content_scale` while oversized, and restoring full scale
+        // when shrinking back), and actually render the far quadrant of the
+        // logical viewport instead of clipping it.
+        let mut stretched = GpuRenderer::new(32, 16).expect("stretched target renderer");
+        stretched.max_dim = 64;
+        stretched.stretches_swapchain = true;
+        stretched.set_scale_factor(1.0);
+        assert_eq!(stretched.target_size(), (32, 16));
+        assert_eq!(stretched.scale, 1.0);
+        assert!(
+            stretched
+                .try_resize_within(128, 64, 64, false)
+                .expect("oversized native resize fits within limit")
+        );
+        assert_eq!(stretched.target_size(), (64, 32));
+        assert_eq!(stretched.scale, 0.5);
+        assert_eq!(stretched.native_target_plan().viewport_size, (128, 64));
+        assert_eq!(stretched.native_target_plan().viewport_scale, 1.0);
+        let mut full_scene = Scene::new(128., 64.);
+        let far_quad = full_scene.append(
+            full_scene.root(),
+            NodeKind::Rect(Color(240, 20, 20, 255)),
+            Style {
+                width: Some(32.),
+                height: Some(16.),
+                ..Default::default()
+            },
+        );
+        full_scene.set_transform(far_quad, zgx::scene::Transform { x: 96., y: 48. });
+        full_scene.flush();
+        stretched
+            .render(&full_scene, &[Rect::new(0., 0., 128., 64.)])
+            .expect("render full 128x64 logical viewport into fitted 64x32 target");
+        let pixels = stretched.readback().expect("readback stretched frame");
+        let sample = (28 * 64 + 56) * 4;
+        assert!(
+            pixels[sample] > 200 && pixels[sample + 1] < 50 && pixels[sample + 2] < 50,
+            "bottom-right quadrant must render inside fitted target, got {:?}",
+            &pixels[sample..sample + 4]
+        );
+        // Updating content scale while oversized scales the fitted render scale
+        // proportionally, and shrinking back below `max_dim` restores it.
+        stretched.set_scale_factor(2.0);
+        assert_eq!(stretched.scale, 1.0);
+        assert!(
+            stretched
+                .try_resize_within(128, 65, 64, false)
+                .expect("non-divisible oversized native resize")
+        );
+        assert_eq!(stretched.target_size(), (64, 33));
+        assert_eq!(stretched.scale, 1.0);
+        assert_eq!(stretched.native_target_plan().viewport_size, (128, 65));
+        assert_eq!(stretched.native_target_plan().viewport_scale, 2.0);
+        assert!(
+            !stretched
+                .try_resize_within(128, 65, 64, false)
+                .expect("duplicate oversized native resize is a no-op")
+        );
+        assert!(
+            stretched
+                .try_resize_within(32, 16, 64, false)
+                .expect("shrinking back below max_dim restores full scale")
+        );
+        assert_eq!(stretched.target_size(), (32, 16));
+        assert_eq!(stretched.scale, 2.0);
+
+        // Verify rendering works cleanly at sub-0.1 fitted scales (e.g.
+        // 16384x4096 at 0.25 scale on a 4096-limit GPU -> scale 0.0625) and
+        // down to the 1e-4 safety floor without panicking.
+        let mut small_scale = GpuRenderer::new(64, 16).expect("sub-0.1 scale renderer");
+        assert!(!small_scale.stretches_swapchain());
+        small_scale.set_scale_factor(0.0625);
+        assert_eq!(small_scale.scale, 0.0625);
+        let mut scene = Scene::new(1024., 256.);
+        small_scale.install_text(&mut scene);
+        scene.append(
+            scene.root(),
+            NodeKind::Text {
+                text: "sub-0.1".into(),
+                font_size: 16.,
+                color: Color(240, 240, 240, 255),
+            },
+            Style {
+                width: Some(1024.),
+                height: Some(256.),
+                ..Default::default()
+            },
+        );
+        scene.flush();
+        small_scale
+            .render(&scene, &[Rect::new(0., 0., 1024., 256.)])
+            .expect("render at sub-0.1 scale");
+        assert_eq!(small_scale.readback().unwrap().len(), 64 * 16 * 4);
+        small_scale.set_scale_factor(1e-4);
+        assert_eq!(small_scale.scale, 1e-4);
+        small_scale
+            .render(&scene, &[Rect::new(0., 0., 1024., 256.)])
+            .expect("render at minimum scale floor");
+        small_scale.set_scale_factor(0.0);
+        assert_eq!(small_scale.scale, 1.0);
+        small_scale.set_scale_factor(f32::NAN);
+        assert_eq!(small_scale.scale, 1.0);
+    }
+
+    #[test]
+    fn configure_error_filter_distinguishes_surface_configure_from_device_errors() {
+        use super::surface::{
+            ConfigureAttempt, ConfigureFailure, ConfigureObservation,
+            classify_configure_scope_error, drain_device_callbacks,
+            handle_initial_configure_failure, is_surface_configure_error,
+            observe_configure_via_work_done, run_configure_attempts, run_configure_with_scopes,
+        };
+        #[derive(Debug)]
+        struct FakeSource(&'static str);
+        impl std::fmt::Display for FakeSource {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str(self.0)
+            }
+        }
+        impl std::error::Error for FakeSource {}
+
+        let configure_oom = wgpu::Error::OutOfMemory {
+            source: Box::new(FakeSource("In Surface::configure")),
+        };
+        assert!(is_surface_configure_error(&configure_oom));
+        let callback_oom = wgpu::Error::OutOfMemory {
+            source: Box::new(FakeSource("In Device::create_buffer")),
+        };
+        assert!(!is_surface_configure_error(&callback_oom));
+
+        // Verify against a real wgpu device validation error.
+        let gpu = GpuRenderer::new(32, 32).expect("a renderer");
+        let scope = gpu.device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let _bad = gpu.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("invalid probe texture"),
+            size: wgpu::Extent3d {
+                width: 0,
+                height: 0,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        let device_error = pollster::block_on(scope.pop()).expect("expected validation error");
+        assert!(
+            !is_surface_configure_error(&device_error),
+            "unrelated device error must not be treated as Surface::configure: {device_error}"
+        );
+
+        let lost: super::LostCell = std::sync::Arc::default();
+        assert!(matches!(
+            classify_configure_scope_error(
+                &gpu.device,
+                &lost,
+                ConfigureObservation::Succeeded,
+                true,
+                None,
+            ),
+            ConfigureAttempt::Ok
+        ));
+        assert!(matches!(
+            classify_configure_scope_error(
+                &gpu.device,
+                &lost,
+                ConfigureObservation::Pending,
+                false,
+                None,
+            ),
+            ConfigureAttempt::Ok
+        ));
+
+        // Pre-HAL rejection (`Pending`) or HAL rejection (`HalFailed`)
+        // attributes `"In Surface::configure"` errors to this surface.
+        assert!(matches!(
+            classify_configure_scope_error(
+                &gpu.device,
+                &lost,
+                ConfigureObservation::Pending,
+                false,
+                Some(wgpu::Error::Validation {
+                    source: Box::new(FakeSource("In Surface::configure")),
+                    description: "zero area".into(),
+                }),
+            ),
+            ConfigureAttempt::Failed(ConfigureFailure::SurfaceConfigure(_))
+        ));
+        assert!(matches!(
+            classify_configure_scope_error(
+                &gpu.device,
+                &lost,
+                ConfigureObservation::HalFailed,
+                true,
+                Some(wgpu::Error::Validation {
+                    source: Box::new(FakeSource("In Surface::configure")),
+                    description: "outdated surface".into(),
+                }),
+            ),
+            ConfigureAttempt::Failed(ConfigureFailure::SurfaceConfigure(_))
+        ));
+        assert!(matches!(
+            classify_configure_scope_error(
+                &gpu.device,
+                &lost,
+                ConfigureObservation::HalFailed,
+                true,
+                None,
+            ),
+            ConfigureAttempt::Failed(ConfigureFailure::SurfaceConfigure(_))
+        ));
+
+        // Cross-surface callback attribution: when this surface's configure
+        // succeeded (`Succeeded`) before `user_callbacks.fire()` ran, even a
+        // validation error with the `"In Surface::configure"` prefix (emitted
+        // by a completion callback configuring a second surface B) MUST NOT
+        // invalidate surface A and MUST reach the caller's outer Validation
+        // scope.
+        let cross_surface_outer = gpu.device.push_error_scope(wgpu::ErrorFilter::Validation);
+        assert!(matches!(
+            classify_configure_scope_error(
+                &gpu.device,
+                &lost,
+                ConfigureObservation::Succeeded,
+                true,
+                Some(wgpu::Error::Validation {
+                    source: Box::new(FakeSource("In Surface::configure")),
+                    description: "surface B rejected in completion callback".into(),
+                }),
+            ),
+            ConfigureAttempt::Ok
+        ));
+        let cross_surface_err = pollster::block_on(cross_surface_outer.pop())
+            .expect("surface B configure validation error must reach caller outer scope");
+        assert!(
+            cross_surface_err
+                .to_string()
+                .contains("surface B rejected in completion callback"),
+            "forwarded error should preserve surface B configure context: {cross_surface_err}"
+        );
+
+        // Unpatched fallback with a second polling thread consuming the marker
+        // (`Ambiguous`):
+        // - For a previously-configured surface (`surface_ever_configured == true`),
+        //   forward the validation error to caller outer scopes AND preserve
+        //   `Ok` so `get_current_texture()` verifies usability without
+        //   recreating a working swapchain.
+        // - For a never-configured surface (`surface_ever_configured == false`),
+        //   request one bounded disambiguation pass via `NeedsDisambiguation`.
+        let ambig_working_outer = gpu.device.push_error_scope(wgpu::ErrorFilter::Validation);
+        assert!(matches!(
+            classify_configure_scope_error(
+                &gpu.device,
+                &lost,
+                ConfigureObservation::Ambiguous,
+                true,
+                Some(wgpu::Error::Validation {
+                    source: Box::new(FakeSource("In Surface::configure")),
+                    description: "ambiguous surface B callback error".into(),
+                }),
+            ),
+            ConfigureAttempt::Ok
+        ));
+        let ambig_working_err = pollster::block_on(ambig_working_outer.pop())
+            .expect("ambiguous validation error must reach caller outer scope");
+        assert!(
+            ambig_working_err
+                .to_string()
+                .contains("ambiguous surface B callback error"),
+            "forwarded error should preserve callback context: {ambig_working_err}"
+        );
+
+        assert!(matches!(
+            classify_configure_scope_error(
+                &gpu.device,
+                &lost,
+                ConfigureObservation::Ambiguous,
+                false,
+                Some(wgpu::Error::Validation {
+                    source: Box::new(FakeSource("In Surface::configure")),
+                    description: "ambiguous fresh surface error".into(),
+                }),
+            ),
+            ConfigureAttempt::NeedsDisambiguation(_)
+        ));
+
+        // First-configure disambiguation on an unpatched build: attempt 1 has
+        // another polling thread consume the marker (`Ambiguous`) while a
+        // completion callback rejects another surface B with an
+        // `"In Surface::configure"` error; attempt 2 confirms surface A
+        // configures cleanly -> returns `Ok(())` (surface A stays ready to
+        // acquire) AND forwards surface B's validation error to the caller's
+        // outer Validation scope.
+        let disambig_outer = gpu.device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let mut attempts = 0usize;
+        let disambig_result = run_configure_attempts(&gpu.device, &lost, false, || {
+            attempts += 1;
+            if attempts == 1 {
+                let obs = observe_configure_via_work_done(&gpu.queue, || {
+                    std::thread::scope(|scope| {
+                        let device = gpu.device.clone();
+                        scope.spawn(move || {
+                            let _ = device.poll(wgpu::PollType::wait_indefinitely());
+                        });
+                    });
+                });
+                assert_eq!(obs, ConfigureObservation::Ambiguous);
+                (
+                    obs,
+                    Some(wgpu::Error::Validation {
+                        source: Box::new(FakeSource("In Surface::configure")),
+                        description: "surface B rejected during ambiguous first configure".into(),
+                    }),
+                )
+            } else {
+                (ConfigureObservation::Succeeded, None)
+            }
+        });
+        assert_eq!(attempts, 2);
+        assert!(disambig_result.is_ok());
+        let disambig_err = pollster::block_on(disambig_outer.pop())
+            .expect("surface B error during ambiguous first configure must reach outer scope");
+        assert!(
+            disambig_err
+                .to_string()
+                .contains("surface B rejected during ambiguous first configure"),
+            "outer scope should receive surface B error context: {disambig_err}"
+        );
+
+        // Conversely, if surface A itself genuinely failed on first configure,
+        // the disambiguation pass confirms `Pending` + failure and does not
+        // spuriously forward surface A's own error to the outer scope.
+        let fail_disambig_outer = gpu.device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let mut fail_attempts = 0usize;
+        let fail_disambig = run_configure_attempts(&gpu.device, &lost, false, || {
+            fail_attempts += 1;
+            if fail_attempts == 1 {
+                (
+                    ConfigureObservation::Ambiguous,
+                    Some(wgpu::Error::Validation {
+                        source: Box::new(FakeSource("In Surface::configure")),
+                        description: "surface A zero area".into(),
+                    }),
+                )
+            } else {
+                (
+                    ConfigureObservation::Pending,
+                    Some(wgpu::Error::Validation {
+                        source: Box::new(FakeSource("In Surface::configure")),
+                        description: "surface A zero area".into(),
+                    }),
+                )
+            }
+        });
+        assert_eq!(fail_attempts, 2);
+        assert!(matches!(
+            fail_disambig,
+            Err(ConfigureFailure::SurfaceConfigure(_))
+        ));
+        assert!(pollster::block_on(fail_disambig_outer.pop()).is_none());
+
+        // Outer OutOfMemory scope preservation: `run_configure_with_scopes`
+        // pushes ONLY an inner Validation scope, so any caller outer
+        // `ErrorFilter::OutOfMemory` scope remains completely unobstructed for
+        // callback allocations, while a fatal `Surface::configure` OOM loses
+        // the device synchronously (`lost`) and fails with `DeviceLost`.
+        let outer_oom = gpu.device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+        assert!(
+            run_configure_with_scopes(&gpu.device, &lost, true, || ConfigureObservation::Succeeded)
+                .is_ok()
+        );
+        assert!(pollster::block_on(outer_oom.pop()).is_none());
+
+        let forwarded_outer = gpu.device.push_error_scope(wgpu::ErrorFilter::Validation);
+        assert!(matches!(
+            classify_configure_scope_error(
+                &gpu.device,
+                &lost,
+                ConfigureObservation::Pending,
+                false,
+                Some(wgpu::Error::Validation {
+                    source: Box::new(FakeSource("In Device::create_texture")),
+                    description: "callback validation error".into(),
+                }),
+            ),
+            ConfigureAttempt::Ok
+        ));
+        let forwarded_err = pollster::block_on(forwarded_outer.pop())
+            .expect("unrelated callback validation error must reach caller outer Validation scope");
+        assert!(
+            forwarded_err
+                .to_string()
+                .contains("callback validation error"),
+            "forwarded error should preserve original callback context: {forwarded_err}"
+        );
+
+        let lost_device: super::LostCell =
+            std::sync::Arc::new(std::sync::Mutex::new(Some("device lost".into())));
+        assert!(matches!(
+            classify_configure_scope_error(
+                &gpu.device,
+                &lost_device,
+                ConfigureObservation::Succeeded,
+                true,
+                None,
+            ),
+            ConfigureAttempt::Failed(ConfigureFailure::DeviceLost(_))
+        ));
+
+        // Verify the patched `wgpu-hal` observer directly through `DynSurface`:
+        // an outer surface A whose HAL configure succeeds keeps `Some(true)`
+        // even when a subsequent callback invokes a failing HAL configure on
+        // surface B (both un-observed and nested-observed).
+        #[cfg(zgx_wgpu_hal_patched)]
+        {
+            struct FailingSurface;
+            impl wgpu::hal::DynResource for FailingSurface {
+                fn as_any(&self) -> &dyn std::any::Any {
+                    self
+                }
+                fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+                    self
+                }
+            }
+            impl wgpu::hal::Surface for FailingSurface {
+                type A = wgpu::hal::noop::Api;
+                unsafe fn configure(
+                    &self,
+                    _device: &wgpu::hal::noop::Context,
+                    _config: &wgpu::hal::SurfaceConfiguration,
+                ) -> Result<(), wgpu::hal::SurfaceError> {
+                    Err(wgpu::hal::SurfaceError::Lost)
+                }
+                unsafe fn unconfigure(&self, _device: &wgpu::hal::noop::Context) {}
+                unsafe fn acquire_texture(
+                    &self,
+                    _timeout: Option<std::time::Duration>,
+                    _fence: &wgpu::hal::noop::Fence,
+                ) -> Result<
+                    wgpu::hal::AcquiredSurfaceTexture<wgpu::hal::noop::Api>,
+                    wgpu::hal::SurfaceError,
+                > {
+                    Err(wgpu::hal::SurfaceError::Lost)
+                }
+                unsafe fn discard_texture(&self, _texture: wgpu::hal::noop::Resource) {}
+            }
+
+            let hal_config = wgpu::hal::SurfaceConfiguration {
+                maximum_frame_latency: 2,
+                present_mode: wgpu::PresentMode::Fifo,
+                composite_alpha_mode: wgpu::CompositeAlphaMode::Opaque,
+                format: wgpu::TextureFormat::Bgra8Unorm,
+                extent: wgpu::Extent3d {
+                    width: 32,
+                    height: 32,
+                    depth_or_array_layers: 1,
+                },
+                usage: wgpu::TextureUses::COLOR_TARGET,
+                view_formats: Vec::new(),
+            };
+            let ok_surface: &dyn wgpu::hal::DynSurface = &wgpu::hal::noop::Context;
+            let fail_surface: &dyn wgpu::hal::DynSurface = &FailingSurface;
+            let hal_device: &dyn wgpu::hal::DynDevice = &wgpu::hal::noop::Context;
+
+            let ((), failed_outcome) = wgpu::hal::observe_surface_configure(|| {
+                let res = unsafe { fail_surface.configure(hal_device, &hal_config) };
+                assert!(res.is_err());
+            });
+            assert_eq!(failed_outcome, Some(false));
+
+            let (nested_outcome, outer_outcome) = wgpu::hal::observe_surface_configure(|| {
+                // Surface A's HAL configure succeeds first.
+                unsafe { ok_surface.configure(hal_device, &hal_config) }
+                    .expect("surface A HAL configure succeeds");
+                // Un-observed callback directly calls surface B configure and fails.
+                assert!(unsafe { fail_surface.configure(hal_device, &hal_config) }.is_err());
+                // Nested observed configure on surface B gets its own `Some(false)`
+                // without disturbing surface A's `Some(true)`.
+                let ((), nested) = wgpu::hal::observe_surface_configure(|| {
+                    assert!(unsafe { fail_surface.configure(hal_device, &hal_config) }.is_err());
+                });
+                nested
+            });
+            assert_eq!(outer_outcome, Some(true));
+            assert_eq!(nested_outcome, Some(false));
+        }
+
+        // Initial surface configuration defers recoverable validation errors
+        // for all native surface targets (including raw-handle popups), while
+        // keeping device loss and OOM fatal.
+        assert!(
+            handle_initial_configure_failure(ConfigureFailure::SurfaceConfigure(
+                wgpu::Error::Validation {
+                    source: Box::new(FakeSource("In Surface::configure")),
+                    description: "zero area".into(),
+                },
+            ))
+            .is_ok()
+        );
+        let lost_err =
+            handle_initial_configure_failure(ConfigureFailure::DeviceLost("lost".into()))
+                .expect_err("device loss during initial configure must be fatal");
+        assert!(lost_err.is_device_lost());
+        assert!(
+            handle_initial_configure_failure(ConfigureFailure::SurfaceConfigure(
+                wgpu::Error::OutOfMemory {
+                    source: Box::new(FakeSource("In Surface::configure")),
+                },
+            ))
+            .is_err()
+        );
+
+        // Chained callbacks: a work-done callback fired by the single blocking
+        // preliminary poll schedules a second work-done callback that issues an
+        // invalid GPU operation. `drain_device_callbacks` flushes the follow-up
+        // callback via nonblocking polls outside our internal scope so its
+        // validation error reaches the caller's outer Validation scope without
+        // panicking in debug builds or blocking on newly submitted GPU batches.
+        let outer_validation = gpu.device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let first_ran = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let second_ran = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let first_flag = std::sync::Arc::clone(&first_ran);
+        let second_flag = std::sync::Arc::clone(&second_ran);
+        let dev_clone = gpu.device.clone();
+        let queue_clone = gpu.queue.clone();
+        gpu.queue.submit([]);
+        gpu.queue.on_submitted_work_done(move || {
+            first_flag.store(true, std::sync::atomic::Ordering::SeqCst);
+            queue_clone.on_submitted_work_done(move || {
+                second_flag.store(true, std::sync::atomic::Ordering::SeqCst);
+                let _bad = dev_clone.create_texture(&wgpu::TextureDescriptor {
+                    label: Some("chained callback validation probe"),
+                    size: wgpu::Extent3d {
+                        width: 0,
+                        height: 0,
+                        depth_or_array_layers: 1,
+                    },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: wgpu::TextureFormat::Rgba8Unorm,
+                    usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                    view_formats: &[],
+                });
+            });
+        });
+        drain_device_callbacks(&gpu.device);
+        assert!(first_ran.load(std::sync::atomic::Ordering::SeqCst));
+        assert!(second_ran.load(std::sync::atomic::Ordering::SeqCst));
+        let cb_err = pollster::block_on(outer_validation.pop())
+            .expect("chained callback validation error must reach caller outer scope");
+        assert!(!is_surface_configure_error(&cb_err));
+
+        // Post-drain worker-thread callback: a second thread submits work and
+        // registers a completion callback AFTER `drain_device_callbacks`
+        // returns and BEFORE `Surface::configure` runs. Even when that callback
+        // fires inside our inner configure scope and emits a validation error,
+        // `run_configure_with_scopes` still returns `Ok(())` (leaving
+        // `surface_configured == true`) and forwards the validation error to
+        // the caller's outer Validation scope.
+        let worker_outer = gpu.device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let worker_cb_ran = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        drain_device_callbacks(&gpu.device);
+        std::thread::scope(|scope| {
+            let queue = gpu.queue.clone();
+            let device = gpu.device.clone();
+            let ran = std::sync::Arc::clone(&worker_cb_ran);
+            scope.spawn(move || {
+                queue.submit([]);
+                queue.on_submitted_work_done(move || {
+                    ran.store(true, std::sync::atomic::Ordering::SeqCst);
+                    let _bad = device.create_texture(&wgpu::TextureDescriptor {
+                        label: Some("post-drain worker callback validation probe"),
+                        size: wgpu::Extent3d {
+                            width: 0,
+                            height: 0,
+                            depth_or_array_layers: 1,
+                        },
+                        mip_level_count: 1,
+                        sample_count: 1,
+                        dimension: wgpu::TextureDimension::D2,
+                        format: wgpu::TextureFormat::Rgba8Unorm,
+                        usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                        view_formats: &[],
+                    });
+                });
+            });
+        });
+        let configure_result =
+            run_configure_with_scopes(&gpu.device, &gpu.context.inner.lost, true, || {
+                observe_configure_via_work_done(&gpu.queue, || {
+                    let _ = gpu.device.poll(wgpu::PollType::wait_indefinitely());
+                })
+            });
+        assert!(
+            worker_cb_ran.load(std::sync::atomic::Ordering::SeqCst),
+            "post-drain worker callback should have run inside configure scopes"
+        );
+        assert!(
+            configure_result.is_ok(),
+            "post-drain callback error must not invalidate a succeeded surface configuration"
+        );
+        let worker_err = pollster::block_on(worker_outer.pop())
+            .expect("post-drain worker callback validation error must reach outer scope");
+        assert!(
+            worker_err
+                .to_string()
+                .contains("post-drain worker callback validation probe"),
+            "outer scope should receive forwarded callback context: {worker_err}"
+        );
+
+        // When `Surface::configure` fails without firing completion callbacks,
+        // the unpatched sentinel returns `Pending` and clears its active flag
+        // on exit so a later poll cannot falsely mark the failed call successful.
+        let failed_sentinel = observe_configure_via_work_done(&gpu.queue, || {});
+        assert_eq!(failed_sentinel, ConfigureObservation::Pending);
+        let _ = gpu.device.poll(wgpu::PollType::wait_indefinitely());
+
+        // When a second polling thread consumes the work-done marker before
+        // `Surface::configure` dispatches callbacks on the configuring thread,
+        // `observe_configure_via_work_done` reports `Ambiguous`.
+        let poller_observation = observe_configure_via_work_done(&gpu.queue, || {
+            std::thread::scope(|scope| {
+                let device = gpu.device.clone();
+                scope.spawn(move || {
+                    let _ = device.poll(wgpu::PollType::wait_indefinitely());
+                });
+            });
+        });
+        assert_eq!(poller_observation, ConfigureObservation::Ambiguous);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "requires an owned X11 display and GPU; run alone with --test-threads=1"]
+    fn linux_native_surface_recovers_from_rejected_initial_configuration() {
+        use std::sync::Arc;
+        use winit::{
+            application::ApplicationHandler,
+            dpi::PhysicalSize,
+            event::WindowEvent,
+            event_loop::{ActiveEventLoop, EventLoop},
+            platform::{run_on_demand::EventLoopExtRunOnDemand, x11::EventLoopBuilderExtX11},
+            window::{Window, WindowId},
+        };
+        use zgx::scene::{Color, Rect, Scene};
+
+        struct Probe {
+            result: Option<Result<(), String>>,
+        }
+
+        impl ApplicationHandler for Probe {
+            fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+                if self.result.is_some() {
+                    return;
+                }
+                self.result = Some((|| {
+                    let window = Arc::new(
+                        event_loop
+                            .create_window(
+                                Window::default_attributes()
+                                    .with_title("zgx surface recovery probe")
+                                    .with_inner_size(PhysicalSize::new(200, 120)),
+                            )
+                            .map_err(|e| format!("create window: {e}"))?,
+                    );
+                    let mut gpu =
+                        GpuRenderer::for_window_with_transparency(window.clone(), None, false)
+                            .map_err(|e| format!("create renderer: {e}"))?;
+
+                    // Replace the surface with a brand-new, never-configured
+                    // native surface and force an unsupported initial
+                    // configuration (`0x0` -> `ConfigureSurfaceError::ZeroArea`).
+                    let saved_config = gpu
+                        .config
+                        .clone()
+                        .ok_or_else(|| "window renderer missing surface config".to_string())?;
+                    gpu.surface = None;
+                    gpu.surface_configured = false;
+                    gpu.swap.forget();
+                    gpu.surface = Some(
+                        gpu.instance
+                            .create_surface(window.clone())
+                            .map_err(|e| format!("create fresh surface: {e}"))?,
+                    );
+                    let mut invalid_config = saved_config.clone();
+                    invalid_config.width = 0;
+                    invalid_config.height = 0;
+                    gpu.config = Some(invalid_config);
+
+                    // 1. Initial invalid configuration is captured by our
+                    //    innermost error scopes even while an outer validation
+                    //    scope is open on the same device, without triggering
+                    //    debug `on_uncaptured_error` panics or leaking into the
+                    //    outer scope, and leaves `surface_configured == false`.
+                    let outer_scope = gpu.device.push_error_scope(wgpu::ErrorFilter::Validation);
+                    let configured = super::surface::SurfaceSource::configure(&mut gpu)
+                        .map_err(|e| format!("unexpected fatal error on zero-area config: {e}"))?;
+                    let outer_error = pollster::block_on(outer_scope.pop());
+                    if configured || gpu.surface_configured {
+                        return Err("zero-area surface configuration unexpectedly succeeded".into());
+                    }
+                    if let Some(leaked) = outer_error {
+                        return Err(format!(
+                            "rejected configure leaked into outer error scope: {leaked}"
+                        ));
+                    }
+
+                    // 2. Rendering and presenting while unconfigured guards
+                    //    acquisition (avoiding wgpu `handle_error_fatal`),
+                    //    skips cleanly with `Timeout`, and does not grow Linux
+                    //    swap damage.
+                    gpu.set_background(Color(24, 36, 48, 255));
+                    let scene = Scene::new(200., 120.);
+                    gpu.render(&scene, &[Rect::new(0., 0., 200., 120.)])
+                        .map_err(|e| format!("render while unconfigured: {e}"))?;
+                    if !gpu.swap.changed.is_empty() {
+                        return Err(format!(
+                            "unconfigured render appended Linux swap damage: {}",
+                            gpu.swap.changed.len()
+                        ));
+                    }
+                    let skipped = gpu
+                        .present_with_notify(|| {})
+                        .map_err(|e| format!("present while unconfigured: {e}"))?;
+                    if skipped != super::PresentationStatus::Timeout || gpu.surface_configured {
+                        return Err(format!(
+                            "expected guarded Timeout while unconfigured, got {skipped:?}"
+                        ));
+                    }
+
+                    // 3. Restoring a supported configuration recovers the real
+                    //    native surface and presents a frame cleanly, while a
+                    //    chained device callback (registered by the first
+                    //    callback during the preliminary poll) delivers its
+                    //    validation error to the caller's outer Validation
+                    //    scope without panicking or invalidating the succeeded
+                    //    surface configuration.
+                    let callback_ran = Arc::new(std::sync::atomic::AtomicBool::new(false));
+                    let callback_ran_clone = Arc::clone(&callback_ran);
+                    let dev_clone = gpu.device.clone();
+                    let queue_clone = gpu.queue.clone();
+                    gpu.queue.submit([]);
+                    gpu.queue.on_submitted_work_done(move || {
+                        queue_clone.submit([]);
+                        queue_clone.on_submitted_work_done(move || {
+                            callback_ran_clone.store(true, std::sync::atomic::Ordering::SeqCst);
+                            let _bad = dev_clone.create_texture(&wgpu::TextureDescriptor {
+                                label: Some("surface recovery chained callback probe texture"),
+                                size: wgpu::Extent3d {
+                                    width: 0,
+                                    height: 0,
+                                    depth_or_array_layers: 1,
+                                },
+                                mip_level_count: 1,
+                                sample_count: 1,
+                                dimension: wgpu::TextureDimension::D2,
+                                format: wgpu::TextureFormat::Rgba8Unorm,
+                                usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                                view_formats: &[],
+                            });
+                        });
+                    });
+                    gpu.config = Some(saved_config);
+                    let outer_oom = gpu.device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+                    let outer_validation =
+                        gpu.device.push_error_scope(wgpu::ErrorFilter::Validation);
+                    let mut presented = false;
+                    for _ in 0..4 {
+                        match gpu
+                            .present_with_notify(|| {})
+                            .map_err(|e| format!("present after recovery: {e}"))?
+                        {
+                            super::PresentationStatus::Presented => {
+                                presented = true;
+                                break;
+                            }
+                            super::PresentationStatus::Timeout => continue,
+                            other => {
+                                return Err(format!(
+                                    "unexpected status after restoring valid config: {other:?}"
+                                ));
+                            }
+                        }
+                    }
+                    let callback_validation = pollster::block_on(outer_validation.pop());
+                    let leaked_oom = pollster::block_on(outer_oom.pop());
+                    match callback_validation {
+                        Some(err) if !super::surface::is_surface_configure_error(&err) => {}
+                        Some(err) => {
+                            return Err(format!(
+                                "surface configure error leaked into outer validation scope: {err}"
+                            ));
+                        }
+                        None => {
+                            return Err(
+                                "queued callback validation error did not reach caller outer validation scope"
+                                    .into(),
+                            );
+                        }
+                    }
+                    if let Some(leaked) = leaked_oom {
+                        return Err(format!(
+                            "recovered present leaked into outer OOM scope: {leaked}"
+                        ));
+                    }
+                    if !presented || !gpu.surface_configured {
+                        return Err(format!(
+                            "surface did not present after recovery (presented={presented}, configured={})",
+                            gpu.surface_configured
+                        ));
+                    }
+                    if !callback_ran.load(std::sync::atomic::Ordering::SeqCst) {
+                        return Err(
+                            "queued submission callback did not run during surface recovery".into(),
+                        );
+                    }
+
+                    // 4. Raw-handle surfaces (used by Wayland popups via
+                    //    `for_raw_surface`, where `window` is `None`) follow
+                    //    the same rejected-config guard and recreate recovery.
+                    let context = gpu.context();
+                    drop(gpu);
+                    let display = wgpu::rwh::HasDisplayHandle::display_handle(window.as_ref())
+                        .map_err(|e| format!("display handle: {e}"))?
+                        .as_raw();
+                    let raw_window = wgpu::rwh::HasWindowHandle::window_handle(window.as_ref())
+                        .map_err(|e| format!("window handle: {e}"))?
+                        .as_raw();
+                    // SAFETY: `window` and `event_loop` outlive `raw_gpu`.
+                    let mut raw_gpu = unsafe {
+                        GpuRenderer::for_raw_surface(display, raw_window, 200, 120, 1., &context)
+                    }
+                    .map_err(|e| format!("create raw-surface renderer: {e}"))?;
+                    let raw_saved = raw_gpu
+                        .config
+                        .clone()
+                        .ok_or_else(|| "raw-surface renderer missing config".to_string())?;
+                    raw_gpu.surface = None;
+                    raw_gpu.surface_configured = false;
+                    raw_gpu.swap.forget();
+                    // SAFETY: `window` and `event_loop` outlive `raw_gpu`.
+                    raw_gpu.surface = Some(
+                        unsafe {
+                            raw_gpu.instance.create_surface_unsafe(
+                                wgpu::SurfaceTargetUnsafe::RawHandle {
+                                    raw_display_handle: Some(display),
+                                    raw_window_handle: raw_window,
+                                },
+                            )
+                        }
+                        .map_err(|e| format!("create fresh raw surface: {e}"))?,
+                    );
+                    let mut raw_invalid = raw_saved.clone();
+                    raw_invalid.width = 0;
+                    raw_invalid.height = 0;
+                    raw_gpu.config = Some(raw_invalid);
+                    if super::surface::SurfaceSource::configure(&mut raw_gpu)
+                        .map_err(|e| format!("raw-surface zero-area configure: {e}"))?
+                        || raw_gpu.surface_configured
+                    {
+                        return Err("raw-surface zero-area configure unexpectedly succeeded".into());
+                    }
+                    raw_gpu
+                        .render(&scene, &[Rect::new(0., 0., 200., 120.)])
+                        .map_err(|e| format!("raw-surface render while unconfigured: {e}"))?;
+                    let raw_skipped = raw_gpu
+                        .present_with_notify(|| {})
+                        .map_err(|e| format!("raw-surface present while unconfigured: {e}"))?;
+                    if raw_skipped != super::PresentationStatus::Timeout
+                        || raw_gpu.surface_configured
+                    {
+                        return Err(format!(
+                            "expected guarded Timeout on raw surface, got {raw_skipped:?}"
+                        ));
+                    }
+                    raw_gpu.config = Some(raw_saved);
+                    let mut raw_presented = false;
+                    for _ in 0..4 {
+                        match raw_gpu
+                            .present_with_notify(|| {})
+                            .map_err(|e| format!("raw-surface present after recovery: {e}"))?
+                        {
+                            super::PresentationStatus::Presented => {
+                                raw_presented = true;
+                                break;
+                            }
+                            super::PresentationStatus::Timeout => continue,
+                            other => {
+                                return Err(format!(
+                                    "unexpected raw-surface status after recovery: {other:?}"
+                                ));
+                            }
+                        }
+                    }
+                    if !raw_presented || !raw_gpu.surface_configured {
+                        return Err(format!(
+                            "raw surface did not present after recovery (presented={raw_presented}, configured={})",
+                            raw_gpu.surface_configured
+                        ));
+                    }
+                    Ok(())
+                })());
+                event_loop.exit();
+            }
+
+            fn window_event(&mut self, _: &ActiveEventLoop, _: WindowId, _: WindowEvent) {}
+        }
+
+        let mut event_loop = EventLoop::builder()
+            .with_any_thread(true)
+            .with_x11()
+            .build()
+            .expect("X11 event loop");
+        let mut probe = Probe { result: None };
+        event_loop
+            .run_app_on_demand(&mut probe)
+            .expect("run X11 probe");
+        probe
+            .result
+            .expect("resumed never ran")
+            .expect("native Linux surface recovery failed");
+    }
+
+    #[test]
+    fn deferred_resize_oom_propagates_on_acquire_and_clears() {
+        let mut gpu = GpuRenderer::new(64, 64).expect("a renderer");
+        gpu.surface_fatal_error = Some("surface configuration out of memory: oom".into());
+        let Err(err) = super::surface::acquire(&mut gpu) else {
+            panic!("deferred fatal resize error must surface on acquisition");
+        };
+        assert!(
+            err.to_string().contains("out of memory"),
+            "unexpected error: {err}"
+        );
+        assert!(gpu.surface_fatal_error.is_none());
+    }
+
+    #[test]
+    fn acquire_scopes_preserve_oom_and_validation_under_outer_scopes() {
+        #[derive(Debug)]
+        struct FakeSource(&'static str);
+        impl std::fmt::Display for FakeSource {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str(self.0)
+            }
+        }
+        impl std::error::Error for FakeSource {}
+
+        let gpu = GpuRenderer::new(32, 32).expect("a renderer");
+
+        // Innermost acquisition scopes capture validation errors even while
+        // callers hold active outer OOM and Validation scopes on the same
+        // device, without leaking into either outer scope.
+        let outer_oom = gpu.device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+        let outer_validation = gpu.device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let (acquired, validation, oom) = super::run_with_acquire_scopes(&gpu.device, || {
+            let _bad = gpu.device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("invalid acquire probe texture"),
+                size: wgpu::Extent3d {
+                    width: 0,
+                    height: 0,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba8Unorm,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            });
+            wgpu::CurrentSurfaceTexture::Validation
+        });
+        assert!(
+            validation.is_some(),
+            "innermost validation scope must capture validation errors under outer scopes"
+        );
+        assert!(oom.is_none());
+        assert!(pollster::block_on(outer_validation.pop()).is_none());
+        assert!(pollster::block_on(outer_oom.pop()).is_none());
+
+        let lost: super::LostCell = std::sync::Arc::default();
+        assert!(matches!(
+            super::classify_acquire_outcome(&lost, acquired, validation, oom),
+            Ok((super::surface::Acquisition::Unconfigured, false))
+        ));
+
+        // Acquisition OOM captured by our innermost OOM scope must surface as a
+        // fatal `GpuError` instead of entering `Acquisition::Unconfigured`
+        // recovery, even when `get_current_texture` returned `Validation`.
+        let Err(oom_err) = super::classify_acquire_outcome(
+            &lost,
+            wgpu::CurrentSurfaceTexture::Validation,
+            None,
+            Some(wgpu::Error::OutOfMemory {
+                source: Box::new(FakeSource("In Surface::get_current_texture_view")),
+            }),
+        ) else {
+            panic!("acquisition OOM must return a fatal error");
+        };
+        assert!(
+            oom_err
+                .to_string()
+                .contains("surface acquisition out of memory"),
+            "unexpected OOM error: {oom_err}"
+        );
+        assert!(!oom_err.is_device_lost());
+
+        // Device loss takes priority over acquisition OOM.
+        let lost_device: super::LostCell =
+            std::sync::Arc::new(std::sync::Mutex::new(Some("device lost".into())));
+        let Err(lost_err) = super::classify_acquire_outcome(
+            &lost_device,
+            wgpu::CurrentSurfaceTexture::Validation,
+            None,
+            Some(wgpu::Error::OutOfMemory {
+                source: Box::new(FakeSource("In Surface::get_current_texture_view")),
+            }),
+        ) else {
+            panic!("device loss must fail acquisition");
+        };
+        assert!(lost_err.is_device_lost());
+
+        // Unwinding inside `run_with_acquire_scopes` pops both inner scopes in
+        // LIFO order so caller outer scopes remain balanced.
+        let outer_oom = gpu.device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+        let outer_validation = gpu.device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            super::run_with_acquire_scopes(&gpu.device, || -> () {
+                panic!("simulated unwind");
+            });
+        }));
+        assert!(unwound.is_err());
+        assert!(pollster::block_on(outer_validation.pop()).is_none());
+        assert!(pollster::block_on(outer_oom.pop()).is_none());
+    }
+
+    #[test]
+    fn extend_scissors_bounded_folds_large_batches_without_growing_capacity() {
+        let mut rects = Vec::new();
+        super::extend_scissors_bounded(
+            &mut rects,
+            (0..500_u32).map(|i| (i * 2, i, 4, 4)),
+            super::CATCH_UP_MAX,
+        );
+        assert_eq!(rects, vec![(0, 0, 1002, 503)]);
+        assert!(
+            rects.capacity() <= super::CATCH_UP_MAX,
+            "backing capacity must stay within CATCH_UP_MAX: {}",
+            rects.capacity()
+        );
     }
 }
