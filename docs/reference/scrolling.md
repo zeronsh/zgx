@@ -200,7 +200,7 @@ A text has:
 | Field | Default | |
 | --- | --- | --- |
 | `field` | required | the field holding it |
-| `size`, `line` | `14`, 1.4 times `size` | its font's size and a line's height |
+| `size`, `line` | `14`, 1.3 times `size` | its font's size and a line's height (`normal` is the face's own: 1.2 to 1.4 times `size`) |
 | `char` | `0.5` | a narrow character's average width, in ems; wide characters (Han, kana, Hangul, emoji) count an em |
 | `word` | `5` | an average word's length in characters: wrapping leaves about half of one unused on each line |
 | `inset`, `most`, `minus`, `share` | `0`, none, `0`, `1` | its column: `share` of (the list less `inset`, at most `most`, less `minus`) |

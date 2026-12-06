@@ -129,6 +129,38 @@ pub const MAX_GLYPH_SIZE: f32 = 2048.;
 use std::{ops::Range, sync::Arc};
 use unicode_segmentation::UnicodeSegmentation;
 use zgx::scene::Rect;
+/// How far apart `font`'s lines are at `size`: its line height, or for
+/// `normal` what Chrome gives CSS's, from the first face its family has
+/// (its ascent, descent and line gap, `Font::line_metrics`, each rounded to
+/// a whole pixel, then summed).
+pub fn line_pitch(fonts: &mut FontSystem, font: &zgx::text_layout::FontStyle, size: f32) -> f32 {
+    match font.line_height.pixels() {
+        Some(pixels) => pixels,
+        None => normal_pitch(fonts, font, size),
+    }
+}
+
+fn normal_pitch(fonts: &mut FontSystem, font: &zgx::text_layout::FontStyle, size: f32) -> f32 {
+    let size = if size.is_finite() { size.max(1.) } else { 1. };
+    // On macOS Chrome, as Safari, gives Times, Helvetica and Courier the
+    // vertical metrics of their Windows counterparts: 15% more ascent.
+    let adjusted = |family: &str| {
+        cfg!(target_os = "macos") && matches!(family, "Times" | "Helvetica" | "Courier")
+    };
+    let Some(([ascent, descent, gap], adjusted)) =
+        fonts.primary_line_metrics(family_of(font), || attrs(font, size), adjusted)
+    else {
+        return font.line_height.resolve(size);
+    };
+    // Skia's rounding, half up.
+    let round = |ems: f32| (ems * size + 0.5).floor();
+    let (mut ascent, descent) = (round(ascent), round(descent));
+    if adjusted {
+        ascent += ((ascent + descent) * 0.15 + 0.5).floor();
+    }
+    ascent + descent + round(gap)
+}
+
 /// The width text wraps at: the box's, and a thousandth of a point more.
 /// A box sized to its text gets that width back through layout arithmetic
 /// (a bubble's padding added, then taken off), where a float's last bit
@@ -224,6 +256,28 @@ fn font_features(settings: &[([u8; 4], u32)]) -> cosmic_text::FontFeatures {
         features.set(cosmic_text::FeatureTag::new(tag), *value);
     }
     features
+}
+/// The family, weight and style `attrs` gives `font`.
+fn family_of(
+    font: &zgx::text_layout::FontStyle,
+) -> (Family<'_>, cosmic_text::Weight, cosmic_text::Style) {
+    use zgx::text_layout::FontFamily;
+    let family = match &font.family {
+        FontFamily::SansSerif => Family::SansSerif,
+        FontFamily::Serif => Family::Serif,
+        FontFamily::Monospace => Family::Monospace,
+        FontFamily::Named(name) => Family::Name(name),
+    };
+    let style = if font.italic {
+        cosmic_text::Style::Italic
+    } else {
+        cosmic_text::Style::Normal
+    };
+    (
+        family,
+        cosmic_text::Weight(font.weight.clamp(1, 1000)),
+        style,
+    )
 }
 // Inlined where it is called, as it was before `spaced` took the rare part
 // out of it (LTO had stopped inlining it into the text cache).
@@ -423,7 +477,7 @@ impl ShapedText {
     ) -> Self {
         let text = text.into();
         let size = font_size.max(1.);
-        let line_height = font.line_height.resolve(size);
+        let line_height = line_pitch(fonts, font, size);
         let mut buffer = Buffer::new_empty(Metrics::new(size, line_height));
         buffer.set_size(wrap_width(width), None);
         set_buffer_text(fonts, &mut buffer, &text, font, size);
@@ -466,7 +520,7 @@ impl ShapedText {
         let line_height = rich
             .runs()
             .first()
-            .map_or(1., |run| run.font.line_height.resolve(run.font_size));
+            .map_or(1., |run| line_pitch(fonts, &run.font, run.font_size));
         // An editor's line ending in a break of its own (U+001E) keeps its
         // last row whatever its options.
         if ((rich.options() == Default::default() && rich.text().ends_with(['\r', '\n']))
@@ -1136,7 +1190,8 @@ impl CpuTextRaster {
         font: &zgx::text_layout::FontStyle,
     ) -> Vec<(i32, i32, cosmic_text::SwashImage)> {
         let size = size.max(1.);
-        let mut buffer = Buffer::new_empty(Metrics::new(size, font.line_height.resolve(size)));
+        let line_height = line_pitch(&mut self.fonts, font, size);
+        let mut buffer = Buffer::new_empty(Metrics::new(size, line_height));
         buffer.set_size(wrap_width(Some(width)), Some(height));
         set_buffer_text(&mut self.fonts, &mut buffer, text, font, size);
         buffer.shape_until_scroll(&mut self.fonts, false);
@@ -1196,8 +1251,8 @@ impl CpuTextRaster {
             key,
             || {
                 let size = size.max(1.);
-                let mut buffer =
-                    Buffer::new_empty(Metrics::new(size, font.line_height.resolve(size)));
+                let line_height = line_pitch(fonts, font, size);
+                let mut buffer = Buffer::new_empty(Metrics::new(size, line_height));
                 buffer.set_size(wrap_width(Some(width)), Some(height));
                 set_buffer_text(fonts, &mut buffer, text, font, size);
                 buffer.shape_until_scroll(fonts, false);
@@ -2060,7 +2115,7 @@ pub(crate) fn truncated(
         {
             let mut buffer = Buffer::new_empty(Metrics::new(
                 run.font_size,
-                run.font.line_height.resolve(run.font_size),
+                line_pitch(fonts, &run.font, run.font_size),
             ));
             buffer.set_size(wrap_width(width), None);
             set_buffer_text(fonts, &mut buffer, "", &run.font, run.font_size);
@@ -2289,7 +2344,8 @@ pub(crate) fn plain_buffer_unshaped(
     recycled: Vec<cosmic_text::BufferLine>,
 ) -> Buffer {
     let size = font_size.max(1.);
-    let mut buffer = Buffer::new_empty(Metrics::new(size, font.line_height.resolve(size)));
+    let line_height = line_pitch(fonts, font, size);
+    let mut buffer = Buffer::new_empty(Metrics::new(size, line_height));
     buffer.lines = recycled;
     set_buffer_text(fonts, &mut buffer, text, font, size);
     buffer
@@ -2328,7 +2384,7 @@ fn rich_buffer_built<const BOX_SPANS: bool>(
 ) -> Buffer {
     let base = rich.runs().first();
     let size = base.map_or(1., |run| run.font_size.max(1.));
-    let line_height = base.map_or(1., |run| run.font.line_height.resolve(size));
+    let line_height = base.map_or(1., |run| line_pitch(fonts, &run.font, size));
     let mut buffer = Buffer::new_empty(Metrics::new(size, line_height));
     buffer.lines = recycled;
     let default_font = zgx::text_layout::FontStyle::default();
@@ -2386,7 +2442,7 @@ fn rich_buffer_built<const BOX_SPANS: bool>(
                 attributes = attributes.inline_box(box_at(boxes, run.range.start));
             }
         }
-        let mut line_height = run.font.line_height.resolve(run.font_size.max(1.));
+        let mut line_height = line_pitch(fonts, &run.font, run.font_size.max(1.));
         // A span that is a box of its own: its padding is its box's, around
         // its line height (CSS's inline-flex).
         if BOX_SPANS && run.font.features.is_box_span() {
@@ -3156,7 +3212,7 @@ fn box_span_above(
     glyph: &cosmic_text::LayoutGlyph,
 ) -> f32 {
     let size = glyph.font_size;
-    let height = run.font.line_height.resolve(run.font_size);
+    let height = line_pitch(fonts, &run.font, run.font_size);
     let (ascent, descent) =
         fonts
             .get_font(glyph.font_id, glyph.font_weight)
@@ -3239,7 +3295,7 @@ pub fn rich_decorations_in<'a>(
                     let bounds = if let Some(above) = box_above {
                         // A box of its own (inline-flex): its line height
                         // and padding, about its baseline as CSS has them.
-                        let height = run.font.line_height.resolve(run.font_size);
+                        let height = line_pitch(fonts, &run.font, run.font_size);
                         let top = line.line_y - above;
                         Rect::new(left, top, right - left, height + 2. * run.padding[1])
                     } else if run.padding != [0.; 2] || run.radius > 0. {
@@ -3580,5 +3636,83 @@ mod wash_tests {
             ((cul_x - pul_x) - 21.).abs() < 0.75 && (cul_w - pul_w).abs() < 0.75,
             "underline skips 21pt lead and 7pt trail: plain=({pul_x},{pul_w}) both=({cul_x},{cul_w})"
         );
+    }
+}
+
+#[cfg(test)]
+mod line_pitch_tests {
+    use super::*;
+    use zgx::text_layout::{FontFamily, FontStyle, LineHeight};
+
+    const GEIST: &[u8] =
+        include_bytes!("../../zgx-desktop/examples/support/fonts/GeistVariable.ttf");
+
+    /// `normal` is the face's own pitch, as Chrome gives CSS's: these are
+    /// the heights Chrome lays a line of each out at.
+    #[test]
+    fn line_pitch_is_the_fonts_own() {
+        let mut fonts = FontSystem::new();
+        crate::text::FontData::new(GEIST)
+            .unwrap()
+            .install(&mut fonts);
+        let geist = FontStyle {
+            family: FontFamily::Named("Geist".into()),
+            ..Default::default()
+        };
+        // Geist's ascent, descent and gap (1.005, 0.295 and 0 em), each
+        // rounded: 13 is 13 + 4, not 13 × 1.4 rounded up (19).
+        for (size, pitch) in [
+            (12., 16.),
+            (13., 17.),
+            (14., 18.),
+            (16., 21.),
+            (20., 26.),
+            (28., 36.),
+        ] {
+            assert_eq!(
+                line_pitch(&mut fonts, &geist, size),
+                pitch,
+                "Geist at {size}"
+            );
+        }
+        let set = FontStyle {
+            line_height: LineHeight::px(30.),
+            ..geist
+        };
+        assert_eq!(
+            line_pitch(&mut fonts, &set, 13.),
+            30.,
+            "a set height stands"
+        );
+    }
+
+    /// The system's interface face (SF) and Chrome's adjusted Helvetica, at
+    /// Chrome's heights for `system-ui` and `Helvetica`.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn line_pitch_on_macos_is_chromes() {
+        let mut fonts = crate::font_cache::system_fonts();
+        let system = FontStyle::default();
+        for (size, pitch) in [
+            (12., 15.),
+            (13., 16.),
+            (14., 17.),
+            (16., 18.),
+            (20., 23.),
+            (28., 33.),
+        ] {
+            assert_eq!(line_pitch(&mut fonts, &system, size), pitch, "SF at {size}");
+        }
+        let helvetica = FontStyle {
+            family: FontFamily::Named("Helvetica".into()),
+            ..Default::default()
+        };
+        for (size, pitch) in [(13., 15.), (16., 18.), (32., 37.)] {
+            assert_eq!(
+                line_pitch(&mut fonts, &helvetica, size),
+                pitch,
+                "Helvetica at {size}"
+            );
+        }
     }
 }

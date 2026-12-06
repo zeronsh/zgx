@@ -565,6 +565,31 @@ fn scenes() -> Vec<Scene> {
                 words(10., 100., 240., "Twenty-eight", 28., 400, 0., INK),
             ],
         ),
+        // The platform's UI font: zgx's default sans-serif, CSS's `system-ui`.
+        scene(
+            "line_height_system",
+            "layout",
+            (340., 170.),
+            PAPER,
+            [(10., 12.), (32., 13.), (56., 14.), (80., 16.), (106., 20.), (136., 24.)]
+                .into_iter()
+                .map(|(y, size)| {
+                    (
+                        text("System font at normal")
+                            .absolute()
+                            .left(10.)
+                            .top(y)
+                            .w(320.)
+                            .text_size(size)
+                            .text_color(INK),
+                        format!(
+                            "<div style=\"position:absolute;left:10px;top:{y}px;width:320px;font:400 {size}px system-ui;color:{}\">System font at normal</div>",
+                            css(INK)
+                        ),
+                    )
+                })
+                .collect(),
+        ),
         {
             let chip = |i: usize, label: &'static str| {
                 (

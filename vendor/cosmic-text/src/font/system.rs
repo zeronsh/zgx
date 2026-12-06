@@ -215,6 +215,9 @@ pub struct FontSystem {
     /// zgx patch: the faces `query_face` found, by family, weight and style.
     face_queries: Vec<(FamilyOwned, fontdb::Weight, fontdb::Style, Option<fontdb::ID>)>,
 
+    /// zgx patch: `primary_line_metrics`, by family, weight and style.
+    line_faces: Vec<(FamilyOwned, fontdb::Weight, fontdb::Style, Option<([f32; 3], bool)>)>,
+
     /// zgx: where a word may break with a hyphen (`FontFeatures::HYPHENS`).
     hyphenator: Option<Hyphenator>,
 
@@ -452,6 +455,7 @@ impl FontSystem {
             first_font: Vec::new(),
             first_fallback: Vec::new(),
             face_queries: Vec::new(),
+            line_faces: Vec::new(),
             scanned: HashMap::default(),
             full_scans: 0,
             #[cfg(feature = "std")]
@@ -568,6 +572,8 @@ impl FontSystem {
                 .sum::<usize>()
             + self.face_queries.capacity()
                 * size_of::<(FamilyOwned, fontdb::Weight, fontdb::Style, Option<fontdb::ID>)>()
+            + self.line_faces.capacity()
+                * size_of::<(FamilyOwned, fontdb::Weight, fontdb::Style, Option<([f32; 3], bool)>)>()
             + table(&self.scanned)
             + table(&self.font_codepoint_support_info_cache)
             + support
@@ -594,6 +600,7 @@ impl FontSystem {
         self.first_font.clear();
         self.first_fallback.clear();
         self.face_queries.clear();
+        self.line_faces.clear();
         self.scanned.clear();
         #[cfg(feature = "std")]
         if let Some(platform) = &mut self.platform {
@@ -882,6 +889,57 @@ impl FontSystem {
                     && (first.optical == attrs.optical || !first.font.sized())
             })
             .map(|first| (first.fonts.clone(), first.font.clone()))
+    }
+
+    /// zgx patch: the face a run with `attrs` takes first: its family's, or
+    /// for a family with no face installed the fallback shaping takes for
+    /// it, as a run's shaping finds it (`first_font` when one has).
+    pub fn primary_font(&mut self, attrs: &Attrs<'_>) -> Option<Arc<Font>> {
+        if let Some((_, font)) = self.first_font(attrs) {
+            return Some(font);
+        }
+        let fonts = self.get_font_matches(attrs);
+        let families = [&attrs.family];
+        crate::fallback::FontFallbackIter::new(self, &fonts, &families, &[], "", attrs.weight, attrs.optical)
+            .next()
+    }
+
+    /// zgx patch: `primary_font`'s `line_metrics` for a run's family,
+    /// weight and style (its `attrs`, made only when they are first asked
+    /// for), and what `adjust` says of the face's first family
+    /// name, found once: a text at `line-height: normal` asks for them
+    /// whenever it is laid out anew. Forgotten when the database can change
+    /// (`db_mut`).
+    pub fn primary_line_metrics<'a>(
+        &mut self,
+        (family, weight, style): (Family<'_>, fontdb::Weight, fontdb::Style),
+        attrs: impl FnOnce() -> Attrs<'a>,
+        adjust: fn(&str) -> bool,
+    ) -> Option<([f32; 3], bool)> {
+        if let Some((.., found)) = self
+            .line_faces
+            .iter()
+            .find(|(f, w, s, _)| *w == weight && *s == style && f.as_family() == family)
+        {
+            return *found;
+        }
+        let attrs = attrs();
+        let attrs = &attrs;
+        let found = self.primary_font(attrs).map(|font| {
+            let adjusted = self
+                .db
+                .face(font.id())
+                .and_then(|face| face.families.first())
+                .is_some_and(|(name, _)| adjust(name));
+            (font.line_metrics(), adjusted)
+        });
+        // An app's few text styles; more are asked for again.
+        if self.line_faces.len() == 64 {
+            self.line_faces.clear();
+        }
+        self.line_faces
+            .push((FamilyOwned::new(attrs.family), attrs.weight, attrs.style, found));
+        found
     }
 
     /// zgx patch: keep what `first_font` gives for `attrs`.

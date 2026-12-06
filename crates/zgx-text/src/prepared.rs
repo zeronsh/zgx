@@ -2026,6 +2026,7 @@ impl TextCache {
         };
         if let Some((plain, base, taken)) = self.words_of(fonts, source, caret_row, grew) {
             return self.prepared_words(
+                fonts,
                 key,
                 hash,
                 known,
@@ -2170,7 +2171,7 @@ impl TextCache {
                             end: at,
                             font: &run.font,
                             size: run.font_size,
-                            span: Some((run.font.line_height.resolve(size), index)),
+                            span: Some((crate::text::line_pitch(fonts, &run.font, size), index)),
                         });
                         index = end;
                     }
@@ -2240,6 +2241,7 @@ impl TextCache {
     #[inline(always)]
     fn prepared_words(
         &mut self,
+        fonts: &mut FontSystem,
         key: Key,
         hash: u64,
         known: bool,
@@ -2250,7 +2252,7 @@ impl TextCache {
         extended: &[u64],
     ) -> u64 {
         let size = plain.font_size;
-        let metrics = Metrics::new(size, font.line_height.resolve(size));
+        let metrics = Metrics::new(size, crate::text::line_pitch(fonts, font, size));
         if known {
             let entry = self.entries.get_mut(&hash).expect("cached");
             entry.words = Some(plain);
