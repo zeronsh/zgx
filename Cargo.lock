@@ -5487,7 +5487,7 @@ dependencies = [
 
 [[package]]
 name = "zgx-cosmic-text"
-version = "0.19.14"
+version = "0.19.15"
 dependencies = [
  "bitflags 2.13.2",
  "fontdb",

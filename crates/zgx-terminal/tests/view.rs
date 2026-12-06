@@ -407,6 +407,52 @@ fn lines_shown(app: &Harness) -> Vec<(u32, f32)> {
         .collect()
 }
 
+/// A row is the cell's own pitch, 1.4 times the size (13) whole, as it
+/// was: measured in a real font (the gate benches' bundled one, through
+/// zgx-gpu's text), whose CSS `normal` line height, which text takes, is
+/// another.
+#[test]
+fn a_row_is_the_cells_own_pitch_not_the_fonts_normal() {
+    use zgx::theme::{ThemeOverride, tok};
+    let mut app = Harness::new();
+    let text = zgx_gpu::TextServices::new();
+    let font = zgx_gpu::text::FontData::new(std::sync::Arc::<[u8]>::from(zgx_workload::FONT_BYTES))
+        .expect("the bundled font");
+    font.install(&mut text.text_system().borrow_mut());
+    text.install(&mut app.ui.scene.borrow_mut());
+    let normal = zgx_gpu::text::line_pitch(
+        &mut text.text_system().borrow_mut(),
+        &zgx::text_layout::FontStyle {
+            family: zgx::text_layout::FontFamily::from(zgx_workload::FONT),
+            ..Default::default()
+        },
+        13.,
+    );
+    assert_ne!(
+        normal, 19.,
+        "the font's normal is the cell's pitch: no test"
+    );
+    let term = Terminal::new(&app.ui.runtime, TerminalOptions::default());
+    let replay = zgx_terminal::replay_terminal_with_scrollback(&term, app.ui.runtime.clone(), 100);
+    app.mount(provide(
+        zgx::terminal::TerminalRenderer::new(zgx_terminal::terminal_view),
+        theme_scope_with(
+            || {
+                ThemeOverride::new().with(
+                    tok::FONT_MONO,
+                    zgx::text_layout::FontFamily::from(zgx_workload::FONT),
+                )
+            },
+            zgx::terminal::terminal(&term).w(600.).h(300.),
+        ),
+    ));
+    replay.feed(b"line 1\r\nline 2\r\nline 3\r\n");
+    app.pump();
+    let shown = lines_shown(&app);
+    assert_eq!(shown.len(), 3, "{shown:?}");
+    assert_eq!(shown[1].1 - shown[0].1, (13_f32 * 1.4).ceil(), "{shown:?}");
+}
+
 #[cfg(unix)]
 #[test]
 fn scrolled_output_shows_each_line_at_its_row_in_order() {

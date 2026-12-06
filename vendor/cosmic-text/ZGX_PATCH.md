@@ -525,6 +525,19 @@ fallbacks, `scanned`, codepoint support, weight axes, monospace ids, the
 parsed-font table). Walked when asked; nothing is counted as text shapes.
 zgx-gpu's `shaping_counts_the_buffers_and_caches_it_keeps` checks it.
 
+## A face's own line metrics (zgx-cosmic-text 0.19.15)
+
+`Font::line_metrics`: ascent, descent and line gap over units per em, as
+Chrome reads them for CSS's `normal` line height: `hhea` on macOS, and
+elsewhere skrifa's metrics (OS/2's typographic ones where `USE_TYPO_METRICS`
+is set, else `hhea`), as FreeType gives Chrome. `FontSystem::primary_font`:
+the face a family's first character would take (its first face, or the
+first fallback for a family with none installed), and
+`FontSystem::primary_line_metrics` that face's metrics cached by family,
+weight and style (at most 64, forgotten in `db_mut`). zgx-text's
+`line_pitch_is_the_fonts_own` and `line_pitch_on_macos_is_chromes` check
+them.
+
 ## The platform's fallback, tracked
 
 `FontSystem::set_platform_fallback` installs a platform's own choice of face

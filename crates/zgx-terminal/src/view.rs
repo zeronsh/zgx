@@ -904,6 +904,10 @@ impl Engine {
     /// wide at a scale of 2). The width the nearest, the height up.
     fn measure(&self, scene: &zgx::scene::Scene) {
         let mut metrics = self.metrics.get();
+        // The cell's own pitch, as terminals size cells from their own
+        // metrics rather than CSS's `normal`: 1.4 times the size, whole.
+        let size = metrics.font_size.max(1.);
+        self.font.borrow_mut().line_height = zgx::text_layout::LineHeight::px((size * 1.4).ceil());
         let (width, height) = scene.measure_text_with_font(
             "0000000000",
             metrics.font_size,
