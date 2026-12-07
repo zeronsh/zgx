@@ -3876,7 +3876,7 @@ pub struct Scene {
     pixel_scale: f32,
     /// The border widths boxes were given (`border_width`, per side), of
     /// those whose kind holds them rounded to device pixels instead
-    /// (`device_kind`): what the next pixel scale rounds again.
+    /// (`device_border`): what the next pixel scale rounds again.
     authored_borders: rustc_hash::FxHashMap<NodeId, AuthoredBorder>,
     /// How many nodes are `OFF_GRID`: with none, and nothing laid out since
     /// the last flush, a walk's boxes are all on the grid (`snap_needed`).
@@ -8469,17 +8469,11 @@ impl Scene {
             self.set_corner_radii(id, false);
         }
     }
-    /// `kind` with its border on device pixels at the pixel scale, as given
-    /// to `id` (`round_border`), and what it was given kept for the next
-    /// scale (`authored_borders`).
+    /// Box `id`'s border (`quad`'s) on device pixels at the pixel scale
+    /// (`round_border`), and what it was given kept for the next scale
+    /// (`authored_borders`).
     #[inline(never)]
-    fn device_kind(&mut self, id: NodeId, mut kind: NodeKind) -> NodeKind {
-        let (NodeKind::Quad(quad) | NodeKind::Panel { quad, .. }) = &mut kind else {
-            if !self.authored_borders.is_empty() {
-                self.authored_borders.remove(&id);
-            }
-            return kind;
-        };
+    fn device_border(&mut self, id: NodeId, quad: &mut QuadStyle) {
         match round_border(quad, self.pixel_scale, self.authored_borders.get(&id)) {
             Some(given) => {
                 self.authored_borders.insert(id, given);
@@ -8489,36 +8483,45 @@ impl Scene {
             }
             None => {}
         }
-        kind
     }
     /// How many boxes' given borders it keeps (`authored_borders`).
     #[cfg(test)]
     pub(crate) fn authored_borders_len(&self) -> usize {
         self.authored_borders.len()
     }
-    /// A node just appended (`append`), its border on device pixels at the
-    /// pixel scale (`device_kind`).
+    /// A box just appended (`append_as`), its border on device pixels at
+    /// the pixel scale (`device_border`).
     #[inline(never)]
     fn round_appended(&mut self, id: NodeId) {
-        let kind = std::mem::replace(
+        let mut kind = std::mem::replace(
             &mut self.node_mut(id).kind,
             NodeKind::Container(Layout::Overlay),
         );
-        let kind = self.device_kind(id, kind);
+        if let NodeKind::Quad(quad) | NodeKind::Panel { quad, .. } = &mut kind {
+            self.device_border(id, quad);
+        }
         self.node_mut(id).kind = kind;
     }
     /// `set_kind` but for the boxes with corners of their own it keeps
     /// (`set_kind_known`).
     #[inline(never)]
-    fn set_node_kind(&mut self, id: NodeId, kind: NodeKind) {
-        // Its border on device pixels, with a pixel scale set: as Chrome
-        // rounds widths computing style, so layout and paint read them so.
-        let kind = match self.pixel_scale > 0. {
-            true => self.device_kind(id, kind),
-            false => kind,
-        };
+    fn set_node_kind(&mut self, id: NodeId, mut kind: NodeKind) {
+        // A box's border on device pixels, with a pixel scale set: as
+        // Chrome rounds widths computing style, so layout and paint read
+        // them so.
+        if self.pixel_scale > 0.
+            && let NodeKind::Quad(quad) | NodeKind::Panel { quad, .. } = &mut kind
+        {
+            self.device_border(id, quad);
+        }
         if self.node(id).kind == kind {
             return;
+        }
+        // No longer a box: what it was given as one goes.
+        if !matches!(kind, NodeKind::Quad(_) | NodeKind::Panel { .. })
+            && !self.authored_borders.is_empty()
+        {
+            self.authored_borders.remove(&id);
         }
         // Renderer caches are keyed by node and kind; only a different kind or
         // a replaced texture-backed resource can leave one stale. Text and
@@ -8720,9 +8723,6 @@ impl Scene {
         if corners {
             self.set_corner_radii(id, true);
         }
-        if self.pixel_scale > 0. {
-            self.round_appended(id);
-        }
         id
     }
     /// `append` but for the radii it keeps (`set_corner_radii`).
@@ -8739,9 +8739,6 @@ impl Scene {
         if corners {
             self.set_corner_radii(id, true);
         }
-        if self.pixel_scale > 0. {
-            self.round_appended(id);
-        }
         id
     }
     #[inline(always)]
@@ -8751,6 +8748,8 @@ impl Scene {
         kind: NodeKind,
         mut style: Style,
     ) -> NodeId {
+        // A box's border on device pixels (`round_appended`), once it is.
+        let boxed = matches!(kind, NodeKind::Quad(_) | NodeKind::Panel { .. });
         self.content_revision = self.content_revision.wrapping_add(1);
         if let Some(options) = &style.layout_options
             && !options.is_normalized()
@@ -8858,6 +8857,9 @@ impl Scene {
             false => self.invalidate_layout(parent),
         }
         self.children_changed(parent);
+        if boxed && self.pixel_scale > 0. {
+            self.round_appended(id);
+        }
         id
     }
     /// Remove `id` and its subtree, damaging where they painted. Panics for
@@ -8884,9 +8886,6 @@ impl Scene {
         let id = self.append_as::<true>(parent, kind, style);
         if corners {
             self.set_corner_radii(id, true);
-        }
-        if self.pixel_scale > 0. {
-            self.round_appended(id);
         }
         id
     }
@@ -9111,7 +9110,9 @@ impl Scene {
         if node.boxed & OFF_GRID != 0 {
             self.off_grid_count -= 1;
         }
-        if !self.authored_borders.is_empty() {
+        if matches!(node.kind, NodeKind::Quad(_) | NodeKind::Panel { .. })
+            && !self.authored_borders.is_empty()
+        {
             self.authored_borders.remove(&id);
         }
         let long = self.long_children.get_mut();
