@@ -104,9 +104,13 @@ fn a_loop_of_widths_is_stopped_by_the_script_budget() {
         end)
         return ui.textarea { ref = ref, value = text, w = 300, h = 100 }
     "#;
-    // The budget an app runs with (`zgx run`'s).
+    // An explicit opt-in call budget (as a host that wants one sets).
+    let scale = if cfg!(debug_assertions) { 10 } else { 1 };
     let h = Harness::new(|runtime| {
-        ScriptHost::inline(runtime, "app", code).limits(Limits::app_budgets())
+        ScriptHost::inline(runtime, "app", code).limits(Limits {
+            call: Some(std::time::Duration::from_millis(50 * scale)),
+            ..Limits::default()
+        })
     });
     h.frames(3);
     h.host.set_state("go", Value::Bool(true)).unwrap();

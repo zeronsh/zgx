@@ -47,7 +47,7 @@ host.set_scripts(vec![
 
 `count_state` counts what the script's states hold in Rust against `memory` too (sounds and effects with them): the meter, which weighs each state write, so it's off unless set.
 
-`Limits::default()` has none of them: a script given no limits has no limit at all. `Limits::app_budgets()` is what `zgx run`, `zgx test` and `zgx audit` give the root script: 500 ms to load and 50 ms a call (ten times that in a debug build), no memory limit.
+`Limits::default()` has none of them: a script given no limits has no memory cap and no time budget, and pays no watchdog or clock overhead per call. `zgx run`, `zgx test` and `zgx audit` run the root script with `Limits::default()` (as does `Limits::app_budgets()`); hosts that want hard bounds opt in with explicit `Limits` fields.
 
 ## Rules are the app's
 
@@ -116,7 +116,7 @@ What a script adds reads what the app provides above where it lands (`provide`, 
 
 Each change builds only where it applies: an element with an id or a hook (every element of the app's, once a target names neither) is a mount point, what it shows kept by key, so the element, its siblings and their state stay as an owner adds beside it or takes back, and what is added stays as owners change elsewhere. A replacement or filter coming or going builds that element again. The first entry, a target naming neither an id nor a hook, or a new `>>` part, where the interface was built without, builds the interface again, once. Rows and branches take changes as they build. What changes the registry while the interface builds (in a contribution's builder, a filter, or a host function a script calls as it builds) applies when the build ends, as one change. A Rust filter that reads a signal runs again as it changes, as a script's does. What an owner took back drops: its builders and filters, and what they hold (a filter's text is a function of the app's script until its collector runs).
 
-**A module override** runs in the app's VM, as the app's own code, wherever the app requires the module. That is why stamps' row can `require("@app-original/components/task_row")` (the module it replaces, to wrap it) and `require("@kit/badge")`. Of several scripts replacing one module, the last one's wins. `with` is one of the script's own files.
+**A module override** runs in the app's VM, as the app's own code, wherever the app requires the module—and therefore runs under the root VM's limits (top-level `limits` in `zgx.json` or `ScriptHost::limits`), not the overriding script's `scripts.<name>.limits`. That is why stamps' row can `require("@app-original/components/task_row")` (the module it replaces, to wrap it) and `require("@kit/badge")`. Of several scripts replacing one module, the last one's wins. `with` is one of the script's own files.
 
 ## Reports
 
@@ -152,6 +152,7 @@ An app run with `zgx run` has no Rust of its own. Its `zgx.json` names the scrip
 }
 ```
 
+- **`limits`** (optional) sets bounds for the app's own root script VM (and any module overrides it evaluates): `memory_mb`, `load_ms`, `call_ms`, `voices` and `count_state` (`true` or `false`); each left out is unbounded (`Limits::default()`).
 - **`scripts`** maps each script's name to its path from the app's directory: a folder with an `init.luau`, or a file. Or to `{ "path", "limits" }`, where `limits` takes `memory_mb`, `load_ms`, `call_ms`, `voices` and `count_state` (`true` or `false`); each left out has none. A missing path is an error as the app loads.
 - `plugins` and `expose`, from older zgx versions, are errors that say what replaced them.
 - **The app's script defines its actions** with `ui.actions`, as a Rust host defines its own. Every script calls them as it calls a Rust host's: `ui.invoke("complete", id)`, or `ui.action("complete", id)` as a handler.
