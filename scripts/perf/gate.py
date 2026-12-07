@@ -508,7 +508,9 @@ def build(checkout, target, into):
             command += ['-p', package_in(checkout, package)]
             for example in dict.fromkeys(s[2] for s in part if s[1] == package):
                 command += ['--example', example]
+        started = time.monotonic()
         subprocess.run(command, cwd=checkout, env=env, check=True)
+        print(f'built {part[0][1]} part ({len(part)} scenes) in {time.monotonic() - started:.0f} s', flush=True)
     # One target directory serves both sides (their dependencies are
     # shared): keep this side's binaries before the other overwrites them.
     into.mkdir(parents=True, exist_ok=True)

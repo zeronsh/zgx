@@ -299,6 +299,17 @@ def main() -> int:
         elif event == "push":
             paths = compare_files(repo, payload.get("before", ""), payload.get("after", ""))
         # workflow_dispatch and anything else: everything.
+        else:  # TIMING EXPERIMENT (never merged): perf alone
+            paths = ["crates/zgx/src/lib.rs"]
+            jobs, why = select(paths, "pull_request", {PERF_LABEL})
+            jobs = {j: j == "perf" for j in jobs}
+            running = jobs_to_run(*suites_of(jobs)) if "suites_of" in globals() else jobs_to_run({s: s == "perf" for s in SUITE_JOBS})
+            out = {"jobs": json.dumps(job_flags(running)), "reservation": format_reservation(reservation(running)),
+                   "pr": "", "any": "true"}
+            with open(os.environ["GITHUB_OUTPUT"], "a") as f:
+                for key, value in out.items():
+                    f.write(f"{key}={value}\n")
+            return 0
     except (OSError, KeyError, ValueError) as error:  # URLError, HTTPError, timeouts, bad JSON
         print(f"::warning::could not list the changed files ({error}); running every job")
         paths = None
