@@ -201,6 +201,19 @@ class SelectTests(unittest.TestCase):
         jobs, _ = plan.select(["crates/zgx-desktop/src/x11_startup.rs"], "pull_request")
         self.assertFalse(jobs["perf"])  # linked, but no headless scene runs it
 
+    def test_drafts_leave_perf_out_unless_labelled(self):
+        core = ["crates/zgx/src/layout.rs"]
+        jobs, why = plan.select(core, "pull_request", draft=True)
+        self.assertFalse(jobs["perf"])
+        self.assertIn("draft", why["perf"])
+        self.assertTrue(all(on for job, on in jobs.items() if job != "perf"))
+        jobs, _ = plan.select(core, "pull_request", {"ci:perf"}, draft=True)
+        self.assertTrue(jobs["perf"])
+        jobs, _ = plan.select(core, "pull_request", draft=False)
+        self.assertTrue(jobs["perf"])
+        jobs, _ = plan.select(core, "push", draft=True)  # main: always
+        self.assertTrue(jobs["perf"])
+
     def test_perf_with_every_main_run(self):
         jobs, _ = plan.select(["crates/zgx/tests/overlays.rs"], "push")
         self.assertTrue(jobs["perf"])

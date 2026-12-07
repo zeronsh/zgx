@@ -23,10 +23,12 @@ unsure, everything runs.
 
 perf (about 70 minutes, and 42% of the runner time when it ran on every pull
 request push) counts the instructions of headless scenes built from the
-crates on Linux. On a pull request it runs when the change touches what those
-scenes run (the packages its scenes build, vendor/, Cargo.*, scripts/perf;
-not tests, docs or one platform's code), or with the `ci:perf` label (add
-it, then re-run). On main it runs with every run that tests anything. (The
+crates on Linux. On a pull request ready for review it runs when the change
+touches what those scenes run (the packages its scenes build, vendor/,
+Cargo.*, scripts/perf; not tests, docs or one platform's code); a draft gets
+every other job, and perf once marked ready (which runs CI again). The
+`ci:perf` label measures any pull request, draft or not (add it, then
+re-run). On main it runs with every run that tests anything. (The
 binaries pull requests measure against come from perf-base.yml:
 gate_base.py.)
 
@@ -324,7 +326,8 @@ def perf_builds(path: str) -> bool:
     return "perf" in jobs_for(path) or any(p.match(path) for p in _LINUX_ONLY)
 
 
-def select(paths: list[str] | None, event: str, labels: set[str] = frozenset()) -> tuple[dict[str, bool], dict[str, str]]:
+def select(paths: list[str] | None, event: str, labels: set[str] = frozenset(),
+           draft: bool = False) -> tuple[dict[str, bool], dict[str, str]]:
     """Job -> whether it runs, and job -> why (the first file that needs it)."""
     if paths is None:
         return {job: True for job in JOBS}, {job: "changed files unknown: everything runs" for job in JOBS}
@@ -335,6 +338,10 @@ def select(paths: list[str] | None, event: str, labels: set[str] = frozenset()) 
             if not jobs[job]:
                 jobs[job], why[job] = True, f"`{path}`"
     if event == "pull_request":
+        # A draft is pushed many times a day, and each perf run holds runners
+        # everyone's queue shares: measured once it's ready (or labelled).
+        if draft and jobs["perf"] and PERF_LABEL not in labels:
+            jobs["perf"], why["perf"] = False, f"a draft (ready for review, or the `{PERF_LABEL}` label, measures it)"
         if PERF_LABEL in labels and not jobs["perf"]:
             jobs["perf"], why["perf"] = True, f"label `{PERF_LABEL}`"
     elif any(jobs.values()) and not jobs["perf"]:
@@ -436,11 +443,13 @@ def main() -> int:
 
     paths: list[str] | None = None
     labels: set[str] = set()
+    draft = False
     try:
         if event == "pull_request":
             # The pull request as it is now, not as in the event: labels added before a re-run count.
             pr = api(f"/repos/{repo}/pulls/{payload['pull_request']['number']}")
             labels = {label["name"] for label in pr.get("labels", [])}
+            draft = bool(pr.get("draft"))
             paths = pull_request_files(repo, pr["number"], pr.get("changed_files", 0))
         elif event == "push":
             paths = compare_files(repo, payload.get("before", ""), payload.get("after", ""))
@@ -449,7 +458,7 @@ def main() -> int:
         print(f"::warning::could not list the changed files ({error}); running every job")
         paths = None
 
-    jobs, why = select(paths, event, labels)
+    jobs, why = select(paths, event, labels, draft)
     running = jobs_to_run(*suites_of(jobs))
     counts = reservation(running)
     out = {
@@ -468,8 +477,8 @@ def main() -> int:
         lines.append(f"| {job} | {'yes' if on else '–'} | {why.get(job, 'not affected')} |")
     lines += ["", f"Reserved runners: `{out['reservation']}`"]
     if event == "pull_request" and not jobs["perf"]:
-        lines += ["", f"perf runs on pull requests that change what it measures. Add the `{PERF_LABEL}` "
-                  "label and re-run to measure this one anyway."]
+        lines += ["", f"perf runs on pull requests ready for review that change what it measures. Add the "
+                  f"`{PERF_LABEL}` label and re-run to measure this one anyway."]
     text = "\n".join(lines)
     print(text)
     summary = os.environ.get("GITHUB_STEP_SUMMARY")
