@@ -191,6 +191,11 @@ jobs:
         run: python3 scripts/perf/test_gate.py -v
       - name: The inlining check reads MIR and fails on #1740's and #1824's changes
         run: python3 scripts/perf/test_inline_scopes.py -v
+      # The planner's rules against the workspace: CRATE_JOBS is what the
+      # manifests say, every pattern still names a file (the plan job's
+      # checkout has .github alone, where these skip).
+      - name: The planner's rules match the workspace
+        run: python3 .github/ci/test_ci_plan.py -v
       - run: cargo fmt --all -- --check
       - uses: ./.github/actions/luau-tools
         with:
