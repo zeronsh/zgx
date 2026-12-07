@@ -11279,6 +11279,11 @@ impl NodeHandle {
     pub fn node(&self) -> NodeId {
         self.node
     }
+    /// The `Ui` it is mounted in, if it still exists.
+    #[doc(hidden)]
+    pub fn ui(&self) -> Option<Ui> {
+        self.ui.upgrade()
+    }
     /// Whether it is `ui`'s (a window's, as nodes are: their ids say nothing
     /// in another).
     #[doc(hidden)]

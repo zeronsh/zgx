@@ -75,10 +75,10 @@ pub mod flag {
     /// recipe's (`extra::VARIANT`): its styles take a path of their own. A
     /// node without it applies every style as its own and skips variants.
     pub const STYLED: u16 = 1;
-    /// It has what selectors match (`extra::ID` to `extra::LABEL`): it is a
-    /// mount point, what owners add at it applying at once, even those
-    /// made after it. A node without it is one only if its runtime had an
-    /// owner as it was built.
+    /// It has what selectors match (`extra::ID` to `extra::LABEL`): a tree
+    /// holding one, built while the thread has no owner, is kept to build
+    /// again as its runtime's first owner comes, its named elements then
+    /// mount points (a list's too). Until then the names cost nothing.
     pub const NAMED: u16 = 2;
 }
 /// When a style applies (`RawProp::slot`): zgx's interaction styles.
@@ -387,13 +387,47 @@ unsafe fn slice<'a, T>(at: *const T, len: usize) -> &'a [T] {
 /// property is live for this call, and every state's and function's for as
 /// long as the view.
 pub unsafe fn build(raw: &RawTree) -> View {
+    let composed = crate::registry::any();
+    if !composed {
+        // SAFETY: the caller's.
+        let nodes = unsafe { slice(raw.nodes, raw.nodes_len) };
+        // Named elements, or a list whose rows may name theirs: built again
+        // once, if an owner comes (`kept`).
+        if nodes
+            .iter()
+            .any(|n| n.flags & flag::NAMED != 0 || n.kind == kind::LIST)
+        {
+            // SAFETY: the caller's.
+            return unsafe { kept(raw) };
+        }
+    }
+    // SAFETY: the caller's.
+    unsafe { tree_view(raw, composed) }
+}
+
+/// A list's row, as [`build`] makes a tree, never kept: its list's tree
+/// is, and builds it again with the list.
+///
+/// # Safety
+/// As [`build`]'s.
+unsafe fn build_row(raw: &RawTree) -> View {
+    // SAFETY: the caller's.
+    unsafe { tree_view(raw, crate::registry::any()) }
+}
+
+/// `raw`'s view, its elements selectors can name mount points if
+/// `composed`.
+///
+/// # Safety
+/// As [`build`]'s.
+unsafe fn tree_view(raw: &RawTree, composed: bool) -> View {
     // SAFETY: the caller's.
     let tree = unsafe {
         Tree {
             nodes: slice(raw.nodes, raw.nodes_len),
             props: slice(raw.props, raw.props_len),
             kids: slice(raw.kids, raw.kids_len),
-            composed: crate::registry::any(),
+            composed,
         }
     };
     match tree.nodes.len() {
@@ -403,13 +437,129 @@ pub unsafe fn build(raw: &RawTree) -> View {
     }
 }
 
+/// A tree built while the thread had no owner: built as it is, costing its
+/// names nothing (no node or effect more than without them), and kept (its
+/// texts copied) to be built once more as its runtime's registry is made,
+/// its named elements then mount points, in its place: what an owner made
+/// later adds applies, without the app building again. One binding, on
+/// its root, follows the registry's making until then.
+///
+/// # Safety
+/// As [`build`]'s.
+#[cold]
+#[inline(never)]
+unsafe fn kept(raw: &RawTree) -> View {
+    // SAFETY: the caller's.
+    let copy = unsafe { Copied::of(raw) };
+    // SAFETY: the caller's.
+    let view = unsafe { tree_view(raw, false) };
+    view.on_mount(move |handle| {
+        let Some(mut ui) = handle.ui() else {
+            return;
+        };
+        let made = crate::registry::made_signal(&ui.runtime);
+        let node = handle.node();
+        let mut copy = Some(copy);
+        ui.bind(node, move || {
+            made.get();
+            let Some(mut ui) = handle.ui() else {
+                return;
+            };
+            if crate::registry::Registry::existing(&ui.runtime).is_none() {
+                return;
+            }
+            let Some(copy) = copy.take() else {
+                return;
+            };
+            // SAFETY: the copy's texts, and the caller's states and
+            // functions, live as long as the view.
+            let again = unsafe { tree_view(&copy.raw(), true) };
+            let runtime = ui.runtime.clone();
+            runtime.untracked(|| {
+                let mounted = ui.mount(again).node();
+                // In the old tree's place among the document's.
+                let mut scene = ui.scene.borrow_mut();
+                if let Some(parent) = scene.parent(node) {
+                    let order: Vec<_> = scene
+                        .children(parent)
+                        .iter()
+                        .filter(|&&child| child != mounted)
+                        .map(|&child| if child == node { mounted } else { child })
+                        .collect();
+                    scene.reorder_children(parent, &order);
+                }
+                drop(scene);
+                ui.remove(node);
+            });
+        });
+    })
+}
+
+/// A tree's arrays, its texts copied (what else it points at lives as long
+/// as its view).
+struct Copied {
+    nodes: Box<[RawNode]>,
+    props: Box<[RawProp]>,
+    kids: Box<[u32]>,
+    _text: Box<[u8]>,
+}
+impl Copied {
+    /// # Safety
+    /// As [`build`]'s.
+    unsafe fn of(raw: &RawTree) -> Self {
+        // SAFETY: the caller's.
+        let (nodes, props, kids) = unsafe {
+            (
+                slice(raw.nodes, raw.nodes_len),
+                slice(raw.props, raw.props_len),
+                slice(raw.kids, raw.kids_len),
+            )
+        };
+        let mut text = Vec::new();
+        let mut at = Vec::new();
+        for p in props.iter().filter(|p| p.tag == tag::STR) {
+            at.push(text.len());
+            if p.b != 0 {
+                // SAFETY: the caller's: `b` bytes at `a`, copied as they
+                // are (what isn't UTF-8 reads as nothing, as before).
+                text.extend_from_slice(unsafe {
+                    std::slice::from_raw_parts(p.a as usize as *const u8, p.b as usize)
+                });
+            }
+        }
+        let text = text.into_boxed_slice();
+        let mut props: Box<[RawProp]> = props.into();
+        let mut at = at.into_iter();
+        for p in props.iter_mut().filter(|p| p.tag == tag::STR) {
+            let start = at.next().unwrap_or(0);
+            p.a = text[start..].as_ptr() as u64;
+        }
+        Copied {
+            nodes: nodes.into(),
+            props,
+            kids: kids.into(),
+            _text: text,
+        }
+    }
+    fn raw(&self) -> RawTree {
+        RawTree {
+            nodes: self.nodes.as_ptr(),
+            nodes_len: self.nodes.len(),
+            props: self.props.as_ptr(),
+            props_len: self.props.len(),
+            kids: self.kids.as_ptr(),
+            kids_len: self.kids.len(),
+        }
+    }
+}
+
 struct Tree<'a> {
     nodes: &'a [RawNode],
     props: &'a [RawProp],
     kids: &'a [u32],
-    /// Whether the thread has a composition registry as it builds: then
-    /// every element selectors can name is a mount point (`mount_point`),
-    /// not only those marked `flag::NAMED`.
+    /// Whether the thread has a composition registry as it builds (or a
+    /// kept tree builds again once its runtime has one): then every element
+    /// selectors can name is a mount point (`mount_point`).
     composed: bool,
 }
 
@@ -423,7 +573,7 @@ unsafe fn made(tree: &Tree, at: usize) -> View {
         .unwrap_or(&[]);
     // One selectors can name: a mount point; a text's passes through
     // native owners' filters (`mount_point`).
-    let named = tree.composed || raw.flags & flag::NAMED != 0;
+    let named = tree.composed;
     let filtering = match named && raw.kind == kind::TEXT {
         true => filtering(own),
         false => None,
@@ -1065,7 +1215,7 @@ unsafe fn list_of(own: &[RawProp]) -> View {
             // SAFETY: the caller's: a whole tree written, or none.
             unsafe {
                 f(data, user, index as u64, &mut out);
-                build(&out)
+                build_row(&out)
             }
         },
     )
@@ -1150,7 +1300,7 @@ impl Rows {
                     // SAFETY: the caller's: a whole tree written, or none.
                     unsafe {
                         f(row_data, std::ptr::null_mut(), index as u64, &mut out);
-                        build(&out)
+                        build_row(&out)
                     }
                 };
                 return by_place(heights, count, offset, overscan, plain);
@@ -1160,7 +1310,7 @@ impl Rows {
                 // SAFETY: the caller's: a whole tree written, or none.
                 unsafe {
                     f(row_data, row_user, index as u64, &mut out);
-                    build(&out)
+                    build_row(&out)
                 }
             };
             return by_place(heights, count, offset, overscan, plain);
@@ -1196,7 +1346,7 @@ impl Rows {
             // handle taken back once (the effect's keeps the state).
             unsafe {
                 f(row_data, row_user, key, now as u64, raw.cast(), &mut out);
-                let view = build(&out);
+                let view = build_row(&out);
                 drop(Signal::<i64>::from_raw(raw));
                 view
             }

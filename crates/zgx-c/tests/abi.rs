@@ -940,3 +940,119 @@ fn what_an_owner_holds_is_let_go_of_once_on_retract_or_as_the_runtime_ends() {
         "the last as the headless interface (its runtime) ended"
     );
 }
+
+/// Writes row `index`: a text naming it, its id `row-<index>`.
+unsafe extern "C" fn named_row(data: *mut c_void, _: *mut c_void, index: u64, out: *mut RawTree) {
+    // SAFETY: the test's scratch, alive while the list is.
+    let (tree, text) = unsafe { &mut *data.cast::<(Tree, String)>() };
+    *tree = Tree::default();
+    *text = format!("row {index}row-{index}");
+    let (label, id) = text.split_at(text.find("row-").unwrap());
+    let s = |prop: u16, s: &str| p(prop, tag::STR, 0, s.as_ptr() as u64, s.len() as u64, 0);
+    tree.node(kind::TEXT, &[s(extra::TEXT, label), s(extra::ID, id)], &[]);
+    // SAFETY: zgx's to write.
+    unsafe { *out = tree.raw() };
+}
+
+#[test]
+fn an_owner_made_after_a_list_mounted_adds_in_its_rows() {
+    let h = Headless::new();
+    // SAFETY: the headless interface's runtime.
+    let offset = unsafe { zgx_state_f32_new(h.runtime(), 0.) };
+    let mut scratch = Box::new((Tree::default(), String::new()));
+    let row: RowFn = named_row;
+    let mut t = Tree::default();
+    let list = t.node(
+        kind::LIST,
+        &[
+            p(extra::LIST_COUNT, tag::NUM, 0, 100f64.to_bits(), 0, 0),
+            p(extra::LIST_ROW_HEIGHT, tag::NUM, 0, 20f64.to_bits(), 0, 0),
+            p(extra::LIST_OFFSET, tag::STATE_F32, 0, offset as u64, 0, 0),
+            p(
+                extra::LIST_ROW,
+                tag::FN,
+                0,
+                row as *const () as u64,
+                &mut *scratch as *mut _ as u64,
+                0,
+            ),
+            p(style("w_full"), tag::BOOL, 1, 0, 0, 0),
+            p(style("h_full"), tag::BOOL, 1, 0, 0, 0),
+        ],
+        &[],
+    );
+    t.node(
+        kind::COLUMN,
+        &[
+            p(style("w_full"), tag::BOOL, 1, 0, 0, 0),
+            p(style("h_full"), tag::BOOL, 1, 0, 0, 0),
+        ],
+        &[list],
+    );
+    h.mount(&t);
+    assert!(h.has("row 2"));
+    let o = owner(&h, "rows");
+    // SAFETY: live; the data static.
+    unsafe {
+        assert_eq!(
+            contribute(&h, o, "#row-2", 1, &ADDED, None, std::ptr::null_mut()),
+            0
+        );
+    }
+    assert!(h.shows("Added"), "in the row, no remount");
+    assert!(h.has("row 2"));
+    // SAFETY: live.
+    assert_eq!(unsafe { zgx_retract(h.runtime(), o) }, 0);
+    assert!(!h.has("Added") && h.has("row 2"));
+}
+
+/// A click making the runtime's first owner, adding after `#save`.
+extern "C" fn plug_in(_: *mut c_void, user: *mut c_void) {
+    let runtime = user as *const zgx::reactive::Runtime;
+    let (name, target) = ("clicked", "#save");
+    // SAFETY: the headless interface's runtime; the strings live.
+    unsafe {
+        let o = zgx_owner_new(runtime, name.as_ptr(), name.len());
+        let r = zgx_contribute(
+            runtime,
+            o,
+            target.as_ptr(),
+            target.len(),
+            1,
+            0,
+            build_text,
+            data(&ADDED),
+            std::ptr::null_mut(),
+            None,
+        );
+        assert_eq!(r, COMPOSE_OK);
+    }
+}
+
+#[test]
+fn an_owner_made_in_a_click_adds_at_once() {
+    let h = Headless::new();
+    let callback: Callback = plug_in;
+    let mut t = Tree::default();
+    let label = t.node(kind::TEXT, &[str_prop("Plug in")], &[]);
+    let plug = t.node(
+        kind::BUTTON,
+        &[p(
+            extra::ON_CLICK,
+            tag::FN,
+            0,
+            callback as *const () as u64,
+            0,
+            h.runtime() as u64,
+        )],
+        &[label],
+    );
+    let saved = t.node(kind::TEXT, &[str_prop("Save")], &[]);
+    let save = t.node(kind::BUTTON, &[id_prop(extra::ID, "save")], &[saved]);
+    t.node(kind::COLUMN, &[], &[plug, save]);
+    h.mount(&t);
+    assert!(!h.has("Added"));
+    assert!(h.click("Plug in"));
+    assert!(h.shows("Added") && h.shows("Save"));
+    assert!(h.click("Plug in"), "the tree built again works");
+}
