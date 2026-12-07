@@ -30,6 +30,11 @@ it, then re-run). On main it runs with every run that tests anything. (The
 binaries pull requests measure against come from perf-base.yml:
 gate_base.py.)
 
+perf counts on xeon, a self-hosted runner, while the repository variable
+ZGX_PERF_XEON is 1 and xeon is up and free (perf_runner): one job, perf-xeon,
+in place of the hosted perf-main and perf-rest. A run counts base and head on
+the one machine it gets, and the table names it.
+
 Outputs, to $GITHUB_OUTPUT:
 
   jobs         JSON object, each of ci.yml's jobs (SUITE_JOBS) -> true/false
@@ -42,10 +47,12 @@ Outputs, to $GITHUB_OUTPUT:
 
 from __future__ import annotations
 
+import calendar
 import json
 import os
 import re
 import sys
+import time
 import urllib.request
 
 # Suite -> its jobs in ci.yml and the runner each takes (its runs-on), in the
@@ -54,7 +61,7 @@ import urllib.request
 SUITE_JOBS = {
     "linux": [("linux-lint", "linux"), ("linux-test", "linux"), ("linux-wasm", "linux"),
               ("linux-gpu", "linux"), ("linux-probes", "linux"), ("linux-odin", "linux")],
-    "perf": [("perf-main", "linux"), ("perf-rest", "linux"), ("perf", "linux")],
+    "perf": [("perf-main", "linux"), ("perf-rest", "linux"), ("perf-xeon", "xeon"), ("perf", "linux")],
     "macos": [("macos", "macos"), ("macos-metal", "macos")],
     "windows": [("windows", "windows"), ("windows-d3d11", "windows")],
 }
@@ -64,7 +71,9 @@ JOBS = {job: runner for jobs in SUITE_JOBS.values() for job, runner in jobs}
 # perf's builds count their scenes side by side, and `perf` merges their
 # tables into one verdict: the planner selects `perf`, and its parts follow.
 PERF_PARTS = ("perf-main", "perf-rest")
-ALL = tuple(job for job in JOBS if job not in PERF_PARTS)
+# Or, on xeon (a self-hosted runner, 32 threads: perf_runner), all of it in one job.
+PERF_XEON = "perf-xeon"
+ALL = tuple(job for job in JOBS if job not in PERF_PARTS + (PERF_XEON,))
 LINUX = tuple(job for job, _ in SUITE_JOBS["linux"])
 MACOS = tuple(job for job, _ in SUITE_JOBS["macos"])
 WINDOWS = tuple(job for job, _ in SUITE_JOBS["windows"])
@@ -203,6 +212,7 @@ RULES: list[tuple[tuple[str, ...], list[str]]] = [
         ".github/workflows/site.yml", ".github/workflows/changelog.yml", ".github/workflows/release.yml",
         ".github/workflows/d3d12-debug-layer.yml", ".github/workflows/ci-caches.yml",
         ".github/workflows/perf-base.yml",
+        ".github/workflows/xeon.yml",
         "docs/results/**", "docs/platform-validation/**", "docs/performance/**", "scripts/**/*.md",
         # Comparisons outside the workspace and the fuzz crate: no job builds them.
         "comparisons/gpui/**", "comparisons/gpui-fast/**", "comparisons/gpui-fast-micro/**",
@@ -347,7 +357,69 @@ def select(paths: list[str] | None, event: str, labels: set[str] = frozenset()) 
         jobs[part] = jobs["perf"]
         if jobs[part]:
             why[part] = why["perf"]
+    jobs[PERF_XEON] = False
     return jobs, why
+
+
+# xeon --------------------------------------------------------------------------------------------
+#
+# xeon is a self-hosted runner (zeronsh/zgx's alone; jobs in a fresh rootless
+# container, off the LAN). perf takes it when the repository variable
+# ZGX_PERF_XEON is 1, the code is this repository's own, and xeon is up and
+# free; otherwise the hosted runners, as before. GitHub has no fallback of its
+# own: a job asking for a runner that is down waits a day. xeon.yml's
+# heartbeat, run on xeon every 15 minutes, says it is up without an
+# Administration token (listing runners needs one; reading jobs doesn't).
+
+XEON_LABEL = "xeon"
+XEON_ALIVE = 45 * 60  # a heartbeat started this recently: xeon is up
+XEON_LATE = 10 * 60  # a job queued on xeon this long: xeon is down, whatever the heartbeat said
+
+
+def perf_runner(enabled: bool, own: bool, jobs: list[dict], now: float) -> tuple[bool, str]:
+    """Whether perf runs on xeon, and why (or why not).
+
+    `jobs`: recent jobs that asked for xeon (`xeon_jobs`), with `name`,
+    `status`, `created` and `started` (epoch seconds, None when not)."""
+    if not enabled:
+        return False, "hosted: the ZGX_PERF_XEON variable isn't 1"
+    if not own:
+        return False, "hosted: a fork's pull request never runs on xeon"
+    late = [j for j in jobs if j["status"] == "queued" and now - j["created"] > XEON_LATE]
+    if late:
+        return False, f"hosted: xeon left `{late[0]['name']}` queued {int((now - late[0]['created']) // 60)} min"
+    started = [j["started"] for j in jobs if j["started"]]
+    if not started or now - max(started) > XEON_ALIVE:
+        return False, f"hosted: no job started on xeon in the last {XEON_ALIVE // 60} min (heartbeat)"
+    if any(j["status"] == "queued" and j["name"] == PERF_XEON for j in jobs):
+        return False, "hosted: xeon has a perf job waiting already"
+    return True, "xeon"
+
+
+def use_xeon(jobs: dict[str, bool], why: dict[str, str], reason: str) -> None:
+    """perf's parts become one job on xeon."""
+    if not jobs["perf"]:
+        return
+    for part in PERF_PARTS:
+        jobs[part] = False
+        why.pop(part, None)
+    jobs[PERF_XEON], why[PERF_XEON] = True, f"{why['perf']}; {reason}"
+
+
+def epoch(timestamp: str | None) -> float | None:
+    return calendar.timegm(time.strptime(timestamp, "%Y-%m-%dT%H:%M:%SZ")) if timestamp else None
+
+
+def xeon_jobs(repo: str) -> list[dict]:
+    """Jobs that asked for xeon in the last few runs of ci.yml and xeon.yml."""
+    found = []
+    for workflow, runs in (("ci.yml", 10), ("xeon.yml", 3)):
+        for run in api(f"/repos/{repo}/actions/workflows/{workflow}/runs?per_page={runs}")["workflow_runs"]:
+            for job in api(f"/repos/{repo}/actions/runs/{run['id']}/jobs?per_page=100")["jobs"]:
+                if XEON_LABEL in (job.get("labels") or []):
+                    found.append({"name": job["name"], "status": job["status"],
+                                  "created": epoch(job.get("created_at")), "started": epoch(job.get("started_at"))})
+    return found
 
 
 def suites_of(jobs: dict[str, bool]) -> tuple[dict[str, bool], dict[str, list[str]]]:
@@ -373,7 +445,8 @@ def reservation(running: dict[str, list[tuple[str, str]]], event: str = "", ref:
     counts = {"linux": 1, "windows": 0, "macos": 0}  # 1: the `CI result` job
     for jobs in running.values():
         for _, runner in jobs:
-            counts[runner] += 1
+            if runner in counts:  # not xeon: no hosted runner
+                counts[runner] += 1
     return counts
 
 
@@ -457,6 +530,17 @@ def main() -> int:
         paths = None
 
     jobs, why = select(paths, event, labels)
+    if jobs["perf"]:
+        own = event != "pull_request" or payload["pull_request"]["head"]["repo"]["full_name"] == repo
+        try:
+            xeon = os.environ.get("ZGX_PERF_XEON") == "1" and own and xeon_jobs(repo)
+            on, reason = perf_runner(os.environ.get("ZGX_PERF_XEON") == "1", own, xeon or [], time.time())
+        except (OSError, KeyError, ValueError) as error:
+            on, reason = False, f"hosted: couldn't read xeon's jobs ({error})"
+        if on:
+            use_xeon(jobs, why, reason)
+        else:
+            why["perf"] = f"{why['perf']}; {reason}"
     running = jobs_to_run(*suites_of(jobs))
     counts = reservation(running)
     out = {
