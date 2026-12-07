@@ -1060,7 +1060,7 @@ fn chained_element(
     })
 }
 /// What replaces an element: the last replacement in the registry's order
-/// (its order number, then its owner's name, then as its owner added it).
+/// (its priority, then its owner, then as its owner added it).
 /// Another owner's replacement it overrides is reported to that owner in
 /// debug builds, once, never dropped in silence.
 fn replacement(at: &[Rc<Hooked>]) -> Option<(&Hooked, &crate::node::Piece)> {

@@ -77,21 +77,21 @@ impl Composition {
     pub(crate) fn new(registry: Rc<Registry>) -> Self {
         Composition { registry }
     }
-    /// A new owner, named `name`: owners apply in the order of their
-    /// order numbers, then of their names (scripts' among them).
+    /// A new owner, named `name`: what owners add at one element goes by
+    /// priority, then by owner (scripts', then native owners' by name).
     pub fn owner(&self, name: &str) -> Owner {
         Owner(self.registry.owner(name))
     }
     /// `build`'s view `place`d at each element `target` names (a selector,
     /// `#id`, `hook:name`, `role:button "Save"`, `a >> b`), built each
     /// time one mounts. Among other owners' at one element it goes by
-    /// `order` (lower first), then by owner name, then as `owner` added.
+    /// `priority` (lower first), then by owner, then as `owner` added.
     pub fn contribute(
         &self,
         owner: Owner,
         target: &str,
         place: Placement,
-        order: i32,
+        priority: i32,
         build: impl Fn() -> View + 'static,
     ) -> Result<(), ComposeError> {
         let place = match place {
@@ -102,13 +102,13 @@ impl Composition {
         self.add(
             owner,
             target,
-            order,
+            priority,
             Adds::Node(place, Piece::Built(Rc::new(build))),
         )
     }
     /// The `prop` (text, label, hidden, disabled, tooltip, items or
     /// order) of each element `target` names passed through `f`, after the
-    /// filters before it in the order (`order`, owner name, as added).
+    /// filters before it (by `priority`, owner, as added).
     /// What `f` reads of the app's state (a signal, a script's state) runs
     /// it again as it changes, as a script's filter is.
     pub fn filter(
@@ -116,7 +116,7 @@ impl Composition {
         owner: Owner,
         target: &str,
         prop: &str,
-        order: i32,
+        priority: i32,
         f: impl Fn(Value) -> Value + 'static,
     ) -> Result<(), ComposeError> {
         let filtered = Filtered::ALL
@@ -127,11 +127,17 @@ impl Composition {
         self.add(
             owner,
             target,
-            order,
+            priority,
             Adds::Filters(vec![(filtered, FilterFn::Rust(Rc::new(f)))]),
         )
     }
-    fn add(&self, owner: Owner, target: &str, order: i32, adds: Adds) -> Result<(), ComposeError> {
+    fn add(
+        &self,
+        owner: Owner,
+        target: &str,
+        priority: i32,
+        adds: Adds,
+    ) -> Result<(), ComposeError> {
         let registry = &self.registry;
         let name = registry.name(owner.0).ok_or(ComposeError::StaleOwner)?;
         let target = crate::driver::Static::parse(target).map_err(ComposeError::BadTarget)?;
@@ -142,7 +148,7 @@ impl Composition {
             key: name,
             vm: Weak::new(),
             stats: Rc::default(),
-            order,
+            priority,
             site: None,
         };
         if registry.add(owner.0, hook) {

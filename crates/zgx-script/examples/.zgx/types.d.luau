@@ -23053,9 +23053,10 @@ export type HookContribution = {
 	before: Node?,
 	after: Node?,
 	replace: Node?,
-	-- Where it goes among what other owners add at its target: lower
-	-- first (default 0), then by script, then as each added. A whole number.
-	order: number?,
+	-- Unstable. Where it goes among what other owners add at its target:
+	-- lower first (default 0), then by script, then as each added. A whole
+	-- number.
+	priority: number?,
 }
 -- A script's functions over an element of the root script's, by `target`:
 -- each takes the prop's value as it is and returns it changed, run again
@@ -23070,10 +23071,11 @@ export type HookFilter = {
 	tooltip: ((tooltip: string) -> string)?,
 	items: ((items: { any }) -> { any })?,
 	-- Its children's ids (a position, from 1, for one without): those it
-	-- returns go first, in that order, the rest after them. A number
-	-- instead is the filter's own order among other owners' (as
-	-- `ui.contribute`'s `order`).
-	order: ((ids: { string | number }) -> { string | number }) | number | nil,
+	-- returns go first, in that order, the rest after them.
+	order: ((ids: { string | number }) -> { string | number })?,
+	-- Unstable. Where the filter goes among other owners' at its target
+	-- (as `ui.contribute`'s `priority`).
+	priority: number?,
 }
 -- How `ui.each` rows slide when the list moves them: `true` (a spring,
 -- bounce .1 over 400 ms), an ease, `{ duration, ease }`, `{ bounce,
