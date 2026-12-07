@@ -189,6 +189,8 @@ pub struct SwashCache {
     context: ScaleContext,
     pub image_cache: HashMap<CacheKey, Option<SwashImage>>,
     pub outline_command_cache: HashMap<CacheKey, Option<Box<[swash::zeno::Command]>>>,
+    _pad: Option<Box<u64>>,
+    _flag: bool,
 }
 
 impl fmt::Debug for SwashCache {
@@ -204,6 +206,8 @@ impl SwashCache {
             context: ScaleContext::new(),
             image_cache: HashMap::default(),
             outline_command_cache: HashMap::default(),
+            _pad: None,
+            _flag: true,
         }
     }
 
