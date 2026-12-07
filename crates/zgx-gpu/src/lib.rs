@@ -1796,12 +1796,16 @@ const SHARP_TEXT_BELOW: f32 = 2.;
 /// `draw.wgsl` firms by its colour (`firm`).
 const FIRM_GLYPH: f32 = 1.25;
 /// Whether a mask glyph's coverage is firmed at `scale` (`FIRM_GLYPH`):
-/// below `SHARP_TEXT_BELOW`, but not on macOS, whose font smoothing has
-/// thickened the glyph already (`text::smoothing`). The GPU's quads
-/// (`glyph_texture`) and the software raster (`glyph_coverage`) both ask.
+/// below `SHARP_TEXT_BELOW` on Windows alone (`FIRMS_GLYPHS`). The GPU's
+/// quads (`glyph_texture`) and the software raster (`glyph_coverage`) both
+/// ask.
 fn firms_glyphs(scale: f32) -> bool {
-    scale < SHARP_TEXT_BELOW && !cfg!(target_os = "macos")
+    FIRMS_GLYPHS && scale < SHARP_TEXT_BELOW
 }
+/// Whether masks are firmed at all: not on macOS, whose font smoothing has
+/// thickened the glyph already (`text::smoothing`), nor on Linux, where
+/// Chrome draws a glyph's plain greyscale coverage at every scale.
+const FIRMS_GLYPHS: bool = !cfg!(any(target_os = "macos", target_os = "linux"));
 /// A glyph's `options.y`: straight alpha, firmed where `firms_glyphs` says
 /// if a mask (a colour glyph's own colours stay as they are).
 fn glyph_texture(color: bool, scale: f32) -> f32 {
