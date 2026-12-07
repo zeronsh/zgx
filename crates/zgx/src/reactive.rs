@@ -1091,7 +1091,8 @@ impl Runtime {
     }
     /// The runtime's value of type `T`, if something made it
     /// ([`Runtime::extension`]); none is made.
-    pub(crate) fn existing_extension<T: 'static>(&self) -> Option<Rc<T>> {
+    #[doc(hidden)]
+    pub fn existing_extension<T: 'static>(&self) -> Option<Rc<T>> {
         let id = TypeId::of::<T>();
         self.inner
             .extensions
