@@ -282,6 +282,8 @@ On macOS the caret is a Core Animation layer over the window's frames, shown and
 
 Input methods (Japanese, Chinese, Korean) compose as a native field shows it: the marked text has a thin accent underline, the clause being converted (the composition's cursor range) a thick one, and the candidate window opens at that clause (`EditorHandle::composition_area`), else at the caret. A known gap: reconversion (macOS's double-press of the input-source key, or ⌃⇧R, that turns committed text back into a composition) is not offered. winit's text input client reports no committed text around the caret to the input method, so it has nothing to reconvert; it needs that client extended.
 
+On macOS, an editor commits the syllable Apple's Korean input method is composing when focus leaves the editor or a primary click places the caret elsewhere in it.
+
 ```rust
 use zgx::{compose::prelude::*, text_layout::FontFamily, widgets::Ui};
 let mut ui = Ui::new(640., 480.);

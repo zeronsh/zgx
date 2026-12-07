@@ -2904,10 +2904,24 @@ impl Host {
         ) {
             self.input_arrived = true;
         }
+        #[cfg(target_os = "macos")]
+        let committing_preedit = self.preedit_commits_on_move();
+        #[cfg(target_os = "macos")]
+        let primary_press = matches!(
+            event,
+            InputEvent::PointerDown {
+                button: PointerButton::Primary,
+                ..
+            }
+        );
         let result = self
             .context
             .ui
             .try_dispatch_with_modifiers(event, self.modifiers)?;
+        #[cfg(target_os = "macos")]
+        if committing_preedit && (primary_press || result.focus_changed) {
+            self.sync_ime_cancellation();
+        }
         if result.focus_changed {
             self.ime_active = false;
         }
@@ -3121,6 +3135,14 @@ impl Host {
         {
             None
         }
+    }
+    #[cfg(target_os = "macos")]
+    fn preedit_commits_on_move(&self) -> bool {
+        self.ime_active
+            && self
+                .ime_target
+                .and_then(|node| self.context.ui.editor(node))
+                .is_some_and(|editor| editor.preedit_commits_on_move())
     }
     fn sync_ime_cancellation(&mut self) {
         let password = crate::native_ime::password_focused(&self.context.ui, self.native_focused);
@@ -5433,6 +5455,10 @@ impl Host {
         self.context.ui.cancel_interactions();
     }
     fn deactivate(&mut self) {
+        #[cfg(target_os = "macos")]
+        let preserve_preedit = self.preedit_commits_on_move();
+        #[cfg(not(target_os = "macos"))]
+        let preserve_preedit = false;
         self.context.ui.cancel_interactions();
         self.context.ui.set_window_active(false);
         // A window at the back hears no pointer moves: what it hovered
@@ -5443,8 +5469,14 @@ impl Host {
             .input
             .dispatch(&self.context.ui.scene, InputEvent::PointerLeave);
         self.native_focused = false;
+        if preserve_preedit {
+            // Give the editor its blur before AppKit ends this composition.
+            self.focus_memory.deactivate(&self.context.ui);
+        }
         self.ime_active = false;
         self.ime_restart = Default::default();
+        self.ime_restart
+            .target_changed(self.ime_target, None, preserve_preedit);
         self.ime_cancellation = Default::default();
         if self.ime_target.take().is_some()
             && let Some(window) = &self.window
@@ -5477,6 +5509,7 @@ impl Host {
         self.native_cursor = None;
         self.ime_geometry = None;
         self.ime_target = None;
+        self.ime_restart = Default::default();
         self.adapter = None;
         self.renderer = None;
         self.raster = None;
@@ -6310,14 +6343,22 @@ impl Host {
                 }
             }
             WindowEvent::Ime(event) => {
-                if self.ime_restart.accepts(&event)
-                    && let Some(composing) = crate::native_ime::dispatch(
-                        &mut self.context.ui,
-                        self.native_focused,
-                        self.ime_target,
-                        event,
-                    )?
-                {
+                if !self.ime_restart.accepts(&event) {
+                    return Ok(());
+                }
+                #[cfg(target_os = "macos")]
+                let commit_preedit_on_move = self.window.as_ref().is_some_and(|window| {
+                    crate::native_ime::commits_preedit_on_move(window, &event)
+                });
+                #[cfg(not(target_os = "macos"))]
+                let commit_preedit_on_move = false;
+                if let Some(composing) = crate::native_ime::dispatch(
+                    &mut self.context.ui,
+                    self.native_focused,
+                    self.ime_target,
+                    event,
+                    commit_preedit_on_move,
+                )? {
                     self.ime_active = composing;
                 }
             }

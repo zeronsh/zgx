@@ -922,6 +922,16 @@ This covers Sway nested over X11 with pixman and a llvmpipe-rendered client.
 Native macOS, hardware GPU composition, compositor backdrop blur and OS-native
 blur materials remain unverified.
 
+## macOS Korean composition when focus or the caret moves
+
+Build `zgx-desktop`'s `native_ime` example and select Apple 2-Set Korean.
+Run `python3 scripts/macos_ime_blur_probe.py target/debug/examples/native_ime field`
+to type 한글입력 through AppKit, leave 력 marked, and click the second field.
+The first field keeps the full word and the second takes a fresh composition.
+With `line`, it clicks the second line of the same text area and checks that
+the caret moves without losing the first line's last syllable. `canvas`,
+`tab`, and `resign` exercise clicking blank space, Tab, and window deactivation.
+
 ## Native macOS transparent-window composition
 
 The same fixture, run with `--composition` on a Mac, checks what the window

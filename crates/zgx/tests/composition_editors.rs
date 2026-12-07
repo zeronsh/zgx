@@ -20,6 +20,60 @@ fn descendants(ui: &Ui, root: NodeId) -> Vec<NodeId> {
 }
 
 #[test]
+fn blur_commits_only_when_the_input_source_requests_it() {
+    let mut ui = Ui::new(500., 200.);
+    let first = ui.signal(String::from("한글입"));
+    let second = ui.signal(String::new());
+    let during_blur = std::rc::Rc::new(std::cell::RefCell::new(String::new()));
+    let observed = during_blur.clone();
+    let model = first.clone();
+    let view = ui.mount(
+        column().children([
+            text_input("First", first.clone())
+                .id("first")
+                .on_event(move |event| {
+                    if matches!(event.event, InputEvent::Blur) {
+                        observed.replace(model.get());
+                    }
+                }),
+            text_input("Second", second.clone()).id("second"),
+        ]),
+    );
+    let first_node = view.find("first");
+    let second_node = view.find("second");
+    ui.input.focus(&ui.scene, first_node);
+    let editor = ui.focused_editor().unwrap();
+    ui.try_dispatch_committing_preedit_on_move("력".into(), None)
+        .unwrap();
+    assert_eq!(first.get(), "한글입");
+    ui.input.focus(&ui.scene, second_node);
+    assert_eq!(first.get(), "한글입력");
+    assert_eq!(&*during_blur.borrow(), "한글입력");
+    assert_eq!(second.get(), "");
+    assert!(editor.editor.borrow().preedit().is_none());
+    assert!(editor.undo());
+    assert_eq!(first.get(), "한글입");
+
+    for candidate in ["かな", "ni hao"] {
+        ui.input.focus(&ui.scene, first_node);
+        ui.dispatch(InputEvent::ImePreedit {
+            text: candidate.into(),
+            cursor: None,
+        });
+        ui.input.focus(&ui.scene, second_node);
+        assert_eq!(first.get(), "한글입");
+        assert!(editor.editor.borrow().preedit().is_none());
+    }
+
+    ui.input.focus(&ui.scene, first_node);
+    ui.try_dispatch_committing_preedit_on_move("력".into(), None)
+        .unwrap();
+    editor.cancel_composition();
+    ui.input.focus(&ui.scene, second_node);
+    assert_eq!(first.get(), "한글입");
+}
+
+#[test]
 fn bound_editors_preserve_roles_model_sync_ime_and_unmount() {
     let mut ui = Ui::new(500., 400.);
     let value = ui.signal(String::from("start"));
