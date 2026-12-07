@@ -2460,9 +2460,10 @@ pub(crate) struct HookContribution {
     pub vm: Weak<Vm>,
     /// Where it applies now and what went wrong (`ScriptHost::contributions`).
     pub stats: Rc<ContributionStats>,
-    /// Where it goes among what other owners add at its target: by this,
-    /// then by owner name, then as its owner added them (`registry`).
-    pub order: i32,
+    /// Where it goes among what other owners add at its target: by this
+    /// (lower first), then by owner, then as its owner added them
+    /// (`registry`). `priority` in Luau.
+    pub priority: i32,
     /// The script line that added it (`app.luau:12`), which an error about
     /// it, found as the interface builds, names.
     pub site: Option<String>,
@@ -3020,7 +3021,7 @@ fn hook_contribution(env: &Env, table: &Table, owner: Rc<str>) -> mlua::Result<H
         owner,
         vm: env.vm.clone(),
         stats: Rc::default(),
-        order: order_of(table, "ui.contribute", &written)?,
+        priority: priority_of(table, "ui.contribute", &written)?,
         key: Rc::default(),
         site: None,
     })
@@ -3034,7 +3035,10 @@ fn hook_filter(env: &Env, table: &Table, owner: Rc<str>) -> mlua::Result<HookCon
     let target = crate::driver::Static::parse(&written).map_err(mlua::Error::runtime)?;
     for pair in table.pairs::<String, mlua::Value>() {
         let (key, _) = pair?;
-        if key != "target" && !Filtered::ALL.iter().any(|(name, _)| *name == key) {
+        if key != "target"
+            && key != "priority"
+            && !Filtered::ALL.iter().any(|(name, _)| *name == key)
+        {
             return Err(mlua::Error::runtime(format!(
                 "ui.filter {{ target = \"{written}\" }}: `{key}` is not filtered; \
                  one of text, label, hidden, disabled, tooltip, items or order"
@@ -3046,8 +3050,6 @@ fn hook_filter(env: &Env, table: &Table, owner: Rc<str>) -> mlua::Result<HookCon
         match table.get::<mlua::Value>(key)? {
             mlua::Value::Nil => {}
             mlua::Value::Function(f) => filters.push((filtered, FilterFn::Lua(f))),
-            // A number for `order` is where the filter goes, not a filter.
-            mlua::Value::Integer(_) | mlua::Value::Number(_) if filtered == Filtered::Order => {}
             other => {
                 return Err(mlua::Error::runtime(format!(
                     "ui.filter {{ target = \"{written}\" }}: `{key}` takes a function of its \
@@ -3062,33 +3064,30 @@ fn hook_filter(env: &Env, table: &Table, owner: Rc<str>) -> mlua::Result<HookCon
             "ui.filter {{ target = \"{written}\" }}: name what it filters (text = function(text) … end)"
         )));
     }
-    let order = match table.get::<mlua::Value>("order")? {
-        mlua::Value::Function(_) => 0,
-        _ => order_of(table, "ui.filter", &written)?,
-    };
+    let priority = priority_of(table, "ui.filter", &written)?;
     Ok(HookContribution {
         target,
         adds: Adds::Filters(filters),
         owner,
         vm: env.vm.clone(),
         stats: Rc::default(),
-        order,
+        priority,
         key: Rc::default(),
         site: None,
     })
 }
-/// A contribution's `order`: where it goes among what other owners add at
-/// its target (lower first; 0 unless given), a whole number.
+/// A contribution's `priority`: where it goes among what other owners add
+/// at its target (lower first; 0 unless given), a whole number.
 // A Luau integer is an `i32` on wasm32.
 #[allow(clippy::useless_conversion)]
-fn order_of(table: &Table, what: &str, written: &str) -> mlua::Result<i32> {
-    match table.get::<mlua::Value>("order")? {
+fn priority_of(table: &Table, what: &str, written: &str) -> mlua::Result<i32> {
+    match table.get::<mlua::Value>("priority")? {
         mlua::Value::Nil => Ok(0),
         mlua::Value::Integer(n) => i32::try_from(n).map_err(|_| out_of_range(what, written)),
         mlua::Value::Number(n) if n.fract() == 0.0 && n.abs() <= i32::MAX as f64 => Ok(n as i32),
         mlua::Value::Number(_) => Err(out_of_range(what, written)),
         other => Err(mlua::Error::runtime(format!(
-            "{what} {{ target = \"{written}\" }}: `order` is a whole number, not {}",
+            "{what} {{ target = \"{written}\" }}: `priority` is a whole number, not {}",
             other.type_name()
         ))),
     }
@@ -3096,7 +3095,7 @@ fn order_of(table: &Table, what: &str, written: &str) -> mlua::Result<i32> {
 #[cold]
 fn out_of_range(what: &str, written: &str) -> mlua::Error {
     mlua::Error::runtime(format!(
-        "{what} {{ target = \"{written}\" }}: `order` is a whole number of 32 bits"
+        "{what} {{ target = \"{written}\" }}: `priority` is a whole number of 32 bits"
     ))
 }
 

@@ -316,7 +316,7 @@ ui.filter { target = "#title", text = function(t) return loud:get() and t:upper(
 }
 
 #[test]
-fn native_owners_go_by_order_then_name() {
+fn native_owners_go_by_priority_then_name() {
     let mut h = app();
     let composition = h.host.composition();
     let (late, early, named) = (
@@ -340,17 +340,17 @@ fn native_owners_go_by_order_then_name() {
 }
 
 #[test]
-fn a_scripts_order_puts_it_before_another_whatever_their_names() {
+fn a_scripts_priority_puts_it_before_another_whatever_their_names() {
     let mut h = with(&[
         (
             "alpha.luau",
-            r##"ui.contribute { target = "#save", after = ui.text { "From alpha" }, order = 1 }
-ui.filter { target = "#title", order = 1, text = function(t) return t .. " alpha" end }"##,
+            r##"ui.contribute { target = "#save", after = ui.text { "From alpha" }, priority = 1 }
+ui.filter { target = "#title", priority = 1, text = function(t) return t .. " alpha" end }"##,
         ),
         (
             "zeta.luau",
-            r##"ui.contribute { target = "#save", after = ui.text { "From zeta" }, order = -1 }
-ui.filter { target = "#title", order = -1, text = function(t) return t .. " zeta" end }"##,
+            r##"ui.contribute { target = "#save", after = ui.text { "From zeta" }, priority = -1 }
+ui.filter { target = "#title", priority = -1, text = function(t) return t .. " zeta" end }"##,
         ),
     ]);
     assert_eq!(h.error(), None);
@@ -363,13 +363,45 @@ ui.filter { target = "#title", order = -1, text = function(t) return t .. " zeta
 }
 
 #[test]
-fn an_order_that_is_no_whole_number_is_an_error() {
+fn a_priority_that_is_no_whole_number_is_an_error() {
     let h = with(&[(
         "bad.luau",
-        r##"ui.contribute { target = "#save", after = ui.text { "X" }, order = 1.5 }"##,
+        r##"ui.contribute { target = "#save", after = ui.text { "X" }, priority = 1.5 }"##,
     )]);
     let error = h.error().unwrap_or_default();
-    assert!(error.contains("`order` is a whole number"), "{error}");
+    assert!(error.contains("`priority` is a whole number"), "{error}");
+}
+
+/// `order` on `ui.filter` is the children's order alone; where the filter
+/// goes among others' is `priority`, so one filter has both.
+#[test]
+fn a_filters_priority_and_its_childrens_order_are_two_keys() {
+    const TOOLBAR: &str = r##"
+return ui.row {
+    id = "toolbar",
+    ui.text { id = "a", "A" },
+    ui.text { id = "b", "B" },
+    ui.text { "C" },
+}"##;
+    // The later order filter's word holds: by name that would be zeta's
+    // (C B A); by priority it is alpha's (A first, the rest as written).
+    let mut h = Harness::new(|runtime| {
+        let host = ScriptHost::inline(runtime, "app", TOOLBAR);
+        host.set_scripts(vec![
+            Script::code(
+                "alpha.luau",
+                r##"ui.filter { target = "#toolbar", priority = 1, order = function(ids) return { "a" } end }"##,
+            ),
+            Script::code(
+                "zeta.luau",
+                r##"ui.filter { target = "#toolbar", priority = -1, order = function(ids) return { 3, "b" } end }"##,
+            ),
+        ]);
+        host
+    });
+    assert_eq!(h.error(), None);
+    let letters: Vec<String> = h.texts().into_iter().filter(|t| t.len() == 1).collect();
+    assert_eq!(letters, ["A", "B", "C"]);
 }
 
 #[test]

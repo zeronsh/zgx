@@ -16,7 +16,7 @@
 //! one length compare.
 //!
 //! Order on a target never comes from when an owner registered (which is
-//! load order): entries are ordered by their order number (0 unless
+//! load order): entries are ordered by their priority (0 unless
 //! given), then by their owner (`OwnerKey`: scripts by host and identity,
 //! then native owners by name), then as their owner added them. Where
 //! several replace one element, the last in that order shows.
@@ -279,11 +279,11 @@ impl Registry {
                     Rc::default(),
                 ));
             }
-            hooks.extend(owned.hooks.iter().map(|hook| (hook.order, hook.clone())));
+            hooks.extend(owned.hooks.iter().map(|hook| (hook.priority, hook.clone())));
         }
         drop(owners);
-        // Stable: within one order number, by owner, then as added.
-        hooks.sort_by_key(|(order, _)| *order);
+        // Stable: within one priority, by owner, then as added.
+        hooks.sort_by_key(|(priority, _)| *priority);
         let mut indexed = crate::lower::Index::default();
         indexed.extend(hooks.into_iter().map(|(_, hook)| hook));
         (slots, indexed)
