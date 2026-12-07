@@ -26,7 +26,7 @@ perf-base.yml: gate_base.py.)
 
 Outputs, to $GITHUB_OUTPUT:
 
-  jobs         JSON object, job -> true/false
+  jobs         JSON object, each of ci.yml's jobs (SUITE_JOBS) -> true/false
   reservation  "linux=N windows=N macos=N": a runner for each job, and one Linux
                runner for the `CI result` job. The admit job carries it in its
                name, where every run in the queue (zgx's and zeron's) reads it.
@@ -42,10 +42,18 @@ import re
 import sys
 import urllib.request
 
-# Job -> the runner it takes (ci.yml's runs-on).
-JOBS = {"linux": "linux", "perf": "linux", "macos": "macos", "windows": "windows"}
-# In the shape zeron's plan.py has (suite -> [(job, runner)]), which test_ci_admit.py reads.
-SUITE_JOBS = {job: [(job, runner)] for job, runner in JOBS.items()}
+# Suite -> its jobs in ci.yml and the runner each takes (its runs-on), in the
+# shape zeron's plan.py has, which test_ci_admit.py reads. A suite's jobs run
+# side by side: Linux as one job took 45 minutes of steps one after another.
+SUITE_JOBS = {
+    "linux": [("linux-lint", "linux"), ("linux-test", "linux"), ("linux-wasm", "linux"),
+              ("linux-gpu", "linux"), ("linux-probes", "linux"), ("linux-odin", "linux")],
+    "perf": [("perf", "linux")],
+    "macos": [("macos", "macos"), ("macos-metal", "macos")],
+    "windows": [("windows", "windows"), ("windows-d3d11", "windows")],
+}
+# Job -> the runner it takes.
+JOBS = {job: runner for jobs in SUITE_JOBS.values() for job, runner in jobs}
 
 ALL = ("linux", "perf", "macos", "windows")
 PLATFORMS = ("linux", "macos", "windows")
@@ -186,10 +194,10 @@ def perf_builds(path: str) -> bool:
 
 
 def select(paths: list[str] | None, event: str, labels: set[str] = frozenset()) -> tuple[dict[str, bool], dict[str, str]]:
-    """Job -> whether it runs, and job -> why (the first file that needs it)."""
+    """Suite -> whether it runs, and suite -> why (the first file that needs it)."""
     if paths is None:
-        return {job: True for job in JOBS}, {job: "changed files unknown: everything runs" for job in JOBS}
-    jobs = {job: False for job in JOBS}
+        return {s: True for s in SUITE_JOBS}, {s: "changed files unknown: everything runs" for s in SUITE_JOBS}
+    jobs = {suite: False for suite in SUITE_JOBS}
     why: dict[str, str] = {}
     for path in paths:
         for job in jobs_for(path):
@@ -208,6 +216,12 @@ def jobs_to_run(suites: dict[str, bool], skip: dict[str, list[str]] | None = Non
     skip = skip or {}
     return {suite: [job for job in SUITE_JOBS[suite] if job[0] not in skip.get(suite, ())]
             for suite, enabled in suites.items() if enabled}
+
+
+def job_flags(running: dict[str, list[tuple[str, str]]]) -> dict[str, bool]:
+    """Each of ci.yml's jobs -> whether it runs (the plan's `jobs` output)."""
+    chosen = {job for jobs in running.values() for job, _ in jobs}
+    return {job: job in chosen for job in JOBS}
 
 
 def reservation(running: dict[str, list[tuple[str, str]]], event: str = "", ref: str = "") -> dict[str, int]:
@@ -290,9 +304,10 @@ def main() -> int:
         paths = None
 
     jobs, why = select(paths, event, labels)
-    counts = reservation(jobs_to_run(jobs))
+    running = jobs_to_run(jobs)
+    counts = reservation(running)
     out = {
-        "jobs": json.dumps(jobs, separators=(",", ":")),
+        "jobs": json.dumps(job_flags(running), separators=(",", ":")),
         "reservation": format_reservation(counts),
         "pr": str(payload["pull_request"]["number"]) if event == "pull_request" else "",
         "any": "true" if any(jobs.values()) else "false",
@@ -302,9 +317,10 @@ def main() -> int:
             f.write(f"{key}={value}\n")
 
     lines = ["### CI plan", "", f"Changed files: {'unknown' if paths is None else len(paths)}", "",
-             "| job | runs | because of |", "|---|---|---|"]
-    for job, on in jobs.items():
-        lines.append(f"| {job} | {'yes' if on else '–'} | {why.get(job, 'not affected')} |")
+             "| suite | jobs | because of |", "|---|---|---|"]
+    for suite, on in jobs.items():
+        names = ", ".join(job for job, _ in running.get(suite, ())) or "–"
+        lines.append(f"| {suite} | {names} | {why.get(suite, 'not affected')} |")
     lines += ["", f"Reserved runners: `{out['reservation']}`"]
     if event == "pull_request" and not jobs["perf"]:
         lines += ["", f"perf runs on pull requests that change what it measures. Add the `{PERF_LABEL}` "
