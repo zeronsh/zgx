@@ -797,7 +797,7 @@ jobs:
         run: |
           proof="$RUNNER_TEMP/proof"; mkdir -p "$proof"
           nproc
-          for i in 1 2 3; do
+          for i in 1; do
             for mode in serial at-once; do
               jobs=1; [ "$mode" = at-once ] && jobs=4
               start=$SECONDS
@@ -811,7 +811,7 @@ jobs:
         if: always()
         with:
           name: proof-${{ github.job }}
-          path: ${{ runner.temp }}/proof/*.json
+          path: ${{ runner.temp }}/proof
 
   perf-rest:
     needs: [plan, admit]
@@ -873,7 +873,7 @@ jobs:
         run: |
           proof="$RUNNER_TEMP/proof"; mkdir -p "$proof"
           nproc
-          for i in 1 2 3; do
+          for i in 1; do
             for mode in serial at-once; do
               jobs=1; [ "$mode" = at-once ] && jobs=4
               start=$SECONDS
@@ -887,7 +887,7 @@ jobs:
         if: always()
         with:
           name: proof-${{ github.job }}
-          path: ${{ runner.temp }}/proof/*.json
+          path: ${{ runner.temp }}/proof
 
   # The gate's verdict on both parts: one table and comment, as one run
   # writes (gate.py --merge), and the chunk and inlining checks. Created

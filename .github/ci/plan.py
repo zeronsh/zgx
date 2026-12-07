@@ -452,7 +452,7 @@ def main() -> int:
         elif event == "push":
             paths = compare_files(repo, payload.get("before", ""), payload.get("after", ""))
         else:  # PROOF EXPERIMENT (never merged): the perf parts alone
-            jobs = {j: j in PERF_PARTS for j in JOBS}
+            jobs = {j: j == "perf-main" for j in JOBS}
             running = jobs_to_run(*suites_of(jobs))
             out = {"jobs": json.dumps(job_flags(running)), "reservation": format_reservation(reservation(running)),
                    "pr": "", "any": "true"}
