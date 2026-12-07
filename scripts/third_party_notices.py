@@ -119,7 +119,9 @@ def main():
             texts = standard_texts(p)
         for name, text in texts:
             out += [f"### {name}", "", "```text", text, "```", ""]
-    sys.stdout.write("\n".join(out))
+    # UTF-8 whatever the console's encoding: Windows' is cp1252, and crates'
+    # authors and notices aren't all ASCII.
+    sys.stdout.buffer.write("\n".join(out).encode("utf-8"))
     return 0
 
 
