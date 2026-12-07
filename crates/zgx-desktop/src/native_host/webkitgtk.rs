@@ -98,6 +98,10 @@ fn started() -> bool {
                         // SAFETY: GTK's own thread, after opening its display.
                         unsafe {
                             init_paste_owners(api);
+                            GTK.with(|gtk| {
+                                gtk.seen_external_gen
+                                    .set(crate::wayland_data::external_clipboard_generation());
+                            });
                             (api.gdk_event_handler_set)(selection_event, null_mut(), None);
                         }
                     }
@@ -379,6 +383,13 @@ impl Damage {
 
 // GTK's side.
 
+/// Exact clipboard formats last synced between GTK and zgx's Wayland host.
+#[derive(PartialEq, Eq)]
+struct PublishedClipboard {
+    text: Option<String>,
+    html: Option<String>,
+    image: Option<u64>,
+}
 /// GTK's thread's pages, by controller id.
 #[derive(Default)]
 struct Gtk {
@@ -394,9 +405,8 @@ struct Gtk {
     next_task: Cell<u64>,
     /// Named cursors, to tell which one a page set (GDK keeps one per name).
     cursors: RefCell<Vec<(Ptr, zgx::cursor::Cursor)>>,
-    /// The clipboard text last given to zgx's clipboard or taken from it
-    /// (Wayland's bridge).
-    clipboard: RefCell<String>,
+    /// The plain text imported for a Wayland paste (`paste_owners`).
+    paste_text: RefCell<String>,
     /// The HTML imported for a Wayland rich paste.
     paste_html: RefCell<String>,
     /// The PNG bytes imported for a Wayland image paste.
@@ -405,13 +415,16 @@ struct Gtk {
     /// bit 0 = text, bit 1 = HTML, bit 2 = PNG (index 0 has zero targets and
     /// displaces stale WebKit owners without sending Wayland set_selection(NULL)).
     paste_owners: [Cell<Ptr>; 8],
-    /// The same, an image's: its PNG's hash.
-    clipboard_image: Cell<u64>,
+    /// Exact clipboard formats last synced with zgx's Wayland host (`None` when
+    /// invalidated by an external change or explicit copy detachment).
+    published: RefCell<Option<PublishedClipboard>>,
     /// The page receiving host input and the PRIMARY text last relayed for it.
     focused_page: Cell<Option<u64>>,
     primary: RefCell<String>,
     /// Older WebKitGTK has no editor-state changed signal.
     poll_primary: Cell<bool>,
+    /// Last non-WebView Wayland clipboard generation synced into GTK's thread.
+    seen_external_gen: Cell<u64>,
 }
 thread_local! {
     static GTK: Gtk = Gtk::default();
@@ -1965,10 +1978,10 @@ impl Page {
                         let selection = gtk::GDK_SELECTION_CLIPBOARD;
                         let mut mask = 0usize;
                         if let Some(text) = paste.text {
-                            *gtk.clipboard.borrow_mut() = text;
+                            *gtk.paste_text.borrow_mut() = text;
                             mask |= 1;
                         } else {
-                            gtk.clipboard.borrow_mut().clear();
+                            gtk.paste_text.borrow_mut().clear();
                         }
                         if let Some(html) = paste.html {
                             *gtk.paste_html.borrow_mut() = html;
@@ -1977,12 +1990,18 @@ impl Page {
                             gtk.paste_html.borrow_mut().clear();
                         }
                         if let Some(png) = paste.png {
-                            gtk.clipboard_image.set(hash(&png));
                             *gtk.paste_png.borrow_mut() = png;
                             mask |= 4;
                         } else {
                             gtk.paste_png.borrow_mut().clear();
-                            gtk.clipboard_image.set(0);
+                        }
+                        // Imported offers may include extra MIME types (e.g.
+                        // chromium/x-web-custom-data) or partially timed-out
+                        // formats; read_clipboard already skips paste_owners,
+                        // so clear `published` and forward any real new copy.
+                        gtk.published.borrow_mut().take();
+                        if let Some(external_gen) = paste.external_gen {
+                            gtk.seen_external_gen.set(external_gen);
                         }
                         // Claim the exact format-subset local owner (or the
                         // zero-target owner at index 0 to displace stale WebKit
@@ -2188,6 +2207,9 @@ impl Page {
             (*any).send_event = 1;
             (api.gdk_event_set_device)(event, device);
             (api.gdk_event_set_source_device)(event, device);
+            if kind == 1 {
+                sync_external_clipboard(api);
+            }
             (api.gtk_main_do_event)(event);
             (api.gdk_event_free)(event);
             if kind == 1 && self.buttons.get() == 0 {
@@ -2266,6 +2288,9 @@ impl Page {
     }
     fn key(&self, press: bool, keyval: u32, keycode: u16, state: u32, time: u32) {
         let api = gtk::api().expect("GTK runs");
+        if press && !is_paste_key(state, keyval) {
+            sync_external_clipboard(api);
+        }
         if press
             && ((state == gtk::GDK_CONTROL_MASK
                 && matches!(keyval, 0x43 | 0x58 | 0x63 | 0x78 | 0xff63))
@@ -2344,6 +2369,7 @@ impl Page {
         let api = gtk::api().expect("GTK runs");
         let view = self.view;
         let copy = |text: &str| {
+            prepare_copy(api);
             // SAFETY: GTK's clipboard on its thread, the text copied in.
             unsafe {
                 let clipboard = (api.gtk_clipboard_get_for_display)(
@@ -3642,7 +3668,7 @@ unsafe fn init_paste_owners(api: &Api) {
             unsafe {
                 match info {
                     INFO_TEXT => {
-                        let text = gtk.clipboard.borrow();
+                        let text = gtk.paste_text.borrow();
                         (api.gtk_selection_data_set_text)(selection, c(&text).as_ptr(), -1);
                     }
                     INFO_HTML => {
@@ -3738,6 +3764,10 @@ fn is_paste_owner_window(api: &Api, window: Ptr) -> bool {
     })
 }
 
+fn is_paste_owner_widget(widget: Ptr) -> bool {
+    !widget.is_null() && GTK.with(|gtk| gtk.paste_owners.iter().any(|slot| slot.get() == widget))
+}
+
 /// GTK's offscreen connection has no keyboard focus. Mutter rejects its
 /// PRIMARY offer and GDK queues a selection-clear for GTK's owner widget.
 /// Letting WebKit see that clear collapses the DOM range during the drag.
@@ -3752,18 +3782,28 @@ unsafe extern "C" fn selection_event(event: Ptr, _: Ptr) {
             if (clear.selection == gtk::GDK_SELECTION_PRIMARY
                 || clear.selection == gtk::GDK_SELECTION_CLIPBOARD)
                 && !widget.is_null()
+                && !is_paste_owner_widget(widget)
                 && (api.g_type_check_instance_is_a)(widget, (api.gtk_invisible_get_type)()) != 0
-                && GTK.with(|gtk| gtk.focused_page.get().is_some())
+                && (clear.selection == gtk::GDK_SELECTION_CLIPBOARD
+                    || GTK.with(|gtk| gtk.focused_page.get().is_some()))
             {
-                // GDK drops its local owner when the compositor rejects the
-                // source. Keep the GTK provider for in-process reads. Setting
-                // this pointer advertises no targets on the offscreen seat.
-                if (api.gdk_selection_owner_get)(clear.selection).is_null() {
+                let current_owner = (api.gdk_selection_owner_get)(clear.selection);
+                if current_owner.is_null() {
+                    // GDK dropped its local owner when the compositor rejected
+                    // the source. Restore the GTK provider for in-process reads
+                    // without advertising targets on the offscreen seat.
                     (api.gdk_selection_owner_set)(clear.window, clear.selection, 0, 0);
+                    return;
                 }
-                // The focused editor reads PRIMARY. check_clipboard reads
-                // CLIPBOARD after WebKit finishes the copy.
-                return;
+                if current_owner == clear.window {
+                    // Delayed clear for the still-current provider: swallow it
+                    // so a fresh copy is not dropped before read_clipboard runs.
+                    return;
+                }
+                // Another local widget displaced this owner (for example
+                // paste_owners[0] on prepare_copy, or a newer WebKit copy): let
+                // GTK deliver the normal clear so the displaced owner releases
+                // its stale callbacks.
             }
         }
         (api.gtk_main_do_event)(event);
@@ -3810,18 +3850,53 @@ unsafe extern "C" fn primary_text(_: Ptr, text: *const c_char, _: Ptr) {
     }
 }
 
-/// Start an explicit copy with no pending local offer. A fresh WebKit write
-/// sets the local owner again, even if the bytes are identical to a previous
-/// copy. A cancelled copy supplies no data for the delayed reads to publish.
+fn is_paste_key(state: u32, keyval: u32) -> bool {
+    ((state & gtk::GDK_CONTROL_MASK) != 0 && matches!(keyval, 0x56 | 0x76))
+        || ((state & gtk::GDK_SHIFT_MASK) != 0 && keyval == 0xff63)
+}
+
+fn detach_copy(api: &Api, current: u64) {
+    GTK.with(|gtk| {
+        let sentinel = gtk.paste_owners[0].get();
+        if !sentinel.is_null() {
+            // SAFETY: claim CLIPBOARD locally with our 0-target sentinel on
+            // GTK's thread without sending set_selection(NULL) over Wayland.
+            unsafe { (api.gtk_selection_owner_set)(sentinel, gtk::GDK_SELECTION_CLIPBOARD, 0) };
+        }
+        gtk.published.borrow_mut().take();
+        gtk.seen_external_gen.set(current);
+    });
+}
+
+/// If an external client or another zgx widget replaced the host clipboard
+/// since our last check, displace GTK's stale CLIPBOARD owner before WebKit
+/// handles the next input so even JS Clipboard API re-copies of identical text
+/// are detected. Returns `true` if a stale owner was displaced.
+fn sync_external_clipboard(api: &Api) -> bool {
+    if !BRIDGED.load(std::sync::atomic::Ordering::Relaxed) {
+        return false;
+    }
+    let current = crate::wayland_data::external_clipboard_generation();
+    if GTK.with(|gtk| gtk.seen_external_gen.get() != current) {
+        detach_copy(api, current);
+        return true;
+    }
+    false
+}
+
+/// Start an explicit copy with the zero-target local sentinel (`paste_owners[0]`)
+/// instead of sending Wayland set_selection(NULL). If no external change has
+/// occurred since our last sync, flush any unpublished in-process WebKit copy
+/// (e.g. a PNG or text written before the 100ms timer fired) before replacing
+/// GTK's owner so a cancelled no-selection copy cannot drop it.
 fn prepare_copy(api: &Api) {
     if BRIDGED.load(std::sync::atomic::Ordering::Relaxed) {
-        // SAFETY: only detach the offscreen GDK owner, on its thread.
-        // send_event=false leaves the host's Wayland selection alone.
-        unsafe { (api.gdk_selection_owner_set)(null_mut(), gtk::GDK_SELECTION_CLIPBOARD, 0, 0) };
-        GTK.with(|gtk| {
-            gtk.clipboard.borrow_mut().clear();
-            gtk.clipboard_image.set(0);
-        });
+        let current = crate::wayland_data::external_clipboard_generation();
+        if GTK.with(|gtk| gtk.seen_external_gen.get() == current) {
+            // SAFETY: runs on GTK's thread and only reads an in-process owner.
+            unsafe { flush_clipboard(api) };
+        }
+        detach_copy(api, current);
     }
 }
 /// Where GTK's clipboard reaches nothing (`BRIDGED`), what a page copies
@@ -3867,6 +3942,9 @@ unsafe extern "C" fn read_clipboard(_: Ptr) -> gtk::gboolean {
         if owner.is_null() || is_paste_owner_window(api, owner) {
             return 0;
         }
+        if sync_external_clipboard(api) {
+            return 0;
+        }
         let clipboard = (api.gtk_clipboard_get_for_display)(
             (api.gdk_display_get_default)(),
             gtk::GDK_SELECTION_CLIPBOARD,
@@ -3874,6 +3952,124 @@ unsafe extern "C" fn read_clipboard(_: Ptr) -> gtk::gboolean {
         on_clipboard(clipboard);
     }
     0
+}
+/// Read an image (as PNG) from an in-process GTK clipboard owner and publish it
+/// if new. Returns `true` when the clipboard offers an image.
+///
+/// # Safety
+/// On GTK's thread, `clipboard` owned in-process by WebKit.
+unsafe fn publish_clipboard_image(api: &Api, clipboard: Ptr) -> bool {
+    // SAFETY: caller guarantees an in-process owner on GTK's thread.
+    unsafe {
+        if (api.gtk_clipboard_wait_is_image_available)(clipboard) == 0 {
+            return false;
+        }
+        let pixbuf = (api.gtk_clipboard_wait_for_image)(clipboard);
+        if pixbuf.is_null() {
+            return true;
+        }
+        let (mut buffer, mut size) = (null_mut::<c_char>(), 0usize);
+        let saved = (api.gdk_pixbuf_save_to_bufferv)(
+            pixbuf,
+            &mut buffer,
+            &mut size,
+            c"png".as_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            null_mut(),
+        ) != 0;
+        (api.g_object_unref)(pixbuf);
+        if !saved || buffer.is_null() {
+            return true;
+        }
+        let png = std::slice::from_raw_parts(buffer as *const u8, size).to_vec();
+        (api.g_free)(buffer.cast());
+        let expected_gen = GTK.with(|gtk| gtk.seen_external_gen.get());
+        if expected_gen != crate::wayland_data::external_clipboard_generation() {
+            return true;
+        }
+        let next = PublishedClipboard {
+            text: None,
+            html: None,
+            image: Some(hash(&png)),
+        };
+        if GTK.with(|gtk| gtk.published.borrow().as_ref() == Some(&next)) {
+            return true;
+        }
+        GTK.with(|gtk| *gtk.published.borrow_mut() = Some(next));
+        to_clipboard(move |clipboard| clipboard.set_png(png, expected_gen));
+        true
+    }
+}
+/// Read `text/html` from an in-process GTK clipboard owner, if offered.
+///
+/// # Safety
+/// On GTK's thread, `clipboard` owned in-process by WebKit.
+unsafe fn read_clipboard_html(api: &Api, clipboard: Ptr) -> Option<String> {
+    // SAFETY: caller guarantees an in-process owner on GTK's thread.
+    unsafe {
+        let data = (api.gtk_clipboard_wait_for_contents)(
+            clipboard,
+            (api.gdk_atom_intern_static_string)(c"text/html".as_ptr()),
+        );
+        if data.is_null() {
+            None
+        } else {
+            let bytes = (api.gtk_selection_data_get_data)(data);
+            let length = (api.gtk_selection_data_get_length)(data);
+            let html = (!bytes.is_null() && length > 0).then(|| {
+                String::from_utf8_lossy(std::slice::from_raw_parts(bytes, length as usize))
+                    .into_owned()
+            });
+            (api.gtk_selection_data_free)(data);
+            html
+        }
+    }
+}
+fn publish_clipboard_text(text: String, html: Option<String>) {
+    let expected_gen = GTK.with(|gtk| gtk.seen_external_gen.get());
+    if expected_gen != crate::wayland_data::external_clipboard_generation() {
+        return;
+    }
+    let next = PublishedClipboard {
+        text: Some(text.clone()),
+        html: html.clone(),
+        image: None,
+    };
+    if GTK.with(|gtk| gtk.published.borrow().as_ref() == Some(&next)) {
+        return;
+    }
+    GTK.with(|gtk| *gtk.published.borrow_mut() = Some(next));
+    to_clipboard(move |clipboard| clipboard.set_webview_text(text, html, expected_gen));
+}
+/// Synchronously flush any unpublished in-process WebKit copy before
+/// `prepare_copy` replaces the GTK owner with `paste_owners[0]`.
+///
+/// # Safety
+/// Must run on GTK's thread.
+unsafe fn flush_clipboard(api: &Api) {
+    // SAFETY: runs on GTK's thread; only reads when WebKit owns CLIPBOARD in-process.
+    unsafe {
+        let owner = (api.gdk_selection_owner_get)(gtk::GDK_SELECTION_CLIPBOARD);
+        if owner.is_null() || is_paste_owner_window(api, owner) {
+            return;
+        }
+        let clipboard = (api.gtk_clipboard_get_for_display)(
+            (api.gdk_display_get_default)(),
+            gtk::GDK_SELECTION_CLIPBOARD,
+        );
+        if publish_clipboard_image(api, clipboard) {
+            return;
+        }
+        let html = read_clipboard_html(api, clipboard);
+        let raw = (api.gtk_clipboard_wait_for_text)(clipboard);
+        if raw.is_null() {
+            return;
+        }
+        let text = string(raw);
+        (api.g_free)(raw.cast());
+        publish_clipboard_text(text, html);
+    }
 }
 /// Read GTK's `clipboard` and give what's new to zgx's: an image (as a
 /// PNG), else text, with its HTML where the page copied some (a selection
@@ -3886,51 +4082,10 @@ unsafe fn on_clipboard(clipboard: Ptr) {
     // SAFETY: as the caller promises: the page owns the clipboard in this
     // process, so GTK's waits answer at once; what they give is freed here.
     unsafe {
-        if (api.gtk_clipboard_wait_is_image_available)(clipboard) != 0 {
-            let pixbuf = (api.gtk_clipboard_wait_for_image)(clipboard);
-            if pixbuf.is_null() {
-                return;
-            }
-            let (mut buffer, mut size) = (null_mut::<c_char>(), 0usize);
-            let saved = (api.gdk_pixbuf_save_to_bufferv)(
-                pixbuf,
-                &mut buffer,
-                &mut size,
-                c"png".as_ptr(),
-                std::ptr::null(),
-                std::ptr::null(),
-                null_mut(),
-            ) != 0;
-            (api.g_object_unref)(pixbuf);
-            if !saved || buffer.is_null() {
-                return;
-            }
-            let png = std::slice::from_raw_parts(buffer as *const u8, size).to_vec();
-            (api.g_free)(buffer.cast());
-            if GTK.with(|gtk| gtk.clipboard_image.replace(hash(&png)) == hash(&png)) {
-                return;
-            }
-            to_clipboard(move |clipboard| clipboard.set_png(png));
+        if publish_clipboard_image(api, clipboard) {
             return;
         }
-        let html = {
-            let data = (api.gtk_clipboard_wait_for_contents)(
-                clipboard,
-                (api.gdk_atom_intern_static_string)(c"text/html".as_ptr()),
-            );
-            if data.is_null() {
-                None
-            } else {
-                let bytes = (api.gtk_selection_data_get_data)(data);
-                let length = (api.gtk_selection_data_get_length)(data);
-                let html = (!bytes.is_null() && length > 0).then(|| {
-                    String::from_utf8_lossy(std::slice::from_raw_parts(bytes, length as usize))
-                        .into_owned()
-                });
-                (api.gtk_selection_data_free)(data);
-                html
-            }
-        };
+        let html = read_clipboard_html(api, clipboard);
         *HTML.lock().unwrap() = html;
         (api.gtk_clipboard_request_text)(clipboard, read_text, null_mut());
     }
@@ -3938,18 +4093,12 @@ unsafe fn on_clipboard(clipboard: Ptr) {
 /// The HTML GTK's clipboard held as its text was asked for.
 static HTML: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 unsafe extern "C" fn read_text(_: Ptr, text: *const c_char, _: Ptr) {
+    let html = HTML.lock().unwrap().take();
     // SAFETY: GTK passes the clipboard's text, or null.
     let Some(text) = (unsafe { (!text.is_null()).then(|| string(text)) }) else {
         return;
     };
-    if GTK.with(|gtk| *gtk.clipboard.borrow() == text) {
-        return;
-    }
-    GTK.with(|gtk| *gtk.clipboard.borrow_mut() = text.clone());
-    match HTML.lock().unwrap().take() {
-        Some(html) => to_clipboard(move |clipboard| clipboard.set_rich_text(text, html)),
-        None => to_clipboard(move |clipboard| clipboard.set_text(text)),
-    }
+    publish_clipboard_text(text, html);
 }
 /// Put something on zgx's clipboard, on the UI thread: the windows share
 /// one, so any page's reaches it.
@@ -5782,9 +5931,7 @@ pub(crate) fn page_key(
     }
     let state = modifier_state(modifiers);
     // A paste where GTK's clipboard reaches nothing: zgx's text first.
-    let paste = (modifiers.control && (keyval == 0x76 || keyval == 0x56))
-        || (modifiers.shift && keyval == 0xff63);
-    if press && paste {
+    if press && is_paste_key(state, keyval) {
         page.prepare_paste();
     }
     page.send(Command::Key {

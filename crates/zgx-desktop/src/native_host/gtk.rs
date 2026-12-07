@@ -203,6 +203,7 @@ api! {
     fn gtk_clipboard_get_for_display(Ptr, Ptr) -> Ptr;
     fn gtk_clipboard_set_text(Ptr, *const c_char, c_int);
     fn gtk_clipboard_request_text(Ptr, unsafe extern "C" fn(Ptr, *const c_char, Ptr), Ptr);
+    fn gtk_clipboard_wait_for_text(Ptr) -> *mut c_char;
     fn gtk_clipboard_wait_is_image_available(Ptr) -> gboolean;
     fn gtk_clipboard_wait_for_image(Ptr) -> Ptr;
     fn gtk_clipboard_wait_for_contents(Ptr, Ptr) -> Ptr;
