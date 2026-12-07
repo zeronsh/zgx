@@ -723,8 +723,13 @@ def page_checks(session, ime, transparent=False, unaccelerated=False):
     # can't proceed (WebKitGTK could only trust it for the session), and
     # proceeding still leaves the load failed: no page from it.
     session.key("ctrl+t")
-    session.wait(lambda: any(line.startswith("127.0.0.1 can_proceed=false") for line in session.lines("CERT ")),
-                 "the certificate error never reached the app")
+    cert_started = time.monotonic()  # EXPERIMENT (never merged): how long the first TLS load takes
+    try:
+        session.wait(lambda: any(line.startswith("127.0.0.1 can_proceed=false") for line in session.lines("CERT ")),
+                     "the certificate error never reached the app", 60)
+    finally:
+        with open("/tmp/cert-wait.txt", "a") as out:
+            out.write(f"{args_name} {time.monotonic() - cert_started:.2f} s\n")
     time.sleep(2)
     if any("tls" in message for message, _, _ in session.messages()):
         raise AssertionError("a page loaded past a certificate the app couldn't proceed past")
@@ -1476,6 +1481,9 @@ ICON_PAGE = serve_icon_page()
 # The certificate and credentials cases' servers (`trust_servers`), for the
 # probe's Ctrl+T, Ctrl+B and Ctrl+N.
 TRUST = (trust_servers.https(), trust_servers.basic_auth())
+
+args_name = " ".join(sys.argv[2:])
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)

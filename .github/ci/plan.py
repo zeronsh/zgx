@@ -298,7 +298,13 @@ def main() -> int:
             paths = pull_request_files(repo, pr["number"], pr.get("changed_files", 0))
         elif event == "push":
             paths = compare_files(repo, payload.get("before", ""), payload.get("after", ""))
-        # workflow_dispatch and anything else: everything.
+        else:  # EXPERIMENT (never merged): linux-probes alone, three copies
+            jobs = {j: j == "linux-probes" for j in JOBS}
+            out = {"jobs": json.dumps(jobs), "reservation": "linux=4 windows=0 macos=0", "pr": "", "any": "true"}
+            with open(os.environ["GITHUB_OUTPUT"], "a") as f:
+                for key, value in out.items():
+                    f.write(f"{key}={value}\n")
+            return 0
     except (OSError, KeyError, ValueError) as error:  # URLError, HTTPError, timeouts, bad JSON
         print(f"::warning::could not list the changed files ({error}); running every job")
         paths = None

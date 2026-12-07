@@ -497,6 +497,10 @@ jobs:
   linux-probes:
     needs: [plan, admit]
     if: fromJSON(needs.plan.outputs.jobs)['linux-probes']
+    strategy:
+      fail-fast: false
+      matrix:
+        copy: [1, 2, 3]
     runs-on: ubuntu-26.04
     timeout-minutes: 60
     steps:
@@ -552,6 +556,10 @@ jobs:
   # headless, and the examples built, with the static library and the
   # shared one. Odin is a release, pinned by version and checksum and kept
   # between runs.
+      - name: EXPERIMENT the first TLS load's time
+        if: always()
+        run: cat /tmp/cert-wait.txt || echo "no cert waits recorded"
+
   linux-odin:
     needs: [plan, admit]
     if: fromJSON(needs.plan.outputs.jobs)['linux-odin']
