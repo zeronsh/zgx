@@ -621,7 +621,7 @@ fn a_big_box_shadow_is_its_rounded_box_blurred() {
             let report = scene.flush();
             gpu.render(&scene, &report.damage).unwrap();
             let data = gpu.readback().unwrap();
-            let side = shadow_tile_side(corners, sigma).expect("a tile");
+            let side = shadow_tile_side(corners, sigma, core.width, core.height).expect("a tile");
             let tile = shadow_tile(corners, sigma, side);
             let mut worst_erfc = 0f32;
             // Device pixels round each corner and along each side, outside

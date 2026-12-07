@@ -11020,17 +11020,24 @@ impl GpuRenderer {
                                     0.,
                                 );
                                 let sigma = shadow.blur_radius.max(0.001);
-                                // Its corners' notches read from a tile in the
-                                // atlas (draw.wgsl's `shadow_tiled`).
-                                let tile = self.shadow_tile(
-                                    decoration::shadow_tile_corners(
-                                        corners,
-                                        core.width,
-                                        core.height,
+                                let curved = continuous
+                                    && scene.corner_curve(item.id) == CornerCurve::Continuous;
+                                // Its box blurred read from its corners' tile
+                                // in the atlas (draw.wgsl's shadow), but a
+                                // continuous corner's, which isn't CSS's.
+                                let tile = match curved {
+                                    true => 0.,
+                                    false => self.shadow_tile(
+                                        decoration::shadow_tile_corners(
+                                            corners,
+                                            core.width,
+                                            core.height,
+                                        ),
+                                        sigma,
+                                        (core.width, core.height),
+                                        &mut stats,
                                     ),
-                                    sigma,
-                                    &mut stats,
-                                );
+                                };
                                 let quad = Quad {
                                     rect: [outer.x, outer.y, outer.width, outer.height],
                                     // Where its box is, to paint only outside it
@@ -11049,9 +11056,7 @@ impl GpuRenderer {
                                 let hole = own.iter().copied().fold(0., f32::max);
                                 // (Continuous corners' shadows paint under their
                                 // box too: drawn whole.)
-                                let split = self.split_shading
-                                    && !(continuous
-                                        && scene.corner_curve(item.id) == CornerCurve::Continuous);
+                                let split = self.split_shading && !curved;
                                 push_shadow(&mut quads, quad, (bounds, hole), self.scale, split);
                             }
                             // Drawn by its border pass instead (`border_over`).
@@ -17053,17 +17058,22 @@ impl GpuRenderer {
         Ok((x + 1, y + 1))
     }
     /// A shadow's corner tile (`decoration::shadow_tile`) in the atlas, made
-    /// the first time: its place for `shape.y`, as draw.wgsl's
-    /// `shadow_tiled` reads it (one plus its column and row halved, from
-    /// bit 10 and 0, its side in 32s less one from bit 20, and whether one
-    /// serves all four corners at bit 22), or 0 for none (a corner too
-    /// round for its blur, or no room).
+    /// the first time, for a box `size`: its place for `shape.y`, as
+    /// draw.wgsl's shadow reads it (one plus its column and row halved, from
+    /// bit 10 and 0, and its side in 32s less one from bit 20), or 0 for
+    /// none (a box too small or a corner too round for its blur, or no
+    /// room).
     #[inline(never)]
-    fn shadow_tile(&mut self, corners: [f32; 4], sigma: f32, stats: &mut GpuStats) -> f32 {
-        let Some(side) = decoration::shadow_tile_side(corners, sigma) else {
+    fn shadow_tile(
+        &mut self,
+        corners: [f32; 4],
+        sigma: f32,
+        size: (f32, f32),
+        stats: &mut GpuStats,
+    ) -> f32 {
+        let Some(side) = decoration::shadow_tile_side(corners, sigma, size.0, size.1) else {
             return 0.;
         };
-        let shared = corners.iter().all(|&r| r == corners[0]);
         let key = {
             use std::hash::{Hash, Hasher};
             let mut hash = rustc_hash::FxHasher::default();
@@ -17074,7 +17084,7 @@ impl GpuRenderer {
             Some(&(x, y, _, _)) => (x, y),
             None => {
                 let tile = decoration::shadow_tile(corners, sigma, side);
-                let wide = if shared { side } else { 2 * side };
+                let wide = 2 * side;
                 let Ok(cell) = self.atlas_cell_even(wide, wide, |rgba, stride, (left, top)| {
                     for (row, values) in tile.chunks_exact(wide as usize).enumerate() {
                         let start = ((top + row) * stride + left) * 4;
@@ -17094,7 +17104,7 @@ impl GpuRenderer {
                 cell
             }
         };
-        let place = (x / 2) << 10 | (y / 2) | (side / 32 - 1) << 20 | u32::from(shared) << 22;
+        let place = (x / 2) << 10 | (y / 2) | (side / 32 - 1) << 20;
         (place + 1) as f32
     }
     /// A cell of the atlas as `atlas_cell` takes one, its texels from an
@@ -21506,29 +21516,41 @@ pub(crate) fn image_effect_source() -> String {
 /// continuous corners: a second `shade` that way, not a copy to keep in step.
 const CONTINUOUS_LINES: [(&str, &str); 6] = [
     (
-        "   let distance=reach+min(max(q.x,q.y),0.)-radius;\n",
-        "   let continuous=v.shape.w>1.5&&radius>0.;\n   var edge=vec3(0.);\n   if continuous {edge=corner_edge(v.fade.zw*0.5-abs(centred(v.position.xy,v.fade)),radius,v.fade.zw);}\n   let distance=select(reach+min(max(q.x,q.y),0.)-radius,edge.x,continuous);\n",
+        wgsl_text!("   let distance=reach+min(max(q.x,q.y),0.)-radius;\n"),
+        wgsl_text!(
+            "   let continuous=v.shape.w>1.5&&radius>0.;\n   var edge=vec3(0.);\n   if continuous {edge=corner_edge(v.fade.zw*0.5-abs(c),radius,v.fade.zw);}\n   let distance=select(reach+min(max(q.x,q.y),0.)-radius,edge.x,continuous);\n"
+        ),
     ),
     (
-        "   let gradient=select(select(vec2(0.,1.),vec2(1.,0.),q.x>q.y),outside/max(reach,1e-20),reach>0.);\n",
-        "   let gradient=select(select(select(vec2(0.,1.),vec2(1.,0.),q.x>q.y),outside/max(reach,1e-20),reach>0.),edge.yz,continuous);\n",
+        wgsl_text!(
+            "   let gradient=select(select(vec2(0.,1.),vec2(1.,0.),q.x>q.y),outside/max(reach,1e-20),reach>0.);\n"
+        ),
+        wgsl_text!(
+            "   let gradient=select(select(select(vec2(0.,1.),vec2(1.,0.),q.x>q.y),outside/max(reach,1e-20),reach>0.),edge.yz,continuous);\n"
+        ),
     ),
     (
-        "     let inside=length(max(iq,vec2(0.)))+min(max(iq.x,iq.y),0.)-inner_radius;\n",
-        "     let curved=continuous&&inner_radius>0.;\n     var inner=vec3(0.);\n     if curved {inner=corner_edge(box.zw*0.5-abs(centred(v.position.xy,box)),inner_radius,box.zw);}\n     let inside=select(length(max(iq,vec2(0.)))+min(max(iq.x,iq.y),0.)-inner_radius,inner.x,curved);\n",
+        wgsl_text!(
+            "     let inside=length(max(iq,vec2(0.)))+min(max(iq.x,iq.y),0.)-inner_radius;\n"
+        ),
+        wgsl_text!(
+            "     let curved=continuous&&inner_radius>0.;\n     var inner=vec3(0.);\n     if curved {inner=corner_edge(box.zw*0.5-abs(centred(v.position.xy,box)),inner_radius,box.zw);}\n     let inside=select(length(max(iq,vec2(0.)))+min(max(iq.x,iq.y),0.)-inner_radius,inner.x,curved);\n"
+        ),
     ),
     // `CALayer`'s ramp is a pixel across its gradient, however thin that is.
     (
-        "     let aa=max(slope.x+slope.y,0.5);\n",
-        "     let aa=select(max(slope.x+slope.y,0.5),slope.x+slope.y,continuous);\n",
+        wgsl_text!("     let aa=max(slope.x+slope.y,0.5);\n"),
+        wgsl_text!("     let aa=select(max(slope.x+slope.y,0.5),slope.x+slope.y,continuous);\n"),
     ),
     (
-        "     let hollow=select(0.,clamp(0.5-inside/aa,0.,1.),box.z>0.&&box.w>0.);\n",
-        "     let inner_aa=select(aa,(inner.y+inner.z)/viewport.z,curved);\n     let hollow=select(0.,clamp(0.5-inside/inner_aa,0.,1.),box.z>0.&&box.w>0.);\n",
+        wgsl_text!("     let hollow=select(0.,clamp(0.5-inside/aa,0.,1.),box.z>0.&&box.w>0.);\n"),
+        wgsl_text!(
+            "     let inner_aa=select(aa,(inner.y+inner.z)/viewport.z,curved);\n     let hollow=select(0.,clamp(0.5-inside/inner_aa,0.,1.),box.z>0.&&box.w>0.);\n"
+        ),
     ),
     (
-        "let aa=max(select(dx+dy,max(dx,dy),radius<=0.),0.5);",
-        "let aa=select(max(select(dx+dy,max(dx,dy),radius<=0.),0.5),dx+dy,continuous);",
+        wgsl_text!("let aa=max(select(dx+dy,max(dx,dy),radius<=0.),0.5);"),
+        wgsl_text!("let aa=select(max(select(dx+dy,max(dx,dy),radius<=0.),0.5),dx+dy,continuous);"),
     ),
 ];
 /// draw.wgsl's lines working out a box's corners, and what they become for
@@ -21536,21 +21558,27 @@ const CONTINUOUS_LINES: [(&str, &str); 6] = [
 /// radii to each side rather than to half the box. (Its lines as `wgsl!`
 /// gives them: without their comments.)
 const REACH_LINES: [(&str, &str); 3] = [
-    // Fitted as CSS fits them, once a vertex: all scaled by one factor,
-    // the least of a side's length over its two radii, where a side's
-    // overflow it.
+    // Fitted once a vertex (`zgx_fitted`).
     (
-        "o.mask=v.mask;return o;\n}\n",
-        "o.mask=v.mask;\n if v.options.w>0.5 && v.options.z<0.5 {\n   let r=max(v.border,vec4(0.)); let s=v.fade.zw;\n   let fit=min(min(s.x/max(r.x+r.y,1e-6),s.x/max(r.w+r.z,1e-6)),min(s.y/max(r.x+r.w,1e-6),s.y/max(r.y+r.z,1e-6)));\n   o.border=r*min(fit,1.);\n }\n return o;\n}\n",
+        wgsl_text!(",v.shape,v.border,v.mask);\n}\n"),
+        wgsl_text!(",v.shape,zgx_fitted(v),v.mask);\n}\n"),
     ),
     (
-        "   let right=v.point.x>v.fade.x+v.fade.z*0.5; let bottom=v.point.y>v.fade.y+v.fade.w*0.5;\n   var corner=v.shape.x;\n   if v.options.w>0.5 {\n     corner=select(select(v.border.x,v.border.y,right),select(v.border.w,v.border.z,right),bottom);\n   }\n   let radius=clamp(corner,0.,min(v.fade.z,v.fade.w)*0.5);\n   let q=abs(centred(v.position.xy,v.fade))-(v.fade.zw*0.5-vec2(radius));\n",
-        "   var corner=v.shape.x;\n   var right=v.point.x>v.fade.x+v.fade.z*0.5; var bottom=v.point.y>v.fade.y+v.fade.w*0.5;\n   var toward=abs(centred(v.position.xy,v.fade)); var side=vec2(0.); var limit=0.5;\n   if v.options.w>0.5 {\n     corner=select(select(v.border.x,v.border.y,right),select(v.border.w,v.border.z,right),bottom);\n     if v.shape.w<1.5 && zgx_reaches(v.border,v.fade.zw*0.5) {\n       let k=zgx_past_middle(v.border,v.fade.zw,v.point-v.fade.xy,centred(v.position.xy,v.fade));\n       toward=k.xy; corner=k.z; right=k.w>0.; bottom=abs(k.w)>1.5;\n       side=select(vec2(-1.),vec2(1.),vec2(right,bottom)); limit=1.;\n     }\n   }\n   let radius=clamp(corner,0.,min(v.fade.z,v.fade.w)*limit);\n   let q=toward-(v.fade.zw*0.5-vec2(radius));\n",
+        wgsl_text!(
+            "   let c=centred(v.position.xy,v.fade); let right=c.x>0.; let bottom=c.y>0.;\n   var corner=v.shape.x;\n   if v.options.w>0.5 {\n     corner=select(select(v.border.x,v.border.y,right),select(v.border.w,v.border.z,right),bottom);\n   }\n   let radius=clamp(corner,0.,min(v.fade.z,v.fade.w)*0.5);\n   let q=abs(c)-(v.fade.zw*0.5-vec2(radius));\n"
+        ),
+        wgsl_text!(
+            "   let c=centred(v.position.xy,v.fade); var right=c.x>0.; var bottom=c.y>0.;\n   var corner=v.shape.x;\n   var toward=abs(c); var side=vec2(0.); var limit=0.5;\n   if v.options.w>0.5 {\n     corner=select(select(v.border.x,v.border.y,right),select(v.border.w,v.border.z,right),bottom);\n     if v.shape.w<1.5 && zgx_reaches(v.border,v.fade.zw*0.5) {\n       let k=zgx_past_middle(v.border,v.fade.zw,v.point-v.fade.xy,c);\n       toward=k.xy; corner=k.z; right=k.w>0.; bottom=abs(k.w)>1.5;\n       side=select(vec2(-1.),vec2(1.),vec2(right,bottom)); limit=1.;\n     }\n   }\n   let radius=clamp(corner,0.,min(v.fade.z,v.fade.w)*limit);\n   let q=toward-(v.fade.zw*0.5-vec2(radius));\n"
+        ),
     ),
     // A ring's inside, toward the outer edge's corner past the middle.
     (
-        "     let inner_radius=clamp(radius-(across+down)*0.5,0.,min(box.z,box.w)*0.5);\n     let iq=abs(centred(v.position.xy,box))-(box.zw*0.5-vec2(inner_radius));\n",
-        "     let inner_radius=clamp(radius-(across+down)*0.5,0.,min(box.z,box.w)*limit);\n     let iq=select(centred(v.position.xy,box)*side,abs(centred(v.position.xy,box)),side==vec2(0.))-(box.zw*0.5-vec2(inner_radius));\n",
+        wgsl_text!(
+            "     let inner_radius=clamp(radius-(across+down)*0.5,0.,min(box.z,box.w)*0.5);\n     let iq=abs(centred(v.position.xy,box))-(box.zw*0.5-vec2(inner_radius));\n"
+        ),
+        wgsl_text!(
+            "     let inner_radius=clamp(radius-(across+down)*0.5,0.,min(box.z,box.w)*limit);\n     let iq=select(centred(v.position.xy,box)*side,abs(centred(v.position.xy,box)),side==vec2(0.))-(box.zw*0.5-vec2(inner_radius));\n"
+        ),
     ),
 ];
 /// The module of `Shading::Continuous`: draw.wgsl, its corners those of
@@ -21666,7 +21694,7 @@ fn polyline_source(areas: bool) -> String {
 }
 /// The line of polyline.wgsl's `zgx_polyline` that hands an area to
 /// area.wgsl's `zgx_area`.
-const AREA_BRANCH: &str = " if v.shape.x>.5 {return zgx_area(v);}\n";
+const AREA_BRANCH: &str = wgsl_text!(" if v.shape.x>.5 {return zgx_area(v);}\n");
 /// Whether a canvas's filled areas draw as quads (area.wgsl), for a device
 /// of `backends` compiling shaders with `compiler`. Not where FXC compiles
 /// them (Direct3D 12 without DXC): its optimizer recursed on area.wgsl until

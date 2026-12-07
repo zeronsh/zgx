@@ -5,6 +5,14 @@
 // with this module (`corners_reach`): the quad shader's corners stay as
 // they are, and cost what they did.
 
+// A quad's corners fitted as CSS fits them, once a vertex: all scaled by
+// one factor, the least of a side's length over its two radii, where a
+// side's overflow it.
+fn zgx_fitted(v:Vertex)->vec4<f32> {
+ if v.options.w<0.5 || v.options.z>0.5 {return v.border;}
+ let r=max(v.border,vec4(0.)); let s=v.fade.zw;
+ return r*min(min(min(s.x/max(r.x+r.y,1e-6),s.x/max(r.w+r.z,1e-6)),min(s.y/max(r.x+r.w,1e-6),s.y/max(r.y+r.z,1e-6))),1.);
+}
 // Whether a corner of `r` (top-left, top-right, bottom-right, bottom-left)
 // reaches past the middle of a box half `half`.
 fn zgx_reaches(r:vec4<f32>, half:vec2<f32>)->bool {return max(max(r.x,r.y),max(r.z,r.w))>min(half.x,half.y);}

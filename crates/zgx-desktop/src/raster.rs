@@ -1071,11 +1071,11 @@ impl Raster {
                 let corners =
                     d::shadow_corners(&style, core.width, core.height, shadow.spread.max(0.));
                 let own = d::shadow_corners(&style, bounds.width, bounds.height, 0.);
-                // Its corners from a tile where it can have one, as the GPU's;
-                // elsewhere its distance's blur.
+                // Read from its corners' tile where it can have one, as the
+                // GPU's; elsewhere its distance's blur.
                 let tiled = d::shadow_tile_corners(corners, core.width, core.height);
                 let side = (sigma > 0.001)
-                    .then(|| d::shadow_tile_side(tiled, sigma))
+                    .then(|| d::shadow_tile_side(tiled, sigma, core.width, core.height))
                     .flatten();
                 // (Taken out while its pixels are drawn, and put back.)
                 let key = (tiled.map(f32::to_bits), sigma.to_bits());
