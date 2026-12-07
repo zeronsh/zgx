@@ -29,7 +29,10 @@
 // - CLOCK_PROCESS_CPUTIME_ID: the micro benches time their batches by it,
 //   sort what they read and print it, and formatting a float costs what its
 //   digits do (one binary's micro-state moved 7,000 instructions, 0.01%, in
-//   `flt2dec`). Here each read is `STEP` on from the last.
+//   `flt2dec`). Here each read is `STEP` on from the last. getrusage's
+//   user time is the same clock (system time none), for the benches that
+//   take CPU time from it: animate's printed time moved its count by
+//   about 50 instructions in `flt2dec`.
 // - getrandom: std's RandomState seeds every HashMap from it, and a map's
 //   probes and growth move with the seed. Here it gives the same bytes.
 // - pthread_getattr_np on the main thread: glibc finds the main thread's
@@ -99,9 +102,24 @@ __attribute__((constructor)) static void init(void) {
     atexit(report);
 }
 
+// CPU time: `STEP` on from the last read, whichever call reads it.
+static unsigned long long cpu_read(void) { return __atomic_add_fetch(&cpu, STEP, __ATOMIC_SEQ_CST); }
+
+int getrusage(__rusage_who_t who, struct rusage *usage) {
+    int r = (int)raw(SYS_getrusage, who, (long)usage, 0, 0, 0, 0);
+    if (r == 0 && !real_clock) {
+        unsigned long long ns = cpu_read();
+        usage->ru_utime.tv_sec = (time_t)(ns / 1000000000ULL);
+        usage->ru_utime.tv_usec = (suseconds_t)(ns % 1000000000ULL / 1000);
+        usage->ru_stime.tv_sec = 0;
+        usage->ru_stime.tv_usec = 0;
+    }
+    return r;
+}
+
 int clock_gettime(clockid_t clock, struct timespec *tp) {
     if (clock == CLOCK_PROCESS_CPUTIME_ID && !real_clock) {
-        unsigned long long ns = __atomic_add_fetch(&cpu, STEP, __ATOMIC_SEQ_CST);
+        unsigned long long ns = cpu_read();
         tp->tv_sec = (time_t)(ns / 1000000000ULL);
         tp->tv_nsec = (long)(ns % 1000000000ULL);
         return 0;
