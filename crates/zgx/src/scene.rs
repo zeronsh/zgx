@@ -3789,6 +3789,10 @@ pub struct Scene {
     /// How many boxes have radii of their own per corner (the cold
     /// `corner_radii`'s), so asking whether any do is one load.
     corner_boxes: u32,
+    /// Whether `set_kind_known` has more to do than set a kind: boxes with
+    /// radii of their own (`corner_boxes`), or a pixel scale to put borders
+    /// on (`set_box_kind`). One load, as `corner_boxes` alone was.
+    kinds_watched: bool,
     /// Absolute nodes whose containing block is an ancestor above their
     /// parent: their parents leave them out, and `place_escaped` positions
     /// them once the block is laid out. May hold duplicates and stale ids.
@@ -4140,6 +4144,7 @@ impl Scene {
             languages: false,
             contents_count: 0,
             corner_boxes: 0,
+            kinds_watched: false,
             escaped: Vec::new(),
             #[cfg(test)]
             measure_calls: 0,
@@ -8484,6 +8489,17 @@ impl Scene {
     #[inline]
     pub(crate) fn set_kind_known(&mut self, id: NodeId, kind: NodeKind, corners: bool) {
         debug_assert!(corners == per_corner(&kind) || self.node(id).kind == kind);
+        // Corners and borders are asked after alone, where there are any
+        // or a pixel scale is set (`kinds_watched`).
+        if corners || self.kinds_watched {
+            self.set_kind_watched(id, kind, corners);
+        } else {
+            self.set_node_kind(id, kind);
+        }
+    }
+    /// `set_kind_known` where corners or a pixel scale are to be seen to.
+    #[inline(never)]
+    fn set_kind_watched(&mut self, id: NodeId, kind: NodeKind, corners: bool) {
         // A box's border on device pixels, with a pixel scale set
         // (`set_box_kind`). (Of a text, nothing: compose's text goes by
         // `set_text_kind`.)
@@ -8499,6 +8515,10 @@ impl Scene {
         } else if self.has_corner_radii() {
             self.set_corner_radii(id, false);
         }
+    }
+    /// `kinds_watched`, after the corners or pixel scale changed.
+    fn watch_kinds(&mut self) {
+        self.kinds_watched = self.corner_boxes != 0 || self.pixel_scale > 0.;
     }
     /// Box `id`'s border (`quad`'s) on device pixels at the pixel scale
     /// (`round_border`), and what it was given kept for the next scale
@@ -8541,9 +8561,19 @@ impl Scene {
         }
         self.set_node_kind(id, kind);
     }
-    /// A box just appended (`append`), its border on device pixels at
-    /// the pixel scale (`device_border`).
+    /// A node just appended (`append`) where corners or a pixel scale are
+    /// to be seen to (`kinds_watched`).
     #[inline(never)]
+    fn appended_watched(&mut self, id: NodeId, corners: bool) {
+        if corners {
+            self.set_corner_radii(id, true);
+        }
+        if self.pixel_scale > 0. && bordered(&self.node(id).kind) {
+            self.round_appended(id);
+        }
+    }
+    /// A box just appended, its border on device pixels at the pixel scale
+    /// (`device_border`).
     fn round_appended(&mut self, id: NodeId) {
         let mut kind = std::mem::replace(
             &mut self.node_mut(id).kind,
@@ -8757,14 +8787,11 @@ impl Scene {
     pub fn append(&mut self, parent: NodeId, kind: NodeKind, style: Style) -> NodeId {
         // Asked where the kind is made: of a container or a text, nothing.
         let corners = per_corner(&kind);
-        let bordered = bordered(&kind);
         let id = self.append_node(parent, kind, style);
-        if corners {
-            self.set_corner_radii(id, true);
-        }
-        // Its border on device pixels, with a pixel scale set.
-        if bordered && self.pixel_scale > 0. {
-            self.round_appended(id);
+        // Its corners, and its border on device pixels with a pixel scale
+        // set (`kinds_watched`).
+        if corners || self.kinds_watched {
+            self.appended_watched(id, corners);
         }
         id
     }
@@ -8778,14 +8805,11 @@ impl Scene {
     /// walk stops at it (`invalidate_children_layout`).
     pub(crate) fn append_held(&mut self, parent: NodeId, kind: NodeKind, style: Style) -> NodeId {
         let corners = per_corner(&kind);
-        let bordered = bordered(&kind);
         let id = self.append_as::<true>(parent, kind, style);
-        if corners {
-            self.set_corner_radii(id, true);
-        }
-        // Its border on device pixels, with a pixel scale set.
-        if bordered && self.pixel_scale > 0. {
-            self.round_appended(id);
+        // Its corners, and its border on device pixels with a pixel scale
+        // set (`kinds_watched`).
+        if corners || self.kinds_watched {
+            self.appended_watched(id, corners);
         }
         id
     }
@@ -8926,14 +8950,11 @@ impl Scene {
         style: Style,
     ) -> NodeId {
         let corners = per_corner(&kind);
-        let bordered = bordered(&kind);
         let id = self.append_as::<true>(parent, kind, style);
-        if corners {
-            self.set_corner_radii(id, true);
-        }
-        // Its border on device pixels, with a pixel scale set.
-        if bordered && self.pixel_scale > 0. {
-            self.round_appended(id);
+        // Its corners, and its border on device pixels with a pixel scale
+        // set (`kinds_watched`).
+        if corners || self.kinds_watched {
+            self.appended_watched(id, corners);
         }
         id
     }
@@ -10150,6 +10171,7 @@ impl Scene {
                 }
             }
         }
+        self.watch_kinds();
         self.sync_cold(id);
     }
     /// Whether any box has radii of its own per corner (a decoration's
@@ -10190,6 +10212,8 @@ impl Scene {
             maps.authored_borders.remove(&id);
             if maps.corner_radii.remove(&id).is_some() {
                 self.corner_boxes -= 1;
+                // (`watch_kinds`, beside the maps borrowed.)
+                self.kinds_watched = self.corner_boxes != 0 || self.pixel_scale > 0.;
             }
             maps.outline_inners.remove(&id);
             maps.steps.remove(&id);
@@ -16697,6 +16721,7 @@ impl Scene {
             return;
         }
         self.pixel_scale = scale;
+        self.watch_kinds();
         // Which boxes lie off the new grid (`off_grid`), each node's.
         self.off_grid_count = 0;
         for node in self.slots.iter_mut().filter_map(|slot| slot.node.as_mut()) {
