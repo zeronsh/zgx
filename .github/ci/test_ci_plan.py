@@ -19,6 +19,7 @@ ALL = plan.ALL
 
 LINUX, MACOS, WINDOWS, WORKSPACE = plan.LINUX, plan.MACOS, plan.WINDOWS, plan.WORKSPACE
 CORE = tuple(j for j in ALL if j != "perf")
+PERF = ("perf",) + plan.PERF_PARTS
 
 
 class RuleTests(unittest.TestCase):
@@ -189,21 +190,22 @@ class SelectTests(unittest.TestCase):
     def test_core_change(self):
         jobs, _ = plan.select(["crates/zgx/src/layout.rs", "docs/layout.md"], "pull_request")
         self.assertTrue(all(jobs.values()))
-        self.assertEqual(self.reserve(jobs), {"linux": 8, "windows": 2, "macos": 2})
+        self.assertEqual(self.reserve(jobs), {"linux": 10, "windows": 2, "macos": 2})
 
     def test_perf_on_pull_requests_only_for_what_it_measures_or_the_label(self):
         tests_only = ["crates/zgx/tests/overlays.rs"]
         jobs, _ = plan.select(tests_only, "pull_request")
-        self.assertFalse(jobs["perf"])
+        self.assertFalse(any(jobs[job] for job in PERF))
         jobs, why = plan.select(tests_only, "pull_request", {"ci:perf"})
-        self.assertTrue(jobs["perf"])
-        self.assertIn("ci:perf", why["perf"])
+        self.assertTrue(all(jobs[job] for job in PERF))
+        for job in PERF:
+            self.assertIn("ci:perf", why[job])
         jobs, _ = plan.select(["crates/zgx-desktop/src/x11_startup.rs"], "pull_request")
         self.assertFalse(jobs["perf"])  # linked, but no headless scene runs it
 
     def test_perf_with_every_main_run(self):
         jobs, _ = plan.select(["crates/zgx/tests/overlays.rs"], "push")
-        self.assertTrue(jobs["perf"])
+        self.assertTrue(all(jobs[job] for job in PERF))
 
     def test_unknown_changes_run_everything(self):
         for event in ("pull_request", "push", "workflow_dispatch"):
@@ -217,13 +219,16 @@ class SelectTests(unittest.TestCase):
     def test_workflow_jobs_match(self):
         """ci.yml's jobs are plan.JOBS, each gated on the plan and admission, all in the result's needs."""
         text = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
-        workflow = set(re.findall(r"^  ([\w-]+):\n    needs: \[plan, admit\]", text, re.M))
+        workflow = set(re.findall(r"^  ([\w-]+):\n    needs: \[plan, admit[\],]", text, re.M))
         self.assertEqual(workflow, set(plan.JOBS))
         for job, runner in plan.JOBS.items():
             block = re.search(rf"^  {re.escape(job)}:\n((?:    .*\n|\s*\n)*)", text, re.M)
             self.assertIsNotNone(block, job)
-            self.assertIn("needs: [plan, admit]", block.group(1), job)
-            gate = re.search(r"if: fromJSON\(needs\.plan\.outputs\.jobs\)(?:\.(\w+)|\['([\w-]+)'\])\n", block.group(1))
+            # perf merges its parts' counts: created once they end (admit.py's LATE_JOBS).
+            needs = "needs: [plan, admit, perf-main, perf-rest]" if job == "perf" else "needs: [plan, admit]"
+            self.assertIn(needs, block.group(1), job)
+            gate = re.search(r"if: (?:\$\{\{ !cancelled\(\) && )?fromJSON\(needs\.plan\.outputs\.jobs\)"
+                             r"(?:\.(\w+)|\['([\w-]+)'\])(?: \}\})?\n", block.group(1))
             self.assertIsNotNone(gate, job)
             self.assertEqual(gate.group(1) or gate.group(2), job)
             runs_on = re.search(r"runs-on: (\S+)", block.group(1)).group(1)
