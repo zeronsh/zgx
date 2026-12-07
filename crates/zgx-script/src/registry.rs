@@ -61,6 +61,10 @@ thread_local! {
     /// some.
     static HELD: Cell<u32> = const { Cell::new(0) };
     static WAITING: RefCell<Vec<Weak<Registry>>> = const { RefCell::new(Vec::new()) };
+    /// Whether `WAITING` holds any: it is touched only then, since the
+    /// first touch of a thread-local that drops registers its destructor,
+    /// which allocates (glibc), on every build that holds otherwise.
+    static ANY_WAITING: Cell<bool> = const { Cell::new(false) };
     /// The last owner's number: never one given twice, so an owner taken
     /// back stays so, and one of another runtime is none of this one's.
     static NUMBER: Cell<u64> = const { Cell::new(0) };
@@ -211,6 +215,7 @@ impl Registry {
     fn change(self: &Rc<Self>, change: Change) -> bool {
         if HELD.with(Cell::get) > 0 {
             self.pending.borrow_mut().push(change);
+            ANY_WAITING.with(|any| any.set(true));
             WAITING.with(|waiting| {
                 let mut waiting = waiting.borrow_mut();
                 if !waiting
@@ -301,7 +306,7 @@ impl Drop for Hold {
             held.set(held.get() - 1);
             held.get()
         });
-        if held > 0 {
+        if held > 0 || !ANY_WAITING.with(|any| any.replace(false)) {
             return;
         }
         let waiting = WAITING.with(|waiting| std::mem::take(&mut *waiting.borrow_mut()));
