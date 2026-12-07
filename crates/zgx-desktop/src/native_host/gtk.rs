@@ -108,6 +108,7 @@ api! {
     // GLib and GObject.
     fn g_idle_add_full(c_int, unsafe extern "C" fn(Ptr) -> gboolean, Ptr, Option<unsafe extern "C" fn(Ptr)>) -> c_uint;
     fn g_timeout_add_full(c_int, c_uint, unsafe extern "C" fn(Ptr) -> gboolean, Ptr, Option<unsafe extern "C" fn(Ptr)>) -> c_uint;
+    fn g_source_remove(c_uint) -> gboolean;
     fn g_free(Ptr);
     fn g_strdup(*const c_char) -> *mut c_char;
     fn g_list_free(*mut GList);
