@@ -151,9 +151,9 @@ fn column_sized_by_children(node: &Node) -> bool {
         && style.align != Align::Baseline
 }
 /// The room `kind`'s border takes of a column's layout.
-fn column_border(kind: &NodeKind, scale: f32) -> Insets {
+fn column_border(kind: &NodeKind) -> Insets {
     match kind {
-        NodeKind::Panel { quad, .. } => quad.layout_border_at(scale),
+        NodeKind::Panel { quad, .. } => quad.layout_border(),
         _ => Insets::default(),
     }
 }
@@ -1432,12 +1432,11 @@ impl Default for QuadStyle {
         }
     }
 }
-/// A border `width` (logical) on whole device pixels at `scale`, as
+/// A border width (logical) on whole device pixels at `scale`, as
 /// Chrome lays out and paints border widths: one under a device pixel but
 /// above none is one, any other floored to whole ones (1.5 is 1 at 1x, 3
 /// at 2x). None, negative or not finite, it stays as it is.
 #[doc(hidden)]
-#[inline]
 pub fn device_border_width(width: f32, scale: f32) -> f32 {
     if width.is_nan() || width <= 0. || !width.is_finite() || scale <= 0. {
         return width;
@@ -1452,61 +1451,54 @@ pub fn device_border_width(width: f32, scale: f32) -> f32 {
     };
     whole / scale
 }
-/// Decorations whose per-side border widths a pixel scale rounds, kept
-/// rounded (`QuadStyle::on_device_pixels`) while their box holds them: a
-/// renderer keeps one, so painting them again allocates nothing.
-#[doc(hidden)]
-#[derive(Default)]
-pub struct DeviceBorders {
-    /// By the decoration's address and the scale's bits: it (held, so the
-    /// address stays its own) and its widths rounded.
-    kept: rustc_hash::FxHashMap<
-        (usize, u32),
-        (
-            Arc<crate::decoration::Decoration>,
-            Arc<crate::decoration::Decoration>,
-        ),
-    >,
+/// A box's border as it was given, where its kind holds it rounded to
+/// device pixels (`Scene::authored_borders`): its width all round, and its
+/// decoration (per-side widths) with the one rounded from it, which the
+/// same decoration given again takes rather than rounding anew.
+#[derive(Clone)]
+struct AuthoredBorder {
+    width: f32,
+    decoration: Option<(
+        Arc<crate::decoration::Decoration>,
+        Arc<crate::decoration::Decoration>,
+    )>,
 }
-impl DeviceBorders {
-    /// `detail` with its sides' widths `widths` (rounded at `scale`): kept,
-    /// or made and kept.
-    #[cold]
-    fn rounded(
-        &mut self,
-        detail: &Arc<crate::decoration::Decoration>,
-        scale: f32,
-        widths: Insets,
-    ) -> Arc<crate::decoration::Decoration> {
-        let key = (Arc::as_ptr(detail) as usize, scale.to_bits());
-        let (_, rounded) = self.kept.entry(key).or_insert_with(|| {
-            let mut rounded = (**detail).clone();
-            rounded.border_widths = Some(widths);
-            (detail.clone(), Arc::new(rounded))
-        });
-        rounded.clone()
-    }
-    /// Forget those no box holds any more (only this keeps them), or kept
-    /// at another scale than `scale`: once a frame, before it paints.
-    pub fn sweep(&mut self, scale: f32) {
-        if !self.kept.is_empty() {
-            self.kept.retain(|&(_, bits), (detail, _)| {
-                bits == scale.to_bits() && Arc::strong_count(detail) > 1
-            });
+/// `quad`'s border widths, as given, on whole device pixels at `scale`
+/// (`device_border_width`): what it was given, if that differs, for the
+/// next scale to round again. `kept`: what the box was given before, whose
+/// rounded decoration serves if the decoration is the same one.
+fn round_border(
+    quad: &mut QuadStyle,
+    scale: f32,
+    kept: Option<&AuthoredBorder>,
+) -> Option<AuthoredBorder> {
+    let width = quad.border_width;
+    quad.border_width = device_border_width(width, scale);
+    let mut decoration = None;
+    if let Some(given) = &quad.decoration
+        && let Some(sides) = given.border_widths
+    {
+        let at = |width| device_border_width(width, scale);
+        let rounded = Insets {
+            top: at(sides.top),
+            right: at(sides.right),
+            bottom: at(sides.bottom),
+            left: at(sides.left),
+        };
+        if rounded != sides {
+            let made = match kept.and_then(|kept| kept.decoration.as_ref()) {
+                Some((was, made)) if Arc::ptr_eq(was, given) => made.clone(),
+                _ => Arc::new(crate::decoration::Decoration {
+                    border_widths: Some(rounded),
+                    ..(**given).clone()
+                }),
+            };
+            decoration = Some((given.clone(), made.clone()));
+            quad.decoration = Some(made);
         }
     }
-}
-/// `border`'s widths on whole device pixels at `scale`
-/// (`device_border_width`), out of the way of the many boxes with none.
-#[inline(never)]
-fn border_on_device_pixels(border: Insets, scale: f32) -> Insets {
-    let at = |width| device_border_width(width, scale);
-    Insets {
-        top: at(border.top),
-        right: at(border.right),
-        bottom: at(border.bottom),
-        left: at(border.left),
-    }
+    (quad.border_width.to_bits() != width.to_bits() || decoration.is_some())
+        .then_some(AuthoredBorder { width, decoration })
 }
 impl QuadStyle {
     /// Its border's widths (top, right, bottom, left): per side from the
@@ -1535,81 +1527,6 @@ impl QuadStyle {
             bottom: side(sides.bottom),
             left: side(sides.left),
         }
-    }
-    /// `layout_border` with each side on whole device pixels at `scale`
-    /// (`device_border_width`); as it is when `scale` is 0 (unset).
-    #[doc(hidden)]
-    #[inline]
-    pub fn layout_border_at(&self, scale: f32) -> Insets {
-        let border = self.layout_border();
-        // (Most boxes have no border, and unset, nothing rounds: no call.)
-        if scale <= 0. || border == Insets::default() {
-            return border;
-        }
-        border_on_device_pixels(border, scale)
-    }
-    /// It with its border's widths on whole device pixels at `scale`
-    /// (`device_border_width`), as they lay out (`layout_border_at`); None
-    /// where they are already, or `scale` is 0 (unset). Per-side widths'
-    /// rounded decoration is `kept`'s, made once: a frame that paints it
-    /// again allocates nothing (a box with none, as a plain box, may go
-    /// without).
-    #[doc(hidden)]
-    #[inline]
-    pub fn on_device_pixels(
-        &self,
-        scale: f32,
-        kept: Option<&mut DeviceBorders>,
-    ) -> Option<QuadStyle> {
-        // Most boxes: no per-side widths, and one all round that is whole
-        // (or none), or no scale.
-        let uniform = self
-            .decoration
-            .as_ref()
-            .is_none_or(|detail| detail.border_widths.is_none());
-        if scale <= 0.
-            || uniform && device_border_width(self.border_width, scale) == self.border_width
-        {
-            return None;
-        }
-        self.rounded_on_device_pixels(scale, kept)
-    }
-    /// `on_device_pixels` for a box with a border to round.
-    #[inline(never)]
-    fn rounded_on_device_pixels(
-        &self,
-        scale: f32,
-        kept: Option<&mut DeviceBorders>,
-    ) -> Option<QuadStyle> {
-        let at = |width| device_border_width(width, scale);
-        let uniform = at(self.border_width);
-        let sides = self
-            .decoration
-            .as_ref()
-            .and_then(|detail| detail.border_widths);
-        let snapped = sides.map(|sides| Insets {
-            top: at(sides.top),
-            right: at(sides.right),
-            bottom: at(sides.bottom),
-            left: at(sides.left),
-        });
-        if uniform.to_bits() == self.border_width.to_bits() && snapped == sides {
-            return None;
-        }
-        let mut style = self.clone();
-        style.border_width = uniform;
-        if let (Some(detail), Some(widths)) = (&self.decoration, snapped)
-            && snapped != sides
-        {
-            style.decoration = Some(match kept {
-                Some(kept) => kept.rounded(detail, scale, widths),
-                None => Arc::new(crate::decoration::Decoration {
-                    border_widths: Some(widths),
-                    ..(**detail).clone()
-                }),
-            });
-        }
-        Some(style)
     }
     /// Whether it has a visible border.
     pub fn has_border(&self) -> bool {
@@ -3957,6 +3874,10 @@ pub struct Scene {
     /// Device pixels a point (`set_pixel_scale`): scroll content moves by
     /// whole ones. 0 until a host says.
     pixel_scale: f32,
+    /// The border widths boxes were given (`border_width`, per side), of
+    /// those whose kind holds them rounded to device pixels instead
+    /// (`device_kind`): what the next pixel scale rounds again.
+    authored_borders: rustc_hash::FxHashMap<NodeId, AuthoredBorder>,
     /// How many nodes are `OFF_GRID`: with none, and nothing laid out since
     /// the last flush, a walk's boxes are all on the grid (`snap_needed`).
     off_grid_count: usize,
@@ -4146,6 +4067,7 @@ impl Scene {
             ); BETWEEN_KEPT],
             moved_between_len: 0,
             pixel_scale: 0.,
+            authored_borders: Default::default(),
             off_grid_count: 0,
             moves: Vec::new(),
             flush_serial: 0,
@@ -8547,10 +8469,49 @@ impl Scene {
             self.set_corner_radii(id, false);
         }
     }
+    /// `kind` with its border on device pixels at the pixel scale, as given
+    /// to `id` (`round_border`), and what it was given kept for the next
+    /// scale (`authored_borders`).
+    #[inline(never)]
+    fn device_kind(&mut self, id: NodeId, mut kind: NodeKind) -> NodeKind {
+        let (NodeKind::Quad(quad) | NodeKind::Panel { quad, .. }) = &mut kind else {
+            if !self.authored_borders.is_empty() {
+                self.authored_borders.remove(&id);
+            }
+            return kind;
+        };
+        match round_border(quad, self.pixel_scale, self.authored_borders.get(&id)) {
+            Some(given) => {
+                self.authored_borders.insert(id, given);
+            }
+            None if !self.authored_borders.is_empty() => {
+                self.authored_borders.remove(&id);
+            }
+            None => {}
+        }
+        kind
+    }
+    /// A node just appended (`append`), its border on device pixels at the
+    /// pixel scale (`device_kind`).
+    #[inline(never)]
+    fn round_appended(&mut self, id: NodeId) {
+        let kind = std::mem::replace(
+            &mut self.node_mut(id).kind,
+            NodeKind::Container(Layout::Overlay),
+        );
+        let kind = self.device_kind(id, kind);
+        self.node_mut(id).kind = kind;
+    }
     /// `set_kind` but for the boxes with corners of their own it keeps
     /// (`set_kind_known`).
     #[inline(never)]
     fn set_node_kind(&mut self, id: NodeId, kind: NodeKind) {
+        // Its border on device pixels, with a pixel scale set: as Chrome
+        // rounds widths computing style, so layout and paint read them so.
+        let kind = match self.pixel_scale > 0. {
+            true => self.device_kind(id, kind),
+            false => kind,
+        };
         if self.node(id).kind == kind {
             return;
         }
@@ -8579,9 +8540,8 @@ impl Scene {
         };
         let old_layout = container_layout(&self.node(id).kind);
         // A panel's border takes room in layout (`QuadStyle::layout_border`).
-        let scale = self.pixel_scale;
         let border = |kind: &NodeKind| match kind {
-            NodeKind::Panel { quad, .. } => quad.layout_border_at(scale),
+            NodeKind::Panel { quad, .. } => quad.layout_border(),
             _ => Insets::default(),
         };
         let old_layout = old_layout.filter(|_| border(&self.node(id).kind) == border(&kind));
@@ -8755,6 +8715,9 @@ impl Scene {
         if corners {
             self.set_corner_radii(id, true);
         }
+        if self.pixel_scale > 0. {
+            self.round_appended(id);
+        }
         id
     }
     /// `append` but for the radii it keeps (`set_corner_radii`).
@@ -8770,6 +8733,9 @@ impl Scene {
         let id = self.append_as::<true>(parent, kind, style);
         if corners {
             self.set_corner_radii(id, true);
+        }
+        if self.pixel_scale > 0. {
+            self.round_appended(id);
         }
         id
     }
@@ -8913,6 +8879,9 @@ impl Scene {
         let id = self.append_as::<true>(parent, kind, style);
         if corners {
             self.set_corner_radii(id, true);
+        }
+        if self.pixel_scale > 0. {
+            self.round_appended(id);
         }
         id
     }
@@ -9136,6 +9105,9 @@ impl Scene {
     fn forget(&mut self, id: NodeId, node: &Node) {
         if node.boxed & OFF_GRID != 0 {
             self.off_grid_count -= 1;
+        }
+        if !self.authored_borders.is_empty() {
+            self.authored_borders.remove(&id);
         }
         let long = self.long_children.get_mut();
         if !long.is_empty() {
@@ -13469,7 +13441,7 @@ impl Scene {
     /// The room `id`'s border takes in layout (`QuadStyle::layout_border`).
     pub(super) fn layout_border(&self, id: NodeId) -> Insets {
         match &self.node(id).kind {
-            NodeKind::Panel { quad, .. } => quad.layout_border_at(self.pixel_scale),
+            NodeKind::Panel { quad, .. } => quad.layout_border(),
             _ => Insets::default(),
         }
     }
@@ -14130,9 +14102,7 @@ impl Scene {
         let padding = style.padding_edges.unwrap_or(Insets::all(style.padding));
         // A container's layout, and the room its border takes.
         let (layout, border) = match &self.tree_node(id).kind {
-            NodeKind::Panel { layout, quad } => {
-                (Some(*layout), quad.layout_border_at(self.pixel_scale))
-            }
+            NodeKind::Panel { layout, quad } => (Some(*layout), quad.layout_border()),
             NodeKind::Container(layout) => (Some(*layout), Insets::default()),
             _ => (None, Insets::default()),
         };
@@ -14702,7 +14672,7 @@ impl Scene {
         let memo = ColumnMemo {
             pass: u64::MAX,
             style_writes: node.style_writes,
-            border: column_border(&node.kind, self.pixel_scale),
+            border: column_border(&node.kind),
             sums: None,
             whole: 0,
         };
@@ -14739,7 +14709,7 @@ impl Scene {
         let memo = ColumnMemo {
             pass: self.layout_pass,
             style_writes: node.style_writes,
-            border: column_border(&node.kind, self.pixel_scale),
+            border: column_border(&node.kind),
             sums: None,
             whole: was,
         };
@@ -14768,7 +14738,7 @@ impl Scene {
         if !is_column
             || last.pass != memo.pass
             || node.style_writes != memo.style_writes
-            || column_border(&node.kind, self.pixel_scale) != memo.border
+            || column_border(&node.kind) != memo.border
             || node.advanced_layout.is_some()
         {
             return None;
@@ -16675,7 +16645,7 @@ impl Scene {
         if scale == self.pixel_scale {
             return;
         }
-        let was = std::mem::replace(&mut self.pixel_scale, scale);
+        self.pixel_scale = scale;
         // Which boxes lie off the new grid (`off_grid`), each node's.
         self.off_grid_count = 0;
         for node in self.slots.iter_mut().filter_map(|slot| slot.node.as_mut()) {
@@ -16683,19 +16653,17 @@ impl Scene {
             node.boxed = node.boxed & !OFF_GRID | if off_grid { OFF_GRID } else { 0 };
             self.off_grid_count += usize::from(off_grid);
         }
-        // What scrolled before is put on the new grid, and borders whose
-        // widths it rounds otherwise (`layout_border_at`) lay out again.
-        let (mut contents, mut bordered) = (Vec::new(), Vec::new());
+        // What scrolled before is put on the new grid, and borders on it
+        // (`round_border`), from the widths they were given.
+        let (mut contents, mut boxes) = (Vec::new(), Vec::new());
         let mut stack = vec![self.root()];
         while let Some(id) = stack.pop() {
             let node = self.node(id);
             if node.scroll_copy {
                 contents.push(id);
             }
-            if let NodeKind::Panel { quad, .. } = &node.kind
-                && quad.layout_border_at(was) != quad.layout_border_at(scale)
-            {
-                bordered.push(id);
+            if matches!(node.kind, NodeKind::Quad(_) | NodeKind::Panel { .. }) {
+                boxes.push(id);
             }
             stack.extend_from_slice(self.children(id));
         }
@@ -16703,10 +16671,41 @@ impl Scene {
             let transform = self.node(id).transform;
             self.set_transform(id, transform);
         }
-        // (Only where its content goes changes: a box of a fixed size lays
-        // out alone, as one whose children changed does.)
-        for id in bordered {
-            self.invalidate(id, PAINT);
+        for id in boxes {
+            self.round_again(id);
+        }
+    }
+    /// Box `id`'s border on device pixels at a new pixel scale, from the
+    /// widths it was given: where they paint otherwise it paints again,
+    /// and where they lay out otherwise it lays out again (alone, if its
+    /// size is its own: only where its content goes changes).
+    fn round_again(&mut self, id: NodeId) {
+        let given = self.authored_borders.remove(&id);
+        let mut kind = self.node(id).kind.clone();
+        let (NodeKind::Quad(quad) | NodeKind::Panel { quad, .. }) = &mut kind else {
+            return;
+        };
+        if let Some(given) = &given {
+            quad.border_width = given.width;
+            if let Some((decoration, _)) = &given.decoration {
+                quad.decoration = Some(decoration.clone());
+            }
+        }
+        if let Some(given) = round_border(quad, self.pixel_scale, None) {
+            self.authored_borders.insert(id, given);
+        }
+        let was = &self.node(id).kind;
+        if *was == kind {
+            return;
+        }
+        let relaid = matches!(
+            (was, &kind),
+            (NodeKind::Panel { quad: old, .. }, NodeKind::Panel { quad: new, .. })
+                if old.layout_border() != new.layout_border()
+        );
+        self.node_mut(id).kind = kind;
+        self.invalidate(id, PAINT);
+        if relaid {
             self.invalidate_children_layout(id);
         }
     }
@@ -17095,12 +17094,8 @@ impl Scene {
         let mut corners = Vec::new();
         for node_id in self.ancestors(id) {
             let node = self.tree_node(node_id);
-            let [Some(own), _] = rounded_clip(
-                RoundedClip::default(),
-                node,
-                self.bounds(node_id),
-                self.pixel_scale,
-            ) else {
+            let [Some(own), _] = rounded_clip(RoundedClip::default(), node, self.bounds(node_id))
+            else {
                 continue;
             };
             if node.clip_inset.is_some() || own.feather != Feather::NONE {
@@ -18382,7 +18377,7 @@ impl Scene {
                 if child_mask != mask {
                     self.painted_fades.set(true);
                 }
-                let mut child_rounded = rounded_clip(rounded, node, bounds, self.pixel_scale);
+                let mut child_rounded = rounded_clip(rounded, node, bounds);
                 // Its clip inset: on its item and descendants here, on the
                 // composite of an untransformed layer (after its effect), and
                 // inside a transformed one, where its own space is.
@@ -19015,7 +19010,7 @@ fn fade_mask(
 }
 /// The rounded clips a node passes to its children: its own box first when
 /// it clips both axes with rounded corners, otherwise those it inherited.
-fn rounded_clip(inherited: RoundedClip, node: &Node, bounds: Rect, scale: f32) -> RoundedClip {
+fn rounded_clip(inherited: RoundedClip, node: &Node, bounds: Rect) -> RoundedClip {
     let (NodeKind::Quad(quad) | NodeKind::Panel { quad, .. }) = &node.kind else {
         return inherited;
     };
@@ -19027,9 +19022,9 @@ fn rounded_clip(inherited: RoundedClip, node: &Node, bounds: Rect, scale: f32) -
         None => (None, 0.),
     };
     if corners.is_some() {
-        return fitted_clip(inherited, node, quad, bounds, (feather, scale));
+        return fitted_clip(inherited, node, quad, bounds, feather);
     }
-    own_clip::<false>(inherited, node, quad, bounds, (feather, scale))
+    own_clip::<false>(inherited, node, quad, bounds, feather)
 }
 /// `rounded_clip` for a box with radii of its own per corner, out of the
 /// way of the many with one.
@@ -19040,9 +19035,9 @@ fn fitted_clip(
     node: &Node,
     quad: &QuadStyle,
     bounds: Rect,
-    (feather, scale): (f32, f32),
+    feather: f32,
 ) -> RoundedClip {
-    own_clip::<true>(inherited, node, quad, bounds, (feather, scale))
+    own_clip::<true>(inherited, node, quad, bounds, feather)
 }
 /// A box's own rounded clip ahead of `inherited`: its corners `FITTED` as
 /// CSS fits them (`native_view::corner_radii`), or its one radius, then
@@ -19053,7 +19048,7 @@ fn own_clip<const FITTED: bool>(
     node: &Node,
     quad: &QuadStyle,
     bounds: Rect,
-    (feather, scale): (f32, f32),
+    feather: f32,
 ) -> RoundedClip {
     let radii = match FITTED {
         true => crate::native_view::corner_radii(&node.kind, bounds),
@@ -19074,7 +19069,7 @@ fn own_clip<const FITTED: bool>(
     // the border box, a child filling the padding box covers the border's
     // corner arcs. A clip inset rounds the inset box instead (its caller).
     let border = if node.clip_inset.is_none() {
-        quad.layout_border_at(scale)
+        quad.layout_border()
     } else {
         Insets::default()
     };
@@ -19213,7 +19208,7 @@ impl<'a> Iterator for PaintIter<'a> {
             },
             _ => clip,
         };
-        let mut child_rounded = rounded_clip(rounded, node, bounds, self.scene.pixel_scale);
+        let mut child_rounded = rounded_clip(rounded, node, bounds);
         if let Some(inset) = inset
             && child_rounded != rounded
         {

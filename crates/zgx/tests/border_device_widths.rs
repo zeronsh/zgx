@@ -1,13 +1,17 @@
 //! Border widths rest on whole device pixels once the host sets a pixel
 //! scale, as Chrome's do: a non-zero width under one device pixel is one,
 //! any other floored to whole ones. They lay out that way (what a box holds
-//! moves in by the rounded width) and paint that way; unset, exact.
+//! moves in by the rounded width) and paint that way; unset, exact. The
+//! scene rounds a box's widths as its kind is given, as Chrome does
+//! computing style, and keeps what it was given for the next scale.
 use std::sync::Arc;
 
 use zgx::{
     compose::prelude::*,
     decoration::Decoration,
-    scene::{DeviceBorders, Insets, QuadStyle, device_border_width},
+    scene::{
+        Color, Insets, Layout, NodeId, NodeKind, QuadStyle, Scene, Style, device_border_width,
+    },
     widgets::Ui,
 };
 
@@ -71,122 +75,109 @@ fn what_a_bordered_box_holds_moves_in_by_its_rounded_border() {
     assert_eq!(inside(&mut ui, root), (1.5, 1.5), "2x: three device pixels");
 }
 
-#[test]
-fn a_style_paints_its_border_on_device_pixels() {
-    let kept = &mut DeviceBorders::default();
-    let style = QuadStyle {
-        border_width: 0.5,
+/// A style bordered `width` all round, or per side `sides`.
+fn bordered(width: f32, sides: Option<Insets>) -> QuadStyle {
+    QuadStyle {
+        border_width: width,
+        border_color: Color(0, 0, 0, 255),
+        decoration: sides.map(|sides| {
+            Arc::new(Decoration {
+                border_widths: Some(sides),
+                ..Default::default()
+            })
+        }),
         ..Default::default()
-    };
-    let snapped = style
-        .on_device_pixels(1., Some(kept))
-        .expect("rounded at 1x");
-    assert_eq!(snapped.border_width, 1.);
-    assert!(
-        style.on_device_pixels(2., Some(kept)).is_none(),
-        "whole at 2x already"
-    );
-    assert!(style.on_device_pixels(0., Some(kept)).is_none(), "unset");
+    }
 }
+fn panel(quad: QuadStyle) -> NodeKind {
+    NodeKind::Panel {
+        layout: Layout::Overlay,
+        quad,
+    }
+}
+/// `id`'s border widths as its kind holds them: all round, and per side.
+fn held(scene: &Scene, id: NodeId) -> (f32, Option<Insets>) {
+    let (NodeKind::Panel { quad, .. } | NodeKind::Quad(quad)) = &scene.kind(id) else {
+        panic!("a box")
+    };
+    (
+        quad.border_width,
+        quad.decoration.as_ref().and_then(|d| d.border_widths),
+    )
+}
+const SIDES: Insets = Insets {
+    top: 0.4,
+    right: 1.5,
+    bottom: 2.25,
+    left: 1.,
+};
 
 #[test]
-fn per_side_widths_are_rounded_once_while_their_box_holds_them() {
-    let kept = &mut DeviceBorders::default();
-    let style = QuadStyle {
-        decoration: Some(Arc::new(Decoration {
-            border_widths: Some(Insets {
-                top: 0.5,
-                right: 1.5,
-                bottom: 2.,
-                left: 2.25,
-            }),
-            ..Default::default()
-        })),
-        ..Default::default()
-    };
-    let rounded = |kept: &mut DeviceBorders| {
-        style
-            .on_device_pixels(1., Some(kept))
-            .and_then(|style| style.decoration)
-            .expect("rounded at 1x")
-    };
-    let first = rounded(kept);
+fn a_box_holds_its_border_rounded_at_each_scale_from_what_it_was_given() {
+    let mut scene = Scene::new(200., 200.);
+    let root = scene.root();
+    let all = scene.append(root, panel(bordered(1.5, None)), Style::default());
+    let sides = scene.append(root, panel(bordered(0., Some(SIDES))), Style::default());
+    assert_eq!(held(&scene, all), (1.5, None), "unset: as given");
+    assert_eq!(held(&scene, sides).1, Some(SIDES));
+    scene.set_pixel_scale(1.);
+    assert_eq!(held(&scene, all).0, 1.);
     assert_eq!(
-        first.border_widths,
+        held(&scene, sides).1,
         Some(Insets {
             top: 1.,
             right: 1.,
             bottom: 2.,
-            left: 2.
+            left: 1.
         })
     );
-    // Painted again (each frame), the one kept: no new decoration.
-    kept.sweep(1.);
-    assert!(Arc::ptr_eq(&first, &rounded(kept)), "kept");
-    // Once its box no longer holds it, it is forgotten.
-    let held = Arc::downgrade(style.decoration.as_ref().unwrap());
-    drop(style);
-    kept.sweep(1.);
-    assert!(held.upgrade().is_none(), "forgotten with its box");
-}
-
-/// A style whose per-side widths are `widths`, in a decoration of its own.
-fn sided(widths: Insets) -> QuadStyle {
-    QuadStyle {
-        decoration: Some(Arc::new(Decoration {
-            border_widths: Some(widths),
-            ..Default::default()
-        })),
-        ..Default::default()
-    }
+    // Again from what it was given, not from 1x's.
+    scene.set_pixel_scale(2.);
+    assert_eq!(held(&scene, all).0, 1.5);
+    assert_eq!(
+        held(&scene, sides).1,
+        Some(Insets {
+            top: 0.5,
+            right: 1.5,
+            bottom: 2.,
+            left: 1.
+        })
+    );
+    scene.set_pixel_scale(0.);
+    assert_eq!(held(&scene, all), (1.5, None), "unset again: as given");
+    assert_eq!(held(&scene, sides).1, Some(SIDES));
+    // Given or appended with a scale set, rounded then.
+    scene.set_pixel_scale(1.);
+    scene.set_kind(all, panel(bordered(0.5, None)));
+    let new = scene.append(root, panel(bordered(2.25, None)), Style::default());
+    assert_eq!((held(&scene, all).0, held(&scene, new).0), (1., 2.));
+    scene.set_pixel_scale(2.);
+    assert_eq!((held(&scene, all).0, held(&scene, new).0), (0.5, 2.));
 }
 
 #[test]
-fn a_new_decoration_where_a_forgotten_one_was_rounds_its_own_widths() {
-    let kept = &mut DeviceBorders::default();
-    let first = Insets {
-        top: 0.5,
-        right: 0.5,
-        bottom: 0.5,
-        left: 0.5,
+fn the_same_decoration_given_again_keeps_its_rounding() {
+    let mut scene = Scene::new(200., 200.);
+    scene.set_pixel_scale(1.);
+    let style = bordered(0., Some(SIDES));
+    let id = scene.append(scene.root(), panel(style.clone()), Style::default());
+    let rounded = |scene: &Scene| match &scene.kind(id) {
+        NodeKind::Panel { quad, .. } => quad.decoration.clone().unwrap(),
+        _ => unreachable!(),
     };
-    let second = Insets {
-        top: 2.5,
-        right: 3.5,
-        bottom: 2.5,
-        left: 3.5,
-    };
-    let widths = |style: &QuadStyle, kept: &mut DeviceBorders| {
-        style
-            .on_device_pixels(1., Some(kept))
-            .and_then(|style| style.decoration)
-            .and_then(|detail| detail.border_widths)
-    };
-    let at = |style: &QuadStyle| Arc::as_ptr(style.decoration.as_ref().unwrap());
-    let old = sided(first);
-    let address = at(&old);
-    assert_eq!(widths(&old, kept).map(|w| w.top), Some(1.));
-    drop(old);
-    // Kept, it still holds the old one: nothing new lands there yet.
-    let pool: Vec<_> = (0..256).map(|_| sided(second)).collect();
-    assert!(pool.iter().all(|style| at(style) != address), "held");
-    drop(pool);
-    // Forgotten, its place is free: each new one rounds its own widths,
-    // the one the allocator puts there too (where it does: threads of
-    // other tests may take the place first, so not asserted).
-    kept.sweep(1.);
-    let pool: Vec<_> = (0..1024).map(|_| sided(second)).collect();
-    for new in &pool {
-        assert_eq!(
-            widths(new, kept),
-            Some(Insets {
-                top: 2.,
-                right: 3.,
-                bottom: 2.,
-                left: 3.
-            }),
-            "its own widths, at the old one's place: {}",
-            at(new) == address
-        );
+    let first = rounded(&scene);
+    // A new fill each frame, the same decoration: the same rounded one.
+    for frame in 0..4u8 {
+        let mut again = style.clone();
+        again.fill = Color(frame, 0, 0, 255);
+        scene.set_kind(id, panel(again));
+        assert!(Arc::ptr_eq(&first, &rounded(&scene)), "frame {frame}");
     }
+    // What it was given goes with the box.
+    let given = Arc::downgrade(style.decoration.as_ref().unwrap());
+    drop(style);
+    scene.remove(id);
+    scene.flush();
+    drop(first);
+    assert!(given.upgrade().is_none(), "forgotten with its box");
 }
