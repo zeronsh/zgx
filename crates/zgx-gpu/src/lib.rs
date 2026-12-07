@@ -21543,9 +21543,9 @@ const CONTINUOUS_LINES: [(&str, &str); 6] = [
         wgsl_text!("     let aa=select(max(slope.x+slope.y,0.5),slope.x+slope.y,continuous);\n"),
     ),
     (
-        wgsl_text!("     let hollow=select(0.,clamp(0.5-inside/aa,0.,1.),box.z>0.&&box.w>0.);\n"),
+        wgsl_text!("     let hollow=select(0.,saturate(0.5-inside/aa),box.z>0.&&box.w>0.);\n"),
         wgsl_text!(
-            "     let inner_aa=select(aa,(inner.y+inner.z)/viewport.z,curved);\n     let hollow=select(0.,clamp(0.5-inside/inner_aa,0.,1.),box.z>0.&&box.w>0.);\n"
+            "     let inner_aa=select(aa,(inner.y+inner.z)/viewport.z,curved);\n     let hollow=select(0.,saturate(0.5-inside/inner_aa),box.z>0.&&box.w>0.);\n"
         ),
     ),
     (

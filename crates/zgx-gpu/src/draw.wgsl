@@ -9,7 +9,7 @@ struct Out { @builtin(position) position:vec4<f32>, @location(0) uv:vec2<f32>, @
 // where near-black text on white reads as it is. Worked out once a quad.
 fn firmness(options_y:f32, text:vec3<f32>)->f32 {
  if options_y<1.1||options_y>1.5 {return 0.;}
- return clamp(dot(text,vec3(.2126,.7152,.0722))*2.,0.,1.);
+ return saturate(dot(text,vec3(.2126,.7152,.0722))*2.);
 }
 // Its curve: `a*(k+1)/(a*k+1)` to within 0.03 of coverage, the same on average,
 // with no division: a software rasterizer runs this for every glyph's every
@@ -38,8 +38,8 @@ fn rounded(b:vec4<f32>, r:vec4<f32>, feather:f32, p:vec2<f32>)->f32 {
  let half=b.zw*.5; let q=p-b.xy-half;
  let radius=select(select(r.w,r.z,q.x>0.),select(r.x,r.y,q.x>0.),q.y<0.);
  let d=abs(q)-half+vec2(radius); let sdf=length(max(d,vec2f()))+min(max(d.x,d.y),0.)-radius;
- if feather>0. {let t=clamp(-sdf/feather,0.,1.); return t*t*(3.-2.*t);}
- return clamp(.5-sdf*viewport.z,0.,1.);
+ if feather>0. {let t=saturate(-sdf/feather); return t*t*(3.-2.*t);}
+ return saturate(.5-sdf*viewport.z);
 }
 // `premultiplied` through region `index`'s colour filters, if any.
 fn tinted(index:f32, premultiplied:vec4<f32>)->vec4<f32> {
@@ -47,7 +47,7 @@ fn tinted(index:f32, premultiplied:vec4<f32>)->vec4<f32> {
  let g=regions[u32(index)-1u];
  if g.tint.x<.5 || premultiplied.a<=0. {return premultiplied;}
  let c=vec4(premultiplied.rgb/premultiplied.a,1.);
- let rgb=clamp(vec3(dot(g.color0,c),dot(g.color1,c),dot(g.color2,c)),vec3f(),vec3(1.));
+ let rgb=saturate(vec3(dot(g.color0,c),dot(g.color1,c),dot(g.color2,c)));
  return vec4(rgb*premultiplied.a,premultiplied.a);
 }
 fn region(index:f32, position:vec2<f32>)->f32 {
@@ -63,7 +63,7 @@ fn region(index:f32, position:vec2<f32>)->f32 {
 // showed one).
 fn faded(b:vec4<f32>, f:vec4<f32>, p:vec2<f32>)->f32 {
  // (The four edges a lane each, as one: fewer expressions to compile.)
- let t=clamp(vec4(p.y-b.y,b.z-p.x,b.w-p.y,p.x-b.x)/f,vec4f(),vec4(1.));
+ let t=saturate(vec4(p.y-b.y,b.z-p.x,b.w-p.y,p.x-b.x)/f);
  let k=select(vec4(1.),t*t*(3.-2.*t),f>vec4f());
  return k.x*k.y*k.z*k.w;
 }
@@ -131,7 +131,7 @@ fn shade_texel(input:Out, given:vec4<f32>, has_texel:bool)->vec4<f32> {
    // whole cover. Only for a box wide and tall enough that no farther side
    // or other corner reaches into a tile (`decoration::shadow_tile_side`);
    // `decoration::shadow_tiled` reads the same.
-   if v.shape.y>0. && v.shape.z>0. && v.shape.w<1.5 {color.a*=shadow_outside(v)*dot(textureSampleLevel(atlas,tex_sampler,(vec2(f32(right),f32(bottom))*(v.shape.y+1.)+clamp((vec2(radius+4.*v.shape.z)-q)/(radius+8.*v.shape.z),vec2f(),vec2(1.))*v.shape.y-v.options.xy)/vec2<f32>(textureDimensions(atlas)),0.).ag,vec2(65280.,255.)/65535.);} else {
+   if v.shape.y>0. && v.shape.z>0. && v.shape.w<1.5 {color.a*=shadow_outside(v)*dot(textureSampleLevel(atlas,tex_sampler,(vec2(f32(right),f32(bottom))*(v.shape.y+1.)+saturate((vec2(radius+4.*v.shape.z)-q)/(radius+8.*v.shape.z))*v.shape.y-v.options.xy)/vec2<f32>(textureDimensions(atlas)),0.).ag,vec2(.99610895,.0038910506));} else {
    let outside=max(q,vec2f());
    let reach=length(outside);
    let distance=reach+min(max(q.x,q.y),0.)-radius;
@@ -157,8 +157,8 @@ fn shade_texel(input:Out, given:vec4<f32>, has_texel:bool)->vec4<f32> {
      // coarse, one per 2×2 block, and softened rounded rings (a pixel 1.4 px
      // inside a 4 px border came out 94% covered).
      let aa=max(slope.x+slope.y,0.5);
-     let hollow=select(0.,clamp(0.5-inside/aa,0.,1.),box.z>0.&&box.w>0.);
-     color.a*=max(clamp(0.5-distance/aa,0.,1.)-hollow,0.);
+     let hollow=select(0.,saturate(0.5-inside/aa),box.z>0.&&box.w>0.);
+     color.a*=max(saturate(0.5-distance/aa)-hollow,0.);
    } else if v.shape.z>0. {
      // A box shadow (`shape.z` its sigma, half the CSS blur): only outside
      // its box, as CSS's (`shadow_outside`), but a continuous corner's, not
@@ -176,7 +176,7 @@ fn shade_texel(input:Out, given:vec4<f32>, has_texel:bool)->vec4<f32> {
    // `fwidth` (the slopes' sum) adds both axes' there when the pixel's 2×2
    // block reaches outside (a corner at an odd pixel), and shaded 3/4 what
    // the basic shader draws whole, so a box's pixels hung on its batch.
-   else {let dx=slope.x;let dy=slope.y;let aa=max(select(dx+dy,max(dx,dy),radius<=0.),0.5);let outer=clamp(0.5-distance/aa,0.,1.);let inner=clamp(0.5-(distance+v.shape.y)/aa,0.,1.);let ba=v.border.a*(outer-inner);let fa=color.a*(outer-ba);let alpha=ba+fa;let rgb=select(vec3f(),(v.border.rgb*ba+color.rgb*fa)/max(alpha,0.00001),alpha>0.);color=vec4(rgb,alpha);}
+   else {let dx=slope.x;let dy=slope.y;let aa=max(select(dx+dy,max(dx,dy),radius<=0.),0.5);let outer=saturate(0.5-distance/aa);let inner=saturate(0.5-(distance+v.shape.y)/aa);let ba=v.border.a*(outer-inner);let fa=color.a*(outer-ba);let alpha=ba+fa;let rgb=select(vec3f(),(v.border.rgb*ba+color.rgb*fa)/max(alpha,0.00001),alpha>0.);color=vec4(rgb,alpha);}
    }
  }
 
@@ -189,7 +189,7 @@ fn shade_texel(input:Out, given:vec4<f32>, has_texel:bool)->vec4<f32> {
    if v.options.y>1.5 {premultiplied=true; rgb=color.rgb*tex.rgb*color.a; color.a=color.a*tex.a;}
    else {color=vec4(color.rgb*tex.rgb,color.a*firm(tex.a,firmness(v.options.y,color.rgb)));}
  }
- if v.options.x>0. {let distance=min(v.point-v.fade.xy,v.fade.xy+v.fade.zw-v.point); let f=clamp(min(distance.x,distance.y)/v.options.x,0.,1.); color.a*=f; scale*=f;}
+ if v.options.x>0. {let distance=min(v.point-v.fade.xy,v.fade.xy+v.fade.zw-v.point); let f=saturate(min(distance.x,distance.y)/v.options.x); color.a*=f; scale*=f;}
  // Rounded clips and `fade_edges` around it (see `Region`).
  if v.mask.x>.5 {let k=region(v.mask.x,v.position.xy); color.a*=k; scale*=k;}
  return tinted(v.mask.x,select(vec4(color.rgb*color.a,color.a),vec4(rgb*scale,color.a),premultiplied));
