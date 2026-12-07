@@ -160,6 +160,12 @@ jobs:
     needs: [plan, admit]
     if: fromJSON(needs.plan.outputs.jobs)['linux-lint']
     runs-on: ubuntu-26.04
+    # Main's runs write the remote compile cache (its token is the
+    # ci-cache-write environment's, which deploys from main alone); every
+    # other run reads it (.github/actions/sccache).
+    environment:
+      name: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'ci-cache-write' || '' }}
+      deployment: false
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
@@ -174,6 +180,12 @@ jobs:
           shared-key: u26-lint
           cache-on-failure: true
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      # After rust-cache, whose key reads RUST* variables.
+      - uses: ./.github/actions/sccache
+        with:
+          endpoint: ${{ secrets.ZGX_CACHE_URL }}
+          token: ${{ secrets.ZGX_CACHE_RW_TOKEN || secrets.ZGX_CACHE_RO_TOKEN }}
+          prefix: u26
       # A fork changed without a version fails here, on its own pull request,
       # not at the release. A second or two: no build.
       - run: python3 scripts/check_forks.py --offline-ok
@@ -237,6 +249,10 @@ jobs:
       - run: cargo doc --workspace --no-deps --locked
         env:
           RUSTDOCFLAGS: -D warnings
+      - name: Remote compile cache
+        if: always() && env.RUSTC_WRAPPER != ''
+        shell: bash
+        run: "\"$RUSTC_WRAPPER\" --show-stats"
 
   # The crates' tests, on the host: unit, integration and doc tests, with
   # their optional features.
@@ -244,6 +260,12 @@ jobs:
     needs: [plan, admit]
     if: fromJSON(needs.plan.outputs.jobs)['linux-test']
     runs-on: ubuntu-26.04
+    # Main's runs write the remote compile cache (its token is the
+    # ci-cache-write environment's, which deploys from main alone); every
+    # other run reads it (.github/actions/sccache).
+    environment:
+      name: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'ci-cache-write' || '' }}
+      deployment: false
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
@@ -259,6 +281,12 @@ jobs:
           shared-key: u26-linux
           cache-on-failure: true
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      # After rust-cache, whose key reads RUST* variables.
+      - uses: ./.github/actions/sccache
+        with:
+          endpoint: ${{ secrets.ZGX_CACHE_URL }}
+          token: ${{ secrets.ZGX_CACHE_RW_TOKEN || secrets.ZGX_CACHE_RO_TOKEN }}
+          prefix: u26
       # zgx-script's check tests run with luau-lsp.
       - uses: ./.github/actions/luau-tools
         with:
@@ -348,12 +376,22 @@ jobs:
       - run: cargo test -p zgx-run --features audio-all --locked
       - if: always()
         run: df -h /
+      - name: Remote compile cache
+        if: always() && env.RUSTC_WRAPPER != ''
+        shell: bash
+        run: "\"$RUSTC_WRAPPER\" --show-stats"
 
   # zgx-dom: views as browser DOM, on wasm32, and Luau apps in the browser.
   linux-wasm:
     needs: [plan, admit]
     if: fromJSON(needs.plan.outputs.jobs)['linux-wasm']
     runs-on: ubuntu-26.04
+    # Main's runs write the remote compile cache (its token is the
+    # ci-cache-write environment's, which deploys from main alone); every
+    # other run reads it (.github/actions/sccache).
+    environment:
+      name: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'ci-cache-write' || '' }}
+      deployment: false
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
@@ -369,6 +407,12 @@ jobs:
           shared-key: u26-wasm
           cache-on-failure: true
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      # After rust-cache, whose key reads RUST* variables.
+      - uses: ./.github/actions/sccache
+        with:
+          endpoint: ${{ secrets.ZGX_CACHE_URL }}
+          token: ${{ secrets.ZGX_CACHE_RW_TOKEN || secrets.ZGX_CACHE_RO_TOKEN }}
+          prefix: u26
       # zgx-dom's lints (zgx's `dom` plumbing with them), the table
       # benchmark built, and its tests in headless Chrome: the image's Chrome
       # and chromedriver, and the wasm-bindgen-test-runner of the
@@ -437,6 +481,10 @@ jobs:
             CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER="$HOME/.local/wasm-bindgen-$WASM_BINDGEN/bin/wasm-bindgen-test-runner" \
             WASM_BINDGEN_TEST_TIMEOUT=120 \
             cargo test --release -p zgx-dom --features audio --test audio --target wasm32-unknown-unknown --locked -- --nocapture
+      - name: Remote compile cache
+        if: always() && env.RUSTC_WRAPPER != ''
+        shell: bash
+        run: "\"$RUSTC_WRAPPER\" --show-stats"
 
   # Rendering on lavapipe, Mesa's software Vulkan: the renderer's pixel and
   # damage readback, 3D, and video.
@@ -444,6 +492,12 @@ jobs:
     needs: [plan, admit]
     if: fromJSON(needs.plan.outputs.jobs)['linux-gpu']
     runs-on: ubuntu-26.04
+    # Main's runs write the remote compile cache (its token is the
+    # ci-cache-write environment's, which deploys from main alone); every
+    # other run reads it (.github/actions/sccache).
+    environment:
+      name: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'ci-cache-write' || '' }}
+      deployment: false
     timeout-minutes: 60
     env:
       XDG_RUNTIME_DIR: /tmp
@@ -455,6 +509,12 @@ jobs:
         with:
           shared-key: u26-linux
           save-if: "false"
+      # After rust-cache, whose key reads RUST* variables.
+      - uses: ./.github/actions/sccache
+        with:
+          endpoint: ${{ secrets.ZGX_CACHE_URL }}
+          token: ${{ secrets.ZGX_CACHE_RW_TOKEN || secrets.ZGX_CACHE_RO_TOKEN }}
+          prefix: u26
       # Without lavapipe every GPU test panics ("No suitable graphics
       # adapter found"), which hides the cause: say it once, here.
       - name: The software Vulkan adapter
@@ -498,6 +558,10 @@ jobs:
           path: |
             ${{ runner.temp }}/zgx-vulkan-tests.log
             /tmp/zgx-*
+      - name: Remote compile cache
+        if: always() && env.RUSTC_WRAPPER != ''
+        shell: bash
+        run: "\"$RUSTC_WRAPPER\" --show-stats"
 
   # X11, Wayland, IME, clipboard, DPI, accessibility and input probes, on
   # the examples they run (scripts/linux_smokes.py, docs/validation.md).
@@ -505,6 +569,12 @@ jobs:
     needs: [plan, admit]
     if: fromJSON(needs.plan.outputs.jobs)['linux-probes']
     runs-on: ubuntu-26.04
+    # Main's runs write the remote compile cache (its token is the
+    # ci-cache-write environment's, which deploys from main alone); every
+    # other run reads it (.github/actions/sccache).
+    environment:
+      name: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'ci-cache-write' || '' }}
+      deployment: false
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
@@ -514,6 +584,12 @@ jobs:
         with:
           shared-key: u26-linux
           save-if: "false"
+      # After rust-cache, whose key reads RUST* variables.
+      - uses: ./.github/actions/sccache
+        with:
+          endpoint: ${{ secrets.ZGX_CACHE_URL }}
+          token: ${{ secrets.ZGX_CACHE_RW_TOKEN || secrets.ZGX_CACHE_RO_TOKEN }}
+          prefix: u26
       - name: Build native fixtures
         # The examples the probes run, not every example.
         run: |
@@ -554,6 +630,10 @@ jobs:
           retention-days: 3
           name: linux-evidence
           path: /tmp/zgx-*
+      - name: Remote compile cache
+        if: always() && env.RUSTC_WRAPPER != ''
+        shell: bash
+        run: "\"$RUSTC_WRAPPER\" --show-stats"
 
   # Apps in Odin (bindings/odin): the bindings' tests against zgx-c,
   # headless, and the examples built, with the static library and the
@@ -563,6 +643,12 @@ jobs:
     needs: [plan, admit]
     if: fromJSON(needs.plan.outputs.jobs)['linux-odin']
     runs-on: ubuntu-26.04
+    # Main's runs write the remote compile cache (its token is the
+    # ci-cache-write environment's, which deploys from main alone); every
+    # other run reads it (.github/actions/sccache).
+    environment:
+      name: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'ci-cache-write' || '' }}
+      deployment: false
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
@@ -572,6 +658,12 @@ jobs:
         with:
           shared-key: u26-linux
           save-if: "false"
+      # After rust-cache, whose key reads RUST* variables.
+      - uses: ./.github/actions/sccache
+        with:
+          endpoint: ${{ secrets.ZGX_CACHE_URL }}
+          token: ${{ secrets.ZGX_CACHE_RW_TOKEN || secrets.ZGX_CACHE_RO_TOKEN }}
+          prefix: u26
       - uses: actions/cache@v4
         with:
           path: ~/.local/odin-dev-2026-11a
@@ -601,6 +693,10 @@ jobs:
           "$dir/odin" build bindings/odin/examples/counter $collections -out:target/counter
           "$dir/odin" build bindings/odin/examples/counter $collections -define:ZGX_SHARED=true -out:target/counter-shared
           "$dir/odin" build bindings/odin/examples/messages $collections -out:target/messages
+      - name: Remote compile cache
+        if: always() && env.RUSTC_WRAPPER != ''
+        shell: bash
+        run: "\"$RUSTC_WRAPPER\" --show-stats"
   # Exact instruction counts (cachegrind) of the CPU-only headless scenes
   # against the PR's base, as a PR comment; more than +1% fails. On main,
   # against the commit before (no failure), which also keeps its cache.
@@ -813,6 +909,12 @@ jobs:
     needs: [plan, admit]
     if: fromJSON(needs.plan.outputs.jobs).macos
     runs-on: macos-latest
+    # Main's runs write the remote compile cache (its token is the
+    # ci-cache-write environment's, which deploys from main alone); every
+    # other run reads it (.github/actions/sccache).
+    environment:
+      name: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'ci-cache-write' || '' }}
+      deployment: false
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
@@ -824,6 +926,12 @@ jobs:
           shared-key: macos
           cache-on-failure: true
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      # After rust-cache, whose key reads RUST* variables.
+      - uses: ./.github/actions/sccache
+        with:
+          endpoint: ${{ secrets.ZGX_CACHE_URL }}
+          token: ${{ secrets.ZGX_CACHE_RW_TOKEN || secrets.ZGX_CACHE_RO_TOKEN }}
+          prefix: macos
       # Also here: a change to macOS-only code runs this job without the Linux one.
       - run: cargo fmt --all -- --check
       # As an app from crates.io builds them: without the workspace's patched
@@ -876,10 +984,20 @@ jobs:
           ffmpeg -version > /dev/null
           ffprobe -version > /dev/null
           cargo test -p zgx-video --locked
+      - name: Remote compile cache
+        if: always() && env.RUSTC_WRAPPER != ''
+        shell: bash
+        run: "\"$RUSTC_WRAPPER\" --show-stats"
   macos-metal:
     needs: [plan, admit]
     if: fromJSON(needs.plan.outputs.jobs)['macos-metal']
     runs-on: macos-latest
+    # Main's runs write the remote compile cache (its token is the
+    # ci-cache-write environment's, which deploys from main alone); every
+    # other run reads it (.github/actions/sccache).
+    environment:
+      name: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'ci-cache-write' || '' }}
+      deployment: false
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
@@ -888,6 +1006,12 @@ jobs:
         with:
           shared-key: macos
           save-if: "false"
+      # After rust-cache, whose key reads RUST* variables.
+      - uses: ./.github/actions/sccache
+        with:
+          endpoint: ${{ secrets.ZGX_CACHE_URL }}
+          token: ${{ secrets.ZGX_CACHE_RW_TOKEN || secrets.ZGX_CACHE_RO_TOKEN }}
+          prefix: macos
       - name: Metal rendering and damage readback
         shell: bash
         run: |
@@ -934,6 +1058,10 @@ jobs:
       - name: Report incomplete Metal artifact upload
         if: always() && steps.macos-evidence-upload.outcome == 'failure'
         run: echo "::warning::Metal artifact upload failed. Text diagnostics remain in job logs; downloadable evidence preservation is incomplete (check artifact quota). This is not native validation completion."
+      - name: Remote compile cache
+        if: always() && env.RUSTC_WRAPPER != ''
+        shell: bash
+        run: "\"$RUSTC_WRAPPER\" --show-stats"
   # Compile everything and run the core unit tests; native Windows probes and
   # the GPU suite run on developer machines. Direct3D 11's tests are
   # windows-d3d11's, beside it.
@@ -941,6 +1069,12 @@ jobs:
     needs: [plan, admit]
     if: fromJSON(needs.plan.outputs.jobs).windows
     runs-on: windows-latest
+    # Main's runs write the remote compile cache (its token is the
+    # ci-cache-write environment's, which deploys from main alone); every
+    # other run reads it (.github/actions/sccache).
+    environment:
+      name: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'ci-cache-write' || '' }}
+      deployment: false
     timeout-minutes: 60
     env:
       # The ffmpeg the Video step installs, and its cache's key: a new one is
@@ -960,6 +1094,12 @@ jobs:
           shared-key: windows
           cache-on-failure: true
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      # After rust-cache, whose key reads RUST* variables.
+      - uses: ./.github/actions/sccache
+        with:
+          endpoint: ${{ secrets.ZGX_CACHE_URL }}
+          token: ${{ secrets.ZGX_CACHE_RW_TOKEN || secrets.ZGX_CACHE_RO_TOKEN }}
+          prefix: windows
       # Also here: a change to Windows-only code runs this job without the Linux one.
       - run: cargo fmt --all -- --check
       # Clippy compiles what `cargo check` would, and lints the Windows-only
@@ -1172,6 +1312,10 @@ jobs:
           ffmpeg -version > /dev/null
           ffprobe -version > /dev/null
           cargo test -p zgx-video --locked
+      - name: Remote compile cache
+        if: always() && env.RUSTC_WRAPPER != ''
+        shell: bash
+        run: "\"$RUSTC_WRAPPER\" --show-stats"
 
   # Direct3D 11, on WARP: its own build of zgx-gpu (the `d3d11` feature)
   # and its tests, apart from the windows job (which saves the Rust cache
@@ -1180,6 +1324,12 @@ jobs:
     needs: [plan, admit]
     if: fromJSON(needs.plan.outputs.jobs)['windows-d3d11']
     runs-on: windows-latest
+    # Main's runs write the remote compile cache (its token is the
+    # ci-cache-write environment's, which deploys from main alone); every
+    # other run reads it (.github/actions/sccache).
+    environment:
+      name: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'ci-cache-write' || '' }}
+      deployment: false
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
@@ -1188,6 +1338,12 @@ jobs:
         with:
           shared-key: windows
           save-if: "false"
+      # After rust-cache, whose key reads RUST* variables.
+      - uses: ./.github/actions/sccache
+        with:
+          endpoint: ${{ secrets.ZGX_CACHE_URL }}
+          token: ${{ secrets.ZGX_CACHE_RW_TOKEN || secrets.ZGX_CACHE_RO_TOKEN }}
+          prefix: windows
       # Direct3D 11 (the `d3d11` feature, on WARP) draws what Direct3D 12
       # does, byte for byte: the suite's scenes and every ready-made shader
       # fill and layer shader, each compiled cold by FXC in its child
@@ -1246,6 +1402,10 @@ jobs:
           retention-days: 7
           if-no-files-found: ignore
           path: ${{ runner.temp }}\zgx-d3d11-dxbc
+      - name: Remote compile cache
+        if: always() && env.RUSTC_WRAPPER != ''
+        shell: bash
+        run: "\"$RUSTC_WRAPPER\" --show-stats"
 
   # One check for all of the above, to require on main: passes when every job
   # passed or was skipped (the plan didn't need it), fails on a failure or a
