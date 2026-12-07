@@ -53,6 +53,7 @@ import os
 import re
 import sys
 import time
+import urllib.error
 import urllib.request
 
 # Suite -> its jobs in ci.yml and the runner each takes (its runs-on), in the
@@ -414,9 +415,16 @@ def xeon_jobs(repo: str) -> list[dict]:
     """Jobs that asked for xeon in the last few runs of ci.yml and xeon.yml."""
     found = []
     for workflow, runs in (("ci.yml", 10), ("xeon.yml", 3)):
-        for run in api(f"/repos/{repo}/actions/workflows/{workflow}/runs?per_page={runs}")["workflow_runs"]:
+        try:
+            listed = api(f"/repos/{repo}/actions/workflows/{workflow}/runs?per_page={runs}")["workflow_runs"]
+        except urllib.error.HTTPError as error:
+            if error.code != 404:
+                raise
+            continue  # not on the default branch yet (a pull request adding it): none of its runs
+        for run in listed:
             for job in api(f"/repos/{repo}/actions/runs/{run['id']}/jobs?per_page=100")["jobs"]:
-                if XEON_LABEL in (job.get("labels") or []):
+                # A skipped job never reached xeon: no sign it is up.
+                if XEON_LABEL in (job.get("labels") or []) and job.get("conclusion") != "skipped":
                     found.append({"name": job["name"], "status": job["status"],
                                   "created": epoch(job.get("created_at")), "started": epoch(job.get("started_at"))})
     return found
