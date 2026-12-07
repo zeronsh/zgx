@@ -130,6 +130,8 @@ impl Registry {
             return registry;
         }
         let registry = Self::made(runtime);
+        #[cfg(feature = "native")]
+        crate::native::compose_on();
         // Native trees built before it follow this (`made_signal`).
         #[cfg(feature = "native")]
         if let Some(made) = runtime.existing_extension::<Made>() {

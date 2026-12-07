@@ -389,8 +389,8 @@ unsafe fn slice<'a, T>(at: *const T, len: usize) -> &'a [T] {
 /// property is live for this call, and every state's and function's for as
 /// long as the view.
 pub unsafe fn build(raw: &RawTree) -> View {
-    let composed = crate::registry::any();
-    if !composed {
+    let composed = composed();
+    if composed.is_none() {
         // SAFETY: the caller's.
         let nodes = unsafe { slice(raw.nodes, raw.nodes_len) };
         // Named elements: built again once, if an owner comes (`kept`).
@@ -411,7 +411,7 @@ pub unsafe fn build(raw: &RawTree) -> View {
 /// As [`build`]'s.
 unsafe fn build_row(raw: &RawTree) -> View {
     // SAFETY: the caller's.
-    unsafe { tree_view(raw, crate::registry::any()) }
+    unsafe { tree_view(raw, composed()) }
 }
 
 /// `raw`'s view, its elements selectors can name mount points if
@@ -419,7 +419,7 @@ unsafe fn build_row(raw: &RawTree) -> View {
 ///
 /// # Safety
 /// As [`build`]'s.
-unsafe fn tree_view(raw: &RawTree, composed: bool) -> View {
+unsafe fn tree_view(raw: &RawTree, composed: Option<&'static Composed>) -> View {
     // SAFETY: the caller's.
     let tree = unsafe {
         Tree {
@@ -451,7 +451,7 @@ unsafe fn kept(raw: &RawTree) -> View {
     // SAFETY: the caller's.
     let copy = unsafe { Copied::of(raw) };
     // SAFETY: the caller's.
-    let view = unsafe { tree_view(raw, false) };
+    let view = unsafe { tree_view(raw, None) };
     view.on_mount(move |handle| {
         let Some(mut ui) = handle.ui() else {
             return;
@@ -464,15 +464,19 @@ unsafe fn kept(raw: &RawTree) -> View {
             let Some(mut ui) = handle.ui() else {
                 return;
             };
-            if crate::registry::Registry::existing(&ui.runtime).is_none() {
+            // Bumped as its runtime's registry is made.
+            if made.get() == 0 {
                 return;
             }
+            let Some(composed) = composed() else {
+                return;
+            };
             let Some(copy) = copy.take() else {
                 return;
             };
             // SAFETY: the copy's texts, and the caller's states and
             // functions, live as long as the view.
-            let again = unsafe { tree_view(&copy.raw(), true) };
+            let again = unsafe { tree_view(&copy.raw(), Some(composed)) };
             let runtime = ui.runtime.clone();
             runtime.untracked(|| {
                 let mounted = ui.mount(again).node();
@@ -558,8 +562,9 @@ struct Tree<'a> {
     kids: &'a [u32],
     /// Whether the thread has a composition registry as it builds (or a
     /// kept tree builds again once its runtime has one): then every element
-    /// selectors can name is a mount point (`mount_point`).
-    composed: bool,
+    /// selectors can name is a mount point (`mount_point`), made through
+    /// these.
+    composed: Option<&'static Composed>,
 }
 
 /// Node `at`'s view, with its children's: each an earlier node (a later one,
@@ -572,8 +577,7 @@ unsafe fn made(tree: &Tree, at: usize) -> View {
         .unwrap_or(&[]);
     // One selectors can name: a mount point; a text's passes through
     // native owners' filters (`mount_point`).
-    let named = tree.composed;
-    let filtering = match named && raw.kind == kind::TEXT {
+    let filtering = match tree.composed.is_some() && raw.kind == kind::TEXT {
         true => filtering(own),
         false => None,
     };
@@ -583,7 +587,12 @@ unsafe fn made(tree: &Tree, at: usize) -> View {
         // SAFETY: the caller's.
         kind::TEXT => match &filtering {
             // SAFETY: the caller's.
-            Some(filtering) => unsafe { filtered_text(own, filtering) },
+            Some(filtering) => match tree.composed {
+                // SAFETY: the caller's.
+                Some(composed) => unsafe { (composed.text)(own, filtering) },
+                // SAFETY: the caller's.
+                None => unsafe { text_of(own) },
+            },
             // SAFETY: the caller's.
             None => unsafe { text_of(own) },
         },
@@ -638,11 +647,40 @@ unsafe fn made(tree: &Tree, at: usize) -> View {
             view = view.child(unsafe { made(tree, kid as usize) });
         }
     }
-    if named {
+    if let Some(composed) = tree.composed {
         // SAFETY: the caller's.
-        return unsafe { selectable(view, raw, own, filtering) };
+        return unsafe { (composed.selectable)(view, raw, own, filtering) };
     }
     view
+}
+
+/// What makes a native tree's named elements mount points: reached through
+/// these pointers, which the thread's first registry sets (`compose_on`),
+/// so a native app with no owner doesn't link what owners' entries hold
+/// (the script engine, which a registry's entries may hold functions of).
+pub(crate) struct Composed {
+    text: unsafe fn(&[RawProp], &Filtering) -> View,
+    selectable: unsafe fn(View, &RawNode, &[RawProp], Option<Filtering>) -> View,
+}
+static COMPOSED: Composed = Composed {
+    text: filtered_text,
+    selectable,
+};
+thread_local! {
+    static COMPOSING: std::cell::Cell<Option<&'static Composed>> =
+        const { std::cell::Cell::new(None) };
+}
+/// Native trees built on this thread from now on, while it has a registry,
+/// make named elements mount points.
+pub(crate) fn compose_on() {
+    COMPOSING.with(|on| on.set(Some(&COMPOSED)));
+}
+/// How named elements are made, while the thread has a registry.
+fn composed() -> Option<&'static Composed> {
+    match crate::registry::any() {
+        true => COMPOSING.with(std::cell::Cell::get),
+        false => None,
+    }
 }
 
 /// What a native mount point gives its element's text to read: the
