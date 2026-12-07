@@ -3,7 +3,7 @@
 //
 //	bindings/odin/build.sh
 //	odin run bindings/odin/examples/counter \
-//	  -collection:lib=bindings/odin -collection:native=bindings/odin/native
+//	  -collection:lib=bindings/odin -collection:foreign=bindings/odin/foreign
 package counter
 
 import ui "lib:zgx"

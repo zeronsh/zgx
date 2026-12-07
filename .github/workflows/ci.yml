@@ -321,8 +321,14 @@ jobs:
             tar xzf "$dir.tar.gz" -C "$dir" --strip-components=1
             rm "$dir.tar.gz"
           fi
-          ZGX_C_PROFILE=dev bindings/odin/build.sh
-          collections="-collection:lib=bindings/odin -collection:native=bindings/odin/native"
+          # Built as a release's archive and unpacked into a folder of its
+          # own, as an app without opm would: the folder is all Odin needs.
+          ZGX_C_PROFILE=dev bindings/odin/build.sh --archive target/odin-dist
+          mkdir -p target/odin-foreign
+          tar xzf target/odin-dist/zgx-foreign-linux-amd64.tar.gz -C target/odin-foreign
+          readelf -d target/odin-foreign/zgx/linux-amd64/shared/libzgx_c.so | grep -F '[libzgx_c.so]'
+          grep -q '^## winit ' target/odin-foreign/zgx/linux-amd64/THIRD-PARTY.md
+          collections="-collection:lib=bindings/odin -collection:foreign=target/odin-foreign"
           "$dir/odin" test bindings/odin/tests $collections
           "$dir/odin" build bindings/odin/examples/counter $collections -out:target/counter
           "$dir/odin" build bindings/odin/examples/counter $collections -define:ZGX_SHARED=true -out:target/counter-shared

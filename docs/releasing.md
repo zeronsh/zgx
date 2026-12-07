@@ -90,6 +90,10 @@ Once every crate is in the index, and the new project below builds from crates.i
 
 A crate on crates.io can't be deleted, only yanked: a version published is published for good.
 
+### The library for other languages
+
+The release check's run also builds zgx-c, the library the Odin bindings link, for each platform (`release.yml`'s `foreign` job: `bindings/odin/build.sh --archive` with the `dist` profile), one archive each, `zgx-foreign-<platform>.tar.gz` (`.zip` on Windows), holding `zgx/<platform>/static/` and `shared/`, zgx's licence and `THIRD-PARTY.md`, every linked crate's licence (`scripts/third_party_notices.py`). They're the run's artifacts. Once the GitHub release exists, attach them from the release commit's run: `gh run download <run> -p 'zgx-foreign-*' -D foreign`, then `gh release upload v<version> foreign/*/*`. opm fetches them from there (`bindings/odin/README.md`).
+
 ### New names
 
 crates.io limits how fast one account publishes, new names apart from new versions: five new names at once, then one each 10 minutes; thirty new versions at once, then one a minute (the defaults in [crates.io's `rate_limiter.rs`](https://github.com/rust-lang/crates.io/blob/main/src/rate_limiter.rs), read 2026-11-24; an account can have limits of its own, so check it again). `cargo publish --workspace` orders crates by their dependencies, not by that limit, so a release with more than five new names publishes one crate at a time, each once the one before is in the index.
