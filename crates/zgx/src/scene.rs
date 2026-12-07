@@ -1452,12 +1452,14 @@ pub fn device_border_width(width: f32, scale: f32) -> f32 {
     whole / scale
 }
 /// A box's border as it was given, where its kind holds it rounded to
-/// device pixels (`Scene::authored_borders`): its width all round, and its
-/// decoration (per-side widths) with the one rounded from it, which the
-/// same decoration given again takes rather than rounding anew.
+/// device pixels (`ColdMaps::authored_borders`): its width all round, and
+/// its decoration (per-side widths) with the one rounded from it at
+/// `scale`, which the same decoration given again at that scale takes
+/// rather than rounding anew.
 #[derive(Clone)]
 struct AuthoredBorder {
     width: f32,
+    scale: f32,
     decoration: Option<(
         Arc<crate::decoration::Decoration>,
         Arc<crate::decoration::Decoration>,
@@ -1486,8 +1488,11 @@ fn round_border(
             left: at(sides.left),
         };
         if rounded != sides {
-            let made = match kept.and_then(|kept| kept.decoration.as_ref()) {
-                Some((was, made)) if Arc::ptr_eq(was, given) => made.clone(),
+            let made = match kept.filter(|kept| kept.scale == scale) {
+                Some(AuthoredBorder {
+                    decoration: Some((was, made)),
+                    ..
+                }) if Arc::ptr_eq(was, given) => made.clone(),
                 _ => Arc::new(crate::decoration::Decoration {
                     border_widths: Some(rounded),
                     ..(**given).clone()
@@ -1497,8 +1502,13 @@ fn round_border(
             quad.decoration = Some(made);
         }
     }
-    (quad.border_width.to_bits() != width.to_bits() || decoration.is_some())
-        .then_some(AuthoredBorder { width, decoration })
+    (quad.border_width.to_bits() != width.to_bits() || decoration.is_some()).then_some(
+        AuthoredBorder {
+            width,
+            scale,
+            decoration,
+        },
+    )
 }
 impl QuadStyle {
     /// Its border's widths (top, right, bottom, left): per side from the
@@ -2287,6 +2297,10 @@ struct PlainLook {
 /// What few scenes have, by node; each entry goes with its node.
 #[derive(Default)]
 struct ColdMaps {
+    /// The border widths boxes were given (`border_width`, per side), of
+    /// those whose kind holds them rounded to device pixels instead
+    /// (`Scene::device_border`): what the next pixel scale rounds again.
+    authored_borders: NodeMap<AuthoredBorder>,
     /// Absolute nodes moved by an inset alone since the last layout
     /// (`move_by_insets`), arranged at the next (`lay_out_moved`).
     moved: Vec<NodeId>,
@@ -3874,10 +3888,6 @@ pub struct Scene {
     /// Device pixels a point (`set_pixel_scale`): scroll content moves by
     /// whole ones. 0 until a host says.
     pixel_scale: f32,
-    /// The border widths boxes were given (`border_width`, per side), of
-    /// those whose kind holds them rounded to device pixels instead
-    /// (`device_border`): what the next pixel scale rounds again.
-    authored_borders: rustc_hash::FxHashMap<NodeId, AuthoredBorder>,
     /// How many nodes are `OFF_GRID`: with none, and nothing laid out since
     /// the last flush, a walk's boxes are all on the grid (`snap_needed`).
     off_grid_count: usize,
@@ -4067,7 +4077,6 @@ impl Scene {
             ); BETWEEN_KEPT],
             moved_between_len: 0,
             pixel_scale: 0.,
-            authored_borders: Default::default(),
             off_grid_count: 0,
             moves: Vec::new(),
             flush_serial: 0,
@@ -8460,7 +8469,14 @@ impl Scene {
     #[inline]
     pub(crate) fn set_kind_known(&mut self, id: NodeId, kind: NodeKind, corners: bool) {
         debug_assert!(corners == per_corner(&kind) || self.node(id).kind == kind);
-        self.set_node_kind(id, kind);
+        // A box's border on device pixels, with a pixel scale set
+        // (`set_box_kind`). (Of a text, nothing: compose's text goes by
+        // `set_text_kind`.)
+        if self.pixel_scale > 0. && matches!(kind, NodeKind::Quad(_) | NodeKind::Panel { .. }) {
+            self.set_box_kind(id, kind);
+        } else {
+            self.set_node_kind(id, kind);
+        }
         // Kept or let go here, out of `set_node_kind`, whose text path
         // (`set_text_kind`) then runs as before.
         if corners {
@@ -8471,28 +8487,55 @@ impl Scene {
     }
     /// Box `id`'s border (`quad`'s) on device pixels at the pixel scale
     /// (`round_border`), and what it was given kept for the next scale
-    /// (`authored_borders`).
+    /// (`ColdMaps::authored_borders`).
     #[inline(never)]
     fn device_border(&mut self, id: NodeId, quad: &mut QuadStyle) {
-        match round_border(quad, self.pixel_scale, self.authored_borders.get(&id)) {
+        let kept = self
+            .cold
+            .as_ref()
+            .and_then(|cold| cold.authored_borders.get(&id));
+        match round_border(quad, self.pixel_scale, kept) {
             Some(given) => {
-                self.authored_borders.insert(id, given);
+                let maps = self.cold.get_or_insert_default();
+                maps.authored_borders.insert(id, given);
+                self.set_special(id, COLD, true);
             }
-            None if !self.authored_borders.is_empty() => {
-                self.authored_borders.remove(&id);
+            None => {
+                if let Some(maps) = &mut self.cold
+                    && maps.authored_borders.remove(&id).is_some()
+                {
+                    self.sync_cold(id);
+                }
             }
-            None => {}
         }
     }
-    /// How many boxes' given borders it keeps (`authored_borders`).
+    /// How many boxes' given borders it keeps (`ColdMaps::authored_borders`).
     #[cfg(test)]
     pub(crate) fn authored_borders_len(&self) -> usize {
-        self.authored_borders.len()
+        self.cold
+            .as_ref()
+            .map_or(0, |cold| cold.authored_borders.len())
+    }
+    /// `set_node_kind` for a box with a pixel scale set: its border on
+    /// device pixels, as Chrome rounds widths computing style, so layout and
+    /// paint read them so, before the unchanged-kind check.
+    #[inline(never)]
+    fn set_box_kind(&mut self, id: NodeId, mut kind: NodeKind) {
+        if let NodeKind::Quad(quad) | NodeKind::Panel { quad, .. } = &mut kind {
+            self.device_border(id, quad);
+        }
+        self.set_node_kind(id, kind);
     }
     /// A box just appended (`append_as`), its border on device pixels at
     /// the pixel scale (`device_border`).
     #[inline(never)]
     fn round_appended(&mut self, id: NodeId) {
+        if !matches!(
+            self.node(id).kind,
+            NodeKind::Quad(_) | NodeKind::Panel { .. }
+        ) {
+            return;
+        }
         let mut kind = std::mem::replace(
             &mut self.node_mut(id).kind,
             NodeKind::Container(Layout::Overlay),
@@ -8505,23 +8548,9 @@ impl Scene {
     /// `set_kind` but for the boxes with corners of their own it keeps
     /// (`set_kind_known`).
     #[inline(never)]
-    fn set_node_kind(&mut self, id: NodeId, mut kind: NodeKind) {
-        // A box's border on device pixels, with a pixel scale set: as
-        // Chrome rounds widths computing style, so layout and paint read
-        // them so.
-        if self.pixel_scale > 0.
-            && let NodeKind::Quad(quad) | NodeKind::Panel { quad, .. } = &mut kind
-        {
-            self.device_border(id, quad);
-        }
+    fn set_node_kind(&mut self, id: NodeId, kind: NodeKind) {
         if self.node(id).kind == kind {
             return;
-        }
-        // No longer a box: what it was given as one goes.
-        if !matches!(kind, NodeKind::Quad(_) | NodeKind::Panel { .. })
-            && !self.authored_borders.is_empty()
-        {
-            self.authored_borders.remove(&id);
         }
         // Renderer caches are keyed by node and kind; only a different kind or
         // a replaced texture-backed resource can leave one stale. Text and
@@ -8748,8 +8777,6 @@ impl Scene {
         kind: NodeKind,
         mut style: Style,
     ) -> NodeId {
-        // A box's border on device pixels (`round_appended`), once it is.
-        let boxed = matches!(kind, NodeKind::Quad(_) | NodeKind::Panel { .. });
         self.content_revision = self.content_revision.wrapping_add(1);
         if let Some(options) = &style.layout_options
             && !options.is_normalized()
@@ -8857,7 +8884,8 @@ impl Scene {
             false => self.invalidate_layout(parent),
         }
         self.children_changed(parent);
-        if boxed && self.pixel_scale > 0. {
+        // A box's border on device pixels (`round_appended`).
+        if self.pixel_scale > 0. {
             self.round_appended(id);
         }
         id
@@ -9109,11 +9137,6 @@ impl Scene {
     fn forget(&mut self, id: NodeId, node: &Node) {
         if node.boxed & OFF_GRID != 0 {
             self.off_grid_count -= 1;
-        }
-        if matches!(node.kind, NodeKind::Quad(_) | NodeKind::Panel { .. })
-            && !self.authored_borders.is_empty()
-        {
-            self.authored_borders.remove(&id);
         }
         let long = self.long_children.get_mut();
         if !long.is_empty() {
@@ -9416,6 +9439,7 @@ impl Scene {
                 || cold.text_gradients.contains_key(&id)
                 || cold.languages.contains_key(&id)
                 || cold.drop_shadows.contains_key(&id)
+                || cold.authored_borders.contains_key(&id)
         }) || self.has_own_text_shadows(id);
         self.set_special(id, COLD, cold);
     }
@@ -10143,6 +10167,7 @@ impl Scene {
             maps.image_slices.remove(&id);
             maps.outline_styles.remove(&id);
             maps.corner_curves.remove(&id);
+            maps.authored_borders.remove(&id);
             if maps.corner_radii.remove(&id).is_some() {
                 self.corner_boxes -= 1;
             }
@@ -16686,7 +16711,10 @@ impl Scene {
     /// and where they lay out otherwise it lays out again (alone, if its
     /// size is its own: only where its content goes changes).
     fn round_again(&mut self, id: NodeId) {
-        let given = self.authored_borders.remove(&id);
+        let given = self
+            .cold
+            .as_mut()
+            .and_then(|cold| cold.authored_borders.remove(&id));
         let mut kind = self.node(id).kind.clone();
         let (NodeKind::Quad(quad) | NodeKind::Panel { quad, .. }) = &mut kind else {
             return;
@@ -16697,8 +16725,14 @@ impl Scene {
                 quad.decoration = Some(decoration.clone());
             }
         }
-        if let Some(given) = round_border(quad, self.pixel_scale, None) {
-            self.authored_borders.insert(id, given);
+        match round_border(quad, self.pixel_scale, None) {
+            Some(given) => {
+                let maps = self.cold.get_or_insert_default();
+                maps.authored_borders.insert(id, given);
+                self.set_special(id, COLD, true);
+            }
+            None if given.is_some() => self.sync_cold(id),
+            None => {}
         }
         let was = &self.node(id).kind;
         if *was == kind {

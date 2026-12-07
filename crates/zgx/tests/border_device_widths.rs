@@ -205,3 +205,33 @@ fn the_same_decoration_given_again_keeps_its_rounding() {
     drop(first);
     assert!(given.upgrade().is_none(), "forgotten with its box");
 }
+
+#[test]
+fn a_box_made_a_text_and_a_box_again_rounds_afresh() {
+    let mut scene = Scene::new(200., 200.);
+    scene.set_pixel_scale(1.);
+    let style = bordered(0., Some(SIDES));
+    let id = scene.append(scene.root(), panel(style.clone()), Style::default());
+    scene.set_kind(
+        id,
+        NodeKind::Text {
+            text: "a".into(),
+            color: Color(0, 0, 0, 255),
+            font_size: 12.,
+        },
+    );
+    // A text at the new scale has no border to round, and keeps nothing
+    // of the box it was: the same decoration given again rounds at 2x,
+    // not as 1x had it.
+    scene.set_pixel_scale(2.);
+    scene.set_kind(id, panel(style));
+    assert_eq!(
+        held(&scene, id).1,
+        Some(Insets {
+            top: 0.5,
+            right: 1.5,
+            bottom: 2.,
+            left: 1.
+        })
+    );
+}
