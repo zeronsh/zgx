@@ -21908,6 +21908,7 @@ fn push_panel(quads: &mut Vec<Quad>, quad: Quad, scale: f32, split: bool) {
 /// none of it. Every band keeps the shadow's own outer edges (the right
 /// and bottom ones measured back from the far edge, as `push_panel`'s do);
 /// the seams lie on whole device pixels.
+#[inline(always)]
 fn push_shadow(
     quads: &mut Vec<Quad>,
     quad: Quad,
@@ -21915,6 +21916,17 @@ fn push_shadow(
     scale: f32,
     split: bool,
 ) {
+    // Its interior lies inside its box: a box under `PANEL_INTERIOR` has
+    // none large enough, and its one quad goes without the bands' sums.
+    if !split || hole.width * hole.height < PANEL_INTERIOR {
+        quads.push(quad);
+        return;
+    }
+    push_shadow_bands(quads, quad, (hole, radius), scale);
+}
+/// `push_shadow` for a box large enough to have an interior to leave out.
+#[inline(never)]
+fn push_shadow_bands(quads: &mut Vec<Quad>, quad: Quad, (hole, radius): (Rect, f32), scale: f32) {
     let band = radius.max(0.) + 1.;
     let [x, y, width, height] = quad.rect;
     let (right, bottom) = (x + width, y + height);
@@ -21927,11 +21939,7 @@ fn push_shadow(
         ((hole.y + hole.height - band).min(bottom) * scale).floor() / scale,
     );
     let (inner_width, inner_height) = (inner_right - left, inner_bottom - top);
-    if !split
-        || inner_width <= 0.
-        || inner_height <= 0.
-        || inner_width * inner_height < PANEL_INTERIOR
-    {
+    if inner_width <= 0. || inner_height <= 0. || inner_width * inner_height < PANEL_INTERIOR {
         quads.push(quad);
         return;
     }
