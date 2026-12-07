@@ -34,6 +34,7 @@ pub const BUILD_REV: &str = env!("ZGX_BUILD_REV");
 
 mod actions;
 mod gc_paths;
+mod registry;
 pub use gc_paths::{GcFound, GcHolder, GcQuery};
 mod anim;
 mod anime;
@@ -2184,6 +2185,9 @@ struct Inner {
     /// The scripts the host loads beside the root (`set_scripts`), with
     /// their limits.
     managed: RefCell<Vec<(Entry, Limits)>>,
+    /// What every script added at the app, by owner (`registry`): what the
+    /// current load lowers with.
+    registry: RefCell<registry::Registry>,
     /// Tells `watch` to look at what it watches again (after a reload).
     rewatch: RefCell<Option<zgx::task::LatestSender<()>>>,
     /// The window's clipboard and dialogs, once the view mounts in one.
@@ -2403,6 +2407,7 @@ impl ScriptHost {
             fetcher: Rc::default(),
             connector: Rc::default(),
             managed: RefCell::default(),
+            registry: RefCell::default(),
             rewatch: RefCell::default(),
             platform: Rc::default(),
             picked: Rc::default(),
@@ -4776,8 +4781,7 @@ impl ScriptHost {
             tracker.begin(self.app_key());
         }
         let mut vms = Vec::new();
-        let mut slots = node::Slots::new();
-        let mut hooks = lower::Hooks::default();
+        let mut ran = Vec::new();
         let mut broken = Vec::new();
         let others = self.others();
         for (script, limits) in &others {
@@ -4807,53 +4811,58 @@ impl ScriptHost {
                 ));
                 continue;
             }
-            for (slot, owner, node) in contributions {
-                slots
-                    .entry(slot)
-                    .or_default()
-                    .push((owner, node, Rc::default()));
-            }
-            hooks.extend(added);
+            ran.push((script.name(), contributions, added));
             vms.push(vm);
         }
         let (vm, root, contributions, added) = self.run(&self.app(), self.0.limits, true)?;
         vms.push(vm);
-        self.finish_load(
-            vms,
-            root,
-            (slots, hooks),
-            (contributions, added),
-            broken,
-            !others.is_empty(),
-        )
+        ran.push((self.app().name(), contributions, added));
+        self.finish_load(vms, root, ran, true, broken, !others.is_empty())
     }
 
     /// The root script ran in `vms`' last (after the others), returning
-    /// `root` and contributing `app`: what's loaded.
+    /// `root`; `ran` is what each script that ran added, by its name, the
+    /// root's last. A whole load (`all`) takes back what scripts it didn't
+    /// run had added; a partial one replaces the root's alone. The
+    /// registry changes only if the load succeeds.
     #[allow(clippy::type_complexity)]
     fn finish_load(
         &self,
         vms: Vec<Rc<Vm>>,
         root: Option<Rc<node::Node>>,
-        (mut slots, mut hooks): (node::Slots, lower::Hooks),
-        app: (
+        ran: Vec<(
+            String,
             Vec<(String, Rc<str>, Rc<node::Node>)>,
             Vec<node::HookContribution>,
-        ),
+        )>,
+        all: bool,
         broken: Vec<String>,
         others: bool,
     ) -> Result<Loaded, String> {
-        let (contributions, added) = app;
+        let mut registry = self.0.registry.borrow().clone();
+        // Two scripts of one name are two owners: neither replaces the other's.
+        let mut owners: Vec<Rc<str>> = Vec::with_capacity(ran.len());
+        for (name, contributions, added) in ran {
+            let mut owner: Rc<str> = name.as_str().into();
+            let mut n = 1;
+            while owners.contains(&owner) {
+                n += 1;
+                owner = format!("{name}#{n}").into();
+            }
+            owners.push(owner.clone());
+            let slots = contributions
+                .into_iter()
+                .map(|(slot, _, node)| (slot, node))
+                .collect();
+            registry.register(owner, slots, added);
+        }
+        if all {
+            registry.retain(|owner| owners.iter().any(|o| &**o == owner));
+        }
+        let (slots, mut hooks) = registry.snapshot();
         if let Some(vm) = vms.last() {
             hooks.set_app(vm);
         }
-        for (slot, owner, node) in contributions {
-            slots
-                .entry(slot)
-                .or_default()
-                .push((owner, node, Rc::default()));
-        }
-        hooks.extend(added);
         let root = root.ok_or_else(|| {
             format!(
                 "{}: the application script must return a ui node",
@@ -4893,6 +4902,7 @@ impl ScriptHost {
         if let Some(reloads) = reloads::of(&self.0) {
             reloads.loaded(others);
         }
+        *self.0.registry.borrow_mut() = registry;
         Ok(Loaded {
             _vms: vms,
             mounted,
@@ -4950,12 +4960,11 @@ impl ScriptHost {
             let load = self.0.limits.load_budget();
             let (root, contributions, added) =
                 self.evaluate(&vm, &app, files.clone(), &code, load)?;
-            let empty = (node::Slots::new(), lower::Hooks::default());
             self.finish_load(
                 vec![vm.clone()],
                 root,
-                empty,
-                (contributions, added),
+                vec![(app.name(), contributions, added)],
+                false,
                 Vec::new(),
                 false,
             )

@@ -432,7 +432,7 @@ impl Assets {
 /// as without scripts, it costs a length compare per element.
 #[derive(Default)]
 pub(crate) struct Hooks {
-    all: Vec<crate::node::HookContribution>,
+    all: Vec<Hooked>,
     by_id: ContentMap<Rc<str>, Vec<usize>>,
     by_hook: ContentMap<Rc<str>, Vec<usize>>,
     loose: Vec<usize>,
@@ -448,11 +448,27 @@ pub(crate) struct Hooks {
     /// replace itself without end).
     app: std::rc::Weak<Vm>,
 }
+/// A contribution as one snapshot of the registry indexes it.
+pub(crate) struct Hooked {
+    hook: Rc<crate::node::HookContribution>,
+    /// Its target's ancestors (`a >> b`) as this snapshot numbers them
+    /// (`Hooks::marks`), outermost first: empty for one part.
+    pub chain: Vec<usize>,
+}
+impl std::ops::Deref for Hooked {
+    type Target = crate::node::HookContribution;
+    fn deref(&self) -> &Self::Target {
+        &self.hook
+    }
+}
 impl Hooks {
-    pub(crate) fn extend(&mut self, added: Vec<crate::node::HookContribution>) {
-        for mut hook in added {
+    pub(crate) fn extend(
+        &mut self,
+        added: impl IntoIterator<Item = Rc<crate::node::HookContribution>>,
+    ) {
+        for hook in added {
             let at = self.all.len();
-            hook.chain = hook
+            let chain: Vec<usize> = hook
                 .target
                 .ancestors
                 .iter()
@@ -473,7 +489,7 @@ impl Hooks {
                     .push(at),
                 (None, None) => self.loose.push(at),
             }
-            self.all.push(hook);
+            self.all.push(Hooked { hook, chain });
         }
     }
     /// The application script's VM, whose elements scripts target.
@@ -502,7 +518,7 @@ impl Hooks {
                 || node.rare().provide.is_some())
     }
     /// Every contribution, in the order the scripts made them.
-    pub(crate) fn all(&self) -> &[crate::node::HookContribution] {
+    pub(crate) fn all(&self) -> &[Hooked] {
         &self.all
     }
     /// What is added at `node`, in the order the scripts added it: none at
@@ -510,11 +526,7 @@ impl Hooks {
     /// would replace itself without end).
     /// `by_name`: whether its name may match (not the text that names its
     /// parent, the button and its label being one thing).
-    fn at(
-        &self,
-        node: &Node,
-        by_name: bool,
-    ) -> smallvec::SmallVec<[&crate::node::HookContribution; 2]> {
+    fn at(&self, node: &Node, by_name: bool) -> smallvec::SmallVec<[&Hooked; 2]> {
         if (node.id.is_none() && node.hook().is_none() && self.loose.is_empty())
             || !std::rc::Weak::ptr_eq(&node.owner, &self.app)
         {
@@ -663,7 +675,7 @@ fn static_name(node: &Node) -> Option<&str> {
 /// A script's node at an element of the app's: lowered as its own, and
 /// counted for its script (`ScriptHost::contributions`); the layout
 /// inspector shows the script's line that made it.
-fn contributed(hook: &crate::node::HookContribution, node: &Rc<Node>, low: &Rc<Lowering>) -> View {
+fn contributed(hook: &Hooked, node: &Rc<Node>, low: &Rc<Lowering>) -> View {
     if !hook.chain.is_empty() {
         return chained_contribution(hook, node, low);
     }
@@ -673,11 +685,7 @@ fn contributed(hook: &crate::node::HookContribution, node: &Rc<Node>, low: &Rc<L
 /// ancestors hold, as it mounts; else nothing, not even a flex item.
 #[cold]
 #[inline(never)]
-fn chained_contribution(
-    hook: &crate::node::HookContribution,
-    node: &Rc<Node>,
-    low: &Rc<Lowering>,
-) -> View {
+fn chained_contribution(hook: &Hooked, node: &Rc<Node>, low: &Rc<Lowering>) -> View {
     let (stats, chain) = (hook.stats.clone(), hook.chain.clone());
     let (node, low) = (node.clone(), low.clone());
     component(
@@ -750,7 +758,7 @@ fn hooked_children(
                     )
                 )
         });
-        let main = match place(crate::node::Place::Replace).next_back() {
+        let main = match replacement(&at) {
             _ if chained => chained_element(child, low, flow, !names_parent),
             Some((hook, node)) => contributed(hook, node, low),
             None if filters.is_empty() => lowered(child),
@@ -800,11 +808,7 @@ fn chained_element(
             .into_iter()
             .filter(|hook| chain_holds(&hook.chain, above.clone()))
             .collect();
-        if let Some((hook, node)) = at
-            .iter()
-            .rev()
-            .find_map(|hook| Some((*hook, hook.placed(crate::node::Place::Replace)?)))
-        {
+        if let Some((hook, node)) = replacement(&at) {
             return contributed_now(&hook.stats, node, &low);
         }
         let filters = filters_in(&at);
@@ -814,10 +818,45 @@ fn chained_element(
         }
     })
 }
+/// What replaces an element: the last replacement in the registry's order
+/// (its order number, then its owner's name, then as its owner added it).
+/// Another owner's replacement it overrides is reported to that owner in
+/// debug builds, once, never dropped in silence.
+fn replacement<'a>(at: &[&'a Hooked]) -> Option<(&'a Hooked, &'a Rc<Node>)> {
+    let mut replacing = at
+        .iter()
+        .rev()
+        .filter_map(|hook| Some((*hook, hook.placed(crate::node::Place::Replace)?)));
+    let shown = replacing.next()?;
+    if cfg!(debug_assertions) {
+        for (lost, _) in replacing.filter(|(lost, _)| lost.owner != shown.0.owner) {
+            overridden(lost, shown.0);
+        }
+    }
+    Some(shown)
+}
+#[cold]
+#[inline(never)]
+fn overridden(lost: &Hooked, shown: &Hooked) {
+    if lost.stats.error.borrow().is_some() {
+        return;
+    }
+    let message = format!(
+        "{}ui.contribute {{ target = \"{}\", replace = … }}: {} replaces this element too, \
+         and its replacement shows (the later by order, then by owner name)",
+        site_of(lost),
+        lost.target_text(),
+        shown.owner,
+    );
+    *lost.stats.error.borrow_mut() = Some(message.clone());
+    if let Some(vm) = lost.vm.upgrade() {
+        vm.report(mlua::Error::runtime(message));
+    }
+}
 /// The filters among what is added at an element, each with its script,
 /// in the order the scripts filter.
 fn filters_in<'a>(
-    at: &[&'a crate::node::HookContribution],
+    at: &[&'a Hooked],
 ) -> Vec<(
     &'a crate::node::HookContribution,
     crate::node::Filtered,
@@ -825,7 +864,7 @@ fn filters_in<'a>(
 )> {
     at.iter()
         .filter_map(|hook| match &hook.adds {
-            crate::node::Adds::Filters(filters) => Some((*hook, filters)),
+            crate::node::Adds::Filters(filters) => Some((&***hook, filters)),
             crate::node::Adds::Node(..) => None,
         })
         .flat_map(|(hook, filters)| filters.iter().map(move |(what, f)| (hook, *what, f)))
@@ -860,12 +899,8 @@ fn shown_element(node: &Rc<Node>, low: &Rc<Lowering>, hooks: &Hooks) -> View {
     if at.iter().any(|hook| !hook.chain.is_empty()) {
         return chained_element(node, low, None, true);
     }
-    let replaced = at
-        .iter()
-        .rev()
-        .find_map(|hook| Some((*hook, hook.placed(crate::node::Place::Replace)?)));
-    if let Some((hook, replacement)) = replaced {
-        return contributed(hook, replacement, low);
+    if let Some((hook, replaced)) = replacement(&at) {
+        return contributed(hook, replaced, low);
     }
     let filters = filters_in(&at);
     match filters.is_empty() {
