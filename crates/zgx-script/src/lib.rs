@@ -1664,6 +1664,22 @@ impl Entry {
             Entry::Inline { name, .. } | Entry::Named { name, .. } => name.clone(),
         }
     }
+    /// What the composition registry keys its additions by: a file
+    /// script's path from the app's folder (`app`), forward slashes, else
+    /// the name given. Two plugins' `init.luau` are two scripts; one script
+    /// is one key in every load, whole or partial.
+    fn identity(&self, app: Option<&std::path::Path>) -> String {
+        match self {
+            Entry::File(path) | Entry::Named { path, .. } => {
+                let from_app = app.and_then(|dir| path.strip_prefix(dir).ok());
+                from_app
+                    .unwrap_or(path)
+                    .to_string_lossy()
+                    .replace('\\', "/")
+            }
+            Entry::Inline { name, .. } => name.clone(),
+        }
+    }
     /// The directory a file script is in.
     fn dir(&self) -> Option<PathBuf> {
         match self {
@@ -4784,7 +4800,28 @@ impl ScriptHost {
         let mut ran = Vec::new();
         let mut broken = Vec::new();
         let others = self.others();
+        // Each script's identity, the root's first: one beside it that is
+        // the same script again (by path, or by name) is left out, said so.
+        // None of it is made for an app without scripts beside it.
+        let app = self.app();
+        let app_dir = match others.is_empty() {
+            true => None,
+            false => app.dir(),
+        };
+        let mut seen: Vec<String> = match others.is_empty() {
+            true => Vec::new(),
+            false => vec![app.identity(app_dir.as_deref())],
+        };
         for (script, limits) in &others {
+            let identity = script.identity(app_dir.as_deref());
+            if seen.contains(&identity) {
+                broken.push(format!(
+                    "{}: another script loaded is `{identity}` too; this one is left out",
+                    script.name()
+                ));
+                continue;
+            }
+            seen.push(identity.clone());
             // A script that fails is left out, not the root: the error is
             // reported, and the root and the other scripts load. What it
             // declared before it failed goes with it: no command of its
@@ -4814,21 +4851,25 @@ impl ScriptHost {
             // Only what added something: a load with none allocates nothing
             // for the registry.
             if !contributions.is_empty() || !added.is_empty() {
-                ran.push((script.name(), contributions, added));
+                ran.push((identity, contributions, added));
             }
             vms.push(vm);
         }
-        let (vm, root, contributions, added) = self.run(&self.app(), self.0.limits, true)?;
+        let (vm, root, contributions, added) = self.run(&app, self.0.limits, true)?;
         vms.push(vm);
         if !contributions.is_empty() || !added.is_empty() {
-            ran.push((self.app().name(), contributions, added));
+            let identity = match seen.first() {
+                Some(root) => root.clone(),
+                None => app.identity(app.dir().as_deref()),
+            };
+            ran.push((identity, contributions, added));
         }
         self.finish_load(vms, root, ran, true, broken, !others.is_empty())
     }
 
     /// The root script ran in `vms`' last (after the others), returning
-    /// `root`; `ran` is what the scripts that ran added, by name, the
-    /// root's last (a whole load leaves out those that added nothing). A
+    /// `root`; `ran` is what the scripts that ran added, by identity
+    /// (`Entry::identity`), the root's last (a whole load leaves out those that added nothing). A
     /// whole load (`all`) holds those alone; a partial one replaces the
     /// root's. The registry changes only if the load succeeds.
     #[allow(clippy::type_complexity)]
@@ -4851,21 +4892,8 @@ impl ScriptHost {
             true => registry::Registry::default(),
             false => self.0.registry.borrow().clone(),
         };
-        // Two scripts of one name are two owners: neither replaces the other's.
-        let mut owners: Vec<Rc<str>> = Vec::with_capacity(ran.len());
-        for (name, contributions, added) in ran {
-            let mut owner: Rc<str> = name.as_str().into();
-            let mut n = 1;
-            while owners.contains(&owner) {
-                n += 1;
-                owner = format!("{name}#{n}").into();
-            }
-            owners.push(owner.clone());
-            let slots = contributions
-                .into_iter()
-                .map(|(slot, _, node)| (slot, node))
-                .collect();
-            registry.register(owner, slots, added);
+        for (owner, contributions, added) in ran {
+            registry.register(owner.as_str().into(), contributions, added);
         }
         let (slots, mut hooks) = registry.snapshot();
         if let Some(vm) = vms.last() {
@@ -4971,7 +4999,7 @@ impl ScriptHost {
             self.finish_load(
                 vec![vm.clone()],
                 root,
-                vec![(app.name(), contributions, added)],
+                vec![(app.identity(app.dir().as_deref()), contributions, added)],
                 false,
                 Vec::new(),
                 false,

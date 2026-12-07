@@ -102,3 +102,116 @@ fn what_two_owners_add_after_one_element_goes_in_owner_order() {
         assert!(at("From zeta") < at("Open"), "{texts:?}");
     }
 }
+
+/// A folder of files, as an app and its plugins are on disk.
+fn files(name: &str, files: &[(&str, &str)]) -> std::path::PathBuf {
+    let dir = common::temp_dir(name);
+    for (file, code) in files {
+        write(&dir.join(file), code, 0);
+    }
+    dir
+}
+/// `code` written to `path`, dated `later` seconds on so a watcher sees it.
+fn write(path: &std::path::Path, code: &str, later: u64) {
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, code).unwrap();
+    let at = std::time::SystemTime::now() + std::time::Duration::from_secs(later);
+    std::fs::File::options()
+        .write(true)
+        .open(path)
+        .unwrap()
+        .set_modified(at)
+        .unwrap();
+}
+
+#[test]
+fn two_scripts_of_one_file_name_in_two_folders_go_in_one_order_whichever_loads_first() {
+    let dir = files(
+        "contribution-order-same-name",
+        &[
+            ("app.luau", APP),
+            ("a/init.luau", ALPHA),
+            ("b/init.luau", ZETA),
+        ],
+    );
+    for order in [["a", "b"], ["b", "a"]] {
+        let mut h = Harness::new(|runtime| {
+            let host = ScriptHost::new(runtime, dir.join("app.luau"));
+            host.set_scripts(
+                order
+                    .iter()
+                    .map(|folder| Script::file("init.luau", dir.join(folder).join("init.luau")))
+                    .collect(),
+            );
+            host
+        });
+        // By path from the app's folder: b/init.luau is the later.
+        assert!(h.find("zeta").is_some(), "{order:?}: {:?}", h.texts());
+        assert!(h.find("alpha").is_none(), "{order:?}");
+        if cfg!(debug_assertions) {
+            let told: Vec<String> = h
+                .host
+                .contributions()
+                .into_iter()
+                .filter_map(|r| r.error)
+                .collect();
+            assert_eq!(told.len(), 1, "{order:?}: {told:?}");
+            assert!(told[0].contains("b/init.luau"), "{told:?}");
+        }
+    }
+}
+
+#[test]
+fn a_script_of_the_roots_file_name_keeps_its_additions_as_the_root_reloads() {
+    let dir = files(
+        "contribution-order-root-name",
+        &[
+            (
+                "app.luau",
+                r##"local label = require("./label")
+ui.contribute { target = "#open", after = ui.text { label } }
+return ui.row {
+    ui.button { id = "save", w = 60, h = 24, "Save" },
+    ui.button { id = "open", w = 60, h = 24, "Open" },
+}
+"##,
+            ),
+            ("label.luau", "return \"Root one\"\n"),
+            (
+                "plugin/app.luau",
+                r##"ui.contribute { target = "#save", after = ui.text { "From plugin" } }"##,
+            ),
+        ],
+    );
+    let h = Harness::new(|runtime| {
+        let host = ScriptHost::new(runtime, dir.join("app.luau"));
+        host.set_scripts(vec![Script::file("app.luau", dir.join("plugin/app.luau"))]);
+        host
+    });
+    drop(h.host.watch(std::time::Duration::from_secs(3600)));
+    h.host.reload_partially(true);
+    let mut h = h;
+    assert!(
+        h.texts().iter().any(|t| t == "From plugin"),
+        "{:?}",
+        h.texts()
+    );
+    assert!(h.texts().iter().any(|t| t == "Root one"), "{:?}", h.texts());
+    for (n, label) in ["Root two", "Root three"].into_iter().enumerate() {
+        write(
+            &dir.join("label.luau"),
+            &format!("return \"{label}\"\n"),
+            5 + n as u64,
+        );
+        assert!(h.host.reload_if_changed());
+        h.frame();
+        let texts = h.texts();
+        assert_eq!(
+            texts.iter().filter(|t| *t == "From plugin").count(),
+            1,
+            "{texts:?}"
+        );
+        assert!(texts.iter().any(|t| t == label), "{texts:?}");
+        assert!(!texts.iter().any(|t| t == "Root one"), "{texts:?}");
+    }
+}

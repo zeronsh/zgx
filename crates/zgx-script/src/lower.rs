@@ -829,7 +829,7 @@ fn replacement<'a>(at: &[&'a Hooked]) -> Option<(&'a Hooked, &'a Rc<Node>)> {
         .filter_map(|hook| Some((*hook, hook.placed(crate::node::Place::Replace)?)));
     let shown = replacing.next()?;
     if cfg!(debug_assertions) {
-        for (lost, _) in replacing.filter(|(lost, _)| lost.owner != shown.0.owner) {
+        for (lost, _) in replacing.filter(|(lost, _)| lost.key != shown.0.key) {
             overridden(lost, shown.0);
         }
     }
@@ -843,10 +843,10 @@ fn overridden(lost: &Hooked, shown: &Hooked) {
     }
     let message = format!(
         "{}ui.contribute {{ target = \"{}\", replace = … }}: {} replaces this element too, \
-         and its replacement shows (the later by order, then by owner name)",
+         and its replacement shows (the later by order, then by script)",
         site_of(lost),
         lost.target_text(),
-        shown.owner,
+        shown.key,
     );
     *lost.stats.error.borrow_mut() = Some(message.clone());
     if let Some(vm) = lost.vm.upgrade() {

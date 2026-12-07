@@ -2452,6 +2452,10 @@ pub(crate) struct HookContribution {
     pub adds: Adds,
     /// Who added it.
     pub owner: Rc<str>,
+    /// Its owner's identity in the registry (`Entry::identity`): a
+    /// script's path from the app's folder, which names it in messages
+    /// where two scripts share a file name. Set as it is registered.
+    pub key: Rc<str>,
     /// Its script, which runs the filters.
     pub vm: Weak<Vm>,
     /// Where it applies now and what went wrong (`ScriptHost::contributions`).
@@ -3003,6 +3007,7 @@ fn hook_contribution(env: &Env, table: &Table, owner: Rc<str>) -> mlua::Result<H
         vm: env.vm.clone(),
         stats: Rc::default(),
         order: 0,
+        key: Rc::default(),
         site: None,
     })
 }
@@ -3048,6 +3053,7 @@ fn hook_filter(env: &Env, table: &Table, owner: Rc<str>) -> mlua::Result<HookCon
         vm: env.vm.clone(),
         stats: Rc::default(),
         order: 0,
+        key: Rc::default(),
         site: None,
     })
 }
