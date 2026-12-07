@@ -2208,6 +2208,9 @@ struct Inner {
     /// composition registry name it (`registry::OwnerKey::Script`): given
     /// as it is made, by a count of the thread's hosts, never twice.
     id: u64,
+    /// Its place among the thread's hosts that have loaded, which a
+    /// registry's change reaches (`registry::hosts_of`).
+    link: registry::HostLink,
     /// Tells `watch` to look at what it watches again (after a reload).
     rewatch: RefCell<Option<zgx::task::LatestSender<()>>>,
     /// The window's clipboard and dialogs, once the view mounts in one.
@@ -2337,6 +2340,8 @@ struct Inner {
 
 impl Drop for Inner {
     fn drop(&mut self) {
+        // First: no registry's change reaches it from now on.
+        registry::unlink(self);
         // Its modules' tables go with it (`modules::forget_host`).
         modules::forget_host(&self.functions);
         // And its scripts' additions (the functions they hold).
@@ -2344,6 +2349,16 @@ impl Drop for Inner {
             registry.forget_host(self.id);
         }
     }
+}
+
+/// The identity of host `host`'s root script, as its scripts' owners in
+/// `registry` name it (`Entry::identity`).
+pub(crate) fn root_identity(registry: &registry::Registry, host: u64) -> Option<Rc<str>> {
+    let inner = registry::hosts_of(registry)
+        .into_iter()
+        .find(|inner| inner.id == host)?;
+    let app = ScriptHost(inner).app();
+    Some(app.identity(app.dir().as_deref()).into())
 }
 
 /// A wake-up for one waiting task: `notify` before or during the wait ends it.
@@ -2438,6 +2453,7 @@ impl ScriptHost {
                     n.get()
                 })
             },
+            link: registry::HostLink::default(),
             rewatch: RefCell::default(),
             platform: Rc::default(),
             picked: Rc::default(),
@@ -2899,6 +2915,8 @@ impl ScriptHost {
         self.0.files.borrow().clone()
     }
     fn configure(self, f: impl FnOnce(&mut Inner)) -> Self {
+        // Its place moves with it: linked again as it loads.
+        registry::unlink(&self.0);
         let mut inner = Rc::try_unwrap(self.0)
             .unwrap_or_else(|_| panic!("configure a ScriptHost before cloning it"));
         f(&mut inner);
@@ -4519,7 +4537,7 @@ impl ScriptHost {
     #[doc(hidden)]
     pub fn composition(&self) -> Composition {
         let registry = registry::Registry::of(&self.0.runtime);
-        registry.attach(&self.0);
+        registry::link(&self.0);
         // Native owners made before it was told apply now.
         self.composition_changed();
         Composition::new(registry)
@@ -4927,6 +4945,10 @@ impl ScriptHost {
                 ));
                 continue;
             }
+            // What it adds while the app shows goes under its identity.
+            if let Some(env) = vm.lua.app_data_ref::<node::Env>() {
+                *env.identity.borrow_mut() = Some(identity.as_str().into());
+            }
             // Only what added something: a load with none allocates nothing
             // for the registry.
             if !contributions.is_empty() || !added.is_empty() {
@@ -4978,10 +5000,11 @@ impl ScriptHost {
             true => registry::Registry::existing(&self.0.runtime),
             false => Some(registry::Registry::of(&self.0.runtime)),
         };
+        // Told of each change to a registry made later, or now.
+        registry::link(&self.0);
         let (slots, hooks) = match &registry {
             None => (node::Slots::new(), None),
             Some(registry) => {
-                registry.attach(&self.0);
                 if all {
                     registry.clear_scripts(self.0.id);
                 }
@@ -5018,6 +5041,12 @@ impl ScriptHost {
             #[cfg(feature = "components")]
             commands: self.0.commands.clone(),
         });
+        // From now on what the scripts add applies at once.
+        for vm in &vms {
+            if let Some(env) = vm.lua.app_data_ref::<node::Env>() {
+                env.live.set(Some(self.0.id));
+            }
+        }
         // What scripts add beside the root's root element, which has no siblings:
         // an error, not nothing.
         if let Some(hooks) = lowering.hooks.as_deref() {
@@ -5079,6 +5108,10 @@ impl ScriptHost {
             .retain(|path| !ran.contains(path));
         self.0.overrides.borrow_mut().clear();
         tracker.begin_kept(self.app_key(), &last, ran);
+        // Loading again: what it adds is the load's until it is done.
+        if let Some(env) = vm.lua.app_data_ref::<node::Env>() {
+            env.live.set(None);
+        }
         let (app, files) = (self.app(), self.files());
         let loaded = app.code(&files).and_then(|code| {
             let load = self.0.limits.load_budget();
@@ -5329,6 +5362,8 @@ impl ScriptHost {
             meter: (memory > 0 && limits.count_state)
                 .then(|| meter::Meter::new(&lua, memory, watch)),
             assets: self.0.assets.clone(),
+            live: Cell::new(None),
+            identity: RefCell::new(None),
         });
         // A script beside the root always loads again in full: nothing of it
         // recorded.
