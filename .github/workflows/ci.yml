@@ -19,41 +19,6 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - id: p
         run: echo "path=$PATH" | tee -a "$GITHUB_OUTPUT"
-  hosted:
-    strategy:
-      fail-fast: false
-      matrix:
-        parts: [main, "zgx-3d,zgx-video,zgx-terminal,zgx-c"]
-    runs-on: ubuntu-24.04
-    timeout-minutes: 120
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-      - uses: dtolnay/rust-toolchain@stable
-      - run: sh .github/apt-install.sh valgrind cmake pkg-config fonts-dejavu-core libdbus-1-dev libfontconfig1-dev libwayland-dev libxcb1-dev libxkbcommon-dev libxrandr-dev mesa-vulkan-drivers libvulkan1
-      - name: Environment
-        run: |
-          mkdir -p out
-          { echo "PATH=$PATH"; echo "HOME=$HOME"; echo "PWD=$PWD"; echo "CARGO_HOME=${CARGO_HOME:-}"; echo "RUSTUP_HOME=${RUSTUP_HOME:-}";
-            rustc -vV; uname -a; grep -m1 'model name' /proc/cpuinfo; grep -o 'avx512[a-z]*' /proc/cpuinfo | sort -u | tr '\n' ' '; echo;
-            dpkg-query -W libc6 valgrind libstdc++6 libgcc-s1 libfontconfig1 libfreetype6 fonts-dejavu-core mesa-vulkan-drivers; } | tee out/env.txt
-      - name: Counts
-        env:
-          PARTS: ${{ matrix.parts }}
-          ZGX_GATE_TARGET: target/perf-gate
-          ZGX_GATE_BIN_CACHE: /home/runner/work/_temp/gate-bin
-          ZGX_GATE_JOBS: "4"
-        run: |
-          python3 scripts/perf/gate.py "$BASE" --stage head --parts "$PARTS"
-          python3 scripts/perf/gate.py "$BASE" --stage run --parts "$PARTS" --json out/counts.json --markdown out/counts.md || true
-          find /tmp/zgx-perf /home/runner/work/_temp/gate-bin -type f \( -perm -u+x -o -name '*.so' \) 2>/dev/null | sort | xargs -r sha256sum > out/sha256.txt
-          find target/perf-gate/release/examples -maxdepth 1 -type f -perm -u+x | sort | xargs -r sha256sum >> out/sha256.txt
-      - uses: actions/upload-artifact@v4
-        if: ${{ !cancelled() }}
-        with:
-          name: hosted-${{ strategy.job-index }}
-          path: out
   xeon:
     needs: path
     strategy:
@@ -86,6 +51,7 @@ jobs:
       - name: Checkout where the hosted runner has it
         run: |
           git config --global --add safe.directory '*'
+          mkdir -p /home/runner/work/zgx
           cp -a "$GITHUB_WORKSPACE" /home/runner/work/zgx/
           ls -d /home/runner/work/zgx/zgx
       - name: Rust
