@@ -1792,6 +1792,11 @@ fn glyphs_of<'a>(
 /// (`FIRM_COVERAGE`). At 2x and over, where a pixel is too small to see,
 /// glyphs keep their subpixel places and outlines' plain coverage.
 const SHARP_TEXT_BELOW: f32 = 2.;
+/// Whether text below `SHARP_TEXT_BELOW` goes on whole device pixels. Not
+/// on Linux: Chrome there, on a desktop hinting slightly (fontconfig's
+/// default), places glyphs at fractions of a pixel at every scale (Blink's
+/// `WebFontRenderStyle::ApplyToSkFont`), and zgx places them as it does.
+const SNAPS_GLYPHS: bool = !cfg!(target_os = "linux");
 /// A glyph quad's `options.y` below `SHARP_TEXT_BELOW`: a mask whose coverage
 /// `draw.wgsl` firms by its colour (`firm`).
 const FIRM_GLYPH: f32 = 1.25;
@@ -1828,7 +1833,7 @@ fn styled_glyphs<'a>(
         glyphs.reserve(run.glyphs.len());
         // Below 2x, the line's start on a whole pixel, and each glyph on one
         // counted from there: a line that only moves keeps its spacing.
-        let sharp = scale < SHARP_TEXT_BELOW;
+        let sharp = SNAPS_GLYPHS && scale < SHARP_TEXT_BELOW;
         // Each line's baseline on a whole device pixel, where CSS puts it.
         let baseline = baselines.of(&run, &runs, scale);
         let line_start = match run.glyphs.first() {

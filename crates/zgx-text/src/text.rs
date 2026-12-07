@@ -4049,6 +4049,11 @@ mod hinted_outline_tests {
     /// hinting and drawing it at that place by itself gives, pixel for pixel:
     /// in a hinted face (DejaVu Sans) and one without hints (Geist).
     #[test]
+    fn wide_check() {
+        cosmic_text::wide_tests::run(include_bytes!("../../zgx-desktop/assets/DejaVuSans.ttf"));
+    }
+
+    #[test]
     fn each_place_is_drawn_from_one_hinted_outline_as_by_itself() {
         let mut db = cosmic_text::fontdb::Database::new();
         db.load_font_data(include_bytes!("../../zgx-desktop/assets/DejaVuSans.ttf").to_vec());
@@ -4060,6 +4065,8 @@ mod hinted_outline_tests {
         each.keep_hinted(false);
         let mut drawn = 0;
         let (mut worst, mut off) = (0, [0usize; 4]);
+        let (mut dv, mut dvo) = (0, [0usize; 4]);
+        let mut dumped = false;
         for family in ["DejaVu Sans", "Geist"] {
             for size in [11., 13., 14.5, 17., 24.] {
                 let mut buffer = Buffer::new_empty(Metrics::new(size, size * 1.4));
@@ -4079,7 +4086,9 @@ mod hinted_outline_tests {
                                         if a.data.len() == b.data.len() {
                                             for (p, q) in a.data.iter().zip(&b.data) {
                                                 let d = p.abs_diff(*q) as usize;
-                                                if d > worst && d > 30 {
+                                                if family == "DejaVu Sans" { dv = dv.max(d); dvo[d.min(3)] += 1; }
+                                                if family == "DejaVu Sans" && d > 12 && !dumped {
+                                                    dumped = true;
                                                     let w = a.placement.width as usize;
                                                     eprintln!("{family} {size} {x} {scale} w{w} left{}", a.placement.left);
                                                     for (r, s) in a.data.chunks(w).zip(b.data.chunks(w)) {
@@ -4108,6 +4117,7 @@ mod hinted_outline_tests {
             }
         }
         eprintln!("worst {worst}, bytes off by 0/1/2/3+: {off:?}");
+        eprintln!("DejaVu worst {dv}, off by 0/1/2/3+: {dvo:?}");
         assert!(drawn > 1000, "{drawn} glyphs drawn");
         assert!(kept.hinted().0 > 0, "outlines kept");
         assert_eq!(each.hinted(), (0, 0), "none kept when off");

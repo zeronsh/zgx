@@ -87,30 +87,8 @@ impl Hinted {
         if wide.width == 0 || wide.height == 0 {
             return Self::image(scratch, (&kept.points, &kept.verbs), offset);
         }
-        // Pixel `p` holds columns `4p - k` to `4p - k + 3`.
-        let first = (wide.left + k).div_euclid(4);
-        let end = (wide.left + wide.width as i32 + k + 3).div_euclid(4);
-        let width = (end - first) as usize;
         let mut image = SwashImage::new();
-        image.data.resize(width * wide.height as usize, 0);
-        for (row, out) in columns
-            .chunks_exact(wide.width as usize)
-            .zip(image.data.chunks_exact_mut(width))
-        {
-            for (i, pixel) in out.iter_mut().enumerate() {
-                let start = 4 * (first + i as i32) - k - wide.left;
-                let sum: u32 = (start.max(0)..(start + 4).min(wide.width as i32))
-                    .map(|c| u32::from(row[c as usize]))
-                    .sum();
-                *pixel = ((sum + 2) / 4) as u8;
-            }
-        }
-        image.placement = Placement {
-            left: first,
-            top: wide.top,
-            width: width as u32,
-            height: wide.height,
-        };
+        (image.placement, image.data) = place_columns(*wide, columns, k);
         image.content = Content::Mask;
         image.source = Source::Outline;
         image
@@ -147,6 +125,35 @@ impl Hinted {
                 })
                 .sum::<usize>()
     }
+}
+
+/// zgx: a glyph's coverage `k` quarters of a pixel along x, from its
+/// coverage four times as wide (`Kept::wide`): pixel `p` holds columns
+/// `4p - k` to `4p - k + 3`.
+fn place_columns(wide: Placement, columns: &[u8], k: i32) -> (Placement, Vec<u8>) {
+    let first = (wide.left + k).div_euclid(4);
+    let end = (wide.left + wide.width as i32 + k + 3).div_euclid(4);
+    let width = (end - first) as usize;
+    let mut data = vec![0; width * wide.height as usize];
+    for (row, out) in columns
+        .chunks_exact(wide.width as usize)
+        .zip(data.chunks_exact_mut(width))
+    {
+        for (i, pixel) in out.iter_mut().enumerate() {
+            let start = 4 * (first + i as i32) - k - wide.left;
+            let sum: u32 = (start.max(0)..(start + 4).min(wide.width as i32))
+                .map(|c| u32::from(row[c as usize]))
+                .sum();
+            *pixel = ((sum + 2) / 4) as u8;
+        }
+    }
+    let placement = Placement {
+        left: first,
+        top: wide.top,
+        width: width as u32,
+        height: wide.height,
+    };
+    (placement, data)
 }
 
 fn swash_image(
@@ -557,5 +564,110 @@ mod test {
             normalized, reference,
             "normalized_coords match clean render"
         );
+    }
+}
+
+#[doc(hidden)]
+pub mod wide_tests {
+    use super::place_columns;
+    use swash::scale::ScaleContext;
+    use swash::zeno::{Format, Mask, Origin, Point, Transform, Vector, Verb};
+
+    /// Each curve of `(points, verbs)` split into `n` along its parameter.
+    fn split(points: &[Vector], verbs: &[Verb], n: usize) -> (Vec<Vector>, Vec<Verb>) {
+        let (mut out, mut ops, mut i, mut at) = (Vec::new(), Vec::new(), 0, Point::ZERO);
+        let lerp = |a: Point, b: Point, t: f32| a + (b - a) * t;
+        for verb in verbs {
+            match verb {
+                Verb::MoveTo | Verb::LineTo => {
+                    at = points[i];
+                    out.push(at);
+                    ops.push(*verb);
+                    i += 1;
+                }
+                Verb::QuadTo => {
+                    let (p0, p1, p2) = (at, points[i], points[i + 1]);
+                    let b = |t: f32| lerp(lerp(p0, p1, t), lerp(p1, p2, t), t);
+                    let d = |t: f32| ((p1 - p0) * (1. - t) + (p2 - p1) * t) * 2.;
+                    for j in 0..n {
+                        let (t0, t1) = (j as f32 / n as f32, (j + 1) as f32 / n as f32);
+                        out.push(b(t0) + d(t0) * ((t1 - t0) / 2.));
+                        out.push(b(t1));
+                        ops.push(Verb::QuadTo);
+                    }
+                    at = p2;
+                    i += 2;
+                }
+                Verb::CurveTo => {
+                    let (p0, p1, p2, p3) = (at, points[i], points[i + 1], points[i + 2]);
+                    let b = |t: f32| {
+                        let (a, b, c) = (lerp(p0, p1, t), lerp(p1, p2, t), lerp(p2, p3, t));
+                        lerp(lerp(a, b, t), lerp(b, c, t), t)
+                    };
+                    let d = |t: f32| {
+                        ((p1 - p0) * ((1. - t) * (1. - t)) + (p2 - p1) * (2. * t * (1. - t)) + (p3 - p2) * (t * t)) * 3.
+                    };
+                    for j in 0..n {
+                        let (t0, t1) = (j as f32 / n as f32, (j + 1) as f32 / n as f32);
+                        let h = (t1 - t0) / 3.;
+                        out.push(b(t0) + d(t0) * h);
+                        out.push(b(t1) - d(t1) * h);
+                        out.push(b(t1));
+                        ops.push(Verb::CurveTo);
+                    }
+                    at = p3;
+                    i += 3;
+                }
+                Verb::Close => ops.push(Verb::Close),
+            }
+        }
+        (out, ops)
+    }
+
+    pub fn run(data: &[u8]) {
+        let font = swash::FontRef::from_index(data, 0).unwrap();
+        let mut context = ScaleContext::new();
+        for n in [1, 16] {
+            let (mut worst, mut off) = (0, [0usize; 4]);
+            for size in [11., 13., 17., 24., 26.] {
+                let mut scaler = context.builder(font).size(size).hint(true).build();
+                for ch in "Rag Hamburgefonts, 0.5%!".chars() {
+                    let id = font.charmap().map(ch);
+                    let Some(outline) = scaler.scale_outline(id) else { continue };
+                    let (points, verbs) = split(outline.points(), outline.verbs(), n);
+                    let (mut columns, mut ws) = (Vec::new(), (0, 0));
+                    let wide = Mask::new((&points[..], &verbs[..]))
+                        .format(Format::Alpha)
+                        .origin(Origin::BottomLeft)
+                        .transform(Some(Transform::scale(4., 1.)))
+                        .inspect(|f, w, h| { columns.resize(f.buffer_size(w, h), 0); ws = (w, h) })
+                        .render_into(&mut columns[..], None);
+                    if ws.0 == 0 || ws.1 == 0 { continue }
+                    for k in 1..4 {
+                        let offset = Vector::new(k as f32 / 4., 0.);
+                        let mut reference = Vec::new();
+                        let placement = Mask::new((&points[..], &verbs[..]))
+                            .format(Format::Alpha)
+                            .origin(Origin::BottomLeft)
+                            .offset(offset)
+                            .render_offset(offset)
+                            .inspect(|f, w, h| reference.resize(f.buffer_size(w, h), 0))
+                            .render_into(&mut reference[..], None);
+                        let (summed_at, summed) = place_columns(wide, &columns, k);
+                        assert_eq!(
+                            (summed_at.left, summed_at.top, summed_at.width, summed_at.height),
+                            (placement.left, placement.top, placement.width, placement.height),
+                            "{ch} at {size}, {k}/4"
+                        );
+                        for (a, b) in summed.iter().zip(&reference) {
+                            let d = a.abs_diff(*b) as usize;
+                            worst = worst.max(d);
+                            off[d.min(3)] += 1;
+                        }
+                    }
+                }
+            }
+            eprintln!("curves split in {n}: worst {worst}, off by 0/1/2/3+: {off:?}");
+        }
     }
 }
