@@ -172,8 +172,8 @@ float rounded(float4 b, float4 r, float feather, float2 p)
         float t = clamp((-(sdf) / feather), 0.0, 1.0);
         return ((t * t) * (3.0 - (2.0 * t)));
     }
-    float _e60 = viewport.z;
-    return clamp((0.5 - (sdf * _e60)), 0.0, 1.0);
+    float _e61 = viewport.z;
+    return clamp((0.5 - (sdf * _e61)), 0.0, 1.0);
 }
 
 uint naga_f2u32(float value) {
@@ -312,9 +312,9 @@ float4 shade_texel(Out input, float4 given, bool has_texel)
             corner = (bottom ? (right ? _e92 : _e89) : (right ? _e85 : _e82));
         }
         float _e95 = corner;
-        float _e98 = v_7.fade.z;
-        float _e101 = v_7.fade.w;
-        float radius_1 = clamp(_e95, 0.0, (min(_e98, _e101) * 0.5));
+        float _e99 = v_7.fade.z;
+        float _e102 = v_7.fade.w;
+        float radius_1 = clamp(_e95, 0.0, (min(_e99, _e102) * 0.5));
         float4 _e108 = v_7.position;
         float4 _e111 = v_7.fade;
         const float2 _e112 = centred(_e108.xy, _e111);
@@ -349,8 +349,8 @@ float4 shade_texel(Out input, float4 given, bool has_texel)
             } else {
                 local_4 = false;
             }
-            bool _e257 = local_4;
-            float hollow = (_e257 ? clamp((0.5 - (inside / aa)), 0.0, 1.0) : 0.0);
+            bool _e258 = local_4;
+            float hollow = (_e258 ? clamp((0.5 - (inside / aa)), 0.0, 1.0) : 0.0);
             float _e261 = color_1.w;
             color_1.w = (_e261 * max((clamp((0.5 - (distance_ / aa)), 0.0, 1.0) - hollow), 0.0));
         } else {
@@ -367,9 +367,9 @@ float4 shade_texel(Out input, float4 given, bool has_texel)
                 float _e310 = v_7.shape.w;
                 if ((_e310 < 1.5)) {
                     float _e314 = color_1.w;
-                    float2 _e317 = v_7.point_;
-                    const float _e318 = rounded(box_3, box_radii, 0.0, _e317);
-                    color_1.w = (_e314 * (1.0 - _e318));
+                    float2 _e318 = v_7.point_;
+                    const float _e319 = rounded(box_3, box_radii, 0.0, _e318);
+                    color_1.w = (_e314 * (1.0 - _e319));
                 }
                 float _e324 = v_7.shape.z;
                 float x_1 = (distance_ / (_e324 * 1.4142135));
@@ -382,16 +382,16 @@ float4 shade_texel(Out input, float4 given, bool has_texel)
                 float dy = slope.y;
                 float aa_1 = max(((radius_1 <= 0.0) ? max(dx, dy) : (dx + dy)), 0.5);
                 float outer = clamp((0.5 - (distance_ / aa_1)), 0.0, 1.0);
-                float _e370 = v_7.shape.y;
-                float inner = clamp((0.5 - ((distance_ + _e370) / aa_1)), 0.0, 1.0);
+                float _e371 = v_7.shape.y;
+                float inner = clamp((0.5 - ((distance_ + _e371) / aa_1)), 0.0, 1.0);
                 float _e380 = v_7.border.w;
                 float ba = (_e380 * (outer - inner));
                 float _e384 = color_1.w;
                 float fa = (_e384 * (outer - ba));
                 float alpha = (ba + fa);
-                float4 _e389 = v_7.border;
-                float4 _e392 = color_1;
-                float3 rgb_2 = ((alpha > 0.0) ? (((_e389.xyz * ba) + (_e392.xyz * fa)) / (max(alpha, 1e-5)).xxx) : (0.0).xxx);
+                float4 _e391 = v_7.border;
+                float4 _e394 = color_1;
+                float3 rgb_2 = ((alpha > 0.0) ? (((_e391.xyz * ba) + (_e394.xyz * fa)) / (max(alpha, 1e-5)).xxx) : (0.0).xxx);
                 color_1 = float4(rgb_2, alpha);
             }
         }
@@ -614,10 +614,10 @@ float4 zgx_inset(Out v_10)
     float x_2 = (_e49 / (sigma * 1.4142135));
     float x2_1 = (x_2 * x_2);
     float e_2 = (sign(x_2) * sqrt((1.0 - exp(((-(x2_1) * (1.2732395 + (0.147 * x2_1))) / (1.0 + (0.147 * x2_1)))))));
-    float _e73 = viewport.z;
-    float aa_2 = max((1.0 / _e73), 0.5);
-    const float _e80 = zgx_round_box(p_7, v_10.fade, v_10.border);
-    float cover = clamp((0.5 - (_e80 / aa_2)), 0.0, 1.0);
+    float _e74 = viewport.z;
+    float aa_2 = max((1.0 / _e74), 0.5);
+    const float _e81 = zgx_round_box(p_7, v_10.fade, v_10.border);
+    float cover = clamp((0.5 - (_e81 / aa_2)), 0.0, 1.0);
     color_2 = ((float4((v_10.color.xyz * v_10.color.w), v_10.color.w) * (0.5 + (0.5 * e_2))) * cover);
     if ((v_10.mask.x > 0.5)) {
         float4 _e106 = color_2;
@@ -728,12 +728,12 @@ float4 zgx_polyline(Out input_2)
             d_2 = _e151;
         }
     }
-    float _e154 = viewport.z;
-    float aa_3 = max((1.0 / _e154), 0.5);
+    float _e155 = viewport.z;
+    float aa_3 = max((1.0 / _e155), 0.5);
     color_3 = input_2.color;
     float _e162 = color_3.w;
-    float _e163 = d_2;
-    color_3.w = (_e162 * clamp((0.5 - (_e163 / aa_3)), 0.0, 1.0));
+    float _e164 = d_2;
+    color_3.w = (_e162 * clamp((0.5 - (_e164 / aa_3)), 0.0, 1.0));
     if ((input_2.mask.x > 0.5)) {
         float _e176 = color_3.w;
         const float _e181 = region(input_2.mask.x, input_2.position.xy);
@@ -767,8 +767,8 @@ VertexOutput_vs vs(Vertex v, uint i : SV_VertexID)
     float _e58 = w;
     float _e60 = position.y;
     float _e63 = viewport.y;
-    float _e68 = w;
-    o.position = float4((((_e49 / _e52) * 2.0) - _e56), (_e58 - ((_e60 / _e63) * 2.0)), 0.0, _e68);
+    float _e69 = w;
+    o.position = float4((((_e49 / _e52) * 2.0) - _e56), (_e58 - ((_e60 / _e63) * 2.0)), 0.0, _e69);
     o.uv = (v.uv.xy + (corner_1 * v.uv.zw));
     o.color = v.color;
     o.point_ = p_9;
@@ -812,8 +812,8 @@ VertexOutput_vs_basic vs_basic(float4 rect : LOC0, float4 uv : LOC1, float4 colo
     float2 corner_2 = float2(float((i_1 & 1u)), float((i_1 >> 1u)));
     float2 p_10 = (rect.xy + (corner_2 * rect.zw));
     float _e21 = viewport.x;
-    float _e30 = viewport.y;
-    o_1.position = float4((((p_10.x / _e21) * 2.0) - 1.0), (1.0 - ((p_10.y / _e30) * 2.0)), 0.0, 1.0);
+    float _e31 = viewport.y;
+    o_1.position = float4((((p_10.x / _e21) * 2.0) - 1.0), (1.0 - ((p_10.y / _e31) * 2.0)), 0.0, 1.0);
     o_1.uv = (uv.xy + (corner_2 * uv.zw));
     o_1.color = color;
     o_1.texture_ = options.y;

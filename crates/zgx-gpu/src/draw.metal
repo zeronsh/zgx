@@ -102,8 +102,8 @@ float rounded(
         float t = metal::clamp(-(sdf) / feather, 0.0, 1.0);
         return (t * t) * (3.0 - (2.0 * t));
     }
-    float _e60 = viewport.z;
-    return metal::clamp(0.5 - (sdf * _e60), 0.0, 1.0);
+    float _e61 = viewport.z;
+    return metal::clamp(0.5 - (sdf * _e61), 0.0, 1.0);
 }
 
 uint naga_f2u32(float value) {
@@ -247,9 +247,9 @@ metal::float4 shade_texel(
             corner = bottom ? (right ? _e92 : _e89) : (right ? _e85 : _e82);
         }
         float _e95 = corner;
-        float _e98 = v_5.fade.z;
-        float _e101 = v_5.fade.w;
-        float radius_1 = metal::clamp(_e95, 0.0, metal::min(_e98, _e101) * 0.5);
+        float _e99 = v_5.fade.z;
+        float _e102 = v_5.fade.w;
+        float radius_1 = metal::clamp(_e95, 0.0, metal::min(_e99, _e102) * 0.5);
         metal::float4 _e108 = v_5.position;
         metal::float4 _e111 = v_5.fade;
         metal::float2 _e112 = centred(_e108.xy, _e111, viewport);
@@ -284,8 +284,8 @@ metal::float4 shade_texel(
             } else {
                 local_4 = false;
             }
-            bool _e257 = local_4;
-            float hollow = _e257 ? metal::clamp(0.5 - (inside / aa), 0.0, 1.0) : 0.0;
+            bool _e258 = local_4;
+            float hollow = _e258 ? metal::clamp(0.5 - (inside / aa), 0.0, 1.0) : 0.0;
             float _e261 = color_1.w;
             color_1.w = _e261 * metal::max(metal::clamp(0.5 - (distance / aa), 0.0, 1.0) - hollow, 0.0);
         } else {
@@ -302,9 +302,9 @@ metal::float4 shade_texel(
                 float _e310 = v_5.shape.w;
                 if (_e310 < 1.5) {
                     float _e314 = color_1.w;
-                    metal::float2 _e317 = v_5.point;
-                    float _e318 = rounded(box_2, box_radii, 0.0, _e317, viewport);
-                    color_1.w = _e314 * (1.0 - _e318);
+                    metal::float2 _e318 = v_5.point;
+                    float _e319 = rounded(box_2, box_radii, 0.0, _e318, viewport);
+                    color_1.w = _e314 * (1.0 - _e319);
                 }
                 float _e324 = v_5.shape.z;
                 float x = distance / (_e324 * 1.4142135);
@@ -317,16 +317,16 @@ metal::float4 shade_texel(
                 float dy = slope.y;
                 float aa_1 = metal::max((radius_1 <= 0.0) ? metal::max(dx, dy) : (dx + dy), 0.5);
                 float outer = metal::clamp(0.5 - (distance / aa_1), 0.0, 1.0);
-                float _e370 = v_5.shape.y;
-                float inner = metal::clamp(0.5 - ((distance + _e370) / aa_1), 0.0, 1.0);
+                float _e371 = v_5.shape.y;
+                float inner = metal::clamp(0.5 - ((distance + _e371) / aa_1), 0.0, 1.0);
                 float _e380 = v_5.border.w;
                 float ba = _e380 * (outer - inner);
                 float _e384 = color_1.w;
                 float fa = _e384 * (outer - ba);
                 float alpha = ba + fa;
-                metal::float4 _e389 = v_5.border;
-                metal::float4 _e392 = color_1;
-                metal::float3 rgb_2 = (alpha > 0.0) ? (((_e389.xyz * ba) + (_e392.xyz * fa)) / metal::float3(metal::max(alpha, 0.00001))) : metal::float3(0.0);
+                metal::float4 _e391 = v_5.border;
+                metal::float4 _e394 = color_1;
+                metal::float3 rgb_2 = (alpha > 0.0) ? (((_e391.xyz * ba) + (_e394.xyz * fa)) / metal::float3(metal::max(alpha, 0.00001))) : metal::float3(0.0);
                 color_1 = metal::float4(rgb_2, alpha);
             }
         }
@@ -469,8 +469,8 @@ vertex vsOutput vs(
     float _e58 = w;
     float _e60 = position.y;
     float _e63 = viewport.y;
-    float _e68 = w;
-    o.position = metal::float4(((_e49 / _e52) * 2.0) - _e56, _e58 - ((_e60 / _e63) * 2.0), 0.0, _e68);
+    float _e69 = w;
+    o.position = metal::float4(((_e49 / _e52) * 2.0) - _e56, _e58 - ((_e60 / _e63) * 2.0), 0.0, _e69);
     o.uv = v.uv.xy + (corner_1 * v.uv.zw);
     o.color = v.color;
     o.point = p_3;
@@ -583,8 +583,8 @@ vertex vs_basicOutput vs_basic(
     metal::float2 corner_2 = metal::float2(static_cast<float>(i_1 & 1u), static_cast<float>(i_1 >> 1u));
     metal::float2 p_4 = rect.xy + (corner_2 * rect.zw);
     float _e21 = viewport.x;
-    float _e30 = viewport.y;
-    o_1.position = metal::float4(((p_4.x / _e21) * 2.0) - 1.0, 1.0 - ((p_4.y / _e30) * 2.0), 0.0, 1.0);
+    float _e31 = viewport.y;
+    o_1.position = metal::float4(((p_4.x / _e21) * 2.0) - 1.0, 1.0 - ((p_4.y / _e31) * 2.0), 0.0, 1.0);
     o_1.uv = uv.xy + (corner_2 * uv.zw);
     o_1.color = color;
     o_1.texture = options.y;
