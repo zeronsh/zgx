@@ -81,7 +81,14 @@ fn faded(b:vec4<f32>, f:vec4<f32>, p:vec2<f32>)->f32 {
  // does after interpolating, so `uv` and `point` stay true across the quad.
  var w=1.;
  if v.options.z>1.5 {w=max(dot(v.border.zw,p)+1.,1e-4);}
- return Out(vec4(position.x/viewport.x*2.-w,w-position.y/viewport.y*2.,0.,w),v.uv.xy+corner*v.uv.zw,v.color,p,v.fade,v.options,v.shape,v.border,v.mask);
+ // A shadow's corner tiles (`shape.y`, packed as lib.rs's `shadow_tile`
+ // has it; 0 for none) found once a vertex, not at every pixel: the top
+ // left texel's centre in `options.xy`, negated (nothing reads a negative
+ // there), and their side in texels in `shape.y`. (Not a line's or an
+ // area's, `mask.z` its count, whose `shape` says otherwise.)
+ var o=v.options; var s=v.shape;
+ if s.z>0. && s.y>.5 && v.mask.z<=0. {let k=u32(s.y)-1u; o=vec4(-vec2(f32((k>>10u)&1023u),f32(k&1023u))*2.-.5,o.zw); s.y=f32(k>>20u)*32.+31.;}
+ return Out(vec4(position.x/viewport.x*2.-w,w-position.y/viewport.y*2.,0.,w),v.uv.xy+corner*v.uv.zw,v.color,p,v.fade,o,s,v.border,v.mask);
 }
 // A box shadow's share outside its box, as CSS paints outer shadows
 // (one less the box's antialiased cover): `uv` holds the shadow's offset,
@@ -170,9 +177,8 @@ fn shade_texel(input:Out, given:vec4<f32>, has_texel:bool)->vec4<f32> {
      // side or other corner reaches there (`decoration::shadow_tile_side`);
      // `decoration::shadow_tiled` reads the same.
      let span=radius+8.*v.shape.z; let into=v.fade.zw*.5-abs(c)+4.*v.shape.z;
-     if v.shape.y>0.5 && all(into<vec2(span)) {
-       let k=u32(v.shape.y)-1u; let side=f32(k>>20u)*32.+31.;
-       cover=dot(textureSampleLevel(atlas,tex_sampler,(vec2(f32((k>>10u)&1023u),f32(k&1023u))*2.+vec2<f32>(c>vec2(0.))*(side+1.)+max(into*side/span,vec2(0.))+.5)/vec2<f32>(textureDimensions(atlas)),0.).ag,vec2(65280.,255.)/65535.);
+     if v.shape.y>0. && all(into<vec2(span)) {
+       cover=dot(textureSampleLevel(atlas,tex_sampler,(vec2<f32>(c>vec2(0.))*(v.shape.y+1.)+max(into/span,vec2(0.))*v.shape.y-v.options.xy)/vec2<f32>(textureDimensions(atlas)),0.).ag,vec2(65280.,255.)/65535.);
      }
      color.a*=cover;
    }
