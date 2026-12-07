@@ -695,6 +695,12 @@ jobs:
           "$dir/odin" build bindings/odin/examples/counter $collections -out:target/counter
           "$dir/odin" build bindings/odin/examples/counter $collections -define:ZGX_SHARED=true -out:target/counter-shared
           "$dir/odin" build bindings/odin/examples/messages $collections -out:target/messages
+      # The composition ABI is a feature (`compose`) the workspace's own
+      # test and clippy runs leave off; the Odin library is built with it.
+      - name: zgx-c with compose
+        run: |
+          cargo test -p zgx-c --features compose --locked
+          cargo clippy -p zgx-c --features compose --all-targets --locked -- -D warnings
       - name: Remote compile cache
         if: always() && env.RUSTC_WRAPPER != ''
         shell: bash

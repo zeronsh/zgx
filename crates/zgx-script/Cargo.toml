@@ -220,6 +220,12 @@ name = "memory_named"
 path = "tests/memory_named.rs"
 
 [[test]]
+# Its own process: it counts every allocation with a global allocator.
+name = "compose_memory_native"
+path = "tests/compose_memory_native.rs"
+required-features = ["native"]
+
+[[test]]
 # Its own process: it points `TMPDIR` at a directory of its own.
 name = "test_runner_temp"
 path = "tests/test_runner_temp.rs"

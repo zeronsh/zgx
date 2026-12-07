@@ -12,6 +12,12 @@ publish = false
 [lib]
 crate-type = ["rlib", "cdylib", "staticlib"]
 
+[features]
+# The composition ABI (`zgx_owner_new`, `zgx_contribute`, the filters). Off,
+# a binary links none of what owners hold; the Odin bindings' library is
+# built with it.
+compose = []
+
 [dependencies]
 zgx = { path = "../zgx", default-features = false }
 zgx-script = { path = "../zgx-script", default-features = false, features = ["native"] }

@@ -43,7 +43,7 @@ platform="$os-$arch"
 # no LTO (the static library was 218 MB, 34 MB alone). zgx-c's build.rs names
 # the shared library for where apps find it (`@rpath`, its SONAME).
 for kind in staticlib cdylib; do
-	cargo rustc --profile "$profile" --locked -p zgx-c --lib --crate-type "$kind" \
+	cargo rustc --profile "$profile" --locked -p zgx-c --lib --features compose --crate-type "$kind" \
 		--manifest-path "$root/Cargo.toml"
 done
 
