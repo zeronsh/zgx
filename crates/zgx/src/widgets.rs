@@ -13415,6 +13415,73 @@ struct RowFocus {
 mod border_scale_tests {
     use super::Ui;
     use crate::compose::prelude::*;
+    use crate::scene::{Color, Layout, NodeKind, QuadStyle, Scene, Style};
+
+    fn panel(width: f32) -> NodeKind {
+        NodeKind::Panel {
+            layout: Layout::Overlay,
+            quad: QuadStyle {
+                border_width: width,
+                border_color: Color(0, 0, 0, 255),
+                ..Default::default()
+            },
+        }
+    }
+
+    /// A fractional border given again as it was (a script's update), at a
+    /// scale that rounds it: the same kind held, nothing to lay out.
+    #[test]
+    fn the_same_fractional_border_given_again_lays_out_nothing() {
+        let mut scene = Scene::new(200., 200.);
+        scene.set_pixel_scale(1.);
+        let id = scene.append(
+            scene.root(),
+            panel(0.5),
+            Style {
+                width: Some(50.),
+                height: Some(50.),
+                ..Default::default()
+            },
+        );
+        scene.flush();
+        let (measures, passes) = (scene.measure_calls, scene.layout_passes());
+        for _ in 0..10 {
+            scene.set_kind(id, panel(0.5));
+            scene.flush();
+        }
+        assert_eq!(
+            (scene.measure_calls, scene.layout_passes()),
+            (measures, passes),
+            "laid out again"
+        );
+    }
+
+    /// Their given borders go with their boxes: none kept once they are
+    /// gone, and none at all with no pixel scale set.
+    #[test]
+    fn given_borders_go_with_their_boxes() {
+        let mut scene = Scene::new(200., 200.);
+        let root = scene.root();
+        let plain: Vec<_> = (0..100)
+            .map(|_| scene.append(root, panel(0.5), Style::default()))
+            .collect();
+        assert_eq!(scene.authored_borders_len(), 0, "no scale: nothing kept");
+        for id in plain {
+            scene.remove(id);
+        }
+        scene.set_pixel_scale(1.);
+        let ids: Vec<_> = (0..1000)
+            .map(|index| scene.append(root, panel(0.25 + index as f32 * 0.0005), Style::default()))
+            .collect();
+        scene.flush();
+        // (Each under a device pixel: every one rounds, and is kept.)
+        assert_eq!(scene.authored_borders_len(), 1000);
+        for id in ids {
+            scene.remove(id);
+        }
+        scene.flush();
+        assert_eq!(scene.authored_borders_len(), 0, "gone with their boxes");
+    }
 
     /// Measures and arranges a frame takes after the pixel scale goes from
     /// 1x to 2x, over 200 bordered boxes of which `rounded` have a border

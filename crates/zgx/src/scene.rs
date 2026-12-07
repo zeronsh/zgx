@@ -8491,6 +8491,11 @@ impl Scene {
         }
         kind
     }
+    /// How many boxes' given borders it keeps (`authored_borders`).
+    #[cfg(test)]
+    pub(crate) fn authored_borders_len(&self) -> usize {
+        self.authored_borders.len()
+    }
     /// A node just appended (`append`), its border on device pixels at the
     /// pixel scale (`device_kind`).
     #[inline(never)]
