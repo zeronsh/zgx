@@ -6505,6 +6505,8 @@ impl GpuRenderer {
             Some(stats.swash_images),
             Some(images),
         );
+        let (hinted, hinted_bytes) = self.swash.hinted();
+        report.add("text", "hinted outlines", Some(hinted), Some(hinted_bytes));
         report.add("text", "glyph outlines", Some(stats.swash_outlines), None);
         report.add(
             "gpu",
@@ -18423,6 +18425,8 @@ impl GpuRenderer {
     pub fn trim(&mut self) {
         // Glyphs no text holds any more: given up, their cells free.
         self.free_glyphs();
+        // Hinted outlines, kept for a glyph rasterized again.
+        self.swash.release_hinted();
         self.backdrop = None;
         #[cfg(d3d11)]
         if let Some(state) = &mut self.d3d11 {

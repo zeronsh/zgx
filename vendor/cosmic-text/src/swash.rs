@@ -10,16 +10,94 @@ use swash::scale::{image::Content, ScaleContext};
 use swash::scale::{Render, Source, StrikeWith};
 use swash::zeno::{Format, Vector};
 
-use crate::{CacheKey, CacheKeyFlags, Color, FontSystem, HashMap};
+use crate::{CacheKey, CacheKeyFlags, Color, FontSystem, HashMap, SubpixelBin};
 
 pub use swash::scale::image::{Content as SwashContent, Image as SwashImage};
 pub use swash::zeno::{Angle, Command, Placement, Transform};
 
+/// zgx: a glyph's hinted outline at a size, its points and verbs, kept for
+/// every subpixel place it is drawn at (`Hinted`); `None` for a glyph drawn
+/// otherwise (one without an outline).
+type KeptOutline = Option<(Box<[Vector]>, Box<[swash::zeno::Verb]>)>;
+
+/// zgx: hinted outlines kept by glyph and size (each `CacheKey` at subpixel
+/// bin zero), so a glyph rasterized again (at another subpixel place, or
+/// after its image was dropped) is scaled and hinted once: what hinting
+/// gives is the same at every place (the offset applies after). A glyph of
+/// a colour font, thickened, slanted or of a pixel font isn't kept. At most
+/// `Hinted::MAX`, forgotten all at once past it and when the renderer rests
+/// (`SwashCache::release_hinted`), which drops the map itself.
+#[derive(Default)]
+struct Hinted {
+    outlines: HashMap<CacheKey, KeptOutline>,
+    scratch: swash::zeno::Scratch,
+}
+
+impl Hinted {
+    const MAX: usize = 2048;
+
+    /// The key `cache_key`'s outline is kept by, if it is kept at all.
+    fn key(cache_key: CacheKey) -> Option<CacheKey> {
+        let plain = !cache_key
+            .flags
+            .intersects(CacheKeyFlags::FAKE_ITALIC | CacheKeyFlags::PIXEL_FONT | CacheKeyFlags::SMOOTHING);
+        plain.then_some(CacheKey {
+            x_bin: SubpixelBin::Zero,
+            y_bin: SubpixelBin::Zero,
+            ..cache_key
+        })
+    }
+
+    /// `(points, verbs)` rasterized at `offset`, as `Render` draws an outline.
+    fn image(
+        scratch: &mut swash::zeno::Scratch,
+        (points, verbs): (&[Vector], &[swash::zeno::Verb]),
+        offset: Vector,
+    ) -> SwashImage {
+        use swash::zeno::{Mask, Origin};
+        let mut image = SwashImage::new();
+        image.placement = Mask::with_scratch((points, verbs), scratch)
+            .format(Format::Alpha)
+            .origin(Origin::BottomLeft)
+            .offset(offset)
+            .render_offset(offset)
+            .inspect(|fmt, w, h| image.data.resize(fmt.buffer_size(w, h), 0))
+            .render_into(&mut image.data[..], None);
+        image.content = Content::Mask;
+        image.source = Source::Outline;
+        image
+    }
+
+    /// The bytes its outlines hold.
+    fn bytes(&self) -> usize {
+        self.outlines.capacity() * core::mem::size_of::<(CacheKey, KeptOutline)>()
+            + (self.outlines.values().flatten())
+                .map(|(points, verbs)| {
+                    points.len() * core::mem::size_of::<Vector>() + verbs.len()
+                })
+                .sum::<usize>()
+    }
+}
+
 fn swash_image(
     font_system: &mut FontSystem,
     context: &mut ScaleContext,
+    hinted: Option<&mut Option<Box<Hinted>>>,
     cache_key: CacheKey,
 ) -> Option<SwashImage> {
+    let offset = Vector::new(cache_key.x_bin.as_float(), cache_key.y_bin.as_float());
+    // The map, made by the first glyph kept, and the key it's kept by.
+    let mut kept = (hinted.zip(Hinted::key(cache_key)))
+        .map(|(hinted, at)| (&mut **hinted.get_or_insert_with(Box::default), at));
+    if let Some((hinted, at)) = &mut kept {
+        match hinted.outlines.get(at) {
+            Some(Some((points, verbs))) => {
+                return Some(Hinted::image(&mut hinted.scratch, (points, verbs), offset));
+            }
+            Some(None) => return None,
+            None => {}
+        }
+    }
     let Some(font) = font_system.get_font(cache_key.font_id, cache_key.font_weight) else {
         log::warn!("did not find font {:?}", cache_key.font_id);
         return None;
@@ -62,6 +140,24 @@ fn swash_image(
         )]));
     }
     let mut scaler = scaler.build();
+
+    // zgx: scaled and hinted once for every place (`Hinted`).
+    if let Some((hinted, at)) = kept {
+        if !scaler.has_color_outlines() && !scaler.has_color_bitmaps() && scaler.has_outlines() {
+            let outline = scaler
+                .scale_outline(cache_key.glyph_id)
+                .map(|outline| (outline.points().into(), outline.verbs().into()));
+            if hinted.outlines.len() >= Hinted::MAX {
+                hinted.outlines.clear();
+            }
+            let image = (outline.as_ref())
+                .map(|(points, verbs): &(Box<[Vector]>, Box<[swash::zeno::Verb]>)| {
+                    Hinted::image(&mut hinted.scratch, (points, verbs), offset)
+                });
+            hinted.outlines.insert(at, outline);
+            return image;
+        }
+    }
 
     // Compute the fractional offset-- you'll likely want to quantize this
     // in a real renderer
@@ -189,6 +285,11 @@ pub struct SwashCache {
     context: ScaleContext,
     pub image_cache: HashMap<CacheKey, Option<SwashImage>>,
     pub outline_command_cache: HashMap<CacheKey, Option<Box<[swash::zeno::Command]>>>,
+    /// zgx: hinted outlines, for a glyph rasterized again (`Hinted`), made
+    /// by the first one kept.
+    hinted: Option<Box<Hinted>>,
+    /// zgx: off, every glyph scaled and drawn by itself (`keep_hinted`).
+    keeps_hinted: bool,
 }
 
 impl fmt::Debug for SwashCache {
@@ -204,7 +305,29 @@ impl SwashCache {
             context: ScaleContext::new(),
             image_cache: HashMap::default(),
             outline_command_cache: HashMap::default(),
+            hinted: None,
+            keeps_hinted: true,
         }
+    }
+
+    /// zgx: how many hinted outlines it keeps (`Hinted`), and their bytes.
+    pub fn hinted(&self) -> (usize, usize) {
+        (self.hinted.as_ref())
+            .map_or((0, 0), |hinted| (hinted.outlines.len(), hinted.bytes()))
+    }
+
+    /// zgx: forget its hinted outlines, and the map that held them (a
+    /// renderer at rest).
+    pub fn release_hinted(&mut self) {
+        self.hinted = None;
+    }
+
+    /// zgx: whether it keeps hinted outlines at all: off, every glyph is
+    /// scaled and drawn by itself (a test comparing the two).
+    #[doc(hidden)]
+    pub fn keep_hinted(&mut self, keep: bool) {
+        self.keeps_hinted = keep;
+        self.hinted = None;
     }
 
     /// Create a swash Image from a cache key, without caching results
@@ -213,7 +336,12 @@ impl SwashCache {
         font_system: &mut FontSystem,
         cache_key: CacheKey,
     ) -> Option<SwashImage> {
-        swash_image(font_system, &mut self.context, cache_key)
+        swash_image(
+            font_system,
+            &mut self.context,
+            self.keeps_hinted.then_some(&mut self.hinted),
+            cache_key,
+        )
     }
 
     /// Create a swash Image from a cache key, caching results
@@ -224,7 +352,14 @@ impl SwashCache {
     ) -> &Option<SwashImage> {
         self.image_cache
             .entry(cache_key)
-            .or_insert_with(|| swash_image(font_system, &mut self.context, cache_key))
+            .or_insert_with(|| {
+                swash_image(
+            font_system,
+            &mut self.context,
+            self.keeps_hinted.then_some(&mut self.hinted),
+            cache_key,
+        )
+            })
     }
 
     /// Creates outline commands
