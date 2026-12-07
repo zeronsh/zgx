@@ -123,6 +123,32 @@ impl ListAhead {
     }
 }
 impl Rings {
+    /// Walk candidate indices to build next of those not in `built` (sorted):
+    /// the nearest the way the view last went, then the nearest the other way.
+    /// At most `KEPT_ROWS` a side are looked at, over rows `can` says can't be,
+    /// stopping at the first index for which `visit` returns `true`.
+    fn find_candidate(
+        &self,
+        shown: &Range<usize>,
+        down: bool,
+        built: &[usize],
+        can: impl Fn(usize) -> bool,
+        mut visit: impl FnMut(usize) -> bool,
+    ) -> Option<usize> {
+        let mut check = |row: &usize| built.binary_search(row).is_err() && can(*row) && visit(*row);
+        let below = |check: &mut _| (shown.end..self.build.end).take(KEPT_ROWS).find(check);
+        let above = |check: &mut _| {
+            (self.build.start..shown.start)
+                .rev()
+                .take(KEPT_ROWS)
+                .find(check)
+        };
+        if down {
+            below(&mut check).or_else(|| above(&mut check))
+        } else {
+            above(&mut check).or_else(|| below(&mut check))
+        }
+    }
     /// The row to build next of those not in `built` (sorted): the nearest
     /// the way the view last went, then the nearest the other way. At most
     /// `KEPT_ROWS` a side are looked at, over rows `can` says can't be.
@@ -133,19 +159,7 @@ impl Rings {
         built: &[usize],
         can: impl Fn(usize) -> bool,
     ) -> Option<usize> {
-        let free = |row: &usize| built.binary_search(row).is_err() && can(*row);
-        let below = || (shown.end..self.build.end).take(KEPT_ROWS).find(free);
-        let above = || {
-            (self.build.start..shown.start)
-                .rev()
-                .take(KEPT_ROWS)
-                .find(free)
-        };
-        if down {
-            below().or_else(above)
-        } else {
-            above().or_else(below)
-        }
+        self.find_candidate(shown, down, built, can, |_| true)
     }
 }
 
@@ -194,6 +208,86 @@ fn distance(shown: &Range<usize>, index: usize) -> usize {
         .max(shown.start.saturating_sub(index))
 }
 
+/// Whether a key is currently mounted in the list, and whether it maps
+/// uniquely to a single node.
+#[derive(Clone, Copy)]
+pub(crate) enum Mounted {
+    None,
+    Unique(NodeId),
+    Duplicate,
+}
+impl Mounted {
+    #[inline]
+    fn unique(self) -> Option<NodeId> {
+        match self {
+            Self::Unique(node) => Some(node),
+            Self::None | Self::Duplicate => None,
+        }
+    }
+}
+/// Collect mounted offscreen candidates in `rings.keep` after a structural
+/// move, checking for repeated keys on the stack without heap allocations when
+/// all keys are unique.
+#[inline(never)]
+fn collect_moved_kept<K: Eq + Hash + Clone>(
+    kept: &mut Vec<(K, usize)>,
+    keep: Range<usize>,
+    range: &Range<usize>,
+    can: &dyn Fn(usize) -> bool,
+    key: &mut dyn FnMut(usize) -> K,
+    mounted: &dyn Fn(&K) -> Mounted,
+) {
+    let mut seen_nodes = [0u64; KEPT_ROWS * 2];
+    let mut seen_len = 0usize;
+    let mut has_duplicate = false;
+    for index in keep {
+        if !range.contains(&index) && can(index) {
+            let row = key(index);
+            if let Some(node) = mounted(&row).unique() {
+                kept.push((row, index));
+                if seen_len < seen_nodes.len() {
+                    seen_nodes[seen_len] = node.to_bits();
+                    seen_len += 1;
+                } else {
+                    has_duplicate = true;
+                }
+            }
+        }
+    }
+    if !has_duplicate && seen_len > 1 {
+        let slice = &mut seen_nodes[..seen_len];
+        slice.sort_unstable();
+        has_duplicate = slice.windows(2).any(|pair| pair[0] == pair[1]);
+    }
+    if has_duplicate {
+        evict_duplicate_keys(kept);
+    }
+}
+/// Remove all occurrences of any key repeated inside `kept` so offscreen
+/// spare rows always map uniquely to a single mounted node.
+#[cold]
+#[inline(never)]
+fn evict_duplicate_keys<K: Eq + Hash + Clone>(kept: &mut Vec<(K, usize)>) {
+    let mut counts: std::collections::HashMap<&K, u8, rustc_hash::FxBuildHasher> =
+        Default::default();
+    let mut duplicate = false;
+    for (row, _) in kept.iter() {
+        let count = counts.entry(row).or_insert(0);
+        if *count == 1 {
+            duplicate = true;
+        }
+        *count = count.saturating_add(1);
+    }
+    if duplicate {
+        let repeated: std::collections::HashSet<K, rustc_hash::FxBuildHasher> = counts
+            .into_iter()
+            .filter(|&(_, count)| count > 1)
+            .map(|(row, _)| row.clone())
+            .collect();
+        kept.retain(|(row, _)| !repeated.contains(row));
+    }
+}
+
 /// What a list does with spare time, all of it deciding which rows its pass
 /// goes through: the rows in view, those kept and the next to build, merged
 /// (`merge`). The pass then builds, stamps, places, orders and drops them as
@@ -217,6 +311,8 @@ pub(crate) struct Kept<K> {
     /// Rows out of view haven't all asked for theirs: another turn is wanted
     /// while there's room for their decodes.
     unasked: bool,
+    /// The previous pass had repeated keys in `rows`.
+    had_duplicate: bool,
 }
 /// A list's view as a pass sees it, for [`Kept::merge`].
 pub(crate) struct KeptView {
@@ -246,6 +342,7 @@ impl<K: Eq + Hash + Clone> Kept<K> {
             nodes: Default::default(),
             pictures: Default::default(),
             unasked: false,
+            had_duplicate: false,
         })
     }
     /// A pass begins, subscribed to its turn of spare time.
@@ -254,8 +351,9 @@ impl<K: Eq + Hash + Clone> Kept<K> {
     }
     /// The rows this pass goes through, by index: `shown` (those in view, by
     /// index), those that stay, and at spare time's turn the next to build.
-    /// `row_at`, `can` and `node_of` say where rows are, whether one can be
-    /// built, and the row built for a key.
+    /// `row_at`, `can`, `mounted` and `node_at` say where rows are, whether
+    /// one can be built, whether a key is uniquely mounted, and the node for
+    /// a specific occurrence of a key.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn merge(
         &mut self,
@@ -265,7 +363,8 @@ impl<K: Eq + Hash + Clone> Kept<K> {
         key: &mut dyn FnMut(usize) -> K,
         row_at: &dyn Fn(f32) -> Option<usize>,
         can: &dyn Fn(usize) -> bool,
-        node_of: &dyn Fn(&K) -> Option<NodeId>,
+        mounted: &dyn Fn(&K) -> Mounted,
+        node_at: &dyn Fn(&K, u32) -> Option<NodeId>,
     ) -> Vec<(K, usize)> {
         if let Some(was) = self.top.replace(view.top)
             && was != view.top
@@ -300,21 +399,21 @@ impl<K: Eq + Hash + Clone> Kept<K> {
         let mut kept: Vec<(K, usize)> = Vec::new();
         let was = std::mem::take(&mut self.rows);
         if same_width && moved {
-            for index in rings.keep.clone() {
-                if !range.contains(&index) && can(index) {
-                    let row = key(index);
-                    if node_of(&row).is_some() {
-                        kept.push((row, index));
-                    }
-                }
-            }
+            collect_moved_kept(&mut kept, rings.keep.clone(), &range, can, key, mounted);
         } else if same_width {
-            kept.extend(was.into_iter().filter(|(_, index)| {
-                rings.keep.contains(index) && !range.contains(index) && can(*index)
+            kept.extend(was.into_iter().filter(|(row, index)| {
+                rings.keep.contains(index)
+                    && !range.contains(index)
+                    && can(*index)
+                    && mounted(row).unique().is_some()
             }));
+            if self.had_duplicate && kept.len() > 1 {
+                evict_duplicate_keys(&mut kept);
+            }
         }
         let in_view: std::collections::HashSet<&K, rustc_hash::FxBuildHasher> =
             shown.iter().map(|(row, _)| row).collect();
+        let shown_has_duplicate = in_view.len() < shown.len();
         kept.retain(|(row, _)| !in_view.contains(row));
         // Holding the keyboard's focus or what's open from it, a row goes
         // as it leaves, as ever.
@@ -325,21 +424,52 @@ impl<K: Eq + Hash + Clone> Kept<K> {
         };
         let scope = ui.input.focus_scope();
         if focused.is_some() || scope.is_some() {
-            kept.retain(|(row, _)| {
-                node_of(row).is_none_or(|node| {
+            kept.retain(|(row, _)| match mounted(row) {
+                Mounted::Unique(node) => {
                     focused.is_none_or(|focused| !ui.opened_from(focused, node))
                         && scope.is_none_or(|scope| !ui.opened_from(scope, node))
-                })
+                }
+                Mounted::None | Mounted::Duplicate => false,
             });
         }
         // Past what a list keeps, the farthest go.
-        {
+        let shown_nodes: Vec<usize> = {
             let scene = ui.scene.borrow();
-            for (row, _) in shown.iter().chain(&kept) {
-                if let Some(node) = node_of(row)
-                    && !self.nodes.contains_key(&node)
-                {
-                    self.nodes.insert(node, nodes_under(&scene, node));
+            let mut count_of = |node: NodeId| -> usize {
+                if let Some(&count) = self.nodes.get(&node) {
+                    count
+                } else {
+                    let count = nodes_under(&scene, node);
+                    self.nodes.insert(node, count);
+                    count
+                }
+            };
+            let shown_counts: Vec<usize> = if shown_has_duplicate {
+                let mut seen: std::collections::HashMap<&K, u32, rustc_hash::FxBuildHasher> =
+                    std::collections::HashMap::with_capacity_and_hasher(
+                        shown.len(),
+                        Default::default(),
+                    );
+                shown
+                    .iter()
+                    .map(|(row, _)| {
+                        let occ = seen.entry(row).or_insert(0);
+                        let at = *occ;
+                        *occ += 1;
+                        node_at(row, at).map_or(1, &mut count_of)
+                    })
+                    .collect()
+            } else {
+                for (row, _) in &shown {
+                    if let Some(node) = node_at(row, 0) {
+                        count_of(node);
+                    }
+                }
+                Vec::new()
+            };
+            for (row, _) in &kept {
+                if let Some(node) = mounted(row).unique() {
+                    count_of(node);
                 }
             }
             if self.nodes.len() > shown.len() + kept.len() {
@@ -348,53 +478,76 @@ impl<K: Eq + Hash + Clone> Kept<K> {
             if self.pictures.len() > shown.len() + kept.len() {
                 self.pictures.retain(|node, _| scene.contains(*node));
             }
-        }
-        let nodes = |row: &K| {
-            node_of(row)
+            shown_counts
+        };
+        let kept_nodes = |row: &K| {
+            mounted(row)
+                .unique()
                 .and_then(|node| self.nodes.get(&node).copied())
                 .unwrap_or(1)
         };
         let all = shown
             .iter()
-            .chain(&kept)
-            .map(|(row, index)| (*index, nodes(row)));
+            .enumerate()
+            .map(|(i, (row, index))| {
+                let count = if shown_has_duplicate {
+                    shown_nodes[i]
+                } else {
+                    node_at(row, 0)
+                        .and_then(|node| self.nodes.get(&node).copied())
+                        .unwrap_or(1)
+                };
+                (*index, count)
+            })
+            .chain(kept.iter().map(|(row, index)| (*index, kept_nodes(row))));
         if let Some(cut) = rings.cut(&range, all) {
             kept.retain(|(_, index)| !rings.beyond(&range, *index, cut));
         }
         // Spare time's row, if this is its turn.
         let mut built: Vec<usize> = shown.iter().chain(&kept).map(|(_, index)| *index).collect();
         built.sort_unstable();
-        let mut next = rings.next(&range, !self.up, &built, can);
         let turn = self.ahead.take_may_build();
         // Spare time's turn: the rows out of view ask for their pictures
         // (laid out, all: a row built this turn is only after).
-        if turn {
-            self.unasked = self.decode_pictures(ui, &kept, &range, node_of);
-        }
-        if turn && let Some(index) = next {
-            let row = key(index);
-            // Rows moved where nothing said so: the next pass that moves
-            // looks again.
-            if in_view.contains(&row) || kept.iter().any(|(other, _)| *other == row) {
-                next = None;
-            } else {
-                kept.push((row, index));
-                let at = built.partition_point(|row| *row < index);
-                built.insert(at, index);
-                next = rings.next(&range, !self.up, &built, can);
-                // It asks for its pictures next turn, laid out.
-                self.unasked = true;
-            }
-        }
+        let more = if turn {
+            self.unasked = self.decode_pictures(ui, &kept, &range, &|row| mounted(row).unique());
+            let mut picked = false;
+            // Skip duplicate or already-mounted candidates within this bounded
+            // search so one duplicate key cannot stall build-ahead for eligible
+            // unique rows farther out in the ring.
+            rings
+                .find_candidate(&range, !self.up, &built, can, |index| {
+                    if picked {
+                        return true;
+                    }
+                    let row = key(index);
+                    if in_view.contains(&row)
+                        || !matches!(mounted(&row), Mounted::None)
+                        || kept.iter().any(|(other, _)| *other == row)
+                    {
+                        false
+                    } else {
+                        kept.push((row, index));
+                        // It asks for its pictures next turn, laid out.
+                        self.unasked = true;
+                        picked = true;
+                        false
+                    }
+                })
+                .is_some()
+        } else {
+            rings.next(&range, !self.up, &built, can).is_some()
+        };
         // At rest it asks for none, as a list with no spare time: what it let
         // go of is no longer its to ask for, though room comes back for the
         // process's decodes ahead while it rests.
         let pictures = self.unasked && !self.ahead.resting.get() && crate::image::ahead_room();
-        ui.list_wants(&self.ahead, next.is_some() || pictures);
+        ui.list_wants(&self.ahead, more || pictures);
         drop(in_view);
         kept.extend(shown);
         kept.sort_unstable_by_key(|(_, index)| *index);
         self.rows = kept.clone();
+        self.had_duplicate = shown_has_duplicate;
         kept
     }
 }
