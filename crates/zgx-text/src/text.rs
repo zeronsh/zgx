@@ -3785,3 +3785,61 @@ mod line_pitch_tests {
         }
     }
 }
+
+#[cfg(test)]
+mod hinted_outline_tests {
+    use cosmic_text::{Attrs, Buffer, Family, FontSystem, Metrics, Shaping, SwashCache};
+
+    /// A glyph drawn at each subpixel place from the outline it was scaled
+    /// and hinted to once (`SwashCache`'s hinted outlines) is what scaling,
+    /// hinting and drawing it at that place by itself gives, pixel for pixel:
+    /// in a hinted face (DejaVu Sans) and one without hints (Geist).
+    #[test]
+    fn each_place_is_drawn_from_one_hinted_outline_as_by_itself() {
+        let mut db = cosmic_text::fontdb::Database::new();
+        db.load_font_data(include_bytes!("../../zgx-desktop/assets/DejaVuSans.ttf").to_vec());
+        db.load_font_data(
+            include_bytes!("../../zgx-gpu/tests/fonts/Geist-500-subset.ttf").to_vec(),
+        );
+        let mut fonts = FontSystem::new_with_locale_and_db("en-US".into(), db);
+        let (mut kept, mut each) = (SwashCache::new(), SwashCache::new());
+        each.keep_hinted(false);
+        let mut drawn = 0;
+        for family in ["DejaVu Sans", "Geist"] {
+            for size in [11., 13., 14.5, 17., 24.] {
+                let mut buffer = Buffer::new_empty(Metrics::new(size, size * 1.4));
+                let attrs = Attrs::new().family(Family::Name(family));
+                buffer.set_text("Rag Hamburgefonts, 0.5%!", &attrs, Shaping::Advanced, None);
+                buffer.shape_until_scroll(&mut fonts, false);
+                for run in buffer.layout_runs() {
+                    for glyph in run.glyphs {
+                        for x in [0., 0.25, 0.5, 0.75, 0.1] {
+                            for scale in [1., 2.] {
+                                let key = glyph.physical((x, 0.), scale).cache_key;
+                                let a = kept.get_image_uncached(&mut fonts, key);
+                                let b = each.get_image_uncached(&mut fonts, key);
+                                let same = match (&a, &b) {
+                                    (Some(a), Some(b)) => {
+                                        drawn += 1;
+                                        a.data == b.data
+                                            && a.placement.left == b.placement.left
+                                            && a.placement.top == b.placement.top
+                                            && a.placement.width == b.placement.width
+                                            && a.placement.height == b.placement.height
+                                            && a.content == b.content
+                                    }
+                                    (None, None) => true,
+                                    _ => false,
+                                };
+                                assert!(same, "{family} at {size}, {x} and {scale}x: {key:?}");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(drawn > 1000, "{drawn} glyphs drawn");
+        assert!(kept.hinted().0 > 0, "outlines kept");
+        assert_eq!(each.hinted(), (0, 0), "none kept when off");
+    }
+}
