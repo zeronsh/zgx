@@ -516,6 +516,9 @@ jobs:
           # Web views: the webkitgtk feature's probes (`web-view*`).
           cargo build -p zgx-desktop --example web_view_probe --example web_view_schemes --features webkitgtk --locked
           cargo build -p zgx-run --locked
+          # The zgx tool beside zgx-run (native-modules runs `zgx run` and
+          # `zgx build`), with every feature, as zgx-script's tests build it.
+          cargo build -p zgx-script --bin zgx --all-features --locked
           cargo test -p zgx-desktop --lib --no-run --locked
       # Each probe owns its display or compositor, so they run side by side,
       # eight at once on four cores (they mostly wait: 150 s at four, 80 at
