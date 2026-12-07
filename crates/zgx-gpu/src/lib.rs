@@ -11025,8 +11025,8 @@ impl GpuRenderer {
                                 // Its box blurred read from its corners' tile
                                 // in the atlas (draw.wgsl's shadow), but a
                                 // continuous corner's, which isn't CSS's.
-                                let tile = match curved {
-                                    true => 0.,
+                                let (tile, at) = match curved {
+                                    true => (0., [0.; 2]),
                                     false => self.shadow_tile(
                                         decoration::shadow_tile_corners(
                                             corners,
@@ -11048,7 +11048,8 @@ impl GpuRenderer {
                                     uv: [shadow.offset.x, shadow.offset.y, 0., 0.],
                                     color: rgba(shadow.color, item.effects.opacity),
                                     fade: [core.x, core.y, core.width, core.height],
-                                    options: [0., 0., 0., 1.],
+                                    // (Its tile's place, negated, in `options.xy`.)
+                                    options: [at[0], at[1], 0., 1.],
                                     shape: [shadow_hole_radius(own, corners), tile, sigma, 0.],
                                     border: corners,
                                     mask: [0., spread, 0., 0.],
@@ -17058,11 +17059,11 @@ impl GpuRenderer {
         Ok((x + 1, y + 1))
     }
     /// A shadow's corner tile (`decoration::shadow_tile`) in the atlas, made
-    /// the first time, for a box `size`: its place for `shape.y`, as
-    /// draw.wgsl's shadow reads it (one plus its column and row halved, from
-    /// bit 10 and 0, and its side in 32s less one from bit 20), or 0 for
-    /// none (a box too small or a corner too round for its blur, or no
-    /// room).
+    /// the first time, for a box `size`: as draw.wgsl's shadow reads it, its
+    /// side in texels less one for `shape.y`, and its top left texel's
+    /// centre, negated (nothing reads a negative there), for `options.xy`;
+    /// 0 for none (a box too small or a corner too round for its blur, or
+    /// no room).
     #[inline(never)]
     fn shadow_tile(
         &mut self,
@@ -17070,9 +17071,9 @@ impl GpuRenderer {
         sigma: f32,
         size: (f32, f32),
         stats: &mut GpuStats,
-    ) -> f32 {
+    ) -> (f32, [f32; 2]) {
         let Some(side) = decoration::shadow_tile_side(corners, sigma, size.0, size.1) else {
-            return 0.;
+            return (0., [0.; 2]);
         };
         let key = {
             use std::hash::{Hash, Hasher};
@@ -17097,15 +17098,14 @@ impl GpuRenderer {
                         }
                     }
                 }) else {
-                    return 0.;
+                    return (0., [0.; 2]);
                 };
                 self.image_cells.insert(key, (cell.0, cell.1, wide, wide));
                 stats.glyph_uploads += 1;
                 cell
             }
         };
-        let place = (x / 2) << 10 | (y / 2) | (side / 32 - 1) << 20;
-        (place + 1) as f32
+        ((side - 1) as f32, [-(x as f32 + 0.5), -(y as f32 + 0.5)])
     }
     /// A cell of the atlas as `atlas_cell` takes one, its texels from an
     /// even column and row: `fill` writes them from its offset there, in
@@ -21560,8 +21560,8 @@ const CONTINUOUS_LINES: [(&str, &str); 6] = [
 const REACH_LINES: [(&str, &str); 3] = [
     // Fitted once a vertex (`zgx_fitted`).
     (
-        wgsl_text!(",o,s,v.border,v.mask);\n}\n"),
-        wgsl_text!(",o,s,zgx_fitted(v),v.mask);\n}\n"),
+        wgsl_text!(",v.shape,v.border,v.mask);\n}\n"),
+        wgsl_text!(",v.shape,zgx_fitted(v),v.mask);\n}\n"),
     ),
     (
         wgsl_text!(

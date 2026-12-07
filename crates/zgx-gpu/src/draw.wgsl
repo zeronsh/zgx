@@ -81,14 +81,7 @@ fn faded(b:vec4<f32>, f:vec4<f32>, p:vec2<f32>)->f32 {
  // does after interpolating, so `uv` and `point` stay true across the quad.
  var w=1.;
  if v.options.z>1.5 {w=max(dot(v.border.zw,p)+1.,1e-4);}
- // A shadow's corner tiles (`shape.y`, packed as lib.rs's `shadow_tile`
- // has it; 0 for none) found once a vertex, not at every pixel: the top
- // left texel's centre in `options.xy`, negated (nothing reads a negative
- // there), and their side in texels in `shape.y`. (Not a line's or an
- // area's, `mask.z` its count, whose `shape` says otherwise.)
- var o=v.options; var s=v.shape;
- if s.z>0. && s.y>.5 && v.mask.z<=0. {let k=u32(s.y)-1u; o=vec4(-vec2(f32((k>>10u)&1023u),f32(k&1023u))*2.-.5,o.zw); s.y=f32(k>>20u)*32.+31.;}
- return Out(vec4(position.x/viewport.x*2.-w,w-position.y/viewport.y*2.,0.,w),v.uv.xy+corner*v.uv.zw,v.color,p,v.fade,o,s,v.border,v.mask);
+ return Out(vec4(position.x/viewport.x*2.-w,w-position.y/viewport.y*2.,0.,w),v.uv.xy+corner*v.uv.zw,v.color,p,v.fade,v.options,v.shape,v.border,v.mask);
 }
 // A box shadow's share outside its box, as CSS paints outer shadows
 // (one less the box's antialiased cover): `uv` holds the shadow's offset,
@@ -127,6 +120,18 @@ fn shade_texel(input:Out, given:vec4<f32>, has_texel:bool)->vec4<f32> {
    }
    let radius=clamp(corner,0.,min(v.fade.z,v.fade.w)*0.5);
    let q=abs(c)-(v.fade.zw*0.5-vec2(radius));
+   // A box shadow (`shape.z` its sigma) with corner tiles (`shape.y`, their
+   // side in texels less one, `options.xy` their place, negated: lib.rs's
+   // `shadow_tile`): its box blurred, as
+   // Chrome's is, read from the pixel's corner's tile in the atlas
+   // (`decoration::shadow_tile`, in 65,535ths: high byte in alpha, low in
+   // green). A tile spans four sigmas outside its corner's two sides to its
+   // radius and four sigmas in, read bilinear; clamped to it, a pixel
+   // farther along a side reads that side's blur, and one farther in, the
+   // whole cover. Only for a box wide and tall enough that no farther side
+   // or other corner reaches into a tile (`decoration::shadow_tile_side`);
+   // `decoration::shadow_tiled` reads the same.
+   if v.shape.y>0. && v.shape.z>0. && v.shape.w<1.5 {color.a*=shadow_outside(v)*dot(textureSampleLevel(atlas,tex_sampler,(vec2(f32(right),f32(bottom))*(v.shape.y+1.)+clamp((vec2(radius+4.*v.shape.z)-q)/(radius+8.*v.shape.z),vec2f(),vec2(1.))*v.shape.y-v.options.xy)/vec2<f32>(textureDimensions(atlas)),0.).ag,vec2(65280.,255.)/65535.);} else {
    let outside=max(q,vec2f());
    let reach=length(outside);
    let distance=reach+min(max(q.x,q.y),0.)-radius;
@@ -165,28 +170,14 @@ fn shade_texel(input:Out, given:vec4<f32>, has_texel:bool)->vec4<f32> {
      let x=distance/(v.shape.z*1.41421356);
      let x2=x*x;
      let e=sign(x)*sqrt(1.-exp(-x2*(1.27323954+0.147*x2)/(1.+0.147*x2)));
-     var cover=0.5-0.5*e;
-     // Round its corners, its box blurred as Chrome's is, read from the
-     // pixel's corner's tile in the atlas (`decoration::shadow_tile`, in
-     // 65,535ths: high byte in alpha, low in green), `shape.y` its place
-     // (packed as `shadow_tile` in lib.rs has it; 0 for none): the box
-     // blurred there from four sigmas outside its two sides to its radius
-     // and four sigmas in, `side` texels each way (the four corners' top
-     // left, top right, bottom right, bottom left, `side` plus one apart),
-     // read bilinear. Only for a box wide and tall enough that no farther
-     // side or other corner reaches there (`decoration::shadow_tile_side`);
-     // `decoration::shadow_tiled` reads the same.
-     let span=radius+8.*v.shape.z; let into=v.fade.zw*.5-abs(c)+4.*v.shape.z;
-     if v.shape.y>0. && all(into<vec2(span)) {
-       cover=dot(textureSampleLevel(atlas,tex_sampler,(vec2<f32>(c>vec2f())*(v.shape.y+1.)+max(into/span,vec2f())*v.shape.y-v.options.xy)/vec2<f32>(textureDimensions(atlas)),0.).ag,vec2(65280.,255.)/65535.);
-     }
-     color.a*=cover;
+     color.a*=0.5-0.5*e;
    }
    // A square box's corner on whole pixels is covered as its edges are:
    // `fwidth` (the slopes' sum) adds both axes' there when the pixel's 2×2
    // block reaches outside (a corner at an odd pixel), and shaded 3/4 what
    // the basic shader draws whole, so a box's pixels hung on its batch.
    else {let dx=slope.x;let dy=slope.y;let aa=max(select(dx+dy,max(dx,dy),radius<=0.),0.5);let outer=clamp(0.5-distance/aa,0.,1.);let inner=clamp(0.5-(distance+v.shape.y)/aa,0.,1.);let ba=v.border.a*(outer-inner);let fa=color.a*(outer-ba);let alpha=ba+fa;let rgb=select(vec3f(),(v.border.rgb*ba+color.rgb*fa)/max(alpha,0.00001),alpha>0.);color=vec4(rgb,alpha);}
+   }
  }
 
  // Premultiplied texels carry their alpha already: the colour stays
