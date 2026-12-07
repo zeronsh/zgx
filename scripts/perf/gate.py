@@ -616,6 +616,10 @@ def count(binary, env, checkout=None, placement=None, out='/dev/null', fair=Fals
     order they asked (`--fair-sched=yes`, the scenes in `FAIR`). `shift`:
     with a block of so many bytes kept from before it starts (`heap_shift`)."""
     warm(binary, env, checkout)
+    if out == '/dev/null' and os.environ.get('ZGX_GATE_KEEP_OUT'):  # EXPERIMENT: every count's functions
+        key = hashlib.sha1(repr((sorted(env.items()), placement, fair, shift)).encode()).hexdigest()[:12]
+        out = str(pathlib.Path(os.environ['ZGX_GATE_KEEP_OUT']) / f'{binary.parent.name}-{binary.name}-{key}')
+        pathlib.Path(out).parent.mkdir(parents=True, exist_ok=True)
     command = ['valgrind', '--tool=cachegrind', '--cache-sim=no', *(['--fair-sched=yes'] if fair else []),
                f'--cachegrind-out-file={out}', str(binary)]
     environ = environment(binary, env, checkout, placement)
@@ -714,7 +718,7 @@ def counted_at_once(scenes, base, jobs, compare=None):
     scripts_of(ROOT)
     groups = {}
     for scene in scenes:
-        if scene[0] in AT_ONCE:
+        if scene[0] in AT_ONCE or os.environ.get('ZGX_GATE_ALL_AT_ONCE'):
             groups.setdefault(scene[2], []).append(scene)
     results = {}
     lock = threading.Lock()
@@ -730,7 +734,7 @@ def counted_at_once(scenes, base, jobs, compare=None):
     with concurrent.futures.ThreadPoolExecutor(max_workers=jobs) as pool:
         for future in [pool.submit(run, group) for group in groups.values()]:
             future.result()
-    run([scene for scene in scenes if scene[0] not in AT_ONCE])
+    run([scene for scene in scenes if scene[0] not in AT_ONCE and not os.environ.get('ZGX_GATE_ALL_AT_ONCE')])
     return results
 
 
@@ -1277,6 +1281,8 @@ def main():
 
     rows, failed = result['rows'], result['failed']
     ours = [scene for scene in SCENES if part_of(scene[1]) in parts]
+    if os.environ.get('ZGX_GATE_SCENES'):  # EXPERIMENT
+        ours = [s for s in ours if s[0] in os.environ['ZGX_GATE_SCENES'].split(',')]
     at_once = counted_at_once(ours, base, JOBS) if JOBS > 1 else {}
     if JOBS > 1:
         print(f'counted {JOBS} scenes at once', flush=True)
