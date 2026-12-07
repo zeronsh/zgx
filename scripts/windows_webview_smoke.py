@@ -44,11 +44,17 @@ import windows_input as win
 BACKGROUND = (0x14, 0x15, 0x19)
 
 
+# What the app has printed so far (`main` fills it): every wait that times
+# out says its last lines, so a failure on a runner can be read.
+APP_LINES = []
+
+
 def wait_for(check, what, timeout=10.0):
     deadline = time.monotonic() + timeout
     while not check():
         if time.monotonic() > deadline:
-            raise AssertionError(f"timed out waiting for {what}")
+            tail = "\n  ".join(line.rstrip() for line in APP_LINES[-30:]) or "(nothing)"
+            raise AssertionError(f"timed out waiting for {what}; the app's last lines:\n  {tail}")
         time.sleep(0.05)
 
 
@@ -272,7 +278,7 @@ def main():
     parser.add_argument("--only", choices=["trust"],
                         help="with --no-foreground, only the page loading and these cases (CI's Windows job)")
     args = parser.parse_args()
-    lines = []
+    lines = APP_LINES
     save_dir = pathlib.Path(tempfile.mkdtemp(prefix="zgx-downloads-"))
     command = [str(args.binary.resolve())] + (["--control"] if args.no_foreground else [])
     proc = subprocess.Popen(
