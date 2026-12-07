@@ -940,25 +940,45 @@ def composing(session, seconds=20):
         session.key("BackSpace")
 
 
-def compose(session, checks):
-    """Pinyin "nihao", then Space: 你好 composed in the page's field."""
+def compose(session, checks, typing):
+    """Pinyin "nihao", then Space: 你好 composed in the page's field, as one
+    composition: one compositionend, carrying 你好, and the field never
+    emptied on the way. zgx once emptied the preedit before committing, and
+    WebKit ended the composition with no text (the field cleared) and
+    inserted the commit with a second end. Then two compositions cancelled,
+    by Escape and by the focus leaving the page: each ends with nothing
+    committed, the field as it was. `typing` composes "ni" again."""
     session.wait(lambda: any(m[0].get("composition") == "start" for m in session.messages()), "no composition started", 15)
+    started = next(i for i, m in enumerate(session.messages()) if m[0].get("composition") == "start")
     session.key("space")
-    session.wait(lambda: any(m[0].get("value") == "你好" for m in session.messages()), "你好 never reached the field", 15)
-    # The field shows the composition before it is committed: its end comes
-    # after, with what was committed.
-    shown_at = time.monotonic()
-    def ended():
-        return [m[0] for m in session.messages() if m[0].get("composition") == "end"]
-    last = session.wait(ended, "the composition never ended", 15)[-1]
-    if last.get("data") != "你好":
-        # What came after, for the failure to say: an empty end has been seen
-        # once, under load.
-        time.sleep(4)
-        heard = [m[0] for m in session.messages() if "composition" in m[0] or "value" in m[0]]
-        raise AssertionError(f"composition ended as {last}; the page heard {heard[-12:]}")
+    def committed():
+        return any(m[0].get("composition") == "end" and m[0].get("data") == "你好" for m in session.messages())
+    session.wait(committed, "你好 was never committed", 15)
+    time.sleep(1)  # anything the page hears after the commit, for the check
+    heard = [m[0] for m in session.messages()[started:] if "composition" in m[0] or "value" in m[0]]
+    ends = [m for m in heard if m.get("composition") == "end"]
+    shown = next(i for i, m in enumerate(heard) if m.get("value") == "你好")
+    emptied = [m for m in heard[shown:] if m.get("value") == ""]
+    if len(ends) != 1 or emptied:
+        raise AssertionError(f"one composition should end once with 你好; the page heard {heard[-12:]}")
     checks["composed"] = "你好"
-    checks["ended after the field showed it, ms"] = round((time.monotonic() - shown_at) * 1000)
+    for cancel, how in (("Escape", lambda: session.key("Escape")), ("focus leaving", lambda: session.click(700, 250))):
+        before = len(session.messages())
+        typing()
+        session.wait(lambda: any(m[0].get("composition") == "start" for m in session.messages()[before:]),
+                     f"no composition started before {cancel}", 15)
+        how()
+        def ended():
+            return [m[0] for m in session.messages()[before:] if m[0].get("composition") == "end"]
+        end = session.wait(ended, f"{cancel} never ended the composition", 15)[-1]
+        time.sleep(1)
+        values = [m[0]["value"] for m in session.messages()[before:] if "value" in m[0]]
+        if end.get("data") or not values or values[-1] != "你好":
+            raise AssertionError(f"{cancel} should commit nothing and leave 你好: it ended {end}, the field went {values}")
+        checks[f"{cancel} cancels"] = True
+        if cancel == "Escape":
+            continue
+        session.click(120, 80)  # the field again, after the focus left
     return checks
 
 
@@ -1331,7 +1351,10 @@ def x11(args, output, private):
                         found.append((x, y))
                 return found
             checks["candidates at the caret"] = session.wait(candidates, "IBus's candidates are not under the page's caret")[0]
-            return compose(session, checks)
+            def typing():
+                composing(session)
+                session.type("i")
+            return compose(session, checks, typing)
         def read(session, checks):
             return orca_checks(session, env, output, checks)
         if args.media:
@@ -1435,10 +1458,12 @@ def wayland(args, output, private):
                 time.sleep(.1)
             subprocess.run(["fcitx5-remote", "-o"], env=env, check=True)
             time.sleep(.3)
-            for character in "nihao":
-                session.xdo("type", "--clearmodifiers", "--delay", 90, character)
-                time.sleep(.3)
-            return compose(session, checks)
+            def typing(word="ni"):
+                for character in word:
+                    session.xdo("type", "--clearmodifiers", "--delay", 90, character)
+                    time.sleep(.3)
+            typing("nihao")
+            return compose(session, checks, typing)
         if args.inspector:
             return inspector_checks(session), "Wayland"
         return page_checks(session, ime_wayland if args.ime else None, args.transparent, args.unaccelerated), "Wayland"
