@@ -197,9 +197,9 @@ items := [4]u64{70, 80, 90, 100}
 version: ui.Int
 rows_made: int
 
-item_key :: proc(index: int) -> u64 {
+item_key :: proc(r: ui.Row) -> u64 {
 	ui.get(version) // read: the keys follow it
-	return items[index]
+	return (cast(^[4]u64)r.data)[r.index]
 }
 item_row :: proc(r: ui.Row) -> ui.Node {
 	rows_made += 1
@@ -217,7 +217,7 @@ a_keyed_row_follows_its_item :: proc(t: ^testing.T) {
 		ui.mount(h, ui.column({
 			ui.w_full(), ui.h_full(),
 			ui.list(
-				{count = count, height = 20, measured = measured, key = item_key, row = item_row},
+				{count = count, height = 20, measured = measured, key = item_key, row = item_row, data = &items},
 				{ui.w_full(), ui.h_full()},
 			),
 		}))
@@ -232,4 +232,38 @@ a_keyed_row_follows_its_item :: proc(t: ^testing.T) {
 		testing.expect_value(t, rows_made, made + 1)
 		ui.destroy(h)
 	}
+}
+
+twice :: proc() -> int {return ui.get(count_for_twice) * 2}
+count_for_twice: ui.Int
+Cart :: struct {
+	price, quantity: ui.Int,
+}
+total :: proc(c: ^Cart) -> int {return ui.get(c.price) * ui.get(c.quantity)}
+more :: proc(c: ^Cart) {ui.add(c.quantity, 1)}
+
+@(test)
+computed_values_follow_what_they_read :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	count_for_twice = ui.state(1)
+	doubled := ui.computed(twice)
+	cart := Cart{ui.state(3), ui.state(2)}
+	cost := ui.computed(total, &cart)
+	cheap := ui.computed(proc() -> bool {return ui.get(count_for_twice) < 10})
+	ui.mount(h, ui.column({
+		ui.text({"Twice: ", doubled}),
+		ui.text({"Total: ", cost}),
+		ui.button({ui.on_click(more, &cart), "More"}),
+	}))
+	testing.expect(t, ui.has_text(h, "Twice: 2") && ui.has_text(h, "Total: 6"))
+	ui.set(count_for_twice, 21)
+	testing.expect_value(t, ui.get(doubled), 42)
+	testing.expect(t, ui.has_text(h, "Twice: 42"))
+	testing.expect(t, !ui.get(cheap))
+	testing.expect(t, ui.click(h, "More"))
+	testing.expect(t, ui.has_text(h, "Total: 9"))
+	ui.release_computed(doubled)
+	ui.set(count_for_twice, 5)
+	testing.expect(t, ui.has_text(h, "Twice: 42"))
 }

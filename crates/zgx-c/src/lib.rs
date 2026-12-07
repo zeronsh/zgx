@@ -26,7 +26,7 @@ pub use zgx_script::native::{
 };
 
 /// The interface's number: the Odin bindings check it as they start.
-pub const ABI: u32 = 3;
+pub const ABI: u32 = 4;
 
 /// The interface's number (`ABI`).
 #[unsafe(no_mangle)]
@@ -133,6 +133,112 @@ states! {
     f64: zgx_state_num_new, zgx_state_num_get, zgx_state_num_set, zgx_state_num_release;
     f32: zgx_state_f32_new, zgx_state_f32_get, zgx_state_f32_set, zgx_state_f32_release;
     bool: zgx_state_bool_new, zgx_state_bool_get, zgx_state_bool_set, zgx_state_bool_release;
+}
+
+// Computed values: states kept current by a C function, as `ui.computed`'s
+// are by a script's.
+
+/// What keeps each computed value current: its effect, and the caller's
+/// handle to give back, by the handle's address.
+struct Computing {
+    runtime: zgx::reactive::WeakRuntime,
+    effect: zgx::reactive::Effect,
+    release: Box<dyn FnOnce()>,
+}
+thread_local! {
+    static COMPUTING: std::cell::RefCell<Vec<(usize, Computing)>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+/// Keeps `computing` under `at`, and lets go of what the runtimes that
+/// ended left (their apps are over: nothing reads them).
+fn computing(at: usize, computing: Computing) {
+    let ended = COMPUTING.with(|all| {
+        let mut all = all.borrow_mut();
+        let (live, ended): (Vec<_>, Vec<_>) = std::mem::take(&mut *all)
+            .into_iter()
+            .partition(|(_, c)| c.runtime.upgrade().is_some());
+        *all = live;
+        all.push((at, computing));
+        ended
+    });
+    // Outside the borrow: a handle let go may drop what reads it.
+    drop(ended);
+}
+
+macro_rules! computed {
+    ($($ty:ty: $fn_ty:ident, $new:ident;)*) => {$(
+        #[doc = concat!("A computed `", stringify!($ty), "`: what it returns, called with `data` and `user`.")]
+        pub type $fn_ty = unsafe extern "C" fn(data: *mut c_void, user: *mut c_void) -> $ty;
+
+        #[doc = concat!("A `", stringify!($ty), "` state holding what `f` returns, called again")]
+        /// as a state it read changes (and only then): a handle like any
+        /// state's, read, shown and picked by as they are. Setting it
+        /// sets it until `f` runs again. It lives until
+        /// [`zgx_computed_release`], or its runtime ends.
+        ///
+        /// # Safety
+        /// `runtime` is live; `f` may be called, with `data` and `user`,
+        /// until the value is released or its runtime ends.
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn $new(
+            runtime: *const Runtime,
+            f: $fn_ty,
+            data: *mut c_void,
+            user: *mut c_void,
+        ) -> *const c_void {
+            // SAFETY: the caller's.
+            let runtime = unsafe { &*runtime };
+            let out = runtime.signal(<$ty>::default());
+            let set = out.clone();
+            // Its value is there as soon as it is made, even while views
+            // build (inside a flush), as a script's computed is.
+            // SAFETY: the caller's.
+            let effect = runtime.effect_now(move || {
+                set.set(unsafe { f(data, user) });
+            });
+            let handle = out.into_raw();
+            let release = Box::new(move || {
+                // SAFETY: the caller's handle, given back once.
+                drop(unsafe { Signal::<$ty>::from_raw(handle) });
+            });
+            computing(
+                handle as usize,
+                Computing {
+                    runtime: runtime.downgrade(),
+                    effect,
+                    release,
+                },
+            );
+            handle.cast()
+        }
+    )*};
+}
+computed! {
+    i64: ComputeInt, zgx_computed_int_new;
+    f64: ComputeNum, zgx_computed_num_new;
+    bool: ComputeBool, zgx_computed_bool_new;
+}
+
+/// Stops a computed value and lets go of the caller's handle: what shows it
+/// keeps its last value.
+///
+/// # Safety
+/// `state` came from a `zgx_computed_*_new`, released once.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_computed_release(state: *const c_void) {
+    let at = state as usize;
+    let found = COMPUTING.with(|all| {
+        let mut all = all.borrow_mut();
+        let i = all.iter().position(|(a, _)| *a == at)?;
+        Some(all.swap_remove(i).1)
+    });
+    if let Some(Computing {
+        effect, release, ..
+    }) = found
+    {
+        drop(effect);
+        release();
+    }
 }
 
 // Recipes: styles by variant, as `ui.variants` makes them.

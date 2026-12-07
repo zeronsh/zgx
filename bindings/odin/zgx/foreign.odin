@@ -164,6 +164,10 @@ foreign lib {
 	zgx_state_bool_get :: proc(state: rawptr) -> bool ---
 	zgx_state_bool_set :: proc(state: rawptr, value: bool) ---
 	zgx_state_bool_release :: proc(state: rawptr) ---
+	zgx_computed_int_new :: proc(runtime: Raw_Runtime, f: proc "c" (data, user: rawptr) -> i64, data, user: rawptr) -> rawptr ---
+	zgx_computed_num_new :: proc(runtime: Raw_Runtime, f: proc "c" (data, user: rawptr) -> f64, data, user: rawptr) -> rawptr ---
+	zgx_computed_bool_new :: proc(runtime: Raw_Runtime, f: proc "c" (data, user: rawptr) -> bool, data, user: rawptr) -> rawptr ---
+	zgx_computed_release :: proc(state: rawptr) ---
 
 	zgx_recipe_new :: proc(recipe: ^Raw_Recipe) -> rawptr ---
 	zgx_recipe_release :: proc(recipe: rawptr) ---

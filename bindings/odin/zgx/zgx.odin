@@ -450,6 +450,8 @@ Row :: struct {
 	index: int,
 	key:   u64,
 	at:    Int,
+	// The list's `data`.
+	data:  rawptr,
 }
 
 // A list (`ui.list({count = items, row = item_row})`).
@@ -465,7 +467,8 @@ List :: struct {
 	// A row keeps its elements as its item moves; asked for every row at
 	// once, as the count (or a state it reads) changes, never as the list
 	// scrolls.
-	key:      proc(index: int) -> u64,
+	// It is given the row's `index` and the list's `data`.
+	key:      proc(r: Row) -> u64,
 	// A row's height in points (20 if not given); measured, the estimate
 	// of rows not yet shown.
 	height:   f32,
@@ -477,6 +480,8 @@ List :: struct {
 	overscan: int,
 	// Where it is scrolled to (`ui.scroll()`): one made if not given.
 	offset:   Scroll,
+	// What its procs are given: `Row.data`, and `key`'s second argument.
+	data:     rawptr,
 }
 
 list :: proc(l: List, args: []Arg = nil) -> Node {
@@ -499,12 +504,12 @@ list :: proc(l: List, args: []Arg = nil) -> Node {
 	put(&own, &n, {prop = EXTRA_LIST_OFFSET, tag = TAG_STATE_F32, a = u64(uintptr(offset))})
 	if l.measured {put(&own, &n, {prop = EXTRA_LIST_MEASURED, tag = TAG_BOOL, word = 1})}
 	if l.follow {put(&own, &n, {prop = EXTRA_LIST_FOLLOW, tag = TAG_BOOL, word = 1})}
-	row := u64(uintptr(rawptr(l.row)))
+	row, data := u64(uintptr(rawptr(l.row))), u64(uintptr(l.data))
 	if l.key != nil {
-		put(&own, &n, {prop = EXTRA_LIST_KEYS, tag = TAG_FN, a = u64(uintptr(rawptr(call_keys))), b = u64(uintptr(rawptr(l.key)))})
-		put(&own, &n, {prop = EXTRA_LIST_KEYED_ROW, tag = TAG_FN, a = u64(uintptr(rawptr(call_keyed_row))), b = row})
+		put(&own, &n, {prop = EXTRA_LIST_KEYS, tag = TAG_FN, a = u64(uintptr(rawptr(call_keys))), b = u64(uintptr(rawptr(l.key))), c = data})
+		put(&own, &n, {prop = EXTRA_LIST_KEYED_ROW, tag = TAG_FN, a = u64(uintptr(rawptr(call_keyed_row))), b = row, c = data})
 	} else {
-		put(&own, &n, {prop = EXTRA_LIST_ROW, tag = TAG_FN, a = u64(uintptr(rawptr(call_row))), b = row})
+		put(&own, &n, {prop = EXTRA_LIST_ROW, tag = TAG_FN, a = u64(uintptr(rawptr(call_row))), b = row, c = data})
 	}
 	return node(KIND_LIST, args, own[:n])
 }
@@ -533,23 +538,90 @@ row_tree :: proc(row: proc(r: Row) -> Node, r: Row, out: ^Raw_Tree) {
 	b.left = {len(b.nodes), len(b.props), len(b.kids)}
 }
 @(private)
-call_row :: proc "c" (data: rawptr, index: u64, out: ^Raw_Tree) {
+call_row :: proc "c" (data: rawptr, user: rawptr, index: u64, out: ^Raw_Tree) {
 	context = handler_context
-	row_tree(cast(proc(r: Row) -> Node)data, {index = int(index)}, out)
+	row_tree(cast(proc(r: Row) -> Node)data, {index = int(index), data = user}, out)
 }
 @(private)
-call_keyed_row :: proc "c" (data: rawptr, key: u64, index: u64, at: rawptr, out: ^Raw_Tree) {
+call_keyed_row :: proc "c" (data: rawptr, user: rawptr, key: u64, index: u64, at: rawptr, out: ^Raw_Tree) {
 	context = handler_context
-	row_tree(cast(proc(r: Row) -> Node)data, {index = int(index), key = key, at = Int(at)}, out)
+	row_tree(cast(proc(r: Row) -> Node)data, {index = int(index), key = key, at = Int(at), data = user}, out)
 }
 @(private)
-call_keys :: proc "c" (data: rawptr, count: u64, out: [^]u64) {
+call_keys :: proc "c" (data: rawptr, user: rawptr, count: u64, out: [^]u64) {
 	context = handler_context
-	key := cast(proc(index: int) -> u64)data
+	key := cast(proc(r: Row) -> u64)data
 	for i in 0 ..< int(count) {
-		out[i] = key(i)
+		out[i] = key({index = i, data = user})
 	}
 }
+
+// Computed values: a state holding what a proc returns, the proc called
+// again as a state it reads changes (and only then). Shown, picked by and
+// counted as any state is; it lives until `release_computed`, or the app.
+//
+//	doubled := ui.computed(proc() -> int {return ui.get(count) * 2})
+//	ui.text({"Twice: ", doubled})
+
+@(private)
+call_compute_int :: proc "c" (data, _: rawptr) -> i64 {
+	context = handler_context
+	return i64((cast(proc() -> int)data)())
+}
+@(private)
+call_compute_int_with :: proc "c" (data, user: rawptr) -> i64 {
+	context = handler_context
+	return i64((cast(proc(_: rawptr) -> int)data)(user))
+}
+@(private)
+call_compute_num :: proc "c" (data, _: rawptr) -> f64 {
+	context = handler_context
+	return (cast(proc() -> f64)data)()
+}
+@(private)
+call_compute_num_with :: proc "c" (data, user: rawptr) -> f64 {
+	context = handler_context
+	return (cast(proc(_: rawptr) -> f64)data)(user)
+}
+@(private)
+call_compute_bool :: proc "c" (data, _: rawptr) -> bool {
+	context = handler_context
+	return (cast(proc() -> bool)data)()
+}
+@(private)
+call_compute_bool_with :: proc "c" (data, user: rawptr) -> bool {
+	context = handler_context
+	return (cast(proc(_: rawptr) -> bool)data)(user)
+}
+
+computed_int :: proc(f: proc() -> int) -> Int {
+	return Int(zgx_computed_int_new(current_runtime, call_compute_int, rawptr(f), nil))
+}
+computed_int_with :: proc(f: proc(data: ^$T) -> int, data: ^T) -> Int {
+	return Int(zgx_computed_int_new(current_runtime, call_compute_int_with, rawptr(f), data))
+}
+computed_num :: proc(f: proc() -> f64) -> Num {
+	return Num(zgx_computed_num_new(current_runtime, call_compute_num, rawptr(f), nil))
+}
+computed_num_with :: proc(f: proc(data: ^$T) -> f64, data: ^T) -> Num {
+	return Num(zgx_computed_num_new(current_runtime, call_compute_num_with, rawptr(f), data))
+}
+computed_bool :: proc(f: proc() -> bool) -> Bool {
+	return Bool(zgx_computed_bool_new(current_runtime, call_compute_bool, rawptr(f), nil))
+}
+computed_bool_with :: proc(f: proc(data: ^$T) -> bool, data: ^T) -> Bool {
+	return Bool(zgx_computed_bool_new(current_runtime, call_compute_bool_with, rawptr(f), data))
+}
+computed :: proc {
+	computed_int,
+	computed_int_with,
+	computed_num,
+	computed_num_with,
+	computed_bool,
+	computed_bool_with,
+}
+// Stops a computed value: what shows it keeps its last value.
+release_computed :: proc(s: $S) where S == Int || S == Num || S == Bool {zgx_computed_release(rawptr(s))}
 
 // States: one pointer each, read and set by one call.
 
@@ -634,6 +706,10 @@ on_click_data :: proc(handler: proc(data: rawptr), data: rawptr) -> Arg {
 		c = u64(uintptr(data)),
 	}
 }
+// A handler given a pointer of its own type.
+on_click_typed :: proc(handler: proc(data: ^$T), data: ^T) -> Arg {
+	return on_click_data(cast(proc(_: rawptr))handler, data)
+}
 on_click_int :: proc(handler: proc(s: Int), s: Int) -> Arg {
 	return Prop {
 		prop = EXTRA_ON_CLICK,
@@ -648,6 +724,7 @@ on_click_int :: proc(handler: proc(s: Int), s: Int) -> Arg {
 on_click :: proc {
 	on_click_plain,
 	on_click_data,
+	on_click_typed,
 	on_click_int,
 }
 
