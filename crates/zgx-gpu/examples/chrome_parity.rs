@@ -398,6 +398,18 @@ fn scenes() -> Vec<Scene> {
             ],
         ),
         scene(
+            "borders_fractional",
+            "borders",
+            (240., 140.),
+            Color(243, 244, 246, 255),
+            vec![
+                bordered(10., 10., 100., 50., [0.5; 4], INK, 0.),
+                bordered(130., 10., 100., 50., [1.5; 4], INK, 6.),
+                bordered(10., 75., 100., 55., [2.25; 4], BLUE, 12.),
+                bordered(130., 75., 100., 55., [0.75, 1.25, 2.5, 0.4], BLUE, 0.),
+            ],
+        ),
+        scene(
             "gradients_axis",
             "gradients",
             (240., 140.),
