@@ -11019,6 +11019,18 @@ impl GpuRenderer {
                                     bounds.height,
                                     0.,
                                 );
+                                let sigma = shadow.blur_radius.max(0.001);
+                                // Its corners' notches read from a tile in the
+                                // atlas (draw.wgsl's `shadow_tiled`).
+                                let tile = self.shadow_tile(
+                                    decoration::shadow_tile_corners(
+                                        corners,
+                                        core.width,
+                                        core.height,
+                                    ),
+                                    sigma,
+                                    &mut stats,
+                                );
                                 let quad = Quad {
                                     rect: [outer.x, outer.y, outer.width, outer.height],
                                     // Where its box is, to paint only outside it
@@ -11030,12 +11042,7 @@ impl GpuRenderer {
                                     color: rgba(shadow.color, item.effects.opacity),
                                     fade: [core.x, core.y, core.width, core.height],
                                     options: [0., 0., 0., 1.],
-                                    shape: [
-                                        shadow_hole_radius(own, corners),
-                                        0.,
-                                        shadow.blur_radius.max(0.001),
-                                        0.,
-                                    ],
+                                    shape: [shadow_hole_radius(own, corners), tile, sigma, 0.],
                                     border: corners,
                                     mask: [0., spread, 0., 0.],
                                 };
@@ -12281,6 +12288,11 @@ impl GpuRenderer {
                             TextureSource::Atlas
                         },
                     };
+                    // Shadows' corner tiles lie in the glyph atlas: under an
+                    // image, their corners worked out instead.
+                    if !matches!(draw.source, TextureSource::Atlas) {
+                        untile_shadows(&mut quads[draw.start as usize..]);
+                    }
                     if let Some((image, runs)) = filled_runs {
                         push_gradient_text(&mut draws, &quads, &draw, runs, image);
                         continue;
@@ -17040,6 +17052,81 @@ impl GpuRenderer {
         self.write_texels(&atlas, (x, y, cell_width, cell_height), &mut rgba);
         Ok((x + 1, y + 1))
     }
+    /// A shadow's corner tile (`decoration::shadow_tile`) in the atlas, made
+    /// the first time: its place for `shape.y`, as draw.wgsl's
+    /// `shadow_tiled` reads it (one plus its column and row halved, from
+    /// bit 10 and 0, its side in 32s less one from bit 20, and whether one
+    /// serves all four corners at bit 22), or 0 for none (a corner too
+    /// round for its blur, or no room).
+    #[inline(never)]
+    fn shadow_tile(&mut self, corners: [f32; 4], sigma: f32, stats: &mut GpuStats) -> f32 {
+        let Some(side) = decoration::shadow_tile_side(corners, sigma) else {
+            return 0.;
+        };
+        let shared = corners.iter().all(|&r| r == corners[0]);
+        let key = {
+            use std::hash::{Hash, Hasher};
+            let mut hash = rustc_hash::FxHasher::default();
+            (corners.map(f32::to_bits), sigma.to_bits()).hash(&mut hash);
+            SHADOW_CELL | (hash.finish() >> 2)
+        };
+        let (x, y) = match self.image_cells.get(&key) {
+            Some(&(x, y, _, _)) => (x, y),
+            None => {
+                let tile = decoration::shadow_tile(corners, sigma, side);
+                let wide = if shared { side } else { 2 * side };
+                let Ok(cell) = self.atlas_cell_even(wide, wide, |rgba, stride, (left, top)| {
+                    for (row, values) in tile.chunks_exact(wide as usize).enumerate() {
+                        let start = ((top + row) * stride + left) * 4;
+                        for (texel, value) in
+                            rgba[start..].as_chunks_mut::<4>().0.iter_mut().zip(values)
+                        {
+                            // High byte in alpha, low in green: the same
+                            // lanes in RGBA and BGRA, and bilinear in both.
+                            *texel = [0, *value as u8, 0, (*value >> 8) as u8];
+                        }
+                    }
+                }) else {
+                    return 0.;
+                };
+                self.image_cells.insert(key, (cell.0, cell.1, wide, wide));
+                stats.glyph_uploads += 1;
+                cell
+            }
+        };
+        let place = (x / 2) << 10 | (y / 2) | (side / 32 - 1) << 20 | u32::from(shared) << 22;
+        (place + 1) as f32
+    }
+    /// A cell of the atlas as `atlas_cell` takes one, its texels from an
+    /// even column and row: `fill` writes them from its offset there, in
+    /// rows of its stride (texels).
+    fn atlas_cell_even(
+        &mut self,
+        width: u32,
+        height: u32,
+        fill: impl FnOnce(&mut [u8], usize, (usize, usize)),
+    ) -> Result<(u32, u32), GpuError> {
+        if self.atlas_size == 1 {
+            self.reset_atlas(INITIAL_ATLAS);
+        }
+        let (cell_width, cell_height) = (width + 3, height + 3);
+        let Some((x, y)) = self.shelves.alloc(cell_width, cell_height) else {
+            return Err(GpuError(
+                "glyph atlas capacity exceeded in one frame".into(),
+            ));
+        };
+        // A texel of gutter or two before, at least one after.
+        let (left, top) = ((x + 2) & !1, (y + 2) & !1);
+        let mut rgba = vec![0; (cell_width * cell_height * 4) as usize];
+        fill(
+            &mut rgba,
+            cell_width as usize,
+            ((left - x) as usize, (top - y) as usize),
+        );
+        let atlas = self.atlas.clone();
+        self.write_texels(&atlas, (x, y, cell_width, cell_height), &mut rgba);
+        Ok((left, top))
+    }
     /// Present the retained target. Use `present_with_status` when scheduling retries.
     pub fn present(&mut self) -> Result<(), GpuError> {
         self.present_with_status().map(|_| ())
@@ -19828,6 +19915,20 @@ const LINE_PIECES: usize = 4096;
 /// Where wave tiles sit among `image_cells`, whose ids count up from 1: this
 /// bit and the wave's thickness in sixteenths of a pixel.
 const WAVE_CELL: u64 = 1 << 63;
+/// Where shadows' corner tiles sit among `image_cells`: this bit and a hash
+/// of their corners and sigma.
+const SHADOW_CELL: u64 = 1 << 62;
+/// A draw's shadows (`shape.z` their sigma) read from no corner tile
+/// (`shape.y` 0): its texture isn't the atlas they lie in.
+#[cold]
+#[inline(never)]
+fn untile_shadows(quads: &mut [Quad]) {
+    for quad in quads {
+        if quad.shape[2] > 0. && quad.shape[1] > 0. {
+            quad.shape[1] = 0.;
+        }
+    }
+}
 fn rich_decoration_quad(d: &text::RichDecoration) -> TextQuad {
     let rect = [d.bounds.x, d.bounds.y, d.bounds.width, d.bounds.height];
     TextQuad {

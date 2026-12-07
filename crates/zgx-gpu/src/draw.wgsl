@@ -83,6 +83,83 @@ fn faded(b:vec4<f32>, f:vec4<f32>, p:vec2<f32>)->f32 {
  if v.options.z>1.5 {w=max(dot(v.border.zw,p)+1.,1e-4);}
  var o:Out; o.position=vec4(position.x/viewport.x*2.-w,w-position.y/viewport.y*2.,0.,w);o.uv=v.uv.xy+corner*v.uv.zw;o.color=v.color;o.point=p;o.fade=v.fade;o.options=v.options;o.shape=v.shape;o.border=v.border;o.mask=v.mask;return o;
 }
+// A box shadow's cover at `at` (a pixel's centre, device pixels): its box
+// (logical) with corner radii (top left, top right, bottom right, bottom
+// left) blurred by a Gaussian of `sigma`, as Chrome's is. Blurring is
+// linear, so it is the box's rectangle blurred, ½(erf − erf) across times
+// down exactly, less each corner's notch (the square its curve cuts away)
+// blurred, read from the corner's tile in the atlas where the pixel lies
+// within its reach (`decoration::shadow_tile`, in 65,535ths: high byte in
+// alpha, low in green; `tile` its place, packed as `shadow_tile` in lib.rs
+// has it). `decoration::shadow_tiled` reads the same. The box's middle on
+// a 64th of a device pixel, as `centred` has it.
+fn shadow_tiled(at:vec2<f32>, box:vec4<f32>, radii:vec4<f32>, sigma:f32, tile:f32)->f32 {
+ let middle=round((box.xy+box.zw*0.5)*viewport.z*64.)/64.;
+ let p=(at-middle)/viewport.z;
+ let half=box.zw*0.5;
+ let into=vec4(p.x+half.x,half.x-p.x,p.y+half.y,half.y-p.y);
+ // Each axis's nearer and farther side, blurred: the farther covers
+ // wholly (within 4e-5) past 2.9/√2 sigmas, as in all but a small box.
+ let near=min(into.xz,into.yw); let far=max(into.xz,into.yw);
+ let a=0.70710678/sigma;
+ let r=min(radii,vec4(min(half.x,half.y)));
+ let reach=max(max(r.x,r.y),max(r.z,r.w))+3.*sigma;
+ // Along a side, past every corner's reach and the other sides' blur:
+ // that side's blurred edge alone, one erf.
+ let lo=min(near.x,near.y);
+ if min(min(far.x,far.y),max(near.x,near.y))>=max(reach,4.1*sigma) {return 0.5+0.5*shadow_erf(vec2(lo*a)).x;}
+ let en=shadow_erf(near*a);
+ var ef=vec2(1.);
+ if min(far.x,far.y)*a<2.9 {ef=shadow_erf(far*a);}
+ var cover=0.25*(en.x+ef.x)*(en.y+ef.y);
+ let k=u32(tile)-1u;
+ let side=f32(((k>>20u)&3u)+1u)*32.;
+ let origin=vec2(f32((k>>10u)&1023u),f32(k&1023u))*2.;
+ let apart=select(side,0.,(k&(1u<<22u))!=0u);
+ let size=vec2<f32>(textureDimensions(atlas));
+ // Past every corner's reach from the farther sides, only the pixel's own
+ // corner's notch reaches it.
+ if far.x>=reach && far.y>=reach {
+   let right=p.x>0.; let bottom=p.y>0.;
+   let radius=select(select(r.x,r.y,right),select(r.w,r.z,right),bottom);
+   cover-=shadow_notch(near,radius,sigma,origin+select(vec2(0.),vec2(apart),vec2(right,bottom)),side,size);
+ } else {
+   cover-=shadow_notch(into.xz,r.x,sigma,origin,side,size);
+   cover-=shadow_notch(into.yz,r.y,sigma,origin+vec2(apart,0.),side,size);
+   cover-=shadow_notch(into.yw,r.z,sigma,origin+vec2(apart),side,size);
+   cover-=shadow_notch(into.xw,r.w,sigma,origin+vec2(0.,apart),side,size);
+ }
+ return max(cover,0.);
+}
+// erf for shadows: Abramowitz and Stegun's 7.1.28, within 3e-7, without an
+// exp or a square root.
+fn shadow_erf(x:vec2<f32>)->vec2<f32> {
+ let z=abs(x);
+ let d=vec2(1.)+z*(vec2(0.07052308)+z*(vec2(0.04228201)+z*(vec2(0.009270527)+z*(vec2(0.0001520143)+z*(vec2(0.0002765672)+z*0.0000430638)))));
+ let d2=d*d; let d4=d2*d2; let d8=d4*d4;
+ return sign(x)*(vec2(1.)-vec2(1.)/(d8*d8));
+}
+// A corner's notch blurred, `d` into the box from its two sides: its
+// tile's (at `origin`, `side` texels each way, the atlas `size`), read
+// bilinear between texels a sixth of a sigma or less apart; none past its
+// radius and three sigmas in.
+fn shadow_notch(d:vec2<f32>, radius:f32, sigma:f32, origin:vec2<f32>, side:f32, size:vec2<f32>)->f32 {
+ if radius<=0. || max(d.x,d.y)>=radius+3.*sigma {return 0.;}
+ let t=clamp((d+vec2(3.*sigma))/(radius+6.*sigma),vec2(0.),vec2(1.))*(side-1.)+0.5;
+ let s=textureSampleLevel(atlas,tex_sampler,(origin+t)/size,0.);
+ return s.a*(65280./65535.)+s.g*(255./65535.);
+}
+// A box shadow's share outside its box, as CSS paints outer shadows
+// (one less the box's antialiased cover): `uv` holds the shadow's offset,
+// `mask.y` its spread and `shape.x` the box's radius where the spread took
+// a corner's off wholly (elsewhere the shadow's, `border`, less the
+// spread). A big box's interior isn't drawn at all (`push_shadow`).
+fn shadow_outside(v:Out)->f32 {
+ let spread=v.mask.y;
+ let box=vec4(v.fade.xy-v.uv+vec2(spread),v.fade.zw-vec2(2.*spread));
+ let radii=select(vec4(v.shape.x),v.border-vec4(spread),v.border>vec4(0.));
+ return 1.-rounded(box,radii,0.,v.point);
+}
 fn shade(input:Out)->vec4<f32> { return shade_texel(input,vec4(0.),false); }
 // How far `at` (a pixel's centre, device pixels) lies from the middle of
 // `box` (logical), each way, in logical units: the box's middle on a 64th
@@ -100,7 +177,11 @@ fn shade_texel(input:Out, given:vec4<f32>, has_texel:bool)->vec4<f32> {
  var v=input;
  if v.options.z<0.5 {v.point=v.position.xy/viewport.z;}
  var color=v.color;
- if v.options.z<0.5 && (v.shape.w>0.5 || v.shape.z>0.) {
+ // A box shadow with a corner tile (`shadow_tiled`): none of the distance
+ // and slopes the rest work from.
+ if v.options.z<0.5 && v.shape.z>0. && v.shape.y>0.5 && v.shape.w<1.5 {
+   color.a*=shadow_outside(v)*shadow_tiled(v.position.xy,v.fade,v.border,v.shape.z,v.shape.y);
+ } else if v.options.z<0.5 && (v.shape.w>0.5 || v.shape.z>0.) {
    let right=v.point.x>v.fade.x+v.fade.z*0.5; let bottom=v.point.y>v.fade.y+v.fade.w*0.5;
    var corner=v.shape.x;
    if v.options.w>0.5 {
@@ -138,20 +219,13 @@ fn shade_texel(input:Out, given:vec4<f32>, has_texel:bool)->vec4<f32> {
      let hollow=select(0.,clamp(0.5-inside/aa,0.,1.),box.z>0.&&box.w>0.);
      color.a*=max(clamp(0.5-distance/aa,0.,1.)-hollow,0.);
    } else if v.shape.z>0. {
-     // A box shadow (`shape.z` its sigma, half the CSS blur) paints only
-     // outside its box, as CSS's outer shadows do: `uv` holds the shadow's
-     // offset, `mask.y` its spread and `shape.x` the box's radius where the
-     // spread took a corner's off wholly (elsewhere the shadow's less the
-     // spread; its own corners are `border`'s). A big box's interior isn't
-     // drawn at all (`push_shadow`).
-     let shadow_radii=v.border;
-     let spread=v.mask.y;
-     let box=vec4(v.fade.xy-v.uv+vec2(spread),v.fade.zw-vec2(2.*spread));
-     let box_radii=select(vec4(v.shape.x),shadow_radii-vec4(spread),shadow_radii>vec4(0.));
-     // (Continuous corners, `shape.w` 2, not CSS's, keep theirs under.)
-     if v.shape.w<1.5 {color.a*=1.-rounded(box,box_radii,0.,v.point);}
-     // The box blurred covers 0.5·erfc(d/(sigma·√2)) at signed distance d,
-     // half at its edge (not full: that read as a hard, dark band).
+     // A box shadow (`shape.z` its sigma, half the CSS blur) with no
+     // corner tile (a continuous corner's, `shape.w` 2, a corner too round
+     // for its blur, or a box drawn with an image's texture): the box blurred covers 0.5·erfc(d/(sigma·√2)) at
+     // signed distance d, half at its edge (not full: that read as a hard,
+     // dark band). Only outside its box, as CSS's (`shadow_outside`), but a
+     // continuous corner's, not CSS's, under it too.
+     if v.shape.w<1.5 {color.a*=shadow_outside(v);}
      let x=distance/(v.shape.z*1.41421356);
      let x2=x*x;
      let e=sign(x)*sqrt(1.-exp(-x2*(1.27323954+0.147*x2)/(1.+0.147*x2)));
