@@ -301,7 +301,7 @@ fn matches_a_fresh_render(layers: bool) {
 /// shader from their own Metal source (the direct one with an inline
 /// sampler, wgpu's at its own language version), and a product of two
 /// partial coverages (a box's edge over its shadow's clipped edge) rounded
-/// a level apart between them.
+/// a level apart between them, at a few pixels of a frame.
 #[test]
 fn direct_metal_frames_match_wgpu_frames() {
     let (mut scene, tree) = build();
@@ -321,6 +321,19 @@ fn direct_metal_frames_match_wgpu_frames() {
             .max()
             .unwrap_or(0);
         assert!(worst <= 1, "frame {step} differs by {worst} levels");
+        let differing = direct_pixels
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(wgpu_pixels.as_chunks::<4>().0)
+            .filter(|(a, b)| a != b)
+            .count();
+        // (At most 14 of its 76,800 differ, along one shadowed edge: more is
+        // a real divergence, over an area.)
+        assert!(
+            differing <= 16,
+            "frame {step}: {differing} pixels differ by a level"
+        );
         mutate(&mut scene, &tree, step);
     }
 }
