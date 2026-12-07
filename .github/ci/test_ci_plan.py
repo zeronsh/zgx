@@ -17,6 +17,10 @@ NONE = ()
 ALL = plan.ALL
 
 
+LINUX, MACOS, WINDOWS, WORKSPACE = plan.LINUX, plan.MACOS, plan.WINDOWS, plan.WORKSPACE
+CORE = tuple(j for j in ALL if j != "perf")
+
+
 class RuleTests(unittest.TestCase):
     def check(self, cases):
         for path, jobs in cases:
@@ -30,61 +34,115 @@ class RuleTests(unittest.TestCase):
             ("crates/zgx-gpu/README.md", NONE), ("vendor/winit/ZGX_PATCH.md", NONE),
             ("scripts/perf/README.md", NONE), (".github/workflows/release.yml", NONE),
             (".github/workflows/site.yml", NONE), (".github/workflows/ci-caches.yml", NONE),
-            (".github/workflows/perf-base.yml", NONE),
+            (".github/workflows/perf-base.yml", NONE), (".github/ci/cache-worker/worker.js", NONE),
             ("comparisons/gpui/src/main.rs", NONE), ("fuzz/fuzz_targets/parse.rs", NONE),
         ])
 
     def test_markdown_the_tests_read(self):
         self.check([
-            ("README.md", ("linux", "macos")), ("docs/styling.md", ("linux", "macos")),
-            ("docs/3d.md", ("linux", "macos")), ("docs/getting-started.md", plan.PLATFORMS),
-            ("docs/reference/state.md", ("linux", "windows")), ("docs/images/components.png", ("linux",)),
+            ("README.md", ("linux-lint", "linux-test", "macos")),
+            ("docs/styling.md", ("linux-lint", "linux-test", "macos")),
+            ("docs/3d.md", ("linux-lint", "linux-test", "macos")),
+            ("docs/getting-started.md", ("linux-lint", "linux-test", "macos", "windows")),
+            ("docs/reference/state.md", ("linux-lint", "linux-test", "windows")),
+            ("docs/images/components.png", ("linux-test",)),
             # Markdown inside a crate's sources or templates may be compiled in (scaffold.rs).
-            ("crates/zgx-script/templates/common/README.md", ALL),
+            ("crates/zgx-script/templates/common/README.md", plan.CRATE_JOBS["crates/zgx-script"]),
         ])
 
     def test_one_platform(self):
         self.check([
-            ("crates/zgx-desktop/src/popup_window/win32.rs", ("windows",)),
-            ("crates/zgx-gpu/src/dx12_fill.rs", ("windows",)),
-            ("crates/zgx-gpu/src/draw.hlsl", ("windows",)),
-            ("crates/zgx-gpu/src/dxbc/draw_vs.dxbc", ("windows",)),
-            ("vendor/winit/src/platform_impl/windows/window.rs", ("windows",)),
-            ("vendor/accesskit_windows/src/node.rs", ("windows",)),
-            ("crates/zgx-gpu/src/metal_frame.rs", ("macos",)),
-            ("crates/zgx-gpu/src/draw.metal", ("macos",)),
-            ("crates/zgx-desktop/src/native_host/macos.rs", ("macos",)),
-            ("vendor/winit/src/platform_impl/macos/view.rs", ("macos",)),
-            ("scripts/macos_native_validation.py", ("macos",)),
-            ("scripts/framepace.swift", ("macos",)),
-            ("crates/zgx-desktop/src/x11_startup.rs", ("linux",)),
-            ("crates/zgx-desktop/src/popup_window/wayland.rs", ("linux",)),
-            ("crates/zgx-desktop/src/native_host/gtk.rs", ("linux",)),
-            ("vendor/accesskit_unix/src/lib.rs", ("linux",)),
-            ("scripts/linux_smokes.py", ("linux", "macos")),
-            (".github/linux-packages.txt", ("linux",)),
-            (".github/apt-install.sh", ("linux", "perf")),
+            ("crates/zgx-desktop/src/popup_window/win32.rs", WINDOWS),
+            ("crates/zgx-gpu/src/dx12_fill.rs", WINDOWS),
+            ("crates/zgx-gpu/src/draw.hlsl", WINDOWS),
+            ("crates/zgx-gpu/src/dxbc/draw_vs.dxbc", WINDOWS),
+            ("vendor/winit/src/platform_impl/windows/window.rs", WINDOWS),
+            ("vendor/accesskit_windows/src/node.rs", WINDOWS),
+            ("crates/zgx-gpu/src/metal_frame.rs", MACOS),
+            ("crates/zgx-gpu/src/draw.metal", MACOS),
+            ("crates/zgx-desktop/src/native_host/macos.rs", MACOS),
+            ("vendor/winit/src/platform_impl/macos/view.rs", MACOS),
+            ("scripts/macos_native_validation.py", MACOS),
+            ("scripts/framepace.swift", MACOS),
+            # Linux's desktop: not zgx-dom's wasm32 job.
+            ("crates/zgx-desktop/src/x11_startup.rs", ("linux-lint", "linux-test", "linux-gpu", "linux-probes",
+                                                       "linux-odin")),
+            ("crates/zgx-desktop/src/popup_window/wayland.rs", ("linux-lint", "linux-test", "linux-gpu",
+                                                                "linux-probes", "linux-odin")),
+            ("vendor/accesskit_unix/src/lib.rs", ("linux-lint", "linux-test", "linux-gpu", "linux-probes",
+                                                  "linux-odin")),
+            (".github/linux-packages.txt", LINUX),
+            (".github/apt-install.sh", LINUX + ("perf",)),
         ])
+
+    def test_scripts(self):
+        self.check([
+            ("scripts/linux_smokes.py", ("linux-probes", "macos-metal")),
+            ("scripts/component_host_smoke.py", ("linux-probes", "macos-metal")),
+            ("scripts/check_forks.py", ("linux-lint",)),
+            ("scripts/test_semver_verdict.py", ("linux-lint",)),
+            ("scripts/unpatched_check.sh", ("linux-lint", "macos")),
+            ("scripts/perf/gate.py", ("linux-lint", "perf")),
+            ("scripts/fetch_release.sh", LINUX),
+            ("scripts/something_new.py", LINUX + MACOS),
+            ("stylua.toml", ("linux-lint",)),
+        ])
+
+    def test_odin_bindings(self):
+        self.check([("bindings/odin/zgx.odin", ("linux-odin",)), ("bindings/odin/tests/a.odin", ("linux-odin",))])
 
     def test_tests_skip_perf(self):
         self.check([
-            ("crates/zgx/tests/overlays.rs", plan.PLATFORMS),
-            ("crates/zgx-gpu/tests/d3d11_parity.rs", plan.PLATFORMS),
-            ("comparisons/demo/src/main.rs", plan.PLATFORMS),
+            ("crates/zgx/tests/overlays.rs", WORKSPACE),
+            ("crates/zgx-script/tests/state.rs", WORKSPACE),
+            ("crates/zgx-gpu/tests/d3d11_parity.rs", WORKSPACE + ("linux-gpu", "macos-metal", "windows-d3d11")),
+            ("crates/zgx-dom/tests/luau.rs", WORKSPACE + ("linux-wasm",)),
+            ("comparisons/demo/src/main.rs", WORKSPACE),
         ])
+
+    def test_packages_take_the_jobs_that_build_them(self):
+        self.check([
+            # Every job compiles zgx and its renderer.
+            ("crates/zgx/src/layout.rs", ALL), ("crates/zgx-gpu/build.rs", ALL),
+            # Luau and the script host: not Direct3D 11's zgx-gpu tests.
+            ("crates/zgx-script/src/windows.rs", tuple(j for j in ALL if j != "windows-d3d11")),
+            # The browser's: no GPU, desktop, Odin or perf job.
+            ("crates/zgx-dom/src/lib.rs", WORKSPACE + ("linux-wasm",)),
+            # zgx-c: Odin's and perf's (micro_c_bench).
+            ("crates/zgx-c/src/lib.rs", WORKSPACE + ("linux-odin", "perf")),
+            ("crates/zgx-module/fixture/src/lib.rs", WORKSPACE + ("perf",)),
+            ("crates/zgx-desktop/examples/heavy_headless.rs", plan.CRATE_JOBS["crates/zgx-desktop"]),
+            ("comparisons/workload/src/lib.rs", plan.CRATE_JOBS["comparisons/workload"]),
+            ("scripts/perf/fingerprint/src/lib.rs", plan.CRATE_JOBS["scripts/perf/fingerprint"]),
+        ])
+        self.assertIn("perf", plan.jobs_for("crates/zgx-desktop/examples/heavy_headless.rs"))
+        self.assertNotIn("linux-wasm", plan.jobs_for("crates/zgx-desktop/src/lib.rs"))
 
     def test_core_and_ci_run_everything(self):
         self.check([
-            ("crates/zgx/src/layout.rs", ALL), ("crates/zgx-script/src/windows.rs", ALL),
-            ("crates/zgx-desktop/examples/heavy_headless.rs", ALL), ("crates/zgx-gpu/build.rs", ALL),
             ("vendor/taffy/src/lib.rs", ALL), ("vendor/wgpu-hal/src/vulkan/device.rs", ALL),
-            ("comparisons/workload/src/lib.rs", ALL), ("Cargo.lock", ALL), ("Cargo.toml", ALL),
-            (".cargo/config.toml", ALL), (".gitattributes", ALL), ("scripts/perf/gate.py", ("linux", "perf")),
-            (".github/workflows/ci.yml", ALL), (".github/ci/gate_base.py", ("perf",)),
+            ("Cargo.lock", ALL), ("Cargo.toml", ALL),
+            (".cargo/config.toml", ALL), (".gitattributes", ALL),
+            (".github/workflows/ci.yml", ALL), (".github/actions/linux-setup/action.yml", ALL),
+            (".github/ci/gate_base.py", ("perf",)),
             # The planner and admission: their unit tests run in plan; no test job.
             (".github/ci/plan.py", ()), (".github/ci/admit.py", ()), (".github/ci/prune_caches.py", ()),
             ("something/new.txt", ALL),  # unknown: everything
         ])
+
+    def test_crate_jobs_are_the_manifests(self):
+        """CRATE_JOBS is what `cargo metadata` says each package reaches (`plan.py --crates`)."""
+        try:
+            listed = subprocess.run(["cargo", "metadata", "--format-version", "1", "--no-deps", "--offline"],
+                                    cwd=ROOT, capture_output=True, text=True, timeout=120)
+        except (OSError, subprocess.TimeoutExpired):
+            self.skipTest("no cargo")
+        if listed.returncode != 0:
+            self.skipTest("no full checkout")
+        import json
+        made = plan.crate_jobs(json.loads(listed.stdout), str(ROOT))
+        self.assertEqual({d: set(j) for d, j in made.items()}, {d: set(j) for d, j in plan.CRATE_JOBS.items()},
+                         "run `python3 .github/ci/plan.py --crates` and update CRATE_JOBS")
 
     def test_patterns_still_name_files(self):
         """Each platform pattern matches a tracked file: a rename doesn't leave a rule behind."""
@@ -105,24 +163,33 @@ class RuleTests(unittest.TestCase):
 
 
 class SelectTests(unittest.TestCase):
+    def reserve(self, jobs):
+        return plan.reservation(plan.jobs_to_run(*plan.suites_of(jobs)))
+
     def test_docs_only_runs_nothing(self):
         jobs, _ = plan.select(["docs/layout.md", "site/a.html", "CHANGELOG.md"], "pull_request")
         self.assertFalse(any(jobs.values()))
-        self.assertEqual(plan.reservation(plan.jobs_to_run(jobs)), {"linux": 1, "windows": 0, "macos": 0})
+        self.assertEqual(self.reserve(jobs), {"linux": 1, "windows": 0, "macos": 0})
         jobs, _ = plan.select(["docs/layout.md"], "push")
         self.assertFalse(any(jobs.values()))  # main too: nothing to measure
 
     def test_platform_change(self):
         jobs, why = plan.select(["crates/zgx-gpu/src/dx12_fill.rs"], "pull_request")
-        self.assertEqual(jobs, {"linux": False, "perf": False, "macos": False, "windows": True})
-        self.assertEqual(why["windows"], "`crates/zgx-gpu/src/dx12_fill.rs`")
-        self.assertEqual(plan.format_reservation(plan.reservation(plan.jobs_to_run(jobs))),
-                         "linux=1 windows=2 macos=0")
+        self.assertEqual({j for j, on in jobs.items() if on}, set(WINDOWS))
+        self.assertEqual(why["windows-d3d11"], "`crates/zgx-gpu/src/dx12_fill.rs`")
+        self.assertEqual(plan.format_reservation(self.reserve(jobs)), "linux=1 windows=2 macos=0")
+
+    def test_odin_change(self):
+        jobs, _ = plan.select(["bindings/odin/zgx.odin"], "pull_request")
+        self.assertEqual({j for j, on in jobs.items() if on}, {"linux-odin"})
+        self.assertEqual(self.reserve(jobs), {"linux": 2, "windows": 0, "macos": 0})
+        flags = plan.job_flags(plan.jobs_to_run(*plan.suites_of(jobs)))
+        self.assertEqual({j for j, on in flags.items() if on}, {"linux-odin"})
 
     def test_core_change(self):
         jobs, _ = plan.select(["crates/zgx/src/layout.rs", "docs/layout.md"], "pull_request")
         self.assertTrue(all(jobs.values()))
-        self.assertEqual(plan.reservation(plan.jobs_to_run(jobs)), {"linux": 8, "windows": 2, "macos": 2})
+        self.assertEqual(self.reserve(jobs), {"linux": 8, "windows": 2, "macos": 2})
 
     def test_perf_on_pull_requests_only_for_what_it_measures_or_the_label(self):
         tests_only = ["crates/zgx/tests/overlays.rs"]
