@@ -2976,6 +2976,21 @@ fn per_corner(kind: &NodeKind) -> bool {
         _ => false,
     }
 }
+/// Whether `kind` is a box with a border, which a pixel scale puts on
+/// device pixels (`Scene::round_appended`).
+#[inline(always)]
+fn bordered(kind: &NodeKind) -> bool {
+    match kind {
+        NodeKind::Quad(quad) | NodeKind::Panel { quad, .. } => {
+            quad.border_width > 0.
+                || quad
+                    .decoration
+                    .as_ref()
+                    .is_some_and(|detail| detail.border_widths.is_some())
+        }
+        _ => false,
+    }
+}
 /// Whether a node is text that ends in an ellipsis where it overflows:
 /// CSS's `text-overflow: ellipsis`, which needs `overflow: hidden`, so it
 /// clips across as a scroll container does.
@@ -8526,16 +8541,10 @@ impl Scene {
         }
         self.set_node_kind(id, kind);
     }
-    /// A box just appended (`append_as`), its border on device pixels at
+    /// A box just appended (`append`), its border on device pixels at
     /// the pixel scale (`device_border`).
     #[inline(never)]
     fn round_appended(&mut self, id: NodeId) {
-        if !matches!(
-            self.node(id).kind,
-            NodeKind::Quad(_) | NodeKind::Panel { .. }
-        ) {
-            return;
-        }
         let mut kind = std::mem::replace(
             &mut self.node_mut(id).kind,
             NodeKind::Container(Layout::Overlay),
@@ -8748,9 +8757,14 @@ impl Scene {
     pub fn append(&mut self, parent: NodeId, kind: NodeKind, style: Style) -> NodeId {
         // Asked where the kind is made: of a container or a text, nothing.
         let corners = per_corner(&kind);
+        let bordered = bordered(&kind);
         let id = self.append_node(parent, kind, style);
         if corners {
             self.set_corner_radii(id, true);
+        }
+        // Its border on device pixels, with a pixel scale set.
+        if bordered && self.pixel_scale > 0. {
+            self.round_appended(id);
         }
         id
     }
@@ -8764,9 +8778,14 @@ impl Scene {
     /// walk stops at it (`invalidate_children_layout`).
     pub(crate) fn append_held(&mut self, parent: NodeId, kind: NodeKind, style: Style) -> NodeId {
         let corners = per_corner(&kind);
+        let bordered = bordered(&kind);
         let id = self.append_as::<true>(parent, kind, style);
         if corners {
             self.set_corner_radii(id, true);
+        }
+        // Its border on device pixels, with a pixel scale set.
+        if bordered && self.pixel_scale > 0. {
+            self.round_appended(id);
         }
         id
     }
@@ -8884,10 +8903,6 @@ impl Scene {
             false => self.invalidate_layout(parent),
         }
         self.children_changed(parent);
-        // A box's border on device pixels (`round_appended`).
-        if self.pixel_scale > 0. {
-            self.round_appended(id);
-        }
         id
     }
     /// Remove `id` and its subtree, damaging where they painted. Panics for
@@ -8911,9 +8926,14 @@ impl Scene {
         style: Style,
     ) -> NodeId {
         let corners = per_corner(&kind);
+        let bordered = bordered(&kind);
         let id = self.append_as::<true>(parent, kind, style);
         if corners {
             self.set_corner_radii(id, true);
+        }
+        // Its border on device pixels, with a pixel scale set.
+        if bordered && self.pixel_scale > 0. {
+            self.round_appended(id);
         }
         id
     }
@@ -16734,15 +16754,21 @@ impl Scene {
             None if given.is_some() => self.sync_cold(id),
             None => {}
         }
-        let was = &self.node(id).kind;
-        if *was == kind {
+        let quad = quad.clone();
+        let (NodeKind::Quad(was) | NodeKind::Panel { quad: was, .. }) = &self.node(id).kind else {
+            return;
+        };
+        // (Its border alone changes: comparing that, not the kinds, keeps
+        // `NodeKind`'s comparison inlined where `set_kind` makes it.)
+        let same_decoration = match (&was.decoration, &quad.decoration) {
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            (a, b) => a.is_none() && b.is_none(),
+        };
+        if was.border_width.to_bits() == quad.border_width.to_bits() && same_decoration {
             return;
         }
-        let relaid = matches!(
-            (was, &kind),
-            (NodeKind::Panel { quad: old, .. }, NodeKind::Panel { quad: new, .. })
-                if old.layout_border() != new.layout_border()
-        );
+        let relaid =
+            matches!(kind, NodeKind::Panel { .. }) && was.layout_border() != quad.layout_border();
         self.node_mut(id).kind = kind;
         self.invalidate(id, PAINT);
         if relaid {
