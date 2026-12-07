@@ -156,6 +156,30 @@ fn a_box_holds_its_border_rounded_at_each_scale_from_what_it_was_given() {
 }
 
 #[test]
+fn scales_one_after_another_end_where_a_fresh_scene_at_the_last_begins() {
+    let widths = [0.5, 1.5, 0.3];
+    let mut scene = Scene::new(200., 200.);
+    let ids: Vec<_> = widths
+        .iter()
+        .map(|&width| scene.append(scene.root(), panel(bordered(width, None)), Style::default()))
+        .collect();
+    for scale in [1., 2., 1., 1.5] {
+        scene.set_pixel_scale(scale);
+    }
+    let mut fresh = Scene::new(200., 200.);
+    fresh.set_pixel_scale(1.5);
+    for (id, width) in ids.into_iter().zip(widths) {
+        let new = fresh.append(fresh.root(), panel(bordered(width, None)), Style::default());
+        assert_eq!(held(&scene, id), held(&fresh, new), "{width}");
+        assert_eq!(
+            held(&scene, id).0,
+            device_border_width(width, 1.5),
+            "{width}"
+        );
+    }
+}
+
+#[test]
 fn the_same_decoration_given_again_keeps_its_rounding() {
     let mut scene = Scene::new(200., 200.);
     scene.set_pixel_scale(1.);
