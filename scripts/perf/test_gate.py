@@ -535,7 +535,7 @@ class PartsTests(unittest.TestCase):
         # SCENES' order (heavy-both, style, terminal), whichever part counted them.
         order = [line.split(' | ')[0][2:] for line in text.splitlines() if line.startswith('| ') and ' M |' in line]
         self.assertEqual(order, ['heavy-both', 'style', 'terminal'])
-        whole = gate.table_lines([main[0], main[1], terminal[0]], ['style'], 1.0, 'abc1234')
+        whole = gate.table_lines([main[0], main[1], terminal[0]], ['style'], 1.0, 'abc1234', '')  # parts naming no machine
         self.assertTrue(text.startswith('\n'.join(whole) + '\n'))
         self.assertIn('| style | 10.0 M | 10.5 M | +5.00% ⚠️ |', text)
         self.assertIn('**Output**', text)
