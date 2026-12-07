@@ -15,10 +15,22 @@ use crate::{CacheKey, CacheKeyFlags, Color, FontSystem, HashMap, SubpixelBin};
 pub use swash::scale::image::{Content as SwashContent, Image as SwashImage};
 pub use swash::zeno::{Angle, Command, Placement, Transform};
 
-/// zgx: a glyph's hinted outline at a size, its points and verbs, kept for
-/// every subpixel place it is drawn at (`Hinted`); `None` for a glyph drawn
-/// otherwise (one without an outline).
-type KeptOutline = Option<(Box<[Vector]>, Box<[swash::zeno::Verb]>)>;
+/// zgx: a glyph's hinted outline at a size, kept for every raster of it
+/// (`Hinted`); `None` for a glyph drawn otherwise (one without an outline).
+type KeptOutline = Option<Kept>;
+
+/// zgx: a glyph's hinted outline, its points and verbs, and once it is
+/// drawn at a quarter-pixel place, its coverage four times as wide (`wide`).
+struct Kept {
+    points: Box<[Vector]>,
+    verbs: Box<[swash::zeno::Verb]>,
+    /// The outline rasterized at four times its width, where each pixel is
+    /// four columns: a place `k` quarters of a pixel along sums four
+    /// columns a pixel, from `k` columns before it. Coverage is area, which
+    /// adds up, so that is the outline drawn at that place to within a
+    /// rounding of each column.
+    wide: Option<(Placement, Box<[u8]>)>,
+}
 
 /// zgx: hinted outlines kept by glyph and size (each `CacheKey` at subpixel
 /// bin zero), so a glyph rasterized again (at another subpixel place, or
@@ -48,6 +60,62 @@ impl Hinted {
         })
     }
 
+    /// `kept` drawn at `cache_key`'s place: a quarter-pixel place along x
+    /// from its wide coverage (made on the first one), others rasterized.
+    fn draw(scratch: &mut swash::zeno::Scratch, kept: &mut Kept, cache_key: CacheKey) -> SwashImage {
+        use swash::zeno::{Mask, Origin};
+        let offset = Vector::new(cache_key.x_bin.as_float(), cache_key.y_bin.as_float());
+        let k = match cache_key.x_bin {
+            SubpixelBin::Zero => 0,
+            SubpixelBin::One => 1,
+            SubpixelBin::Two => 2,
+            SubpixelBin::Three => 3,
+        };
+        if k == 0 || cache_key.y_bin != SubpixelBin::Zero {
+            return Self::image(scratch, (&kept.points, &kept.verbs), offset);
+        }
+        let (wide, columns) = kept.wide.get_or_insert_with(|| {
+            let mut columns = Vec::new();
+            let placement = Mask::with_scratch((&kept.points[..], &kept.verbs[..]), scratch)
+                .format(Format::Alpha)
+                .origin(Origin::BottomLeft)
+                .transform(Some(Transform::scale(4., 1.)))
+                .inspect(|fmt, w, h| columns.resize(fmt.buffer_size(w, h), 0))
+                .render_into(&mut columns[..], None);
+            (placement, columns.into())
+        });
+        if wide.width == 0 || wide.height == 0 {
+            return Self::image(scratch, (&kept.points, &kept.verbs), offset);
+        }
+        // Pixel `p` holds columns `4p - k` to `4p - k + 3`.
+        let first = (wide.left + k).div_euclid(4);
+        let end = (wide.left + wide.width as i32 + k + 3).div_euclid(4);
+        let width = (end - first) as usize;
+        let mut image = SwashImage::new();
+        image.data.resize(width * wide.height as usize, 0);
+        for (row, out) in columns
+            .chunks_exact(wide.width as usize)
+            .zip(image.data.chunks_exact_mut(width))
+        {
+            for (i, pixel) in out.iter_mut().enumerate() {
+                let start = 4 * (first + i as i32) - k - wide.left;
+                let sum: u32 = (start.max(0)..(start + 4).min(wide.width as i32))
+                    .map(|c| u32::from(row[c as usize]))
+                    .sum();
+                *pixel = ((sum + 2) / 4) as u8;
+            }
+        }
+        image.placement = Placement {
+            left: first,
+            top: wide.top,
+            width: width as u32,
+            height: wide.height,
+        };
+        image.content = Content::Mask;
+        image.source = Source::Outline;
+        image
+    }
+
     /// `(points, verbs)` rasterized at `offset`, as `Render` draws an outline.
     fn image(
         scratch: &mut swash::zeno::Scratch,
@@ -72,8 +140,10 @@ impl Hinted {
     fn bytes(&self) -> usize {
         self.outlines.capacity() * core::mem::size_of::<(CacheKey, KeptOutline)>()
             + (self.outlines.values().flatten())
-                .map(|(points, verbs)| {
-                    points.len() * core::mem::size_of::<Vector>() + verbs.len()
+                .map(|kept| {
+                    kept.points.len() * core::mem::size_of::<Vector>()
+                        + kept.verbs.len()
+                        + kept.wide.as_ref().map_or(0, |(_, columns)| columns.len())
                 })
                 .sum::<usize>()
     }
@@ -85,15 +155,12 @@ fn swash_image(
     hinted: Option<&mut Option<Box<Hinted>>>,
     cache_key: CacheKey,
 ) -> Option<SwashImage> {
-    let offset = Vector::new(cache_key.x_bin.as_float(), cache_key.y_bin.as_float());
     // The map, made by the first glyph kept, and the key it's kept by.
     let mut kept = (hinted.zip(Hinted::key(cache_key)))
         .map(|(hinted, at)| (&mut **hinted.get_or_insert_with(Box::default), at));
     if let Some((hinted, at)) = &mut kept {
-        match hinted.outlines.get(at) {
-            Some(Some((points, verbs))) => {
-                return Some(Hinted::image(&mut hinted.scratch, (points, verbs), offset));
-            }
+        match hinted.outlines.get_mut(at) {
+            Some(Some(kept)) => return Some(Hinted::draw(&mut hinted.scratch, kept, cache_key)),
             Some(None) => return None,
             None => {}
         }
@@ -144,16 +211,15 @@ fn swash_image(
     // zgx: scaled and hinted once for every place (`Hinted`).
     if let Some((hinted, at)) = kept {
         if !scaler.has_color_outlines() && !scaler.has_color_bitmaps() && scaler.has_outlines() {
-            let outline = scaler
-                .scale_outline(cache_key.glyph_id)
-                .map(|outline| (outline.points().into(), outline.verbs().into()));
+            let mut outline = scaler.scale_outline(cache_key.glyph_id).map(|outline| Kept {
+                points: outline.points().into(),
+                verbs: outline.verbs().into(),
+                wide: None,
+            });
             if hinted.outlines.len() >= Hinted::MAX {
                 hinted.outlines.clear();
             }
-            let image = (outline.as_ref())
-                .map(|(points, verbs): &(Box<[Vector]>, Box<[swash::zeno::Verb]>)| {
-                    Hinted::image(&mut hinted.scratch, (points, verbs), offset)
-                });
+            let image = (outline.as_mut()).map(|kept| Hinted::draw(&mut hinted.scratch, kept, cache_key));
             hinted.outlines.insert(at, outline);
             return image;
         }
