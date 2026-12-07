@@ -141,7 +141,7 @@ pub mod extra {
     pub const LIST_OVERSCAN: u16 = 0xF004;
     /// Where it is scrolled to: a 32-bit number state.
     pub const LIST_OFFSET: u16 = 0xF005;
-    /// What makes a row ([`super::RowFn`]), and its data.
+    /// What makes a row ([`super::RowFn`]), and its two words (`b`, `c`).
     pub const LIST_ROW: u16 = 0xF006;
     /// Styles from a recipe (`a`, its handle: [`super::recipe_new`]), the element's
     /// own over them; its options chosen by `PICK`s (each axis its first
@@ -153,10 +153,10 @@ pub mod extra {
     /// Rows of their natural height (a boolean), measured as they mount;
     /// `LIST_ROW_HEIGHT` the estimate of those not yet.
     pub const LIST_MEASURED: u16 = 0xF009;
-    /// Rows keyed by their items ([`super::KeysFn`], and its data): a row
+    /// Rows keyed by their items ([`super::KeysFn`], and its words): a row
     /// keeps its view as its item moves, made by `LIST_KEYED_ROW`.
     pub const LIST_KEYS: u16 = 0xF00A;
-    /// What makes a keyed row ([`super::KeyedRowFn`]), and its data.
+    /// What makes a keyed row ([`super::KeyedRowFn`]), and its words.
     pub const LIST_KEYED_ROW: u16 = 0xF00B;
     /// A measured list's view kept at its end as rows are added (a boolean):
     /// a chat's.
@@ -193,25 +193,30 @@ impl RawTree {
         kids_len: 0,
     };
 }
+// Each function the interface calls takes the two words it was given with
+// it (`b` and `c`: a binding's own function and the app's data, say).
+
 /// A list's row `index` (from 0), written into `out`.
-pub type RowFn = unsafe extern "C" fn(data: *mut c_void, index: u64, out: *mut RawTree);
+pub type RowFn =
+    unsafe extern "C" fn(data: *mut c_void, user: *mut c_void, index: u64, out: *mut RawTree);
 /// A keyed list's keys, one a row in order: `count` written at `out`.
 /// Called as the count or a state it reads changes, not as the list
 /// scrolls; keys are unique among the rows in view.
-pub type KeysFn = unsafe extern "C" fn(data: *mut c_void, count: u64, out: *mut u64);
+pub type KeysFn =
+    unsafe extern "C" fn(data: *mut c_void, user: *mut c_void, count: u64, out: *mut u64);
 /// A keyed list's row: the item keyed `key`, at `index` (from 0), written
 /// into `out`. `at` is a whole-number state of its place, set as the item
 /// moves: live as long as the row, so its views and handlers may take it.
 pub type KeyedRowFn = unsafe extern "C" fn(
     data: *mut c_void,
+    user: *mut c_void,
     key: u64,
     index: u64,
     at: *const c_void,
     out: *mut RawTree,
 );
 
-/// A handler: called with the two words it was given (`b` and `c`: a
-/// binding's own function and the app's data, say).
+/// A handler.
 pub type Callback = unsafe extern "C" fn(data: *mut c_void, user: *mut c_void);
 
 /// One layer of a recipe: its base (`axis` [`BASE`]), an axis's option, or
@@ -719,20 +724,20 @@ unsafe fn list_of(own: &[RawProp]) -> View {
             (extra::LIST_ROW, tag::FN) if p.a != 0 => {
                 // SAFETY: a function of this type, the caller's.
                 let f: RowFn = unsafe { std::mem::transmute::<usize, RowFn>(p.a as usize) };
-                row = Some((f, p.b as usize as *mut c_void));
+                row = Some(called(f, p));
             }
             (extra::LIST_MEASURED, tag::BOOL) => measured = p.word != 0,
             (extra::LIST_FOLLOW, tag::BOOL) => follow = p.word != 0,
             (extra::LIST_KEYS, tag::FN) if p.a != 0 => {
                 // SAFETY: a function of this type, the caller's.
                 let f: KeysFn = unsafe { std::mem::transmute::<usize, KeysFn>(p.a as usize) };
-                keys = Some((f, p.b as usize as *mut c_void));
+                keys = Some(called(f, p));
             }
             (extra::LIST_KEYED_ROW, tag::FN) if p.a != 0 => {
                 // SAFETY: a function of this type, the caller's.
                 let f: KeyedRowFn =
                     unsafe { std::mem::transmute::<usize, KeyedRowFn>(p.a as usize) };
-                keyed = Some((f, p.b as usize as *mut c_void));
+                keyed = Some(called(f, p));
             }
             _ => {}
         }
@@ -759,7 +764,7 @@ unsafe fn list_of(own: &[RawProp]) -> View {
         // SAFETY: the caller's.
         return unsafe { rows.list(offset, height, overscan, count) };
     }
-    let Some((f, data)) = row else {
+    let Some((f, data, user)) = row else {
         return column();
     };
     virtual_list(
@@ -772,20 +777,44 @@ unsafe fn list_of(own: &[RawProp]) -> View {
             let mut out = RawTree::EMPTY;
             // SAFETY: the caller's: a whole tree written, or none.
             unsafe {
-                f(data, index as u64, &mut out);
+                f(data, user, index as u64, &mut out);
                 build(&out)
             }
         },
     )
 }
 
+/// A function the interface calls, and the words it calls it with.
+type Called<F> = (F, *mut c_void, *mut c_void);
+fn called<F>(f: F, p: &RawProp) -> Called<F> {
+    (f, p.b as usize as *mut c_void, p.c as usize as *mut c_void)
+}
+
+/// A measured list by place: its heights as many as its rows (`count`).
+fn by_place(
+    heights: impl FnOnce(&mut Context) -> VariableHeights + 'static,
+    count: impl Fn() -> usize + 'static,
+    offset: Signal<f32>,
+    overscan: usize,
+    row: impl FnMut(Signal<usize>, usize, &mut Context) -> View + 'static,
+) -> View {
+    component(move |cx| {
+        let rows = heights(cx);
+        let resized = rows.clone();
+        cx.retain(cx.runtime().effect(move || {
+            let _ = resized.resize(count());
+        }));
+        measured_virtual_list(offset, rows, overscan, |i| i, row)
+    })
+}
+
 /// A list's rows where they are measured or keyed.
 struct Rows {
     measured: bool,
     follow: bool,
-    keys: Option<(KeysFn, *mut c_void)>,
-    keyed: Option<(KeyedRowFn, *mut c_void)>,
-    row: Option<(RowFn, *mut c_void)>,
+    keys: Option<Called<KeysFn>>,
+    keyed: Option<Called<KeyedRowFn>>,
+    row: Option<Called<RowFn>>,
 }
 impl Rows {
     /// The list: keyed rows (`keys`, made by `keyed`) or rows by place
@@ -820,29 +849,36 @@ impl Rows {
                 heights
             }
         };
-        let Some((keys, data)) = keys else {
-            let (Some((f, row_data)), true) = (row, measured) else {
+        let Some((keys, data, user)) = keys else {
+            let (Some((f, row_data, row_user)), true) = (row, measured) else {
                 return column();
             };
+            // Without a second word (the bindings' rows with no data) the
+            // row's closure is the two words it was: a third moved what it
+            // is boxed in across one of glibc's size classes, and every
+            // later allocation with it (+0.09% in micro-vscroll-variable-c).
+            if row_user.is_null() {
+                let plain = move |_, index: usize, _: &mut Context| {
+                    let mut out = RawTree::EMPTY;
+                    // SAFETY: the caller's: a whole tree written, or none.
+                    unsafe {
+                        f(row_data, std::ptr::null_mut(), index as u64, &mut out);
+                        build(&out)
+                    }
+                };
+                return by_place(heights, count, offset, overscan, plain);
+            }
             let plain = move |_, index: usize, _: &mut Context| {
                 let mut out = RawTree::EMPTY;
                 // SAFETY: the caller's: a whole tree written, or none.
                 unsafe {
-                    f(row_data, index as u64, &mut out);
+                    f(row_data, row_user, index as u64, &mut out);
                     build(&out)
                 }
             };
-            // Heights by place, as many as there are rows.
-            return component(move |cx| {
-                let rows = heights(cx);
-                let resized = rows.clone();
-                cx.retain(cx.runtime().effect(move || {
-                    let _ = resized.resize(count());
-                }));
-                measured_virtual_list(offset, rows, overscan, |i| i, plain)
-            });
+            return by_place(heights, count, offset, overscan, plain);
         };
-        let Some((f, row_data)) = keyed else {
+        let Some((f, row_data, row_user)) = keyed else {
             return column();
         };
         // Every row's key, in one call as the count (or what the keys
@@ -855,7 +891,7 @@ impl Rows {
             keys_now.clear();
             keys_now.resize(n, 0);
             // SAFETY: the caller's; `n` keys' room.
-            unsafe { keys(data, n as u64, keys_now.as_mut_ptr()) };
+            unsafe { keys(data, user, n as u64, keys_now.as_mut_ptr()) };
             n
         };
         let made = move |index: Signal<usize>, key: u64, cx: &mut Context| {
@@ -872,7 +908,7 @@ impl Rows {
             // SAFETY: the caller's: a whole tree written, or none; the
             // handle taken back once (the effect's keeps the state).
             unsafe {
-                f(row_data, key, now as u64, raw.cast(), &mut out);
+                f(row_data, row_user, key, now as u64, raw.cast(), &mut out);
                 let view = build(&out);
                 drop(Signal::<i64>::from_raw(raw));
                 view

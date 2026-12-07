@@ -179,7 +179,7 @@ struct Rows {
     center: u32,
 }
 /// Row `index` of the fixed list, as an Odin row proc writes it.
-unsafe extern "C" fn fixed_row(data: *mut c_void, index: u64, out: *mut RawTree) {
+unsafe extern "C" fn fixed_row(data: *mut c_void, _: *mut c_void, index: u64, out: *mut RawTree) {
     // SAFETY: the bench's `Rows`, alive while the list is.
     let rows = unsafe { &mut *data.cast::<Rows>() };
     let index = index as usize;
@@ -268,7 +268,7 @@ struct Chat {
 }
 /// Row `index` of the measured list (`vlist_view::chat_row`), as an Odin
 /// row proc writes it.
-unsafe extern "C" fn chat_row(data: *mut c_void, index: u64, out: *mut RawTree) {
+unsafe extern "C" fn chat_row(data: *mut c_void, _: *mut c_void, index: u64, out: *mut RawTree) {
     // SAFETY: the bench's `Chat`, alive while the list is.
     let chat = unsafe { &mut *data.cast::<Chat>() };
     let index = index as usize;

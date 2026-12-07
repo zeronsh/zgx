@@ -2,7 +2,7 @@
 // `ZGX_BLESS=1 cargo test -p zgx-c --test odin_generated` writes it. Don't edit.
 package zgx
 
-ABI :: 3
+ABI :: 4
 
 // A style, by its index (zgx-script's property table: the names scripts write).
 Style :: enum u16 {

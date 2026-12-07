@@ -174,7 +174,7 @@ fn text_that_is_not_utf8_shows_nothing() {
 }
 
 /// Writes row `index`: a text naming it.
-unsafe extern "C" fn row(data: *mut c_void, index: u64, out: *mut RawTree) {
+unsafe extern "C" fn row(data: *mut c_void, _: *mut c_void, index: u64, out: *mut RawTree) {
     // SAFETY: the test's scratch, alive while the list is.
     let (tree, text) = unsafe { &mut *data.cast::<(Tree, String)>() };
     *tree = Tree::default();
@@ -403,9 +403,9 @@ fn a_recipe_styles_by_the_options_picked() {
 }
 
 /// A row of `20 + 20 × (index % 2)` points, its words `row {index}`.
-extern "C" fn tall_row(data: *mut c_void, index: u64, out: *mut RawTree) {
-    // SAFETY: the test's scratch, live through the list.
-    let (tree, text) = unsafe { &mut *(data as *mut (Tree, String)) };
+extern "C" fn tall_row(_: *mut c_void, user: *mut c_void, index: u64, out: *mut RawTree) {
+    // SAFETY: the test's scratch (the second word), live through the list.
+    let (tree, text) = unsafe { &mut *(user as *mut (Tree, String)) };
     *tree = Tree::default();
     *text = format!("row {index}");
     let words = tree.node(kind::TEXT, &[str_prop(text)], &[]);
@@ -448,8 +448,8 @@ fn a_measured_list_rows_take_their_own_heights() {
             tag::FN,
             0,
             row as *const () as u64,
-            &mut *scratch as *mut _ as u64,
             0,
+            &mut *scratch as *mut _ as u64,
         ),
     ]);
     h.mount(&t);
@@ -477,7 +477,7 @@ struct Items {
     version: *const c_void,
     rows: Vec<(Tree, String)>,
 }
-extern "C" fn keys_of(data: *mut c_void, count: u64, out: *mut u64) {
+extern "C" fn keys_of(data: *mut c_void, _: *mut c_void, count: u64, out: *mut u64) {
     // SAFETY: the test's items, live through the list.
     let items = unsafe { &*(data as *const Items) };
     // SAFETY: live; read so the keys follow it.
@@ -488,6 +488,7 @@ extern "C" fn keys_of(data: *mut c_void, count: u64, out: *mut u64) {
 }
 extern "C" fn keyed_row(
     data: *mut c_void,
+    _: *mut c_void,
     key: u64,
     _: u64,
     index: *const c_void,
@@ -573,4 +574,58 @@ fn a_keyed_list_row_follows_its_item() {
         drop(h);
         drop(items);
     }
+}
+
+/// Twice the state its data is, counting its calls in its user word.
+extern "C" fn twice(data: *mut c_void, user: *mut c_void) -> i64 {
+    // SAFETY: the test's state and counter.
+    unsafe {
+        *(user as *mut u32) += 1;
+        zgx_state_int_get(data) * 2
+    }
+}
+
+/// A computed value is a state: shown as one, current as soon as what it
+/// reads is set, its function called only then; released, it stops.
+#[test]
+fn a_computed_value_follows_what_it_reads() {
+    let h = Headless::new();
+    let mut calls = Box::new(0u32);
+    let f: ComputeInt = twice;
+    // SAFETY: the headless interface's runtime; the counter outlives it.
+    let (count, doubled) = unsafe {
+        let count = zgx_state_int_new(h.runtime(), 1);
+        let calls = &mut *calls as *mut u32 as *mut c_void;
+        (
+            count,
+            zgx_computed_int_new(h.runtime(), f, count as *mut c_void, calls),
+        )
+    };
+    assert_eq!(*calls, 1);
+    let mut t = Tree::default();
+    t.node(
+        kind::TEXT,
+        &[
+            str_prop("Twice: "),
+            p(extra::TEXT, tag::STATE_INT, 0, doubled as u64, 0, 0),
+        ],
+        &[],
+    );
+    h.mount(&t);
+    assert!(h.has("Twice: 2"));
+    // SAFETY: live.
+    unsafe {
+        zgx_state_int_set(count, 21);
+        assert_eq!(zgx_state_int_get(doubled), 42);
+    }
+    assert!(h.has("Twice: 42"));
+    assert_eq!(*calls, 2, "called once a change, not a frame");
+    // SAFETY: made by `zgx_computed_int_new`, released once.
+    unsafe {
+        zgx_computed_release(doubled);
+        zgx_state_int_set(count, 5);
+    }
+    assert_eq!(*calls, 2);
+    assert!(h.has("Twice: 42"));
+    drop(h);
 }

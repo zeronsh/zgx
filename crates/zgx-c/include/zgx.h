@@ -13,7 +13,7 @@
 extern "C" {
 #endif
 
-#define ZGX_ABI 3
+#define ZGX_ABI 4
 #define ZGX_NODE_STYLED 1
 
 /* A tree: nodes after their children, the last the root. */
@@ -68,12 +68,18 @@ typedef struct zgx_app zgx_app;
 typedef struct zgx_headless zgx_headless;
 
 typedef void (*zgx_callback)(void *data, void *user);
-typedef void (*zgx_row)(void *data, uint64_t index, zgx_tree *out);
+/* Each function zgx calls takes the two words it was given with it (a
+ * property's b and c; a computed value's data and user). */
+typedef void (*zgx_row)(void *data, void *user, uint64_t index, zgx_tree *out);
 /* A keyed list's keys, one a row: count written at out. */
-typedef void (*zgx_keys)(void *data, uint64_t count, uint64_t *out);
+typedef void (*zgx_keys)(void *data, void *user, uint64_t count, uint64_t *out);
 /* A keyed list's row: its item's key and place, and its place as an int
  * state, set as the item moves and live as long as the row. */
-typedef void (*zgx_keyed_row)(void *data, uint64_t key, uint64_t index, const void *at, zgx_tree *out);
+typedef void (*zgx_keyed_row)(void *data, void *user, uint64_t key, uint64_t index, const void *at,
+                              zgx_tree *out);
+typedef int64_t (*zgx_compute_int)(void *data, void *user);
+typedef double (*zgx_compute_num)(void *data, void *user);
+typedef bool (*zgx_compute_bool)(void *data, void *user);
 typedef void (*zgx_setup)(void *data, zgx_app *app);
 
 typedef struct {
@@ -102,6 +108,12 @@ const void *zgx_state_bool_new(const zgx_runtime *runtime, bool value);
 bool zgx_state_bool_get(const void *state);
 void zgx_state_bool_set(const void *state, bool value);
 void zgx_state_bool_release(const void *state);
+
+/* States holding what f returns, called again as a state it read changes. */
+const void *zgx_computed_int_new(const zgx_runtime *runtime, zgx_compute_int f, void *data, void *user);
+const void *zgx_computed_num_new(const zgx_runtime *runtime, zgx_compute_num f, void *data, void *user);
+const void *zgx_computed_bool_new(const zgx_runtime *runtime, zgx_compute_bool f, void *data, void *user);
+void zgx_computed_release(const void *state);
 
 const void *zgx_recipe_new(const zgx_recipe *recipe);
 void zgx_recipe_release(const void *recipe);

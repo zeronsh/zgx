@@ -15,7 +15,7 @@ words := "the quick brown fox jumps over the lazy dog and keeps running far away
 ids: [dynamic]u64
 count: ui.Int
 
-message_key :: proc(index: int) -> u64 {return ids[index]}
+message_key :: proc(r: ui.Row) -> u64 {return ids[r.index]}
 
 message_row :: proc(r: ui.Row) -> ui.Node {
 	// Lengths that differ: a message wraps to as many lines as it needs.
