@@ -150,10 +150,10 @@ jobs:
   # base binaries built there. Run as one job these took 45 minutes, about
   # 25 steps one after another; split, each job builds what its own steps
   # need, its dependencies from a Rust cache main keeps: linux-test's (key
-  # u26) for the jobs building for the host in the dev profile, linux-lint's
-  # and linux-wasm's of their own (clippy's metadata and wasm32 are other
-  # builds). Pull requests never save a cache, so a change to its keys runs
-  # cold until it merges.
+  # u26-linux, the single job's) for the jobs building for the host in the
+  # dev profile, linux-lint's and linux-wasm's of their own (clippy's
+  # metadata and wasm32 are other builds). Pull requests never save a cache,
+  # so a change to its keys runs cold until it merges.
   #
   # Formatting, lints, docs and the checks that build nothing to run.
   linux-lint:
@@ -249,7 +249,7 @@ jobs:
       # linux-probes and linux-odin restore it too); this job saves it.
       - uses: Swatinem/rust-cache@v2
         with:
-          shared-key: u26
+          shared-key: u26-linux
           cache-on-failure: true
           save-if: ${{ github.ref == 'refs/heads/main' }}
       # zgx-script's check tests run with luau-lsp.
@@ -446,7 +446,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
-          shared-key: u26
+          shared-key: u26-linux
           save-if: "false"
       # Without lavapipe every GPU test panics ("No suitable graphics
       # adapter found"), which hides the cause: say it once, here.
@@ -505,7 +505,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
-          shared-key: u26
+          shared-key: u26-linux
           save-if: "false"
       - name: Build native fixtures
         # The examples the probes run, not every example.
@@ -563,7 +563,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
-          shared-key: u26
+          shared-key: u26-linux
           save-if: "false"
       - uses: actions/cache@v4
         with:
