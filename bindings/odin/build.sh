@@ -64,6 +64,11 @@ windows)
 	cp "$built/libzgx_c.so" "$dir/shared/"
 	;;
 esac
+# An unoptimized static library links the script engine's C++ (nothing
+# removes what no call reaches), so apps linking it name the C++ runtime
+# (foreign.odin reads this); an optimized one links none, and a shipped app
+# doesn't name a library it never uses.
+[ "$profile" = dev ] && : >"$dir/static/links-c++"
 
 if [ -n "$archive" ]; then
 	python=${PYTHON:-python3}
