@@ -270,9 +270,7 @@ impl SurfaceCache {
                     .device
                     .create_shader_module(wgpu::ShaderModuleDescriptor {
                         label: Some("full-range NV12 conversion"),
-                        source: wgpu::ShaderSource::Wgsl(
-                            include_str!("native_surface.wgsl").into(),
-                        ),
+                        source: wgpu::ShaderSource::Wgsl(wgsl!("native_surface.wgsl").into()),
                     });
                 self.conversion = Some(self.device.create_compute_pipeline(
                     &wgpu::ComputePipelineDescriptor {

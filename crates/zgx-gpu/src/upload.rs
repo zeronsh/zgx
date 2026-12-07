@@ -925,7 +925,7 @@ impl TextureUploads {
         let pipeline = self.pipeline.get_or_insert_with(|| {
             let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
                 label: Some("texture upload"),
-                source: wgpu::ShaderSource::Wgsl(include_str!("texture_upload.wgsl").into()),
+                source: wgpu::ShaderSource::Wgsl(wgsl!("texture_upload.wgsl").into()),
             });
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some("texture upload"),

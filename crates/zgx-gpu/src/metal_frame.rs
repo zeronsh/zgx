@@ -160,7 +160,7 @@ impl Blur {
     fn make(device: &ProtocolObject<dyn MTLDevice>) -> Option<Self> {
         let source = format!(
             "enable dual_source_blending;\n{}\n{}",
-            include_str!("blur.wgsl"),
+            wgsl!("blur.wgsl"),
             crate::BLUR_MIX
         );
         let library = Library::new(device, &source, Kind::Blur).ok()?;
@@ -451,7 +451,7 @@ impl MetalFrame {
         self.effects
             .get_or_init(|| {
                 let library =
-                    Library::new(&self.device, include_str!("effects.wgsl"), Kind::Effects).ok()?;
+                    Library::new(&self.device, wgsl!("effects.wgsl"), Kind::Effects).ok()?;
                 let pipeline = |fragment: &str| {
                     library
                         .pipeline(
@@ -1470,14 +1470,9 @@ mod tests {
         let bless = std::env::var_os("ZGX_BLESS").is_some_and(|v| v != "0");
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
         for (wgsl, kind, msl, file) in [
+            (wgsl!("draw.wgsl"), Kind::Quads, DRAW_MSL, "draw.metal"),
             (
-                include_str!("draw.wgsl"),
-                Kind::Quads,
-                DRAW_MSL,
-                "draw.metal",
-            ),
-            (
-                include_str!("copy_offset.wgsl"),
+                wgsl!("copy_offset.wgsl"),
                 Kind::Copies,
                 COPY_MSL,
                 "copy_offset.metal",

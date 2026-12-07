@@ -62,12 +62,10 @@ fn region(index:f32, position:vec2<f32>)->f32 {
 // end meets the content without a line (t², still rising there at slope 2,
 // showed one).
 fn faded(b:vec4<f32>, f:vec4<f32>, p:vec2<f32>)->f32 {
- var k=1.;
- if f.x>0. {let t=clamp((p.y-b.y)/f.x,0.,1.); k*=t*t*(3.-2.*t);}
- if f.y>0. {let t=clamp((b.z-p.x)/f.y,0.,1.); k*=t*t*(3.-2.*t);}
- if f.z>0. {let t=clamp((b.w-p.y)/f.z,0.,1.); k*=t*t*(3.-2.*t);}
- if f.w>0. {let t=clamp((p.x-b.x)/f.w,0.,1.); k*=t*t*(3.-2.*t);}
- return k;
+ // (The four edges a lane each, as one: fewer expressions to compile.)
+ let t=clamp(vec4(p.y-b.y,b.z-p.x,b.w-p.y,p.x-b.x)/f,vec4(0.),vec4(1.));
+ let k=select(vec4(1.),t*t*(3.-2.*t),f>vec4(0.));
+ return k.x*k.y*k.z*k.w;
 }
 @group(0) @binding(2) var tex_sampler:sampler;
 @vertex fn vs(v:Vertex,@builtin(vertex_index) i:u32)->Out {
@@ -103,23 +101,23 @@ fn shade_texel(input:Out, given:vec4<f32>, has_texel:bool)->vec4<f32> {
  if v.options.z<0.5 {v.point=v.position.xy/viewport.z;}
  var color=v.color;
  if v.options.z<0.5 && (v.shape.w>0.5 || v.shape.z>0.) {
+   let right=v.point.x>v.fade.x+v.fade.z*0.5; let bottom=v.point.y>v.fade.y+v.fade.w*0.5;
    var corner=v.shape.x;
    if v.options.w>0.5 {
-     let right=v.point.x>v.fade.x+v.fade.z*0.5; let bottom=v.point.y>v.fade.y+v.fade.w*0.5;
      corner=select(select(v.border.x,v.border.y,right),select(v.border.w,v.border.z,right),bottom);
    }
    let radius=clamp(corner,0.,min(v.fade.z,v.fade.w)*0.5);
    // From the pixel's own centre in device pixels (exact) to the box's,
    // on a 64th of a pixel: moved by whole pixels, the same numbers.
    let q=centred(v.position.xy,v.fade)-(v.fade.zw*0.5-vec2(radius));
-   let distance=length(max(q,vec2(0.)))+min(max(q.x,q.y),0.)-radius;
+   let outside=max(q,vec2(0.));
+   let reach=length(outside);
+   let distance=reach+min(max(q.x,q.y),0.)-radius;
    // Its slopes a device pixel across and down, from its gradient: what
    // fine derivatives estimate, the same at every pixel (they difference
    // with the neighbour in the pixel's 2×2 block, so a corner moved by an
    // odd number of pixels shaded otherwise, and a scroll's copy of it
    // differed from it drawn where it went).
-   let outside=max(q,vec2(0.));
-   let reach=length(outside);
    let gradient=select(select(vec2(0.,1.),vec2(1.,0.),q.x>q.y),outside/max(reach,1e-20),reach>0.);
    let slope=gradient/viewport.z;
    if v.shape.y<0. {
@@ -128,7 +126,6 @@ fn shade_texel(input:Out, given:vec4<f32>, has_texel:bool)->vec4<f32> {
      // box inset by them, its corners as much rounder as they are thinner.
      let a=u32(v.shape.x); let b=u32(v.shape.z);
      let sides=vec4(f32(a&4095u),f32(a>>12u),f32(b&4095u),f32(b>>12u))/16.;
-     let right=v.point.x>v.fade.x+v.fade.z*0.5; let bottom=v.point.y>v.fade.y+v.fade.w*0.5;
      let across=select(sides.w,sides.y,right); let down=select(sides.x,sides.z,bottom);
      let box=vec4(v.fade.xy+sides.wx,max(v.fade.zw-sides.wx-sides.yz,vec2(0.)));
      let inner_radius=clamp(radius-(across+down)*0.5,0.,min(box.z,box.w)*0.5);
