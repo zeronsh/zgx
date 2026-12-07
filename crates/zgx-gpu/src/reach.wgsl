@@ -8,11 +8,6 @@
 // Whether a corner of `r` (top-left, top-right, bottom-right, bottom-left)
 // reaches past the middle of a box half `half`.
 fn zgx_reaches(r:vec4<f32>, half:vec2<f32>)->bool {return max(max(r.x,r.y),max(r.z,r.w))>min(half.x,half.y);}
-// `centred`, signed: positive right of and below the middle.
-fn zgx_from_middle(at:vec2<f32>, box:vec4<f32>)->vec2<f32> {
- let middle=round((box.xy+box.zw*0.5)*viewport.z*64.)/64.;
- return (at-middle)/viewport.z;
-}
 // For such a box `size`, a point `p` from its top-left (`c` from its
 // middle): how far toward its corner it is each way (x, y), as `abs(c)` is
 // where no corner passes the middle, that corner's radius (z), and whether

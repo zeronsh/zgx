@@ -21507,7 +21507,7 @@ pub(crate) fn image_effect_source() -> String {
 const CONTINUOUS_LINES: [(&str, &str); 6] = [
     (
         "   let distance=reach+min(max(q.x,q.y),0.)-radius;\n",
-        "   let continuous=v.shape.w>1.5&&radius>0.;\n   var edge=vec3(0.);\n   if continuous {edge=corner_edge(v.fade.zw*0.5-centred(v.position.xy,v.fade),radius,v.fade.zw);}\n   let distance=select(reach+min(max(q.x,q.y),0.)-radius,edge.x,continuous);\n",
+        "   let continuous=v.shape.w>1.5&&radius>0.;\n   var edge=vec3(0.);\n   if continuous {edge=corner_edge(v.fade.zw*0.5-abs(centred(v.position.xy,v.fade)),radius,v.fade.zw);}\n   let distance=select(reach+min(max(q.x,q.y),0.)-radius,edge.x,continuous);\n",
     ),
     (
         "   let gradient=select(select(vec2(0.,1.),vec2(1.,0.),q.x>q.y),outside/max(reach,1e-20),reach>0.);\n",
@@ -21515,7 +21515,7 @@ const CONTINUOUS_LINES: [(&str, &str); 6] = [
     ),
     (
         "     let inside=length(max(iq,vec2(0.)))+min(max(iq.x,iq.y),0.)-inner_radius;\n",
-        "     let curved=continuous&&inner_radius>0.;\n     var inner=vec3(0.);\n     if curved {inner=corner_edge(box.zw*0.5-centred(v.position.xy,box),inner_radius,box.zw);}\n     let inside=select(length(max(iq,vec2(0.)))+min(max(iq.x,iq.y),0.)-inner_radius,inner.x,curved);\n",
+        "     let curved=continuous&&inner_radius>0.;\n     var inner=vec3(0.);\n     if curved {inner=corner_edge(box.zw*0.5-abs(centred(v.position.xy,box)),inner_radius,box.zw);}\n     let inside=select(length(max(iq,vec2(0.)))+min(max(iq.x,iq.y),0.)-inner_radius,inner.x,curved);\n",
     ),
     // `CALayer`'s ramp is a pixel across its gradient, however thin that is.
     (
@@ -21544,13 +21544,13 @@ const REACH_LINES: [(&str, &str); 3] = [
         "o.mask=v.mask;\n if v.options.w>0.5 && v.options.z<0.5 {\n   let r=max(v.border,vec4(0.)); let s=v.fade.zw;\n   let fit=min(min(s.x/max(r.x+r.y,1e-6),s.x/max(r.w+r.z,1e-6)),min(s.y/max(r.x+r.w,1e-6),s.y/max(r.y+r.z,1e-6)));\n   o.border=r*min(fit,1.);\n }\n return o;\n}\n",
     ),
     (
-        "   let right=v.point.x>v.fade.x+v.fade.z*0.5; let bottom=v.point.y>v.fade.y+v.fade.w*0.5;\n   var corner=v.shape.x;\n   if v.options.w>0.5 {\n     corner=select(select(v.border.x,v.border.y,right),select(v.border.w,v.border.z,right),bottom);\n   }\n   let radius=clamp(corner,0.,min(v.fade.z,v.fade.w)*0.5);\n   let q=centred(v.position.xy,v.fade)-(v.fade.zw*0.5-vec2(radius));\n",
-        "   var corner=v.shape.x;\n   var right=v.point.x>v.fade.x+v.fade.z*0.5; var bottom=v.point.y>v.fade.y+v.fade.w*0.5;\n   var toward=centred(v.position.xy,v.fade); var side=vec2(0.); var limit=0.5;\n   if v.options.w>0.5 {\n     corner=select(select(v.border.x,v.border.y,right),select(v.border.w,v.border.z,right),bottom);\n     if v.shape.w<1.5 && zgx_reaches(v.border,v.fade.zw*0.5) {\n       let k=zgx_past_middle(v.border,v.fade.zw,v.point-v.fade.xy,zgx_from_middle(v.position.xy,v.fade));\n       toward=k.xy; corner=k.z; right=k.w>0.; bottom=abs(k.w)>1.5;\n       side=select(vec2(-1.),vec2(1.),vec2(right,bottom)); limit=1.;\n     }\n   }\n   let radius=clamp(corner,0.,min(v.fade.z,v.fade.w)*limit);\n   let q=toward-(v.fade.zw*0.5-vec2(radius));\n",
+        "   let right=v.point.x>v.fade.x+v.fade.z*0.5; let bottom=v.point.y>v.fade.y+v.fade.w*0.5;\n   var corner=v.shape.x;\n   if v.options.w>0.5 {\n     corner=select(select(v.border.x,v.border.y,right),select(v.border.w,v.border.z,right),bottom);\n   }\n   let radius=clamp(corner,0.,min(v.fade.z,v.fade.w)*0.5);\n   let q=abs(centred(v.position.xy,v.fade))-(v.fade.zw*0.5-vec2(radius));\n",
+        "   var corner=v.shape.x;\n   var right=v.point.x>v.fade.x+v.fade.z*0.5; var bottom=v.point.y>v.fade.y+v.fade.w*0.5;\n   var toward=abs(centred(v.position.xy,v.fade)); var side=vec2(0.); var limit=0.5;\n   if v.options.w>0.5 {\n     corner=select(select(v.border.x,v.border.y,right),select(v.border.w,v.border.z,right),bottom);\n     if v.shape.w<1.5 && zgx_reaches(v.border,v.fade.zw*0.5) {\n       let k=zgx_past_middle(v.border,v.fade.zw,v.point-v.fade.xy,centred(v.position.xy,v.fade));\n       toward=k.xy; corner=k.z; right=k.w>0.; bottom=abs(k.w)>1.5;\n       side=select(vec2(-1.),vec2(1.),vec2(right,bottom)); limit=1.;\n     }\n   }\n   let radius=clamp(corner,0.,min(v.fade.z,v.fade.w)*limit);\n   let q=toward-(v.fade.zw*0.5-vec2(radius));\n",
     ),
     // A ring's inside, toward the outer edge's corner past the middle.
     (
-        "     let inner_radius=clamp(radius-(across+down)*0.5,0.,min(box.z,box.w)*0.5);\n     let iq=centred(v.position.xy,box)-(box.zw*0.5-vec2(inner_radius));\n",
-        "     let inner_radius=clamp(radius-(across+down)*0.5,0.,min(box.z,box.w)*limit);\n     let iq=select(zgx_from_middle(v.position.xy,box)*side,centred(v.position.xy,box),side==vec2(0.))-(box.zw*0.5-vec2(inner_radius));\n",
+        "     let inner_radius=clamp(radius-(across+down)*0.5,0.,min(box.z,box.w)*0.5);\n     let iq=abs(centred(v.position.xy,box))-(box.zw*0.5-vec2(inner_radius));\n",
+        "     let inner_radius=clamp(radius-(across+down)*0.5,0.,min(box.z,box.w)*limit);\n     let iq=select(centred(v.position.xy,box)*side,abs(centred(v.position.xy,box)),side==vec2(0.))-(box.zw*0.5-vec2(inner_radius));\n",
     ),
 ];
 /// The module of `Shading::Continuous`: draw.wgsl, its corners those of
