@@ -451,6 +451,42 @@ class OutputTests(unittest.TestCase):
         self.assertEqual(gate.output_of('x', [('a', 'd')], [('a', 'd'), ('b', 'e')]), 'flush count differs (1 vs 2)')
 
 
+class AtOnceTests(unittest.TestCase):
+    """`counted_at_once`: a binary's scenes in the table's order, one at a
+    time; `SERIAL` scenes alone after the rest; an Infra kept as a result."""
+
+    def test_order_and_alone(self):
+        import threading
+        import time
+        scenes = [('a1', 'p', 'x', {}), ('b1', 'p', 'y', {}), ('a2', 'p', 'x', {}), ('s', 'p', 'z', {}),
+                  ('b2', 'p', 'y', {}), ('bad', 'p', 'w', {})]
+        order, running, most = [], set(), []
+        lock = threading.Lock()
+
+        def compare(name, package, example, env):
+            with lock:
+                self.assertNotIn(example, running, name)  # never two of one binary at once
+                running.add(example)
+                most.append(len(running))
+                order.append(name)
+            time.sleep(0.05)
+            with lock:
+                running.discard(example)
+            if name == 'bad':
+                raise gate.Infra('broke')
+            return 1, 2, 100.0, [100.0]
+        with patch.object(gate, 'SERIAL', ('s',)), patch.object(gate, 'same_run'), \
+                patch.object(gate, 'scripts_of'):
+            found = gate.counted_at_once(scenes, pathlib.Path('base'), 3, compare=compare)
+        self.assertEqual(set(found), {s[0] for s in scenes})
+        self.assertIsInstance(found['bad'], gate.Infra)
+        self.assertEqual(found['a1'], (1, 2, 100.0, [100.0]))
+        self.assertLess(order.index('a1'), order.index('a2'))
+        self.assertLess(order.index('b1'), order.index('b2'))
+        self.assertEqual(order[-1], 's')
+        self.assertGreater(max(most), 1)
+
+
 class PartsTests(unittest.TestCase):
     """`--parts`: a part builds with the very command a whole run gives it
     (the same binaries), and parts' results merge into one run's report."""

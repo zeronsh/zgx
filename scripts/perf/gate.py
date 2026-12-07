@@ -665,6 +665,55 @@ def compared(name, package, env, base, head):
     return before, after, median, deltas
 
 
+# How many scenes are counted at once (`counted_at_once`), a core each:
+# cachegrind runs one thread at a time, so CI's four cores counted one
+# scene. 1 (the default): one after another, as always.
+JOBS = int(os.environ.get('ZGX_GATE_JOBS', '1'))
+# Scenes counted alone, after the others, whatever JOBS says: their counts
+# could follow what else the machine runs (threads, timers).
+SERIAL = ()
+
+
+def counted_at_once(scenes, base, jobs, compare=None):
+    """`compared` for each of `scenes` ((name, package, example, env)),
+    `jobs` at once: {name: its result, or the Infra it raised}. The scenes
+    of one binary are counted one after another in the table's order, as a
+    serial run counts them (its runs share a cache directory, `cache_of`);
+    those in `SERIAL` alone, after the rest. Allocations and fingerprints
+    stay the serial loop's, as they write WORK's files. `compare` is for
+    tests."""
+    import concurrent.futures
+    import threading
+    compare = compare or (lambda name, package, example, env: compared(
+        name, package, env, (WORK / 'gate-bin-base' / example, base)
+        if (WORK / 'gate-bin-base' / example).exists() and runs_scene(base, env, package, example) else None,
+        (WORK / 'gate-bin-head' / example, ROOT)))
+    # What the counts' runs build or copy once, made before any two ask.
+    same_run()
+    scripts_of(base)
+    scripts_of(ROOT)
+    groups = {}
+    for scene in scenes:
+        if scene[0] not in SERIAL:
+            groups.setdefault(scene[2], []).append(scene)
+    results = {}
+    lock = threading.Lock()
+
+    def run(group):
+        for name, package, example, env in group:
+            try:
+                found = compare(name, package, example, env)
+            except Infra as error:
+                found = error
+            with lock:
+                results[name] = found
+    with concurrent.futures.ThreadPoolExecutor(max_workers=jobs) as pool:
+        for future in [pool.submit(run, group) for group in groups.values()]:
+            future.result()
+    run([scene for scene in scenes if scene[0] in SERIAL])
+    return results
+
+
 def worth_explaining(rows, floor=None, spread=None, most=None):
     """The cells to explain by function: those that grew past the floor and
     their scene's spread with no change, largest first, at most `most`."""
@@ -1207,15 +1256,22 @@ def main():
             args.json.write_text(json.dumps(result, indent=1) + '\n')
 
     rows, failed = result['rows'], result['failed']
-    for name, package, example, env in SCENES:
-        if part_of(package) not in parts:
-            continue
+    ours = [scene for scene in SCENES if part_of(scene[1]) in parts]
+    at_once = counted_at_once(ours, base, JOBS) if JOBS > 1 else {}
+    if JOBS > 1:
+        print(f'counted {JOBS} scenes at once', flush=True)
+    for name, package, example, env in ours:
         base_binary = WORK / 'gate-bin-base' / example
         head_binary = WORK / 'gate-bin-head' / example
         try:
             runs = base_binary.exists() and runs_scene(base, env, package, example)
-            before, after, delta, deltas = compared(name, package, env, (base_binary, base) if runs else None,
-                                                    (head_binary, ROOT))
+            if name in at_once:
+                if isinstance(at_once[name], Infra):
+                    raise at_once[name]
+                before, after, delta, deltas = at_once[name]
+            else:
+                before, after, delta, deltas = compared(name, package, env, (base_binary, base) if runs else None,
+                                                        (head_binary, ROOT))
         except Infra as error:
             # Loudly, and as what it is: no table that reads as a result.
             if args.markdown:
