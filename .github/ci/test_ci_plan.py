@@ -1,6 +1,7 @@
 """plan.py's rules and the jobs it selects, and admit.py being zeron's."""
 
 import hashlib
+import json
 import pathlib
 import re
 import subprocess
@@ -17,7 +18,25 @@ NONE = ()
 ALL = plan.ALL
 
 
+LINUX, MACOS, WINDOWS, WORKSPACE = plan.LINUX, plan.MACOS, plan.WINDOWS, plan.WORKSPACE
+CORE = tuple(j for j in ALL if j != "perf")
+PERF = ("perf",) + plan.PERF_PARTS
+
+
 class RuleTests(unittest.TestCase):
+    def test_no_crate_compiles_its_readme(self):
+        """crates/*/README.md runs nothing (plan.py's _CRATE_README): true while
+        no source includes one (the root README, zgx-desktop's docs, is not)."""
+        include = re.compile(r'include(?:_str|_bytes)?!\(\s*"([^"]+)"\s*\)')
+        for source in (ROOT / "crates").rglob("*.rs"):
+            if "target" in source.parts:
+                continue
+            for named in include.findall(source.read_text(encoding="utf-8", errors="replace")):
+                path = (source.parent / named).resolve()
+                if path.name == "README.md" and path.parent.parent == ROOT / "crates":
+                    self.fail(f"{source.relative_to(ROOT)} includes {path.relative_to(ROOT)}: "
+                              "plan.py's crate-README rule would skip its jobs")
+
     def check(self, cases):
         for path, jobs in cases:
             self.assertEqual(set(plan.jobs_for(path)), set(jobs), path)
@@ -30,61 +49,115 @@ class RuleTests(unittest.TestCase):
             ("crates/zgx-gpu/README.md", NONE), ("vendor/winit/ZGX_PATCH.md", NONE),
             ("scripts/perf/README.md", NONE), (".github/workflows/release.yml", NONE),
             (".github/workflows/site.yml", NONE), (".github/workflows/ci-caches.yml", NONE),
-            (".github/workflows/perf-base.yml", NONE),
+            (".github/workflows/perf-base.yml", NONE), (".github/ci/cache-worker/worker.js", NONE),
             ("comparisons/gpui/src/main.rs", NONE), ("fuzz/fuzz_targets/parse.rs", NONE),
         ])
 
     def test_markdown_the_tests_read(self):
         self.check([
-            ("README.md", ("linux", "macos")), ("docs/styling.md", ("linux", "macos")),
-            ("docs/3d.md", ("linux", "macos")), ("docs/getting-started.md", plan.PLATFORMS),
-            ("docs/reference/state.md", ("linux", "windows")), ("docs/images/components.png", ("linux",)),
+            ("README.md", ("linux-lint", "linux-test", "macos")),
+            ("docs/styling.md", ("linux-lint", "linux-test", "macos")),
+            ("docs/3d.md", ("linux-lint", "linux-test", "macos")),
+            ("docs/getting-started.md", ("linux-lint", "linux-test", "macos", "windows")),
+            ("docs/reference/state.md", ("linux-lint", "linux-test", "windows")),
+            ("docs/images/components.png", ("linux-test",)),
             # Markdown inside a crate's sources or templates may be compiled in (scaffold.rs).
-            ("crates/zgx-script/templates/common/README.md", ALL),
+            ("crates/zgx-script/templates/common/README.md", plan.CRATE_JOBS["crates/zgx-script"]),
         ])
 
     def test_one_platform(self):
         self.check([
-            ("crates/zgx-desktop/src/popup_window/win32.rs", ("windows",)),
-            ("crates/zgx-gpu/src/dx12_fill.rs", ("windows",)),
-            ("crates/zgx-gpu/src/draw.hlsl", ("windows",)),
-            ("crates/zgx-gpu/src/dxbc/draw_vs.dxbc", ("windows",)),
-            ("vendor/winit/src/platform_impl/windows/window.rs", ("windows",)),
-            ("vendor/accesskit_windows/src/node.rs", ("windows",)),
-            ("crates/zgx-gpu/src/metal_frame.rs", ("macos",)),
-            ("crates/zgx-gpu/src/draw.metal", ("macos",)),
-            ("crates/zgx-desktop/src/native_host/macos.rs", ("macos",)),
-            ("vendor/winit/src/platform_impl/macos/view.rs", ("macos",)),
-            ("scripts/macos_native_validation.py", ("macos",)),
-            ("scripts/framepace.swift", ("macos",)),
-            ("crates/zgx-desktop/src/x11_startup.rs", ("linux",)),
-            ("crates/zgx-desktop/src/popup_window/wayland.rs", ("linux",)),
-            ("crates/zgx-desktop/src/native_host/gtk.rs", ("linux",)),
-            ("vendor/accesskit_unix/src/lib.rs", ("linux",)),
-            ("scripts/linux_smokes.py", ("linux", "macos")),
-            (".github/linux-packages.txt", ("linux",)),
-            (".github/apt-install.sh", ("linux", "perf")),
+            ("crates/zgx-desktop/src/popup_window/win32.rs", WINDOWS),
+            ("crates/zgx-gpu/src/dx12_fill.rs", WINDOWS),
+            ("crates/zgx-gpu/src/draw.hlsl", WINDOWS),
+            ("crates/zgx-gpu/src/dxbc/draw_vs.dxbc", WINDOWS),
+            ("vendor/winit/src/platform_impl/windows/window.rs", WINDOWS),
+            ("vendor/accesskit_windows/src/node.rs", WINDOWS),
+            ("crates/zgx-gpu/src/metal_frame.rs", MACOS),
+            ("crates/zgx-gpu/src/draw.metal", MACOS),
+            ("crates/zgx-desktop/src/native_host/macos.rs", MACOS),
+            ("vendor/winit/src/platform_impl/macos/view.rs", MACOS),
+            ("scripts/macos_native_validation.py", MACOS),
+            ("scripts/framepace.swift", MACOS),
+            # Linux's desktop: not zgx-dom's wasm32 job.
+            ("crates/zgx-desktop/src/x11_startup.rs", ("linux-lint", "linux-test", "linux-gpu", "linux-probes",
+                                                       "linux-odin")),
+            ("crates/zgx-desktop/src/popup_window/wayland.rs", ("linux-lint", "linux-test", "linux-gpu",
+                                                                "linux-probes", "linux-odin")),
+            ("vendor/accesskit_unix/src/lib.rs", ("linux-lint", "linux-test", "linux-gpu", "linux-probes",
+                                                  "linux-odin")),
+            (".github/linux-packages.txt", LINUX),
+            (".github/apt-install.sh", LINUX + ("perf",)),
         ])
+
+    def test_scripts(self):
+        self.check([
+            ("scripts/linux_smokes.py", ("linux-probes", "macos-metal")),
+            ("scripts/component_host_smoke.py", ("linux-probes", "macos-metal")),
+            ("scripts/check_forks.py", ("linux-lint",)),
+            ("scripts/test_semver_verdict.py", ("linux-lint",)),
+            ("scripts/unpatched_check.sh", ("linux-lint", "macos")),
+            ("scripts/perf/gate.py", ("linux-lint", "perf")),
+            ("scripts/fetch_release.sh", LINUX),
+            ("scripts/something_new.py", LINUX + MACOS),
+            ("stylua.toml", ("linux-lint",)),
+        ])
+
+    def test_odin_bindings(self):
+        self.check([("bindings/odin/zgx.odin", ("linux-odin",)), ("bindings/odin/tests/a.odin", ("linux-odin",))])
 
     def test_tests_skip_perf(self):
         self.check([
-            ("crates/zgx/tests/overlays.rs", plan.PLATFORMS),
-            ("crates/zgx-gpu/tests/d3d11_parity.rs", plan.PLATFORMS),
-            ("comparisons/demo/src/main.rs", plan.PLATFORMS),
+            ("crates/zgx/tests/overlays.rs", WORKSPACE),
+            ("crates/zgx-script/tests/state.rs", WORKSPACE),
+            ("crates/zgx-gpu/tests/d3d11_parity.rs", WORKSPACE + ("linux-gpu", "macos-metal", "windows-d3d11")),
+            ("crates/zgx-dom/tests/luau.rs", WORKSPACE + ("linux-wasm",)),
+            ("comparisons/demo/src/main.rs", WORKSPACE),
         ])
+
+    def test_packages_take_the_jobs_that_build_them(self):
+        self.check([
+            # Every job compiles zgx and its renderer.
+            ("crates/zgx/src/layout.rs", ALL), ("crates/zgx-gpu/build.rs", ALL),
+            # Luau and the script host: not Direct3D 11's zgx-gpu tests.
+            ("crates/zgx-script/src/windows.rs", tuple(j for j in ALL if j != "windows-d3d11")),
+            # The browser's: no GPU, desktop, Odin or perf job.
+            ("crates/zgx-dom/src/lib.rs", WORKSPACE + ("linux-wasm",)),
+            # zgx-c: Odin's and perf's (micro_c_bench).
+            ("crates/zgx-c/src/lib.rs", WORKSPACE + ("linux-odin", "perf")),
+            ("crates/zgx-module/fixture/src/lib.rs", WORKSPACE + ("perf",)),
+            ("crates/zgx-desktop/examples/heavy_headless.rs", plan.CRATE_JOBS["crates/zgx-desktop"]),
+            ("comparisons/workload/src/lib.rs", plan.CRATE_JOBS["comparisons/workload"]),
+            ("scripts/perf/fingerprint/src/lib.rs", plan.CRATE_JOBS["scripts/perf/fingerprint"]),
+        ])
+        self.assertIn("perf", plan.jobs_for("crates/zgx-desktop/examples/heavy_headless.rs"))
+        self.assertNotIn("linux-wasm", plan.jobs_for("crates/zgx-desktop/src/lib.rs"))
 
     def test_core_and_ci_run_everything(self):
         self.check([
-            ("crates/zgx/src/layout.rs", ALL), ("crates/zgx-script/src/windows.rs", ALL),
-            ("crates/zgx-desktop/examples/heavy_headless.rs", ALL), ("crates/zgx-gpu/build.rs", ALL),
             ("vendor/taffy/src/lib.rs", ALL), ("vendor/wgpu-hal/src/vulkan/device.rs", ALL),
-            ("comparisons/workload/src/lib.rs", ALL), ("Cargo.lock", ALL), ("Cargo.toml", ALL),
-            (".cargo/config.toml", ALL), (".gitattributes", ALL), ("scripts/perf/gate.py", ("linux", "perf")),
-            (".github/workflows/ci.yml", ALL), (".github/ci/gate_base.py", ("perf",)),
+            ("Cargo.lock", ALL), ("Cargo.toml", ALL),
+            (".cargo/config.toml", ALL), (".gitattributes", ALL),
+            (".github/workflows/ci.yml", ALL), (".github/actions/linux-setup/action.yml", ALL),
+            (".github/ci/gate_base.py", ("perf",)),
             # The planner and admission: their unit tests run in plan; no test job.
             (".github/ci/plan.py", ()), (".github/ci/admit.py", ()), (".github/ci/prune_caches.py", ()),
             ("something/new.txt", ALL),  # unknown: everything
         ])
+
+    def test_crate_jobs_are_the_manifests(self):
+        """CRATE_JOBS is what `cargo metadata` says each package reaches (`plan.py --crates`)."""
+        try:
+            listed = subprocess.run(["cargo", "metadata", "--format-version", "1", "--no-deps", "--offline"],
+                                    cwd=ROOT, capture_output=True, text=True, timeout=120)
+        except (OSError, subprocess.TimeoutExpired):
+            self.skipTest("no cargo")
+        if listed.returncode != 0:
+            self.skipTest("no full checkout")
+        import json
+        made = plan.crate_jobs(json.loads(listed.stdout), str(ROOT))
+        self.assertEqual({d: set(j) for d, j in made.items()}, {d: set(j) for d, j in plan.CRATE_JOBS.items()},
+                         "run `python3 .github/ci/plan.py --crates` and update CRATE_JOBS")
 
     def test_patterns_still_name_files(self):
         """Each platform pattern matches a tracked file: a rename doesn't leave a rule behind."""
@@ -105,38 +178,48 @@ class RuleTests(unittest.TestCase):
 
 
 class SelectTests(unittest.TestCase):
+    def reserve(self, jobs):
+        return plan.reservation(plan.jobs_to_run(*plan.suites_of(jobs)))
+
     def test_docs_only_runs_nothing(self):
         jobs, _ = plan.select(["docs/layout.md", "site/a.html", "CHANGELOG.md"], "pull_request")
         self.assertFalse(any(jobs.values()))
-        self.assertEqual(plan.reservation(plan.jobs_to_run(jobs)), {"linux": 1, "windows": 0, "macos": 0})
+        self.assertEqual(self.reserve(jobs), {"linux": 1, "windows": 0, "macos": 0})
         jobs, _ = plan.select(["docs/layout.md"], "push")
         self.assertFalse(any(jobs.values()))  # main too: nothing to measure
 
     def test_platform_change(self):
         jobs, why = plan.select(["crates/zgx-gpu/src/dx12_fill.rs"], "pull_request")
-        self.assertEqual(jobs, {"linux": False, "perf": False, "macos": False, "windows": True})
-        self.assertEqual(why["windows"], "`crates/zgx-gpu/src/dx12_fill.rs`")
-        self.assertEqual(plan.format_reservation(plan.reservation(plan.jobs_to_run(jobs))),
-                         "linux=1 windows=1 macos=0")
+        self.assertEqual({j for j, on in jobs.items() if on}, set(WINDOWS))
+        self.assertEqual(why["windows-d3d11"], "`crates/zgx-gpu/src/dx12_fill.rs`")
+        self.assertEqual(plan.format_reservation(self.reserve(jobs)), "linux=1 windows=2 macos=0")
+
+    def test_odin_change(self):
+        jobs, _ = plan.select(["bindings/odin/zgx.odin"], "pull_request")
+        self.assertEqual({j for j, on in jobs.items() if on}, {"linux-odin"})
+        self.assertEqual(self.reserve(jobs), {"linux": 2, "windows": 0, "macos": 0})
+        flags = plan.job_flags(plan.jobs_to_run(*plan.suites_of(jobs)))
+        self.assertEqual({j for j, on in flags.items() if on}, {"linux-odin"})
 
     def test_core_change(self):
         jobs, _ = plan.select(["crates/zgx/src/layout.rs", "docs/layout.md"], "pull_request")
         self.assertTrue(all(jobs.values()))
-        self.assertEqual(plan.reservation(plan.jobs_to_run(jobs)), {"linux": 3, "windows": 1, "macos": 1})
+        self.assertEqual(self.reserve(jobs), {"linux": 10, "windows": 2, "macos": 2})
 
     def test_perf_on_pull_requests_only_for_what_it_measures_or_the_label(self):
         tests_only = ["crates/zgx/tests/overlays.rs"]
         jobs, _ = plan.select(tests_only, "pull_request")
-        self.assertFalse(jobs["perf"])
+        self.assertFalse(any(jobs[job] for job in PERF))
         jobs, why = plan.select(tests_only, "pull_request", {"ci:perf"})
-        self.assertTrue(jobs["perf"])
-        self.assertIn("ci:perf", why["perf"])
+        self.assertTrue(all(jobs[job] for job in PERF))
+        for job in PERF:
+            self.assertIn("ci:perf", why[job])
         jobs, _ = plan.select(["crates/zgx-desktop/src/x11_startup.rs"], "pull_request")
         self.assertFalse(jobs["perf"])  # linked, but no headless scene runs it
 
     def test_perf_with_every_main_run(self):
         jobs, _ = plan.select(["crates/zgx/tests/overlays.rs"], "push")
-        self.assertTrue(jobs["perf"])
+        self.assertTrue(all(jobs[job] for job in PERF))
 
     def test_unknown_changes_run_everything(self):
         for event in ("pull_request", "push", "workflow_dispatch"):
@@ -147,18 +230,52 @@ class SelectTests(unittest.TestCase):
         paths = plan.paths_of([{"filename": "docs/x.md", "previous_filename": "crates/zgx/src/x.md"}])
         self.assertEqual(paths, ["docs/x.md", "crates/zgx/src/x.md"])
 
+    def test_main_runs_each_commit_at_once(self):
+        """A concurrency group per main commit, never cancelled; one per pull request
+        branch, a newer push cancelling the older run. One group for main held each
+        commit's run until the one before it ended (an hour behind a macOS queue)."""
+        text = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+        block = re.search(r"^concurrency:\n((?:  .*\n)+)", text, re.M).group(1)
+        self.assertIn("group: ${{ github.workflow }}-${{ github.ref == 'refs/heads/main' && github.sha || github.ref }}\n",
+                      block)
+        self.assertIn("cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}\n", block)
+
     def test_workflow_jobs_match(self):
         """ci.yml's jobs are plan.JOBS, each gated on the plan and admission, all in the result's needs."""
         text = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+        workflow = set(re.findall(r"^  ([\w-]+):\n    needs: \[plan, admit[\],]", text, re.M))
+        self.assertEqual(workflow, set(plan.JOBS))
         for job, runner in plan.JOBS.items():
-            block = re.search(rf"^  {job}:\n((?:    .*\n|\s*\n)*)", text, re.M)
+            block = re.search(rf"^  {re.escape(job)}:\n((?:    .*\n|\s*\n)*)", text, re.M)
             self.assertIsNotNone(block, job)
-            self.assertIn("needs: [plan, admit]", block.group(1), job)
-            self.assertIn(f"if: fromJSON(needs.plan.outputs.jobs).{job}", block.group(1), job)
+            # perf merges its parts' counts: created once they end (admit.py's LATE_JOBS).
+            needs = "needs: [plan, admit, perf-main, perf-rest]" if job == "perf" else "needs: [plan, admit]"
+            self.assertIn(needs, block.group(1), job)
+            gate = re.search(r"if: (?:\$\{\{ !cancelled\(\) && )?fromJSON\(needs\.plan\.outputs\.jobs\)"
+                             r"(?:\.(\w+)|\['([\w-]+)'\])(?: \}\})?\n", block.group(1))
+            self.assertIsNotNone(gate, job)
+            self.assertEqual(gate.group(1) or gate.group(2), job)
             runs_on = re.search(r"runs-on: (\S+)", block.group(1)).group(1)
             self.assertIn({"linux": "ubuntu", "macos": "macos", "windows": "windows"}[runner], runs_on, job)
         needs = re.search(r"name: CI result\n\s+needs: \[(.*)\]", text).group(1)
         self.assertEqual(set(needs.replace(" ", "").split(",")), {"plan", "admit", *plan.JOBS})
+
+    def test_result_passes_only_success_and_skipped(self):
+        """`CI result` fails on anything but success or skipped: a result GitHub
+        adds (`abandoned`, a job that never got a runner: #2598) fails it."""
+        text = (ROOT / ".github/workflows/ci.yml").read_text()
+        block = text[text.index("name: CI result"):]
+        script = re.search(r"python3 - <<'EOF'\n(.*?)\n\s*EOF\n", block, re.S).group(1)
+        script = "\n".join(line[10:] for line in script.splitlines())  # the run block's indent
+        def passes(results):
+            needs = {f"job{i}": {"result": r} for i, r in enumerate(results)}
+            run = subprocess.run([sys.executable, "-c", script], env={"RESULTS": json.dumps(needs)},
+                                 capture_output=True, text=True)
+            return run.returncode == 0
+        self.assertTrue(passes(["success", "skipped", "success"]))
+        for bad in ("failure", "cancelled", "abandoned", "", None, "neutral"):
+            self.assertFalse(passes(["success", bad]), bad)
+        self.assertFalse(passes([]))
 
 
 class VendoredTests(unittest.TestCase):

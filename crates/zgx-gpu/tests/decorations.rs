@@ -459,3 +459,97 @@ fn an_outline_restyled_alone_repaints() {
         );
     }
 }
+
+/// An outer box shadow paints only outside its box, as CSS's do: a
+/// translucent box shows what is under it, not its own shadow, and the clip
+/// is the rounded box, so its shadow still shows past a rounded corner. A
+/// spread that takes the shadow's corners off wholly keeps the box's own
+/// (here 4, not the spread's 6).
+#[test]
+fn an_outer_shadow_paints_only_outside_its_box() {
+    let (w, h) = (240usize, 140usize);
+    let mut scene = Scene::new(w as f32, h as f32);
+    scene.set_kind(
+        scene.root(),
+        NodeKind::Panel {
+            layout: Layout::Overlay,
+            quad: QuadStyle {
+                fill: Color(255, 255, 255, 255),
+                ..Default::default()
+            },
+        },
+    );
+    let boxes = [
+        // Translucent, rounded 20, the shadow all round it.
+        (
+            Rect::new(20., 30., 80., 70.),
+            Color(0, 0, 255, 64),
+            20.,
+            0.,
+            0.,
+        ),
+        // Clear, rounded 4, the shadow shrunk by 6 and moved down 8.
+        (
+            Rect::new(140., 30., 80., 70.),
+            Color(0, 0, 0, 0),
+            4.,
+            -6.,
+            8.,
+        ),
+    ];
+    for (rect, fill, radius, spread, down) in boxes {
+        let node = scene.append(
+            scene.root(),
+            NodeKind::Panel {
+                layout: Layout::Overlay,
+                quad: QuadStyle {
+                    fill,
+                    radius,
+                    shadow: Some(BoxShadow {
+                        color: Color(0, 0, 0, 255),
+                        offset: Transform { x: 0., y: down },
+                        blur_radius: 6.,
+                        spread,
+                    }),
+                    ..Default::default()
+                },
+            },
+            Style {
+                width: Some(rect.width),
+                height: Some(rect.height),
+                ..Default::default()
+            },
+        );
+        scene.set_transform(
+            node,
+            Transform {
+                x: rect.x,
+                y: rect.y,
+            },
+        );
+    }
+    let mut gpu = GpuRenderer::new(w as u32, h as u32).unwrap();
+    let report = scene.flush();
+    gpu.render(&scene, &report.damage).unwrap();
+    let data = gpu.readback().unwrap();
+    let at = |x: usize, y: usize| {
+        let i = (y * w + x) * 4;
+        [data[i], data[i + 1], data[i + 2]]
+    };
+    // Inside the translucent box: white under its fill, no shadow.
+    for (x, y) in [(60, 65), (22, 65), (60, 97)] {
+        assert_eq!(at(x, y), [191, 191, 255], "translucent box at ({x}, {y})");
+    }
+    // Inside the clear box, even where its moved shadow is darkest.
+    for (x, y) in [(180, 65), (180, 98), (141, 98)] {
+        let [r, ..] = at(x, y);
+        assert!(r >= 252, "clear box at ({x}, {y}): {r}");
+    }
+    // Past the rounded corners, inside the boxes' bounding rectangles (the
+    // clear box's 4, where 6 would have hidden (141, 98) and 0 would hide
+    // (140, 99)): the shadow shows; and below the clear box, moved there.
+    for (x, y) in [(21, 31), (98, 98), (140, 99), (180, 104)] {
+        let [r, ..] = at(x, y);
+        assert!(r < 230, "shadow at ({x}, {y}): {r}");
+    }
+}

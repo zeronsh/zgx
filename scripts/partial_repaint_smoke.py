@@ -60,13 +60,13 @@ def desktop(private, processes, output, wayland):
     launch("openbox", ["openbox"], env)
     wait_for_wm(env)
     if not wayland:
-        return dict(env, WINIT_UNIX_BACKEND="x11")
+        return dict(env, WINIT_UNIX_BACKEND="x11"), None
     env.update(WLR_BACKENDS="x11", WLR_X11_OUTPUTS="1", WLR_RENDERER="pixman")
     config = pathlib.Path(private, "sway.conf")
     sway_config(config, f"xwayland disable\nseat seat0 fallback true\noutput * mode 1200x800\n"
                         f"default_border none\nfor_window [title=\"{TITLE}\"] floating enable\n")
     sway = launch("sway", ["sway", "--unsupported-gpu", "--config", str(config)], env)
-    wait_for_sway_host(env, output, sway)
+    host = wait_for_sway_host(env, output, sway)
     deadline = time.monotonic() + 10
     while True:
         sockets = list(pathlib.Path(private).glob("sway-ipc*.sock"))
@@ -78,7 +78,12 @@ def desktop(private, processes, output, wayland):
         time.sleep(.05)
     client = dict(env, SWAYSOCK=str(sockets[0]), WAYLAND_DISPLAY=displays[0].name, WINIT_UNIX_BACKEND="wayland")
     client.pop("DISPLAY")
-    return client
+
+    def wheel():
+        # The floating frame_clock window is centred on the 1200x800 output.
+        subprocess.run(["xdotool", "mousemove", "--window", host, "600", "400",
+                        "click", "--repeat", "12", "--delay", "60", "5"], env=env, check=True)
+    return client, wheel
 
 
 def window_steps(env, wayland):
@@ -141,6 +146,22 @@ def run(binary, env, output, name, extra, during=None):
     return log.read_text(errors="replace").splitlines()
 
 
+def check_scroll_order(lines):
+    """In each granted frame, pending scroll is sampled before the moving box paints."""
+    pending = False
+    samples = 0
+    for line in lines:
+        if "scroll-received" in line:
+            pending = True
+        elif pending and "scroll-applied source=refresh" in line:
+            pending = False
+            samples += 1
+        elif pending and "render forced=" in line:
+            raise RuntimeError("the granted frame painted before it applied pending scroll")
+    if not samples:
+        raise RuntimeError("the Wayland window sampled no scroll input")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=pathlib.Path)
@@ -152,7 +173,11 @@ def main():
     processes = []
     with tempfile.TemporaryDirectory(prefix="zgx-partial-repaint-") as private:
         try:
-            env = desktop(private, processes, args.output, args.wayland)
+            env, wheel = desktop(private, processes, args.output, args.wayland)
+            if wheel:
+                scroll = run(binary, env, args.output, "scroll", {"ZGX_PRESENT_LOG": "1"},
+                             during=wheel)
+                check_scroll_order(scroll)
             lines = run(binary, env, args.output, "frames", {"ZGX_PRESENT_LOG": "1", "ZGX_GPU_STATS": "1"})
             forced = [m.group(1) == "true" for m in map(re.compile(r"render forced=(\w+)").search, lines) if m]
             # The first frames are whole (the first, a resize as the window maps).

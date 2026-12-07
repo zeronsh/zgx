@@ -525,6 +525,40 @@ fallbacks, `scanned`, codepoint support, weight axes, monospace ids, the
 parsed-font table). Walked when asked; nothing is counted as text shapes.
 zgx-gpu's `shaping_counts_the_buffers_and_caches_it_keeps` checks it.
 
+## A face's own line metrics (zgx-cosmic-text 0.19.15)
+
+`Font::line_metrics`: ascent, descent and line gap over units per em, as
+Chrome reads them for CSS's `normal` line height: `hhea` on macOS, and
+elsewhere skrifa's metrics (OS/2's typographic ones where `USE_TYPO_METRICS`
+is set, else `hhea`), as FreeType gives Chrome. `FontSystem::primary_font`:
+the face a family's first character would take (its first face, or the
+first fallback for a family with none installed, through the matches shaping
+keeps), and `FontSystem::primary_line_metrics` that face's metrics cached by
+family, weight and style. `FontSystem::primary_line_pitch` keeps the pitch a
+caller works out from them by a `PitchKey`, two words compared as they are
+(the caller's packing of size, weight and style, and a named family's name
+by its `Arc<str>`'s address, which the kept pitch holds), and
+`FontSystem::kept_line_pitch` reads it back: a layout checks the key it last
+found, or looks through a dense array of keys, and the family, attrs and
+name (`PitchAsk`) are asked for only where a key isn't kept, a copy of a
+name not seen before found by its letters. Each cache holds at most 64 and
+is forgotten in `db_mut`. zgx-text's `line_pitch_is_the_fonts_own`,
+`a_kept_pitch_is_the_familys_by_name` and
+`line_pitch_on_macos_is_chromes` check them.
+
+
+## A line's strut (zgx-cosmic-text 0.19.16)
+
+`LayoutRunIter::last_strut`: the ascent, descent and line height of the text
+of the line `next` last gave, its own (`max_ascent`, `max_descent`, its
+height). Asked of the iterator, not kept on each run, so walking lines pays
+nothing for it. zgx-gpu places each line's baseline from it at its own
+scale, as CSS does in device pixels (the ascent and descent each rounded, the
+half leading above floored: zgx-text's `Baselines`). A CSS line box
+(`inline_line_box`) is marked `LayoutLine::css_box` and has no strut: its
+baseline stays where layout put it. The flag sits in the line's padding, as
+any more would make every line larger and each copy of one longer.
+
 ## The platform's fallback, tracked
 
 `FontSystem::set_platform_fallback` installs a platform's own choice of face
@@ -560,3 +594,13 @@ A record separator (U+001E) ends a line as a line feed does (`LineEnding::Rs`,
 `LineIter`): an editor's own break inside one of its lines (a note's soft
 break, a table cell's line), so the text's lines stay the editor's and a
 line can show several rows.
+
+A glyph's hinted outline is kept by glyph and size (`Hinted` in
+`swash.rs`), so a glyph rasterized again, at another subpixel place or after
+its image was dropped, is drawn from it, not scaled and hinted again:
+hinting moves points the same at every place, the place's offset applying
+after. Its image is the one `Render` draws, byte for byte (zgx-text's
+`each_place_is_drawn_from_one_hinted_outline_as_by_itself`). Colour,
+bitmap, thickened, slanted and pixel-font glyphs aren't kept. The map is
+made by the first glyph kept, holds at most 2,048 outlines, and is dropped
+by `SwashCache::release_hinted` (zgx-gpu's `trim`, a renderer at rest).

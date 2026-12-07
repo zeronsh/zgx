@@ -9,6 +9,10 @@ mod app_api;
 mod async_handlers;
 #[path = "../calls.rs"]
 mod calls;
+#[path = "../composition_owners.rs"]
+mod composition_owners;
+#[path = "../contribution_order.rs"]
+mod contribution_order;
 #[path = "../converted_at_idle.rs"]
 mod converted_at_idle;
 #[path = "../converted_with_collection.rs"]

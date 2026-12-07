@@ -4,7 +4,8 @@
 //! and 2x, settled after an open animation or with none. What a
 //! translation moves between pixels (an animation in flight) and what a
 //! transform holds keep their places between pixels. A press on an edge
-//! pixel hits the box painted there.
+//! pixel hits the box painted there. An edge half a pixel off the grid
+//! rounds right or down, as Blink's does.
 use std::sync::Arc;
 use zgx::decoration::Decoration;
 use zgx::scene::*;
@@ -125,8 +126,9 @@ fn a_box_laid_out_between_pixels_paints_its_edges_and_border_on_them() {
                 0,
                 "scale {scale}, direct {direct}"
             );
-            // Its top edge where the pixels whose centres it holds begin.
-            let want = (AT.1 * scale - 0.5).ceil() as usize;
+            // Its top edge on its nearest pixel, half a pixel going down, as
+            // Blink rounds it.
+            let want = (AT.1 * scale + 0.5).floor() as usize;
             assert_eq!(top_row(&pixels, width, scale), want, "scale {scale}");
         }
     }
@@ -189,11 +191,15 @@ fn a_press_on_an_edge_pixel_hits_the_box_painted_there() {
         let row = top_row(&pixels, width, scale);
         let x = AT.0 + SIZE.0 / 2.;
         // Each row's centre: the first the border paints hits the panel, the
-        // one above it doesn't.
+        // one above it doesn't. A centre exactly on the box's edge (a half
+        // pixel, rounded down onto the next row) is the box's as laid out,
+        // though the row above paints: a pointer's places are whole device
+        // pixels, never a centre, so this point a hundredth of a pixel up.
         let centre = |row: usize| (row as f32 + 0.5) / scale;
+        let before = |row: usize| centre(row) - 0.01 / scale;
         assert_eq!(scene.hit_test(x, centre(row)), Some(panel), "scale {scale}");
         assert_ne!(
-            scene.hit_test(x, centre(row - 1)),
+            scene.hit_test(x, before(row - 1)),
             Some(panel),
             "scale {scale}"
         );
@@ -209,7 +215,7 @@ fn a_press_on_an_edge_pixel_hits_the_box_painted_there() {
             "scale {scale}"
         );
         assert_ne!(
-            scene.hit_test(centre(column - 1), middle),
+            scene.hit_test(before(column - 1), middle),
             Some(panel),
             "scale {scale}"
         );
@@ -297,4 +303,71 @@ fn a_hairline_beside_its_clip_paints_nothing() {
     assert_eq!(reddened(&gpu.readback().unwrap()), 0, "a whole repaint");
     gpu.render(&scene, &[Rect::new(5., 5., 20., 40.)]).unwrap();
     assert_eq!(reddened(&gpu.readback().unwrap()), 0, "a damaged repaint");
+}
+
+/// Edges half a device pixel off the grid round right or down, as Blink
+/// rounds a box's painted edges: a row of two boxes from x = 10.5, 10.25
+/// and 10.5 wide, paints its first from column 11 at 1x, and the boxes
+/// share the column their shared edge rounds to, with no gap or overlap.
+#[test]
+fn half_pixel_edges_round_right_as_chrome_and_siblings_stay_seamless() {
+    let _gpu_fixture = gpu_fixture();
+    const OTHER: Color = Color(40, 120, 220, 255);
+    for scale in [1., 2.] {
+        let mut scene = Scene::new(W, H);
+        scene.set_pixel_scale(scale);
+        let root = scene.root();
+        scene.set_kind(
+            root,
+            NodeKind::Panel {
+                layout: Layout::Row,
+                quad: QuadStyle {
+                    fill: BG,
+                    ..Default::default()
+                },
+            },
+        );
+        let mut style = scene.style(root);
+        style.padding_edges = Some(Insets {
+            top: 10.5,
+            right: 0.,
+            bottom: 0.,
+            left: 10.5,
+        });
+        scene.set_style(root, style);
+        for (fill, width) in [(FILL, 10.25), (OTHER, 10.5)] {
+            scene.append(
+                root,
+                NodeKind::Panel {
+                    layout: Layout::Overlay,
+                    quad: QuadStyle {
+                        fill,
+                        ..Default::default()
+                    },
+                },
+                Style {
+                    width: Some(width),
+                    height: Some(20.),
+                    ..Default::default()
+                },
+            );
+        }
+        let (pixels, width) = draw(&mut scene, scale, true);
+        let row = (20. * scale) as usize;
+        let at = |x: usize| &pixels[(row * width + x) * 4..];
+        // Edges at 10.5, 20.75 and 31.25 points: each to its nearest
+        // device pixel, a half going right.
+        let edge = |v: f32| (v * scale + 0.5).floor() as usize;
+        let (a, b, c) = (edge(10.5), edge(20.75), edge(31.25));
+        assert!(near(at(a - 1), BG), "scale {scale}: before the row");
+        assert!((a..b).all(|x| near(at(x), FILL)), "scale {scale}: first");
+        assert!((b..c).all(|x| near(at(x), OTHER)), "scale {scale}: second");
+        assert!(near(at(c), BG), "scale {scale}: after the row");
+        // The top edge, at 10.5 points, likewise.
+        let column = (a + b) / 2;
+        let top = (0..pixels.len() / 4 / width)
+            .position(|y| near(&pixels[(y * width + column) * 4..], FILL))
+            .unwrap();
+        assert_eq!(top, edge(10.5), "scale {scale}: top");
+    }
 }

@@ -679,7 +679,7 @@ Back and forward come from the platform's own input as well: the mouse's back an
 
 ## Plugins and slots
 
-A host loads scripts beside its root script (`ScriptHost::set_scripts`, `scripts_in`, or zgx.json's `scripts`), each in a VM of its own ([plugins](../plugins.md)). Every script is equal: each reaches every host action, shared state and element the root does. One beside the root returns nothing; it adds nodes to the root's slots with `ui.contribute(name, node)`. `ui.slot(name, props)` is a column holding every contribution to `name`, in load order; `props` style it. Scripts share the `ui.shared` state; each one's `ui.state` is its own.
+A host loads scripts beside its root script (`ScriptHost::set_scripts`, `scripts_in`, or zgx.json's `scripts`), each in a VM of its own ([plugins](../plugins.md)). Every script is equal: each reaches every host action, shared state and element the root does. One beside the root returns nothing; it adds nodes to the root's slots with `ui.contribute(name, node)`. `ui.slot(name, props)` is a column holding every contribution to `name`, by script (a file script by its path from the app's folder, one given as code by its name), then in the order each script made them (never load order); `props` style it. Scripts share the `ui.shared` state; each one's `ui.state` is its own.
 
 ```lua
 -- file: app.luau

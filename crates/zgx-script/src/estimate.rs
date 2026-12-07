@@ -147,7 +147,7 @@ impl Rule {
         texts.push(TextRule {
             field,
             size,
-            line: number(t, "line", size * 1.4)?,
+            line: number(t, "line", size * 1.3)?,
             char: number(t, "char", 0.5)?,
             word: number(t, "word", 5.)?,
             inset: number(t, "inset", 0.)?,

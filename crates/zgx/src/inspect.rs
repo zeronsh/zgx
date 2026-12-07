@@ -705,6 +705,9 @@ fn place(scene: &mut Scene, node: NodeId, rect: Rect, quad: QuadStyle) {
     );
 }
 
+/// Its border's width as laid out: with a pixel scale set, on whole device
+/// pixels (the scene rounds it as the style is given, as a browser's
+/// computed style has it), not the width written.
 fn border_width(kind: &NodeKind) -> f32 {
     match kind {
         NodeKind::Panel { quad, .. } | NodeKind::Quad(quad) if quad.has_border() => {

@@ -1,0 +1,4 @@
+---
+section: changed
+---
+- **Text at `line-height: normal` takes its face's own pitch, as browsers do** (zgx-text): lines were `ceil(size × 1.4)` apart whatever the font. They now take the first face of their family (or the face shaping falls back to), and add up its ascent, descent and line gap, each rounded to a whole pixel, as Chrome does. On macOS these come from `hhea`, with Chrome's 15% more ascent for Times, Helvetica and Courier; elsewhere from the OS/2 typographic metrics where the font sets `USE_TYPO_METRICS`, otherwise from `hhea`. Default text gets about 10% tighter: on macOS, the system face at 13 is 16 high where it was 19. Every app's text moves up by a pixel or more on each line it wraps to. zgx-dom already gave `normal` this way, so native and web now agree. A list's `estimate` takes a line as 1.3 times its size by default (was 1.4).

@@ -15,6 +15,10 @@ use zgx::widgets::Ui;
 use zgx_script::ScriptHost;
 
 const SCRIPT: &str = r###"
+-- Line heights pinned at zgx's pitch before CSS's \`normal\` (the size times
+-- 1.4, rounded up: 23 at text's own 16), set once where every
+-- paragraph inherits it, so the instruction gate counts the same lines on main and
+-- here; the parity harness measures the default.
 local reply = ui.state("reply", "")
 local chunks = ui.state("chunks", 0)
 local per = PER
@@ -43,6 +47,7 @@ end }
 return ui.column {
 	gap = 8,
 	w = 600,
+	line_height = 23,
 	font = "DejaVu Sans",
 	ui.each(blocks, function(b: MarkdownBlock)
 		if b.t == "p" or b.t == "h" then

@@ -56,8 +56,8 @@ return ui.list {{
         return ui.column {{
             w_full = true,
             p = 12,
-            ui.text {{ r.body, size = 14, wrap = true, w_full = true }},
-            if r.note then ui.text {{ r.note, size = 12 }} else nil,
+            ui.text {{ r.body, text_size = 14, wrap = true, w_full = true }},
+            if r.note then ui.text {{ r.note, text_size = 12 }} else nil,
         }}
     end,
 }}
@@ -67,15 +67,35 @@ return ui.list {{
 const RULE: &str = r#"estimate = {
         height = 24,
         text = { field = "body", size = 14, line = LINE, char = CHAR, inset = 24 },
-        has = { note = { height = 16 } },
+        has = { note = { height = NOTE } },
     },"#;
-/// `RULE` for generated words, whose letters are wider than prose's.
+/// `RULE` for generated words, whose letters are wider than prose's: a
+/// character as wide, in ems, as the system face draws such words.
 fn generated() -> String {
-    RULE.replace("LINE", "18").replace("CHAR", "0.72")
+    let services = zgx_gpu::TextServices::new();
+    let mut seed = 99;
+    let sample = words(&mut seed, 400);
+    let (width, _) =
+        zgx_gpu::measure_text(&mut services.text_system().borrow_mut(), &sample, 14., None);
+    let char = width / sample.chars().count() as f32 / 14.;
+    rule(char)
 }
 /// `RULE` for prose.
 fn prose() -> String {
-    RULE.replace("LINE", "18").replace("CHAR", "0.47")
+    rule(0.47)
+}
+/// `RULE` with a character `char` ems wide, its lines of 14 and its note's
+/// of 12 at the system face's own pitch (`line-height: normal`), which
+/// differs from one system to another.
+fn rule(char: f32) -> String {
+    let services = zgx_gpu::TextServices::new();
+    let fonts = services.text_system();
+    let pitch = |size| {
+        zgx_gpu::text::line_pitch(&mut fonts.borrow_mut(), &Default::default(), size).to_string()
+    };
+    RULE.replace("LINE", &pitch(14.))
+        .replace("NOTE", &pitch(12.))
+        .replace("CHAR", &char.to_string())
 }
 fn mounted(code: &str, data: Value, width: f32) -> (TestApp, zgx_gpu::TextServices) {
     let app = TestApp::inline(code);

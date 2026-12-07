@@ -158,7 +158,7 @@ Further native Linux probes, each on a private Xvfb/Openbox desktop or a nested 
 - A file dialog with no portal on the session bus: zenity's chooser shows, the path typed into it reaches the app, and closing the app's window while it shows ends it (`zenity_dialog_smoke.py`). On a KDE session with no portal, kdialog is asked before zenity, for an open file titled and attached to the app's X11 window, its path reaches the app, and its cancel is no file with the app running (`kdialog_dialog_smoke.py`, with a kdialog of the probe's own: CI has no KDE).
 - The catalogue's components over a private AT-SPI bus with real X11 keys (`components_atspi_smoke.py`, on `components_probe`): each one's role and name (radio buttons, spin buttons, combo box, page tabs, trees, a table and its column headers); a field with an error `INVALID_ENTRY`, its `ERROR_MESSAGE` relation the label showing the error (not said again in its description), a valid one not flagged; the data grid as a table of 21 rows (its header's and those not built counted) and 2 columns, saying several rows can be selected, and which are; a tree opening with Right, and right to left with Left, its item saying it is expandable and then open and its child showing in the tree; grid rows selected by the arrows and Shift and copied with Ctrl+C as text and as an HTML table (`xclip`); Enter on a header sorting; and the segmented control, stepper, time field, date picker and tabs answering their keys.
 - An X server without RandR (`Xvfb -extension RANDR`): the app starts, its root window the one monitor, and popup_probe's menu past the window opens in a window of its own inside that screen (`x11_no_randr_smoke.py`).
-- Popups past the window on X11: popup_probe's menu shows in its own override-redirect window, typed a popup menu and transient for its parent, past the window's bottom edge, drawn and chosen there; a press on the bare desktop closes it; no popup window exists before one is near, none shows after, and the app is idle; at a scale of 2 its window is its size in the screen's pixels (400 × 404), where the scene put it, drawn to its far corner, and its last item is chosen there (`popup_windows_smoke.py`). The menus, submenus and overlays probes run through popup windows too: a submenu flips at the screen's edge, and a panel hangs past a short window's bottom edge. With no compositor (Openbox alone) a rounded menu with a wide shadow has a window its panel's size, its corners cut to the desktop, and the system reports reduced transparency; under picom with its shadows on, the window keeps its margin and picom draws no shadow round it.
+- Popups past the window on X11: popup_probe's menu shows in its own override-redirect window, typed a popup menu and transient for its parent, past the window's bottom edge, drawn and chosen there; a press on the bare desktop closes it; no popup window exists before one is near, none shows after, and the app is idle; at a scale of 2 its window is its size in the screen's pixels (400 × 404), where the scene put it, drawn to its far corner, and its last item is chosen there (`popup_windows_smoke.py`; a popup window is mapped parked off screen until its first frame, so the probe reads a menu's window once it has moved to its place: read as soon as it showed, a slow runner caught it parked at -10000, 1 × 1). The menus, submenus and overlays probes run through popup windows too: a submenu flips at the screen's edge, and a panel hangs past a short window's bottom edge. With no compositor (Openbox alone) a rounded menu with a wide shadow has a window its panel's size, its corners cut to the desktop, and the system reports reduced transparency; under picom with its shadows on, the window keeps its margin and picom draws no shadow round it.
 - Drag previews on X11 (under picom): the drag_drop example's card preview shows in its own override-redirect window, drawn, the pointer passing through it (an empty input shape); it follows 30 pointer moves past the window's edge pixel for pixel with no frame drawn in it or the window; released on nothing, it slides back to its card and hides; dropped on the destination, it goes at once; and the app is idle after (`drag_preview_smoke.py`).
 - Drags between windows on X11 (under picom): drag_probe's tab dropped on its other window's strip lands there; over an xmessage window covering that strip it does not, and released there it is torn off; tab_windows' tab torn off below its window opens with the tab's grabbed point under the pointer, to the pixel; that window's only tab moves the window, which follows the pointer to the pixel and stays where it is let go (judged where it comes to rest once tab_windows says the drag ended: the window manager carries out the last moves after the release, later on a loaded runner), and dropped on the other window's strip merges into it (`drag_windows_smoke.py`).
 - Where windows open on Linux: on X11 (Openbox) a second window opens a title bar's height down and right of the first; a window with `frame_autosave` moved and resized is saved once the moves settle (the app then killed), and reopens there at its size; maximized and closed at once with Alt+F4 it reopens maximized, and restores to the frame before; at a saved frame no monitor shows it opens on the screen at its saved size. Under Weston it reopens at its saved size, or maximized from its first frame, no buffer drawn at the saved size (Weston's protocol trace) (`window_frames_smoke.py`).
@@ -244,6 +244,29 @@ python3 scripts/platform_smoke.py target/debug/examples/gallery \
 ```
 
 The script requires Xvfb, Openbox, xdotool, Weston, weston-screenshooter and Python Pillow. It writes screenshots, compositor logs and `results.json`; the Wayland screenshot check rejects an absent gallery surface. X11 checks assert actual native window dimensions and the model's final logical viewport, so merely issuing a resize command cannot pass validation.
+
+## Chrome parity
+
+`crates/zgx-gpu/examples/chrome_parity.rs` holds scenes drawn twice. zgx draws each one through its GPU renderer, offscreen on the machine's real GPU. Chrome draws hand-written HTML and CSS of the same scene, Geist embedded in both. The CSS is the reference. Each scene belongs to a category: shapes, corners, borders, gradients, shadows, blur, blending, text, layout. Paint scenes place every box absolutely at a fixed size, so no layout difference reaches them. zgx draws them with the window's pixel scale set, as its desktop host does (`Scene::set_pixel_scale`), so boxes sit on whole device pixels, each edge rounded to its nearest pixel and a half pixel rounding right or down, as Blink snaps a box's painted rect. `scripts/parity/run.py` renders them at 1x and 2x, screenshots each page with Chrome's headless shell twice (GPU raster, the reference, and software raster), and prints two tables by scene and by category. The first compares zgx against Chrome. The second, the noise floor, compares Chrome's software raster against its GPU raster: a difference below the floor is Chrome's own. The table's columns:
+
+- mean: the mean difference of an RGB channel, 0–255.
+- >2/255: the share of pixels with any channel more than 2 apart.
+- edges: the mean difference over pixels next to a change in Chrome's picture, where antialiasing, corners and the weight of text show.
+
+A third table compares geometry: where zgx's layout puts things against where Chrome's does, in device pixels. Elements given an id in both are measured, with Chrome's from the page opened at `#geometry` and `--dump-dom`:
+
+- boxes: each edge of an element's box (`Scene::bounds` against `getBoundingClientRect`).
+- lines: each text line's baseline (`Scene::text_baseline` at the line's start against the line's characters' top plus the font's ascent, which an empty inline-block measures).
+- glyphs: each character's left edge (the line's carets against a `Range` over the character).
+
+Each gives the largest offset, the mean offset, and how many are more than half a pixel off out of how many were measured. A line missing on one side counts as off without bound. `report.json` holds all three tables by scene and category for each scale.
+
+```sh
+cargo build -p zgx-gpu --example chrome_parity
+python3 scripts/parity/run.py --chrome <chrome-headless-shell> [--out DIR]
+```
+
+Compare zgx with Chrome on the same OS. Chrome draws text and edges differently on each OS, so one OS's Chrome is no reference for another. Chrome's GPU raster runs on ANGLE: Metal on macOS, GL on Linux, Chrome's default there. Headless Chrome on Linux falls back to software raster without those flags. On Ubuntu 23.10 and later, AppArmor leaves an unpacked Chrome without a sandbox, so the script passes `--no-sandbox` on Linux. It loads only the pages the script writes. On Linux, Chrome hints fonts as the machine's fontconfig says for sans-serif (`--font-render-hinting`), as a desktop Chrome follows it. The headless shell otherwise hints fully, and Blink puts glyphs on whole pixels only where hinting is full: with fontconfig's default, slight hinting, a desktop Chrome places them at fractions of a pixel, as zgx does. The report's first lines name the hinting. Chrome there also draws its text greyscale (`--disable-lcd-text`): where fontconfig names the screen's subpixel order, a desktop Chrome antialiases text in LCD subpixels, a rendering mode zgx doesn't have, so its text is compared with Chrome's greyscale text. The report names the adapter zgx drew on. Repeated runs on one machine give identical numbers. Nothing the harness writes is committed: no pictures and no Chrome.
 
 ## Text in every script
 
@@ -599,6 +622,14 @@ model without refocusing or switching engines, rejects the old candidate, edits
 the replacement normally and commits a fresh Unicode composition. Native empty
 preedit followed by Commit remains valid; Wayland protocol-serial limitations
 and the distinction from a complete native session epoch remain explicit.
+On Wayland (`wayland-external-ime`, `wayland-readonly-ime`: Fcitx5 over
+text-input-v3 in Sway on Xvfb) the probe activates Sway's X11 host window
+before the app starts, never after: wlroots' X11 backend makes each
+ConfigureNotify of that window an output state request, Sway re-applying its
+output dropped the seat's keyboard focus for good, and a loaded runner saw the
+app, rightly, disable text input with no key reaching it. Before typing it
+waits for the app's last keyboard event to be an enter and its last
+text-input request an enable.
 
 ## Committed editor text normalization
 

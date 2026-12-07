@@ -1902,6 +1902,10 @@ fn apply_resolved(
         node,
         resolved.overflow().isolated.unwrap_or(originals.isolated),
     );
+    // Whether the box made below has radii of its own per corner, known
+    // from its decoration, so the scene doesn't ask its kind again
+    // (`Scene::set_kind_known`). A kind kept as it was changes nothing.
+    let mut corners = false;
     let kind = match &originals.kind {
         NodeKind::Container(layout) | NodeKind::Panel { layout, .. } => {
             let mut quad = match &originals.kind {
@@ -1974,6 +1978,7 @@ fn apply_resolved(
                 if let Some(value) = resolved.rare().clip_feather {
                     detail.clip_feather = value;
                 }
+                corners = detail.corners.is_some();
                 quad.decoration = (detail != crate::decoration::Decoration::default())
                     .then(|| std::sync::Arc::new(detail));
             }
@@ -2010,7 +2015,7 @@ fn apply_resolved(
         std::hint::cold_path();
         scene.set_text_kind(node, current.font.clone(), kind);
     } else {
-        scene.set_kind(node, kind);
+        scene.set_kind_known(node, kind, corners);
     }
     // Read again past a barrier, not kept from the test above: the
     // compiler would merge the two reads, and a value live across all of a

@@ -24,11 +24,32 @@ def page(message):
             f"window.zgx && window.zgx.postMessage({message});</script>").encode()
 
 
+class TlsServer(http.server.ThreadingHTTPServer):
+    """TLS begun on each connection's own thread. With the listening socket
+    wrapped instead, `accept` made the handshake on the one serving thread,
+    and a connection that never sent its hello (WebKit opens some ahead of
+    a load) held every later one: the certificate error never reached the
+    app, and the probe failed with nothing logged."""
+
+    context = None
+    # How long a connection may take to begin TLS: one left idle frees its
+    # thread rather than holding it for the rest of the probe.
+    handshake_seconds = 10
+
+    def finish_request(self, request, client_address):
+        request.settimeout(self.handshake_seconds)
+        try:
+            request = self.context.wrap_socket(request, server_side=True)
+        except (ssl.SSLError, OSError):
+            return  # a client refusing the certificate, or never starting, ends here
+        request.settimeout(None)
+        super().finish_request(request, client_address)
+
+
 def serve(handler, context=None):
-    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    server = (TlsServer if context is not None else http.server.ThreadingHTTPServer)(("127.0.0.1", 0), handler)
     server.paths = []
-    if context is not None:
-        server.socket = context.wrap_socket(server.socket, server_side=True)
+    server.context = context
     threading.Thread(target=server.serve_forever, daemon=True).start()
     scheme = "https" if context is not None else "http"
     return server, f"{scheme}://127.0.0.1:{server.server_address[1]}"

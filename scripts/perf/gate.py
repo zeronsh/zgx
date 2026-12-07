@@ -59,6 +59,7 @@ to main rather than at once.
 """
 import argparse
 import hashlib
+import json
 import os
 import pathlib
 import re
@@ -154,6 +155,17 @@ SCENES = [
                                                                      'WARMUP': '50', 'RENDER': '0'}),
     ('micro-vscroll-variable-luau', 'zgx-desktop', 'micro_luau_bench', {'SCENE': 'vscroll-variable', 'OPS': '300',
                                                                         'WARMUP': '50', 'RENDER': '0'}),
+    # Two of them again built through zgx-c, as the Odin bindings build
+    # them (micro_c_bench): the tree written into flat arrays and read in one
+    # call, the counter a state set by its handle, the rows written by a C
+    # callback. What a compiled app in another language pays over Rust.
+    ('micro-state-c', 'zgx-c', 'micro_c_bench', {'SCENE': 'state', 'OPS': '300', 'WARMUP': '50', 'RENDER': '0'}),
+    ('micro-vscroll-fixed-c', 'zgx-c', 'micro_c_bench', {'SCENE': 'vscroll-fixed', 'OPS': '300', 'WARMUP': '50',
+                                                         'RENDER': '0'}),
+    # (`READS`: a base whose bench lacks the scene counts no row of it.)
+    ('micro-vscroll-variable-c', 'zgx-c', 'micro_c_bench', {'SCENE': 'vscroll-variable', 'OPS': '300',
+                                                            'WARMUP': '50', 'RENDER': '0',
+                                                            'READS': 'vscroll-variable'}),
     ('mount', 'zgx-script', 'mount_bench', {}),
     # The rows it publishes, made beforehand for every update, are the
     # bench's own and uncounted (`gate_marks`: cachegrind's client requests),
@@ -377,7 +389,20 @@ SPREAD = {'app-chat': 0.2, '3d-textured': 0.06, '3d-mixed': 0.08, 'spans-md': 0.
 FAIR = ('spans-plain', 'spans-md', 'spans-follow', 'micro-state-luau', 'script-update', 'md-stream', 'md-stream-text',
         'startup', 'app-dashboard', 'app-dashboard-sort', 'md-stream-fade', 'md-stream-fade-between')
 # Built apart from the rest, each: see `build`.
-ALONE = ('zgx-3d', 'zgx-video', 'zgx-terminal')
+# zgx-c turns on zgx-script's `native`: apart, the script benches build
+# without it, as they always did.
+ALONE = ('zgx-3d', 'zgx-video', 'zgx-terminal', 'zgx-c')
+# The builds `build` makes, one cargo command each: the scenes of every
+# package not ALONE together (`main`), then each ALONE package's. `--parts`
+# builds and counts some of them, with the very commands a whole run makes,
+# so the same binaries: CI's perf jobs take a share each, side by side
+# (`--merge` puts their tables together).
+PARTS = ('main',) + ALONE
+
+
+def part_of(package):
+    """The build (`PARTS`) a scene of `package` is in."""
+    return package if package in ALONE else 'main'
 
 # A Luau scene's count follows where the heap places things (the value
 # cache and Luau's tables hash by address, its collector marks in their
@@ -452,15 +477,15 @@ def stamp(checkout):
     return git('rev-parse', 'HEAD') + rustc
 
 
-def examples(checkout):
-    return {s[2] for s in SCENES if has_example(checkout, s[1], s[2])}
+def examples(checkout, parts=PARTS):
+    return {s[2] for s in SCENES if part_of(s[1]) in parts and has_example(checkout, s[1], s[2])}
 
 
-def built(checkout, into):
-    """Whether `into` holds every binary `checkout` builds, built from it."""
+def built(checkout, into, parts=PARTS):
+    """Whether `into` holds every binary `checkout` builds (of `parts`), built from it."""
     made = into / 'built-from'
     return (made.exists() and made.read_text() == stamp(checkout)
-            and all((into / example).exists() for example in examples(checkout)))
+            and all((into / example).exists() for example in examples(checkout, parts)))
 
 
 def touch(checkout):
@@ -475,9 +500,9 @@ def touch(checkout):
             os.utime(file)
 
 
-def build(checkout, target, into):
+def build(checkout, target, into, parts=PARTS):
     touch(checkout)
-    scenes = [s for s in SCENES if has_example(checkout, s[1], s[2])]
+    scenes = [s for s in SCENES if part_of(s[1]) in parts and has_example(checkout, s[1], s[2])]
     env = dict(os.environ, CARGO_TARGET_DIR=str(target), CARGO_INCREMENTAL='0',
                CARGO_PROFILE_RELEASE_DEBUG='0')
     # Cargo turns a feature on for everything one build selects, and
@@ -485,17 +510,18 @@ def build(checkout, target, into):
     # apart, the other benches link the wgpu they always did. zgx-terminal's
     # benches bring dev-dependencies of their own, that backend among them,
     # apart for the same reason.
-    parts = [[s for s in scenes if s[1] not in ALONE]]
-    parts += [[s for s in scenes if s[1] == alone] for alone in ALONE]
-    for part in parts:
+    for name in PARTS:
+        part = [s for s in scenes if part_of(s[1]) == name]
         if not part:
             continue
+        started = time.monotonic()
         command = ['cargo', 'build', '--release', '--locked', '--quiet']
         for package in dict.fromkeys(s[1] for s in part):
             command += ['-p', package_in(checkout, package)]
             for example in dict.fromkeys(s[2] for s in part if s[1] == package):
                 command += ['--example', example]
         subprocess.run(command, cwd=checkout, env=env, check=True)
+        print(f'built {name} ({len(part)} scenes) in {time.monotonic() - started:.0f} s', flush=True)
     # One target directory serves both sides (their dependencies are
     # shared): keep this side's binaries before the other overwrites them.
     into.mkdir(parents=True, exist_ok=True)
@@ -639,6 +665,69 @@ def compared(name, package, env, base, head):
     return before, after, median, deltas
 
 
+# How many scenes are counted at once (`counted_at_once`), a core each:
+# cachegrind runs one thread at a time, so CI's four cores counted one
+# scene. 1 (the default): one after another, as always.
+JOBS = int(os.environ.get('ZGX_GATE_JOBS', '1'))
+# The scenes counted at once with others: those that counted the same in
+# three serial runs and three runs four at a time, each cell and every
+# function (Dec 7, CI's ubuntu-24.04). Every other scene is counted alone,
+# after them, so a new scene stays serial until shown to count the same.
+# Not here: the Luau scenes whose counts moved with what else ran (mount
+# 35k instructions, note-fence 8k; the threaded FAIR scenes), and those
+# whose counts already move from one serial run to the next (list-estimate,
+# library-scroll, transcript-scroll, video, ...).
+AT_ONCE = frozenset((
+    'heavy-both', 'heavy-stream', 'heavy-scroll', 'heavy-stream-at', 'lab-stream', 'lab-scroll', 'micro-state',
+    'micro-vscroll-fixed', 'micro-vscroll-variable', 'editor-scroll', 'micro-state-luau', 'marks-rust', 'style',
+    'widgets', 'layout-drag', 'pointer-move', 'pointer-move-raised', 'pointer-move-icons', 'mount-text',
+    'app-dashboard', 'app-dashboard-sort',
+    'micro-state-c', 'micro-vscroll-fixed-c', 'micro-vscroll-variable-c', 'terminal', 'terminal-reader',
+    'terminal-slow', 'terminal-search', 'terminal-search-open', 'terminal-pictures', '3d-textured', '3d-mixed',
+    'fx-none', 'fx-layer', 'fx-reader', 'fx-passes', 'scroll-glass', 'scroll-glass-pointer',
+))
+
+
+def counted_at_once(scenes, base, jobs, compare=None):
+    """`compared` for each of `scenes` ((name, package, example, env)),
+    `jobs` at once: {name: its result, or the Infra it raised}. The scenes
+    of one binary are counted one after another in the table's order, as a
+    serial run counts them (its runs share a cache directory, `cache_of`);
+    those not in `AT_ONCE` alone, after the rest. Allocations and fingerprints
+    stay the serial loop's, as they write WORK's files. `compare` is for
+    tests."""
+    import concurrent.futures
+    import threading
+    compare = compare or (lambda name, package, example, env: compared(
+        name, package, env, (WORK / 'gate-bin-base' / example, base)
+        if (WORK / 'gate-bin-base' / example).exists() and runs_scene(base, env, package, example) else None,
+        (WORK / 'gate-bin-head' / example, ROOT)))
+    # What the counts' runs build or copy once, made before any two ask.
+    same_run()
+    scripts_of(base)
+    scripts_of(ROOT)
+    groups = {}
+    for scene in scenes:
+        if scene[0] in AT_ONCE:
+            groups.setdefault(scene[2], []).append(scene)
+    results = {}
+    lock = threading.Lock()
+
+    def run(group):
+        for name, package, example, env in group:
+            try:
+                found = compare(name, package, example, env)
+            except Infra as error:
+                found = error
+            with lock:
+                results[name] = found
+    with concurrent.futures.ThreadPoolExecutor(max_workers=jobs) as pool:
+        for future in [pool.submit(run, group) for group in groups.values()]:
+            future.result()
+    run([scene for scene in scenes if scene[0] not in AT_ONCE])
+    return results
+
+
 def worth_explaining(rows, floor=None, spread=None, most=None):
     """The cells to explain by function: those that grew past the floor and
     their scene's spread with no change, largest first, at most `most`."""
@@ -650,13 +739,13 @@ def worth_explaining(rows, floor=None, spread=None, most=None):
     return sorted(grew, key=lambda row: -row[3])[:most]
 
 
-def by_function(rows, scenes, base, budget=None, clock=time.monotonic, found=None):
+def by_function(rows, scenes, base, budget=None, clock=time.monotonic, found=None, summary_out=None):
     """For the cells that grew most, each side run again writing what it
     counted by function, and the difference (`cgdiff.py`) in the log and in
     `ZGX_GATE_FUNCTIONS`, with its totals by whose code it is for the
     table. The counts above are the first runs': these only explain them.
     Never the gate's failure. `found` is given each cell's totals by whose
-    code, and its total."""
+    code, and its total; `summary_out` the table's rows (`function_lines`)."""
     sys.path.insert(0, str(pathlib.Path(__file__).parent))
     import cgdiff
     into = pathlib.Path(FUNCTIONS)
@@ -685,8 +774,17 @@ def by_function(rows, scenes, base, budget=None, clock=time.monotonic, found=Non
         if found is not None:
             found[name] = (groups, total, cgdiff.luau_parts(into / f'{name}.base.cg', into / f'{name}.head.cg'))
         summary.append(f'| {name} | {total:+,} | ' + ' | '.join(f'{groups[g]:+,}' for g in cgdiff.GROUPS) + ' |')
+    if summary_out is not None:
+        summary_out.extend(summary)
+    return function_lines(summary)
+
+
+def function_lines(summary):
+    """`by_function`'s table, of its rows (`summary`): none, nothing."""
     if not summary:
         return []
+    sys.path.insert(0, str(pathlib.Path(__file__).parent))
+    import cgdiff
     return ['', '<details><summary>Cells that grew, by whose code (instructions, head − base; '
             'functions in the job log and its artifact)</summary>', '',
             '| scene | total | ' + ' | '.join(cgdiff.GROUPS) + ' |',
@@ -1035,14 +1133,102 @@ def allocation_lines(rows):
     return lines
 
 
+def table_lines(rows, failed, threshold, sha):
+    """The instruction table, a row a scene of `rows`."""
+    table = [f'**Instruction counts** (cachegrind, exact) against `{sha}`; the gate fails above '
+             f'+{threshold:g}%.', '', '| scene | base | head | change |', '| --- | ---: | ---: | ---: |']
+    for name, before, after, delta, deltas in rows:
+        flag = ' ⚠️' if name in failed else ''
+        if before is None:
+            table.append(f'| {name} | (new) | {after / 1e6:,.1f} M | |')
+        else:
+            spread = f' (±{SPREAD[name]:g}% with no change)' if name in SPREAD else ''
+            if len(deltas) > 1:
+                spread += (f' (median of {", ".join(f"{d:+.3f}%" for d in deltas)} under '
+                           f'{len(deltas)} heap placements{layout_of(deltas)})')
+            table.append(f'| {name} | {before / 1e6:,.1f} M | {after / 1e6:,.1f} M | {delta:+.2f}%{flag}{spread} |')
+    return table
+
+
+def verdict_of(failed, threshold):
+    return (f'GATE FAIL: more than +{threshold:g}% instructions: {", ".join(failed)}'
+            if failed else f'GATE PASS: no scene more than +{threshold:g}%')
+
+
+def sections(result):
+    """The report's tables after the instruction table, each a list of
+    lines, from what a run found (`result`, as `--json` writes it): the
+    output and allocations tables, then the explanations (`by_function`,
+    `layout_rows`) where there are any."""
+    out = []
+    if result['printed']:
+        out.append(output_lines(result['printed']) + [f'\n(the native runs took {result["print_time"]:.0f} s)'])
+    if result['allocated']:
+        out.append(allocation_lines(result['allocated']) + [f'\n(the native runs took {result["allocs_time"]:.0f} s)'])
+    return out
+
+
+def explanations(result):
+    out = []
+    if result['explained']:
+        out.append(function_lines(result['explained']))
+    if result['told']:
+        out.append([''] + layout_lines(result['told']) + [f'\n(it took {result["layout_time"]:.0f} s)'])
+    return out
+
+
+def merge(paths, threshold, markdown):
+    """Several `--parts` runs' results (`--json`) as one run's report: the
+    table in SCENES' order, and the verdict over every cell."""
+    results = [json.loads(pathlib.Path(p).read_text()) for p in paths]
+    shas = {r['base'] for r in results}
+    if len(shas) != 1:
+        sys.exit(f'GATE INFRA FAILURE (not a performance result): the parts measured against {sorted(shas)}')
+    parts = [part for part in PARTS if any(part in r['parts'] for r in results)]
+    order = {scene[0]: at for at, scene in enumerate(SCENES)}
+    whole = {'base': shas.pop()}
+    for key in ('rows', 'printed', 'allocated', 'told'):
+        whole[key] = sorted((item for r in results for item in r[key]), key=lambda item: order.get(item[0], 0))
+    whole['explained'] = [row for r in results for row in r['explained']]
+    whole['failed'] = [row[0] for row in whole['rows'] if any(row[0] in r['failed'] for r in results)]
+    for key in ('print_time', 'allocs_time', 'layout_time'):
+        whole[key] = sum(r[key] or 0.0 for r in results)
+    verdict = verdict_of(whole['failed'], threshold)
+    if parts != list(PARTS):
+        verdict += f' (of the builds {", ".join(parts)} alone)'
+    print(verdict, flush=True)
+    if markdown:
+        text = table_lines(whole['rows'], whole['failed'], threshold, whole['base'])
+        for lines in sections(whole):
+            text += [''] + lines
+        for lines in explanations(whole):
+            text += lines
+        pathlib.Path(markdown).write_text('\n'.join(text) + '\n')
+    if whole['failed']:
+        sys.exit(verdict)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument('base')
+    parser.add_argument('base', nargs='?')
     parser.add_argument('--threshold', type=float, default=1.0, help='percent a scene may grow')
     parser.add_argument('--markdown', type=pathlib.Path)
     parser.add_argument('--stage', choices=['head', 'run'],
                         help="build the head's binaries alone, or the rest with them built")
+    parser.add_argument('--parts', default=','.join(PARTS),
+                        help=f'build and count these builds alone (of {",".join(PARTS)})')
+    parser.add_argument('--json', type=pathlib.Path, help='also write what the run found, for --merge')
+    parser.add_argument('--merge', type=pathlib.Path, nargs='+', metavar='JSON',
+                        help="report several --parts runs' --json as one run")
     args = parser.parse_args()
+    if args.merge:
+        return merge(args.merge, args.threshold, args.markdown)
+    if not args.base:
+        parser.error('the base to compare against is required')
+    asked = args.parts.split(',')
+    if set(asked) - set(PARTS):
+        parser.error(f'--parts: of {",".join(PARTS)}')
+    parts = tuple(part for part in PARTS if part in asked)
     # Both sides build into one target directory: CI's (ZGX_GATE_TARGET)
     # sits in the workspace's, where its cache keeps the dependencies.
     target = pathlib.Path(os.environ.get('ZGX_GATE_TARGET', WORK / 'gate-target')).resolve()
@@ -1058,13 +1244,13 @@ def main():
     cache = os.environ.get('ZGX_GATE_BIN_CACHE')
     cache = pathlib.Path(cache) if cache else None
     # The base's from the cache, before the head's take its place there.
-    cached = args.stage != 'head' and cache is not None and built(base, cache)
+    cached = args.stage != 'head' and cache is not None and built(base, cache, parts)
     if cached:
         print('base binaries from the cache', flush=True)
         shutil.rmtree(WORK / 'gate-bin-base', ignore_errors=True)
         shutil.copytree(cache, WORK / 'gate-bin-base')
     if args.stage != 'run':
-        build(ROOT, target, WORK / 'gate-bin-head')
+        build(ROOT, target, WORK / 'gate-bin-head', parts)
         if cache:
             shutil.rmtree(cache, ignore_errors=True)
             shutil.copytree(WORK / 'gate-bin-head', cache)
@@ -1073,17 +1259,33 @@ def main():
     elif not (WORK / 'gate-bin-head').is_dir():
         sys.exit("--stage run: the head's binaries are not built (--stage head)")
     if not cached:
-        build(base, target, WORK / 'gate-bin-base')
-    rows, failed = [], []
-    allocated, allocs_time = [], 0.0
-    printed, print_time = [], 0.0
-    for name, package, example, env in SCENES:
+        build(base, target, WORK / 'gate-bin-base', parts)
+    sha = subprocess.run(['git', 'rev-parse', '--short', args.base], cwd=ROOT, capture_output=True,
+                         text=True).stdout.strip()
+    result = {'base': sha, 'parts': list(parts), 'rows': [], 'failed': [], 'printed': [], 'print_time': 0.0,
+              'allocated': [], 'allocs_time': 0.0, 'explained': [], 'told': [], 'layout_time': None}
+
+    def keep():
+        if args.json:
+            args.json.write_text(json.dumps(result, indent=1) + '\n')
+
+    rows, failed = result['rows'], result['failed']
+    ours = [scene for scene in SCENES if part_of(scene[1]) in parts]
+    at_once = counted_at_once(ours, base, JOBS) if JOBS > 1 else {}
+    if JOBS > 1:
+        print(f'counted {JOBS} scenes at once', flush=True)
+    for name, package, example, env in ours:
         base_binary = WORK / 'gate-bin-base' / example
         head_binary = WORK / 'gate-bin-head' / example
         try:
             runs = base_binary.exists() and runs_scene(base, env, package, example)
-            before, after, delta, deltas = compared(name, package, env, (base_binary, base) if runs else None,
-                                                    (head_binary, ROOT))
+            if name in at_once:
+                if isinstance(at_once[name], Infra):
+                    raise at_once[name]
+                before, after, delta, deltas = at_once[name]
+            else:
+                before, after, delta, deltas = compared(name, package, env, (base_binary, base) if runs else None,
+                                                        (head_binary, ROOT))
         except Infra as error:
             # Loudly, and as what it is: no table that reads as a result.
             if args.markdown:
@@ -1095,57 +1297,36 @@ def main():
         if ALLOCS:
             started = time.monotonic()
             allocated_before = (allocations(base_binary, env, base) or {'failed': True}) if runs else None
-            allocated.append((name, env, allocated_before, allocations(head_binary, env, ROOT)))
-            allocs_time += time.monotonic() - started
+            result['allocated'].append((name, env, allocated_before, allocations(head_binary, env, ROOT)))
+            result['allocs_time'] += time.monotonic() - started
         if FINGERPRINT:
             started = time.monotonic()
             printed_before = None
             if runs:
                 printed_before = fingerprint(base_binary, env, base)
                 printed_before = 'failed' if printed_before is None else printed_before
-            printed.append((name, printed_before, fingerprint(head_binary, env, ROOT)))
-            print_time += time.monotonic() - started
+            result['printed'].append((name, printed_before, fingerprint(head_binary, env, ROOT)))
+            result['print_time'] += time.monotonic() - started
         shown = f'{before / 1e6:10.1f} M {after / 1e6:10.1f} M {delta:+7.2f}%' if before else f'{"new":>12} {after / 1e6:10.1f} M'
         if len(deltas) > 1:
             shown += f'  median of {", ".join(f"{d:+.3f}%" for d in deltas)}{layout_of(deltas)}'
         print(f'{name:14} {shown}', flush=True)
-    sha = subprocess.run(['git', 'rev-parse', '--short', args.base], cwd=ROOT, capture_output=True,
-                         text=True).stdout.strip()
-    table = [f'**Instruction counts** (cachegrind, exact) against `{sha}`; the gate fails above '
-             f'+{args.threshold:g}%.', '', '| scene | base | head | change |', '| --- | ---: | ---: | ---: |']
-    for name, before, after, delta, deltas in rows:
-        flag = ' ⚠️' if name in failed else ''
-        if before is None:
-            table.append(f'| {name} | (new) | {after / 1e6:,.1f} M | |')
-        else:
-            spread = f' (±{SPREAD[name]:g}% with no change)' if name in SPREAD else ''
-            if len(deltas) > 1:
-                spread += (f' (median of {", ".join(f"{d:+.3f}%" for d in deltas)} under '
-                           f'{len(deltas)} heap placements{layout_of(deltas)})')
-            table.append(f'| {name} | {before / 1e6:,.1f} M | {after / 1e6:,.1f} M | {delta:+.2f}%{flag}{spread} |')
     # The table and the verdict first, whatever explaining the cells takes.
-    verdict = (f'GATE FAIL: more than +{args.threshold:g}% instructions: {", ".join(failed)}'
-               if failed else f'GATE PASS: no scene more than +{args.threshold:g}%')
+    verdict = verdict_of(failed, args.threshold)
     print(verdict, flush=True)
+    keep()
     if args.markdown:
-        args.markdown.write_text('\n'.join(table) + '\n')
-    if printed:
-        lines = output_lines(printed)
-        lines.append(f'\n(the native runs took {print_time:.0f} s)')
-        print('\n'.join(lines), flush=True)
-        if args.markdown:
-            with args.markdown.open('a') as out:
-                out.write('\n' + '\n'.join(lines) + '\n')
-    if allocated:
-        lines = allocation_lines(allocated)
-        lines.append(f'\n(the native runs took {allocs_time:.0f} s)')
+        args.markdown.write_text('\n'.join(table_lines(rows, failed, args.threshold, sha)) + '\n')
+    for lines in sections(result):
         print('\n'.join(lines), flush=True)
         if args.markdown:
             with args.markdown.open('a') as out:
                 out.write('\n' + '\n'.join(lines) + '\n')
     found = {}
     if FUNCTIONS:
-        explained = by_function(rows, {scene[0]: scene for scene in SCENES}, base, found=found)
+        explained = by_function(rows, {scene[0]: scene for scene in SCENES}, base, found=found,
+                                summary_out=result['explained'])
+        keep()
         if args.markdown and explained:
             with args.markdown.open('a') as out:
                 out.write('\n'.join(explained) + '\n')
@@ -1153,8 +1334,9 @@ def main():
         started = time.monotonic()
         told = layout_rows(rows, found, {scene[0]: scene for scene in SCENES}, base)
         if told:
-            lines = layout_lines(told)
-            lines.append(f'\n(it took {time.monotonic() - started:.0f} s)')
+            result['told'], result['layout_time'] = told, time.monotonic() - started
+            keep()
+            lines = layout_lines(told) + [f'\n(it took {result["layout_time"]:.0f} s)']
             print('\n'.join(lines), flush=True)
             if args.markdown:
                 with args.markdown.open('a') as out:

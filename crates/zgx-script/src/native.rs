@@ -1,0 +1,944 @@
+//! Views built from a flat description another language writes (zgx-c's
+//! callers): its nodes, each after its children (as calls nest:
+//! `column({ text(…), row(…) })` makes the text and the row first), their
+//! properties and their children's places. Read once, front to back,
+//! straight into zgx's views: no script, no node tree. A literal style goes
+//! through the same function a script's does (`lower::apply`), so a
+//! property means here what it means there.
+//!
+//! Nodes carry what a plugin's selectors match (`extra::ID`, `CLASS`,
+//! `HOOK`, `ROLE`, `LABEL`), for the targeting scripts' contributions and
+//! filters use: none of it is read while nothing is registered.
+use crate::{
+    lower::{apply, apply_all, apply_in, is_corner, is_transform},
+    node::{Lit, Prop},
+    variants::{Layer, Recipe, covers, over},
+};
+use std::{ffi::c_void, mem::ManuallyDrop, rc::Rc};
+use zgx::{
+    compose::{View, prelude::*},
+    layout::Length,
+    reactive::Signal,
+    scene::Color,
+    style::Styled,
+    theme::TokenId,
+};
+
+/// One node: its kind, where its properties are in the property array and
+/// where its children's places (indices of earlier nodes) are in the
+/// children array.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct RawNode {
+    pub kind: u16,
+    /// [`flag`]s: `STYLED` where any of its properties has a slot or a variant.
+    pub flags: u16,
+    pub props: u32,
+    pub props_len: u32,
+    pub kids: u32,
+    pub kids_len: u32,
+}
+
+/// One property: which (`prop`, a style's index in [`prop_names`], or one
+/// of the `TEXT_*`/`ON_*` below) and its value, as `tag` says.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct RawProp {
+    pub prop: u16,
+    pub tag: u8,
+    /// A style's interaction slot: its own (0), or on hover, press, focus
+    /// or while disabled ([`slot`]). A node with any not its own is
+    /// [`flag::STYLED`].
+    pub slot: u8,
+    /// A colour (`0xRRGGBBAA`), a token's index or a boolean.
+    pub word: u32,
+    /// A number, a pointer or a function.
+    pub a: u64,
+    /// A length, or what a function is called with.
+    pub b: u64,
+    /// What a function is called with, second.
+    pub c: u64,
+}
+
+pub mod kind {
+    pub const COLUMN: u16 = 0;
+    pub const ROW: u16 = 1;
+    pub const DIV: u16 = 2;
+    pub const TEXT: u16 = 3;
+    pub const BUTTON: u16 = 4;
+    /// A virtual list: its rows made as they come into view (`extra::LIST_*`).
+    pub const LIST: u16 = 5;
+}
+/// A node's `flags`.
+pub mod flag {
+    /// It has interaction styles (a property whose `slot` isn't `OWN`) or a
+    /// recipe's (`extra::VARIANT`): its styles take a path of their own. A
+    /// node without it applies every style as its own and skips variants.
+    pub const STYLED: u16 = 1;
+}
+/// When a style applies (`RawProp::slot`): zgx's interaction styles.
+pub mod slot {
+    pub const OWN: u8 = 0;
+    pub const HOVER: u8 = 1;
+    pub const ACTIVE: u8 = 2;
+    pub const FOCUS: u8 = 3;
+    pub const DISABLED: u8 = 4;
+}
+pub mod tag {
+    /// A number of points (`a`, an `f64`'s bits).
+    pub const NUM: u8 = 1;
+    /// A fraction of the containing block (`a`, an `f64`'s bits; 0.5 is half).
+    pub const PERCENT: u8 = 2;
+    pub const COLOR: u8 = 3;
+    /// A theme token: `word` is its id.
+    pub const TOKEN: u8 = 4;
+    pub const BOOL: u8 = 5;
+    /// Text: `a` points at UTF-8, `b` long.
+    pub const STR: u8 = 6;
+    /// A whole-number state (`a`, a `Signal<i64>`'s handle).
+    pub const STATE_INT: u8 = 7;
+    /// A number state (`a`, a `Signal<f64>`'s handle).
+    pub const STATE_NUM: u8 = 8;
+    /// A function (`a`) and its data (`b`).
+    pub const FN: u8 = 9;
+    /// A 32-bit number state (`a`, a `Signal<f32>`'s handle): a scroll offset.
+    pub const STATE_F32: u8 = 10;
+    /// One of a style's words (`items = "center"`): `word` indexes [`super::WORDS`].
+    pub const WORD: u8 = 11;
+    /// A place among options (`a`): a variant's option.
+    pub const INDEX: u8 = 12;
+}
+
+/// The words styles take (`items`, `justify`, `direction`, `overflow`…),
+/// in the order of their indices: a word crosses as its index, and its
+/// text is made once.
+pub const WORDS: &[&str] = &[
+    "start",
+    "center",
+    "end",
+    "baseline",
+    "stretch",
+    "between",
+    "around",
+    "evenly",
+    "row",
+    "row_reverse",
+    "column",
+    "column_reverse",
+    "hidden",
+    "clip",
+    "visible",
+    "auto",
+    "none",
+];
+/// Properties past the styles: what a text shows, in order, and handlers.
+pub mod extra {
+    pub const TEXT: u16 = 0xF000;
+    pub const ON_CLICK: u16 = 0xF001;
+    /// A list's rows: a number, or a whole-number state.
+    pub const LIST_COUNT: u16 = 0xF002;
+    pub const LIST_ROW_HEIGHT: u16 = 0xF003;
+    pub const LIST_OVERSCAN: u16 = 0xF004;
+    /// Where it is scrolled to: a 32-bit number state.
+    pub const LIST_OFFSET: u16 = 0xF005;
+    /// What makes a row ([`super::RowFn`]), and its two words (`b`, `c`).
+    pub const LIST_ROW: u16 = 0xF006;
+    /// Styles from a recipe (`a`, its handle: [`super::recipe_new`]), the element's
+    /// own over them; its options chosen by `PICK`s (each axis its first
+    /// option where none is).
+    pub const VARIANT: u16 = 0xF007;
+    /// Axis `word`'s option: a place (`tag::INDEX`), or a whole-number
+    /// state holding one (followed).
+    pub const PICK: u16 = 0xF008;
+    /// Rows of their natural height (a boolean), measured as they mount;
+    /// `LIST_ROW_HEIGHT` the estimate of those not yet.
+    pub const LIST_MEASURED: u16 = 0xF009;
+    /// Rows keyed by their items ([`super::KeysFn`], and its words): a row
+    /// keeps its view as its item moves, made by `LIST_KEYED_ROW`.
+    pub const LIST_KEYS: u16 = 0xF00A;
+    /// What makes a keyed row ([`super::KeyedRowFn`]), and its words.
+    pub const LIST_KEYED_ROW: u16 = 0xF00B;
+    /// A measured list's view kept at its end as rows are added (a boolean):
+    /// a chat's.
+    pub const LIST_FOLLOW: u16 = 0xF00C;
+    /// What selectors match (`#id`, `.class`, `hook:name`, `role:… "name"`):
+    /// carried for the targeting plugins use, read only once one registers.
+    pub const ID: u16 = 0xF010;
+    pub const CLASS: u16 = 0xF011;
+    pub const HOOK: u16 = 0xF012;
+    pub const ROLE: u16 = 0xF013;
+    pub const LABEL: u16 = 0xF014;
+}
+
+/// A flat tree for zgx to read: its nodes (the root last), their
+/// properties and their children's places. The caller's, live for the call
+/// that reads it.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct RawTree {
+    pub nodes: *const RawNode,
+    pub nodes_len: usize,
+    pub props: *const RawProp,
+    pub props_len: usize,
+    pub kids: *const u32,
+    pub kids_len: usize,
+}
+impl RawTree {
+    pub const EMPTY: RawTree = RawTree {
+        nodes: std::ptr::null(),
+        nodes_len: 0,
+        props: std::ptr::null(),
+        props_len: 0,
+        kids: std::ptr::null(),
+        kids_len: 0,
+    };
+}
+// Each function the interface calls takes the two words it was given with
+// it (`b` and `c`: a binding's own function and the app's data, say).
+
+/// A list's row `index` (from 0), written into `out`.
+pub type RowFn =
+    unsafe extern "C" fn(data: *mut c_void, user: *mut c_void, index: u64, out: *mut RawTree);
+/// A keyed list's keys, one a row in order: `count` written at `out`.
+/// Called as the count or a state it reads changes, not as the list
+/// scrolls; keys are unique among the rows in view.
+pub type KeysFn =
+    unsafe extern "C" fn(data: *mut c_void, user: *mut c_void, count: u64, out: *mut u64);
+/// A keyed list's row: the item keyed `key`, at `index` (from 0), written
+/// into `out`. `at` is a whole-number state of its place, set as the item
+/// moves: live as long as the row, so its views and handlers may take it.
+pub type KeyedRowFn = unsafe extern "C" fn(
+    data: *mut c_void,
+    user: *mut c_void,
+    key: u64,
+    index: u64,
+    at: *const c_void,
+    out: *mut RawTree,
+);
+
+/// A handler.
+pub type Callback = unsafe extern "C" fn(data: *mut c_void, user: *mut c_void);
+
+/// One layer of a recipe: its base (`axis` [`BASE`]), an axis's option, or
+/// a compound rule ([`COMPOUND`]) applying where each axis's option is in
+/// `when[axis]` (a mask of options; 0, any). Its styles are the recipe's
+/// properties `props..props + props_len`, interaction slots and all.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct RawLayer {
+    pub axis: u16,
+    pub option: u16,
+    pub props: u32,
+    pub props_len: u32,
+    pub when: [u32; 4],
+}
+/// A recipe's base layer.
+pub const BASE: u16 = 0xFFFF;
+/// A compound rule.
+pub const COMPOUND: u16 = 0xFFFE;
+/// A recipe: `options[axis]` options on each of up to four axes (0, no
+/// such axis), and its layers. Read once, by [`recipe_new`].
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct RawRecipe {
+    pub layers: *const RawLayer,
+    pub layers_len: usize,
+    pub props: *const RawProp,
+    pub props_len: usize,
+    pub options: [u16; 4],
+}
+
+/// The recipe `raw` describes, as `ui.variants` makes one from a script's
+/// tables: a handle the caller holds until [`recipe_release`], and every
+/// element using it holds too.
+///
+/// # Safety
+/// `raw`'s arrays are as long as it says, each layer's properties in them.
+pub unsafe fn recipe_new(raw: &RawRecipe) -> *const c_void {
+    // SAFETY: the caller's.
+    let (layers, props) = unsafe {
+        (
+            slice(raw.layers, raw.layers_len),
+            slice(raw.props, raw.props_len),
+        )
+    };
+    let axes_len = raw.options.iter().take_while(|n| **n > 0).count();
+    let mut base = Layer::default();
+    let mut axes: Vec<Vec<Layer>> = raw.options[..axes_len]
+        .iter()
+        .map(|n| vec![Layer::default(); usize::from(*n)])
+        .collect();
+    let mut compound = Vec::new();
+    for l in layers {
+        let own = props
+            .get(l.props as usize..(l.props as usize).saturating_add(l.props_len as usize))
+            .unwrap_or(&[]);
+        let mut layer = Layer::default();
+        for p in own {
+            if let (Some(prop), Some(lit)) = (Prop::ALL.get(usize::from(p.prop)), lit(p)) {
+                match p.slot {
+                    slot::OWN => layer.props.push((*prop, lit)),
+                    s @ slot::HOVER..=slot::DISABLED => {
+                        layer.interaction[usize::from(s - 1)].push((*prop, lit));
+                    }
+                    _ => {}
+                }
+            }
+        }
+        match l.axis {
+            BASE => base = layer,
+            COMPOUND => {
+                let when: Vec<(usize, Vec<u16>)> = (0..axes_len)
+                    .filter(|axis| l.when[*axis] != 0)
+                    .map(|axis| {
+                        let options = (0..raw.options[axis].min(32))
+                            .filter(|o| l.when[axis] & (1 << o) != 0)
+                            .collect();
+                        (axis, options)
+                    })
+                    .collect();
+                if !when.is_empty() {
+                    compound.push((when, layer));
+                }
+            }
+            axis => {
+                if let Some(slot) = axes
+                    .get_mut(usize::from(axis))
+                    .and_then(|options| options.get_mut(usize::from(l.option)))
+                {
+                    *slot = layer;
+                }
+            }
+        }
+    }
+    Rc::into_raw(Rc::new(crate::variants::native(base, axes, compound))).cast()
+}
+
+/// Lets go of the caller's handle to a recipe.
+///
+/// # Safety
+/// `recipe` came from [`recipe_new`], let go once.
+pub unsafe fn recipe_release(recipe: *const c_void) {
+    // SAFETY: the caller's.
+    drop(unsafe { Rc::from_raw(recipe.cast::<Recipe>()) });
+}
+
+/// Every style property's name, in the order of their indices.
+pub fn prop_names() -> impl Iterator<Item = &'static str> {
+    Prop::ALL.iter().map(|p| p.name())
+}
+
+/// The token numbered `id` (`TokenId::raw`), or none for one never named.
+/// Tokens are only ever added, so a number below the count last read is
+/// one: the registry is read again only past it.
+fn token(id: u32) -> Option<TokenId> {
+    thread_local! {
+        static NAMED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    }
+    NAMED.with(|named| {
+        if id >= named.get() {
+            named.set(TokenId::named());
+        }
+        (id < named.get()).then(|| TokenId::from_raw_unchecked(id))
+    })
+}
+
+/// A signal a caller holds by its raw handle, lent without counting it.
+///
+/// # Safety
+/// `raw` is a live `Signal<T>`'s handle (`Signal::into_raw`).
+pub unsafe fn lent<T: 'static>(raw: *const c_void) -> ManuallyDrop<Signal<T>> {
+    // SAFETY: the caller's; not dropped, so the caller's count stays.
+    ManuallyDrop::new(unsafe { Signal::from_raw(raw.cast()) })
+}
+/// A counted handle to the signal `raw` holds.
+///
+/// # Safety
+/// As [`lent`].
+unsafe fn held<T: 'static>(raw: u64) -> Signal<T> {
+    // SAFETY: the caller's.
+    Signal::clone(&*unsafe { lent::<T>(raw as usize as *const c_void) })
+}
+
+unsafe fn slice<'a, T>(at: *const T, len: usize) -> &'a [T] {
+    if at.is_null() || len == 0 {
+        &[]
+    } else {
+        // SAFETY: the caller's.
+        unsafe { std::slice::from_raw_parts(at, len) }
+    }
+}
+
+/// The view a [`RawTree`] describes: its last node, with what it holds (an
+/// empty view for no nodes). Nodes nothing holds are never made.
+///
+/// Made from the root down, each child straight into its parent: a view is
+/// large, and keeping each made one until its parent took it cost two copies
+/// a node (a quarter of the build).
+///
+/// # Safety
+/// The tree's arrays are as long as it says; every node's properties and
+/// children are in them, each child an earlier node; every pointer in a
+/// property is live for this call, and every state's and function's for as
+/// long as the view.
+pub unsafe fn build(raw: &RawTree) -> View {
+    // SAFETY: the caller's.
+    let tree = unsafe {
+        Tree {
+            nodes: slice(raw.nodes, raw.nodes_len),
+            props: slice(raw.props, raw.props_len),
+            kids: slice(raw.kids, raw.kids_len),
+        }
+    };
+    match tree.nodes.len() {
+        0 => div(),
+        // SAFETY: the caller's.
+        len => unsafe { made(&tree, len - 1) },
+    }
+}
+
+struct Tree<'a> {
+    nodes: &'a [RawNode],
+    props: &'a [RawProp],
+    kids: &'a [u32],
+}
+
+/// Node `at`'s view, with its children's: each an earlier node (a later one,
+/// or itself, is left out, so no tree is made without end; one given twice
+/// is made twice).
+unsafe fn made(tree: &Tree, at: usize) -> View {
+    let (raw, props, kids) = (&tree.nodes[at], tree.props, tree.kids);
+    let own = props
+        .get(raw.props as usize..(raw.props as usize).saturating_add(raw.props_len as usize))
+        .unwrap_or(&[]);
+    let mut view = match raw.kind {
+        kind::ROW => row(),
+        kind::DIV => div(),
+        // SAFETY: the caller's.
+        kind::TEXT => unsafe { text_of(own) },
+        kind::BUTTON => button(),
+        // SAFETY: the caller's.
+        kind::LIST => unsafe { list_of(own) },
+        _ => column(),
+    };
+    if raw.flags & flag::STYLED != 0 {
+        // SAFETY: the caller's.
+        view = unsafe { styled(view, own) };
+    } else {
+        // A transform's parts and single corners combine (`apply_in`);
+        // every other style applies alone, as it is read.
+        let combined = own.iter().any(|p| {
+            Prop::ALL
+                .get(p.prop as usize)
+                .is_some_and(|prop| is_transform(*prop) || is_corner(*prop))
+        });
+        let mut lits: smallvec::SmallVec<[(Prop, Lit); 8]> = smallvec::SmallVec::new();
+        for p in own {
+            match p.prop {
+                extra::ON_CLICK if p.tag == tag::FN && p.a != 0 => {
+                    // SAFETY: a function of this type, the caller's.
+                    let f: Callback =
+                        unsafe { std::mem::transmute::<usize, Callback>(p.a as usize) };
+                    let (data, user) = (p.b as usize as *mut c_void, p.c as usize as *mut c_void);
+                    // SAFETY: the caller's: live as long as the view.
+                    view = view.on_click(move || unsafe { f(data, user) });
+                }
+                // Texts, lists' settings and what selectors match: read apart.
+                0xF000.. => {}
+                prop => {
+                    if let (Some(prop), Some(lit)) = (Prop::ALL.get(prop as usize), lit(p)) {
+                        if combined {
+                            lits.push((*prop, lit));
+                        } else {
+                            apply(view.styles_mut(), *prop, &lit);
+                        }
+                    }
+                }
+            }
+        }
+        if !lits.is_empty() {
+            apply_in(view.styles_mut(), &lits);
+        }
+    }
+    let range = raw.kids as usize..(raw.kids as usize).saturating_add(raw.kids_len as usize);
+    for &kid in kids.get(range).unwrap_or(&[]) {
+        if (kid as usize) < at {
+            // SAFETY: the caller's.
+            view = view.child(unsafe { made(tree, kid as usize) });
+        }
+    }
+    view
+}
+
+/// `view`, calling `p`'s function (an `extra::ON_CLICK`) as it's clicked:
+/// `made`'s own arm, for a styled node.
+///
+/// # Safety
+/// As [`made`]'s.
+unsafe fn clicked(view: View, p: &RawProp) -> View {
+    if p.tag != tag::FN || p.a == 0 {
+        return view;
+    }
+    // SAFETY: a function of this type, the caller's.
+    let f: Callback = unsafe { std::mem::transmute::<usize, Callback>(p.a as usize) };
+    let (data, user) = (p.b as usize as *mut c_void, p.c as usize as *mut c_void);
+    // SAFETY: the caller's: live as long as the view.
+    view.on_click(move || unsafe { f(data, user) })
+}
+
+/// How a variant's axis is chosen.
+enum Pick {
+    Fixed(u16),
+    State(Signal<i64>),
+}
+/// A node's styles where it has interaction styles or a recipe's: its own
+/// over the recipe's, chosen once or as states change, as `ui.variants`
+/// does for a script's element (`variants::apply`, `lower`'s
+/// `reactive_interaction`).
+///
+/// # Safety
+/// As [`made`]'s.
+#[cold]
+#[inline(never)]
+unsafe fn styled(mut view: View, own: &[RawProp]) -> View {
+    let mut lits: Vec<(Prop, Lit)> = Vec::new();
+    let mut slots: [Vec<(Prop, Lit)>; 4] = Default::default();
+    let mut recipe: Option<Rc<Recipe>> = None;
+    let mut picks: smallvec::SmallVec<[(usize, Pick); 4]> = smallvec::SmallVec::new();
+    for p in own {
+        match p.prop {
+            // SAFETY: the caller's.
+            extra::ON_CLICK => view = unsafe { clicked(view, p) },
+            extra::VARIANT if p.a != 0 => {
+                let raw = p.a as usize as *const Recipe;
+                // SAFETY: the caller's live handle, counted once more here.
+                recipe = Some(unsafe {
+                    Rc::increment_strong_count(raw);
+                    Rc::from_raw(raw)
+                });
+            }
+            extra::PICK => match p.tag {
+                tag::INDEX => picks.push((p.word as usize, Pick::Fixed(p.a as u16))),
+                // SAFETY: the caller's.
+                tag::STATE_INT => picks.push((p.word as usize, Pick::State(unsafe { held(p.a) }))),
+                _ => {}
+            },
+            0xF000.. => {}
+            prop => {
+                if let (Some(prop), Some(lit)) = (Prop::ALL.get(prop as usize), lit(p)) {
+                    match p.slot {
+                        slot::OWN => lits.push((*prop, lit)),
+                        s @ slot::HOVER..=slot::DISABLED => {
+                            slots[usize::from(s - 1)].push((*prop, lit));
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+    }
+    let Some(recipe) = recipe else {
+        apply_in(view.styles_mut(), &lits);
+        return interactions(view, slots);
+    };
+    let axes = recipe.axes_len();
+    let key = move |picks: &[(usize, Pick)]| -> Box<[u16]> {
+        let mut key = vec![0u16; axes];
+        for (axis, pick) in picks {
+            if let Some(at) = key.get_mut(*axis) {
+                *at = match pick {
+                    Pick::Fixed(option) => *option,
+                    // Read, so what reads the choice follows it.
+                    Pick::State(state) => u16::try_from(state.get()).unwrap_or(0),
+                };
+            }
+        }
+        key.into()
+    };
+    if picks.iter().all(|(_, p)| matches!(p, Pick::Fixed(_))) {
+        // Chosen once: the recipe's styles under the element's own, as if
+        // written out.
+        let layer = recipe.resolve(&key(&picks));
+        let mut merged = layer.props.clone();
+        over(&mut merged, &lits);
+        apply_in(view.styles_mut(), &merged);
+        let slots = std::array::from_fn(|slot| {
+            let mut merged = layer.interaction[slot].clone();
+            over(&mut merged, &slots[slot]);
+            merged
+        });
+        return interactions(view, slots);
+    }
+    // Chosen by states: restyled in place as they change.
+    apply_in(view.styles_mut(), &lits);
+    let (styles_of, picks) = (recipe.clone(), Rc::new(picks));
+    let (own_lits, picks_now) = (lits, picks.clone());
+    view = view.reactive_style(move || {
+        let layer = styles_of.resolve(&key(&picks_now));
+        let mut merged: Vec<(Prop, Lit)> = layer
+            .props
+            .iter()
+            .filter(|(p, _)| !own_lits.iter().any(|(q, _)| covers(*q, *p)))
+            .cloned()
+            .collect();
+        over(&mut merged, &own_lits);
+        apply_all(zgx::style::Styles::new(), &merged)
+    });
+    let mut last: Option<Box<[u16]>> = None;
+    view.reactive_interaction(move || {
+        let chosen = key(&picks);
+        if last.as_ref() == Some(&chosen) {
+            return None;
+        }
+        let layer = recipe.resolve(&chosen);
+        last = Some(chosen);
+        Some(std::array::from_fn(|slot| {
+            let mut lits = layer.interaction[slot].clone();
+            over(&mut lits, &slots[slot]);
+            (!lits.is_empty()).then(|| apply_all(zgx::style::Styles::new(), &lits))
+        }))
+    })
+}
+
+/// The hover, press, focus and disabled styles, each where it sets any.
+fn interactions(mut view: View, slots: [Vec<(Prop, Lit)>; 4]) -> View {
+    for (at, lits) in slots.into_iter().enumerate() {
+        if lits.is_empty() {
+            continue;
+        }
+        let style = move |s: zgx::style::Styles| apply_all(s, &lits);
+        view = match at {
+            0 => view.hover(style),
+            1 => view.active(style),
+            2 => view.focus(style),
+            _ => view.disabled_style(style),
+        };
+    }
+    view
+}
+
+fn lit(p: &RawProp) -> Option<Lit> {
+    Some(match p.tag {
+        tag::NUM => Lit::Num(f64::from_bits(p.a) as f32),
+        tag::PERCENT => Lit::Len(Length::Percent(f64::from_bits(p.a) as f32)),
+        tag::COLOR => {
+            let [r, g, b, a] = p.word.to_be_bytes();
+            Lit::Color(Color(r, g, b, a))
+        }
+        tag::TOKEN => Lit::Token(token(p.word)?),
+        tag::BOOL => Lit::Bool(p.word != 0),
+        tag::WORD => {
+            thread_local! {
+                static MADE: Vec<Lit> = WORDS.iter().map(|w| Lit::Str((*w).into())).collect();
+            }
+            return MADE.with(|made| made.get(p.word as usize).cloned());
+        }
+        _ => return None,
+    })
+}
+
+/// What a text node shows: its literal, or its parts with the states among
+/// them followed.
+unsafe fn text_of(own: &[RawProp]) -> View {
+    enum Part {
+        Str(Box<str>),
+        Int(Signal<i64>),
+        Num(Signal<f64>),
+    }
+    let mut texts = own.iter().filter(|p| p.prop == extra::TEXT);
+    // Most texts are one literal: copied once, as a Rust app's `text` is.
+    if let (Some(only), None) = (texts.clone().next(), texts.clone().nth(1))
+        && only.tag == tag::STR
+    {
+        // SAFETY: the caller's.
+        return text(String::from(unsafe { str_of(only) }));
+    }
+    let mut parts = Vec::new();
+    for p in texts.by_ref() {
+        parts.push(match p.tag {
+            // SAFETY: the caller's: UTF-8 at `a`, `b` long, live for the call.
+            tag::STR => Part::Str(unsafe { str_of(p) }.into()),
+            // SAFETY: the caller's.
+            tag::STATE_INT => Part::Int(unsafe { held(p.a) }),
+            // SAFETY: the caller's.
+            tag::STATE_NUM => Part::Num(unsafe { held(p.a) }),
+            _ => continue,
+        });
+    }
+    match parts.as_slice() {
+        [] => text(String::new()),
+        _ => {
+            // Room for the literals and a number or two: one allocation an
+            // update, as `format!` makes.
+            let room = parts
+                .iter()
+                .map(|p| match p {
+                    Part::Str(s) => s.len(),
+                    _ => 20,
+                })
+                .sum();
+            text_signal(move || {
+                use std::fmt::Write;
+                let mut out = String::with_capacity(room);
+                for part in &parts {
+                    match part {
+                        Part::Str(s) => out.push_str(s),
+                        Part::Int(n) => {
+                            let _ = write!(out, "{}", n.get());
+                        }
+                        // As a script's number shows.
+                        Part::Num(n) => {
+                            let _ = write!(out, "{}", crate::Value::Num(n.get()));
+                        }
+                    }
+                }
+                out
+            })
+        }
+    }
+}
+
+unsafe fn str_of<'a>(p: &RawProp) -> &'a str {
+    if p.b == 0 {
+        return "";
+    }
+    // SAFETY: the caller's.
+    let bytes = unsafe { std::slice::from_raw_parts(p.a as usize as *const u8, p.b as usize) };
+    std::str::from_utf8(bytes).unwrap_or("")
+}
+
+/// A virtual list's view, from its `LIST_*` properties.
+unsafe fn list_of(own: &[RawProp]) -> View {
+    let (mut count, mut height, mut overscan, mut offset, mut row) = (None, 20., 2, None, None);
+    let mut count_state = None;
+    let (mut measured, mut follow, mut keys, mut keyed) = (false, false, None, None);
+    for p in own {
+        match (p.prop, p.tag) {
+            (extra::LIST_COUNT, tag::NUM) => count = Some(f64::from_bits(p.a) as usize),
+            // SAFETY: the caller's.
+            (extra::LIST_COUNT, tag::STATE_INT) => count_state = Some(unsafe { held::<i64>(p.a) }),
+            (extra::LIST_ROW_HEIGHT, tag::NUM) => height = f64::from_bits(p.a) as f32,
+            (extra::LIST_OVERSCAN, tag::NUM) => overscan = f64::from_bits(p.a) as usize,
+            // SAFETY: the caller's.
+            (extra::LIST_OFFSET, tag::STATE_F32) => offset = Some(unsafe { held::<f32>(p.a) }),
+            (extra::LIST_ROW, tag::FN) if p.a != 0 => {
+                // SAFETY: a function of this type, the caller's.
+                let f: RowFn = unsafe { std::mem::transmute::<usize, RowFn>(p.a as usize) };
+                row = Some(called(f, p));
+            }
+            (extra::LIST_MEASURED, tag::BOOL) => measured = p.word != 0,
+            (extra::LIST_FOLLOW, tag::BOOL) => follow = p.word != 0,
+            (extra::LIST_KEYS, tag::FN) if p.a != 0 => {
+                // SAFETY: a function of this type, the caller's.
+                let f: KeysFn = unsafe { std::mem::transmute::<usize, KeysFn>(p.a as usize) };
+                keys = Some(called(f, p));
+            }
+            (extra::LIST_KEYED_ROW, tag::FN) if p.a != 0 => {
+                // SAFETY: a function of this type, the caller's.
+                let f: KeyedRowFn =
+                    unsafe { std::mem::transmute::<usize, KeyedRowFn>(p.a as usize) };
+                keyed = Some(called(f, p));
+            }
+            _ => {}
+        }
+    }
+    let Some(offset) = offset else {
+        return column();
+    };
+    if !(height.is_finite() && height > 0.) {
+        return column();
+    }
+    let fixed = count.unwrap_or(0);
+    let count = move || match &count_state {
+        Some(state) => state.get().max(0) as usize,
+        None => fixed,
+    };
+    if measured || keys.is_some() {
+        let rows = Rows {
+            measured,
+            follow,
+            keys,
+            keyed,
+            row,
+        };
+        // SAFETY: the caller's.
+        return unsafe { rows.list(offset, height, overscan, count) };
+    }
+    let Some((f, data, user)) = row else {
+        return column();
+    };
+    virtual_list(
+        offset,
+        height,
+        overscan,
+        count,
+        |index| index,
+        move |_, index, _| {
+            let mut out = RawTree::EMPTY;
+            // SAFETY: the caller's: a whole tree written, or none.
+            unsafe {
+                f(data, user, index as u64, &mut out);
+                build(&out)
+            }
+        },
+    )
+}
+
+/// A function the interface calls, and the words it calls it with.
+type Called<F> = (F, *mut c_void, *mut c_void);
+fn called<F>(f: F, p: &RawProp) -> Called<F> {
+    (f, p.b as usize as *mut c_void, p.c as usize as *mut c_void)
+}
+
+/// A measured list by place: its heights as many as its rows (`count`).
+fn by_place(
+    heights: impl FnOnce(&mut Context) -> VariableHeights + 'static,
+    count: impl Fn() -> usize + 'static,
+    offset: Signal<f32>,
+    overscan: usize,
+    row: impl FnMut(Signal<usize>, usize, &mut Context) -> View + 'static,
+) -> View {
+    component(move |cx| {
+        let rows = heights(cx);
+        let resized = rows.clone();
+        cx.retain(cx.runtime().effect(move || {
+            let _ = resized.resize(count());
+        }));
+        measured_virtual_list(offset, rows, overscan, |i| i, row)
+    })
+}
+
+/// A list's rows where they are measured or keyed.
+struct Rows {
+    measured: bool,
+    follow: bool,
+    keys: Option<Called<KeysFn>>,
+    keyed: Option<Called<KeyedRowFn>>,
+    row: Option<Called<RowFn>>,
+}
+impl Rows {
+    /// The list: keyed rows (`keys`, made by `keyed`) or rows by place
+    /// (`row`), of fixed height or measured (`height` their estimate), as
+    /// lower.rs makes a script's `ui.list`.
+    ///
+    /// # Safety
+    /// As [`list_of`]'s: the functions and their data live as long as the
+    /// view.
+    #[cold]
+    #[inline(never)]
+    unsafe fn list(
+        self,
+        offset: Signal<f32>,
+        height: f32,
+        overscan: usize,
+        count: impl Fn() -> usize + Clone + 'static,
+    ) -> View {
+        let Rows {
+            measured,
+            follow,
+            keys,
+            keyed,
+            row,
+        } = self;
+        let heights = move |cx: &mut Context| {
+            // `height` is the estimate of a row not yet mounted.
+            let heights = VariableHeights::new(&cx.runtime(), 0, height);
+            if follow {
+                heights.anchor_end()
+            } else {
+                heights
+            }
+        };
+        let Some((keys, data, user)) = keys else {
+            let (Some((f, row_data, row_user)), true) = (row, measured) else {
+                return column();
+            };
+            // Without a second word (the bindings' rows with no data) the
+            // row's closure is the two words it was: a third moved what it
+            // is boxed in across one of glibc's size classes, and every
+            // later allocation with it (+0.09% in micro-vscroll-variable-c).
+            if row_user.is_null() {
+                let plain = move |_, index: usize, _: &mut Context| {
+                    let mut out = RawTree::EMPTY;
+                    // SAFETY: the caller's: a whole tree written, or none.
+                    unsafe {
+                        f(row_data, std::ptr::null_mut(), index as u64, &mut out);
+                        build(&out)
+                    }
+                };
+                return by_place(heights, count, offset, overscan, plain);
+            }
+            let plain = move |_, index: usize, _: &mut Context| {
+                let mut out = RawTree::EMPTY;
+                // SAFETY: the caller's: a whole tree written, or none.
+                unsafe {
+                    f(row_data, row_user, index as u64, &mut out);
+                    build(&out)
+                }
+            };
+            return by_place(heights, count, offset, overscan, plain);
+        };
+        let Some((f, row_data, row_user)) = keyed else {
+            return column();
+        };
+        // Every row's key, in one call as the count (or what the keys
+        // read) changes.
+        let known = Rc::new(std::cell::RefCell::new(Vec::<u64>::new()));
+        let written = known.clone();
+        let fill = move || {
+            let n = count();
+            let mut keys_now = written.borrow_mut();
+            keys_now.clear();
+            keys_now.resize(n, 0);
+            // SAFETY: the caller's; `n` keys' room.
+            unsafe { keys(data, user, n as u64, keys_now.as_mut_ptr()) };
+            n
+        };
+        let made = move |index: Signal<usize>, key: u64, cx: &mut Context| {
+            // Its place, as a state the row reads like any other, kept by
+            // the effect setting it as long as the row.
+            let now = index.with_untracked(|i| *i);
+            let shown = cx.runtime().signal(now as i64);
+            let set = shown.clone();
+            cx.retain(cx.runtime().effect(move || {
+                set.set(index.get() as i64);
+            }));
+            let raw = shown.into_raw();
+            let mut out = RawTree::EMPTY;
+            // SAFETY: the caller's: a whole tree written, or none; the
+            // handle taken back once (the effect's keeps the state).
+            unsafe {
+                f(row_data, row_user, key, now as u64, raw.cast(), &mut out);
+                let view = build(&out);
+                drop(Signal::<i64>::from_raw(raw));
+                view
+            }
+        };
+        if !measured {
+            let at = known.clone();
+            return virtual_list(
+                offset,
+                height,
+                overscan,
+                fill,
+                move |index| {
+                    at.borrow()
+                        .get(index)
+                        .copied()
+                        .unwrap_or(u64::MAX - index as u64)
+                },
+                made,
+            );
+        }
+        // Heights by key, kept as rows move.
+        component(move |cx| {
+            let rows = heights(cx);
+            let keys = move || {
+                fill();
+                known.borrow().clone()
+            };
+            // Nothing better than `height` for the rows not yet mounted.
+            measured_rows(offset, rows, overscan, keys, |_: &[u64], _| f32::NAN, made)
+        })
+    }
+}

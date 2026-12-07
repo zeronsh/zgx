@@ -92,6 +92,14 @@ pub(crate) struct KeptQuads {
     /// found it as long.
     drawn_bytes: usize,
     steady: u8,
+    /// On staging adapters, a glass frame's device buffer survives intervening
+    /// frames drawn through the ordinary vertex buffer.
+    staged: Option<Box<StagedQuads>>,
+}
+
+struct StagedQuads {
+    buffer: wgpu::Buffer,
+    held: Option<(u64, u64, usize)>,
 }
 impl KeptQuads {
     pub(crate) fn new() -> Self {
@@ -120,6 +128,71 @@ impl KeptQuads {
             self.writing.clear();
             self.tracking = true;
         }
+    }
+    pub(crate) fn staged_bytes(&self) -> usize {
+        self.staged.as_ref().map_or(0, |s| s.buffer.size() as usize)
+    }
+    pub(crate) fn trim(&mut self) {
+        self.staged = None;
+    }
+    /// Stage the changed instances into this kept frame's own device buffer.
+    /// The encoder orders these copies before the draws that consume them.
+    pub(crate) fn stage(
+        &mut self,
+        device: &wgpu::Device,
+        belt: &mut wgpu::util::StagingBelt,
+        encoder: &mut wgpu::CommandEncoder,
+        bytes: &[u8],
+        kept_bytes: usize,
+        records: &[u8],
+    ) -> (wgpu::Buffer, bool) {
+        let needed = (bytes.len() + records.len()) as u64;
+        let allocated = self
+            .staged
+            .as_ref()
+            .is_none_or(|s| s.buffer.size() < needed);
+        if allocated {
+            self.staged = Some(Box::new(StagedQuads {
+                buffer: device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("kept backdrop vertices"),
+                    size: needed.next_power_of_two(),
+                    usage: wgpu::BufferUsages::VERTEX
+                        | wgpu::BufferUsages::COPY_DST
+                        | wgpu::BufferUsages::STORAGE,
+                    mapped_at_creation: false,
+                }),
+                held: None,
+            }));
+        }
+        let staged = self.staged.as_ref().expect("allocated above");
+        let buffer = staged.buffer.clone();
+        // One staging copy, including the records at the end. Prefix quads
+        // before the earliest patch already reside in this buffer.
+        let start = staged
+            .held
+            .and_then(|(generation, version, len)| {
+                if !self.tracking || generation != self.generation || len != kept_bytes {
+                    return None;
+                }
+                let changed = self.since(version)?;
+                Some(
+                    changed
+                        .map(|(at, _)| at as usize * size_of::<super::Quad>())
+                        .min()
+                        .unwrap_or(kept_bytes),
+                )
+            })
+            .unwrap_or(0);
+        let tail = &bytes[start..];
+        if let Some(size) = wgpu::BufferSize::new((tail.len() + records.len()) as u64) {
+            let mut view = belt.write_buffer(encoder, &buffer, start as u64, size);
+            view.slice(..tail.len()).copy_from_slice(tail);
+            view.slice(tail.len()..).copy_from_slice(records);
+        }
+        self.staged.as_mut().expect("allocated above").held =
+            self.tracking
+                .then_some((self.generation, self.version, kept_bytes));
+        (buffer, allocated)
     }
     /// A patch begins: what it writes counts as one version (nothing to
     /// count while writes go unremembered).
@@ -852,7 +925,7 @@ impl TextureUploads {
         let pipeline = self.pipeline.get_or_insert_with(|| {
             let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
                 label: Some("texture upload"),
-                source: wgpu::ShaderSource::Wgsl(include_str!("texture_upload.wgsl").into()),
+                source: wgpu::ShaderSource::Wgsl(wgsl!("texture_upload.wgsl").into()),
             });
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some("texture upload"),

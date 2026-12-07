@@ -2835,12 +2835,12 @@ mod tests {
         };
         let blur = format!(
             "enable dual_source_blending;\n{}\n{}",
-            include_str!("blur.wgsl"),
+            wgsl!("blur.wgsl"),
             crate::BLUR_MIX
         );
         for (wgsl, module, name, entries) in [
             (
-                include_str!("draw.wgsl"),
+                wgsl!("draw.wgsl"),
                 Module::Draw,
                 "draw",
                 &[
@@ -2851,7 +2851,7 @@ mod tests {
                 ][..],
             ),
             (
-                include_str!("copy_offset.wgsl"),
+                wgsl!("copy_offset.wgsl"),
                 Module::Copy,
                 "copy_offset",
                 &[("vs", "vs_5_0", COPY_VS), ("fs", "ps_5_0", COPY_FS)][..],
@@ -2869,7 +2869,7 @@ mod tests {
                 &[("zgx_image_effect", "ps_5_0", IMAGE_EFFECT_FS)][..],
             ),
             (
-                include_str!("effects.wgsl"),
+                wgsl!("effects.wgsl"),
                 Module::Effects,
                 "effects",
                 &[

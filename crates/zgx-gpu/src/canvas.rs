@@ -2448,10 +2448,10 @@ fn blend_glyphs(
     mask: Option<&sk::Mask>,
 ) {
     // A mask's coverage firmed below 2x by how light the text is, as
-    // `draw.wgsl`'s `firm` does.
+    // `draw.wgsl`'s `firm` does (not on Linux: `FIRMS_GLYPHS`).
     let (r, g, b) = (label.color.0, label.color.1, label.color.2);
     let light = (0.2126 * f32::from(r) + 0.7152 * f32::from(g) + 0.0722 * f32::from(b)) / 255.;
-    let firmness = if zoom < crate::SHARP_TEXT_BELOW {
+    let firmness = if !cfg!(target_os = "linux") && zoom < crate::SHARP_TEXT_BELOW {
         (light * 2.).clamp(0., 1.)
     } else {
         0.
@@ -2538,7 +2538,7 @@ fn rasterize_scaled(
 ) -> Vec<(i32, i32, Arc<cosmic_text::SwashImage>)> {
     // Laid out in points once, placed at this scale each time.
     let lines = raster.layout(text, size, width, height, font);
-    let runs = lines.iter().map(crate::text::LaidLine::run);
+    let runs = crate::text::LaidRuns::new(&lines);
     let glyphs = crate::styled_glyphs(Vec::new(), runs, scale, |_, _| 0);
     let smoothing = crate::text::smoothing(color);
     glyphs

@@ -4434,6 +4434,7 @@ impl ShapeLine {
                         line_height_opt: Some(above + below),
                         glyphs,
                         decorations,
+                        css_box: true,
                     });
                     continue;
                 }
@@ -4462,6 +4463,7 @@ impl ShapeLine {
                 line_height_opt,
                 glyphs,
                 decorations,
+                css_box: false,
             });
         }
 
@@ -4474,6 +4476,7 @@ impl ShapeLine {
                 line_height_opt: self.metrics_opt.map(|x| x.line_height),
                 glyphs: Vec::default(),
                 decorations: Vec::new(),
+                css_box: false,
             });
         }
 

@@ -2296,7 +2296,7 @@ macro_rules! props {
         pub(crate) enum Prop { $($variant),* }
         impl Prop {
             /// Every property, in order: a property's atom indexes it.
-            const ALL: &'static [Prop] = &[$(Prop::$variant),*];
+            pub(crate) const ALL: &'static [Prop] = &[$(Prop::$variant),*];
             pub(crate) fn parse(name: &str) -> Option<Self> {
                 match name { $($name => Some(Prop::$variant),)* _ => None }
             }
@@ -2452,13 +2452,18 @@ pub(crate) struct HookContribution {
     pub adds: Adds,
     /// Who added it.
     pub owner: Rc<str>,
+    /// Its owner's identity in the registry (`Entry::identity`): a
+    /// script's path from the app's folder, which names it in messages
+    /// where two scripts share a file name. Set as it is registered.
+    pub key: Rc<str>,
     /// Its script, which runs the filters.
     pub vm: Weak<Vm>,
     /// Where it applies now and what went wrong (`ScriptHost::contributions`).
     pub stats: Rc<ContributionStats>,
-    /// Its target's ancestors (`a >> b`) as the `Hooks` they were added to
-    /// number them (`Hooks::marks`), outermost first: empty for one part.
-    pub chain: Vec<usize>,
+    /// Where it goes among what other owners add at its target: by this
+    /// (lower first), then by owner, then as its owner added them
+    /// (`registry`). `priority` in Luau.
+    pub priority: i32,
     /// The script line that added it (`app.luau:12`), which an error about
     /// it, found as the interface builds, names.
     pub site: Option<String>,
@@ -2473,9 +2478,23 @@ pub(crate) struct ContributionStats {
     pub mounted: RefCell<Vec<zgx::compose::NodeHandle>>,
 }
 pub(crate) enum Adds {
-    Node(Place, Rc<Node>),
+    Node(Place, Piece),
     /// What each filtered prop is passed through, in the order written.
-    Filters(Vec<(Filtered, Function)>),
+    Filters(Vec<(Filtered, FilterFn)>),
+}
+/// What a contribution shows: a script's node, or a view the host's code
+/// builds each time it mounts (`Composition::contribute`).
+#[derive(Clone)]
+pub(crate) enum Piece {
+    Node(Rc<Node>),
+    Built(Rc<dyn Fn() -> zgx::compose::View>),
+}
+/// What a filtered prop is passed through: a script's function, or the
+/// host's (`Composition::filter`).
+#[derive(Clone)]
+pub(crate) enum FilterFn {
+    Lua(Function),
+    Rust(Rc<dyn Fn(Value) -> Value>),
 }
 impl HookContribution {
     /// Its target as a selector reads it, for messages.
@@ -2502,10 +2521,10 @@ impl HookContribution {
             Adds::Filters(_) => "filter",
         }
     }
-    /// Its node, if it adds one `place`.
-    pub(crate) fn placed(&self, place: Place) -> Option<&Rc<Node>> {
+    /// What it shows, if it adds it `place`.
+    pub(crate) fn placed(&self, place: Place) -> Option<&Piece> {
         match &self.adds {
-            Adds::Node(at, node) if *at == place => Some(node),
+            Adds::Node(at, piece) if *at == place => Some(piece),
             _ => None,
         }
     }
@@ -2998,11 +3017,12 @@ fn hook_contribution(env: &Env, table: &Table, owner: Rc<str>) -> mlua::Result<H
     })?;
     Ok(HookContribution {
         target,
-        adds: Adds::Node(place, node),
+        adds: Adds::Node(place, Piece::Node(node)),
         owner,
         vm: env.vm.clone(),
         stats: Rc::default(),
-        chain: Vec::new(),
+        priority: priority_of(table, "ui.contribute", &written)?,
+        key: Rc::default(),
         site: None,
     })
 }
@@ -3015,7 +3035,10 @@ fn hook_filter(env: &Env, table: &Table, owner: Rc<str>) -> mlua::Result<HookCon
     let target = crate::driver::Static::parse(&written).map_err(mlua::Error::runtime)?;
     for pair in table.pairs::<String, mlua::Value>() {
         let (key, _) = pair?;
-        if key != "target" && !Filtered::ALL.iter().any(|(name, _)| *name == key) {
+        if key != "target"
+            && key != "priority"
+            && !Filtered::ALL.iter().any(|(name, _)| *name == key)
+        {
             return Err(mlua::Error::runtime(format!(
                 "ui.filter {{ target = \"{written}\" }}: `{key}` is not filtered; \
                  one of text, label, hidden, disabled, tooltip, items or order"
@@ -3026,7 +3049,7 @@ fn hook_filter(env: &Env, table: &Table, owner: Rc<str>) -> mlua::Result<HookCon
     for (key, filtered) in Filtered::ALL {
         match table.get::<mlua::Value>(key)? {
             mlua::Value::Nil => {}
-            mlua::Value::Function(f) => filters.push((filtered, f)),
+            mlua::Value::Function(f) => filters.push((filtered, FilterFn::Lua(f))),
             other => {
                 return Err(mlua::Error::runtime(format!(
                     "ui.filter {{ target = \"{written}\" }}: `{key}` takes a function of its \
@@ -3041,15 +3064,39 @@ fn hook_filter(env: &Env, table: &Table, owner: Rc<str>) -> mlua::Result<HookCon
             "ui.filter {{ target = \"{written}\" }}: name what it filters (text = function(text) … end)"
         )));
     }
+    let priority = priority_of(table, "ui.filter", &written)?;
     Ok(HookContribution {
         target,
         adds: Adds::Filters(filters),
         owner,
         vm: env.vm.clone(),
         stats: Rc::default(),
-        chain: Vec::new(),
+        priority,
+        key: Rc::default(),
         site: None,
     })
+}
+/// A contribution's `priority`: where it goes among what other owners add
+/// at its target (lower first; 0 unless given), a whole number.
+// A Luau integer is an `i32` on wasm32.
+#[allow(clippy::useless_conversion)]
+fn priority_of(table: &Table, what: &str, written: &str) -> mlua::Result<i32> {
+    match table.get::<mlua::Value>("priority")? {
+        mlua::Value::Nil => Ok(0),
+        mlua::Value::Integer(n) => i32::try_from(n).map_err(|_| out_of_range(what, written)),
+        mlua::Value::Number(n) if n.fract() == 0.0 && n.abs() <= i32::MAX as f64 => Ok(n as i32),
+        mlua::Value::Number(_) => Err(out_of_range(what, written)),
+        other => Err(mlua::Error::runtime(format!(
+            "{what} {{ target = \"{written}\" }}: `priority` is a whole number, not {}",
+            other.type_name()
+        ))),
+    }
+}
+#[cold]
+fn out_of_range(what: &str, written: &str) -> mlua::Error {
+    mlua::Error::runtime(format!(
+        "{what} {{ target = \"{written}\" }}: `priority` is a whole number of 32 bits"
+    ))
 }
 
 /// A branch of `ui.show` or `ui.switch`: a node, or a function returning one,

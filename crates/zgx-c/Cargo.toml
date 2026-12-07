@@ -1,0 +1,25 @@
+[package]
+name = "zgx-c"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "zgx for other languages: a C interface building views, states and handlers (the Odin bindings' library)."
+# Unnamed for release until its interface is agreed.
+publish = false
+
+[lib]
+crate-type = ["rlib", "cdylib", "staticlib"]
+
+[dependencies]
+zgx = { path = "../zgx", default-features = false }
+zgx-script = { path = "../zgx-script", default-features = false, features = ["native"] }
+# The window an app runs in.
+zgx-desktop = { path = "../zgx-desktop" }
+# Text measured with no window (`zgx_headless_*`, for tests).
+zgx-gpu = { path = "../zgx-gpu", default-features = false }
+
+[dev-dependencies]
+zgx-fingerprint = { path = "../../scripts/perf/fingerprint" }
+zgx-workload = { path = "../../comparisons/workload" }
