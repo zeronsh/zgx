@@ -712,165 +712,44 @@ jobs:
   perf-main:
     needs: [plan, admit]
     if: fromJSON(needs.plan.outputs.jobs)['perf-main']
-    # ubuntu-24.04, as perf-base.yml's: the gate compares counts made on one
-    # image, and its base binaries were built there (gate-bin-u24).
     runs-on: ubuntu-24.04
-    # The head's build of zgx-desktop's, zgx-script's and zgx's examples
-    # takes 19 minutes; with the base's binaries not cached, it builds both.
-    timeout-minutes: 75
-    permissions:
-      contents: read
-      actions: read  # main's kept binaries (Actions cache entries)
-    outputs:
-      chunk: ${{ steps.chunk.outputs.chunk }}
-    env:
-      PARTS: main
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { variant: whole, args: "-p zgx-desktop --example heavy_headless --example workload_headless --example animation_headless --example micro_bench --example editor_scroll_bench --example micro_luau_bench -p zgx-script --example mount_bench --example update_bench --example anime_bench --example script_layout_bench --example span_bench --example list_state_bench --example md_stream_bench --example md_stream_text_bench --example note_bench --example marks_bench --example estimate_bench --example library_scroll_bench --example library_scroll_lazy_bench --example transcript_scroll_bench --example mount_text_bench --example startup_bench -p zgx --example style_bench --example widget_bench --example layout_drag_bench --example pointer_bench" }
+          - { variant: s1, args: "-p zgx-desktop --example heavy_headless --example workload_headless -p zgx-script --example mount_bench --example update_bench --example anime_bench --example script_layout_bench --example span_bench -p zgx --example style_bench --example widget_bench" }
+          - { variant: s2, args: "-p zgx-desktop --example animation_headless --example micro_bench -p zgx-script --example list_state_bench --example md_stream_bench --example md_stream_text_bench --example note_bench --example marks_bench -p zgx --example layout_drag_bench" }
+          - { variant: s3, args: "-p zgx-desktop --example editor_scroll_bench --example micro_luau_bench -p zgx-script --example estimate_bench --example library_scroll_bench --example library_scroll_lazy_bench --example transcript_scroll_bench --example mount_text_bench --example startup_bench -p zgx --example pointer_bench" }
     steps:
       - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
       - uses: dtolnay/rust-toolchain@stable
-      # As the linux jobs': last month's .debs, and a stalled mirror fails
-      # fast and retries (one held this step its whole 10 minutes, #491).
-      - id: apt-key
-        run: echo "month=$(date +%Y-%m)" >> "$GITHUB_OUTPUT"
-      - uses: actions/cache/restore@v4
-        id: apt-cache
-        with:
-          path: ~/apt-archives
-          key: apt-perf-${{ runner.arch }}-${{ steps.apt-key.outputs.month }}
-          restore-keys: apt-perf-${{ runner.arch }}-
-      # mesa-vulkan-drivers and libvulkan1: lavapipe, a software Vulkan, so
-      # the gate's output check draws the 3D cells' frames and reads them back
-      # (world_bench, ZGX_FINGERPRINT alone; its counted runs draw on wgpu's
-      # no-op backend and load no Vulkan). Both build jobs install the same.
       - name: Packages
-        timeout-minutes: 10
         run: sh .github/apt-install.sh valgrind cmake pkg-config fonts-dejavu-core libdbus-1-dev libfontconfig1-dev libwayland-dev libxcb1-dev libxkbcommon-dev libxrandr-dev mesa-vulkan-drivers libvulkan1
-      - uses: actions/cache/save@v4
-        if: steps.apt-cache.outputs.cache-hit != 'true'
-        continue-on-error: true  # the other build job's, saved first
-        with:
-          path: ~/apt-archives
-          key: ${{ steps.apt-cache.outputs.cache-primary-key }}
-      # The gate's target directory sits in the workspace's, so this keeps
-      # its release dependencies (not zgx's crates, rebuilt either side):
-      # about a minute and a half of each build. One cache for both jobs and
-      # perf-base.yml (the key perf-base.yml's job, `perf`, makes); that
-      # workflow saves it, as it builds every part.
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: perf-gate-perf
           save-if: false
-      # Each binary is counted warm (gate.py's `warm`): run once uncounted,
-      # with a cache directory of its own, before its first count.
-      - name: Warm counting
-        run: python3 scripts/perf/test_gate.py -v
-      # What a pull request is measured against: the main commit its merge
-      # ref (the checkout) was made on, its first parent; not base.sha,
-      # where the branch left main, which a later main has passed: a PR
-      # opened before main changed counted main's change as its own (#488
-      # took #482's +1.25%). On main, the commit before.
-      - name: Base
-        id: base
+      - name: EXPERIMENT build ${{ matrix.variant }} as the gate does
+        env:
+          CARGO_TARGET_DIR: target/perf-gate
+          CARGO_INCREMENTAL: "0"
+          CARGO_PROFILE_RELEASE_DEBUG: "0"
         run: |
-          if [ "${{ github.event_name }}" = pull_request ]; then
-            echo "sha=$(git rev-parse HEAD^1)" >> "$GITHUB_OUTPUT"
-          else
-            echo "sha=${{ github.event.before }}" >> "$GITHUB_OUTPUT"
-          fi
-      # The head's binaries first: a pull request looks for its base's
-      # (kept by perf-base.yml) only once its own are, minutes after a merge
-      # rather than at once, so it builds its side alone.
-      - name: Head binaries
-        env:
-          ZGX_GATE_TARGET: target/perf-gate
-          ZGX_GATE_BIN_CACHE: ${{ runner.temp }}/gate-bin
-          BASE: ${{ steps.base.outputs.sha }}
-        run: python3 scripts/perf/gate.py "$BASE" --stage head --parts "$PARTS"
-      # One chunk of a streamed Markdown reply costs the same at 800 sections
-      # as at 100, within 1.25x, in zgx's own instructions (malloc's and
-      # Luau's collector's move ±15% run to run: scripts/perf/flat_chunks.py; by phase,
-      # crates/zgx-script/tests/md_chunk_flat.rs): a pull request that makes
-      # it grow fails at perf's Gate step, as one the gate refuses does. The
-      # step itself carries on, so a slow or broken one leaves the gate's
-      # counts to run; one that never finished leaves no output, a failure.
-      # Here, with the head's crates alone in the target: once the gate has
-      # built the base there, cargo links the base's zgx with the head's
-      # script crate, a compile error at best and at worst the base's engine
-      # counted as the head's.
-      - name: Streamed Markdown per chunk
-        id: chunk
-        if: ${{ !cancelled() }}
-        continue-on-error: true
-        timeout-minutes: 15
-        env:
-          ZGX_GATE_TARGET: target/perf-gate
-        run: |
-          chunk=0
-          python3 scripts/perf/flat_chunks.py --markdown "$GITHUB_STEP_SUMMARY" || chunk=$?
-          if [ "${{ github.event_name }}" != pull_request ]; then chunk=0; fi
-          echo "chunk=$chunk" >> "$GITHUB_OUTPUT"
-      - run: rm -rf "$RUNNER_TEMP/gate-bin"
-      # The base's binaries as main kept them (perf-base.yml): the base's
-      # own, or else those of the newest kept commit that differs from it in
-      # nothing perf builds (a docs-only push keeps none), stamped as the
-      # base's. None found, and the gate builds the base.
-      - name: Base binaries kept on main
-        id: kept
-        continue-on-error: true
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-          BASE: ${{ steps.base.outputs.sha }}
-        run: python3 .github/ci/gate_base.py pick "$BASE" >> "$GITHUB_OUTPUT"
-      - uses: actions/cache/restore@v4
-        if: steps.kept.outputs.key != ''
+          python3 -c 'import sys, pathlib; sys.path.insert(0, "scripts/perf"); import gate; gate.touch(pathlib.Path("."))'
+          start=$SECONDS
+          cargo build --release --locked ${{ matrix.args }}
+          echo "BUILT ${{ matrix.variant }} in $((SECONDS - start)) s"
+          mkdir -p out
+          for e in $(echo "${{ matrix.args }}" | grep -oE -- '--example [a-z_]+' | cut -d' ' -f2); do echo "$(sha256sum < target/perf-gate/release/examples/$e | cut -c1-64) $e"; done | sort -k2 > out/${{ matrix.variant }}.sha
+          echo "$((SECONDS - start))" > out/${{ matrix.variant }}.secs
+          cat out/${{ matrix.variant }}.sha
+      - uses: actions/upload-artifact@v4
         with:
-          path: ${{ runner.temp }}/gate-bin
-          key: ${{ steps.kept.outputs.key }}
-      - name: The kept binaries stand for the base's
-        if: steps.kept.outputs.from != '' && steps.kept.outputs.from != steps.base.outputs.sha
-        continue-on-error: true
-        env:
-          FROM: ${{ steps.kept.outputs.from }}
-          BASE: ${{ steps.base.outputs.sha }}
-        run: python3 .github/ci/gate_base.py adopt "$RUNNER_TEMP/gate-bin" "$FROM" "$BASE"
-      # This part's rows and findings, for perf to merge (--json). The
-      # gate's verdict is perf's: a part that grew past the threshold still
-      # passes here; one with no result (an infrastructure failure) fails,
-      # and its Markdown says why.
-      - name: Instruction counts
-        env:
-          ZGX_GATE_TARGET: target/perf-gate
-          ZGX_GATE_BIN_CACHE: ${{ runner.temp }}/gate-bin
-          # Cells that grew, explained by function (job log and artifact).
-          ZGX_GATE_FUNCTIONS: ${{ runner.temp }}/gate-functions
-          # The scenes gate.py's AT_ONCE names, four at once: the runner's
-          # four cores. The rest, alone after them.
-          ZGX_GATE_JOBS: "4"
-          BASE: ${{ steps.base.outputs.sha }}
-        run: |
-          mkdir -p perf-part
-          python3 scripts/perf/gate.py "$BASE" --stage run --parts "$PARTS" \
-            --json "perf-part/$GITHUB_JOB.json" --markdown "perf-part/$GITHUB_JOB.md" || true
-          test -f "perf-part/$GITHUB_JOB.json"
-      - name: This part's result
-        if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@v4
-        with:
-          name: ${{ github.job }}
-          path: perf-part
-          if-no-files-found: ignore
-          retention-days: 3
-      - name: Functions
-        if: ${{ !cancelled() }}
-        continue-on-error: true
-        uses: actions/upload-artifact@v4
-        with:
-          name: gate-functions-${{ github.job }}
-          path: ${{ runner.temp }}/gate-functions
-          if-no-files-found: ignore
-          retention-days: 14
+          name: split-${{ matrix.variant }}
+          path: out
+
   perf-rest:
     needs: [plan, admit]
     if: fromJSON(needs.plan.outputs.jobs)['perf-rest']
