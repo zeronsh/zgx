@@ -1,9 +1,9 @@
 //! What scripts add at the app: one registry the host keeps, every
 //! script's additions held under its owner, not frozen into one load.
 //!
-//! A load registers what each script it runs added (`ui.contribute`,
-//! `ui.filter`) in place of what that script had added, and takes back
-//! what a script no longer loaded had. The lowering reads a snapshot of
+//! A whole load holds what each script it runs added (`ui.contribute`,
+//! `ui.filter`), so what a script no longer loaded had added is gone; a
+//! partial reload replaces the root script's alone. The lowering reads a snapshot of
 //! it, indexed as before (`lower::Hooks`, `node::Slots`), so an element
 //! pays what it paid when contributions were collected per load: nothing
 //! registered, one length compare.
@@ -47,10 +47,6 @@ impl Registry {
         }
         let hooks = hooks.into_iter().map(Rc::new).collect();
         self.owners.insert(owner, Owned { slots, hooks });
-    }
-    /// Takes back what every owner `keep` refuses added.
-    pub(crate) fn retain(&mut self, mut keep: impl FnMut(&str) -> bool) {
-        self.owners.retain(|owner, _| keep(owner));
     }
     /// The slots' contributions and the hooks, indexed for the lowering,
     /// each in the registry's order.
