@@ -709,12 +709,10 @@ jobs:
     runs-on: ubuntu-24.04
     # The head's build of zgx-desktop's, zgx-script's and zgx's examples
     # takes 19 minutes; with the base's binaries not cached, it builds both.
-    timeout-minutes: 75
+    timeout-minutes: 240
     permissions:
       contents: read
       actions: read  # main's kept binaries (Actions cache entries)
-    outputs:
-      chunk: ${{ steps.chunk.outputs.chunk }}
     env:
       PARTS: main
     steps:
@@ -779,7 +777,7 @@ jobs:
           ZGX_GATE_TARGET: target/perf-gate
           ZGX_GATE_BIN_CACHE: ${{ runner.temp }}/gate-bin
           BASE: ${{ steps.base.outputs.sha }}
-        run: python3 scripts/perf/gate.py "$BASE" --stage head --parts "$PARTS"
+        run: python3 scripts/perf/gate.py HEAD --stage head --parts "$PARTS"
       # One chunk of a streamed Markdown reply costs the same at 800 sections
       # as at 100, within 1.25x, in zgx's own instructions (malloc's and
       # Luau's collector's move ±15% run to run: scripts/perf/flat_chunks.py; by phase,
@@ -791,87 +789,40 @@ jobs:
       # built the base there, cargo links the base's zgx with the head's
       # script crate, a compile error at best and at worst the base's engine
       # counted as the head's.
-      - name: Streamed Markdown per chunk
-        id: chunk
-        if: ${{ !cancelled() }}
-        continue-on-error: true
-        timeout-minutes: 15
-        env:
-          ZGX_GATE_TARGET: target/perf-gate
-        run: |
-          chunk=0
-          python3 scripts/perf/flat_chunks.py --markdown "$GITHUB_STEP_SUMMARY" || chunk=$?
-          if [ "${{ github.event_name }}" != pull_request ]; then chunk=0; fi
-          echo "chunk=$chunk" >> "$GITHUB_OUTPUT"
-      - run: rm -rf "$RUNNER_TEMP/gate-bin"
-      # The base's binaries as main kept them (perf-base.yml): the base's
-      # own, or else those of the newest kept commit that differs from it in
-      # nothing perf builds (a docs-only push keeps none), stamped as the
-      # base's. None found, and the gate builds the base.
-      - name: Base binaries kept on main
-        id: kept
-        continue-on-error: true
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-          BASE: ${{ steps.base.outputs.sha }}
-        run: python3 .github/ci/gate_base.py pick "$BASE" >> "$GITHUB_OUTPUT"
-      - uses: actions/cache/restore@v4
-        if: steps.kept.outputs.key != ''
-        with:
-          path: ${{ runner.temp }}/gate-bin
-          key: ${{ steps.kept.outputs.key }}
-      - name: The kept binaries stand for the base's
-        if: steps.kept.outputs.from != '' && steps.kept.outputs.from != steps.base.outputs.sha
-        continue-on-error: true
-        env:
-          FROM: ${{ steps.kept.outputs.from }}
-          BASE: ${{ steps.base.outputs.sha }}
-        run: python3 .github/ci/gate_base.py adopt "$RUNNER_TEMP/gate-bin" "$FROM" "$BASE"
-      # This part's rows and findings, for perf to merge (--json). The
-      # gate's verdict is perf's: a part that grew past the threshold still
-      # passes here; one with no result (an infrastructure failure) fails,
-      # and its Markdown says why.
-      - name: Instruction counts
+      - name: PROOF serial vs at once, 3 pairs
+        timeout-minutes: 150
         env:
           ZGX_GATE_TARGET: target/perf-gate
           ZGX_GATE_BIN_CACHE: ${{ runner.temp }}/gate-bin
-          # Cells that grew, explained by function (job log and artifact).
-          ZGX_GATE_FUNCTIONS: ${{ runner.temp }}/gate-functions
-          BASE: ${{ steps.base.outputs.sha }}
         run: |
-          mkdir -p perf-part
-          python3 scripts/perf/gate.py "$BASE" --stage run --parts "$PARTS" \
-            --json "perf-part/$GITHUB_JOB.json" --markdown "perf-part/$GITHUB_JOB.md" || true
-          test -f "perf-part/$GITHUB_JOB.json"
-      - name: This part's result
-        if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@v4
+          proof="$RUNNER_TEMP/proof"; mkdir -p "$proof"
+          nproc
+          for i in 1 2 3; do
+            for mode in serial at-once; do
+              jobs=1; [ "$mode" = at-once ] && jobs=4
+              start=$SECONDS
+              ZGX_GATE_JOBS=$jobs ZGX_GATE_KEEP_OUT="$proof/outs/$mode-$i" \
+                python3 scripts/perf/gate.py HEAD --stage run --parts "$PARTS" --json "$proof/$mode-$i.json" > "$proof/$mode-$i.log" 2>&1 || true
+              echo "$mode-$i: $((SECONDS - start)) s"; tail -3 "$proof/$mode-$i.log"
+            done
+          done
+          python3 scripts/perf/proof_compare.py "$proof"
+      - uses: actions/upload-artifact@v4
+        if: always()
         with:
-          name: ${{ github.job }}
-          path: perf-part
-          if-no-files-found: ignore
-          retention-days: 3
-      - name: Functions
-        if: ${{ !cancelled() }}
-        continue-on-error: true
-        uses: actions/upload-artifact@v4
-        with:
-          name: gate-functions-${{ github.job }}
-          path: ${{ runner.temp }}/gate-functions
-          if-no-files-found: ignore
-          retention-days: 14
+          name: proof-${{ github.job }}
+          path: ${{ runner.temp }}/proof/*.json
+
   perf-rest:
     needs: [plan, admit]
     if: fromJSON(needs.plan.outputs.jobs)['perf-rest']
     runs-on: ubuntu-24.04
     # zgx-3d's, zgx-video's, zgx-terminal's and zgx-c's builds take 12
     # minutes, their scenes 9 (terminal-pictures 7 of them).
-    timeout-minutes: 75
+    timeout-minutes: 240
     permissions:
       contents: read
       actions: read  # main's kept binaries (Actions cache entries)
-    outputs:
-      inline: ${{ steps.inline.outputs.inline }}
     env:
       PARTS: zgx-3d,zgx-video,zgx-terminal,zgx-c
     steps:
@@ -913,87 +864,31 @@ jobs:
           ZGX_GATE_TARGET: target/perf-gate
           ZGX_GATE_BIN_CACHE: ${{ runner.temp }}/gate-bin
           BASE: ${{ steps.base.outputs.sha }}
-        run: python3 scripts/perf/gate.py "$BASE" --stage head --parts "$PARTS"
-      - run: rm -rf "$RUNNER_TEMP/gate-bin"
-      - name: Base binaries kept on main
-        id: kept
-        continue-on-error: true
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-          BASE: ${{ steps.base.outputs.sha }}
-        run: python3 .github/ci/gate_base.py pick "$BASE" >> "$GITHUB_OUTPUT"
-      - uses: actions/cache/restore@v4
-        if: steps.kept.outputs.key != ''
-        with:
-          path: ${{ runner.temp }}/gate-bin
-          key: ${{ steps.kept.outputs.key }}
-      - name: The kept binaries stand for the base's
-        if: steps.kept.outputs.from != '' && steps.kept.outputs.from != steps.base.outputs.sha
-        continue-on-error: true
-        env:
-          FROM: ${{ steps.kept.outputs.from }}
-          BASE: ${{ steps.base.outputs.sha }}
-        run: python3 .github/ci/gate_base.py adopt "$RUNNER_TEMP/gate-bin" "$FROM" "$BASE"
-      - name: Instruction counts
+        run: python3 scripts/perf/gate.py HEAD --stage head --parts "$PARTS"
+      - name: PROOF serial vs at once, 3 pairs
+        timeout-minutes: 150
         env:
           ZGX_GATE_TARGET: target/perf-gate
           ZGX_GATE_BIN_CACHE: ${{ runner.temp }}/gate-bin
-          ZGX_GATE_FUNCTIONS: ${{ runner.temp }}/gate-functions
-          BASE: ${{ steps.base.outputs.sha }}
         run: |
-          mkdir -p perf-part
-          python3 scripts/perf/gate.py "$BASE" --stage run --parts "$PARTS" \
-            --json "perf-part/$GITHUB_JOB.json" --markdown "perf-part/$GITHUB_JOB.md" || true
-          test -f "perf-part/$GITHUB_JOB.json"
-      - name: This part's result
-        if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@v4
+          proof="$RUNNER_TEMP/proof"; mkdir -p "$proof"
+          nproc
+          for i in 1 2 3; do
+            for mode in serial at-once; do
+              jobs=1; [ "$mode" = at-once ] && jobs=4
+              start=$SECONDS
+              ZGX_GATE_JOBS=$jobs ZGX_GATE_KEEP_OUT="$proof/outs/$mode-$i" \
+                python3 scripts/perf/gate.py HEAD --stage run --parts "$PARTS" --json "$proof/$mode-$i.json" > "$proof/$mode-$i.log" 2>&1 || true
+              echo "$mode-$i: $((SECONDS - start)) s"; tail -3 "$proof/$mode-$i.log"
+            done
+          done
+          python3 scripts/perf/proof_compare.py "$proof"
+      - uses: actions/upload-artifact@v4
+        if: always()
         with:
-          name: ${{ github.job }}
-          path: perf-part
-          if-no-files-found: ignore
-          retention-days: 3
-      - name: Functions
-        if: ${{ !cancelled() }}
-        continue-on-error: true
-        uses: actions/upload-artifact@v4
-        with:
-          name: gate-functions-${{ github.job }}
-          path: ${{ runner.temp }}/gate-functions
-          if-no-files-found: ignore
-          retention-days: 14
-      # Whether the hot functions in zgx, zgx-gpu and zgx-script still
-      # inline what they did (scripts/perf/inline_scopes.py): a change far
-      # from one can make rustc's MIR inliner give up on it (#1740) or pull
-      # a callee into it (#1824). One MIR build of each crate, on the gate's
-      # release dependencies; the base is built only on a failure, to name
-      # the callees. On main, reported and not failing, as the gate. Skipped
-      # when nothing those crates compile changed: their sources and the
-      # crates they inline from (zgx-fx, zgx-components, zgx-3d, vendor/),
-      # the lockfile and profiles, and the check itself.
-      - name: Inlining
-        id: inline
-        if: ${{ !cancelled() }}
-        timeout-minutes: 20
-        env:
-          BASE: ${{ steps.base.outputs.sha }}
-        run: |
-          # The default shell (`bash -e`) has no pipefail: the check's status,
-          # not tee's.
-          set -o pipefail
-          inline=0
-          sources='^crates/zgx(-gpu|-script|-fx|-components|-3d)?/.*\.rs$|^vendor/.*\.rs$|^Cargo\.(lock|toml)$|^scripts/perf/inline_scopes\.'
-          if ! git diff --name-only "$BASE" HEAD | grep -qE "$sources"; then
-            echo "### Inlining: skipped, no change to what zgx, zgx-gpu and zgx-script compile" >> "$GITHUB_STEP_SUMMARY"
-            echo "inline=0" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          start=$SECONDS
-          python3 scripts/perf/inline_scopes.py --target target/perf-gate --base "$BASE" 2>&1 | tee inline.txt || inline=$?
-          minutes=$(( (SECONDS - start + 30) / 60 ))
-          { echo "### Inlining ($minutes min)"; echo '```'; cat inline.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
-          if [ "${{ github.event_name }}" != pull_request ]; then inline=0; fi
-          echo "inline=$inline" >> "$GITHUB_OUTPUT"
+          name: proof-${{ github.job }}
+          path: ${{ runner.temp }}/proof/*.json
+
   # The gate's verdict on both parts: one table and comment, as one run
   # writes (gate.py --merge), and the chunk and inlining checks. Created
   # once the parts end (admit.py's LATE_JOBS), so it runs whatever they did:

@@ -616,6 +616,10 @@ def count(binary, env, checkout=None, placement=None, out='/dev/null', fair=Fals
     order they asked (`--fair-sched=yes`, the scenes in `FAIR`). `shift`:
     with a block of so many bytes kept from before it starts (`heap_shift`)."""
     warm(binary, env, checkout)
+    if out == '/dev/null' and os.environ.get('ZGX_GATE_KEEP_OUT'):  # PROOF EXPERIMENT: every count's functions
+        key = hashlib.sha1(repr((sorted(env.items()), placement, fair, shift)).encode()).hexdigest()[:12]
+        out = str(pathlib.Path(os.environ['ZGX_GATE_KEEP_OUT']) / f'{binary.parent.name}-{binary.name}-{key}')
+        pathlib.Path(out).parent.mkdir(parents=True, exist_ok=True)
     command = ['valgrind', '--tool=cachegrind', '--cache-sim=no', *(['--fair-sched=yes'] if fair else []),
                f'--cachegrind-out-file={out}', str(binary)]
     environ = environment(binary, env, checkout, placement)
