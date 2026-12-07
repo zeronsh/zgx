@@ -75,6 +75,13 @@ def main():
             window = match.group(1)
             def xdo(*parts):
                 subprocess.run(['xdotool', *map(str, parts)], env=env, check=True)
+            # Sway's host window is activated once, before the app exists:
+            # wlroots' X11 backend turns every ConfigureNotify of its window
+            # (Openbox raising it) into an output state request, and Sway
+            # re-applying its output drops the seat's keyboard focus, which
+            # nothing gives back. An activation after the app had focus left
+            # it unfocused on a loaded runner, the keys going nowhere.
+            xdo('windowactivate','--sync',window)
             xdo('windowfocus','--sync',window)
             native = dict(env, WAYLAND_DEBUG='1', WINIT_UNIX_BACKEND='wayland')
             native.pop('DISPLAY', None)
@@ -121,10 +128,19 @@ def main():
                 while not re.search(r'wl_keyboard[#@]\d+\.enter\(', (args.output/'protocol.log').read_text()):
                     if time.monotonic()>deadline: raise RuntimeError('Native editor window did not receive keyboard focus')
                     time.sleep(.05)
-                xdo('windowactivate','--sync',window)
-                xdo('windowfocus','--sync',window)
                 click(100,76)
                 key('End')
+                # The field takes input method text once the app holds the
+                # keyboard and has enabled text input: the last of each.
+                def focused():
+                    log=(args.output/'protocol.log').read_text()
+                    keyboard=re.findall(r'wl_keyboard[#@]\d+\.(enter|leave)\(', log)
+                    text_input=re.findall(r'-> zwp_text_input_v3[#@]\d+\.(enable|disable)\(', log)
+                    return keyboard and keyboard[-1]=='enter' and text_input and text_input[-1]=='enable'
+                deadline=time.monotonic()+8
+                while not focused():
+                    if time.monotonic()>deadline: raise RuntimeError('Native editor lost the keyboard or never enabled text input')
+                    time.sleep(.05)
                 initial=sample()
                 assert initial['model']==('replacement' if args.read_only_test else '') and not initial['replaced'], initial
                 # Fcitx answers before its Pinyin engine has loaded: switch

@@ -11,22 +11,28 @@ unsure, everything runs.
   - Docs, the site, the changelog and other workflows run nothing; the
     Markdown that tests read (doctests, the reference) runs those tests' jobs.
   - Code compiled for one platform alone (cfg(windows) modules, the Metal
-    and Direct3D backends, the vendored platform crates) runs that platform's
-    job; tests run the three platform jobs, not perf.
-  - Anything else (the crates, vendor/, Cargo.*, CI itself) runs all four.
+    and Direct3D backends, the vendored platform crates) runs that
+    platform's jobs.
+  - A workspace package's files run the jobs that compile it (CRATE_JOBS,
+    from the manifests: the jobs building the whole workspace, and those
+    building a part of it that depends on the package); its tests, the jobs
+    that run them (TEST_JOBS), never perf. The Odin bindings run linux-odin,
+    and each script the jobs that run it.
+  - Anything else (vendor/, Cargo.*, CI itself, a file no rule knows) runs
+    every job.
 
 perf (about 70 minutes, and 42% of the runner time when it ran on every pull
 request push) counts the instructions of headless scenes built from the
 crates on Linux. On a pull request it runs when the change touches what those
-scenes run (rules with "perf": the crates' sources and examples, vendor/,
-Cargo.*, scripts/perf; not tests, docs or one platform's code), or with the
-`ci:perf` label (add it, then re-run). On main it runs with every run that
-tests anything. (The binaries pull requests measure against come from
-perf-base.yml: gate_base.py.)
+scenes run (the packages its scenes build, vendor/, Cargo.*, scripts/perf;
+not tests, docs or one platform's code), or with the `ci:perf` label (add
+it, then re-run). On main it runs with every run that tests anything. (The
+binaries pull requests measure against come from perf-base.yml:
+gate_base.py.)
 
 Outputs, to $GITHUB_OUTPUT:
 
-  jobs         JSON object, job -> true/false
+  jobs         JSON object, each of ci.yml's jobs (SUITE_JOBS) -> true/false
   reservation  "linux=N windows=N macos=N": a runner for each job, and one Linux
                runner for the `CI result` job. The admit job carries it in its
                name, where every run in the queue (zgx's and zeron's) reads it.
@@ -42,13 +48,30 @@ import re
 import sys
 import urllib.request
 
-# Job -> the runner it takes (ci.yml's runs-on).
-JOBS = {"linux": "linux", "perf": "linux", "macos": "macos", "windows": "windows"}
-# In the shape zeron's plan.py has (suite -> [(job, runner)]), which test_ci_admit.py reads.
-SUITE_JOBS = {job: [(job, runner)] for job, runner in JOBS.items()}
+# Suite -> its jobs in ci.yml and the runner each takes (its runs-on), in the
+# shape zeron's plan.py has, which test_ci_admit.py reads. A suite's jobs run
+# side by side: Linux as one job took 45 minutes of steps one after another.
+SUITE_JOBS = {
+    "linux": [("linux-lint", "linux"), ("linux-test", "linux"), ("linux-wasm", "linux"),
+              ("linux-gpu", "linux"), ("linux-probes", "linux"), ("linux-odin", "linux")],
+    "perf": [("perf-main", "linux"), ("perf-rest", "linux"), ("perf", "linux")],
+    "macos": [("macos", "macos"), ("macos-metal", "macos")],
+    "windows": [("windows", "windows"), ("windows-d3d11", "windows")],
+}
+# Job -> the runner it takes.
+JOBS = {job: runner for jobs in SUITE_JOBS.values() for job, runner in jobs}
 
-ALL = ("linux", "perf", "macos", "windows")
-PLATFORMS = ("linux", "macos", "windows")
+# perf's builds count their scenes side by side, and `perf` merges their
+# tables into one verdict: the planner selects `perf`, and its parts follow.
+PERF_PARTS = ("perf-main", "perf-rest")
+ALL = tuple(job for job in JOBS if job not in PERF_PARTS)
+LINUX = tuple(job for job, _ in SUITE_JOBS["linux"])
+MACOS = tuple(job for job, _ in SUITE_JOBS["macos"])
+WINDOWS = tuple(job for job, _ in SUITE_JOBS["windows"])
+PLATFORMS = LINUX + MACOS + WINDOWS
+# The jobs that build the whole workspace, every target (clippy --workspace
+# --all-targets, cargo test --workspace --doc): any crate's change is theirs.
+WORKSPACE = ("linux-lint", "linux-test", "macos", "windows")
 NOTHING = ()
 PERF_LABEL = "ci:perf"
 
@@ -104,15 +127,75 @@ LINUX_ONLY = [
     "crates/zgx-script/src/file_events_linux.rs",
 ]
 
-# (jobs, patterns): a file takes the jobs of the first rule it matches; no match, ALL.
+# The jobs that build only part of the workspace -> the packages whose
+# targets they build: ("dev", package) its tests and examples too (its
+# dev-dependencies with it), ("lib", package) the package alone. With what
+# those depend on, what each job compiles (`crate_jobs`).
+PART_JOBS = {
+    "linux-wasm": [("dev", "zgx-dom"), ("dev", "zgx-audio")],
+    "linux-gpu": [("dev", "zgx-gpu"), ("dev", "zgx-3d"), ("dev", "zgx-video")],
+    "linux-probes": [("dev", "zgx-desktop"), ("lib", "zgx-run")],
+    "linux-odin": [("lib", "zgx-c")],
+    "macos-metal": [("dev", "zgx-gpu"), ("dev", "zgx-desktop")],
+    "windows-d3d11": [("dev", "zgx-gpu")],
+    # Its scenes are these packages' examples; the inlining check reads
+    # zgx-fx, which zgx-gpu inlines from.
+    "perf": [("dev", "zgx-desktop"), ("dev", "zgx-script"), ("dev", "zgx-c"), ("dev", "zgx"),
+             ("dev", "zgx-terminal"), ("dev", "zgx-3d"), ("dev", "zgx-video"), ("lib", "zgx-fx")],
+}
+
+# A workspace package's directory -> the jobs that compile it: the WORKSPACE
+# jobs and the PART_JOBS that reach it. Made by `crate_jobs` from `cargo
+# metadata`; test_ci_plan.py checks it is still what the manifests say
+# (`python3 .github/ci/plan.py --crates` prints it anew).
+CRATE_JOBS = {
+    "comparisons/demo": WORKSPACE,
+    "comparisons/workload": WORKSPACE + ("linux-gpu", "linux-probes", "perf", "macos-metal"),
+    "crates/zgx": ALL,
+    "crates/zgx-3d": WORKSPACE + ("linux-wasm", "linux-gpu", "linux-probes", "linux-odin", "perf", "macos-metal"),
+    "crates/zgx-audio": WORKSPACE + ("linux-wasm", "linux-gpu", "linux-probes", "linux-odin", "perf", "macos-metal"),
+    "crates/zgx-c": WORKSPACE + ("linux-odin", "perf"),
+    "crates/zgx-components": WORKSPACE + ("linux-wasm", "linux-gpu", "linux-probes", "linux-odin", "perf",
+                                          "macos-metal"),
+    "crates/zgx-desktop": WORKSPACE + ("linux-gpu", "linux-probes", "linux-odin", "perf", "macos-metal"),
+    "crates/zgx-dom": WORKSPACE + ("linux-wasm",),
+    "crates/zgx-fx": WORKSPACE + ("linux-gpu", "perf", "macos-metal", "windows-d3d11"),
+    "crates/zgx-ghostty-sys": WORKSPACE + ("linux-gpu", "linux-probes", "linux-odin", "perf", "macos-metal"),
+    "crates/zgx-gpu": ALL,
+    "crates/zgx-ladybird-sys": WORKSPACE,
+    "crates/zgx-module": WORKSPACE + ("linux-wasm", "linux-gpu", "linux-probes", "linux-odin", "perf", "macos-metal"),
+    "crates/zgx-module/fixture": WORKSPACE + ("perf",),
+    "crates/zgx-module/fixture-typed": WORKSPACE + ("perf",),
+    "crates/zgx-module/macros": WORKSPACE + ("linux-wasm", "linux-gpu", "linux-probes", "linux-odin", "perf",
+                                             "macos-metal"),
+    "crates/zgx-run": WORKSPACE + ("linux-gpu", "linux-probes", "perf", "macos-metal"),
+    "crates/zgx-script": WORKSPACE + ("linux-wasm", "linux-gpu", "linux-probes", "linux-odin", "perf", "macos-metal"),
+    "crates/zgx-terminal": WORKSPACE + ("linux-gpu", "linux-probes", "linux-odin", "perf", "macos-metal"),
+    "crates/zgx-text": ALL,
+    "crates/zgx-video": WORKSPACE + ("linux-gpu", "perf"),
+    "scripts/perf/fingerprint": WORKSPACE + ("linux-gpu", "linux-probes", "perf", "macos-metal"),
+}
+# A package's tests -> the jobs that run them, beside the WORKSPACE jobs
+# (which build every package's tests). perf's scenes are examples, not tests.
+TEST_JOBS = {
+    "crates/zgx-gpu": ("linux-gpu", "macos-metal", "windows-d3d11"),
+    "crates/zgx-3d": ("linux-gpu",),
+    "crates/zgx-video": ("linux-gpu",),
+    "crates/zgx-dom": ("linux-wasm",),
+    "crates/zgx-audio": ("linux-wasm",),
+}
+
+# (jobs, patterns): a file takes the jobs of the first rule it matches; then
+# a package's own files take CRATE_JOBS (its tests TEST_JOBS); no match, ALL.
 RULES: list[tuple[tuple[str, ...], list[str]]] = [
     # The workflow itself defines every job: a change to it is tried in full.
-    (ALL, [".github/workflows/ci.yml"]),
+    (ALL, [".github/workflows/ci.yml", ".github/actions/**"]),
     # perf's base binaries (which commit's stand in for the base): perf.
     (("perf",), [".github/ci/gate_base.py"]),
     # The planner, admission and the cache prune decide what runs, not what
-    # passes: their unit tests run in the plan job on every run, and every run
-    # exercises plan, admit and CI result. No test job (perf alone is ~70 min).
+    # passes: their unit tests run in the plan job on every run (and in
+    # linux-lint, against the workspace), and every run exercises plan, admit
+    # and CI result. The cache Worker is deployed by hand. No test job.
     (NOTHING, [".github/ci/**"]),
     # Nothing this workflow builds, tests or reads.
     (NOTHING, [
@@ -125,27 +208,73 @@ RULES: list[tuple[tuple[str, ...], list[str]]] = [
         "comparisons/gpui/**", "comparisons/gpui-fast/**", "comparisons/gpui-fast-micro/**",
         "comparisons/quickgui/**", "comparisons/mygo/**", "comparisons/rune/**", "fuzz/**",
     ]),
-    # Markdown compiled as doctests (`#[doc = include_str!]`): `cargo test --doc` runs on Linux and macOS.
-    (("linux", "macos"), ["README.md", "docs/3d.md", "docs/composition.md", "docs/i18n.md",
-                          "docs/styling.md", "docs/window-controls.md"]),
+    # Markdown compiled as doctests (`#[doc = include_str!]`): `cargo test
+    # --doc` runs on Linux and macOS, and `cargo doc` denies its warnings.
+    (("linux-lint", "linux-test", "macos"), ["README.md", "docs/3d.md", "docs/composition.md", "docs/i18n.md",
+                                            "docs/styling.md", "docs/window-controls.md"]),
     # Also read by zgx-script's reference tests (Linux, and Windows' reference_docs::).
-    (PLATFORMS, ["docs/getting-started.md"]),
-    (("linux", "windows"), ["docs/reference/**"]),
+    (("linux-lint", "linux-test", "macos", "windows"), ["docs/getting-started.md"]),
+    (("linux-lint", "linux-test", "windows"), ["docs/reference/**"]),
     # zgx-script's ui test compares components.png.
-    (("linux",), ["docs/images/**"]),
-    (("windows",), WINDOWS_ONLY),
-    (("macos",), MACOS_ONLY),
-    (("linux",), LINUX_ONLY),
-    # The Linux job's packages, Luau formatting and Vulkan loader; perf installs with apt-install.sh too.
-    (("linux",), [".github/linux-packages.txt", "stylua.toml", ".styluaignore", "scripts/build_vulkan_loader.sh"]),
-    (("linux", "perf"), [".github/apt-install.sh", "scripts/perf/**"]),
-    # The probes and checks the Linux and macOS jobs run (scripts/linux_smokes.py, component_host_smoke.py...).
-    (("linux", "macos"), ["scripts/**"]),
-    # Tests: each platform job builds and runs them; perf's scenes are examples, not tests.
-    (PLATFORMS, ["crates/*/tests/**", "comparisons/demo/**"]),
-    # Markdown nothing compiles (Markdown inside a crate's sources or templates may be include_str!'d: code).
-    (NOTHING, ["docs/**", "*.md", "crates/*/README.md", "vendor/**/*.md", "comparisons/**/*.md"]),
+    (("linux-test",), ["docs/images/**"]),
+    (WINDOWS, WINDOWS_ONLY),
+    (MACOS, MACOS_ONLY),
+    # The Linux desktop's code: every Linux job building zgx-desktop.
+    (("linux-lint", "linux-test", "linux-gpu", "linux-probes", "linux-odin"), LINUX_ONLY),
+    # The Linux jobs' packages and Vulkan loader; perf installs with apt-install.sh too.
+    (LINUX, [".github/linux-packages.txt", "scripts/build_vulkan_loader.sh", "scripts/fetch_release.sh"]),
+    (LINUX + ("perf",), [".github/apt-install.sh"]),
+    # Luau formatting.
+    (("linux-lint",), ["stylua.toml", ".styluaignore"]),
+    # The Odin bindings: tested in linux-odin.
+    (("linux-odin",), ["bindings/**"]),
 ]
+# Scripts, after the packages (scripts/perf/fingerprint is one).
+SCRIPT_RULES: list[tuple[tuple[str, ...], list[str]]] = [
+    # The gate and the inlining check, and their tests (linux-lint).
+    (("linux-lint", "perf"), ["scripts/perf/**"]),
+    # The checks linux-lint runs, and the scripts' own tests.
+    (("linux-lint",), ["scripts/check_forks.py", "scripts/check_release_lists.py", "scripts/test_*.py"]),
+    (("linux-lint", "macos"), ["scripts/unpatched_check.sh"]),
+    # The native probes: Linux's, and the component host's on macOS too.
+    (("linux-probes", "macos-metal"), ["scripts/linux_smokes.py", "scripts/*_smoke.py"]),
+    # Any other script the Linux and macOS jobs may run.
+    (LINUX + MACOS, ["scripts/**"]),
+    # Markdown nothing compiles (Markdown inside a crate's sources or
+    # templates may be include_str!'d: code, after the packages).
+    (NOTHING, ["docs/**", "*.md", "vendor/**/*.md", "comparisons/**/*.md"]),
+]
+
+
+def crate_jobs(metadata: dict, root: str) -> dict[str, tuple[str, ...]]:
+    """CRATE_JOBS as `cargo metadata --no-deps` (`metadata`, of the workspace at
+    `root`) has it."""
+    packages = {p["name"]: p for p in metadata["packages"]}
+
+    def closure(names):
+        seen, stack = set(), list(names)
+        while stack:
+            name = stack.pop()
+            if name not in seen:
+                seen.add(name)
+                stack += [d["name"] for d in packages[name]["dependencies"]
+                          if d["name"] in packages and d.get("kind") in (None, "build")]
+        return seen
+
+    reach = {}
+    for job, roots in PART_JOBS.items():
+        names = set()
+        for how, name in roots:
+            names |= closure([name])
+            if how == "dev":
+                names |= closure([d["name"] for d in packages[name]["dependencies"]
+                                  if d["name"] in packages and d.get("kind") == "dev"])
+        reach[job] = names
+    out = {}
+    for name, package in packages.items():
+        directory = os.path.relpath(os.path.dirname(package["manifest_path"]), root).replace(os.sep, "/")
+        out[directory] = tuple(job for job in ALL if job in WORKSPACE or name in reach.get(job, ()))
+    return dict(sorted(out.items()))
 
 
 def _glob(pattern: str) -> re.Pattern:
@@ -165,12 +294,27 @@ def _glob(pattern: str) -> re.Pattern:
 
 
 _COMPILED = [(jobs, [_glob(p) for p in patterns]) for jobs, patterns in RULES]
+_SCRIPTS = [(jobs, [_glob(p) for p in patterns]) for jobs, patterns in SCRIPT_RULES]
 _LINUX_ONLY = [_glob(p) for p in LINUX_ONLY]
+# Deepest first: crates/zgx-module/fixture before crates/zgx-module.
+_PACKAGES = sorted(CRATE_JOBS, key=len, reverse=True)
+_CRATE_README = _glob("crates/*/README.md")
 
 
 def jobs_for(path: str) -> tuple[str, ...]:
     """The jobs a change to `path` can affect."""
     for jobs, patterns in _COMPILED:
+        if any(p.match(path) for p in patterns):
+            return jobs
+    if _CRATE_README.match(path):
+        return NOTHING  # a crate's README, which nothing compiles
+    for package in _PACKAGES:
+        if path.startswith(package + "/"):
+            if path.startswith(package + "/tests/"):
+                own = TEST_JOBS.get(package, ())
+                return tuple(job for job in ALL if job in WORKSPACE or job in own)
+            return CRATE_JOBS[package]
+    for jobs, patterns in _SCRIPTS:
         if any(p.match(path) for p in patterns):
             return jobs
     return ALL
@@ -199,13 +343,30 @@ def select(paths: list[str] | None, event: str, labels: set[str] = frozenset()) 
     elif any(jobs.values()) and not jobs["perf"]:
         # main: every tested commit gets measured, and keeps its binaries for pull requests.
         jobs["perf"], why["perf"] = True, "main: with every run"
+    for part in PERF_PARTS:
+        jobs[part] = jobs["perf"]
+        if jobs[part]:
+            why[part] = why["perf"]
     return jobs, why
+
+
+def suites_of(jobs: dict[str, bool]) -> tuple[dict[str, bool], dict[str, list[str]]]:
+    """The suites a job selection runs, and the jobs each leaves out (jobs_to_run's arguments)."""
+    suites = {suite: any(jobs[job] for job, _ in members) for suite, members in SUITE_JOBS.items()}
+    skip = {suite: [job for job, _ in members if not jobs[job]] for suite, members in SUITE_JOBS.items()}
+    return suites, skip
 
 
 def jobs_to_run(suites: dict[str, bool], skip: dict[str, list[str]] | None = None) -> dict[str, list[tuple[str, str]]]:
     skip = skip or {}
     return {suite: [job for job in SUITE_JOBS[suite] if job[0] not in skip.get(suite, ())]
             for suite, enabled in suites.items() if enabled}
+
+
+def job_flags(running: dict[str, list[tuple[str, str]]]) -> dict[str, bool]:
+    """Each of ci.yml's jobs -> whether it runs (the plan's `jobs` output)."""
+    chosen = {job for jobs in running.values() for job, _ in jobs}
+    return {job: job in chosen for job in JOBS}
 
 
 def reservation(running: dict[str, list[tuple[str, str]]], event: str = "", ref: str = "") -> dict[str, int]:
@@ -267,6 +428,14 @@ def paths_of(files: list[dict]) -> list[str]:
 
 
 def main() -> int:
+    if sys.argv[1:] == ["--crates"]:
+        import subprocess
+        root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+        metadata = json.loads(subprocess.run(["cargo", "metadata", "--format-version", "1", "--no-deps", "--offline"],
+                                             cwd=root, capture_output=True, text=True, check=True).stdout)
+        for directory, jobs in crate_jobs(metadata, root).items():
+            print(f"    {directory!r}: {jobs},")
+        return 0
     event = os.environ["GITHUB_EVENT_NAME"]
     repo = os.environ["GITHUB_REPOSITORY"]
     with open(os.environ["GITHUB_EVENT_PATH"]) as f:
@@ -288,9 +457,10 @@ def main() -> int:
         paths = None
 
     jobs, why = select(paths, event, labels)
-    counts = reservation(jobs_to_run(jobs))
+    running = jobs_to_run(*suites_of(jobs))
+    counts = reservation(running)
     out = {
-        "jobs": json.dumps(jobs, separators=(",", ":")),
+        "jobs": json.dumps(job_flags(running), separators=(",", ":")),
         "reservation": format_reservation(counts),
         "pr": str(payload["pull_request"]["number"]) if event == "pull_request" else "",
         "any": "true" if any(jobs.values()) else "false",

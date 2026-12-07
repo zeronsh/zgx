@@ -141,9 +141,9 @@ float4 fs_across(FragmentInput_fs_across fragmentinput_fs_across) : SV_Target0
             break;
         }
         {
-            int _e53 = k;
             int _e54 = k;
-            float w = exp(((-0.5 * float(asint(asuint(_e53) * asuint(_e54)))) / (s * s)));
+            int _e55 = k;
+            float w = exp(((-0.5 * float(asint(asuint(_e54) * asuint(_e55)))) / (s * s)));
             block = (0.0).xxxx;
             y = int(0);
             uint2 loop_bound_1 = uint2(4294967295u, 4294967295u);
@@ -252,9 +252,9 @@ float4 fs_down(FragmentInput_fs_down fragmentinput_fs_down) : SV_Target0
                 break;
             }
             {
-                int _e46 = k_1;
-                int _e47 = k_1;
-                float w_1 = ((r_1 > int(0)) ? exp(((-0.5 * float(asint(asuint(_e46) * asuint(_e47)))) / (s_1 * s_1))) : 1.0);
+                int _e48 = k_1;
+                int _e49 = k_1;
+                float w_1 = ((r_1 > int(0)) ? exp(((-0.5 * float(asint(asuint(_e48) * asuint(_e49)))) / (s_1 * s_1))) : 1.0);
                 int _e60 = k_1;
                 int y_1 = asint(asuint(at.y) + asuint(_e60));
                 if ((y_1 >= range.y)) {

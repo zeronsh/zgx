@@ -137,7 +137,11 @@ def main():
         assert re.findall(r'^STAGE (\w+)', log, re.M) == ['initial', 'blue', 'hidden', 'restored', 'resized'], log
         assert re.search(r'^PASS$', log, re.M) and 'FAIL' not in log, log
         log = run('rich-text-window', [str(directory / 'rich_text'), '--smoke-test'], 30)
-        assert 'RICH_CLAMP height=56' in log, log
+        # Two lines at 20 px in the system font (SF, SFNS.ttf) at its own
+        # `normal` pitch, as Chrome takes it: hhea's ascent 1980, descent 432
+        # and line gap 0 over 2048 units, each rounded, round(19.34) +
+        # round(4.22) + 0 = 23 a line (`zgx_text::line_pitch`).
+        assert 'RICH_CLAMP height=46' in log, log
         checklist = []
         for index, (example, instruction) in enumerate(checks):
             entry = results['manual'][index]

@@ -62,12 +62,10 @@ fn region(index:f32, position:vec2<f32>)->f32 {
 // end meets the content without a line (t², still rising there at slope 2,
 // showed one).
 fn faded(b:vec4<f32>, f:vec4<f32>, p:vec2<f32>)->f32 {
- var k=1.;
- if f.x>0. {let t=clamp((p.y-b.y)/f.x,0.,1.); k*=t*t*(3.-2.*t);}
- if f.y>0. {let t=clamp((b.z-p.x)/f.y,0.,1.); k*=t*t*(3.-2.*t);}
- if f.z>0. {let t=clamp((b.w-p.y)/f.z,0.,1.); k*=t*t*(3.-2.*t);}
- if f.w>0. {let t=clamp((p.x-b.x)/f.w,0.,1.); k*=t*t*(3.-2.*t);}
- return k;
+ // (The four edges a lane each, as one: fewer expressions to compile.)
+ let t=clamp(vec4(p.y-b.y,b.z-p.x,b.w-p.y,p.x-b.x)/f,vec4(0.),vec4(1.));
+ let k=select(vec4(1.),t*t*(3.-2.*t),f>vec4(0.));
+ return k.x*k.y*k.z*k.w;
 }
 @group(0) @binding(2) var tex_sampler:sampler;
 @vertex fn vs(v:Vertex,@builtin(vertex_index) i:u32)->Out {
@@ -103,23 +101,23 @@ fn shade_texel(input:Out, given:vec4<f32>, has_texel:bool)->vec4<f32> {
  if v.options.z<0.5 {v.point=v.position.xy/viewport.z;}
  var color=v.color;
  if v.options.z<0.5 && (v.shape.w>0.5 || v.shape.z>0.) {
+   let right=v.point.x>v.fade.x+v.fade.z*0.5; let bottom=v.point.y>v.fade.y+v.fade.w*0.5;
    var corner=v.shape.x;
    if v.options.w>0.5 {
-     let right=v.point.x>v.fade.x+v.fade.z*0.5; let bottom=v.point.y>v.fade.y+v.fade.w*0.5;
      corner=select(select(v.border.x,v.border.y,right),select(v.border.w,v.border.z,right),bottom);
    }
    let radius=clamp(corner,0.,min(v.fade.z,v.fade.w)*0.5);
    // From the pixel's own centre in device pixels (exact) to the box's,
    // on a 64th of a pixel: moved by whole pixels, the same numbers.
    let q=centred(v.position.xy,v.fade)-(v.fade.zw*0.5-vec2(radius));
-   let distance=length(max(q,vec2(0.)))+min(max(q.x,q.y),0.)-radius;
+   let outside=max(q,vec2(0.));
+   let reach=length(outside);
+   let distance=reach+min(max(q.x,q.y),0.)-radius;
    // Its slopes a device pixel across and down, from its gradient: what
    // fine derivatives estimate, the same at every pixel (they difference
    // with the neighbour in the pixel's 2×2 block, so a corner moved by an
    // odd number of pixels shaded otherwise, and a scroll's copy of it
    // differed from it drawn where it went).
-   let outside=max(q,vec2(0.));
-   let reach=length(outside);
    let gradient=select(select(vec2(0.,1.),vec2(1.,0.),q.x>q.y),outside/max(reach,1e-20),reach>0.);
    let slope=gradient/viewport.z;
    if v.shape.y<0. {
@@ -128,7 +126,6 @@ fn shade_texel(input:Out, given:vec4<f32>, has_texel:bool)->vec4<f32> {
      // box inset by them, its corners as much rounder as they are thinner.
      let a=u32(v.shape.x); let b=u32(v.shape.z);
      let sides=vec4(f32(a&4095u),f32(a>>12u),f32(b&4095u),f32(b>>12u))/16.;
-     let right=v.point.x>v.fade.x+v.fade.z*0.5; let bottom=v.point.y>v.fade.y+v.fade.w*0.5;
      let across=select(sides.w,sides.y,right); let down=select(sides.x,sides.z,bottom);
      let box=vec4(v.fade.xy+sides.wx,max(v.fade.zw-sides.wx-sides.yz,vec2(0.)));
      let inner_radius=clamp(radius-(across+down)*0.5,0.,min(box.z,box.w)*0.5);
@@ -141,9 +138,20 @@ fn shade_texel(input:Out, given:vec4<f32>, has_texel:bool)->vec4<f32> {
      let hollow=select(0.,clamp(0.5-inside/aa,0.,1.),box.z>0.&&box.w>0.);
      color.a*=max(clamp(0.5-distance/aa,0.,1.)-hollow,0.);
    } else if v.shape.z>0. {
-     // A box shadow (`shape.z` its sigma, half the CSS blur): the box
-     // blurred covers 0.5·erfc(d/(sigma·√2)) at signed distance d, half at
-     // its edge (not full: that read as a hard, dark band).
+     // A box shadow (`shape.z` its sigma, half the CSS blur) paints only
+     // outside its box, as CSS's outer shadows do: `uv` holds the shadow's
+     // offset, `mask.y` its spread and `shape.x` the box's radius where the
+     // spread took a corner's off wholly (elsewhere the shadow's less the
+     // spread; its own corners are `border`'s). A big box's interior isn't
+     // drawn at all (`push_shadow`).
+     let shadow_radii=v.border;
+     let spread=v.mask.y;
+     let box=vec4(v.fade.xy-v.uv+vec2(spread),v.fade.zw-vec2(2.*spread));
+     let box_radii=select(vec4(v.shape.x),shadow_radii-vec4(spread),shadow_radii>vec4(0.));
+     // (Continuous corners, `shape.w` 2, not CSS's, keep theirs under.)
+     if v.shape.w<1.5 {color.a*=1.-rounded(box,box_radii,0.,v.point);}
+     // The box blurred covers 0.5·erfc(d/(sigma·√2)) at signed distance d,
+     // half at its edge (not full: that read as a hard, dark band).
      let x=distance/(v.shape.z*1.41421356);
      let x2=x*x;
      let e=sign(x)*sqrt(1.-exp(-x2*(1.27323954+0.147*x2)/(1.+0.147*x2)));

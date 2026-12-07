@@ -251,8 +251,10 @@ fn a_rounded_popup_keeps_its_own_pixels_past_its_curve() {
 }
 
 /// A popup whose window the system shadows draws none of its panel's own
-/// (`GpuRenderer::set_unshadowed`): under a translucent fill, zgx's shadow,
-/// drawn whole under the box, darkened what the system blurs behind it.
+/// (`GpuRenderer::set_unshadowed`): outside the box, where zgx's shadow
+/// paints (CSS's outer shadows paint only there: past its rounded corners,
+/// in the window), what the system blurs behind it shows as it is; inside,
+/// the fill alone either way.
 #[test]
 fn an_unshadowed_panel_shows_its_fill_alone() {
     let _gpu_fixture = gpu_fixture();
@@ -285,18 +287,29 @@ fn an_unshadowed_panel_shows_its_fill_alone() {
     let mut popup = GpuRenderer::new(1, 1).unwrap();
     #[cfg(target_os = "macos")]
     popup.set_direct_metal(false);
-    let mut alpha = |unshadowed: Option<NodeId>| {
+    // At (x, y) in the scene: the middle of the panel, or past its bottom
+    // left corner's curve.
+    let mut alpha = |unshadowed: Option<NodeId>, (x, y): (f32, f32)| {
         popup.set_popup(popup_root, scene.bounds(panel));
         popup.set_unshadowed(unshadowed);
         popup.repaint_all();
         popup.render(&scene, &[]).unwrap();
-        let width = popup.plane_rect().unwrap().width as usize;
+        let plane = popup.plane_rect().unwrap();
+        let width = plane.width as usize;
+        let (px, py) = ((x - plane.x) as usize, (y - plane.y) as usize);
         let bytes = popup.readback().unwrap();
-        bytes[(50 * width + 50) * 4 + 3]
+        bytes[(py * width + px) * 4 + 3]
     };
-    let shadowed = alpha(None);
-    assert!(shadowed > 100, "the shadow under the fill: {shadowed}");
-    let alone = alpha(Some(panel));
-    assert!((60..=68).contains(&alone), "the fill alone: {alone}");
-    assert!(alpha(None) > 100, "shadowed again");
+    let (middle, under) = ((100., 100.), (50.5, 148.5));
+    let shadowed = alpha(None, under);
+    assert!(shadowed > 30, "the shadow past the corner: {shadowed}");
+    assert!(
+        (60..=68).contains(&alpha(None, middle)),
+        "the fill alone inside"
+    );
+    let alone = alpha(Some(panel), under);
+    assert!(alone < 3, "no shadow: {alone}");
+    let fill = alpha(Some(panel), middle);
+    assert!((60..=68).contains(&fill), "the fill alone: {fill}");
+    assert!(alpha(None, under) > 30, "shadowed again");
 }

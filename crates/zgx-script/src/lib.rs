@@ -33,7 +33,11 @@
 pub const BUILD_REV: &str = env!("ZGX_BUILD_REV");
 
 mod actions;
+mod composition;
 mod gc_paths;
+mod registry;
+#[doc(hidden)]
+pub use composition::{ComposeError, Composition, Owner, Placement};
 pub use gc_paths::{GcFound, GcHolder, GcQuery};
 mod anim;
 mod anime;
@@ -91,6 +95,9 @@ mod meter;
 mod modifiers;
 #[cfg(feature = "modules")]
 mod modules;
+#[cfg(feature = "native")]
+#[doc(hidden)]
+pub mod native;
 mod native_highlight;
 #[cfg(feature = "modules")]
 #[doc(hidden)]
@@ -1780,6 +1787,22 @@ impl Entry {
             Entry::Inline { name, .. } | Entry::Named { name, .. } => name.clone(),
         }
     }
+    /// What the composition registry keys its additions by: a file
+    /// script's path from the app's folder (`app`), forward slashes, else
+    /// the name given. Two plugins' `init.luau` are two scripts; one script
+    /// is one key in every load, whole or partial.
+    fn identity(&self, app: Option<&std::path::Path>) -> String {
+        match self {
+            Entry::File(path) | Entry::Named { path, .. } => {
+                let from_app = app.and_then(|dir| path.strip_prefix(dir).ok());
+                from_app
+                    .unwrap_or(path)
+                    .to_string_lossy()
+                    .replace('\\', "/")
+            }
+            Entry::Inline { name, .. } => name.clone(),
+        }
+    }
     /// The directory a file script is in.
     fn dir(&self) -> Option<PathBuf> {
         match self {
@@ -2301,6 +2324,10 @@ struct Inner {
     /// The scripts the host loads beside the root (`set_scripts`), with
     /// their limits.
     managed: RefCell<Vec<(Entry, Limits)>>,
+    /// The host among the runtime's, as its scripts' owners in the
+    /// composition registry name it (`registry::OwnerKey::Script`): given
+    /// as it is made, by a count of the thread's hosts, never twice.
+    id: u64,
     /// Tells `watch` to look at what it watches again (after a reload).
     rewatch: RefCell<Option<zgx::task::LatestSender<()>>>,
     /// The window's clipboard and dialogs, once the view mounts in one.
@@ -2432,6 +2459,10 @@ impl Drop for Inner {
     fn drop(&mut self) {
         // Its modules' tables go with it (`modules::forget_host`).
         modules::forget_host(&self.functions);
+        // And its scripts' additions (the functions they hold).
+        if let Some(registry) = registry::Registry::existing(&self.runtime) {
+            registry.forget_host(self.id);
+        }
     }
 }
 
@@ -2520,6 +2551,13 @@ impl ScriptHost {
             fetcher: Rc::default(),
             connector: Rc::default(),
             managed: RefCell::default(),
+            id: {
+                thread_local!(static HOSTS: Cell<u64> = const { Cell::new(0) });
+                HOSTS.with(|n| {
+                    n.set(n.get() + 1);
+                    n.get()
+                })
+            },
             rewatch: RefCell::default(),
             platform: Rc::default(),
             picked: Rc::default(),
@@ -2861,11 +2899,12 @@ impl ScriptHost {
             return Vec::new();
         };
         let lowering = &loaded.lowering;
-        let added = lowering
+        let all = lowering
             .hooks
             .as_deref()
             .map(|hooks| hooks.all())
-            .unwrap_or_default()
+            .unwrap_or_default();
+        let added = all
             .iter()
             .filter(|hook| &*hook.owner == script && matches!(hook.adds, node::Adds::Node(..)))
             .map(|hook| &hook.stats);
@@ -3699,6 +3738,7 @@ impl ScriptHost {
         let content = switch(
             move || generation.get(),
             move |_, _| {
+                let _hold = registry::Hold::new();
                 let current = host.current.borrow().clone();
                 let content = host.windows.content.borrow().get(&id).cloned();
                 match (current, content) {
@@ -4593,6 +4633,66 @@ impl ScriptHost {
         self.0.scripts_dir.iter().map(|(d, _)| d.clone()).collect()
     }
 
+    /// What the host's code adds at the app's elements, as owners of its
+    /// own that add and take back while the app shows
+    /// ([`Composition`]).
+    #[doc(hidden)]
+    pub fn composition(&self) -> Composition {
+        let registry = registry::Registry::of(&self.0.runtime);
+        registry.attach(&self.0);
+        // Native owners made before it was told apply now.
+        self.composition_changed();
+        Composition::new(registry)
+    }
+    /// The registry changed outside a load (an owner of the host's code
+    /// added or took back): the mount points whose targets it changes
+    /// follow; the interface builds again, once, where it needs what it was
+    /// built without (the first contribution, a target naming neither an
+    /// id nor a hook, a new `>>` part).
+    fn composition_changed(&self) {
+        let Some(loaded) = self.0.current.borrow().clone() else {
+            return;
+        };
+        let Some(registry) = registry::Registry::existing(&self.0.runtime) else {
+            return;
+        };
+        let (slots, index) = registry.snapshot(self.0.id);
+        match loaded.lowering.hooks.as_deref() {
+            Some(hooks) if hooks.takes(&index) => hooks.update(&self.0.runtime, index),
+            None if index.is_empty() => {}
+            _ => {
+                let low = &loaded.lowering;
+                let hooks = (!index.is_empty())
+                    .then(|| Box::new(lower::Hooks::new(index, loaded._vms.last())));
+                let lowering = Rc::new(lower::Lowering {
+                    slots,
+                    hooks,
+                    actions: low.actions.clone(),
+                    elements: low.elements.clone(),
+                    runtime: low.runtime.clone(),
+                    assets: low.assets.clone(),
+                    inspector: low.inspector.clone(),
+                    depth: Default::default(),
+                    #[cfg(feature = "components")]
+                    commands: low.commands.clone(),
+                });
+                if let Some(hooks) = lowering.hooks.as_deref() {
+                    lower::no_siblings(hooks, &loaded.root, "the app's root");
+                }
+                // The same scripts, their `on_mount`s run already.
+                let rebuilt = Loaded {
+                    _vms: loaded._vms.clone(),
+                    mounted: Vec::new(),
+                    broken: loaded.broken.clone(),
+                    root: loaded.root.clone(),
+                    lowering,
+                };
+                *self.0.current.borrow_mut() = Some(Rc::new(rebuilt));
+                self.0.generation.update(|g| *g += 1);
+            }
+        }
+    }
+
     /// The mounted interface, with an error banner above it.
     pub fn view(&self) -> View {
         let host = self.0.clone();
@@ -4603,6 +4703,9 @@ impl ScriptHost {
             self.0.focus.clone(),
             move || generation.get(),
             move |_, _| {
+                // What the host's code changes in the registry as this
+                // builds applies after it, as one change.
+                let _hold = registry::Hold::new();
                 let current = host.current.borrow().clone();
                 // Its root's `on_key` hears what nothing focused takes.
                 current.map_or_else(div, |loaded| {
@@ -4893,11 +4996,31 @@ impl ScriptHost {
             tracker.begin(self.app_key());
         }
         let mut vms = Vec::new();
-        let mut slots = node::Slots::new();
-        let mut hooks = lower::Hooks::default();
+        let mut ran = Vec::new();
         let mut broken = Vec::new();
         let others = self.others();
+        // Each script's identity, the root's first: one beside it that is
+        // the same script again (by path, or by name) is left out, said so.
+        // None of it is made for an app without scripts beside it.
+        let app = self.app();
+        let app_dir = match others.is_empty() {
+            true => None,
+            false => app.dir(),
+        };
+        let mut seen: Vec<String> = match others.is_empty() {
+            true => Vec::new(),
+            false => vec![app.identity(app_dir.as_deref())],
+        };
         for (script, limits) in &others {
+            let identity = script.identity(app_dir.as_deref());
+            if seen.contains(&identity) {
+                broken.push(format!(
+                    "{}: another script loaded is `{identity}` too; this one is left out",
+                    script.name()
+                ));
+                continue;
+            }
+            seen.push(identity.clone());
             // A script that fails is left out, not the root: the error is
             // reported, and the root and the other scripts load. What it
             // declared before it failed goes with it: no command of its
@@ -4924,59 +5047,73 @@ impl ScriptHost {
                 ));
                 continue;
             }
-            for (slot, owner, node) in contributions {
-                slots
-                    .entry(slot)
-                    .or_default()
-                    .push((owner, node, Rc::default()));
+            // Only what added something: a load with none allocates nothing
+            // for the registry.
+            if !contributions.is_empty() || !added.is_empty() {
+                ran.push((identity, contributions, added));
             }
-            hooks.extend(added);
             vms.push(vm);
         }
-        let (vm, root, contributions, added) = self.run(&self.app(), self.0.limits, true)?;
+        let (vm, root, contributions, added) = self.run(&app, self.0.limits, true)?;
         vms.push(vm);
-        self.finish_load(
-            vms,
-            root,
-            (slots, hooks),
-            (contributions, added),
-            broken,
-            !others.is_empty(),
-        )
+        if !contributions.is_empty() || !added.is_empty() {
+            let identity = match seen.first() {
+                Some(root) => root.clone(),
+                None => app.identity(app.dir().as_deref()),
+            };
+            ran.push((identity, contributions, added));
+        }
+        self.finish_load(vms, root, ran, true, broken, !others.is_empty())
     }
 
     /// The root script ran in `vms`' last (after the others), returning
-    /// `root` and contributing `app`: what's loaded.
+    /// `root`; `ran` is what the scripts that ran added, by identity
+    /// (`Entry::identity`), the root's last (a whole load leaves out those that added nothing). A
+    /// whole load (`all`) holds those alone; a partial one replaces the
+    /// root's. The registry changes only if the load succeeds.
     #[allow(clippy::type_complexity)]
     fn finish_load(
         &self,
         vms: Vec<Rc<Vm>>,
         root: Option<Rc<node::Node>>,
-        (mut slots, mut hooks): (node::Slots, lower::Hooks),
-        app: (
+        ran: Vec<(
+            String,
             Vec<(String, Rc<str>, Rc<node::Node>)>,
             Vec<node::HookContribution>,
-        ),
+        )>,
+        all: bool,
         broken: Vec<String>,
         others: bool,
     ) -> Result<Loaded, String> {
-        let (contributions, added) = app;
-        if let Some(vm) = vms.last() {
-            hooks.set_app(vm);
-        }
-        for (slot, owner, node) in contributions {
-            slots
-                .entry(slot)
-                .or_default()
-                .push((owner, node, Rc::default()));
-        }
-        hooks.extend(added);
         let root = root.ok_or_else(|| {
             format!(
                 "{}: the application script must return a ui node",
                 self.app().name()
             )
         })?;
+        // A whole load holds every script's additions anew: what a script
+        // it didn't run (or that added nothing) had added is gone with it.
+        // The runtime's registry, made only by a script adding something.
+        let registry = match ran.is_empty() {
+            true => registry::Registry::existing(&self.0.runtime),
+            false => Some(registry::Registry::of(&self.0.runtime)),
+        };
+        let (slots, hooks) = match &registry {
+            None => (node::Slots::new(), None),
+            Some(registry) => {
+                registry.attach(&self.0);
+                if all {
+                    registry.clear_scripts(self.0.id);
+                }
+                for (owner, contributions, added) in ran {
+                    registry.register(self.0.id, owner.as_str().into(), contributions, added);
+                }
+                let (slots, index) = registry.snapshot(self.0.id);
+                let hooks =
+                    (!index.is_empty()).then(|| Box::new(lower::Hooks::new(index, vms.last())));
+                (slots, hooks)
+            }
+        };
         let mounted = vms
             .iter()
             .flat_map(|vm| {
@@ -4991,7 +5128,7 @@ impl ScriptHost {
         let lowering = Rc::new(lower::Lowering {
             slots,
             // Boxed, and none without scripts adding at the root's elements.
-            hooks: (!hooks.is_empty()).then(|| Box::new(hooks)),
+            hooks,
             actions: self.0.actions.clone(),
             elements: self.0.elements.clone(),
             runtime: self.0.runtime.clone(),
@@ -5067,12 +5204,11 @@ impl ScriptHost {
             let load = self.0.limits.load;
             let (root, contributions, added) =
                 self.evaluate(&vm, &app, files.clone(), &code, load)?;
-            let empty = (node::Slots::new(), lower::Hooks::default());
             self.finish_load(
                 vec![vm.clone()],
                 root,
-                empty,
-                (contributions, added),
+                vec![(app.identity(app.dir().as_deref()), contributions, added)],
+                false,
                 Vec::new(),
                 false,
             )

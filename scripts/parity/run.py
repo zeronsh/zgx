@@ -1,0 +1,255 @@
+#!/usr/bin/env python3
+"""Chrome parity: zgx's GPU renderer against headless Chrome on this machine.
+
+Renders every scene of `crates/zgx-gpu/examples/chrome_parity.rs` with zgx
+(offscreen, on the real GPU) and with Chrome's headless shell, twice: GPU
+raster (the reference, as Chrome draws on screen) and software raster. Prints
+two tables per scale, by scene and by category: zgx against Chrome, and
+Chrome's software raster against its GPU raster (the noise floor: a
+difference below it is Chrome's own). Then a third, of geometry: how far
+zgx's layout puts element boxes (each edge), text baselines and each
+character's left edge from where Chrome's does, in device pixels: the
+largest, the mean and how many are more than half a pixel off. Everything
+goes to report.txt and report.json too.
+
+    cargo build -p zgx-gpu --example chrome_parity
+    python3 scripts/parity/run.py --chrome <chrome-headless-shell> [--out DIR]
+
+Compare each OS's zgx with Chrome on the same OS. On Linux, Chrome hints
+fonts as fontconfig says (`fc-match -v sans-serif`), as a desktop Chrome
+does: the headless shell's own default, full hinting, puts every glyph on a
+whole pixel, where Chrome on a desktop hinting slightly places them at
+fractions. See docs/validation.md.
+"""
+import argparse
+import html
+import json
+import os
+import re
+import platform
+import subprocess
+import sys
+import tempfile
+
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+# GPU raster as Chrome draws on screen there: ANGLE on Metal on macOS, on GL
+# on Linux (Chrome's default there; headless falls back to software raster
+# without them).
+GPU_FLAGS = {
+    "Darwin": ["--use-angle=metal", "--enable-gpu-rasterization"],
+    "Linux": ["--use-angle=gl", "--enable-gpu-rasterization", "--ignore-gpu-blocklist"],
+}
+# Ubuntu's AppArmor leaves an unpacked Chrome no sandbox; it loads only the
+# pages this writes.
+# Greyscale text: Chrome antialiases text in LCD subpixels where fontconfig
+# says the screen's subpixel order (rgba), and zgx has no such mode; its
+# weight and contrast are compared with Chrome's greyscale.
+COMMON_FLAGS = {"Linux": ["--no-sandbox", "--disable-lcd-text"]}
+# fontconfig's hint styles, as Chrome's --font-render-hinting names them.
+HINT_STYLES = {"0": "none", "1": "slight", "2": "medium", "3": "full"}
+
+
+def linux_hinting():
+    """The hinting fontconfig gives sans-serif here, as a desktop Chrome takes it.
+
+    The headless shell hints fonts a page loads fully unless told, and Blink
+    positions glyphs on whole pixels only where hinting is full
+    (`WebFontRenderStyle::ApplyToSkFont`): on a desktop hinting slightly
+    (fontconfig's default), Chrome places them at fractions of a pixel.
+    """
+    try:
+        pattern = subprocess.run(
+            ["fc-match", "-v", "sans-serif"], capture_output=True, text=True, check=True
+        ).stdout
+    except (OSError, subprocess.CalledProcessError):
+        return None
+    if re.search(r"^\s*hinting: False", pattern, re.M):
+        return "none"
+    style = re.search(r"^\s*hintstyle: (\d)", pattern, re.M)
+    return HINT_STYLES.get(style.group(1)) if style else None
+FAR = 0.5
+
+
+def chrome_geometry(chrome, flags, page, width, height, scale):
+    """Where Chrome lays out the page's elements with ids (see GEOMETRY in the example)."""
+    dom = subprocess.run(
+        [
+            chrome,
+            "--dump-dom",
+            f"--window-size={int(float(width))},{int(float(height))}",
+            f"--force-device-scale-factor={scale}",
+            "--hide-scrollbars",
+            "--virtual-time-budget=2000",
+            *flags,
+            "file://" + page + "#geometry",
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout
+    found = re.search(r'<pre id="geometry">(.*?)</pre>', dom, re.S)
+    if not found:
+        raise SystemExit(f"{page}: Chrome wrote no geometry")
+    return json.loads(html.unescape(found.group(1)))
+
+
+def offsets(zgx, chrome):
+    """How far each measure of zgx's is from Chrome's: boxes (four edges),
+    baselines (line by line) and glyphs (by character)."""
+    found = {"boxes": [], "baselines": [], "glyphs": []}
+    for id, a in zgx.items():
+        b = chrome.get(id)
+        if b is None:
+            raise SystemExit(f"Chrome has no element {id}")
+        if "box" in a and "box" in b:
+            (ax, ay, aw, ah), (bx, by, bw, bh) = a["box"], b["box"]
+            found["boxes"] += [ax - bx, ay - by, ax + aw - bx - bw, ay + ah - by - bh]
+        found["baselines"] += [p - q for p, q in zip(a.get("lines", []), b.get("lines", []))]
+        # A line missing on either side counts as off by its height, far.
+        found["baselines"] += [float("inf")] * abs(len(a.get("lines", [])) - len(b.get("lines", [])))
+        glyphs = b.get("glyphs", {})
+        found["glyphs"] += [x - glyphs[i] for i, x in a.get("glyphs", {}).items() if i in glyphs]
+    return found
+
+
+def stats(values):
+    off = [abs(v) for v in values]
+    if not off:
+        return None
+    return {
+        "max": max(off),
+        "mean": sum(off) / len(off),
+        "far": sum(1 for v in off if v > FAR),
+        "count": len(off),
+    }
+
+
+def geometry_table(rows):
+    """rows: (scene, category, offsets); a table by scene, then by category and all."""
+    kinds = ("boxes", "baselines", "glyphs")
+    cell = lambda s: "{:>6} {:>6} {:>7}".format("-", "-", "-") if s is None else "{:6.2f} {:6.2f} {:>7}".format(
+        min(s["max"], 999.99), min(s["mean"], 999.99), f"{s['far']}/{s['count']}"
+    )
+    head = "{:<22} {:<10} ".format("scene", "category") + "  ".join(
+        "{:>6} {:>6} {:>7}".format(label, "mean", f">{FAR}") for label in ("boxes", "lines", "glyphs")
+    )
+    lines = [head]
+    data = {"scenes": {}, "categories": {}}
+    totals = {}
+    for name, category, found in rows:
+        row = {k: stats(found[k]) for k in kinds}
+        data["scenes"][name] = row
+        lines.append("{:<22} {:<10} ".format(name, category) + "  ".join(cell(row[k]) for k in kinds))
+        for group in (category, "all"):
+            for k in kinds:
+                totals.setdefault(group, {k: [] for k in kinds})[k] += found[k]
+    lines.append("")
+    for group in sorted(totals, key=lambda g: (g == "all", g)):
+        row = {k: stats(totals[group][k]) for k in kinds}
+        data["categories"][group] = row
+        lines.append("{:<22} {:<10} ".format("", group) + "  ".join(cell(row[k]) for k in kinds))
+    return "\n".join(lines) + "\n", data
+
+
+def pixel_json(table):
+    """The diff table, as {scenes, categories}: mean, far (%), edges."""
+    data = {"scenes": {}, "categories": {}}
+    for line in table.splitlines()[1:]:
+        f = line.split()
+        if len(f) == 5:
+            data["scenes"][f[0]] = {"category": f[1], "mean": float(f[2]), "far": float(f[3].rstrip("%")), "edges": float(f[4])}
+        elif len(f) == 4:
+            data["categories"][f[0]] = {"mean": float(f[1]), "far": float(f[2].rstrip("%")), "edges": float(f[3])}
+    return data
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--chrome", required=True, help="chrome-headless-shell")
+    parser.add_argument(
+        "--bin",
+        default=os.path.join(
+            os.environ.get("CARGO_TARGET_DIR", os.path.join(ROOT, "target")),
+            "debug",
+            "examples",
+            "chrome_parity",
+        ),
+    )
+    parser.add_argument("--out", default=None, help="where the pictures go")
+    parser.add_argument("--scales", default="1,2")
+    args = parser.parse_args()
+    out = os.path.abspath(args.out or tempfile.mkdtemp(prefix="chrome-parity-"))
+    gpu = GPU_FLAGS.get(platform.system(), [])
+    profile = tempfile.mkdtemp(prefix="chrome-parity-profile-")
+    report = []
+    if platform.system() == "Linux" and (hinting := linux_hinting()):
+        COMMON_FLAGS["Linux"].append(f"--font-render-hinting={hinting}")
+        report.append(f"Chrome hints as fontconfig does here: {hinting}")
+    results = {}
+    for scale in args.scales.split(","):
+        results[scale] = {}
+        drawn = subprocess.run(
+            [args.bin, "render", out, scale], check=True, capture_output=True, text=True
+        )
+        if not report:
+            report += [line for line in drawn.stderr.splitlines() if line.startswith("zgx on")] + [""]
+        with open(os.path.join(out, "scenes.tsv")) as f:
+            scenes = [line.rstrip("\n").split("\t") for line in f if line.strip()]
+        for name, _category, width, height in scenes:
+            for tag, flags in (("chrome", gpu), ("chrome-sw", ["--disable-gpu"])):
+                shot = os.path.join(out, f"{name}@{scale}x.{tag}.png")
+                subprocess.run(
+                    [
+                        args.chrome,
+                        f"--screenshot={shot}",
+                        f"--window-size={int(float(width))},{int(float(height))}",
+                        f"--force-device-scale-factor={scale}",
+                        "--hide-scrollbars",
+                        "--virtual-time-budget=2000",
+                        f"--user-data-dir={profile}",
+                        *COMMON_FLAGS.get(platform.system(), []),
+                        *flags,
+                        "file://" + os.path.join(out, f"{name}.html"),
+                    ],
+                    check=True,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+        laid_out = []
+        for name, category, width, height in scenes:
+            with open(os.path.join(out, f"{name}@{scale}x.zgx.json")) as f:
+                zgx = json.load(f)
+            chrome = chrome_geometry(
+                args.chrome,
+                [f"--user-data-dir={profile}", *COMMON_FLAGS.get(platform.system(), []), *gpu],
+                os.path.join(out, f"{name}.html"),
+                width,
+                height,
+                scale,
+            )
+            with open(os.path.join(out, f"{name}@{scale}x.chrome.json"), "w") as f:
+                json.dump(chrome, f)
+            laid_out.append((name, category, offsets(zgx, chrome)))
+        for title, a in (("zgx against Chrome", "zgx"), ("noise floor: Chrome software against GPU raster", "chrome-sw")):
+            table = subprocess.run(
+                [args.bin, "diff", out, scale, a, "chrome"],
+                check=True,
+                capture_output=True,
+                text=True,
+            ).stdout
+            report.append(f"## {title}, {scale}x\n\n{table}")
+            results[scale]["pixels" if a == "zgx" else "noise floor"] = pixel_json(table)
+        table, data = geometry_table(laid_out)
+        report.append(f"## geometry: zgx against Chrome, device pixels, {scale}x\n\n{table}")
+        results[scale]["geometry"] = data
+    text = "\n".join(report)
+    with open(os.path.join(out, "report.txt"), "w") as f:
+        f.write(text)
+    with open(os.path.join(out, "report.json"), "w") as f:
+        json.dump(results, f, indent=1)
+    print(text)
+    print(f"pictures and report in {out}", file=sys.stderr)
+
+
+if __name__ == "__main__":
+    main()

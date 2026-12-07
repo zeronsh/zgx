@@ -9,9 +9,13 @@ use zgx_script::Value;
 use zgx_script::testing::TestApp;
 
 const SCRIPT: &str = r##"
+-- Line heights pinned at zgx's pitch before CSS's \`normal\` (the size times
+-- 1.4, rounded up), so the instruction gate counts the same rows on main and
+-- here; the parity harness measures the default.
 local rows = ui.shared("bench.rows", {})
 return ui.list {
     id = "bench",
+    line_height = 23,
     w_full = true,
     h_full = true,
     data = rows,

@@ -125,6 +125,11 @@ pub struct LayoutLine {
     pub glyphs: Vec<LayoutGlyph>,
     /// Text decoration spans covering ranges of glyphs
     pub decorations: Vec<DecorationSpan>,
+    /// zgx patch: a CSS line box (`inline_line_box`), whose baseline a
+    /// renderer keeps where layout put it; a line of text alone has its
+    /// strut in its own metrics (`LayoutRunIter::last_strut`). In the
+    /// line's padding: a line is no larger for it.
+    pub css_box: bool,
 }
 
 /// Wrapping mode

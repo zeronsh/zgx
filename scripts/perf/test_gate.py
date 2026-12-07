@@ -451,5 +451,106 @@ class OutputTests(unittest.TestCase):
         self.assertEqual(gate.output_of('x', [('a', 'd')], [('a', 'd'), ('b', 'e')]), 'flush count differs (1 vs 2)')
 
 
+class AtOnceTests(unittest.TestCase):
+    """`counted_at_once`: a binary's scenes in the table's order, one at a
+    time; scenes not in `AT_ONCE` alone after the rest; an Infra kept as a result."""
+
+    def test_order_and_alone(self):
+        import threading
+        import time
+        scenes = [('a1', 'p', 'x', {}), ('b1', 'p', 'y', {}), ('a2', 'p', 'x', {}), ('s', 'p', 'z', {}),
+                  ('b2', 'p', 'y', {}), ('bad', 'p', 'w', {})]
+        order, running, most = [], set(), []
+        lock = threading.Lock()
+
+        def compare(name, package, example, env):
+            with lock:
+                self.assertNotIn(example, running, name)  # never two of one binary at once
+                running.add(example)
+                most.append(len(running))
+                order.append(name)
+            time.sleep(0.05)
+            with lock:
+                running.discard(example)
+            if name == 'bad':
+                raise gate.Infra('broke')
+            return 1, 2, 100.0, [100.0]
+        with patch.object(gate, 'AT_ONCE', frozenset(('a1', 'a2', 'b1', 'b2', 'bad'))), patch.object(gate, 'same_run'), \
+                patch.object(gate, 'scripts_of'):
+            found = gate.counted_at_once(scenes, pathlib.Path('base'), 3, compare=compare)
+        self.assertEqual(set(found), {s[0] for s in scenes})
+        self.assertIsInstance(found['bad'], gate.Infra)
+        self.assertEqual(found['a1'], (1, 2, 100.0, [100.0]))
+        self.assertLess(order.index('a1'), order.index('a2'))
+        self.assertLess(order.index('b1'), order.index('b2'))
+        self.assertEqual(order[-1], 's')
+        self.assertGreater(max(most), 1)
+
+
+    def test_at_once_names_scenes(self):
+        """Every name `AT_ONCE` lists is a scene's (a renamed scene would fall back to serial unseen)."""
+        self.assertLessEqual(gate.AT_ONCE, {scene[0] for scene in gate.SCENES})
+
+
+class PartsTests(unittest.TestCase):
+    """`--parts`: a part builds with the very command a whole run gives it
+    (the same binaries), and parts' results merge into one run's report."""
+
+    def commands(self, parts):
+        made = []
+        with tempfile.TemporaryDirectory() as into, \
+                patch.object(gate, 'touch'), patch.object(gate, 'has_example', return_value=True), \
+                patch.object(gate, 'stamp', return_value=None), patch.object(gate.shutil, 'copy2'), \
+                patch.object(gate.subprocess, 'run', side_effect=lambda command, **_: made.append(command)):
+            gate.build(pathlib.Path('.'), pathlib.Path('target'), pathlib.Path(into), parts)
+        return made
+
+    def test_every_scene_is_in_one_part(self):
+        for name, package, _, _ in gate.SCENES:
+            self.assertIn(gate.part_of(package), gate.PARTS, name)
+
+    def test_a_part_builds_as_the_whole_run_builds_it(self):
+        whole = self.commands(gate.PARTS)
+        self.assertEqual(len(whole), len(gate.PARTS))
+        for at, part in enumerate(gate.PARTS):
+            self.assertEqual(self.commands((part,)), [whole[at]], part)
+        self.assertEqual(self.commands(('main', 'zgx-c')), [whole[0], whole[-1]])
+
+    def result(self, parts, rows, failed=()):
+        return {'base': 'abc1234', 'parts': list(parts), 'rows': rows, 'failed': list(failed),
+                'printed': [[r[0], [['p', 'd']], [['p', 'd']]] for r in rows], 'print_time': 1.0,
+                'allocated': [], 'allocs_time': 0.0, 'explained': [], 'told': [], 'layout_time': None}
+
+    def test_parts_merge_into_one_report(self):
+        main = [['heavy-both', 100e6, 101e6, 1.0, [1.0]], ['style', 10e6, 10.5e6, 5.0, [5.0]]]
+        terminal = [['terminal', 50e6, 50e6, 0.0, [0.0]]]
+        with tempfile.TemporaryDirectory() as work:
+            work = pathlib.Path(work)
+            (work / 'a.json').write_text(gate.json.dumps(self.result(['zgx-terminal'], terminal)))
+            (work / 'b.json').write_text(gate.json.dumps(self.result(['main'], main, ['style'])))
+            with self.assertRaises(SystemExit) as failed:
+                gate.merge([work / 'a.json', work / 'b.json'], 1.0, work / 'perf.md')
+            self.assertIn('style', str(failed.exception))
+            text = (work / 'perf.md').read_text()
+        # SCENES' order (heavy-both, style, terminal), whichever part counted them.
+        order = [line.split(' | ')[0][2:] for line in text.splitlines() if line.startswith('| ') and ' M |' in line]
+        self.assertEqual(order, ['heavy-both', 'style', 'terminal'])
+        whole = gate.table_lines([main[0], main[1], terminal[0]], ['style'], 1.0, 'abc1234')
+        self.assertTrue(text.startswith('\n'.join(whole) + '\n'))
+        self.assertIn('| style | 10.0 M | 10.5 M | +5.00% ⚠️ |', text)
+        self.assertIn('**Output**', text)
+
+    def test_parts_measured_against_other_bases_are_no_result(self):
+        with tempfile.TemporaryDirectory() as work:
+            work = pathlib.Path(work)
+            one, other = self.result(['main'], []), self.result(['zgx-c'], [])
+            other['base'] = 'def5678'
+            (work / 'a.json').write_text(gate.json.dumps(one))
+            (work / 'b.json').write_text(gate.json.dumps(other))
+            with self.assertRaises(SystemExit) as failed:
+                gate.merge([work / 'a.json', work / 'b.json'], 1.0, None)
+            self.assertIn('INFRA', str(failed.exception))
+
+
 if __name__ == '__main__':
     unittest.main()

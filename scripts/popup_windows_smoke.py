@@ -80,6 +80,14 @@ def main():
             return (value("Absolute upper-left X"), value("Absolute upper-left Y"),
                     value("Width"), value("Height"))
 
+        def placed(main_window):
+            """The popup's window and its geometry once in its place: a popup
+            window is mapped parked off screen (-10000, -10000) until its
+            first frame, then moved."""
+            popup = next((win for win in windows(True) if win != main_window), None)
+            place = popup and geometry(popup)
+            return place and place[0] > -10000 and (popup, place)
+
         def state():
             lines = [line for line in log.read_text().splitlines() if line.startswith("OPEN ")]
             return lines[-1] if lines else ""
@@ -98,9 +106,7 @@ def main():
         time.sleep(.3)
         run("xdotool", "click", 1)
         until("the menu open", lambda: state().startswith("OPEN true"))
-        popup = until("the menu's window",
-                      lambda: next((win for win in windows(True) if win != main_window), None))
-        px, py, pw, ph = geometry(popup)
+        popup, (px, py, pw, ph) = until("the menu's window in its place", lambda: placed(main_window))
         checks["menu window"] = [px, py, pw, ph]
         assert py + ph > y + h, f"the menu does not reach past the window: {checks}"
         attributes = run("xwininfo", "-id", popup)
@@ -200,12 +206,11 @@ def main():
             run("xdotool", "mousemove", x + 76, y + h - 30)
             time.sleep(.3)
             run("xdotool", "click", 1)
-            popup = until(f"the menu's window {name}",
-                          lambda: next((win for win in windows(True) if win != main_window), None))
+            popup, place = until(f"the menu's window {name} in its place", lambda: placed(main_window))
             time.sleep(.5)
             shot = args.output / f"{name}.png"
             run("import", "-window", "root", str(shot))
-            return app, log, popup, geometry(popup), shot
+            return app, log, popup, place, shot
 
         from PIL import Image
         run("xsetroot", "-solid", "#3060c0")
@@ -278,9 +283,7 @@ def main():
         time.sleep(.3)
         run("xdotool", "click", 1)
         until("the menu open at 2x", lambda: state().startswith("OPEN true"))
-        popup = until("the menu's window at 2x",
-                      lambda: next((win for win in windows(True) if win != main_window), None))
-        px, py, pw, ph = geometry(popup)
+        popup, (px, py, pw, ph) = until("the menu's window at 2x in its place", lambda: placed(main_window))
         # Its bounds are in pixels: half as many points at 2.
         expected = [MENU_LEFT * 2, (h // 2 - MENU_ABOVE_BOTTOM) * 2, MENU_SIZE[0] * 2, MENU_SIZE[1] * 2]
         checks["2x"] = {"window": [x, y, w, h], "menu window": [px, py, pw, ph], "expected": expected}

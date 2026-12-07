@@ -18195,7 +18195,7 @@ export type SplitProps = {
 export type ListEstimateText = {
 	-- The field holding it.
 	field: string,
-	-- Its font's size (14), and a line's height (1.4 times that).
+	-- Its font's size (14), and a line's height (1.3 times that).
 	size: number?,
 	line: number?,
 	-- A narrow character's average width in ems (0.5); wide ones count an em.
@@ -23053,6 +23053,10 @@ export type HookContribution = {
 	before: Node?,
 	after: Node?,
 	replace: Node?,
+	-- Unstable. Where it goes among what other owners add at its target:
+	-- lower first (default 0), then by script, then as each added. A whole
+	-- number.
+	priority: number?,
 }
 -- A script's functions over an element of the root script's, by `target`:
 -- each takes the prop's value as it is and returns it changed, run again
@@ -23069,6 +23073,9 @@ export type HookFilter = {
 	-- Its children's ids (a position, from 1, for one without): those it
 	-- returns go first, in that order, the rest after them.
 	order: ((ids: { string | number }) -> { string | number })?,
+	-- Unstable. Where the filter goes among other owners' at its target
+	-- (as `ui.contribute`'s `priority`).
+	priority: number?,
 }
 -- How `ui.each` rows slide when the list moves them: `true` (a spring,
 -- bounce .1 over 400 ms), an ease, `{ duration, ease }`, `{ bounce,

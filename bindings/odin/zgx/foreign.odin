@@ -1,0 +1,202 @@
+package zgx
+
+// The zgx library, found in the `foreign` collection as
+// `foreign:zgx/<platform>/static/` (the default: nothing to install or find
+// at run time) or `foreign:zgx/<platform>/shared/` (with
+// `-define:ZGX_SHARED=true`, for development and hot reload). opm fills the
+// folder from a release; without opm, unpack a release archive (or run
+// `bindings/odin/build.sh`) into a folder and pass
+// `-collection:foreign=<that folder>`. `-define:ZGX_LIB=<path>` names the
+// library file itself instead.
+ZGX_SHARED :: #config(ZGX_SHARED, false)
+
+// The platform names opm and the release archives use.
+PLATFORM_OS :: "macos" when ODIN_OS == .Darwin else "windows" when ODIN_OS == .Windows else "freebsd" when ODIN_OS == .FreeBSD else "linux"
+PLATFORM_ARCH :: "arm64" when ODIN_ARCH == .arm64 else "amd64"
+PLATFORM :: PLATFORM_OS + "-" + PLATFORM_ARCH
+
+LIB_FILE :: "libzgx_c.dylib" when ZGX_SHARED && ODIN_OS == .Darwin else "zgx_c.dll.lib" when ZGX_SHARED && ODIN_OS == .Windows else "libzgx_c.so" when ZGX_SHARED else "zgx_c.lib" when ODIN_OS == .Windows else "libzgx_c.a"
+ZGX_LIB :: #config(ZGX_LIB, "foreign:zgx/" + PLATFORM + ("/shared/" when ZGX_SHARED else "/static/") + LIB_FILE)
+
+when !#exists(ZGX_LIB) {
+	#panic("zgx: no " + ZGX_LIB + "; put a release's files in a folder and pass -collection:foreign=<folder> (bindings/odin/README.md)")
+}
+
+when ZGX_SHARED {
+	foreign import lib {ZGX_LIB}
+} else when ODIN_OS == .Darwin {
+	// What the Rust library links (`--print native-static-libs`).
+	foreign import lib {
+		ZGX_LIB,
+		"system:System.framework",
+		"system:AppKit.framework",
+		"system:ApplicationServices.framework",
+		"system:AVFoundation.framework",
+		"system:Carbon.framework",
+		"system:CoreFoundation.framework",
+		"system:CoreGraphics.framework",
+		"system:CoreMedia.framework",
+		"system:CoreServices.framework",
+		"system:CoreText.framework",
+		"system:CoreVideo.framework",
+		"system:Foundation.framework",
+		"system:IOKit.framework",
+		"system:IOSurface.framework",
+		"system:Metal.framework",
+		"system:QuartzCore.framework",
+		"system:Security.framework",
+		"system:UserNotifications.framework",
+		"system:WebKit.framework",
+		"system:objc",
+		"system:c++",
+		"system:iconv",
+	}
+} else when ODIN_OS == .Windows {
+	foreign import lib {
+		ZGX_LIB,
+		"system:kernel32.lib",
+		"system:user32.lib",
+		"system:gdi32.lib",
+		"system:ole32.lib",
+		"system:oleaut32.lib",
+		"system:shell32.lib",
+		"system:advapi32.lib",
+		"system:bcrypt.lib",
+		"system:ntdll.lib",
+		"system:userenv.lib",
+		"system:ws2_32.lib",
+		"system:dwmapi.lib",
+		"system:uxtheme.lib",
+		"system:d3dcompiler.lib",
+		"system:dxgi.lib",
+		"system:d3d12.lib",
+		"system:imm32.lib",
+		"system:comctl32.lib",
+		"system:propsys.lib",
+		"system:windowsapp.lib",
+	}
+} else {
+	foreign import lib {
+		ZGX_LIB,
+		// Linking needs libdbus-1's development package; the rest of what
+		// zgx uses (X11, Wayland, fonts, Vulkan) it loads as it runs.
+		"system:dbus-1",
+		"system:stdc++",
+		"system:gcc_s",
+		"system:util",
+		"system:rt",
+		"system:pthread",
+		"system:m",
+		"system:dl",
+		"system:c",
+	}
+}
+
+// The interface's layouts (`zgx_script::native`), field for field.
+Raw_Node :: struct {
+	kind:      u16,
+	flags:     u16,
+	props:     u32,
+	props_len: u32,
+	kids:      u32,
+	kids_len:  u32,
+}
+Raw_Prop :: struct {
+	prop: u16,
+	tag:  u8,
+	slot: u8,
+	word: u32,
+	a:    u64,
+	b:    u64,
+	c:    u64,
+}
+Raw_Tree :: struct {
+	nodes:     [^]Raw_Node,
+	nodes_len: uint,
+	props:     [^]Raw_Prop,
+	props_len: uint,
+	kids:      [^]u32,
+	kids_len:  uint,
+}
+Raw_Layer :: struct {
+	axis:      u16,
+	option:    u16,
+	props:     u32,
+	props_len: u32,
+	matches:   [4]u32,
+}
+Raw_Recipe :: struct {
+	layers:     [^]Raw_Layer,
+	layers_len: uint,
+	props:      [^]Raw_Prop,
+	props_len:  uint,
+	options:    [4]u16,
+}
+#assert(size_of(Raw_Layer) == 28)
+#assert(size_of(Raw_Recipe) == 40)
+#assert(size_of(Raw_Node) == 20)
+#assert(size_of(Raw_Prop) == 32)
+#assert(size_of(Raw_Tree) == 48)
+
+Raw_View :: distinct rawptr
+Raw_Runtime :: distinct rawptr
+Raw_App :: distinct rawptr
+Raw_Headless :: distinct rawptr
+Raw_Window :: struct {
+	title:     [^]u8,
+	title_len: uint,
+	width:     f64,
+	height:    f64,
+}
+Raw_Callback :: #type proc "c" (data: rawptr, user: rawptr)
+Raw_Setup :: #type proc "c" (data: rawptr, app: Raw_App)
+
+@(default_calling_convention = "c")
+foreign lib {
+	zgx_abi :: proc() -> u32 ---
+	zgx_view_build :: proc(tree: ^Raw_Tree) -> Raw_View ---
+	zgx_view_free :: proc(view: Raw_View) ---
+
+	zgx_state_int_new :: proc(runtime: Raw_Runtime, value: i64) -> rawptr ---
+	zgx_state_int_get :: proc(state: rawptr) -> i64 ---
+	zgx_state_int_set :: proc(state: rawptr, value: i64) ---
+	zgx_state_int_release :: proc(state: rawptr) ---
+	zgx_state_num_new :: proc(runtime: Raw_Runtime, value: f64) -> rawptr ---
+	zgx_state_num_get :: proc(state: rawptr) -> f64 ---
+	zgx_state_num_set :: proc(state: rawptr, value: f64) ---
+	zgx_state_num_release :: proc(state: rawptr) ---
+	zgx_state_f32_new :: proc(runtime: Raw_Runtime, value: f32) -> rawptr ---
+	zgx_state_f32_get :: proc(state: rawptr) -> f32 ---
+	zgx_state_f32_set :: proc(state: rawptr, value: f32) ---
+	zgx_state_f32_release :: proc(state: rawptr) ---
+	zgx_state_bool_new :: proc(runtime: Raw_Runtime, value: bool) -> rawptr ---
+	zgx_state_bool_get :: proc(state: rawptr) -> bool ---
+	zgx_state_bool_set :: proc(state: rawptr, value: bool) ---
+	zgx_state_bool_release :: proc(state: rawptr) ---
+	zgx_computed_int_new :: proc(runtime: Raw_Runtime, f: proc "c" (data, user: rawptr) -> i64, data, user: rawptr) -> rawptr ---
+	zgx_computed_num_new :: proc(runtime: Raw_Runtime, f: proc "c" (data, user: rawptr) -> f64, data, user: rawptr) -> rawptr ---
+	zgx_computed_bool_new :: proc(runtime: Raw_Runtime, f: proc "c" (data, user: rawptr) -> bool, data, user: rawptr) -> rawptr ---
+	zgx_computed_release :: proc(state: rawptr) ---
+
+	zgx_recipe_new :: proc(recipe: ^Raw_Recipe) -> rawptr ---
+	zgx_recipe_release :: proc(recipe: rawptr) ---
+
+	zgx_token :: proc(name: [^]u8, len: uint) -> u32 ---
+	zgx_theme_declare :: proc(runtime: Raw_Runtime, token: u32, expr: [^]u8, len: uint) -> bool ---
+	zgx_theme_load :: proc(runtime: Raw_Runtime, path: [^]u8, len: uint) -> bool ---
+	zgx_theme_set :: proc(runtime: Raw_Runtime, name: [^]u8, len: uint) -> bool ---
+
+	zgx_app_run :: proc(window: ^Raw_Window, setup: Raw_Setup, data: rawptr) -> i32 ---
+	zgx_app_runtime :: proc(app: Raw_App) -> Raw_Runtime ---
+	zgx_app_render :: proc(app: Raw_App, view: Raw_View) ---
+
+	zgx_headless_new :: proc(width: f32, height: f32) -> Raw_Headless ---
+	zgx_headless_runtime :: proc(headless: Raw_Headless) -> Raw_Runtime ---
+	zgx_headless_mount :: proc(headless: Raw_Headless, view: Raw_View) ---
+	zgx_headless_frame :: proc(headless: Raw_Headless) ---
+	zgx_headless_has_text :: proc(headless: Raw_Headless, text: [^]u8, len: uint) -> bool ---
+	zgx_headless_click_text :: proc(headless: Raw_Headless, text: [^]u8, len: uint) -> bool ---
+	zgx_headless_hover_text :: proc(headless: Raw_Headless, text: [^]u8, len: uint) -> bool ---
+	zgx_headless_bounds :: proc(headless: Raw_Headless, text: [^]u8, len: uint, up: u32, out: ^[4]f32) -> bool ---
+	zgx_headless_free :: proc(headless: Raw_Headless) ---
+}

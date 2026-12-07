@@ -1080,8 +1080,27 @@ impl Raster {
                                 (false, true) => 3,
                             }]
                         });
+                        // Only outside the box, as CSS paints outer shadows.
+                        let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
+                        let own = zgx_gpu::decoration::shadow_corners(
+                            &style,
+                            bounds.width,
+                            bounds.height,
+                            0.,
+                        );
+                        let right = px > bounds.x + bounds.width * 0.5;
+                        let bottom = py > bounds.y + bounds.height * 0.5;
+                        let corner = own[match (right, bottom) {
+                            (false, false) => 0,
+                            (true, false) => 1,
+                            (true, true) => 2,
+                            (false, true) => 3,
+                        }];
+                        let covered =
+                            (0.5 - rounded_distance(px, py, bounds, corner)).clamp(0., 1.);
                         let alpha =
-                            zgx_gpu::decoration::shadow_coverage(d, shadow.blur_radius.max(0.));
+                            zgx_gpu::decoration::shadow_coverage(d, shadow.blur_radius.max(0.))
+                                * (1. - covered);
                         blend(
                             &mut self.pixels[y * self.width + x],
                             shadow.color,

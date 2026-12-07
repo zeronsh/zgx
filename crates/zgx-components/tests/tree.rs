@@ -227,3 +227,69 @@ fn the_chevron_opens_a_click_chooses_and_a_double_click_activates() {
     f.ui.dispatch_with_modifiers(InputEvent::PointerUp { x, y, button }, Modifiers::default());
     assert_eq!(*f.activated.borrow(), ["c"]);
 }
+
+#[test]
+fn an_open_branch_moves_between_parents_that_follow_the_same_signal() {
+    let mut ui = Ui::new(400., 400.);
+    let location = ui.signal("b");
+    let source = location.clone();
+    let selected = ui.signal(Some("child".to_owned()));
+    let open = ui.signal(vec!["a".into(), "b".into(), "child".into()]);
+    let _view = ui.mount(tree(
+        "Files",
+        move |parent| {
+            TreeChildren::Ready(match parent {
+                None => vec![TreeItem::parent("a", "A"), TreeItem::parent("b", "B")],
+                Some("child") => vec![TreeItem::leaf("leaf", "Leaf")],
+                Some(id) if id == source.get() => vec![TreeItem::parent("child", "Child")],
+                _ => vec![],
+            })
+        },
+        open,
+        selected.clone(),
+        |_| {},
+    ));
+    let tree = with_role(&ui, Role::Tree)[0];
+    ui.input.focus(&ui.scene, Some(tree));
+    for (parent, expected) in [
+        ("a", ["A", "Child", "Leaf", "B"]),
+        ("b", ["A", "B", "Child", "Leaf"]),
+    ] {
+        location.set(parent);
+        ui.prepare_frame();
+        assert_eq!(labels(&ui), expected);
+        selected.set(Some("child".into()));
+        key(&mut ui, Key::ArrowRight);
+        assert_eq!(selected.get().as_deref(), Some("leaf"));
+    }
+}
+
+#[test]
+fn toggling_a_branch_only_reads_the_children_being_opened() {
+    let mut ui = Ui::new(300., 300.);
+    let reads = Rc::new(RefCell::new(Vec::new()));
+    let seen = reads.clone();
+    let open = ui.signal(vec!["a".to_string()]);
+    let _view = ui.mount(tree(
+        "Files",
+        move |parent| {
+            seen.borrow_mut().push(parent.map(str::to_owned));
+            TreeChildren::Ready(match parent {
+                None => vec![TreeItem::parent("a", "A"), TreeItem::parent("b", "B")],
+                Some(id) => vec![TreeItem::leaf(format!("{id}1"), "File")],
+            })
+        },
+        open.clone(),
+        ui.signal(None),
+        |_| {},
+    ));
+    ui.prepare_frame();
+    reads.borrow_mut().clear();
+    open.set(vec!["a".into(), "b".into()]);
+    ui.prepare_frame();
+    assert_eq!(&*reads.borrow(), &[Some("b".to_owned())]);
+    reads.borrow_mut().clear();
+    open.set(vec!["a".into()]);
+    ui.prepare_frame();
+    assert!(reads.borrow().is_empty());
+}

@@ -94,6 +94,10 @@ pub(crate) struct MetalFrame {
     /// The image effects' pipeline (image_effects.wgsl), with the first
     /// image drawn with one (`None`: it did not compile).
     image_effects: std::cell::OnceCell<Option<Pipeline>>,
+    /// The corners module's pipeline (`crate::continuous_source`: corners
+    /// past a box's middle, continuous corners), compiled with the first
+    /// frame drawing one (`None`: it did not compile).
+    corners: std::cell::OnceCell<Option<Pipeline>>,
     /// Pixelated images' pipelines, their sampler nearest (`full`, `basic`,
     /// `opaque`), compiled with the first (`None`: they did not compile).
     nearest: std::cell::OnceCell<Option<[Pipeline; 3]>>,
@@ -156,7 +160,7 @@ impl Blur {
     fn make(device: &ProtocolObject<dyn MTLDevice>) -> Option<Self> {
         let source = format!(
             "enable dual_source_blending;\n{}\n{}",
-            include_str!("blur.wgsl"),
+            wgsl!("blur.wgsl"),
             crate::BLUR_MIX
         );
         let library = Library::new(device, &source, Kind::Blur).ok()?;
@@ -287,6 +291,7 @@ impl MetalFrame {
             effects: std::cell::OnceCell::new(),
             fills: Default::default(),
             image_effects: std::cell::OnceCell::new(),
+            corners: std::cell::OnceCell::new(),
             nearest: std::cell::OnceCell::new(),
             polyline: std::cell::OnceCell::new(),
             warm: std::cell::OnceCell::new(),
@@ -416,6 +421,26 @@ impl MetalFrame {
             .is_some()
     }
 
+    /// Whether the corners module can draw here (`Shading::Continuous`):
+    /// its pipeline, compiled now from the same module as wgpu's if new, so
+    /// a frame holding such corners stays on this path.
+    pub(crate) fn corners(&self) -> bool {
+        self.corners
+            .get_or_init(|| {
+                Library::new(&self.device, &crate::continuous_source(), Kind::Quads)
+                    .ok()?
+                    .pipeline(
+                        &self.device,
+                        "vs",
+                        "fs",
+                        MTLPixelFormat::BGRA8Unorm,
+                        Blend::Over,
+                    )
+                    .ok()
+            })
+            .is_some()
+    }
+
     /// Whether layer effects can be drawn here: their pipelines, compiled
     /// now if they are not yet.
     pub(crate) fn effects(&self) -> bool {
@@ -426,7 +451,7 @@ impl MetalFrame {
         self.effects
             .get_or_init(|| {
                 let library =
-                    Library::new(&self.device, include_str!("effects.wgsl"), Kind::Effects).ok()?;
+                    Library::new(&self.device, wgsl!("effects.wgsl"), Kind::Effects).ok()?;
                 let pipeline = |fragment: &str| {
                     library
                         .pipeline(
@@ -602,14 +627,19 @@ impl MetalFrame {
                 .cloned()
                 .flatten()
                 .unwrap_or_else(|| self.full.clone()),
+            Shading::Continuous => self
+                .corners
+                .get()
+                .cloned()
+                .flatten()
+                .unwrap_or_else(|| self.full.clone()),
             // Frames with layer shaders or blend modes take the wgpu path,
             // as layers' own frames (gradient text's) do.
             Shading::Filter(_)
             | Shading::Blend
             | Shading::FilterBlend(_)
             | Shading::SourceIn
-            | Shading::Behind
-            | Shading::Continuous => self.full.clone(),
+            | Shading::Behind => self.full.clone(),
         }
     }
 }
@@ -1440,14 +1470,9 @@ mod tests {
         let bless = std::env::var_os("ZGX_BLESS").is_some_and(|v| v != "0");
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
         for (wgsl, kind, msl, file) in [
+            (wgsl!("draw.wgsl"), Kind::Quads, DRAW_MSL, "draw.metal"),
             (
-                include_str!("draw.wgsl"),
-                Kind::Quads,
-                DRAW_MSL,
-                "draw.metal",
-            ),
-            (
-                include_str!("copy_offset.wgsl"),
+                wgsl!("copy_offset.wgsl"),
                 Kind::Copies,
                 COPY_MSL,
                 "copy_offset.metal",

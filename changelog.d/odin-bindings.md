@@ -1,0 +1,4 @@
+---
+section: added
+---
+- **Apps in Odin** (zgx-c, `bindings/odin`): `import ui "lib:zgx"` builds an interface as nested calls (`ui.column({ ui.bg(.Background), ui.p(.Space_4), ui.text({"Clicked ", count, " times"}), ui.button({ui.on_click(add_one, count), "Add one"}) })`), with zgx's standard tokens as enums, an app's own tokens named once from an enum of its own and declared as theme expressions, whole-number, number and flag states, and handlers that are Odin procs. The tree is written into arrays the bindings reuse and handed to zgx in one call, which builds its views from it once, a literal style going through the same function a script's does; a state's text updates itself as the state is set. Mounting, setting a state and scrolling a list cost what a Rust app's do, within a few percent (the PR's table); the library links statically by default, or as a shared library for development. zgx-c's C interface is `crates/zgx-c/include/zgx.h`.

@@ -12,6 +12,8 @@ use zgx::scene::{Color, NodeId, NodeKind, Rect, Scene};
 pub use zgx_text::{TextServices, measure_text, prepared, text};
 use zgx_text::{default_text_services, font_cache, install_text};
 
+#[macro_use]
+mod wgsl;
 mod bands;
 mod compile;
 #[cfg(all(windows, feature = "composition"))]
@@ -1764,7 +1766,7 @@ fn spans_cover(clip: Rect, rects: impl Iterator<Item = Rect>, scale: f32) -> boo
 #[inline]
 fn glyphs_of<'a>(
     glyphs: Vec<Glyph>,
-    runs: impl Iterator<Item = cosmic_text::LayoutRun<'a>>,
+    runs: impl text::StrutRuns<'a>,
     starts: &[usize],
     rich: Option<&zgx::rich_text::RichText>,
     scale: f32,
@@ -1796,12 +1798,16 @@ const SHARP_TEXT_BELOW: f32 = 2.;
 /// `draw.wgsl` firms by its colour (`firm`).
 const FIRM_GLYPH: f32 = 1.25;
 /// Whether a mask glyph's coverage is firmed at `scale` (`FIRM_GLYPH`):
-/// below `SHARP_TEXT_BELOW`, but not on macOS, whose font smoothing has
-/// thickened the glyph already (`text::smoothing`). The GPU's quads
-/// (`glyph_texture`) and the software raster (`glyph_coverage`) both ask.
+/// below `SHARP_TEXT_BELOW` on Windows alone (`FIRMS_GLYPHS`). The GPU's
+/// quads (`glyph_texture`) and the software raster (`glyph_coverage`) both
+/// ask.
 fn firms_glyphs(scale: f32) -> bool {
-    scale < SHARP_TEXT_BELOW && !cfg!(target_os = "macos")
+    FIRMS_GLYPHS && scale < SHARP_TEXT_BELOW
 }
+/// Whether masks are firmed at all: not on macOS, whose font smoothing has
+/// thickened the glyph already (`text::smoothing`), nor on Linux, where
+/// Chrome draws a glyph's plain greyscale coverage at every scale.
+const FIRMS_GLYPHS: bool = !cfg!(any(target_os = "macos", target_os = "linux"));
 /// A glyph's `options.y`: straight alpha, firmed where `firms_glyphs` says
 /// if a mask (a colour glyph's own colours stay as they are).
 fn glyph_texture(color: bool, scale: f32) -> f32 {
@@ -1814,16 +1820,19 @@ fn glyph_texture(color: bool, scale: f32) -> f32 {
 /// `glyphs_of`, each glyph's run from `style` (given its line).
 fn styled_glyphs<'a>(
     mut glyphs: Vec<Glyph>,
-    runs: impl Iterator<Item = cosmic_text::LayoutRun<'a>>,
+    mut runs: impl text::StrutRuns<'a>,
     scale: f32,
     mut style: impl FnMut(usize, &cosmic_text::LayoutGlyph) -> usize,
 ) -> Vec<Glyph> {
-    for run in runs {
+    let mut baselines = text::Baselines::default();
+    while let Some(run) = runs.next() {
         // Most texts are one line: one allocation at its size.
         glyphs.reserve(run.glyphs.len());
         // Below 2x, the line's start on a whole pixel, and each glyph on one
         // counted from there: a line that only moves keeps its spacing.
         let sharp = scale < SHARP_TEXT_BELOW;
+        // Each line's baseline on a whole device pixel, where CSS puts it.
+        let baseline = baselines.of(&run, &runs, scale);
         let line_start = match run.glyphs.first() {
             Some(glyph) if sharp => (glyph.x + glyph.font_size * glyph.x_offset) * scale,
             _ => 0.,
@@ -1849,8 +1858,7 @@ fn styled_glyphs<'a>(
                 key,
                 run: run_index,
                 x: p.x as f32,
-                // Each line's baseline on a whole device pixel too.
-                y: p.y as f32 + (run.line_y * scale).round(),
+                y: p.y as f32 + baseline,
             });
         }
     }
@@ -2032,6 +2040,17 @@ fn place_text_quads(
         border: [0.; 4],
         mask: NO_MASK,
     }));
+}
+/// A box shadow's box's corner radius where its spread took the shadow's
+/// corner off wholly (`corners` 0 there), which the shadow's own radius less
+/// the spread can't give back: the largest such corner's of the box's `own`
+/// (draw.wgsl's `shape.x`; boxes whose corners differ there are drawn with it
+/// at each).
+fn shadow_hole_radius(own: [f32; 4], corners: [f32; 4]) -> f32 {
+    own.iter()
+        .zip(corners)
+        .filter(|(_, shadow)| *shadow <= 0.)
+        .fold(0., |most, (own, _)| most.max(*own))
 }
 /// A shadowed text's clip: `clip` (its ancestors') over its box and where
 /// its shadows paint, each its box moved by the shadow's offset and grown by
@@ -3393,10 +3412,10 @@ impl BlurPipelines {
         let source = if dual {
             format!(
                 "enable dual_source_blending;\n{}\n{BLUR_MIX}",
-                include_str!("blur.wgsl")
+                wgsl!("blur.wgsl")
             )
         } else {
-            include_str!("blur.wgsl").to_owned()
+            wgsl!("blur.wgsl").to_owned()
         };
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("backdrop blur"),
@@ -6499,6 +6518,8 @@ impl GpuRenderer {
             Some(stats.swash_images),
             Some(images),
         );
+        let (hinted, hinted_bytes) = self.swash.hinted();
+        report.add("text", "hinted outlines", Some(hinted), Some(hinted_bytes));
         report.add("text", "glyph outlines", Some(stats.swash_outlines), None);
         report.add(
             "gpu",
@@ -6853,6 +6874,10 @@ impl GpuRenderer {
             .d3d11
             .as_ref()
             .map_or(vertex_buffers, |state| state.ring.len());
+        let staged = self
+            .kept
+            .as_ref()
+            .map_or(0, |kept| kept.upload.staged_bytes());
         DebugCacheStats {
             shaped_nodes: self.shapes.len(),
             shaped_bytes: self.shapes.values().map(Shaped::bytes).sum(),
@@ -6868,8 +6893,8 @@ impl GpuRenderer {
                 .count(),
             canvas_raster_bytes: self.canvases.bytes(),
             svg_raster_bytes: self.svgs.bytes(),
-            vertex_buffer_bytes: self.vertex_capacity,
-            vertex_buffers,
+            vertex_buffer_bytes: self.vertex_capacity + staged,
+            vertex_buffers: vertex_buffers + usize::from(staged > 0),
             layer_textures: self.layers.len(),
             layers_coarser: (self.layers_coarser.iter())
                 .filter(|id| self.layers.contains_key(id))
@@ -7255,7 +7280,13 @@ impl GpuRenderer {
         }
         let mut stats = {
             let _span = zgx::profile::span(zgx::profile::Phase::Paint);
-            self.render_inner(scene, damage)?
+            match self.render_inner(scene, damage) {
+                Ok(stats) => stats,
+                Err(error) => {
+                    self.flush_view_batch();
+                    return Err(error);
+                }
+            }
         };
         if self.views.is_some() {
             self.settle_planes(scene);
@@ -7502,13 +7533,28 @@ impl GpuRenderer {
             self.width as f32 / self.scale,
             self.height as f32 / self.scale,
         );
-        let merged = (!self.fresh && !scene.has_backdrop_blur())
-            .then(|| merge_damage(damage, viewport, self.scale));
         // A popup window's renderer walks its root's subtree alone.
         let start = self.plane_popup();
         if start.is_some_and(|root| !scene.contains(root)) {
             return Ok(GpuStats::default());
         }
+        let filters = scene.has_blur_filter();
+        let readers = scene.has_backdrop_readers();
+        let has_backdrop = filters || readers;
+        let keep_backdrop = filters
+            && !readers
+            && !self.bands_seen
+            && !scene.has_overflow_fades()
+            && start.is_none()
+            && self.plane.is_none()
+            && !self.in_layer;
+        let merged = (!self.fresh && (!has_backdrop || keep_backdrop)).then(|| {
+            if keep_backdrop {
+                blur_damage(damage, &scene.backdrop_filters(), viewport, self.scale)
+            } else {
+                merge_damage(damage, viewport, self.scale)
+            }
+        });
         // Only leaves repainted since the window was drawn whole: their
         // instances patched in place, the rest drawn as they were.
         let unpatched = self.kept.as_ref().is_some_and(|kept| !kept.patched);
@@ -7563,13 +7609,13 @@ impl GpuRenderer {
         // first, a full repaint), one after a patched frame, so that
         // patching goes on after a change it can't patch, or one after
         // frames it would have patched.
-        let keep = !maintained
+        let mut keep = !maintained
             && !self.never_keep
             && !loops_baked
             && self.plane.is_none()
             && !self.in_layer
             && !self.atlas_filling()
-            && !scene.has_backdrop_blur()
+            && (!has_backdrop || keep_backdrop)
             && !scene.has_overflow_fades()
             && !self.bands_seen
             && (self.fresh
@@ -7582,12 +7628,23 @@ impl GpuRenderer {
                             && d.x + d.width >= viewport.width
                             && d.y + d.height >= viewport.height
                     }));
-        if !maintained {
-            self.kept = None;
-        }
         let mut inherited = Vec::new();
         scene.take_painted_fades();
+        // A first glass frame with edge fades may need whole bands. Its
+        // ordinary walk discovers them before we record inherited state.
+        let mut first_fades = false;
         let (items, merged) = match &merged {
+            _ if keep && keep_backdrop && self.fresh => {
+                let items = scene.layer_items(start);
+                first_fades = scene.take_painted_fades();
+                if first_fades {
+                    keep = false;
+                    (items, merged)
+                } else {
+                    drop(items);
+                    (scene.layer_items_recorded(&mut inherited), merged)
+                }
+            }
             _ if keep => (
                 scene.layer_items_recorded(&mut inherited),
                 merged.map(|_| vec![viewport]),
@@ -7611,7 +7668,7 @@ impl GpuRenderer {
             // With readers alone (no blur), what the frame draws is that
             // reach: `render_flat` takes it rather than work it out again.
             None if !self.fresh && start.is_none() && self.plane.is_none() && !self.in_layer => {
-                match scene.has_backdrop_readers() {
+                match readers {
                     false => {
                         let reach =
                             blur_damage(damage, &scene.backdrop_filters(), viewport, self.scale);
@@ -7626,7 +7683,7 @@ impl GpuRenderer {
         // patch would draw them item by item.
         // A frame kept to patch fades item by item: kept only where that is
         // exact (no band of a fade it walked holds items that stack).
-        let painted = scene.take_painted_fades();
+        let painted = scene.take_painted_fades() || first_fades;
         let banding = painted && self.band_capable();
         if !painted && merged.is_none() {
             self.bands_seen = false;
@@ -8824,6 +8881,7 @@ impl GpuRenderer {
         quads: &mut [Quad],
         start: u32,
         fill_shading: Option<Shading>,
+        continuous: bool,
     ) -> Option<Shading> {
         if fill_shading.is_some() {
             return fill_shading;
@@ -8834,7 +8892,15 @@ impl GpuRenderer {
             self.images_awaited = true;
             return fill_shading;
         }
-        for quad in &mut quads[start as usize..] {
+        // (A box whose corners reach past the middle, `corners_reach`, takes
+        // the pipeline as it is: it draws them where `shape.w` doesn't ask
+        // for continuous ones.)
+        let shaped = if continuous {
+            &mut quads[start as usize..]
+        } else {
+            &mut [][..]
+        };
+        for quad in shaped {
             // (Not a transformed quad, whose `shape` is its matrix, nor a stroke.)
             if quad.options[2] < 0.5
                 && quad.mask[2] <= 0.
@@ -9520,7 +9586,6 @@ impl GpuRenderer {
             || self.plane.is_some()
             || self.in_layer
             || !self.effect_jobs.is_empty()
-            || scene.has_backdrop_blur()
             || scene.has_overflow_fades()
             || self.atlas_filling()
         {
@@ -10245,13 +10310,14 @@ impl GpuRenderer {
                 .map(|job| (job.node, job.purpose))
                 .collect(),
         };
-        // A scene with continuous corners draws with the copy that asks each
-        // box for its curve; any other with the one that has no such code.
+        // A scene with continuous corners, or with radii of a box's own per
+        // corner, draws with the copy that asks each box for its corners;
+        // any other with the one that has no such code.
         let curves = scene.has_corner_curves();
         if self.drew_curves != curves {
             self.curves_changed(curves);
         }
-        let result = match curves {
+        let result = match curves || scene.has_corner_radii() {
             false => self.render_flat_taking::<MODE, false>(scene, items, damage, merged, record),
             true => self.render_flat_taking::<MODE, true>(scene, items, damage, merged, record),
         };
@@ -10269,6 +10335,12 @@ impl GpuRenderer {
         record: bool,
     ) -> Result<GpuStats, GpuError> {
         let mut stats = GpuStats::default();
+        // The copy for scenes whose boxes may want the corners module asks
+        // each box whether it does: continuous corners, or radii of its own
+        // per corner reaching past its middle (`corners_reach`). The other
+        // copy asks nothing.
+        let continuous = CURVES && scene.has_corner_curves();
+        let reach = CURVES && scene.has_corner_radii();
         // Made already (a kept frame, patched, or one made to keep): drawn
         // as it is (it holds its background).
         let made = MODE != PATCH && std::mem::take(&mut self.draw_made);
@@ -10308,15 +10380,33 @@ impl GpuRenderer {
                 && d.x + d.width >= viewport.width
                 && d.y + d.height >= viewport.height
         });
-        let has_blur = items
-            .iter()
-            .any(|item| item.effects.opacity > 0. && item.effects.blur_radius > 0.);
+        // The scene indexes its backdrop effects. Most frames can skip the
+        // scan of their paint items entirely.
+        let has_blur = scene.has_blur_filter()
+            && if made {
+                !self.in_layer
+            } else {
+                items
+                    .iter()
+                    .rev()
+                    .any(|item| item.effects.opacity > 0. && item.effects.blur_radius > 0.)
+            };
         // Layer shaders reading what's behind them depend on it as a filter does.
         let readers = scene.has_backdrop_readers();
         // Reconstruct every sampled backdrop pixel before replaying filters. A
         // dependency can reach another filter, so expand to a fixed point.
         let damage = if self.fresh {
             vec![viewport]
+        } else if made && has_blur && !readers {
+            let filters: Vec<_> = self
+                .frame_draws
+                .iter()
+                .filter_map(|draw| {
+                    let (bounds, effects, _, _) = draw.blur.as_deref()?;
+                    Some((bounds.intersection(draw.clip)?, effects.blur_radius))
+                })
+                .collect();
+            blur_damage(damage, &filters, viewport, self.scale)
         } else if MODE != PATCH && (has_blur || readers) {
             // (Patching draws nothing: its damage is the window's.) Readers
             // alone: grown by the walk already, over all they can read.
@@ -10888,8 +10978,13 @@ impl GpuRenderer {
                                     }
                                 }
                             }
-                            if CURVES && scene.corner_curve(item.id) == CornerCurve::Continuous {
-                                fill_shading = self.continuous_box(&mut quads, start, fill_shading);
+                            if continuous && scene.corner_curve(item.id) == CornerCurve::Continuous
+                            {
+                                fill_shading =
+                                    self.continuous_box(&mut quads, start, fill_shading, true);
+                            } else if reach && corners_reach(style, bounds) {
+                                fill_shading =
+                                    self.continuous_box(&mut quads, start, fill_shading, false);
                             }
                         } else {
                             // (None for a popup's panel its system shadows,
@@ -10912,26 +11007,45 @@ impl GpuRenderer {
                                 );
                                 // Three sigmas out (`blur_radius` is the sigma).
                                 let outer = core.expand(shadow.blur_radius.max(0.) * 3.);
-                                quads.push(Quad {
+                                let corners = decoration::shadow_corners(
+                                    style,
+                                    core.width,
+                                    core.height,
+                                    spread,
+                                );
+                                let own = decoration::shadow_corners(
+                                    style,
+                                    bounds.width,
+                                    bounds.height,
+                                    0.,
+                                );
+                                let quad = Quad {
                                     rect: [outer.x, outer.y, outer.width, outer.height],
-                                    uv: [0.; 4],
+                                    // Where its box is, to paint only outside it
+                                    // (draw.wgsl's shadow): its offset here, its
+                                    // spread in `mask`, and in `shape` the box's
+                                    // radius where the spread took a corner off
+                                    // (its corners are `border`'s).
+                                    uv: [shadow.offset.x, shadow.offset.y, 0., 0.],
                                     color: rgba(shadow.color, item.effects.opacity),
                                     fade: [core.x, core.y, core.width, core.height],
                                     options: [0., 0., 0., 1.],
                                     shape: [
-                                        (style.radius + spread).max(0.),
+                                        shadow_hole_radius(own, corners),
                                         0.,
                                         shadow.blur_radius.max(0.001),
                                         0.,
                                     ],
-                                    border: decoration::shadow_corners(
-                                        style,
-                                        core.width,
-                                        core.height,
-                                        spread,
-                                    ),
-                                    mask: NO_MASK,
-                                });
+                                    border: corners,
+                                    mask: [0., spread, 0., 0.],
+                                };
+                                let hole = own.iter().copied().fold(0., f32::max);
+                                // (Continuous corners' shadows paint under their
+                                // box too: drawn whole.)
+                                let split = self.split_shading
+                                    && !(continuous
+                                        && scene.corner_curve(item.id) == CornerCurve::Continuous);
+                                push_shadow(&mut quads, quad, (bounds, hole), self.scale, split);
                             }
                             // Drawn by its border pass instead (`border_over`).
                             let later = style.border_over && ring;
@@ -11044,10 +11158,14 @@ impl GpuRenderer {
                                 if ring && !later {
                                     quads.push(ring_quad(style, bounds, opacity, edge_fade));
                                 }
-                                if CURVES && scene.corner_curve(item.id) == CornerCurve::Continuous
+                                if continuous
+                                    && scene.corner_curve(item.id) == CornerCurve::Continuous
                                 {
                                     fill_shading =
-                                        self.continuous_box(&mut quads, start, fill_shading);
+                                        self.continuous_box(&mut quads, start, fill_shading, true);
+                                } else if reach && corners_reach(style, bounds) {
+                                    fill_shading =
+                                        self.continuous_box(&mut quads, start, fill_shading, false);
                                 }
                             } else if let Some((key, uv)) = (!style.has_border() || ring)
                                 .then(|| axis_gradient(style, bounds))
@@ -11099,20 +11217,28 @@ impl GpuRenderer {
                                 if ring && !later {
                                     quads.push(ring_quad(style, bounds, opacity, edge_fade));
                                 }
-                                if CURVES && scene.corner_curve(item.id) == CornerCurve::Continuous
+                                if continuous
+                                    && scene.corner_curve(item.id) == CornerCurve::Continuous
                                 {
                                     fill_shading =
-                                        self.continuous_box(&mut quads, start, fill_shading);
+                                        self.continuous_box(&mut quads, start, fill_shading, true);
+                                } else if reach && corners_reach(style, bounds) {
+                                    fill_shading =
+                                        self.continuous_box(&mut quads, start, fill_shading, false);
                                 }
                             } else if style.decoration.is_some()
                                 && bounds.width > 0.
                                 && bounds.height > 0.
                             {
                                 // (Its shadows; the raster cuts its own corners.)
-                                if CURVES && scene.corner_curve(item.id) == CornerCurve::Continuous
+                                if continuous
+                                    && scene.corner_curve(item.id) == CornerCurve::Continuous
                                 {
                                     fill_shading =
-                                        self.continuous_box(&mut quads, start, fill_shading);
+                                        self.continuous_box(&mut quads, start, fill_shading, true);
+                                } else if reach && corners_reach(style, bounds) {
+                                    fill_shading =
+                                        self.continuous_box(&mut quads, start, fill_shading, false);
                                 }
                                 // Its border left to the border pass, when it has one.
                                 let drawn = match later {
@@ -11131,7 +11257,7 @@ impl GpuRenderer {
                                 let before = self.canvases.rasterizations();
                                 let (width, height, scale) =
                                     (bounds.width, bounds.height, self.scale);
-                                let id = match CURVES {
+                                let id = match continuous {
                                     false => self.canvas_texture(item.id, &mut stats, |cache| {
                                         cache.get_decoration(item.id, &drawn, width, height, scale)
                                     })?,
@@ -11164,10 +11290,11 @@ impl GpuRenderer {
                                     self.scale,
                                     self.split_shading,
                                 );
-                                if CURVES && scene.corner_curve(item.id) == CornerCurve::Continuous
+                                if continuous
+                                    && scene.corner_curve(item.id) == CornerCurve::Continuous
                                 {
                                     fill_shading =
-                                        self.continuous_box(&mut quads, start, fill_shading);
+                                        self.continuous_box(&mut quads, start, fill_shading, true);
                                 }
                             }
                         }
@@ -11589,7 +11716,7 @@ impl GpuRenderer {
                             } else {
                                 let mut b = Buffer::new_empty(Metrics::new(
                                     font_size.max(1.),
-                                    item.font.line_height.resolve(font_size),
+                                    text::line_pitch(&mut fonts, item.font, font_size),
                                 ));
                                 b.set_size(text::wrap_width(Some(wrap)), Some(bounds.height));
                                 text::set_buffer_text(
@@ -12462,15 +12589,20 @@ impl GpuRenderer {
                     .get_or_init(|| self.make_metal_frame())
                     .as_ref()
                     .is_some_and(|frame| frame.image_effects()),
+                // The corners module (continuous corners, corners past the
+                // middle), compiled for Metal too.
+                Shading::Continuous => self
+                    .metal_frame
+                    .get_or_init(|| self.make_metal_frame())
+                    .as_ref()
+                    .is_some_and(|frame| frame.corners()),
                 // Layer shaders and blend modes take the wgpu path, as layers'
-                // own frames do (gradient text's, `!self.in_layer` above), and
-                // so do continuous corners: draw.metal draws circular ones.
+                // own frames do (gradient text's, `!self.in_layer` above).
                 Shading::Filter(_)
                 | Shading::Blend
                 | Shading::FilterBlend(_)
                 | Shading::SourceIn
-                | Shading::Behind
-                | Shading::Continuous => false,
+                | Shading::Behind => false,
                 _ => true,
             }))
             && effect_jobs.iter().all(|job| {
@@ -12569,6 +12701,13 @@ impl GpuRenderer {
             };
             stats.vertex_buffer_allocations += usize::from(allocated);
             self.vertex_capacity = mapped.bytes();
+            vertices
+        } else if has_blur && let Some((kept, len)) = &mut self.kept_upload {
+            let belt = self.belt.get_mut();
+            let (vertices, allocated) =
+                kept.stage(&self.device, belt, &mut encoder, bytes, *len, &records);
+            stats.vertex_buffer_allocations += usize::from(allocated);
+            belt.finish();
             vertices
         } else {
             if needed > self.vertex_capacity {
@@ -13248,7 +13387,8 @@ impl GpuRenderer {
             }
         }
         for draw in draws.iter_mut() {
-            // draw.hlsl's corners are circular: the rest of the box is drawn.
+            // draw.hlsl's corners are circular, each held to half the box:
+            // the rest of the box is drawn.
             if draw.shading == Shading::Continuous && draw.end > draw.start {
                 d3d11_frame::left_out("continuous corners (drawn circular)");
                 draw.shading = Shading::Full;
@@ -14169,11 +14309,18 @@ impl GpuRenderer {
             };
             self.encode_damage(&mut pass, &deferred, picks, &mut stats);
         }
-        self.queue.submit([pending.finish()]);
+        self.submit_frame([pending.finish()]);
         self.belt.borrow_mut().recall();
         self.submitted();
         if let Some(mapped) = &self.mapped {
             mapped.borrow_mut().submitted();
+        }
+    }
+    fn submit_frame(&self, commands: impl IntoIterator<Item = wgpu::CommandBuffer>) {
+        if let Some(views) = self.views.as_deref().and_then(viewport::Views::take_batch) {
+            self.queue.submit(std::iter::once(views).chain(commands));
+        } else {
+            self.queue.submit(commands);
         }
     }
     fn submitted(&self) {
@@ -14289,7 +14436,7 @@ impl GpuRenderer {
                 .device
                 .create_shader_module(wgpu::ShaderModuleDescriptor {
                     label: Some("single-pass copy"),
-                    source: wgpu::ShaderSource::Wgsl(include_str!("copy_both.wgsl").into()),
+                    source: wgpu::ShaderSource::Wgsl(wgsl!("copy_both.wgsl").into()),
                 });
             let copy = self
                 .device
@@ -16946,7 +17093,7 @@ impl GpuRenderer {
                 .device
                 .create_shader_module(wgpu::ShaderModuleDescriptor {
                     label: Some("shifted copy"),
-                    source: wgpu::ShaderSource::Wgsl(include_str!("copy_offset.wgsl").into()),
+                    source: wgpu::ShaderSource::Wgsl(wgsl!("copy_offset.wgsl").into()),
                 });
             self.device
                 .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -17675,7 +17822,7 @@ impl GpuRenderer {
                     }),
                 );
             }
-            self.queue.submit([encoder.finish()]);
+            self.submit_frame([encoder.finish()]);
             self.belt.get_mut().recall();
             self.submitted();
             if let Some(mapped) = self.mapped.as_mut() {
@@ -18268,8 +18415,7 @@ impl GpuRenderer {
             pass.set_bind_group(0, self.blit_bind.as_ref().unwrap(), &[]);
             pass.draw(0..3, 0..1);
         }
-        self.queue
-            .submit(std::iter::once(encoder.finish()).chain(raw_copy));
+        self.submit_frame(std::iter::once(encoder.finish()).chain(raw_copy));
         self.belt.get_mut().recall();
         self.submitted();
         if let Some(mapped) = self.mapped.as_mut() {
@@ -18311,6 +18457,8 @@ impl GpuRenderer {
     pub fn trim(&mut self) {
         // Glyphs no text holds any more: given up, their cells free.
         self.free_glyphs();
+        // Hinted outlines, kept for a glyph rasterized again.
+        self.swash.release_hinted();
         self.backdrop = None;
         #[cfg(d3d11)]
         if let Some(state) = &mut self.d3d11 {
@@ -18324,6 +18472,9 @@ impl GpuRenderer {
             format!("{plane} trim")
         });
         self.flush_pending();
+        if let Some(kept) = &mut self.kept {
+            kept.upload.trim();
+        }
         // Fade bands' textures: a window at rest shows none being drawn.
         self.release_bands();
         // The font cache read at launch, checked as the host first goes idle.
@@ -18791,7 +18942,7 @@ impl GpuRenderer {
             pass.set_bind_group(0, &bind, &[]);
             pass.draw(0..3, 0..1);
         }
-        self.queue.submit([encoder.finish()]);
+        self.submit_frame([encoder.finish()]);
         self.submitted();
         if let Some(mapped) = self.mapped.as_mut() {
             mapped.get_mut().submitted();
@@ -19718,7 +19869,7 @@ pub(crate) fn single_use_module(
 /// shades a quad carrying uniforms (`mask.y`: their record in the region
 /// table, plus one) with `fill`'s colour and the rest as `shade` does.
 pub(crate) fn fill_source(user: &str) -> String {
-    fill_source_of(include_str!("draw.wgsl"), user)
+    fill_source_of(wgsl!("draw.wgsl"), user)
 }
 /// [`fill_source`], `draw` the quad shader or what stands for it
 /// (`shader_check`).
@@ -19759,7 +19910,7 @@ fn layer_frame((rect, uv): (Rect, [f32; 4]), node: Rect) -> [f32; 4] {
 /// `layer` and shades the result as `shade` does. The quad's `fade` is the
 /// node's box and `point` its untransformed position, so `p` is the node's.
 pub(crate) fn filter_source(user: &str) -> String {
-    filter_source_of(include_str!("draw.wgsl"), include_str!("blend.wgsl"), user)
+    filter_source_of(wgsl!("draw.wgsl"), wgsl!("blend.wgsl"), user)
 }
 /// [`filter_source`], `draw` and `blend` the quad shader and blend.wgsl or
 /// what stands for them (`shader_check`).
@@ -19953,8 +20104,8 @@ const BLEND_PLAIN: u64 = 0;
 pub(crate) fn blend_source() -> String {
     format!(
         "{}\n{}\n{}",
-        include_str!("draw.wgsl"),
-        include_str!("blend.wgsl"),
+        wgsl!("draw.wgsl"),
+        wgsl!("blend.wgsl"),
         "@fragment fn zgx_blended(input:Out)->@location(0) vec4<f32> {
  return zgx_blend(shade(input),zgx_beneath(input.position),u32(input.mask.z));
 }"
@@ -20988,7 +21139,7 @@ const BEHIND: wgpu::BlendState = {
 fn quad_shader(device: &wgpu::Device) -> wgpu::ShaderModule {
     device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("quads"),
-        source: wgpu::ShaderSource::Wgsl(include_str!("draw.wgsl").into()),
+        source: wgpu::ShaderSource::Wgsl(wgsl!("draw.wgsl").into()),
     })
 }
 fn quad_pipeline(
@@ -21248,53 +21399,98 @@ fn image_effect_quad(
 /// The image effects' module: the quad shader (draw.wgsl), whose vertex
 /// stage, clip regions and shading they share, and image_effects.wgsl.
 pub(crate) fn image_effect_source() -> String {
-    format!(
-        "{}\n{}",
-        include_str!("draw.wgsl"),
-        include_str!("image_effects.wgsl")
-    )
+    format!("{}\n{}", wgsl!("draw.wgsl"), wgsl!("image_effects.wgsl"))
 }
 /// draw.wgsl's lines working out a box's corner, and what they become for
 /// continuous corners: a second `shade` that way, not a copy to keep in step.
 const CONTINUOUS_LINES: [(&str, &str); 6] = [
     (
-        "   let distance=length(max(q,vec2(0.)))+min(max(q.x,q.y),0.)-radius;\n",
-        "   let continuous=v.shape.w>1.5&&radius>0.;\n   var edge=vec3(0.);\n   if continuous {edge=corner_edge(v.fade.zw*0.5-centred(v.position.xy,v.fade),radius,v.fade.zw);}\n   let distance=select(length(max(q,vec2(0.)))+min(max(q.x,q.y),0.)-radius,edge.x,continuous);\n",
+        wgsl_text!("   let distance=reach+min(max(q.x,q.y),0.)-radius;\n"),
+        wgsl_text!(
+            "   let continuous=v.shape.w>1.5&&radius>0.;\n   var edge=vec3(0.);\n   if continuous {edge=corner_edge(v.fade.zw*0.5-centred(v.position.xy,v.fade),radius,v.fade.zw);}\n   let distance=select(reach+min(max(q.x,q.y),0.)-radius,edge.x,continuous);\n"
+        ),
     ),
     (
-        "   let gradient=select(select(vec2(0.,1.),vec2(1.,0.),q.x>q.y),outside/max(reach,1e-20),reach>0.);\n",
-        "   let gradient=select(select(select(vec2(0.,1.),vec2(1.,0.),q.x>q.y),outside/max(reach,1e-20),reach>0.),edge.yz,continuous);\n",
+        wgsl_text!(
+            "   let gradient=select(select(vec2(0.,1.),vec2(1.,0.),q.x>q.y),outside/max(reach,1e-20),reach>0.);\n"
+        ),
+        wgsl_text!(
+            "   let gradient=select(select(select(vec2(0.,1.),vec2(1.,0.),q.x>q.y),outside/max(reach,1e-20),reach>0.),edge.yz,continuous);\n"
+        ),
     ),
     (
-        "     let inside=length(max(iq,vec2(0.)))+min(max(iq.x,iq.y),0.)-inner_radius;\n",
-        "     let curved=continuous&&inner_radius>0.;\n     var inner=vec3(0.);\n     if curved {inner=corner_edge(box.zw*0.5-centred(v.position.xy,box),inner_radius,box.zw);}\n     let inside=select(length(max(iq,vec2(0.)))+min(max(iq.x,iq.y),0.)-inner_radius,inner.x,curved);\n",
+        wgsl_text!(
+            "     let inside=length(max(iq,vec2(0.)))+min(max(iq.x,iq.y),0.)-inner_radius;\n"
+        ),
+        wgsl_text!(
+            "     let curved=continuous&&inner_radius>0.;\n     var inner=vec3(0.);\n     if curved {inner=corner_edge(box.zw*0.5-centred(v.position.xy,box),inner_radius,box.zw);}\n     let inside=select(length(max(iq,vec2(0.)))+min(max(iq.x,iq.y),0.)-inner_radius,inner.x,curved);\n"
+        ),
     ),
     // `CALayer`'s ramp is a pixel across its gradient, however thin that is.
     (
-        "     let aa=max(slope.x+slope.y,0.5);\n",
-        "     let aa=select(max(slope.x+slope.y,0.5),slope.x+slope.y,continuous);\n",
+        wgsl_text!("     let aa=max(slope.x+slope.y,0.5);\n"),
+        wgsl_text!("     let aa=select(max(slope.x+slope.y,0.5),slope.x+slope.y,continuous);\n"),
     ),
     (
-        "     let hollow=select(0.,clamp(0.5-inside/aa,0.,1.),box.z>0.&&box.w>0.);\n",
-        "     let inner_aa=select(aa,(inner.y+inner.z)/viewport.z,curved);\n     let hollow=select(0.,clamp(0.5-inside/inner_aa,0.,1.),box.z>0.&&box.w>0.);\n",
+        wgsl_text!("     let hollow=select(0.,clamp(0.5-inside/aa,0.,1.),box.z>0.&&box.w>0.);\n"),
+        wgsl_text!(
+            "     let inner_aa=select(aa,(inner.y+inner.z)/viewport.z,curved);\n     let hollow=select(0.,clamp(0.5-inside/inner_aa,0.,1.),box.z>0.&&box.w>0.);\n"
+        ),
     ),
     (
-        "let aa=max(select(dx+dy,max(dx,dy),radius<=0.),0.5);",
-        "let aa=select(max(select(dx+dy,max(dx,dy),radius<=0.),0.5),dx+dy,continuous);",
+        wgsl_text!("let aa=max(select(dx+dy,max(dx,dy),radius<=0.),0.5);"),
+        wgsl_text!("let aa=select(max(select(dx+dy,max(dx,dy),radius<=0.),0.5),dx+dy,continuous);"),
+    ),
+];
+/// draw.wgsl's lines working out a box's corners, and what they become for
+/// boxes whose corners reach past the middle (reach.wgsl), CSS fitting
+/// radii to each side rather than to half the box. (Its lines as `wgsl!`
+/// gives them: without their comments.)
+const REACH_LINES: [(&str, &str); 3] = [
+    // Fitted as CSS fits them, once a vertex: all scaled by one factor,
+    // the least of a side's length over its two radii, where a side's
+    // overflow it.
+    (
+        wgsl_text!("o.mask=v.mask;return o;\n}\n"),
+        wgsl_text!(
+            "o.mask=v.mask;\n if v.options.w>0.5 && v.options.z<0.5 {\n   let r=max(v.border,vec4(0.)); let s=v.fade.zw;\n   let fit=min(min(s.x/max(r.x+r.y,1e-6),s.x/max(r.w+r.z,1e-6)),min(s.y/max(r.x+r.w,1e-6),s.y/max(r.y+r.z,1e-6)));\n   o.border=r*min(fit,1.);\n }\n return o;\n}\n"
+        ),
+    ),
+    (
+        wgsl_text!(
+            "   let right=v.point.x>v.fade.x+v.fade.z*0.5; let bottom=v.point.y>v.fade.y+v.fade.w*0.5;\n   var corner=v.shape.x;\n   if v.options.w>0.5 {\n     corner=select(select(v.border.x,v.border.y,right),select(v.border.w,v.border.z,right),bottom);\n   }\n   let radius=clamp(corner,0.,min(v.fade.z,v.fade.w)*0.5);\n   let q=centred(v.position.xy,v.fade)-(v.fade.zw*0.5-vec2(radius));\n"
+        ),
+        wgsl_text!(
+            "   var corner=v.shape.x;\n   var right=v.point.x>v.fade.x+v.fade.z*0.5; var bottom=v.point.y>v.fade.y+v.fade.w*0.5;\n   var toward=centred(v.position.xy,v.fade); var side=vec2(0.); var limit=0.5;\n   if v.options.w>0.5 {\n     corner=select(select(v.border.x,v.border.y,right),select(v.border.w,v.border.z,right),bottom);\n     if v.shape.w<1.5 && zgx_reaches(v.border,v.fade.zw*0.5) {\n       let k=zgx_past_middle(v.border,v.fade.zw,v.point-v.fade.xy,zgx_from_middle(v.position.xy,v.fade));\n       toward=k.xy; corner=k.z; right=k.w>0.; bottom=abs(k.w)>1.5;\n       side=select(vec2(-1.),vec2(1.),vec2(right,bottom)); limit=1.;\n     }\n   }\n   let radius=clamp(corner,0.,min(v.fade.z,v.fade.w)*limit);\n   let q=toward-(v.fade.zw*0.5-vec2(radius));\n"
+        ),
+    ),
+    // A ring's inside, toward the outer edge's corner past the middle.
+    (
+        wgsl_text!(
+            "     let inner_radius=clamp(radius-(across+down)*0.5,0.,min(box.z,box.w)*0.5);\n     let iq=centred(v.position.xy,box)-(box.zw*0.5-vec2(inner_radius));\n"
+        ),
+        wgsl_text!(
+            "     let inner_radius=clamp(radius-(across+down)*0.5,0.,min(box.z,box.w)*limit);\n     let iq=select(zgx_from_middle(v.position.xy,box)*side,centred(v.position.xy,box),side==vec2(0.))-(box.zw*0.5-vec2(inner_radius));\n"
+        ),
     ),
 ];
 /// The module of `Shading::Continuous`: draw.wgsl, its corners those of
-/// continuous.wgsl where `shape.w` asks.
+/// continuous.wgsl where `shape.w` asks, and reaching past the middle where
+/// they do (reach.wgsl).
 pub(crate) fn continuous_source() -> String {
-    let mut source = include_str!("draw.wgsl").to_owned();
-    for (line, continuous) in CONTINUOUS_LINES {
+    let mut source = wgsl!("draw.wgsl").to_owned();
+    for (line, continuous) in REACH_LINES.into_iter().chain(CONTINUOUS_LINES) {
         assert!(
             source.matches(line).count() == 1,
             "draw.wgsl's corner line: {line}"
         );
         source = source.replace(line, continuous);
     }
-    format!("{source}\n{}", include_str!("continuous.wgsl"))
+    format!(
+        "{source}\n{}\n{}",
+        wgsl!("continuous.wgsl"),
+        wgsl!("reach.wgsl")
+    )
 }
 /// The blends quads draw with besides premultiplied alpha, by name: gradient
 /// text's (`Shading::SourceIn`, `Shading::Behind`), for `tests/every_shader.rs`
@@ -21312,11 +21508,11 @@ pub fn shader_modules() -> Vec<(&'static str, String)> {
     let present = |srgb: bool, post_alpha: bool| {
         format!(
             "const OUTPUT_SRGB:bool={srgb};\nconst POST_ALPHA:bool={post_alpha};\n{}",
-            include_str!("blit.wgsl")
+            wgsl!("blit.wgsl")
         )
     };
     [
-        ("draw", include_str!("draw.wgsl").to_owned()),
+        ("draw", wgsl!("draw.wgsl").to_owned()),
         ("polyline", polyline_source(false)),
         ("polyline with areas", polyline_source(true)),
         ("image effects", image_effect_source()),
@@ -21338,24 +21534,24 @@ pub fn shader_modules() -> Vec<(&'static str, String)> {
                 "fn layer(input:LayerInput)->vec4<f32> { return zgx_backdrop(input.p+vec2(4.,0.)); }",
             ),
         ),
-        ("blur", include_str!("blur.wgsl").to_owned()),
+        ("blur", wgsl!("blur.wgsl").to_owned()),
         (
             "blur, dual-source",
             format!(
                 "enable dual_source_blending;\n{}\n{BLUR_MIX}",
-                include_str!("blur.wgsl")
+                wgsl!("blur.wgsl")
             ),
         ),
-        ("effects", include_str!("effects.wgsl").to_owned()),
-        ("copy both", include_str!("copy_both.wgsl").to_owned()),
-        ("copy offset", include_str!("copy_offset.wgsl").to_owned()),
+        ("effects", wgsl!("effects.wgsl").to_owned()),
+        ("copy both", wgsl!("copy_both.wgsl").to_owned()),
+        ("copy offset", wgsl!("copy_offset.wgsl").to_owned()),
         (
             "texture upload",
-            include_str!("texture_upload.wgsl").to_owned(),
+            wgsl!("texture_upload.wgsl").to_owned(),
         ),
         (
             "native surface",
-            include_str!("native_surface.wgsl").to_owned(),
+            wgsl!("native_surface.wgsl").to_owned(),
         ),
         ("present", present(false, false)),
         ("present, sRGB, alpha after", present(true, true)),
@@ -21372,13 +21568,9 @@ pub fn shader_modules() -> Vec<(&'static str, String)> {
 /// stage and clip regions they share, polyline.wgsl, and its filled areas
 /// (area.wgsl) where they draw on the GPU (`areas_on_gpu`).
 fn polyline_source(areas: bool) -> String {
-    let strokes = include_str!("polyline.wgsl");
+    let strokes = wgsl!("polyline.wgsl");
     if areas {
-        return format!(
-            "{}\n{strokes}\n{}",
-            include_str!("draw.wgsl"),
-            include_str!("area.wgsl")
-        );
+        return format!("{}\n{strokes}\n{}", wgsl!("draw.wgsl"), wgsl!("area.wgsl"));
     }
     // Without the branch to areas, not only their shader: FXC's optimizer
     // still overflowed on a branch to a stub returning nothing, where the
@@ -21389,13 +21581,13 @@ fn polyline_source(areas: bool) -> String {
     );
     format!(
         "{}\n{}",
-        include_str!("draw.wgsl"),
+        wgsl!("draw.wgsl"),
         strokes.replace(AREA_BRANCH, "")
     )
 }
 /// The line of polyline.wgsl's `zgx_polyline` that hands an area to
 /// area.wgsl's `zgx_area`.
-const AREA_BRANCH: &str = " if v.shape.x>.5 {return zgx_area(v);}\n";
+const AREA_BRANCH: &str = wgsl_text!(" if v.shape.x>.5 {return zgx_area(v);}\n");
 /// Whether a canvas's filled areas draw as quads (area.wgsl), for a device
 /// of `backends` compiling shaders with `compiler`. Not where FXC compiles
 /// them (Direct3D 12 without DXC): its optimizer recursed on area.wgsl until
@@ -21484,7 +21676,7 @@ fn blit_pipeline(
                 "const OUTPUT_SRGB:bool={};\nconst POST_ALPHA:bool={};\n{}",
                 format.is_srgb(),
                 post_alpha,
-                include_str!("blit.wgsl")
+                wgsl!("blit.wgsl")
             ))
             .into(),
         ),
@@ -21573,6 +21765,25 @@ fn rect_outside(rect: Rect, clip: Rect) -> bool {
 }
 /// A backdrop filter's corner radii (top-left, top-right, bottom-right,
 /// bottom-left): a rounded panel blurs only inside its own curve.
+/// Whether a box's corners, fitted as CSS fits them (one factor for all
+/// where a side's two overflow it), reach past its middle: then its quads
+/// draw with the corners module (`continuous_source`, reach.wgsl), the
+/// quad shader's corners holding each to half the box. Only a box with
+/// corners of its own can: one radius for all fits within half the box.
+#[inline(always)]
+fn corners_reach(style: &zgx::scene::QuadStyle, bounds: Rect) -> bool {
+    style
+        .decoration
+        .as_ref()
+        .is_some_and(|d| d.corners.is_some())
+        && corners_past_middle(style, bounds)
+}
+#[cold]
+#[inline(never)]
+fn corners_past_middle(style: &zgx::scene::QuadStyle, bounds: Rect) -> bool {
+    let radii = decoration::shadow_corners(style, bounds.width, bounds.height, 0.);
+    radii.into_iter().fold(0f32, f32::max) > bounds.width.min(bounds.height) * 0.5
+}
 fn blur_corners(kind: &NodeKind, bounds: Rect) -> [f32; 4] {
     match kind {
         NodeKind::Panel { quad, .. } | NodeKind::Quad(quad) => {
@@ -21702,6 +21913,57 @@ fn push_panel(quads: &mut Vec<Quad>, quad: Quad, scale: f32, split: bool) {
         border: [0.; 4],
         ..quad
     });
+}
+/// Push a box shadow's quad. It paints only outside its box (draw.wgsl's
+/// `hole`), so away from the box's edges (past its largest corner radius
+/// and a pixel for antialiasing) it paints nothing: where that interior is
+/// large, the shadow goes as the four bands around it, and the GPU shades
+/// none of it. Every band keeps the shadow's own outer edges (the right
+/// and bottom ones measured back from the far edge, as `push_panel`'s do);
+/// the seams lie on whole device pixels.
+#[inline(always)]
+fn push_shadow(
+    quads: &mut Vec<Quad>,
+    quad: Quad,
+    (hole, radius): (Rect, f32),
+    scale: f32,
+    split: bool,
+) {
+    // Its interior lies inside its box: a box under `PANEL_INTERIOR` has
+    // none large enough, and its one quad goes without the bands' sums.
+    if !split || hole.width * hole.height < PANEL_INTERIOR {
+        quads.push(quad);
+        return;
+    }
+    push_shadow_bands(quads, quad, (hole, radius), scale);
+}
+/// `push_shadow` for a box large enough to have an interior to leave out.
+#[inline(never)]
+fn push_shadow_bands(quads: &mut Vec<Quad>, quad: Quad, (hole, radius): (Rect, f32), scale: f32) {
+    let band = radius.max(0.) + 1.;
+    let [x, y, width, height] = quad.rect;
+    let (right, bottom) = (x + width, y + height);
+    let (left, top) = (
+        ((hole.x + band).max(x) * scale).ceil() / scale,
+        ((hole.y + band).max(y) * scale).ceil() / scale,
+    );
+    let (inner_right, inner_bottom) = (
+        ((hole.x + hole.width - band).min(right) * scale).floor() / scale,
+        ((hole.y + hole.height - band).min(bottom) * scale).floor() / scale,
+    );
+    let (inner_width, inner_height) = (inner_right - left, inner_bottom - top);
+    if inner_width <= 0. || inner_height <= 0. || inner_width * inner_height < PANEL_INTERIOR {
+        quads.push(quad);
+        return;
+    }
+    for rect in [
+        [x, y, width, top - y],
+        [x, bottom, width, inner_bottom - bottom],
+        [x, top, left - x, inner_height],
+        [right, top, inner_right - right, inner_height],
+    ] {
+        quads.push(Quad { rect, ..quad });
+    }
 }
 /// Whether `push_panel` draws `quad` whole, known before its bands are
 /// worked out: the interior lies inside the box, so a box under
@@ -22578,7 +22840,7 @@ mod native_surface_shader_tests {
             .device
             .create_shader_module(wgpu::ShaderModuleDescriptor {
                 label: Some("NV12 portable validation"),
-                source: wgpu::ShaderSource::Wgsl(include_str!("native_surface.wgsl").into()),
+                source: wgpu::ShaderSource::Wgsl(wgsl!("native_surface.wgsl").into()),
             });
         let _pipeline = gpu
             .device
