@@ -151,9 +151,9 @@ fn column_sized_by_children(node: &Node) -> bool {
         && style.align != Align::Baseline
 }
 /// The room `kind`'s border takes of a column's layout.
-fn column_border(kind: &NodeKind) -> Insets {
+fn column_border(kind: &NodeKind, scale: f32) -> Insets {
     match kind {
-        NodeKind::Panel { quad, .. } => quad.layout_border(),
+        NodeKind::Panel { quad, .. } => quad.layout_border_at(scale),
         _ => Insets::default(),
     }
 }
@@ -1432,6 +1432,25 @@ impl Default for QuadStyle {
         }
     }
 }
+/// A border `width` (logical) on whole device pixels at `scale`, as
+/// Chrome lays out and paints border widths: one under a device pixel but
+/// above none is one, any other floored to whole ones (1.5 is 1 at 1x, 3
+/// at 2x). None, negative or not finite, it stays as it is.
+#[doc(hidden)]
+pub fn device_border_width(width: f32, scale: f32) -> f32 {
+    if width.is_nan() || width <= 0. || !width.is_finite() || scale <= 0. {
+        return width;
+    }
+    let device = width * scale;
+    // (A thousandth's slack for f32's rounding: 1.5 at 2x is 3, not
+    // 2.9999998.)
+    let whole = if device < 1. {
+        1.
+    } else {
+        (device + 1e-3).floor()
+    };
+    whole / scale
+}
 impl QuadStyle {
     /// Its border's widths (top, right, bottom, left): per side from the
     /// decoration, or `border_width` all round.
@@ -1459,6 +1478,52 @@ impl QuadStyle {
             bottom: side(sides.bottom),
             left: side(sides.left),
         }
+    }
+    /// `layout_border` with each side on whole device pixels at `scale`
+    /// (`device_border_width`); as it is when `scale` is 0 (unset).
+    #[doc(hidden)]
+    pub fn layout_border_at(&self, scale: f32) -> Insets {
+        let border = self.layout_border();
+        if scale <= 0. {
+            return border;
+        }
+        let at = |width| device_border_width(width, scale);
+        Insets {
+            top: at(border.top),
+            right: at(border.right),
+            bottom: at(border.bottom),
+            left: at(border.left),
+        }
+    }
+    /// It with its border's widths on whole device pixels at `scale`
+    /// (`device_border_width`), as they lay out (`layout_border_at`); None
+    /// where they are already, or `scale` is 0 (unset).
+    #[doc(hidden)]
+    pub fn on_device_pixels(&self, scale: f32) -> Option<QuadStyle> {
+        if scale <= 0. {
+            return None;
+        }
+        let at = |width| device_border_width(width, scale);
+        let uniform = at(self.border_width);
+        let sides = self
+            .decoration
+            .as_ref()
+            .and_then(|detail| detail.border_widths);
+        let snapped = sides.map(|sides| Insets {
+            top: at(sides.top),
+            right: at(sides.right),
+            bottom: at(sides.bottom),
+            left: at(sides.left),
+        });
+        if uniform.to_bits() == self.border_width.to_bits() && snapped == sides {
+            return None;
+        }
+        let mut style = self.clone();
+        style.border_width = uniform;
+        if let (Some(detail), Some(widths)) = (style.decoration.as_mut(), snapped) {
+            std::sync::Arc::make_mut(detail).border_widths = Some(widths);
+        }
+        Some(style)
     }
     /// Whether it has a visible border.
     pub fn has_border(&self) -> bool {
@@ -8428,8 +8493,9 @@ impl Scene {
         };
         let old_layout = container_layout(&self.node(id).kind);
         // A panel's border takes room in layout (`QuadStyle::layout_border`).
+        let scale = self.pixel_scale;
         let border = |kind: &NodeKind| match kind {
-            NodeKind::Panel { quad, .. } => quad.layout_border(),
+            NodeKind::Panel { quad, .. } => quad.layout_border_at(scale),
             _ => Insets::default(),
         };
         let old_layout = old_layout.filter(|_| border(&self.node(id).kind) == border(&kind));
@@ -13317,7 +13383,7 @@ impl Scene {
     /// The room `id`'s border takes in layout (`QuadStyle::layout_border`).
     pub(super) fn layout_border(&self, id: NodeId) -> Insets {
         match &self.node(id).kind {
-            NodeKind::Panel { quad, .. } => quad.layout_border(),
+            NodeKind::Panel { quad, .. } => quad.layout_border_at(self.pixel_scale),
             _ => Insets::default(),
         }
     }
@@ -13978,7 +14044,9 @@ impl Scene {
         let padding = style.padding_edges.unwrap_or(Insets::all(style.padding));
         // A container's layout, and the room its border takes.
         let (layout, border) = match &self.tree_node(id).kind {
-            NodeKind::Panel { layout, quad } => (Some(*layout), quad.layout_border()),
+            NodeKind::Panel { layout, quad } => {
+                (Some(*layout), quad.layout_border_at(self.pixel_scale))
+            }
             NodeKind::Container(layout) => (Some(*layout), Insets::default()),
             _ => (None, Insets::default()),
         };
@@ -14548,7 +14616,7 @@ impl Scene {
         let memo = ColumnMemo {
             pass: u64::MAX,
             style_writes: node.style_writes,
-            border: column_border(&node.kind),
+            border: column_border(&node.kind, self.pixel_scale),
             sums: None,
             whole: 0,
         };
@@ -14585,7 +14653,7 @@ impl Scene {
         let memo = ColumnMemo {
             pass: self.layout_pass,
             style_writes: node.style_writes,
-            border: column_border(&node.kind),
+            border: column_border(&node.kind, self.pixel_scale),
             sums: None,
             whole: was,
         };
@@ -14614,7 +14682,7 @@ impl Scene {
         if !is_column
             || last.pass != memo.pass
             || node.style_writes != memo.style_writes
-            || column_border(&node.kind) != memo.border
+            || column_border(&node.kind, self.pixel_scale) != memo.border
             || node.advanced_layout.is_some()
         {
             return None;
@@ -16521,7 +16589,7 @@ impl Scene {
         if scale == self.pixel_scale {
             return;
         }
-        self.pixel_scale = scale;
+        let was = std::mem::replace(&mut self.pixel_scale, scale);
         // Which boxes lie off the new grid (`off_grid`), each node's.
         self.off_grid_count = 0;
         for node in self.slots.iter_mut().filter_map(|slot| slot.node.as_mut()) {
@@ -16529,18 +16597,29 @@ impl Scene {
             node.boxed = node.boxed & !OFF_GRID | if off_grid { OFF_GRID } else { 0 };
             self.off_grid_count += usize::from(off_grid);
         }
-        // What scrolled before is put on the new grid.
-        let mut contents = Vec::new();
+        // What scrolled before is put on the new grid, and borders whose
+        // widths it rounds otherwise (`layout_border_at`) lay out again.
+        let (mut contents, mut bordered) = (Vec::new(), Vec::new());
         let mut stack = vec![self.root()];
         while let Some(id) = stack.pop() {
-            if self.node(id).scroll_copy {
+            let node = self.node(id);
+            if node.scroll_copy {
                 contents.push(id);
+            }
+            if let NodeKind::Panel { quad, .. } = &node.kind
+                && quad.layout_border_at(was) != quad.layout_border_at(scale)
+            {
+                bordered.push(id);
             }
             stack.extend_from_slice(self.children(id));
         }
         for id in contents {
             let transform = self.node(id).transform;
             self.set_transform(id, transform);
+        }
+        for id in bordered {
+            self.invalidate(id, PAINT);
+            self.invalidate_layout(id);
         }
     }
     /// Device pixels a point, as the host set it (`set_pixel_scale`); 0
@@ -16928,8 +17007,12 @@ impl Scene {
         let mut corners = Vec::new();
         for node_id in self.ancestors(id) {
             let node = self.tree_node(node_id);
-            let [Some(own), _] = rounded_clip(RoundedClip::default(), node, self.bounds(node_id))
-            else {
+            let [Some(own), _] = rounded_clip(
+                RoundedClip::default(),
+                node,
+                self.bounds(node_id),
+                self.pixel_scale,
+            ) else {
                 continue;
             };
             if node.clip_inset.is_some() || own.feather != Feather::NONE {
@@ -18211,7 +18294,7 @@ impl Scene {
                 if child_mask != mask {
                     self.painted_fades.set(true);
                 }
-                let mut child_rounded = rounded_clip(rounded, node, bounds);
+                let mut child_rounded = rounded_clip(rounded, node, bounds, self.pixel_scale);
                 // Its clip inset: on its item and descendants here, on the
                 // composite of an untransformed layer (after its effect), and
                 // inside a transformed one, where its own space is.
@@ -18844,7 +18927,7 @@ fn fade_mask(
 }
 /// The rounded clips a node passes to its children: its own box first when
 /// it clips both axes with rounded corners, otherwise those it inherited.
-fn rounded_clip(inherited: RoundedClip, node: &Node, bounds: Rect) -> RoundedClip {
+fn rounded_clip(inherited: RoundedClip, node: &Node, bounds: Rect, scale: f32) -> RoundedClip {
     let (NodeKind::Quad(quad) | NodeKind::Panel { quad, .. }) = &node.kind else {
         return inherited;
     };
@@ -18856,9 +18939,9 @@ fn rounded_clip(inherited: RoundedClip, node: &Node, bounds: Rect) -> RoundedCli
         None => (None, 0.),
     };
     if corners.is_some() {
-        return fitted_clip(inherited, node, quad, bounds, feather);
+        return fitted_clip(inherited, node, quad, bounds, (feather, scale));
     }
-    own_clip::<false>(inherited, node, quad, bounds, feather)
+    own_clip::<false>(inherited, node, quad, bounds, (feather, scale))
 }
 /// `rounded_clip` for a box with radii of its own per corner, out of the
 /// way of the many with one.
@@ -18869,9 +18952,9 @@ fn fitted_clip(
     node: &Node,
     quad: &QuadStyle,
     bounds: Rect,
-    feather: f32,
+    (feather, scale): (f32, f32),
 ) -> RoundedClip {
-    own_clip::<true>(inherited, node, quad, bounds, feather)
+    own_clip::<true>(inherited, node, quad, bounds, (feather, scale))
 }
 /// A box's own rounded clip ahead of `inherited`: its corners `FITTED` as
 /// CSS fits them (`native_view::corner_radii`), or its one radius, then
@@ -18882,7 +18965,7 @@ fn own_clip<const FITTED: bool>(
     node: &Node,
     quad: &QuadStyle,
     bounds: Rect,
-    feather: f32,
+    (feather, scale): (f32, f32),
 ) -> RoundedClip {
     let radii = match FITTED {
         true => crate::native_view::corner_radii(&node.kind, bounds),
@@ -18903,7 +18986,7 @@ fn own_clip<const FITTED: bool>(
     // the border box, a child filling the padding box covers the border's
     // corner arcs. A clip inset rounds the inset box instead (its caller).
     let border = if node.clip_inset.is_none() {
-        quad.layout_border()
+        quad.layout_border_at(scale)
     } else {
         Insets::default()
     };
@@ -19042,7 +19125,7 @@ impl<'a> Iterator for PaintIter<'a> {
             },
             _ => clip,
         };
-        let mut child_rounded = rounded_clip(rounded, node, bounds);
+        let mut child_rounded = rounded_clip(rounded, node, bounds, self.scene.pixel_scale);
         if let Some(inset) = inset
             && child_rounded != rounded
         {

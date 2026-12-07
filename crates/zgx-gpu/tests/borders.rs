@@ -228,3 +228,83 @@ fn borders_over_content_paint_after_the_nodes_children() {
         }
     }
 }
+
+/// With a pixel scale set, a border paints whole device pixels, as Chrome
+/// lays its widths out: half a pixel wide at 1x is one pixel of its full
+/// colour (not one at half strength), one and a half is one, per side too;
+/// unset, half a pixel stays half covered.
+#[test]
+fn a_fractional_border_paints_whole_device_pixels() {
+    let _gpu_fixture = gpu_fixture();
+    let draw = |pixel_scale: f32| {
+        let mut scene = Scene::new(SIZE as f32, SIZE as f32);
+        scene.set_pixel_scale(pixel_scale);
+        let root = scene.root();
+        scene.set_kind(
+            root,
+            NodeKind::Panel {
+                layout: Layout::Overlay,
+                quad: QuadStyle {
+                    fill: Color(255, 255, 255, 255),
+                    ..Default::default()
+                },
+            },
+        );
+        for (x, style) in [
+            (
+                20.,
+                QuadStyle {
+                    fill: Color(255, 255, 255, 255),
+                    border_color: DARK,
+                    border_width: 0.5,
+                    ..Default::default()
+                },
+            ),
+            (
+                110.,
+                QuadStyle {
+                    fill: Color(255, 255, 255, 255),
+                    border_color: DARK,
+                    decoration: Some(Arc::new(Decoration {
+                        border_widths: Some(Insets {
+                            top: 1.5,
+                            right: 0.4,
+                            bottom: 2.25,
+                            left: 1.,
+                        }),
+                        ..Default::default()
+                    })),
+                    ..Default::default()
+                },
+            ),
+        ] {
+            let node = scene.append(
+                root,
+                NodeKind::Panel {
+                    layout: Layout::Overlay,
+                    quad: style,
+                },
+                fixed(70., 60.),
+            );
+            scene.set_transform(node, Transform { x, y: 20. });
+        }
+        let mut gpu = GpuRenderer::new(SIZE, SIZE).unwrap();
+        let report = scene.flush();
+        gpu.render(&scene, &report.damage).unwrap();
+        gpu.readback().unwrap()
+    };
+    let ink = |p: [u8; 4]| p[0] <= 21;
+    let snapped = draw(1.);
+    // Half a pixel: one whole row and column, the next untouched.
+    assert!(ink(pixel(&snapped, 50, 20)) && pixel(&snapped, 50, 21) == WHITE);
+    assert!(ink(pixel(&snapped, 20, 50)) && pixel(&snapped, 21, 50) == WHITE);
+    // 1.5 on top: one row; 2.25 at the bottom: two; 0.4 at the right: one.
+    assert!(ink(pixel(&snapped, 140, 20)) && pixel(&snapped, 140, 21) == WHITE);
+    assert!(ink(pixel(&snapped, 140, 79)) && ink(pixel(&snapped, 140, 78)));
+    assert_eq!(pixel(&snapped, 140, 77), WHITE);
+    assert!(ink(pixel(&snapped, 179, 50)) && pixel(&snapped, 178, 50) == WHITE);
+    // Unset: half a pixel half covers its row.
+    let exact = draw(0.);
+    let half = pixel(&exact, 50, 20)[0];
+    assert!(half > 100 && half < 160, "half covered: {half}");
+}
