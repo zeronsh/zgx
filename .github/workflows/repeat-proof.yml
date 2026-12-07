@@ -1,0 +1,74 @@
+# EXPERIMENT (never merged): the gate's serial scenes counted alone and 16 at
+# once on xeon, each count's function file kept.
+name: repeat-proof
+on:
+  push:
+    branches: ['ci-speed-repeat-*']
+jobs:
+  proof:
+    runs-on: xeon
+    timeout-minutes: 300
+    container:
+      image: ubuntu:24.04
+      options: --security-opt seccomp=unconfined
+    permissions:
+      contents: read
+    env:
+      PARTS: main,zgx-video
+      HOME: /home/runner
+      CARGO_HOME: /home/runner/.cargo
+      RUSTUP_HOME: /home/runner/.rustup
+      ZGX_GATE_ALLOCS: "0"
+      ZGX_GATE_SCENES: animate,micro-vscroll-fixed-luau,micro-vscroll-variable-luau,mount,script-update,anime,script-layout,spans-plain,spans-follow,spans-md,list-state,md-stream,md-stream-text,note-letters,note-fence,video,app-mail,list-estimate,library-scroll,library-scroll-lazy,transcript-scroll,transcript-scroll-plain,startup,app-chat,md-stream-fade,md-stream-fade-between,app-sketch,app-code,app-code-search
+    defaults:
+      run:
+        shell: bash
+        working-directory: /home/runner/work/zgx/zgx
+    steps:
+      - name: Tools
+        working-directory: /
+        run: |
+          apt-get update -qq
+          DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
+            sudo git curl ca-certificates python3 build-essential xz-utils zstd > /dev/null
+          mkdir -p /home/runner/work/zgx /home/runner/work/_temp
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Checkout where the hosted runner has it
+        working-directory: /
+        run: |
+          git config --global --add safe.directory '*'
+          cp -a "$GITHUB_WORKSPACE" /home/runner/work/zgx/
+      - name: Rust
+        working-directory: /
+        run: |
+          curl -fsSL --retry 3 https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable --no-modify-path
+          echo "$CARGO_HOME/bin" >> "$GITHUB_PATH"
+      - name: Packages
+        run: sh .github/apt-install.sh valgrind cmake pkg-config fonts-dejavu-core libdbus-1-dev libfontconfig1-dev libwayland-dev libxcb1-dev libxkbcommon-dev libxrandr-dev mesa-vulkan-drivers libvulkan1
+      - name: Binaries
+        env:
+          ZGX_GATE_TARGET: target/perf-gate
+          ZGX_GATE_BIN_CACHE: /home/runner/work/_temp/gate-bin
+        run: python3 scripts/perf/gate.py HEAD --stage head --parts "$PARTS"
+      - name: Alone and 16 at once, interleaved
+        env:
+          ZGX_GATE_TARGET: target/perf-gate
+          ZGX_GATE_BIN_CACHE: /home/runner/work/_temp/gate-bin
+        run: |
+          out=/home/runner/work/_temp/proof
+          mkdir -p "$out"
+          for run in serial-1 at-once-1 serial-2 at-once-2 serial-3; do
+            if [ "${run%-*}" = at-once ]; then export ZGX_GATE_JOBS=16 ZGX_GATE_ALL_AT_ONCE=1; else export ZGX_GATE_JOBS=1; unset ZGX_GATE_ALL_AT_ONCE; fi
+            start=$(date +%s)
+            ZGX_GATE_KEEP_OUT="$out/outs/$run" python3 scripts/perf/gate.py HEAD --stage run --parts "$PARTS" --json "$out/$run.json" > "$out/$run.log" 2>&1 || true
+            echo "$run: $(( $(date +%s) - start )) s"
+          done
+          python3 scripts/perf/proof_compare.py "$out" || true
+          cp -a "$out" "$GITHUB_WORKSPACE/proof"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: proof-${{ github.ref_name }}
+          path: proof
