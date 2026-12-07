@@ -1,24 +1,33 @@
 package zgx
 
-// The zgx library: static by default (nothing to install or find at run
-// time), or shared with `-define:ZGX_SHARED=true` (for development, and
-// what hot reload will use). It is found in the `native` collection, as
-// `native:zgx/` (`-collection:native=<dir>`; `bindings/odin/build.sh` makes
-// one from a cargo build, and opm will make it from a release).
+// The zgx library, found in the `foreign` collection as
+// `foreign:zgx/<platform>/static/` (the default: nothing to install or find
+// at run time) or `foreign:zgx/<platform>/shared/` (with
+// `-define:ZGX_SHARED=true`, for development and hot reload). opm fills the
+// folder from a release; without opm, unpack a release archive (or run
+// `bindings/odin/build.sh`) into a folder and pass
+// `-collection:foreign=<that folder>`. `-define:ZGX_LIB=<path>` names the
+// library file itself instead.
 ZGX_SHARED :: #config(ZGX_SHARED, false)
 
+// The platform names opm and the release archives use.
+PLATFORM_OS :: "macos" when ODIN_OS == .Darwin else "windows" when ODIN_OS == .Windows else "freebsd" when ODIN_OS == .FreeBSD else "linux"
+PLATFORM_ARCH :: "arm64" when ODIN_ARCH == .arm64 else "amd64"
+PLATFORM :: PLATFORM_OS + "-" + PLATFORM_ARCH
+
+LIB_FILE :: "libzgx_c.dylib" when ZGX_SHARED && ODIN_OS == .Darwin else "zgx_c.dll.lib" when ZGX_SHARED && ODIN_OS == .Windows else "libzgx_c.so" when ZGX_SHARED else "zgx_c.lib" when ODIN_OS == .Windows else "libzgx_c.a"
+ZGX_LIB :: #config(ZGX_LIB, "foreign:zgx/" + PLATFORM + ("/shared/" when ZGX_SHARED else "/static/") + LIB_FILE)
+
+when !#exists(ZGX_LIB) {
+	#panic("zgx: no " + ZGX_LIB + "; put a release's files in a folder and pass -collection:foreign=<folder> (bindings/odin/README.md)")
+}
+
 when ZGX_SHARED {
-	when ODIN_OS == .Darwin {
-		foreign import lib "native:zgx/libzgx_c.dylib"
-	} else when ODIN_OS == .Windows {
-		foreign import lib "native:zgx/zgx_c.dll.lib"
-	} else {
-		foreign import lib "native:zgx/libzgx_c.so"
-	}
+	foreign import lib {ZGX_LIB}
 } else when ODIN_OS == .Darwin {
 	// What the Rust library links (`--print native-static-libs`).
 	foreign import lib {
-		"native:zgx/libzgx_c.a",
+		ZGX_LIB,
 		"system:System.framework",
 		"system:AppKit.framework",
 		"system:ApplicationServices.framework",
@@ -44,7 +53,7 @@ when ZGX_SHARED {
 	}
 } else when ODIN_OS == .Windows {
 	foreign import lib {
-		"native:zgx/zgx_c.lib",
+		ZGX_LIB,
 		"system:kernel32.lib",
 		"system:user32.lib",
 		"system:gdi32.lib",
@@ -68,7 +77,7 @@ when ZGX_SHARED {
 	}
 } else {
 	foreign import lib {
-		"native:zgx/libzgx_c.a",
+		ZGX_LIB,
 		// Linking needs libdbus-1's development package; the rest of what
 		// zgx uses (X11, Wayland, fonts, Vulkan) it loads as it runs.
 		"system:dbus-1",
