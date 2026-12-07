@@ -1188,8 +1188,9 @@ impl<'a> StrutRuns<'a> for LaidRuns<'a> {
 ///
 /// A line's strut is looked up only when its height or its baseline's place
 /// in it differs from the line before (in any text: a terminal's rows, a
-/// list's, are mostly one); two struts of one height putting a baseline at
-/// exactly one place share a pixel.
+/// list's, are mostly one) and from the few placed before it (a list whose
+/// rows alternate a title and its detail); two struts of one height putting
+/// a baseline at exactly one place share a pixel.
 #[doc(hidden)]
 pub struct Baselines {
     kept: Placed,
@@ -1205,14 +1206,20 @@ struct Placed {
     less: f32,
     above: f32,
 }
+/// How many placements `Baselines` keeps, the last first.
+const KEPT: usize = 4;
 thread_local! {
-    static PLACED: std::cell::Cell<Placed> = const {
-        std::cell::Cell::new(Placed { height: f32::NAN, offset: 0., scale: 0., less: 0., above: 0. })
+    static PLACED: [std::cell::Cell<Placed>; KEPT] = const {
+        [const {
+            std::cell::Cell::new(Placed { height: f32::NAN, offset: 0., scale: 0., less: 0., above: 0. })
+        }; KEPT]
     };
 }
 impl Default for Baselines {
     fn default() -> Self {
-        Self { kept: PLACED.get() }
+        Self {
+            kept: PLACED.with(|placed| placed[0].get()),
+        }
     }
 }
 impl Baselines {
@@ -1233,7 +1240,30 @@ impl Baselines {
     }
     #[cold]
     #[inline(never)]
-    fn place(
+    fn place(&mut self, height: f32, offset: f32, strut: [f32; 3], scale: f32) {
+        PLACED.with(|placed| {
+            // One placed before (not the last: `of` checked it), swapped
+            // with the last.
+            for kept in &placed[1..] {
+                let p = kept.get();
+                if p.height == height && p.offset == offset && p.scale == scale {
+                    kept.set(placed[0].get());
+                    placed[0].set(p);
+                    self.kept = p;
+                    return;
+                }
+            }
+            self.work_out(height, offset, strut, scale);
+            for i in (1..KEPT).rev() {
+                placed[i].set(placed[i - 1].get());
+            }
+            placed[0].set(self.kept);
+        });
+    }
+    /// The placement for lines of `height`, their baseline `offset` below
+    /// their top, at `scale`, from their strut.
+    #[inline(always)]
+    fn work_out(
         &mut self,
         height: f32,
         offset: f32,
@@ -1260,7 +1290,6 @@ impl Baselines {
             less,
             above,
         };
-        PLACED.set(self.kept);
     }
 }
 /// `x.round()` for a pixel coordinate (under 2^23), without the libm call
@@ -3939,6 +3968,23 @@ mod line_pitch_tests {
         // A second line one line height below the first.
         let two = ShapedText::with_font(&mut fonts, "Quartz\nQuartz", 15., None, &geist(Some(22.)));
         assert_eq!(two.drawn_baselines(1.), [16., 38.]);
+        // Texts of five styles in turn, more than `Baselines` keeps: each
+        // its own baseline whichever was placed before it.
+        let styles = [(13., 20.), (11., 16.), (15., 22.), (13., 17.), (20., 26.)];
+        let alone: Vec<f32> = styles
+            .iter()
+            .map(|&(size, line)| {
+                ShapedText::with_font(&mut fonts, "Quartz", size, None, &geist(Some(line)))
+                    .drawn_baselines(1.)[0]
+            })
+            .collect();
+        for round in 0..3 {
+            for (i, &(size, line)) in styles.iter().enumerate().skip(round % 2) {
+                let laid =
+                    ShapedText::with_font(&mut fonts, "Quartz", size, None, &geist(Some(line)));
+                assert_eq!(laid.drawn_baselines(1.)[0], alone[i], "{size} in {line}");
+            }
+        }
     }
 
     /// A kept pitch answers every copy of a style, its family named by
