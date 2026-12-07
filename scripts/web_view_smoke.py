@@ -942,12 +942,15 @@ def composing(session, seconds=20):
 
 def compose(session, checks, typing):
     """Pinyin "nihao", then Space: 你好 composed in the page's field, as one
-    composition: one compositionend, carrying 你好, and the field never
-    emptied on the way. zgx once emptied the preedit before committing, and
-    WebKit ended the composition with no text (the field cleared) and
-    inserted the commit with a second end. Then two compositions cancelled,
-    by Escape and by the focus leaving the page: each ends with nothing
-    committed, the field as it was. `typing` composes "ni" again."""
+    composition: one compositionend, carrying 你好. zgx once emptied the
+    preedit before committing, and WebKit ended the composition with no text
+    (an end with no data, the field cleared) and inserted the commit with a
+    second end. The field still reads empty for an instant inside the one
+    end: WebKit's own confirmation deletes the composition before inserting
+    its text, as in any WebKitGTK app (Editor::setComposition,
+    Source/WebCore/editing/Editor.cpp:2515-2521 at WebKit 90afb9b2b2). Then
+    two compositions cancelled, by Escape and by the focus leaving the page,
+    each as main's order cancels it. `typing` composes "ni" again."""
     session.wait(lambda: any(m[0].get("composition") == "start" for m in session.messages()), "no composition started", 15)
     started = next(i for i, m in enumerate(session.messages()) if m[0].get("composition") == "start")
     session.key("space")
@@ -956,10 +959,8 @@ def compose(session, checks, typing):
     session.wait(committed, "你好 was never committed", 15)
     time.sleep(1)  # anything the page hears after the commit, for the check
     heard = [m[0] for m in session.messages()[started:] if "composition" in m[0] or "value" in m[0]]
-    ends = [m for m in heard if m.get("composition") == "end"]
-    shown = next(i for i, m in enumerate(heard) if m.get("value") == "你好")
-    emptied = [m for m in heard[shown:] if m.get("value") == ""]
-    if len(ends) != 1 or emptied:
+    ends = [m.get("data") for m in heard if m.get("composition") == "end"]
+    if ends != ["你好"]:
         raise AssertionError(f"one composition should end once with 你好; the page heard {heard[-12:]}")
     checks["composed"] = "你好"
     for cancel, how in (("Escape", lambda: session.key("Escape")), ("focus leaving", lambda: session.click(700, 250))):
