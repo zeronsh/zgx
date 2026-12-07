@@ -2039,6 +2039,17 @@ fn place_text_quads(
         mask: NO_MASK,
     }));
 }
+/// A box shadow's box's corner radius where its spread took the shadow's
+/// corner off wholly (`corners` 0 there), which the shadow's own radius less
+/// the spread can't give back: the largest such corner's of the box's `own`
+/// (draw.wgsl's `shape.x`; boxes whose corners differ there are drawn with it
+/// at each).
+fn shadow_hole_radius(own: [f32; 4], corners: [f32; 4]) -> f32 {
+    own.iter()
+        .zip(corners)
+        .filter(|(_, shadow)| *shadow <= 0.)
+        .fold(0., |most, (own, _)| most.max(*own))
+}
 /// A shadowed text's clip: `clip` (its ancestors') over its box and where
 /// its shadows paint, each its box moved by the shadow's offset and grown by
 /// three sigmas (as the scene counts their damage). Its own clip, `own`,
@@ -10992,26 +11003,45 @@ impl GpuRenderer {
                                 );
                                 // Three sigmas out (`blur_radius` is the sigma).
                                 let outer = core.expand(shadow.blur_radius.max(0.) * 3.);
-                                quads.push(Quad {
+                                let corners = decoration::shadow_corners(
+                                    style,
+                                    core.width,
+                                    core.height,
+                                    spread,
+                                );
+                                let own = decoration::shadow_corners(
+                                    style,
+                                    bounds.width,
+                                    bounds.height,
+                                    0.,
+                                );
+                                let quad = Quad {
                                     rect: [outer.x, outer.y, outer.width, outer.height],
-                                    uv: [0.; 4],
+                                    // Where its box is, to paint only outside it
+                                    // (draw.wgsl's shadow): its offset here, its
+                                    // spread in `mask`, and in `shape` the box's
+                                    // radius where the spread took a corner off
+                                    // (its corners are `border`'s).
+                                    uv: [shadow.offset.x, shadow.offset.y, 0., 0.],
                                     color: rgba(shadow.color, item.effects.opacity),
                                     fade: [core.x, core.y, core.width, core.height],
                                     options: [0., 0., 0., 1.],
                                     shape: [
-                                        (style.radius + spread).max(0.),
+                                        shadow_hole_radius(own, corners),
                                         0.,
                                         shadow.blur_radius.max(0.001),
                                         0.,
                                     ],
-                                    border: decoration::shadow_corners(
-                                        style,
-                                        core.width,
-                                        core.height,
-                                        spread,
-                                    ),
-                                    mask: NO_MASK,
-                                });
+                                    border: corners,
+                                    mask: [0., spread, 0., 0.],
+                                };
+                                let hole = own.iter().copied().fold(0., f32::max);
+                                // (Continuous corners' shadows paint under their
+                                // box too: drawn whole.)
+                                let split = self.split_shading
+                                    && !(continuous
+                                        && scene.corner_curve(item.id) == CornerCurve::Continuous);
+                                push_shadow(&mut quads, quad, (bounds, hole), self.scale, split);
                             }
                             // Drawn by its border pass instead (`border_over`).
                             let later = style.border_over && ring;
@@ -21866,6 +21896,49 @@ fn push_panel(quads: &mut Vec<Quad>, quad: Quad, scale: f32, split: bool) {
         border: [0.; 4],
         ..quad
     });
+}
+/// Push a box shadow's quad. It paints only outside its box (draw.wgsl's
+/// `hole`), so away from the box's edges (past its largest corner radius
+/// and a pixel for antialiasing) it paints nothing: where that interior is
+/// large, the shadow goes as the four bands around it, and the GPU shades
+/// none of it. Every band keeps the shadow's own outer edges (the right
+/// and bottom ones measured back from the far edge, as `push_panel`'s do);
+/// the seams lie on whole device pixels.
+fn push_shadow(
+    quads: &mut Vec<Quad>,
+    quad: Quad,
+    (hole, radius): (Rect, f32),
+    scale: f32,
+    split: bool,
+) {
+    let band = radius.max(0.) + 1.;
+    let [x, y, width, height] = quad.rect;
+    let (right, bottom) = (x + width, y + height);
+    let (left, top) = (
+        ((hole.x + band).max(x) * scale).ceil() / scale,
+        ((hole.y + band).max(y) * scale).ceil() / scale,
+    );
+    let (inner_right, inner_bottom) = (
+        ((hole.x + hole.width - band).min(right) * scale).floor() / scale,
+        ((hole.y + hole.height - band).min(bottom) * scale).floor() / scale,
+    );
+    let (inner_width, inner_height) = (inner_right - left, inner_bottom - top);
+    if !split
+        || inner_width <= 0.
+        || inner_height <= 0.
+        || inner_width * inner_height < PANEL_INTERIOR
+    {
+        quads.push(quad);
+        return;
+    }
+    for rect in [
+        [x, y, width, top - y],
+        [x, bottom, width, inner_bottom - bottom],
+        [x, top, left - x, inner_height],
+        [right, top, inner_right - right, inner_height],
+    ] {
+        quads.push(Quad { rect, ..quad });
+    }
 }
 /// Whether `push_panel` draws `quad` whole, known before its bands are
 /// worked out: the interior lies inside the box, so a box under

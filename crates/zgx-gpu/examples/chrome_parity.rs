@@ -185,19 +185,31 @@ fn shadowed(
     w: f32,
     h: f32,
     radius: f32,
+    shadow: (f32, f32, f32, f32),
+    color: Color,
+) -> (View, String) {
+    shadowed_on(PAPER, (x, y, w, h), radius, shadow, color)
+}
+/// A box of `fill` rounded `radius` casting a shadow, which paints only
+/// outside it (seen through a translucent fill).
+fn shadowed_on(
+    fill: Color,
+    (x, y, w, h): (f32, f32, f32, f32),
+    radius: f32,
     (dx, dy, blur, spread): (f32, f32, f32, f32),
     color: Color,
 ) -> (View, String) {
     let (v, s) = placed(x, y, w, h);
     (
-        v.bg(PAPER).rounded(radius).shadow(BoxShadow {
+        v.bg(fill).rounded(radius).shadow(BoxShadow {
             color,
             offset: Transform { x: dx, y: dy },
             blur_radius: blur / 2.,
             spread,
         }),
         el(&format!(
-            "{s}background:#fff;border-radius:{radius}px;box-shadow:{dx}px {dy}px {blur}px {spread}px {}",
+            "{s}background:{};border-radius:{radius}px;box-shadow:{dx}px {dy}px {blur}px {spread}px {}",
+            css(fill),
             css(color)
         )),
     )
@@ -472,6 +484,28 @@ fn scenes() -> Vec<Scene> {
                     35.,
                     (0., 0., 40., 6.),
                     Color(0, 0, 0, 90),
+                ),
+            ],
+        ),
+        scene(
+            "shadows_translucent",
+            "shadows",
+            (280., 180.),
+            Color(243, 244, 246, 255),
+            vec![
+                shadowed_on(
+                    Color(255, 255, 255, 80),
+                    (30., 30., 90., 110.),
+                    16.,
+                    (0., 8., 24., 0.),
+                    Color(0, 0, 0, 90),
+                ),
+                shadowed_on(
+                    Color(37, 99, 235, 40),
+                    (160., 40., 90., 90.),
+                    6.,
+                    (0., 12., 30., -6.),
+                    Color(0, 0, 0, 110),
                 ),
             ],
         ),

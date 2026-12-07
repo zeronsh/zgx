@@ -141,9 +141,20 @@ fn shade_texel(input:Out, given:vec4<f32>, has_texel:bool)->vec4<f32> {
      let hollow=select(0.,clamp(0.5-inside/aa,0.,1.),box.z>0.&&box.w>0.);
      color.a*=max(clamp(0.5-distance/aa,0.,1.)-hollow,0.);
    } else if v.shape.z>0. {
-     // A box shadow (`shape.z` its sigma, half the CSS blur): the box
-     // blurred covers 0.5·erfc(d/(sigma·√2)) at signed distance d, half at
-     // its edge (not full: that read as a hard, dark band).
+     // A box shadow (`shape.z` its sigma, half the CSS blur) paints only
+     // outside its box, as CSS's outer shadows do: `uv` holds the shadow's
+     // offset, `mask.y` its spread and `shape.x` the box's radius where the
+     // spread took a corner's off wholly (elsewhere the shadow's less the
+     // spread; its own corners are `border`'s). A big box's interior isn't
+     // drawn at all (`push_shadow`).
+     let shadow_radii=v.border;
+     let spread=v.mask.y;
+     let box=vec4(v.fade.xy-v.uv+vec2(spread),v.fade.zw-vec2(2.*spread));
+     let box_radii=select(vec4(v.shape.x),shadow_radii-vec4(spread),shadow_radii>vec4(0.));
+     // (Continuous corners, `shape.w` 2, not CSS's, keep theirs under.)
+     if v.shape.w<1.5 {color.a*=1.-rounded(box,box_radii,0.,v.point);}
+     // The box blurred covers 0.5·erfc(d/(sigma·√2)) at signed distance d,
+     // half at its edge (not full: that read as a hard, dark band).
      let x=distance/(v.shape.z*1.41421356);
      let x2=x*x;
      let e=sign(x)*sqrt(1.-exp(-x2*(1.27323954+0.147*x2)/(1.+0.147*x2)));
