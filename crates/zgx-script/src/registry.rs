@@ -347,12 +347,16 @@ impl Drop for Hold {
 
 /// A host among the thread's that have loaded, linked in place (`Inner`
 /// holds it): a registry made after they loaded, or changed while they
-/// show, finds them with nothing allocated as they load.
+/// show, finds them with nothing allocated as they load. Two words: linked
+/// is the first host, or one with a host before it.
 #[derive(Default)]
 pub(crate) struct HostLink {
     prev: Cell<*const crate::Inner>,
     next: Cell<*const crate::Inner>,
-    linked: Cell<bool>,
+}
+/// Whether `host` (at `me`) is linked.
+fn linked(link: &HostLink, me: *const crate::Inner) -> bool {
+    !link.prev.get().is_null() || FIRST_HOST.with(Cell::get) == me
 }
 thread_local! {
     /// The first of the thread's hosts that have loaded (`HostLink`).
@@ -361,10 +365,10 @@ thread_local! {
 /// `host` among the thread's hosts, if it isn't.
 pub(crate) fn link(host: &Rc<crate::Inner>) {
     let link = &host.link;
-    if link.linked.get() {
+    let me = Rc::as_ptr(host);
+    if linked(link, me) {
         return;
     }
-    let me = Rc::as_ptr(host);
     let first = FIRST_HOST.with(Cell::get);
     link.prev.set(std::ptr::null());
     link.next.set(first);
@@ -373,15 +377,17 @@ pub(crate) fn link(host: &Rc<crate::Inner>) {
         unsafe { &*first }.link.prev.set(me);
     }
     FIRST_HOST.with(|f| f.set(me));
-    link.linked.set(true);
 }
 /// `host` no longer among them: as it drops, or moves (`configure`).
 pub(crate) fn unlink(host: &crate::Inner) {
     let link = &host.link;
-    if !link.linked.replace(false) {
+    if !linked(link, host) {
         return;
     }
-    let (prev, next) = (link.prev.get(), link.next.get());
+    let (prev, next) = (
+        link.prev.replace(std::ptr::null()),
+        link.next.replace(std::ptr::null()),
+    );
     if prev.is_null() {
         FIRST_HOST.with(|f| f.set(next));
     } else {
