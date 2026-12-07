@@ -560,12 +560,17 @@ fn a_border_and_a_sharp_shadow_follow_the_curve() {
         }
     }
     assert!(worst <= 3., "the ring is {worst} levels from the law");
-    // A sharp shadow's corner moves with the box's.
+    // A sharp shadow's corner moves with the box's (moved clear of its box,
+    // which a CSS shadow paints outside of).
     let (w, r) = (200., 60.);
+    let aside = w + 10.;
     let shadowed = |curve| {
-        let (mut gpu, mut scene, width) = window((220., 220.), scale);
+        let (mut gpu, mut scene, width) = window((220. + aside, 220.), scale);
         let style = QuadStyle {
-            shadow: Some(shadow(INK, 0.01)),
+            shadow: Some(BoxShadow {
+                offset: Transform { x: aside, y: 0. },
+                ..shadow(INK, 0.01)
+            }),
             fill: Color(0, 0, 0, 0),
             ..box_style(r)
         };
@@ -577,7 +582,10 @@ fn a_border_and_a_sharp_shadow_follow_the_curve() {
         shadowed(CornerCurve::Continuous),
     );
     let (column, row) = probe(w as f64, r as f64, scale as f64);
-    let (x, y) = ((4. * scale) as u32 + column, (4. * scale) as u32 + row);
+    let (x, y) = (
+        ((4. + aside) * scale) as u32 + column,
+        (4. * scale) as u32 + row,
+    );
     assert!(circle.at(x, y)[3] > 150);
     assert!(continuous.at(x, y)[3] < 30);
 }
