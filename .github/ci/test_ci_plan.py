@@ -23,6 +23,19 @@ PERF = ("perf",) + plan.PERF_PARTS
 
 
 class RuleTests(unittest.TestCase):
+    def test_no_crate_compiles_its_readme(self):
+        """crates/*/README.md runs nothing (plan.py's _CRATE_README): true while
+        no source includes one (the root README, zgx-desktop's docs, is not)."""
+        include = re.compile(r'include(?:_str|_bytes)?!\(\s*"([^"]+)"\s*\)')
+        for source in (ROOT / "crates").rglob("*.rs"):
+            if "target" in source.parts:
+                continue
+            for named in include.findall(source.read_text(encoding="utf-8", errors="replace")):
+                path = (source.parent / named).resolve()
+                if path.name == "README.md" and path.parent.parent == ROOT / "crates":
+                    self.fail(f"{source.relative_to(ROOT)} includes {path.relative_to(ROOT)}: "
+                              "plan.py's crate-README rule would skip its jobs")
+
     def check(self, cases):
         for path, jobs in cases:
             self.assertEqual(set(plan.jobs_for(path)), set(jobs), path)
