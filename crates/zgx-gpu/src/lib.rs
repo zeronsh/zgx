@@ -1846,6 +1846,10 @@ fn styled_glyphs<'a>(
                 let exact = (glyph.x + glyph.font_size * glyph.x_offset) * scale;
                 let placed = line_start.round() + (exact - line_start).round();
                 glyph.physical((placed - exact, 0.), scale)
+            } else if !SNAPS_GLYPHS && scale < SHARP_TEXT_BELOW {
+                // Linux below 2x: on the nearest half pixel, two places.
+                let exact = (glyph.x + glyph.font_size * glyph.x_offset) * scale;
+                glyph.physical(((exact * 2.).round() / 2. - exact, 0.), scale)
             } else {
                 glyph.physical((0., 0.), scale)
             };
