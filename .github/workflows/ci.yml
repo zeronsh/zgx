@@ -500,6 +500,7 @@ jobs:
           cargo build -p zgx-desktop --example web_view_probe --example web_view_schemes --features webkitgtk --locked
           cargo build -p zgx-run --locked
           cargo test -p zgx-desktop --lib --no-run --locked
+          cargo test -p zgx-gpu --lib --no-run --locked
       # X11, Wayland, IME, clipboard, DPI, accessibility and input probes. Each
       # owns its display or compositor, so they run side by side, eight at
       # once on four cores (they mostly wait: 150 s at four, 80 at eight);
@@ -757,6 +758,12 @@ jobs:
       - run: cargo fmt --all -- --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test -p zgx -p zgx-components -p zgx-desktop -p zgx-workload --all-targets --locked
+      # Confirm the patched macOS AccessKit KVO teardown probe actually ran
+      # (not its unpatched no-op stub).
+      - run: |
+          output="$(cargo test -p zgx-desktop --test macos_kvo_teardown --locked -- --nocapture)"
+          printf '%s\n' "$output"
+          printf '%s\n' "$output" | grep -Fq "macos_kvo_teardown: KVO observer survives AccessKit teardown"
       # Text in every script, shaped in the system's own fonts.
       - run: cargo test -p zgx-gpu --test text_scripts --test editor_selection --locked
       - run: cargo test -p zgx-fx --locked
