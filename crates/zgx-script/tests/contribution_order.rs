@@ -215,3 +215,12 @@ return ui.row {
         assert!(!texts.iter().any(|t| t == "Root one"), "{texts:?}");
     }
 }
+
+#[test]
+fn a_script_given_twice_loads_once_and_the_load_says_so() {
+    let mut h = with(&[("same.luau", ALPHA), ("same.luau", ZETA)]);
+    assert!(h.find("alpha").is_some(), "{:?}", h.texts());
+    assert!(h.find("zeta").is_none());
+    let error = h.error().expect("the second left out, said so");
+    assert!(error.contains("`same.luau` too"), "{error}");
+}
