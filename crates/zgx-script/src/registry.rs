@@ -10,7 +10,8 @@
 //!
 //! Order on a target never comes from when an owner registered (which is
 //! load order): entries are ordered by their order number (0 unless
-//! given), then by their owner's name, then as their owner added them.
+//! given), then by their owner's identity (a file script's path from the
+//! app's folder, a code script's name), then as their owner added them.
 //! Where several replace one element, the last in that order shows.
 
 use std::collections::BTreeMap;
@@ -18,15 +19,17 @@ use std::rc::Rc;
 
 use crate::node::{HookContribution, Node, Slots};
 
-/// What one owner added: to named slots, and at the app's elements.
+/// What one owner added: to named slots (each with the script's name,
+/// which `ui.slot { from }` reads), and at the app's elements.
 #[derive(Clone, Default)]
 struct Owned {
-    slots: Vec<(String, Rc<Node>)>,
+    slots: Vec<(String, Rc<str>, Rc<Node>)>,
     hooks: Vec<Rc<HookContribution>>,
 }
 
-/// Every owner's additions, by owner name (`BTreeMap`: the order names
-/// give is the order entries apply in).
+/// Every owner's additions, by its identity (`BTreeMap`: the order
+/// identities give is the order entries apply in): a file's path from the
+/// app's folder, unique where two scripts share a file name.
 #[derive(Clone, Default)]
 pub(crate) struct Registry {
     owners: BTreeMap<Rc<str>, Owned>,
@@ -38,14 +41,20 @@ impl Registry {
     pub(crate) fn register(
         &mut self,
         owner: Rc<str>,
-        slots: Vec<(String, Rc<Node>)>,
+        slots: Vec<(String, Rc<str>, Rc<Node>)>,
         hooks: Vec<HookContribution>,
     ) {
         if slots.is_empty() && hooks.is_empty() {
             self.owners.remove(&owner);
             return;
         }
-        let hooks = hooks.into_iter().map(Rc::new).collect();
+        let hooks = hooks
+            .into_iter()
+            .map(|mut hook| {
+                hook.key = owner.clone();
+                Rc::new(hook)
+            })
+            .collect();
         self.owners.insert(owner, Owned { slots, hooks });
     }
     /// The slots' contributions and the hooks, indexed for the lowering,
@@ -53,10 +62,10 @@ impl Registry {
     pub(crate) fn snapshot(&self) -> (Slots, crate::lower::Hooks) {
         let mut slots = Slots::new();
         let mut hooks: Vec<(i32, Rc<HookContribution>)> = Vec::new();
-        for (owner, owned) in &self.owners {
-            for (slot, node) in &owned.slots {
+        for owned in self.owners.values() {
+            for (slot, name, node) in &owned.slots {
                 slots.entry(slot.clone()).or_default().push((
-                    owner.clone(),
+                    name.clone(),
                     node.clone(),
                     Rc::default(),
                 ));
