@@ -20045,13 +20045,13 @@ var<private> zgx_pixels:mat2x2<f32>;
 fn zgx_sample(p:vec2<f32>)->vec4<f32> {
  let uv=zgx_frame.xy+clamp(p,zgx_painted.xy,zgx_painted.zw)*zgx_frame.zw;
  let t=textureSampleLevel(atlas,tex_sampler,uv,0.);
- return select(vec4(0.),vec4(t.rgb/t.a,t.a),t.a>0.);
+ return select(vec4f(),vec4(t.rgb/t.a,t.a),t.a>0.);
 }
 // What lies behind the node at logical `p` from its top-left, straight alpha.
 fn zgx_backdrop(p:vec2<f32>)->vec4<f32> {
  let pixel=zgx_origin+zgx_pixels*clamp(p,zgx_readable.xy,zgx_readable.zw);
  let t=textureSampleLevel(zgx_behind,tex_sampler,pixel/vec2<f32>(textureDimensions(zgx_behind)),0.);
- return select(vec4(0.),vec4(t.rgb/t.a,t.a),t.a>0.);
+ return select(vec4f(),vec4(t.rgb/t.a,t.a),t.a>0.);
 }",
         "fn zgx_filtered(input:Out)->vec4<f32> {
  var v=input;
@@ -20074,7 +20074,7 @@ fn zgx_backdrop(p:vec2<f32>)->vec4<f32> {
  zgx_readable=u.color1;
  zgx_pixels=inverse;
  zgx_origin=v.position.xy-inverse*p;
- let c=clamp(layer(LayerInput(zgx_sample(p),p,v.fade.zw,u.round0.x,viewport.z,array<vec4<f32>,4>(u.radii0,u.round1,u.radii1,u.fade_box),u.fade)),vec4(0.),vec4(1.));
+ let c=clamp(layer(LayerInput(zgx_sample(p),p,v.fade.zw,u.round0.x,viewport.z,array<vec4<f32>,4>(u.radii0,u.round1,u.radii1,u.fade_box),u.fade)),vec4f(),vec4(1.));
  return shade_texel(v,vec4(c.rgb*c.a,c.a),true);
 }
 @fragment fn zgx_filter(input:Out)->@location(0) vec4<f32> { return zgx_filtered(input); }
@@ -21518,7 +21518,7 @@ const CONTINUOUS_LINES: [(&str, &str); 6] = [
     (
         wgsl_text!("   let distance=reach+min(max(q.x,q.y),0.)-radius;\n"),
         wgsl_text!(
-            "   let continuous=v.shape.w>1.5&&radius>0.;\n   var edge=vec3(0.);\n   if continuous {edge=corner_edge(v.fade.zw*0.5-abs(c),radius,v.fade.zw);}\n   let distance=select(reach+min(max(q.x,q.y),0.)-radius,edge.x,continuous);\n"
+            "   let continuous=v.shape.w>1.5&&radius>0.;\n   var edge=vec3f();\n   if continuous {edge=corner_edge(v.fade.zw*0.5-abs(c),radius,v.fade.zw);}\n   let distance=select(reach+min(max(q.x,q.y),0.)-radius,edge.x,continuous);\n"
         ),
     ),
     (
@@ -21531,10 +21531,10 @@ const CONTINUOUS_LINES: [(&str, &str); 6] = [
     ),
     (
         wgsl_text!(
-            "     let inside=length(max(iq,vec2(0.)))+min(max(iq.x,iq.y),0.)-inner_radius;\n"
+            "     let inside=length(max(iq,vec2f()))+min(max(iq.x,iq.y),0.)-inner_radius;\n"
         ),
         wgsl_text!(
-            "     let curved=continuous&&inner_radius>0.;\n     var inner=vec3(0.);\n     if curved {inner=corner_edge(box.zw*0.5-abs(centred(v.position.xy,box)),inner_radius,box.zw);}\n     let inside=select(length(max(iq,vec2(0.)))+min(max(iq.x,iq.y),0.)-inner_radius,inner.x,curved);\n"
+            "     let curved=continuous&&inner_radius>0.;\n     var inner=vec3f();\n     if curved {inner=corner_edge(box.zw*0.5-abs(centred(v.position.xy,box)),inner_radius,box.zw);}\n     let inside=select(length(max(iq,vec2f()))+min(max(iq.x,iq.y),0.)-inner_radius,inner.x,curved);\n"
         ),
     ),
     // `CALayer`'s ramp is a pixel across its gradient, however thin that is.
@@ -21560,15 +21560,15 @@ const CONTINUOUS_LINES: [(&str, &str); 6] = [
 const REACH_LINES: [(&str, &str); 3] = [
     // Fitted once a vertex (`zgx_fitted`).
     (
-        wgsl_text!(",v.shape,v.border,v.mask);\n}\n"),
-        wgsl_text!(",v.shape,zgx_fitted(v),v.mask);\n}\n"),
+        wgsl_text!(",o,s,v.border,v.mask);\n}\n"),
+        wgsl_text!(",o,s,zgx_fitted(v),v.mask);\n}\n"),
     ),
     (
         wgsl_text!(
             "   let c=centred(v.position.xy,v.fade); let right=c.x>0.; let bottom=c.y>0.;\n   var corner=v.shape.x;\n   if v.options.w>0.5 {\n     corner=select(select(v.border.x,v.border.y,right),select(v.border.w,v.border.z,right),bottom);\n   }\n   let radius=clamp(corner,0.,min(v.fade.z,v.fade.w)*0.5);\n   let q=abs(c)-(v.fade.zw*0.5-vec2(radius));\n"
         ),
         wgsl_text!(
-            "   let c=centred(v.position.xy,v.fade); var right=c.x>0.; var bottom=c.y>0.;\n   var corner=v.shape.x;\n   var toward=abs(c); var side=vec2(0.); var limit=0.5;\n   if v.options.w>0.5 {\n     corner=select(select(v.border.x,v.border.y,right),select(v.border.w,v.border.z,right),bottom);\n     if v.shape.w<1.5 && zgx_reaches(v.border,v.fade.zw*0.5) {\n       let k=zgx_past_middle(v.border,v.fade.zw,v.point-v.fade.xy,c);\n       toward=k.xy; corner=k.z; right=k.w>0.; bottom=abs(k.w)>1.5;\n       side=select(vec2(-1.),vec2(1.),vec2(right,bottom)); limit=1.;\n     }\n   }\n   let radius=clamp(corner,0.,min(v.fade.z,v.fade.w)*limit);\n   let q=toward-(v.fade.zw*0.5-vec2(radius));\n"
+            "   let c=centred(v.position.xy,v.fade); var right=c.x>0.; var bottom=c.y>0.;\n   var corner=v.shape.x;\n   var toward=abs(c); var side=vec2f(); var limit=0.5;\n   if v.options.w>0.5 {\n     corner=select(select(v.border.x,v.border.y,right),select(v.border.w,v.border.z,right),bottom);\n     if v.shape.w<1.5 && zgx_reaches(v.border,v.fade.zw*0.5) {\n       let k=zgx_past_middle(v.border,v.fade.zw,v.point-v.fade.xy,c);\n       toward=k.xy; corner=k.z; right=k.w>0.; bottom=abs(k.w)>1.5;\n       side=select(vec2(-1.),vec2(1.),vec2(right,bottom)); limit=1.;\n     }\n   }\n   let radius=clamp(corner,0.,min(v.fade.z,v.fade.w)*limit);\n   let q=toward-(v.fade.zw*0.5-vec2(radius));\n"
         ),
     ),
     // A ring's inside, toward the outer edge's corner past the middle.
@@ -21577,7 +21577,7 @@ const REACH_LINES: [(&str, &str); 3] = [
             "     let inner_radius=clamp(radius-(across+down)*0.5,0.,min(box.z,box.w)*0.5);\n     let iq=abs(centred(v.position.xy,box))-(box.zw*0.5-vec2(inner_radius));\n"
         ),
         wgsl_text!(
-            "     let inner_radius=clamp(radius-(across+down)*0.5,0.,min(box.z,box.w)*limit);\n     let iq=select(centred(v.position.xy,box)*side,abs(centred(v.position.xy,box)),side==vec2(0.))-(box.zw*0.5-vec2(inner_radius));\n"
+            "     let inner_radius=clamp(radius-(across+down)*0.5,0.,min(box.z,box.w)*limit);\n     let iq=select(centred(v.position.xy,box)*side,abs(centred(v.position.xy,box)),side==vec2f())-(box.zw*0.5-vec2(inner_radius));\n"
         ),
     ),
 ];

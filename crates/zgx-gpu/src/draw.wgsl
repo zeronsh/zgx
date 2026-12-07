@@ -37,7 +37,7 @@ fn rounded(b:vec4<f32>, r:vec4<f32>, feather:f32, p:vec2<f32>)->f32 {
  if b.z<0. {return 1.;}
  let half=b.zw*.5; let q=p-b.xy-half;
  let radius=select(select(r.w,r.z,q.x>0.),select(r.x,r.y,q.x>0.),q.y<0.);
- let d=abs(q)-half+vec2(radius); let sdf=length(max(d,vec2(0.)))+min(max(d.x,d.y),0.)-radius;
+ let d=abs(q)-half+vec2(radius); let sdf=length(max(d,vec2f()))+min(max(d.x,d.y),0.)-radius;
  if feather>0. {let t=clamp(-sdf/feather,0.,1.); return t*t*(3.-2.*t);}
  return clamp(.5-sdf*viewport.z,0.,1.);
 }
@@ -47,7 +47,7 @@ fn tinted(index:f32, premultiplied:vec4<f32>)->vec4<f32> {
  let g=regions[u32(index)-1u];
  if g.tint.x<.5 || premultiplied.a<=0. {return premultiplied;}
  let c=vec4(premultiplied.rgb/premultiplied.a,1.);
- let rgb=clamp(vec3(dot(g.color0,c),dot(g.color1,c),dot(g.color2,c)),vec3(0.),vec3(1.));
+ let rgb=clamp(vec3(dot(g.color0,c),dot(g.color1,c),dot(g.color2,c)),vec3f(),vec3(1.));
  return vec4(rgb*premultiplied.a,premultiplied.a);
 }
 fn region(index:f32, position:vec2<f32>)->f32 {
@@ -63,8 +63,8 @@ fn region(index:f32, position:vec2<f32>)->f32 {
 // showed one).
 fn faded(b:vec4<f32>, f:vec4<f32>, p:vec2<f32>)->f32 {
  // (The four edges a lane each, as one: fewer expressions to compile.)
- let t=clamp(vec4(p.y-b.y,b.z-p.x,b.w-p.y,p.x-b.x)/f,vec4(0.),vec4(1.));
- let k=select(vec4(1.),t*t*(3.-2.*t),f>vec4(0.));
+ let t=clamp(vec4(p.y-b.y,b.z-p.x,b.w-p.y,p.x-b.x)/f,vec4f(),vec4(1.));
+ let k=select(vec4(1.),t*t*(3.-2.*t),f>vec4f());
  return k.x*k.y*k.z*k.w;
 }
 @group(0) @binding(2) var tex_sampler:sampler;
@@ -98,10 +98,10 @@ fn faded(b:vec4<f32>, f:vec4<f32>, p:vec2<f32>)->f32 {
 fn shadow_outside(v:Out)->f32 {
  let spread=v.mask.y;
  let box=vec4(v.fade.xy-v.uv+vec2(spread),v.fade.zw-vec2(2.*spread));
- let radii=select(vec4(v.shape.x),v.border-vec4(spread),v.border>vec4(0.));
+ let radii=select(vec4(v.shape.x),v.border-vec4(spread),v.border>vec4f());
  return 1.-rounded(box,radii,0.,v.point);
 }
-fn shade(input:Out)->vec4<f32> { return shade_texel(input,vec4(0.),false); }
+fn shade(input:Out)->vec4<f32> { return shade_texel(input,vec4f(),false); }
 // Where `at` (a pixel's centre, device pixels) lies from the middle of
 // `box` (logical), in logical units: the box's middle on a 64th of a device
 // pixel, so a box moved by whole pixels gives what it gave.
@@ -127,7 +127,7 @@ fn shade_texel(input:Out, given:vec4<f32>, has_texel:bool)->vec4<f32> {
    }
    let radius=clamp(corner,0.,min(v.fade.z,v.fade.w)*0.5);
    let q=abs(c)-(v.fade.zw*0.5-vec2(radius));
-   let outside=max(q,vec2(0.));
+   let outside=max(q,vec2f());
    let reach=length(outside);
    let distance=reach+min(max(q.x,q.y),0.)-radius;
    // Its slopes a device pixel across and down, from its gradient: what
@@ -144,10 +144,10 @@ fn shade_texel(input:Out, given:vec4<f32>, has_texel:bool)->vec4<f32> {
      let a=u32(v.shape.x); let b=u32(v.shape.z);
      let sides=vec4(f32(a&4095u),f32(a>>12u),f32(b&4095u),f32(b>>12u))/16.;
      let across=select(sides.w,sides.y,right); let down=select(sides.x,sides.z,bottom);
-     let box=vec4(v.fade.xy+sides.wx,max(v.fade.zw-sides.wx-sides.yz,vec2(0.)));
+     let box=vec4(v.fade.xy+sides.wx,max(v.fade.zw-sides.wx-sides.yz,vec2f()));
      let inner_radius=clamp(radius-(across+down)*0.5,0.,min(box.z,box.w)*0.5);
      let iq=abs(centred(v.position.xy,box))-(box.zw*0.5-vec2(inner_radius));
-     let inside=length(max(iq,vec2(0.)))+min(max(iq.x,iq.y),0.)-inner_radius;
+     let inside=length(max(iq,vec2f()))+min(max(iq.x,iq.y),0.)-inner_radius;
      // Its slopes (above), each pixel's own: Direct3D's `fwidth` is
      // coarse, one per 2×2 block, and softened rounded rings (a pixel 1.4 px
      // inside a 4 px border came out 94% covered).
@@ -178,7 +178,7 @@ fn shade_texel(input:Out, given:vec4<f32>, has_texel:bool)->vec4<f32> {
      // `decoration::shadow_tiled` reads the same.
      let span=radius+8.*v.shape.z; let into=v.fade.zw*.5-abs(c)+4.*v.shape.z;
      if v.shape.y>0. && all(into<vec2(span)) {
-       cover=dot(textureSampleLevel(atlas,tex_sampler,(vec2<f32>(c>vec2(0.))*(v.shape.y+1.)+max(into/span,vec2(0.))*v.shape.y-v.options.xy)/vec2<f32>(textureDimensions(atlas)),0.).ag,vec2(65280.,255.)/65535.);
+       cover=dot(textureSampleLevel(atlas,tex_sampler,(vec2<f32>(c>vec2f())*(v.shape.y+1.)+max(into/span,vec2f())*v.shape.y-v.options.xy)/vec2<f32>(textureDimensions(atlas)),0.).ag,vec2(65280.,255.)/65535.);
      }
      color.a*=cover;
    }
@@ -186,13 +186,13 @@ fn shade_texel(input:Out, given:vec4<f32>, has_texel:bool)->vec4<f32> {
    // `fwidth` (the slopes' sum) adds both axes' there when the pixel's 2×2
    // block reaches outside (a corner at an odd pixel), and shaded 3/4 what
    // the basic shader draws whole, so a box's pixels hung on its batch.
-   else {let dx=slope.x;let dy=slope.y;let aa=max(select(dx+dy,max(dx,dy),radius<=0.),0.5);let outer=clamp(0.5-distance/aa,0.,1.);let inner=clamp(0.5-(distance+v.shape.y)/aa,0.,1.);let ba=v.border.a*(outer-inner);let fa=color.a*(outer-ba);let alpha=ba+fa;let rgb=select(vec3(0.),(v.border.rgb*ba+color.rgb*fa)/max(alpha,0.00001),alpha>0.);color=vec4(rgb,alpha);}
+   else {let dx=slope.x;let dy=slope.y;let aa=max(select(dx+dy,max(dx,dy),radius<=0.),0.5);let outer=clamp(0.5-distance/aa,0.,1.);let inner=clamp(0.5-(distance+v.shape.y)/aa,0.,1.);let ba=v.border.a*(outer-inner);let fa=color.a*(outer-ba);let alpha=ba+fa;let rgb=select(vec3f(),(v.border.rgb*ba+color.rgb*fa)/max(alpha,0.00001),alpha>0.);color=vec4(rgb,alpha);}
  }
 
  // Premultiplied texels carry their alpha already: the colour stays
  // premultiplied from here (`basic`'s product), scaled by whatever later
  // scales alpha, rather than divided by it and multiplied back.
- var premultiplied=false; var rgb=vec3(0.); var scale=1.;
+ var premultiplied=false; var rgb=vec3f(); var scale=1.;
  if v.options.y>0.5 {
    var tex=given; if !has_texel {tex=textureSample(atlas,tex_sampler,v.uv);}
    if v.options.y>1.5 {premultiplied=true; rgb=color.rgb*tex.rgb*color.a; color.a=color.a*tex.a;}
