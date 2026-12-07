@@ -5679,6 +5679,10 @@ pub struct GpuRenderer {
     /// id, so icons batch with text instead of binding a texture each: each
     /// cell's origin and size (a shrunk atlas packs them again).
     image_cells: FxHashMap<u64, (u32, u32, u32, u32)>,
+    /// The frame a shadow last wanted a new corner tile in, and how many
+    /// more texels new tiles may take before a frame wants none: a quarter
+    /// of the atlas (`shadow_tile`).
+    shadow_tile_credit: (u64, u32),
     /// Frame of the last atlas recycle, to detect thrashing.
     atlas_recycled_at: u64,
     /// Compiled on the first backdrop filter.
@@ -6392,6 +6396,7 @@ impl GpuRenderer {
             svgs: Default::default(),
             blur_pipelines: None,
             image_cells: FxHashMap::default(),
+            shadow_tile_credit: (0, 259 * 259),
             // As if last recycled long ago: the first fill recycles.
             atlas_recycled_at: 0_u64.wrapping_sub(ATLAS_THRASH_FRAMES),
             blur_scratch: None,
@@ -6592,6 +6597,17 @@ impl GpuRenderer {
     /// (`trim_atlas` gives that back).
     pub fn atlas_grown(&self) -> bool {
         self.atlas_size > INITIAL_ATLAS
+    }
+    /// How many shadows' corner tiles the atlas holds, and their texels'
+    /// bytes (`shadow_tile`).
+    #[doc(hidden)]
+    pub fn debug_shadow_tiles(&self) -> (usize, usize) {
+        self.image_cells
+            .iter()
+            .filter(|(key, _)| *key & SHADOW_CELL != 0 && *key & WAVE_CELL == 0)
+            .fold((0, 0), |(n, bytes), (_, &(_, _, w, h))| {
+                (n + 1, bytes + (w * h * 4) as usize)
+            })
     }
     /// The glyph atlas down to the smallest that holds what the window's
     /// text and icons draw now, for a window idle a long while: up to 16 MB
@@ -17084,6 +17100,24 @@ impl GpuRenderer {
         let (x, y) = match self.image_cells.get(&key) {
             Some(&(x, y, _, _)) => (x, y),
             None => {
+                // A shadow whose blur or radius moves each frame wants a new
+                // tile each frame (a few milliseconds for a large one, and
+                // atlas room): in frames one after another, new tiles take a
+                // quarter of the atlas at most (or one of the largest, 2 × 128
+                // texels and their gutter), and past it shadows take the
+                // erfc's cover (0) until a frame wants none. The atlas never
+                // starts over for them, glyphs and all.
+                let (wanted, credit) = self.shadow_tile_credit;
+                let credit = match self.frame.wrapping_sub(wanted) > 1 {
+                    true => (self.atlas_size.max(INITIAL_ATLAS).pow(2) / 4).max(259 * 259),
+                    false => credit,
+                };
+                let texels = (2 * side + 3).pow(2);
+                if texels > credit {
+                    self.shadow_tile_credit = (self.frame, 0);
+                    return (0., [0.; 2]);
+                }
+                self.shadow_tile_credit = (self.frame, credit - texels);
                 let tile = decoration::shadow_tile(corners, sigma, side);
                 let wide = 2 * side;
                 let Ok(cell) = self.atlas_cell_even(wide, wide, |rgba, stride, (left, top)| {
