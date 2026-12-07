@@ -4511,9 +4511,20 @@ impl<K, V> Default for RowEntries<K, V> {
     }
 }
 impl<K, V> RowEntries<K, V> {
-    #[inline]
+    #[inline(always)]
+    pub(crate) fn primary(&self) -> &HashMap<K, V, rustc_hash::FxBuildHasher> {
+        &self.main
+    }
+    #[inline(always)]
+    pub(crate) fn primary_mut(&mut self) -> &mut HashMap<K, V, rustc_hash::FxBuildHasher> {
+        &mut self.main
+    }
+    #[inline(always)]
     pub(crate) fn len(&self) -> usize {
-        self.main.len() + self.overflow.as_deref().map_or(0, HashMap::len)
+        match self.overflow.as_deref() {
+            None => self.main.len(),
+            Some(extra) => self.main.len() + extra.len(),
+        }
     }
     pub(crate) fn iter_with_occ(&self) -> impl Iterator<Item = (&K, u32, &V)> {
         self.main.iter().map(|(key, value)| (key, 0, value)).chain(
@@ -4543,7 +4554,7 @@ impl<K, V> RowEntries<K, V> {
 impl<K: Eq + std::hash::Hash, V> RowEntries<K, V> {
     /// Whether `key` is currently mounted, and if so whether it maps uniquely
     /// to a single node or has duplicate occurrences in `overflow`.
-    #[inline]
+    #[inline(always)]
     pub(crate) fn mounted(
         &self,
         key: &K,
@@ -4552,11 +4563,7 @@ impl<K: Eq + std::hash::Hash, V> RowEntries<K, V> {
     where
         K: Clone,
     {
-        if self
-            .overflow
-            .as_deref()
-            .is_some_and(|extra| extra.contains_key(&(key.clone(), 1)))
-        {
+        if self.overflow.is_some() && self.contains_overflow(key, 1) {
             return crate::spare::Mounted::Duplicate;
         }
         match self.main.get(key) {
@@ -4565,7 +4572,7 @@ impl<K: Eq + std::hash::Hash, V> RowEntries<K, V> {
         }
     }
     /// Look up the mounted node for occurrence `occ` of `key`.
-    #[inline]
+    #[inline(always)]
     pub(crate) fn node_at(
         &self,
         key: &K,
@@ -4577,7 +4584,7 @@ impl<K: Eq + std::hash::Hash, V> RowEntries<K, V> {
     {
         self.get(key, occ).map(node_of)
     }
-    #[inline]
+    #[inline(always)]
     pub(crate) fn get(&self, key: &K, occ: u32) -> Option<&V>
     where
         K: Clone,
@@ -4585,12 +4592,20 @@ impl<K: Eq + std::hash::Hash, V> RowEntries<K, V> {
         if occ == 0 {
             self.main.get(key)
         } else {
-            self.overflow
-                .as_deref()
-                .and_then(|extra| extra.get(&(key.clone(), occ)))
+            self.get_overflow(key, occ)
         }
     }
-    #[inline]
+    #[cold]
+    #[inline(never)]
+    fn get_overflow(&self, key: &K, occ: u32) -> Option<&V>
+    where
+        K: Clone,
+    {
+        self.overflow
+            .as_deref()
+            .and_then(|extra| extra.get(&(key.clone(), occ)))
+    }
+    #[inline(always)]
     pub(crate) fn get_mut(&mut self, key: &K, occ: u32) -> Option<&mut V>
     where
         K: Clone,
@@ -4598,12 +4613,20 @@ impl<K: Eq + std::hash::Hash, V> RowEntries<K, V> {
         if occ == 0 {
             self.main.get_mut(key)
         } else {
-            self.overflow
-                .as_deref_mut()
-                .and_then(|extra| extra.get_mut(&(key.clone(), occ)))
+            self.get_overflow_mut(key, occ)
         }
     }
-    #[inline]
+    #[cold]
+    #[inline(never)]
+    fn get_overflow_mut(&mut self, key: &K, occ: u32) -> Option<&mut V>
+    where
+        K: Clone,
+    {
+        self.overflow
+            .as_deref_mut()
+            .and_then(|extra| extra.get_mut(&(key.clone(), occ)))
+    }
+    #[inline(always)]
     pub(crate) fn contains(&self, key: &K, occ: u32) -> bool
     where
         K: Clone,
@@ -4611,10 +4634,18 @@ impl<K: Eq + std::hash::Hash, V> RowEntries<K, V> {
         if occ == 0 {
             self.main.contains_key(key)
         } else {
-            self.overflow
-                .as_deref()
-                .is_some_and(|extra| extra.contains_key(&(key.clone(), occ)))
+            self.contains_overflow(key, occ)
         }
+    }
+    #[cold]
+    #[inline(never)]
+    fn contains_overflow(&self, key: &K, occ: u32) -> bool
+    where
+        K: Clone,
+    {
+        self.overflow
+            .as_deref()
+            .is_some_and(|extra| extra.contains_key(&(key.clone(), occ)))
     }
     #[inline]
     pub(crate) fn clear(&mut self) {
@@ -4645,13 +4676,21 @@ impl<K: Eq + std::hash::Hash, V> RowEntries<K, V> {
         if occ == 0 {
             self.main.remove(key)
         } else {
-            let extra = self.overflow.as_mut()?;
-            let removed = extra.remove(&(key.clone(), occ));
-            if extra.is_empty() {
-                self.overflow = None;
-            }
-            removed
+            self.remove_overflow(key, occ)
         }
+    }
+    #[cold]
+    #[inline(never)]
+    fn remove_overflow(&mut self, key: &K, occ: u32) -> Option<V>
+    where
+        K: Clone,
+    {
+        let extra = self.overflow.as_mut()?;
+        let removed = extra.remove(&(key.clone(), occ));
+        if extra.is_empty() {
+            self.overflow = None;
+        }
+        removed
     }
     /// Remove and return all mounted `(occ, value)` entries for `key` in
     /// ascending occurrence order, clearing `overflow` if it becomes empty.
@@ -4682,26 +4721,31 @@ impl<K: Eq + std::hash::Hash, V> RowEntries<K, V> {
         if occ == 0 {
             self.main.insert(key, value);
         } else {
-            self.overflow
-                .get_or_insert_default()
-                .insert((key, occ), value);
+            self.insert_overflow(key, occ, value);
         }
     }
-    /// Insert a constructed batch of rows, reserving primary capacity up front
-    /// while keeping `overflow` unallocated when all inserted keys are primary.
-    #[inline]
+    #[cold]
+    #[inline(never)]
+    fn insert_overflow(&mut self, key: K, occ: u32, value: V) {
+        self.overflow
+            .get_or_insert_default()
+            .insert((key, occ), value);
+    }
+    #[inline(always)]
     pub(crate) fn has_overflow(&self) -> bool {
         self.overflow.is_some()
     }
-    /// Insert newly constructed rows staged in `added`. On the unique-key fast
-    /// path (`occ.is_empty()`), detects repeated fresh keys directly via
-    /// `self.main.entry(key)` without a second scan or temporary hash set,
-    /// lazily populating `occ` and `self.overflow` only if two fresh rows in
-    /// the same pass share a key.
-    pub(crate) fn insert_added(
+    /// Insert newly constructed rows from the unique-key fast path (`occ`
+    /// empty). Uses compact `(K, V)` pairs and direct `self.main.entry(key)`
+    /// insertion; only if two fresh rows in the same pass share a key does it
+    /// outline into `insert_added_primary_duplicate` to populate `overflow`
+    /// and `occ`.
+    #[inline]
+    pub(crate) fn insert_added_primary<T>(
         &mut self,
-        added: Vec<(usize, K, u32, V)>,
-        keys_len: usize,
+        added: Vec<(K, V)>,
+        keys: &[T],
+        key_of: impl Fn(&T) -> &K,
         occ: &mut Vec<u32>,
     ) where
         K: Clone,
@@ -4709,47 +4753,85 @@ impl<K: Eq + std::hash::Hash, V> RowEntries<K, V> {
         if added.is_empty() {
             return;
         }
-        if !occ.is_empty() {
-            let primary = added.iter().filter(|(_, _, at, _)| *at == 0).count();
-            if primary != 0 {
-                self.main.reserve(primary);
-            }
-            let overflow = added.len() - primary;
-            if overflow != 0 {
-                self.overflow.get_or_insert_default().reserve(overflow);
-            }
-            for (_, key, at, value) in added {
-                self.insert(key, at, value);
-            }
-            return;
-        }
         self.main.reserve(added.len());
-        let mut next_dup: Option<HashMap<K, u32, rustc_hash::FxBuildHasher>> = None;
-        for (pos, key, _, value) in added {
+        let mut iter = added.into_iter();
+        while let Some((key, value)) = iter.next() {
             match self.main.entry(key) {
                 std::collections::hash_map::Entry::Vacant(slot) => {
                     slot.insert(value);
                 }
                 std::collections::hash_map::Entry::Occupied(slot) => {
                     let key = slot.key().clone();
-                    if occ.is_empty() {
-                        occ.resize(keys_len, 0);
-                    }
-                    let extra = self.overflow.get_or_insert_default();
-                    let next = next_dup
-                        .get_or_insert_with(Default::default)
-                        .entry(key.clone())
-                        .or_insert(1);
-                    let at = *next;
-                    *next += 1;
-                    extra.insert((key, at), value);
-                    occ[pos] = at;
+                    self.insert_added_primary_duplicate(key, value, iter, keys, key_of, occ);
+                    return;
                 }
             }
         }
     }
-    pub(crate) fn retain(&mut self, mut keep: impl FnMut(&K, &mut V) -> bool) {
-        self.main.retain(|key, value| keep(key, value));
+    #[cold]
+    #[inline(never)]
+    fn insert_added_primary_duplicate<T>(
+        &mut self,
+        first_key: K,
+        first_value: V,
+        rest: std::vec::IntoIter<(K, V)>,
+        keys: &[T],
+        key_of: impl Fn(&T) -> &K,
+        occ: &mut Vec<u32>,
+    ) where
+        K: Clone,
+    {
+        let extra = self.overflow.get_or_insert_default();
+        let mut next_dup: HashMap<K, u32, rustc_hash::FxBuildHasher> = Default::default();
+        next_dup.insert(first_key.clone(), 2);
+        extra.insert((first_key, 1), first_value);
+        for (key, value) in rest {
+            match self.main.entry(key) {
+                std::collections::hash_map::Entry::Vacant(slot) => {
+                    slot.insert(value);
+                }
+                std::collections::hash_map::Entry::Occupied(slot) => {
+                    let key = slot.key().clone();
+                    let next = next_dup.entry(key.clone()).or_insert(1);
+                    let at = *next;
+                    *next += 1;
+                    extra.insert((key, at), value);
+                }
+            }
+        }
+        occ.clear();
+        occ.reserve(keys.len());
+        let mut seen: HashMap<&K, u32, rustc_hash::FxBuildHasher> =
+            HashMap::with_capacity_and_hasher(keys.len(), Default::default());
+        for row in keys {
+            let count = seen.entry(key_of(row)).or_insert(0);
+            occ.push(*count);
+            *count += 1;
+        }
+    }
+    /// Insert newly constructed rows when `occ` was already populated on a
+    /// duplicate-key pass.
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn insert_added_duplicates(&mut self, added: Vec<(K, u32, V)>) {
+        if added.is_empty() {
+            return;
+        }
+        let primary = added.iter().filter(|(_, at, _)| *at == 0).count();
+        if primary != 0 {
+            self.main.reserve(primary);
+        }
+        let overflow = added.len() - primary;
+        if overflow != 0 {
+            self.overflow.get_or_insert_default().reserve(overflow);
+        }
+        for (key, at, value) in added {
+            self.insert(key, at, value);
+        }
+    }
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn retain_overflow(&mut self, mut keep: impl FnMut(&K, &mut V) -> bool) {
         if let Some(extra) = self.overflow.as_mut() {
             extra.retain(|(key, _), value| keep(key, value));
             if extra.is_empty() {
@@ -4780,6 +4862,10 @@ pub(crate) enum DragMemory {
     Many(Vec<DragSessionMemory>),
 }
 impl DragMemory {
+    #[inline(always)]
+    pub(crate) fn is_empty(&self) -> bool {
+        matches!(self, Self::Empty)
+    }
     #[inline]
     pub(crate) fn clear(&mut self) {
         *self = Self::Empty;
@@ -4911,6 +4997,7 @@ impl<K> DraggedRows<K> {
 /// on `ui.input`, pruning ended sessions from `memory` while preserving
 /// per-session ambiguity history across nested drags. Returns `Empty`
 /// immediately without scanning when no drag session exists on `ui.input`.
+#[inline(always)]
 pub(crate) fn dragged_rows<K: Eq + std::hash::Hash + Clone, V>(
     ui: &Ui,
     entries: &RowEntries<K, V>,
@@ -4919,9 +5006,22 @@ pub(crate) fn dragged_rows<K: Eq + std::hash::Hash + Clone, V>(
     index_of: impl Fn(&V) -> usize,
 ) -> DraggedRows<K> {
     if !ui.input.has_drag_session() {
-        memory.clear();
+        if !memory.is_empty() {
+            memory.clear();
+        }
         return DraggedRows::Empty;
     }
+    dragged_rows_cold(ui, entries, memory, node_of, index_of)
+}
+#[cold]
+#[inline(never)]
+fn dragged_rows_cold<K: Eq + std::hash::Hash + Clone, V>(
+    ui: &Ui,
+    entries: &RowEntries<K, V>,
+    memory: &mut DragMemory,
+    node_of: impl Fn(&V) -> NodeId,
+    index_of: impl Fn(&V) -> usize,
+) -> DraggedRows<K> {
     memory.prune(|session| ui.input.is_drag_session_active(session));
     let scene = ui.scene.borrow();
     let mut found = DraggedRows::Empty;
@@ -4954,26 +5054,12 @@ struct ReconciledKey<K, V> {
     placed: Vec<(u32, u32)>,
     retired: Vec<(u32, V)>,
 }
-enum ReconciledList<K, V> {
-    Empty,
-    One(ReconciledKey<K, V>),
-    Many(Vec<ReconciledKey<K, V>>),
-}
-impl<K, V> ReconciledList<K, V> {
-    #[inline]
-    fn is_empty(&self) -> bool {
-        matches!(self, Self::Empty)
-    }
-    #[inline]
-    fn push(&mut self, record: ReconciledKey<K, V>) {
-        match std::mem::replace(self, Self::Empty) {
-            Self::Empty => *self = Self::One(record),
-            Self::One(first) => *self = Self::Many(vec![first, record]),
-            Self::Many(mut list) => {
-                list.push(record);
-                *self = Self::Many(list);
-            }
-        }
+/// Heap-boxed list of reconciled keys so `DragReconcile` stays two pointers on
+/// the hot virtual-list stack (`None` on every pass with no drag adjustments).
+struct ReconciledKeys<K, V>(Vec<ReconciledKey<K, V>>);
+impl<K, V> Default for ReconciledKeys<K, V> {
+    fn default() -> Self {
+        Self(Vec::new())
     }
 }
 /// Ended folded drag source remembered so reconciliation aligns its key by row
@@ -4982,42 +5068,35 @@ pub(crate) struct DragCleanup<K> {
     pub(crate) row: DraggedRow<K>,
     pub(crate) ambiguous: bool,
 }
+/// Per-pass metadata shared across drag-reconciliation calls.
+pub(crate) struct DragPass<'a> {
+    pub(crate) memory: &'a mut DragMemory,
+    pub(crate) length: usize,
+    pub(crate) length_changed: bool,
+}
 enum ReconcileTarget<'b, K> {
     Active(&'b [DraggedRow<K>]),
     Cleanup(&'b DragCleanup<K>),
 }
 /// Reverts pre-reconciliation drag slot adjustments in `RowEntries` if the
 /// pass unwinds (for example on a failing row constructor) or returns early.
+/// Kept to two pointers (`entries` + nullable `reconciled`) so passes with no
+/// drag adjustments pay zero heap allocations and one null check on drop.
 pub(crate) struct DragReconcile<'a, K: Eq + std::hash::Hash + Clone, V> {
     entries: &'a mut RowEntries<K, V>,
-    memory: &'a mut DragMemory,
-    length_changed: bool,
-    reconciled: ReconciledList<K, V>,
+    reconciled: Option<Box<ReconciledKeys<K, V>>>,
 }
 impl<'a, K: Eq + std::hash::Hash + Clone, V> DragReconcile<'a, K, V> {
-    pub(crate) fn new(
-        entries: &'a mut RowEntries<K, V>,
-        memory: &'a mut DragMemory,
-        length_changed: bool,
-    ) -> Self {
+    #[inline(always)]
+    pub(crate) fn new(entries: &'a mut RowEntries<K, V>) -> Self {
         Self {
             entries,
-            memory,
-            length_changed,
-            reconciled: ReconciledList::Empty,
+            reconciled: None,
         }
     }
-    #[inline]
+    #[inline(always)]
     pub(crate) fn has_adjustment(&self) -> bool {
-        !self.reconciled.is_empty()
-    }
-    #[inline]
-    pub(crate) fn is_ambiguous(&self, session: u64) -> bool {
-        self.memory.is_ambiguous(session)
-    }
-    #[inline]
-    pub(crate) fn arm_end_notify(&mut self, session: u64) -> bool {
-        self.memory.arm_end_notify(session)
+        self.reconciled.is_some()
     }
     /// Align mounted entries for `dragged[0].key` with `keys` before budgeting
     /// and `stamp_rows`, protecting every live drag source in `dragged` that
@@ -5036,18 +5115,18 @@ impl<'a, K: Eq + std::hash::Hash + Clone, V> DragReconcile<'a, K, V> {
     #[inline(never)]
     pub(crate) fn prepare<T>(
         &mut self,
+        pass: &mut DragPass<'_>,
         dragged: &[DraggedRow<K>],
         keys: &[T],
-        length: usize,
         row_of: impl Fn(&T) -> (&K, usize),
         entry_index_of: impl Fn(&V) -> usize,
         key_at: &mut dyn FnMut(usize) -> K,
     ) -> bool {
         debug_assert!(!dragged.is_empty());
         self.prepare_target(
+            pass,
             ReconcileTarget::Active(dragged),
             keys,
-            length,
             row_of,
             entry_index_of,
             key_at,
@@ -5059,17 +5138,17 @@ impl<'a, K: Eq + std::hash::Hash + Clone, V> DragReconcile<'a, K, V> {
     #[inline(never)]
     pub(crate) fn prepare_cleanup<T>(
         &mut self,
+        pass: &mut DragPass<'_>,
         cleanup: &DragCleanup<K>,
         keys: &[T],
-        length: usize,
         row_of: impl Fn(&T) -> (&K, usize),
         entry_index_of: impl Fn(&V) -> usize,
         key_at: &mut dyn FnMut(usize) -> K,
     ) -> bool {
         self.prepare_target(
+            pass,
             ReconcileTarget::Cleanup(cleanup),
             keys,
-            length,
             row_of,
             entry_index_of,
             key_at,
@@ -5077,9 +5156,9 @@ impl<'a, K: Eq + std::hash::Hash + Clone, V> DragReconcile<'a, K, V> {
     }
     fn prepare_target<T>(
         &mut self,
+        pass: &mut DragPass<'_>,
         target: ReconcileTarget<'_, K>,
         keys: &[T],
-        length: usize,
         row_of: impl Fn(&T) -> (&K, usize),
         entry_index_of: impl Fn(&V) -> usize,
         key_at: &mut dyn FnMut(usize) -> K,
@@ -5110,14 +5189,14 @@ impl<'a, K: Eq + std::hash::Hash + Clone, V> DragReconcile<'a, K, V> {
                 if target_count > 1 {
                     for d in group {
                         if d.key == *key {
-                            self.memory.mark_ambiguous(d.session);
+                            pass.memory.mark_ambiguous(d.session);
                         }
                     }
                     true
                 } else {
                     group
                         .iter()
-                        .any(|d| d.key == *key && self.memory.is_ambiguous(d.session))
+                        .any(|d| d.key == *key && pass.memory.is_ambiguous(d.session))
                 }
             }
             ReconcileTarget::Cleanup(cleanup) => cleanup.ambiguous || target_count > 1,
@@ -5126,7 +5205,7 @@ impl<'a, K: Eq + std::hash::Hash + Clone, V> DragReconcile<'a, K, V> {
             return false;
         }
         let retire_ambiguous_drag =
-            matches!(target, ReconcileTarget::Active(_)) && self.length_changed && ambiguous;
+            matches!(target, ReconcileTarget::Active(_)) && pass.length_changed && ambiguous;
         if !retire_ambiguous_drag && unchanged && !self.entries.contains(key, target_count) {
             return true;
         }
@@ -5148,14 +5227,14 @@ impl<'a, K: Eq + std::hash::Hash + Clone, V> DragReconcile<'a, K, V> {
             || (!ambiguous
                 && single_mounted
                 && target_count == 1
-                && primary.index < length
+                && primary.index < pass.length
                 && key_at(primary.index) == *key);
         if dragged_still_at_index && !dragged_in_targets {
             ambiguous = true;
             if let ReconcileTarget::Active(group) = target {
                 for d in group {
                     if d.key == *key {
-                        self.memory.mark_ambiguous(d.session);
+                        pass.memory.mark_ambiguous(d.session);
                     }
                 }
             }
@@ -5169,8 +5248,8 @@ impl<'a, K: Eq + std::hash::Hash + Clone, V> DragReconcile<'a, K, V> {
         for (old_occ, entry) in saved {
             let old_index = entry_index_of(&entry);
             let retire_source = match target {
-                ReconcileTarget::Active(group) if self.length_changed => group.iter().any(|d| {
-                    d.key == *key && d.occ == old_occ && self.memory.is_ambiguous(d.session)
+                ReconcileTarget::Active(group) if pass.length_changed => group.iter().any(|d| {
+                    d.key == *key && d.occ == old_occ && pass.memory.is_ambiguous(d.session)
                 }),
                 _ => false,
             };
@@ -5206,95 +5285,107 @@ impl<'a, K: Eq + std::hash::Hash + Clone, V> DragReconcile<'a, K, V> {
         {
             return true;
         }
-        self.reconciled.push(ReconciledKey {
-            key: key.clone(),
-            placed,
-            retired,
-        });
+        self.reconciled
+            .get_or_insert_with(Default::default)
+            .0
+            .push(ReconciledKey {
+                key: key.clone(),
+                placed,
+                retired,
+            });
         true
     }
-    /// Commit any slot adjustments, returning retired entries whose scene
-    /// nodes the caller must dispose alongside unstamped rows.
-    pub(crate) fn commit(&mut self) -> Vec<V> {
-        match std::mem::replace(&mut self.reconciled, ReconciledList::Empty) {
-            ReconciledList::Empty => Vec::new(),
-            ReconciledList::One(ReconciledKey { retired, .. }) => {
-                retired.into_iter().map(|(_, entry)| entry).collect()
+    /// Commit any slot adjustments, returning retired entries (if any) whose
+    /// scene nodes the caller must dispose alongside unstamped rows.
+    #[inline(always)]
+    pub(crate) fn take_retired(&mut self) -> Option<Vec<V>> {
+        self.reconciled.take().map(take_retired_cold)
+    }
+}
+#[cold]
+#[inline(never)]
+#[allow(clippy::boxed_local)]
+fn take_retired_cold<K, V>(records: Box<ReconciledKeys<K, V>>) -> Vec<V> {
+    records
+        .0
+        .into_iter()
+        .flat_map(|ReconciledKey { retired, .. }| retired.into_iter().map(|(_, entry)| entry))
+        .collect()
+}
+#[cold]
+#[inline(never)]
+#[allow(clippy::boxed_local)]
+fn revert_reconciled_cold<K: Eq + std::hash::Hash + Clone, V>(
+    entries: &mut RowEntries<K, V>,
+    records: Box<ReconciledKeys<K, V>>,
+) {
+    for ReconciledKey {
+        key,
+        placed,
+        retired,
+    } in records.0.into_iter().rev()
+    {
+        let mut restored = Vec::with_capacity(placed.len() + retired.len());
+        for (old_occ, new_occ) in placed {
+            if let Some(entry) = entries.remove(&key, new_occ) {
+                restored.push((old_occ, entry));
             }
-            ReconciledList::Many(records) => records
-                .into_iter()
-                .flat_map(|ReconciledKey { retired, .. }| {
-                    retired.into_iter().map(|(_, entry)| entry)
-                })
-                .collect(),
+        }
+        restored.extend(retired);
+        for (old_occ, entry) in restored {
+            entries.insert(key.clone(), old_occ, entry);
         }
     }
 }
 impl<K: Eq + std::hash::Hash + Clone, V> std::ops::Deref for DragReconcile<'_, K, V> {
     type Target = RowEntries<K, V>;
+    #[inline(always)]
     fn deref(&self) -> &Self::Target {
         self.entries
     }
 }
 impl<K: Eq + std::hash::Hash + Clone, V> std::ops::DerefMut for DragReconcile<'_, K, V> {
+    #[inline(always)]
     fn deref_mut(&mut self) -> &mut Self::Target {
         self.entries
     }
 }
 impl<K: Eq + std::hash::Hash + Clone, V> Drop for DragReconcile<'_, K, V> {
+    #[inline(always)]
     fn drop(&mut self) {
-        let restore = |entries: &mut RowEntries<K, V>, record: ReconciledKey<K, V>| {
-            let ReconciledKey {
-                key,
-                placed,
-                retired,
-            } = record;
-            let mut restored = Vec::with_capacity(placed.len() + retired.len());
-            for (old_occ, new_occ) in placed {
-                if let Some(entry) = entries.remove(&key, new_occ) {
-                    restored.push((old_occ, entry));
-                }
-            }
-            restored.extend(retired);
-            for (old_occ, entry) in restored {
-                entries.insert(key.clone(), old_occ, entry);
-            }
-        };
-        match std::mem::replace(&mut self.reconciled, ReconciledList::Empty) {
-            ReconciledList::Empty => {}
-            ReconciledList::One(record) => restore(self.entries, record),
-            ReconciledList::Many(records) => {
-                for record in records.into_iter().rev() {
-                    restore(self.entries, record);
-                }
-            }
+        if let Some(records) = self.reconciled.take() {
+            revert_reconciled_cold(self.entries, records);
         }
     }
 }
 /// Stamp kept rows in `entries` with `*run`, returning how many rows in
-/// `keys` need to be built and a pass-local occurrence vector (empty with zero
-/// heap allocations on the unique-key happy path; repeated unmounted keys are
-/// disambiguated lazily inside `RowEntries::insert_added`).
+/// `keys` need to be built and updating `occ` (kept empty with zero heap
+/// allocations on the unique-key happy path; repeated unmounted keys are
+/// disambiguated lazily inside `RowEntries::insert_added_primary`).
+#[inline]
 pub(crate) fn stamp_rows<K, V, T>(
     entries: &mut RowEntries<K, V>,
     keys: &[T],
     key_of: impl Fn(&T) -> &K,
     run: &mut u64,
     run_of: impl Fn(&mut V) -> &mut u64,
-) -> (usize, Vec<u32>)
+    occ: &mut Vec<u32>,
+) -> usize
 where
     K: Eq + std::hash::Hash + Clone,
 {
+    if !occ.is_empty() {
+        *occ = Vec::new();
+    }
     if entries.has_overflow() {
-        return stamp_duplicates(entries, keys, key_of, run, run_of);
+        return stamp_duplicates(entries, keys, key_of, run, run_of, occ);
     }
     *run += 1;
     let current = *run;
     let mut fresh = 0;
     let mut duplicate = false;
     for row in keys {
-        let key = key_of(row);
-        match entries.main.get_mut(key) {
+        match entries.main.get_mut(key_of(row)) {
             Some(entry) => {
                 let stamped = run_of(entry);
                 if *stamped == current {
@@ -5307,9 +5398,9 @@ where
         }
     }
     if !duplicate {
-        return (fresh, Vec::new());
+        return fresh;
     }
-    stamp_duplicates(entries, keys, key_of, run, run_of)
+    stamp_duplicates(entries, keys, key_of, run, run_of, occ)
 }
 #[cold]
 #[inline(never)]
@@ -5319,14 +5410,16 @@ fn stamp_duplicates<K, V, T>(
     key_of: impl Fn(&T) -> &K,
     run: &mut u64,
     run_of: impl Fn(&mut V) -> &mut u64,
-) -> (usize, Vec<u32>)
+    occ: &mut Vec<u32>,
+) -> usize
 where
     K: Eq + std::hash::Hash + Clone,
 {
     *run += 1;
     let current = *run;
     let mut fresh = 0;
-    let mut occ = Vec::with_capacity(keys.len());
+    occ.clear();
+    occ.reserve(keys.len());
     let mut seen: HashMap<&K, u32, rustc_hash::FxBuildHasher> =
         HashMap::with_capacity_and_hasher(keys.len(), Default::default());
     for row in keys {
@@ -5340,7 +5433,7 @@ where
             None => fresh += 1,
         }
     }
-    (fresh, occ)
+    fresh
 }
 /// `keys`, with what spare time adds (`crate::spare`).
 #[allow(clippy::too_many_arguments)]
@@ -5412,11 +5505,33 @@ fn placed_as<K: Eq + std::hash::Hash + Clone>(
     occ: &[u32],
     width: f32,
 ) -> bool {
+    if occ.is_empty() {
+        let main = entries.primary();
+        return scene.given_size(viewport) == (Some(width), Some(height))
+            && entries.len() == keys.len()
+            && keys.iter().all(|(key, index)| {
+                main.get(key)
+                    .is_some_and(|(.., placed)| placed.at == Some((*index, width.to_bits())))
+            });
+    }
+    placed_as_duplicates(scene, viewport, height, entries, keys, occ, width)
+}
+#[cold]
+#[inline(never)]
+fn placed_as_duplicates<K: Eq + std::hash::Hash + Clone>(
+    scene: &crate::scene::Scene,
+    viewport: NodeId,
+    height: f32,
+    entries: &RowEntries<K, (NodeId, Signal<usize>, Placed)>,
+    keys: &[(K, usize)],
+    occ: &[u32],
+    width: f32,
+) -> bool {
     scene.given_size(viewport) == (Some(width), Some(height))
         && entries.len() == keys.len()
         && keys.iter().enumerate().all(|(i, (key, index))| {
             entries
-                .get(key, occ.get(i).copied().unwrap_or(0))
+                .get(key, occ[i])
                 .is_some_and(|(.., placed)| placed.at == Some((*index, width.to_bits())))
         })
 }
@@ -5429,12 +5544,210 @@ fn index_rows<K: Eq + std::hash::Hash + Clone>(
     keys: &[(K, usize)],
     occ: &[u32],
 ) {
+    if occ.is_empty() {
+        let main = entries.primary();
+        for (key, index) in keys {
+            main[key].1.set(*index);
+        }
+        return;
+    }
+    index_rows_duplicates(entries, keys, occ);
+}
+#[cold]
+#[inline(never)]
+fn index_rows_duplicates<K: Eq + std::hash::Hash + Clone>(
+    entries: &RowEntries<K, (NodeId, Signal<usize>, Placed)>,
+    keys: &[(K, usize)],
+    occ: &[u32],
+) {
     for (i, (key, index)) in keys.iter().enumerate() {
-        entries
-            .get(key, occ.get(i).copied().unwrap_or(0))
-            .expect("a row")
-            .1
-            .set(*index);
+        entries.get(key, occ[i]).expect("a row").1.set(*index);
+    }
+}
+struct PendingVirtualDrags<K> {
+    dragged: DraggedRows<K>,
+    groups: Vec<usize>,
+}
+#[cold]
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+fn prepare_virtual_drags<K: Eq + std::hash::Hash + Clone>(
+    ui: &Ui,
+    entries: &mut DragReconcile<'_, K, (NodeId, Signal<usize>, Placed)>,
+    drag_memory: &mut DragMemory,
+    length: usize,
+    length_changed: bool,
+    keys: &[(K, usize)],
+    has_kept: bool,
+    key: &mut dyn FnMut(usize) -> K,
+) -> Option<Box<PendingVirtualDrags<K>>> {
+    let dragged = dragged_rows(
+        ui,
+        entries,
+        drag_memory,
+        |(node, ..)| *node,
+        |(_, index, _)| index.with_untracked(|i| *i),
+    );
+    let dragged_slice = dragged.as_slice();
+    if dragged_slice.is_empty() {
+        return None;
+    }
+    let mut pass = DragPass {
+        memory: drag_memory,
+        length,
+        length_changed,
+    };
+    let mut pending_groups = Vec::new();
+    for (i, d) in dragged_slice.iter().enumerate() {
+        if dragged_slice[..i].iter().any(|prev| prev.key == d.key) {
+            continue;
+        }
+        let group = &dragged_slice[i..];
+        let in_shown = entries.prepare(
+            &mut pass,
+            group,
+            keys,
+            |(key, index)| (key, *index),
+            |(_, index, _)| index.with_untracked(|i| *i),
+            key,
+        );
+        if !in_shown && has_kept {
+            pending_groups.push(i);
+        }
+    }
+    if pending_groups.is_empty() {
+        None
+    } else {
+        Some(Box::new(PendingVirtualDrags {
+            dragged,
+            groups: pending_groups,
+        }))
+    }
+}
+#[cold]
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+fn prepare_pending_virtual_drags<K: Eq + std::hash::Hash + Clone>(
+    entries: &mut DragReconcile<'_, K, (NodeId, Signal<usize>, Placed)>,
+    drag_memory: &mut DragMemory,
+    length: usize,
+    length_changed: bool,
+    pending: &PendingVirtualDrags<K>,
+    keys: &[(K, usize)],
+    key: &mut dyn FnMut(usize) -> K,
+) {
+    let mut pass = DragPass {
+        memory: drag_memory,
+        length,
+        length_changed,
+    };
+    let dragged_slice = pending.dragged.as_slice();
+    for &i in &pending.groups {
+        entries.prepare(
+            &mut pass,
+            &dragged_slice[i..],
+            keys,
+            |(key, index)| (key, *index),
+            |(_, index, _)| index.with_untracked(|i| *i),
+            key,
+        );
+    }
+}
+#[cold]
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+fn build_duplicate_virtual_rows<K: Eq + std::hash::Hash + Clone>(
+    ui: &mut Ui,
+    runtime: &Runtime,
+    environment: &Environment,
+    content: NodeId,
+    navigation: &Option<crate::compose_virtual_keyboard::Navigation>,
+    row_height: f32,
+    run: u64,
+    fresh: usize,
+    entries: &mut RowEntries<K, (NodeId, Signal<usize>, Placed)>,
+    keys: &[(K, usize)],
+    occ: &[u32],
+    build: &mut dyn FnMut(Signal<usize>, K, &mut Context) -> View,
+) {
+    let mut added = Vec::with_capacity(fresh);
+    for (i, (key, index)) in keys.iter().enumerate() {
+        let at = occ[i];
+        if entries.contains(key, at) {
+            continue;
+        }
+        let index_signal = ui.signal(*index);
+        let mut cx = Context::new(runtime.clone(), environment.clone());
+        let view = build(index_signal.clone(), key.clone(), &mut cx);
+        let row = ui.container(content, Layout::Overlay, Default::default());
+        crate::selection::mount_row(ui, row, &index_signal);
+        let node = mount(ui, row, view, environment.clone());
+        cx.finish(ui, node);
+        if let Some(navigation) = navigation {
+            navigation.mount_row(ui, row, row_height);
+        }
+        added.push((
+            key.clone(),
+            at,
+            (row, index_signal, Placed { run, at: None }),
+        ));
+    }
+    entries.insert_added_duplicates(added);
+}
+#[cold]
+#[inline(never)]
+fn remove_retired_virtual_rows(
+    ui: &mut Ui,
+    navigation: &Option<crate::compose_virtual_keyboard::Navigation>,
+    retired: Vec<(NodeId, Signal<usize>, Placed)>,
+    removed_focus: &mut bool,
+) {
+    for (node, _, _) in retired {
+        if navigation.is_some()
+            && let Some(focused) = ui.input.focused()
+        {
+            let scene = ui.scene.borrow();
+            *removed_focus |= focused == node
+                || (scene.contains(focused)
+                    && scene.ancestors(focused).any(|ancestor| ancestor == node));
+        }
+        ui.remove(node);
+    }
+}
+#[cold]
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+fn place_duplicate_virtual_rows<K: Eq + std::hash::Hash + Clone>(
+    scene: &mut crate::scene::Scene,
+    entries: &mut RowEntries<K, (NodeId, Signal<usize>, Placed)>,
+    keys: &[(K, usize)],
+    occ: &[u32],
+    width: f32,
+    row_height: f32,
+    model: &crate::virtual_list::VirtualList,
+    order: &mut Vec<NodeId>,
+) {
+    for (i, (key, index)) in keys.iter().enumerate() {
+        let (node, _, placed) = entries.get_mut(key, occ[i]).expect("a row");
+        let at = Some((*index, width.to_bits()));
+        if placed.at != at {
+            placed.at = at;
+            scene.set_style(
+                *node,
+                crate::scene::Style {
+                    align: crate::scene::Align::Stretch,
+                    ..crate::widgets::fixed(width, row_height)
+                },
+            );
+            scene.set_transform(
+                *node,
+                crate::scene::Transform {
+                    x: 0.0,
+                    y: model.row_offset(*index),
+                },
+            );
+        }
+        order.push(*node);
     }
 }
 /// Fixed-height keyed rows; only the visible range plus overscan is mounted.
@@ -5608,7 +5921,7 @@ pub fn virtual_list<K: Eq + std::hash::Hash + Clone + 'static>(
             let mut last_length = 0usize;
             // Each run's number, which the rows it shows are stamped with.
             let mut run = 0_u64;
-            let (mut keys, mut order) = (Vec::new(), Vec::new());
+            let (mut keys, mut order, mut occ) = (Vec::new(), Vec::new(), Vec::new());
             let mut handled_request = 0;
             // Scroll-to-row requests (`NodeHandle::scroll_to_row`).
             let reveal = list_reveal(
@@ -5673,34 +5986,24 @@ pub fn virtual_list<K: Eq + std::hash::Hash + Clone + 'static>(
                 let Some(mut ui) = weak.upgrade() else {
                     return;
                 };
-                let dragged = dragged_rows(
-                    &ui,
-                    &entries,
-                    &mut drag_memory,
-                    |(node, ..)| *node,
-                    |(_, index, _)| index.with_untracked(|i| *i),
-                );
-                let mut entries =
-                    DragReconcile::new(&mut entries, &mut drag_memory, length != last_length);
-                let mut pending_dragged: Vec<&[DraggedRow<K>]> = Vec::new();
-                let dragged_slice = dragged.as_slice();
-                for (i, d) in dragged_slice.iter().enumerate() {
-                    if dragged_slice[..i].iter().any(|prev| prev.key == d.key) {
-                        continue;
-                    }
-                    let group = &dragged_slice[i..];
-                    let in_shown = entries.prepare(
-                        group,
-                        &keys,
+                let mut entries = DragReconcile::new(&mut entries);
+                let mut pending_dragged = if ui.input.has_drag_session() {
+                    prepare_virtual_drags(
+                        &ui,
+                        &mut entries,
+                        &mut drag_memory,
                         length,
-                        |(key, index)| (key, *index),
-                        |(_, index, _)| index.with_untracked(|i| *i),
+                        length != last_length,
+                        &keys,
+                        kept.is_some(),
                         &mut key,
-                    );
-                    if !in_shown && kept.is_some() {
-                        pending_dragged.push(group);
+                    )
+                } else {
+                    if !drag_memory.is_empty() {
+                        drag_memory.clear();
                     }
-                }
+                    None
+                };
                 if let Some(kept) = &mut kept {
                     merge_kept(
                         kept,
@@ -5720,13 +6023,14 @@ pub fn virtual_list<K: Eq + std::hash::Hash + Clone + 'static>(
                         row_height,
                         &runtime,
                     );
-                    for group in pending_dragged {
-                        entries.prepare(
-                            group,
-                            &keys,
+                    if let Some(pending) = pending_dragged.take() {
+                        prepare_pending_virtual_drags(
+                            &mut entries,
+                            &mut drag_memory,
                             length,
-                            |(key, index)| (key, *index),
-                            |(_, index, _)| index.with_untracked(|i| *i),
+                            length != last_length,
+                            &pending,
+                            &keys,
                             &mut key,
                         );
                     }
@@ -5734,12 +6038,13 @@ pub fn virtual_list<K: Eq + std::hash::Hash + Clone + 'static>(
                 // Rows kept are stamped with this run; repeated keys are
                 // disambiguated by occurrence index so every row keeps a
                 // distinct entry without panicking.
-                let (fresh, mut occ) = stamp_rows(
+                let fresh = stamp_rows(
                     &mut entries,
                     &keys,
                     |(key, _)| key,
                     &mut run,
                     |(.., placed)| &mut placed.run,
+                    &mut occ,
                 );
                 // Scrolled with the view around it, which runs this at each of
                 // its steps: where that shows the rows it placed, each where it
@@ -5770,46 +6075,57 @@ pub fn virtual_list<K: Eq + std::hash::Hash + Clone + 'static>(
                     let mut transaction = MountTransaction::new(&ui, content);
                     // Construct first: a failed row constructor leaves old rows intact.
                     if fresh != 0 {
-                        let mut added = Vec::with_capacity(fresh);
-                        for (i, (key, index)) in keys.iter().enumerate() {
-                            let at = occ.get(i).copied().unwrap_or(0);
-                            if entries.contains(key, at) {
-                                continue;
+                        if occ.is_empty() {
+                            let mut added = Vec::with_capacity(fresh);
+                            for (key, index) in &keys {
+                                if entries.primary().contains_key(key) {
+                                    continue;
+                                }
+                                let index_signal = ui.signal(*index);
+                                let mut cx = Context::new(runtime.clone(), environment.clone());
+                                let view = build(index_signal.clone(), key.clone(), &mut cx);
+                                let row =
+                                    ui.container(content, Layout::Overlay, Default::default());
+                                crate::selection::mount_row(&mut ui, row, &index_signal);
+                                let node = mount(&mut ui, row, view, environment.clone());
+                                cx.finish(&mut ui, node);
+                                if let Some(navigation) = &navigation {
+                                    navigation.mount_row(&mut ui, row, row_height);
+                                }
+                                added.push((
+                                    key.clone(),
+                                    (row, index_signal, Placed { run, at: None }),
+                                ));
                             }
-                            let index_signal = ui.signal(*index);
-                            let mut cx = Context::new(runtime.clone(), environment.clone());
-                            let view = build(index_signal.clone(), key.clone(), &mut cx);
-                            let row = ui.container(content, Layout::Overlay, Default::default());
-                            crate::selection::mount_row(&mut ui, row, &index_signal);
-                            let node = mount(&mut ui, row, view, environment.clone());
-                            cx.finish(&mut ui, node);
-                            if let Some(navigation) = &navigation {
-                                navigation.mount_row(&mut ui, row, row_height);
-                            }
-                            added.push((
-                                i,
-                                key.clone(),
-                                at,
-                                (row, index_signal, Placed { run, at: None }),
-                            ));
+                            entries.insert_added_primary(added, &keys, |(key, _)| key, &mut occ);
+                        } else {
+                            build_duplicate_virtual_rows(
+                                &mut ui,
+                                &runtime,
+                                &environment,
+                                content,
+                                &navigation,
+                                row_height,
+                                run,
+                                fresh,
+                                &mut entries,
+                                &keys,
+                                &occ,
+                                &mut build,
+                            );
                         }
-                        entries.insert_added(added, keys.len(), &mut occ);
                     }
-                    let retired = entries.commit();
                     let mut removed_focus = false;
-                    for (node, _, _) in retired {
-                        if navigation.is_some()
-                            && let Some(focused) = ui.input.focused()
-                        {
-                            let scene = ui.scene.borrow();
-                            removed_focus |= focused == node
-                                || (scene.contains(focused)
-                                    && scene.ancestors(focused).any(|ancestor| ancestor == node));
-                        }
-                        ui.remove(node);
+                    if let Some(retired) = entries.take_retired() {
+                        remove_retired_virtual_rows(
+                            &mut ui,
+                            &navigation,
+                            retired,
+                            &mut removed_focus,
+                        );
                     }
                     if entries.len() > keys.len() {
-                        entries.retain(|_, (node, _, placed)| {
+                        entries.primary_mut().retain(|_, (node, _, placed)| {
                             if placed.run == run {
                                 true
                             } else {
@@ -5827,6 +6143,26 @@ pub fn virtual_list<K: Eq + std::hash::Hash + Clone + 'static>(
                                 false
                             }
                         });
+                        if entries.has_overflow() {
+                            entries.retain_overflow(|_, (node, _, placed)| {
+                                if placed.run == run {
+                                    true
+                                } else {
+                                    if navigation.is_some()
+                                        && let Some(focused) = ui.input.focused()
+                                    {
+                                        let scene = ui.scene.borrow();
+                                        removed_focus |= focused == *node
+                                            || (scene.contains(focused)
+                                                && scene
+                                                    .ancestors(focused)
+                                                    .any(|ancestor| ancestor == *node));
+                                    }
+                                    ui.remove(*node);
+                                    false
+                                }
+                            });
+                        }
                     }
                     index_rows(&entries, &keys, &occ);
                     {
@@ -5849,31 +6185,43 @@ pub fn virtual_list<K: Eq + std::hash::Hash + Clone + 'static>(
                         );
                         stretch.place(&mut scene, if ancestor { 0. } else { position });
                         order.clear();
-                        for (i, (key, index)) in keys.iter().enumerate() {
-                            let (node, _, placed) = entries
-                                .get_mut(key, occ.get(i).copied().unwrap_or(0))
-                                .expect("a row");
-                            // A row placed as it was, at the same width, stays.
-                            let at = Some((*index, width.to_bits()));
-                            if placed.at != at {
-                                placed.at = at;
-                                // Its root fills its width, as a block does.
-                                scene.set_style(
-                                    *node,
-                                    crate::scene::Style {
-                                        align: crate::scene::Align::Stretch,
-                                        ..crate::widgets::fixed(width, row_height)
-                                    },
-                                );
-                                scene.set_transform(
-                                    *node,
-                                    crate::scene::Transform {
-                                        x: 0.0,
-                                        y: model.row_offset(*index),
-                                    },
-                                );
+                        if occ.is_empty() {
+                            let main = entries.primary_mut();
+                            for (key, index) in &keys {
+                                let (node, _, placed) = main.get_mut(key).expect("a row");
+                                // A row placed as it was, at the same width, stays.
+                                let at = Some((*index, width.to_bits()));
+                                if placed.at != at {
+                                    placed.at = at;
+                                    // Its root fills its width, as a block does.
+                                    scene.set_style(
+                                        *node,
+                                        crate::scene::Style {
+                                            align: crate::scene::Align::Stretch,
+                                            ..crate::widgets::fixed(width, row_height)
+                                        },
+                                    );
+                                    scene.set_transform(
+                                        *node,
+                                        crate::scene::Transform {
+                                            x: 0.0,
+                                            y: model.row_offset(*index),
+                                        },
+                                    );
+                                }
+                                order.push(*node);
                             }
-                            order.push(*node);
+                        } else {
+                            place_duplicate_virtual_rows(
+                                &mut scene,
+                                &mut entries,
+                                &keys,
+                                &occ,
+                                width,
+                                row_height,
+                                &model,
+                                &mut order,
+                            );
                         }
                         assert!(scene.reorder_children(content, &order));
                     }
@@ -5885,23 +6233,20 @@ pub fn virtual_list<K: Eq + std::hash::Hash + Clone + 'static>(
                         offset.set(position);
                     }
                     if let Some(navigation) = &navigation {
-                        navigation.update(
-                            &ui,
-                            root,
-                            length,
+                        let nav_rows = if occ.is_empty() {
+                            let main = entries.primary();
+                            keys.iter()
+                                .map(|(key, index)| (*index, main[key].0))
+                                .collect()
+                        } else {
                             keys.iter()
                                 .enumerate()
                                 .map(|(i, (key, index))| {
-                                    (
-                                        *index,
-                                        entries
-                                            .get(key, occ.get(i).copied().unwrap_or(0))
-                                            .expect("a row")
-                                            .0,
-                                    )
+                                    (*index, entries.get(key, occ[i]).expect("a row").0)
                                 })
-                                .collect(),
-                        );
+                                .collect()
+                        };
+                        navigation.update(&ui, root, length, nav_rows);
                         if let Some((serial, _)) = request {
                             handled_request = serial;
                         }

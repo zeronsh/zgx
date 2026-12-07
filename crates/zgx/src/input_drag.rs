@@ -421,7 +421,7 @@ impl InputDispatcher {
     }
     /// Whether any drag session is active, starting, pending, or ending on
     /// this dispatcher.
-    #[inline]
+    #[inline(always)]
     pub(crate) fn has_drag_session(&self) -> bool {
         let state = self.state.borrow();
         state.drag.is_some()
@@ -451,11 +451,8 @@ impl InputDispatcher {
     /// during a caught panic unwind. No-op while an unwind is still in flight
     /// (for example when a destructor reenters input dispatch or frame
     /// preparation before `catch_unwind` returns).
-    #[inline]
+    #[inline(always)]
     pub(crate) fn flush_deferred_drag_end(&self) {
-        if crate::reactive::unwinding() {
-            return;
-        }
         if self.state.try_borrow().is_ok_and(|s| {
             !s.deferred_drag_end_notify.is_empty() || !s.deferred_drag_orphans.is_empty()
         }) {
@@ -1135,7 +1132,16 @@ pub(super) fn starting_drag<R>(
 
 /// Preserve a detached listener for every active or ending drag session whose
 /// source is `node`, tagged by session id so nested drags stay isolated.
+#[inline(always)]
 pub(super) fn save_drag_orphan(s: &mut State, node: NodeId, callback: &super::Callback) {
+    if s.drag.is_none() && s.drag_ending.is_empty() {
+        return;
+    }
+    save_drag_orphan_cold(s, node, callback);
+}
+#[cold]
+#[inline(never)]
+fn save_drag_orphan_cold(s: &mut State, node: NodeId, callback: &super::Callback) {
     if let Some(drag) = &s.drag
         && drag.source == node
     {
@@ -1165,14 +1171,23 @@ pub(super) fn save_drag_orphan(s: &mut State, node: NodeId, callback: &super::Ca
 
 /// Preserve all detached listeners of `node` for every active or ending drag
 /// session whose source is `node`, tagged by session id.
+#[inline(always)]
 pub(super) fn save_drag_orphans(s: &mut State, node: NodeId, entries: &[super::Entry]) {
+    if s.drag.is_none() && s.drag_ending.is_empty() {
+        return;
+    }
+    save_drag_orphans_cold(s, node, entries);
+}
+#[cold]
+#[inline(never)]
+fn save_drag_orphans_cold(s: &mut State, node: NodeId, entries: &[super::Entry]) {
     if s.drag.as_ref().is_none_or(|drag| drag.source != node)
         && !s.drag_ending.contains_source(node)
     {
         return;
     }
     for entry in entries {
-        save_drag_orphan(s, node, &entry.callback);
+        save_drag_orphan_cold(s, node, &entry.callback);
     }
 }
 

@@ -555,6 +555,234 @@ impl AncestorView {
         self.window.reveal_from(ui, top, height);
     }
 }
+struct PendingVariableDrags<'a, K> {
+    dragged: Vec<&'a [crate::compose::DraggedRow<K>]>,
+    cleanups: Vec<&'a crate::compose::DragCleanup<K>>,
+}
+#[cold]
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+fn prepare_variable_drags<'a, K: Eq + std::hash::Hash + Clone>(
+    entries: &mut crate::compose::DragReconcile<'_, K, Entry>,
+    drag_memory: &mut crate::compose::DragMemory,
+    length: usize,
+    length_changed: bool,
+    dragged: &'a [crate::compose::DraggedRow<K>],
+    ended_folded: &'a [crate::compose::DragCleanup<K>],
+    keys: &[(K, usize, f32, f32)],
+    has_kept: bool,
+    key: &mut dyn FnMut(usize) -> K,
+) -> Option<Box<PendingVariableDrags<'a, K>>> {
+    let mut pass = crate::compose::DragPass {
+        memory: drag_memory,
+        length,
+        length_changed,
+    };
+    let mut pending_dragged = Vec::new();
+    for (i, d) in dragged.iter().enumerate() {
+        if dragged[..i].iter().any(|prev| prev.key == d.key) {
+            continue;
+        }
+        let group = &dragged[i..];
+        let in_shown = entries.prepare(
+            &mut pass,
+            group,
+            keys,
+            |(key, index, ..)| (key, *index),
+            |entry| entry.index.with_untracked(|i| *i),
+            key,
+        );
+        if !in_shown && has_kept {
+            pending_dragged.push(group);
+        }
+    }
+    let mut reconciled_cleanup_keys: Vec<&K> = Vec::new();
+    let mut pending_cleanups = Vec::new();
+    for cleanup in ended_folded {
+        if dragged.iter().any(|d| d.key == cleanup.row.key)
+            || reconciled_cleanup_keys.contains(&&cleanup.row.key)
+        {
+            continue;
+        }
+        reconciled_cleanup_keys.push(&cleanup.row.key);
+        let in_shown = entries.prepare_cleanup(
+            &mut pass,
+            cleanup,
+            keys,
+            |(key, index, ..)| (key, *index),
+            |entry| entry.index.with_untracked(|i| *i),
+            key,
+        );
+        if !in_shown && has_kept {
+            pending_cleanups.push(cleanup);
+        }
+    }
+    if pending_dragged.is_empty() && pending_cleanups.is_empty() {
+        None
+    } else {
+        Some(Box::new(PendingVariableDrags {
+            dragged: pending_dragged,
+            cleanups: pending_cleanups,
+        }))
+    }
+}
+#[cold]
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+fn prepare_pending_variable_drags<K: Eq + std::hash::Hash + Clone>(
+    entries: &mut crate::compose::DragReconcile<'_, K, Entry>,
+    drag_memory: &mut crate::compose::DragMemory,
+    length: usize,
+    length_changed: bool,
+    pending_dragged: &[&[crate::compose::DraggedRow<K>]],
+    pending_cleanups: &[&crate::compose::DragCleanup<K>],
+    keys: &[(K, usize, f32, f32)],
+    key: &mut dyn FnMut(usize) -> K,
+) {
+    let mut pass = crate::compose::DragPass {
+        memory: drag_memory,
+        length,
+        length_changed,
+    };
+    for &group in pending_dragged {
+        entries.prepare(
+            &mut pass,
+            group,
+            keys,
+            |(key, index, ..)| (key, *index),
+            |entry| entry.index.with_untracked(|i| *i),
+            key,
+        );
+    }
+    for &cleanup in pending_cleanups {
+        entries.prepare_cleanup(
+            &mut pass,
+            cleanup,
+            keys,
+            |(key, index, ..)| (key, *index),
+            |entry| entry.index.with_untracked(|i| *i),
+            key,
+        );
+    }
+}
+#[cold]
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+fn build_duplicate_variable_rows<K: Eq + std::hash::Hash + Clone>(
+    ui: &mut Ui,
+    runtime: &Runtime,
+    environment: &Environment,
+    content: NodeId,
+    navigation: &Option<crate::compose_virtual_keyboard::Navigation>,
+    width: f32,
+    measured: bool,
+    run: u64,
+    fresh: usize,
+    entries: &mut crate::compose::RowEntries<K, Entry>,
+    keys: &[(K, usize, f32, f32)],
+    occ: &[u32],
+    build: &mut dyn FnMut(Signal<usize>, K, &mut Context) -> View,
+) -> bool {
+    let mut added = Vec::with_capacity(fresh);
+    for (i, (key, index, _, row_height)) in keys.iter().enumerate() {
+        let at = occ[i];
+        if entries.contains(key, at) {
+            continue;
+        }
+        let index_signal = ui.signal(*index);
+        let mut cx = Context::new(runtime.clone(), environment.clone());
+        let view = build(index_signal.clone(), key.clone(), &mut cx);
+        let row = ui.container(
+            content,
+            Layout::Overlay,
+            row_style(width, *row_height, measured),
+        );
+        crate::selection::mount_row(ui, row, &index_signal);
+        let node = mount(ui, row, view, environment.clone());
+        cx.finish(ui, node);
+        if let Some(navigation) = navigation {
+            navigation.mount_row(ui, row, *row_height);
+        }
+        let measurement = measured.then(|| ui.observe_content_size_deferred(row));
+        added.push((
+            key.clone(),
+            at,
+            Entry {
+                node: row,
+                index: index_signal,
+                measurement,
+                run,
+                at: None,
+            },
+        ));
+    }
+    let added_measurements = measured && !added.is_empty();
+    entries.insert_added_duplicates(added);
+    added_measurements
+}
+#[cold]
+#[inline(never)]
+fn remove_retired_variable_rows(
+    ui: &mut Ui,
+    navigation: &Option<crate::compose_virtual_keyboard::Navigation>,
+    retired: Vec<Entry>,
+    removed_focus: &mut bool,
+) {
+    for entry in retired {
+        if navigation.is_some()
+            && let Some(focused) = ui.input.focused()
+        {
+            let scene = ui.scene.borrow();
+            *removed_focus |= focused == entry.node
+                || (scene.contains(focused)
+                    && scene
+                        .ancestors(focused)
+                        .any(|ancestor| ancestor == entry.node));
+        }
+        ui.remove_in_effect(entry.node);
+    }
+}
+#[cold]
+#[inline(never)]
+fn reindex_duplicate_variable_rows<K: Eq + std::hash::Hash + Clone>(
+    entries: &crate::compose::RowEntries<K, Entry>,
+    keys: &[(K, usize, f32, f32)],
+    occ: &[u32],
+) -> bool {
+    let mut reindexed = false;
+    for (i, (key, index, ..)) in keys.iter().enumerate() {
+        let entry = entries.get(key, occ[i]).expect("a row");
+        if entry.index.with_untracked(|was| was != index) {
+            entry.index.set(*index);
+            reindexed = true;
+        }
+    }
+    reindexed
+}
+#[cold]
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+fn place_duplicate_variable_rows<K: Eq + std::hash::Hash + Clone>(
+    scene: &mut crate::scene::Scene,
+    entries: &mut crate::compose::RowEntries<K, Entry>,
+    keys: &[(K, usize, f32, f32)],
+    occ: &[u32],
+    width: f32,
+    measured: bool,
+    order: &mut Vec<NodeId>,
+) {
+    for (i, (key, _, top, row_height)) in keys.iter().enumerate() {
+        let entry = entries.get_mut(key, occ[i]).expect("a row");
+        let at = Some((top.to_bits(), row_height.to_bits(), width.to_bits()));
+        if entry.at != at {
+            entry.at = at;
+            let node = entry.node;
+            scene.set_style(node, row_style(width, *row_height, measured));
+            scene.set_transform(node, crate::scene::Transform { x: 0.0, y: *top });
+        }
+        order.push(entry.node);
+    }
+}
 /// `keys`, with what spare time adds (`crate::spare`).
 #[allow(clippy::too_many_arguments)]
 #[inline(never)]
@@ -750,6 +978,7 @@ fn variable_list<K: Eq + std::hash::Hash + Clone + 'static, W: WatchKind>(
             let mut run = 0_u64;
             let mut last_structure = heights.structure.get();
             let mut order = Vec::new();
+            let mut occ = Vec::new();
             let mounted_revision = ui.signal(0_u64);
             // With spare time its overscan is spare time's too: the frame
             // builds what shows alone. (Its turn wakes the pass by this.)
@@ -1216,51 +1445,22 @@ fn variable_list<K: Eq + std::hash::Hash + Clone + 'static, W: WatchKind>(
                 // Reconcile dragged and folded-cleanup keys before spare-row
                 // budgeting so `merge_kept` charges the exact retained subtree
                 // for moved, promoted, or retired rows.
-                let mut entries = crate::compose::DragReconcile::new(
-                    &mut entries,
-                    &mut drag_memory,
-                    length_changed,
-                );
-                let mut pending_dragged: Vec<&[crate::compose::DraggedRow<K>]> = Vec::new();
-                let dragged_slice = dragged.as_slice();
-                for (i, d) in dragged_slice.iter().enumerate() {
-                    if dragged_slice[..i].iter().any(|prev| prev.key == d.key) {
-                        continue;
-                    }
-                    let group = &dragged_slice[i..];
-                    let in_shown = entries.prepare(
-                        group,
-                        &keys,
+                let mut entries = crate::compose::DragReconcile::new(&mut entries);
+                let mut pending_drags = if !dragged.is_empty() || !ended_folded.is_empty() {
+                    prepare_variable_drags(
+                        &mut entries,
+                        &mut drag_memory,
                         length,
-                        |(key, index, ..)| (key, *index),
-                        |entry| entry.index.with_untracked(|i| *i),
-                        &mut key,
-                    );
-                    if !in_shown && kept.is_some() {
-                        pending_dragged.push(group);
-                    }
-                }
-                let mut reconciled_cleanup_keys: Vec<&K> = Vec::new();
-                let mut pending_cleanups: Vec<&crate::compose::DragCleanup<K>> = Vec::new();
-                for cleanup in &ended_folded {
-                    if dragged.as_slice().iter().any(|d| d.key == cleanup.row.key)
-                        || reconciled_cleanup_keys.contains(&&cleanup.row.key)
-                    {
-                        continue;
-                    }
-                    reconciled_cleanup_keys.push(&cleanup.row.key);
-                    let in_shown = entries.prepare_cleanup(
-                        cleanup,
+                        length_changed,
+                        dragged.as_slice(),
+                        &ended_folded,
                         &keys,
-                        length,
-                        |(key, index, ..)| (key, *index),
-                        |entry| entry.index.with_untracked(|i| *i),
+                        kept.is_some(),
                         &mut key,
-                    );
-                    if !in_shown && kept.is_some() {
-                        pending_cleanups.push(cleanup);
-                    }
-                }
+                    )
+                } else {
+                    None
+                };
                 if let Some(kept) = &mut kept {
                     let settled = anchor
                         .as_ref()
@@ -1284,23 +1484,15 @@ fn variable_list<K: Eq + std::hash::Hash + Clone + 'static, W: WatchKind>(
                         measured,
                         &runtime,
                     );
-                    for group in pending_dragged {
-                        entries.prepare(
-                            group,
-                            &keys,
+                    if let Some(pending) = pending_drags.take() {
+                        prepare_pending_variable_drags(
+                            &mut entries,
+                            &mut drag_memory,
                             length,
-                            |(key, index, ..)| (key, *index),
-                            |entry| entry.index.with_untracked(|i| *i),
-                            &mut key,
-                        );
-                    }
-                    for cleanup in pending_cleanups {
-                        entries.prepare_cleanup(
-                            cleanup,
+                            length_changed,
+                            &pending.dragged,
+                            &pending.cleanups,
                             &keys,
-                            length,
-                            |(key, index, ..)| (key, *index),
-                            |entry| entry.index.with_untracked(|i| *i),
                             &mut key,
                         );
                     }
@@ -1308,12 +1500,13 @@ fn variable_list<K: Eq + std::hash::Hash + Clone + 'static, W: WatchKind>(
                 // Rows kept are stamped with this run; repeated keys are
                 // disambiguated by occurrence index so every row keeps a
                 // distinct entry without panicking.
-                let (fresh, mut occ) = crate::compose::stamp_rows(
+                let fresh = crate::compose::stamp_rows(
                     &mut entries,
                     &keys,
                     |(key, ..)| key,
                     &mut run,
                     |entry| &mut entry.run,
+                    &mut occ,
                 );
                 // Measured, anchor on the first row in view measured at this
                 // width: rows coming into view above it, estimates until
@@ -1379,60 +1572,69 @@ fn variable_list<K: Eq + std::hash::Hash + Clone + 'static, W: WatchKind>(
                     // Construct first: a failed row constructor leaves old rows intact.
                     let mut added_measurements = false;
                     if fresh != 0 {
-                        let mut added = Vec::with_capacity(fresh);
-                        for (i, (key, index, _, row_height)) in keys.iter().enumerate() {
-                            let at = occ.get(i).copied().unwrap_or(0);
-                            if entries.contains(key, at) {
-                                continue;
+                        if occ.is_empty() {
+                            let mut added = Vec::with_capacity(fresh);
+                            for (key, index, _, row_height) in &keys {
+                                if entries.primary().contains_key(key) {
+                                    continue;
+                                }
+                                let index_signal = ui.signal(*index);
+                                let mut cx = Context::new(runtime.clone(), environment.clone());
+                                let view = build(index_signal.clone(), key.clone(), &mut cx);
+                                let row = ui.container(
+                                    content,
+                                    Layout::Overlay,
+                                    row_style(width, *row_height, measured),
+                                );
+                                crate::selection::mount_row(&mut ui, row, &index_signal);
+                                let node = mount(&mut ui, row, view, environment.clone());
+                                cx.finish(&mut ui, node);
+                                if let Some(navigation) = &navigation {
+                                    navigation.mount_row(&mut ui, row, *row_height);
+                                }
+                                let measurement =
+                                    measured.then(|| ui.observe_content_size_deferred(row));
+                                added.push((
+                                    key.clone(),
+                                    Entry {
+                                        node: row,
+                                        index: index_signal,
+                                        measurement,
+                                        run,
+                                        at: None,
+                                    },
+                                ));
                             }
-                            let index_signal = ui.signal(*index);
-                            let mut cx = Context::new(runtime.clone(), environment.clone());
-                            let view = build(index_signal.clone(), key.clone(), &mut cx);
-                            let row = ui.container(
+                            added_measurements = measured && !added.is_empty();
+                            entries.insert_added_primary(added, &keys, |(key, ..)| key, &mut occ);
+                        } else {
+                            added_measurements = build_duplicate_variable_rows(
+                                &mut ui,
+                                &runtime,
+                                &environment,
                                 content,
-                                Layout::Overlay,
-                                row_style(width, *row_height, measured),
+                                &navigation,
+                                width,
+                                measured,
+                                run,
+                                fresh,
+                                &mut entries,
+                                &keys,
+                                &occ,
+                                &mut build,
                             );
-                            crate::selection::mount_row(&mut ui, row, &index_signal);
-                            let node = mount(&mut ui, row, view, environment.clone());
-                            cx.finish(&mut ui, node);
-                            if let Some(navigation) = &navigation {
-                                navigation.mount_row(&mut ui, row, *row_height);
-                            }
-                            let measurement =
-                                measured.then(|| ui.observe_content_size_deferred(row));
-                            added.push((
-                                i,
-                                key.clone(),
-                                at,
-                                Entry {
-                                    node: row,
-                                    index: index_signal,
-                                    measurement,
-                                    run,
-                                    at: None,
-                                },
-                            ));
                         }
-                        added_measurements = measured && !added.is_empty();
-                        entries.insert_added(added, keys.len(), &mut occ);
                     }
-                    let retired = entries.commit();
                     let mut removed_focus = false;
-                    for entry in retired {
-                        if navigation.is_some()
-                            && let Some(focused) = ui.input.focused()
-                        {
-                            let scene = ui.scene.borrow();
-                            removed_focus |= focused == entry.node
-                                || (scene.contains(focused)
-                                    && scene
-                                        .ancestors(focused)
-                                        .any(|ancestor| ancestor == entry.node));
-                        }
-                        ui.remove_in_effect(entry.node);
+                    if let Some(retired) = entries.take_retired() {
+                        remove_retired_variable_rows(
+                            &mut ui,
+                            &navigation,
+                            retired,
+                            &mut removed_focus,
+                        );
                     }
-                    entries.retain(|_, entry| {
+                    entries.primary_mut().retain(|_, entry| {
                         let node = &entry.node;
                         if entry.run == run {
                             true
@@ -1451,16 +1653,41 @@ fn variable_list<K: Eq + std::hash::Hash + Clone + 'static, W: WatchKind>(
                             false
                         }
                     });
-                    let mut reindexed = false;
-                    for (i, (key, index, ..)) in keys.iter().enumerate() {
-                        let entry = entries
-                            .get(key, occ.get(i).copied().unwrap_or(0))
-                            .expect("a row");
-                        if entry.index.with_untracked(|was| was != index) {
-                            entry.index.set(*index);
-                            reindexed = true;
-                        }
+                    if entries.has_overflow() {
+                        entries.retain_overflow(|_, entry| {
+                            let node = &entry.node;
+                            if entry.run == run {
+                                true
+                            } else {
+                                if navigation.is_some()
+                                    && let Some(focused) = ui.input.focused()
+                                {
+                                    let scene = ui.scene.borrow();
+                                    removed_focus |= focused == *node
+                                        || (scene.contains(focused)
+                                            && scene
+                                                .ancestors(focused)
+                                                .any(|ancestor| ancestor == *node));
+                                }
+                                ui.remove_in_effect(*node);
+                                false
+                            }
+                        });
                     }
+                    let reindexed = if occ.is_empty() {
+                        let mut reindexed = false;
+                        let main = entries.primary();
+                        for (key, index, ..) in &keys {
+                            let entry = &main[key];
+                            if entry.index.with_untracked(|was| was != index) {
+                                entry.index.set(*index);
+                                reindexed = true;
+                            }
+                        }
+                        reindexed
+                    } else {
+                        reindex_duplicate_variable_rows(&entries, &keys, &occ)
+                    };
                     if (reindexed || deferred_measurement) && measured {
                         mounted_revision.update(|value| *value = value.wrapping_add(1));
                     }
@@ -1500,48 +1727,62 @@ fn variable_list<K: Eq + std::hash::Hash + Clone + 'static, W: WatchKind>(
                         scene.set_style(content, crate::widgets::fixed(width, total));
                         stretch.place(&mut scene, if ancestor { 0. } else { position });
                         order.clear();
-                        for (i, (key, _, top, row_height)) in keys.iter().enumerate() {
-                            let entry = entries
-                                .get_mut(key, occ.get(i).copied().unwrap_or(0))
-                                .expect("a row");
-                            // A row placed as it was, at the same width, stays.
-                            let at = Some((top.to_bits(), row_height.to_bits(), width.to_bits()));
-                            if entry.at != at {
-                                entry.at = at;
-                                let node = entry.node;
-                                scene.set_style(node, row_style(width, *row_height, measured));
-                                scene.set_transform(
-                                    node,
-                                    crate::scene::Transform { x: 0.0, y: *top },
-                                );
+                        if occ.is_empty() {
+                            let main = entries.primary_mut();
+                            for (key, _, top, row_height) in &keys {
+                                let entry = main.get_mut(key).expect("a row");
+                                // A row placed as it was, at the same width, stays.
+                                let at =
+                                    Some((top.to_bits(), row_height.to_bits(), width.to_bits()));
+                                if entry.at != at {
+                                    entry.at = at;
+                                    let node = entry.node;
+                                    scene.set_style(node, row_style(width, *row_height, measured));
+                                    scene.set_transform(
+                                        node,
+                                        crate::scene::Transform { x: 0.0, y: *top },
+                                    );
+                                }
+                                order.push(entry.node);
                             }
-                            order.push(entry.node);
+                        } else {
+                            place_duplicate_variable_rows(
+                                &mut scene,
+                                &mut entries,
+                                &keys,
+                                &occ,
+                                width,
+                                measured,
+                                &mut order,
+                            );
                         }
                         assert!(scene.reorder_children(content, &order));
                     }
                     transaction.commit();
                     last_length = length;
-                    folded_drags.clear();
-                    if !kept_thin.is_empty() {
-                        let scene = ui.scene.borrow();
-                        for d in dragged.as_slice() {
-                            if kept_thin.contains(&d.session) && scene.contains(d.node) {
-                                folded_drags.push((
-                                    d.session,
-                                    d.node,
-                                    entries.is_ambiguous(d.session),
-                                ));
-                                if entries.arm_end_notify(d.session) {
-                                    ui.input.notify_on_drag_session_end(
+                    if !kept_thin.is_empty() || !folded_drags.is_empty() {
+                        folded_drags.clear();
+                        if !kept_thin.is_empty() {
+                            let scene = ui.scene.borrow();
+                            for d in dragged.as_slice() {
+                                if kept_thin.contains(&d.session) && scene.contains(d.node) {
+                                    folded_drags.push((
                                         d.session,
-                                        mounted_revision.clone(),
-                                    );
+                                        d.node,
+                                        drag_memory.is_ambiguous(d.session),
+                                    ));
+                                    if drag_memory.arm_end_notify(d.session) {
+                                        ui.input.notify_on_drag_session_end(
+                                            d.session,
+                                            mounted_revision.clone(),
+                                        );
+                                    }
                                 }
                             }
                         }
-                    }
-                    if folded_drags.is_empty() {
-                        folded_drags = Vec::new();
+                        if folded_drags.is_empty() {
+                            folded_drags = Vec::new();
+                        }
                     }
                     if added_measurements {
                         // Subscribe to observations registered during this
@@ -1577,23 +1818,20 @@ fn variable_list<K: Eq + std::hash::Hash + Clone + 'static, W: WatchKind>(
                             || request.is_some_and(|(serial, _)| serial != handled_request));
                     let mut requested_focus = None;
                     if let Some(navigation) = &navigation {
-                        navigation.update(
-                            &ui,
-                            root,
-                            length,
+                        let nav_rows = if occ.is_empty() {
+                            let main = entries.primary();
+                            keys.iter()
+                                .map(|(key, index, ..)| (*index, main[key].node))
+                                .collect()
+                        } else {
                             keys.iter()
                                 .enumerate()
                                 .map(|(i, (key, index, ..))| {
-                                    (
-                                        *index,
-                                        entries
-                                            .get(key, occ.get(i).copied().unwrap_or(0))
-                                            .expect("a row")
-                                            .node,
-                                    )
+                                    (*index, entries.get(key, occ[i]).expect("a row").node)
                                 })
-                                .collect(),
-                        );
+                                .collect()
+                        };
+                        navigation.update(&ui, root, length, nav_rows);
                         if let Some((serial, _)) = request {
                             handled_request = serial;
                         }

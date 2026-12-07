@@ -2061,10 +2061,7 @@ impl InputDispatcher {
                 .map(|e| (e.token, e.callback.clone()))
                 .collect()
         };
-        let mut ctx = EventContext {
-            state: Some(self.state.clone()),
-            ..EventContext::new(event, node)
-        };
+        let mut ctx = EventContext::new(event, node);
         for (token, callback) in callbacks {
             let (attached, current) = {
                 let state = self.state.borrow();
@@ -2836,7 +2833,7 @@ impl InputDispatcher {
             click_count,
             drag_threshold: self.drag_threshold(),
             key_code,
-            state: Some(self.state.clone()),
+            state: matches!(event, InputEvent::PointerMove { .. }).then(|| self.state.clone()),
             ..EventContext::new(event, target)
         };
         let phases = path
