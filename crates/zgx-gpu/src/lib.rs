@@ -5409,6 +5409,8 @@ pub struct GpuRenderer {
     /// border widths paint on whole device pixels at it, as they lay out
     /// (`QuadStyle::on_device_pixels`).
     border_scale: f32,
+    /// Per-side border widths kept rounded at `border_scale`.
+    device_borders: zgx::scene::DeviceBorders,
     /// A text partly in its clip makes quads for its visible lines alone
     /// (`debug_cull_glyphs`).
     cull_glyphs: bool,
@@ -6241,6 +6243,7 @@ impl GpuRenderer {
             view,
             split_shading,
             border_scale: 0.,
+            device_borders: Default::default(),
             cull_glyphs: true,
             bind,
             blit,
@@ -7201,6 +7204,7 @@ impl GpuRenderer {
     /// scene has no damage. Whether any was drawn (each presents itself).
     pub fn render_planes(&mut self, scene: &Scene) -> Result<bool, GpuError> {
         self.border_scale = scene.pixel_scale();
+        self.device_borders.sweep(self.border_scale);
         if self.views.is_none() {
             return Ok(false);
         }
@@ -7236,6 +7240,7 @@ impl GpuRenderer {
     /// what it did.
     pub fn render(&mut self, scene: &Scene, damage: &[Rect]) -> Result<GpuStats, GpuError> {
         self.border_scale = scene.pixel_scale();
+        self.device_borders.sweep(self.border_scale);
         // Drawn first by this renderer, a scene that took another context's
         // text services (the thread's last made) keeps them: said, once
         // (`take_issues`).
@@ -10037,7 +10042,10 @@ impl GpuRenderer {
                         },
                     )),
                     NodeKind::Quad(style) | NodeKind::Panel { quad: style, .. } => {
-                        let snapped = style.on_device_pixels(self.border_scale);
+                        // (A plain box has no decoration, so no per-side
+                        // widths to keep rounded: an empty map, unallocated.)
+                        let snapped =
+                            style.on_device_pixels(self.border_scale, &mut Default::default());
                         let style = snapped.as_ref().unwrap_or(style);
                         push_panel(
                             quads,
@@ -10942,7 +10950,10 @@ impl GpuRenderer {
                     NodeKind::Quad(style) | NodeKind::Panel { quad: style, .. } => {
                         // Its border's widths on whole device pixels, as they
                         // lay out (`QuadStyle::on_device_pixels`).
-                        let snapped = style.on_device_pixels(self.border_scale);
+                        // (A plain box has no decoration, so no per-side
+                        // widths to keep rounded: an empty map, unallocated.)
+                        let snapped =
+                            style.on_device_pixels(self.border_scale, &mut Default::default());
                         let style = snapped.as_ref().unwrap_or(style);
                         if style.shadows().len() > 32 {
                             self.warn("a panel has more than 32 shadows: the first 32 draw");
