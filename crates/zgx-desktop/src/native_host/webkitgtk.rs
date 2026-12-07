@@ -96,7 +96,7 @@ fn started() -> bool {
                     BRIDGED.store(bridged, std::sync::atomic::Ordering::Relaxed);
                     if bridged {
                         // SAFETY: GTK's own thread, after opening its display.
-                        unsafe { init_paste_owner(api) };
+                        unsafe { init_paste_owners(api) };
                     }
                     // SAFETY: ATK's socket class on GTK's thread:
                     // `AtkSocketClass` is an `AtkObjectClass` (its size
@@ -394,8 +394,14 @@ struct Gtk {
     /// The clipboard text last given to zgx's clipboard or taken from it
     /// (Wayland's bridge).
     clipboard: RefCell<String>,
-    /// Local selection owner serving the text imported for a Wayland paste.
-    paste_owner: Cell<Ptr>,
+    /// The HTML imported for a Wayland rich paste.
+    paste_html: RefCell<String>,
+    /// The PNG bytes imported for a Wayland image paste.
+    paste_png: RefCell<Vec<u8>>,
+    /// Local selection owners indexed by format bitmask:
+    /// bit 0 = text, bit 1 = HTML, bit 2 = PNG (index 0 has zero targets and
+    /// displaces stale WebKit owners without sending Wayland set_selection(NULL)).
+    paste_owners: [Cell<Ptr>; 8],
     /// The same, an image's: its PNG's hash.
     clipboard_image: Cell<u64>,
 }
@@ -1927,19 +1933,36 @@ impl Page {
                 } => self.key(press, keyval, keycode, state, time),
                 Command::Ime(ime) => self.ime(ime),
                 Command::Choose(item) => self.choose(item),
-                Command::Clipboard(text) => {
+                Command::Clipboard(paste) => {
                     GTK.with(|gtk| {
-                        let owner = gtk.paste_owner.get();
                         let selection = gtk::GDK_SELECTION_CLIPBOARD;
-                        if let Some(text) = text {
+                        let mut mask = 0usize;
+                        if let Some(text) = paste.text {
                             *gtk.clipboard.borrow_mut() = text;
+                            mask |= 1;
+                        } else {
+                            gtk.clipboard.borrow_mut().clear();
+                        }
+                        if let Some(html) = paste.html {
+                            *gtk.paste_html.borrow_mut() = html;
+                            mask |= 2;
+                        } else {
+                            gtk.paste_html.borrow_mut().clear();
+                        }
+                        if let Some(png) = paste.png {
+                            gtk.clipboard_image.set(hash(&png));
+                            *gtk.paste_png.borrow_mut() = png;
+                            mask |= 4;
+                        } else {
+                            gtk.paste_png.borrow_mut().clear();
+                            gtk.clipboard_image.set(0);
+                        }
+                        // Claim the exact format-subset local owner (or the
+                        // zero-target owner at index 0 to displace stale WebKit
+                        // data without sending Wayland set_selection(NULL)).
+                        let owner = gtk.paste_owners[mask].get();
+                        if !owner.is_null() {
                             (api.gtk_selection_owner_set)(owner, selection, 0);
-                        } else if (api.gdk_selection_owner_get)(selection)
-                            == (api.gtk_widget_get_window)(owner)
-                        {
-                            // No text offered now: discard the previous import. A
-                            // selection WebKit owns itself may still hold an image.
-                            (api.gtk_selection_owner_set)(null_mut(), selection, 0);
                         }
                     });
                 }
@@ -3556,43 +3579,116 @@ unsafe extern "C" fn on_option_menu_closed(menu: Ptr, data: Ptr) {
         }
     });
 }
-/// Register the selection targets once. Claiming this widget as GTK's local
-/// owner on paste does not publish a Wayland data source: publishing one
-/// from GTK's unfocused connection lets the compositor cancel it before
-/// WebKit's web process comes back for the text.
-unsafe fn init_paste_owner(api: &Api) {
-    unsafe extern "C" fn get(_: Ptr, selection: Ptr, _: c_uint, _: u32, _: Ptr) {
+/// Register selection targets once per imported format (plain text,
+/// HTML+text, and PNG image) so claiming the matching widget as GTK's local
+/// owner on paste serves the host clipboard's formats without re-announcing
+/// targets on every paste.
+unsafe fn init_paste_owners(api: &Api) {
+    const INFO_TEXT: c_uint = 1;
+    const INFO_HTML: c_uint = 2;
+    const INFO_PNG: c_uint = 3;
+
+    unsafe extern "C" fn get(_: Ptr, selection: Ptr, info: c_uint, _: u32, _: Ptr) {
         let api = gtk::api().expect("GTK runs");
         GTK.with(|gtk| {
-            let text = gtk.clipboard.borrow();
             // SAFETY: GTK's selection-get signal supplies the selection.
-            unsafe { (api.gtk_selection_data_set_text)(selection, c(&text).as_ptr(), -1) };
-        });
-    }
-    // SAFETY: the GtkInvisible is realized by its constructor and lives
-    // for GTK's main loop. The handler has selection-get's signature.
-    unsafe {
-        let owner = (api.gtk_invisible_new)();
-        let handler = std::mem::transmute::<*const (), gtk::GCallback>(get as *const ());
-        connect(api, owner, "selection-get", handler, null_mut(), false);
-        let targets = [c"text/plain;charset=utf-8", c"text/plain", c"UTF8_STRING"].map(|name| {
-            gtk::GtkTargetEntry {
-                target: name.as_ptr(),
-                flags: 0,
-                info: 0,
+            unsafe {
+                match info {
+                    INFO_TEXT => {
+                        let text = gtk.clipboard.borrow();
+                        (api.gtk_selection_data_set_text)(selection, c(&text).as_ptr(), -1);
+                    }
+                    INFO_HTML => {
+                        let html = gtk.paste_html.borrow();
+                        let atom = (api.gdk_atom_intern_static_string)(c"text/html".as_ptr());
+                        (api.gtk_selection_data_set)(
+                            selection,
+                            atom,
+                            8,
+                            html.as_ptr(),
+                            html.len().min(c_int::MAX as usize) as c_int,
+                        );
+                    }
+                    INFO_PNG => {
+                        let png = gtk.paste_png.borrow();
+                        let atom = (api.gdk_atom_intern_static_string)(c"image/png".as_ptr());
+                        (api.gtk_selection_data_set)(
+                            selection,
+                            atom,
+                            8,
+                            png.as_ptr(),
+                            png.len().min(c_int::MAX as usize) as c_int,
+                        );
+                    }
+                    _ => {}
+                }
             }
         });
-        (api.gtk_selection_add_targets)(
-            owner,
-            gtk::GDK_SELECTION_CLIPBOARD,
-            targets.as_ptr(),
-            targets.len() as c_uint,
-        );
-        // Finish the one-time target announcement before claiming local
-        // ownership: on Wayland the compositor can reject that announcement.
-        (api.gdk_display_sync)((api.gdk_display_get_default)());
-        GTK.with(|gtk| gtk.paste_owner.set(owner));
     }
+
+    // SAFETY: each GtkInvisible is realized by its constructor and lives for
+    // GTK's main loop. The handler has selection-get's signature.
+    unsafe {
+        let handler = std::mem::transmute::<*const (), gtk::GCallback>(get as *const ());
+        let mut owners = [null_mut(); 8];
+        for (mask, slot) in owners.iter_mut().enumerate() {
+            let owner = (api.gtk_invisible_new)();
+            let mut entries = Vec::new();
+            if mask & 2 != 0 {
+                entries.push(gtk::GtkTargetEntry {
+                    target: c"text/html".as_ptr(),
+                    flags: 0,
+                    info: INFO_HTML,
+                });
+            }
+            if mask & 1 != 0 {
+                for name in [c"text/plain;charset=utf-8", c"text/plain", c"UTF8_STRING"] {
+                    entries.push(gtk::GtkTargetEntry {
+                        target: name.as_ptr(),
+                        flags: 0,
+                        info: INFO_TEXT,
+                    });
+                }
+            }
+            if mask & 4 != 0 {
+                entries.push(gtk::GtkTargetEntry {
+                    target: c"image/png".as_ptr(),
+                    flags: 0,
+                    info: INFO_PNG,
+                });
+            }
+            if !entries.is_empty() {
+                connect(api, owner, "selection-get", handler, null_mut(), false);
+                (api.gtk_selection_add_targets)(
+                    owner,
+                    gtk::GDK_SELECTION_CLIPBOARD,
+                    entries.as_ptr(),
+                    entries.len() as c_uint,
+                );
+            }
+            *slot = owner;
+        }
+        // Finish the one-time target announcements before claiming local
+        // ownership: on Wayland the compositor can reject those announcements.
+        (api.gdk_display_sync)((api.gdk_display_get_default)());
+        GTK.with(|gtk| {
+            for (slot, owner) in gtk.paste_owners.iter().zip(owners) {
+                slot.set(owner);
+            }
+        });
+    }
+}
+
+fn is_paste_owner_window(api: &Api, window: Ptr) -> bool {
+    if window.is_null() {
+        return false;
+    }
+    GTK.with(|gtk| {
+        gtk.paste_owners.iter().any(|slot| {
+            let owner = slot.get();
+            !owner.is_null() && unsafe { (api.gtk_widget_get_window)(owner) } == window
+        })
+    })
 }
 /// Where GTK's clipboard reaches nothing (`BRIDGED`), what a page copies
 /// goes to zgx's: a copy (a shortcut, a page's copy button) is the web
@@ -3622,6 +3718,10 @@ unsafe extern "C" fn read_clipboard(_: Ptr) -> gtk::gboolean {
     let api = gtk::api().expect("GTK runs");
     // SAFETY: GTK's clipboard on its thread, read in the process (a page owns it).
     unsafe {
+        let owner = (api.gdk_selection_owner_get)(gtk::GDK_SELECTION_CLIPBOARD);
+        if owner.is_null() || is_paste_owner_window(api, owner) {
+            return 0;
+        }
         let clipboard = (api.gtk_clipboard_get_for_display)(
             (api.gdk_display_get_default)(),
             gtk::GDK_SELECTION_CLIPBOARD,
@@ -4437,8 +4537,8 @@ enum Command {
     },
     /// An item of the `<select>` popup chosen, or none: it closed.
     Choose(Option<u32>),
-    /// zgx's clipboard text, for a paste (`BRIDGED`).
-    Clipboard(Option<String>),
+    /// zgx's clipboard data, for a paste (`BRIDGED`).
+    Clipboard(crate::wayland_data::PasteSnapshot),
 }
 /// Pointer input, in the page's device pixels.
 enum Pointer {
@@ -4644,12 +4744,13 @@ impl UiPage {
     /// Give GTK the focused window's clipboard for the paste that follows.
     fn prepare_paste(&self) {
         if BRIDGED.load(std::sync::atomic::Ordering::Relaxed) {
-            let text = self
+            let paste = self
                 .clipboard
                 .borrow_mut()
                 .as_mut()
-                .and_then(|clipboard| clipboard.get_text().ok());
-            self.send(Command::Clipboard(text));
+                .map(|clipboard| clipboard.get_paste())
+                .unwrap_or_default();
+            self.send(Command::Clipboard(paste));
         }
     }
 

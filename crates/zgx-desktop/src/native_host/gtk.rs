@@ -184,6 +184,7 @@ api! {
     fn atk_util_get_type() -> GType;
     fn g_type_check_instance_is_a(Ptr, GType) -> gboolean;
     fn gdk_error_trap_push();
+    fn gdk_selection_owner_get(Ptr) -> Ptr;
     fn gdk_event_new(c_int) -> Ptr;
     fn gdk_event_free(Ptr);
     fn gdk_event_set_device(Ptr, Ptr);
@@ -192,8 +193,8 @@ api! {
     fn gdk_display_get_name(Ptr) -> *const c_char;
     fn gtk_invisible_new() -> Ptr;
     fn gtk_selection_add_targets(Ptr, Ptr, *const GtkTargetEntry, c_uint);
-    fn gdk_selection_owner_get(Ptr) -> Ptr;
     fn gtk_selection_owner_set(Ptr, Ptr, u32) -> gboolean;
+    fn gtk_selection_data_set(Ptr, Ptr, c_int, *const u8, c_int);
     fn gtk_selection_data_set_text(Ptr, *const c_char, c_int) -> gboolean;
     fn gtk_clipboard_get_for_display(Ptr, Ptr) -> Ptr;
     fn gtk_clipboard_set_text(Ptr, *const c_char, c_int);
