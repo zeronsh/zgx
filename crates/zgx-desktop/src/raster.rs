@@ -60,9 +60,14 @@ pub struct Raster {
     /// pixels it moved (`changed`).
     changed: Vec<Rect>,
     /// Shadows' corner tiles (`decoration::shadow_tile`), by their corners
-    /// and sigma: made once, read for each pixel, as the GPU renderer's.
+    /// and sigma: made once, read for each pixel, as the GPU renderer's. At
+    /// most `SHADOW_TILES` (a blur animated frame by frame makes one a
+    /// frame), and none at rest.
     shadow_tiles: HashMap<([u32; 4], u32), (u32, Vec<u16>)>,
 }
+/// The most shadow tiles a raster keeps: 16 of at most 128 × 128 × 2 bytes,
+/// half a megabyte. One more starts them over.
+const SHADOW_TILES: usize = 16;
 /// The bundled font plain text falls back to (text a raster draws without
 /// its scene's text services, `share_text`), parsed the first time one
 /// draws with it, once for every raster in the process. Parsed, it holds
@@ -195,6 +200,7 @@ impl Raster {
     #[doc(hidden)]
     pub fn rest(&mut self) {
         self.canvases.retain_nodes(|_| false);
+        self.shadow_tiles = HashMap::new();
         self.svgs.rest();
         let Some(shared) = &self.shared_text else {
             return;
@@ -1124,6 +1130,9 @@ impl Raster {
                     }
                 }
                 if let Some(tile) = tile {
+                    if self.shadow_tiles.len() >= SHADOW_TILES {
+                        self.shadow_tiles.clear();
+                    }
                     self.shadow_tiles.insert(key, tile);
                 }
             }
@@ -2834,6 +2843,48 @@ mod extended_tests {
         let d = scene.flush().damage;
         raster.render(&scene, &d);
         assert_eq!(raster.pixels[0], 0xff00ff);
+    }
+    /// A blur animated frame by frame makes a corner tile a frame: the
+    /// raster keeps `SHADOW_TILES` at most, and none at rest.
+    #[test]
+    fn shadow_tiles_are_bounded_and_go_at_rest() {
+        let mut raster = Raster::new(320, 240);
+        let mut scene = Scene::new(320., 240.);
+        scene.set_kind(scene.root(), NodeKind::Container(Layout::Overlay));
+        let card = |blur: f32| {
+            NodeKind::Quad(QuadStyle {
+                fill: Color(255, 255, 255, 255),
+                radius: 12.,
+                shadow: Some(BoxShadow {
+                    color: Color(0, 0, 0, 90),
+                    offset: Transform { x: 0., y: 4. },
+                    blur_radius: blur,
+                    spread: 0.,
+                }),
+                ..Default::default()
+            })
+        };
+        let quad = scene.append(
+            scene.root(),
+            card(16.),
+            Style {
+                width: Some(200.),
+                height: Some(140.),
+                ..Default::default()
+            },
+        );
+        scene.set_transform(quad, Transform { x: 60., y: 50. });
+        let mut most = 0;
+        for frame in 0..40 {
+            scene.set_kind(quad, card(8. + frame as f32 * 0.1));
+            let d = scene.flush().damage;
+            raster.render(&scene, &d);
+            most = most.max(raster.shadow_tiles.len());
+        }
+        assert_eq!(most, SHADOW_TILES, "tiles made and bounded");
+        raster.rest();
+        assert!(raster.shadow_tiles.is_empty());
+        assert_eq!(raster.shadow_tiles.capacity(), 0);
     }
 }
 
