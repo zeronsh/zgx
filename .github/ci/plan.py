@@ -54,14 +54,17 @@ import urllib.request
 SUITE_JOBS = {
     "linux": [("linux-lint", "linux"), ("linux-test", "linux"), ("linux-wasm", "linux"),
               ("linux-gpu", "linux"), ("linux-probes", "linux"), ("linux-odin", "linux")],
-    "perf": [("perf", "linux")],
+    "perf": [("perf-main", "linux"), ("perf-rest", "linux"), ("perf", "linux")],
     "macos": [("macos", "macos"), ("macos-metal", "macos")],
     "windows": [("windows", "windows"), ("windows-d3d11", "windows")],
 }
 # Job -> the runner it takes.
 JOBS = {job: runner for jobs in SUITE_JOBS.values() for job, runner in jobs}
 
-ALL = tuple(JOBS)
+# perf's builds count their scenes side by side, and `perf` merges their
+# tables into one verdict: the planner selects `perf`, and its parts follow.
+PERF_PARTS = ("perf-main", "perf-rest")
+ALL = tuple(job for job in JOBS if job not in PERF_PARTS)
 LINUX = tuple(job for job, _ in SUITE_JOBS["linux"])
 MACOS = tuple(job for job, _ in SUITE_JOBS["macos"])
 WINDOWS = tuple(job for job, _ in SUITE_JOBS["windows"])
@@ -340,6 +343,10 @@ def select(paths: list[str] | None, event: str, labels: set[str] = frozenset()) 
     elif any(jobs.values()) and not jobs["perf"]:
         # main: every tested commit gets measured, and keeps its binaries for pull requests.
         jobs["perf"], why["perf"] = True, "main: with every run"
+    for part in PERF_PARTS:
+        jobs[part] = jobs["perf"]
+        if jobs[part]:
+            why[part] = why["perf"]
     return jobs, why
 
 

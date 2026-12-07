@@ -6,10 +6,10 @@
     gate_base.py needed BEFORE AFTER  build=true|false: whether a push to main
                                       needs binaries of its own (perf-base.yml)
 
-The perf job (ci.yml) counts a pull request's binaries against its base's
+The perf jobs (ci.yml) count a pull request's binaries against its base's
 (scripts/perf/gate.py). main keeps commits' binaries in the Actions cache
-(`gate-bin-<sha>`: perf-base.yml for each push that changes what perf builds,
-CI's main runs for theirs), so a pull request builds its own side alone. A
+(`gate-bin-<sha>`: perf-base.yml, for each push that changes what perf
+builds), so a pull request builds its own side alone. A
 pull request based on a commit with none built its base too: about 24 of the
 job's 70 minutes.
 
