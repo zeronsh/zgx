@@ -205,3 +205,70 @@ fn the_same_decoration_given_again_keeps_its_rounding() {
     drop(first);
     assert!(given.upgrade().is_none(), "forgotten with its box");
 }
+
+#[test]
+fn a_box_made_a_text_and_a_box_again_rounds_afresh() {
+    let mut scene = Scene::new(200., 200.);
+    scene.set_pixel_scale(1.);
+    let style = bordered(0., Some(SIDES));
+    let id = scene.append(scene.root(), panel(style.clone()), Style::default());
+    scene.set_kind(
+        id,
+        NodeKind::Text {
+            text: "a".into(),
+            color: Color(0, 0, 0, 255),
+            font_size: 12.,
+        },
+    );
+    // A text at the new scale has no border to round, and keeps nothing
+    // of the box it was: the same decoration given again rounds at 2x,
+    // not as 1x had it.
+    scene.set_pixel_scale(2.);
+    scene.set_kind(id, panel(style));
+    assert_eq!(
+        held(&scene, id).1,
+        Some(Insets {
+            top: 0.5,
+            right: 1.5,
+            bottom: 2.,
+            left: 1.
+        })
+    );
+}
+
+#[test]
+fn the_same_fractional_border_given_again_lays_out_and_paints_nothing() {
+    for scale in [1., 1.5, 2.] {
+        let mut scene = Scene::new(200., 200.);
+        scene.set_pixel_scale(scale);
+        let all_round = bordered(0.3, None);
+        let sides = bordered(0., Some(SIDES));
+        let a = scene.append(scene.root(), panel(all_round.clone()), Style::default());
+        let b = scene.append(scene.root(), panel(sides.clone()), Style::default());
+        let child = scene.append(b, NodeKind::Rect(Color(0, 0, 0, 255)), Style::default());
+        scene.flush();
+        let laid = (scene.bounds(a), scene.bounds(b), scene.bounds(child));
+        // The kinds as given, and equal ones made anew (a script's style
+        // read again builds its decoration again): nothing to do.
+        scene.set_kind(a, panel(all_round));
+        scene.set_kind(b, panel(sides));
+        let report = scene.flush();
+        assert_eq!(
+            (report.layout_nodes, report.paint_nodes),
+            (0, 0),
+            "{scale}x, the same kinds"
+        );
+        scene.set_kind(a, panel(bordered(0.3, None)));
+        scene.set_kind(b, panel(bordered(0., Some(SIDES))));
+        let report = scene.flush();
+        assert_eq!(
+            (report.layout_nodes, report.paint_nodes),
+            (0, 0),
+            "{scale}x, equal kinds made anew"
+        );
+        assert_eq!(
+            laid,
+            (scene.bounds(a), scene.bounds(b), scene.bounds(child))
+        );
+    }
+}
