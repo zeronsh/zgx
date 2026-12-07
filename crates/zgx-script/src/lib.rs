@@ -4811,20 +4811,26 @@ impl ScriptHost {
                 ));
                 continue;
             }
-            ran.push((script.name(), contributions, added));
+            // Only what added something: a load with none allocates nothing
+            // for the registry.
+            if !contributions.is_empty() || !added.is_empty() {
+                ran.push((script.name(), contributions, added));
+            }
             vms.push(vm);
         }
         let (vm, root, contributions, added) = self.run(&self.app(), self.0.limits, true)?;
         vms.push(vm);
-        ran.push((self.app().name(), contributions, added));
+        if !contributions.is_empty() || !added.is_empty() {
+            ran.push((self.app().name(), contributions, added));
+        }
         self.finish_load(vms, root, ran, true, broken, !others.is_empty())
     }
 
     /// The root script ran in `vms`' last (after the others), returning
-    /// `root`; `ran` is what each script that ran added, by its name, the
-    /// root's last. A whole load (`all`) takes back what scripts it didn't
-    /// run had added; a partial one replaces the root's alone. The
-    /// registry changes only if the load succeeds.
+    /// `root`; `ran` is what the scripts that ran added, by name, the
+    /// root's last (a whole load leaves out those that added nothing). A
+    /// whole load (`all`) holds those alone; a partial one replaces the
+    /// root's. The registry changes only if the load succeeds.
     #[allow(clippy::type_complexity)]
     fn finish_load(
         &self,
@@ -4839,7 +4845,12 @@ impl ScriptHost {
         broken: Vec<String>,
         others: bool,
     ) -> Result<Loaded, String> {
-        let mut registry = self.0.registry.borrow().clone();
+        // A whole load holds every script's additions anew: what a script
+        // it didn't run (or that added nothing) had added is gone with it.
+        let mut registry = match all {
+            true => registry::Registry::default(),
+            false => self.0.registry.borrow().clone(),
+        };
         // Two scripts of one name are two owners: neither replaces the other's.
         let mut owners: Vec<Rc<str>> = Vec::with_capacity(ran.len());
         for (name, contributions, added) in ran {
@@ -4855,9 +4866,6 @@ impl ScriptHost {
                 .map(|(slot, _, node)| (slot, node))
                 .collect();
             registry.register(owner, slots, added);
-        }
-        if all {
-            registry.retain(|owner| owners.iter().any(|o| &**o == owner));
         }
         let (slots, mut hooks) = registry.snapshot();
         if let Some(vm) = vms.last() {
