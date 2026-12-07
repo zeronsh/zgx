@@ -1,6 +1,7 @@
 //! The renderer's WGSL as naga reads it: without its comments, blank lines
-//! and trailing spaces, made as zgx-gpu builds (`wgsl!`), so each module an
-//! app compiles at its start is lexed shorter. The files keep them.
+//! and trailing spaces, and with `vec4f` for `vec4<f32>`, made as zgx-gpu
+//! builds (`wgsl!`), so each module an app compiles at its start is parsed
+//! from less. The files keep theirs.
 
 /// `wgsl!("draw.wgsl")`: the file's text, without its comments and blank
 /// lines (`stripped`), as a `&'static str` made at build time.
@@ -22,7 +23,8 @@ macro_rules! wgsl {
 }
 
 /// `source` (WGSL) line by line, each without its `//` comment and the
-/// spaces after its last word, and each line left empty so left out, into
+/// spaces after its last word, its vectors' types by their aliases
+/// (`vec4<f32>` as `vec4f`), and each line left empty so left out, into
 /// `out` as far as it reaches; how long the whole is. Its lines keep their
 /// indentation, which the renderer's line edits (`continuous_source`)
 /// match. (WGSL has no strings, so `//` always begins a comment; the
@@ -48,11 +50,32 @@ pub(crate) const fn stripped(source: &[u8], out: &mut [u8]) -> usize {
         if cut > at {
             let mut i = at;
             while i <= cut {
-                if len < out.len() {
-                    out[len] = if i == cut { b'\n' } else { source[i] };
+                // `vec4<f32>` as its predeclared alias, `vec4f`: one token
+                // where it was four.
+                let vector = i + 9 <= cut
+                    && source[i] == b'v'
+                    && source[i + 1] == b'e'
+                    && source[i + 2] == b'c'
+                    && source[i + 4] == b'<'
+                    && source[i + 6] == b'3'
+                    && source[i + 7] == b'2'
+                    && source[i + 8] == b'>'
+                    && matches!(source[i + 3], b'2'..=b'4')
+                    && matches!(source[i + 5], b'f' | b'i' | b'u')
+                    && (i == at || !matches!(source[i - 1], b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_'));
+                let mut k = 0;
+                while k < if vector { 5 } else { 1 } {
+                    if len < out.len() {
+                        out[len] = match (i == cut, vector, k) {
+                            (true, ..) => b'\n',
+                            (_, true, 4) => source[i + 5],
+                            _ => source[i + k],
+                        };
+                    }
+                    len += 1;
+                    k += 1;
                 }
-                len += 1;
-                i += 1;
+                i += if vector { 9 } else { 1 };
             }
         }
         at = end + 1;
@@ -70,6 +93,18 @@ mod tests {
         let mut out = [0; 64];
         let len = stripped(source, &mut out);
         assert_eq!(&out[..len], b"  let a=1;\n  fn f() {}\n");
+        assert_eq!(stripped(source, &mut []), len);
+    }
+
+    #[test]
+    fn a_vector_type_is_its_alias() {
+        let source = b"fn f(a:vec4<f32>)->vec2<u32> {let b=vec3<i32>(1); let c=myvec2<f32>;}\n";
+        let mut out = [0; 128];
+        let len = stripped(source, &mut out);
+        assert_eq!(
+            &out[..len],
+            b"fn f(a:vec4f)->vec2u {let b=vec3i(1); let c=myvec2<f32>;}\n"
+        );
         assert_eq!(stripped(source, &mut []), len);
     }
 }
