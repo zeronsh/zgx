@@ -1231,3 +1231,53 @@ fn a_run_removes_the_storage_of_runs_that_were_killed() {
     assert!(!gone.exists(), "a dead run's storage goes");
     assert!(alive.exists(), "a live process's stays");
 }
+
+#[test]
+fn a_test_runs_slow_app_loads_and_handlers_without_aborting() {
+    let dir = app(
+        "slow-scene",
+        &[(
+            "slow.test.luau",
+            r##"
+test("slow load and click handler finish cleanly", function()
+    local app = mount()
+    expect(app:error()).to_be_nil()
+    app:click("#work")
+    expect(app:error()).to_be_nil()
+    expect(app:text("#status")).to_be("done")
+end)
+"##,
+        )],
+    );
+    std::fs::write(
+        dir.join("app.luau"),
+        r##"local status = ui.state("status", "idle")
+local function spin(secs)
+    local start = os.clock()
+    while os.clock() - start < secs do end
+end
+spin(0.08)
+return ui.column {
+    ui.button { id = "work", w = 80, h = 30, "Work", on_click = function()
+        spin(0.08)
+        status:set("done")
+    end },
+    ui.text { id = "status", "{status}" },
+}
+"##,
+    )
+    .unwrap();
+    let (code, text) = run(&dir, &[]);
+    assert_eq!(code, Some(0), "{text}");
+
+    // Opting back into root `limits` via `zgx.json` is enforced by `zgx test`.
+    std::fs::write(dir.join("zgx.json"), r#"{ "limits": { "call_ms": 20 } }"#).unwrap();
+    let (code, text) = run(&dir, &[]);
+    assert_eq!(
+        code,
+        Some(1),
+        "root call_ms limit should stop slow handler: {text}"
+    );
+    assert!(text.contains("time budget"), "{text}");
+    let _ = std::fs::remove_dir_all(dir);
+}
