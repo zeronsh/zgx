@@ -2406,7 +2406,7 @@ struct Inner {
     /// What a load writes to state that outlives it, undone if it fails.
     journal: Rc<journal::Journal>,
     /// Packages' modules it compiled, and found compiled by another host
-    /// (`sources::package_compiled`).
+    /// (`sources::package_compiled`): each saturates at `u32::MAX`.
     package_compiles: Cell<u32>,
     package_hits: Cell<u32>,
     /// The scripts' bytecode by what their files held, once the host
@@ -4922,7 +4922,7 @@ impl ScriptHost {
         others
     }
     /// The packages' modules this host compiled, and those it found compiled
-    /// by another host (for tests).
+    /// by another host (for tests); each saturates at `u32::MAX`.
     #[doc(hidden)]
     pub fn package_compiles(&self) -> (u64, u64) {
         (
