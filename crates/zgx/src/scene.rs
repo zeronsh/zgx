@@ -22,6 +22,10 @@ impl NodeId {
     pub(crate) fn slot(self) -> usize {
         self.index as usize
     }
+    /// Both index and generation packed into 64 bits.
+    pub(crate) fn to_bits(self) -> u64 {
+        (u64::from(self.generation) << 32) | u64::from(self.index)
+    }
 }
 /// What measuring a container works in, per child, kept for the next one
 /// (`Scene::scratch`): laying out allocates none of it once warm.

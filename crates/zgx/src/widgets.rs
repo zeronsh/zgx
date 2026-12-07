@@ -687,10 +687,12 @@ struct CodeAtoms {
     /// Called after each draw (`EditorHandle::on_drawn`): what follows its
     /// atoms under the pointer as a scroll or a new layout moves them.
     on_drawn: RefCell<Option<Box<dyn FnMut()>>>,
-    /// How its atoms show (`EditorHandle::set_atom_style`), and the atoms'
-    /// and text's revisions the line cache's atom spans are of.
+    /// How its atoms show (`EditorHandle::set_atom_style`), the atoms' and
+    /// text's revisions the line cache's atom spans are of, and whether they
+    /// were mapped for an active IME composition.
     atom_style: RefCell<Option<std::sync::Arc<crate::editor_atom_style::AtomStyle>>>,
     atom_spans_of: Cell<Option<(u64, u64)>>,
+    atom_spans_preedit: Cell<bool>,
     /// Its atoms' icons, shown: each node (Svg or Panel well wrapping Svg) and what it shows.
     atom_icons: RefCell<Vec<ShownAtomIcon>>,
 }
@@ -903,6 +905,27 @@ fn hit_out_of_atoms(
 /// `plain` decorations with `e`'s atoms' washes among them, by start (the
 /// text area's `wash` for those with none of their own), plus each atom's
 /// vertical chip padding (`padding[2]`) if set.
+/// An atom's byte range in committed text mapped into display text while an
+/// IME preedit replaces `selection` with `preedit_len` bytes; `None` if the
+/// composition overlaps the atom.
+#[inline]
+fn display_atom_range(
+    atom: &std::ops::Range<usize>,
+    selection: &std::ops::Range<usize>,
+    preedit_len: Option<usize>,
+) -> Option<std::ops::Range<usize>> {
+    let Some(preedit_len) = preedit_len else {
+        return Some(atom.clone());
+    };
+    if atom.end <= selection.start {
+        Some(atom.clone())
+    } else if atom.start >= selection.end {
+        let base = selection.start + preedit_len;
+        Some(base + (atom.start - selection.end)..base + (atom.end - selection.end))
+    } else {
+        None
+    }
+}
 #[cold]
 #[inline(never)]
 fn washed_atoms(
@@ -911,18 +934,21 @@ fn washed_atoms(
     base_style: Option<&crate::editor_atom_style::AtomStyle>,
     plain: &[(std::ops::Range<usize>, Color)],
 ) -> Vec<(std::ops::Range<usize>, Color, Option<f32>)> {
+    let selection = e.selection().range();
+    let preedit_len = e.preedit().map(|preedit| preedit.text.len());
     let mut marked: Vec<(std::ops::Range<usize>, Color, Option<f32>)> = e
         .atoms()
         .iter()
         .filter_map(|atom| {
             let color = atom.wash.or(wash)?;
+            let range = display_atom_range(&atom.range, &selection, preedit_len)?;
             let py = atom
                 .style
                 .as_deref()
                 .and_then(|own| own.padding)
                 .or_else(|| base_style.and_then(|b| b.padding))
                 .map(|p| p[2].max(0.));
-            Some((atom.range.clone(), color, py))
+            Some((range, color, py))
         })
         .collect();
     if marked.is_empty() {
@@ -994,23 +1020,40 @@ fn follow_atom_styles(code: &CodeHint, hint: &EditorHint, e: &TextEditor) {
     let atoms = e.atoms();
     if style.is_none() && !atoms.iter().any(|atom| atom.style.is_some()) {
         if code.atom_spans_of.replace(None).is_some() {
+            code.atom_spans_preedit.set(false);
             hint.line_cache().set_atom_spans(None);
         }
         return;
     }
+    let selection = e.selection().range();
+    let preedit_len = e.preedit().map(|preedit| preedit.text.len());
     let key = (e.atoms_revision(), e.revision());
-    if code.atom_spans_of.get() == Some(key) {
+    if preedit_len.is_none()
+        && !code.atom_spans_preedit.get()
+        && code.atom_spans_of.get() == Some(key)
+    {
         return;
     }
     code.atom_spans_of.set(Some(key));
+    code.atom_spans_preedit.set(preedit_len.is_some());
     let base = style.as_deref().cloned().unwrap_or_default();
     let text = e.text();
     let mut spans = Vec::new();
     let lines = hint.line_cache();
     let mut name = |look| lines.look(look);
     for atom in atoms {
+        let Some(display_range) = display_atom_range(&atom.range, &selection, preedit_len) else {
+            continue;
+        };
+        let from = spans.len();
         base.under(atom.style.as_deref())
             .spans(&text, atom.range.clone(), &mut spans, &mut name);
+        if display_range.start != atom.range.start {
+            for (range, _) in &mut spans[from..] {
+                range.start = display_range.start + (range.start - atom.range.start);
+                range.end = display_range.start + (range.end - atom.range.start);
+            }
+        }
     }
     spans.sort_by_key(|(range, _)| range.start);
     hint.line_cache()
@@ -5075,6 +5118,9 @@ impl Ui {
         if self.storage.preparing_frame.get() {
             return Ok(());
         }
+        // Drain any folded-row drag-end notifications deferred during a caught
+        // panic unwind before settling geometry for the next frame or event.
+        self.input.flush_deferred_drag_end();
         // A new pixel scale (the window moved to another display) places
         // scroll content afresh from the offsets it was scrolled to.
         let scale = self.scene.borrow().pixel_scale();
@@ -5299,10 +5345,7 @@ impl Ui {
             Ok(found) => found,
             // Not built: shown, and looked for again as it is.
             Err((list, row)) => {
-                if let Some(reveal) = self.storage.list_reveals.borrow().get(&list) {
-                    let serial = reveal.with_untracked(|r| r.0).wrapping_add(1);
-                    reveal.set((serial, row, crate::compose::RowAlign::Nearest));
-                }
+                self.reveal_row(list, row);
                 trail.tries += 1;
                 *self.storage.refocus_trail.borrow_mut() = Some(Box::new((root, refocus)));
                 return;
@@ -5502,10 +5545,11 @@ impl Ui {
         true
     }
     fn reveal_row(&self, list: NodeId, row: usize) {
-        if let Some(reveal) = self.storage.list_reveals.borrow().get(&list) {
-            let serial = reveal.with_untracked(|r| r.0).wrapping_add(1);
-            reveal.set((serial, row, crate::compose::RowAlign::Nearest));
-        }
+        let Some(reveal) = self.storage.list_reveals.borrow().get(&list).cloned() else {
+            return;
+        };
+        let serial = reveal.with_untracked(|r| r.0).wrapping_add(1);
+        reveal.set((serial, row, crate::compose::RowAlign::Nearest));
     }
     /// Focus what `tab_into_next_row` asked for, once its row is built: its
     /// first focusable node, its last backward; a row with none, the next
@@ -7701,6 +7745,8 @@ impl Ui {
                     if atoms.atom_spans_of.get().is_some() {
                         let base = atoms.atom_style.borrow().clone();
                         let text = e.text();
+                        let sel_range = selection.range();
+                        let preedit_len = e.preedit().map(|preedit| preedit.text.len());
                         for atom in e.atoms() {
                             let icon = atom
                                 .style
@@ -7710,16 +7756,21 @@ impl Ui {
                             let Some(icon) = icon else {
                                 continue;
                             };
-                            let Some(first) = text
+                            let Some(display_range) =
+                                display_atom_range(&atom.range, &sel_range, preedit_len)
+                            else {
+                                continue;
+                            };
+                            let Some(first_len) = text
                                 .get(atom.range.clone())
                                 .and_then(|label| label.chars().next())
-                                .map(|c| atom.range.start + c.len_utf8())
+                                .map(char::len_utf8)
                             else {
                                 continue;
                             };
                             let Some(r) = layout
                                 .selection_within(
-                                    atom.range.start..first,
+                                    display_range.start..display_range.start + first_len,
                                     scroll.1 - inner_height,
                                     scroll.1 + 2. * inner_height,
                                 )

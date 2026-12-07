@@ -198,6 +198,26 @@ pub(crate) fn span_highlighter(highlighter: Highlighter) -> SpanHighlighter {
     })
 }
 
+/// `byte` within `text`, on a UTF-8 character boundary at or before it.
+#[inline]
+fn floor_char_boundary(text: &str, byte: usize) -> usize {
+    let mut at = byte.min(text.len());
+    while at > 0 && !text.is_char_boundary(at) {
+        at -= 1;
+    }
+    at
+}
+/// `range` clamped to `line` on UTF-8 character boundaries; `None` if empty.
+#[inline]
+fn clamp_span_range(line: &str, range: Range<usize>) -> Option<Range<usize>> {
+    if range.start >= range.end || range.start >= line.len() {
+        return None;
+    }
+    let start = floor_char_boundary(line, range.start);
+    let end = floor_char_boundary(line, range.end);
+    (start < end).then_some(start..end)
+}
+
 /// The atoms' spans (`atoms`, over the whole text by start) a line over
 /// `line` holds, in its own bytes, before the highlighter's `colors` (so an
 /// atom's style wins where both set something), by start.
@@ -205,6 +225,7 @@ pub(crate) fn span_highlighter(highlighter: Highlighter) -> SpanHighlighter {
 fn atoms_on_line(
     atoms: &LineSpans,
     line: Range<usize>,
+    line_text: &str,
     colors: Option<Rc<LineSpans>>,
 ) -> Option<Rc<LineSpans>> {
     let first = atoms.partition_point(|(range, _)| range.end <= line.start);
@@ -212,12 +233,11 @@ fn atoms_on_line(
         .iter()
         .take_while(|(range, _)| range.start < line.end)
         .filter(|(range, _)| range.end > line.start)
-        .map(|(range, style)| {
+        .filter_map(|(range, style)| {
             let start = range.start.max(line.start) - line.start;
             let end = range.end.min(line.end) - line.start;
-            (start..end, *style)
+            Some((clamp_span_range(line_text, start..end)?, *style))
         })
-        .filter(|(range, _)| !range.is_empty())
         .collect();
     if spans.is_empty() {
         return colors;
@@ -291,6 +311,28 @@ pub(crate) fn styled_line(
     if line.is_empty() || spans.is_empty() {
         return None;
     }
+    // Guarantee every span is non-empty, in bounds, sorted by start, and on
+    // UTF-8 character boundaries before building runs or slicing `line`.
+    let valid = spans.iter().all(|(range, _)| {
+        range.start < range.end
+            && range.end <= line.len()
+            && line.is_char_boundary(range.start)
+            && line.is_char_boundary(range.end)
+    }) && spans.windows(2).all(|w| w[0].0.start <= w[1].0.start);
+    let spans: std::borrow::Cow<'_, LineSpans> = if valid {
+        std::borrow::Cow::Borrowed(spans)
+    } else {
+        let mut normalized: LineSpans = spans
+            .iter()
+            .filter_map(|(range, style)| Some((clamp_span_range(line, range.clone())?, *style)))
+            .collect();
+        if normalized.is_empty() {
+            return None;
+        }
+        normalized.sort_by_key(|(range, _)| range.start);
+        std::borrow::Cow::Owned(normalized)
+    };
+    let spans: &LineSpans = spans.as_ref();
     // Spans that only colour (a code highlighter's): runs straight from
     // them, as before styles, an earlier span keeping what it overlaps.
     if spans.iter().all(|(_, style)| style.colors_only()) {
@@ -394,26 +436,36 @@ fn picture_runs(
             let (_, [w, h, d]) = look(looks, id)?.picture.as_ref()?;
             Some((id, [*w, *h, *d]))
         });
-        let starts_boxed = line[range.clone()].starts_with(INLINE_BOX_CHAR);
+        let Some((id, extents)) = pictured else {
+            over_text = None;
+            out.push((range, style));
+            continue;
+        };
+        let Some(slice) = line.get(range.clone()) else {
+            over_text = None;
+            out.push((range, style));
+            continue;
+        };
+        let starts_boxed = slice.starts_with(INLINE_BOX_CHAR);
         let a_box = |at: usize, [w, h, d]: [f32; 3]| InlineBox {
             width: w * size,
             height: h * size,
             baseline: (h - d) * size,
             ..InlineBox::new(at)
         };
-        match (pictured, out.last_mut()) {
+        match out.last_mut() {
             // A box over text: one run, whatever else styles parts of it.
-            (Some((id, _)), Some((last, _)))
+            Some((last, _))
                 if !starts_boxed && over_text == Some(id) && last.end == range.start =>
             {
                 last.end = range.end;
             }
             // Over replacement characters: each one a run and a box of its
             // own, the text between them the span's but no box.
-            (Some((_, extents)), _) if starts_boxed => {
+            _ if starts_boxed => {
                 over_text = None;
                 let mut at = range.start;
-                for (offset, c) in line[range.clone()].char_indices() {
+                for (offset, c) in slice.char_indices() {
                     let here = range.start + offset;
                     if c == INLINE_BOX_CHAR {
                         if at < here {
@@ -429,13 +481,9 @@ fn picture_runs(
                 }
             }
             // Over text: one box, at its start.
-            (Some((id, extents)), _) => {
+            _ => {
                 over_text = Some(id);
                 boxes.push(a_box(range.start, extents));
-                out.push((range, style));
-            }
-            _ => {
-                over_text = None;
                 out.push((range, style));
             }
         }
@@ -847,7 +895,8 @@ impl LineCache {
         let Some(atoms) = atoms else {
             return colors;
         };
-        atoms_on_line(&atoms, layout.line_range(i), colors)
+        let line_text = layout.line_text(i);
+        atoms_on_line(&atoms, layout.line_range(i), &line_text, colors)
     }
     /// Line `i`'s highlighter spans, if it has one. In `spans` itself, as
     /// before atoms: a call of its own cost every line drawn.
@@ -896,11 +945,12 @@ impl LineCache {
         }
         let (mut colors, leaves) = highlight(text, before);
         // Within the line, in order, on character boundaries.
-        colors.retain_mut(|(range, _)| {
-            range.end = range.end.min(text.len());
-            range.start < range.end
-                && text.is_char_boundary(range.start)
-                && text.is_char_boundary(range.end)
+        colors.retain_mut(|(range, _)| match clamp_span_range(text, range.clone()) {
+            Some(clamped) => {
+                *range = clamped;
+                true
+            }
+            None => false,
         });
         colors.sort_by_key(|(range, _)| range.start);
         if !self.shapes.get() && colors.iter().any(|(_, style)| style.shapes()) {
@@ -1578,5 +1628,158 @@ mod tests {
         let before = shaped.get();
         assert_eq!(layout.selection(at..at + 4).len(), 1);
         assert!(shaped.get() - before <= 1, "{}", shaped.get() - before);
+    }
+
+    fn laid(cache: &Rc<LineCache>, text: &str) -> Rc<LinesLayout> {
+        cache.layout(
+            || Text::new(text),
+            None,
+            14.,
+            Some(200.),
+            &FontStyle::default(),
+            0,
+            shaper,
+        )
+    }
+
+    /// Non-UTF-8-boundary, out-of-bounds, and unsorted spans with looks or
+    /// inline pictures clamp cleanly to character boundaries and never panic
+    /// in `styled_line` or `picture_runs`.
+    #[test]
+    fn styled_line_clamps_non_utf8_and_out_of_bounds_spans_with_looks() {
+        use crate::scene::Color;
+        let ink = Color(0, 0, 0, 255);
+        let accent = Color(30, 120, 240, 255);
+        let font = FontStyle::default();
+        let svg = Arc::new(
+            crate::svg::SvgData::new(
+                br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"></svg>"#.to_vec(),
+            )
+            .unwrap(),
+        );
+        let looks = vec![
+            SpanLook {
+                underline_color: Some(accent),
+                lead: Some(12.),
+                ..SpanLook::default()
+            },
+            SpanLook {
+                picture: Some((svg, [1., 1., 0.2])),
+                ..SpanLook::default()
+            },
+        ];
+        let mention_look = std::num::NonZeroU32::new(1).unwrap();
+        let picture_look = std::num::NonZeroU32::new(2).unwrap();
+
+        // Every CJK character is 3 bytes (0..3, 3..6, 6..9, 9..12, 12..15, 15..18).
+        let line = "你好错布测试";
+        let spans: LineSpans = vec![
+            // Unsorted, mid-char start/end, strictly inside one char, and past len.
+            (
+                10..99,
+                SpanStyle {
+                    color: Some(accent),
+                    look: Some(picture_look),
+                    ..SpanStyle::default()
+                },
+            ),
+            (
+                4..5,
+                SpanStyle {
+                    look: Some(mention_look),
+                    ..SpanStyle::default()
+                },
+            ),
+            (
+                7..11,
+                SpanStyle {
+                    weight: Some(600),
+                    underline: true,
+                    look: Some(mention_look),
+                    ..SpanStyle::default()
+                },
+            ),
+        ];
+        let rich = styled_line(line, &spans, ink, 14., &font, &looks).expect("valid rich text");
+        for run in rich.runs() {
+            assert!(line.is_char_boundary(run.range.start), "{:?}", run.range);
+            assert!(line.is_char_boundary(run.range.end), "{:?}", run.range);
+            assert!(run.range.start < run.range.end, "{:?}", run.range);
+        }
+
+        // Also cover color-only spans with non-UTF-8 boundaries.
+        let color_only: LineSpans = vec![(1..5, accent.into()), (7..50, ink.into())];
+        let rich = styled_line(line, &color_only, ink, 14., &font, &[]).expect("color-only rich");
+        for run in rich.runs() {
+            assert!(line.is_char_boundary(run.range.start), "{:?}", run.range);
+            assert!(line.is_char_boundary(run.range.end), "{:?}", run.range);
+        }
+
+        // Picture span over U+FFFC with misaligned start/end.
+        let boxed = "错\u{fffc}布";
+        let box_spans: LineSpans = vec![(
+            1..boxed.len() - 1,
+            SpanStyle {
+                look: Some(picture_look),
+                ..SpanStyle::default()
+            },
+        )];
+        let rich = styled_line(boxed, &box_spans, ink, 14., &font, &looks).expect("boxed rich");
+        for run in rich.runs() {
+            assert!(boxed.is_char_boundary(run.range.start), "{:?}", run.range);
+            assert!(boxed.is_char_boundary(run.range.end), "{:?}", run.range);
+        }
+    }
+
+    /// Stale atom spans or highlighter spans whose byte offsets fall inside
+    /// multibyte UTF-8 characters clamp cleanly and never panic when shaping.
+    #[test]
+    fn atoms_and_highlighter_clamp_mid_char_offsets_on_multibyte_lines() {
+        let cache = Rc::new(LineCache::default());
+        let mention = cache.look(SpanLook {
+            lead: Some(8.),
+            ..SpanLook::default()
+        });
+        cache.set_atom_spans(Some(vec![
+            (
+                1..7,
+                SpanStyle {
+                    weight: Some(500),
+                    look: Some(mention),
+                    ..SpanStyle::default()
+                },
+            ),
+            (
+                20..26,
+                SpanStyle {
+                    weight: Some(500),
+                    look: Some(mention),
+                    ..SpanStyle::default()
+                },
+            ),
+        ]));
+        cache.set_highlighter(Some(Rc::new(|_: &str, state| {
+            (
+                vec![
+                    (2..8, SpanStyle::default().italic()),
+                    (11..99, SpanStyle::default().underline()),
+                ],
+                state,
+            )
+        })));
+        let text = "中文错字测试\n第二行错布结束";
+        let layout = laid(&cache, text);
+        for i in 0..layout.line_count() {
+            let line_text = layout.line_text(i);
+            let spans = cache.spans(&layout, i).expect("spans");
+            for (range, _) in spans.iter() {
+                assert!(line_text.is_char_boundary(range.start), "{range:?}");
+                assert!(line_text.is_char_boundary(range.end), "{range:?}");
+                assert!(range.start < range.end, "{range:?}");
+            }
+            let _ = layout.line(i);
+        }
+        let _ = layout.caret(0);
+        let _ = layout.caret(text.len());
     }
 }

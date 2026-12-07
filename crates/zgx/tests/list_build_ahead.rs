@@ -5,7 +5,13 @@ use std::{
     rc::Rc,
     time::{Duration, Instant},
 };
-use zgx::{compose::prelude::*, reactive::Signal, scene::NodeId, widgets::Ui};
+use zgx::{
+    compose::prelude::*,
+    input::{InputEvent, PointerButton},
+    reactive::Signal,
+    scene::NodeId,
+    widgets::Ui,
+};
 
 /// All the spare time asked for.
 fn spare(ui: &Ui) {
@@ -949,4 +955,501 @@ fn a_list_scrolled_by_the_view_around_it_keeps_a_finite_place() {
         ui.scene.borrow_mut().resize(400., 100.);
         heights.set_heights(&[(0, 20.), (1, 20.), (2, 20.), (3, 20.), (4, 20.)]);
     }
+}
+
+/// Duplicate keys are never kept offscreen as spare rows via their primary
+/// node: scrolling two rows that share a key out of view (still within the
+/// keep ring) releases focus and closes popovers held by either occurrence,
+/// in both fixed and variable virtual lists.
+#[test]
+fn duplicate_offscreen_rows_evict_focus_and_popovers_for_all_occurrences() {
+    for focused_row in [1usize, 0usize] {
+        for with_popover in [false, true] {
+            // Fixed virtual_list.
+            {
+                let mut ui = hosted();
+                let offset = ui.signal(0.);
+                let open = ui.signal(false);
+                let rows = Rows::default();
+                let built = rows.clone();
+                let showing = open.clone();
+                let view = ui.mount(
+                    virtual_list(
+                        offset.clone(),
+                        20.,
+                        0,
+                        || 1000,
+                        |i| if i <= 1 { 0 } else { i },
+                        move |index, _, cx| {
+                            let i = index.with_untracked(|i| *i);
+                            built.row(i, 20., cx);
+                            if i != focused_row {
+                                return div().w_full().h(20.);
+                            }
+                            let control = button().id("anchor").size(100., 20.).child(text("Open"));
+                            if with_popover {
+                                popover("Details", showing.clone(), control)
+                                    .id("popup")
+                                    .size(100., 40.)
+                            } else {
+                                control
+                            }
+                        },
+                    )
+                    .keyboard_navigation(!with_popover)
+                    .w(400.)
+                    .h(100.),
+                );
+                ui.prepare_frame();
+                moves(&ui, &offset);
+                spare(&ui);
+                let anchor = view.find("anchor").expect("anchor mounted");
+                ui.input.focus(&ui.scene, Some(anchor));
+                if with_popover {
+                    open.set(true);
+                    ui.prepare_frame();
+                    assert!(view.find("popup").is_some());
+                } else {
+                    assert_eq!(ui.input.focused(), Some(anchor));
+                }
+                // Scroll both duplicate rows out of view while staying well inside the keep ring.
+                scroll_to(&ui, &offset, 200.);
+                if with_popover {
+                    assert!(
+                        view.find("popup").is_none(),
+                        "fixed list kept popup on duplicate row {focused_row}"
+                    );
+                }
+                assert!(
+                    view.find("anchor").is_none(),
+                    "fixed list kept offscreen duplicate row {focused_row} (popover={with_popover})"
+                );
+                assert_ne!(
+                    ui.input.focused(),
+                    Some(anchor),
+                    "fixed list kept focus on offscreen duplicate row {focused_row}"
+                );
+            }
+
+            // Variable virtual_list.
+            {
+                let mut ui = hosted();
+                let offset = ui.signal(0.);
+                let heights = VariableHeights::new(&ui.runtime, 1000, 20.);
+                let open = ui.signal(false);
+                let rows = Rows::default();
+                let built = rows.clone();
+                let showing = open.clone();
+                let view = ui.mount(
+                    variable_virtual_list(
+                        offset.clone(),
+                        heights,
+                        0,
+                        |i| if i <= 1 { 0 } else { i },
+                        move |index, _, cx| {
+                            let i = index.with_untracked(|i| *i);
+                            built.row(i, 20., cx);
+                            if i != focused_row {
+                                return div().w_full().h(20.);
+                            }
+                            let control = button().id("anchor").size(100., 20.).child(text("Open"));
+                            if with_popover {
+                                popover("Details", showing.clone(), control)
+                                    .id("popup")
+                                    .size(100., 40.)
+                            } else {
+                                control
+                            }
+                        },
+                    )
+                    .keyboard_navigation(!with_popover)
+                    .w(400.)
+                    .h(100.),
+                );
+                ui.prepare_frame();
+                moves(&ui, &offset);
+                spare(&ui);
+                let anchor = view.find("anchor").expect("anchor mounted");
+                ui.input.focus(&ui.scene, Some(anchor));
+                if with_popover {
+                    open.set(true);
+                    ui.prepare_frame();
+                    assert!(view.find("popup").is_some());
+                } else {
+                    assert_eq!(ui.input.focused(), Some(anchor));
+                }
+                scroll_to(&ui, &offset, 200.);
+                if with_popover {
+                    assert!(
+                        view.find("popup").is_none(),
+                        "variable list kept popup on duplicate row {focused_row}"
+                    );
+                }
+                assert!(
+                    view.find("anchor").is_none(),
+                    "variable list kept offscreen duplicate row {focused_row} (popover={with_popover})"
+                );
+                assert_ne!(
+                    ui.input.focused(),
+                    Some(anchor),
+                    "variable list kept focus on offscreen duplicate row {focused_row}"
+                );
+            }
+        }
+    }
+}
+
+/// On a same-width structural move, offscreen rows with unique keys remain
+/// retained while offscreen rows that newly collide on the same key are both
+/// evicted.
+#[test]
+fn structural_move_keeps_unique_offscreen_rows_and_evicts_newly_duplicated_ones() {
+    let mut ui = hosted();
+    let offset = ui.signal(0.);
+    let count = ui.signal(1000usize);
+    let duplicate_offscreen = ui.signal(false);
+    let rows = Rows::default();
+    let built = rows.clone();
+    let len = count.clone();
+    let dup = duplicate_offscreen.clone();
+    let view = ui.mount(
+        virtual_list(
+            offset.clone(),
+            20.,
+            0,
+            move || len.get(),
+            move |i| {
+                if dup.get() && (i == 2 || i == 3) {
+                    2
+                } else {
+                    i
+                }
+            },
+            move |_, k, cx| {
+                built.row(k, 20., cx);
+                div().id(format!("row-{k}")).w_full().h(20.)
+            },
+        )
+        .w(400.)
+        .h(100.),
+    );
+    ui.prepare_frame();
+    moves(&ui, &offset);
+    spare(&ui);
+    // Scroll down so rows 0..10 are offscreen inside the keep ring, rows 10..15 in view.
+    scroll_to(&ui, &offset, 200.);
+    assert!(view.find("row-2").is_some(), "unique row 2 stays kept");
+    assert!(view.find("row-4").is_some(), "unique row 4 stays kept");
+
+    // Structural move (`count` changes, same width) with all keys still unique.
+    count.set(1001);
+    ui.prepare_frame();
+    assert!(view.find("row-2").is_some(), "unique row 2 survives move");
+    assert!(view.find("row-4").is_some(), "unique row 4 survives move");
+
+    // Structural move where offscreen rows 2 and 3 collide on key `2`.
+    duplicate_offscreen.set(true);
+    count.set(1002);
+    ui.prepare_frame();
+    assert!(
+        view.find("row-2").is_none(),
+        "colliding offscreen rows for key 2 are evicted"
+    );
+    assert!(
+        view.find("row-4").is_some(),
+        "unaffected unique row 4 stays kept"
+    );
+}
+
+/// Visible duplicate-key rows count their real scene-node subtrees toward the
+/// spare-row node budget (`KEPT_NODES`), evicting eligible offscreen unique
+/// rows once the combined node count exceeds the budget.
+#[test]
+fn visible_duplicate_rows_count_toward_spare_node_budget() {
+    let mut ui = hosted();
+    let offset = ui.signal(0.);
+    let view = ui.mount(
+        virtual_list(
+            offset.clone(),
+            20.,
+            0,
+            || 1000,
+            |i| if i == 20 || i == 21 { 999 } else { i },
+            |index, k, _| {
+                let i = index.with_untracked(|i| *i);
+                if k == 999 {
+                    // Two heavy duplicate rows together exceed `KEPT_NODES` (8_000).
+                    div()
+                        .id(format!("dup-{i}"))
+                        .w_full()
+                        .h(20.)
+                        .children((0..4_000).map(|_| div()))
+                } else if i == 10 {
+                    // Unique row outside the build ring once scrolled to row 20.
+                    div()
+                        .id("offscreen-unique")
+                        .w_full()
+                        .h(20.)
+                        .children((0..200).map(|_| div()))
+                } else {
+                    div().w_full().h(20.)
+                }
+            },
+        )
+        .w(400.)
+        .h(100.),
+    );
+    ui.prepare_frame();
+    moves(&ui, &offset);
+    // Visit row 10 so `offscreen-unique` is mounted and retained in the keep ring.
+    scroll_to(&ui, &offset, 200.);
+    assert!(view.find("offscreen-unique").is_some());
+    // Scroll to rows 20..25 (the two heavy duplicates), keeping row 10 outside
+    // the build ring (15..30) but inside the keep ring (0..45).
+    scroll_to(&ui, &offset, 400.);
+    assert!(view.find("dup-20").is_some());
+    assert!(view.find("dup-21").is_some());
+    // Next pass measures the mounted duplicates' subtrees and enforces `KEPT_NODES`.
+    scroll_to(&ui, &offset, 404.);
+    assert!(
+        view.find("offscreen-unique").is_none(),
+        "heavy visible duplicate rows must count toward KEPT_NODES and evict offscreen-unique"
+    );
+}
+
+/// While dragging the heavy second occurrence of a duplicate key and scrolling
+/// the cheap first occurrence out of view, spare-row budgeting prices the
+/// surviving heavy node by row index rather than the cheap slot-0 node.
+#[test]
+fn dragged_heavy_duplicate_is_budgeted_by_index_and_evicts_offscreen_row() {
+    let mut ui = hosted();
+    let offset = ui.signal(0.);
+    let view = ui.mount(
+        virtual_list(
+            offset.clone(),
+            20.,
+            0,
+            || 1000,
+            |i| if i == 20 || i == 21 { 999 } else { i },
+            |index, k, _| {
+                let i = index.with_untracked(|i| *i);
+                if k == 999 && i == 21 {
+                    button()
+                        .id("heavy-dup-21")
+                        .size(400., 20.)
+                        .on_drag(|| 1u32)
+                        .children((0..7_900).map(|_| div()))
+                } else if k == 999 {
+                    div().id("cheap-dup-20").w_full().h(20.)
+                } else if i == 10 {
+                    div()
+                        .id("offscreen-unique")
+                        .w_full()
+                        .h(20.)
+                        .children((0..200).map(|_| div()))
+                } else {
+                    div().w_full().h(20.)
+                }
+            },
+        )
+        .w(400.)
+        .h(100.),
+    );
+    ui.prepare_frame();
+    moves(&ui, &offset);
+    // Visit row 10 so `offscreen-unique` (200 nodes) is mounted in the keep ring.
+    scroll_to(&ui, &offset, 200.);
+    assert!(view.find("offscreen-unique").is_some());
+    // Scroll to rows 20..25: cheap row 20 at y = 0..20, heavy row 21 at y = 20..40.
+    scroll_to(&ui, &offset, 400.);
+    assert!(view.find("cheap-dup-20").is_some());
+    let heavy = view.find("heavy-dup-21").expect("heavy row 21 mounted");
+    // Start dragging row 21 (y = 20..40) without another scroll pass first.
+    ui.dispatch(InputEvent::PointerDown {
+        x: 20.,
+        y: 30.,
+        button: PointerButton::Primary,
+    });
+    ui.dispatch(InputEvent::PointerMove { x: 40., y: 30. });
+    ui.prepare_frame();
+    assert!(ui.input.is_dragging());
+    // Scroll from 400 to 420 so cheap row 20 leaves the shown range while heavy
+    // row 21 remains shown: budgeting row 21 by index counts ~7,900 + 200 > 8,000
+    // and evicts `offscreen-unique` immediately on this pass.
+    scroll_to(&ui, &offset, 420.);
+    assert_eq!(view.find("heavy-dup-21"), Some(heavy));
+    assert!(
+        view.find("offscreen-unique").is_none(),
+        "heavy dragged duplicate must be priced by index and evict offscreen-unique"
+    );
+    ui.dispatch(InputEvent::PointerUp {
+        x: 40.,
+        y: 30.,
+        button: PointerButton::Primary,
+    });
+    view.unmount();
+}
+
+/// Reordering a uniquely keyed dragged row with a large mounted subtree to a
+/// different visible index charges its retained subtree toward `KEPT_NODES`
+/// and evicts eligible offscreen spare rows on that pass.
+#[test]
+fn moved_heavy_unique_dragged_row_charges_retained_subtree_and_evicts_spare() {
+    let mut ui = hosted();
+    let offset = ui.signal(0.);
+    let moved = ui.signal(false);
+    let moved_in = moved.clone();
+    let dragged_index = Rc::new(RefCell::new(None));
+    let dragged_index_in = dragged_index.clone();
+    let view = ui.mount(
+        virtual_list(
+            offset.clone(),
+            20.,
+            0,
+            || 1000,
+            move |i| {
+                if moved_in.get() {
+                    match i {
+                        20 => 22,
+                        22 => 999,
+                        _ => i,
+                    }
+                } else if i == 20 {
+                    999
+                } else {
+                    i
+                }
+            },
+            move |index, k, _| {
+                if k == 999 {
+                    *dragged_index_in.borrow_mut() = Some(index);
+                    button()
+                        .id("heavy-unique")
+                        .size(400., 20.)
+                        .on_drag(|| 1u32)
+                        .children((0..7_900).map(|_| div()))
+                } else if k == 10 {
+                    div()
+                        .id("offscreen-unique")
+                        .w_full()
+                        .h(20.)
+                        .children((0..200).map(|_| div()))
+                } else {
+                    div().w_full().h(20.)
+                }
+            },
+        )
+        .w(400.)
+        .h(100.),
+    );
+    ui.prepare_frame();
+    moves(&ui, &offset);
+    // Visit row 10 so `offscreen-unique` (200 nodes) is retained in the keep ring.
+    scroll_to(&ui, &offset, 200.);
+    assert!(view.find("offscreen-unique").is_some());
+    // Scroll to rows 20..25: `heavy-unique` mounts at index 20 (y = 0..20); on
+    // this initial mount pass `heavy-unique` is not yet in `entries`, so
+    // `offscreen-unique` remains retained until the next pass.
+    scroll_to(&ui, &offset, 400.);
+    let heavy = view.find("heavy-unique").expect("heavy row 20 mounted");
+    assert!(
+        view.find("offscreen-unique").is_some(),
+        "offscreen-unique should still be kept before the reorder pass"
+    );
+    // Start dragging `heavy-unique` at row 20 without running another list pass.
+    ui.dispatch(InputEvent::PointerDown {
+        x: 20.,
+        y: 10.,
+        button: PointerButton::Primary,
+    });
+    ui.dispatch(InputEvent::PointerMove { x: 40., y: 10. });
+    ui.prepare_frame();
+    assert!(ui.input.is_dragging());
+    // Reorder `heavy-unique` from index 20 to index 22 while dragging:
+    // reconciliation reuses its mounted subtree, and budgeting must charge its
+    // ~7,900 nodes on this same pass, evicting `offscreen-unique`.
+    moved.set(true);
+    ui.prepare_frame();
+    assert_eq!(
+        view.find("heavy-unique"),
+        Some(heavy),
+        "unique dragged row must retain its exact mounted subtree on reorder"
+    );
+    assert_eq!(
+        dragged_index
+            .borrow()
+            .as_ref()
+            .unwrap()
+            .with_untracked(|i| *i),
+        22
+    );
+    assert!(
+        view.find("offscreen-unique").is_none(),
+        "moved heavy unique dragged row must charge its retained subtree and evict offscreen-unique"
+    );
+    ui.dispatch(InputEvent::PointerUp {
+        x: 40.,
+        y: 10.,
+        button: PointerButton::Primary,
+    });
+    view.unmount();
+}
+
+/// A rejected duplicate key in the build ring must be skipped rather than
+/// halting build-ahead for eligible unique rows farther out in the ring, and
+/// spare work must stop once no buildable candidate remains.
+#[test]
+fn duplicate_key_in_build_ring_does_not_stall_farther_unique_spare_rows() {
+    let mut ui = hosted();
+    let offset = ui.signal(0.);
+    let rows = Rows::default();
+    let built = rows.clone();
+    // 50 rows of 20px in a 100px viewport. Jumping from the top to the end
+    // (offset 900) evicts rows 0..5, displays rows 45..50, and puts rows 40..45
+    // in the build ring above. Row 44 builds first (key 44); row 43 collides on
+    // key 44; unique rows 42, 41, 40 farther up must still build in spare time.
+    ui.mount(
+        virtual_list(
+            offset.clone(),
+            20.,
+            0,
+            || 50,
+            |i| if i == 43 { 44 } else { i },
+            move |index, _, cx| {
+                let i = index.with_untracked(|i| *i);
+                built.row(i, 20., cx)
+            },
+        )
+        .w(400.)
+        .h(100.),
+    );
+    ui.prepare_frame();
+    // Scroll to the end of the list so build-ahead searches upward from row 44.
+    scroll_to(&ui, &offset, 900.);
+    rows.take();
+    spare(&ui);
+    let ahead = rows.take();
+    assert!(
+        ahead.contains(&44),
+        "nearest offscreen row built: {ahead:?}"
+    );
+    assert!(
+        !ahead.contains(&43),
+        "duplicate row colliding with kept row 44 must be skipped: {ahead:?}"
+    );
+    assert!(
+        ahead.contains(&42) && ahead.contains(&41) && ahead.contains(&40),
+        "unique rows farther up in the build ring must still build in spare time: {ahead:?}"
+    );
+    assert!(
+        !ui.spare_work_wanted(),
+        "list must stop requesting spare turns once no buildable candidate remains"
+    );
+    // Scrolling up to reveal row 42 must not rebuild it during the frame.
+    scroll_to(&ui, &offset, 840.);
+    let built_on_scroll = rows.take();
+    assert!(
+        !built_on_scroll.contains(&42),
+        "row 42 was already built in spare time: {built_on_scroll:?}"
+    );
 }

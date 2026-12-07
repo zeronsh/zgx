@@ -1147,12 +1147,21 @@ impl Scene {
         }
     }
     /// Order `a` and `b` as a document would: an ancestor before what it
-    /// holds, siblings as their parent orders them. Both must be in the
-    /// scene.
+    /// holds, siblings as their parent orders them. Stale or unrelated nodes
+    /// fall back to a deterministic order without panicking.
     pub fn document_order(&self, a: NodeId, b: NodeId) -> std::cmp::Ordering {
         use std::cmp::Ordering;
         if a == b {
             return Ordering::Equal;
+        }
+        match (self.contains(a), self.contains(b)) {
+            (true, true) => {}
+            (has_a, has_b) => {
+                return has_a
+                    .cmp(&has_b)
+                    .then_with(|| a.index.cmp(&b.index))
+                    .then_with(|| a.generation.cmp(&b.generation));
+            }
         }
         let path = |id: NodeId| {
             let mut path: Vec<NodeId> = std::iter::once(id).chain(self.ancestors(id)).collect();
@@ -1165,6 +1174,12 @@ impl Scene {
             (None, _) => Ordering::Less,
             (_, None) => Ordering::Greater,
             (Some(x), Some(y)) => {
+                if shared == 0 {
+                    return x
+                        .index
+                        .cmp(&y.index)
+                        .then_with(|| x.generation.cmp(&y.generation));
+                }
                 let siblings = self.children_of(self.node(pa[shared - 1]));
                 let index = |id| siblings.iter().position(|c| c == id);
                 index(x).cmp(&index(y))
