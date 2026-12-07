@@ -58,7 +58,7 @@ fn yes(p: u16) -> RawProp {
 impl Tree {
     fn new() -> Self {
         Self {
-            ids: std::env::var("IDS").as_deref() == Ok("named"),
+            ids: IDS.load(std::sync::atomic::Ordering::Relaxed),
             ..Self::default()
         }
     }
@@ -391,7 +391,15 @@ fn measured_list(ui: &mut zgx::widgets::Ui) -> Scene {
     (chat, step)
 }
 
+/// `IDS=named`, read once as the bench starts (`main`): no tree reads the
+/// environment, so the cells pay nothing for it but the one read.
+static IDS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 fn main() {
+    IDS.store(
+        std::env::var_os("IDS").is_some_and(|v| v == "named"),
+        std::sync::atomic::Ordering::Relaxed,
+    );
     micro_harness::main(
         "zgx-c",
         Some(&|ui, scene| match scene {
