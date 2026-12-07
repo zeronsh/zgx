@@ -1,4 +1,4 @@
-//! Owners adding at C trees (the `compose` feature).
+//! Owners adding at C trees.
 use super::*;
 
 // Composition.

@@ -36,6 +36,7 @@ mod actions;
 mod composition;
 mod gc_paths;
 mod registry;
+mod script_only;
 #[doc(hidden)]
 pub use composition::{ComposeError, Composition, Owner, Placement};
 pub use gc_paths::{GcFound, GcHolder, GcQuery};

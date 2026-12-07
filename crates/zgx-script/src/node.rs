@@ -2492,14 +2492,17 @@ pub(crate) enum Adds {
 /// builds each time it mounts (`Composition::contribute`).
 #[derive(Clone)]
 pub(crate) enum Piece {
-    Node(Rc<Node>),
+    /// Dropped by the script side (`ScriptOnly`): native code holding
+    /// entries links none of a node's.
+    Node(crate::script_only::ScriptOnly<Rc<Node>>),
     Built(Rc<dyn Fn() -> zgx::compose::View>),
 }
 /// What a filtered prop is passed through: a script's function, or the
 /// host's (`Composition::filter`).
 #[derive(Clone)]
 pub(crate) enum FilterFn {
-    Lua(Function),
+    /// As `Piece::Node`.
+    Lua(crate::script_only::ScriptOnly<Function>),
     Rust(Rc<dyn Fn(Value) -> Value>),
 }
 impl HookContribution {
@@ -3023,7 +3026,10 @@ fn hook_contribution(env: &Env, table: &Table, owner: Rc<str>) -> mlua::Result<H
     })?;
     Ok(HookContribution {
         target,
-        adds: Adds::Node(place, Piece::Node(node)),
+        adds: Adds::Node(
+            place,
+            Piece::Node(crate::script_only::ScriptOnly::new(node)),
+        ),
         owner,
         vm: env.vm.clone(),
         stats: Rc::default(),
@@ -3055,7 +3061,10 @@ fn hook_filter(env: &Env, table: &Table, owner: Rc<str>) -> mlua::Result<HookCon
     for (key, filtered) in Filtered::ALL {
         match table.get::<mlua::Value>(key)? {
             mlua::Value::Nil => {}
-            mlua::Value::Function(f) => filters.push((filtered, FilterFn::Lua(f))),
+            mlua::Value::Function(f) => filters.push((
+                filtered,
+                FilterFn::Lua(crate::script_only::ScriptOnly::new(f)),
+            )),
             other => {
                 return Err(mlua::Error::runtime(format!(
                     "ui.filter {{ target = \"{written}\" }}: `{key}` takes a function of its \

@@ -1,7 +1,7 @@
 //! Composition: owners adding at the elements selectors name, from C and
-//! Odin (the `compose` feature, which the Odin bindings' library is built
-//! with). A build without it links none of what owners hold (the script
-//! engine their entries may hold functions of).
+//! Odin. What a script owner's entries hold drops by the script side
+//! (`zgx_script`'s `ScriptOnly`), so an app composing natively links none of
+//! the script engine.
 use crate::{View, take_view, text};
 use std::ffi::c_void;
 use zgx::reactive::Runtime;

@@ -1137,7 +1137,7 @@ fn hooked_shown(node: &Rc<Node>, low: &Rc<Lowering>, hooks: &Hooks) -> View {
 /// returns, or (when it fails, reported as its error) the value as it was.
 fn passed(filterer: &std::rc::Weak<Vm>, f: &crate::node::FilterFn, value: Value) -> Value {
     let f = match f {
-        crate::node::FilterFn::Lua(f) => f,
+        crate::node::FilterFn::Lua(f) => &**f,
         crate::node::FilterFn::Rust(f) => return f(value),
     };
     let Some(vm) = filterer.upgrade() else {

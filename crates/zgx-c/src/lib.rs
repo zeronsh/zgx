@@ -349,10 +349,8 @@ pub unsafe extern "C" fn zgx_theme_set(
     }
 }
 
-// Composition (`compose`): owners adding at the elements selectors name.
-#[cfg(feature = "compose")]
+// Composition: owners adding at the elements selectors name.
 mod compose;
-#[cfg(feature = "compose")]
 pub use compose::*;
 
 // An app: a window, run until it closes.

@@ -30,6 +30,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::rc::{Rc, Weak};
 
 use crate::node::{HookContribution, Node, Slots};
+use crate::script_only::ScriptOnly;
 
 /// Who added an entry. Ordered as derived: a native owner named as a
 /// script's file is still another owner.
@@ -42,10 +43,12 @@ pub(crate) enum OwnerKey {
 }
 
 /// What one owner added: to named slots (each with the script's name,
-/// which `ui.slot { from }` reads), and at the app's elements.
+/// which `ui.slot { from }` reads), and at the app's elements. A script's
+/// nodes drop by the script side (`ScriptOnly`): native owners' calls
+/// reach this, and link none of the script engine for it.
 #[derive(Default)]
 struct Owned {
-    slots: Vec<(String, Rc<str>, Rc<Node>)>,
+    slots: Vec<(String, Rc<str>, ScriptOnly<Rc<Node>>)>,
     hooks: Vec<Rc<HookContribution>>,
 }
 
@@ -182,6 +185,10 @@ impl Registry {
         self.scripts
             .borrow_mut()
             .insert((host, identity.clone()), n);
+        let slots = slots
+            .into_iter()
+            .map(|(slot, name, node)| (slot, name, ScriptOnly::new(node)))
+            .collect();
         let hooks = hooks
             .into_iter()
             .map(|mut hook| {
@@ -378,10 +385,12 @@ impl Registry {
         at.into_iter().map(|(_, hook)| hook).collect()
     }
     /// Every host on its runtime that has loaded told that it changed:
-    /// each shows it where it applies.
+    /// each shows it where it applies. Through the function the first
+    /// host to load gave (`link`): with none, there is none to tell, and
+    /// native code reaching this links none of the hosts' code.
     pub(crate) fn changed(&self) {
-        for host in hosts_of(self) {
-            crate::ScriptHost(host).composition_changed();
+        if let Some(tell) = TELL_HOSTS.with(Cell::get) {
+            tell(self);
         }
     }
     /// What applies at `host`'s app (its scripts' and every native owner's),
@@ -398,7 +407,7 @@ impl Registry {
             for (slot, name, node) in &owned.slots {
                 slots.entry(slot.clone()).or_default().push((
                     name.clone(),
-                    node.clone(),
+                    Rc::clone(node),
                     Rc::default(),
                 ));
             }
@@ -462,6 +471,15 @@ pub(crate) struct HostLink {
 thread_local! {
     /// The first of the thread's hosts that have loaded (`HostLink`).
     static FIRST_HOST: Cell<*const crate::Inner> = const { Cell::new(std::ptr::null()) };
+    /// What tells a registry's hosts it changed (`Registry::changed`), set
+    /// as a host first loads.
+    static TELL_HOSTS: Cell<Option<fn(&Registry)>> = const { Cell::new(None) };
+}
+/// `registry`'s hosts told it changed.
+fn tell_hosts(registry: &Registry) {
+    for host in hosts_of(registry) {
+        crate::ScriptHost(host).composition_changed();
+    }
 }
 /// `host` among the thread's hosts, if it isn't.
 pub(crate) fn link(host: &Rc<crate::Inner>) {
@@ -469,6 +487,7 @@ pub(crate) fn link(host: &Rc<crate::Inner>) {
     if link.linked.get() {
         return;
     }
+    TELL_HOSTS.with(|tell| tell.set(Some(tell_hosts)));
     let me = Rc::as_ptr(host);
     let first = FIRST_HOST.with(Cell::get);
     link.prev.set(std::ptr::null());

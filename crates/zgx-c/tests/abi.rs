@@ -637,7 +637,6 @@ fn a_computed_value_follows_what_it_reads() {
     drop(h);
 }
 
-// Composition, with the `compose` feature.
-#[cfg(feature = "compose")]
+// Composition.
 #[path = "abi/compose.rs"]
 mod compose;
