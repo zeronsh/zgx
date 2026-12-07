@@ -117,12 +117,12 @@ class SelectTests(unittest.TestCase):
         self.assertEqual(jobs, {"linux": False, "perf": False, "macos": False, "windows": True})
         self.assertEqual(why["windows"], "`crates/zgx-gpu/src/dx12_fill.rs`")
         self.assertEqual(plan.format_reservation(plan.reservation(plan.jobs_to_run(jobs))),
-                         "linux=1 windows=1 macos=0")
+                         "linux=1 windows=2 macos=0")
 
     def test_core_change(self):
         jobs, _ = plan.select(["crates/zgx/src/layout.rs", "docs/layout.md"], "pull_request")
         self.assertTrue(all(jobs.values()))
-        self.assertEqual(plan.reservation(plan.jobs_to_run(jobs)), {"linux": 3, "windows": 1, "macos": 1})
+        self.assertEqual(plan.reservation(plan.jobs_to_run(jobs)), {"linux": 8, "windows": 2, "macos": 2})
 
     def test_perf_on_pull_requests_only_for_what_it_measures_or_the_label(self):
         tests_only = ["crates/zgx/tests/overlays.rs"]
@@ -150,11 +150,15 @@ class SelectTests(unittest.TestCase):
     def test_workflow_jobs_match(self):
         """ci.yml's jobs are plan.JOBS, each gated on the plan and admission, all in the result's needs."""
         text = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+        workflow = set(re.findall(r"^  ([\w-]+):\n    needs: \[plan, admit\]", text, re.M))
+        self.assertEqual(workflow, set(plan.JOBS))
         for job, runner in plan.JOBS.items():
-            block = re.search(rf"^  {job}:\n((?:    .*\n|\s*\n)*)", text, re.M)
+            block = re.search(rf"^  {re.escape(job)}:\n((?:    .*\n|\s*\n)*)", text, re.M)
             self.assertIsNotNone(block, job)
             self.assertIn("needs: [plan, admit]", block.group(1), job)
-            self.assertIn(f"if: fromJSON(needs.plan.outputs.jobs).{job}", block.group(1), job)
+            gate = re.search(r"if: fromJSON\(needs\.plan\.outputs\.jobs\)(?:\.(\w+)|\['([\w-]+)'\])\n", block.group(1))
+            self.assertIsNotNone(gate, job)
+            self.assertEqual(gate.group(1) or gate.group(2), job)
             runs_on = re.search(r"runs-on: (\S+)", block.group(1)).group(1)
             self.assertIn({"linux": "ubuntu", "macos": "macos", "windows": "windows"}[runner], runs_on, job)
         needs = re.search(r"name: CI result\n\s+needs: \[(.*)\]", text).group(1)
