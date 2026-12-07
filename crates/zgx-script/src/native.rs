@@ -431,8 +431,11 @@ unsafe fn tree_view(raw: &RawTree, composed: Option<&'static Composed>) -> View 
     };
     match tree.nodes.len() {
         0 => div(),
+        // Built apart, so a tree without owners runs none of their checks.
         // SAFETY: the caller's.
-        len => unsafe { made(&tree, len - 1) },
+        len if composed.is_some() => unsafe { made::<true>(&tree, len - 1) },
+        // SAFETY: the caller's.
+        len => unsafe { made::<false>(&tree, len - 1) },
     }
 }
 
@@ -569,15 +572,16 @@ struct Tree<'a> {
 
 /// Node `at`'s view, with its children's: each an earlier node (a later one,
 /// or itself, is left out, so no tree is made without end; one given twice
-/// is made twice).
-unsafe fn made(tree: &Tree, at: usize) -> View {
+/// is made twice). `COMPOSED`: whether `tree.composed` is (its elements
+/// mount points), made apart so a tree without owners runs none of it.
+unsafe fn made<const COMPOSED: bool>(tree: &Tree, at: usize) -> View {
     let (raw, props, kids) = (&tree.nodes[at], tree.props, tree.kids);
     let own = props
         .get(raw.props as usize..(raw.props as usize).saturating_add(raw.props_len as usize))
         .unwrap_or(&[]);
     // One selectors can name: a mount point; a text's passes through
     // native owners' filters (`mount_point`).
-    let filtering = match tree.composed.is_some() && raw.kind == kind::TEXT {
+    let filtering = match COMPOSED && raw.kind == kind::TEXT {
         true => filtering(own),
         false => None,
     };
@@ -644,10 +648,10 @@ unsafe fn made(tree: &Tree, at: usize) -> View {
     for &kid in kids.get(range).unwrap_or(&[]) {
         if (kid as usize) < at {
             // SAFETY: the caller's.
-            view = view.child(unsafe { made(tree, kid as usize) });
+            view = view.child(unsafe { made::<COMPOSED>(tree, kid as usize) });
         }
     }
-    if let Some(composed) = tree.composed {
+    if COMPOSED && let Some(composed) = tree.composed {
         // SAFETY: the caller's.
         return unsafe { (composed.selectable)(view, raw, own, filtering) };
     }
