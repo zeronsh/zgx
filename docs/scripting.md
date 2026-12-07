@@ -79,6 +79,15 @@ local function helper() return ui.text "hi" end
 
 An unused local that a text template uses (`local count = ui.state("count", 0)` shown as `"{count}"`) is not reported. luau-lsp comes from its [releases](https://github.com/JohnnyMorganz/luau-lsp/releases) (put it on the `PATH`, or set `LUAU_LSP` to it); without it, `zgx check` says how to install it. A hot-reloading host runs the same check after every reload and shows the errors in the window's banner: in a debug build `host.watch` turns it on when luau-lsp is installed (a release build, or a machine without luau-lsp, does nothing). `host.check_on_reload(true | false)` or `ZGX_CHECK=1` / `0` decides instead. The check runs luau-lsp in its own process from another thread, after a reload rather than per frame, and costs about 0.1 s of that process's CPU for a twenty-module app; results arrive through `host.watch`. A machine runs one check at a time, however many hosts and processes it has: a process's checks take turns on one thread, and processes take turns on a lock file in the temporary directory, held only while luau-lsp runs. Each check starts once its host's saves have stopped for 300 ms. A newer reload replaces a host's check, killing its luau-lsp if it is running, and a dropped host kills its own.
 
+An app written before it was checked can start with thousands of errors, too many to fix before anything else merges. `--baseline` takes them a file at a time:
+
+```sh
+zgx check --baseline ui/.zgx-baseline.json --update-baseline ui   # record what there is
+zgx check --baseline ui/.zgx-baseline.json ui                     # in CI: no script gains an error
+```
+
+The file is JSON, each script's path (relative to the file, `/`-separated) and how many errors it may keep; a script at zero isn't listed. A check fails only where a script has more than its count, and prints just that script's errors (luau-lsp can't tell which of them are new). After fixing some, `--update-baseline` lowers the counts; it refuses to raise one, so a count only goes down (delete the file to record afresh). Once the file is `{}`, any error fails.
+
 ### Best practice: `zgx lint`
 
 ```sh
