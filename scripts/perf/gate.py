@@ -166,6 +166,16 @@ SCENES = [
     ('micro-vscroll-variable-c', 'zgx-c', 'micro_c_bench', {'SCENE': 'vscroll-variable', 'OPS': '300',
                                                             'WARMUP': '50', 'RENDER': '0',
                                                             'READS': 'vscroll-variable'}),
+    # The three again with every element named (`IDS=named`: an id, marked
+    # as the Odin bindings mark one): what ids cost an app with no plugin
+    # owner, which should be nothing next to the cells above.
+    ('micro-state-c-ids', 'zgx-c', 'micro_c_bench', {'SCENE': 'state', 'OPS': '300', 'WARMUP': '50', 'RENDER': '0',
+                                                     'IDS': 'named', 'READS': 'IDS'}),
+    ('micro-vscroll-fixed-c-ids', 'zgx-c', 'micro_c_bench', {'SCENE': 'vscroll-fixed', 'OPS': '300', 'WARMUP': '50',
+                                                             'RENDER': '0', 'IDS': 'named', 'READS': 'IDS'}),
+    ('micro-vscroll-variable-c-ids', 'zgx-c', 'micro_c_bench', {'SCENE': 'vscroll-variable', 'OPS': '300',
+                                                                'WARMUP': '50', 'RENDER': '0', 'IDS': 'named',
+                                                                'READS': 'IDS'}),
     ('mount', 'zgx-script', 'mount_bench', {}),
     # The rows it publishes, made beforehand for every update, are the
     # bench's own and uncounted (`gate_marks`: cachegrind's client requests),
