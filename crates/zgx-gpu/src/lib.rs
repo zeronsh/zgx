@@ -12,6 +12,8 @@ use zgx::scene::{Color, NodeId, NodeKind, Rect, Scene};
 pub use zgx_text::{TextServices, measure_text, prepared, text};
 use zgx_text::{default_text_services, font_cache, install_text};
 
+#[macro_use]
+mod wgsl;
 mod bands;
 mod compile;
 #[cfg(all(windows, feature = "composition"))]
@@ -3410,10 +3412,10 @@ impl BlurPipelines {
         let source = if dual {
             format!(
                 "enable dual_source_blending;\n{}\n{BLUR_MIX}",
-                include_str!("blur.wgsl")
+                wgsl!("blur.wgsl")
             )
         } else {
-            include_str!("blur.wgsl").to_owned()
+            wgsl!("blur.wgsl").to_owned()
         };
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("backdrop blur"),
@@ -14434,7 +14436,7 @@ impl GpuRenderer {
                 .device
                 .create_shader_module(wgpu::ShaderModuleDescriptor {
                     label: Some("single-pass copy"),
-                    source: wgpu::ShaderSource::Wgsl(include_str!("copy_both.wgsl").into()),
+                    source: wgpu::ShaderSource::Wgsl(wgsl!("copy_both.wgsl").into()),
                 });
             let copy = self
                 .device
@@ -17091,7 +17093,7 @@ impl GpuRenderer {
                 .device
                 .create_shader_module(wgpu::ShaderModuleDescriptor {
                     label: Some("shifted copy"),
-                    source: wgpu::ShaderSource::Wgsl(include_str!("copy_offset.wgsl").into()),
+                    source: wgpu::ShaderSource::Wgsl(wgsl!("copy_offset.wgsl").into()),
                 });
             self.device
                 .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -19867,7 +19869,7 @@ pub(crate) fn single_use_module(
 /// shades a quad carrying uniforms (`mask.y`: their record in the region
 /// table, plus one) with `fill`'s colour and the rest as `shade` does.
 pub(crate) fn fill_source(user: &str) -> String {
-    fill_source_of(include_str!("draw.wgsl"), user)
+    fill_source_of(wgsl!("draw.wgsl"), user)
 }
 /// [`fill_source`], `draw` the quad shader or what stands for it
 /// (`shader_check`).
@@ -19908,7 +19910,7 @@ fn layer_frame((rect, uv): (Rect, [f32; 4]), node: Rect) -> [f32; 4] {
 /// `layer` and shades the result as `shade` does. The quad's `fade` is the
 /// node's box and `point` its untransformed position, so `p` is the node's.
 pub(crate) fn filter_source(user: &str) -> String {
-    filter_source_of(include_str!("draw.wgsl"), include_str!("blend.wgsl"), user)
+    filter_source_of(wgsl!("draw.wgsl"), wgsl!("blend.wgsl"), user)
 }
 /// [`filter_source`], `draw` and `blend` the quad shader and blend.wgsl or
 /// what stands for them (`shader_check`).
@@ -20102,8 +20104,8 @@ const BLEND_PLAIN: u64 = 0;
 pub(crate) fn blend_source() -> String {
     format!(
         "{}\n{}\n{}",
-        include_str!("draw.wgsl"),
-        include_str!("blend.wgsl"),
+        wgsl!("draw.wgsl"),
+        wgsl!("blend.wgsl"),
         "@fragment fn zgx_blended(input:Out)->@location(0) vec4<f32> {
  return zgx_blend(shade(input),zgx_beneath(input.position),u32(input.mask.z));
 }"
@@ -21137,7 +21139,7 @@ const BEHIND: wgpu::BlendState = {
 fn quad_shader(device: &wgpu::Device) -> wgpu::ShaderModule {
     device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("quads"),
-        source: wgpu::ShaderSource::Wgsl(include_str!("draw.wgsl").into()),
+        source: wgpu::ShaderSource::Wgsl(wgsl!("draw.wgsl").into()),
     })
 }
 fn quad_pipeline(
@@ -21397,18 +21399,14 @@ fn image_effect_quad(
 /// The image effects' module: the quad shader (draw.wgsl), whose vertex
 /// stage, clip regions and shading they share, and image_effects.wgsl.
 pub(crate) fn image_effect_source() -> String {
-    format!(
-        "{}\n{}",
-        include_str!("draw.wgsl"),
-        include_str!("image_effects.wgsl")
-    )
+    format!("{}\n{}", wgsl!("draw.wgsl"), wgsl!("image_effects.wgsl"))
 }
 /// draw.wgsl's lines working out a box's corner, and what they become for
 /// continuous corners: a second `shade` that way, not a copy to keep in step.
 const CONTINUOUS_LINES: [(&str, &str); 6] = [
     (
-        "   let distance=length(max(q,vec2(0.)))+min(max(q.x,q.y),0.)-radius;\n",
-        "   let continuous=v.shape.w>1.5&&radius>0.;\n   var edge=vec3(0.);\n   if continuous {edge=corner_edge(v.fade.zw*0.5-centred(v.position.xy,v.fade),radius,v.fade.zw);}\n   let distance=select(length(max(q,vec2(0.)))+min(max(q.x,q.y),0.)-radius,edge.x,continuous);\n",
+        "   let distance=reach+min(max(q.x,q.y),0.)-radius;\n",
+        "   let continuous=v.shape.w>1.5&&radius>0.;\n   var edge=vec3(0.);\n   if continuous {edge=corner_edge(v.fade.zw*0.5-centred(v.position.xy,v.fade),radius,v.fade.zw);}\n   let distance=select(reach+min(max(q.x,q.y),0.)-radius,edge.x,continuous);\n",
     ),
     (
         "   let gradient=select(select(vec2(0.,1.),vec2(1.,0.),q.x>q.y),outside/max(reach,1e-20),reach>0.);\n",
@@ -21434,8 +21432,9 @@ const CONTINUOUS_LINES: [(&str, &str); 6] = [
 ];
 /// draw.wgsl's lines working out a box's corners, and what they become for
 /// boxes whose corners reach past the middle (reach.wgsl), CSS fitting
-/// radii to each side rather than to half the box.
-const REACH_LINES: [(&str, &str); 4] = [
+/// radii to each side rather than to half the box. (Its lines as `wgsl!`
+/// gives them: without their comments.)
+const REACH_LINES: [(&str, &str); 3] = [
     // Fitted as CSS fits them, once a vertex: all scaled by one factor,
     // the least of a side's length over its two radii, where a side's
     // overflow it.
@@ -21444,12 +21443,8 @@ const REACH_LINES: [(&str, &str); 4] = [
         "o.mask=v.mask;\n if v.options.w>0.5 && v.options.z<0.5 {\n   let r=max(v.border,vec4(0.)); let s=v.fade.zw;\n   let fit=min(min(s.x/max(r.x+r.y,1e-6),s.x/max(r.w+r.z,1e-6)),min(s.y/max(r.x+r.w,1e-6),s.y/max(r.y+r.z,1e-6)));\n   o.border=r*min(fit,1.);\n }\n return o;\n}\n",
     ),
     (
-        "   var corner=v.shape.x;\n   if v.options.w>0.5 {\n     let right=v.point.x>v.fade.x+v.fade.z*0.5; let bottom=v.point.y>v.fade.y+v.fade.w*0.5;\n     corner=select(select(v.border.x,v.border.y,right),select(v.border.w,v.border.z,right),bottom);\n   }\n   let radius=clamp(corner,0.,min(v.fade.z,v.fade.w)*0.5);\n   // From the pixel's own centre in device pixels (exact) to the box's,\n   // on a 64th of a pixel: moved by whole pixels, the same numbers.\n   let q=centred(v.position.xy,v.fade)-(v.fade.zw*0.5-vec2(radius));\n",
+        "   let right=v.point.x>v.fade.x+v.fade.z*0.5; let bottom=v.point.y>v.fade.y+v.fade.w*0.5;\n   var corner=v.shape.x;\n   if v.options.w>0.5 {\n     corner=select(select(v.border.x,v.border.y,right),select(v.border.w,v.border.z,right),bottom);\n   }\n   let radius=clamp(corner,0.,min(v.fade.z,v.fade.w)*0.5);\n   let q=centred(v.position.xy,v.fade)-(v.fade.zw*0.5-vec2(radius));\n",
         "   var corner=v.shape.x;\n   var right=v.point.x>v.fade.x+v.fade.z*0.5; var bottom=v.point.y>v.fade.y+v.fade.w*0.5;\n   var toward=centred(v.position.xy,v.fade); var side=vec2(0.); var limit=0.5;\n   if v.options.w>0.5 {\n     corner=select(select(v.border.x,v.border.y,right),select(v.border.w,v.border.z,right),bottom);\n     if v.shape.w<1.5 && zgx_reaches(v.border,v.fade.zw*0.5) {\n       let k=zgx_past_middle(v.border,v.fade.zw,v.point-v.fade.xy,zgx_from_middle(v.position.xy,v.fade));\n       toward=k.xy; corner=k.z; right=k.w>0.; bottom=abs(k.w)>1.5;\n       side=select(vec2(-1.),vec2(1.),vec2(right,bottom)); limit=1.;\n     }\n   }\n   let radius=clamp(corner,0.,min(v.fade.z,v.fade.w)*limit);\n   let q=toward-(v.fade.zw*0.5-vec2(radius));\n",
-    ),
-    (
-        "     let right=v.point.x>v.fade.x+v.fade.z*0.5; let bottom=v.point.y>v.fade.y+v.fade.w*0.5;\n     let across=",
-        "     let across=",
     ),
     // A ring's inside, toward the outer edge's corner past the middle.
     (
@@ -21461,7 +21456,7 @@ const REACH_LINES: [(&str, &str); 4] = [
 /// continuous.wgsl where `shape.w` asks, and reaching past the middle where
 /// they do (reach.wgsl).
 pub(crate) fn continuous_source() -> String {
-    let mut source = include_str!("draw.wgsl").to_owned();
+    let mut source = wgsl!("draw.wgsl").to_owned();
     for (line, continuous) in REACH_LINES.into_iter().chain(CONTINUOUS_LINES) {
         assert!(
             source.matches(line).count() == 1,
@@ -21471,8 +21466,8 @@ pub(crate) fn continuous_source() -> String {
     }
     format!(
         "{source}\n{}\n{}",
-        include_str!("continuous.wgsl"),
-        include_str!("reach.wgsl")
+        wgsl!("continuous.wgsl"),
+        wgsl!("reach.wgsl")
     )
 }
 /// The blends quads draw with besides premultiplied alpha, by name: gradient
@@ -21491,11 +21486,11 @@ pub fn shader_modules() -> Vec<(&'static str, String)> {
     let present = |srgb: bool, post_alpha: bool| {
         format!(
             "const OUTPUT_SRGB:bool={srgb};\nconst POST_ALPHA:bool={post_alpha};\n{}",
-            include_str!("blit.wgsl")
+            wgsl!("blit.wgsl")
         )
     };
     [
-        ("draw", include_str!("draw.wgsl").to_owned()),
+        ("draw", wgsl!("draw.wgsl").to_owned()),
         ("polyline", polyline_source(false)),
         ("polyline with areas", polyline_source(true)),
         ("image effects", image_effect_source()),
@@ -21517,24 +21512,24 @@ pub fn shader_modules() -> Vec<(&'static str, String)> {
                 "fn layer(input:LayerInput)->vec4<f32> { return zgx_backdrop(input.p+vec2(4.,0.)); }",
             ),
         ),
-        ("blur", include_str!("blur.wgsl").to_owned()),
+        ("blur", wgsl!("blur.wgsl").to_owned()),
         (
             "blur, dual-source",
             format!(
                 "enable dual_source_blending;\n{}\n{BLUR_MIX}",
-                include_str!("blur.wgsl")
+                wgsl!("blur.wgsl")
             ),
         ),
-        ("effects", include_str!("effects.wgsl").to_owned()),
-        ("copy both", include_str!("copy_both.wgsl").to_owned()),
-        ("copy offset", include_str!("copy_offset.wgsl").to_owned()),
+        ("effects", wgsl!("effects.wgsl").to_owned()),
+        ("copy both", wgsl!("copy_both.wgsl").to_owned()),
+        ("copy offset", wgsl!("copy_offset.wgsl").to_owned()),
         (
             "texture upload",
-            include_str!("texture_upload.wgsl").to_owned(),
+            wgsl!("texture_upload.wgsl").to_owned(),
         ),
         (
             "native surface",
-            include_str!("native_surface.wgsl").to_owned(),
+            wgsl!("native_surface.wgsl").to_owned(),
         ),
         ("present", present(false, false)),
         ("present, sRGB, alpha after", present(true, true)),
@@ -21551,13 +21546,9 @@ pub fn shader_modules() -> Vec<(&'static str, String)> {
 /// stage and clip regions they share, polyline.wgsl, and its filled areas
 /// (area.wgsl) where they draw on the GPU (`areas_on_gpu`).
 fn polyline_source(areas: bool) -> String {
-    let strokes = include_str!("polyline.wgsl");
+    let strokes = wgsl!("polyline.wgsl");
     if areas {
-        return format!(
-            "{}\n{strokes}\n{}",
-            include_str!("draw.wgsl"),
-            include_str!("area.wgsl")
-        );
+        return format!("{}\n{strokes}\n{}", wgsl!("draw.wgsl"), wgsl!("area.wgsl"));
     }
     // Without the branch to areas, not only their shader: FXC's optimizer
     // still overflowed on a branch to a stub returning nothing, where the
@@ -21568,7 +21559,7 @@ fn polyline_source(areas: bool) -> String {
     );
     format!(
         "{}\n{}",
-        include_str!("draw.wgsl"),
+        wgsl!("draw.wgsl"),
         strokes.replace(AREA_BRANCH, "")
     )
 }
@@ -21663,7 +21654,7 @@ fn blit_pipeline(
                 "const OUTPUT_SRGB:bool={};\nconst POST_ALPHA:bool={};\n{}",
                 format.is_srgb(),
                 post_alpha,
-                include_str!("blit.wgsl")
+                wgsl!("blit.wgsl")
             ))
             .into(),
         ),
@@ -22827,7 +22818,7 @@ mod native_surface_shader_tests {
             .device
             .create_shader_module(wgpu::ShaderModuleDescriptor {
                 label: Some("NV12 portable validation"),
-                source: wgpu::ShaderSource::Wgsl(include_str!("native_surface.wgsl").into()),
+                source: wgpu::ShaderSource::Wgsl(wgsl!("native_surface.wgsl").into()),
             });
         let _pipeline = gpu
             .device
