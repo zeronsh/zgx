@@ -258,7 +258,11 @@ fn rows_of<K: Eq + std::hash::Hash + Clone + 'static, W: WatchKind>(
         // The keys `heights` describes, in order, and where each is: kept
         // with them, as a slice of estimates can't afford to index them all.
         let described: Rc<RefCell<Vec<K>>> = Rc::default();
-        let positions: Rc<RefCell<HashMap<K, usize>>> = Rc::default();
+        // Every row's key, from the app's data: hashed as zgx hashes such
+        // keys (`KeyHasher`, seeded per process, so keys made to collide
+        // can't make each lookup walk them all), at a third of SipHash's cost.
+        let positions: Rc<RefCell<HashMap<K, usize, crate::KeyHasher>>> =
+            Rc::new(RefCell::new(HashMap::with_hasher(crate::key_hasher())));
         // Keys still at the default height, awaiting their estimate.
         let pending: Rc<RefCell<Vec<K>>> = Rc::default();
         let estimate = Rc::new(RefCell::new(estimate));
