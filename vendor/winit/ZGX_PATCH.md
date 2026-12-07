@@ -297,6 +297,16 @@ and performed nothing, so WebKit found each key handled.
 `scripts/macos_key_routing_probe.py` (zgx) presses a menu key, a key the
 page takes and a binding in no menu with a page and a terminal focused.
 
+## macOS: Hanja reconversion
+
+`ImeTextInput` answers AppKit's selection, marked-range and substring queries
+from the focused editor. `Ime::PreeditReplacing` and `Ime::CommitReplacing`
+deliver the replacement range through the window's usual IME event route.
+An accepted candidate can omit its range, so the editor keeps the original
+replacement with the composition until commit or cancellation. The view
+clears its marked buffer as it commits because Apple Korean can commit a
+syllable and start reconversion in the same key event.
+
 ## Wayland: an input method hears what kind of text a field takes
 
 `ImePurpose` had only Normal, Password and Terminal, so text-input-v3's

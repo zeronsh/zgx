@@ -339,7 +339,7 @@ impl NaturalMetrics {
             text: editor.revision(),
             composition: editor
                 .preedit()
-                .map(|p| (p.text.clone(), editor.selection().range())),
+                .map(|p| (p.text.clone(), editor.preedit_range())),
             size: *size,
             font,
             shaper: scene.text_shaper_revision(),
@@ -1412,7 +1412,7 @@ impl EditorHandle {
                 .cloned()
                 .unwrap_or_else(|| self.natural.wrapped.text_of(&e.text()));
             if let Some(preedit) = e.preedit() {
-                source.replace_range(e.selection().range(), &preedit.text);
+                source.replace_range(e.preedit_range(), &preedit.text);
             }
             drop(e);
             let (_, size, font) = self.typography.borrow().clone();
@@ -6855,6 +6855,22 @@ impl Ui {
         &mut self,
         event: InputEvent,
     ) -> Result<crate::input::DispatchResult, LayoutFeedbackError> {
+        self.try_dispatch_event(event, None)
+    }
+    /// Deliver marked text or a commit replacing committed UTF-8 bytes.
+    #[doc(hidden)]
+    pub fn try_dispatch_ime_replacing(
+        &mut self,
+        event: InputEvent,
+        replacement: std::ops::Range<usize>,
+    ) -> Result<crate::input::DispatchResult, LayoutFeedbackError> {
+        self.try_dispatch_event(event, Some(replacement))
+    }
+    fn try_dispatch_event(
+        &mut self,
+        event: InputEvent,
+        replacement: Option<std::ops::Range<usize>>,
+    ) -> Result<crate::input::DispatchResult, LayoutFeedbackError> {
         self.prepare_for::<true>()?;
         let _span = crate::profile::span(crate::profile::Phase::Input);
         crate::profile::input_event();
@@ -6872,7 +6888,11 @@ impl Ui {
         self.storage.dispatching.set(true);
         self.tell_document(&event);
         let result = self.route(event, after, |ui, event| {
-            ui.input.dispatch(&ui.scene, event)
+            if let Some(range) = replacement {
+                ui.input.dispatch_ime_replacing(&ui.scene, event, range)
+            } else {
+                ui.input.dispatch(&ui.scene, event)
+            }
         });
         self.storage.dispatching.set(false);
         Ok(result)
@@ -7753,7 +7773,7 @@ impl Ui {
             let display_text = e.long_text().map(|text| match e.preedit() {
                 Some(preedit) => {
                     let mut text = text.clone();
-                    text.replace_range(selection.range(), &preedit.text);
+                    text.replace_range(e.preedit_range(), &preedit.text);
                     text
                 }
                 None => text.clone(),
@@ -7764,7 +7784,7 @@ impl Ui {
                 e.text()
             };
             let display_cursor = if let Some(preedit) = e.preedit() {
-                let r = selection.range();
+                let r = e.preedit_range();
                 if display_text.is_none() {
                     display.to_mut().replace_range(r.clone(), &preedit.text);
                 }
@@ -8938,7 +8958,7 @@ impl Ui {
             let mut clause_area = None;
             let lines: Vec<_> = if let Some(preedit) = e.preedit() {
                 let clauses = e.preedit_clauses();
-                let start = selection.range().start;
+                let start = e.preedit_range().start;
                 let line = |r: Rect, thick: f32| {
                     let y = mark_y(r, 1. + thick, thick, scroll.1, inner_height);
                     (y >= 0. && y < inner_height).then_some((r.x - scroll.0, y, r.width, thick))
@@ -9580,7 +9600,9 @@ impl Ui {
             let event = cx.event.clone();
             // The caret at a gap, or going into one (`EditorHandle::set_gaps`):
             // only a text area whose app set gaps asks.
-            if let Some(gap) = hint.gap() {
+            if cx.ime_replacement.is_none()
+                && let Some(gap) = hint.gap()
+            {
                 let layout = |e: &TextEditor| {
                     let s = scene.borrow();
                     let (_, size, font) = typography.borrow().clone();
@@ -9742,7 +9764,9 @@ impl Ui {
                     }
                 }
                 InputEvent::ImePreedit { text, cursor } => {
-                    editor.borrow_mut().set_preedit(text, cursor)
+                    editor.borrow_mut().set_preedit_replacing(
+                        text, cursor, cx.ime_replacement.clone(),
+                    )
                 }
                 InputEvent::SetValue(t) => {
                     let t = normalize_text(&t, multiline);
@@ -9761,7 +9785,9 @@ impl Ui {
                 InputEvent::ImeCommit(t) => {
                     changed = editor
                         .borrow_mut()
-                        .commit_preedit(&normalize_text(&t, multiline));
+                        .commit_preedit_replacing(
+                            &normalize_text(&t, multiline), cx.ime_replacement.clone(),
+                        );
                 }
                 InputEvent::PointerDown {
                     x,

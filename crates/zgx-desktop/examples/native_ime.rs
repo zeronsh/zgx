@@ -14,6 +14,8 @@
 //! opens it through IMM32 (`scripts/windows_tsf_japanese_smoke.py`).
 //! `--input-modes`: the first editor takes an email address and the second
 //! digits (`InputMode::Email`, `Numeric`): Windows' touch keyboard follows.
+//! `--startup-focus`: open with the first editor focused.
+//! `--multiline`: the first editor is a two-line text area.
 use std::time::Duration;
 use zgx::{
     compose::prelude::*,
@@ -146,8 +148,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let observe = std::env::args().any(|arg| arg == "--native-observe");
     let password = std::env::args().any(|arg| arg == "--password");
     let atom = std::env::args().any(|arg| arg == "--atom");
+    let multiline = std::env::args().any(|arg| arg == "--multiline");
     let replace = std::env::args().any(|arg| arg == "--replace-while-composing");
     let modes = std::env::args().any(|arg| arg == "--input-modes");
+    let startup_focus = std::env::args().any(|arg| arg == "--startup-focus");
     let mode = |mode| {
         if modes {
             mode
@@ -169,14 +173,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .run(move |cx| {
             let first = cx.ui.signal(if atom {
                 String::from("see @file.pdf")
+            } else if multiline {
+                String::from("\n")
             } else {
                 String::new()
             });
             let second = cx.ui.signal(String::new());
             let editor = |label: &'static str, model| {
-                text_input(label, model)
-                    .id(label)
-                    .size(560., 44.)
+                let view = if multiline && label == "first" {
+                    text_area(label, model).line_height(30.).size(560., 112.)
+                } else {
+                    text_input(label, model).size(560., 44.)
+                };
+                view.id(label)
                     .p(10.)
                     .text_size(22.)
                     .bg(Color(38, 51, 72, 255))
@@ -228,6 +237,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let input = cx.ui.input.clone();
             let first_node = handle.find("first").unwrap();
             let second_node = handle.find("second").unwrap();
+            if startup_focus {
+                input.focus(&scene, Some(first_node));
+            }
             let close_first = first.clone();
             let close_second = second.clone();
             cx.on_closed(move || {

@@ -552,6 +552,32 @@ pub fn set_selection_services(services: Option<std::rc::Rc<dyn SelectionServices
     crate::platform_impl::set_selection_services(services);
 }
 
+/// The ranges AppKit sees in the focused editor, in UTF-16 code units.
+pub struct ImeTextRanges {
+    /// The selection, or an empty range at the caret.
+    pub selected: std::ops::Range<usize>,
+    /// The visible marked text, when composing.
+    pub marked: Option<std::ops::Range<usize>>,
+}
+
+/// zgx patch: synchronous text queries from AppKit, including during
+/// `interpretKeyEvents`. Offsets count the document with marked text in it.
+pub trait ImeTextInput {
+    /// Selection and marked text in the focused editable field, if any.
+    fn ranges(&self, window: crate::window::WindowId) -> Option<ImeTextRanges>;
+    /// Text in the requested range, and the range actually returned.
+    fn substring(
+        &self,
+        window: crate::window::WindowId,
+        range: std::ops::Range<usize>,
+    ) -> Option<(String, std::ops::Range<usize>)>;
+}
+
+/// zgx patch: install the app's text queries on the main thread.
+pub fn set_ime_text_input(input: Option<std::rc::Rc<dyn ImeTextInput>>) {
+    crate::platform_impl::set_ime_text_input(input);
+}
+
 /// zgx patch: the key a key-down `NSEvent` is, as a window's view reports it
 /// (`WindowEvent::KeyboardInput`): for an app asking whether a key a native
 /// view has (a terminal's) is one of its shortcuts. Main thread only.

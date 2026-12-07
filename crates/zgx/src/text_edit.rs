@@ -262,12 +262,13 @@ pub enum InputMode {
     None,
 }
 /// What an editor keeps for an input method that reaches into its text
-/// (Windows' Text Services Framework), made when one first does: its
-/// composition's clauses, and where its text's UTF-16 offsets are.
+/// (Windows' Text Services Framework, AppKit), made when one first does:
+/// composition clauses, a replacement range, and the text's UTF-16 offsets.
 #[derive(Default)]
 struct ImeState {
     clauses: Vec<(Range<usize>, ClauseStyle)>,
     utf16: Option<Utf16Starts>,
+    replacement: Option<Range<usize>>,
 }
 // An editor is Send, Sync and unwind-safe, as published releases' were:
 // losing one breaks code that shares or catches across it.
@@ -997,6 +998,17 @@ impl TextEditor {
     pub fn preedit(&self) -> Option<&Preedit> {
         self.preedit.as_ref()
     }
+    /// The committed bytes the preedit covers, or the selection without one.
+    pub fn preedit_range(&self) -> Range<usize> {
+        self.preedit_replacement()
+            .unwrap_or_else(|| self.selection.range())
+    }
+    /// The explicit replacement supplied by the input method, if composing.
+    #[doc(hidden)]
+    pub fn preedit_replacement(&self) -> Option<Range<usize>> {
+        self.preedit.as_ref()?;
+        self.ime.as_ref()?.replacement.clone()
+    }
     /// Changes only when a local editor operation cancels nonempty preedit.
     /// This is not a model revision or native session epoch; it wraps at u64::MAX.
     /// Native empty-preedit updates and commits do not increment this revision.
@@ -1130,8 +1142,11 @@ impl TextEditor {
     }
     /// `insert`, as an edit of `run`'s kind (`None`: a step of its own).
     fn replace(&mut self, value: &str, run: Option<Run>) -> bool {
+        self.replace_at(self.selection.range(), value, run)
+    }
+    fn replace_at(&mut self, range: Range<usize>, value: &str, run: Option<Run>) -> bool {
         // A range through an atom takes the whole atom.
-        let range = self.over_atoms(self.selection.range());
+        let range = self.over_atoms(range);
         if self.text.slice(range.clone()) == value {
             self.cancel_preedit();
             self.set_selection(range.start + value.len(), range.start + value.len());
@@ -2184,12 +2199,23 @@ impl TextEditor {
     }
     /// Preedit is ephemeral: it never changes committed text or enters undo history.
     pub fn set_preedit(&mut self, text: impl Into<String>, cursor: Option<(usize, usize)>) {
-        let text = text.into();
+        self.set_preedit_replacing(text.into(), cursor, None);
+    }
+    pub(crate) fn set_preedit_replacing(
+        &mut self,
+        text: String,
+        cursor: Option<(usize, usize)>,
+        replacement: Option<Range<usize>>,
+    ) {
         if text.is_empty() {
             self.preedit = None;
             return;
         }
-
+        let replacement = replacement
+            .map(|range| {
+                self.over_atoms(self.clamp(range.start)..self.clamp(range.end.max(range.start)))
+            })
+            .or_else(|| self.preedit_replacement());
         let clamp = |n: usize| {
             let mut n = n.min(text.len());
             while !text.is_char_boundary(n) {
@@ -2204,7 +2230,11 @@ impl TextEditor {
         };
         let cursor = cursor.map(|(a, b)| (clamp(a), clamp(b)));
         self.preedit = Some(Preedit { text, cursor });
+        if replacement.is_some() {
+            self.ime();
+        }
         if let Some(ime) = &mut self.ime {
+            ime.replacement = replacement;
             ime.clauses.clear();
         }
     }
@@ -2350,8 +2380,22 @@ impl TextEditor {
     /// Clear the preedit and insert `text`, what the input method
     /// committed, as typing. False when the text didn't change.
     pub fn commit_preedit(&mut self, text: &str) -> bool {
+        self.commit_preedit_replacing(text, None)
+    }
+    pub(crate) fn commit_preedit_replacing(
+        &mut self,
+        text: &str,
+        replacement: Option<Range<usize>>,
+    ) -> bool {
+        let replacement = replacement.or_else(|| self.preedit_replacement());
         self.preedit = None;
-        self.insert(text)
+        if let Some(range) = replacement {
+            let range = self.clamp(range.start)..self.clamp(range.end.max(range.start));
+            self.run = None;
+            self.replace_at(range, text, None)
+        } else {
+            self.insert(text)
+        }
     }
     /// Drop any preedit, advancing `composition_cancel_revision` if there
     /// was one.

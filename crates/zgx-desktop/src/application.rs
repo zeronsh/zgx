@@ -7672,6 +7672,10 @@ fn acts(event: &WindowEvent) -> bool {
         WindowEvent::MouseWheel { .. }
         | WindowEvent::PinchGesture { .. }
         | WindowEvent::Ime(winit::event::Ime::Preedit(..) | winit::event::Ime::Commit(_)) => true,
+        #[cfg(all(target_os = "macos", zgx_winit_patched))]
+        WindowEvent::Ime(
+            winit::event::Ime::PreeditReplacing(..) | winit::event::Ime::CommitReplacing(..),
+        ) => true,
         _ => false,
     }
 }

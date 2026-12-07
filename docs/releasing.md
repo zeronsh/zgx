@@ -54,6 +54,10 @@ The workspace's `[patch.crates-io]` keeps the rest: wgpu-hal (Metal command buff
 
 Where a patch adds an API zgx calls (winit's `xdg_surface`, `text_drop` and `SelectionServices`, wgpu-hal's `expose_preferred_adapter`, `Queue::renew` and `zgx_single_use_next_module`), zgx detects it at build time: the vendored crate carries `links` metadata (`links = "zgx_winit"`, `"zgx_wgpu_hal"`) whose `patched` key reaches the build scripts of the crates depending on it (zgx-desktop, zgx-gpu), which set `zgx_winit_patched` and `zgx_wgpu_hal_patched`. With crates.io's crates neither is set, and the fallback above is compiled. Nothing to enable: a build in the repository has every patch, any other has none. `scripts/unpatched_check.sh`, in CI's Linux and macOS jobs, checks the crates in a copy without `[patch.crates-io]`: a patched function called outside its cfg fails there, where the repository's own builds have it. (`zgx-gpu` did from November 9 until it was added.)
 
+macOS Hanja conversion with Option+Return requires the winit patch. It supplies
+AppKit with the editable field's ranges and surrounding text and carries the
+input method's replacement through to the editor.
+
 ## Follow-ups: patches to drop
 
 - **harfrust**: from 0.9 a shaper takes font functions of its own (`FontFuncs`, `ShapeOptions::font_funcs`), which could keep a variable instance's advances from cosmic-text. Upgrading cosmic-text's harfrust to it (0.5 → 0.9 changes its API) and keeping them there drops `zgx-harfrust`.
