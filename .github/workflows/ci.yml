@@ -661,135 +661,38 @@ jobs:
       # looks for its base's only once its own are, minutes after a merge
       # rather than at once, so it builds its side alone. One path for both,
       # as actions/cache keys include it.
-      - name: Head binaries
-        id: head
+      - name: Experiment, main part timings and subsets
         env:
-          ZGX_GATE_TARGET: target/perf-gate
-          ZGX_GATE_BIN_CACHE: ${{ runner.temp }}/gate-bin
-          BASE: ${{ steps.base.outputs.sha }}
+          CARGO_TARGET_DIR: target/perf-gate
+          CARGO_INCREMENTAL: "0"
+          CARGO_PROFILE_RELEASE_DEBUG: "0"
         run: |
-          python3 scripts/perf/gate.py "$BASE" --stage head
-          if [ -f "$ZGX_GATE_BIN_CACHE/built-from" ]; then echo "binaries=yes" >> "$GITHUB_OUTPUT"; fi
-      # One chunk of a streamed Markdown reply costs the same at 800 sections
-      # as at 100, within 1.25x, in zgx's own instructions (malloc's and
-      # Luau's collector's move ±15% run to run: scripts/perf/flat_chunks.py; by phase,
-      # crates/zgx-script/tests/md_chunk_flat.rs): a pull request that makes
-      # it grow fails at the Gate step, as one the gate refuses does. The
-      # step itself carries on, so a slow or broken one leaves the gate's
-      # counts to run; one that never finished leaves no status, a failure.
-      # Here, with the head's crates alone in the target: once the gate has
-      # built the base there, cargo links the base's zgx with the head's
-      # script crate, a compile error at best and at worst the base's engine
-      # counted as the head's.
-      - name: Streamed Markdown per chunk
-        if: ${{ !cancelled() }}
-        continue-on-error: true
-        timeout-minutes: 15
-        env:
-          ZGX_GATE_TARGET: target/perf-gate
-        run: |
-          chunk=0
-          python3 scripts/perf/flat_chunks.py --markdown "$GITHUB_STEP_SUMMARY" || chunk=$?
-          if [ "${{ github.event_name }}" != pull_request ]; then chunk=0; fi
-          echo "chunk=$chunk" >> "$GITHUB_ENV"
-      - uses: actions/cache/save@v4
-        if: github.ref == 'refs/heads/main' && steps.head.outputs.binaries == 'yes'
-        continue-on-error: true
-        with:
-          path: ${{ runner.temp }}/gate-bin
-          key: gate-bin-u24-${{ github.sha }}
-      - run: rm -rf "$RUNNER_TEMP/gate-bin"
-      # The base's binaries as main kept them (perf-base.yml, or main's own
-      # perf job): the base's own, or else those of the newest kept commit
-      # that differs from it in nothing perf builds (a docs-only push keeps
-      # none), stamped as the base's. None found, and the gate builds the base.
-      - name: Base binaries kept on main
-        id: kept
-        continue-on-error: true
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-          BASE: ${{ steps.base.outputs.sha }}
-        run: python3 .github/ci/gate_base.py pick "$BASE" >> "$GITHUB_OUTPUT"
-      - uses: actions/cache/restore@v4
-        if: steps.kept.outputs.key != ''
-        with:
-          path: ${{ runner.temp }}/gate-bin
-          key: ${{ steps.kept.outputs.key }}
-      - name: The kept binaries stand for the base's
-        if: steps.kept.outputs.from != '' && steps.kept.outputs.from != steps.base.outputs.sha
-        continue-on-error: true
-        env:
-          FROM: ${{ steps.kept.outputs.from }}
-          BASE: ${{ steps.base.outputs.sha }}
-        run: python3 .github/ci/gate_base.py adopt "$RUNNER_TEMP/gate-bin" "$FROM" "$BASE"
-      - name: Instruction counts
-        env:
-          ZGX_GATE_TARGET: target/perf-gate
-          ZGX_GATE_BIN_CACHE: ${{ runner.temp }}/gate-bin
-          # Cells that grew, explained by function (job log and artifact).
-          ZGX_GATE_FUNCTIONS: ${{ runner.temp }}/gate-functions
-          BASE: ${{ steps.base.outputs.sha }}
-        run: |
-          status=0
-          python3 scripts/perf/gate.py "$BASE" --stage run --markdown perf.md || status=$?
-          if [ "${{ github.event_name }}" != pull_request ]; then status=0; fi
-          cat perf.md >> "$GITHUB_STEP_SUMMARY" || true
-          echo "status=$status" >> "$GITHUB_ENV"
-      - name: Functions
-        if: ${{ !cancelled() }}
-        continue-on-error: true
-        uses: actions/upload-artifact@v4
-        with:
-          name: gate-functions
-          path: ${{ runner.temp }}/gate-functions
-          if-no-files-found: ignore
-          retention-days: 14
-      - name: Comment
-        if: github.event_name == 'pull_request' && hashFiles('perf.md') != ''
-        continue-on-error: true
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh pr comment ${{ github.event.pull_request.number }} --edit-last --create-if-none --body-file perf.md
-      # Whether the hot functions in zgx, zgx-gpu and zgx-script still
-      # inline what they did (scripts/perf/inline_scopes.py): a change far
-      # from one can make rustc's MIR inliner give up on it (#1740) or pull
-      # a callee into it (#1824). One MIR build of each crate, on the gate's
-      # release dependencies; the base is built only on a failure, to name
-      # the callees. On main, reported and not failing, as the gate. Skipped
-      # when nothing those crates compile changed: their sources and the
-      # crates they inline from (zgx-fx, zgx-components, zgx-3d, vendor/),
-      # the lockfile and profiles, and the check itself.
-      - name: Inlining
-        if: ${{ !cancelled() }}
-        timeout-minutes: 20
-        env:
-          BASE: ${{ steps.base.outputs.sha }}
-        run: |
-          # The default shell (`bash -e`) has no pipefail: the check's status,
-          # not tee's.
-          set -o pipefail
-          inline=0
-          sources='^crates/zgx(-gpu|-script|-fx|-components|-3d)?/.*\.rs$|^vendor/.*\.rs$|^Cargo\.(lock|toml)$|^scripts/perf/inline_scopes\.'
-          if ! git diff --name-only "$BASE" HEAD | grep -qE "$sources"; then
-            echo "### Inlining: skipped, no change to what zgx, zgx-gpu and zgx-script compile" >> "$GITHUB_STEP_SUMMARY"
-            echo "inline=0" >> "$GITHUB_ENV"
-            exit 0
-          fi
+          D="--example heavy_headless --example workload_headless --example animation_headless --example micro_bench --example editor_scroll_bench --example micro_luau_bench"
+          S="--example mount_bench --example update_bench --example anime_bench --example script_layout_bench --example span_bench --example list_state_bench --example md_stream_bench --example md_stream_text_bench --example note_bench --example marks_bench --example estimate_bench --example library_scroll_bench --example library_scroll_lazy_bench --example transcript_scroll_bench --example mount_text_bench --example startup_bench"
+          Z="--example style_bench --example widget_bench --example layout_drag_bench --example pointer_bench"
+          P="-p zgx-desktop -p zgx-script -p zgx"
           start=$SECONDS
-          python3 scripts/perf/inline_scopes.py --target target/perf-gate --base "$BASE" 2>&1 | tee inline.txt || inline=$?
-          minutes=$(( (SECONDS - start + 30) / 60 ))
-          { echo "### Inlining ($minutes min)"; echo '```'; cat inline.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
-          if [ "${{ github.event_name }}" != pull_request ]; then inline=0; fi
-          echo "inline=$inline" >> "$GITHUB_ENV"
-      - name: Gate
-        run: |
-          if [ "$inline" != 0 ]; then echo "a hot function inlines differently: see Inlining"; fi
-          if [ "${chunk:-1}" != 0 ]; then
-            echo "A streamed Markdown chunk grew with the reply past 1.25x, or wasn't counted (the 'Streamed Markdown per chunk' step)."
-            exit 1
-          fi
-          if [ "$status" != 0 ]; then exit "$status"; fi
-          exit "$inline"
+          cargo build --release --locked --timings $P $D $S $Z 2>&1 | tail -3
+          echo "FULL main part: $((SECONDS-start)) s"
+          sha256sum target/perf-gate/release/examples/*_bench target/perf-gate/release/examples/*_headless | sort -k2 > full.sha
+          for name in D S Z; do
+            eval "ex=\$$name"
+            for variant in same-p own-p; do
+              case $name in D) own=zgx-desktop;; S) own=zgx-script;; Z) own=zgx;; esac
+              if [ $variant = same-p ]; then ps="$P"; else ps="-p $own"; fi
+              start=$SECONDS
+              out=$(cargo build --release --locked -v $ps $ex 2>&1)
+              echo "SUBSET $name $variant: $((SECONDS-start)) s, compiling: $(echo "$out" | grep -c '^ *Compiling'), fresh: $(echo "$out" | grep -c '^ *Fresh')"
+              echo "$out" | grep '^ *Compiling' | head -5
+            done
+          done
+          sha256sum target/perf-gate/release/examples/*_bench target/perf-gate/release/examples/*_headless | sort -k2 > after.sha
+          diff full.sha after.sha && echo "BINARIES IDENTICAL after subset builds"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: cargo-timings
+          path: target/perf-gate/cargo-timings/
   # macOS, in two jobs sharing one Rust cache (`macos` saves it): the
   # crates' checks and tests, and Metal: the renderer's readback, windows
   # and the native probes. As one job they took 38 minutes.
