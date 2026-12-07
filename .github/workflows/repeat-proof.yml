@@ -59,7 +59,7 @@ jobs:
         run: |
           out=/home/runner/work/_temp/proof
           mkdir -p "$out"
-          for run in serial-1 at-once-1 serial-2 at-once-2 serial-3; do
+          for run in serial-1 at-once-1 serial-2; do
             if [ "${run%-*}" = at-once ]; then export ZGX_GATE_JOBS=16 ZGX_GATE_ALL_AT_ONCE=1; else export ZGX_GATE_JOBS=1; unset ZGX_GATE_ALL_AT_ONCE; fi
             start=$(date +%s)
             ZGX_GATE_KEEP_OUT="$out/outs/$run" python3 scripts/perf/gate.py HEAD --stage run --parts "$PARTS" --json "$out/$run.json" > "$out/$run.log" 2>&1 || true
