@@ -589,16 +589,13 @@ unsafe fn made<const COMPOSED: bool>(tree: &Tree, at: usize) -> View {
         kind::ROW => row(),
         kind::DIV => div(),
         // SAFETY: the caller's.
-        kind::TEXT => match &filtering {
+        kind::TEXT => match (tree.composed, &filtering) {
             // SAFETY: the caller's.
-            Some(filtering) => match tree.composed {
-                // SAFETY: the caller's.
-                Some(composed) => unsafe { (composed.text)(own, filtering) },
-                // SAFETY: the caller's.
-                None => unsafe { text_of(own) },
+            (Some(composed), Some(filtering)) if COMPOSED => unsafe {
+                (composed.text)(own, filtering)
             },
             // SAFETY: the caller's.
-            None => unsafe { text_of(own) },
+            _ => unsafe { text_of(own) },
         },
         kind::BUTTON => button(),
         // SAFETY: the caller's.

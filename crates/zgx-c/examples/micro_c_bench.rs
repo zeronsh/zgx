@@ -82,16 +82,22 @@ impl Tree {
         ));
         self.pending.push(prop(p, tag::STR, 0, 0));
     }
+    /// The id `IDS=named` gives every element; apart, so the element's
+    /// own writing is as it is without.
+    #[inline(never)]
+    fn id(&mut self) {
+        self.props.push(RawProp {
+            b: ID.len() as u64,
+            ..prop(extra::ID, tag::STR, 0, ID.as_ptr() as u64)
+        });
+    }
     /// The element: its pending props and `kids`, as a node; its place.
     fn element(&mut self, kind: u16, props: &[RawProp], kids: &[u32]) -> u32 {
         let at = self.props.len() as u32;
         self.props.extend_from_slice(&self.pending);
         self.props.extend_from_slice(props);
         if self.ids {
-            self.props.push(RawProp {
-                b: ID.len() as u64,
-                ..prop(extra::ID, tag::STR, 0, ID.as_ptr() as u64)
-            });
+            self.id();
         }
         let len = self.props.len() as u32 - at;
         self.pending.clear();
