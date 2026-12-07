@@ -41,7 +41,10 @@ GPU_FLAGS = {
 }
 # Ubuntu's AppArmor leaves an unpacked Chrome no sandbox; it loads only the
 # pages this writes.
-COMMON_FLAGS = {"Linux": ["--no-sandbox"]}
+# Greyscale text: Chrome antialiases text in LCD subpixels where fontconfig
+# says the screen's subpixel order (rgba), and zgx has no such mode; its
+# weight and contrast are compared with Chrome's greyscale.
+COMMON_FLAGS = {"Linux": ["--no-sandbox", "--disable-lcd-text"]}
 # fontconfig's hint styles, as Chrome's --font-render-hinting names them.
 HINT_STYLES = {"0": "none", "1": "slight", "2": "medium", "3": "full"}
 

@@ -146,11 +146,13 @@ fn ink(scale: f32, ground: Color, text: Color) -> f32 {
         .map(|px| (px[0] as f32 - ground.0 as f32) / span)
         .sum()
 }
-/// Below 2x a mask's edges firm by how light its text is, as Windows' own text
-/// does: white on black gains weight, near-black on white keeps its own. At 2x
-/// neither changes. On macOS, Core Text thickens light text at every scale,
-/// as macOS's own font smoothing does (`light_text_is_thickened_on_macos`).
-#[cfg(not(target_os = "macos"))]
+/// Below 2x on Windows a mask's edges firm by how light its text is, as
+/// Windows' own text does: white on black gains weight, near-black on white
+/// keeps its own. At 2x neither changes. On macOS, Core Text thickens light
+/// text at every scale, as macOS's own font smoothing does
+/// (`light_text_is_thickened_on_macos`); on Linux neither is firmed
+/// (`text_keeps_its_own_coverage_on_linux`).
+#[cfg(windows)]
 #[test]
 fn only_light_text_is_firmed_below_2x() {
     let (black, white) = (Color(0, 0, 0, 255), Color(255, 255, 255, 255));
@@ -184,5 +186,20 @@ fn light_text_is_thickened_on_macos() {
                 "{light} and {dark} at {scale}x"
             ),
         }
+    }
+}
+
+/// On Linux neither is firmed at any scale: light text on black and dark text
+/// on white carry the same ink, as Chrome's greyscale text there does.
+#[cfg(target_os = "linux")]
+#[test]
+fn text_keeps_its_own_coverage_on_linux() {
+    let (black, white) = (Color(0, 0, 0, 255), Color(255, 255, 255, 255));
+    for scale in [1., 2.] {
+        let (light, dark) = (ink(scale, black, white), ink(scale, white, black));
+        assert!(
+            (light - dark).abs() < dark * 0.002,
+            "{light} and {dark} at {scale}x"
+        );
     }
 }
