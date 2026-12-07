@@ -651,8 +651,8 @@ jobs:
       - name: Base
         id: base
         run: |
-          if [ "${{ github.event_name }}" = pull_request ]; then
-            echo "sha=$(git rev-parse HEAD^1)" >> "$GITHUB_OUTPUT"
+          if [ "${{ github.event_name }}" = pull_request ] || [ "${{ github.event_name }}" = workflow_dispatch ]; then
+            echo "sha=$(git rev-parse HEAD~2)" >> "$GITHUB_OUTPUT"
           else
             echo "sha=${{ github.event.before }}" >> "$GITHUB_OUTPUT"
           fi
