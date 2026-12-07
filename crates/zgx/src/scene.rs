@@ -1500,6 +1500,9 @@ impl DeviceBorders {
 /// (`device_border_width`), out of the way of the many boxes with none.
 #[inline(never)]
 fn border_on_device_pixels(border: Insets, scale: f32) -> Insets {
+    if border == Insets::default() {
+        return border;
+    }
     let at = |width| device_border_width(width, scale);
     Insets {
         top: at(border.top),
@@ -1539,14 +1542,14 @@ impl QuadStyle {
     /// `layout_border` with each side on whole device pixels at `scale`
     /// (`device_border_width`); as it is when `scale` is 0 (unset).
     #[doc(hidden)]
-    #[inline]
+    #[inline(always)]
     pub fn layout_border_at(&self, scale: f32) -> Insets {
         let border = self.layout_border();
-        // (Most boxes have no border, and unset, nothing rounds: no call.)
-        if scale <= 0. || border == Insets::default() {
-            return border;
+        // (Unset, nothing rounds: one compare, the rounding out of line.)
+        if scale > 0. {
+            return border_on_device_pixels(border, scale);
         }
-        border_on_device_pixels(border, scale)
+        border
     }
     /// It with its border's widths on whole device pixels at `scale`
     /// (`device_border_width`), as they lay out (`layout_border_at`); None
