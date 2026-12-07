@@ -10043,9 +10043,8 @@ impl GpuRenderer {
                     )),
                     NodeKind::Quad(style) | NodeKind::Panel { quad: style, .. } => {
                         // (A plain box has no decoration, so no per-side
-                        // widths to keep rounded: an empty map, unallocated.)
-                        let snapped =
-                            style.on_device_pixels(self.border_scale, &mut Default::default());
+                        // widths to keep rounded.)
+                        let snapped = style.on_device_pixels(self.border_scale, None);
                         let style = snapped.as_ref().unwrap_or(style);
                         push_panel(
                             quads,
@@ -10950,10 +10949,8 @@ impl GpuRenderer {
                     NodeKind::Quad(style) | NodeKind::Panel { quad: style, .. } => {
                         // Its border's widths on whole device pixels, as they
                         // lay out (`QuadStyle::on_device_pixels`).
-                        // (A plain box has no decoration, so no per-side
-                        // widths to keep rounded: an empty map, unallocated.)
-                        let snapped =
-                            style.on_device_pixels(self.border_scale, &mut Default::default());
+                        let snapped = style
+                            .on_device_pixels(self.border_scale, Some(&mut self.device_borders));
                         let style = snapped.as_ref().unwrap_or(style);
                         if style.shadows().len() > 32 {
                             self.warn("a panel has more than 32 shadows: the first 32 draw");
