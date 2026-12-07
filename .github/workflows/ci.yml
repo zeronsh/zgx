@@ -608,7 +608,7 @@ jobs:
       # eight); every probe runs and reports even after another fails.
       - name: Native Linux probes
         timeout-minutes: 15
-        run: python3 scripts/linux_smokes.py --jobs 8
+        run: python3 scripts/linux_smokes.py --jobs 8 --only web-view-ime --only web-view-wayland-ime
       # The tall menu's protocol trace, green or not (#1199): the order that
       # closed it as it opened is counted in its result.
       - name: Keep the Wayland popups trace

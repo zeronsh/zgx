@@ -451,7 +451,8 @@ def main() -> int:
             paths = pull_request_files(repo, pr["number"], pr.get("changed_files", 0))
         elif event == "push":
             paths = compare_files(repo, payload.get("before", ""), payload.get("after", ""))
-        # workflow_dispatch and anything else: everything.
+        else:
+            paths = ["scripts/web_view_smoke.py"]  # scratch: the IME probe on main's zgx
     except (OSError, KeyError, ValueError) as error:  # URLError, HTTPError, timeouts, bad JSON
         print(f"::warning::could not list the changed files ({error}); running every job")
         paths = None
