@@ -2456,9 +2456,9 @@ pub(crate) struct HookContribution {
     pub vm: Weak<Vm>,
     /// Where it applies now and what went wrong (`ScriptHost::contributions`).
     pub stats: Rc<ContributionStats>,
-    /// Its target's ancestors (`a >> b`) as the `Hooks` they were added to
-    /// number them (`Hooks::marks`), outermost first: empty for one part.
-    pub chain: Vec<usize>,
+    /// Where it goes among what other owners add at its target: by this,
+    /// then by owner name, then as its owner added them (`registry`).
+    pub order: i32,
     /// The script line that added it (`app.luau:12`), which an error about
     /// it, found as the interface builds, names.
     pub site: Option<String>,
@@ -3002,7 +3002,7 @@ fn hook_contribution(env: &Env, table: &Table, owner: Rc<str>) -> mlua::Result<H
         owner,
         vm: env.vm.clone(),
         stats: Rc::default(),
-        chain: Vec::new(),
+        order: 0,
         site: None,
     })
 }
@@ -3047,7 +3047,7 @@ fn hook_filter(env: &Env, table: &Table, owner: Rc<str>) -> mlua::Result<HookCon
         owner,
         vm: env.vm.clone(),
         stats: Rc::default(),
-        chain: Vec::new(),
+        order: 0,
         site: None,
     })
 }
