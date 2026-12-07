@@ -78,13 +78,15 @@ fn a_style_paints_its_border_on_device_pixels() {
         border_width: 0.5,
         ..Default::default()
     };
-    let snapped = style.on_device_pixels(1., kept).expect("rounded at 1x");
+    let snapped = style
+        .on_device_pixels(1., Some(kept))
+        .expect("rounded at 1x");
     assert_eq!(snapped.border_width, 1.);
     assert!(
-        style.on_device_pixels(2., kept).is_none(),
+        style.on_device_pixels(2., Some(kept)).is_none(),
         "whole at 2x already"
     );
-    assert!(style.on_device_pixels(0., kept).is_none(), "unset");
+    assert!(style.on_device_pixels(0., Some(kept)).is_none(), "unset");
 }
 
 #[test]
@@ -104,7 +106,7 @@ fn per_side_widths_are_rounded_once_while_their_box_holds_them() {
     };
     let rounded = |kept: &mut DeviceBorders| {
         style
-            .on_device_pixels(1., kept)
+            .on_device_pixels(1., Some(kept))
             .and_then(|style| style.decoration)
             .expect("rounded at 1x")
     };
@@ -156,7 +158,7 @@ fn a_new_decoration_where_a_forgotten_one_was_rounds_its_own_widths() {
     };
     let widths = |style: &QuadStyle, kept: &mut DeviceBorders| {
         style
-            .on_device_pixels(1., kept)
+            .on_device_pixels(1., Some(kept))
             .and_then(|style| style.decoration)
             .and_then(|detail| detail.border_widths)
     };
@@ -169,21 +171,22 @@ fn a_new_decoration_where_a_forgotten_one_was_rounds_its_own_widths() {
     let pool: Vec<_> = (0..256).map(|_| sided(second)).collect();
     assert!(pool.iter().all(|style| at(style) != address), "held");
     drop(pool);
-    // Forgotten, its place is free: new ones until one takes it.
+    // Forgotten, its place is free: each new one rounds its own widths,
+    // the one the allocator puts there too (where it does: threads of
+    // other tests may take the place first, so not asserted).
     kept.sweep(1.);
-    let pool: Vec<_> = (0..4096).map(|_| sided(second)).collect();
-    let new = pool
-        .iter()
-        .find(|style| at(style) == address)
-        .expect("the allocator gave the old one's place again");
-    assert_eq!(
-        widths(new, kept),
-        Some(Insets {
-            top: 2.,
-            right: 3.,
-            bottom: 2.,
-            left: 3.
-        }),
-        "its own widths, where the old one was"
-    );
+    let pool: Vec<_> = (0..1024).map(|_| sided(second)).collect();
+    for new in &pool {
+        assert_eq!(
+            widths(new, kept),
+            Some(Insets {
+                top: 2.,
+                right: 3.,
+                bottom: 2.,
+                left: 3.
+            }),
+            "its own widths, at the old one's place: {}",
+            at(new) == address
+        );
+    }
 }

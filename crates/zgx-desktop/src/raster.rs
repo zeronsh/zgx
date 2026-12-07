@@ -1064,7 +1064,7 @@ impl Raster {
         effects: Effects,
     ) {
         let style = style
-            .on_device_pixels(self.border_scale, &mut self.device_borders)
+            .on_device_pixels(self.border_scale, Some(&mut self.device_borders))
             .unwrap_or(style);
         for shadow in style.shadows().iter().take(32) {
             let core = bounds.expand(shadow.spread.max(0.));

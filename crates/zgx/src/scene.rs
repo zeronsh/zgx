@@ -1437,6 +1437,7 @@ impl Default for QuadStyle {
 /// above none is one, any other floored to whole ones (1.5 is 1 at 1x, 3
 /// at 2x). None, negative or not finite, it stays as it is.
 #[doc(hidden)]
+#[inline]
 pub fn device_border_width(width: f32, scale: f32) -> f32 {
     if width.is_nan() || width <= 0. || !width.is_finite() || scale <= 0. {
         return width;
@@ -1495,6 +1496,18 @@ impl DeviceBorders {
         }
     }
 }
+/// `border`'s widths on whole device pixels at `scale`
+/// (`device_border_width`), out of the way of the many boxes with none.
+#[inline(never)]
+fn border_on_device_pixels(border: Insets, scale: f32) -> Insets {
+    let at = |width| device_border_width(width, scale);
+    Insets {
+        top: at(border.top),
+        right: at(border.right),
+        bottom: at(border.bottom),
+        left: at(border.left),
+    }
+}
 impl QuadStyle {
     /// Its border's widths (top, right, bottom, left): per side from the
     /// decoration, or `border_width` all round.
@@ -1526,29 +1539,48 @@ impl QuadStyle {
     /// `layout_border` with each side on whole device pixels at `scale`
     /// (`device_border_width`); as it is when `scale` is 0 (unset).
     #[doc(hidden)]
+    #[inline]
     pub fn layout_border_at(&self, scale: f32) -> Insets {
         let border = self.layout_border();
-        if scale <= 0. {
+        // (Most boxes have no border, and unset, nothing rounds: no call.)
+        if scale <= 0. || border == Insets::default() {
             return border;
         }
-        let at = |width| device_border_width(width, scale);
-        Insets {
-            top: at(border.top),
-            right: at(border.right),
-            bottom: at(border.bottom),
-            left: at(border.left),
-        }
+        border_on_device_pixels(border, scale)
     }
     /// It with its border's widths on whole device pixels at `scale`
     /// (`device_border_width`), as they lay out (`layout_border_at`); None
     /// where they are already, or `scale` is 0 (unset). Per-side widths'
     /// rounded decoration is `kept`'s, made once: a frame that paints it
-    /// again allocates nothing.
+    /// again allocates nothing (a box with none, as a plain box, may go
+    /// without).
     #[doc(hidden)]
-    pub fn on_device_pixels(&self, scale: f32, kept: &mut DeviceBorders) -> Option<QuadStyle> {
-        if scale <= 0. {
+    #[inline]
+    pub fn on_device_pixels(
+        &self,
+        scale: f32,
+        kept: Option<&mut DeviceBorders>,
+    ) -> Option<QuadStyle> {
+        // Most boxes: no per-side widths, and one all round that is whole
+        // (or none), or no scale.
+        let uniform = self
+            .decoration
+            .as_ref()
+            .is_none_or(|detail| detail.border_widths.is_none());
+        if scale <= 0.
+            || uniform && device_border_width(self.border_width, scale) == self.border_width
+        {
             return None;
         }
+        self.rounded_on_device_pixels(scale, kept)
+    }
+    /// `on_device_pixels` for a box with a border to round.
+    #[inline(never)]
+    fn rounded_on_device_pixels(
+        &self,
+        scale: f32,
+        kept: Option<&mut DeviceBorders>,
+    ) -> Option<QuadStyle> {
         let at = |width| device_border_width(width, scale);
         let uniform = at(self.border_width);
         let sides = self
@@ -1569,7 +1601,13 @@ impl QuadStyle {
         if let (Some(detail), Some(widths)) = (&self.decoration, snapped)
             && snapped != sides
         {
-            style.decoration = Some(kept.rounded(detail, scale, widths));
+            style.decoration = Some(match kept {
+                Some(kept) => kept.rounded(detail, scale, widths),
+                None => Arc::new(crate::decoration::Decoration {
+                    border_widths: Some(widths),
+                    ..(**detail).clone()
+                }),
+            });
         }
         Some(style)
     }
