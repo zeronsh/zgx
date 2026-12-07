@@ -891,6 +891,8 @@ fn render(dir: &std::path::Path, scale: f32) {
             .unwrap()
             .install(&mut gpu.text_system().borrow_mut());
         let mut ui = Ui::new(scene.width, scene.height);
+        // As a window's host does: boxes on whole device pixels.
+        ui.scene.borrow_mut().set_pixel_scale(scale);
         gpu.install_text(&mut ui.scene.borrow_mut());
         let handle = ui.mount(scene.view);
         ui.prepare_frame();
