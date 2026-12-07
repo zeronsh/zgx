@@ -56,7 +56,10 @@ name: Rust
 on:
   push:
     branches: [main]
+  # ready_for_review: a draft's runs leave perf out (plan.py), so marking it
+  # ready runs CI again with it.
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
   # Everything, on any branch.
   workflow_dispatch:
 # A newer push to a PR supersedes its running check (and a waiting one stops
