@@ -13412,6 +13412,96 @@ struct RowFocus {
 }
 
 #[cfg(test)]
+mod border_scale_tests {
+    use super::Ui;
+    use crate::compose::prelude::*;
+
+    /// Measures and arranges a frame takes after the pixel scale goes from
+    /// 1x to 2x, over 200 bordered boxes of which `rounded` have a border
+    /// (1.5) that 1x and 2x round differently; the rest's (1) is whole at
+    /// both.
+    fn relaid(rounded: usize) -> (u64, u64) {
+        let mut ui = Ui::new(400., 4000.);
+        let boxes = (0..200).map(|index| {
+            let width = if index < rounded { 1.5 } else { 1. };
+            div()
+                .size(100., 10.)
+                .border(width)
+                .border_color(crate::scene::Color(0, 0, 0, 255))
+                .child(div().size(4., 4.))
+        });
+        let _view = ui.mount(column().children(boxes));
+        ui.scene.borrow_mut().set_pixel_scale(1.);
+        for _ in 0..2 {
+            ui.prepare_frame();
+            ui.scene.borrow_mut().flush();
+        }
+        let before = {
+            let scene = ui.scene.borrow();
+            (scene.measure_calls, scene.arrange_calls)
+        };
+        ui.scene.borrow_mut().set_pixel_scale(2.);
+        ui.prepare_frame();
+        ui.scene.borrow_mut().flush();
+        let scene = ui.scene.borrow();
+        (
+            scene.measure_calls - before.0,
+            scene.arrange_calls - before.1,
+        )
+    }
+
+    #[test]
+    fn a_pixel_scale_lays_out_again_only_boxes_whose_border_it_rounds() {
+        assert_eq!(relaid(0), (0, 0), "no border rounds otherwise: nothing");
+        // Each box whose border rounds otherwise lays out alone (its size
+        // is its own), with its child: never the column or the other boxes.
+        assert_eq!(relaid(1), (2, 2), "one box");
+        assert_eq!(relaid(10), (20, 20), "ten boxes");
+    }
+
+    /// A box sized by what it holds grows with its rounded border, so its
+    /// column lays out again: where its next sibling goes, and its own size.
+    #[test]
+    fn a_box_its_border_resizes_lays_out_its_ancestors_again() {
+        let mut ui = Ui::new(400., 400.);
+        let view = ui.mount(
+            column().children([
+                div()
+                    .border(1.5)
+                    .border_color(crate::scene::Color(0, 0, 0, 255))
+                    .child(div().size(4., 4.)),
+                div().size(10., 10.),
+            ]),
+        );
+        ui.scene.borrow_mut().set_pixel_scale(1.);
+        let place = |ui: &mut Ui| {
+            ui.prepare_frame();
+            ui.scene.borrow_mut().flush();
+            let scene = ui.scene.borrow();
+            let [first, next] = scene.children(view.node())[..] else {
+                panic!("two boxes")
+            };
+            (
+                scene.bounds(first).height,
+                scene.bounds(next).y - scene.bounds(view.node()).y,
+            )
+        };
+        assert_eq!(place(&mut ui), (6., 6.), "1x: a pixel's border round its 4");
+        let measures = ui.scene.borrow().measure_calls;
+        ui.scene.borrow_mut().set_pixel_scale(2.);
+        assert_eq!(
+            place(&mut ui),
+            (7., 7.),
+            "2x: 1.5 round its 4, its sibling below"
+        );
+        assert!(
+            ui.scene.borrow().measure_calls - measures >= 3,
+            "the column with it"
+        );
+    }
+}
+
+#[cfg(test)]
 mod layout_drag_tests {
     use super::Ui;
     mod layout_drag_page {
