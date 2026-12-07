@@ -230,6 +230,16 @@ class SelectTests(unittest.TestCase):
         paths = plan.paths_of([{"filename": "docs/x.md", "previous_filename": "crates/zgx/src/x.md"}])
         self.assertEqual(paths, ["docs/x.md", "crates/zgx/src/x.md"])
 
+    def test_main_runs_each_commit_at_once(self):
+        """A concurrency group per main commit, never cancelled; one per pull request
+        branch, a newer push cancelling the older run. One group for main held each
+        commit's run until the one before it ended (an hour behind a macOS queue)."""
+        text = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+        block = re.search(r"^concurrency:\n((?:  .*\n)+)", text, re.M).group(1)
+        self.assertIn("group: ${{ github.workflow }}-${{ github.ref == 'refs/heads/main' && github.sha || github.ref }}\n",
+                      block)
+        self.assertIn("cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}\n", block)
+
     def test_workflow_jobs_match(self):
         """ci.yml's jobs are plan.JOBS, each gated on the plan and admission, all in the result's needs."""
         text = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
