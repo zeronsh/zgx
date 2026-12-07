@@ -1,0 +1,164 @@
+//! What native code adds at the app's elements while it shows: owners of
+//! its own, beside the scripts' (`registry`), each adding views before,
+//! after or in place of the elements a selector names, or passing their
+//! props through functions, and taking all of it back at once.
+//!
+//! Each change shows where it applies alone: the elements its target names
+//! build again, what is beside them and their state kept (a mount point
+//! keys what it shows). The first contribution, and one whose target
+//! names neither an id nor a hook (or a `>>` part none had) where the
+//! interface was built without, build the interface again, once.
+
+use std::rc::{Rc, Weak};
+
+use crate::registry::Registry;
+
+use zgx::compose::View;
+
+use crate::Value;
+use crate::node::{Adds, FilterFn, Filtered, HookContribution, Piece, Place};
+
+/// Where a contribution goes against the element its target names.
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Placement {
+    Before,
+    After,
+    Replace,
+}
+
+/// An owner native code made ([`Composition::owner`]): what it adds is
+/// its own, taken back together ([`Composition::retract`]). Its number is
+/// never given again, so an owner taken back stays taken back.
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Owner(u64);
+
+/// Why a change to the composition was refused: nothing changed.
+#[doc(hidden)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ComposeError {
+    /// The owner was taken back ([`Composition::retract`]), or is another
+    /// runtime's.
+    StaleOwner,
+    /// The target is no selector: why.
+    BadTarget(String),
+    /// What is filtered is not one of text, label, hidden, disabled,
+    /// tooltip, items or order.
+    BadProp(String),
+}
+impl std::fmt::Display for ComposeError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ComposeError::StaleOwner => write!(f, "the owner was taken back"),
+            ComposeError::BadTarget(why) => write!(f, "the target is no selector: {why}"),
+            ComposeError::BadProp(prop) => write!(
+                f,
+                "`{prop}` is not filtered; one of text, label, hidden, disabled, tooltip, items \
+                 or order"
+            ),
+        }
+    }
+}
+impl std::error::Error for ComposeError {}
+
+/// The runtime's composition ([`crate::ScriptHost::composition`]): what
+/// native code adds at the apps of the hosts that read it, by owner.
+/// Changes made while an interface builds (in a contribution's builder, a
+/// filter, a function a script calls) apply as the build ends, as one
+/// change.
+#[doc(hidden)]
+#[derive(Clone)]
+pub struct Composition {
+    registry: Rc<Registry>,
+}
+
+impl Composition {
+    pub(crate) fn new(registry: Rc<Registry>) -> Self {
+        Composition { registry }
+    }
+    /// A new owner, named `name`: owners apply in the order of their
+    /// order numbers, then of their names (scripts' among them).
+    pub fn owner(&self, name: &str) -> Owner {
+        Owner(self.registry.owner(name))
+    }
+    /// `build`'s view `place`d at each element `target` names (a selector,
+    /// `#id`, `hook:name`, `role:button "Save"`, `a >> b`), built each
+    /// time one mounts. Among other owners' at one element it goes by
+    /// `order` (lower first), then by owner name, then as `owner` added.
+    pub fn contribute(
+        &self,
+        owner: Owner,
+        target: &str,
+        place: Placement,
+        order: i32,
+        build: impl Fn() -> View + 'static,
+    ) -> Result<(), ComposeError> {
+        let place = match place {
+            Placement::Before => Place::Before,
+            Placement::After => Place::After,
+            Placement::Replace => Place::Replace,
+        };
+        self.add(
+            owner,
+            target,
+            order,
+            Adds::Node(place, Piece::Built(Rc::new(build))),
+        )
+    }
+    /// The `prop` (text, label, hidden, disabled, tooltip, items or
+    /// order) of each element `target` names passed through `f`, after the
+    /// filters before it in the order (`order`, owner name, as added).
+    /// What `f` reads of the app's state (a signal, a script's state) runs
+    /// it again as it changes, as a script's filter is.
+    pub fn filter(
+        &self,
+        owner: Owner,
+        target: &str,
+        prop: &str,
+        order: i32,
+        f: impl Fn(Value) -> Value + 'static,
+    ) -> Result<(), ComposeError> {
+        let filtered = Filtered::ALL
+            .iter()
+            .find(|(name, _)| *name == prop)
+            .map(|(_, filtered)| *filtered)
+            .ok_or_else(|| ComposeError::BadProp(prop.to_owned()))?;
+        self.add(
+            owner,
+            target,
+            order,
+            Adds::Filters(vec![(filtered, FilterFn::Rust(Rc::new(f)))]),
+        )
+    }
+    fn add(&self, owner: Owner, target: &str, order: i32, adds: Adds) -> Result<(), ComposeError> {
+        let registry = &self.registry;
+        let name = registry.name(owner.0).ok_or(ComposeError::StaleOwner)?;
+        let target = crate::driver::Static::parse(target).map_err(ComposeError::BadTarget)?;
+        let hook = HookContribution {
+            target,
+            adds,
+            owner: name.clone(),
+            key: name,
+            vm: Weak::new(),
+            stats: Rc::default(),
+            order,
+            site: None,
+        };
+        if registry.add(owner.0, hook) {
+            registry.changed();
+        }
+        Ok(())
+    }
+    /// Everything `owner` added, taken back, and the owner ended: what it
+    /// added drops (the views' builders, the filters, what they hold).
+    pub fn retract(&self, owner: Owner) -> Result<(), ComposeError> {
+        if self.registry.name(owner.0).is_none() {
+            return Err(ComposeError::StaleOwner);
+        }
+        if self.registry.retract(owner.0) {
+            self.registry.changed();
+        }
+        Ok(())
+    }
+}

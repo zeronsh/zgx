@@ -2477,9 +2477,23 @@ pub(crate) struct ContributionStats {
     pub mounted: RefCell<Vec<zgx::compose::NodeHandle>>,
 }
 pub(crate) enum Adds {
-    Node(Place, Rc<Node>),
+    Node(Place, Piece),
     /// What each filtered prop is passed through, in the order written.
-    Filters(Vec<(Filtered, Function)>),
+    Filters(Vec<(Filtered, FilterFn)>),
+}
+/// What a contribution shows: a script's node, or a view the host's code
+/// builds each time it mounts (`Composition::contribute`).
+#[derive(Clone)]
+pub(crate) enum Piece {
+    Node(Rc<Node>),
+    Built(Rc<dyn Fn() -> zgx::compose::View>),
+}
+/// What a filtered prop is passed through: a script's function, or the
+/// host's (`Composition::filter`).
+#[derive(Clone)]
+pub(crate) enum FilterFn {
+    Lua(Function),
+    Rust(Rc<dyn Fn(Value) -> Value>),
 }
 impl HookContribution {
     /// Its target as a selector reads it, for messages.
@@ -2506,10 +2520,10 @@ impl HookContribution {
             Adds::Filters(_) => "filter",
         }
     }
-    /// Its node, if it adds one `place`.
-    pub(crate) fn placed(&self, place: Place) -> Option<&Rc<Node>> {
+    /// What it shows, if it adds it `place`.
+    pub(crate) fn placed(&self, place: Place) -> Option<&Piece> {
         match &self.adds {
-            Adds::Node(at, node) if *at == place => Some(node),
+            Adds::Node(at, piece) if *at == place => Some(piece),
             _ => None,
         }
     }
@@ -3002,11 +3016,11 @@ fn hook_contribution(env: &Env, table: &Table, owner: Rc<str>) -> mlua::Result<H
     })?;
     Ok(HookContribution {
         target,
-        adds: Adds::Node(place, node),
+        adds: Adds::Node(place, Piece::Node(node)),
         owner,
         vm: env.vm.clone(),
         stats: Rc::default(),
-        order: 0,
+        order: order_of(table, "ui.contribute", &written)?,
         key: Rc::default(),
         site: None,
     })
@@ -3031,7 +3045,9 @@ fn hook_filter(env: &Env, table: &Table, owner: Rc<str>) -> mlua::Result<HookCon
     for (key, filtered) in Filtered::ALL {
         match table.get::<mlua::Value>(key)? {
             mlua::Value::Nil => {}
-            mlua::Value::Function(f) => filters.push((filtered, f)),
+            mlua::Value::Function(f) => filters.push((filtered, FilterFn::Lua(f))),
+            // A number for `order` is where the filter goes, not a filter.
+            mlua::Value::Integer(_) | mlua::Value::Number(_) if filtered == Filtered::Order => {}
             other => {
                 return Err(mlua::Error::runtime(format!(
                     "ui.filter {{ target = \"{written}\" }}: `{key}` takes a function of its \
@@ -3046,16 +3062,42 @@ fn hook_filter(env: &Env, table: &Table, owner: Rc<str>) -> mlua::Result<HookCon
             "ui.filter {{ target = \"{written}\" }}: name what it filters (text = function(text) … end)"
         )));
     }
+    let order = match table.get::<mlua::Value>("order")? {
+        mlua::Value::Function(_) => 0,
+        _ => order_of(table, "ui.filter", &written)?,
+    };
     Ok(HookContribution {
         target,
         adds: Adds::Filters(filters),
         owner,
         vm: env.vm.clone(),
         stats: Rc::default(),
-        order: 0,
+        order,
         key: Rc::default(),
         site: None,
     })
+}
+/// A contribution's `order`: where it goes among what other owners add at
+/// its target (lower first; 0 unless given), a whole number.
+// A Luau integer is an `i32` on wasm32.
+#[allow(clippy::useless_conversion)]
+fn order_of(table: &Table, what: &str, written: &str) -> mlua::Result<i32> {
+    match table.get::<mlua::Value>("order")? {
+        mlua::Value::Nil => Ok(0),
+        mlua::Value::Integer(n) => i32::try_from(n).map_err(|_| out_of_range(what, written)),
+        mlua::Value::Number(n) if n.fract() == 0.0 && n.abs() <= i32::MAX as f64 => Ok(n as i32),
+        mlua::Value::Number(_) => Err(out_of_range(what, written)),
+        other => Err(mlua::Error::runtime(format!(
+            "{what} {{ target = \"{written}\" }}: `order` is a whole number, not {}",
+            other.type_name()
+        ))),
+    }
+}
+#[cold]
+fn out_of_range(what: &str, written: &str) -> mlua::Error {
+    mlua::Error::runtime(format!(
+        "{what} {{ target = \"{written}\" }}: `order` is a whole number of 32 bits"
+    ))
 }
 
 /// A branch of `ui.show` or `ui.switch`: a node, or a function returning one,
