@@ -39,7 +39,9 @@ Each returns a `Compose_Error`: `.Stale_Owner` once the owner is taken back,
 filter doesn't take. An Odin tree's elements take contributions, `hidden`
 filters, and a single-literal text's `text` filters, by one-part targets;
 the other props filter in script hosts. A contribution's `free` is called
-once, as its owner is taken back or the app ends.
+once, as its owner is taken back or the app ends. An owner made after a tree
+mounted applies to it if the tree names an element: give a list whose rows
+name theirs an id too.
 
 ## The library
 

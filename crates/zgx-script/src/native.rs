@@ -78,7 +78,9 @@ pub mod flag {
     /// It has what selectors match (`extra::ID` to `extra::LABEL`): a tree
     /// holding one, built while the thread has no owner, is kept to build
     /// again as its runtime's first owner comes, its named elements then
-    /// mount points (a list's too). Until then the names cost nothing.
+    /// mount points, its lists' rows too. Until then the names cost
+    /// nothing; a tree naming none is never kept (a list whose rows name
+    /// theirs is named itself for them to follow a later owner).
     pub const NAMED: u16 = 2;
 }
 /// When a style applies (`RawProp::slot`): zgx's interaction styles.
@@ -391,12 +393,8 @@ pub unsafe fn build(raw: &RawTree) -> View {
     if !composed {
         // SAFETY: the caller's.
         let nodes = unsafe { slice(raw.nodes, raw.nodes_len) };
-        // Named elements, or a list whose rows may name theirs: built again
-        // once, if an owner comes (`kept`).
-        if nodes
-            .iter()
-            .any(|n| n.flags & flag::NAMED != 0 || n.kind == kind::LIST)
-        {
+        // Named elements: built again once, if an owner comes (`kept`).
+        if nodes.iter().any(|n| n.flags & flag::NAMED != 0) {
             // SAFETY: the caller's.
             return unsafe { kept(raw) };
         }
@@ -405,8 +403,9 @@ pub unsafe fn build(raw: &RawTree) -> View {
     unsafe { tree_view(raw, composed) }
 }
 
-/// A list's row, as [`build`] makes a tree, never kept: its list's tree
-/// is, and builds it again with the list.
+/// A list's row, as [`build`] makes a tree, never kept: a tree holding
+/// the list is if it names an element (the list, say), and builds it
+/// again with the list.
 ///
 /// # Safety
 /// As [`build`]'s.

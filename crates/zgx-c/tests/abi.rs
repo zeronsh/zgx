@@ -978,6 +978,8 @@ fn an_owner_made_after_a_list_mounted_adds_in_its_rows() {
             ),
             p(style("w_full"), tag::BOOL, 1, 0, 0, 0),
             p(style("h_full"), tag::BOOL, 1, 0, 0, 0),
+            // Named, so the tree is kept for an owner made later.
+            id_prop(extra::ID, "rows"),
         ],
         &[],
     );
