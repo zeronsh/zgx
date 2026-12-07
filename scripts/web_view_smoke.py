@@ -949,8 +949,11 @@ def compose(session, checks, typing):
     end: WebKit's own confirmation deletes the composition before inserting
     its text, as in any WebKitGTK app (Editor::setComposition,
     Source/WebCore/editing/Editor.cpp:2515-2521 at WebKit 90afb9b2b2). Then
-    two compositions cancelled, by Escape and by the focus leaving the page,
-    each as main's order cancels it. `typing` composes "ni" again."""
+    two compositions ended as zgx's order before ended them (measured on
+    IBus and Fcitx5): Escape cancels it, one end with no data and the field
+    as it was; the focus leaving the page has the input method commit what
+    it showed (IBus its candidate, Fcitx5 the letters), one end with that
+    text after 你好. `typing` composes "ni" again."""
     session.wait(lambda: any(m[0].get("composition") == "start" for m in session.messages()), "no composition started", 15)
     started = next(i for i, m in enumerate(session.messages()) if m[0].get("composition") == "start")
     session.key("space")
@@ -973,10 +976,15 @@ def compose(session, checks, typing):
             return [m[0] for m in session.messages()[before:] if m[0].get("composition") == "end"]
         end = session.wait(ended, f"{cancel} never ended the composition", 15)[-1]
         time.sleep(1)
+        ends = ended()
         values = [m[0]["value"] for m in session.messages()[before:] if "value" in m[0]]
-        if end.get("data") or not values or values[-1] != "你好":
-            raise AssertionError(f"{cancel} should commit nothing and leave 你好: it ended {end}, the field went {values}")
-        checks[f"{cancel} cancels"] = True
+        kept = "你好" + (end.get("data") or "")
+        cancelled = cancel == "Escape" and not end.get("data")
+        committed = cancel != "Escape" and end.get("data")
+        if len(ends) != 1 or not (cancelled or committed) or not values or values[-1] != kept:
+            raise AssertionError(f"{cancel}: one end, {'with no data and 你好 kept' if cancel == 'Escape' else 'with what the input method showed, after 你好'}: "
+                                 f"it ended {ends}, the field went {values}")
+        checks[f"{cancel} ends it"] = end.get("data") or "cancelled"
         if cancel == "Escape":
             continue
         session.click(120, 80)  # the field again, after the focus left
