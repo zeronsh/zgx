@@ -665,6 +665,69 @@ def compared(name, package, env, base, head):
     return before, after, median, deltas
 
 
+# How many scenes are counted at once (`counted_at_once`), a core each:
+# cachegrind runs one thread at a time, so CI's four cores counted one
+# scene. 1 (the default): one after another, as always.
+JOBS = int(os.environ.get('ZGX_GATE_JOBS', '1'))
+# The scenes counted at once with others: those that counted the same in
+# three serial runs and three runs four at a time, each cell and every
+# function (Dec 7, CI's ubuntu-24.04). Every other scene is counted alone,
+# after them, so a new scene stays serial until shown to count the same.
+# Not here: the Luau scenes whose counts moved with what else ran (mount
+# 35k instructions, note-fence 8k; the threaded FAIR scenes), and those
+# whose counts already move from one serial run to the next (list-estimate,
+# library-scroll, transcript-scroll, video, ...).
+AT_ONCE = frozenset((
+    'heavy-both', 'heavy-stream', 'heavy-scroll', 'heavy-stream-at', 'lab-stream', 'lab-scroll', 'micro-state',
+    'micro-vscroll-fixed', 'micro-vscroll-variable', 'editor-scroll', 'micro-state-luau', 'marks-rust', 'style',
+    'widgets', 'layout-drag', 'pointer-move', 'pointer-move-raised', 'pointer-move-icons', 'mount-text',
+    'app-dashboard', 'app-dashboard-sort',
+    'micro-state-c', 'micro-vscroll-fixed-c', 'micro-vscroll-variable-c', 'terminal', 'terminal-reader',
+    'terminal-slow', 'terminal-search', 'terminal-search-open', 'terminal-pictures', '3d-textured', '3d-mixed',
+    'fx-none', 'fx-layer', 'fx-reader', 'fx-passes', 'scroll-glass', 'scroll-glass-pointer',
+))
+
+
+def counted_at_once(scenes, base, jobs, compare=None):
+    """`compared` for each of `scenes` ((name, package, example, env)),
+    `jobs` at once: {name: its result, or the Infra it raised}. The scenes
+    of one binary are counted one after another in the table's order, as a
+    serial run counts them (its runs share a cache directory, `cache_of`);
+    those not in `AT_ONCE` alone, after the rest. Allocations and fingerprints
+    stay the serial loop's, as they write WORK's files. `compare` is for
+    tests."""
+    import concurrent.futures
+    import threading
+    compare = compare or (lambda name, package, example, env: compared(
+        name, package, env, (WORK / 'gate-bin-base' / example, base)
+        if (WORK / 'gate-bin-base' / example).exists() and runs_scene(base, env, package, example) else None,
+        (WORK / 'gate-bin-head' / example, ROOT)))
+    # What the counts' runs build or copy once, made before any two ask.
+    same_run()
+    scripts_of(base)
+    scripts_of(ROOT)
+    groups = {}
+    for scene in scenes:
+        if scene[0] in AT_ONCE:
+            groups.setdefault(scene[2], []).append(scene)
+    results = {}
+    lock = threading.Lock()
+
+    def run(group):
+        for name, package, example, env in group:
+            try:
+                found = compare(name, package, example, env)
+            except Infra as error:
+                found = error
+            with lock:
+                results[name] = found
+    with concurrent.futures.ThreadPoolExecutor(max_workers=jobs) as pool:
+        for future in [pool.submit(run, group) for group in groups.values()]:
+            future.result()
+    run([scene for scene in scenes if scene[0] not in AT_ONCE])
+    return results
+
+
 def worth_explaining(rows, floor=None, spread=None, most=None):
     """The cells to explain by function: those that grew past the floor and
     their scene's spread with no change, largest first, at most `most`."""
@@ -1207,15 +1270,22 @@ def main():
             args.json.write_text(json.dumps(result, indent=1) + '\n')
 
     rows, failed = result['rows'], result['failed']
-    for name, package, example, env in SCENES:
-        if part_of(package) not in parts:
-            continue
+    ours = [scene for scene in SCENES if part_of(scene[1]) in parts]
+    at_once = counted_at_once(ours, base, JOBS) if JOBS > 1 else {}
+    if JOBS > 1:
+        print(f'counted {JOBS} scenes at once', flush=True)
+    for name, package, example, env in ours:
         base_binary = WORK / 'gate-bin-base' / example
         head_binary = WORK / 'gate-bin-head' / example
         try:
             runs = base_binary.exists() and runs_scene(base, env, package, example)
-            before, after, delta, deltas = compared(name, package, env, (base_binary, base) if runs else None,
-                                                    (head_binary, ROOT))
+            if name in at_once:
+                if isinstance(at_once[name], Infra):
+                    raise at_once[name]
+                before, after, delta, deltas = at_once[name]
+            else:
+                before, after, delta, deltas = compared(name, package, env, (base_binary, base) if runs else None,
+                                                        (head_binary, ROOT))
         except Infra as error:
             # Loudly, and as what it is: no table that reads as a result.
             if args.markdown:

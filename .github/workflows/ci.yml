@@ -845,6 +845,9 @@ jobs:
           ZGX_GATE_BIN_CACHE: ${{ runner.temp }}/gate-bin
           # Cells that grew, explained by function (job log and artifact).
           ZGX_GATE_FUNCTIONS: ${{ runner.temp }}/gate-functions
+          # The scenes gate.py's AT_ONCE names, four at once: the runner's
+          # four cores. The rest, alone after them.
+          ZGX_GATE_JOBS: "4"
           BASE: ${{ steps.base.outputs.sha }}
         run: |
           mkdir -p perf-part
@@ -947,6 +950,7 @@ jobs:
           ZGX_GATE_TARGET: target/perf-gate
           ZGX_GATE_BIN_CACHE: ${{ runner.temp }}/gate-bin
           ZGX_GATE_FUNCTIONS: ${{ runner.temp }}/gate-functions
+          ZGX_GATE_JOBS: "4"
           BASE: ${{ steps.base.outputs.sha }}
         run: |
           mkdir -p perf-part
