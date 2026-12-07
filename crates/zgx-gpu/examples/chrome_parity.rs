@@ -501,6 +501,34 @@ fn scenes() -> Vec<Scene> {
                 ),
             ],
         ),
+        // Cards and a dialog: boxes large beside their blur, whose rounded
+        // corners' shadows come from the corner tiles.
+        scene(
+            "shadows_cards",
+            "shadows",
+            (480., 240.),
+            Color(243, 244, 246, 255),
+            vec![
+                shadowed(
+                    30.,
+                    30.,
+                    200.,
+                    120.,
+                    12.,
+                    (0., 8., 24., 0.),
+                    Color(0, 0, 0, 60),
+                ),
+                shadowed(
+                    280.,
+                    30.,
+                    160.,
+                    170.,
+                    24.,
+                    (0., 4., 16., -2.),
+                    Color(0, 0, 0, 90),
+                ),
+            ],
+        ),
         scene(
             "shadows_translucent",
             "shadows",

@@ -59,6 +59,9 @@ pub struct Raster {
     /// What the last frame changed: what it repainted and the views whose
     /// pixels it moved (`changed`).
     changed: Vec<Rect>,
+    /// Shadows' corner tiles (`decoration::shadow_tile`), by their corners
+    /// and sigma: made once, read for each pixel, as the GPU renderer's.
+    shadow_tiles: HashMap<([u32; 4], u32), (u32, Vec<u16>)>,
 }
 /// The bundled font plain text falls back to (text a raster draws without
 /// its scene's text services, `share_text`), parsed the first time one
@@ -126,6 +129,7 @@ impl Raster {
             layers_drawn: 0,
             shared_text: None,
             changed: Vec::new(),
+            shadow_tiles: HashMap::new(),
         }
     }
     /// Lay out and draw plain text with `fonts` and `cache`, the ones its
@@ -633,6 +637,7 @@ impl Raster {
             layers_drawn: 0,
             shared_text: self.shared_text.clone(),
             changed: Vec::new(),
+            shadow_tiles: HashMap::new(),
         };
         #[cfg(test)]
         {
@@ -1061,33 +1066,45 @@ impl Raster {
                 core.height,
             );
             if let Some(visible) = intersect(core.expand(shadow.blur_radius.max(0.) * 3.), clip) {
+                use zgx_gpu::decoration as d;
+                let sigma = shadow.blur_radius.max(0.);
+                let corners =
+                    d::shadow_corners(&style, core.width, core.height, shadow.spread.max(0.));
+                let own = d::shadow_corners(&style, bounds.width, bounds.height, 0.);
+                // Read from its corners' tile where it can have one, as the
+                // GPU's; elsewhere its distance's blur.
+                let tiled = d::shadow_tile_corners(corners, core.width, core.height);
+                let side = (sigma > 0.001)
+                    .then(|| d::shadow_tile_side(tiled, sigma, core.width, core.height))
+                    .flatten();
+                // (Taken out while its pixels are drawn, and put back.)
+                let key = (tiled.map(f32::to_bits), sigma.to_bits());
+                let tile = side.map(|side| {
+                    self.shadow_tiles
+                        .remove(&key)
+                        .unwrap_or_else(|| (side, d::shadow_tile(tiled, sigma, side)))
+                });
                 let (x0, y0, x1, y1) = self.region(visible);
                 for y in y0..y1 {
                     for x in x0..x1 {
-                        let d = rounded_distance(x as f32 + 0.5, y as f32 + 0.5, core, {
-                            let corners = zgx_gpu::decoration::shadow_corners(
-                                &style,
-                                core.width,
-                                core.height,
-                                shadow.spread.max(0.),
-                            );
-                            let right = x as f32 + 0.5 > core.x + core.width * 0.5;
-                            let bottom = y as f32 + 0.5 > core.y + core.height * 0.5;
-                            corners[match (right, bottom) {
-                                (false, false) => 0,
-                                (true, false) => 1,
-                                (true, true) => 2,
-                                (false, true) => 3,
-                            }]
-                        });
-                        // Only outside the box, as CSS paints outer shadows.
                         let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
-                        let own = zgx_gpu::decoration::shadow_corners(
-                            &style,
-                            bounds.width,
-                            bounds.height,
-                            0.,
-                        );
+                        let cover = match &tile {
+                            Some((side, tile)) => {
+                                d::shadow_tiled(tile, *side, (px, py), core, tiled, sigma)
+                            }
+                            None => {
+                                let right = px > core.x + core.width * 0.5;
+                                let bottom = py > core.y + core.height * 0.5;
+                                let corner = corners[match (right, bottom) {
+                                    (false, false) => 0,
+                                    (true, false) => 1,
+                                    (true, true) => 2,
+                                    (false, true) => 3,
+                                }];
+                                d::shadow_coverage(rounded_distance(px, py, core, corner), sigma)
+                            }
+                        };
+                        // Only outside the box, as CSS paints outer shadows.
                         let right = px > bounds.x + bounds.width * 0.5;
                         let bottom = py > bounds.y + bounds.height * 0.5;
                         let corner = own[match (right, bottom) {
@@ -1098,15 +1115,16 @@ impl Raster {
                         }];
                         let covered =
                             (0.5 - rounded_distance(px, py, bounds, corner)).clamp(0., 1.);
-                        let alpha =
-                            zgx_gpu::decoration::shadow_coverage(d, shadow.blur_radius.max(0.))
-                                * (1. - covered);
+                        let alpha = cover * (1. - covered);
                         blend(
                             &mut self.pixels[y * self.width + x],
                             shadow.color,
                             alpha * effects.opacity,
                         );
                     }
+                }
+                if let Some(tile) = tile {
+                    self.shadow_tiles.insert(key, tile);
                 }
             }
         }

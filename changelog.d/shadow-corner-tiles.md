@@ -1,0 +1,12 @@
+---
+section: changed
+---
+- **A box's shadow is its rounded box blurred, as Chrome's is** (zgx-gpu, zgx-desktop): round a rounded corner the shadow now matches Chrome's within a level; it was the box's distance blurred, several levels too dark there.
+  - Each corner's blur is read from a tile in the glyph atlas, made once per corner radius and blur and shared by every box with them.
+  - A tile is 2n × 2n texels of four bytes (16–256 KB). New tiles take at most a quarter of the atlas per run of frames, so a blur animated frame by frame never grows it. They go when the atlas starts over or shrinks.
+  - zgx-desktop's software raster reads the same tiles.
+  - GPU time in frames of many large shadows is lower than before (Apple M5 Max).
+  - The distance's blur stays for:
+    - boxes too small beside their blur for a tile;
+    - continuous corners;
+    - boxes drawn with an image's texture.
