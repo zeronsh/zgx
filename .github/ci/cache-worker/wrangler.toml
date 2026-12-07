@@ -1,0 +1,20 @@
+# Deployed by hand (README.md): bunx wrangler@4 deploy, from this directory.
+name = "zgx-ci-cache"
+main = "worker.js"
+compatibility_date = "2025-11-01"
+workers_dev = true
+preview_urls = false
+
+[[r2_buckets]]
+binding = "BUCKET"
+bucket_name = "zgx-ci-cache"
+
+[vars]
+# Every key lives under this prefix in the bucket.
+PREFIX = "sccache/"
+# The largest object a PUT may write (Workers take request bodies up to
+# 100 MB on this plan): 100 MB.
+MAX_BYTES = "104857600"
+
+[observability]
+enabled = true
