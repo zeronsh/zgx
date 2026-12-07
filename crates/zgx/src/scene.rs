@@ -17816,8 +17816,8 @@ impl Scene {
         }
     }
     /// An item's box (`snapped_bounds`) and its clip on whole device
-    /// pixels, its clip by the same rule (each edge to the pixels whose
-    /// centres it holds), as a scroll's copy moves it (`resolve_moves`).
+    /// pixels, its clip by the same rule (each edge to its nearest pixel,
+    /// `snap_box`), as a scroll's copy moves it (`resolve_moves`).
     /// An item sharing nothing with its clip keeps both as laid out, as
     /// main paints it: its clip snapped, a hairline beside it would show
     /// inside, as would the box's own pixel each way. A walk leaves out
@@ -18627,18 +18627,19 @@ fn snap_clip(rect: Rect, scale: f32) -> Rect {
     snap_box(rect, scale)
 }
 /// `rect`'s edges on whole device pixels at `scale`, each on its own (boxes
-/// sharing an edge share it still): the pixels painted are those whose
-/// centres lie in `rect`, so a press on any of them hits it (an edge half
-/// a pixel in rounds inward, `ceil(v - 0.5)`). A box with any size keeps a
-/// pixel each way.
+/// sharing an edge share it still): each edge to its nearest pixel, one
+/// half a pixel across going right or down, `floor(v + 0.5)`, as Blink
+/// rounds a box's painted edges (`LayoutUnit::Round`). The pixels painted
+/// are those whose centres lie in `rect`, a centre on its left or top edge
+/// left to the box before it. A box with any size keeps a pixel each way.
 fn snap_box(rect: Rect, scale: f32) -> Rect {
-    // `ceil` without a call: x86-64's baseline has no rounding instruction.
-    // Truncation is `ceil` for what's at or below zero; above it, one up
-    // unless already whole.
+    // `floor` without a call: x86-64's baseline has no rounding
+    // instruction. Truncation is `floor` for what's at or above zero;
+    // below it, one down unless already whole.
     #[inline(always)]
-    fn ceil(at: f32) -> i32 {
+    fn floor(at: f32) -> i32 {
         let whole = at as i32;
-        whole + i32::from((whole as f32) < at)
+        whole - i32::from((whole as f32) > at)
     }
     // An edge's device pixel, and whether it lies on it already: such an
     // edge keeps its own value, as a pixel's multiple at a scale like 2.2
@@ -18650,7 +18651,7 @@ fn snap_box(rect: Rect, scale: f32) -> Rect {
         if at.is_nan() || at.abs() >= 2e9 {
             return (0, true);
         }
-        let pixel = ceil(at - 0.5);
+        let pixel = floor(at + 0.5);
         (pixel, (at - pixel as f32).abs() < 1e-3)
     }
     let (right, bottom) = (rect.x + rect.width, rect.y + rect.height);
@@ -18692,7 +18693,7 @@ fn snap_flagged(rect: Rect, scale: f32) -> Rect {
     }
     Rect::new(left, top, right - left, bottom - top)
 }
-/// `edges` at `scale`: each one's device pixel, `ceil(v * scale - 0.5)`;
+/// `edges` at `scale`: each one's device pixel, `floor(v * scale + 0.5)`;
 /// the edge as painted, that pixel back in points, or the edge as it is
 /// where it lies on its pixel already (or past an `i32`, or not a
 /// number); and which kept theirs. SSE2 and NEON are each target's
@@ -18708,11 +18709,11 @@ fn snap_edges(edges: [f32; 4], scale: f32) -> ([i32; 4], [f32; 4], [bool; 4]) {
         let value = _mm_setr_ps(edges[0], edges[1], edges[2], edges[3]);
         let scale = _mm_set1_ps(scale);
         let at = _mm_mul_ps(value, scale);
-        let centre = _mm_sub_ps(at, _mm_set1_ps(0.5));
-        // `ceil`: truncated, one up where that fell below (a mask is -1).
+        let centre = _mm_add_ps(at, _mm_set1_ps(0.5));
+        // `floor`: truncated, one down where that rose above (a mask is -1).
         let whole = _mm_cvttps_epi32(centre);
-        let below = _mm_cmplt_ps(_mm_cvtepi32_ps(whole), centre);
-        let pixel = _mm_sub_epi32(whole, _mm_castps_si128(below));
+        let above = _mm_cmpgt_ps(_mm_cvtepi32_ps(whole), centre);
+        let pixel = _mm_add_epi32(whole, _mm_castps_si128(above));
         let pixel_at = _mm_cvtepi32_ps(pixel);
         let unsigned = |v| _mm_andnot_ps(_mm_set1_ps(-0.), v);
         let on = _mm_cmplt_ps(unsigned(_mm_sub_ps(at, pixel_at)), _mm_set1_ps(1e-3));
@@ -18750,7 +18751,7 @@ fn snap_edges(edges: [f32; 4], scale: f32) -> ([i32; 4], [f32; 4], [bool; 4]) {
         let value = core::mem::transmute::<[f32; 4], float32x4_t>(edges);
         let scale = vdupq_n_f32(scale);
         let at = vmulq_f32(value, scale);
-        let pixel_at = vrndpq_f32(vsubq_f32(at, vdupq_n_f32(0.5)));
+        let pixel_at = vrndmq_f32(vaddq_f32(at, vdupq_n_f32(0.5)));
         let on = vcltq_f32(vabdq_f32(at, pixel_at), vdupq_n_f32(1e-3));
         // Past an `i32`, or not a number (no comparison holds for it).
         let tame = vcltq_f32(vabsq_f32(at), vdupq_n_f32(2e9));
@@ -18780,7 +18781,7 @@ fn snap_edges(edges: [f32; 4], scale: f32) -> ([i32; 4], [f32; 4], [bool; 4]) {
         if at.is_nan() || at.abs() >= 2e9 {
             continue;
         }
-        let pixel = (at - 0.5).ceil();
+        let pixel = (at + 0.5).floor();
         pixels[lane] = pixel as i32;
         if (at - pixel).abs() >= 1e-3 {
             (out[lane], on[lane]) = (pixel / scale, false);
@@ -19118,10 +19119,11 @@ impl<'a> Iterator for PaintIter<'a> {
 
 #[cfg(test)]
 mod tests {
-    /// `snap_box` rounds each edge as `ceil(v * scale - 0.5)` would, without
-    /// the call: below zero, at halves, on whole pixels, at 1x and 2x.
+    /// `snap_box` rounds each edge as `floor(v * scale + 0.5)` would,
+    /// without the call: below zero, at halves (up, as Blink rounds), on
+    /// whole pixels, at 1x and 2x.
     #[test]
-    fn snapped_edges_are_ceil_of_the_pixel_centres() {
+    fn snapped_edges_round_to_the_nearest_pixel_halves_up() {
         use super::{Rect, snap_box};
         for scale in [1f32, 2., 1.5] {
             for i in -400..400 {
@@ -19129,7 +19131,7 @@ mod tests {
                 let rect = snap_box(Rect::new(at, -at, 10., 10.), scale);
                 // Device pixels: at 1.5x a step's multiple and a division
                 // may part in the last bit.
-                let want = |v: f32| (v * scale - 0.5).ceil();
+                let want = |v: f32| (v * scale + 0.5).floor();
                 let pixel = |v: f32| (v * scale).round();
                 assert_eq!(pixel(rect.x), want(at), "{scale} x {at}");
                 assert_eq!(pixel(rect.y), want(-at), "{scale} y {at}");
@@ -19184,14 +19186,14 @@ mod tests {
         assert_eq!(width(&scene), Some(10.));
         // Off the grid now, laid out but not yet flushed: its bit, noted on
         // the grid, would paint it 10.5 wide, between pixels. Its right edge
-        // is on the pixel whose centre it holds: 10.
+        // is on its nearest pixel, half a pixel rounding right: 11.
         scene.set_style(panel, sized(10.5));
         scene.prepare_layout();
-        assert_eq!(width(&scene), Some(10.));
+        assert_eq!(width(&scene), Some(11.));
         // And so after the flush that notes it.
         scene.flush();
         assert!(scene.node(panel).boxed & OFF_GRID != 0);
-        assert_eq!(width(&scene), Some(10.));
+        assert_eq!(width(&scene), Some(11.));
     }
     /// The vector rounding of an off-grid box is `snap_box`'s, bit for bit:
     /// edges between pixels and on them, slivers, at whole and other
