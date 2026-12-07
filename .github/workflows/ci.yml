@@ -2,16 +2,19 @@ name: Rust
 
 # Every pull request push and every push to main, in four stages:
 #
-#   plan    which of linux, perf, macos and windows the change needs
-#           (.github/ci/plan.py, which has the rules): docs, the site and the
-#           changelog run nothing; code built for one platform alone runs
-#           that platform's job; tests run the three platform jobs; anything
-#           else (the crates, vendor/, Cargo.*, CI itself) runs all four. A
-#           change it can't list runs everything. perf runs on a pull request
-#           only when the change touches what its scenes run, or with the
-#           `ci:perf` label (add it, then re-run); on main with every run.
+#   plan    which of the suites linux, perf, macos and windows the change
+#           needs (.github/ci/plan.py, which has the rules): docs, the site
+#           and the changelog run nothing; code built for one platform alone
+#           runs that platform's suite; tests run the three platform suites;
+#           anything else (the crates, vendor/, Cargo.*, CI itself) runs all
+#           four. A change it can't list runs everything. perf runs on a pull
+#           request only when the change touches what its scenes run, or with
+#           the `ci:perf` label (add it, then re-run); on main with every run.
+#           Each suite is several jobs run side by side (plan.SUITE_JOBS):
+#           linux-lint, -test, -wasm, -gpu, -probes and -odin; perf; macos
+#           and macos-metal; windows and windows-d3d11.
 #   admit   waits until every runner the run needs is free (.github/ci/admit.py).
-#   jobs    linux, perf, macos and windows, all started together once admitted.
+#   jobs    the suites' jobs, all started together once admitted.
 #   result  "CI result": passes when every job passed or was skipped, fails on
 #           a failure or a cancellation. The one check to require.
 #
@@ -141,65 +144,41 @@ jobs:
           MAX_WAIT_MINUTES: 120
         run: python3 -I .github/ci/admit.py
 
-  # Checks, unit tests, Vulkan rendering and every native Linux probe in one
-  # job: the examples the tests build are the probes' fixtures.
-  linux:
+  # Linux, in parallel jobs on Ubuntu 26.04: the image users' Linux desktops
+  # have (Mesa 26, libwayland 1.24, Sway 1.11, Orca 50), named, not -latest:
+  # a move is a change of its own. The perf job stays on 24.04, its gate's
+  # base binaries built there. Run as one job these took 45 minutes, about
+  # 25 steps one after another; split, each job builds what its own steps
+  # need, its dependencies from a Rust cache main keeps: linux-test's (key
+  # u26) for the jobs building for the host in the dev profile, linux-lint's
+  # and linux-wasm's of their own (clippy's metadata and wasm32 are other
+  # builds). Pull requests never save a cache, so a change to its keys runs
+  # cold until it merges.
+  #
+  # Formatting, lints, docs and the checks that build nothing to run.
+  linux-lint:
     needs: [plan, admit]
-    if: fromJSON(needs.plan.outputs.jobs).linux
-    # The image users' Linux desktops have (Mesa 26, libwayland 1.24, Sway
-    # 1.11, Orca 50), named, not -latest: a move is a change of its own. The
-    # perf job stays on 24.04, its gate's base binaries built there.
+    if: fromJSON(needs.plan.outputs.jobs)['linux-lint']
     runs-on: ubuntu-26.04
-    # A cold cache (a release's version bump changes Cargo.lock, a new image
-    # its keys) takes about three times a warm one's 21 minutes: on 26.04's
-    # first run, 57 before the native probes. Pull requests never save the
-    # cache, so a change to its keys runs cold until it merges.
-    timeout-minutes: 100
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
-      # Room on the disk: this job's target/ reaches about 40 GB, more than
-      # some runners have left after their image (two runs died of a full
-      # disk on Oct 31). The image's toolchains it never runs (Android, .NET,
-      # Haskell, Swift, CodeQL, PowerShell: about 28 GB) go while it builds.
-      - run: |
-          df -h /
-          sudo nohup rm -rf /usr/local/lib/android /usr/share/dotnet /usr/local/.ghcup /usr/share/swift /opt/hostedtoolcache/CodeQL /usr/local/share/powershell > /dev/null 2>&1 &
+      - uses: ./.github/actions/linux-setup
+        with:
+          vulkan: "false"
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: u26-lint
+          cache-on-failure: true
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       # A fork changed without a version fails here, on its own pull request,
       # not at the release. A second or two: no build.
       - run: python3 scripts/check_forks.py --offline-ok
       # The release check's hand-written lists (forks, packages) are the tree's.
       - run: python3 scripts/check_release_lists.py
-      # Ubuntu mirrors are sometimes very slow; reuse last month's .debs.
-      - id: apt-key
-        run: echo "month=$(date +%Y-%m)" >> "$GITHUB_OUTPUT"
-      - uses: actions/cache/restore@v4
-        id: apt-cache
-        with:
-          path: ~/apt-archives
-          key: apt-u26-${{ runner.arch }}-${{ steps.apt-key.outputs.month }}-${{ hashFiles('.github/linux-packages.txt') }}
-          # A changed package list still starts from the last month's .debs
-          # of the same image.
-          restore-keys: apt-u26-${{ runner.arch }}-
-      # Three tries, off the Azure mirror when it stops resolving
-      # (.github/apt-install.sh).
-      - name: Linux packages
-        id: linux-packages
-        timeout-minutes: 15
-        run: sh .github/apt-install.sh $(grep -v '^#' .github/linux-packages.txt)
-      - uses: actions/cache/save@v4
-        if: steps.apt-cache.outputs.cache-hit != 'true'
-        with:
-          path: ~/apt-archives
-          key: ${{ steps.apt-cache.outputs.cache-primary-key }}
-      - uses: Swatinem/rust-cache@v2
-        with:
-          # Built against 26.04's system libraries (WebKitGTK, GTK).
-          key: u26
-          cache-on-failure: true
-          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Benchmark sampler failure evidence
         run: python3 scripts/test_compare.py -v
       - name: Which windows the Windows probes' guard takes as their app's
@@ -213,36 +192,14 @@ jobs:
       - name: The inlining check reads MIR and fails on #1740's and #1824's changes
         run: python3 scripts/perf/test_inline_scopes.py -v
       - run: cargo fmt --all -- --check
+      - uses: ./.github/actions/luau-tools
+        with:
+          token: ${{ github.token }}
       # Every Luau script in the repository (examples and probes too), as
       # stylua.toml and .styluaignore have them.
-      # StyLua and luau-lsp kept between runs, and fetched with retries when
-      # missing (`fetch_release.sh`): a release download that times out
-      # (HTTP 504) failed the job before a test ran.
-      - uses: actions/cache@v4
-        with:
-          path: |
-            ~/.local/stylua-2.6.0
-            ~/.local/luau-lsp-1.70.1
-          key: luau-tools-stylua-2.6.0-luau-lsp-1.70.1-linux-x86_64
       - name: Luau format
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          dir="$HOME/.local/stylua-2.6.0"
-          if [ ! -x "$dir/stylua" ]; then
-            mkdir -p "$dir"
-            scripts/fetch_release.sh JohnnyMorganz/StyLua v2.6.0 stylua-linux-x86_64.zip "$dir.zip"
-            unzip -q -o "$dir.zip" -d "$dir"
-            chmod +x "$dir/stylua"
-          fi
-          "$dir/stylua" --check .
+        run: stylua --check .
       - run: cargo clippy --workspace --all-targets --features zgx-desktop/webkitgtk,zgx-desktop/ladybird --locked -- -D warnings
-      # Ladybird pages' client (the ladybird feature; no host here, so the
-      # tests that drive one say they were skipped).
-      - run: cargo test -p zgx-desktop --features ladybird --lib --locked -- 'native_host::ladybird::'
-      # Web views' own unit tests (the webkitgtk feature, off by default), on
-      # a display of their own: one makes GTK windows.
-      - run: xvfb-run -a cargo test -p zgx-desktop --features webkitgtk --lib --locked -- 'native_host::webkitgtk::'
       # Feature gating stays honest: the crates build without their defaults,
       # on the oldest Rust they claim (`rust-version`): a check this job
       # makes anyway, so the minimum costs only the toolchain's download.
@@ -254,79 +211,80 @@ jobs:
       # Lints too: code only a default feature uses (the component
       # library's) is left out with it, not left unused.
       - run: cargo clippy -p zgx-script --no-default-features --all-targets --locked -- -D warnings
+      # zgx-desktop's `audio` (the default output opened at the first
+      # sound) and zgx-run's, linted (their tests: linux-test).
+      - run: cargo clippy -p zgx-desktop -p zgx-run --features zgx-desktop/audio,zgx-run/audio-all --all-targets --locked -- -D warnings
       # zgx-script's best-practice lint over every example script. The CLI
       # lints and checks with the rules and definitions of the features it
       # is built with: those the examples use (the sounds example's).
       - name: Script lint
         run: cargo run -q -p zgx-script --bin zgx --locked --features audio-effects,audio-streams -- lint crates/zgx-script/examples crates/zgx-desktop/examples crates/zgx-fx/examples/gallery
       # Every example script type checks (luau-lsp, the shipped ui/anime
-      # types); zgx-script's check tests run with it too.
+      # types).
       - name: Script type check
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          dir="$HOME/.local/luau-lsp-1.70.1"
-          if [ ! -x "$dir/luau-lsp" ]; then
-            mkdir -p "$dir"
-            scripts/fetch_release.sh JohnnyMorganz/luau-lsp 1.70.1 luau-lsp-linux-x86_64.zip "$dir.zip"
-            unzip -q -o "$dir.zip" -d "$dir"
-            chmod +x "$dir/luau-lsp"
-          fi
-          echo "LUAU_LSP=$dir/luau-lsp" >> "$GITHUB_ENV"
-          LUAU_LSP="$dir/luau-lsp" cargo run -q -p zgx-script --bin zgx --locked --features audio-effects,audio-streams -- check crates/zgx-script/examples crates/zgx-desktop/examples crates/zgx-fx/examples/gallery
-      # Every Linux test runs on a loader with Vulkan-Loader#1866's fix:
-      # older ones (26.04's is 1.4.341) crash in vkSetDebugUtilsObjectNameEXT
-      # when devices are made on several threads at once, and zgx-gpu leaves
-      # its debug layer off on them; on this one the tests keep it.
-      # The loader is built from pinned revisions, so it is kept between
-      # runs until the script changes.
-      - uses: actions/cache@v4
-        id: vulkan-loader
-        if: ${{ !cancelled() && steps.linux-packages.outcome == 'success' }}
-        with:
-          path: ~/zgx-vulkan-loader/build/loader
-          key: vulkan-loader-u26-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/build_vulkan_loader.sh') }}
-      - name: Build private patched Vulkan loader
-        if: ${{ !cancelled() && steps.linux-packages.outcome == 'success' && steps.vulkan-loader.outputs.cache-hit != 'true' }}
-        run: scripts/build_vulkan_loader.sh ~/zgx-vulkan-loader
-      - name: Use the private Vulkan loader
-        if: ${{ !cancelled() && steps.linux-packages.outcome == 'success' }}
-        run: printf 'LD_LIBRARY_PATH=%s/zgx-vulkan-loader/build/loader\n' "$HOME" >> "$GITHUB_ENV"
+        run: cargo run -q -p zgx-script --bin zgx --locked --features audio-effects,audio-streams -- check crates/zgx-script/examples crates/zgx-desktop/examples crates/zgx-fx/examples/gallery
       # As an app from crates.io builds them: without the workspace's patched
       # winit, wgpu-hal and AccessKit (docs/releasing.md).
       - run: scripts/unpatched_check.sh
+      # The API docs build without a warning (a broken link, a name collision).
+      - run: cargo doc --workspace --no-deps --locked
+        env:
+          RUSTDOCFLAGS: -D warnings
+
+  # The crates' tests, on the host: unit, integration and doc tests, with
+  # their optional features.
+  linux-test:
+    needs: [plan, admit]
+    if: fromJSON(needs.plan.outputs.jobs)['linux-test']
+    runs-on: ubuntu-26.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      # This job saves the .debs and the Vulkan loader for the others.
+      - uses: ./.github/actions/linux-setup
+        with:
+          save: "true"
+      - uses: dtolnay/rust-toolchain@stable
+      # The dependencies of every host job in the dev profile (linux-gpu,
+      # linux-probes and linux-odin restore it too); this job saves it.
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: u26
+          cache-on-failure: true
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      # zgx-script's check tests run with luau-lsp.
+      - uses: ./.github/actions/luau-tools
+        with:
+          token: ${{ github.token }}
       # With 3D scenes (zgx-script's `scene3d`, off by default; the Windows
       # and macOS jobs test without it).
       - run: cargo test -p zgx -p zgx-components -p zgx-desktop -p zgx-workload -p zgx-script --all-targets --features zgx-script/scene3d --locked
+      # Ladybird pages' client (the ladybird feature; no host here, so the
+      # tests that drive one say they were skipped).
+      - run: cargo test -p zgx-desktop --features ladybird --lib --locked -- 'native_host::ladybird::'
+      # Web views' own unit tests (the webkitgtk feature, off by default), on
+      # a display of their own: one makes GTK windows.
+      - run: xvfb-run -a cargo test -p zgx-desktop --features webkitgtk --lib --locked -- 'native_host::webkitgtk::'
+      # zgx-script's tests with all its features, as an app built by zgx-run
+      # has them (scene3d, i18n, gltf, inspect): ICU's plural rules change
+      # what the i18n lint finds, and each feature may add lazy `ui`
+      # modules (`lazy_ui::` checks each against what its maker sets).
+      - run: cargo test -p zgx-script --all-features --locked
+      # zgx audit over the Luau examples (zgx-run's own tests need sockets).
+      - run: cargo test -p zgx-run --test audit --locked
+      # Devtools tracing (zgx's `trace`, off by default; zgx-script's
+      # `inspect` turns it on): what it keeps stays bounded. Quoted, as the
+      # line below is.
+      - run: "cargo test -p zgx --features trace --lib --locked -- trace::"
+      # Words in Chinese, Japanese and Thai with `cjk-thai-words` off:
+      # Unicode's word boundaries, as before the dictionaries.
+      # Quoted: an unquoted `words:: ` would be read as a YAML key, and the
+      # whole workflow would fail to load.
+      - run: "cargo test -p zgx --no-default-features --lib --test editor --test text --locked -- words:: chinese_japanese_or_thai"
+      - run: cargo test --workspace --doc --locked
+      - run: cargo test -p zgx-3d --features gltf --doc --locked
       # Terminal sessions on real ptys (openpty, ConPTY): exact cells, input, exits.
       - run: cargo test -p zgx-terminal --locked
-      # Apps in Odin (bindings/odin): the bindings' tests against zgx-c,
-      # headless, and the counter example built, with the static library and
-      # the shared one. Odin is a release, pinned by version and checksum and
-      # kept between runs.
-      - uses: actions/cache@v4
-        with:
-          path: ~/.local/odin-dev-2026-11a
-          key: odin-dev-2026-11a-linux-amd64
-      - name: Odin bindings
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -eu
-          dir="$HOME/.local/odin-dev-2026-11a"
-          if [ ! -x "$dir/odin" ]; then
-            scripts/fetch_release.sh odin-lang/Odin dev-2026-11a odin-linux-amd64-dev-2026-11a.tar.gz "$dir.tar.gz"
-            echo "65c9f6e97d6f8a30930e151f270ce5aeaa98fe8b2ba49fe067394e2af04f7618  $dir.tar.gz" | sha256sum --check --strict -
-            mkdir -p "$dir"
-            tar xzf "$dir.tar.gz" -C "$dir" --strip-components=1
-            rm "$dir.tar.gz"
-          fi
-          ZGX_C_PROFILE=dev bindings/odin/build.sh
-          collections="-collection:lib=bindings/odin -collection:native=bindings/odin/native"
-          "$dir/odin" test bindings/odin/tests $collections
-          "$dir/odin" build bindings/odin/examples/counter $collections -out:target/counter
-          "$dir/odin" build bindings/odin/examples/counter $collections -define:ZGX_SHARED=true -out:target/counter-shared
-          "$dir/odin" build bindings/odin/examples/messages $collections -out:target/messages
       # Real programs on a real pty, driven by the keys the view sends
       # (zgx-terminal's ignored `real_programs` tests): vim, less and git
       # from the image, htop, tmux and fzf from linux-packages.txt, nvim and
@@ -377,16 +335,37 @@ jobs:
       - run: cargo test -p zgx-audio --locked
       - run: cargo test -p zgx-audio --features vorbis,mp3,opus,aac,hrtf --locked
       # zgx-desktop's `audio` (the default output opened at the first
-      # sound) and zgx-run's: built and linted, and their tests, none of
-      # which plays a sound or opens a device.
-      - run: cargo clippy -p zgx-desktop -p zgx-run --features zgx-desktop/audio,zgx-run/audio-all --all-targets --locked -- -D warnings
+      # sound) and zgx-run's tests, none of which plays a sound or opens a
+      # device (linted in linux-lint).
       - run: "cargo test -p zgx-desktop --features audio --lib --locked -- audio::"
       - run: cargo test -p zgx-run --features audio-all --locked
-      # zgx-dom: views as browser DOM, on wasm32. Its lints (zgx's `dom`
-      # plumbing with them), the table benchmark built, and its tests in
-      # headless Chrome: the image's Chrome and chromedriver, and the
-      # wasm-bindgen-test-runner of the wasm-bindgen Cargo.lock pins, kept
-      # between runs.
+      - if: always()
+        run: df -h /
+
+  # zgx-dom: views as browser DOM, on wasm32, and Luau apps in the browser.
+  linux-wasm:
+    needs: [plan, admit]
+    if: fromJSON(needs.plan.outputs.jobs)['linux-wasm']
+    runs-on: ubuntu-26.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/linux-setup
+        with:
+          vulkan: "false"
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: u26-wasm
+          cache-on-failure: true
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      # zgx-dom's lints (zgx's `dom` plumbing with them), the table
+      # benchmark built, and its tests in headless Chrome: the image's Chrome
+      # and chromedriver, and the wasm-bindgen-test-runner of the
+      # wasm-bindgen Cargo.lock pins, kept between runs.
       - id: wasm-bindgen
         run: |
           version=$(grep -A1 '^name = "wasm-bindgen"$' Cargo.lock | sed -n 's/^version = "\(.*\)"$/\1/p')
@@ -399,7 +378,6 @@ jobs:
         env:
           WASM_BINDGEN: ${{ steps.wasm-bindgen.outputs.version }}
         run: |
-          rustup target add wasm32-unknown-unknown
           root="$HOME/.local/wasm-bindgen-$WASM_BINDGEN"
           if [ ! -x "$root/bin/wasm-bindgen-test-runner" ]; then
             cargo install wasm-bindgen-cli --version "$WASM_BINDGEN" --locked --root "$root"
@@ -452,35 +430,27 @@ jobs:
             CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER="$HOME/.local/wasm-bindgen-$WASM_BINDGEN/bin/wasm-bindgen-test-runner" \
             WASM_BINDGEN_TEST_TIMEOUT=120 \
             cargo test --release -p zgx-dom --features audio --test audio --target wasm32-unknown-unknown --locked -- --nocapture
-      # zgx-script's tests with all its features, as an app built by zgx-run
-      # has them (scene3d, i18n, gltf, inspect): ICU's plural rules change
-      # what the i18n lint finds, and each feature may add lazy `ui`
-      # modules (`lazy_ui::` checks each against what its maker sets).
-      - run: cargo test -p zgx-script --all-features --locked
-      # zgx audit over the Luau examples (zgx-run's own tests need sockets).
-      - run: cargo test -p zgx-run --test audit --locked
-      # Devtools tracing (zgx's `trace`, off by default; zgx-script's
-      # `inspect` turns it on): what it keeps stays bounded. Quoted, as the
-      # line below is.
-      - run: "cargo test -p zgx --features trace --lib --locked -- trace::"
-      # Words in Chinese, Japanese and Thai with `cjk-thai-words` off:
-      # Unicode's word boundaries, as before the dictionaries.
-      # Quoted: an unquoted `words:: ` would be read as a YAML key, and the
-      # whole workflow would fail to load.
-      - run: "cargo test -p zgx --no-default-features --lib --test editor --test text --locked -- words:: chinese_japanese_or_thai"
-      - run: cargo test --workspace --doc --locked
-      - run: cargo test -p zgx-3d --features gltf --doc --locked
-      # The API docs build without a warning (a broken link, a name collision).
-      - run: cargo doc --workspace --no-deps --locked
-        env:
-          RUSTDOCFLAGS: -D warnings
-      # The GPU tests below draw on lavapipe, Mesa's software Vulkan. Without
-      # it every one of them panics ("No suitable graphics adapter found"),
-      # which hides the cause: say it once, here. They run after an earlier
-      # failure (a test, clippy), not after a missing install.
+
+  # Rendering on lavapipe, Mesa's software Vulkan: the renderer's pixel and
+  # damage readback, 3D, and video.
+  linux-gpu:
+    needs: [plan, admit]
+    if: fromJSON(needs.plan.outputs.jobs)['linux-gpu']
+    runs-on: ubuntu-26.04
+    timeout-minutes: 60
+    env:
+      XDG_RUNTIME_DIR: /tmp
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/linux-setup
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: u26
+          save-if: "false"
+      # Without lavapipe every GPU test panics ("No suitable graphics
+      # adapter found"), which hides the cause: say it once, here.
       - name: The software Vulkan adapter
-        id: adapter
-        if: ${{ !cancelled() && steps.linux-packages.outcome == 'success' }}
         run: |
           if ! ls /usr/share/vulkan/icd.d/lvp_icd*.json >/dev/null 2>&1; then
             echo "::error::lavapipe's ICD (mesa-vulkan-drivers) isn't installed: /usr/share/vulkan/icd.d has $(ls /usr/share/vulkan/icd.d 2>&1 | tr '\n' ' ')"
@@ -493,40 +463,52 @@ jobs:
           fi
           grep -E 'deviceName|driverName|apiVersion' "$RUNNER_TEMP/vulkaninfo.txt" | head -6
       - name: Vulkan rendering and damage readback
-        if: ${{ !cancelled() && steps.adapter.outcome == 'success' }}
-        env:
-          XDG_RUNTIME_DIR: /tmp
         run: |
           set -o pipefail
           cargo test -p zgx-gpu --locked 2>&1 | tee "$RUNNER_TEMP/zgx-vulkan-tests.log"
       # Its pixel tests pass without drawing where there's no GPU: here they
       # must have one (lavapipe).
       - name: 3D rendering
-        if: ${{ !cancelled() && steps.adapter.outcome == 'success' }}
+        if: ${{ !cancelled() }}
         env:
-          XDG_RUNTIME_DIR: /tmp
           ZGX_REQUIRE_GPU: "1"
         run: cargo test -p zgx-3d --features gltf --locked
       # Without ffmpeg, the tests of what it encodes pass by skipping: here it
       # must be there.
       - name: Video
-        if: ${{ !cancelled() && steps.adapter.outcome == 'success' }}
-        env:
-          XDG_RUNTIME_DIR: /tmp
+        if: ${{ !cancelled() }}
         run: |
           ffmpeg -version > /dev/null
           ffprobe -version > /dev/null
           cargo test -p zgx-video --locked
-      # The test binaries built above aren't run again: their room goes to
-      # the probes' fixtures, about 13 GB of examples.
-      - name: Room for the fixtures
-        if: ${{ !cancelled() && steps.linux-packages.outcome == 'success' }}
-        run: find target/debug/deps -maxdepth 1 -type f -executable ! -name '*.so' -delete
+      - name: Preserve Vulkan evidence
+        if: failure()
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          retention-days: 3
+          name: linux-gpu-evidence
+          path: |
+            ${{ runner.temp }}/zgx-vulkan-tests.log
+            /tmp/zgx-*
+
+  # X11, Wayland, IME, clipboard, DPI, accessibility and input probes, on
+  # the examples they run (scripts/linux_smokes.py, docs/validation.md).
+  linux-probes:
+    needs: [plan, admit]
+    if: fromJSON(needs.plan.outputs.jobs)['linux-probes']
+    runs-on: ubuntu-26.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/linux-setup
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: u26
+          save-if: "false"
       - name: Build native fixtures
-        id: native-fixtures
-        if: ${{ !cancelled() && steps.linux-packages.outcome == 'success' }}
-        # The examples the probes run, not every example (the test step
-        # already compiled every one, as a test).
+        # The examples the probes run, not every example.
         run: |
           fixtures=$(python3 scripts/linux_smokes.py --fixtures)
           # `terminal` for terminal_pane, the engine-drawn terminal's probe.
@@ -535,18 +517,16 @@ jobs:
           cargo build -p zgx-desktop --example web_view_probe --example web_view_schemes --features webkitgtk --locked
           cargo build -p zgx-run --locked
           cargo test -p zgx-desktop --lib --no-run --locked
-      # X11, Wayland, IME, clipboard, DPI, accessibility and input probes. Each
-      # owns its display or compositor, so they run side by side, eight at
-      # once on four cores (they mostly wait: 150 s at four, 80 at eight);
-      # every probe runs and reports even after another fails.
+      # Each probe owns its display or compositor, so they run side by side,
+      # eight at once on four cores (they mostly wait: 150 s at four, 80 at
+      # eight); every probe runs and reports even after another fails.
       - name: Native Linux probes
-        if: ${{ !cancelled() && steps.native-fixtures.outcome == 'success' }}
         timeout-minutes: 15
         run: python3 scripts/linux_smokes.py --jobs 8
       # The tall menu's protocol trace, green or not (#1199): the order that
       # closed it as it opened is counted in its result.
       - name: Keep the Wayland popups trace
-        if: ${{ !cancelled() && steps.native-fixtures.outcome == 'success' }}
+        if: ${{ !cancelled() }}
         continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
@@ -556,19 +536,55 @@ jobs:
           path: |
             /tmp/zgx-wayland-popups/sway-tall.trace
             /tmp/zgx-wayland-popups/result.json
-      # What the job left free, beside the start's: a full disk loses the log.
-      - if: always()
-        run: df -h /
-      - name: Preserve Vulkan and native window evidence
+      - name: Preserve native window evidence
         if: failure()
         continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
           retention-days: 3
           name: linux-evidence
-          path: |
-            ${{ runner.temp }}/zgx-vulkan-tests.log
-            /tmp/zgx-*
+          path: /tmp/zgx-*
+
+  # Apps in Odin (bindings/odin): the bindings' tests against zgx-c,
+  # headless, and the examples built, with the static library and the
+  # shared one. Odin is a release, pinned by version and checksum and kept
+  # between runs.
+  linux-odin:
+    needs: [plan, admit]
+    if: fromJSON(needs.plan.outputs.jobs)['linux-odin']
+    runs-on: ubuntu-26.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/linux-setup
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: u26
+          save-if: "false"
+      - uses: actions/cache@v4
+        with:
+          path: ~/.local/odin-dev-2026-11a
+          key: odin-dev-2026-11a-linux-amd64
+      - name: Odin bindings
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          dir="$HOME/.local/odin-dev-2026-11a"
+          if [ ! -x "$dir/odin" ]; then
+            scripts/fetch_release.sh odin-lang/Odin dev-2026-11a odin-linux-amd64-dev-2026-11a.tar.gz "$dir.tar.gz"
+            echo "65c9f6e97d6f8a30930e151f270ce5aeaa98fe8b2ba49fe067394e2af04f7618  $dir.tar.gz" | sha256sum --check --strict -
+            mkdir -p "$dir"
+            tar xzf "$dir.tar.gz" -C "$dir" --strip-components=1
+            rm "$dir.tar.gz"
+          fi
+          ZGX_C_PROFILE=dev bindings/odin/build.sh
+          collections="-collection:lib=bindings/odin -collection:native=bindings/odin/native"
+          "$dir/odin" test bindings/odin/tests $collections
+          "$dir/odin" build bindings/odin/examples/counter $collections -out:target/counter
+          "$dir/odin" build bindings/odin/examples/counter $collections -define:ZGX_SHARED=true -out:target/counter-shared
+          "$dir/odin" build bindings/odin/examples/messages $collections -out:target/messages
   # Exact instruction counts (cachegrind) of the CPU-only headless scenes
   # against the PR's base, as a PR comment; more than +1% fails. On main,
   # against the commit before (no failure), which also keeps its cache.
@@ -774,6 +790,9 @@ jobs:
           fi
           if [ "$status" != 0 ]; then exit "$status"; fi
           exit "$inline"
+  # macOS, in two jobs sharing one Rust cache (`macos` saves it): the
+  # crates' checks and tests, and Metal: the renderer's readback, windows
+  # and the native probes. As one job they took 38 minutes.
   macos:
     needs: [plan, admit]
     if: fromJSON(needs.plan.outputs.jobs).macos
@@ -786,6 +805,7 @@ jobs:
           components: clippy, rustfmt
       - uses: Swatinem/rust-cache@v2
         with:
+          shared-key: macos
           cache-on-failure: true
           save-if: ${{ github.ref == 'refs/heads/main' }}
       # Also here: a change to macOS-only code runs this job without the Linux one.
@@ -840,8 +860,19 @@ jobs:
           ffmpeg -version > /dev/null
           ffprobe -version > /dev/null
           cargo test -p zgx-video --locked
+  macos-metal:
+    needs: [plan, admit]
+    if: fromJSON(needs.plan.outputs.jobs)['macos-metal']
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: macos
+          save-if: "false"
       - name: Metal rendering and damage readback
-        if: ${{ !cancelled() }}
         shell: bash
         run: |
           set -o pipefail
@@ -888,7 +919,8 @@ jobs:
         if: always() && steps.macos-evidence-upload.outcome == 'failure'
         run: echo "::warning::Metal artifact upload failed. Text diagnostics remain in job logs; downloadable evidence preservation is incomplete (check artifact quota). This is not native validation completion."
   # Compile everything and run the core unit tests; native Windows probes and
-  # the GPU suite run on developer machines.
+  # the GPU suite run on developer machines. Direct3D 11's tests are
+  # windows-d3d11's, beside it.
   windows:
     needs: [plan, admit]
     if: fromJSON(needs.plan.outputs.jobs).windows
@@ -906,8 +938,10 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt
+      # windows-d3d11 restores it too; this job saves it.
       - uses: Swatinem/rust-cache@v2
         with:
+          shared-key: windows
           cache-on-failure: true
           save-if: ${{ github.ref == 'refs/heads/main' }}
       # Also here: a change to Windows-only code runs this job without the Linux one.
@@ -1034,64 +1068,6 @@ jobs:
       # The app-shader HLSL generator's register map and the FXC child's
       # job and cache key (dx12_fill, fxc_child: Windows-only modules).
       - run: cargo test -p zgx-gpu --lib --locked -- dx12_fill fxc_child
-      # Direct3D 11 (the `d3d11` feature, on WARP) draws what Direct3D 12
-      # does, byte for byte: the suite's scenes and every ready-made shader
-      # fill and layer shader, each compiled cold by FXC in its child
-      # (`d3d11_parity`, with a `LOCALAPPDATA` of its own, run first); and
-      # its ahead-compiled shaders are what naga writes now (next step).
-      # Then every other zgx-gpu test drawn with Direct3D 11 throughout
-      # (`ZGX_D3D11`, read once a process; the d3d11_* tests set it
-      # themselves), so what it can't draw shows here and not silently.
-      # Each skip has its reason beside it; drop the skip with its reason.
-      # Unoptimized, as the steps above, and one build for both: built
-      # with the release profile's LTO, the eighty test binaries took past
-      # the job's hour. (Rust neither reassociates floats nor contracts
-      # them into FMAs when optimizing, and the shaders compile the same,
-      # so parity checks an unoptimized build as strictly.)
-      - name: zgx-gpu's tests drawn with Direct3D 11
-        shell: bash
-        run: |
-          skips=(
-            a_child_fxc_cannot_survive_fails_that_shader_alone           # Direct3D 12's FXC child process
-            an_apps_shaders_built_through_a_child_draw_as_wgpu_builds_them  # Direct3D 12's FXC child process
-            a_width_within_its_reach_breaks_its_lines_as_it_did          # fails without D3D11 too (#2124, #1813)
-            a_page_pushed_and_popped_again_and_again_gives_its_image_textures_back  # fails on WARP without D3D11 (#2124)
-            a_long_text_draws_only_the_lines_in_its_clip                 # fails on WARP without D3D11 (#2124)
-            naturally_measured_streaming_rows_reflow_with_damage_and_stable_anchor  # fails on WARP without D3D11 (#2124)
-            a_long_column_s_damaged_frames_are_full_frames               # fails on WARP without D3D11 (#2124)
-            a_node_mounted_and_gone_while_a_layered_list_moves_leaves_nothing  # fails on WARP without D3D11 (#2124)
-            atlas_icons_survive_the_atlas_filling_up                     # fails on WARP without D3D11 (#2124)
-            a_frame_kept_before_a_scroll_patches_after_it_as_drawn_afresh  # its first scrolled frame differs on D3D11 (#2154)
-            growing_kept_text_matches_fresh_and_clears_shorter_values    # kept and fresh glyphs in other atlas cells, WARP samples them up to 2 apart (#2390)
-          )
-          args=()
-          for skip in "${skips[@]}"; do args+=(--skip "$skip"); done
-          d3d11=() targets=(--lib)
-          for test in crates/zgx-gpu/tests/*.rs; do
-            name=$(basename "$test" .rs)
-            case $name in
-              d3d11_*) d3d11+=(--test "$name") ;;
-              *) targets+=(--test "$name") ;;
-            esac
-          done
-          LOCALAPPDATA="$RUNNER_TEMP\\zgx-cold-d3d11" cargo test -p zgx-gpu --features d3d11 --locked "${d3d11[@]}"
-          ZGX_D3D11=1 cargo test -p zgx-gpu --features d3d11 --locked "${targets[@]}" -- "${args[@]}"
-      # Its ahead-compiled shaders (dxbc/) are FXC's bytecode of naga's HLSL
-      # today; stale ones are kept for a machine without FXC to take (and
-      # checked when the parity above failed: stale shaders fail it).
-      - name: Direct3D 11 shaders compiled ahead
-        if: ${{ !cancelled() }}
-        run: cargo test -p zgx-gpu --features d3d11 --lib --locked -- d3d11_frame
-        env:
-          ZGX_SHADER_OUT: ${{ runner.temp }}\zgx-d3d11-dxbc
-      - name: Keep the Direct3D 11 shaders compiled afresh
-        if: ${{ failure() }}
-        uses: actions/upload-artifact@v4
-        with:
-          name: d3d11-dxbc
-          retention-days: 7
-          if-no-files-found: ignore
-          path: ${{ runner.temp }}\zgx-d3d11-dxbc
       # zgx-video's tests, as the linux and macOS jobs run them, with
       # ffmpeg (without it, the tests of what it encodes pass by skipping).
       # On a pull request only when it changes what zgx-video compiles:
@@ -1181,13 +1157,87 @@ jobs:
           ffprobe -version > /dev/null
           cargo test -p zgx-video --locked
 
+  # Direct3D 11, on WARP: its own build of zgx-gpu (the `d3d11` feature)
+  # and its tests, apart from the windows job (which saves the Rust cache
+  # both restore): as one job, with these 7 minutes, Windows took 26.
+  windows-d3d11:
+    needs: [plan, admit]
+    if: fromJSON(needs.plan.outputs.jobs)['windows-d3d11']
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: windows
+          save-if: "false"
+      # Direct3D 11 (the `d3d11` feature, on WARP) draws what Direct3D 12
+      # does, byte for byte: the suite's scenes and every ready-made shader
+      # fill and layer shader, each compiled cold by FXC in its child
+      # (`d3d11_parity`, with a `LOCALAPPDATA` of its own, run first); and
+      # its ahead-compiled shaders are what naga writes now (next step).
+      # Then every other zgx-gpu test drawn with Direct3D 11 throughout
+      # (`ZGX_D3D11`, read once a process; the d3d11_* tests set it
+      # themselves), so what it can't draw shows here and not silently.
+      # Each skip has its reason beside it; drop the skip with its reason.
+      # Unoptimized, as the steps above, and one build for both: built
+      # with the release profile's LTO, the eighty test binaries took past
+      # the job's hour. (Rust neither reassociates floats nor contracts
+      # them into FMAs when optimizing, and the shaders compile the same,
+      # so parity checks an unoptimized build as strictly.)
+      - name: zgx-gpu's tests drawn with Direct3D 11
+        shell: bash
+        run: |
+          skips=(
+            a_child_fxc_cannot_survive_fails_that_shader_alone           # Direct3D 12's FXC child process
+            an_apps_shaders_built_through_a_child_draw_as_wgpu_builds_them  # Direct3D 12's FXC child process
+            a_width_within_its_reach_breaks_its_lines_as_it_did          # fails without D3D11 too (#2124, #1813)
+            a_page_pushed_and_popped_again_and_again_gives_its_image_textures_back  # fails on WARP without D3D11 (#2124)
+            a_long_text_draws_only_the_lines_in_its_clip                 # fails on WARP without D3D11 (#2124)
+            naturally_measured_streaming_rows_reflow_with_damage_and_stable_anchor  # fails on WARP without D3D11 (#2124)
+            a_long_column_s_damaged_frames_are_full_frames               # fails on WARP without D3D11 (#2124)
+            a_node_mounted_and_gone_while_a_layered_list_moves_leaves_nothing  # fails on WARP without D3D11 (#2124)
+            atlas_icons_survive_the_atlas_filling_up                     # fails on WARP without D3D11 (#2124)
+            a_frame_kept_before_a_scroll_patches_after_it_as_drawn_afresh  # its first scrolled frame differs on D3D11 (#2154)
+            growing_kept_text_matches_fresh_and_clears_shorter_values    # kept and fresh glyphs in other atlas cells, WARP samples them up to 2 apart (#2390)
+          )
+          args=()
+          for skip in "${skips[@]}"; do args+=(--skip "$skip"); done
+          d3d11=() targets=(--lib)
+          for test in crates/zgx-gpu/tests/*.rs; do
+            name=$(basename "$test" .rs)
+            case $name in
+              d3d11_*) d3d11+=(--test "$name") ;;
+              *) targets+=(--test "$name") ;;
+            esac
+          done
+          LOCALAPPDATA="$RUNNER_TEMP\\zgx-cold-d3d11" cargo test -p zgx-gpu --features d3d11 --locked "${d3d11[@]}"
+          ZGX_D3D11=1 cargo test -p zgx-gpu --features d3d11 --locked "${targets[@]}" -- "${args[@]}"
+      # Its ahead-compiled shaders (dxbc/) are FXC's bytecode of naga's HLSL
+      # today; stale ones are kept for a machine without FXC to take (and
+      # checked when the parity above failed: stale shaders fail it).
+      - name: Direct3D 11 shaders compiled ahead
+        if: ${{ !cancelled() }}
+        run: cargo test -p zgx-gpu --features d3d11 --lib --locked -- d3d11_frame
+        env:
+          ZGX_SHADER_OUT: ${{ runner.temp }}\zgx-d3d11-dxbc
+      - name: Keep the Direct3D 11 shaders compiled afresh
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: d3d11-dxbc
+          retention-days: 7
+          if-no-files-found: ignore
+          path: ${{ runner.temp }}\zgx-d3d11-dxbc
+
   # One check for all of the above, to require on main: passes when every job
   # passed or was skipped (the plan didn't need it), fails on a failure or a
   # cancellation, the plan's and admission's included. Counted in the run's
   # reservation (plan.py): one Linux runner.
   result:
     name: CI result
-    needs: [plan, admit, linux, perf, macos, windows]
+    needs: [plan, admit, linux-lint, linux-test, linux-wasm, linux-gpu, linux-probes, linux-odin, perf, macos, macos-metal, windows, windows-d3d11]
     if: always()
     # ubuntu-24.04, not -latest: -latest moves with GitHub's images (to 26.04
     # on Nov 14); only linux, whose tests and probes run there, follows it.
@@ -1198,5 +1248,5 @@ jobs:
           FAILED: ${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') }}
           RESULTS: ${{ toJSON(needs) }}
         run: |
-          echo "$RESULTS" | python3 -c 'import json,sys; [print(k.ljust(8), v["result"]) for k, v in json.load(sys.stdin).items()]'
+          echo "$RESULTS" | python3 -c 'import json,sys; [print(k.ljust(14), v["result"]) for k, v in json.load(sys.stdin).items()]'
           test "$FAILED" = false
