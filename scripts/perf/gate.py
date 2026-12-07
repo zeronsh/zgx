@@ -375,7 +375,17 @@ SCENES = [
 # `--fair-sched=yes` (`FAIR`) most runs count the same, the rest one of a
 # few others up to 0.06% away. The fix is the product's: no unpark per
 # call after idle (a Luau lane's), after which this entry goes.
-SPREAD = {'app-chat': 0.2, '3d-textured': 0.06, '3d-mixed': 0.08, 'spans-md': 0.08, 'spans-follow': 0.06}
+#
+# md-stream-fade and its between cell: one binary counts the same every run
+# (fixed clock and `FAIR`), but a binary with anything moved counts its
+# heap otherwise, glibc's malloc and Luau's collector: main ee4c11938 under
+# the three placements (`PLACEMENTS`) spread 277,450 instructions (0.27%)
+# and 285,242 (0.32%), and unrelated pull requests read +0.16% and +0.11%,
+# zgx's own code unchanged (#2538, #2540, #2541). Copying the reply once a
+# chunk rather than once a paragraph left the spread as it was (0.25% and
+# 0.33%): it is the scene's, a Luau transcript's heap.
+SPREAD = {'app-chat': 0.2, '3d-textured': 0.06, '3d-mixed': 0.08, 'spans-md': 0.08, 'spans-follow': 0.06,
+          'md-stream-fade': 0.3, 'md-stream-fade-between': 0.35}
 # Counted under valgrind's `--fair-sched=yes` (`count`), which hands its lock
 # to threads in the order they asked: the Luau scenes where the main thread
 # and the script watchdog took turns by where the watchdog had got to, and
