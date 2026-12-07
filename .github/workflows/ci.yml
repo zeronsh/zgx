@@ -1055,6 +1055,8 @@ jobs:
           apt-get update -qq
           DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
             sudo git curl ca-certificates python3 build-essential xz-utils zstd > /dev/null
+          # HOME: the hosted runner's, which the image lacks.
+          mkdir -p /home/runner/work/zgx /home/runner/work/_temp
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
@@ -1063,7 +1065,6 @@ jobs:
         working-directory: /
         run: |
           git config --global --add safe.directory '*'
-          mkdir -p /home/runner/work/zgx /home/runner/work/_temp
           cp -a "$GITHUB_WORKSPACE" /home/runner/work/zgx/
       - name: Rust
         working-directory: /
