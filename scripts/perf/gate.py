@@ -1143,9 +1143,17 @@ def allocation_lines(rows):
     return lines
 
 
-def table_lines(rows, failed, threshold, sha):
+# What the counts were made on (ZGX_GATE_MACHINE: CI's `xeon` or `hosted`).
+# A count is exact on one machine and moves with the CPU (core count, caches:
+# up to 27% on one scene between CI's two), so only a change measured on one
+# machine means anything: the table names it.
+MACHINE = os.environ.get('ZGX_GATE_MACHINE', '')
+
+
+def table_lines(rows, failed, threshold, sha, machine=MACHINE):
     """The instruction table, a row a scene of `rows`."""
-    table = [f'**Instruction counts** (cachegrind, exact) against `{sha}`; the gate fails above '
+    on = f' on **{machine}**, base and head alike (compare changes, not counts, across machines)' if machine else ''
+    table = [f'**Instruction counts** (cachegrind, exact) against `{sha}`{on}; the gate fails above '
              f'+{threshold:g}%.', '', '| scene | base | head | change |', '| --- | ---: | ---: | ---: |']
     for name, before, after, delta, deltas in rows:
         flag = ' ⚠️' if name in failed else ''
@@ -1194,9 +1202,12 @@ def merge(paths, threshold, markdown):
     shas = {r['base'] for r in results}
     if len(shas) != 1:
         sys.exit(f'GATE INFRA FAILURE (not a performance result): the parts measured against {sorted(shas)}')
+    machines = {r.get('machine', '') for r in results}
+    if len(machines) != 1:
+        sys.exit(f'GATE INFRA FAILURE (not a performance result): the parts counted on {sorted(machines)}')
     parts = [part for part in PARTS if any(part in r['parts'] for r in results)]
     order = {scene[0]: at for at, scene in enumerate(SCENES)}
-    whole = {'base': shas.pop()}
+    whole = {'base': shas.pop(), 'machine': machines.pop()}
     for key in ('rows', 'printed', 'allocated', 'told'):
         whole[key] = sorted((item for r in results for item in r[key]), key=lambda item: order.get(item[0], 0))
     whole['explained'] = [row for r in results for row in r['explained']]
@@ -1208,7 +1219,7 @@ def merge(paths, threshold, markdown):
         verdict += f' (of the builds {", ".join(parts)} alone)'
     print(verdict, flush=True)
     if markdown:
-        text = table_lines(whole['rows'], whole['failed'], threshold, whole['base'])
+        text = table_lines(whole['rows'], whole['failed'], threshold, whole['base'], whole['machine'])
         for lines in sections(whole):
             text += [''] + lines
         for lines in explanations(whole):
@@ -1272,7 +1283,7 @@ def main():
         build(base, target, WORK / 'gate-bin-base', parts)
     sha = subprocess.run(['git', 'rev-parse', '--short', args.base], cwd=ROOT, capture_output=True,
                          text=True).stdout.strip()
-    result = {'base': sha, 'parts': list(parts), 'rows': [], 'failed': [], 'printed': [], 'print_time': 0.0,
+    result = {'base': sha, 'machine': MACHINE, 'parts': list(parts), 'rows': [], 'failed': [], 'printed': [], 'print_time': 0.0,
               'allocated': [], 'allocs_time': 0.0, 'explained': [], 'told': [], 'layout_time': None}
 
     def keep():

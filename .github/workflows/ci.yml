@@ -90,6 +90,7 @@ jobs:
     permissions:
       contents: read
       pull-requests: read
+      actions: read  # whether xeon is up and free (plan.py's xeon_jobs)
     outputs:
       jobs: ${{ steps.plan.outputs.jobs }}
       reservation: ${{ steps.plan.outputs.reservation }}
@@ -104,6 +105,9 @@ jobs:
       - id: plan
         env:
           GITHUB_TOKEN: ${{ github.token }}
+          # 1: perf prefers xeon (plan.py's perf_runner); unset it to send
+          # every run to the hosted runners at once.
+          ZGX_PERF_XEON: ${{ vars.ZGX_PERF_XEON }}
         run: python3 -I .github/ci/plan.py
 
   # Skipped when no job runs (only `CI result`, which needs no admission).
@@ -729,6 +733,7 @@ jobs:
       chunk: ${{ steps.chunk.outputs.chunk }}
     env:
       PARTS: main
+      ZGX_GATE_MACHINE: hosted
     steps:
       - uses: actions/checkout@v4
         with:
@@ -889,6 +894,7 @@ jobs:
       inline: ${{ steps.inline.outputs.inline }}
     env:
       PARTS: zgx-3d,zgx-video,zgx-terminal,zgx-c
+      ZGX_GATE_MACHINE: hosted
     steps:
       - uses: actions/checkout@v4
         with:
@@ -1010,12 +1016,216 @@ jobs:
           { echo "### Inlining ($minutes min)"; echo '```'; cat inline.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
           if [ "${{ github.event_name }}" != pull_request ]; then inline=0; fi
           echo "inline=$inline" >> "$GITHUB_OUTPUT"
-  # The gate's verdict on both parts: one table and comment, as one run
-  # writes (gate.py --merge), and the chunk and inlining checks. Created
-  # once the parts end (admit.py's LATE_JOBS), so it runs whatever they did:
-  # a part with no result is the gate's infrastructure failure.
+  perf-xeon:
+    # The whole gate on xeon (plan.py's perf_runner: while it is up and free,
+    # for this repository's own code), in place of perf-main and perf-rest:
+    # its 32 threads build every part's binaries at once and count the
+    # scenes gate.py proved count alike 16 at once. A fresh ubuntu:24.04
+    # container a job, on the hosted runner's paths, builds byte-identical
+    # binaries to theirs (main's kept ones serve as the base); its counts are
+    # its own CPU's, base and head alike, and the table says so. Not behind
+    # admission: xeon is no runner of the shared pool.
+    needs: [plan]
+    if: fromJSON(needs.plan.outputs.jobs)['perf-xeon']
+    runs-on: xeon
+    timeout-minutes: 75
+    container:
+      image: ubuntu:24.04
+      # setarch -R: personality(ADDR_NO_RANDOMIZE), which Docker's default
+      # seccomp profile refuses. The container is rootless (a user namespace).
+      options: --security-opt seccomp=unconfined
+    permissions:
+      contents: read
+      actions: read  # main's kept binaries (Actions cache entries)
+    outputs:
+      chunk: ${{ steps.chunk.outputs.chunk }}
+      inline: ${{ steps.inline.outputs.inline }}
+    env:
+      PARTS: main,zgx-3d,zgx-video,zgx-terminal,zgx-c
+      ZGX_GATE_MACHINE: xeon
+      # The hosted runner's: the binaries embed these paths.
+      HOME: /home/runner
+      CARGO_HOME: /home/runner/.cargo
+      RUSTUP_HOME: /home/runner/.rustup
+    defaults:
+      run:
+        shell: bash
+        working-directory: /home/runner/work/zgx/zgx
+    steps:
+      - name: The hosted runner's tools
+        working-directory: /
+        run: |
+          apt-get update -qq
+          DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
+            sudo git curl ca-certificates python3 build-essential xz-utils zstd > /dev/null
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      # Where the hosted runner checks out: a path the binaries embed.
+      - name: The checkout where the hosted runner has it
+        working-directory: /
+        run: |
+          git config --global --add safe.directory '*'
+          mkdir -p /home/runner/work/zgx /home/runner/work/_temp
+          cp -a "$GITHUB_WORKSPACE" /home/runner/work/zgx/
+      - name: Rust
+        working-directory: /
+        run: |
+          curl -fsSL --retry 3 https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable --no-modify-path
+          echo "$CARGO_HOME/bin" >> "$GITHUB_PATH"
+      # The hosted perf jobs' packages, from the same 24.04 archive. (zstd
+      # above: actions/cache compresses with it when it can, and an entry
+      # saved one way is not found the other.)
+      - name: Packages
+        timeout-minutes: 10
+        run: sh .github/apt-install.sh valgrind cmake pkg-config fonts-dejavu-core libdbus-1-dev libfontconfig1-dev libwayland-dev libxcb1-dev libxkbcommon-dev libxrandr-dev mesa-vulkan-drivers libvulkan1
+      - name: Warm counting
+        run: python3 scripts/perf/test_gate.py -v
+      # What a pull request is measured against: the main commit its merge
+      # ref (the checkout) was made on, its first parent; not base.sha,
+      # where the branch left main, which a later main has passed: a PR
+      # opened before main changed counted main's change as its own (#488
+      # took #482's +1.25%). On main, the commit before.
+      - name: Base
+        id: base
+        run: |
+          if [ "${{ github.event_name }}" = pull_request ]; then
+            echo "sha=$(git rev-parse HEAD^1)" >> "$GITHUB_OUTPUT"
+          else
+            echo "sha=${{ github.event.before }}" >> "$GITHUB_OUTPUT"
+          fi
+      # The head's binaries first: a pull request looks for its base's
+      # (kept by perf-base.yml) only once its own are, minutes after a merge
+      # rather than at once, so it builds its side alone.
+      - name: Head binaries
+        env:
+          ZGX_GATE_TARGET: target/perf-gate
+          ZGX_GATE_BIN_CACHE: /home/runner/work/_temp/gate-bin
+          BASE: ${{ steps.base.outputs.sha }}
+        run: python3 scripts/perf/gate.py "$BASE" --stage head --parts "$PARTS"
+      # One chunk of a streamed Markdown reply costs the same at 800 sections
+      # as at 100, within 1.25x, in zgx's own instructions (malloc's and
+      # Luau's collector's move ±15% run to run: scripts/perf/flat_chunks.py; by phase,
+      # crates/zgx-script/tests/md_chunk_flat.rs): a pull request that makes
+      # it grow fails at perf's Gate step, as one the gate refuses does. The
+      # step itself carries on, so a slow or broken one leaves the gate's
+      # counts to run; one that never finished leaves no output, a failure.
+      # Here, with the head's crates alone in the target: once the gate has
+      # built the base there, cargo links the base's zgx with the head's
+      # script crate, a compile error at best and at worst the base's engine
+      # counted as the head's.
+      - name: Streamed Markdown per chunk
+        id: chunk
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        timeout-minutes: 15
+        env:
+          ZGX_GATE_TARGET: target/perf-gate
+        run: |
+          chunk=0
+          python3 scripts/perf/flat_chunks.py --markdown "$GITHUB_STEP_SUMMARY" || chunk=$?
+          if [ "${{ github.event_name }}" != pull_request ]; then chunk=0; fi
+          echo "chunk=$chunk" >> "$GITHUB_OUTPUT"
+      - run: rm -rf /home/runner/work/_temp/gate-bin
+      # The base's binaries as main kept them (perf-base.yml): the base's
+      # own, or else those of the newest kept commit that differs from it in
+      # nothing perf builds (a docs-only push keeps none), stamped as the
+      # base's. None found, and the gate builds the base.
+      - name: Base binaries kept on main
+        id: kept
+        continue-on-error: true
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          BASE: ${{ steps.base.outputs.sha }}
+        run: python3 .github/ci/gate_base.py pick "$BASE" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache/restore@v4
+        if: steps.kept.outputs.key != ''
+        with:
+          path: /home/runner/work/_temp/gate-bin
+          key: ${{ steps.kept.outputs.key }}
+      - name: The kept binaries stand for the base's
+        if: steps.kept.outputs.from != '' && steps.kept.outputs.from != steps.base.outputs.sha
+        continue-on-error: true
+        env:
+          FROM: ${{ steps.kept.outputs.from }}
+          BASE: ${{ steps.base.outputs.sha }}
+        run: python3 .github/ci/gate_base.py adopt /home/runner/work/_temp/gate-bin "$FROM" "$BASE"
+      # This part's rows and findings, for perf to merge (--json). The
+      # gate's verdict is perf's: a part that grew past the threshold still
+      # passes here; one with no result (an infrastructure failure) fails,
+      # and its Markdown says why.
+      - name: Instruction counts
+        env:
+          ZGX_GATE_TARGET: target/perf-gate
+          ZGX_GATE_BIN_CACHE: /home/runner/work/_temp/gate-bin
+          # Cells that grew, explained by function (job log and artifact).
+          ZGX_GATE_FUNCTIONS: /home/runner/work/_temp/gate-functions
+          # The scenes gate.py's AT_ONCE names, 16 at once (half of xeon's
+          # threads: the build is done, and Wing's own work keeps the rest).
+          # The rest, alone after them.
+          ZGX_GATE_JOBS: "16"
+          BASE: ${{ steps.base.outputs.sha }}
+        run: |
+          mkdir -p perf-part
+          python3 scripts/perf/gate.py "$BASE" --stage run --parts "$PARTS" \
+            --json "perf-part/$GITHUB_JOB.json" --markdown "perf-part/$GITHUB_JOB.md" || true
+          test -f "perf-part/$GITHUB_JOB.json"
+          cp -r perf-part "$GITHUB_WORKSPACE/"
+      - name: This part's result
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ github.job }}
+          path: ${{ github.workspace }}/perf-part
+          if-no-files-found: ignore
+          retention-days: 3
+      - name: Functions
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: gate-functions-${{ github.job }}
+          path: /home/runner/work/_temp/gate-functions
+          if-no-files-found: ignore
+          retention-days: 14
+      # Whether the hot functions in zgx, zgx-gpu and zgx-script still
+      # inline what they did (scripts/perf/inline_scopes.py): a change far
+      # from one can make rustc's MIR inliner give up on it (#1740) or pull
+      # a callee into it (#1824). One MIR build of each crate, on the gate's
+      # release dependencies; the base is built only on a failure, to name
+      # the callees. On main, reported and not failing, as the gate. Skipped
+      # when nothing those crates compile changed: their sources and the
+      # crates they inline from (zgx-fx, zgx-components, zgx-3d, vendor/),
+      # the lockfile and profiles, and the check itself.
+      - name: Inlining
+        id: inline
+        if: ${{ !cancelled() }}
+        timeout-minutes: 20
+        env:
+          BASE: ${{ steps.base.outputs.sha }}
+        run: |
+          # The default shell (`bash -e`) has no pipefail: the check's status,
+          # not tee's.
+          set -o pipefail
+          inline=0
+          sources='^crates/zgx(-gpu|-script|-fx|-components|-3d)?/.*\.rs$|^vendor/.*\.rs$|^Cargo\.(lock|toml)$|^scripts/perf/inline_scopes\.'
+          if ! git diff --name-only "$BASE" HEAD | grep -qE "$sources"; then
+            echo "### Inlining: skipped, no change to what zgx, zgx-gpu and zgx-script compile" >> "$GITHUB_STEP_SUMMARY"
+            echo "inline=0" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          start=$SECONDS
+          python3 scripts/perf/inline_scopes.py --target target/perf-gate --base "$BASE" 2>&1 | tee inline.txt || inline=$?
+          minutes=$(( (SECONDS - start + 30) / 60 ))
+          { echo "### Inlining ($minutes min)"; echo '```'; cat inline.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          if [ "${{ github.event_name }}" != pull_request ]; then inline=0; fi
+          echo "inline=$inline" >> "$GITHUB_OUTPUT"
+  # The gate's verdict: perf-xeon's, or both hosted parts' as one table and
+  # comment, as one run writes (gate.py --merge), and the chunk and inlining
+  # checks. Created once the counting jobs end (admit.py's LATE_JOBS), so it
+  # runs whatever they did: no result is the gate's infrastructure failure.
   perf:
-    needs: [plan, admit, perf-main, perf-rest]
+    needs: [plan, admit, perf-main, perf-rest, perf-xeon]
     if: ${{ !cancelled() && fromJSON(needs.plan.outputs.jobs).perf }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -1035,14 +1245,16 @@ jobs:
       - name: Instruction counts
         run: |
           status=0
-          if [ -f perf-parts/perf-main.json ] && [ -f perf-parts/perf-rest.json ]; then
+          if [ -f perf-parts/perf-xeon.json ]; then
+            python3 scripts/perf/gate.py --merge perf-parts/perf-xeon.json --markdown perf.md || status=$?
+          elif [ -f perf-parts/perf-main.json ] && [ -f perf-parts/perf-rest.json ]; then
             python3 scripts/perf/gate.py --merge perf-parts/perf-main.json perf-parts/perf-rest.json \
               --markdown perf.md || status=$?
           else
             {
               echo '**Instruction gate: infrastructure failure, no result.**'
               echo
-              echo 'A build job left no counts (perf-main: ${{ needs.perf-main.result }}, perf-rest: ${{ needs.perf-rest.result }}).'
+              echo 'A build job left no counts (perf-main: ${{ needs.perf-main.result }}, perf-rest: ${{ needs.perf-rest.result }}, perf-xeon: ${{ needs.perf-xeon.result }}).'
               for md in perf-parts/*.md; do [ -f "$md" ] && { echo; cat "$md"; }; done
             } > perf.md
             cat perf.md
@@ -1059,12 +1271,12 @@ jobs:
         run: gh pr comment ${{ github.event.pull_request.number }} --edit-last --create-if-none --body-file perf.md
       - name: Gate
         env:
-          chunk: ${{ needs.perf-main.outputs.chunk }}
-          inline: ${{ needs.perf-rest.outputs.inline }}
+          chunk: ${{ needs.perf-xeon.outputs.chunk || needs.perf-main.outputs.chunk }}
+          inline: ${{ needs.perf-xeon.outputs.inline || needs.perf-rest.outputs.inline }}
         run: |
-          if [ "${inline:-1}" != 0 ]; then echo "a hot function inlines differently, or wasn't checked: see perf-rest's Inlining"; fi
+          if [ "${inline:-1}" != 0 ]; then echo "a hot function inlines differently, or wasn't checked: see perf-rest's (or perf-xeon's) Inlining"; fi
           if [ "${chunk:-1}" != 0 ]; then
-            echo "A streamed Markdown chunk grew with the reply past 1.25x, or wasn't counted (perf-main's 'Streamed Markdown per chunk' step)."
+            echo "A streamed Markdown chunk grew with the reply past 1.25x, or wasn't counted (perf-main's or perf-xeon's 'Streamed Markdown per chunk' step)."
             exit 1
           fi
           if [ "$status" != 0 ]; then exit "$status"; fi
@@ -1588,7 +1800,7 @@ jobs:
   # it: #2598). Counted in the run's reservation (plan.py): one Linux runner.
   result:
     name: CI result
-    needs: [plan, admit, linux-lint, linux-test, linux-wasm, linux-gpu, linux-probes, linux-odin, perf-main, perf-rest, perf, macos, macos-metal, windows, windows-d3d11]
+    needs: [plan, admit, linux-lint, linux-test, linux-wasm, linux-gpu, linux-probes, linux-odin, perf-main, perf-rest, perf-xeon, perf, macos, macos-metal, windows, windows-d3d11]
     if: always()
     # ubuntu-24.04, not -latest: -latest moves with GitHub's images (to 26.04
     # on Nov 14); only linux, whose tests and probes run there, follows it.
