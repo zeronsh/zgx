@@ -79,15 +79,12 @@ fn number() -> u64 {
 /// Every owner's additions, by owner and then by the number the owner was
 /// made with (`BTreeMap`: the order keys give is the order entries apply
 /// in; two native owners of one name stay two).
-#[derive(Default)]
 pub(crate) struct Registry {
     owners: RefCell<BTreeMap<(OwnerKey, u64), Owned>>,
     /// Each script's owner number, by host and identity.
     scripts: RefCell<HashMap<(u64, Rc<str>), u64>>,
     /// Native owners not taken back, by number, with their keys.
     native: RefCell<HashMap<u64, OwnerKey>>,
-    /// The hosts reading it, told as native owners change it.
-    hosts: RefCell<Vec<(u64, Weak<crate::Inner>)>>,
     /// Changes waiting for the builds holding them (`Hold`).
     pending: RefCell<Vec<Change>>,
 }
@@ -99,15 +96,12 @@ impl Registry {
     }
     /// The runtime's registry, made now if it isn't.
     pub(crate) fn of(runtime: &zgx::reactive::Runtime) -> Rc<Registry> {
-        runtime.extension(|_| Registry::default())
-    }
-    /// `host` told of native owners' changes from now on.
-    pub(crate) fn attach(&self, host: &Rc<crate::Inner>) {
-        let mut hosts = self.hosts.borrow_mut();
-        hosts.retain(|(_, weak)| weak.strong_count() > 0);
-        if !hosts.iter().any(|(id, _)| *id == host.id) {
-            hosts.push((host.id, Rc::downgrade(host)));
-        }
+        runtime.extension(|_| Registry {
+            owners: RefCell::default(),
+            scripts: RefCell::default(),
+            native: RefCell::default(),
+            pending: RefCell::default(),
+        })
     }
     /// What script `identity` of `host` adds now, in place of what it
     /// added before: its slots' contributions and its hooks, in the order
@@ -178,7 +172,6 @@ impl Registry {
     /// `host` gone: its scripts' additions with it.
     pub(crate) fn forget_host(&self, host: u64) {
         self.clear_scripts(host);
-        self.hosts.borrow_mut().retain(|(id, _)| *id != host);
     }
     /// A new owner for native code, named `name` (its place in the order
     /// among native owners).
@@ -204,6 +197,36 @@ impl Registry {
             hook.key = name;
         }
         self.change(Change::Add(owner, Rc::new(hook)))
+    }
+    /// `hook` added by script `identity` of `host` while its app shows (not
+    /// as it loads): now, or as the builds running end. A whole load of the
+    /// host, or a reload of the script, takes it back with the rest.
+    pub(crate) fn add_script(
+        self: &Rc<Self>,
+        host: u64,
+        identity: Rc<str>,
+        mut hook: HookContribution,
+    ) {
+        let n = {
+            let mut scripts = self.scripts.borrow_mut();
+            match scripts.get(&(host, identity.clone())) {
+                Some(n) => *n,
+                None => {
+                    let n = number();
+                    scripts.insert((host, identity.clone()), n);
+                    let key = OwnerKey::Script {
+                        host,
+                        id: identity.clone(),
+                    };
+                    self.owners.borrow_mut().insert((key, n), Owned::default());
+                    n
+                }
+            }
+        };
+        hook.key = identity;
+        if self.change(Change::Add(n, Rc::new(hook))) {
+            self.changed();
+        }
     }
     /// Native owner `owner`'s additions taken back and the owner ended (at
     /// once: later calls with it are refused), what it added gone now or
@@ -249,15 +272,10 @@ impl Registry {
             }
         }
     }
-    /// Every host reading it told that native owners changed it.
+    /// Every host on its runtime that has loaded told that it changed:
+    /// each shows it where it applies.
     pub(crate) fn changed(&self) {
-        let hosts: Vec<Rc<crate::Inner>> = self
-            .hosts
-            .borrow()
-            .iter()
-            .filter_map(|(_, host)| host.upgrade())
-            .collect();
-        for host in hosts {
+        for host in hosts_of(self) {
             crate::ScriptHost(host).composition_changed();
         }
     }
@@ -325,4 +343,71 @@ impl Drop for Hold {
             drop(again);
         }
     }
+}
+
+/// A host among the thread's that have loaded, linked in place (`Inner`
+/// holds it): a registry made after they loaded, or changed while they
+/// show, finds them with nothing allocated as they load.
+#[derive(Default)]
+pub(crate) struct HostLink {
+    prev: Cell<*const crate::Inner>,
+    next: Cell<*const crate::Inner>,
+    linked: Cell<bool>,
+}
+thread_local! {
+    /// The first of the thread's hosts that have loaded (`HostLink`).
+    static FIRST_HOST: Cell<*const crate::Inner> = const { Cell::new(std::ptr::null()) };
+}
+/// `host` among the thread's hosts, if it isn't.
+pub(crate) fn link(host: &Rc<crate::Inner>) {
+    let link = &host.link;
+    if link.linked.get() {
+        return;
+    }
+    let me = Rc::as_ptr(host);
+    let first = FIRST_HOST.with(Cell::get);
+    link.prev.set(std::ptr::null());
+    link.next.set(first);
+    if !first.is_null() {
+        // SAFETY: a linked host is live: it unlinks as it drops.
+        unsafe { &*first }.link.prev.set(me);
+    }
+    FIRST_HOST.with(|f| f.set(me));
+    link.linked.set(true);
+}
+/// `host` no longer among them: as it drops, or moves (`configure`).
+pub(crate) fn unlink(host: &crate::Inner) {
+    let link = &host.link;
+    if !link.linked.replace(false) {
+        return;
+    }
+    let (prev, next) = (link.prev.get(), link.next.get());
+    if prev.is_null() {
+        FIRST_HOST.with(|f| f.set(next));
+    } else {
+        // SAFETY: as in `link`.
+        unsafe { &*prev }.link.next.set(next);
+    }
+    if !next.is_null() {
+        // SAFETY: as in `link`.
+        unsafe { &*next }.link.prev.set(prev);
+    }
+}
+/// The thread's hosts that have loaded on `registry`'s runtime.
+pub(crate) fn hosts_of(registry: &Registry) -> Vec<Rc<crate::Inner>> {
+    let mut hosts = Vec::new();
+    let mut at = FIRST_HOST.with(Cell::get);
+    while !at.is_null() {
+        // SAFETY: a linked host is live (it unlinks first as it drops),
+        // its pointer one `Rc::as_ptr` gave: a count more for the handle.
+        let host = unsafe {
+            Rc::increment_strong_count(at);
+            Rc::from_raw(at)
+        };
+        at = host.link.next.get();
+        if Registry::existing(&host.runtime).is_some_and(|r| std::ptr::eq(&*r, registry)) {
+            hosts.push(host);
+        }
+    }
+    hosts
 }

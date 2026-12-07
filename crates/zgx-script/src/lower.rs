@@ -1123,9 +1123,10 @@ fn shown(node: &Rc<Node>, low: &Rc<Lowering>) -> View {
 #[cold]
 #[inline(never)]
 fn hooked_shown(node: &Rc<Node>, low: &Rc<Lowering>, hooks: &Hooks) -> View {
-    // Scripts add beside it: in a node of the app's laid out in its place,
-    // where it is a child as any other (`beside_a_branch`).
-    if adds_beside(hooks, node) {
+    // Scripts add beside it, or may while it shows (a mount point): in a
+    // node of the app's laid out in its place, where it is a child as any
+    // other (`beside_a_branch`, `mount_point`).
+    if adds_beside(hooks, node) || hooks.mounts(node) {
         return lower(&Rc::new(in_place(node)), low);
     }
     let at = hooks.at(node, true);
@@ -2562,8 +2563,11 @@ fn hooked_root(
         return Ok(root);
     };
     let held = match built {
-        // Rows scripts add at, or a host lists (`ScriptHost::elements`).
-        Built::Row => !hooks.at(&node, true).is_empty() || hooks.listed(&node),
+        // Rows scripts add at, or a host lists (`ScriptHost::elements`),
+        // or what can be added at while it shows (`mount_point`).
+        Built::Row => {
+            !hooks.at(&node, true).is_empty() || hooks.listed(&node) || hooks.mounts(&node)
+        }
         // Or what can be added at while it shows: a child of the node in
         // place, it is a mount point (`mount_point`).
         Built::Component => adds_beside(hooks, &node) || hooks.mounts(&node),
@@ -2572,7 +2576,7 @@ fn hooked_root(
         // leaves it is kept where it lay (`pin_in_place`). A replacement
         // too: held so, the root is a child as any other, which scripts
         // replace (or filter) where it is built, each branch anew.
-        Built::Presence => !hooks.at(&node, true).is_empty(),
+        Built::Presence => !hooks.at(&node, true).is_empty() || hooks.mounts(&node),
     };
     // A root that is a component, a presence or a branching region gets
     // what `hooked_lower` gives it among children: as in place, it's one.
