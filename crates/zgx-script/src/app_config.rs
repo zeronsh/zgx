@@ -1,11 +1,12 @@
-//! What an app's `zgx.json` gives its script host beyond the window: the
-//! packages it requires, what it lets plugins reach, and its plugins with
-//! what each may do. One reading for every host that runs a Luau app on its
-//! own (`zgx run`, `zgx test`'s `mount()`, `zgx audit`), so an app behaves
-//! the same under each.
+//! What an app's `zgx.json` gives its script host beyond the window: optional
+//! limits for the app's own root VM, the packages it requires, what it lets
+//! plugins reach, and its plugins with what each may do. One reading for every
+//! host that runs a Luau app on its own (`zgx run`, `zgx test`'s `mount()`,
+//! `zgx audit`), so an app behaves the same under each.
 //!
 //! ```json
 //! {
+//!   "limits": { "load_ms": 500, "call_ms": 50 },
 //!   "packages": { "kit": "../shared/kit" },
 //!   "expose": {
 //!     "shared": { "tasks": "read", "focus": "write" },
@@ -28,18 +29,25 @@
 //! `fetch`, `clipboard`, `files`, `folders`, `fonts`, `terminals`, `web` and `windows`, and
 //! with their features `audio` and `scene3d`. A grant
 //! beyond what is exposed is an error as the app loads, naming the plugin
-//! and the grant.
-use crate::{Capability, Plugin, ScriptHost};
+//! and the grant. Top-level `limits` configures the app's root VM (`memory_mb`,
+//! `load_ms`, `call_ms`).
+use crate::{Capability, Limits, Plugin, ScriptHost};
 use serde_json::{Map, Value};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 /// The keys this reads from `zgx.json`; a host reading the rest (the
 /// window's) accepts these.
-pub const KEYS: &[&str] = &["packages", "expose", "plugins"];
+pub const KEYS: &[&str] = &["limits", "packages", "expose", "plugins"];
 
 /// What `zgx.json` says of an app's host (`read`), to give it (`apply`).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct AppHost {
+    /// Optional limits for the app's root script VM (and module overrides
+    /// evaluated in it): `None` leaves a host's existing limits untouched,
+    /// while `Some(limits)` applies them (including an explicit `{}` for
+    /// unbounded execution).
+    pub limits: Option<Limits>,
     /// Module folders outside the app it may require, by name.
     pub packages: Vec<(String, PathBuf)>,
     /// Shared state plugins reach, and whether they may write it.
@@ -68,6 +76,9 @@ pub fn read(dir: &Path) -> Result<AppHost, String> {
 /// its other keys left to the caller: for a host reading the rest.
 pub fn from_object(dir: &Path, object: &Map<String, Value>) -> Result<AppHost, String> {
     let mut app = AppHost::default();
+    if let Some(limits) = object.get("limits") {
+        app.limits = Some(read_limits("limits", limits)?);
+    }
     if let Some(listed) = object.get("packages") {
         let listed = listed
             .as_object()
@@ -276,6 +287,45 @@ fn action_capability(name: &str) -> Capability {
     Capability::Named(format!("action:{name}"))
 }
 
+/// Top-level `limits`: `memory_mb`, `load_ms`, and `call_ms`, each a number.
+fn read_limits(path: &str, limits: &Value) -> Result<Limits, String> {
+    let limits = limits.as_object().ok_or_else(|| {
+        format!("`{path}` is not an object of memory_mb, load_ms, call_ms")
+    })?;
+    let mut out = Limits::default();
+    for (key, value) in limits {
+        let number = value
+            .as_f64()
+            .filter(|n| n.is_finite() && *n >= 0.)
+            .ok_or_else(|| format!("`{path}.{key}` is not a number"))?;
+        match key.as_str() {
+            "memory_mb" => {
+                let bytes = (number * 1_048_576.) as usize;
+                if bytes == 0 {
+                    return Err(format!(
+                        "`{path}.memory_mb` must be at least 1 byte (omit `memory_mb` for no heap limit)"
+                    ));
+                }
+                out.memory = bytes;
+            }
+            "load_ms" => {
+                out.load = Duration::try_from_secs_f64(number / 1000.)
+                    .map_err(|_| format!("`{path}.{key}` is out of range"))?;
+            }
+            "call_ms" => {
+                out.call = Duration::try_from_secs_f64(number / 1000.)
+                    .map_err(|_| format!("`{path}.{key}` is out of range"))?;
+            }
+            _ => {
+                return Err(format!(
+                    "unknown key `{path}.{key}` (memory_mb, load_ms or call_ms)"
+                ));
+            }
+        }
+    }
+    Ok(out)
+}
+
 /// The package aliases `file` may require, from the `zgx.json` nearest
 /// above it: a plugin's file, those lent to it (`package:<name>`); the
 /// app's, every package. For tooling (`zgx check`, `zgx types`) to resolve
@@ -352,9 +402,13 @@ impl AppHost {
     pub fn has_plugins(&self) -> bool {
         !self.plugins.is_empty()
     }
-    /// `host` given its packages, what the app exposes and its plugins: call
-    /// it before the host first loads.
+    /// `host` given its root limits (when present in `zgx.json`), its packages,
+    /// what the app exposes and its plugins: call it before the host first loads.
     pub fn apply(&self, host: ScriptHost) -> ScriptHost {
+        let host = match self.limits {
+            Some(limits) => host.limits(limits),
+            None => host,
+        };
         let host = self
             .packages
             .iter()
@@ -406,6 +460,109 @@ mod tests {
             let app = from_object(&dir, object.as_object().unwrap()).unwrap();
             assert_eq!(app.plugins[0].grants, [grant], "{allow}");
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Top-level `limits` opts the root script VM (and module overrides
+    /// evaluated in it) back into hard bounds while keeping omitted configs
+    /// unbounded by default.
+    #[test]
+    fn root_limits_read_and_apply_to_root_vm_and_overrides() {
+        let dir =
+            std::env::temp_dir().join(format!("zgx-config-root-limits-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("ext")).unwrap();
+        std::fs::write(
+            dir.join("app.luau"),
+            r#"local mod = require("@app/mod")
+            return ui.text { mod.label }"#,
+        )
+        .unwrap();
+        std::fs::write(dir.join("mod.luau"), r#"return { label = "ok" }"#).unwrap();
+        std::fs::write(
+            dir.join("ext/init.luau"),
+            r#"ui.override { module = "@app/mod", with = "./bad.luau" }"#,
+        )
+        .unwrap();
+        std::fs::write(dir.join("ext/bad.luau"), "while true do end").unwrap();
+
+        // Missing `limits` is `None` and leaves a preconfigured host untouched.
+        std::fs::write(dir.join("zgx.json"), r#"{}"#).unwrap();
+        let default_app = read(&dir).unwrap();
+        assert_eq!(default_app.limits, None);
+        let runtime = zgx::reactive::Runtime::new();
+        let preconfigured = Limits {
+            load: Duration::from_millis(25),
+            call: Duration::from_millis(15),
+            ..Limits::default()
+        };
+        let kept = default_app
+            .apply(ScriptHost::new(&runtime, dir.join("app.luau")).limits(preconfigured));
+        assert_eq!(kept.0.limits, preconfigured);
+
+        // An explicit empty `"limits": {}` parses as `Some(Limits::default())`
+        // and overrides a preconfigured host back to unbounded.
+        std::fs::write(dir.join("zgx.json"), r#"{ "limits": {} }"#).unwrap();
+        let empty_limits_app = read(&dir).unwrap();
+        assert_eq!(empty_limits_app.limits, Some(Limits::default()));
+        let cleared = empty_limits_app
+            .apply(ScriptHost::new(&runtime, dir.join("app.luau")).limits(preconfigured));
+        assert_eq!(cleared.0.limits, Limits::default());
+
+        // Invalid root `limits` and sub-byte `memory_mb` report path-scoped errors.
+        std::fs::write(dir.join("zgx.json"), r#"{ "limits": { "bogus": 1 } }"#).unwrap();
+        let err = read(&dir).unwrap_err();
+        assert!(err.contains("unknown key `limits.bogus`"), "{err}");
+
+        for bad_memory in ["0", "0.0000001"] {
+            std::fs::write(
+                dir.join("zgx.json"),
+                format!(r#"{{ "limits": {{ "memory_mb": {bad_memory} }} }}"#),
+            )
+            .unwrap();
+            let err = read(&dir).unwrap_err();
+            assert!(
+                err.contains("`limits.memory_mb` must be at least 1 byte"),
+                "{bad_memory}: {err}"
+            );
+        }
+
+        // Exact 1-byte boundary (`2^-20` MiB) is accepted as 1 byte.
+        std::fs::write(
+            dir.join("zgx.json"),
+            r#"{ "limits": { "memory_mb": 0.00000095367431640625 } }"#,
+        )
+        .unwrap();
+        let one_byte = read(&dir).unwrap();
+        assert_eq!(one_byte.limits.unwrap().memory, 1);
+
+        // Valid root `limits` parses all fields and stops a runaway module
+        // override evaluated in the root VM.
+        std::fs::write(
+            dir.join("zgx.json"),
+            r#"{
+                "limits": { "memory_mb": 32, "load_ms": 25, "call_ms": 15 },
+                "expose": { "hooks": { "*": "override" } },
+                "plugins": { "ext": { "path": "ext", "allow": ["override-module:*"] } }
+            }"#,
+        )
+        .unwrap();
+        let app = read(&dir).unwrap();
+        assert_eq!(
+            app.limits,
+            Some(Limits {
+                memory: 32 << 20,
+                load: Duration::from_millis(25),
+                call: Duration::from_millis(15),
+                ..Limits::default()
+            })
+        );
+
+        let host = app.apply(ScriptHost::new(&runtime, dir.join("app.luau")));
+        let err = host
+            .reload()
+            .expect_err("root load_ms limit must stop runaway module override");
+        assert!(err.to_string().contains("time budget"), "{err}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
