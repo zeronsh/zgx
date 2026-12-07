@@ -1407,10 +1407,12 @@ jobs:
         shell: bash
         run: "\"$RUSTC_WRAPPER\" --show-stats"
 
-  # One check for all of the above, to require on main: passes when every job
-  # passed or was skipped (the plan didn't need it), fails on a failure or a
-  # cancellation, the plan's and admission's included. Counted in the run's
-  # reservation (plan.py): one Linux runner.
+  # One check for all of the above, to require on main: passes only when every
+  # job passed or was skipped (the plan didn't need it), the plan's and
+  # admission's included. Any other result fails it: a failure, a cancellation,
+  # and whatever else GitHub reports (a job that never got a runner came
+  # through as `abandoned`, and the old check, failure or cancelled, passed
+  # it: #2598). Counted in the run's reservation (plan.py): one Linux runner.
   result:
     name: CI result
     needs: [plan, admit, linux-lint, linux-test, linux-wasm, linux-gpu, linux-probes, linux-odin, perf, macos, macos-metal, windows, windows-d3d11]
@@ -1421,8 +1423,13 @@ jobs:
     timeout-minutes: 5
     steps:
       - env:
-          FAILED: ${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') }}
           RESULTS: ${{ toJSON(needs) }}
         run: |
-          echo "$RESULTS" | python3 -c 'import json,sys; [print(k.ljust(14), v["result"]) for k, v in json.load(sys.stdin).items()]'
-          test "$FAILED" = false
+          python3 - <<'EOF'
+          import json, os, sys
+          needs = json.loads(os.environ["RESULTS"])
+          for job, need in needs.items():
+              print(job.ljust(14), need.get("result"))
+          bad = sorted(job for job, need in needs.items() if need.get("result") not in ("success", "skipped"))
+          sys.exit(f"::error::not passed: {', '.join(bad)}" if bad or not needs else 0)
+          EOF

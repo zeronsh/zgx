@@ -1,6 +1,7 @@
 """plan.py's rules and the jobs it selects, and admit.py being zeron's."""
 
 import hashlib
+import json
 import pathlib
 import re
 import subprocess
@@ -230,6 +231,23 @@ class SelectTests(unittest.TestCase):
             self.assertIn({"linux": "ubuntu", "macos": "macos", "windows": "windows"}[runner], runs_on, job)
         needs = re.search(r"name: CI result\n\s+needs: \[(.*)\]", text).group(1)
         self.assertEqual(set(needs.replace(" ", "").split(",")), {"plan", "admit", *plan.JOBS})
+
+    def test_result_passes_only_success_and_skipped(self):
+        """`CI result` fails on anything but success or skipped: a result GitHub
+        adds (`abandoned`, a job that never got a runner: #2598) fails it."""
+        text = (ROOT / ".github/workflows/ci.yml").read_text()
+        block = text[text.index("name: CI result"):]
+        script = re.search(r"python3 - <<'EOF'\n(.*?)\n\s*EOF\n", block, re.S).group(1)
+        script = "\n".join(line[10:] for line in script.splitlines())  # the run block's indent
+        def passes(results):
+            needs = {f"job{i}": {"result": r} for i, r in enumerate(results)}
+            run = subprocess.run([sys.executable, "-c", script], env={"RESULTS": json.dumps(needs)},
+                                 capture_output=True, text=True)
+            return run.returncode == 0
+        self.assertTrue(passes(["success", "skipped", "success"]))
+        for bad in ("failure", "cancelled", "abandoned", "", None, "neutral"):
+            self.assertFalse(passes(["success", bad]), bad)
+        self.assertFalse(passes([]))
 
 
 class VendoredTests(unittest.TestCase):
