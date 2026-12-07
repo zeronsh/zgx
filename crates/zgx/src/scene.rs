@@ -1451,6 +1451,50 @@ pub fn device_border_width(width: f32, scale: f32) -> f32 {
     };
     whole / scale
 }
+/// Decorations whose per-side border widths a pixel scale rounds, kept
+/// rounded (`QuadStyle::on_device_pixels`) while their box holds them: a
+/// renderer keeps one, so painting them again allocates nothing.
+#[doc(hidden)]
+#[derive(Default)]
+pub struct DeviceBorders {
+    /// By the decoration's address and the scale's bits: it (held, so the
+    /// address stays its own) and its widths rounded.
+    kept: rustc_hash::FxHashMap<
+        (usize, u32),
+        (
+            Arc<crate::decoration::Decoration>,
+            Arc<crate::decoration::Decoration>,
+        ),
+    >,
+}
+impl DeviceBorders {
+    /// `detail` with its sides' widths `widths` (rounded at `scale`): kept,
+    /// or made and kept.
+    #[cold]
+    fn rounded(
+        &mut self,
+        detail: &Arc<crate::decoration::Decoration>,
+        scale: f32,
+        widths: Insets,
+    ) -> Arc<crate::decoration::Decoration> {
+        let key = (Arc::as_ptr(detail) as usize, scale.to_bits());
+        let (_, rounded) = self.kept.entry(key).or_insert_with(|| {
+            let mut rounded = (**detail).clone();
+            rounded.border_widths = Some(widths);
+            (detail.clone(), Arc::new(rounded))
+        });
+        rounded.clone()
+    }
+    /// Forget those no box holds any more (only this keeps them), or kept
+    /// at another scale than `scale`: once a frame, before it paints.
+    pub fn sweep(&mut self, scale: f32) {
+        if !self.kept.is_empty() {
+            self.kept.retain(|&(_, bits), (detail, _)| {
+                bits == scale.to_bits() && Arc::strong_count(detail) > 1
+            });
+        }
+    }
+}
 impl QuadStyle {
     /// Its border's widths (top, right, bottom, left): per side from the
     /// decoration, or `border_width` all round.
@@ -1497,9 +1541,11 @@ impl QuadStyle {
     }
     /// It with its border's widths on whole device pixels at `scale`
     /// (`device_border_width`), as they lay out (`layout_border_at`); None
-    /// where they are already, or `scale` is 0 (unset).
+    /// where they are already, or `scale` is 0 (unset). Per-side widths'
+    /// rounded decoration is `kept`'s, made once: a frame that paints it
+    /// again allocates nothing.
     #[doc(hidden)]
-    pub fn on_device_pixels(&self, scale: f32) -> Option<QuadStyle> {
+    pub fn on_device_pixels(&self, scale: f32, kept: &mut DeviceBorders) -> Option<QuadStyle> {
         if scale <= 0. {
             return None;
         }
@@ -1520,8 +1566,10 @@ impl QuadStyle {
         }
         let mut style = self.clone();
         style.border_width = uniform;
-        if let (Some(detail), Some(widths)) = (style.decoration.as_mut(), snapped) {
-            std::sync::Arc::make_mut(detail).border_widths = Some(widths);
+        if let (Some(detail), Some(widths)) = (&self.decoration, snapped)
+            && snapped != sides
+        {
+            style.decoration = Some(kept.rounded(detail, scale, widths));
         }
         Some(style)
     }
@@ -16617,9 +16665,11 @@ impl Scene {
             let transform = self.node(id).transform;
             self.set_transform(id, transform);
         }
+        // (Only where its content goes changes: a box of a fixed size lays
+        // out alone, as one whose children changed does.)
         for id in bordered {
             self.invalidate(id, PAINT);
-            self.invalidate_layout(id);
+            self.invalidate_children_layout(id);
         }
     }
     /// Device pixels a point, as the host set it (`set_pixel_scale`); 0
