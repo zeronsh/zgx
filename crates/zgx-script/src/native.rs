@@ -1113,7 +1113,10 @@ fn lit(p: &RawProp) -> Option<Lit> {
 }
 
 /// What a text node shows: its literal, or its parts with the states among
-/// them followed.
+/// them followed. Inlined into both builds of [`made`], as it was into
+/// the one before owners (out of line, it cost a no-owner tree's texts
+/// ~60 instructions each).
+#[inline(always)]
 unsafe fn text_of(own: &[RawProp]) -> View {
     enum Part {
         Str(Box<str>),
