@@ -59,11 +59,6 @@ pub struct Raster {
     /// What the last frame changed: what it repainted and the views whose
     /// pixels it moved (`changed`).
     changed: Vec<Rect>,
-    /// The scene's pixel scale this frame (0 unset): border widths paint on
-    /// whole device pixels at it, as they lay out.
-    border_scale: f32,
-    /// Per-side border widths kept rounded at `border_scale`.
-    device_borders: zgx::scene::DeviceBorders,
 }
 /// The bundled font plain text falls back to (text a raster draws without
 /// its scene's text services, `share_text`), parsed the first time one
@@ -131,8 +126,6 @@ impl Raster {
             layers_drawn: 0,
             shared_text: None,
             changed: Vec::new(),
-            border_scale: 0.,
-            device_borders: Default::default(),
         }
     }
     /// Lay out and draw plain text with `fonts` and `cache`, the ones its
@@ -212,8 +205,6 @@ impl Raster {
     }
     /// Repaint `damage` (and whatever scrolled) from `scene`.
     pub fn render(&mut self, scene: &Scene, damage: &[Rect]) {
-        self.border_scale = scene.pixel_scale();
-        self.device_borders.sweep(self.border_scale);
         if let Some(shared) = &self.shared_text {
             shared.borrow_mut().drawn.clear();
         }
@@ -642,8 +633,6 @@ impl Raster {
             layers_drawn: 0,
             shared_text: self.shared_text.clone(),
             changed: Vec::new(),
-            border_scale: self.border_scale,
-            device_borders: Default::default(),
         };
         #[cfg(test)]
         {
@@ -1063,9 +1052,6 @@ impl Raster {
         style: zgx::scene::QuadStyle,
         effects: Effects,
     ) {
-        let style = style
-            .on_device_pixels(self.border_scale, Some(&mut self.device_borders))
-            .unwrap_or(style);
         for shadow in style.shadows().iter().take(32) {
             let core = bounds.expand(shadow.spread.max(0.));
             let core = Rect::new(
