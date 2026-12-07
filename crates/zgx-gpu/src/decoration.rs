@@ -394,7 +394,8 @@ pub fn outline_canvas(
 pub fn shadow_tile_side(corners: [f32; 4], sigma: f32, width: f32, height: f32) -> Option<u32> {
     let radius = corners.into_iter().fold(0., f32::max);
     // (Written so a NaN fits nothing.)
-    let fits = width.min(height) * 0.5 >= (radius + 3. * sigma).max(4. * sigma);
+    let least = 2. * (radius + 3. * sigma).max(4. * sigma);
+    let fits = width >= least && height >= least;
     if sigma.is_nan() || sigma <= 0. || !radius.is_finite() || !fits {
         return None;
     }
