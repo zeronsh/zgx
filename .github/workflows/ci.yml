@@ -60,16 +60,17 @@ on:
   # Everything, on any branch.
   workflow_dispatch:
 # A newer push to a PR supersedes its running check (and a waiting one stops
-# waiting). On main every run finishes (a full signal per commit, and the
-# caches and perf binaries it saves); a newer push waits, replacing any run
-# still waiting. perf's base binaries for the commits skipped that way come
-# from perf-base.yml, which builds them for every push to main.
+# waiting). On main every commit gets a run of its own at once (a group per
+# commit): one group for main held each run until the one before it ended,
+# and a run waiting for a macOS runner held every commit behind it for an
+# hour (ca1dbca31's, Dec 7), the cache fill and perf's base binaries with
+# it. Admission still caps the runners every run takes together.
 # A cancelled run still runs its `CI result` job (`if: always()`), and the
 # next run in the group waits for it. If that ever holds new runs up, zeron's
 # answer is a group per run, with ci-supersede.yml force-cancelling the older
 # runs of a pull request (zeronsh/zeron .github/workflows/ci-supersede.yml).
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.ref == 'refs/heads/main' && github.sha || github.ref }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 # Dozens of desktop fixtures link the renderer; keep runner disk bounded.
 env:
