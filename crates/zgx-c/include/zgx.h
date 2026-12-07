@@ -1,7 +1,8 @@
 /* zgx's C interface (crates/zgx-c): what the Odin bindings call, for any
  * language that calls C. Every function's contract is its documentation in
  * crates/zgx-c/src/lib.rs; the numbers (styles, words, tokens, kinds, tags)
- * are bindings/odin/zgx/generated.odin's. */
+ * are bindings/odin/zgx/generated.odin's. ABI 5 adds composition: owners
+ * adding at, and filtering, the elements selectors name (docs/plugins.md). */
 #ifndef ZGX_H
 #define ZGX_H
 
@@ -13,13 +14,15 @@
 extern "C" {
 #endif
 
-#define ZGX_ABI 4
+#define ZGX_ABI 5
 #define ZGX_NODE_STYLED 1
+#define ZGX_NODE_NAMED 2
 
 /* A tree: nodes after their children, the last the root. */
 typedef struct {
 	uint16_t kind;
-	uint16_t flags; /* ZGX_NODE_STYLED (1): a property has a slot, or a variant */
+	uint16_t flags; /* ZGX_NODE_STYLED (1): a property has a slot, or a variant;
+	                 * ZGX_NODE_NAMED (2): one is a selector's (0xF010-0xF014) */
 	uint32_t props, props_len; /* into the tree's props */
 	uint32_t kids, kids_len;   /* into the tree's kids: the children's nodes */
 } zgx_node;
@@ -126,6 +129,34 @@ bool zgx_theme_set(const zgx_runtime *runtime, const uint8_t *name, size_t len);
 int32_t zgx_app_run(const zgx_window *window, zgx_setup setup, void *data);
 const zgx_runtime *zgx_app_runtime(zgx_app *app);
 void zgx_app_render(zgx_app *app, zgx_view *view);
+
+/* Composition: owners adding at the elements selectors name, in every tree
+ * and script host on the runtime, at once. A call's code: */
+#define ZGX_COMPOSE_OK 0
+#define ZGX_COMPOSE_STALE_OWNER (-1)
+#define ZGX_COMPOSE_BAD_TARGET (-2)
+#define ZGX_COMPOSE_BAD_PROP (-3)
+#define ZGX_COMPOSE_FAILED (-4)
+/* Where a contribution goes. */
+#define ZGX_BEFORE 0
+#define ZGX_AFTER 1
+#define ZGX_REPLACE 2
+typedef struct zgx_text_out zgx_text_out;
+typedef zgx_view *(*zgx_build)(void *data, void *user);
+/* Called once, as what holds data and user is taken back or the runtime ends. */
+typedef void (*zgx_free)(void *data, void *user);
+typedef void (*zgx_filter_text_fn)(void *data, void *user, const uint8_t *text, size_t len, zgx_text_out *out);
+typedef bool (*zgx_filter_bool_fn)(void *data, void *user, bool value);
+
+uint64_t zgx_owner_new(const zgx_runtime *runtime, const uint8_t *name, size_t len);
+int32_t zgx_contribute(const zgx_runtime *runtime, uint64_t owner, const uint8_t *target, size_t len, uint32_t place,
+	int32_t priority, zgx_build build, void *data, void *user, zgx_free free);
+int32_t zgx_filter_text(const zgx_runtime *runtime, uint64_t owner, const uint8_t *target, size_t len,
+	const uint8_t *prop, size_t prop_len, int32_t priority, zgx_filter_text_fn f, void *data, void *user, zgx_free free);
+int32_t zgx_filter_bool(const zgx_runtime *runtime, uint64_t owner, const uint8_t *target, size_t len,
+	const uint8_t *prop, size_t prop_len, int32_t priority, zgx_filter_bool_fn f, void *data, void *user, zgx_free free);
+void zgx_text_out_set(zgx_text_out *out, const uint8_t *text, size_t len);
+int32_t zgx_retract(const zgx_runtime *runtime, uint64_t owner);
 
 zgx_headless *zgx_headless_new(float width, float height);
 const zgx_runtime *zgx_headless_runtime(zgx_headless *headless);

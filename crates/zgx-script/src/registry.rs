@@ -68,6 +68,15 @@ thread_local! {
     /// The last owner's number: never one given twice, so an owner taken
     /// back stays so, and one of another runtime is none of this one's.
     static NUMBER: Cell<u64> = const { Cell::new(0) };
+    /// How many registries the thread has: a native tree built while none
+    /// is reads none of what selectors match (`any`).
+    static REGISTRIES: Cell<u32> = const { Cell::new(0) };
+}
+/// Whether the thread has a registry: native trees built now give the
+/// elements selectors can name mount points (`native::build`).
+#[cfg(feature = "native")]
+pub(crate) fn any() -> bool {
+    REGISTRIES.with(Cell::get) > 0
 }
 fn number() -> u64 {
     NUMBER.with(|n| {
@@ -87,6 +96,27 @@ pub(crate) struct Registry {
     native: RefCell<HashMap<u64, OwnerKey>>,
     /// Changes waiting for the builds holding them (`Hold`).
     pending: RefCell<Vec<Change>>,
+    /// What native trees' mount points follow (`native::mount_point`): a
+    /// signal per id (`#id`) and hook (`hook:name`) native owners' targets
+    /// name, one for the rest (`""`), made as a mount point first reads it.
+    native_signals: RefCell<HashMap<String, zgx::reactive::Signal<u32>>>,
+}
+/// Told as a runtime's registry is made: what native trees built before
+/// it follow, made as one first reads it.
+#[cfg(feature = "native")]
+struct Made(zgx::reactive::Signal<u32>);
+/// The signal telling a runtime's registry was made.
+#[cfg(feature = "native")]
+pub(crate) fn made_signal(runtime: &zgx::reactive::Runtime) -> zgx::reactive::Signal<u32> {
+    runtime
+        .extension(|runtime| Made(runtime.signal(0)))
+        .0
+        .clone()
+}
+impl Drop for Registry {
+    fn drop(&mut self) {
+        REGISTRIES.with(|n| n.set(n.get() - 1));
+    }
 }
 
 impl Registry {
@@ -96,11 +126,27 @@ impl Registry {
     }
     /// The runtime's registry, made now if it isn't.
     pub(crate) fn of(runtime: &zgx::reactive::Runtime) -> Rc<Registry> {
-        runtime.extension(|_| Registry {
-            owners: RefCell::default(),
-            scripts: RefCell::default(),
-            native: RefCell::default(),
-            pending: RefCell::default(),
+        if let Some(registry) = Self::existing(runtime) {
+            return registry;
+        }
+        let registry = Self::made(runtime);
+        // Native trees built before it follow this (`made_signal`).
+        #[cfg(feature = "native")]
+        if let Some(made) = runtime.existing_extension::<Made>() {
+            made.0.update(|n| *n = n.wrapping_add(1));
+        }
+        registry
+    }
+    fn made(runtime: &zgx::reactive::Runtime) -> Rc<Registry> {
+        runtime.extension(|_| {
+            REGISTRIES.with(|n| n.set(n.get() + 1));
+            Registry {
+                owners: RefCell::default(),
+                scripts: RefCell::default(),
+                native: RefCell::default(),
+                pending: RefCell::default(),
+                native_signals: RefCell::default(),
+            }
         })
     }
     /// What script `identity` of `host` adds now, in place of what it
@@ -256,21 +302,78 @@ impl Registry {
     fn apply(&self, change: Change) {
         match change {
             Change::Add(owner, hook) => {
-                let mut owners = self.owners.borrow_mut();
-                if let Some((_, owned)) = owners.iter_mut().find(|((_, n), _)| *n == owner) {
-                    owned.hooks.push(hook);
-                }
+                let told = {
+                    let mut owners = self.owners.borrow_mut();
+                    match owners.iter_mut().find(|((_, n), _)| *n == owner) {
+                        Some(((key, _), owned)) => {
+                            let native = matches!(key, OwnerKey::Native { .. });
+                            let told = native.then(|| crate::lower::signal_key(&hook.target));
+                            owned.hooks.push(hook);
+                            told
+                        }
+                        None => None,
+                    }
+                };
+                self.tell_native(told);
             }
             Change::Retract(owner) => {
                 let gone = {
                     let mut owners = self.owners.borrow_mut();
                     let key = owners.keys().find(|(_, n)| *n == owner).cloned();
-                    key.and_then(|key| owners.remove(&key))
+                    key.and_then(|key| owners.remove(&key).map(|owned| (key, owned)))
                 };
+                if let Some((key, owned)) = &gone
+                    && matches!(key.0, OwnerKey::Native { .. })
+                {
+                    for hook in &owned.hooks {
+                        self.tell_native(Some(crate::lower::signal_key(&hook.target)));
+                    }
+                }
                 // Outside the borrow: what it held may run code as it goes.
                 drop(gone);
             }
         }
+    }
+    /// The native trees' mount points following `key` told: a native
+    /// owner's entry there came or went (`""`: one whose target names
+    /// neither an id nor a hook, which every mount point follows).
+    fn tell_native(&self, key: Option<String>) {
+        let told = key.and_then(|key| self.native_signals.borrow().get(&key).cloned());
+        if let Some(signal) = told {
+            signal.update(|n| *n = n.wrapping_add(1));
+        }
+    }
+    /// The signal native mount points of `key` follow, made the first time.
+    #[cfg(feature = "native")]
+    pub(crate) fn native_signal(
+        &self,
+        runtime: &zgx::reactive::Runtime,
+        key: &str,
+    ) -> zgx::reactive::Signal<u32> {
+        if let Some(signal) = self.native_signals.borrow().get(key) {
+            return signal.clone();
+        }
+        let signal = runtime.signal(0);
+        self.native_signals
+            .borrow_mut()
+            .insert(key.to_owned(), signal.clone());
+        signal
+    }
+    /// What native owners add at `node` of a native tree, in the
+    /// registry's order (one-part targets: a native tree marks no
+    /// ancestors).
+    #[cfg(feature = "native")]
+    pub(crate) fn native_at(&self, node: &crate::native::Selectable) -> Vec<Rc<HookContribution>> {
+        let owners = self.owners.borrow();
+        let mut at: Vec<(i32, Rc<HookContribution>)> = owners
+            .iter()
+            .filter(|((key, _), _)| matches!(key, OwnerKey::Native { .. }))
+            .flat_map(|(_, owned)| owned.hooks.iter())
+            .filter(|hook| hook.target.ancestors.is_empty() && node.matches(&hook.target))
+            .map(|hook| (hook.priority, hook.clone()))
+            .collect();
+        at.sort_by_key(|(priority, _)| *priority);
+        at.into_iter().map(|(_, hook)| hook).collect()
     }
     /// Every host on its runtime that has loaded told that it changed:
     /// each shows it where it applies.

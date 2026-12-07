@@ -75,6 +75,11 @@ pub mod flag {
     /// recipe's (`extra::VARIANT`): its styles take a path of their own. A
     /// node without it applies every style as its own and skips variants.
     pub const STYLED: u16 = 1;
+    /// It has what selectors match (`extra::ID` to `extra::LABEL`): it is a
+    /// mount point, what owners add at it applying at once, even those
+    /// made after it. A node without it is one only if its runtime had an
+    /// owner as it was built.
+    pub const NAMED: u16 = 2;
 }
 /// When a style applies (`RawProp::slot`): zgx's interaction styles.
 pub mod slot {
@@ -388,6 +393,7 @@ pub unsafe fn build(raw: &RawTree) -> View {
             nodes: slice(raw.nodes, raw.nodes_len),
             props: slice(raw.props, raw.props_len),
             kids: slice(raw.kids, raw.kids_len),
+            composed: crate::registry::any(),
         }
     };
     match tree.nodes.len() {
@@ -401,6 +407,10 @@ struct Tree<'a> {
     nodes: &'a [RawNode],
     props: &'a [RawProp],
     kids: &'a [u32],
+    /// Whether the thread has a composition registry as it builds: then
+    /// every element selectors can name is a mount point (`mount_point`),
+    /// not only those marked `flag::NAMED`.
+    composed: bool,
 }
 
 /// Node `at`'s view, with its children's: each an earlier node (a later one,
@@ -411,11 +421,23 @@ unsafe fn made(tree: &Tree, at: usize) -> View {
     let own = props
         .get(raw.props as usize..(raw.props as usize).saturating_add(raw.props_len as usize))
         .unwrap_or(&[]);
+    // One selectors can name: a mount point; a text's passes through
+    // native owners' filters (`mount_point`).
+    let named = tree.composed || raw.flags & flag::NAMED != 0;
+    let filtering = match named && raw.kind == kind::TEXT {
+        true => filtering(own),
+        false => None,
+    };
     let mut view = match raw.kind {
         kind::ROW => row(),
         kind::DIV => div(),
         // SAFETY: the caller's.
-        kind::TEXT => unsafe { text_of(own) },
+        kind::TEXT => match &filtering {
+            // SAFETY: the caller's.
+            Some(filtering) => unsafe { filtered_text(own, filtering) },
+            // SAFETY: the caller's.
+            None => unsafe { text_of(own) },
+        },
         kind::BUTTON => button(),
         // SAFETY: the caller's.
         kind::LIST => unsafe { list_of(own) },
@@ -467,7 +489,272 @@ unsafe fn made(tree: &Tree, at: usize) -> View {
             view = view.child(unsafe { made(tree, kid as usize) });
         }
     }
+    if named {
+        // SAFETY: the caller's.
+        return unsafe { selectable(view, raw, own, filtering) };
+    }
     view
+}
+
+/// What a native mount point gives its element's text to read: the
+/// entries at it now, followed (`mount_point`).
+type Entries = Rc<dyn Fn() -> Vec<Rc<crate::node::HookContribution>>>;
+type Filtering = Rc<std::cell::RefCell<Option<Entries>>>;
+
+/// For a text of one literal that selectors can name: where its mount
+/// point puts its entries.
+#[cold]
+#[inline(never)]
+fn filtering(own: &[RawProp]) -> Option<Filtering> {
+    let named = own
+        .iter()
+        .any(|p| (extra::ID..=extra::LABEL).contains(&p.prop) && p.tag == tag::STR);
+    let mut texts = own.iter().filter(|p| p.prop == extra::TEXT);
+    let literal =
+        matches!((texts.next(), texts.next()), (Some(only), None) if only.tag == tag::STR);
+    (named && literal).then(Filtering::default)
+}
+
+/// A text of one literal, passed through the `text` filters native owners
+/// add at it, live.
+///
+/// # Safety
+/// As [`text_of`]'s.
+#[cold]
+#[inline(never)]
+unsafe fn filtered_text(own: &[RawProp], filtering: &Filtering) -> View {
+    let Some(p) = own.iter().find(|p| p.prop == extra::TEXT) else {
+        return text(String::new());
+    };
+    // SAFETY: the caller's.
+    let literal: Rc<str> = unsafe { str_of(p) }.into();
+    let filtering = filtering.clone();
+    text_signal(move || {
+        let value = crate::Value::Str(literal.clone().into());
+        let entries = filtering.borrow().clone();
+        match entries {
+            Some(entries) => filtered(&entries(), crate::node::Filtered::Text, value).to_string(),
+            None => literal.to_string(),
+        }
+    })
+}
+
+/// `value` through the native filters of `what` among `entries`, in order.
+fn filtered(
+    entries: &[Rc<crate::node::HookContribution>],
+    what: crate::node::Filtered,
+    mut value: crate::Value,
+) -> crate::Value {
+    use crate::node::{Adds, FilterFn};
+    for hook in entries {
+        if let Adds::Filters(filters) = &hook.adds {
+            for (filtered, f) in filters {
+                if *filtered == what
+                    && let FilterFn::Rust(f) = f
+                {
+                    value = f(value);
+                }
+            }
+        }
+    }
+    value
+}
+
+/// What selectors match of a native tree's element, kept past the build
+/// (`extra::ID`, `CLASS`, `HOOK`, `ROLE`, `LABEL`; a button's role, a
+/// literal text's name).
+pub(crate) struct Selectable {
+    id: Option<String>,
+    hook: Option<String>,
+    role: Option<String>,
+    name: Option<String>,
+    classes: Vec<String>,
+}
+impl Selectable {
+    /// Whether `target` (one part) names it.
+    pub(crate) fn matches(&self, target: &crate::driver::Static) -> bool {
+        let is = |want: &Option<String>, have: &Option<String>| {
+            want.as_deref()
+                .is_none_or(|want| have.as_deref() == Some(want))
+        };
+        is(&target.id, &self.id)
+            && is(&target.hook, &self.hook)
+            && is(&target.role, &self.role)
+            && is(&target.text, &self.name)
+            && target
+                .classes
+                .iter()
+                .all(|class| self.classes.iter().any(|own| own == class))
+    }
+}
+
+/// `view`, node `raw`'s, built while the thread has a registry: a mount
+/// point if selectors can name it, else as it is.
+///
+/// # Safety
+/// As [`made`]'s.
+#[cold]
+#[inline(never)]
+unsafe fn selectable(
+    view: View,
+    raw: &RawNode,
+    own: &[RawProp],
+    filtering: Option<Filtering>,
+) -> View {
+    let mut at = Selectable {
+        id: None,
+        hook: None,
+        role: None,
+        name: None,
+        classes: Vec::new(),
+    };
+    let mut named = false;
+    for p in own.iter().filter(|p| p.tag == tag::STR) {
+        // SAFETY: the caller's.
+        let text = || unsafe { str_of(p) }.to_owned();
+        match p.prop {
+            extra::ID => at.id = Some(text()),
+            extra::HOOK => at.hook = Some(text()),
+            extra::ROLE => at.role = Some(text()),
+            extra::LABEL => at.name = Some(text()),
+            extra::CLASS => at.classes.push(text()),
+            _ => continue,
+        }
+        named = true;
+    }
+    if !named {
+        return view;
+    }
+    if at.role.is_none() {
+        at.role = match raw.kind {
+            kind::BUTTON => Some("button".into()),
+            kind::TEXT => Some("text".into()),
+            _ => None,
+        };
+    }
+    if at.name.is_none() && raw.kind == kind::TEXT {
+        let mut texts = own.iter().filter(|p| p.prop == extra::TEXT);
+        if let (Some(only), None) = (texts.next(), texts.next())
+            && only.tag == tag::STR
+        {
+            // SAFETY: the caller's.
+            at.name = Some(unsafe { str_of(only) }.to_owned());
+        }
+    }
+    mount_point(view, Rc::new(at), filtering)
+}
+
+/// A native element what native owners add at may change while it shows:
+/// what they add before and after it, each kept by key; it, hidden while
+/// one replaces it (kept, with its state: a native tree's element is made
+/// once), and the replacement.
+fn mount_point(element: View, at: Rc<Selectable>, filtering: Option<Filtering>) -> View {
+    use crate::node::{HookContribution, Piece, Place};
+    component(move |cx| {
+        // One signal per key its element has, and the one for the rest;
+        // while the runtime has no registry, the one telling it was made
+        // (a tree built before its first owner).
+        let mut keys: Vec<String> = Vec::new();
+        keys.extend(at.id.as_ref().map(|id| format!("#{id}")));
+        keys.extend(at.hook.as_ref().map(|hook| format!("hook:{hook}")));
+        keys.push(String::new());
+        let runtime = cx.runtime().downgrade();
+        let entries: Entries = {
+            let at = at.clone();
+            Rc::new(move || -> Vec<Rc<HookContribution>> {
+                let Some(runtime) = runtime.upgrade() else {
+                    return Vec::new();
+                };
+                let Some(registry) = crate::registry::Registry::existing(&runtime) else {
+                    crate::registry::made_signal(&runtime).get();
+                    return Vec::new();
+                };
+                for key in &keys {
+                    registry.native_signal(&runtime, key).get();
+                }
+                registry.native_at(&at)
+            })
+        };
+        // Its text reads them as it mounts, after this.
+        if let Some(filtering) = &filtering {
+            *filtering.borrow_mut() = Some(entries.clone());
+        }
+        let placed = |place: Place| {
+            let (keys_of, built_of) = (entries.clone(), entries.clone());
+            zgx::compose::keyed(
+                move || {
+                    let entries = keys_of();
+                    let mut placed: Vec<Keyed> = entries
+                        .iter()
+                        .filter(|hook| hook.placed(place).is_some())
+                        .map(Keyed::of)
+                        .collect();
+                    // Of replacements, the last in the registry's order.
+                    if place == Place::Replace {
+                        placed.drain(..placed.len().saturating_sub(1));
+                    }
+                    placed
+                },
+                move |key, _| {
+                    let entries = built_of();
+                    let piece = entries
+                        .iter()
+                        .find(|hook| Keyed::of(hook) == key)
+                        .and_then(|hook| hook.placed(place).cloned());
+                    match piece {
+                        Some(Piece::Built(build)) => crate::lower::host_built(&build),
+                        _ => div().hidden(),
+                    }
+                },
+            )
+            .display_contents()
+        };
+        let replaced = entries.clone();
+        // In its place while shown (`display_contents` set by the style,
+        // which `hidden` would not override).
+        let held = div().child(element).reactive_style(move || {
+            let styles = zgx::style::Styles::new();
+            let entries = replaced();
+            let gone = entries
+                .iter()
+                .any(|hook| hook.placed(Place::Replace).is_some())
+                || filtered(
+                    &entries,
+                    crate::node::Filtered::Hidden,
+                    crate::Value::Bool(false),
+                ) == crate::Value::Bool(true);
+            match gone {
+                true => styles.hidden(),
+                false => styles.display_contents(),
+            }
+        });
+        div()
+            .display_contents()
+            .child(placed(Place::Before))
+            .child(held)
+            .child(placed(Place::Replace))
+            .child(placed(Place::After))
+    })
+}
+
+/// A native owner's entry as a mount point keys it: by itself, weak.
+#[derive(Clone)]
+struct Keyed(std::rc::Weak<crate::node::HookContribution>);
+impl Keyed {
+    fn of(hook: &Rc<crate::node::HookContribution>) -> Self {
+        Keyed(Rc::downgrade(hook))
+    }
+}
+impl PartialEq for Keyed {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.ptr_eq(&other.0)
+    }
+}
+impl Eq for Keyed {}
+impl std::hash::Hash for Keyed {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        (self.0.as_ptr() as usize).hash(state);
+    }
 }
 
 /// `view`, calling `p`'s function (an `extra::ON_CLICK`) as it's clicked:

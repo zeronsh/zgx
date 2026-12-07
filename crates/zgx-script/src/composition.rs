@@ -33,6 +33,17 @@ pub enum Placement {
 #[doc(hidden)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Owner(u64);
+impl Owner {
+    /// Its number, for a caller in another language (zgx-c).
+    pub fn raw(self) -> u64 {
+        self.0
+    }
+    /// The owner numbered `raw` ([`Owner::raw`]); any number is safe to
+    /// give: one no owner has is refused (`ComposeError::StaleOwner`).
+    pub fn from_raw(raw: u64) -> Self {
+        Owner(raw)
+    }
+}
 
 /// Why a change to the composition was refused: nothing changed.
 #[doc(hidden)]

@@ -150,6 +150,11 @@ Raw_Window :: struct {
 }
 Raw_Callback :: #type proc "c" (data: rawptr, user: rawptr)
 Raw_Setup :: #type proc "c" (data: rawptr, app: Raw_App)
+Raw_Text_Out :: distinct rawptr
+Raw_Build :: #type proc "c" (data: rawptr, user: rawptr) -> Raw_View
+Raw_Free :: #type proc "c" (data: rawptr, user: rawptr)
+Raw_Filter_Text :: #type proc "c" (data: rawptr, user: rawptr, text: [^]u8, len: uint, out: Raw_Text_Out)
+Raw_Filter_Bool :: #type proc "c" (data: rawptr, user: rawptr, value: bool) -> bool
 
 @(default_calling_convention = "c")
 foreign lib {
@@ -189,6 +194,13 @@ foreign lib {
 	zgx_app_run :: proc(window: ^Raw_Window, setup: Raw_Setup, data: rawptr) -> i32 ---
 	zgx_app_runtime :: proc(app: Raw_App) -> Raw_Runtime ---
 	zgx_app_render :: proc(app: Raw_App, view: Raw_View) ---
+
+	zgx_owner_new :: proc(runtime: Raw_Runtime, name: [^]u8, len: uint) -> u64 ---
+	zgx_contribute :: proc(runtime: Raw_Runtime, owner: u64, target: [^]u8, len: uint, place: u32, priority: i32, build: Raw_Build, data, user: rawptr, free: Raw_Free) -> i32 ---
+	zgx_filter_text :: proc(runtime: Raw_Runtime, owner: u64, target: [^]u8, len: uint, prop: [^]u8, prop_len: uint, priority: i32, f: Raw_Filter_Text, data, user: rawptr, free: Raw_Free) -> i32 ---
+	zgx_filter_bool :: proc(runtime: Raw_Runtime, owner: u64, target: [^]u8, len: uint, prop: [^]u8, prop_len: uint, priority: i32, f: Raw_Filter_Bool, data, user: rawptr, free: Raw_Free) -> i32 ---
+	zgx_text_out_set :: proc(out: Raw_Text_Out, text: [^]u8, len: uint) ---
+	zgx_retract :: proc(runtime: Raw_Runtime, owner: u64) -> i32 ---
 
 	zgx_headless_new :: proc(width: f32, height: f32) -> Raw_Headless ---
 	zgx_headless_runtime :: proc(headless: Raw_Headless) -> Raw_Runtime ---

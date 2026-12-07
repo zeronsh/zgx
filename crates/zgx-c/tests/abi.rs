@@ -51,6 +51,13 @@ impl Tree {
                 flag::STYLED
             } else {
                 0
+            } | if props
+                .iter()
+                .any(|p| (extra::ID..=extra::LABEL).contains(&p.prop))
+            {
+                flag::NAMED
+            } else {
+                0
             },
             props: at,
             props_len: props.len() as u32,
@@ -628,4 +635,308 @@ fn a_computed_value_follows_what_it_reads() {
     assert_eq!(*calls, 2);
     assert!(h.has("Twice: 42"));
     drop(h);
+}
+
+// Composition.
+
+use zgx::compose::View;
+
+fn id_prop(prop: u16, s: &'static str) -> RawProp {
+    p(prop, tag::STR, 0, s.as_ptr() as u64, s.len() as u64, 0)
+}
+impl Headless {
+    /// Whether a text shows `s` and is laid out (a hidden one is not).
+    fn shows(&self, s: &str) -> bool {
+        let mut r = [0f32; 4];
+        // SAFETY: live; four floats.
+        let found = unsafe { zgx_headless_bounds(self.0, s.as_ptr(), s.len(), 0, r.as_mut_ptr()) };
+        found && r[2] > 0. && r[3] > 0.
+    }
+}
+fn owner(h: &Headless, name: &str) -> u64 {
+    // SAFETY: the headless interface's runtime; the name live for the call.
+    unsafe { zgx_owner_new(h.runtime(), name.as_ptr(), name.len()) }
+}
+/// A tree of two texts and a button, `#title`, `.note` and `#save`.
+fn page(h: &Headless) {
+    let mut t = Tree::default();
+    let title = t.node(
+        kind::TEXT,
+        &[str_prop("Title"), id_prop(extra::ID, "title")],
+        &[],
+    );
+    let note = t.node(
+        kind::TEXT,
+        &[str_prop("A note"), id_prop(extra::CLASS, "note")],
+        &[],
+    );
+    let label = t.node(kind::TEXT, &[str_prop("Save")], &[]);
+    let save = t.node(kind::BUTTON, &[id_prop(extra::ID, "save")], &[label]);
+    t.node(kind::COLUMN, &[], &[title, note, save]);
+    h.mount(&t);
+}
+/// A text showing the `&'static str` at `data`.
+unsafe extern "C" fn build_text(data: *mut c_void, _: *mut c_void) -> *mut View {
+    // SAFETY: a `&'static str` the test gave.
+    let s: &&'static str = unsafe { &*(data as *const &'static str) };
+    let mut t = Tree::default();
+    t.node(kind::TEXT, &[str_prop(s)], &[]);
+    // SAFETY: a whole tree, live through the call.
+    unsafe { zgx_view_build(&t.raw()) }
+}
+static ADDED: &str = "Added";
+static INSTEAD: &str = "Instead";
+fn data(s: &'static &'static str) -> *mut c_void {
+    s as *const &str as *mut c_void
+}
+unsafe fn contribute(
+    h: &Headless,
+    owner: u64,
+    target: &str,
+    place: u32,
+    what: &'static &'static str,
+    free: Option<FreeFn>,
+    user: *mut c_void,
+) -> i32 {
+    // SAFETY: the caller's.
+    unsafe {
+        zgx_contribute(
+            h.runtime(),
+            owner,
+            target.as_ptr(),
+            target.len(),
+            place,
+            0,
+            build_text,
+            data(what),
+            user,
+            free,
+        )
+    }
+}
+/// Counts its calls in the `usize` at `user`.
+unsafe extern "C" fn count_free(_: *mut c_void, user: *mut c_void) {
+    // SAFETY: a live `usize` the test gave.
+    unsafe { *(user as *mut usize) += 1 }
+}
+unsafe extern "C" fn shout(
+    _: *mut c_void,
+    _: *mut c_void,
+    text: *const u8,
+    len: usize,
+    out: *mut TextOut,
+) {
+    // SAFETY: zgx's: `len` bytes of UTF-8.
+    let text = std::str::from_utf8(unsafe { std::slice::from_raw_parts(text, len) }).unwrap();
+    let loud = format!("{text}!");
+    // SAFETY: the out the filter was given.
+    unsafe { zgx_text_out_set(out, loud.as_ptr(), loud.len()) }
+}
+unsafe extern "C" fn hide(_: *mut c_void, _: *mut c_void, _: bool) -> bool {
+    true
+}
+
+#[test]
+fn an_owner_adds_beside_and_instead_of_a_trees_elements_and_takes_it_back() {
+    let h = Headless::new();
+    let o = owner(&h, "tools");
+    assert_ne!(o, 0);
+    page(&h);
+    assert!(h.shows("A note"));
+    // SAFETY: live; the data static.
+    unsafe {
+        assert_eq!(
+            contribute(&h, o, "#save", 1, &ADDED, None, std::ptr::null_mut()),
+            0
+        );
+        assert_eq!(
+            contribute(&h, o, ".note", 2, &INSTEAD, None, std::ptr::null_mut()),
+            0
+        );
+    }
+    assert!(h.shows("Added"), "after #save, at once");
+    let y = |s: &str| {
+        let mut r = [0f32; 4];
+        // SAFETY: live; four floats.
+        assert!(unsafe { zgx_headless_bounds(h.0, s.as_ptr(), s.len(), 0, r.as_mut_ptr()) });
+        r[1]
+    };
+    assert!(y("Added") > y("Save"), "below the button, in the column");
+    assert!(h.shows("Instead"));
+    assert!(!h.shows("A note"), "replaced");
+    assert!(h.has("Save") && h.has("Title"));
+    // SAFETY: live.
+    assert_eq!(unsafe { zgx_retract(h.runtime(), o) }, 0);
+    assert!(!h.has("Added") && !h.has("Instead"));
+    assert!(h.shows("A note"), "back");
+}
+
+#[test]
+fn an_owner_made_after_the_tree_mounted_adds_at_once_and_takes_back() {
+    let h = Headless::new();
+    page(&h);
+    assert!(h.shows("Save"));
+    let o = owner(&h, "late");
+    // SAFETY: live; the data static.
+    unsafe {
+        assert_eq!(
+            contribute(&h, o, "#save", 1, &ADDED, None, std::ptr::null_mut()),
+            0
+        );
+        assert_eq!(
+            contribute(&h, o, ".note", 2, &INSTEAD, None, std::ptr::null_mut()),
+            0
+        );
+    }
+    assert!(h.shows("Added") && h.shows("Instead"), "no remount");
+    assert!(!h.shows("A note"));
+    // SAFETY: live.
+    assert_eq!(unsafe { zgx_retract(h.runtime(), o) }, 0);
+    assert!(!h.has("Added") && !h.has("Instead"));
+    assert!(h.shows("A note"));
+}
+
+#[test]
+fn a_tree_mounted_after_the_owner_added_shows_its_additions() {
+    let h = Headless::new();
+    let o = owner(&h, "early");
+    // SAFETY: live; the data static.
+    unsafe {
+        assert_eq!(
+            contribute(&h, o, "#title", 0, &ADDED, None, std::ptr::null_mut()),
+            0
+        );
+    }
+    page(&h);
+    assert!(h.has("Added") && h.has("Title"));
+}
+
+#[test]
+fn filters_change_a_trees_text_and_hide_its_elements() {
+    let h = Headless::new();
+    let o = owner(&h, "filters");
+    page(&h);
+    let (target, text, hidden) = ("#title", "text", "hidden");
+    // SAFETY: live; the strings live for the calls.
+    unsafe {
+        let r = zgx_filter_text(
+            h.runtime(),
+            o,
+            target.as_ptr(),
+            target.len(),
+            text.as_ptr(),
+            text.len(),
+            0,
+            shout,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            None,
+        );
+        assert_eq!(r, 0);
+        let note = ".note";
+        let r = zgx_filter_bool(
+            h.runtime(),
+            o,
+            note.as_ptr(),
+            note.len(),
+            hidden.as_ptr(),
+            hidden.len(),
+            0,
+            hide,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            None,
+        );
+        assert_eq!(r, 0);
+    }
+    assert!(h.has("Title!"));
+    assert!(!h.has("Title"));
+    assert!(!h.shows("A note"), "hidden");
+    // SAFETY: live.
+    assert_eq!(unsafe { zgx_retract(h.runtime(), o) }, 0);
+    assert!(h.shows("Title") && h.shows("A note"));
+}
+
+#[test]
+fn a_taken_back_owner_is_stale_and_bad_targets_and_props_are_refused() {
+    let h = Headless::new();
+    let o = owner(&h, "once");
+    let mut freed = 0usize;
+    let user = &mut freed as *mut usize as *mut c_void;
+    // SAFETY: live; `freed` outlives the runtime's hold on it (refusals
+    // free at once).
+    unsafe {
+        assert_eq!(
+            contribute(&h, o, "", 0, &ADDED, Some(count_free), user),
+            COMPOSE_BAD_TARGET
+        );
+        let (target, prop) = ("#title", "colour");
+        let r = zgx_filter_text(
+            h.runtime(),
+            o,
+            target.as_ptr(),
+            target.len(),
+            prop.as_ptr(),
+            prop.len(),
+            0,
+            shout,
+            std::ptr::null_mut(),
+            user,
+            Some(count_free),
+        );
+        assert_eq!(r, COMPOSE_BAD_PROP);
+        assert_eq!(zgx_retract(h.runtime(), o), COMPOSE_OK);
+        assert_eq!(zgx_retract(h.runtime(), o), COMPOSE_STALE_OWNER);
+        assert_eq!(
+            contribute(&h, o, "#title", 0, &ADDED, Some(count_free), user),
+            COMPOSE_STALE_OWNER
+        );
+        assert_eq!(zgx_retract(h.runtime(), 0xdead_beef), COMPOSE_STALE_OWNER);
+        let bad = [0xffu8, 0xfe];
+        assert_eq!(zgx_owner_new(h.runtime(), bad.as_ptr(), bad.len()), 0);
+    }
+    assert_eq!(freed, 3, "each refused call's data let go of at once");
+}
+
+#[test]
+fn what_an_owner_holds_is_let_go_of_once_on_retract_or_as_the_runtime_ends() {
+    let mut freed = 0usize;
+    let user = &mut freed as *mut usize as *mut c_void;
+    {
+        let h = Headless::new();
+        let o = owner(&h, "kept");
+        page(&h);
+        // SAFETY: live; `freed` outlives the headless interface.
+        unsafe {
+            assert_eq!(
+                contribute(&h, o, "#save", 1, &ADDED, Some(count_free), user),
+                0
+            );
+            assert_eq!(
+                contribute(&h, o, "#title", 0, &ADDED, Some(count_free), user),
+                0
+            );
+        }
+        assert!(h.has("Added"));
+        // SAFETY: live.
+        assert_eq!(unsafe { zgx_retract(h.runtime(), o) }, 0);
+        // SAFETY: as `freed` is only written by zgx's calls.
+        assert_eq!(unsafe { *(user as *mut usize) }, 2, "on retract");
+        assert_eq!(unsafe { zgx_retract(h.runtime(), o) }, COMPOSE_STALE_OWNER);
+        assert_eq!(unsafe { *(user as *mut usize) }, 2, "not again");
+
+        let o = owner(&h, "left");
+        // SAFETY: live.
+        unsafe {
+            assert_eq!(
+                contribute(&h, o, "#save", 1, &ADDED, Some(count_free), user),
+                0
+            );
+        }
+        assert_eq!(unsafe { *(user as *mut usize) }, 2);
+    }
+    assert_eq!(
+        freed, 3,
+        "the last as the headless interface (its runtime) ended"
+    );
 }

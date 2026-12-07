@@ -267,3 +267,43 @@ computed_values_follow_what_they_read :: proc(t: ^testing.T) {
 	ui.set(count_for_twice, 5)
 	testing.expect(t, ui.has_text(h, "Twice: 42"))
 }
+
+saved_note :: proc() -> ui.Node {return ui.text({"Saved?"})}
+shout :: proc(s: string) -> string {return "Loud title"}
+hide :: proc(_: bool) -> bool {return true}
+let_go: int
+counted_note :: proc(n: ^int) -> ui.Node {return ui.text({"Counted"})}
+count_free :: proc(n: ^int) {n^ += 1}
+
+@(test)
+an_owner_adds_filters_and_takes_it_all_back :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	ui.mount(h, ui.column({
+		ui.text({ui.id("title"), "Title"}),
+		ui.text({ui.class("note"), "A note"}),
+		ui.button({ui.id("save"), "Save"}),
+	}))
+	// Made after the tree mounted: what it adds applies at once.
+	tools := ui.owner("tools")
+	testing.expect_value(t, ui.contribute(tools, "#save", .After, saved_note), ui.Compose_Error.None)
+	testing.expect_value(t, ui.contribute(tools, "#title", .Before, counted_note, &let_go, count_free), ui.Compose_Error.None)
+	testing.expect_value(t, ui.filter(tools, "#title", "text", shout), ui.Compose_Error.None)
+	testing.expect_value(t, ui.filter(tools, ".note", "hidden", hide), ui.Compose_Error.None)
+	testing.expect(t, ui.has_text(h, "Saved?"))
+	testing.expect(t, ui.has_text(h, "Counted"))
+	testing.expect(t, ui.has_text(h, "Loud title"))
+	note, _ := ui.bounds(h, "A note")
+	testing.expect_value(t, note[2], 0)
+
+	testing.expect_value(t, ui.filter(tools, "#title", "colour", shout), ui.Compose_Error.Bad_Prop)
+	testing.expect_value(t, ui.contribute(tools, "", .After, saved_note), ui.Compose_Error.Bad_Target)
+
+	testing.expect_value(t, ui.retract(tools), ui.Compose_Error.None)
+	testing.expect_value(t, let_go, 1)
+	testing.expect(t, !ui.has_text(h, "Saved?"))
+	testing.expect(t, ui.has_text(h, "Title"))
+	note, _ = ui.bounds(h, "A note")
+	testing.expect(t, note[2] > 0)
+	testing.expect_value(t, ui.retract(tools), ui.Compose_Error.Stale_Owner)
+}

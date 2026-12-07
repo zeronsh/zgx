@@ -17,6 +17,30 @@ app :: proc() -> ui.Node {
 }
 ```
 
+## Plugins: owners
+
+An app's elements carry what selectors match (`ui.id("save")`,
+`ui.class`, `ui.hook`, `ui.role`, `ui.label`), and an owner (a plugin, made
+by `ui.owner(name)`) adds at them while the app shows, at once wherever
+they are mounted, here and in every script host on the runtime, as Luau
+plugins do (`docs/plugins.md`):
+
+```odin
+tools := ui.owner("tools")
+ui.contribute(tools, "#save", .After, saved_note)         // or .Before, .Replace
+ui.contribute(tools, "#save", .Before, note_of, &mine, free_mine)
+ui.filter(tools, "#title", "text", proc(s: string) -> string {return "Draft"})
+ui.filter(tools, ".note", "hidden", proc(_: bool) -> bool {return true})
+ui.retract(tools)                                          // all of it, at once
+```
+
+Each returns a `Compose_Error`: `.Stale_Owner` once the owner is taken back,
+`.Bad_Target` for a target that is no selector, `.Bad_Prop` for a prop the
+filter doesn't take. An Odin tree's elements take contributions, `hidden`
+filters, and a single-literal text's `text` filters, by one-part targets;
+the other props filter in script hosts. A contribution's `free` is called
+once, as its owner is taken back or the app ends.
+
 ## The library
 
 The package links zgx's library (zgx-c, Rust built ahead of time) from the

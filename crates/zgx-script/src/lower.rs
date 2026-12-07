@@ -520,7 +520,7 @@ impl Index {
     }
 }
 /// The signal a contribution's target tells (`Hooks::signals`).
-fn signal_key(target: &crate::driver::Static) -> String {
+pub(crate) fn signal_key(target: &crate::driver::Static) -> String {
     match (&target.id, &target.hook) {
         (Some(id), _) => format!("#{id}"),
         (None, Some(name)) => format!("hook:{name}"),
@@ -821,7 +821,7 @@ fn contributed_now(
 /// what that code changes in it (`registry::Hold`).
 #[cold]
 #[inline(never)]
-fn host_built(build: &Rc<dyn Fn() -> View>) -> View {
+pub(crate) fn host_built(build: &Rc<dyn Fn() -> View>) -> View {
     let _hold = crate::registry::Hold::new();
     build()
 }

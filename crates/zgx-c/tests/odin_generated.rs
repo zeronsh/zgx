@@ -184,6 +184,7 @@ fn generated() -> String {
         writeln!(w, "SLOT_{name} :: u8({value})").unwrap();
     }
     writeln!(w, "NODE_STYLED :: u16({})", flag::STYLED).unwrap();
+    writeln!(w, "NODE_NAMED :: u16({})", flag::NAMED).unwrap();
     writeln!(w, "LAYER_BASE :: u16({:#06x})", zgx_c::BASE).unwrap();
     writeln!(w, "LAYER_COMPOUND :: u16({:#06x})", zgx_c::COMPOUND).unwrap();
     out

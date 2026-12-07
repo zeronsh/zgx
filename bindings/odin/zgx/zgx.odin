@@ -128,6 +128,8 @@ node :: proc(kind: u16, args: []Arg, own: []Raw_Prop = nil) -> Node {
 		switch v in arg {
 		case Prop:
 			append(&b.props, Raw_Prop(v))
+			// What selectors match: a mount point.
+			if v.prop >= EXTRA_ID && v.prop <= EXTRA_LABEL {flags |= NODE_NAMED}
 		case Group:
 			// Interaction styles or a variant: styled apart.
 			append(&b.props, ..b.staged[v.start:v.start + v.len])
@@ -727,6 +729,148 @@ on_click :: proc {
 	on_click_typed,
 	on_click_int,
 }
+
+// Composition: an owner adds at the elements a selector names (`#id`,
+// `.class`, `hook:name`, `role:button "Save"`: what `ui.id`, `ui.class`,
+// `ui.hook`, `ui.role` and `ui.label` give), at once wherever they are
+// mounted, here and in every script host on the runtime, until
+// `retract` takes all it added back.
+//
+//	tools := ui.owner("tools")
+//	ui.contribute(tools, "#save", .After, proc() -> ui.Node {return ui.text({"Saved?"})})
+//	ui.filter(tools, "#title", "text", proc(s: string) -> string {return "Draft: title"})
+//	ui.retract(tools)
+
+Owner :: distinct u64
+Place :: enum u32 {
+	Before,
+	After,
+	Replace,
+}
+Compose_Error :: enum i32 {
+	None        = 0,
+	// Taken back, or no owner.
+	Stale_Owner = -1,
+	// The target is no selector.
+	Bad_Target  = -2,
+	// The prop is none this filter takes.
+	Bad_Prop    = -3,
+	Failed      = -4,
+}
+
+// A new owner, named `name`: owners of one priority apply in their names'
+// order.
+owner :: proc(name: string) -> Owner {
+	return Owner(zgx_owner_new(current_runtime, raw_data(name), uint(len(name))))
+}
+
+// A contribution's tree, made as an element it goes at mounts.
+@(private)
+contributed :: proc(build: proc(data: rawptr) -> Node, data: rawptr) -> Raw_View {
+	b := builder()
+	if b.left == {len(b.nodes), len(b.props), len(b.kids)} {
+		clear(&b.nodes)
+		clear(&b.props)
+		clear(&b.kids)
+		clear(&b.staged)
+	}
+	b.left = {}
+	return take(build(data))
+}
+@(private)
+call_build :: proc "c" (data, _: rawptr) -> Raw_View {
+	context = handler_context
+	return contributed(proc(f: rawptr) -> Node {return (cast(proc() -> Node)f)()}, data)
+}
+@(private)
+Pack :: struct {
+	build: proc(data: rawptr) -> Node,
+	free:  proc(data: rawptr),
+	data:  rawptr,
+}
+@(private)
+call_build_with :: proc "c" (data, _: rawptr) -> Raw_View {
+	context = handler_context
+	pack := cast(^Pack)data
+	return contributed(pack.build, pack.data)
+}
+@(private)
+call_free_pack :: proc "c" (data, _: rawptr) {
+	context = handler_context
+	pack := cast(^Pack)data
+	if pack.free != nil {pack.free(pack.data)}
+	free(pack, runtime.heap_allocator())
+}
+
+// What `build` makes, put `place` each element `target` names, among other
+// owners' by `priority` (lower first).
+contribute_plain :: proc(o: Owner, target: string, place: Place, build: proc() -> Node, priority := 0) -> Compose_Error {
+	return Compose_Error(
+		zgx_contribute(current_runtime, u64(o), raw_data(target), uint(len(target)), u32(place), i32(priority), call_build, rawptr(build), nil, nil),
+	)
+}
+// The same, `build` given `data`; `free`, if given, is called with it once,
+// as the owner is taken back or the app ends (or at once, if refused).
+contribute_with :: proc(
+	o: Owner,
+	target: string,
+	place: Place,
+	build: proc(data: ^$T) -> Node,
+	data: ^T,
+	free: proc(data: ^T) = nil,
+	priority := 0,
+) -> Compose_Error {
+	pack := new(Pack, runtime.heap_allocator())
+	pack^ = {cast(proc(_: rawptr) -> Node)build, cast(proc(_: rawptr))free, data}
+	return Compose_Error(
+		zgx_contribute(current_runtime, u64(o), raw_data(target), uint(len(target)), u32(place), i32(priority), call_build_with, pack, nil, call_free_pack),
+	)
+}
+contribute :: proc {
+	contribute_plain,
+	contribute_with,
+}
+
+@(private)
+call_filter_text :: proc "c" (data, _: rawptr, text: [^]u8, text_len: uint, out: Raw_Text_Out) {
+	context = handler_context
+	got := (cast(proc(_: string) -> string)data)(string(text[:text_len]))
+	zgx_text_out_set(out, raw_data(got), uint(len(got)))
+}
+@(private)
+call_filter_bool :: proc "c" (data, _: rawptr, value: bool) -> bool {
+	context = handler_context
+	return (cast(proc(_: bool) -> bool)data)(value)
+}
+
+// Text prop `prop` ("text", "label" or "tooltip") of each element `target`
+// names, as `f` gives it, after the filters before it by `priority`. An
+// Odin tree's literal text takes "text"; the rest apply in script hosts.
+filter_text :: proc(o: Owner, target, prop: string, f: proc(text: string) -> string, priority := 0) -> Compose_Error {
+	return Compose_Error(
+		zgx_filter_text(
+			current_runtime, u64(o), raw_data(target), uint(len(target)), raw_data(prop), uint(len(prop)),
+			i32(priority), call_filter_text, rawptr(f), nil, nil,
+		),
+	)
+}
+// Yes-or-no prop `prop` ("hidden" or "disabled"), as `f` gives it. An Odin
+// tree's element takes "hidden"; the rest apply in script hosts.
+filter_bool :: proc(o: Owner, target, prop: string, f: proc(value: bool) -> bool, priority := 0) -> Compose_Error {
+	return Compose_Error(
+		zgx_filter_bool(
+			current_runtime, u64(o), raw_data(target), uint(len(target)), raw_data(prop), uint(len(prop)),
+			i32(priority), call_filter_bool, rawptr(f), nil, nil,
+		),
+	)
+}
+filter :: proc {
+	filter_text,
+	filter_bool,
+}
+
+// Takes back all `o` added, at once wherever it shows; `o` is stale after.
+retract :: proc(o: Owner) -> Compose_Error {return Compose_Error(zgx_retract(current_runtime, u64(o)))}
 
 // Tokens: the standard ones are the generated enums; an app's own are named
 // once, as it starts, from an enum of its own.
