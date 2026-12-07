@@ -594,3 +594,13 @@ A record separator (U+001E) ends a line as a line feed does (`LineEnding::Rs`,
 `LineIter`): an editor's own break inside one of its lines (a note's soft
 break, a table cell's line), so the text's lines stay the editor's and a
 line can show several rows.
+
+A glyph's hinted outline is kept by glyph and size (`Hinted` in
+`swash.rs`), so a glyph rasterized again, at another subpixel place or after
+its image was dropped, is drawn from it, not scaled and hinted again:
+hinting moves points the same at every place, the place's offset applying
+after. Its image is the one `Render` draws, byte for byte (zgx-text's
+`each_place_is_drawn_from_one_hinted_outline_as_by_itself`). Colour,
+bitmap, thickened, slanted and pixel-font glyphs aren't kept. The map is
+made by the first glyph kept, holds at most 2,048 outlines, and is dropped
+by `SwashCache::release_hinted` (zgx-gpu's `trim`, a renderer at rest).
