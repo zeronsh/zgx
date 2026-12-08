@@ -44,10 +44,11 @@ def wait_for_openbox(env, output, process, timeout=10):
     """Require EWMH/UTF8 title atoms before wlroots interns existing atoms,
     and Openbox running (`openbox_command`): it sets those atoms early in its
     startup, and a window mapped before it listens for events could stay
-    unmapped. Openbox's startup round trips read the MapRequest into Xlib's
-    queue, and then it waited on a socket with nothing more to read: Sway's
-    host window stayed 1024x768 and unmapped (Sway host window missing),
-    until any other event woke Openbox."""
+    unmapped. Openbox's startup read the MapRequest into its own event queue
+    (obt/xqueue.c), and its main loop asks only Xlib whether an event is
+    pending (`platform_smoke.keep_awake`): Sway's host window stayed
+    1024x768 and unmapped (Sway host window missing), until any other event
+    woke Openbox."""
     running = output / 'openbox-running'
     deadline = time.monotonic() + timeout
     while True:
