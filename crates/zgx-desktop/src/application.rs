@@ -338,7 +338,8 @@ enum Event {
     #[cfg(target_os = "macos")]
     FullScreen,
     Wake(u64),
-    /// Something was posted from another thread ([`Poster`]): run it.
+    /// Another thread woke the loop ([`RemoteWake`]): run the remote
+    /// deliveries.
     Posted,
     /// The window's zoom changed (`Ui::set_zoom`): its content scale follows.
     Zoom(u64),
@@ -495,62 +496,20 @@ impl TaskSpawner {
         let _ = self.proxy.send_event(Event::Wake(self.token));
     }
 }
-/// What other threads posted to run on the UI thread ([`Poster`]), in
-/// order: `None` once the app has ended.
-type PostQueue = std::sync::Mutex<Option<VecDeque<Box<dyn FnOnce() + Send>>>>;
-fn posts(
-    queue: &PostQueue,
-) -> std::sync::MutexGuard<'_, Option<VecDeque<Box<dyn FnOnce() + Send>>>> {
-    // A posted function runs outside the lock: nothing panics holding it.
-    queue
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-}
-/// Runs functions on the app's UI thread from any thread: each at the
-/// loop's next turn, in the order posted, the loop woken once for those
-/// posted together. Nothing runs, and nothing wakes, while none is posted.
-/// Once the app has ended a post is refused, and what was posted and not
-/// yet run is dropped, unrun.
+/// Wakes the app's loop from any thread to run what it was given
+/// ([`WindowFactory::remote_wake`]) on its UI thread, at its next turn. It
+/// sends nothing until woken: an idle app stays idle.
 #[doc(hidden)]
 #[derive(Clone)]
-pub struct Poster {
-    queue: Arc<PostQueue>,
+pub struct RemoteWake {
     proxy: EventLoopProxy<Event>,
 }
-impl Poster {
-    /// Runs `f` on the UI thread at its next turn. False, `f` dropped
-    /// unrun (on this thread), once the app has ended.
-    pub fn post(&self, f: impl FnOnce() + Send + 'static) -> bool {
-        let f: Box<dyn FnOnce() + Send> = Box::new(f);
-        let mut queue = posts(&self.queue);
-        let Some(waiting) = queue.as_mut() else {
-            // Dropped outside the lock: what it drops may post.
-            drop(queue);
-            drop(f);
-            return false;
-        };
-        // The loop is woken once for what waits: a post behind others
-        // finds it woken already.
-        let wake = waiting.is_empty();
-        waiting.push_back(f);
-        drop(queue);
-        if wake {
-            let _ = self.proxy.send_event(Event::Posted);
-        }
-        true
+impl RemoteWake {
+    /// Runs the app's remote deliveries at its loop's next turn (nothing,
+    /// once the app has ended).
+    pub fn wake(&self) {
+        let _ = self.proxy.send_event(Event::Posted);
     }
-}
-/// Runs what was posted so far (what that posts waits for the next turn).
-fn deliver_posts(queue: &PostQueue) {
-    let batch = posts(queue).as_mut().map(std::mem::take);
-    for f in batch.into_iter().flatten() {
-        f();
-    }
-}
-/// Refuses posts from now on, and drops what waits unrun.
-fn end_posts(queue: &PostQueue) {
-    let left = posts(queue).take();
-    drop(left);
 }
 /// A handle addresses exactly one native window and becomes inert once it closes.
 #[derive(Clone)]
@@ -778,8 +737,9 @@ pub struct WindowFactory {
     #[cfg(any(target_os = "macos", windows))]
     early_gpu: Rc<RefCell<Option<zgx_gpu::PendingGpuContext>>>,
     proxy: EventLoopProxy<Event>,
-    /// What other threads post to run here ([`Poster`]).
-    posts: Arc<PostQueue>,
+    /// What runs on the UI thread as another thread wakes it
+    /// ([`RemoteWake`]).
+    remote: Rc<RefCell<Vec<Box<dyn FnMut()>>>>,
     /// What every window's `Ui` runs on: one runtime, so state one window
     /// shows the others follow (`Ui::with_runtime`).
     runtime: zgx::reactive::Runtime,
@@ -947,11 +907,13 @@ impl WindowFactory {
         crate::audio::listen(listener)
     }
 
-    /// Runs functions on this app's UI thread from any thread.
+    /// `deliver`, run on the UI thread at its next turn whenever any thread
+    /// wakes it through what this returns: what another thread hands over
+    /// (a queue of its own) is taken in there.
     #[doc(hidden)]
-    pub fn poster(&self) -> Poster {
-        Poster {
-            queue: self.posts.clone(),
+    pub fn remote_wake(&self, deliver: impl FnMut() + 'static) -> RemoteWake {
+        self.remote.borrow_mut().push(Box::new(deliver));
+        RemoteWake {
             proxy: self.proxy.clone(),
         }
     }
@@ -1468,7 +1430,7 @@ impl Application {
             #[cfg(any(target_os = "macos", windows))]
             early_gpu: Rc::new(RefCell::new(Some(early_gpu))),
             proxy: proxy.clone(),
-            posts: Arc::new(std::sync::Mutex::new(Some(VecDeque::new()))),
+            remote: Rc::default(),
             runtime: zgx::reactive::Runtime::new(),
         };
         zgx::profile::mark("menus");
@@ -1516,10 +1478,7 @@ impl Application {
             error: None,
             timers,
         };
-        let ran = event_loop.run_app(&mut host);
-        // Ended: nothing posted runs from here on.
-        end_posts(&host.factory.posts);
-        ran?;
+        event_loop.run_app(&mut host)?;
         if let Some(e) = host.error.take() {
             return Err(e.into());
         }
@@ -9182,7 +9141,16 @@ impl WindowManager {
                 let _ = self.hosts.get(&token);
             }
             Event::Timers => {}
-            Event::Posted => deliver_posts(&self.factory.posts),
+            Event::Posted => {
+                // Taken out while they run: a delivery may add one.
+                let mut deliveries = std::mem::take(&mut *self.factory.remote.borrow_mut());
+                for deliver in &mut deliveries {
+                    deliver();
+                }
+                let mut remote = self.factory.remote.borrow_mut();
+                deliveries.append(&mut remote);
+                *remote = deliveries;
+            }
             #[cfg(target_os = "macos")]
             Event::Frame(token, frame) => {
                 if let Some(host) = self.hosts.get_mut(&token)
@@ -12106,7 +12074,7 @@ mod tests {
             #[cfg(any(target_os = "macos", windows))]
             early_gpu: Rc::default(),
             proxy: event_loop.create_proxy(),
-            posts: Default::default(),
+            remote: Rc::default(),
             runtime: zgx::reactive::Runtime::new(),
         };
         let retained = factory.clone();
@@ -12259,7 +12227,7 @@ mod tests {
             #[cfg(any(target_os = "macos", windows))]
             early_gpu: Rc::default(),
             proxy: event_loop.create_proxy(),
-            posts: Default::default(),
+            remote: Rc::default(),
             runtime: zgx::reactive::Runtime::new(),
         };
         let mut probe = Probe {
@@ -12389,7 +12357,7 @@ mod tests {
             #[cfg(any(target_os = "macos", windows))]
             early_gpu: Rc::default(),
             proxy: event_loop.create_proxy(),
-            posts: Default::default(),
+            remote: Rc::default(),
             runtime: zgx::reactive::Runtime::new(),
         };
         let mut probe = Probe {
@@ -12554,7 +12522,7 @@ mod tests {
             #[cfg(any(target_os = "macos", windows))]
             early_gpu: Rc::default(),
             proxy: event_loop.create_proxy(),
-            posts: Default::default(),
+            remote: Rc::default(),
             runtime: zgx::reactive::Runtime::new(),
         };
         let mut probe = Probe {
@@ -12698,7 +12666,7 @@ mod tests {
             #[cfg(any(target_os = "macos", windows))]
             early_gpu: Rc::default(),
             proxy: event_loop.create_proxy(),
-            posts: Default::default(),
+            remote: Rc::default(),
             runtime: zgx::reactive::Runtime::new(),
         };
         let mut probe = Probe {
@@ -12764,7 +12732,7 @@ mod tests {
             #[cfg(any(target_os = "macos", windows))]
             early_gpu: Rc::default(),
             proxy: event_loop.create_proxy(),
-            posts: Default::default(),
+            remote: Rc::default(),
             runtime: zgx::reactive::Runtime::new(),
         };
         let mut probe = Probe {
@@ -12833,7 +12801,7 @@ mod tests {
             #[cfg(any(target_os = "macos", windows))]
             early_gpu: Rc::default(),
             proxy: event_loop.create_proxy(),
-            posts: Default::default(),
+            remote: Rc::default(),
             runtime: zgx::reactive::Runtime::new(),
         };
         let manager = WindowManager {
@@ -13095,7 +13063,7 @@ mod tests {
             gpu_contexts: Rc::new(RefCell::new(Vec::new())),
             early_gpu: Rc::default(),
             proxy: event_loop.create_proxy(),
-            posts: Default::default(),
+            remote: Rc::default(),
             runtime: zgx::reactive::Runtime::new(),
         };
         let manager = WindowManager {

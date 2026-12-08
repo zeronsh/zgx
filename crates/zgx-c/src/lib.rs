@@ -471,15 +471,15 @@ pub unsafe extern "C" fn zgx_app_run(
     let ran = zgx_desktop::Application::new()
         .window(options)
         .run(move |cx| {
-            // Posts from any thread run on this one from now on.
-            *poster() = Some(cx.windows.poster());
+            // What was posted, and what is from now on, runs here.
+            let wake = cx.windows.remote_wake(|| post::POSTS.deliver());
+            post::POSTS.start(Box::new(move || wake.wake()));
             let mut app = App { cx };
             // SAFETY: the caller's.
             unsafe { setup(data, &mut app) };
         });
-    // Ended: a post from now on only frees its data (what waited was
-    // freed, unrun, as the app ended).
-    *poster() = None;
+    // Ended: what waits is freed unrun, and a post from now on only frees.
+    post::POSTS.end();
     match ran {
         Ok(()) => 0,
         Err(why) => {
@@ -490,72 +490,8 @@ pub unsafe extern "C" fn zgx_app_run(
 }
 
 // Posting: a function to run on the app's UI thread, from any thread.
-
-/// Where posts go: the running app's UI thread, or nowhere.
-static POSTER: std::sync::Mutex<Option<zgx_desktop::Poster>> = std::sync::Mutex::new(None);
-fn poster() -> std::sync::MutexGuard<'static, Option<zgx_desktop::Poster>> {
-    POSTER
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-}
-
-/// A post: its function, its words, and what frees them, called once as
-/// it drops, run or not.
-struct Posted {
-    f: Option<Callback>,
-    data: *mut c_void,
-    user: *mut c_void,
-    free: Option<compose::FreeFn>,
-}
-// SAFETY: the caller's: `zgx_post` takes the data to whatever thread runs
-// or frees it.
-unsafe impl Send for Posted {}
-impl Posted {
-    fn run(self) {
-        if let Some(f) = self.f {
-            // SAFETY: the caller's.
-            unsafe { f(self.data, self.user) };
-        }
-    }
-}
-impl Drop for Posted {
-    fn drop(&mut self) {
-        if let Some(free) = self.free {
-            // SAFETY: the caller's: its data, freed once.
-            unsafe { free(self.data, self.user) }
-        }
-    }
-}
-
-/// Runs `f(data, user)` on the app's UI thread at its next turn, waking
-/// it; posts run in the order they were made. `free(data, user)`, if
-/// given, is called exactly once: after `f`, or in its place if the app
-/// has ended, or ends first (no app running: at once, on this thread).
-/// Safe from any thread; nothing runs or wakes while nothing is posted.
-///
-/// # Safety
-/// `f` and `free` may be called with `data` and `user` on the UI thread
-/// (`free` on this one, if no app runs).
-#[doc(hidden)]
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn zgx_post(
-    f: Option<Callback>,
-    data: *mut c_void,
-    user: *mut c_void,
-    free: Option<compose::FreeFn>,
-) {
-    let posted = Posted {
-        f,
-        data,
-        user,
-        free,
-    };
-    // Taken out of the lock: a free run as a refused post drops may post.
-    let to = poster().clone();
-    if let Some(to) = to {
-        to.post(move || posted.run());
-    }
-}
+mod post;
+pub use post::zgx_post;
 
 /// The app's runtime, for its states and theme.
 ///

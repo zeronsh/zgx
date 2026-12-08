@@ -206,7 +206,7 @@ pub mod accessibility;
 
 pub mod application;
 #[doc(hidden)]
-pub use application::Poster;
+pub use application::RemoteWake;
 pub use application::{
     Application, TaskSpawner, WindowContext, WindowFactory, WindowHandle, WindowOptions,
 };

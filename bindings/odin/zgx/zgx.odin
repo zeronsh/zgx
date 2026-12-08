@@ -815,9 +815,9 @@ on_click :: proc {
 // Posting: a proc to run on the app's thread, from any thread (a network
 // reader's, a worker's), at the loop's next turn, posts in the order made.
 // It wakes the loop for them; nothing runs or wakes while nothing is
-// posted. Once the app has ended (or before it runs) a post runs nothing,
-// and its `free`, if given, is still called once: after the proc, or in
-// its place.
+// posted. Posts made before the app runs wait, and run as it starts. Once
+// it has ended a post runs nothing; its `free`, if given, is called once
+// either way: after the proc, or in its place.
 //
 //	thread.create_and_start_with_poly_data(note, proc(n: ^Note) {
 //		ui.post(add_remote, n, free_note)   // on the app's thread: add_remote(n), then free_note(n)
