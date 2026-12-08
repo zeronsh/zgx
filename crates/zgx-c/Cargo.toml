@@ -12,6 +12,20 @@ publish = false
 [lib]
 crate-type = ["rlib", "cdylib", "staticlib"]
 
+[features]
+# What zgx-run has: terminals drawn by zgx on every platform, and web views
+# on Linux (WebKitGTK, opened at run time).
+default = ["terminal", "webkitgtk"]
+# zgx-desktop's: `ui.terminal` drawn by zgx (a pseudoterminal and its
+# screen); `ghostty` draws them with Ghostty on macOS (builds it with Zig).
+terminal = ["zgx-desktop/terminal"]
+ghostty = ["zgx-desktop/ghostty"]
+# zgx-desktop's: web views on Linux (WebKitGTK), on Windows (WebView2), and
+# Ladybird pages where the host has it. macOS's WKWebView needs none.
+webkitgtk = ["zgx-desktop/webkitgtk"]
+webview2 = ["zgx-desktop/webview2"]
+ladybird = ["zgx-desktop/ladybird"]
+
 [dependencies]
 zgx = { path = "../zgx", default-features = false }
 zgx-script = { path = "../zgx-script", default-features = false, features = ["native", "components"] }
@@ -19,6 +33,8 @@ zgx-script = { path = "../zgx-script", default-features = false, features = ["na
 zgx-components = { path = "../zgx-components" }
 # The window an app runs in.
 zgx-desktop = { path = "../zgx-desktop" }
+# Terminal sessions of the app's own, with no view (`zgx_session_*`).
+zgx-terminal = { path = "../zgx-terminal" }
 # Text measured with no window (`zgx_headless_*`, for tests).
 zgx-gpu = { path = "../zgx-gpu", default-features = false }
 

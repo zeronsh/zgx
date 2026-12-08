@@ -317,6 +317,26 @@ fn the_header_and_the_bindings_declare_every_function() {
     assert_eq!(odin, exported, "bindings/odin/zgx/foreign.odin");
 }
 
+/// The headers compile as C, each area's after zgx.h's own: a name two
+/// declare differently fails here, not in a C caller's build. Where no C
+/// compiler is on the path (`cc`), nothing to check.
+#[test]
+fn the_headers_compile_as_c() {
+    let header = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("include/zgx.h");
+    let checked = std::process::Command::new("cc")
+        .args(["-fsyntax-only", "-Wall", "-Werror", "-x", "c"])
+        .arg(&header)
+        .output();
+    let Ok(checked) = checked else {
+        return;
+    };
+    assert!(
+        checked.status.success(),
+        "include/zgx.h: {}",
+        String::from_utf8_lossy(&checked.stderr)
+    );
+}
+
 /// A child must be an earlier node: one later, or the node itself, is left
 /// out (a tree that names itself is never made without end).
 #[test]
