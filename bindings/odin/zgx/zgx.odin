@@ -41,6 +41,7 @@ Arg :: union {
 	string,
 	Int,
 	Num,
+	Str,
 }
 
 // The tree being written: nodes after their children, their properties,
@@ -106,10 +107,10 @@ string_prop :: #force_inline proc(prop: u16, s: string) -> Raw_Prop {
 node :: proc(kind: u16, args: []Arg, own: []Raw_Prop = nil) -> Node {
 	b := builder()
 	// A string given to a container is a text child: written first, so
-	// this node's properties stay together.
+	// this node's properties stay together. An input takes none.
 	words: [16]Node
 	words_len := 0
-	if kind != KIND_TEXT {
+	if kind != KIND_TEXT && kind != KIND_INPUT {
 		for arg in args {
 			if s, ok := arg.(string); ok && words_len < len(words) {
 				append(&b.props, string_prop(EXTRA_TEXT, s))
@@ -147,6 +148,10 @@ node :: proc(kind: u16, args: []Arg, own: []Raw_Prop = nil) -> Node {
 			append(&b.props, Raw_Prop{prop = EXTRA_TEXT, tag = TAG_STATE_INT, a = u64(uintptr(v))})
 		case Num:
 			append(&b.props, Raw_Prop{prop = EXTRA_TEXT, tag = TAG_STATE_NUM, a = u64(uintptr(v))})
+		case Str:
+			// An input's text; a text's part.
+			prop := EXTRA_INPUT_VALUE if kind == KIND_INPUT else EXTRA_TEXT
+			append(&b.props, Raw_Prop{prop = prop, tag = TAG_STATE_STR, a = u64(uintptr(v))})
 		}
 	}
 	append(
@@ -420,6 +425,64 @@ button :: proc(args: []Arg) -> Node {return node(KIND_BUTTON, args)}
 // a state's part following it as it is set.
 text :: proc(args: []Arg) -> Node {return node(KIND_TEXT, args)}
 
+// Inputs: a text editor bound to a text state, both ways, as Luau's
+// `ui.input` and `ui.textarea` (selection, undo, the clipboard and input
+// methods are zgx's editor's). Given a `Str`, it edits that state; a
+// `ui.label` is its accessible name.
+//
+//	draft := ui.state("")
+//	ui.input({draft, ui.placeholder("Write a note"), ui.on_submit(add_note), ui.w_full()})
+//
+// One line; `ui.textarea` (or `ui.multiline()`) several.
+input :: proc(args: []Arg) -> Node {return node(KIND_INPUT, args)}
+// An input of several lines: Enter inserts a line break, and ⌘Enter
+// (Ctrl+Enter off macOS) submits.
+textarea :: proc(args: []Arg) -> Node {
+	return node(KIND_INPUT, args, {{prop = EXTRA_MULTILINE, tag = TAG_BOOL, word = 1}})
+}
+// An input's text, both ways (a `Str` given to it says the same).
+value :: proc(s: Str) -> Prop {return {prop = EXTRA_INPUT_VALUE, tag = TAG_STATE_STR, a = u64(uintptr(s))}}
+multiline :: proc(on := true) -> Prop {return {prop = EXTRA_MULTILINE, tag = TAG_BOOL, word = u32(on)}}
+placeholder_text :: proc(text: string) -> Prop {return Prop(string_prop(EXTRA_PLACEHOLDER, text))}
+placeholder_state :: proc(s: Str) -> Prop {return {prop = EXTRA_PLACEHOLDER, tag = TAG_STATE_STR, a = u64(uintptr(s))}}
+// What an empty input shows, never part of its text: a text, or a state's.
+placeholder :: proc {
+	placeholder_text,
+	placeholder_state,
+}
+
+@(private)
+call_submit :: proc "c" (data, _: rawptr, text: [^]u8, text_len: uint) {
+	context = handler_context
+	(cast(proc(_: string))data)(string(text[:text_len]))
+}
+@(private)
+call_submit_with :: proc "c" (data, user: rawptr, text: [^]u8, text_len: uint) {
+	context = handler_context
+	(cast(proc(_: rawptr, _: string))data)(user, string(text[:text_len]))
+}
+on_submit_plain :: proc(handler: proc(text: string)) -> Arg {
+	return Prop{prop = EXTRA_ON_SUBMIT, tag = TAG_FN, a = u64(uintptr(rawptr(call_submit))), b = u64(uintptr(rawptr(handler)))}
+}
+// A handler given a pointer of its own type, and the text.
+on_submit_typed :: proc(handler: proc(data: ^$T, text: string), data: ^T) -> Arg {
+	return Prop {
+		prop = EXTRA_ON_SUBMIT,
+		tag = TAG_FN,
+		a = u64(uintptr(rawptr(call_submit_with))),
+		b = u64(uintptr(rawptr(handler))),
+		c = u64(uintptr(data)),
+	}
+}
+// Called with the input's text as it is submitted: Enter in a one-line
+// input (Shift+Enter is the input's), ⌘Enter (Ctrl+Enter off macOS) in a
+// textarea. The text lives for the call: clone what is kept. Setting the
+// input's state to "" clears it (a composer's send).
+on_submit :: proc {
+	on_submit_plain,
+	on_submit_typed,
+}
+
 // The tree written so far, as one view, its root `root` (the last element
 // written). The arrays are kept for the next tree.
 @(private)
@@ -630,6 +693,8 @@ release_computed :: proc(s: $S) where S == Int || S == Num || S == Bool {zgx_com
 Int :: distinct rawptr
 Num :: distinct rawptr
 Bool :: distinct rawptr
+// A text state: an input's text, a text's part.
+Str :: distinct rawptr
 // A list's scroll position, in points from its top.
 Scroll :: distinct rawptr
 
@@ -639,6 +704,7 @@ current_runtime: Raw_Runtime
 state_int :: proc(value: int) -> Int {return Int(zgx_state_int_new(current_runtime, i64(value)))}
 state_num :: proc(value: f64) -> Num {return Num(zgx_state_num_new(current_runtime, value))}
 state_bool :: proc(value: bool) -> Bool {return Bool(zgx_state_bool_new(current_runtime, value))}
+state_str :: proc(value: string) -> Str {return Str(zgx_state_str_new(current_runtime, raw_data(value), uint(len(value))))}
 // A list's scroll position, at `y` points.
 scroll :: proc(y: f32 = 0) -> Scroll {return Scroll(zgx_state_f32_new(current_runtime, y))}
 // A state holding `value`, on the app's (or the headless interface's) runtime.
@@ -646,28 +712,44 @@ state :: proc {
 	state_int,
 	state_num,
 	state_bool,
+	state_str,
 }
 
 get_int :: #force_inline proc(s: Int) -> int {return int(zgx_state_int_get(rawptr(s)))}
 get_num :: #force_inline proc(s: Num) -> f64 {return zgx_state_num_get(rawptr(s))}
 get_bool :: #force_inline proc(s: Bool) -> bool {return zgx_state_bool_get(rawptr(s))}
 get_scroll :: #force_inline proc(s: Scroll) -> f32 {return zgx_state_f32_get(rawptr(s))}
+// A text state's text, copied (into the temporary allocator unless given one).
+get_str :: proc(s: Str, allocator := context.temp_allocator) -> string {
+	room: [256]u8
+	n := int(zgx_state_str_get(rawptr(s), &room[0], len(room)))
+	out := make([]u8, n, allocator)
+	if n <= len(room) {
+		copy(out, room[:n])
+	} else {
+		zgx_state_str_get(rawptr(s), raw_data(out), uint(n))
+	}
+	return string(out)
+}
 get :: proc {
 	get_int,
 	get_num,
 	get_bool,
 	get_scroll,
+	get_str,
 }
 
 set_int :: #force_inline proc(s: Int, v: int) {zgx_state_int_set(rawptr(s), i64(v))}
 set_num :: #force_inline proc(s: Num, v: f64) {zgx_state_num_set(rawptr(s), v)}
 set_bool :: #force_inline proc(s: Bool, v: bool) {zgx_state_bool_set(rawptr(s), v)}
 set_scroll :: #force_inline proc(s: Scroll, v: f32) {zgx_state_f32_set(rawptr(s), v)}
+set_str :: #force_inline proc(s: Str, v: string) {zgx_state_str_set(rawptr(s), raw_data(v), uint(len(v)))}
 set :: proc {
 	set_int,
 	set_num,
 	set_bool,
 	set_scroll,
+	set_str,
 }
 
 add_int :: proc(s: Int, n: int) {set_int(s, get_int(s) + n)}
@@ -728,6 +810,52 @@ on_click :: proc {
 	on_click_data,
 	on_click_typed,
 	on_click_int,
+}
+
+// Posting: a proc to run on the app's thread, from any thread (a network
+// reader's, a worker's), at the loop's next turn, posts in the order made.
+// It wakes the loop for them; nothing runs or wakes while nothing is
+// posted. Once the app has ended (or before it runs) a post runs nothing,
+// and its `free`, if given, is still called once: after the proc, or in
+// its place.
+//
+//	thread.create_and_start_with_poly_data(note, proc(n: ^Note) {
+//		ui.post(add_remote, n, free_note)   // on the app's thread: add_remote(n), then free_note(n)
+//	})
+
+@(private)
+Post_Pack :: struct {
+	run:  proc(data: rawptr),
+	free: proc(data: rawptr),
+	data: rawptr,
+}
+@(private)
+call_post :: proc "c" (data, _: rawptr) {
+	context = handler_context
+	pack := cast(^Post_Pack)data
+	pack.run(pack.data)
+}
+// Called on the app's thread, or on the posting one if no app runs: there,
+// in a context of its own.
+@(private)
+call_post_free :: proc "c" (data, _: rawptr) {
+	context = handler_context if handler_context.allocator.procedure != nil else runtime.default_context()
+	pack := cast(^Post_Pack)data
+	if pack.free != nil {pack.free(pack.data)}
+	free(pack, runtime.heap_allocator())
+}
+post_plain :: proc(f: proc()) {zgx_post(call_plain, rawptr(f), nil, nil)}
+post_typed :: proc(f: proc(data: ^$T), data: ^T) {zgx_post(call_with, rawptr(f), data, nil)}
+// `free` is called with `data` once, after `f` or in its place.
+post_freed :: proc(f: proc(data: ^$T), data: ^T, free: proc(data: ^T)) {
+	pack := new(Post_Pack, runtime.heap_allocator())
+	pack^ = {cast(proc(_: rawptr))f, cast(proc(_: rawptr))free, data}
+	zgx_post(call_post, pack, nil, call_post_free)
+}
+post :: proc {
+	post_plain,
+	post_typed,
+	post_freed,
 }
 
 // Composition: an owner adds at the elements a selector names (`#id`,
@@ -1002,6 +1130,11 @@ hover_over :: proc(h: Headless, s: string) -> bool {
 bounds :: proc(h: Headless, s: string, up := 0) -> (rect: [4]f32, ok: bool) {
 	ok = zgx_headless_bounds(Raw_Headless(h), raw_data(s), uint(len(s)), u32(up), &rect)
 	return
+}
+// Types `s` into the focused input (else the first, clicked), each "\n"
+// pressing Enter.
+type_text :: proc(h: Headless, s: string) -> bool {
+	return zgx_headless_type(Raw_Headless(h), raw_data(s), uint(len(s)))
 }
 destroy :: proc(h: Headless) {
 	zgx_headless_free(Raw_Headless(h))

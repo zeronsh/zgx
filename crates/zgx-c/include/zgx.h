@@ -2,7 +2,9 @@
  * language that calls C. Every function's contract is its documentation in
  * crates/zgx-c/src/lib.rs; the numbers (styles, words, tokens, kinds, tags)
  * are bindings/odin/zgx/generated.odin's. ABI 5 adds composition: owners
- * adding at, and filtering, the elements selectors name (docs/plugins.md). */
+ * adding at, and filtering, the elements selectors name (docs/plugins.md).
+ * ABI 6 adds inputs (kind 6: a string state both ways, a placeholder,
+ * several lines, a submit), text states, and zgx_post from any thread. */
 #ifndef ZGX_H
 #define ZGX_H
 
@@ -14,7 +16,7 @@
 extern "C" {
 #endif
 
-#define ZGX_ABI 5
+#define ZGX_ABI 6
 #define ZGX_NODE_STYLED 1
 #define ZGX_NODE_NAMED 2
 
@@ -84,6 +86,8 @@ typedef int64_t (*zgx_compute_int)(void *data, void *user);
 typedef double (*zgx_compute_num)(void *data, void *user);
 typedef bool (*zgx_compute_bool)(void *data, void *user);
 typedef void (*zgx_setup)(void *data, zgx_app *app);
+/* An input's submit: its text, UTF-8, len long, live for the call. */
+typedef void (*zgx_submit)(void *data, void *user, const uint8_t *text, size_t len);
 
 typedef struct {
 	const uint8_t *title;
@@ -111,6 +115,12 @@ const void *zgx_state_bool_new(const zgx_runtime *runtime, bool value);
 bool zgx_state_bool_get(const void *state);
 void zgx_state_bool_set(const void *state, bool value);
 void zgx_state_bool_release(const void *state);
+/* Text states, UTF-8: get copies up to cap bytes into out and returns the
+ * whole length (more than cap: call again with room). */
+const void *zgx_state_str_new(const zgx_runtime *runtime, const uint8_t *text, size_t len);
+size_t zgx_state_str_get(const void *state, uint8_t *out, size_t cap);
+void zgx_state_str_set(const void *state, const uint8_t *text, size_t len);
+void zgx_state_str_release(const void *state);
 
 /* States holding what f returns, called again as a state it read changes. */
 const void *zgx_computed_int_new(const zgx_runtime *runtime, zgx_compute_int f, void *data, void *user);
@@ -162,6 +172,11 @@ int32_t zgx_filter_bool(const zgx_runtime *runtime, uint64_t owner, const uint8_
 void zgx_text_out_set(zgx_text_out *out, const uint8_t *text, size_t len);
 int32_t zgx_retract(const zgx_runtime *runtime, uint64_t owner);
 
+/* Runs f(data, user) on the app's UI thread at its next turn, from any
+ * thread, in order; free(data, user) is called exactly once: after f, or
+ * instead of it once the app has ended (no app running: at once). */
+void zgx_post(zgx_callback f, void *data, void *user, zgx_free free);
+
 zgx_headless *zgx_headless_new(float width, float height);
 const zgx_runtime *zgx_headless_runtime(zgx_headless *headless);
 void zgx_headless_mount(zgx_headless *headless, zgx_view *view);
@@ -170,6 +185,8 @@ bool zgx_headless_has_text(zgx_headless *headless, const uint8_t *text, size_t l
 bool zgx_headless_click_text(zgx_headless *headless, const uint8_t *text, size_t len);
 bool zgx_headless_hover_text(zgx_headless *headless, const uint8_t *text, size_t len);
 bool zgx_headless_bounds(zgx_headless *headless, const uint8_t *text, size_t len, uint32_t up, float *out);
+/* Types into the focused input (else the first, clicked): "\n" is Enter. */
+bool zgx_headless_type(zgx_headless *headless, const uint8_t *text, size_t len);
 void zgx_headless_free(zgx_headless *headless);
 
 #ifdef __cplusplus

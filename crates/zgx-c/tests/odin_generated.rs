@@ -134,6 +134,7 @@ fn generated() -> String {
         ("TEXT", kind::TEXT),
         ("BUTTON", kind::BUTTON),
         ("LIST", kind::LIST),
+        ("INPUT", kind::INPUT),
     ] {
         writeln!(w, "KIND_{name} :: u16({value})").unwrap();
     }
@@ -150,6 +151,7 @@ fn generated() -> String {
         ("STATE_F32", tag::STATE_F32),
         ("WORD", tag::WORD),
         ("INDEX", tag::INDEX),
+        ("STATE_STR", tag::STATE_STR),
     ] {
         writeln!(w, "TAG_{name} :: u8({value})").unwrap();
     }
@@ -167,11 +169,15 @@ fn generated() -> String {
         ("LIST_KEYS", extra::LIST_KEYS),
         ("LIST_KEYED_ROW", extra::LIST_KEYED_ROW),
         ("LIST_FOLLOW", extra::LIST_FOLLOW),
+        ("INPUT_VALUE", extra::INPUT_VALUE),
+        ("PLACEHOLDER", extra::PLACEHOLDER),
+        ("MULTILINE", extra::MULTILINE),
         ("ID", extra::ID),
         ("CLASS", extra::CLASS),
         ("HOOK", extra::HOOK),
         ("ROLE", extra::ROLE),
         ("LABEL", extra::LABEL),
+        ("ON_SUBMIT", extra::ON_SUBMIT),
     ] {
         writeln!(w, "EXTRA_{name} :: u16({value:#06x})").unwrap();
     }
