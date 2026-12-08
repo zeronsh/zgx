@@ -69,7 +69,7 @@ rust:View::smart_punctuation         missing
 rust:View::span_highlighter          missing
 rust:View::spellcheck                missing
 rust:View::spellcheck_when           missing
-rust:View::step                      missing
+rust:View::step                      step
 rust:View::tab_indent                missing
 rust:View::underlines                missing
 rust:zgx::compose::text_area         missing

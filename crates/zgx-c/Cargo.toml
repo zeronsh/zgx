@@ -14,7 +14,7 @@ crate-type = ["rlib", "cdylib", "staticlib"]
 
 [dependencies]
 zgx = { path = "../zgx", default-features = false }
-zgx-script = { path = "../zgx-script", default-features = false, features = ["native"] }
+zgx-script = { path = "../zgx-script", default-features = false, features = ["native", "components"] }
 # The window an app runs in.
 zgx-desktop = { path = "../zgx-desktop" }
 # Text measured with no window (`zgx_headless_*`, for tests).
