@@ -42,6 +42,11 @@ arm64 | aarch64) arch=arm64 ;;
 esac
 platform="$os-$arch"
 
+# On Linux the C++ runtime the script engine needs is linked in, the
+# compiler's own libstdc++.a (vendor/mlua-sys's `ZGX_STATIC_CXX`): a
+# prebuilt library needs no libstdc++.so where it runs, and an app links no
+# C++ runtime for it. macOS has libc++ in the system; Windows uses MSVC's.
+[ "$os" = linux ] && export ZGX_STATIC_CXX=1
 # The oldest macOS Rust targets, so what links it needn't be newer.
 [ "$os" = macos ] && export MACOSX_DEPLOYMENT_TARGET=${MACOSX_DEPLOYMENT_TARGET:-11.0}
 # One kind of library per build: a crate built as several kinds at once gets
@@ -73,9 +78,10 @@ esac
 # for the apps linking it (foreign.odin reads this): an unoptimized one
 # always (nothing removes what no call reaches), an optimized one only with
 # `video`, which plays Luau compositions; one that calls none doesn't name a
-# library it never uses.
-case "$profile,$features," in
-dev,* | *video,*) : >"$dir/static/links-c++" ;;
+# library it never uses. Linux's holds its C++ runtime (above).
+case "$os,$profile,$features," in
+linux,*) ;;
+*,dev,* | *video,*) : >"$dir/static/links-c++" ;;
 esac
 
 if [ -n "$archive" ]; then
