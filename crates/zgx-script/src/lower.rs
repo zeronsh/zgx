@@ -443,6 +443,9 @@ pub(crate) struct Index {
     /// Whether any adds as an element's first or last child: then a mount
     /// point's children have a region before and after them (`inside`).
     inner: bool,
+    /// Whether any wraps an element (`wrap`): then each mount point's
+    /// element is portable, kept as wraps come and go (`wrapped_element`).
+    wraps: bool,
 }
 /// The registry's entries as the lowering reads them: the `Index` of its
 /// last change, swapped as owners change it (`Hooks::update`), so rows and
@@ -467,6 +470,9 @@ pub(crate) struct Hooks {
     /// interface was built: then mount points have regions for them
     /// (`inside`).
     inner_built: bool,
+    /// Whether any wrapped an element as the interface was built: then each
+    /// mount point's element moves between its wraps (`wrapped_element`).
+    wraps_built: bool,
     /// What each mount point follows: one signal per id (`#id`) and per
     /// hook (`hook:name`) targets name, and one for the rest (`""`), made
     /// as a mount point first reads it and bumped as what targets it
@@ -512,6 +518,7 @@ impl Index {
                 })
                 .collect();
             self.inner |= hook.inside();
+            self.wraps |= hook.wraps().is_some();
             match (&hook.target.id, &hook.target.hook) {
                 (Some(id), _) => self.by_id.entry(id.as_str().into()).or_default().push(at),
                 (None, Some(name)) => self
@@ -541,6 +548,7 @@ impl Hooks {
         Hooks {
             loose_built: !index.loose.is_empty(),
             inner_built: index.inner,
+            wraps_built: index.wraps,
             index: std::cell::RefCell::new(Rc::new(index)),
             mounted: Default::default(),
             app: app.map(Rc::downgrade).unwrap_or_default(),
@@ -556,10 +564,12 @@ impl Hooks {
     /// none (an element without either is a mount point only where there
     /// was), the same `>>` parts (elements were marked by them), and none
     /// adding inside an element where none did (mount points have no
-    /// regions for it).
+    /// regions for it), nor wrapping where none did (mount points' elements
+    /// are not portable).
     pub(crate) fn takes(&self, index: &Index) -> bool {
         (index.loose.is_empty() || self.loose_built)
             && (!index.inner || self.inner_built)
+            && (!index.wraps || self.wraps_built)
             && index.marks == self.index.borrow().marks
     }
     /// `index` in place of what held, the mount points whose targets it
@@ -1064,6 +1074,12 @@ fn mount_point(
     let (keys_child, keys_low) = (child.clone(), Rc::downgrade(low));
     let (child, low) = (child.clone(), Rc::downgrade(low));
     let flow: Option<Vec<(Prop, Lit)>> = flow.map(<[_]>::to_vec);
+    // Where wraps may come, its element's key among the portables.
+    let point = low
+        .upgrade()
+        .and_then(|low| low.hooks.as_ref().map(|hooks| hooks.wraps_built))
+        .unwrap_or(false)
+        .then(next_point);
     zgx::compose::keyed(
         move || {
             let Some(low) = keys_low.upgrade() else {
@@ -1116,6 +1132,17 @@ fn mount_point(
                 }
                 Mount::Element(keys) => {
                     let at: Vec<Rc<Hooked>> = keys.iter().filter_map(named).cloned().collect();
+                    if let Some(point) = point {
+                        return wrapped_element(
+                            &child,
+                            at,
+                            &low,
+                            flow.clone(),
+                            by_name,
+                            stats.clone(),
+                            point,
+                        );
+                    }
                     let main = hooked_element(&child, &at, &low, hooks, flow.as_deref(), by_name);
                     let view = element_of(main, &child, &low, hooks);
                     match &stats {
@@ -1127,6 +1154,127 @@ fn mount_point(
         },
     )
     .display_contents()
+}
+/// A number for each mount point where wraps may come (`mount_point`).
+fn next_point() -> u64 {
+    thread_local!(static NEXT: std::cell::Cell<u64> = const { std::cell::Cell::new(0) });
+    NEXT.with(|next| {
+        next.set(next.get() + 1);
+        next.get()
+    })
+}
+/// What makes an element, or a layer of what wraps it.
+pub(crate) type Make = Rc<dyn Fn() -> View>;
+/// An element of the app's at a mount point (`point`) where wraps may
+/// come: it as what replaces, filters or chains at it makes it, portable
+/// under a key of the point and of those, inside what wraps it there, the
+/// lowest priority innermost. A wrap coming or going builds the wraps again
+/// and moves the element into them, its state kept; what makes it changing
+/// builds it anew.
+#[cold]
+#[inline(never)]
+fn wrapped_element(
+    child: &Rc<Node>,
+    at: Vec<Rc<Hooked>>,
+    low: &Rc<Lowering>,
+    flow: Option<Vec<(Prop, Lit)>>,
+    by_name: bool,
+    stats: Option<Rc<crate::node::ContributionStats>>,
+    point: u64,
+) -> View {
+    use std::fmt::Write as _;
+    let (wraps, base): (Vec<Rc<Hooked>>, Vec<Rc<Hooked>>) =
+        at.into_iter().partition(|hook| hook.wraps().is_some());
+    let mut key = format!("\0wrap:{point}");
+    for hook in &base {
+        let _ = write!(key, ":{:x}", hook.key());
+    }
+    let key: Rc<str> = key.into();
+    let element: Make = {
+        let (child, weak) = (child.clone(), Rc::downgrade(low));
+        Rc::new(move || {
+            let Some(low) = weak.upgrade() else {
+                return div();
+            };
+            let view = match low.hooks.as_deref() {
+                Some(hooks) => {
+                    let main = hooked_element(&child, &base, &low, hooks, flow.as_deref(), by_name);
+                    element_of(main, &child, &low, hooks)
+                }
+                None => plugged(&child, &low),
+            };
+            let view = match &stats {
+                Some(stats) => counted(view, stats),
+                None => view,
+            };
+            zgx::compose::portable(key.clone(), view)
+        })
+    };
+    let made = wraps.into_iter().fold(element, |inner, hook| {
+        let weak = Rc::downgrade(low);
+        Rc::new(move || match weak.upgrade() {
+            Some(low) => {
+                let applied = Applied::inside(low.applied.as_ref(), &hook.hook);
+                wrap_layer(&hook.hook, inner.clone(), &low, applied)
+            }
+            None => inner(),
+        }) as Make
+    });
+    made()
+}
+/// What `hook` wraps the element `inner` makes in, on its path (`applied`,
+/// which holds it): a native
+/// owner's function given it, or a script's given `el` (`host_views::
+/// ORIGINAL`) for it, run once as a component's is. A script's that fails
+/// or returns no node is reported, and the element shows as it is.
+pub(crate) fn wrap_layer(
+    hook: &Rc<crate::node::HookContribution>,
+    inner: Make,
+    low: &Rc<Lowering>,
+    applied: Rc<Applied>,
+) -> View {
+    let view = match hook.wraps() {
+        Some(crate::node::WrapFn::Rust(f)) => {
+            let (f, inside) = (f.clone(), inner.clone());
+            let build: Rc<dyn Fn() -> View> = Rc::new(move || f(inside()));
+            crate::points::host_built(&build, applied)
+        }
+        Some(crate::node::WrapFn::Lua(f)) => {
+            let Some(vm) = hook.vm.upgrade() else {
+                return inner();
+            };
+            let (f, owner, inside, original) = (
+                (**f).clone(),
+                hook.vm.clone(),
+                low.inside(applied),
+                inner.clone(),
+            );
+            let view = component(move |cx| {
+                let el = Node::new(
+                    owner.clone(),
+                    Kind::Host(crate::host_views::ORIGINAL.into()),
+                );
+                let el = match crate::node::node_ud(&vm.lua, el) {
+                    Ok(el) => el,
+                    Err(error) => {
+                        vm.report(error);
+                        return original();
+                    }
+                };
+                let made = std::cell::Cell::new(false);
+                let view = build_scoped_seeing(&vm, cx, &inside, WRAP_FN, &f, el, |root| {
+                    made.set(matches!(root, mlua::Value::UserData(ud) if ud.is::<NodeUd>()));
+                });
+                match made.get() {
+                    true => view,
+                    false => original(),
+                }
+            });
+            zgx::compose::provide(crate::host_views::Original(inner), view)
+        }
+        None => return inner(),
+    };
+    counted(view, &hook.stats)
 }
 /// An element of the app's as what replaces, filters or chains at it
 /// (`at`) makes it.
@@ -1275,7 +1423,9 @@ fn filters_in(
     at.iter()
         .filter_map(|hook| match &hook.adds {
             crate::node::Adds::Filters(filters) => Some((&***hook, filters)),
-            crate::node::Adds::Node(..) | crate::node::Adds::Remove => None,
+            crate::node::Adds::Node(..)
+            | crate::node::Adds::Remove
+            | crate::node::Adds::Wrap(_) => None,
         })
         .flat_map(|(hook, filters)| filters.iter().map(move |(what, f)| (hook, *what, f)))
         .collect()
@@ -3273,6 +3423,7 @@ pub(crate) const EACH_ROW: &str = "the row function of ui.each";
 pub(crate) const LIST_ROW: &str = "the row function of ui.list";
 pub(crate) const EACH_KEY: &str = "the key function of ui.each";
 pub(crate) const LIST_KEY: &str = "the key function of ui.list";
+const WRAP_FN: &str = "the wrap function of ui.contribute";
 
 /// Builds a node script function `f` returned, called as `role`: what
 /// else it returned is an error naming it and where it is defined.

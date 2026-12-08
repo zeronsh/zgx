@@ -1139,7 +1139,7 @@ pub fn element(mut view: View, parent: &Scope) -> Element {
             }
             // A moved subtree is built anew here: the DOM keeps no
             // detached elements across a rebuild (yet).
-            Kind::Portable(_, child) => view = view.refine(*child),
+            Kind::Portable(_, child, _) => view = view.refine(*child),
             Kind::Provider(provide, child) => {
                 let scope = scope.get_or_insert_with(|| parent.clone());
                 scope.environment.services = scope.environment.services.child();

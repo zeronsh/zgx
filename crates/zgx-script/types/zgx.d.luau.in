@@ -4090,6 +4090,12 @@ export type HookContribution = {
 	-- Unstable. `true`: the element isn't built at all; as the removal
 	-- goes (the script reloads without it), it is built fresh.
 	remove: boolean?,
+	-- Unstable. The element inside what this makes of it: given `el`, a
+	-- node standing for the element, it returns a node holding `el`. Run
+	-- once, as a component is; wraps stack by `priority`, the lowest
+	-- innermost, and the element keeps its state as they come and go (the
+	-- first owner wrapping builds the interface again, once).
+	wrap: ((el: Node) -> Node)?,
 	-- Unstable. Where it goes among what other owners add at its target:
 	-- lower first (default 0), then by script, then as each added. A whole
 	-- number.

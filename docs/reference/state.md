@@ -708,7 +708,7 @@ ui.contribute(
 
 ### Hooks
 
-`ui.contribute { target, before | after | replace | prepend | append = node }` (or `remove = true`) adds at an element without a slot: the root script's, or one another script or native code added. `target` takes the inspector's and `zgx test`'s selectors, matched against what the app's source writes as the interface is built:
+`ui.contribute { target, before | after | replace | prepend | append = node }` (or `remove = true`, or `wrap = function(el)`) adds at an element without a slot: the root script's, or one another script or native code added. `target` takes the inspector's and `zgx test`'s selectors, matched against what the app's source writes as the interface is built:
 
 - `#id`; `hook:name` (an element declaring `hook = "name"`); `.class`, every element with that class (`class = "session-row"`), and `.a.b`, both; `role:button "Save"` or a name (its `role` or its kind's, its `label` or literal text). Parts in one element narrow it: `#save .primary`.
 - `a >> b`: `b` anywhere inside `a`, as `#sidebar >> .session-row`. A chain is checked as each element mounts, so it holds inside list rows and components built later; where it doesn't, nothing is added.
@@ -723,6 +723,7 @@ Under strict types a `target` is one of the app's ids, declared hooks or classes
 - `replace` takes the element's place (an element in a container's children, or the root of a `ui.presence`'s content at any depth, each entry replaced as it enters and leaving with it: not the app's root, nor a split's panes); the last script's wins.
 - `prepend` and `append` (unstable) add the element's first and last child. Its own children stay as they are, their state kept, as these come and go. The first script or owner adding so (where none did as the interface was built) builds the interface again, once.
 - `remove = true` (unstable) leaves the element out: it isn't built at all. Of a removal and a replacement at one element, the later in the order below shows. When the removal goes (the script reloads without it, or its owner is taken back), the element is built fresh: its state starts again.
+- `wrap = function(el) return … end` (unstable) puts the element inside the node the function returns, `el` standing for the element. The function runs once, as a component's does. Wraps at one element stack by `priority`, the lowest innermost; the element moves between them as they come and go, its state kept (the first owner wrapping, where none did as the interface was built, builds the interface again, once). A function that fails or returns no node is reported, and the element shows unwrapped.
 - `host.contributions()` (`zgx inspect contributions`, MCP `zgx_contributions`) says what each does now: its script, target, place, how many elements it applies at (0: its target matches nothing showing) and its latest error, then each command's shortcut dropped because the root script's command (or an earlier script's) holds it (place `shortcut`; typed: `host.dropped_shortcuts()`). `host.elements(&ui, &handle)` (`zgx inspect elements`, MCP `zgx_elements`) lists the app's ids, classes and hooks grouped by the elements that provide context, with a selector that reaches each group and the names it provides and inherits: where a script can put something, and what it can read there.
 
 With the app above, a script adds a button before its Save:

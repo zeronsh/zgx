@@ -7389,6 +7389,19 @@ impl Ui {
         Some(root)
     }
     /// `root`, just mounted as `key`'s portable.
+    /// `root`, mounted as no portable, as `key`'s if the key names none.
+    pub(crate) fn adopt_portable(&self, key: &std::rc::Rc<str>, root: NodeId) {
+        let named = self
+            .storage
+            .portables
+            .state
+            .borrow()
+            .keys
+            .contains_key(&**key);
+        if !named && self.scene.borrow().contains(root) {
+            self.storage.portables.mounted(key.clone(), root);
+        }
+    }
     pub(crate) fn mounted_portable(&self, key: std::rc::Rc<str>, root: NodeId) {
         self.storage.portables.mounted(key, root);
     }

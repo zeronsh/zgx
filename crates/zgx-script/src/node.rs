@@ -2504,6 +2504,16 @@ pub(crate) enum Adds {
     Filters(Vec<(Filtered, FilterFn)>),
     /// The element, not built at all (`remove = true`).
     Remove,
+    /// The element inside what a function makes of it (`wrap`).
+    Wrap(WrapFn),
+}
+/// What a `wrap` makes of the element: a script's function given `el` (a
+/// node lowering to the element) and returning a node, or a host's.
+#[derive(Clone)]
+pub(crate) enum WrapFn {
+    /// As `Piece::Node`.
+    Lua(crate::script_only::ScriptOnly<Function>),
+    Rust(Rc<dyn Fn(zgx::compose::View) -> zgx::compose::View>),
 }
 /// What a contribution shows: a script's node, or a view the host's code
 /// builds each time it mounts (`Composition::contribute`).
@@ -2548,6 +2558,7 @@ impl HookContribution {
             Adds::Node(Place::Append, _) => "append",
             Adds::Filters(_) => "filter",
             Adds::Remove => "remove",
+            Adds::Wrap(_) => "wrap",
         }
     }
     /// What it puts in the element's place, if it does: a piece
@@ -2566,6 +2577,13 @@ impl HookContribution {
     /// Whether it adds inside the element (its first or last child).
     pub(crate) fn inside(&self) -> bool {
         matches!(&self.adds, Adds::Node(Place::Prepend | Place::Append, _))
+    }
+    /// What it wraps the element in, if it does.
+    pub(crate) fn wraps(&self) -> Option<&WrapFn> {
+        match &self.adds {
+            Adds::Wrap(wrap) => Some(wrap),
+            _ => None,
+        }
     }
     /// What it shows, if it adds it `place`.
     pub(crate) fn placed(&self, place: Place) -> Option<&Piece> {
@@ -3064,6 +3082,19 @@ fn hook_contribution(env: &Env, table: &Table, owner: Rc<str>) -> mlua::Result<H
             ));
         }
     }
+    match table.get::<mlua::Value>("wrap")? {
+        mlua::Value::Nil => {}
+        mlua::Value::Function(f) => placed.push(Adds::Wrap(WrapFn::Lua(
+            crate::script_only::ScriptOnly::new(f),
+        ))),
+        other => {
+            return Err(mlua::Error::runtime(format!(
+                "ui.contribute {{ target = \"{written}\" }}: `wrap` is a function of the element, \
+                 not {}",
+                other.type_name()
+            )));
+        }
+    }
     match table.get::<mlua::Value>("remove")? {
         mlua::Value::Nil | mlua::Value::Boolean(false) => {}
         mlua::Value::Boolean(true) => placed.push(Adds::Remove),
@@ -3077,7 +3108,7 @@ fn hook_contribution(env: &Env, table: &Table, owner: Rc<str>) -> mlua::Result<H
     let [adds] = <[_; 1]>::try_from(placed).map_err(|_| {
         mlua::Error::runtime(format!(
             "ui.contribute {{ target = \"{written}\" }}: one of `before`, `after`, `replace`, \
-             `prepend`, `append` or `remove = true`"
+             `prepend`, `append`, `wrap` or `remove = true`"
         ))
     })?;
     Ok(HookContribution {

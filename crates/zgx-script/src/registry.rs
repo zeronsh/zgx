@@ -541,9 +541,14 @@ thread_local! {
     static SCRIPT_PIECE: Cell<Option<ScriptPiece>> = const { Cell::new(None) };
 }
 /// `SCRIPT_PIECE`'s function: the view of script owner `hook`'s node on the
-/// path `applied`, built in its owner's host, if that host is loaded.
-pub(crate) type ScriptPiece =
-    fn(&zgx::reactive::Runtime, &Rc<HookContribution>, Rc<Applied>) -> Option<zgx::compose::View>;
+/// path `applied`, or, given what makes the element (`inner`), what its
+/// wrap makes of it, built in its owner's host, if that host is loaded.
+pub(crate) type ScriptPiece = fn(
+    &zgx::reactive::Runtime,
+    &Rc<HookContribution>,
+    Rc<Applied>,
+    Option<crate::lower::Make>,
+) -> Option<zgx::compose::View>;
 /// Script owner `hook`'s node at a mount point, on the path `applied`.
 pub(crate) fn script_piece(
     runtime: &zgx::reactive::Runtime,
@@ -552,7 +557,19 @@ pub(crate) fn script_piece(
 ) -> Option<zgx::compose::View> {
     SCRIPT_PIECE
         .with(Cell::get)
-        .and_then(|build| build(runtime, hook, applied))
+        .and_then(|build| build(runtime, hook, applied, None))
+}
+/// What script owner `hook`'s wrap makes of the element `inner` makes at a
+/// mount point, on the path `applied`.
+pub(crate) fn script_wrap(
+    runtime: &zgx::reactive::Runtime,
+    hook: &Rc<HookContribution>,
+    applied: Rc<Applied>,
+    inner: crate::lower::Make,
+) -> Option<zgx::compose::View> {
+    SCRIPT_PIECE
+        .with(Cell::get)
+        .and_then(|build| build(runtime, hook, applied, Some(inner)))
 }
 /// `registry`'s hosts told it changed.
 fn tell_hosts(registry: &Registry) {

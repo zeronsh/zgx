@@ -173,6 +173,7 @@ pub(crate) fn mount_point(
         let replaced = entries.clone();
         // In its place while shown (`display_contents` set by the style,
         // which `hidden` would not override).
+        let held_at: Rc<std::cell::Cell<Option<zgx::scene::NodeId>>> = Rc::default();
         let held = div().child(element).reactive_style(move || {
             let styles = zgx::style::Styles::new();
             let entries = replaced();
@@ -184,13 +185,85 @@ pub(crate) fn mount_point(
                 false => styles.display_contents(),
             }
         });
+        let held = {
+            let at = held_at.clone();
+            held.on_mount(move |handle| at.set(Some(handle.node())))
+        };
         div()
             .display_contents()
             .child(placed(Place::Before))
-            .child(held)
+            .child(wrapped(held, held_at, entries.clone(), applied.clone()))
             .child(placed(Place::Replace))
             .child(placed(Place::After))
     })
+}
+
+/// A native tree's element (`held`, made once, mounted at `held_at`) inside
+/// what owners wrap it in at its mount point, the lowest priority
+/// innermost: as wraps come and go they are built again and the element
+/// moves into them, its state kept (`compose::portable_adopting`: portable
+/// from its first move, nothing before).
+fn wrapped(
+    held: View,
+    held_at: Rc<std::cell::Cell<Option<zgx::scene::NodeId>>>,
+    entries: Entries,
+    applied: Option<Rc<Applied>>,
+) -> View {
+    thread_local!(static NEXT: std::cell::Cell<u64> = const { std::cell::Cell::new(0) });
+    let key: Rc<str> = NEXT
+        .with(|next| {
+            next.set(next.get() + 1);
+            format!("\0point:{}", next.get())
+        })
+        .into();
+    let (keys_of, mut held) = (entries.clone(), Some(held));
+    zgx::compose::keyed(
+        move || {
+            vec![
+                keys_of()
+                    .iter()
+                    .filter(|hook| hook.wraps().is_some())
+                    .map(Keyed::of)
+                    .collect::<Vec<Keyed>>(),
+            ]
+        },
+        move |wraps, cx| {
+            let element = match held.take() {
+                // As it is, the first time.
+                Some(held) => held,
+                None => zgx::compose::portable_adopting(key.clone(), held_at.get(), div()),
+            };
+            if wraps.is_empty() {
+                return element;
+            }
+            let element = std::cell::RefCell::new(Some(element));
+            let mut made: crate::lower::Make =
+                Rc::new(move || element.borrow_mut().take().unwrap_or_else(div));
+            let now = entries();
+            for hook in wraps
+                .iter()
+                .filter_map(|key| now.iter().find(|hook| Keyed::of(hook) == *key))
+            {
+                let (hook, inner) = (hook.clone(), made);
+                let (applied, runtime) = (applied.clone(), cx.runtime());
+                made = Rc::new(move || {
+                    let path = Applied::inside(applied.as_ref(), &hook);
+                    match hook.wraps() {
+                        Some(crate::node::WrapFn::Rust(f)) => {
+                            let (f, inside) = (f.clone(), inner.clone());
+                            let build: Rc<dyn Fn() -> View> = Rc::new(move || f(inside()));
+                            host_built(&build, path)
+                        }
+                        // A script owner's, built in its own host.
+                        _ => crate::registry::script_wrap(&runtime, &hook, path, inner.clone())
+                            .unwrap_or_else(|| inner()),
+                    }
+                });
+            }
+            made()
+        },
+    )
+    .display_contents()
 }
 
 /// A native owner's entry as a mount point keys it: by itself, weak.

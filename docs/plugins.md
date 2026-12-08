@@ -87,6 +87,7 @@ Targets match every owner's elements: the app's, and what other scripts and nati
 | add its first or last child (unstable) | `ui.contribute { target, prepend = node }`, `append = node` |
 | put a node in its place | `ui.contribute { target, replace = node }` |
 | leave it out (unstable) | `ui.contribute { target, remove = true }` |
+| wrap it (unstable) | `ui.contribute { target, wrap = function(el) return ui.column { header, el } end }` |
 | pass a prop through a function | `ui.filter { target, text = fn, … }` (text, label, hidden, disabled, tooltip, items, order) |
 | replace an app module | `ui.override { module = "@app/…", with = "./file" }` |
 | add to a slot the app made | `ui.contribute(name, node)` |
@@ -113,6 +114,8 @@ What a script adds reads what the app provides above where it lands (`provide`, 
 **Order among scripts** never comes from which loaded first: what several scripts add at one element (before it, after it, a filter, a slot's contributions) goes by script (a file script by its path from the app's folder, so `a/init.luau` comes before `b/init.luau`; a script given as code by its name), then in the order each script added it. Two entries that are the same script (one path, or one code script's name) load once: the second is left out, and the load says so. Of several scripts replacing one element, the last in that order shows, whichever loaded first; in a debug build the others are told, in `host.contributions()` and as their script's error, never dropped in silence. One script replacing an element twice shows its last, and is told nothing.
 
 **First and last children, and removing** (unstable, as `priority` is): `prepend` and `append` add an element's first and last child; its own children stay, their state kept, as these come and go (the first owner adding so builds the interface again, once). `remove = true` leaves the element out: it isn't built at all, and as the removal goes (the script reloads without it, the native owner is taken back) it is built fresh, its state starting again; of a removal and a replacement at one element, the later in the order below shows. In a native tree, whose elements are made once, a removed element is hidden instead and shows again as it was.
+
+**Wrapping** (unstable): `wrap = function(el) … end` puts the element inside what the function makes, `el` standing for the element. It runs once, as a component does. Wraps at one element stack by `priority`, the lowest innermost, and the element is moved between them, not built again: its state is kept as wraps come and go (the first owner wrapping anywhere builds the interface again, once). A function that fails or returns no node is reported, and the element shows unwrapped. A Rust owner wraps with `Composition::wrap(owner, target, priority, |el| …)`.
 
 **A priority** (unstable: it may change or go before it is part of the API) puts an entry before or after others' whatever their names: `ui.contribute { target = "#save", after = node, priority = -1 }`, and `priority = 1` on a `ui.filter` (where `order` stays the children's order). Entries go by priority (lower first, 0 unless given), then by owner, then as each owner added them.
 

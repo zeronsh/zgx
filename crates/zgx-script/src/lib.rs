@@ -2260,6 +2260,7 @@ fn script_piece_at_point(
     runtime: &zgx::reactive::Runtime,
     hook: &Rc<node::HookContribution>,
     applied: Rc<registry::Applied>,
+    inner: Option<lower::Make>,
 ) -> Option<zgx::compose::View> {
     let Some(registry::OwnerKey::Script { host, .. }) = &hook.by else {
         return None;
@@ -2269,7 +2270,10 @@ fn script_piece_at_point(
         .into_iter()
         .find(|inner| inner.id == *host)?;
     let loaded = host.current.borrow().clone()?;
-    lower::piece_at_point(hook, applied, &loaded.lowering)
+    match inner {
+        Some(inner) => Some(lower::wrap_layer(hook, inner, &loaded.lowering, applied)),
+        None => lower::piece_at_point(hook, applied, &loaded.lowering),
+    }
 }
 /// A reload as `ScriptHost::reload_report` says it: what keeping the
 /// modules a save didn't change would have done (#1369, phase a1).

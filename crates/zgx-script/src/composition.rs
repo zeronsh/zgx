@@ -136,6 +136,24 @@ impl Composition {
             Adds::Node(place, Piece::Built(Rc::new(build))),
         )
     }
+    /// Each element `target` names inside what `wrap` makes of it, given
+    /// the element as the layers beneath leave it: wraps stack by
+    /// `priority` (owner, as added), the lowest innermost, and the element
+    /// keeps its state as wraps come and go.
+    pub fn wrap(
+        &self,
+        owner: Owner,
+        target: &str,
+        priority: i32,
+        wrap: impl Fn(View) -> View + 'static,
+    ) -> Result<(), ComposeError> {
+        self.add(
+            owner,
+            target,
+            priority,
+            Adds::Wrap(crate::node::WrapFn::Rust(Rc::new(wrap))),
+        )
+    }
     /// The `prop` (text, label, hidden, disabled, tooltip, items or
     /// order) of each element `target` names passed through `f`, after the
     /// filters before it (by `priority`, owner, as added).

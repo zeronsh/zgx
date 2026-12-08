@@ -392,3 +392,104 @@ ui.contribute { target = "#save", after = ui.text { id = "scripted", "Scripted" 
     assert_eq!(count(&mut h, "Rusty"), 0);
     assert_eq!(count(&mut h, "From script"), 0);
 }
+
+/// One owner wrapping an element first: mount points' elements are
+/// portable from then on (the interface builds again, once).
+fn wraps_built(h: &mut Harness, composition: &Composition) {
+    let first = composition.owner("first wrap");
+    composition.wrap(first, "#title", 0, |el| el).unwrap();
+    h.frames(2);
+}
+
+#[test]
+fn a_wrap_coming_and_going_keeps_the_element_and_its_state() {
+    let mut h = with(&[]);
+    let composition = h.host.composition();
+    wraps_built(&mut h, &composition);
+    h.click("counter");
+    h.click("counter");
+    assert_eq!(count(&mut h, "counter=2"), 1);
+    let card = composition.owner("card");
+    composition
+        .wrap(card, "#counter", 0, |el| {
+            column().child(text("Card")).child(el)
+        })
+        .unwrap();
+    assert_eq!(
+        shown(&mut h, &["Save", "Card", "counter=2"]),
+        ["Save", "Card", "counter=2"]
+    );
+    // Wraps stack by priority, the lowest innermost.
+    let outer = composition.owner("outer");
+    composition
+        .wrap(outer, "#counter", 1, |el| {
+            column().child(text("Outer")).child(el)
+        })
+        .unwrap();
+    assert_eq!(
+        shown(&mut h, &["Outer", "Card", "counter=2"]),
+        ["Outer", "Card", "counter=2"]
+    );
+    // Still the element: clicked, it counts on.
+    h.click("counter");
+    assert_eq!(count(&mut h, "counter=3"), 1, "{:?}", h.texts());
+    composition.retract(card).unwrap();
+    assert_eq!(
+        shown(&mut h, &["Outer", "Card", "counter=3"]),
+        ["Outer", "counter=3"]
+    );
+    composition.retract(outer).unwrap();
+    assert_eq!(
+        shown(&mut h, &["Outer", "Card", "counter=3"]),
+        ["counter=3"],
+        "the element kept its state through every wrap"
+    );
+    let report = h.host.contributions();
+    assert!(report.iter().any(|r| r.place == "wrap"), "{report:?}");
+    assert_eq!(h.error(), None);
+}
+
+#[test]
+fn a_script_wraps_an_element_in_what_its_function_makes_of_el() {
+    let mut h = with(&[(
+        "card.luau",
+        r##"ui.contribute { target = "#counter", wrap = function(el)
+    return ui.column { ui.text { "Card" }, el }
+end }"##,
+    )]);
+    assert_eq!(h.error(), None);
+    h.click("counter");
+    h.click("counter");
+    assert_eq!(shown(&mut h, &["Card", "counter=2"]), ["Card", "counter=2"]);
+    // A native owner's around it, and taken back: the element kept.
+    let composition = h.host.composition();
+    let outer = composition.owner("outer");
+    composition
+        .wrap(outer, "#counter", 1, |el| {
+            column().child(text("Outer")).child(el)
+        })
+        .unwrap();
+    assert_eq!(
+        shown(&mut h, &["Outer", "Card", "counter=2"]),
+        ["Outer", "Card", "counter=2"]
+    );
+    composition.retract(outer).unwrap();
+    assert_eq!(
+        shown(&mut h, &["Outer", "Card", "counter=2"]),
+        ["Card", "counter=2"]
+    );
+    // What isn't a function is an error; a function returning no node is
+    // reported, and the element shows as it is.
+    let bad = with(&[(
+        "bad.luau",
+        r##"ui.contribute { target = "#save", wrap = 1 }"##,
+    )]);
+    let error = bad.error().unwrap_or_default();
+    assert!(error.contains("`wrap` is a function"), "{error}");
+    let mut empty = with(&[(
+        "empty.luau",
+        r##"ui.contribute { target = "#save", wrap = function(el) return 1 end }"##,
+    )]);
+    assert!(empty.error().is_some());
+    assert_eq!(shown(&mut empty, &["Save"]), ["Save"]);
+}

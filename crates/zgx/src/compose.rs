@@ -470,8 +470,9 @@ enum Kind {
     Component(Builder),
     /// `confined`: a box holding what it mounts, portals included.
     Confined(Box<View>),
-    /// `portable`: its key, and what it mounts.
-    Portable(Rc<str>, Box<View>),
+    /// `portable`: its key, what it mounts, and a node mounted elsewhere it
+    /// takes as its subtree if its key names none yet (`portable_adopting`).
+    Portable(Rc<str>, Box<View>, Option<NodeId>),
     Provider(Box<dyn FnOnce(&mut Context)>, Box<View>),
     Slot(Slot),
     Region(RegionBuilder),
@@ -3628,7 +3629,15 @@ pub fn confined(child: View) -> View {
 /// is (styles on the portable itself are not applied on a move).
 #[doc(hidden)]
 pub fn portable(key: impl Into<Rc<str>>, view: View) -> View {
-    View::new(Kind::Portable(key.into(), Box::new(view)))
+    View::new(Kind::Portable(key.into(), Box::new(view), None))
+}
+/// `portable`, which first takes `mounted`, a node mounted elsewhere (not
+/// as a portable), as its key's subtree if the key names none yet: an
+/// element made once becomes portable as it first moves, and costs nothing
+/// until then. `view` mounts only if neither is there.
+#[doc(hidden)]
+pub fn portable_adopting(key: impl Into<Rc<str>>, mounted: Option<NodeId>, view: View) -> View {
+    View::new(Kind::Portable(key.into(), Box::new(view), mounted))
 }
 /// A signal-controlled modal portal. Children and fluent styles describe its panel.
 pub fn modal(label: impl Into<String>, open: Signal<bool>) -> View {
@@ -6371,9 +6380,13 @@ fn mount_portable(
     parent: NodeId,
     key: Rc<str>,
     child: View,
+    adopt: Option<NodeId>,
     view: View,
     environment: Environment,
 ) -> NodeId {
+    if let Some(mounted) = adopt {
+        ui.adopt_portable(&key, mounted);
+    }
     if let Some(root) = ui.take_portable(&key, parent) {
         return root;
     }
@@ -6422,7 +6435,9 @@ pub(crate) fn mount(
     let root = match kind {
         Kind::Component(build) => mount_component(ui, parent, build, view, environment),
         Kind::Confined(child) => mount_confined(ui, parent, *child, environment),
-        Kind::Portable(key, child) => mount_portable(ui, parent, key, *child, view, environment),
+        Kind::Portable(key, child, adopt) => {
+            mount_portable(ui, parent, key, *child, adopt, view, environment)
+        }
         Kind::Provider(provide, child) => {
             mount_provider(ui, parent, provide, *child, view, environment)
         }
