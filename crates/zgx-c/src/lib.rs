@@ -709,15 +709,19 @@ pub unsafe extern "C" fn zgx_headless_frame(headless: *mut Headless) {
     unsafe { &mut *headless }.settle();
 }
 
-/// The first text node showing exactly `text`, depth first.
+/// The first text node showing exactly `text` (a paragraph, all its runs'),
+/// depth first.
 fn find_text(
     scene: &zgx::scene::Scene,
     node: zgx::scene::NodeId,
     text: &str,
 ) -> Option<zgx::scene::NodeId> {
-    if let zgx::scene::NodeKind::Text { text: shown, .. } = scene.kind(node)
-        && &**shown == text
-    {
+    let shows = match scene.kind(node) {
+        zgx::scene::NodeKind::Text { text: shown, .. } => **shown == *text,
+        zgx::scene::NodeKind::RichText { text: shown } => shown.text() == text,
+        _ => false,
+    };
+    if shows {
         return Some(node);
     }
     scene

@@ -36,6 +36,22 @@ ui.input({draft, ui.label("New note"), ui.placeholder("Write a note"), ui.on_sub
 ui.post(add_note, n, free_note)
 ```
 
+## Pictures, painting and rich text
+
+`ui.image`, `ui.svg`, `ui.canvas` and `ui.glass` are Luau's elements
+(`zgx/media.odin`); a canvas's draw proc records rects, paths, gradients,
+pictures, shadows and text into the canvas it is given, again only as its
+size or the states it read change. Bitmaps and shaders are handles, held by
+each element showing one; `ui.render_canvas` makes a drawing into a PNG,
+JPEG or WebP with no window. `ui.rich` lays out its texts and `ui.span`s as
+one paragraph (`zgx/text.odin`):
+
+```odin
+ui.image({ui.src("photo.png"), ui.label("The bay"), ui.w(240), ui.fallback(initials)})
+ui.canvas({ui.h(120), ui.w_full(), ui.draw(draw_chart, &prices)})
+ui.rich({"Read the ", ui.span({"guide", ui.href(url), ui.color(.Accent)}), "."})
+```
+
 ## Plugins: owners
 
 An app's elements carry what selectors match (`ui.id("save")`,
