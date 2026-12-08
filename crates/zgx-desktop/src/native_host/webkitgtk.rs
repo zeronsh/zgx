@@ -134,7 +134,8 @@ fn started() -> bool {
                 let _ = sender.send(ready);
                 if ready {
                     // SAFETY: GDK's error trap and GTK's main loop, on its
-                    // thread; it never returns. The trap stays: on X11, GDK
+                    // thread; it returns only at the process's exit
+                    // (`stop_gtk`). The trap stays: on X11, GDK
                     // asks the server about the pages' offscreen windows,
                     // which have none of their own there, and an error
                     // would end the program (GTK's connection is its own:
@@ -143,6 +144,16 @@ fn started() -> bool {
                         (api.gdk_error_trap_push)();
                         (api.gtk_main)();
                     }
+                    // Nothing of GTK's or WebKit's runs here again: the
+                    // process is exiting, and its teardown has them alone.
+                    let (stopped, told) = &STOPPED;
+                    *stopped
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner()) = true;
+                    told.notify_all();
+                    loop {
+                        std::thread::park();
+                    }
                 }
             });
         let ready = thread.is_ok() && receiver.recv().unwrap_or(false);
@@ -150,8 +161,56 @@ fn started() -> bool {
             eprintln!("zgx: web views unavailable: GTK found no display");
         }
         LIVE.store(ready, std::sync::atomic::Ordering::Relaxed);
+        if ready {
+            // Registered after GTK's and WebKit's own exit handlers, so run
+            // before them (exit runs them last first).
+            // SAFETY: `stop_at_exit` is a C function taking nothing.
+            unsafe { libc::atexit(stop_at_exit) };
+        }
         ready
     })
+}
+
+/// Whether GTK's thread has left its loop for good (`stop_gtk`).
+static STOPPED: (Mutex<bool>, std::sync::Condvar) = (Mutex::new(false), std::sync::Condvar::new());
+/// How long the process's exit waits for GTK's thread to stop.
+const STOP_AT_MOST: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// At the process's exit (`std::process::exit`, or `main` returning), with
+/// pages live or not: GTK's thread stops first. Exit runs the libraries'
+/// teardown (WebKit's, GLib's, Mesa's statics) on the exiting thread, and
+/// GTK's thread, still in its loop, ran WebKit on what they freed: the
+/// web-view-schemes probe died of SIGSEGV after its last check
+/// (47942060415).
+extern "C" fn stop_at_exit() {
+    stop_gtk(STOP_AT_MOST);
+}
+
+/// Ends GTK's loop and waits up to `at_most` for its thread to leave it,
+/// for good (it parks): whether it did. Called on GTK's own thread (a page's
+/// callback exiting the process), there is no loop to wait for: false.
+fn stop_gtk(at_most: std::time::Duration) -> bool {
+    if std::thread::current().name() == Some("zgx-webkitgtk") {
+        return false;
+    }
+    let (stopped, told) = &STOPPED;
+    let lock = || {
+        stopped
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    };
+    if !*lock() {
+        on_gtk(|_| {
+            if let Some(api) = gtk::api() {
+                // SAFETY: on GTK's thread, inside its loop (a job).
+                unsafe { (api.gtk_main_quit)() };
+            }
+        });
+    }
+    let (done, _) = told
+        .wait_timeout_while(lock(), at_most, |stopped| !*stopped)
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    *done
 }
 
 /// Run `job` on GTK's thread, at its loop's next turn.
@@ -6042,6 +6101,129 @@ struct Out { @builtin(position) position: vec4<f32>, @location(0) uv: vec2<f32> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Exiting the process with a page live and running script never dies
+    /// on a signal: GTK's thread leaves WebKit, within the bound, before
+    /// the libraries' teardown (`stop_at_exit`). Each try is a process of
+    /// its own (this test, run again); five tries, as the crash came
+    /// rarely. Each exit is timed, from just before `process::exit` until
+    /// the process is gone, against one that never started GTK (which has
+    /// no handler to run) and one whose GTK thread is stuck (the bound).
+    /// Needs a display (CI runs it under Xvfb); skipped without one.
+    #[test]
+    fn exiting_with_a_live_page_stops_gtk_first() {
+        const CHILD: &str = "ZGX_WEBKITGTK_EXIT_CHILD";
+        let now = || {
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+        };
+        if let Some(mode) = std::env::var_os(CHILD) {
+            let exit = || {
+                use std::io::Write;
+                println!("EXIT-CHILD exiting at {}", now().as_nanos());
+                let _ = std::io::stdout().flush();
+                std::process::exit(0)
+            };
+            if mode == "bare" {
+                exit();
+            }
+            if !started() {
+                println!("EXIT-CHILD no display");
+                std::process::exit(0);
+            }
+            let (sender, receiver) = std::sync::mpsc::channel();
+            on_gtk(move |_| {
+                let api = gtk::api().expect("GTK runs");
+                // SAFETY: on GTK's thread: a WebKit view in an offscreen
+                // window, kept until the process ends, loading a page
+                // whose script runs on until then.
+                unsafe {
+                    let window = page_window(api);
+                    let view = (api.g_object_new)(
+                        (api.webkit_web_view_get_type)(),
+                        std::ptr::null::<c_char>(),
+                    );
+                    (api.gtk_container_add)(window, view);
+                    (api.gtk_widget_show_all)(window);
+                    let html = c"<script>setInterval(() => { document.title = Math.random() }, 1)</script>";
+                    (api.webkit_web_view_load_html)(view, html.as_ptr(), c"about:blank".as_ptr());
+                }
+                let _ = sender.send(());
+            });
+            receiver
+                .recv_timeout(std::time::Duration::from_secs(10))
+                .expect("GTK made the page");
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            if mode == "stop" {
+                let start = std::time::Instant::now();
+                let stopped = stop_gtk(STOP_AT_MOST);
+                println!("EXIT-CHILD stopped {stopped} in {:?}", start.elapsed());
+                assert!(stop_gtk(std::time::Duration::ZERO), "stopped stays stopped");
+            }
+            if mode == "blocked" {
+                // GTK's thread busy past the bound when the process exits.
+                on_gtk(|_| std::thread::sleep(std::time::Duration::from_secs(10)));
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+            exit();
+        }
+        let run = |mode: &str| {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "native_host::webkitgtk::tests::exiting_with_a_live_page_stops_gtk_first",
+                ])
+                .args(["--nocapture", "--test-threads", "1"])
+                .env(CHILD, mode)
+                .output()
+                .expect("the test runs again");
+            let gone = now();
+            let said = String::from_utf8_lossy(&output.stdout).into_owned();
+            let took = said
+                .split("EXIT-CHILD exiting at ")
+                .nth(1)
+                .and_then(|rest| rest.split_whitespace().next()?.parse::<u128>().ok())
+                .map(|at| std::time::Duration::from_nanos((gone.as_nanos() - at) as u64));
+            (output, said, took)
+        };
+        let (stopped, said, _) = run("stop");
+        if said.contains("EXIT-CHILD no display") {
+            eprintln!("skipped: no display");
+            return;
+        }
+        assert!(stopped.status.success(), "{stopped:?}");
+        assert!(
+            said.contains("EXIT-CHILD stopped true"),
+            "GTK's thread stopped in time: {said}"
+        );
+        let times = |mode: &str, tries: usize| {
+            (0..tries)
+                .map(|_| {
+                    let (exited, _, took) = run(mode);
+                    assert!(
+                        exited.status.success(),
+                        "exit ({mode}): {:?}\n{}",
+                        exited.status,
+                        String::from_utf8_lossy(&exited.stderr)
+                    );
+                    took.expect("the child said when it exited")
+                })
+                .collect::<Vec<_>>()
+        };
+        let bare = times("bare", 5);
+        let live = times("exit", 5);
+        let blocked = times("blocked", 1);
+        eprintln!("exit took: no web view {bare:?}; a live page {live:?}; GTK stuck {blocked:?}");
+        assert!(
+            blocked[0] >= STOP_AT_MOST,
+            "a stuck GTK thread is waited for, up to the bound"
+        );
+        assert!(
+            blocked[0] < STOP_AT_MOST + std::time::Duration::from_secs(3),
+            "and no longer: {blocked:?}"
+        );
+    }
 
     /// Commands sent as focus enters a page (its focus, the Tab into it,
     /// keys typed meanwhile) are kept back and then sent all, in order;

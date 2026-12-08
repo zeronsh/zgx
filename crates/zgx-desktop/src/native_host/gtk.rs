@@ -132,6 +132,7 @@ api! {
     // GTK and GDK.
     fn gtk_init_check(*mut c_int, *mut *mut *mut c_char) -> gboolean;
     fn gtk_main();
+    fn gtk_main_quit();
     fn gtk_offscreen_window_new() -> Ptr;
     fn gtk_drag_cancel(Ptr);
     fn webkit_web_resource_get_uri(Ptr) -> *const c_char;
