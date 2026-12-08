@@ -354,7 +354,7 @@ pub(super) unsafe fn apply(mut view: View, own: &[RawProp]) -> View {
                     {
                         let e = RawEvent {
                             kind: event::POINTER_LOCK,
-                            flags: if *locked { held::ON } else { 0 },
+                            flags: if locked { held::ON } else { 0 },
                             ..RawEvent::default()
                         };
                         // SAFETY: the caller's.
@@ -377,7 +377,9 @@ pub(super) unsafe fn apply(mut view: View, own: &[RawProp]) -> View {
                 view = view.zoomable_with(
                     Box::new(move || zoom.get() as f32),
                     Box::new(move || read.with_untracked(|z| *z as f32)),
-                    Box::new(move |next| written.set(f64::from(next))),
+                    Box::new(move |next| {
+                        written.set(f64::from(next));
+                    }),
                 );
             }
             extra::ON_PASTE if p.tag == tag::FN && p.a != 0 => {
