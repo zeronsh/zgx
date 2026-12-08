@@ -123,6 +123,8 @@ pub mod tag {
     pub const WORD: u8 = 11;
     /// A place among options (`a`): a variant's option.
     pub const INDEX: u8 = 12;
+    /// A boolean state (`a`, a `Signal<bool>`'s handle).
+    pub const STATE_BOOL: u8 = 13;
 }
 
 /// The words styles take (`items`, `justify`, `direction`, `overflow`…),

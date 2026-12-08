@@ -118,8 +118,10 @@ ui.checkbox                           missing
 ui.combobox                           missing
 ui.disclosure                         missing
 ui.progress                           missing
+ui.section                                    missing
 ui.segmented                          missing
 ui.select                             missing
+ui.separator                                  missing
 ui.slider                             missing
 ui.stepper                            missing
 ui.tabs                               missing

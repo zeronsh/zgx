@@ -150,6 +150,7 @@ fn generated() -> String {
         ("STATE_F32", tag::STATE_F32),
         ("WORD", tag::WORD),
         ("INDEX", tag::INDEX),
+        ("STATE_BOOL", tag::STATE_BOOL),
     ] {
         writeln!(w, "TAG_{name} :: u8({value})").unwrap();
     }
@@ -251,6 +252,10 @@ const TAKES: &[(&str, &[&str])] = &[
     ),
 ];
 
+/// Styles named as elements are: `ui.grid()` the style, `ui.grid({…})` the
+/// element (a proc group in the element's area's file).
+const ELEMENTS_TOO: &[&str] = &["grid"];
+
 fn styles() -> String {
     let mut out = String::new();
     let w = &mut out;
@@ -296,7 +301,15 @@ fn styles() -> String {
                     ),
                 };
                 if !takes.contains(' ') {
-                    writeln!(w, "{style} :: #force_inline proc{body}\n").unwrap();
+                    // A style named as an element is (`grid`): the
+                    // element's area groups the two under the name.
+                    match ELEMENTS_TOO.contains(style) {
+                        true => {
+                            writeln!(w, "@(private)\n{style}_style :: #force_inline proc{body}\n")
+                        }
+                        false => writeln!(w, "{style} :: #force_inline proc{body}\n"),
+                    }
+                    .unwrap();
                     continue;
                 }
                 let name = format!("{style}_{suffix}");

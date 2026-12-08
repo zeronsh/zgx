@@ -646,7 +646,7 @@ state_int :: proc(value: int) -> Int {return Int(zgx_state_int_new(current_runti
 state_num :: proc(value: f64) -> Num {return Num(zgx_state_num_new(current_runtime, value))}
 state_bool :: proc(value: bool) -> Bool {return Bool(zgx_state_bool_new(current_runtime, value))}
 // A list's scroll position, at `y` points.
-scroll :: proc(y: f32 = 0) -> Scroll {return Scroll(zgx_state_f32_new(current_runtime, y))}
+scroll_state :: proc(y: f32 = 0) -> Scroll {return Scroll(zgx_state_f32_new(current_runtime, y))}
 // A state holding `value`, on the app's (or the headless interface's) runtime.
 state :: proc {
 	state_int,
