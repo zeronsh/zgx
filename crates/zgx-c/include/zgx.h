@@ -166,6 +166,9 @@ zgx_headless *zgx_headless_new(float width, float height);
 const zgx_runtime *zgx_headless_runtime(zgx_headless *headless);
 void zgx_headless_mount(zgx_headless *headless, zgx_view *view);
 void zgx_headless_frame(zgx_headless *headless);
+/* Moves its time on by `ms` milliseconds, each timer due by then firing in
+ * order; lays out. */
+void zgx_headless_wait(zgx_headless *headless, double ms);
 bool zgx_headless_has_text(zgx_headless *headless, const uint8_t *text, size_t len);
 bool zgx_headless_click_text(zgx_headless *headless, const uint8_t *text, size_t len);
 bool zgx_headless_hover_text(zgx_headless *headless, const uint8_t *text, size_t len);

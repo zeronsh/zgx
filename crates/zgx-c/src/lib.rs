@@ -444,24 +444,100 @@ pub unsafe extern "C" fn zgx_app_runtime(app: *mut App<'_>) -> *const Runtime {
 pub unsafe extern "C" fn zgx_app_render(app: *mut App<'_>, view: *mut View) {
     // SAFETY: the caller's.
     let (app, view) = unsafe { (&mut *app, take_view(view)) };
-    app.cx.render(view);
+    app.cx.render(areas::reactive::hosted(view));
 }
 
 // Headless: an interface with no window, for tests.
 
 /// An interface with no window: laid out, clicked and read as a test does.
+/// Its time is a virtual clock's, moved by [`zgx_headless_wait`] (timers,
+/// tooltips and animations wait on it); its platform a stand-in with a
+/// clipboard of its own, that opens no link and shows nothing.
 pub struct Headless {
     ui: zgx::widgets::Ui,
     _text: zgx_gpu::TextServices,
+    tasks: std::rc::Rc<std::cell::RefCell<zgx::task::LocalExecutor>>,
+    /// None when the thread has one already (another headless interface's).
+    clock: Option<zgx::clock::VirtualClock>,
+}
+
+/// A headless interface's platform: a clipboard, and links and badges
+/// taken (and dropped).
+#[derive(Default)]
+struct StandIn {
+    clipboard: std::cell::RefCell<Option<String>>,
+}
+impl zgx::platform::Platform for StandIn {
+    fn clipboard_text(&self) -> Option<String> {
+        self.clipboard.borrow().clone()
+    }
+    fn set_clipboard_text(&self, text: String) -> bool {
+        *self.clipboard.borrow_mut() = Some(text);
+        true
+    }
+    fn open_url(&self, _: &str) -> bool {
+        true
+    }
+    fn set_badge(&self, _: Option<&str>) -> bool {
+        true
+    }
+    fn open_files(
+        &self,
+        _: zgx::platform::FilePicker,
+    ) -> zgx::platform::Pending<Result<Vec<std::path::PathBuf>, String>> {
+        Box::pin(async { Err("no file dialogs here (headless)".into()) })
+    }
+    fn save_file(
+        &self,
+        _: zgx::platform::FilePicker,
+    ) -> zgx::platform::Pending<Result<Option<std::path::PathBuf>, String>> {
+        Box::pin(async { Err("no file dialogs here (headless)".into()) })
+    }
 }
 
 /// A headless interface `width` by `height` points.
 #[unsafe(no_mangle)]
 pub extern "C" fn zgx_headless_new(width: f32, height: f32) -> *mut Headless {
+    let clock = (!zgx::clock::is_virtual()).then(zgx::clock::VirtualClock::new);
     let ui = zgx::widgets::Ui::new(width, height);
     let text = zgx_gpu::TextServices::new();
     text.install(&mut ui.scene.borrow_mut());
-    Box::into_raw(Box::new(Headless { ui, _text: text }))
+    Box::into_raw(Box::new(Headless {
+        ui,
+        _text: text,
+        tasks: std::rc::Rc::default(),
+        clock,
+    }))
+}
+
+impl Headless {
+    /// Runs what is ready to, then lays out, until nothing more is.
+    fn settle(&mut self) {
+        while self.tasks.borrow_mut().tick() > 0 {}
+        self.ui.prepare_frame();
+        while self.tasks.borrow_mut().tick() > 0 {
+            self.ui.prepare_frame();
+        }
+    }
+}
+
+/// Moves the headless interface's time on by `ms` milliseconds, each timer
+/// due by then firing at its own time, in order, and lays out.
+///
+/// # Safety
+/// `headless` is live.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_headless_wait(headless: *mut Headless, ms: f64) {
+    // SAFETY: the caller's.
+    let headless = unsafe { &mut *headless };
+    headless.settle();
+    let Some(clock) = headless.clock.take() else {
+        return;
+    };
+    let by = std::time::Duration::from_secs_f64(ms.max(0.) / 1000.);
+    clock.advance(clock.elapsed() + by, || headless.settle());
+    headless.clock = Some(clock);
+    headless.settle();
 }
 
 /// Its runtime, for its states and theme.
@@ -482,8 +558,13 @@ pub unsafe extern "C" fn zgx_headless_runtime(headless: *mut Headless) -> *const
 pub unsafe extern "C" fn zgx_headless_mount(headless: *mut Headless, view: *mut View) {
     // SAFETY: the caller's.
     let (headless, view) = unsafe { (&mut *headless, take_view(view)) };
-    headless.ui.mount(view);
-    headless.ui.prepare_frame();
+    let platform = zgx::platform::PlatformService(std::rc::Rc::new(StandIn::default()));
+    let tasks = zgx::compose::TaskRunner::from_executor(headless.tasks.clone());
+    headless.ui.mount(zgx::compose::provide(
+        tasks,
+        zgx::compose::provide(platform, areas::reactive::hosted(view)),
+    ));
+    headless.settle();
 }
 
 /// Lays out what changed, as a frame does.
@@ -493,7 +574,7 @@ pub unsafe extern "C" fn zgx_headless_mount(headless: *mut Headless, view: *mut 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn zgx_headless_frame(headless: *mut Headless) {
     // SAFETY: the caller's.
-    unsafe { &mut *headless }.ui.prepare_frame();
+    unsafe { &mut *headless }.settle();
 }
 
 /// The first text node showing exactly `text`, depth first.
@@ -527,7 +608,7 @@ pub unsafe extern "C" fn zgx_headless_has_text(
     let (headless, Some(text)) = (unsafe { &mut *headless }, unsafe { text(text_at, len) }) else {
         return false;
     };
-    headless.ui.prepare_frame();
+    headless.settle();
     let scene = headless.ui.scene.borrow();
     find_text(&scene, scene.root(), text).is_some()
 }
@@ -556,13 +637,13 @@ pub unsafe extern "C" fn zgx_headless_click_text(
         .ui
         .dispatch(InputEvent::PointerDown { x, y, button });
     headless.ui.dispatch(InputEvent::PointerUp { x, y, button });
-    headless.ui.prepare_frame();
+    headless.settle();
     true
 }
 
 /// The middle of the text showing exactly `text`, laid out first.
 fn middle_of(headless: &mut Headless, text: &str) -> Option<(f32, f32)> {
-    headless.ui.prepare_frame();
+    headless.settle();
     let scene = headless.ui.scene.borrow();
     find_text(&scene, scene.root(), text).map(|node| {
         let r = scene.bounds(node);
@@ -592,7 +673,7 @@ pub unsafe extern "C" fn zgx_headless_hover_text(
     headless
         .ui
         .dispatch(zgx::input::InputEvent::PointerMove { x, y });
-    headless.ui.prepare_frame();
+    headless.settle();
     true
 }
 
@@ -614,7 +695,7 @@ pub unsafe extern "C" fn zgx_headless_bounds(
     let (headless, Some(text)) = (unsafe { &mut *headless }, unsafe { text(text_at, len) }) else {
         return false;
     };
-    headless.ui.prepare_frame();
+    headless.settle();
     let scene = headless.ui.scene.borrow();
     let Some(mut node) = find_text(&scene, scene.root(), text) else {
         return false;

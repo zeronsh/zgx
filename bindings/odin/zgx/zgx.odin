@@ -248,7 +248,7 @@ staged :: proc(args: []Arg, slot: u8) -> Group {
 }
 hover :: proc(args: []Arg) -> Group {return staged(args, SLOT_HOVER)}
 active :: proc(args: []Arg) -> Group {return staged(args, SLOT_ACTIVE)}
-focus :: proc(args: []Arg) -> Group {return staged(args, SLOT_FOCUS)}
+focus_style :: proc(args: []Arg) -> Group {return staged(args, SLOT_FOCUS)}
 disabled :: proc(args: []Arg) -> Group {return staged(args, SLOT_DISABLED)}
 
 // Recipes: a component's styles by variant, as Luau's `ui.variants`. Made
@@ -1005,10 +1005,13 @@ hover_over :: proc(h: Headless, s: string) -> bool {
 }
 // Where the text showing exactly `s` is laid out (`up` levels above it: 1,
 // the button a label is in), as x, y, width and height.
-bounds :: proc(h: Headless, s: string, up := 0) -> (rect: [4]f32, ok: bool) {
+headless_bounds :: proc(h: Headless, s: string, up := 0) -> (rect: [4]f32, ok: bool) {
 	ok = zgx_headless_bounds(Raw_Headless(h), raw_data(s), uint(len(s)), u32(up), &rect)
 	return
 }
+// Moves the headless interface's time on by `ms` milliseconds: each timer
+// due by then fires, in order, and what it changed is laid out.
+wait :: proc(h: Headless, ms: f64) {zgx_headless_wait(Raw_Headless(h), ms)}
 destroy :: proc(h: Headless) {
 	zgx_headless_free(Raw_Headless(h))
 	current_runtime = nil
