@@ -101,6 +101,57 @@ fn core_texts_glyphs_match_swashs() {
     }
 }
 
+/// Text's glyphs (`text::glyph_image`) are Core Text's on macOS, as AppKit
+/// and Chrome draw them: at small sizes Core Graphics covers a stem's ends
+/// otherwise than swash (a 12 px line of Geist had 5% less ink than both),
+/// and most of these glyphs differ from swash's.
+#[test]
+fn texts_glyphs_are_core_texts() {
+    let mut db = fontdb::Database::new();
+    db.load_font_data(include_bytes!("fonts/GeistVariable-subset.ttf").to_vec());
+    let mut fonts = FontSystem::new_with_locale_and_db("en-US".into(), db);
+    let id = fonts.db().faces().next().expect("Geist").id;
+    let font = fonts.get_font(id, fontdb::Weight::NORMAL).expect("a font");
+    let charmap = font.as_swash().charmap();
+    let mut swash = SwashCache::new();
+    let (mut glyphs, mut unlike_swash) = (0, 0);
+    for size in [11., 12., 13., 14.] {
+        for x in [0., 0.5] {
+            for c in "Retained views hold".chars().filter(|c| *c != ' ') {
+                let (key, _, _) = CacheKey::new(
+                    id,
+                    charmap.map(c),
+                    size,
+                    (x, 0.),
+                    fontdb::Weight::NORMAL,
+                    0,
+                    CacheKeyFlags::empty(),
+                );
+                let what = format!("{c:?} at {size} px, x + {x}");
+                let ours = zgx_gpu::text::glyph_image(&mut swash, &mut fonts, key).expect("drawn");
+                let theirs = zgx_gpu::core_text_glyph(&mut fonts, key).expect("Core Text draws it");
+                let at = |p: cosmic_text::Placement| (p.left, p.top, p.width, p.height);
+                assert_eq!(
+                    (at(ours.placement), &ours.data),
+                    (at(theirs.placement), &theirs.data),
+                    "{what}"
+                );
+                let swashs = swash
+                    .get_image_uncached(&mut fonts, key)
+                    .expect("swash draws it");
+                glyphs += 1;
+                unlike_swash += usize::from(
+                    (at(swashs.placement), &swashs.data) != (at(ours.placement), &ours.data),
+                );
+            }
+        }
+    }
+    assert!(
+        unlike_swash * 2 > glyphs,
+        "{unlike_swash} of {glyphs} unlike swash's"
+    );
+}
+
 /// Font smoothing (`SMOOTHING` on its key, `text::smoothing` of its colour)
 /// thickens a glyph's strokes as macOS's own text: black text's, white
 /// text's more; 0 draws it as before. Unless the user turned smoothing off.

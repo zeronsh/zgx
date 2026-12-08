@@ -1,13 +1,18 @@
-//! Glyphs drawn by Core Text (macOS) for the faces only Core Text can read
-//! (Apple's `hvgl`, as macOS 26's PingFang keeps them: zgx-cosmic-text's
-//! `Font::needs_platform_outlines`); every other face's are swash's,
-//! thickened as CoreGraphics does (`text::glyph_image`). The glyph comes out
+//! Glyphs drawn by Core Text (macOS), as macOS and Chrome draw them, for
+//! every face but a colour one's (`Font::is_color`) and one Core Text can't
+//! read, whose glyphs are swash's (`text::glyph_image`). Core Text also reads
+//! the faces swash can't (Apple's `hvgl`, as macOS 26's PingFang keeps them). The glyph comes out
 //! as swash's would: an alpha mask at the cache key's size and subpixel
 //! offset, placed from the pen position, for the atlas to take like any
 //! other. Its strokes are thickened as macOS's font smoothing thickens them
 //! for the text's colour (`CacheKeyFlags::SMOOTHING`, `text::smoothing`).
 use cosmic_text::{CacheKey, CacheKeyFlags, FontSystem, Placement, SwashContent, SwashImage};
-use std::{cell::RefCell, collections::HashMap, ffi::c_void};
+use std::{
+    cell::RefCell,
+    collections::HashMap,
+    ffi::c_void,
+    sync::{Arc, Weak},
+};
 
 type CFTypeRef = *const c_void;
 
@@ -148,8 +153,10 @@ impl Drop for Owned {
 
 #[derive(Default)]
 struct Cache {
-    /// Each face's descriptor (none: Core Text can't read it).
-    faces: HashMap<cosmic_text::fontdb::ID, Option<Owned>>,
+    /// Each face's descriptor (none: Core Text can't read it), with the font
+    /// it was read from: an id is one database's, and another's (a second
+    /// window's, a replaced face's) can be the same.
+    faces: HashMap<cosmic_text::fontdb::ID, (Weak<cosmic_text::Font>, Option<Owned>)>,
     /// Fonts made from them, by face, size, slant, weight and optical size.
     fonts: HashMap<(cosmic_text::fontdb::ID, u32, bool, u16, u16), Owned>,
 }
@@ -224,10 +231,8 @@ pub(crate) fn glyph_image(fonts: &mut FontSystem, key: CacheKey) -> Option<Swash
     if key.flags.contains(CacheKeyFlags::INLINE_BOX) {
         return None;
     }
-    let font = fonts.get_font(key.font_id, key.font_weight)?;
-    // Only the faces swash can't draw: asked of every glyph swash draws
-    // nothing for (a space), Core Text for the rest drew nothing more.
-    if !font.needs_platform_outlines() {
+    // A colour face's glyphs are swash's: Core Text's here are coverage alone.
+    if fonts.get_font(key.font_id, key.font_weight)?.is_color() {
         return None;
     }
     draw(fonts, key)
@@ -380,14 +385,20 @@ fn font_for(cache: &mut Cache, fonts: &mut FontSystem, key: CacheKey) -> Option<
         key.font_weight.0,
         key.font_optical,
     );
+    let face = fonts.get_font(key.font_id, cosmic_text::fontdb::Weight::NORMAL)?;
+    let read = (cache.faces.get(&key.font_id))
+        .is_some_and(|(from, _)| Weak::as_ptr(from) == Arc::as_ptr(&face));
+    if !read {
+        cache.fonts.retain(|slot, _| slot.0 != key.font_id);
+        let read = descriptor(fonts, key.font_id);
+        cache
+            .faces
+            .insert(key.font_id, (Arc::downgrade(&face), read));
+    }
     if let Some(font) = cache.fonts.get(&slot) {
         return Some(font.0);
     }
-    let descriptor = cache
-        .faces
-        .entry(key.font_id)
-        .or_insert_with(|| descriptor(fonts, key.font_id))
-        .as_ref()?;
+    let descriptor = cache.faces[&key.font_id].1.as_ref()?;
     let skew = CGAffineTransform {
         a: 1.,
         b: 0.,
@@ -500,21 +511,38 @@ fn draw(fonts: &mut FontSystem, key: CacheKey) -> Option<SwashImage> {
                 };
                 CTFontDrawGlyphs(font, &glyph, &at, 1, context);
             }
-            // Its rows, top first: the corner's are the canvas's last `h`.
-            let mut data = Vec::with_capacity(w * h);
-            for row in canvas.height - h..canvas.height {
-                let start = row * canvas.width;
-                data.extend_from_slice(&canvas.pixels[start..start + w]);
+            // Its rows, top first: the corner's are the canvas's last `h`,
+            // cut to its ink (the room left for antialiasing and smoothing
+            // took a third more of the atlas than swash's glyphs).
+            let row = |y: usize| {
+                let start = (canvas.height - h + y) * canvas.width;
+                &canvas.pixels[start..start + w]
+            };
+            let (mut x0, mut x1, mut y0, mut y1) = (w, 0, h, 0);
+            for y in 0..h {
+                if let Some(first) = row(y).iter().position(|&a| a != 0) {
+                    let last = row(y).iter().rposition(|&a| a != 0).unwrap_or(first);
+                    (x0, x1) = (x0.min(first), x1.max(last + 1));
+                    (y0, y1) = (y0.min(y), y + 1);
+                }
             }
-            Some(data)
+            if y1 == 0 {
+                return None;
+            }
+            let mut data = Vec::with_capacity((x1 - x0) * (y1 - y0));
+            for y in y0..y1 {
+                data.extend_from_slice(&row(y)[x0..x1]);
+            }
+            Some((data, x0, y0, x1 - x0, y1 - y0))
         })?;
+        let (data, x0, y0, w, h) = data;
         let mut image = SwashImage::new();
         image.content = SwashContent::Mask;
         image.placement = Placement {
-            left,
-            top,
-            width,
-            height,
+            left: left + x0 as i32,
+            top: top - y0 as i32,
+            width: w as u32,
+            height: h as u32,
         };
         image.data = data;
         Some(image)
