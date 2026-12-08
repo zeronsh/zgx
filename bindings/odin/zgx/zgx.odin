@@ -1125,9 +1125,20 @@ has_text :: proc(h: Headless, s: string) -> bool {
 click :: proc(h: Headless, s: string) -> bool {
 	return zgx_headless_click_text(Raw_Headless(h), raw_data(s), uint(len(s)))
 }
+// Clicks it with mouse button `button`, numbered as `Event.button` (4 back,
+// 5 forward).
+click_button :: proc(h: Headless, s: string, button: int) -> bool {
+	return zgx_headless_click_button(Raw_Headless(h), raw_data(s), uint(len(s)), u32(button))
+}
 // Moves the pointer over the text showing exactly `s`.
 hover_over :: proc(h: Headless, s: string) -> bool {
 	return zgx_headless_hover_text(Raw_Headless(h), raw_data(s), uint(len(s)))
+}
+// Presses and lets go the key named `name` ("Tab", "ArrowDown", "Escape",
+// "F5", a character) where the focus is, `held` (of Shift, Ctrl, Alt,
+// Meta) held; false if no key has that name.
+press_key :: proc(h: Headless, name: string, held: bit_set[Held;u32] = {}) -> bool {
+	return zgx_headless_key(Raw_Headless(h), raw_data(name), uint(len(name)), transmute(u32)held)
 }
 // Steps back (or forward) over the text showing exactly `s`, as a
 // trackpad's swipe between pages there does; whether something took it.

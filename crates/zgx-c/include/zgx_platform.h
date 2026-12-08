@@ -78,6 +78,17 @@ typedef struct zgx_fetch_calls {
 uint64_t zgx_fetch(const zgx_runtime *runtime, const zgx_request *request, const zgx_fetch_calls *calls);
 void zgx_fetch_cancel(uint64_t id);
 
+/* What the system asks the app to open (ui.on_open): the files' paths and
+ * the other URLs, lent for the call. Several handlers may listen; what comes
+ * before the first is added waits for it. */
+typedef void (*zgx_open_fn)(void *data, void *user, const zgx_str *files, size_t file_count, const zgx_str *urls, size_t url_count);
+/* Its id, for zgx_on_open_release. */
+uint64_t zgx_on_open(zgx_open_fn f, void *data, void *user);
+bool zgx_on_open_release(uint64_t id);
+/* Hands the handlers `count` URLs (file:// ones, or paths of files, as
+ * files), as the system does: the files an app's command line names. */
+void zgx_open_urls(const zgx_str *urls, size_t count);
+
 #ifdef __cplusplus
 }
 #endif

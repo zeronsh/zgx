@@ -792,6 +792,24 @@ pub unsafe extern "C" fn zgx_headless_click_text(
     text_at: *const u8,
     len: usize,
 ) -> bool {
+    // SAFETY: the caller's.
+    unsafe { zgx_headless_click_button(headless, text_at, len, 0) }
+}
+
+/// Clicks the middle of the text showing exactly `text` with mouse button
+/// `button` (0 the primary, 1 the middle, 2 the secondary, 4 back, 5
+/// forward: an aux click's numbers), then lays out. False if no text shows
+/// it.
+///
+/// # Safety
+/// As `zgx_headless_has_text`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_headless_click_button(
+    headless: *mut Headless,
+    text_at: *const u8,
+    len: usize,
+    button: u32,
+) -> bool {
     use zgx::input::{InputEvent, PointerButton};
     // SAFETY: the caller's.
     let (headless, Some(text)) = (unsafe { &mut *headless }, unsafe { text(text_at, len) }) else {
@@ -800,7 +818,12 @@ pub unsafe extern "C" fn zgx_headless_click_text(
     let Some((x, y)) = middle_of(headless, text) else {
         return false;
     };
-    let button = PointerButton::Primary;
+    let button = match button {
+        0 => PointerButton::Primary,
+        1 => PointerButton::Middle,
+        2 => PointerButton::Secondary,
+        n => PointerButton::Other(u16::try_from(n).unwrap_or(u16::MAX)),
+    };
     headless
         .ui
         .dispatch(InputEvent::PointerDown { x, y, button });
@@ -841,6 +864,66 @@ pub unsafe extern "C" fn zgx_headless_hover_text(
     headless
         .ui
         .dispatch(zgx::input::InputEvent::PointerMove { x, y });
+    headless.settle();
+    true
+}
+
+/// Presses and lets go the key named `name` ("Tab", "ArrowDown", "Escape",
+/// "Home", "PageUp", "F5", or a character), `held` its modifiers (shift 1,
+/// ctrl 2, alt 4, meta 8), where the focus is; lays out. False if the name
+/// is no key's.
+///
+/// # Safety
+/// As `zgx_headless_has_text`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_headless_key(
+    headless: *mut Headless,
+    name_at: *const u8,
+    len: usize,
+    held: u32,
+) -> bool {
+    use zgx::input::{InputEvent, Key, Modifiers};
+    // SAFETY: the caller's.
+    let (headless, Some(name)) = (unsafe { &mut *headless }, unsafe { text(name_at, len) }) else {
+        return false;
+    };
+    let key = match name {
+        "Tab" => Key::Tab,
+        "Enter" => Key::Enter,
+        "Space" | " " => Key::Space,
+        "Escape" => Key::Escape,
+        "Backspace" => Key::Backspace,
+        "Delete" => Key::Delete,
+        "ArrowLeft" => Key::ArrowLeft,
+        "ArrowRight" => Key::ArrowRight,
+        "ArrowUp" => Key::ArrowUp,
+        "ArrowDown" => Key::ArrowDown,
+        "Home" => Key::Home,
+        "End" => Key::End,
+        "PageUp" => Key::PageUp,
+        "PageDown" => Key::PageDown,
+        "Insert" => Key::Insert,
+        "ContextMenu" => Key::ContextMenu,
+        _ if let Some(n) = name.strip_prefix('F').and_then(|n| n.parse::<u8>().ok()) => {
+            Key::Function(n)
+        }
+        _ if name.chars().count() == 1 => Key::Character(name.to_owned()),
+        _ => return false,
+    };
+    let modifiers = Modifiers {
+        shift: held & 1 != 0,
+        control: held & 2 != 0,
+        alt: held & 4 != 0,
+        meta: held & 8 != 0,
+    };
+    let ui = &mut headless.ui;
+    ui.prepare_frame();
+    ui.dispatch(InputEvent::KeyDown {
+        key: key.clone(),
+        modifiers,
+        repeat: false,
+    });
+    ui.dispatch(InputEvent::KeyUp { key, modifiers });
     headless.settle();
     true
 }

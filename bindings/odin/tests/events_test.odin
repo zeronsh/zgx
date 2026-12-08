@@ -188,3 +188,56 @@ a_swipe_steps_back_or_forward_at_the_nearest_that_takes_it :: proc(t: ^testing.T
 	testing.expect(t, ui.swipe(h, "around"))
 	testing.expect_value(t, outer.back, 1)
 }
+
+// The button the focus last came to: this test's alone.
+focused_label: string
+
+@(test)
+a_focus_group_is_one_tab_stop_its_arrows_moving_inside :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	first := ui.ref()
+	defer ui.release_ref(first)
+	labels := [?]string{"Before", "Bold", "Italic", "Under", "After"}
+	took :: proc(e: ui.Event, data: rawptr) -> bool {
+		focused_label = (cast(^string)data)^
+		return false
+	}
+	ui.mount(h, ui.column({
+		ui.button({ui.ref(first), ui.on_focus(took, &labels[0]), labels[0]}),
+		ui.row({
+			ui.focus_group(.Horizontal),
+			ui.button({ui.on_focus(took, &labels[1]), labels[1]}),
+			ui.button({ui.on_focus(took, &labels[2]), labels[2]}),
+			ui.button({ui.on_focus(took, &labels[3]), labels[3]}),
+		}),
+		ui.button({ui.on_focus(took, &labels[4]), labels[4]}),
+	}))
+	testing.expect(t, ui.focus(first))
+	ui.wait(h, 0)
+	testing.expect_value(t, focused_label, "Before")
+	// Tab lands on the group's first, the arrows move along it, and Tab
+	// leaves the group whole.
+	testing.expect(t, ui.press_key(h, "Tab"))
+	testing.expect_value(t, focused_label, "Bold")
+	testing.expect(t, ui.press_key(h, "ArrowRight"))
+	testing.expect_value(t, focused_label, "Italic")
+	testing.expect(t, ui.press_key(h, "Tab"))
+	testing.expect_value(t, focused_label, "After")
+	// Back in, Shift-Tab lands where it left.
+	testing.expect(t, ui.press_key(h, "Tab", {.Shift}))
+	testing.expect_value(t, focused_label, "Italic")
+	testing.expect(t, !ui.press_key(h, "NoSuchKey"))
+}
+
+@(test)
+a_zoomable_element_holds_its_zoom_in_a_state :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	zoom := ui.state(1.0)
+	ui.mount(h, ui.column({ui.zoomable(zoom), ui.text({"map"})}))
+	testing.expect(t, ui.has_text(h, "map"))
+	ui.set(zoom, 2.0)
+	ui.wait(h, 0)
+	testing.expect_value(t, ui.get(zoom), 2.0)
+}

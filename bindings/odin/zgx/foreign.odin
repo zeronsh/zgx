@@ -227,9 +227,11 @@ foreign lib {
 	zgx_headless_wait :: proc(headless: Raw_Headless, ms: f64) ---
 	zgx_headless_has_text :: proc(headless: Raw_Headless, text: [^]u8, len: uint) -> bool ---
 	zgx_headless_click_text :: proc(headless: Raw_Headless, text: [^]u8, len: uint) -> bool ---
+	zgx_headless_click_button :: proc(headless: Raw_Headless, text: [^]u8, len: uint, button: u32) -> bool ---
 	zgx_headless_hover_text :: proc(headless: Raw_Headless, text: [^]u8, len: uint) -> bool ---
 	zgx_headless_drag_text :: proc(headless: Raw_Headless, from: [^]u8, from_len: uint, to: [^]u8, to_len: uint) -> bool ---
 	zgx_headless_bounds :: proc(headless: Raw_Headless, text: [^]u8, len: uint, up: u32, out: ^[4]f32) -> bool ---
+	zgx_headless_key :: proc(headless: Raw_Headless, name: [^]u8, len: uint, held: u32) -> bool ---
 	zgx_headless_swipe_text :: proc(headless: Raw_Headless, text: [^]u8, len: uint, forward: bool) -> bool ---
 	zgx_headless_semantics :: proc(headless: Raw_Headless, text: [^]u8, len: uint, up: u32, out: ^Raw_Semantics) -> bool ---
 	zgx_headless_semantics_ref :: proc(headless: Raw_Headless, r: rawptr, out: ^Raw_Semantics) -> bool ---
@@ -291,6 +293,9 @@ foreign lib {
 	zgx_open_folder :: proc(picker: ^Raw_Picker, done: Raw_Paths_Fn, data, user: rawptr) ---
 	zgx_fetch :: proc(runtime: Raw_Runtime, request: ^Raw_Request, calls: ^Raw_Fetch_Calls) -> u64 ---
 	zgx_fetch_cancel :: proc(id: u64) ---
+	zgx_on_open :: proc(f: proc "c" (data, user: rawptr, files: [^]Raw_Str, file_count: uint, urls: [^]Raw_Str, url_count: uint), data, user: rawptr) -> u64 ---
+	zgx_on_open_release :: proc(id: u64) -> bool ---
+	zgx_open_urls :: proc(urls: [^]Raw_Str, count: uint) ---
 
 	// The overlays area's (crates/zgx-c/src/overlays.rs).
 	zgx_toast :: proc(runtime: Raw_Runtime, toast: ^Raw_Toast) -> u64 ---

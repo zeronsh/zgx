@@ -1625,10 +1625,13 @@ pub(crate) unsafe fn application(
     if raw.keep_running {
         app = app.quit_on_last_window_close(false);
     }
-    if let Some(f) = raw.on_event {
-        let (data, user) = (raw.data, raw.user);
-        app = app.on_application_event(move |event, _| match event {
-            ApplicationEvent::OpenUrls(urls) => {
+    // What it is asked to open goes to `zgx_on_open`'s handlers, then to
+    // the app's own `on_event`.
+    let (on_event, data, user) = (raw.on_event, raw.data, raw.user);
+    app = app.on_application_event(move |event, _| match event {
+        ApplicationEvent::OpenUrls(urls) => {
+            crate::platform::opened(&urls);
+            if let Some(f) = on_event {
                 let raw: Vec<RawStr> = urls
                     .iter()
                     .map(|u| RawStr {
@@ -1639,12 +1642,14 @@ pub(crate) unsafe fn application(
                 // SAFETY: the caller's.
                 unsafe { f(data, user, 0, raw.as_ptr(), raw.len()) }
             }
-            ApplicationEvent::Reopen => {
+        }
+        ApplicationEvent::Reopen => {
+            if let Some(f) = on_event {
                 // SAFETY: the caller's.
                 unsafe { f(data, user, 1, std::ptr::null(), 0) }
             }
-        });
-    }
+        }
+    });
     // The first window follows its visibility state, as `window` does.
     if let Some(visible) = visible {
         VISIBLE_FIRST.with(|v| *v.borrow_mut() = Some(visible));
