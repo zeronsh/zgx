@@ -156,7 +156,10 @@ fn mutate(scene: &mut Scene, tree: &Tree, step: u64) {
                 let t = scene.transform(group);
                 // A layer moved part of a pixel shows its texture resampled,
                 // where a fresh render rasterizes it there: alike, not equal.
-                if tree.layers && scene.is_layer(group) {
+                // The groups `layered` makes layers, not `is_layer`: a group
+                // at opacity 0 is one too (grouped, showing nothing), decided
+                // as a flush starts, and the replay flushes once.
+                if tree.layers && tree.groups[1..].contains(&group) {
                     continue;
                 }
                 scene.set_transform(

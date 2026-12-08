@@ -2209,7 +2209,8 @@ struct Node {
     /// measured under (`Scene::reads_available`): `READS_KNOWN` once worked
     /// out, cleared with its layout.
     reads: std::cell::Cell<u8>,
-    isolated: bool,
+    /// Isolated, grouped for its opacity, or watched for overlap (`Isolation`).
+    isolation: Isolation,
     /// Scale, rotation and skew, and its zoom; a node with either paints as
     /// a layer. Boxed: few nodes have one, and every node's size costs each
     /// tree walk.
@@ -2469,6 +2470,38 @@ struct Sticky {
     /// The translation this last gave it: any other is a new `own`.
     placed: f32,
 }
+/// `Node::isolation`: whether it paints as a group into a layer of its own,
+/// and, translucent, whether its opacity has to. Opacity groups, as CSS's
+/// does: what a translucent node holds composites as one picture, so where
+/// its parts overlap the one under doesn't show through the one over it.
+/// Where nothing it paints overlaps, opacity applied to each part is the
+/// same picture, with no layer: so only overlap makes one (`Grouped`).
+/// `None` is 0 and the layer states the highest: the walks test it as they
+/// tested a `bool`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+enum Isolation {
+    /// Opaque and not isolated: nothing to group.
+    None = 0,
+    /// Translucent, nothing it paints overlapping when last looked at:
+    /// each part takes its opacity. A change inside it queues it.
+    Watched = 1,
+    /// Translucent, something inside it changed since it was looked at:
+    /// `Scene::regroup` looks again as the next flush starts.
+    Queued = 2,
+    /// Translucent over overlapping content: a group, as `Isolated` is,
+    /// until it is opaque again.
+    Grouped = 3,
+    /// Isolated by `Scene::set_isolated`.
+    Isolated = 4,
+}
+impl Isolation {
+    /// Whether it paints as a layer, isolated or grouped.
+    #[inline(always)]
+    fn layer(self) -> bool {
+        self as u8 >= Isolation::Grouped as u8
+    }
+}
 /// `Node::special`: a contents node.
 const CONTENTS: u8 = 1;
 /// `Node::special`: a zoomed node.
@@ -2611,6 +2644,20 @@ impl Node {
             1. => matrix,
             zoom => matrix.then(zoom_about(bounds, zoom)),
         }
+    }
+    /// Counts `by` more changes inside it if it is a layer, has been one
+    /// (`promoted`) or is translucent: whether it was watched for overlap
+    /// (`Isolation::Watched`), now queued to be looked at again.
+    #[inline(always)]
+    fn mark_layer(&mut self, by: u64) -> bool {
+        if self.isolation != Isolation::None || self.promoted {
+            self.layer_revision = self.layer_revision.wrapping_add(by);
+            if self.isolation == Isolation::Watched {
+                self.isolation = Isolation::Queued;
+                return true;
+            }
+        }
+        false
     }
     /// Whether it composites through a content blur.
     fn filtered(&self) -> bool {
@@ -3696,7 +3743,12 @@ pub struct Scene {
     overflow_fades: Vec<(NodeId, [f32; 4])>,
     /// Nodes the platform paints (native views): their box is their ink.
     platform_nodes: Vec<NodeId>,
+    /// Nodes isolated, grouped or watched for overlap (`Isolation`): with
+    /// any, the invalidation walks mark their ancestors.
     isolation_count: usize,
+    /// Translucent nodes something inside changed under since they were
+    /// looked at for overlap (`Isolation::Queued`): `regroup` looks again.
+    regroup: Vec<NodeId>,
     /// A paint walk since the last `take_painted_fades` passed a node that
     /// fades its edges (set where the walk works its mask out anyway).
     painted_fades: std::cell::Cell<bool>,
@@ -4038,7 +4090,7 @@ impl Scene {
                     advanced_layout: None,
                     arrange_dirty: true,
                     reads: std::cell::Cell::new(0),
-                    isolated: false,
+                    isolation: Isolation::None,
                     local: None,
                     image_mask: None,
                     paint_flags: PaintFlags::None,
@@ -4107,6 +4159,7 @@ impl Scene {
             repaints_read: std::cell::Cell::new(false),
             repaints_unread: REPAINTS_UNREAD,
             isolation_count: 0,
+            regroup: Vec::new(),
             painted_fades: std::cell::Cell::new(false),
             transformed: 0,
             filtered: std::cell::Cell::new(0),
@@ -5505,7 +5558,7 @@ impl Scene {
     #[inline]
     pub fn is_layer(&self, id: NodeId) -> bool {
         let node = self.node(id);
-        node.isolated || node.transformed() || node.effect_layer()
+        node.isolation.layer() || node.transformed() || node.effect_layer()
     }
     /// `id`'s content blur (`Effects::filter_blur`).
     pub fn filter_blur(&self, id: NodeId) -> f32 {
@@ -8863,7 +8916,7 @@ impl Scene {
             advanced_layout: None,
             arrange_dirty: true,
             reads: std::cell::Cell::new(0),
-            isolated: false,
+            isolation: Isolation::None,
             local: None,
             image_mask: None,
             paint_flags: PaintFlags::None,
@@ -9187,7 +9240,7 @@ impl Scene {
         self.views.forget(id);
         self.cursor_styles -= usize::from(node.cursor.is_some());
         self.relative_count -= usize::from(node.style.relative);
-        if node.isolated {
+        if node.isolation != Isolation::None {
             self.isolation_count -= 1;
         }
         if node.special.any() {
@@ -10998,6 +11051,9 @@ impl Scene {
             }
         }
         self.node_mut(id).effects = effects;
+        if (old.opacity < 1.) != (effects.opacity < 1.) {
+            self.translucent_changed(id, effects.opacity < 1.);
+        }
         self.damage_subtree_with(id, &mut context);
         self.invalidate(id, COMPOSITE);
         self.keep_context(parent, context);
@@ -11040,12 +11096,111 @@ impl Scene {
         self.filter_changing(id, &effects);
         self.move_context = None;
         let node = self.node_mut(id);
+        let was = node.effects.opacity < 1.;
         node.transform = transform;
         node.effects = effects;
+        if was != (effects.opacity < 1.) {
+            self.translucent_changed(id, effects.opacity < 1.);
+        }
         self.geometry_revision = self.geometry_revision.wrapping_add(1);
         self.damage_subtree_with(id, &mut context);
         self.invalidate(id, COMPOSITE);
         self.keep_context(parent, context);
+    }
+    /// `id` turned translucent (`translucent`) or opaque: translucent, it is
+    /// looked at for overlap as the next flush starts (`regroup`); opaque, a
+    /// group it made for its opacity goes, the same pixels without it.
+    #[cold]
+    #[inline(never)]
+    fn translucent_changed(&mut self, id: NodeId, translucent: bool) {
+        // The root paints as no layer of its own.
+        if id == self.root {
+            return;
+        }
+        let node = self.node_mut(id);
+        match (node.isolation, translucent) {
+            (Isolation::None, true) => {
+                node.isolation = Isolation::Queued;
+                self.isolation_count += 1;
+                self.regroup.push(id);
+            }
+            (Isolation::Watched | Isolation::Queued, false) => {
+                node.isolation = Isolation::None;
+                self.isolation_count -= 1;
+            }
+            (Isolation::Grouped, false) => {
+                node.isolation = Isolation::None;
+                self.isolation_count -= 1;
+                self.invalidate(id, PAINT);
+            }
+            _ => {}
+        }
+    }
+    /// Looks again at each translucent node something inside changed under
+    /// (`Isolation::Queued`), its layout done: a group where what it paints
+    /// overlaps, each part taking its opacity where nothing does. A group
+    /// stays one until it is opaque again: either paints it right, and a
+    /// layer coming and going as its parts move would repaint it each time.
+    #[inline(never)]
+    fn regroup(&mut self) {
+        while let Some(id) = self.regroup.pop() {
+            if !self.contains(id) || self.node(id).isolation != Isolation::Queued {
+                continue;
+            }
+            if self.overlaps_within(id) {
+                self.damage_subtree(id);
+                self.node_mut(id).isolation = Isolation::Grouped;
+                self.invalidate(id, PAINT);
+            } else {
+                self.node_mut(id).isolation = Isolation::Watched;
+            }
+        }
+    }
+    /// Whether anything `id` paints overlaps anything else it paints, as far
+    /// as their inks tell: its own box against each child's ink, the
+    /// children's against each other's, and so on down; a layer inside it
+    /// paints as one. Inks are bounds, so overlap may be found where shapes
+    /// only come near: a group then, which paints them right all the same.
+    fn overlaps_within(&self, id: NodeId) -> bool {
+        let mut stack = vec![id];
+        let mut inks = Vec::new();
+        while let Some(at) = stack.pop() {
+            let node = self.node(at);
+            let children = self.children_raw(node);
+            if children.is_empty() {
+                continue;
+            }
+            inks.clear();
+            // As `ink` takes them: a box's own paint (its shadows) isn't cut
+            // by its clip, what it holds is.
+            let own = match &node.kind {
+                NodeKind::Quad(quad) | NodeKind::Panel { quad, .. } if quad.paints_nothing() => {
+                    None
+                }
+                NodeKind::Quad(_) | NodeKind::Panel { .. } => self.own_ink(at),
+                _ => self
+                    .own_ink(at)
+                    .and_then(|ink| clipped_bounds(Some(ink), node.bounds, &node.style)),
+            };
+            inks.extend(own);
+            for &child in children {
+                let Some(ink) = self
+                    .ink_alone(child)
+                    .and_then(|ink| clipped_bounds(Some(ink), node.bounds, &node.style))
+                else {
+                    continue;
+                };
+                inks.push(ink);
+                let held = self.tree_node(child);
+                if !(held.isolation.layer() || held.transformed() || held.effect_layer()) {
+                    stack.push(child);
+                }
+            }
+            if any_overlap(&mut inks) {
+                return true;
+            }
+        }
+        false
     }
     /// Bookkeeping before a node's effects change, ahead of its old damage.
     // Keep bookkeeping in each entry even when its application body is shared,
@@ -11095,12 +11250,12 @@ impl Scene {
             let mut current = Some(id);
             while let Some(ancestor) = current {
                 let node = self.node_mut(ancestor);
-                if (node.isolated || node.promoted)
-                    && (ancestor != id || flags & (LAYOUT | PAINT | PAINTED) != 0)
-                {
-                    node.layer_revision = node.layer_revision.wrapping_add(1);
-                }
+                let watched = (ancestor != id || flags & (LAYOUT | PAINT | PAINTED) != 0)
+                    && node.mark_layer(1);
                 current = node.parent;
+                if watched {
+                    self.regroup.push(ancestor);
+                }
             }
         }
         let mut current = Some(id);
@@ -11137,10 +11292,11 @@ impl Scene {
             let mut current = Some(id);
             while let Some(ancestor) = current {
                 let node = self.tree_node_mut(ancestor);
-                if node.isolated || node.promoted {
-                    node.layer_revision = node.layer_revision.wrapping_add(1);
-                }
+                let watched = node.mark_layer(1);
                 current = node.parent;
+                if watched {
+                    self.regroup.push(ancestor);
+                }
             }
         }
         let mut current = Some(id);
@@ -11420,15 +11576,17 @@ impl Scene {
                     false => node.reads.set(0),
                 }
             }
+            let mut watched = false;
             if layers {
                 marked = marked.wrapping_add(1);
-                if node.isolated || node.promoted {
-                    node.layer_revision = node.layer_revision.wrapping_add(marked);
-                }
+                watched = node.mark_layer(marked);
             }
             if !node.queued {
                 node.queued = true;
                 self.dirty.push(current);
+            }
+            if watched {
+                self.regroup.push(current);
             }
             if boundary {
                 if self.layout_roots.last() != Some(&current) {
@@ -11451,13 +11609,14 @@ impl Scene {
         if layers {
             while let Some(id) = parent {
                 let node = self.tree_node_mut(id);
-                if node.isolated || node.promoted {
-                    node.layer_revision = node.layer_revision.wrapping_add(marked);
-                }
+                let watched = node.mark_layer(marked);
                 if ink & BOUNDS_VALID != 0 {
                     ink = node.bounds_valid.replace(0);
                 }
                 parent = node.parent;
+                if watched {
+                    self.regroup.push(id);
+                }
             }
         } else if ink & BOUNDS_VALID != 0 {
             while let Some(id) = parent {
@@ -16482,6 +16641,9 @@ impl Scene {
         if self.filtered.get() != 0 {
             self.ink_drop_shadows();
         }
+        if !self.regroup.is_empty() {
+            self.regroup();
+        }
         let _span = crate::profile::span(crate::profile::Phase::Damage);
         report.layout_nodes = std::mem::take(&mut self.pending_layout_nodes);
         let dirty = std::mem::take(&mut self.dirty);
@@ -17445,36 +17607,62 @@ impl Scene {
             }
         }
     }
-    /// Isolates this subtree into an offscreen group. Opacity then applies once to
-    /// overlapping children. Legacy nodes retain per-primitive inherited opacity.
+    /// Isolates this subtree into an offscreen group, whatever it holds:
+    /// its opacity, filters and blend then apply once, to the group. A
+    /// translucent node groups without it where what it paints overlaps
+    /// (`Isolation`); isolated, it is a layer even where nothing does, and
+    /// keeps its pixels across transform and opacity changes.
     pub fn set_isolated(&mut self, id: NodeId, isolated: bool) {
-        if self.node(id).isolated == isolated {
+        let was = self.node(id).isolation;
+        if (was == Isolation::Isolated) == isolated {
+            return;
+        }
+        let now = match isolated {
+            true => Isolation::Isolated,
+            // Translucent: looked at for overlap as the next flush starts.
+            false if self.node(id).effects.opacity < 1. => Isolation::Queued,
+            false => Isolation::None,
+        };
+        // A group already, it stays one: nothing paints otherwise.
+        if was.layer() && now == Isolation::Isolated {
+            self.node_mut(id).isolation = now;
             return;
         }
         self.damage_subtree(id);
-        if isolated {
-            self.isolation_count += 1;
-        } else {
-            self.isolation_count -= 1;
+        match (was, now) {
+            (Isolation::None, _) => self.isolation_count += 1,
+            (_, Isolation::None) => self.isolation_count -= 1,
+            _ => {}
         }
-        self.node_mut(id).isolated = isolated;
+        if now == Isolation::Queued {
+            self.regroup.push(id);
+        }
+        self.node_mut(id).isolation = now;
         self.invalidate(id, PAINT);
     }
-    /// Whether `id` renders as a group into a cached layer (`isolated`).
+    /// Whether `set_isolated` isolated `id`. A translucent node over
+    /// overlapping content paints as a group too (`is_layer`).
     pub fn is_isolated(&self, id: NodeId) -> bool {
-        self.node(id).isolated
+        self.node(id).isolation == Isolation::Isolated
+    }
+    /// Whether `id` is translucent over content that overlaps, so composites
+    /// as a group (a layer) without being isolated: what CSS's opacity does.
+    #[doc(hidden)]
+    pub fn is_grouped(&self, id: NodeId) -> bool {
+        self.node(id).isolation == Isolation::Grouped
     }
     /// Counts changes to `id`'s layer contents: a renderer repaints its
     /// cached layer when this changes.
     pub fn layer_revision(&self, id: NodeId) -> u64 {
         self.node(id).layer_revision
     }
-    /// The isolated nodes.
+    /// The nodes that paint as groups: isolated, or translucent over
+    /// overlapping content.
     pub fn isolated_nodes(&self) -> impl Iterator<Item = NodeId> + '_ {
         self.slots.iter().enumerate().filter_map(|(index, slot)| {
             slot.node
                 .as_ref()
-                .filter(|node| node.isolated && !slot.dead)
+                .filter(|node| node.isolation.layer() && !slot.dead)
                 .map(|_| NodeId {
                     index: index as u32,
                     generation: slot.generation,
@@ -17673,7 +17861,7 @@ impl Scene {
     /// `paints_plainly`'s walk looks at it (blurs are `blur_nodes`').
     fn may_paint_unplainly(&self, id: NodeId) -> bool {
         let node = self.node(id);
-        node.isolated
+        node.isolation.layer()
             || node.transformed()
             || node.effect_layer()
             || fades(&node.style)
@@ -17777,7 +17965,7 @@ impl Scene {
         let mut stack = vec![(root, transform)];
         while let Some((id, parent_transform)) = stack.pop() {
             let node = self.node(id);
-            if node.isolated
+            if node.isolation.layer()
                 || node.transformed()
                 || node.effect_layer()
                 || node.effects.blur_radius > 0.
@@ -18204,7 +18392,7 @@ impl Scene {
     /// for one painting nothing now.
     pub fn item_in(&self, id: NodeId, inherited: &Inherited) -> Option<PaintItem<'_>> {
         let node = self.node(id);
-        if node.isolated
+        if node.isolation.layer()
             || node.transformed()
             || node.effect_layer()
             || node.effects.color_matrix().is_some()
@@ -18402,7 +18590,7 @@ impl Scene {
             let bounds = node.bounds.translated(transform);
             let transformed = node.transformed();
             let effect = node.effect_layer();
-            let isolated = (node.isolated || transformed || effect) && !is_root;
+            let isolated = (node.isolation.layer() || transformed || effect) && !is_root;
             let mut effects = if is_root {
                 Effects::default()
             } else {
@@ -19231,6 +19419,30 @@ fn quantized(rect: Rect) -> Rect {
         (rect.x + rect.width).ceil() - rect.x.floor(),
         (rect.y + rect.height).ceil() - rect.y.floor(),
     )
+}
+/// Whether any two of `inks` share area (touching edges share none).
+/// Sorted by their tops, each is compared with those starting above its
+/// bottom: a column or a row of boxes costs about its sort.
+fn any_overlap(inks: &mut [Rect]) -> bool {
+    if inks.len() < 2 {
+        return false;
+    }
+    inks.sort_unstable_by(|a, b| a.y.total_cmp(&b.y));
+    for (at, a) in inks.iter().enumerate() {
+        if a.width <= 0. || a.height <= 0. {
+            continue;
+        }
+        let bottom = a.y + a.height;
+        for b in &inks[at + 1..] {
+            if b.y >= bottom {
+                break;
+            }
+            if b.width > 0. && b.height > 0. && b.x < a.x + a.width && a.x < b.x + b.width {
+                return true;
+            }
+        }
+    }
+    false
 }
 fn clipped_bounds(parent: Option<Rect>, bounds: Rect, style: &Style) -> Option<Rect> {
     let (x, y) = clip_axes(style);

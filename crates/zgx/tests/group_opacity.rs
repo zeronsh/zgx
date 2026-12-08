@@ -1,0 +1,222 @@
+//! Opacity groups, as CSS's does: a translucent node over content that
+//! overlaps paints as a layer (`PaintItem::isolated`) composited once, and
+//! where nothing it paints overlaps, each part takes its opacity, with no
+//! layer.
+use zgx::scene::{
+    Color, Effects, Insets, Layout, NodeId, NodeKind, PaintItem, QuadStyle, Scene, Style, Transform,
+};
+
+const RED: Color = Color(220, 38, 38, 255);
+const BLUE: Color = Color(37, 99, 235, 255);
+
+/// A box `size` square at (`left`, `top`) in its parent.
+fn placed(left: f32, top: f32, size: f32) -> Style {
+    Style {
+        absolute: true,
+        width: Some(size),
+        height: Some(size),
+        margin: Insets {
+            left,
+            top,
+            ..Insets::default()
+        },
+        ..Style::default()
+    }
+}
+fn faded(opacity: f32) -> Effects {
+    Effects {
+        opacity,
+        ..Effects::default()
+    }
+}
+/// A 110-point container at (10, 10) holding two 70-point squares, the
+/// second at (`second`, `second`): they overlap below 70.
+fn pair(second: f32) -> (Scene, NodeId, [NodeId; 2]) {
+    let mut scene = Scene::new(240., 130.);
+    scene.set_kind(scene.root(), NodeKind::Container(Layout::Overlay));
+    let group = scene.append(
+        scene.root(),
+        NodeKind::Container(Layout::Overlay),
+        placed(10., 10., 110.),
+    );
+    let a = scene.append(group, NodeKind::Rect(RED), placed(0., 0., 70.));
+    let b = scene.append(group, NodeKind::Rect(BLUE), placed(second, second, 70.));
+    scene.flush();
+    (scene, group, [a, b])
+}
+/// `id`'s item as the window's paint walk yields it, a layer's included.
+fn item(scene: &Scene, id: NodeId) -> Option<PaintItem<'_>> {
+    scene
+        .layer_items(None)
+        .into_iter()
+        .find(|item| item.id == id)
+}
+/// A box filled with `fill`, holding what it holds as an overlay.
+fn filled(fill: Color) -> NodeKind {
+    NodeKind::Panel {
+        layout: Layout::Overlay,
+        quad: QuadStyle {
+            fill,
+            ..QuadStyle::default()
+        },
+    }
+}
+
+#[test]
+fn translucent_over_overlapping_children_paints_one_group() {
+    let (mut scene, group, [a, b]) = pair(40.);
+    scene.set_effects(group, faded(0.5));
+    scene.flush();
+    assert!(scene.is_layer(group) && scene.is_grouped(group));
+    assert!(
+        !scene.is_isolated(group),
+        "grouped, not isolated by the app"
+    );
+    let layer = item(&scene, group).expect("its layer paints");
+    assert!(layer.isolated);
+    assert_eq!(layer.effects.opacity, 0.5);
+    // Inside the layer each square paints whole: the group's opacity once.
+    let inside = scene.layer_items(Some(group));
+    for id in [a, b] {
+        let square = inside.iter().find(|item| item.id == id).unwrap();
+        assert_eq!(square.effects.opacity, 1.);
+    }
+    assert!(
+        item(&scene, a).is_none(),
+        "the window paints the layer alone"
+    );
+}
+
+#[test]
+fn children_apart_keep_their_own_opacity_and_no_layer() {
+    let (mut scene, group, [a, b]) = pair(70.);
+    scene.set_effects(group, faded(0.5));
+    scene.flush();
+    assert!(
+        !scene.is_layer(group),
+        "squares touching at a corner overlap nowhere"
+    );
+    assert!(!item(&scene, group).unwrap().isolated);
+    for id in [a, b] {
+        assert_eq!(item(&scene, id).unwrap().effects.opacity, 0.5);
+    }
+}
+
+#[test]
+fn a_translucent_leaf_is_no_layer() {
+    let (mut scene, _, [a, _]) = pair(70.);
+    scene.set_effects(a, faded(0.4));
+    scene.flush();
+    assert!(!scene.is_layer(a));
+    assert_eq!(item(&scene, a).unwrap().effects.opacity, 0.4);
+}
+
+#[test]
+fn a_box_under_its_child_groups() {
+    let mut scene = Scene::new(200., 100.);
+    scene.set_kind(scene.root(), NodeKind::Container(Layout::Overlay));
+    let card = scene.append(scene.root(), filled(RED), placed(0., 0., 80.));
+    let label = scene.append(card, NodeKind::Rect(BLUE), placed(10., 10., 20.));
+    scene.set_effects(card, faded(0.45));
+    scene.flush();
+    assert!(scene.is_layer(card), "its fill under its child overlaps it");
+    assert!(item(&scene, label).is_none());
+    // A clear box holding the same child paints nothing under it.
+    let other = scene.append(
+        scene.root(),
+        filled(Color(0, 0, 0, 0)),
+        placed(100., 0., 80.),
+    );
+    scene.append(other, NodeKind::Rect(BLUE), placed(10., 10., 20.));
+    scene.set_effects(other, faded(0.45));
+    scene.flush();
+    assert!(!scene.is_layer(other));
+}
+
+#[test]
+fn children_moving_into_each_other_group_and_opaque_again_ungroups() {
+    let (mut scene, group, [_, b]) = pair(70.);
+    scene.set_effects(group, faded(0.5));
+    scene.flush();
+    assert!(!scene.is_layer(group));
+    // A translation moves the second square onto the first.
+    scene.set_transform(b, Transform { x: -20., y: -20. });
+    scene.flush();
+    assert!(scene.is_layer(group), "overlapping now");
+    // Apart again, it stays a group while translucent: either paints right.
+    scene.set_transform(b, Transform::default());
+    scene.flush();
+    assert!(scene.is_layer(group));
+    // Opaque, its parts paint as any, with no layer.
+    scene.set_effects(group, faded(1.));
+    scene.flush();
+    assert!(!scene.is_layer(group));
+    assert!(!item(&scene, group).unwrap().isolated);
+}
+
+#[test]
+fn a_child_added_over_another_groups() {
+    let (mut scene, group, _) = pair(70.);
+    scene.set_effects(group, faded(0.5));
+    scene.flush();
+    assert!(!scene.is_layer(group));
+    scene.append(group, NodeKind::Rect(BLUE), placed(30., 30., 20.));
+    scene.flush();
+    assert!(scene.is_layer(group));
+}
+
+#[test]
+fn deeper_overlap_groups_and_a_layer_inside_paints_as_one() {
+    let mut scene = Scene::new(240., 130.);
+    let outer = scene.append(
+        scene.root(),
+        NodeKind::Container(Layout::Overlay),
+        placed(0., 0., 200.),
+    );
+    let inner = scene.append(
+        outer,
+        NodeKind::Container(Layout::Overlay),
+        placed(0., 0., 110.),
+    );
+    scene.append(inner, NodeKind::Rect(RED), placed(0., 0., 70.));
+    scene.append(inner, NodeKind::Rect(BLUE), placed(40., 40., 70.));
+    scene.set_effects(outer, faded(0.5));
+    scene.flush();
+    assert!(scene.is_layer(outer), "its grandchildren overlap");
+    // Isolated, the inner pair paints as one picture inside the outer.
+    scene.set_effects(outer, faded(1.));
+    scene.flush();
+    scene.set_isolated(inner, true);
+    scene.set_effects(outer, faded(0.5));
+    scene.flush();
+    assert!(!scene.is_layer(outer));
+}
+
+#[test]
+fn isolation_cleared_on_a_translucent_group_keeps_it_grouped() {
+    let (mut scene, group, _) = pair(40.);
+    scene.set_isolated(group, true);
+    scene.set_effects(group, faded(0.5));
+    scene.flush();
+    assert!(scene.is_isolated(group));
+    scene.set_isolated(group, false);
+    scene.flush();
+    assert!(!scene.is_isolated(group));
+    assert!(scene.is_layer(group), "its squares overlap");
+    // And the other way: isolated while grouped, it stays a layer opaque.
+    scene.set_isolated(group, true);
+    scene.set_effects(group, faded(1.));
+    scene.flush();
+    assert!(scene.is_layer(group) && scene.is_isolated(group));
+}
+
+#[test]
+fn removed_translucent_nodes_leave_no_walks_behind() {
+    let (mut scene, group, _) = pair(40.);
+    scene.set_effects(group, faded(0.5));
+    scene.flush();
+    assert!(scene.is_layer(group));
+    scene.remove(group);
+    scene.flush();
+    assert_eq!(scene.isolated_nodes().count(), 0);
+}
