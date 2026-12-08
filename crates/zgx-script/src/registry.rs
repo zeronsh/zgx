@@ -104,12 +104,10 @@ pub(crate) struct Registry {
     /// name, one for the rest (`""`), made as a mount point first reads it.
     native_signals: RefCell<HashMap<String, zgx::reactive::Signal<u32>>>,
 }
-/// Told as a runtime's registry is made: what native trees built before
-/// it follow, made as one first reads it.
-#[cfg(feature = "native")]
+/// Told as a runtime's registry is made: what native trees and points
+/// built before it follow, made as one first reads it.
 struct Made(zgx::reactive::Signal<u32>);
 /// The signal telling a runtime's registry was made.
-#[cfg(feature = "native")]
 pub(crate) fn made_signal(runtime: &zgx::reactive::Runtime) -> zgx::reactive::Signal<u32> {
     runtime
         .extension(|runtime| Made(runtime.signal(0)))
@@ -135,8 +133,8 @@ impl Registry {
         let registry = Self::made(runtime);
         #[cfg(feature = "native")]
         crate::native::compose_on();
-        // Native trees built before it follow this (`made_signal`).
-        #[cfg(feature = "native")]
+        // Native trees and points built before it follow this
+        // (`made_signal`).
         if let Some(made) = runtime.existing_extension::<Made>() {
             made.0.update(|n| *n = n.wrapping_add(1));
         }
@@ -193,6 +191,7 @@ impl Registry {
             .into_iter()
             .map(|mut hook| {
                 hook.key = identity.clone();
+                hook.by = Some(key.clone());
                 Rc::new(hook)
             })
             .collect();
@@ -249,7 +248,8 @@ impl Registry {
     /// end; whether it was now.
     pub(crate) fn add(self: &Rc<Self>, owner: u64, mut hook: HookContribution) -> bool {
         if let Some(name) = self.name(owner) {
-            hook.key = name;
+            hook.key = name.clone();
+            hook.by = Some(OwnerKey::Native { id: name });
         }
         self.change(Change::Add(owner, Rc::new(hook)))
     }
@@ -278,6 +278,10 @@ impl Registry {
                 }
             }
         };
+        hook.by = Some(OwnerKey::Script {
+            host,
+            id: identity.clone(),
+        });
         hook.key = identity;
         if self.change(Change::Add(n, Rc::new(hook))) {
             self.changed();
@@ -353,7 +357,6 @@ impl Registry {
         }
     }
     /// The signal native mount points of `key` follow, made the first time.
-    #[cfg(feature = "native")]
     pub(crate) fn native_signal(
         &self,
         runtime: &zgx::reactive::Runtime,
@@ -368,17 +371,25 @@ impl Registry {
             .insert(key.to_owned(), signal.clone());
         signal
     }
-    /// What native owners add at `node` of a native tree, in the
-    /// registry's order (one-part targets: a native tree marks no
-    /// ancestors).
-    #[cfg(feature = "native")]
-    pub(crate) fn native_at(&self, node: &crate::native::Selectable) -> Vec<Rc<HookContribution>> {
+    /// What native owners add at `node` of a native tree or a Rust view's
+    /// point (`points`), in the registry's order (one-part targets: a
+    /// native tree marks no ancestors), as `applied` lets them: none of
+    /// the element's own owner's, nor one that made what holds it.
+    pub(crate) fn native_at(
+        &self,
+        node: &crate::points::Selectable,
+        applied: Option<&Applied>,
+    ) -> Vec<Rc<HookContribution>> {
         let owners = self.owners.borrow();
         let mut at: Vec<(i32, Rc<HookContribution>)> = owners
             .iter()
             .filter(|((key, _), _)| matches!(key, OwnerKey::Native { .. }))
             .flat_map(|(_, owned)| owned.hooks.iter())
-            .filter(|hook| hook.target.ancestors.is_empty() && node.matches(&hook.target))
+            .filter(|hook| {
+                hook.target.ancestors.is_empty()
+                    && node.matches(&hook.target)
+                    && applied.is_none_or(|applied| applied.lets(hook))
+            })
             .map(|hook| (hook.priority, hook.clone()))
             .collect();
         at.sort_by_key(|(priority, _)| *priority);
@@ -421,6 +432,50 @@ impl Registry {
         (slots, indexed)
     }
 }
+
+/// The hooks applied above an element, nearest first, on a path through
+/// what owners add: the element's origin is the nearest's owner (none: the
+/// app's own). Built only inside what an owner added; the app's elements
+/// carry none, and pay nothing for it. A hook never applies at its own
+/// owner's elements, nor inside what it made: so each applies once at
+/// most on a path, and owners targeting each other's additions end.
+/// Script nodes carry it in their lowering (`lower::Lowering::applied`),
+/// views native code builds as a service (`provide`), which native mount
+/// points read.
+pub(crate) struct Applied {
+    hook: Weak<HookContribution>,
+    /// The owner of what is inside it: `hook`'s.
+    by: Option<OwnerKey>,
+    parent: Option<Rc<Applied>>,
+}
+impl Applied {
+    /// `hook`'s path: `above`, and it.
+    pub(crate) fn inside(above: Option<&Rc<Applied>>, hook: &Rc<HookContribution>) -> Rc<Applied> {
+        Rc::new(Applied {
+            hook: Rc::downgrade(hook),
+            by: hook.by.clone(),
+            parent: above.cloned(),
+        })
+    }
+    /// Whether `hook` may apply at an element on this path: not its
+    /// owner's own, and not inside what it made.
+    pub(crate) fn lets(&self, hook: &HookContribution) -> bool {
+        if hook.by.is_some() && hook.by == self.by {
+            return false;
+        }
+        let mut at = Some(self);
+        while let Some(here) = at {
+            if std::ptr::eq(here.hook.as_ptr(), hook) {
+                return false;
+            }
+            at = here.parent.as_deref();
+        }
+        true
+    }
+}
+/// What a native owner's view is built with: its path, as a service the
+/// mount points in it read (`points::mount_point`).
+pub(crate) struct AppliedHere(pub Rc<Applied>);
 
 /// While one lives, changes native code makes to a registry wait (an
 /// interface is building from it); as the last ends, each registry's apply

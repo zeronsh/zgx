@@ -422,3 +422,95 @@ fn an_owner_made_in_a_click_adds_at_once() {
     assert!(h.shows("Added") && h.shows("Save"));
     assert!(h.click("Plug in"), "the tree built again works");
 }
+
+static FIRST: &str = "First";
+static LAST: &str = "Last";
+
+#[test]
+fn an_owner_adds_a_trees_first_and_last_child_and_removes_an_element() {
+    let h = Headless::new();
+    let o = owner(&h, "inside");
+    page(&h);
+    // SAFETY: live; the data static.
+    unsafe {
+        assert_eq!(
+            contribute(&h, o, "#save", 3, &FIRST, None, std::ptr::null_mut()),
+            0
+        );
+        assert_eq!(
+            contribute(&h, o, "#save", 4, &LAST, None, std::ptr::null_mut()),
+            0
+        );
+        assert_eq!(
+            contribute(&h, o, ".note", 5, &INSTEAD, None, std::ptr::null_mut()),
+            0
+        );
+    }
+    let x = |s: &str| {
+        let mut r = [0f32; 4];
+        // SAFETY: live; four floats.
+        assert!(unsafe { zgx_headless_bounds(h.0, s.as_ptr(), s.len(), 0, r.as_mut_ptr()) });
+        r[0]
+    };
+    assert!(h.shows("First") && h.shows("Last"));
+    assert!(
+        x("First") < x("Save") && x("Save") < x("Last"),
+        "inside the button"
+    );
+    assert!(!h.shows("A note"), "removed");
+    assert!(!h.has("Instead"), "a removal builds nothing");
+    // SAFETY: live.
+    assert_eq!(unsafe { zgx_retract(h.runtime(), o) }, 0);
+    assert!(!h.has("First") && !h.has("Last"));
+    assert!(h.shows("A note") && h.shows("Save"));
+}
+
+/// A text `#lent` reading "Lent", named.
+unsafe extern "C" fn build_named(_: *mut c_void, _: *mut c_void) -> *mut View {
+    let mut t = Tree::default();
+    t.node(
+        kind::TEXT,
+        &[str_prop("Lent"), id_prop(extra::ID, "lent")],
+        &[],
+    );
+    // SAFETY: a whole tree, live through the call.
+    unsafe { zgx_view_build(&t.raw()) }
+}
+
+#[test]
+fn an_owners_tree_is_a_target_for_others_and_never_its_own() {
+    let h = Headless::new();
+    page(&h);
+    let (lender, other) = (owner(&h, "lender"), owner(&h, "other"));
+    let target = "#lent";
+    // SAFETY: live; the data static.
+    unsafe {
+        let r = zgx_contribute(
+            h.runtime(),
+            lender,
+            "#title".as_ptr(),
+            "#title".len(),
+            1,
+            0,
+            build_named,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            None,
+        );
+        assert_eq!(r, 0);
+        assert_eq!(
+            contribute(&h, lender, target, 1, &INSTEAD, None, std::ptr::null_mut()),
+            0
+        );
+        assert_eq!(
+            contribute(&h, other, target, 1, &ADDED, None, std::ptr::null_mut()),
+            0
+        );
+    }
+    assert!(h.shows("Lent"));
+    assert!(h.shows("Added"), "another owner's at the lender's element");
+    assert!(!h.has("Instead"), "never the lender's own");
+    // SAFETY: live.
+    assert_eq!(unsafe { zgx_retract(h.runtime(), lender) }, 0);
+    assert!(!h.has("Lent") && !h.has("Added"), "gone with its target");
+}

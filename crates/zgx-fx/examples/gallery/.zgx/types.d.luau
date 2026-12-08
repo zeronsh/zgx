@@ -23023,15 +23023,23 @@ export type ModuleOverride = {
 	-- The replacement, relative to the script: "./card".
 	with: string,
 }
--- A script's node at an element of the root script's, by `target`
--- (`"#save"`, `"hook:toolbar.save"`, `".session-row"`,
--- `"#sidebar >> .session-row"`, `ui.selector('role:button "Save"')`):
--- before it, after it, or in its place.
+-- A script's node at an element, by `target` (`"#save"`,
+-- `"hook:toolbar.save"`, `".session-row"`, `"#sidebar >> .session-row"`,
+-- `ui.selector('role:button "Save"')`): before it, after it, or in its
+-- place. The app's elements and what other owners added are targets;
+-- what this script added is not.
 export type HookContribution = {
 	target: HookTarget | HookChain | Selector,
 	before: Node?,
 	after: Node?,
 	replace: Node?,
+	-- Unstable. The element's first child, its own children kept.
+	prepend: Node?,
+	-- Unstable. The element's last child, its own children kept.
+	append: Node?,
+	-- Unstable. `true`: the element isn't built at all; as the removal
+	-- goes (the script reloads without it), it is built fresh.
+	remove: boolean?,
 	-- Unstable. Where it goes among what other owners add at its target:
 	-- lower first (default 0), then by script, then as each added. A whole
 	-- number.

@@ -1943,6 +1943,9 @@ pub(crate) struct SpanIcon {
 pub(crate) const WINDOW_DRAG: u8 = 1;
 /// `Node::press_flags`: a press on it leaves focus where it is.
 pub(crate) const KEEPS_FOCUS: u8 = 2;
+/// `Node::press_flags`: a node holding another in its place where scripts
+/// add (`lower::in_place`): never a target itself.
+pub(crate) const IN_PLACE: u8 = 4;
 
 /// A node's tooltip (`tooltip`, `tooltip_placement`).
 #[derive(Default, Clone)]
@@ -2444,12 +2447,15 @@ pub(crate) struct Env {
 /// What a script adds to a slot: the slot, who added it (`ui.slot`'s
 /// `from`) and the node.
 pub(crate) type Contribution = (String, Rc<str>, Rc<Node>);
-/// Where a script's node goes against the element it targets.
+/// Where a script's node goes against the element it targets: beside it,
+/// in its place, or its first or last child.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Place {
     Before,
     After,
     Replace,
+    Prepend,
+    Append,
 }
 /// What a script adds at an element of the app's: a node (`ui.contribute
 /// { target, before | after | replace }`) or filters (`ui.filter`).
@@ -2462,6 +2468,10 @@ pub(crate) struct HookContribution {
     /// script's path from the app's folder, which names it in messages
     /// where two scripts share a file name. Set as it is registered.
     pub key: Rc<str>,
+    /// Its owner, set as it is registered: what it builds is that owner's
+    /// (an element's origin), and it never applies at that owner's own
+    /// elements (`registry::Applied`).
+    pub by: Option<crate::registry::OwnerKey>,
     /// Its script, which runs the filters.
     pub vm: Weak<Vm>,
     /// Where it applies now and what went wrong (`ScriptHost::contributions`).
@@ -2487,6 +2497,8 @@ pub(crate) enum Adds {
     Node(Place, Piece),
     /// What each filtered prop is passed through, in the order written.
     Filters(Vec<(Filtered, FilterFn)>),
+    /// The element, not built at all (`remove = true`).
+    Remove,
 }
 /// What a contribution shows: a script's node, or a view the host's code
 /// builds each time it mounts (`Composition::contribute`).
@@ -2527,8 +2539,28 @@ impl HookContribution {
             Adds::Node(Place::Before, _) => "before",
             Adds::Node(Place::After, _) => "after",
             Adds::Node(Place::Replace, _) => "replace",
+            Adds::Node(Place::Prepend, _) => "prepend",
+            Adds::Node(Place::Append, _) => "append",
             Adds::Filters(_) => "filter",
+            Adds::Remove => "remove",
         }
+    }
+    /// What it puts in the element's place, if it does: a piece
+    /// (`replace`), or nothing (`remove`).
+    pub(crate) fn in_place(&self) -> Option<Option<&Piece>> {
+        match &self.adds {
+            Adds::Node(Place::Replace, piece) => Some(Some(piece)),
+            Adds::Remove => Some(None),
+            _ => None,
+        }
+    }
+    /// Whether it adds beside the element (before or after it).
+    pub(crate) fn beside(&self) -> bool {
+        matches!(&self.adds, Adds::Node(Place::Before | Place::After, _))
+    }
+    /// Whether it adds inside the element (its first or last child).
+    pub(crate) fn inside(&self) -> bool {
+        matches!(&self.adds, Adds::Node(Place::Prepend | Place::Append, _))
     }
     /// What it shows, if it adds it `place`.
     pub(crate) fn placed(&self, place: Place) -> Option<&Piece> {
@@ -3001,8 +3033,8 @@ fn module_override(env: &Env, table: &Table) -> mlua::Result<(String, ModuleOver
     ))
 }
 
-/// `ui.contribute { target, before | after | replace }`: the target read,
-/// and one place.
+/// `ui.contribute { target, before | after | replace | prepend | append =
+/// node }` or `{ target, remove = true }`: the target read, and one place.
 fn hook_contribution(env: &Env, table: &Table, owner: Rc<str>) -> mlua::Result<HookContribution> {
     let written: String = table
         .get::<Option<String>>("target")?
@@ -3013,28 +3045,45 @@ fn hook_contribution(env: &Env, table: &Table, owner: Rc<str>) -> mlua::Result<H
         ("before", Place::Before),
         ("after", Place::After),
         ("replace", Place::Replace),
+        ("prepend", Place::Prepend),
+        ("append", Place::Append),
     ] {
         let value: mlua::Value = table.get(key)?;
         if !value.is_nil() {
-            placed.push((place, expect_node(value, &format!("`{key}`"))?));
+            placed.push(Adds::Node(
+                place,
+                Piece::Node(crate::script_only::ScriptOnly::new(expect_node(
+                    value,
+                    &format!("`{key}`"),
+                )?)),
+            ));
         }
     }
-    let [(place, node)] = <[_; 1]>::try_from(placed).map_err(|_| {
+    match table.get::<mlua::Value>("remove")? {
+        mlua::Value::Nil | mlua::Value::Boolean(false) => {}
+        mlua::Value::Boolean(true) => placed.push(Adds::Remove),
+        other => {
+            return Err(mlua::Error::runtime(format!(
+                "ui.contribute {{ target = \"{written}\" }}: `remove` is true, not {}",
+                other.type_name()
+            )));
+        }
+    }
+    let [adds] = <[_; 1]>::try_from(placed).map_err(|_| {
         mlua::Error::runtime(format!(
-            "ui.contribute {{ target = \"{written}\" }}: one of `before`, `after` or `replace`"
+            "ui.contribute {{ target = \"{written}\" }}: one of `before`, `after`, `replace`, \
+             `prepend`, `append` or `remove = true`"
         ))
     })?;
     Ok(HookContribution {
         target,
-        adds: Adds::Node(
-            place,
-            Piece::Node(crate::script_only::ScriptOnly::new(node)),
-        ),
+        adds,
         owner,
         vm: env.vm.clone(),
         stats: Rc::default(),
         priority: priority_of(table, "ui.contribute", &written)?,
         key: Rc::default(),
+        by: None,
         site: None,
     })
 }
@@ -3088,6 +3137,7 @@ fn hook_filter(env: &Env, table: &Table, owner: Rc<str>) -> mlua::Result<HookCon
         stats: Rc::default(),
         priority,
         key: Rc::default(),
+        by: None,
         site: None,
     })
 }
@@ -5745,7 +5795,8 @@ pub(crate) fn install_composition(lua: &Lua, ui: &Table) -> mlua::Result<()> {
                 _ => {
                     return Err(mlua::Error::runtime(
                         "ui.contribute takes a slot's name and a node, or \
-                         { target = \"#id\", before = node | after = node | replace = node }",
+                         { target = \"#id\", before | after | replace | prepend | append = node } \
+                         or { target = \"#id\", remove = true }",
                     ));
                 }
             }
