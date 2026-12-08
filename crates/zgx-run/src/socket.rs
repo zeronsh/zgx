@@ -224,7 +224,7 @@ fn tls_config() -> Arc<rustls::ClientConfig> {
 
 /// Connect, then carry messages each way until either side ends it.
 fn run(request: &SocketRequest, shared: &Mutex<Shared>, poller: &Poller) -> Result<(), String> {
-    let mut ws = connect(request)?;
+    let mut ws = connect(request, shared)?;
     if shared.lock().unwrap().closed {
         let _ = ws.close(None);
         return Ok(());
@@ -245,7 +245,7 @@ fn run(request: &SocketRequest, shared: &Mutex<Shared>, poller: &Poller) -> Resu
 /// Open `request`'s connection: TCP to its host (ten seconds at most per
 /// address), TLS for `wss://`, then the WebSocket handshake. No proxy, and
 /// the handshake follows no redirect.
-fn connect(request: &SocketRequest) -> Result<WebSocket<Stream>, String> {
+fn connect(request: &SocketRequest, shared: &Mutex<Shared>) -> Result<WebSocket<Stream>, String> {
     let mut http = request
         .url
         .as_str()
@@ -273,6 +273,9 @@ fn connect(request: &SocketRequest) -> Result<WebSocket<Stream>, String> {
     let mut last = None;
     let mut tcp = None;
     for address in addresses {
+        if shared.lock().unwrap().closed {
+            return Err("closed".into());
+        }
         match TcpStream::connect_timeout(&address, Duration::from_secs(10)) {
             Ok(stream) => {
                 tcp = Some(stream);

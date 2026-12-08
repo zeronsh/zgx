@@ -353,6 +353,15 @@ pub(crate) fn titlebar_area(
     }
 }
 
+/// Drop any per-window chrome state and AppKit notification observers owned by
+/// `window` when its host closes.
+pub(crate) fn forget_window(window: &winit::window::Window) {
+    #[cfg(target_os = "macos")]
+    mac::forget_window(window);
+    #[cfg(not(target_os = "macos"))]
+    let _ = window;
+}
+
 #[cfg(windows)]
 pub(crate) use win::{CaptionHost, blur_behind, fit_work_area, menu_theme, popup_blur_behind};
 
@@ -2598,37 +2607,67 @@ mod mac {
     /// in it go to the content under it. Otherwise it keeps a press's drag
     /// and release events (zgx would start a drag and never see it end).
     /// The traffic lights are in the titlebar view, not the toolbar's, and
-    /// stay clickable.
+    /// stay clickable. Installed once and scoped to zgx's `INSET_TOOLBAR` so
+    /// native panels and other toolbars keep normal hit-testing.
     fn toolbar_passes_through() {
         use objc2::runtime::Sel;
         use objc2_foundation::NSPoint;
-        extern "C-unwind" fn nothing(
-            _this: *mut AnyObject,
-            _cmd: Sel,
-            _point: NSPoint,
+        use std::sync::{Once, OnceLock};
+
+        type HitTestFn = extern "C-unwind" fn(*mut AnyObject, Sel, NSPoint) -> *mut AnyObject;
+        static INSTALLED: Once = Once::new();
+        static ORIGINAL: OnceLock<Option<HitTestFn>> = OnceLock::new();
+
+        extern "C-unwind" fn hit_test(
+            this: *mut AnyObject,
+            cmd: Sel,
+            point: NSPoint,
         ) -> *mut AnyObject {
-            std::ptr::null_mut()
+            // SAFETY: `this` is a live NSToolbarView passed by AppKit; we check
+            // whether its toolbar has zgx's `INSET_TOOLBAR` identifier before
+            // swallowing the hit test, and forward all others to the original IMP.
+            let is_inset = unsafe {
+                let toolbar: Option<Retained<AnyObject>> = msg_send![this, toolbar];
+                toolbar.and_then(|toolbar| {
+                    let id: Option<Retained<NSString>> = msg_send![&*toolbar, identifier];
+                    id.map(|id| id.to_string() == INSET_TOOLBAR)
+                })
+            }
+            .unwrap_or(false);
+            if is_inset {
+                return std::ptr::null_mut();
+            }
+            match ORIGINAL.get().and_then(|imp| *imp) {
+                Some(orig) => orig(this, cmd, point),
+                None => std::ptr::null_mut(),
+            }
         }
-        let Some(class) = AnyClass::get(c"NSToolbarView") else {
-            return;
-        };
-        // SAFETY: `nothing` has `hitTest:`'s C signature (self, _cmd, an
-        // NSPoint by value, returning an object), which the type encoding
-        // states; the runtime calls an `Imp` through that signature, so the
-        // transmute only erases the type of a function pointer. It returns
-        // nil, a valid `hitTest:` answer. `class_replaceMethod` is
-        // thread-safe and keeps nothing of ours but the function.
-        unsafe {
-            let imp: objc2::runtime::Imp = std::mem::transmute(
-                nothing as extern "C-unwind" fn(*mut AnyObject, Sel, NSPoint) -> *mut AnyObject,
-            );
-            objc2::ffi::class_replaceMethod(
-                class as *const AnyClass as *mut AnyClass,
-                sel!(hitTest:),
-                imp,
-                c"@@:{CGPoint=dd}".as_ptr(),
-            );
-        }
+
+        INSTALLED.call_once(|| {
+            let Some(class) = AnyClass::get(c"NSToolbarView") else {
+                return;
+            };
+            // SAFETY: `hit_test` matches `hitTest:`'s C ABI (self, _cmd,
+            // NSPoint by value, returning NSView*). `class_replaceMethod`
+            // returns the prior IMP (if defined directly on NSToolbarView)
+            // or we look it up on the superclass chain via `class_getMethodImplementation`.
+            unsafe {
+                let prior = class
+                    .instance_method(sel!(hitTest:))
+                    .map(objc2::runtime::Method::implementation);
+                let orig =
+                    prior.map(|imp| std::mem::transmute::<objc2::runtime::Imp, HitTestFn>(imp));
+                let _ = ORIGINAL.set(orig);
+                let imp: objc2::runtime::Imp =
+                    std::mem::transmute::<HitTestFn, objc2::runtime::Imp>(hit_test);
+                objc2::ffi::class_replaceMethod(
+                    class as *const AnyClass as *mut AnyClass,
+                    sel!(hitTest:),
+                    imp,
+                    c"@@:{CGPoint=dd}".as_ptr(),
+                );
+            }
+        });
     }
 
     /// The window's corner radius: it varies by macOS version and toolbar
@@ -2963,6 +3002,30 @@ mod mac {
             if let Some(placed) = placed.get_mut(&number) {
                 placed.observers = observers;
             }
+        });
+    }
+
+    pub(super) fn forget_window(window: &winit::window::Window) {
+        let Some(window) = ns_window(window) else {
+            return;
+        };
+        let number = window.windowNumber();
+        let old = PLACED.with_borrow_mut(|placed| placed.remove(&number));
+        if let Some(old) = old {
+            let center = objc2_foundation::NSNotificationCenter::defaultCenter();
+            for observer in old.observers {
+                // SAFETY: observers added by `keep_placed`.
+                unsafe { center.removeObserver(observer.as_ref()) };
+            }
+        }
+        BUTTONS.with_borrow_mut(|buttons| {
+            buttons.remove(&number);
+        });
+        AGAIN.with_borrow_mut(|again| {
+            again.remove(&number);
+        });
+        FULL_SCREEN_BEGAN.with_borrow_mut(|began| {
+            began.retain(|(n, _)| *n != number);
         });
     }
 

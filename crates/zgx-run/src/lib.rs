@@ -1135,6 +1135,8 @@ pub fn follow_windows(host: &ScriptHost, cx: &zgx_desktop::WindowContext) -> zgx
     let (list, host) = (host.windows(), host.clone());
     cx.ui.runtime.effect(move || {
         let windows = list.get();
+        // Drop handles whose windows were already closed by the user.
+        open.borrow_mut().retain(|_, handle| !handle.is_closed());
         // Gone from the list (an item's window, its item let go): closed.
         let gone: Vec<String> = open
             .borrow()

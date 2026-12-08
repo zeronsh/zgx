@@ -250,7 +250,8 @@ impl ScrollResampler {
             self.received.0 - self.applied.0 + self.wheel.0,
             self.received.1 - self.applied.1 + self.wheel.1,
         );
-        self.applied = self.received;
+        self.received = (0., 0.);
+        self.applied = (0., 0.);
         self.points.clear();
         self.wheel = (0., 0.);
         self.wheel_at = None;
@@ -302,6 +303,22 @@ impl ScrollResampler {
         let horizon = now.checked_sub(delay).unwrap_or(now);
         while self.points.len() > 1 && self.points[1].0 <= horizon {
             self.points.pop_front();
+        }
+        if self.points.len() <= 1
+            && self.received == self.applied
+            && self.received != (0., 0.)
+            && self
+                .points
+                .front()
+                .is_none_or(|(_, total)| *total == self.received)
+        {
+            // Re-zero running totals once caught up so long sessions never
+            // lose sub-pixel f32 precision to large accumulated offsets.
+            if let Some((_, total)) = self.points.front_mut() {
+                *total = (0., 0.);
+            }
+            self.received = (0., 0.);
+            self.applied = (0., 0.);
         }
         if self.whole_notches && self.wheel != (0., 0.) {
             delta.0 += std::mem::take(&mut self.wheel.0);
