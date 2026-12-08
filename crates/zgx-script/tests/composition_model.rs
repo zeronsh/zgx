@@ -1,5 +1,5 @@
 //! Composition against a model: random sequences of what owners do
-//! (scripts' and native code's contributions at every place, filters, a
+//! (scripts' and native code's contributions at every place, wraps, filters, a
 //! native owner taken back, a script reloaded with its rules changed or
 //! not) and what the app does (a branch opening and closing, rows added,
 //! dropped and reordered, counters clicked), the interface checked after
@@ -95,10 +95,15 @@ enum Act {
     Append(Made),
     Replace(Made),
     Remove,
+    /// Inside a column of `Made` and it (`wrap`).
+    Wrap(Made),
     /// `text` passed through, the label added.
     Text(String),
     /// `hidden` passed through: true.
     Hidden,
+    /// `on_click` passed through: a script's calls the element's twice, a
+    /// native owner's not at all.
+    Click,
 }
 /// An element a rule adds: a text `label` named `#label .class`.
 #[derive(Clone, Debug)]
@@ -144,6 +149,11 @@ impl Rule {
             Act::Remove => format!(
                 "ui.contribute {{ target = \"{target}\", remove = true, priority = {priority} }}"
             ),
+            Act::Wrap(m) => format!(
+                "ui.contribute {{ target = \"{target}\", priority = {priority}, \
+                 wrap = function(el) return ui.column {{ {}, el }} end }}",
+                made(m)
+            ),
             Act::Text(label) => format!(
                 "ui.filter {{ target = \"{target}\", priority = {priority}, \
                  text = function(t) return t .. \"+{label}\" end }}"
@@ -151,6 +161,10 @@ impl Rule {
             Act::Hidden => format!(
                 "ui.filter {{ target = \"{target}\", priority = {priority}, \
                  hidden = function() return true end }}"
+            ),
+            Act::Click => format!(
+                "ui.filter {{ target = \"{target}\", priority = {priority}, \
+                 on_click = function(original) original() original() end }}"
             ),
         }
     }
@@ -165,9 +179,6 @@ struct El {
     kids: Vec<El>,
     /// Children may be added to it (a row, a column, a button).
     container: bool,
-    /// Made by native code (a `point`): only native owners' entries apply
-    /// there, and no text filter.
-    native: bool,
     /// The counter it holds the state of, if it is one's button.
     counter: Option<&'static str>,
 }
@@ -252,6 +263,8 @@ struct Model<'a> {
 struct Expanded {
     texts: Vec<String>,
     counters: HashMap<&'static str, Vec<usize>>,
+    /// What a click on each counter adds, through the click filters at it.
+    clicks: HashMap<&'static str, u32>,
 }
 impl Model<'_> {
     fn expand(&self, app: &App) -> Expanded {
@@ -274,13 +287,8 @@ impl Model<'_> {
                 el.matches(&rule.target)
                     && origin != Some(&rule.who)
                     && !path.contains(n)
-                    && (!el.native || matches!(rule.who, Who::Native(_)))
                     && match &rule.act {
                         Act::Prepend(_) | Act::Append(_) => el.container,
-                        // Its text, or its first child's if that is a text
-                        // (with neither, still a filter there: it lowers the
-                        // element again as it comes and goes).
-                        Act::Text(_) => !el.native,
                         _ => true,
                     }
             })
@@ -294,7 +302,6 @@ impl Model<'_> {
             id: Some(made.label.clone()),
             classes: vec![made.class],
             text: Some(made.label.clone()),
-            native: matches!(rule.who, Who::Native(_)),
             ..El::default()
         };
         let mut path = path.to_vec();
@@ -318,10 +325,27 @@ impl Model<'_> {
                 self.made(*n, made, path, shows, out);
             }
         }
+        // Wraps, outermost first (the lowest priority innermost): each a
+        // column of its text and what it wraps. A wrap coming or going
+        // moves the element, its state kept.
+        for (n, rule) in at.iter().rev() {
+            if let Act::Wrap(made) = &rule.act {
+                self.made(*n, made, path, shows, out);
+            }
+        }
         // What replaces, removes or filters a counter's own button lowers
         // it again inside the component holding its state: kept.
         if let Some(counter) = el.counter {
             out.counters.insert(counter, above.to_vec());
+            let by = at
+                .iter()
+                .filter(|(_, rule)| matches!(rule.act, Act::Click))
+                .map(|(_, rule)| match rule.who {
+                    Who::Script(_) => 2,
+                    Who::Native(_) => 0,
+                })
+                .product();
+            out.clicks.insert(counter, by);
         }
         let in_place = at
             .iter()
@@ -339,7 +363,7 @@ impl Model<'_> {
             None => {
                 let mut above = above.to_vec();
                 above.extend(at.iter().filter_map(|(_, rule)| {
-                    matches!(rule.act, Act::Text(_) | Act::Hidden).then_some(rule.seq)
+                    matches!(rule.act, Act::Text(_) | Act::Hidden | Act::Click).then_some(rule.seq)
                 }));
                 let shows = shows && !at.iter().any(|(_, rule)| matches!(rule.act, Act::Hidden));
                 let filter = |text: &String| {
@@ -421,9 +445,11 @@ impl Case {
             .rules
             .iter()
             .filter_map(|rule| match &rule.act {
-                Act::Before(m) | Act::After(m) | Act::Prepend(m) | Act::Append(m) => {
-                    Some(format!("#{}", m.label))
-                }
+                Act::Before(m)
+                | Act::After(m)
+                | Act::Prepend(m)
+                | Act::Append(m)
+                | Act::Wrap(m) => Some(format!("#{}", m.label)),
                 Act::Replace(m) => Some(format!("#{}", m.label)),
                 _ => None,
             })
@@ -467,7 +493,7 @@ impl Case {
             class: self.rng.pick(&CLASSES),
         };
         let target = self.target();
-        let act = match self.rng.below(8) {
+        let act = match self.rng.below(10) {
             0 => Act::Before(made),
             1 => Act::After(made),
             2 => Act::Prepend(made),
@@ -475,6 +501,8 @@ impl Case {
             4 => Act::Replace(made),
             5 => Act::Remove,
             6 => Act::Text(made.label),
+            7 => Act::Wrap(made),
+            8 => Act::Click,
             _ => Act::Hidden,
         };
         let priority = match self.rng.chance(20) {
@@ -577,6 +605,14 @@ fn apply_native(composition: &Composition, owner: Owner, rule: &Rule, token: &Rc
         Act::Remove => composition
             .contribute(owner, target, Placement::Remove, rule.priority, div)
             .unwrap(),
+        Act::Wrap(m) => {
+            let label = view(m);
+            composition
+                .wrap(owner, target, rule.priority, move |el| {
+                    column().child(label()).child(el)
+                })
+                .unwrap()
+        }
         Act::Text(label) => {
             let (label, held) = (label.clone(), token.clone());
             composition
@@ -593,6 +629,9 @@ fn apply_native(composition: &Composition, owner: Owner, rule: &Rule, token: &Rc
             .filter(owner, target, "hidden", rule.priority, |_| {
                 Value::Bool(true)
             })
+            .unwrap(),
+        Act::Click => composition
+            .filter(owner, target, "on_click", rule.priority, |_| Value::Nil)
             .unwrap(),
     }
 }
@@ -640,6 +679,7 @@ fn run(seed: u64, steps: usize) {
     composition
         .contribute(base, ".nothing", Placement::Prepend, 0, div)
         .unwrap();
+    composition.wrap(base, ".nothing", 0, |el| el).unwrap();
     h.frames(2);
     let effects = h.ui.runtime.effect_count();
     let token = Rc::new(());
@@ -651,8 +691,29 @@ fn run(seed: u64, steps: usize) {
             .or_insert_with(|| composition.owner(name))
     };
     let mut was = Model { rules: &[] }.expand(&case.app);
-    for at in 0..steps {
-        let step = case.step();
+    // Then each native owner still there taken back, in an order the seed
+    // draws.
+    let mut last: Option<Vec<Step>> = None;
+    for at in 0.. {
+        let step = if at < steps {
+            case.step()
+        } else {
+            let tail = last.get_or_insert_with(|| {
+                let mut names: Vec<&'static str> = owners.borrow().keys().copied().collect();
+                names.sort();
+                let mut order = Vec::new();
+                while !names.is_empty() {
+                    order.push(Step::Retract(
+                        names.swap_remove(case.rng.below(names.len())),
+                    ));
+                }
+                order
+            });
+            match tail.pop() {
+                Some(step) => step,
+                None => break,
+            }
+        };
         if std::env::var_os("ZGX_MODEL_TRACE").is_some() {
             eprintln!("step {at}: {step:?}");
         }
@@ -691,7 +752,8 @@ fn run(seed: u64, steps: usize) {
                 let label = format!("{counter}={}", case.app.counters.get(counter).unwrap_or(&0));
                 if was.texts.contains(&label) {
                     h.click(counter);
-                    *case.app.counters.entry(counter).or_default() += 1;
+                    *case.app.counters.entry(counter).or_default() +=
+                        was.clicks.get(counter).copied().unwrap_or(1);
                 }
             }
         }
@@ -700,6 +762,11 @@ fn run(seed: u64, steps: usize) {
             h.host.reload().unwrap();
             // Every component's state starts again.
             case.app.counters.clear();
+        }
+        // Owners taken back at the end go together at times: in one frame,
+        // what one left parked still there as the next changes.
+        if last.as_ref().is_some_and(|tail| !tail.is_empty()) && case.rng.below(2) == 0 {
+            continue;
         }
         // The counters' state: kept where nothing above them changed what
         // goes in their place, else built again.
@@ -723,10 +790,8 @@ fn run(seed: u64, steps: usize) {
         assert_eq!(error, None, "seed {seed}, step {at}: {step:?}");
         was = now;
     }
-    // Every owner taken back, every script gone: back to the start.
-    for (_, owner) in owners.borrow_mut().drain() {
-        composition.retract(owner).unwrap();
-    }
+    // Every script gone too: back to the start.
+    assert!(owners.borrow().is_empty());
     h.host.set_scripts(Vec::new());
     h.host.reload().unwrap();
     h.host
@@ -757,9 +822,11 @@ fn composition_follows_the_model_through_random_sequences() {
     let cases = var("ZGX_MODEL_CASES", 24);
     let steps = var("ZGX_MODEL_STEPS", 60) as usize;
     for case in 0..cases {
-        run(
-            seed.wrapping_add(case.wrapping_mul(0x9E37_79B9_7F4A_7C15)),
-            steps,
-        );
+        let seed = seed.wrapping_add(case.wrapping_mul(0x9E37_79B9_7F4A_7C15));
+        // A panic in the engine names its seed too.
+        if let Err(panic) = std::panic::catch_unwind(|| run(seed, steps)) {
+            eprintln!("seed {seed} (ZGX_MODEL_SEED={seed} ZGX_MODEL_CASES=1)");
+            std::panic::resume_unwind(panic);
+        }
     }
 }

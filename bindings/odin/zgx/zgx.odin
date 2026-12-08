@@ -913,6 +913,7 @@ post :: proc {
 //
 //	tools := ui.owner("tools")
 //	ui.contribute(tools, "#save", .After, proc() -> ui.Node {return ui.text({"Saved?"})})
+//	ui.contribute(tools, "#card", .Wrap, proc(el: ui.Node) -> ui.Node {return ui.column({ui.text({"New"}), el})})
 //	ui.filter(tools, "#title", "text", proc(s: string) -> string {return "Draft: title"})
 //	ui.retract(tools)
 
@@ -928,6 +929,10 @@ Place :: enum u32 {
 	// or paint): `build` is never called. Shows again, its state kept, as
 	// the owner is taken back.
 	Remove,
+	// Inside what a `proc(el: Node) -> Node` makes of it, `el` standing for
+	// the element: wraps stack by priority, the lowest innermost, and the
+	// element moves between them as they come and go, its state kept.
+	Wrap,
 }
 Compose_Error :: enum i32 {
 	None        = 0,
@@ -1008,9 +1013,25 @@ contribute_with :: proc(
 		zgx_contribute(current_runtime, u64(o), raw_data(target), uint(len(target)), u32(place), i32(priority), call_build_with, pack, nil, call_free_pack),
 	)
 }
+@(private)
+call_wrap :: proc "c" (data, _: rawptr) -> Raw_View {
+	context = handler_context
+	return contributed(proc(f: rawptr) -> Node {
+		return (cast(proc(el: Node) -> Node)f)(node(KIND_ORIGINAL, nil))
+	}, data)
+}
+// Each element `target` names inside what `wrap` makes of `el`, the
+// element (`place` is `.Wrap`; another is `.Bad_Prop`, nothing added).
+contribute_wrap :: proc(o: Owner, target: string, place: Place, wrap: proc(el: Node) -> Node, priority := 0) -> Compose_Error {
+	if place != .Wrap {return .Bad_Prop}
+	return Compose_Error(
+		zgx_contribute(current_runtime, u64(o), raw_data(target), uint(len(target)), u32(place), i32(priority), call_wrap, rawptr(wrap), nil, nil),
+	)
+}
 contribute :: proc {
 	contribute_plain,
 	contribute_with,
+	contribute_wrap,
 }
 
 @(private)
@@ -1024,10 +1045,22 @@ call_filter_bool :: proc "c" (data, _: rawptr, value: bool) -> bool {
 	context = handler_context
 	return (cast(proc(_: bool) -> bool)data)(value)
 }
+@(private)
+call_filter_number :: proc "c" (data, _: rawptr, value: f64) -> f64 {
+	context = handler_context
+	return (cast(proc(_: f64) -> f64)data)(value)
+}
+@(private)
+call_filter_handler :: proc "c" (data, _: rawptr) -> bool {
+	context = handler_context
+	return (cast(proc() -> bool)data)()
+}
 
-// Text prop `prop` ("text", "label" or "tooltip") of each element `target`
-// names, as `f` gives it, after the filters before it by `priority`. An
-// Odin tree's literal text takes "text"; the rest apply in script hosts.
+// Text prop `prop` ("text", "label", "tooltip", "class", or a style written
+// as text: a colour's "#rrggbbaa", "50%") of each element `target` names, as
+// `f` gives it, after the filters before it by `priority`; where it has none,
+// `f` is given "". An Odin tree's element takes "text" and styles; the rest
+// apply in script hosts.
 filter_text :: proc(o: Owner, target, prop: string, f: proc(text: string) -> string, priority := 0) -> Compose_Error {
 	return Compose_Error(
 		zgx_filter_text(
@@ -1046,9 +1079,32 @@ filter_bool :: proc(o: Owner, target, prop: string, f: proc(value: bool) -> bool
 		),
 	)
 }
+// A style's number `prop` ("w", "opacity", "p"…), as `f` gives it. An Odin
+// tree's element's own style isn't read back: `f` is given NaN there.
+filter_number :: proc(o: Owner, target, prop: string, f: proc(value: f64) -> f64, priority := 0) -> Compose_Error {
+	return Compose_Error(
+		zgx_filter_number(
+			current_runtime, u64(o), raw_data(target), uint(len(target)), raw_data(prop), uint(len(prop)),
+			i32(priority), call_filter_number, rawptr(f), nil, nil,
+		),
+	)
+}
+// Handler `prop` ("on_click"…): as it is called, the element's runs if `f`
+// says so. An Odin tree's element takes "on_click"; the rest apply in script
+// hosts.
+filter_handler :: proc(o: Owner, target, prop: string, f: proc() -> bool, priority := 0) -> Compose_Error {
+	return Compose_Error(
+		zgx_filter_handler(
+			current_runtime, u64(o), raw_data(target), uint(len(target)), raw_data(prop), uint(len(prop)),
+			i32(priority), call_filter_handler, rawptr(f), nil, nil,
+		),
+	)
+}
 filter :: proc {
 	filter_text,
 	filter_bool,
+	filter_number,
+	filter_handler,
 }
 
 // Takes back all `o` added, at once wherever it shows; `o` is stale after.

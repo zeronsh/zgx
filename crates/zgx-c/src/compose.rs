@@ -43,8 +43,20 @@ pub type FilterTextFn = unsafe extern "C" fn(
 pub type FilterBoolFn =
     unsafe extern "C" fn(data: *mut c_void, user: *mut c_void, value: bool) -> bool;
 
+/// A number prop (a style: `opacity`, `p`, `w`…) passed through: `value`
+/// as it is (NaN where it has none, as at a native tree's element, whose own
+/// style isn't read back); what it becomes.
+pub type FilterNumberFn =
+    unsafe extern "C" fn(data: *mut c_void, user: *mut c_void, value: f64) -> f64;
+/// A handler (`on_click`…) passed through: whether the element's runs, with
+/// what it was called with.
+pub type FilterHandlerFn = unsafe extern "C" fn(data: *mut c_void, user: *mut c_void) -> bool;
+
 /// Where a text filter puts what the text becomes.
 pub struct TextOut(Option<String>);
+
+/// `zgx_contribute`'s place that wraps the element.
+const WRAP: u32 = 6;
 
 /// A caller's data, let go of (its `FreeFn`) once, as what holds it drops.
 struct Held {
@@ -105,7 +117,11 @@ pub unsafe extern "C" fn zgx_owner_new(
 /// names (`#id`, `.class`, `hook:name`, `role:button "Save"`), among other
 /// owners' by `priority` (lower first); 5 removes the element (`build` is
 /// never called; in a tree another language built, made once, it is
-/// hidden, and shows again as the owner is taken back). Applies at once
+/// hidden, and shows again as the owner is taken back); 6 wraps it: what
+/// `build` makes holds the element where its tree has a `kind::ORIGINAL`
+/// node, and wraps stack by `priority`, the lowest innermost, the element
+/// moved between them as they come and go, its state kept (a null view
+/// leaves it unwrapped). Applies at once
 /// where it is mounted, at any owner's elements but this one's, and never
 /// inside what it built. `free`, if given, is called with `data` and
 /// `user` once, as the owner is taken back or the runtime ends. A code:
@@ -133,6 +149,25 @@ pub unsafe extern "C" fn zgx_contribute(
     let Some(target) = (unsafe { text(target, len) }) else {
         return COMPOSE_BAD_TARGET;
     };
+    if place == WRAP {
+        return guarded(|| {
+            code(composition(runtime).wrap(
+                zgx_script::Owner::from_raw(owner),
+                target,
+                priority,
+                move |element| {
+                    let held = &held;
+                    // SAFETY: the caller's: live until `free`.
+                    let wrapper = unsafe { build(held.data, held.user) };
+                    if wrapper.is_null() {
+                        return element;
+                    }
+                    // SAFETY: the caller's: `zgx_view_build`'s, taken once.
+                    zgx_script::native::around(element, unsafe { take_view(wrapper) })
+                },
+            ))
+        });
+    }
     let place = match place {
         0 => zgx_script::Placement::Before,
         1 => zgx_script::Placement::After,
@@ -156,10 +191,12 @@ pub unsafe extern "C" fn zgx_contribute(
     })
 }
 
-/// Text prop `prop` (`text`, `label` or `tooltip`) of each element `target`
-/// names passed through `f`, after the filters before it by `priority`.
-/// As `zgx_contribute`, with `COMPOSE_BAD_PROP` for another prop. A native
-/// tree's text takes `text` filters; the rest apply in script hosts.
+/// Text prop `prop` (`text`, `label`, `tooltip`, `class`, or a style
+/// written as text: a colour's `#rrggbbaa`, `50%`) of each element `target`
+/// names passed through `f`, after the filters before it by `priority`;
+/// where it has none, `f` is given empty text. As `zgx_contribute`, with
+/// `COMPOSE_BAD_PROP` for another prop. A native tree's element takes
+/// `text` and style filters; the rest apply in script hosts.
 ///
 /// # Safety
 /// As `zgx_contribute`'s; `prop` is `prop_len` bytes, live for the call.
@@ -184,7 +221,9 @@ pub unsafe extern "C" fn zgx_filter_text(
     }) else {
         return COMPOSE_BAD_TARGET;
     };
-    let Some(prop @ ("text" | "label" | "tooltip")) = prop else {
+    let Some(prop) = prop.filter(|prop| {
+        !matches!(*prop, "hidden" | "disabled" | "items" | "order") && !prop.starts_with("on_")
+    }) else {
         return COMPOSE_BAD_PROP;
     };
     guarded(|| {
@@ -194,8 +233,10 @@ pub unsafe extern "C" fn zgx_filter_text(
             prop,
             priority,
             move |value| {
-                let zgx_script::Value::Str(text) = &value else {
-                    return value;
+                let text = match &value {
+                    zgx_script::Value::Str(text) => &**text,
+                    zgx_script::Value::Nil => "",
+                    _ => return value,
                 };
                 let held = &held;
                 let mut out = TextOut(None);
@@ -253,6 +294,110 @@ pub unsafe extern "C" fn zgx_filter_bool(
                     zgx_script::Value::Bool(unsafe { f(held.data, held.user, on) })
                 }
                 other => other,
+            },
+        ))
+    })
+}
+
+/// Number prop `prop` (a style: `opacity`, `p`, `w`…) of each element
+/// `target` names passed through `f`. As `zgx_filter_text`; a native tree's
+/// element takes them too.
+///
+/// # Safety
+/// As `zgx_filter_text`'s.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_filter_number(
+    runtime: *const Runtime,
+    owner: u64,
+    target: *const u8,
+    len: usize,
+    prop: *const u8,
+    prop_len: usize,
+    priority: i32,
+    f: FilterNumberFn,
+    data: *mut c_void,
+    user: *mut c_void,
+    free: Option<FreeFn>,
+) -> i32 {
+    let held = Held { data, user, free };
+    // SAFETY: the caller's.
+    let (Some(target), prop) = (unsafe { text(target, len) }, unsafe {
+        text(prop, prop_len)
+    }) else {
+        return COMPOSE_BAD_TARGET;
+    };
+    let Some(prop) = prop.filter(|prop| {
+        !matches!(
+            *prop,
+            "text" | "label" | "tooltip" | "class" | "hidden" | "disabled" | "items" | "order"
+        ) && !prop.starts_with("on_")
+    }) else {
+        return COMPOSE_BAD_PROP;
+    };
+    guarded(|| {
+        code(composition(runtime).filter(
+            zgx_script::Owner::from_raw(owner),
+            target,
+            prop,
+            priority,
+            move |value| {
+                let given = match value {
+                    zgx_script::Value::Num(n) => n,
+                    zgx_script::Value::Nil => f64::NAN,
+                    other => return other,
+                };
+                let held = &held;
+                // SAFETY: the caller's: live until `free`.
+                zgx_script::Value::Num(unsafe { f(held.data, held.user, given) })
+            },
+        ))
+    })
+}
+
+/// Handler `prop` (`on_click`…) of each element `target` names passed
+/// through `f`: as it is called, the element's runs, with what it was
+/// called with, if `f` says so. As `zgx_filter_text`; a native tree's
+/// element takes `on_click` filters, the rest apply in script hosts.
+///
+/// # Safety
+/// As `zgx_filter_text`'s.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_filter_handler(
+    runtime: *const Runtime,
+    owner: u64,
+    target: *const u8,
+    len: usize,
+    prop: *const u8,
+    prop_len: usize,
+    priority: i32,
+    f: FilterHandlerFn,
+    data: *mut c_void,
+    user: *mut c_void,
+    free: Option<FreeFn>,
+) -> i32 {
+    let held = Held { data, user, free };
+    // SAFETY: the caller's.
+    let (Some(target), prop) = (unsafe { text(target, len) }, unsafe {
+        text(prop, prop_len)
+    }) else {
+        return COMPOSE_BAD_TARGET;
+    };
+    let Some(prop) = prop.filter(|prop| prop.starts_with("on_")) else {
+        return COMPOSE_BAD_PROP;
+    };
+    guarded(|| {
+        code(composition(runtime).filter(
+            zgx_script::Owner::from_raw(owner),
+            target,
+            prop,
+            priority,
+            move |args| {
+                let held = &held;
+                // SAFETY: the caller's: live until `free`.
+                match unsafe { f(held.data, held.user) } {
+                    true => args,
+                    false => zgx_script::Value::Nil,
+                }
             },
         ))
     })

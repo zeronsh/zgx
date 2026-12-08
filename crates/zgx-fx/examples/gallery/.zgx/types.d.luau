@@ -23044,26 +23044,60 @@ export type HookContribution = {
 	-- Unstable. `true`: the element isn't built at all; as the removal
 	-- goes (the script reloads without it), it is built fresh.
 	remove: boolean?,
+	-- Unstable. The element inside what this makes of it: given `el`, a
+	-- node standing for the element, it returns a node holding `el`. Run
+	-- once, as a component is; wraps stack by `priority`, the lowest
+	-- innermost, and the element keeps its state as they come and go (the
+	-- first owner wrapping builds the interface again, once).
+	wrap: ((el: Node) -> Node)?,
 	-- Unstable. Where it goes among what other owners add at its target:
 	-- lower first (default 0), then by script, then as each added. A whole
 	-- number.
 	priority: number?,
 }
--- A script's functions over an element of the root script's, by `target`:
--- each takes the prop's value as it is and returns it changed, run again
--- when what it reads changes. A tooltip's text
--- passes through as the element is built.
+-- A handler as a filter sees it: the element's own (`original`, called
+-- with what it should be given) and what the handler was called with.
+export type HandlerFilter = (original: (...any) -> any, ...any) -> any
+-- What a script does to an element's props, by `target`: a function takes
+-- the prop's value as it is and returns it changed, run again when what it
+-- reads changes; a value (or a state, followed) sets it. Any style filters
+-- (`bg = "$accent"`, `p = function(p) return p * 2 end`, or several as
+-- `style = { … }`), as do its classes and its handlers. A tooltip's text
+-- and the classes pass through as the element is built.
 export type HookFilter = {
 	target: HookTarget | HookChain | Selector,
-	text: ((text: string) -> string)?,
-	label: ((label: string?) -> string?)?,
-	hidden: ((hidden: boolean) -> boolean)?,
-	disabled: ((disabled: boolean) -> boolean)?,
-	tooltip: ((tooltip: string) -> string)?,
-	items: ((items: { any }) -> { any })?,
+	text: (string | (text: string) -> string)?,
+	label: (string | (label: string?) -> string?)?,
+	hidden: (boolean | State<boolean> | (hidden: boolean) -> boolean)?,
+	disabled: (boolean | State<boolean> | (disabled: boolean) -> boolean)?,
+	tooltip: (string | (tooltip: string) -> string)?,
+	items: ({ any } | (items: { any }) -> { any })?,
 	-- Its children's ids (a position, from 1, for one without): those it
 	-- returns go first, in that order, the rest after them.
 	order: ((ids: { string | number }) -> { string | number })?,
+	-- Its classes, one string of names ("card selected").
+	class: (string | (classes: string) -> string)?,
+	-- Its styles, each a value or a function of the element's.
+	style: { [string]: any }?,
+	on_click: HandlerFilter?,
+	on_press: HandlerFilter?,
+	on_release: HandlerFilter?,
+	on_aux_click: HandlerFilter?,
+	on_double_click: HandlerFilter?,
+	on_pointer_lock: HandlerFilter?,
+	on_navigate: HandlerFilter?,
+	on_file_drop: HandlerFilter?,
+	on_file_hover: HandlerFilter?,
+	on_hover: HandlerFilter?,
+	on_pointer_move: HandlerFilter?,
+	on_key: HandlerFilter?,
+	on_key_up: HandlerFilter?,
+	on_focus: HandlerFilter?,
+	on_blur: HandlerFilter?,
+	on_wheel: HandlerFilter?,
+	on_pinch: HandlerFilter?,
+	-- A style by its name (`bg`, `p`, `opacity`…), as `style`'s.
+	[string]: any,
 	-- Unstable. Where the filter goes among other owners' at its target
 	-- (as `ui.contribute`'s `priority`).
 	priority: number?,
@@ -24225,7 +24259,9 @@ declare ui: {
 	-- nil shows nothing. The value is `any`, as `each`'s item is.
 	presence: (value: string | Readable<unknown> | (() -> unknown), build: (value: any) -> Node, opts: PresenceOptions?) -> Node,
 	-- Where scripts' contributions to `name` go: an extension point.
-	-- `context` reaches what is contributed to
+	-- Deprecated: a named element is one already (`ui.column { id =
+	-- "sidebar" }`, which `ui.contribute { target = "#sidebar", append =
+	-- node }` reaches). `context` reaches what is contributed to
 	-- it: a contributed component gets it as `props.slot` (one component,
 	-- an instance per slot: a panel per pane).
 	slot: (name: string, props: SlotProps?) -> Node,
