@@ -230,7 +230,8 @@ pub(super) unsafe fn apply(mut view: View, own: &[RawProp]) -> View {
         let driven: Vec<_> = bound
             .iter()
             .map(|(prop, spec, source)| {
-                let scalar = crate::anim::drive_from(cx, spec.curve.clone(), source.clone());
+                let source = source.clone().map(|s| move || s());
+                let scalar = crate::anim::drive_from(cx, spec.curve.clone(), source);
                 (*prop, spec.clone(), scalar)
             })
             .collect();

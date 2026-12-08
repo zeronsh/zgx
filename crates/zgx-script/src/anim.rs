@@ -59,7 +59,7 @@ pub(crate) fn drive(cx: &mut Context, anim: &Anim) -> Signal<f32> {
     let source = anim
         .source
         .clone()
-        .map(|source| -> Rc<dyn Fn() -> f32> { Rc::new(move || scalar(&source.get())) });
+        .map(|source| move || scalar(&source.get()));
     let out = drive_from(cx, anim.curve.clone(), source);
     named(&out, anim);
     out
@@ -68,10 +68,10 @@ pub(crate) fn drive(cx: &mut Context, anim: &Anim) -> Signal<f32> {
 /// The animated scalar for `curve` following `source` (read tracked; none
 /// for a loop), owned by the component in `cx`. With no frame clock (a
 /// headless interface) it lands on each value at once, and a loop rests.
-pub(crate) fn drive_from(
+pub(crate) fn drive_from<S: Fn() -> f32 + 'static>(
     cx: &mut Context,
     curve: Curve,
-    source: Option<Rc<dyn Fn() -> f32>>,
+    source: Option<S>,
 ) -> Signal<f32> {
     let Some(frames) = cx.try_service::<zgx::frame::FrameClock>() else {
         return followed(cx, source);
@@ -108,7 +108,7 @@ pub(crate) fn drive_from(
         });
         return out;
     };
-    let out = cx.state(cx.runtime().untracked(|| source()));
+    let out = cx.state(cx.runtime().untracked(&source));
     let target = Rc::new(Cell::new(out.with_untracked(|v| *v)));
     let notify = Rc::new(Notify::default());
     let effect = {
@@ -207,11 +207,11 @@ pub(crate) fn drive_from(
 }
 
 /// `source` followed as it is, with nothing to ease it by.
-fn followed(cx: &mut Context, source: Option<Rc<dyn Fn() -> f32>>) -> Signal<f32> {
+fn followed<S: Fn() -> f32 + 'static>(cx: &mut Context, source: Option<S>) -> Signal<f32> {
     let Some(source) = source else {
         return cx.state(0_f32);
     };
-    let out = cx.state(cx.runtime().untracked(|| source()));
+    let out = cx.state(cx.runtime().untracked(&source));
     let value = out.clone();
     let effect = cx.runtime().effect(move || {
         let next = source();

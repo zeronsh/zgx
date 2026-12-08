@@ -168,7 +168,7 @@ impl P {
             mlua::Value::Boolean(b) => P::Bool(b),
             mlua::Value::Integer(n) => P::Num(n as f64),
             mlua::Value::Number(n) => P::Num(n),
-            mlua::Value::String(s) => P::Str(Rc::from(&*s.to_string_lossy())),
+            mlua::Value::String(s) => P::Str(super::script::text(&s)),
             mlua::Value::Table(t) => P::Table(super::script::table(t)),
             mlua::Value::Function(f) => P::Func(Func::script(f)),
             mlua::Value::UserData(ud) => {
@@ -269,11 +269,17 @@ impl Tbl {
             Tbl::App(t) => Ok(t.seq.clone()),
         }
     }
-    /// Its named entries (a script's in its table's order).
-    pub fn named(&self) -> Result<Vec<(Rc<str>, P)>, String> {
+    /// Its named entries (a script's in its table's order), but those in
+    /// `skip`.
+    pub fn named(&self, skip: &[&str]) -> Result<Vec<(Rc<str>, P)>, String> {
         match self {
-            Tbl::Lua(t) => t.named(),
-            Tbl::App(t) => Ok(t.keys.clone()),
+            Tbl::Lua(t) => t.named(skip),
+            Tbl::App(t) => Ok(t
+                .keys
+                .iter()
+                .filter(|(k, _)| !skip.contains(&&**k))
+                .cloned()
+                .collect()),
         }
     }
     /// The script's table it is, if a script's.

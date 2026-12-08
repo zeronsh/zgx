@@ -420,12 +420,7 @@ pub(crate) fn compile(
         Ctx::composition(&params.get(&["composition"]))?.unwrap_or(Composition::Replace);
     let modifier = ctx.modifier(params)?;
     let mut tracks: Vec<Track> = Vec::new();
-    let names: Vec<(Rc<str>, P)> = params
-        .own
-        .named()?
-        .into_iter()
-        .filter(|(k, _)| !RESERVED.contains(&&**k))
-        .collect();
+    let names: Vec<(Rc<str>, P)> = params.own.named(RESERVED)?;
     for (i, target) in targets.iter().enumerate() {
         let delay = ctx.time(params.get(&["delay"]), target, i, n, 0.)?;
         let spring_duration = base_ease
@@ -602,12 +597,7 @@ fn keyframe_param(
             per_key.push((key, vec![kf], end));
         }
     };
-    let props = |t: &Tbl| -> Result<Vec<(Rc<str>, P)>, String> {
-        Ok(t.named()?
-            .into_iter()
-            .filter(|(k, _)| !RESERVED.contains(&&**k))
-            .collect())
-    };
+    let props = |t: &Tbl| t.named(RESERVED);
     let table = |p: P| match p {
         P::Table(t) => Ok(t),
         other => Err(format!("a keyframe is a table, not {}", other.type_name())),
@@ -636,7 +626,7 @@ fn keyframe_param(
         }
     } else {
         let mut stops: Vec<(f64, Tbl)> = list
-            .named()?
+            .named(&[])?
             .into_iter()
             .map(|(k, t)| {
                 let pct: f64 = k
@@ -702,9 +692,10 @@ pub(crate) fn timing(ctx: &Ctx, params: &Params) -> Result<Timing, String> {
         }
     };
     let flag = |names: &[&str]| matches!(params.get(names), P::Bool(true));
-    let direction = match params.get(&["direction"]) {
-        P::Str(s) => s,
-        _ => Rc::from(""),
+    let direction = params.get(&["direction"]);
+    let direction = match &direction {
+        P::Str(s) => &**s,
+        _ => "",
     };
     Ok(Timing {
         delay: 0.,
@@ -714,8 +705,8 @@ pub(crate) fn timing(ctx: &Ctx, params: &Params) -> Result<Timing, String> {
             Some(v) => ctx.ms("loopDelay", v)?.max(0.),
             None => 0.,
         },
-        alternate: flag(&["alternate"]) || &*direction == "alternate",
-        reversed: flag(&["reversed"]) || &*direction == "reverse",
+        alternate: flag(&["alternate"]) || direction == "alternate",
+        reversed: flag(&["reversed"]) || direction == "reverse",
         speed: finite(&["playbackRate", "playback_rate"], "playbackRate")?.unwrap_or(1.),
         playback_ease: ctx.ease(&params.get(&["playbackEase", "playback_ease"]))?,
         frame_rate: finite(&["frameRate", "frame_rate"], "frameRate")?,

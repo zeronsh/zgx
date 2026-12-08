@@ -77,8 +77,9 @@ pub(crate) trait ScriptTable {
     fn get(&self, key: &str) -> P;
     fn len(&self) -> usize;
     fn list(&self) -> Result<Vec<P>, String>;
-    /// Its named entries, in its order.
-    fn named(&self) -> Result<Vec<(Rc<str>, P)>, String>;
+    /// Its named entries, in its order, but those in `skip` (made into
+    /// nothing).
+    fn named(&self, skip: &[&str]) -> Result<Vec<(Rc<str>, P)>, String>;
     /// The value it is, as state holds values.
     fn value(&self, lua: &mlua::Lua) -> Result<Value, String>;
     /// A field, as a target's.
@@ -102,12 +103,13 @@ impl ScriptTable for mlua::Table {
             .map(|v| v.map(P::from_lua).map_err(|e| e.to_string()))
             .collect()
     }
-    fn named(&self) -> Result<Vec<(Rc<str>, P)>, String> {
+    fn named(&self, skip: &[&str]) -> Result<Vec<(Rc<str>, P)>, String> {
         Ok(self
             .pairs::<mlua::Value, mlua::Value>()
             .filter_map(|pair| match pair {
                 Ok((mlua::Value::String(k), v)) => {
-                    Some((Rc::from(&*k.to_string_lossy()), P::from_lua(v)))
+                    let k = text(&k);
+                    (!skip.contains(&&*k)).then(|| (k, P::from_lua(v)))
                 }
                 _ => None,
             })
@@ -133,6 +135,13 @@ impl ScriptTable for mlua::Table {
     }
     fn as_any(&self) -> &dyn Any {
         self
+    }
+}
+/// A script's string, made once (no `String` on the way).
+pub(crate) fn text(s: &mlua::LuaString) -> Rc<str> {
+    match s.to_str() {
+        Ok(s) => Rc::from(&*s),
+        Err(_) => Rc::from(s.to_string_lossy()),
     }
 }
 /// A script's table as a parameter table.
