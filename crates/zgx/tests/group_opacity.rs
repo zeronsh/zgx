@@ -258,3 +258,37 @@ fn a_deeper_move_into_overlap_groups() {
     scene.flush();
     assert!(scene.is_layer(outer), "a change two levels down reaches it");
 }
+
+#[test]
+fn a_translucent_box_given_overlapping_children_groups() {
+    let mut scene = Scene::new(240., 130.);
+    let group = scene.append(
+        scene.root(),
+        NodeKind::Container(Layout::Overlay),
+        placed(10., 10., 110.),
+    );
+    scene.set_effects(group, faded(0.5));
+    scene.flush();
+    assert!(!scene.is_layer(group), "it holds nothing");
+    scene.append(group, NodeKind::Rect(RED), placed(0., 0., 70.));
+    scene.flush();
+    assert!(!scene.is_layer(group), "one square overlaps nothing");
+    scene.append(group, NodeKind::Rect(BLUE), placed(40., 40., 70.));
+    scene.flush();
+    assert!(scene.is_layer(group));
+}
+
+#[test]
+fn a_group_whose_children_all_go_holds_nothing_and_takes_one_again() {
+    let (mut scene, group, [a, b]) = pair(70.);
+    scene.set_effects(group, faded(0.5));
+    scene.flush();
+    scene.remove(a);
+    scene.remove(b);
+    scene.flush();
+    assert!(!scene.is_layer(group));
+    scene.append(group, NodeKind::Rect(RED), placed(0., 0., 70.));
+    scene.append(group, NodeKind::Rect(BLUE), placed(40., 40., 70.));
+    scene.flush();
+    assert!(scene.is_layer(group));
+}
