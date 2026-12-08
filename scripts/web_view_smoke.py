@@ -20,7 +20,9 @@ Sway with `--wayland`), checked as the page's composition events and value.
 `--slow-replies`: WebKit's answers 800 ms late, as on a loaded machine: on
 each key, after Ctrl is up (a shortcut the page leaves alone still reaches
 the app with the modifiers it was pressed with); with `--ime`, where the
-caret is, after IBus's candidates showed (they still go under it).
+caret is, after IBus's candidates showed (they still go under it), and the
+app's thread 100 ms behind each input method event, so GTK's loop runs
+what came before the next (the preedit's end, its commit still to come).
 `--transparent`: a transparent page with no background of its own shows
 its box's yellow through it. `--orca` (X11): over a private AT-SPI bus, the
 page's own accessible tree is a child of its box (an internal frame) and
@@ -1523,7 +1525,7 @@ def main():
     parser.add_argument("--inspector", action="store_true", help="Web Inspector opens in a window of its own and takes input")
     parser.add_argument("--unaccelerated", action="store_true", help="the page painted on the CPU, uploading what changed")
     parser.add_argument("--slow-replies", action="store_true",
-                        help="WebKit's answers come 800 ms late (ZGX_WEBKITGTK_REPLY_DELAY_MS, debug builds only): on keys, after Ctrl is up; on the caret, after its frame")
+                        help="WebKit's answers come 800 ms late (ZGX_WEBKITGTK_REPLY_DELAY_MS, debug builds only): on keys, after Ctrl is up; on the caret, after its frame; and the app's thread 100 ms behind each input method event (ZGX_WEBKITGTK_IME_GAP_MS)")
     args = parser.parse_args()
     needed = ["sway", "swaymsg", "grim", "dbus-daemon", "wl-copy", "wl-paste"] + (["fcitx5", "fcitx5-remote"] if args.ime else []) \
         if args.wayland else ["Xvfb", "openbox", "xdotool", "xwininfo"]
@@ -1538,6 +1540,7 @@ def main():
     (args.output / "result.json").unlink(missing_ok=True)
     if args.slow_replies:
         os.environ["ZGX_WEBKITGTK_REPLY_DELAY_MS"] = "800"
+        os.environ["ZGX_WEBKITGTK_IME_GAP_MS"] = "100"
     with private_runtime("zgx-web-view-") as private:
         checks, backend = (wayland if args.wayland else x11)(args, args.output, private)
     result = {"result": "pass", "backend": backend + (" IME" if args.ime else "") + (" Orca" if args.orca else "") + (" media" if args.media else "") + (" transparent" if args.transparent else "") + (" unaccelerated" if args.unaccelerated else ""), "checks": checks}

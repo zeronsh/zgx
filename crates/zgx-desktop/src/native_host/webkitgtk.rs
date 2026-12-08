@@ -443,9 +443,6 @@ struct Page {
     buttons: Cell<c_uint>,
     cursor: Cell<Ptr>,
     preedit: RefCell<(String, u32)>,
-    /// A composition's end held (`ime`): the one-shot idle source that ends
-    /// it, or 0.
-    preedit_end: Cell<c_uint>,
     /// The `<select>` popup showing, a reference held.
     options: Cell<Ptr>,
     /// The page's context menu showing (as a zgx menu, `on_context_menu`).
@@ -704,7 +701,6 @@ impl Gtk {
                 buttons: Cell::new(0),
                 cursor: Cell::new(null_mut()),
                 preedit: RefCell::new((String::new(), 0)),
-                preedit_end: Cell::new(0),
                 options: Cell::new(null_mut()),
                 context: RefCell::new(None),
                 images: RefCell::new(HashMap::new()),
@@ -1703,12 +1699,6 @@ impl Page {
         }
     }
     fn run(&self, command: Command) {
-        // A held composition end (`ime`) before anything else reaches the
-        // page: a key, a click or the focus after it acts on the field as
-        // the composition left it.
-        if !matches!(command, Command::Ime(_)) {
-            self.end_held_preedit();
-        }
         let api = gtk::api().expect("GTK runs");
         // SAFETY: WebKit's methods on the live view, on GTK's thread;
         // strings live through each call.
@@ -2360,48 +2350,24 @@ impl Page {
             Ime::Preedit(text, cursor) => {
                 let was = !self.preedit.borrow().0.is_empty();
                 let now = !text.is_empty();
-                if now {
-                    self.end_held_preedit();
-                }
                 *self.preedit.borrow_mut() = (text, cursor);
                 if now && !was {
                     emit(c"preedit-started");
                 }
-                if was && !now {
-                    // winit empties the preedit just before it commits: the
-                    // end is held, so a commit that follows confirms the
-                    // composition. Emptied first, WebKit set an empty
-                    // composition (the page's compositionend with no text,
-                    // its field cleared) and then inserted the commit with a
-                    // second compositionend. Nothing following (Escape, the
-                    // focus gone), it ends at the loop's next idle turn, as
-                    // before: one source, no timer.
-                    let id = self.id;
-                    // SAFETY: an idle source on GTK's thread; its data is the
-                    // page's id. Below `run_jobs` (G_PRIORITY_DEFAULT), so a
-                    // commit already sent comes first.
-                    let source = unsafe {
-                        (api.g_idle_add_full)(200, end_preedit, id as usize as Ptr, None)
-                    };
-                    self.preedit_end.set(source);
-                    return;
-                }
                 emit(c"preedit-changed");
+                if was && !now {
+                    emit(c"preedit-finished");
+                }
             }
             Ime::Commit(text) => {
-                let held = self.preedit_end.replace(0);
-                if held != 0 {
-                    // SAFETY: the held end's source, not yet run (it zeroes
-                    // `preedit_end` as it runs).
-                    unsafe { (api.g_source_remove)(held) };
-                }
-                let composing =
-                    held != 0 || !std::mem::take(&mut *self.preedit.borrow_mut()).0.is_empty();
+                let composing = !std::mem::take(&mut *self.preedit.borrow_mut()).0.is_empty();
                 let text = c(&text);
                 // SAFETY: as above, with the signal's one string argument.
-                // Committed first, as GTK's own input methods do: WebKit
-                // confirms the composition with the text (one compositionend
-                // carrying it), and the empty preedit after changes nothing.
+                // Committed first, as GTK's own input methods do (the UI
+                // thread held the empty preedit winit sent before it,
+                // `CompositionEnd`): WebKit confirms the composition with the
+                // text (one compositionend carrying it), and the end after
+                // changes nothing.
                 unsafe {
                     (api.g_signal_emit_by_name)(self.im, c"committed".as_ptr(), text.as_ptr())
                 };
@@ -2412,38 +2378,6 @@ impl Page {
             }
         }
     }
-    /// Ends a composition whose end `ime` held, now: before anything else
-    /// the page is sent (a key, the focus), or a composition after it.
-    fn end_held_preedit(&self) {
-        let held = self.preedit_end.replace(0);
-        if held == 0 {
-            return;
-        }
-        let api = gtk::api().expect("GTK runs");
-        // SAFETY: the held end's source, not yet run; then the context's
-        // signals, on GTK's thread.
-        unsafe {
-            (api.g_source_remove)(held);
-            (api.g_signal_emit_by_name)(self.im, c"preedit-changed".as_ptr());
-            (api.g_signal_emit_by_name)(self.im, c"preedit-finished".as_ptr());
-        }
-    }
-}
-/// A composition's end, held by `Page::ime` with nothing after it: ended.
-unsafe extern "C" fn end_preedit(id: Ptr) -> gtk::gboolean {
-    GTK.with(|gtk| {
-        if let Some(page) = gtk.page(id as usize as u64)
-            && page.preedit_end.replace(0) != 0
-        {
-            let api = gtk::api().expect("GTK runs");
-            // SAFETY: the context's signals, on GTK's thread.
-            unsafe {
-                (api.g_signal_emit_by_name)(page.im, c"preedit-changed".as_ptr());
-                (api.g_signal_emit_by_name)(page.im, c"preedit-finished".as_ptr());
-            }
-        }
-    });
-    0
 }
 
 /// Cursors a page may set, by their names in CSS and the cursor theme.
@@ -4599,10 +4533,45 @@ pub(crate) fn accessibility_sent() {
     }
 }
 
+/// The end of a page's composition, held on the UI thread to the end of the
+/// loop's turn. winit empties the preedit just before it commits, in the
+/// same turn (one Wayland `done`, one X11 key press). Sent in that order,
+/// WebKit set an empty composition (the page's compositionend with no text,
+/// its field emptied) and then inserted the commit with a second
+/// compositionend; held on GTK's side, the end raced the commit there (a
+/// loaded machine let GTK's loop go idle between the two). Here the events
+/// are in order: a commit goes alone, and GTK's side ends the composition
+/// after it, as GTK's own input methods order them; anything else the page
+/// is sent, or the turn's end (`end_compositions`), sends the end first.
+#[derive(Default)]
+struct CompositionEnd {
+    held: bool,
+}
+impl CompositionEnd {
+    /// Holds `ime` if it empties the preedit (an end, or nothing composing):
+    /// `true` if held.
+    fn hold(&mut self, ime: &Ime) -> bool {
+        let end = matches!(ime, Ime::Preedit(text, _) if text.is_empty());
+        self.held |= end;
+        end
+    }
+    /// Whether the held end goes before `command`: not before a commit,
+    /// which ends the composition with its text.
+    fn before(&mut self, command: &Command) -> bool {
+        std::mem::take(&mut self.held) && !matches!(command, Command::Ime(Ime::Commit(_)))
+    }
+    /// The turn's end: whether the held end goes now.
+    fn take(&mut self) -> bool {
+        std::mem::take(&mut self.held)
+    }
+}
+
 struct UiPage {
     id: u64,
     /// Commands kept back while focus enters the page (`Hold`).
     held: RefCell<Hold<Command>>,
+    /// A composition's end, until the loop's turn ends (`CompositionEnd`).
+    ending: RefCell<CompositionEnd>,
     web: WeakWebView,
     gpu: zgx::gpu_view::GpuView,
     schemes: Vec<SchemeHandler>,
@@ -4688,8 +4657,21 @@ impl UiPage {
         }
     }
     fn send(&self, command: Command) {
+        if self.ending.borrow_mut().before(&command) {
+            self.pass(Command::Ime(Ime::Preedit(String::new(), 0)));
+        }
+        self.pass(command);
+    }
+    fn pass(&self, command: Command) {
         if let Some(command) = self.held.borrow_mut().pass(command) {
             self.run_on_gtk(command);
+        }
+    }
+    /// An input method's event: an emptied preedit held to the turn's end
+    /// (`CompositionEnd`), the rest sent.
+    fn ime(&self, ime: Ime) {
+        if !self.ending.borrow_mut().hold(&ime) {
+            self.send(Command::Ime(ime));
         }
     }
     fn run_on_gtk(&self, command: Command) {
@@ -5230,6 +5212,7 @@ fn backend(
         dragging: RefCell::new(None),
         exporting: RefCell::new(None),
         held: RefCell::new(Hold::default()),
+        ending: RefCell::default(),
     });
     let spec = Spec {
         id: web.id(),
@@ -5733,8 +5716,41 @@ pub(crate) fn page_ime(ui: &Ui, target: Option<NodeId>, event: &winit::event::Im
         }
         winit::event::Ime::Commit(text) => Ime::Commit(text.clone()),
     };
-    page.send(Command::Ime(ime));
+    page.ime(ime);
+    #[cfg(debug_assertions)]
+    ime_gap();
     true
+}
+/// The loop's turn is over: compositions whose end an input method sent
+/// in it, and no commit after, end now (`CompositionEnd`).
+pub(crate) fn end_compositions() {
+    if !live() {
+        return;
+    }
+    let pages: Vec<_> =
+        UI_PAGES.with(|pages| pages.borrow().values().filter_map(Weak::upgrade).collect());
+    for page in pages {
+        if page.ending.borrow_mut().take() {
+            page.pass(Command::Ime(Ime::Preedit(String::new(), 0)));
+        }
+    }
+}
+/// After each input method event a page takes, in a test of a loaded
+/// machine (`ZGX_WEBKITGTK_IME_GAP_MS`), the UI thread waits that long: GTK's
+/// loop runs what it was sent before the next event is (a commit after the
+/// preedit's end). Debug builds only (the probes').
+#[cfg(debug_assertions)]
+fn ime_gap() {
+    static GAP: OnceLock<u64> = OnceLock::new();
+    let gap = *GAP.get_or_init(|| {
+        std::env::var("ZGX_WEBKITGTK_IME_GAP_MS")
+            .ok()
+            .and_then(|ms| ms.parse().ok())
+            .unwrap_or(0)
+    });
+    if gap > 0 {
+        std::thread::sleep(std::time::Duration::from_millis(gap));
+    }
 }
 
 /// The GDK key value of a key as the layout made it.
@@ -6042,6 +6058,86 @@ mod tests {
         assert_eq!(hold.release(), vec![2, 3, 4, 5, 6]);
         assert_eq!(hold.release(), Vec::<i32>::new());
         assert_eq!(hold.pass(7), Some(7));
+    }
+
+    /// What a page's GTK side is sent for each event of a turn, and at its
+    /// end, as `UiPage::ime`, `send` and `end_compositions` send them.
+    fn sent(turns: Vec<Vec<Command>>) -> Vec<String> {
+        let mut end = CompositionEnd::default();
+        let mut sent = Vec::new();
+        let send = |command: &Command, sent: &mut Vec<String>| {
+            sent.push(match command {
+                Command::Ime(Ime::Preedit(text, _)) if text.is_empty() => "end".to_owned(),
+                Command::Ime(Ime::Preedit(text, _)) => format!("preedit {text}"),
+                Command::Ime(Ime::Commit(text)) => format!("commit {text}"),
+                Command::Focus(focus) => format!("focus {focus}"),
+                _ => "other".to_owned(),
+            })
+        };
+        for turn in turns {
+            for command in turn {
+                if let Command::Ime(ime) = &command
+                    && end.hold(ime)
+                {
+                    continue;
+                }
+                if end.before(&command) {
+                    send(&Command::Ime(Ime::Preedit(String::new(), 0)), &mut sent);
+                }
+                send(&command, &mut sent);
+            }
+            if end.take() {
+                send(&Command::Ime(Ime::Preedit(String::new(), 0)), &mut sent);
+            }
+        }
+        sent
+    }
+    fn preedit(text: &str) -> Command {
+        Command::Ime(Ime::Preedit(text.into(), 0))
+    }
+    fn commit(text: &str) -> Command {
+        Command::Ime(Ime::Commit(text.into()))
+    }
+
+    /// winit empties the preedit just before it commits, in one turn: the
+    /// commit goes alone (GTK's side ends the composition after it, one
+    /// compositionend carrying the text), however late the UI thread sends
+    /// it. A preedit emptied with nothing after it (Escape) ends at the
+    /// turn's end; a key or the focus after it in the same turn finds it
+    /// ended first.
+    #[test]
+    fn a_composition_ends_once_with_its_commit_and_otherwise_at_the_turns_end() {
+        assert_eq!(
+            sent(vec![
+                vec![preedit("ni hao")],
+                vec![preedit("你好")],
+                vec![preedit(""), commit("你好")],
+            ]),
+            ["preedit ni hao", "preedit 你好", "commit 你好"],
+        );
+        assert_eq!(
+            sent(vec![
+                vec![preedit("ni")],
+                vec![preedit("")],
+                vec![preedit("n")]
+            ]),
+            ["preedit ni", "end", "preedit n"],
+        );
+        assert_eq!(
+            sent(vec![
+                vec![preedit("ni")],
+                vec![preedit(""), Command::Focus(false)],
+            ]),
+            ["preedit ni", "end", "focus false"],
+        );
+        // A commit and the next composition's first preedit, in one done.
+        assert_eq!(
+            sent(vec![
+                vec![preedit("ni")],
+                vec![preedit(""), commit("你"), preedit("h")],
+            ]),
+            ["preedit ni", "commit 你", "preedit h"],
+        );
     }
 
     /// With no frame to send accessibility (an idle window), the held
