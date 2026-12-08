@@ -133,11 +133,6 @@ fn corners_reach_past_the_middle_as_css_fits_them() {
 /// border thinned to under 2 px along the curve; Chrome's stays 3).
 #[test]
 fn a_domes_border_keeps_its_width_round_the_curve() {
-    #[cfg(d3d11)]
-    if GpuRenderer::debug_d3d11_left_out().contains(&"continuous corners (drawn circular)") {
-        eprintln!("skipped: Direct3D 11 holds corners to half the box (d3d11_left_out)");
-        return;
-    }
     let (scale, w, h) = (2usize, 140usize, 80usize);
     let mut gpu = GpuRenderer::new((w * scale) as u32, (h * scale) as u32).expect("a GPU adapter");
     gpu.set_scale_factor(scale as f32);
@@ -167,6 +162,12 @@ fn a_domes_border_keeps_its_width_round_the_curve() {
             .unwrap();
     }
     let pixels = gpu.readback().unwrap();
+    // (Recorded by a frame drawn: `corners_reach_past_the_middle_as_css_fits_them`.)
+    #[cfg(d3d11)]
+    if GpuRenderer::debug_d3d11_left_out().contains(&"continuous corners (drawn circular)") {
+        eprintln!("skipped: Direct3D 11 holds corners to half the box (d3d11_left_out)");
+        return;
+    }
     // How red each device pixel is (its border's share), summed along each
     // top corner's diagonal from 43 to 53 from the corner's centre, a
     // twentieth of a pixel a step: the border's width there.
