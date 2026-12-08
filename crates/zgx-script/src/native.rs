@@ -288,6 +288,18 @@ impl RawStr {
             len: text.len(),
         }
     }
+    /// Its text (empty if none, or not UTF-8).
+    ///
+    /// # Safety
+    /// `at` points at `len` bytes, live as long as what it gives.
+    pub(crate) unsafe fn text<'a>(&self) -> &'a str {
+        if self.at.is_null() || self.len == 0 {
+            return "";
+        }
+        // SAFETY: the caller's.
+        let bytes = unsafe { std::slice::from_raw_parts(self.at, self.len) };
+        std::str::from_utf8(bytes).unwrap_or("")
+    }
 }
 /// An input's submit: its text, UTF-8, `len` long, live for the call.
 pub type SubmitFn =

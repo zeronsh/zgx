@@ -995,7 +995,8 @@ pub unsafe extern "C" fn zgx_headless_hover_text(
 
 /// Presses and lets go the key named `name` ("Tab", "ArrowDown", "Escape",
 /// "Home", "PageUp", "F5", or a character), `held` its modifiers (shift 1,
-/// ctrl 2, alt 4, meta 8), where the focus is; lays out. False if the name
+/// ctrl 2, alt 4, meta 8, and 16 the platform's shortcut key: meta on
+/// macOS, ctrl elsewhere), where the focus is; lays out. False if the name
 /// is no key's.
 ///
 /// # Safety
@@ -1035,11 +1036,13 @@ pub unsafe extern "C" fn zgx_headless_key(
         _ if name.chars().count() == 1 => Key::Character(name.to_owned()),
         _ => return false,
     };
+    let cmd = held & 16 != 0;
+    let mac = cfg!(target_os = "macos");
     let modifiers = Modifiers {
         shift: held & 1 != 0,
-        control: held & 2 != 0,
+        control: held & 2 != 0 || (cmd && !mac),
         alt: held & 4 != 0,
-        meta: held & 8 != 0,
+        meta: held & 8 != 0 || (cmd && mac),
     };
     let ui = &mut headless.ui;
     ui.prepare_frame();

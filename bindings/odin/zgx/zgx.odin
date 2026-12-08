@@ -1266,7 +1266,8 @@ test_download :: proc(url, name, mime: string, saved: proc(path: string)) -> Dow
 }
 // Presses and lets go the key named `name` ("Tab", "ArrowDown", "Escape",
 // "F5", a character) where the focus is, `held` (of Shift, Ctrl, Alt,
-// Meta) held; false if no key has that name.
+// Meta, and Cmd: Meta on macOS, Ctrl elsewhere) held; false if no key
+// has that name.
 press_key :: proc(h: Headless, name: string, held: bit_set[Held;u32] = {}) -> bool {
 	return zgx_headless_key(Raw_Headless(h), raw_data(name), uint(len(name)), transmute(u32)held)
 }
