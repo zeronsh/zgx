@@ -189,8 +189,8 @@ int32_t zgx_filter_bool(const zgx_runtime *runtime, uint64_t owner, const uint8_
 	const uint8_t *prop, size_t prop_len, int32_t priority, zgx_filter_bool_fn f, void *data, void *user, zgx_free free);
 /* Text filters take text, label, tooltip, class and styles written as text
  * (a colour's "#rrggbbaa", "50%"); number filters a style's number; handler
- * filters a handler (on_click…). A native tree's element takes text, style
- * and on_click filters; the rest apply in script hosts. */
+ * filters a handler (on_click…). A native tree's element takes text, hidden,
+ * style and on_click filters; the rest apply in script hosts. */
 int32_t zgx_filter_number(const zgx_runtime *runtime, uint64_t owner, const uint8_t *target, size_t len,
 	const uint8_t *prop, size_t prop_len, int32_t priority, zgx_filter_number_fn f, void *data, void *user, zgx_free free);
 int32_t zgx_filter_handler(const zgx_runtime *runtime, uint64_t owner, const uint8_t *target, size_t len,

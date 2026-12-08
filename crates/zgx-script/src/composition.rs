@@ -64,7 +64,7 @@ pub enum ComposeError {
     /// The target is no selector: why.
     BadTarget(String),
     /// What is filtered is not one of text, label, hidden, disabled,
-    /// tooltip, items or order.
+    /// tooltip, items, order, class, a style or a handler (`on_click`…).
     BadProp(String),
 }
 impl std::fmt::Display for ComposeError {
@@ -74,8 +74,8 @@ impl std::fmt::Display for ComposeError {
             ComposeError::BadTarget(why) => write!(f, "the target is no selector: {why}"),
             ComposeError::BadProp(prop) => write!(
                 f,
-                "`{prop}` is not filtered; one of text, label, hidden, disabled, tooltip, items \
-                 or order"
+                "`{prop}` is not filtered; one of text, label, hidden, disabled, tooltip, items, \
+                 order, class, a style or a handler (`on_click`…)"
             ),
         }
     }
