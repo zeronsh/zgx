@@ -110,7 +110,7 @@ jobs:
   admit:
     name: "admit [${{ needs.plan.outputs.reservation }}]${{ needs.plan.outputs.pr != '' && format(' #{0}', needs.plan.outputs.pr) || '' }}"
     needs: plan
-    if: needs.plan.outputs.any == 'true'
+    if: false
     # ubuntu-24.04, not -latest: -latest moves with GitHub's images (to 26.04
     # on Nov 14); only linux, whose tests and probes run there, follows it.
     runs-on: ubuntu-24.04
@@ -158,9 +158,12 @@ jobs:
   #
   # Formatting, lints, docs and the checks that build nothing to run.
   linux-lint:
-    needs: [plan, admit]
+    needs: [plan]
     if: fromJSON(needs.plan.outputs.jobs)['linux-lint']
-    runs-on: ubuntu-26.04
+    runs-on: xeon-linux
+    container:
+      image: ubuntu@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd
+      options: --cpus 8
     # Main's runs write the remote compile cache (its token is the
     # ci-cache-write environment's, which deploys from main alone); every
     # other run reads it (.github/actions/sccache).
@@ -169,6 +172,15 @@ jobs:
       deployment: false
     timeout-minutes: 60
     steps:
+      # SCRATCH (never merged): what the CI image will hold, timed.
+      - name: Container tools
+        shell: bash
+        run: |
+          t0=$(date +%s)
+          export DEBIAN_FRONTEND=noninteractive
+          apt-get update -qq
+          apt-get install -y -qq --no-install-recommends sudo git curl wget ca-certificates build-essential python3 python3-venv xz-utils zstd unzip jq file lsb-release gnupg vim less locales tzdata nodejs > /dev/null
+          echo "::notice::container tools took $(( $(date +%s) - t0 )) s"
       - uses: actions/checkout@v4
       - uses: ./.github/actions/linux-setup
         with:
@@ -258,9 +270,12 @@ jobs:
   # The crates' tests, on the host: unit, integration and doc tests, with
   # their optional features.
   linux-test:
-    needs: [plan, admit]
+    needs: [plan]
     if: fromJSON(needs.plan.outputs.jobs)['linux-test']
-    runs-on: ubuntu-26.04
+    runs-on: xeon-linux
+    container:
+      image: ubuntu@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd
+      options: --cpus 8
     # Main's runs write the remote compile cache (its token is the
     # ci-cache-write environment's, which deploys from main alone); every
     # other run reads it (.github/actions/sccache).
@@ -269,6 +284,15 @@ jobs:
       deployment: false
     timeout-minutes: 60
     steps:
+      # SCRATCH (never merged): what the CI image will hold, timed.
+      - name: Container tools
+        shell: bash
+        run: |
+          t0=$(date +%s)
+          export DEBIAN_FRONTEND=noninteractive
+          apt-get update -qq
+          apt-get install -y -qq --no-install-recommends sudo git curl wget ca-certificates build-essential python3 python3-venv xz-utils zstd unzip jq file lsb-release gnupg vim less locales tzdata nodejs > /dev/null
+          echo "::notice::container tools took $(( $(date +%s) - t0 )) s"
       - uses: actions/checkout@v4
       # This job saves the .debs and the Vulkan loader for the others.
       - uses: ./.github/actions/linux-setup
@@ -384,9 +408,12 @@ jobs:
 
   # zgx-dom: views as browser DOM, on wasm32, and Luau apps in the browser.
   linux-wasm:
-    needs: [plan, admit]
+    needs: [plan]
     if: fromJSON(needs.plan.outputs.jobs)['linux-wasm']
-    runs-on: ubuntu-26.04
+    runs-on: xeon-linux
+    container:
+      image: ubuntu@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd
+      options: --cpus 8
     # Main's runs write the remote compile cache (its token is the
     # ci-cache-write environment's, which deploys from main alone); every
     # other run reads it (.github/actions/sccache).
@@ -395,6 +422,30 @@ jobs:
       deployment: false
     timeout-minutes: 60
     steps:
+      # SCRATCH (never merged): what the CI image will hold, timed.
+      - name: Container tools
+        shell: bash
+        run: |
+          t0=$(date +%s)
+          export DEBIAN_FRONTEND=noninteractive
+          apt-get update -qq
+          apt-get install -y -qq --no-install-recommends sudo git curl wget ca-certificates build-essential python3 python3-venv xz-utils zstd unzip jq file lsb-release gnupg vim less locales tzdata nodejs > /dev/null
+          echo "::notice::container tools took $(( $(date +%s) - t0 )) s"
+      # SCRATCH: the hosted image's Chrome and chromedriver, as the CI image will hold them.
+      - name: Chrome for Testing
+        shell: bash
+        run: |
+          t0=$(date +%s)
+          v=158.0.8127.107
+          apt-get install -y -qq --no-install-recommends libnss3 libatk-bridge2.0-0t64 libgbm1 libasound2t64 libxkbcommon0 libxcomposite1 libxdamage1 libxrandr2 libpango-1.0-0 libcups2t64 libxss1 fonts-liberation > /dev/null
+          for c in chrome chromedriver; do
+            curl -fsSLo /tmp/$c.zip "https://storage.googleapis.com/chrome-for-testing-public/$v/linux64/$c-linux64.zip"
+            unzip -q /tmp/$c.zip -d /opt && rm /tmp/$c.zip
+          done
+          ln -s /opt/chrome-linux64/chrome /usr/local/bin/google-chrome
+          ln -s /opt/chromedriver-linux64/chromedriver /usr/local/bin/chromedriver
+          google-chrome --version; chromedriver --version
+          echo "::notice::Chrome took $(( $(date +%s) - t0 )) s"
       - uses: actions/checkout@v4
       - uses: ./.github/actions/linux-setup
         with:
@@ -490,9 +541,12 @@ jobs:
   # Rendering on lavapipe, Mesa's software Vulkan: the renderer's pixel and
   # damage readback, 3D, and video.
   linux-gpu:
-    needs: [plan, admit]
+    needs: [plan]
     if: fromJSON(needs.plan.outputs.jobs)['linux-gpu']
-    runs-on: ubuntu-26.04
+    runs-on: xeon-linux
+    container:
+      image: ubuntu@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd
+      options: --cpus 8
     # Main's runs write the remote compile cache (its token is the
     # ci-cache-write environment's, which deploys from main alone); every
     # other run reads it (.github/actions/sccache).
@@ -503,6 +557,15 @@ jobs:
     env:
       XDG_RUNTIME_DIR: /tmp
     steps:
+      # SCRATCH (never merged): what the CI image will hold, timed.
+      - name: Container tools
+        shell: bash
+        run: |
+          t0=$(date +%s)
+          export DEBIAN_FRONTEND=noninteractive
+          apt-get update -qq
+          apt-get install -y -qq --no-install-recommends sudo git curl wget ca-certificates build-essential python3 python3-venv xz-utils zstd unzip jq file lsb-release gnupg vim less locales tzdata nodejs > /dev/null
+          echo "::notice::container tools took $(( $(date +%s) - t0 )) s"
       - uses: actions/checkout@v4
       - uses: ./.github/actions/linux-setup
       - uses: dtolnay/rust-toolchain@stable
@@ -567,9 +630,12 @@ jobs:
   # X11, Wayland, IME, clipboard, DPI, accessibility and input probes, on
   # the examples they run (scripts/linux_smokes.py, docs/validation.md).
   linux-probes:
-    needs: [plan, admit]
+    needs: [plan]
     if: fromJSON(needs.plan.outputs.jobs)['linux-probes']
-    runs-on: ubuntu-26.04
+    runs-on: xeon-linux
+    container:
+      image: ubuntu@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd
+      options: --cpus 8
     # Main's runs write the remote compile cache (its token is the
     # ci-cache-write environment's, which deploys from main alone); every
     # other run reads it (.github/actions/sccache).
@@ -578,6 +644,15 @@ jobs:
       deployment: false
     timeout-minutes: 60
     steps:
+      # SCRATCH (never merged): what the CI image will hold, timed.
+      - name: Container tools
+        shell: bash
+        run: |
+          t0=$(date +%s)
+          export DEBIAN_FRONTEND=noninteractive
+          apt-get update -qq
+          apt-get install -y -qq --no-install-recommends sudo git curl wget ca-certificates build-essential python3 python3-venv xz-utils zstd unzip jq file lsb-release gnupg vim less locales tzdata nodejs > /dev/null
+          echo "::notice::container tools took $(( $(date +%s) - t0 )) s"
       - uses: actions/checkout@v4
       - uses: ./.github/actions/linux-setup
       - uses: dtolnay/rust-toolchain@stable
@@ -642,9 +717,12 @@ jobs:
   # shared one. Odin is a release, pinned by version and checksum and kept
   # between runs.
   linux-odin:
-    needs: [plan, admit]
+    needs: [plan]
     if: fromJSON(needs.plan.outputs.jobs)['linux-odin']
-    runs-on: ubuntu-26.04
+    runs-on: xeon-linux
+    container:
+      image: ubuntu@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd
+      options: --cpus 8
     # Main's runs write the remote compile cache (its token is the
     # ci-cache-write environment's, which deploys from main alone); every
     # other run reads it (.github/actions/sccache).
@@ -653,6 +731,15 @@ jobs:
       deployment: false
     timeout-minutes: 60
     steps:
+      # SCRATCH (never merged): what the CI image will hold, timed.
+      - name: Container tools
+        shell: bash
+        run: |
+          t0=$(date +%s)
+          export DEBIAN_FRONTEND=noninteractive
+          apt-get update -qq
+          apt-get install -y -qq --no-install-recommends sudo git curl wget ca-certificates build-essential python3 python3-venv xz-utils zstd unzip jq file lsb-release gnupg vim less locales tzdata nodejs > /dev/null
+          echo "::notice::container tools took $(( $(date +%s) - t0 )) s"
       - uses: actions/checkout@v4
       - uses: ./.github/actions/linux-setup
       - uses: dtolnay/rust-toolchain@stable
@@ -713,7 +800,7 @@ jobs:
   # checks streamed Markdown chunks (its scenes' binary), perf-rest inlining.
   perf-main:
     needs: [plan, admit]
-    if: fromJSON(needs.plan.outputs.jobs)['perf-main']
+    if: false
     # ubuntu-24.04, as perf-base.yml's: the gate compares counts made on one
     # image, and its base binaries were built there (gate-bin-u24).
     runs-on: ubuntu-24.04
@@ -875,7 +962,7 @@ jobs:
           retention-days: 14
   perf-rest:
     needs: [plan, admit]
-    if: fromJSON(needs.plan.outputs.jobs)['perf-rest']
+    if: false
     runs-on: ubuntu-24.04
     # zgx-3d's, zgx-video's, zgx-terminal's and zgx-c's builds take 12
     # minutes, their scenes 9 (terminal-pictures 7 of them).
@@ -1014,7 +1101,7 @@ jobs:
   # a part with no result is the gate's infrastructure failure.
   perf:
     needs: [plan, admit, perf-main, perf-rest]
-    if: ${{ !cancelled() && fromJSON(needs.plan.outputs.jobs).perf }}
+    if: false
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -1072,7 +1159,7 @@ jobs:
   # and the native probes. As one job they took 38 minutes.
   macos:
     needs: [plan, admit]
-    if: fromJSON(needs.plan.outputs.jobs).macos
+    if: false
     runs-on: macos-latest
     # Main's runs write the remote compile cache (its token is the
     # ci-cache-write environment's, which deploys from main alone); every
@@ -1161,7 +1248,7 @@ jobs:
         run: "\"$RUSTC_WRAPPER\" --show-stats"
   macos-metal:
     needs: [plan, admit]
-    if: fromJSON(needs.plan.outputs.jobs)['macos-metal']
+    if: false
     runs-on: macos-latest
     # Main's runs write the remote compile cache (its token is the
     # ci-cache-write environment's, which deploys from main alone); every
@@ -1238,7 +1325,7 @@ jobs:
   # windows-d3d11's, beside it.
   windows:
     needs: [plan, admit]
-    if: fromJSON(needs.plan.outputs.jobs).windows
+    if: false
     runs-on: windows-latest
     # Main's runs write the remote compile cache (its token is the
     # ci-cache-write environment's, which deploys from main alone); every
@@ -1493,7 +1580,7 @@ jobs:
   # both restore): as one job, with these 7 minutes, Windows took 26.
   windows-d3d11:
     needs: [plan, admit]
-    if: fromJSON(needs.plan.outputs.jobs)['windows-d3d11']
+    if: false
     runs-on: windows-latest
     # Main's runs write the remote compile cache (its token is the
     # ci-cache-write environment's, which deploys from main alone); every
@@ -1587,7 +1674,7 @@ jobs:
   result:
     name: CI result
     needs: [plan, admit, linux-lint, linux-test, linux-wasm, linux-gpu, linux-probes, linux-odin, perf-main, perf-rest, perf, macos, macos-metal, windows, windows-d3d11]
-    if: always()
+    if: false
     # ubuntu-24.04, not -latest: -latest moves with GitHub's images (to 26.04
     # on Nov 14); only linux, whose tests and probes run there, follows it.
     runs-on: ubuntu-24.04
