@@ -301,7 +301,7 @@ fn the_header_and_the_bindings_declare_every_function() {
     // Each area's own: its module, header and Odin file.
     for area in areas::AREAS {
         lib += &read(&format!("src/{}.rs", area.name));
-        // And its submodules' (`src/embed/audio.rs`).
+        // And its submodules' (`src/embed/audio.rs`, `src/platform/fetch.rs`).
         if let Ok(dir) = std::fs::read_dir(dir.join("src").join(area.name)) {
             let mut files: Vec<_> = dir.filter_map(|e| Some(e.ok()?.path())).collect();
             files.sort();
@@ -317,6 +317,8 @@ fn the_header_and_the_bindings_declare_every_function() {
     exported.extend(names(&lib, ": ", ","));
     exported.extend(names(&lib, ", ", ","));
     exported.extend(names(&lib, ", ", ";"));
+    // The peeks', one a line (`i64: zgx_state_int_peek;`).
+    exported.extend(names(&lib, ": ", ";"));
     assert!(exported.contains("zgx_state_bool_release") && exported.contains("zgx_view_build"));
     let header = names(&header_text, " *", "(");
     let header = &header | &names(&header_text, " ", "(");

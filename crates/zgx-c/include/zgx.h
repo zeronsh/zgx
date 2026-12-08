@@ -199,9 +199,26 @@ bool zgx_headless_click_text(zgx_headless *headless, const uint8_t *text, size_t
  * secondary, 4 back, 5 forward. */
 bool zgx_headless_click_button(zgx_headless *headless, const uint8_t *text, size_t len, uint32_t button);
 bool zgx_headless_hover_text(zgx_headless *headless, const uint8_t *text, size_t len);
+/* Steps back (or forward) over the text `text`, as a trackpad swipe between
+ * pages there does; whether something took it. */
+bool zgx_headless_swipe_text(zgx_headless *headless, const uint8_t *text, size_t len, bool forward);
 /* Drags from the text `from` to the text `to` and lets go there. */
 bool zgx_headless_drag_text(zgx_headless *headless, const uint8_t *from, size_t from_len, const uint8_t *to, size_t to_len);
 bool zgx_headless_bounds(zgx_headless *headless, const uint8_t *text, size_t len, uint32_t up, float *out);
+/* What assistive technology hears of the node holding the text `text`, `up`
+ * levels above it; its texts lent until the next call. `states`: 1 checked,
+ * 2 checked known, 4 selected, 8 selected known, 16 expanded, 32 expanded
+ * known, 64 pressed, 128 pressed known, 256 hidden, 512 modal, 1024 one of a
+ * group, 2048 a numeric value. `live`: 0 not announced, 1 politely, 2 at
+ * once. */
+typedef struct zgx_semantics {
+    zgx_str role, name, value, description, error;
+    uint32_t states, level, live;
+    double numeric;
+} zgx_semantics;
+bool zgx_headless_semantics(zgx_headless *headless, const uint8_t *text, size_t len, uint32_t up, zgx_semantics *out);
+/* The same of the first element holding the ref `r` (an input). */
+bool zgx_headless_semantics_ref(zgx_headless *headless, const void *r, zgx_semantics *out);
 /* Types into the focused input (else the first, clicked): "\n" is Enter. */
 bool zgx_headless_type(zgx_headless *headless, const uint8_t *text, size_t len);
 void zgx_headless_free(zgx_headless *headless);

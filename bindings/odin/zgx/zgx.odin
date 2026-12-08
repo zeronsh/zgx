@@ -1134,6 +1134,11 @@ click_button :: proc(h: Headless, s: string, button: int) -> bool {
 hover_over :: proc(h: Headless, s: string) -> bool {
 	return zgx_headless_hover_text(Raw_Headless(h), raw_data(s), uint(len(s)))
 }
+// Steps back (or forward) over the text showing exactly `s`, as a
+// trackpad's swipe between pages there does; whether something took it.
+swipe :: proc(h: Headless, s: string, forward := false) -> bool {
+	return zgx_headless_swipe_text(Raw_Headless(h), raw_data(s), uint(len(s)), forward)
+}
 // Drags from the text showing exactly `from` to the one showing `to`, and
 // lets go there.
 drag_to :: proc(h: Headless, from, to: string) -> bool {
@@ -1143,6 +1148,67 @@ drag_to :: proc(h: Headless, from, to: string) -> bool {
 // the button a label is in), as x, y, width and height.
 headless_bounds :: proc(h: Headless, s: string, up := 0) -> (rect: [4]f32, ok: bool) {
 	ok = zgx_headless_bounds(Raw_Headless(h), raw_data(s), uint(len(s)), u32(up), &rect)
+	return
+}
+// What assistive technology hears of a node: `describe(h, "Save", 1)`,
+// the button whose label is "Save". Its texts are lent until the next call.
+Semantics :: struct {
+	role, name, value, description, error: string,
+	checked, selected, expanded, pressed:  Maybe(bool),
+	hidden, modal, radio_item:             bool,
+	// 0 for none.
+	level:                                 int,
+	live:                                  Live,
+	numeric:                               Maybe(f64),
+}
+@(private)
+Raw_Semantics :: struct {
+	role, name, value, description, error: Raw_Str,
+	states, level, live:                   u32,
+	numeric:                               f64,
+}
+// What the node holding the text showing exactly `s` (`up` levels above
+// it) tells assistive technology; not ok if no text shows it.
+describe :: proc {
+	describe_text,
+	describe_ref,
+}
+describe_text :: proc(h: Headless, s: string, up := 0) -> (out: Semantics, ok: bool) {
+	raw: Raw_Semantics
+	ok = zgx_headless_semantics(Raw_Headless(h), raw_data(s), uint(len(s)), u32(up), &raw)
+	return semantics_of(raw), ok
+}
+// The same of the first element holding `r` (an input, whose text no text
+// shows); not ok while none is mounted.
+describe_ref :: proc(h: Headless, r: Ref) -> (out: Semantics, ok: bool) {
+	raw: Raw_Semantics
+	ok = zgx_headless_semantics_ref(Raw_Headless(h), rawptr(r), &raw)
+	return semantics_of(raw), ok
+}
+@(private)
+semantics_of :: proc(raw: Raw_Semantics) -> (out: Semantics) {
+	str :: proc(r: Raw_Str) -> string {return string(r.at[:r.len])}
+	known :: proc(states, on, set: u32) -> Maybe(bool) {
+		if states & set == 0 {return nil}
+		return states & on != 0
+	}
+	out = {
+		role        = str(raw.role),
+		name        = str(raw.name),
+		value       = str(raw.value),
+		description = str(raw.description),
+		error       = str(raw.error),
+		checked     = known(raw.states, 1, 2),
+		selected    = known(raw.states, 4, 8),
+		expanded    = known(raw.states, 16, 32),
+		pressed     = known(raw.states, 64, 128),
+		hidden      = raw.states & 256 != 0,
+		modal       = raw.states & 512 != 0,
+		radio_item  = raw.states & 1024 != 0,
+		level       = int(raw.level),
+		live        = Live(raw.live),
+	}
+	if raw.states & 2048 != 0 {out.numeric = raw.numeric}
 	return
 }
 // Moves the headless interface's time on by `ms` milliseconds: each timer

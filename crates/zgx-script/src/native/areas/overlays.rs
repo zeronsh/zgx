@@ -101,7 +101,9 @@ pub mod extra {
     pub const ON_CLOSE: u16 = AT + 8;
     /// A menu item that leaves its menu open as it runs (a boolean).
     pub const KEEP_OPEN: u16 = AT + 9;
-    /// A menu item's check, shown while true: a boolean state.
+    /// A menu item's check, shown while true: a boolean state. On any
+    /// node, what assistive technology hears of a control of the app's
+    /// own (a switch's, a radio's): a boolean or a boolean state.
     pub const CHECKED: u16 = AT + 10;
     /// A menu item that is one of a group's choices (a boolean).
     pub const RADIO: u16 = AT + 11;
@@ -340,6 +342,17 @@ pub(super) unsafe fn apply(mut view: View, own: &[RawProp]) -> View {
         match p.prop {
             // SAFETY: the caller's.
             extra::TOOLTIP if p.tag == tag::STR => tip = Some(unsafe { str_of(p) }.to_string()),
+            // Checked, to assistive technology (a menu item's own too): a
+            // boolean or a boolean state, followed.
+            extra::CHECKED if p.tag == tag::BOOL => {
+                let on = p.word != 0;
+                view = view.checked_when(move || on);
+            }
+            extra::CHECKED if p.tag == tag::STATE_BOOL && p.a != 0 => {
+                // SAFETY: the caller's.
+                let on = unsafe { held::<bool>(p.a) };
+                view = view.checked_when(move || on.get());
+            }
             extra::CONTEXT_MENU if p.tag == tag::FN && p.a != 0 => {
                 // SAFETY: a function of this type, the caller's.
                 let f: RowFn = unsafe { std::mem::transmute::<usize, RowFn>(p.a as usize) };
