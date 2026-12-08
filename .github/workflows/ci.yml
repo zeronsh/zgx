@@ -699,6 +699,10 @@ jobs:
       # test runs leave out.
       - name: zgx-c
         run: cargo test -p zgx-c --locked
+      # zgx-script's tests of native trees: the `native` feature, which
+      # zgx-c turns on and the workspace's test runs leave off.
+      - name: zgx-script, native trees
+        run: cargo test -p zgx-script --features native --test compose_memory_native --test compose_remove_native --locked
       - name: Remote compile cache
         if: always() && env.RUSTC_WRAPPER != ''
         shell: bash
