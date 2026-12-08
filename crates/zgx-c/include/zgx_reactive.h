@@ -104,6 +104,12 @@ const zgx_frame_measure *zgx_frames_begin(double window_ms, zgx_frames_fn done, 
 void zgx_frames_finish(const zgx_frame_measure *measure);
 void zgx_frames_free(const zgx_frame_measure *measure);
 
+/* Context: a node's PROVIDE gives its subtree a value (`a`) under a name
+ * (`b` its bytes, `c` their length); a COMPONENT node's BUILD_FN writes its
+ * tree as it mounts, and there zgx_use_context reads the value the nearest
+ * node above provided under `name` (false when none did). */
+bool zgx_use_context(const uint8_t *name, size_t len, uint64_t *out);
+
 #ifdef __cplusplus
 }
 #endif

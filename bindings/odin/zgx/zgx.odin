@@ -234,7 +234,13 @@ id :: proc(name: string) -> Prop {return Prop(string_prop(EXTRA_ID, name))}
 class :: proc(name: string) -> Prop {return Prop(string_prop(EXTRA_CLASS, name))}
 hook :: proc(name: string) -> Prop {return Prop(string_prop(EXTRA_HOOK, name))}
 role :: proc(name: string) -> Prop {return Prop(string_prop(EXTRA_ROLE, name))}
-label :: proc(name: string) -> Prop {return Prop(string_prop(EXTRA_LABEL, name))}
+label :: proc {
+	label_text,
+	label_state,
+}
+label_text :: proc(name: string) -> Prop {return Prop(string_prop(EXTRA_LABEL, name))}
+// Followed: what assistive technology names it changes with the state.
+label_state :: proc(name: Str) -> Prop {return {prop = EXTRA_LABEL_FOLLOWED, tag = TAG_STATE_STR, a = u64(uintptr(name))}}
 
 // Interaction styles: what an element's styles become while the pointer
 // is over it, while it is pressed, focused or disabled.

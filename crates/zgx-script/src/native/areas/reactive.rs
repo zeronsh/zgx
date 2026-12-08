@@ -7,7 +7,7 @@
 //!
 //! Kinds `5 * kind::AREA..`, properties `0xF000 + 5 * 0x100..`: this
 //! area's own, so it grows without touching another's.
-use super::{Area, Made, first_extra};
+use super::{Area, Made, first_extra, first_kind};
 use crate::native::{Callback, RawNode, RawProp, Tree, called, tag};
 use std::{
     cell::{Cell, RefCell},
@@ -26,12 +26,23 @@ pub const AREA_NUMBER: u16 = 5;
 pub(super) const AREA: Area = Area {
     name: "reactive",
     number: AREA_NUMBER,
-    kinds: &[],
-    extras: &[("REF", extra::REF), ("ON_CLEANUP", extra::ON_CLEANUP)],
+    kinds: &[("COMPONENT", kind::COMPONENT)],
+    extras: &[
+        ("REF", extra::REF),
+        ("ON_CLEANUP", extra::ON_CLEANUP),
+        ("PROVIDE", extra::PROVIDE),
+        ("BUILD_FN", extra::BUILD_FN),
+        ("LABEL_FOLLOWED", extra::LABEL_FOLLOWED),
+    ],
 };
 
 /// This area's kinds.
-pub mod kind {}
+pub mod kind {
+    use super::{AREA_NUMBER, first_kind};
+    /// A component: its `extra::BUILD_FN` makes its tree as it mounts,
+    /// where `use_context` reads what is provided above it.
+    pub const COMPONENT: u16 = first_kind(AREA_NUMBER);
+}
 /// This area's properties.
 pub mod extra {
     const AT: u16 = super::first_extra(super::AREA_NUMBER);
@@ -40,6 +51,38 @@ pub mod extra {
     pub const REF: u16 = AT;
     /// Called (a `Callback`) as the node goes.
     pub const ON_CLEANUP: u16 = AT + 1;
+    /// A value given to the subtree (`a`) under a name (`b` its bytes, `c`
+    /// their length), read by its components' builds (`use_context`).
+    pub const PROVIDE: u16 = AT + 2;
+    /// A component's build: a `RowFn` writing its tree (index 0).
+    pub const BUILD_FN: u16 = AT + 3;
+    /// What assistive technology names it, a text state (`a`) followed.
+    pub const LABEL_FOLLOWED: u16 = AT + 4;
+}
+
+/// What the components below a node are given: each name's value, the
+/// nearest last.
+#[derive(Default)]
+struct Provided(Vec<(Rc<str>, u64)>);
+
+thread_local! {
+    /// What the component building now was given (`use_context`).
+    static GIVEN: RefCell<Option<Rc<Provided>>> = const { RefCell::new(None) };
+}
+
+/// The value the nearest node above the component building now provided
+/// under `name`: read in a component's build (`kind::COMPONENT`).
+#[doc(hidden)]
+pub fn use_context(name: &str) -> Option<u64> {
+    GIVEN.with_borrow(|given| {
+        given
+            .as_ref()?
+            .0
+            .iter()
+            .rev()
+            .find(|(n, _)| &**n == name)
+            .map(|(_, v)| *v)
+    })
 }
 
 /// The view of a node of one of this area's kinds: none yet.
@@ -49,10 +92,36 @@ pub mod extra {
 pub(super) unsafe fn made<const COMPOSED: bool>(
     _tree: &Tree,
     _at: usize,
-    _raw: &RawNode,
-    _own: &[RawProp],
+    raw: &RawNode,
+    own: &[RawProp],
 ) -> Option<Made> {
-    None
+    if raw.kind != kind::COMPONENT {
+        return None;
+    }
+    let p = own
+        .iter()
+        .find(|p| p.prop == extra::BUILD_FN && p.tag == tag::FN && p.a != 0)?;
+    // SAFETY: a function of this type, the caller's.
+    let f: crate::native::RowFn =
+        unsafe { std::mem::transmute::<usize, crate::native::RowFn>(p.a as usize) };
+    let (f, data, user) = called(f, p);
+    let view = component(move |cx| {
+        let given = cx.try_service::<Provided>();
+        let outer = GIVEN.with(|g| g.replace(given));
+        let mut out = crate::native::RawTree::EMPTY;
+        // SAFETY: the caller's: a whole tree written, or none.
+        let view = unsafe {
+            f(data, user, 0, &mut out);
+            crate::native::build_row(&out)
+        };
+        GIVEN.with(|g| g.replace(outer));
+        view
+    });
+    // Its own children, if any, go in the tree it builds.
+    Some(Made {
+        view,
+        kids_made: true,
+    })
 }
 
 /// `view` given this area's properties among its node's (`own`).
@@ -70,6 +139,30 @@ pub(super) unsafe fn apply(mut view: View, own: &[RawProp]) -> View {
                     Rc::from_raw(raw)
                 };
                 view = view.on_mount(move |handle| r.attach(handle));
+            }
+            extra::LABEL_FOLLOWED if p.tag == tag::STATE_STR && p.a != 0 => {
+                // SAFETY: the caller's.
+                let label = unsafe { crate::native::held::<String>(p.a) };
+                view = view.accessible_label_when(move || label.get());
+            }
+            extra::PROVIDE if p.b != 0 => {
+                // SAFETY: the caller's: the name's bytes, live for the call.
+                let name: Rc<str> = unsafe {
+                    String::from_utf8_lossy(std::slice::from_raw_parts(
+                        p.b as usize as *const u8,
+                        p.c as usize,
+                    ))
+                }
+                .into();
+                let (value, mut child) = (p.a, Some(view));
+                view = component(move |cx| {
+                    let mut given = cx
+                        .try_service::<Provided>()
+                        .map_or_else(Vec::new, |p| p.0.clone());
+                    given.push((name.clone(), value));
+                    let child = child.take().unwrap_or_else(zgx::compose::div);
+                    zgx::compose::provide(Provided(given), child)
+                });
             }
             extra::ON_CLEANUP if p.tag == tag::FN && p.a != 0 => {
                 // SAFETY: a function of this type, the caller's.
@@ -156,9 +249,6 @@ thread_local! {
     /// The platform of the interface shown: clipboard, URLs, notifications.
     static PLATFORM: RefCell<Option<zgx::platform::PlatformService>> =
         const { RefCell::new(None) };
-    /// The frame clock of the interface shown, where it has one: what
-    /// steps animations and a model's clip a pose a frame (zgx-c's scenes).
-    static FRAMES: RefCell<Option<zgx::frame::FrameClock>> = const { RefCell::new(None) };
     /// The runtime and tasks of the interface shown.
     static RUNTIME: RefCell<Option<(zgx::reactive::Runtime, Option<zgx::compose::Tasks>)>> =
         const { RefCell::new(None) };
@@ -180,7 +270,6 @@ impl Drop for Unhost {
                 timers.forget_frames();
             });
             PLATFORM.with(|p| p.borrow_mut().take());
-            FRAMES.with(|f| f.borrow_mut().take());
             RUNTIME.with(|r| r.borrow_mut().take());
             let unhosts = UNHOSTS.with(|u| u.borrow().clone());
             for unhost in unhosts {
@@ -205,16 +294,13 @@ pub fn hosted(view: View) -> View {
             let tasks = cx.tasks();
             TIMERS.with(|timers| timers.set_tasks(tasks));
         }
-        // A host without frames (a test's) has none to step a clip or a
-        // frame measure by.
-        let frames = cx
-            .try_service::<zgx::frame::FrameClock>()
-            .map(|f| (*f).clone());
-        match &frames {
-            Some(frames) => TIMERS.with(|timers| timers.set_frames(frames.clone())),
+        // The thread's one copy of the frame clock: what steps animations,
+        // a model's clip a pose a frame, and frame measures. A host without
+        // frames has none to step them by.
+        match cx.try_service::<zgx::frame::FrameClock>() {
+            Some(frames) => TIMERS.with(|timers| timers.set_frames((*frames).clone())),
             None => TIMERS.with(crate::timers::Timers::forget_frames),
         }
-        FRAMES.with(|f| *f.borrow_mut() = frames);
         let platform = cx.try_service::<zgx::platform::PlatformService>();
         PLATFORM.with(|p| *p.borrow_mut() = platform.map(|p| (*p).clone()));
         let tasks = cx
@@ -326,7 +412,7 @@ pub unsafe fn frames_begin(
         // SAFETY: the caller's: once.
         unsafe { done(data, user, &raw) };
     };
-    let Some(frames) = TIMERS.with(crate::timers::Timers::frames) else {
+    let Some(frames) = frames() else {
         tell(&[], false);
         return measure;
     };
@@ -379,7 +465,7 @@ pub fn platform() -> Option<zgx::platform::PlatformService> {
 /// [`spawn`] runs, which runs once one shows.
 #[doc(hidden)]
 pub fn frames() -> Option<zgx::frame::FrameClock> {
-    FRAMES.with(|f| f.borrow().clone())
+    TIMERS.with(crate::timers::Timers::frames)
 }
 
 /// Runs `task` with this thread's timers (once the interface shows).

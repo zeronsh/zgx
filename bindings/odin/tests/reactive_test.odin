@@ -269,3 +269,47 @@ a_frame_measure_tells_how_the_frames_came :: proc(t: ^testing.T) {
 	testing.expect_value(t, measures_told, 2)
 	testing.expect(t, measured_frames >= 11)
 }
+
+// What the components read: this test's alone.
+Theme_Ctx :: struct {
+	name: string,
+}
+
+@(test)
+a_component_reads_what_the_nearest_node_above_provided :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	outer, inner := Theme_Ctx{"outer"}, Theme_Ctx{"inner"}
+	read :: proc(_: rawptr) -> ui.Node {
+		v, ok := ui.use_context("theme")
+		if !ok {return ui.text({"no theme"})}
+		return ui.text({(cast(^Theme_Ctx)v).name})
+	}
+	ui.mount(h, ui.column({
+		ui.provide("theme", &outer),
+		ui.component(read),
+		ui.column({ui.provide("theme", &inner), ui.component(read)}),
+	}))
+	testing.expect(t, ui.has_text(h, "outer"))
+	testing.expect(t, ui.has_text(h, "inner"))
+	// Outside any provider: none.
+	other := ui.headless()
+	defer ui.destroy(other)
+	ui.mount(other, ui.column({ui.component(read)}))
+	testing.expect(t, ui.has_text(other, "no theme"))
+}
+
+@(test)
+a_label_follows_its_state :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	name := ui.state("Play")
+	ui.mount(h, ui.column({ui.button({ui.label(name), "▶"})}))
+	s, ok := ui.describe(h, "▶", 1)
+	testing.expect(t, ok)
+	testing.expect_value(t, s.name, "Play")
+	ui.set(name, "Pause")
+	ui.wait(h, 0)
+	s, ok = ui.describe(h, "▶", 1)
+	testing.expect_value(t, s.name, "Pause")
+}

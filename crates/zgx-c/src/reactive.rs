@@ -811,3 +811,22 @@ pub unsafe extern "C" fn zgx_frames_free(
     // SAFETY: the caller's.
     drop(unsafe { Rc::from_raw(measure) });
 }
+
+/// The value the nearest node above provided under `name` (`extra::PROVIDE`),
+/// read in a component's build (`kind::COMPONENT`); false when none did.
+///
+/// # Safety
+/// `name` is `len` bytes, live for the call; `out` is writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_use_context(name: *const u8, len: usize, out: *mut u64) -> bool {
+    // SAFETY: the caller's.
+    let Some(name) = (unsafe { crate::text(name, len) }) else {
+        return false;
+    };
+    let Some(value) = zgx_script::native::areas::reactive::use_context(name) else {
+        return false;
+    };
+    // SAFETY: the caller's.
+    unsafe { *out = value };
+    true
+}

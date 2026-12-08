@@ -263,6 +263,7 @@ foreign lib {
 	zgx_timer_new :: proc(ms: f64, repeat: bool, f: Raw_Tick, data, user: rawptr) -> rawptr ---
 	zgx_timer_running :: proc(timer: rawptr) -> bool ---
 	zgx_timer_stop :: proc(timer: rawptr) ---
+	zgx_use_context :: proc(name: [^]u8, len: uint, out: ^u64) -> bool ---
 	zgx_frames_begin :: proc(window_ms: f64, done: proc "c" (data, user: rawptr, frames: ^Raw_Frames), data, user: rawptr) -> rawptr ---
 	zgx_frames_finish :: proc(measure: rawptr) ---
 	zgx_frames_free :: proc(measure: rawptr) ---

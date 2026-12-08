@@ -98,6 +98,35 @@ running :: proc(t: Timer) -> bool {return zgx_timer_running(rawptr(t))}
 // Stops a timer and lets go of it.
 stop :: proc(t: Timer) {zgx_timer_stop(rawptr(t))}
 
+// Context, as React's: `value` given to this node's subtree under `name`,
+// read by `use_context` in the builds of the components below it, the
+// nearest winning. A theme, a session, a store: what every level would
+// otherwise pass on. `name` lives until the tree is built.
+provide :: proc(name: string, value: rawptr) -> Prop {
+	return {prop = EXTRA_PROVIDE, tag = TAG_NUM, a = u64(uintptr(value)), b = u64(uintptr(raw_data(name))), c = u64(len(name))}
+}
+// In a component's build: what the nearest node above provided under
+// `name`; not ok when none did.
+use_context :: proc(name: string) -> (value: rawptr, ok: bool) {
+	v: u64
+	ok = zgx_use_context(raw_data(name), uint(len(name)), &v)
+	return rawptr(uintptr(v)), ok
+}
+// A component: `build` makes its tree as it mounts (given `data`), where
+// `use_context` reads what is provided above it.
+component :: proc(build: proc(data: rawptr) -> Node, data: rawptr = nil) -> Node {
+	own := [1]Raw_Prop{{prop = EXTRA_BUILD_FN, tag = TAG_FN, a = u64(uintptr(rawptr(call_component))), b = u64(uintptr(rawptr(build))), c = u64(uintptr(data))}}
+	return node(KIND_COMPONENT, nil, own[:])
+}
+@(private)
+call_component :: proc "c" (data, user: rawptr, _: u64, out: ^Raw_Tree) {
+	context = handler_context
+	component_build = cast(proc(data: rawptr) -> Node)data
+	row_tree(proc(r: Row) -> Node {return component_build(r.data)}, {data = user}, out)
+}
+@(private, thread_local)
+component_build: proc(data: rawptr) -> Node
+
 // How smoothly the interface's frames came after an action, or over a
 // gesture (`measure_frames`, `begin_frames`): each frame's time from the
 // start in ms (lent for the call); `duration_ms` to the second frame;
