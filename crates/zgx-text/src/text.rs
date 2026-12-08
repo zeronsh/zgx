@@ -20,18 +20,18 @@ pub fn glyph_image(
     if size.is_nan() || size > MAX_GLYPH_SIZE {
         return None;
     }
-    // swash's, thickened by `SMOOTHING` as CoreGraphics would (zgx's swash
-    // fork, `Render::dilate_box`); Core Text's only for a face whose shapes
-    // swash can't draw (macOS 26's PingFang, `hvgl` only).
-    let image = swash.get_image_uncached(fonts, key);
+    // On macOS, Core Text's, as macOS and Chrome draw it: swash's outlines
+    // cover the same area, but Core Graphics' coverage differs at small
+    // sizes (a stem's top row whole where swash's is half), so a line of
+    // Geist at 12px had 5% less ink than Chrome's and AppKit's, which match.
+    // Elsewhere, and for a colour face or one Core Text can't read, swash's,
+    // thickened by `SMOOTHING` as CoreGraphics would (zgx's swash fork,
+    // `Render::dilate_box`).
     #[cfg(target_os = "macos")]
-    if image
-        .as_ref()
-        .is_none_or(|image| image.placement.width == 0 || image.placement.height == 0)
-    {
-        return crate::core_text_glyphs::glyph_image(fonts, key).or(image);
+    if let Some(image) = crate::core_text_glyphs::glyph_image(fonts, key) {
+        return Some(image);
     }
-    image
+    swash.get_image_uncached(fonts, key)
 }
 /// How macOS's font smoothing thickens text of colour `color` (its alpha
 /// aside), for `smoothed`: 0 not at all (off macOS, and where the user
