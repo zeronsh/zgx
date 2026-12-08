@@ -301,6 +301,12 @@ fn the_header_and_the_bindings_declare_every_function() {
     // Each area's own: its module, header and Odin file.
     for area in areas::AREAS {
         lib += &read(&format!("src/{}.rs", area.name));
+        // And its submodules' (`src/platform/fetch.rs`).
+        if let Ok(dir) = std::fs::read_dir(dir.join("src").join(area.name)) {
+            for file in dir.flatten() {
+                lib += &std::fs::read_to_string(file.path()).expect("a submodule");
+            }
+        }
         header_text += &read(&format!("include/zgx_{}.h", area.name));
         odin_text += &read(&format!("../../bindings/odin/zgx/{}.odin", area.name));
     }

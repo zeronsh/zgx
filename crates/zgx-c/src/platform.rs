@@ -332,3 +332,9 @@ pub unsafe extern "C" fn zgx_open_folder(
     // SAFETY: the caller's.
     unsafe { ask(Dialog::Folder, picker, done, data, user) }
 }
+
+// HTTP requests (`ui.fetch`).
+#[cfg(feature = "fetch")]
+mod fetch;
+#[cfg(feature = "fetch")]
+pub use fetch::*;

@@ -5481,6 +5481,7 @@ dependencies = [
 name = "zgx-c"
 version = "0.2.1"
 dependencies = [
+ "ureq",
  "zgx",
  "zgx-desktop",
  "zgx-fingerprint",
