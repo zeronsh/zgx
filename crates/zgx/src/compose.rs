@@ -5886,16 +5886,32 @@ pub fn virtual_list<K: Eq + std::hash::Hash + Clone + 'static>(
                     );
                     return;
                 }
-                if let InputEvent::Scroll { delta_y, .. } = cx.event {
+                if let InputEvent::Scroll {
+                    x,
+                    y,
+                    delta_x,
+                    delta_y,
+                } = cx.event
+                {
                     // A Control-wheel zooms the window instead.
                     if !delta_y.is_finite() || crate::zoom::wheel_zooms() {
                         return;
                     }
+                    let delta_y = match weak.upgrade() {
+                        Some(ui) if ui.wheel_in_window() => {
+                            ui.scene
+                                .borrow()
+                                .local_delta(viewport, (x, y), (delta_x, delta_y))
+                                .1
+                        }
+                        _ => delta_y,
+                    };
                     // Read untracked: a handler runs outside any effect.
                     let before = wheel_offset.get();
-                    let limit = wheel_extent.with_untracked(|extent| *extent)
-                        - wheel_size.with_untracked(|size| size.1);
-                    let after = (before + delta_y).max(0.0).min(limit.max(0.0));
+                    let limit = (wheel_extent.with_untracked(|extent| *extent) as f64
+                        - wheel_size.with_untracked(|size| size.1) as f64)
+                        .max(0.0);
+                    let after = (before as f64 + delta_y as f64).clamp(0.0, limit) as f32;
                     if before != after {
                         wheel_offset.set(after);
                         cx.scrolled(false);
@@ -9623,6 +9639,13 @@ pub(crate) fn focus_movement(
     };
     Some(crate::scroll_reveal::shift(RowAlign::Nearest, start, size, from, length, 0.) as f64)
 }
+enum WindowTrack {
+    /// Inside an enclosing scroll view: stays `Above`/`Below` while wholly
+    /// outside that view so offscreen lists don't wake on every scroll frame.
+    InView(Signal<crate::widgets::WindowPlace>),
+    /// No enclosing scroll view: track the list's world bounds directly.
+    Plain(Signal<crate::scene::Rect>),
+}
 /// Where a list that scrolls with the scroll view around it
 /// (`View::virtualize_in_ancestor`) shows: its viewport's place, and those
 /// of the scroll views around it, the window and the boxes between it and
@@ -9630,13 +9653,17 @@ pub(crate) fn focus_movement(
 /// resizes).
 pub(crate) struct AncestorWindow {
     viewport: NodeId,
-    list: Signal<crate::scene::Rect>,
+    list: WindowTrack,
     /// The innermost scroll view around it, if any: a list it has scrolled
     /// wholly past shows nothing, told without the list's clips.
     view: Option<NodeId>,
     /// The innermost scroll view around it (else the window) first, then
-    /// the others, the window and the boxes between it and that view.
+    /// any outer scroll views and the window.
     around: Vec<Signal<crate::scene::Rect>>,
+    /// Boxes between the list and its innermost scroll content: tracked by
+    /// size so pure scroll frames don't update or wake on them, while any
+    /// resize (e.g., an accordion easing open) still wakes the window.
+    clips: Vec<Signal<(f32, f32)>>,
 }
 impl AncestorWindow {
     pub(crate) fn new(ui: &Ui, root: NodeId, viewport: NodeId) -> Self {
@@ -9659,15 +9686,29 @@ impl AncestorWindow {
         };
         let view = views.first().copied();
         views.push(ui.root());
-        views.extend(clips);
+        let list = match view {
+            Some(view) => WindowTrack::InView(ui.observe_window(viewport, view)),
+            None => WindowTrack::Plain(ui.observe_bounds(viewport)),
+        };
+        let (around, clips) = match view {
+            Some(_) => (
+                views.into_iter().map(|v| ui.observe_bounds(v)).collect(),
+                clips.into_iter().map(|c| ui.observe_size(c)).collect(),
+            ),
+            None => {
+                views.extend(clips);
+                (
+                    views.into_iter().map(|v| ui.observe_bounds(v)).collect(),
+                    Vec::new(),
+                )
+            }
+        };
         Self {
             viewport,
-            list: ui.observe_bounds(viewport),
+            list,
             view,
-            around: views
-                .into_iter()
-                .map(|view| ui.observe_bounds(view))
-                .collect(),
+            around,
+            clips,
         }
     }
     /// The part of the list's `total` points shown: its top, in the list's
@@ -9675,7 +9716,14 @@ impl AncestorWindow {
     /// the view has scrolled past it). Tracked: it runs again as either
     /// moves.
     pub(crate) fn window(&self, ui: &Ui, total: f32) -> (f32, f32) {
-        self.list.get();
+        match &self.list {
+            WindowTrack::InView(place) => {
+                let _ = place.get();
+            }
+            WindowTrack::Plain(bounds) => {
+                let _ = bounds.get();
+            }
+        }
         let around = self
             .around
             .iter()
@@ -9684,6 +9732,9 @@ impl AncestorWindow {
             .unwrap_or_default();
         for view in self.around.iter().skip(1) {
             let _ = view.get();
+        }
+        for clip in &self.clips {
+            let _ = clip.get();
         }
         let scene = ui.scene.borrow();
         if !scene.contains(self.viewport) {

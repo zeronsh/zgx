@@ -488,11 +488,14 @@ impl Semantics {
         if !self.errors.is_empty() {
             self.errors.remove(&id);
         }
+        if !self.labelled_by.is_empty() {
+            self.labelled_by.remove(&id);
+        }
         if !self.text_nodes.is_empty() {
             self.text_nodes.remove(&id);
-            if !self.text_lines.is_empty() {
-                self.text_lines.remove(&id);
-            }
+        }
+        if !self.text_lines.is_empty() {
+            self.text_lines.remove(&id);
         }
         crate::shrink_sparse(&mut self.nodes);
     }
@@ -861,11 +864,14 @@ impl Semantics {
             if !self.errors.is_empty() {
                 self.errors.remove(&id);
             }
+            if !self.labelled_by.is_empty() {
+                self.labelled_by.remove(&id);
+            }
             if !self.text_nodes.is_empty() {
                 self.text_nodes.remove(&id);
-                if !self.text_lines.is_empty() {
-                    self.text_lines.remove(&id);
-                }
+            }
+            if !self.text_lines.is_empty() {
+                self.text_lines.remove(&id);
             }
             self.revision = self.revision.wrapping_add(1);
             crate::shrink_sparse(&mut self.nodes);
@@ -881,6 +887,9 @@ impl Semantics {
         }
         if !self.labelled_by.is_empty() {
             self.labelled_by.retain(|id, _| scene.contains(*id));
+        }
+        if !self.text_nodes.is_empty() {
+            self.text_nodes.retain(|id, _| scene.contains(*id));
         }
         if !self.text_lines.is_empty() {
             self.text_lines.retain(|id, _| scene.contains(*id));

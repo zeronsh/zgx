@@ -324,6 +324,13 @@ fn rows_of<K: Eq + std::hash::Hash + Clone + 'static, W: WatchKind>(
             let effect = cx.runtime().effect(move || {
                 let current = rows();
                 runtime.untracked(|| {
+                    // When keys and count are unchanged (e.g., streaming into an existing row),
+                    // heights and positions are already exact: skip the O(N) rebuild.
+                    if *described.borrow() == current
+                        && heights.index.borrow().count() == current.len()
+                    {
+                        return;
+                    }
                     let default = heights.index.borrow().estimate();
                     let old = described.replace(current.clone());
                     // The same rows (a keyed list's data written in place):
@@ -936,15 +943,29 @@ fn variable_list<K: Eq + std::hash::Hash + Clone + 'static, W: WatchKind>(
                     );
                     return;
                 }
-                if let InputEvent::Scroll { delta_y, .. } = cx.event {
+                if let InputEvent::Scroll {
+                    x,
+                    y,
+                    delta_x,
+                    delta_y,
+                } = cx.event
+                {
                     // A Control-wheel zooms the window instead.
                     if !delta_y.is_finite() || crate::zoom::wheel_zooms() {
                         return;
                     }
+                    let delta_y = match weak.upgrade() {
+                        Some(ui) if ui.wheel_in_window() => {
+                            ui.scene
+                                .borrow()
+                                .local_delta(viewport, (x, y), (delta_x, delta_y))
+                                .1
+                        }
+                        _ => delta_y,
+                    };
                     let before = wheel_offset.get();
-                    let after = (before + delta_y)
-                        .max(0.0)
-                        .min((wheel_extent.get() - wheel_size.get().1).max(0.0));
+                    let limit = (wheel_extent.get() as f64 - wheel_size.get().1 as f64).max(0.0);
+                    let after = (before as f64 + delta_y as f64).clamp(0.0, limit) as f32;
                     if before != after {
                         wheel_offset.set(after);
                         cx.scrolled(false);

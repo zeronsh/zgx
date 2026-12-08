@@ -245,15 +245,17 @@ pub(crate) fn next_step(ui: &Ui) -> Option<Instant> {
 /// Step the reveals, and the line marks turning, due by `now`: whether any
 /// moved.
 pub(crate) fn advance(ui: &Ui, now: Instant) -> bool {
+    let slack = ui.refresh_interval() / 2;
     let due = {
         let state = ui.scroll_reveal_state().borrow();
-        state.next.is_some_and(|next| next <= now)
+        state.next.is_some_and(|next| next <= now + slack)
     };
     if !due {
         return false;
     }
     let (reveals, turning) = {
         let mut state = ui.scroll_reveal_state().borrow_mut();
+        state.next = None;
         (
             std::mem::take(&mut state.reveals),
             std::mem::take(&mut state.turning),
@@ -268,12 +270,10 @@ pub(crate) fn advance(ui: &Ui, now: Instant) -> bool {
             .clamp(0., 1.);
         let f = ease(t);
         let at = (reveal.total.0 * f, reveal.total.1 * f);
-        scroll(
-            ui,
-            reveal.viewport,
-            at.0 - reveal.done.0,
-            at.1 - reveal.done.1,
-        );
+        let (dx, dy) = (at.0 - reveal.done.0, at.1 - reveal.done.1);
+        if dx != 0. || dy != 0. {
+            scroll(ui, reveal.viewport, dx, dy);
+        }
         reveal.done = at;
         if t < 1. {
             going.push(reveal);
@@ -283,7 +283,10 @@ pub(crate) fn advance(ui: &Ui, now: Instant) -> bool {
     // A reveal asked for while these stepped joins them.
     going.append(&mut state.reveals);
     state.reveals = going;
-    state.next = (!state.reveals.is_empty()).then(|| now + ui.refresh_interval());
+    if !state.reveals.is_empty() {
+        let next = now + ui.refresh_interval();
+        state.next = Some(state.next.map_or(next, |existing| existing.min(next)));
+    }
     drop(state);
     // Each asks for its next step as it draws (`State::turning`).
     crate::mark_turn::step(ui, turning);

@@ -3339,6 +3339,42 @@ impl<T, K> Observed<T, K> {
     }
 }
 
+/// Where a list scrolled by an ancestor view (`AncestorWindow`) sits relative
+/// to its innermost scroll view: wholly above or below it, or its world bounds
+/// while overlapping (or when transforms/popups are active). Offscreen lists
+/// keep the same `Above`/`Below` value across scroll frames and never wake.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum WindowPlace {
+    Above,
+    Below,
+    In(Rect),
+}
+impl WindowPlace {
+    fn changed(old: Self, new: Self) -> bool {
+        match (old, new) {
+            (Self::Above, Self::Above) | (Self::Below, Self::Below) => false,
+            (Self::In(a), Self::In(b)) => moved(a, b),
+            _ => true,
+        }
+    }
+}
+struct ObservedWindow {
+    view: NodeId,
+    signal: Signal<WindowPlace>,
+    kept: Cell<Option<crate::scene::ScrollAnchor>>,
+}
+type SizeUpdate = (Signal<(f32, f32)>, (f32, f32));
+type ViewSpanEntry = (NodeId, Option<(f32, f32)>);
+
+/// Reusable scratch buffers for `prepare_frame_once` geometry publication.
+#[derive(Default)]
+struct GeometryScratch {
+    sizes: Vec<SizeUpdate>,
+    bounds: Vec<(Signal<Rect>, Rect)>,
+    windows: Vec<(Signal<WindowPlace>, WindowPlace)>,
+    visibility: Vec<(Signal<bool>, bool)>,
+}
+
 pub(crate) struct UiStorage {
     runtime: Runtime,
     pub(crate) themes: Rc<Themes>,
@@ -3447,7 +3483,9 @@ pub(crate) struct UiStorage {
     /// Nodes' laid-out sizes (`observe_size`): read only when layout runs.
     observed_sizes: RefCell<crate::scene::NodeMap<Signal<(f32, f32)>>>,
     observed_bounds: RefCell<crate::scene::NodeMap<Observed<Rect, crate::scene::ScrollAnchor>>>,
+    observed_windows: RefCell<crate::scene::NodeMap<ObservedWindow>>,
     observed_visibility: RefCell<crate::scene::NodeMap<Observed<bool, crate::scene::ShownAnchor>>>,
+    geometry_scratch: RefCell<GeometryScratch>,
     /// Of those, the ones observed since the frame last told them: a
     /// preparation ahead of the frame's (spare time building rows) tells
     /// these alone (`prepare_frame_once`), so a row built ahead knows
@@ -3751,6 +3789,10 @@ impl Ui {
                 .try_borrow()
                 .map_or(0, |m| map_bytes(&m))
             + storage
+                .observed_windows
+                .try_borrow()
+                .map_or(0, |m| map_bytes(&m))
+            + storage
                 .observed_visibility
                 .try_borrow()
                 .map_or(0, |m| map_bytes(&m))
@@ -3851,7 +3893,9 @@ impl Ui {
             content_revision: RefCell::default(),
             observed_sizes: RefCell::default(),
             observed_bounds: RefCell::default(),
+            observed_windows: RefCell::default(),
             observed_visibility: RefCell::default(),
+            geometry_scratch: RefCell::default(),
             fresh_visibility: RefCell::default(),
             visibility_margins: RefCell::default(),
             margins_checked: Cell::new(0),
@@ -4740,6 +4784,69 @@ impl Ui {
             .insert(node, Observed::new(signal.clone()));
         self.storage.bounds_geometry_revision.set(None);
         signal
+    }
+    /// Observe a scrolled list viewport's placement relative to its enclosing
+    /// scroll view (`AncestorWindow`): stays `Above`/`Below` while wholly
+    /// outside the view so offscreen lists do not wake on every scroll frame.
+    pub(crate) fn observe_window(&self, node: NodeId, view: NodeId) -> Signal<WindowPlace> {
+        if let Some(observed) = self.storage.observed_windows.borrow().get(&node)
+            && observed.view == view
+        {
+            return observed.signal.clone();
+        }
+        let signal = self.signal(WindowPlace::In(self.scene.borrow().bounds(node)));
+        self.storage.observed_windows.borrow_mut().insert(
+            node,
+            ObservedWindow {
+                view,
+                signal: signal.clone(),
+                kept: Cell::new(None),
+            },
+        );
+        self.storage.bounds_geometry_revision.set(None);
+        signal
+    }
+    #[cold]
+    #[inline(never)]
+    fn gather_observed_windows(
+        &self,
+        scene: &Scene,
+        offsets: &mut crate::scene::OffsetPass,
+        out: &mut Vec<(Signal<WindowPlace>, WindowPlace)>,
+    ) {
+        let observed_windows = self.storage.observed_windows.borrow();
+        // Cache each scroll view's vertical clip range once per pass
+        // (typically 1 scroll view shared by dozens of nested lists).
+        let mut view_cache: [Option<ViewSpanEntry>; 4] = [None; 4];
+        let mut view_span = |view: NodeId| -> Option<(f32, f32)> {
+            if let Some(&(_, span)) = view_cache.iter().flatten().find(|(id, _)| *id == view) {
+                return span;
+            }
+            let span = scene.clips_window_vertically(view).then(|| {
+                let b = scene.world_bounds(view);
+                (b.y, b.y + b.height)
+            });
+            if let Some(slot) = view_cache.iter_mut().find(|slot| slot.is_none()) {
+                *slot = Some((view, span));
+            }
+            span
+        };
+        for (node, observed) in observed_windows.iter() {
+            if scene.contains(*node) {
+                let mut kept = observed.kept.get();
+                let now = scene.world_bounds_kept(*node, &mut kept, offsets);
+                observed.kept.set(kept);
+                let place = match view_span(observed.view) {
+                    Some((_, bottom)) if now.y >= bottom => WindowPlace::Below,
+                    Some((top, _)) if now.y + now.height <= top => WindowPlace::Above,
+                    _ => WindowPlace::In(now),
+                };
+                let signal = &observed.signal;
+                if signal.with_untracked(|told| WindowPlace::changed(*told, place)) {
+                    out.push((signal.clone(), place));
+                }
+            }
+        }
     }
     /// Run `f` once after the next frame preparation lays out, before the
     /// frame is drawn, whether or not the layout changed.
@@ -6544,21 +6651,29 @@ impl Ui {
                 true => {}
             }
             let gather = geometry_changed && !AHEAD;
-            let (sizes, bounds): (Vec<_>, Vec<_>) = {
+            if gather && !self.storage.visibility_margins.borrow().is_empty() {
+                // Margins of nodes no longer observed go here, not as each
+                // node is removed: removal stays as it is for every node.
+                self.forget_unobserved_margins();
+            }
+            let mut scratch = std::mem::take(&mut *self.storage.geometry_scratch.borrow_mut());
+            scratch.sizes.clear();
+            scratch.bounds.clear();
+            scratch.windows.clear();
+            scratch.visibility.clear();
+            {
                 let scene = self.scene.borrow();
                 // Only those resized, as the bounds below: most observed
                 // nodes keep their size as something else lays out (each of
-                // a terminal's rows, a line streaming in). Published below
-                // if still resized then.
-                let sizes = if layout_changed {
+                // a terminal's rows, a line streaming in). Published below.
+                if layout_changed {
                     let content = self.storage.content_sizes.borrow();
                     let own = self.storage.observed_sizes.borrow();
-                    let mut sizes = Vec::new();
                     for (node, signal) in content.iter() {
                         if scene.contains(*node) {
                             let size = allocated_content_size(&scene, *node);
                             if signal.with_untracked(|told| resized(*told, size)) {
-                                sizes.push((*node, signal.clone(), size));
+                                scratch.sizes.push((signal.clone(), size));
                             }
                         }
                     }
@@ -6567,107 +6682,94 @@ impl Ui {
                             let b = scene.layout_box(*node);
                             let size = (b.width, b.height);
                             if signal.with_untracked(|told| resized(*told, size)) {
-                                sizes.push((*node, signal.clone(), size));
+                                scratch.sizes.push((signal.clone(), size));
                             }
                         }
                     }
-                    sizes
-                } else {
-                    Vec::new()
-                };
-                // Only those that moved: most observed nodes stay where they
-                // were as something else changes (a reply's last paragraph
-                // growing, the others not).
-                let mut bounds = Vec::new();
+                }
                 if gather {
-                    for (node, observed) in self.storage.observed_bounds.borrow().iter() {
+                    let mut offsets = crate::scene::OffsetPass::default();
+                    // Only those that moved: most observed nodes stay where they
+                    // were as something else changes (a reply's last paragraph
+                    // growing, the others not).
+                    let observed_bounds = self.storage.observed_bounds.borrow();
+                    for (node, observed) in observed_bounds.iter() {
                         if scene.contains(*node) {
                             let mut kept = observed.kept.get();
-                            let now = scene.world_bounds_kept(*node, &mut kept);
+                            let now = scene.world_bounds_kept(*node, &mut kept, &mut offsets);
                             observed.kept.set(kept);
                             let signal = &observed.signal;
                             if signal.with_untracked(|told| moved(*told, now)) {
-                                // Room for all at the first that moved: a
-                                // scroll moves most, and grown from empty
-                                // the list took some seven allocations.
-                                if bounds.capacity() == 0 {
-                                    bounds.reserve(self.storage.observed_bounds.borrow().len());
+                                if scratch.bounds.capacity() == 0 {
+                                    scratch.bounds.reserve(observed_bounds.len());
                                 }
-                                bounds.push((*node, signal.clone(), now));
+                                scratch.bounds.push((signal.clone(), now));
                             }
                         }
                     }
-                }
-                (sizes, bounds)
-            };
-            let mut visibility = Vec::new();
-            if gather {
-                // Margins of nodes no longer observed go here, not as each
-                // node is removed: removal stays as it is for every node.
-                if !self.storage.visibility_margins.borrow().is_empty() {
-                    self.forget_unobserved_margins();
-                }
-                let scene = self.scene.borrow();
-                let margins = self.storage.visibility_margins.borrow();
-                let mut pass = crate::scene::ShownPass::default();
-                for (node, observed) in self.storage.observed_visibility.borrow().iter() {
-                    if scene.contains(*node) {
-                        let margin = match margins.is_empty() {
-                            true => None,
-                            false => margins.get(node).copied(),
-                        };
-                        let mut kept = observed.kept.get();
-                        let now = scene.shows_within_kept(*node, margin, &mut kept, &mut pass);
-                        observed.kept.set(kept);
-                        let signal = &observed.signal;
-                        if signal.with_untracked(|told| *told != now) {
-                            visibility.push((*node, signal.clone(), now));
+                    drop(observed_bounds);
+                    if !self.storage.observed_windows.borrow().is_empty() {
+                        self.gather_observed_windows(&scene, &mut offsets, &mut scratch.windows);
+                    }
+                    let margins = self.storage.visibility_margins.borrow();
+                    let mut pass = crate::scene::ShownPass::default();
+                    for (node, observed) in self.storage.observed_visibility.borrow().iter() {
+                        if scene.contains(*node) {
+                            let margin = match margins.is_empty() {
+                                true => None,
+                                false => margins.get(node).copied(),
+                            };
+                            let mut kept = observed.kept.get();
+                            let now = scene.shows_within_kept(*node, margin, &mut kept, &mut pass);
+                            observed.kept.set(kept);
+                            let signal = &observed.signal;
+                            if signal.with_untracked(|told| *told != now) {
+                                scratch.visibility.push((signal.clone(), now));
+                            }
                         }
                     }
-                }
-                // All told from here: none is new to a preparation ahead.
-                let mut fresh = self.storage.fresh_visibility.borrow_mut();
-                if !fresh.is_empty() {
-                    fresh.clear();
+                    // All told from here: none is new to a preparation ahead.
+                    let mut fresh = self.storage.fresh_visibility.borrow_mut();
+                    if !fresh.is_empty() {
+                        fresh.clear();
+                    }
                 }
             }
             // Publish outside every storage/scene borrow: geometry subscribers can
-            // mount, dispose, translate, or reenter frame preparation.
+            // mount, dispose, translate, or reenter frame preparation once the
+            // batch flushes. Inside the batch closure, effects are deferred so
+            // nothing can remove nodes or mutate signals synchronously.
             self.runtime.batch(|| {
                 let mut any = false;
-                for (node, signal, size) in sizes {
-                    if self.scene.borrow().contains(node)
-                        && signal.with_untracked(|told| resized(*told, size))
-                    {
-                        signal.set(size);
-                        any = true;
-                    }
+                for (signal, size) in scratch.sizes.drain(..) {
+                    signal.set(size);
+                    any = true;
                 }
                 if any {
                     self.content_sizes_published();
                 }
-                // Changed, as gathered above (what reads them runs after
-                // the batch): set without comparing again. The frame's alone
-                // (none are gathered ahead of it), which keeps what it calls
-                // the frame's alone, inlined as it was.
                 if !AHEAD {
-                    for (node, signal, visible) in visibility {
-                        if self.scene.borrow().contains(node) {
-                            signal.mutate(|told| {
-                                *told = visible;
-                                true
-                            });
-                        }
+                    for (signal, visible) in scratch.visibility.drain(..) {
+                        signal.mutate(|told| {
+                            *told = visible;
+                            true
+                        });
                     }
-                    for (node, signal, bounds) in bounds {
-                        if self.scene.borrow().contains(node) {
-                            signal.mutate(|told| {
-                                *told = bounds;
-                                true
-                            });
-                        }
+                    for (signal, bounds) in scratch.bounds.drain(..) {
+                        signal.mutate(|told| {
+                            *told = bounds;
+                            true
+                        });
+                    }
+                    for (signal, place) in scratch.windows.drain(..) {
+                        signal.mutate(|told| {
+                            *told = place;
+                            true
+                        });
                     }
                 }
+                // Return empty buffers before `batch` drops and runs effects.
+                *self.storage.geometry_scratch.borrow_mut() = scratch;
             });
             // Ahead of the frame's, those observed since it last told them
             // (rows spare time just built) are told: one coming into view
@@ -7122,74 +7224,40 @@ impl Ui {
         if keys || settled {
             self.try_prepare_frame()?;
         }
-        let keys = keys || settled;
-        // A selection drag held past a scroll viewport's edge.
-        let keys = if self.advance_selection_scroll(now) {
+        let mut any = keys || settled;
+        // A selection drag held past a scroll viewport's edge (already prepares
+        // before dragging selection; batch final prep below).
+        let mut dirty = self.advance_selection_scroll(now);
+        // Stretched, paged, and smooth-revealed scroll views advance together.
+        dirty |= crate::elastic::advance(self, now);
+        dirty |= crate::paging::advance(self, now);
+        dirty |= crate::scroll_reveal::advance(self, now);
+        if dirty && self.input.drag_point().is_some() {
             self.try_prepare_frame()?;
-            true
-        } else {
-            keys
-        };
-        // A stretched scroll view springing back.
-        let keys = if crate::elastic::advance(self, now) {
+            any = true;
+            dirty = false;
+        }
+        // A drag held near a scroll view's edge or resting on a spring target.
+        if crate::drag_scroll::advance(self, now) {
+            dirty = true;
+        }
+        if self.input.advance_spring(&self.scene, now) {
+            dirty = true;
+        }
+        // Overlay scrollbars fading out, caret blinking, find row counting.
+        dirty |= crate::compose_scrollbar::advance_fades(self, now);
+        dirty |= crate::caret_blink::advance(self, now);
+        dirty |= crate::find::advance(self, now);
+        if dirty {
             self.try_prepare_frame()?;
-            true
-        } else {
-            keys
-        };
-        // A paged scroll view going to its page.
-        let keys = if crate::paging::advance(self, now) {
-            self.try_prepare_frame()?;
-            true
-        } else {
-            keys
-        };
-        // A scroll view easing to where a reveal asked.
-        let keys = if crate::scroll_reveal::advance(self, now) {
-            self.try_prepare_frame()?;
-            true
-        } else {
-            keys
-        };
-        // A drag held near a scroll view's edge.
-        let keys = if crate::drag_scroll::advance(self, now) {
-            self.try_prepare_frame()?;
-            true
-        } else {
-            keys
-        };
-        // A drag resting on a destination long enough to spring it open.
-        let keys = if self.input.advance_spring(&self.scene, now) {
-            self.try_prepare_frame()?;
-            true
-        } else {
-            keys
-        };
-        // Overlay scrollbars fading out.
-        let keys = if crate::compose_scrollbar::advance_fades(self, now) {
-            self.try_prepare_frame()?;
-            true
-        } else {
-            keys
-        };
-        // The focused editor's caret blinking.
-        let keys = if crate::caret_blink::advance(self, now) {
-            self.try_prepare_frame()?;
-            true
-        } else {
-            keys
-        };
-        // Find in page counting a list's rows.
-        let keys = if crate::find::advance(self, now) {
-            self.try_prepare_frame()?;
-            true
-        } else {
-            keys
-        };
+            any = true;
+        }
+        let keys = any;
 
+        let slack = self.refresh_interval() / 2;
         if self
             .next_editor_interaction_deadline()
-            .is_none_or(|deadline| deadline > now)
+            .is_none_or(|deadline| deadline > now + slack)
         {
             return Ok(keys);
         }
@@ -7197,7 +7265,7 @@ impl Ui {
         // Geometry refresh can stop the gesture before the scheduled tick.
         if self
             .next_editor_interaction_deadline()
-            .is_none_or(|deadline| deadline > now)
+            .is_none_or(|deadline| deadline > now + slack)
         {
             return Ok(keys);
         }
@@ -7218,7 +7286,7 @@ impl Ui {
             *self.storage.interaction.borrow_mut() = Some(InteractionDeadline {
                 job: pending.job,
                 last: now,
-                next: now + Duration::from_millis(16),
+                next: now + self.refresh_interval(),
             });
         }
         prepared?;
@@ -7306,6 +7374,9 @@ impl Ui {
             if !self.storage.observed_bounds.borrow().is_empty() {
                 self.storage.observed_bounds.borrow_mut().remove(id);
             }
+            if !self.storage.observed_windows.borrow().is_empty() {
+                self.storage.observed_windows.borrow_mut().remove(id);
+            }
             if !self.storage.observed_visibility.borrow().is_empty() {
                 self.storage.observed_visibility.borrow_mut().remove(id);
             }
@@ -7337,6 +7408,14 @@ impl Ui {
         crate::shrink_sparse(&mut self.storage.content_sizes.borrow_mut());
         crate::shrink_sparse(&mut self.storage.observed_sizes.borrow_mut());
         crate::shrink_sparse(&mut self.storage.observed_bounds.borrow_mut());
+        crate::shrink_sparse(&mut self.storage.observed_windows.borrow_mut());
+        crate::shrink_sparse(&mut self.storage.observed_visibility.borrow_mut());
+        if let Ok(mut scratch) = self.storage.geometry_scratch.try_borrow_mut() {
+            scratch.sizes.shrink_to_fit();
+            scratch.bounds.shrink_to_fit();
+            scratch.windows.shrink_to_fit();
+            scratch.visibility.shrink_to_fit();
+        }
     }
     /// What removing `node` ends before its subtree goes: an interaction
     /// or a cached editor layout in it (the cached layout returned, to be
@@ -7459,6 +7538,7 @@ impl Ui {
             self.storage.content_sizes.borrow_mut().remove(&id);
             self.storage.observed_sizes.borrow_mut().remove(&id);
             self.storage.observed_bounds.borrow_mut().remove(&id);
+            self.storage.observed_windows.borrow_mut().remove(&id);
             self.storage.observed_visibility.borrow_mut().remove(&id);
             if !self.storage.layout_listeners.borrow().is_empty() {
                 // Dropped outside the borrow: a listener's captures may reenter.
@@ -12426,7 +12506,11 @@ mod bounds_anchor_tests {
                 assert!(scene.contains(*node), "an anchor kept for {node:?}, gone");
                 let walked = scene.world_bounds(*node);
                 assert_eq!(
-                    bits(scene.world_bounds_kept(*node, &mut kept)),
+                    bits(scene.world_bounds_kept(
+                        *node,
+                        &mut kept,
+                        &mut crate::scene::OffsetPass::default(),
+                    )),
                     bits(walked)
                 );
             }

@@ -343,7 +343,11 @@ impl Ui {
             return String::new();
         };
         let range = found.range.clone();
-        if range.end > text.len() || !text.is_char_boundary(range.start) {
+        if range.start > range.end
+            || range.end > text.len()
+            || !text.is_char_boundary(range.start)
+            || !text.is_char_boundary(range.end)
+        {
             return String::new();
         }
         let before: String = {
@@ -517,11 +521,15 @@ impl Ui {
     fn after_find_change(&mut self) {
         self.prepare_frame();
         self.refresh_marks();
-        if let Some(session) = self.storage.find.borrow().as_ref() {
+        let update = self.storage.find.borrow().as_ref().and_then(|session| {
             let status = status_of(session);
-            if session.status.with_untracked(|s| *s != status) {
-                session.status.set(status);
-            }
+            session
+                .status
+                .with_untracked(|s| *s != status)
+                .then(|| (session.status.clone(), status))
+        });
+        if let Some((signal, status)) = update {
+            signal.set(status);
         }
     }
     /// Scroll `found` into view.

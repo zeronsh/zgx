@@ -275,7 +275,12 @@ impl Paged {
     }
     /// Steps due by `now`; whether it moved.
     fn step(&self, ui: &Ui, now: Instant) -> bool {
-        if self.next.get().is_none_or(|next| next > now) {
+        let slack = if self.target.get().is_some() {
+            ui.refresh_interval() / 2
+        } else {
+            Duration::ZERO
+        };
+        if self.next.get().is_none_or(|next| next > now + slack) {
             return false;
         }
         let Some(target) = self.target.get() else {

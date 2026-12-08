@@ -675,7 +675,7 @@ fn a_drag_past_an_edge_scrolls_on_the_interfaces_clock() {
         .expect("autoscroll scheduled");
     assert_eq!(
         deadline,
-        clock.now() + std::time::Duration::from_millis(16),
+        clock.now() + ui.refresh_interval(),
         "its first step a refresh on, on the interface's clock"
     );
     for step in 1..=5 {

@@ -1534,7 +1534,7 @@ impl Ui {
         } else if state.scroll.is_none() {
             // On the interface's clock, as the steps that scroll it are.
             let now = crate::clock::now();
-            state.scroll = Some((now + Duration::from_millis(16), now));
+            state.scroll = Some((now + self.refresh_interval(), now));
         }
     }
     /// When a drag held past a scroll viewport's edge next scrolls it.
@@ -1550,12 +1550,13 @@ impl Ui {
     /// at most 50 ms of motion; a viewport that cannot scroll further stops
     /// the ticks until the pointer moves again. Returns whether it scrolled.
     pub(crate) fn advance_selection_scroll(&self, now: Instant) -> bool {
+        let slack = self.refresh_interval() / 2;
         let (root, pointer, target, last) = {
             let state = self.selection_state().borrow();
             let Some((next, last)) = state.scroll else {
                 return false;
             };
-            let Some(gesture) = state.gesture.as_ref().filter(|_| next <= now) else {
+            let Some(gesture) = state.gesture.as_ref().filter(|_| next <= now + slack) else {
                 return false;
             };
             let target = state
@@ -1592,7 +1593,7 @@ impl Ui {
         let _ = self.try_prepare_frame();
         self.drag_selection(root, pointer.0, pointer.1);
         if let Some(scroll) = &mut self.selection_state().borrow_mut().scroll {
-            *scroll = (now + Duration::from_millis(16), now);
+            *scroll = (now + self.refresh_interval(), now);
         }
         true
     }

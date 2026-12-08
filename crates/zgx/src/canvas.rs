@@ -781,10 +781,15 @@ pub fn measure_text_outside(
 /// Runs `draw` with `scene` as what `measure_text` measures in: a canvas's
 /// drawing, or one drawn with no window (`ui.render_canvas`).
 pub fn drawing_for<R>(scene: &Rc<RefCell<crate::scene::Scene>>, draw: impl FnOnce() -> R) -> R {
-    let previous = DRAWING_FOR.with(|slot| slot.replace(Some(scene.clone())));
-    let drawn = draw();
-    DRAWING_FOR.with(|slot| *slot.borrow_mut() = previous);
-    drawn
+    struct Restore(Option<Rc<RefCell<crate::scene::Scene>>>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            let prev = self.0.take();
+            let _ = DRAWING_FOR.try_with(|slot| *slot.borrow_mut() = prev);
+        }
+    }
+    let _restore = Restore(DRAWING_FOR.with(|slot| slot.replace(Some(scene.clone()))));
+    draw()
 }
 /// The width and height `text` takes at `size` in `font`, while a canvas
 /// draws: what placing a label around another needs. `None` outside a
