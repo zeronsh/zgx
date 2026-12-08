@@ -6,8 +6,10 @@
 package zgx_test
 
 import "core:fmt"
+import "core:strings"
 import "core:testing"
 import ui "lib:zgx"
+import notes "../examples/notes"
 
 add_one :: proc(n: ui.Int) {ui.add(n, 1)}
 
@@ -335,4 +337,62 @@ an_owner_adds_first_and_last_children_and_removes_an_element :: proc(t: ^testing
 	testing.expect(t, !ui.has_text(h, "First"))
 	note, _ = ui.bounds(h, "A note")
 	testing.expect(t, note[2] > 0)
+}
+
+// Tests run on threads of their own: each its own list.
+on_submitted :: proc(into: ^[dynamic]string, text: string) {append(into, strings.clone(text))}
+
+@(test)
+an_input_types_into_its_state_and_submits_on_enter :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	submitted: [dynamic]string
+	defer {for s in submitted {delete(s)}; delete(submitted)}
+	typed := ui.state("")
+	ui.mount(h, ui.column({
+		ui.input({typed, ui.label("Name"), ui.placeholder("Your name"), ui.on_submit(on_submitted, &submitted)}),
+		ui.text({"Typed: ", typed}),
+	}))
+	testing.expect(t, ui.type_text(h, "Ada"))
+	testing.expect_value(t, ui.get(typed), "Ada")
+	testing.expect(t, ui.has_text(h, "Typed: Ada"))
+	testing.expect_value(t, len(submitted), 0)
+	testing.expect(t, ui.type_text(h, " L\n"))
+	testing.expect_value(t, len(submitted), 1)
+	if len(submitted) == 1 {testing.expect_value(t, submitted[0], "Ada L")}
+	// Set from the app: the input shows it.
+	ui.set(typed, "Grace")
+	testing.expect(t, ui.has_text(h, "Typed: Grace"))
+	testing.expect(t, ui.type_text(h, "\n"))
+	if len(submitted) == 2 {testing.expect_value(t, submitted[1], "Grace")}
+}
+
+@(test)
+a_textarea_keeps_enter_and_submits_on_command_enter_only :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	submitted: [dynamic]string
+	defer {for s in submitted {delete(s)}; delete(submitted)}
+	typed := ui.state("")
+	ui.mount(h, ui.column({ui.textarea({typed, ui.on_submit(on_submitted, &submitted)})}))
+	testing.expect(t, ui.type_text(h, "one\ntwo"))
+	testing.expect_value(t, ui.get(typed), "one\ntwo")
+	testing.expect_value(t, len(submitted), 0)
+}
+
+@(test)
+the_notes_example_adds_a_note_on_enter_and_clears_its_box :: proc(t: ^testing.T) {
+	h := ui.headless(420, 560)
+	defer ui.destroy(h)
+	ui.mount(h, notes.app())
+	testing.expect(t, ui.type_text(h, "Buy milk\n"))
+	testing.expect_value(t, len(notes.notes), 1)
+	testing.expect(t, ui.has_text(h, "Buy milk"))
+	testing.expect_value(t, ui.get(notes.draft), "")
+	// Whitespace adds nothing.
+	testing.expect(t, ui.type_text(h, "  \n"))
+	testing.expect_value(t, len(notes.notes), 1)
+	for n in notes.notes {delete(n)}
+	delete(notes.notes)
+	notes.notes = nil
 }

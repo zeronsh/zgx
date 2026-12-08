@@ -20,6 +20,11 @@ zgx-desktop = { path = "../zgx-desktop" }
 # Text measured with no window (`zgx_headless_*`, for tests).
 zgx-gpu = { path = "../zgx-gpu", default-features = false }
 
+# An app on the main thread, offscreen (`ZGX_OFFSCREEN`, read once).
+[[test]]
+name = "idle_post"
+harness = false
+
 [dev-dependencies]
 zgx-fingerprint = { path = "../../scripts/perf/fingerprint" }
 zgx-workload = { path = "../../comparisons/workload" }

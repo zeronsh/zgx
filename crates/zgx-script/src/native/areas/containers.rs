@@ -127,21 +127,21 @@ pub mod extra {
     pub const SPLIT_MIN_REST: u16 = AT + 12;
     /// Whether `SHOW_THEN` shows: a boolean state (or a computed one).
     pub const SHOW_WHEN: u16 = AT + 13;
-    /// What shows while true: a [`crate::native::RowFn`] (its index 1).
+    /// What shows while true: a [`RowFn`](crate::native::RowFn) (its index 1).
     pub const SHOW_THEN: u16 = AT + 14;
-    /// What shows while false: a [`crate::native::RowFn`] (its index 0); nothing if absent.
+    /// What shows while false: a [`RowFn`](crate::native::RowFn) (its index 0); nothing if absent.
     pub const SHOW_OTHERWISE: u16 = AT + 15;
     /// What chooses: a whole-number state.
     pub const SWITCH_VALUE: u16 = AT + 16;
-    /// What its value makes: a [`crate::native::RowFn`] given the value as its index.
+    /// What its value makes: a [`RowFn`](crate::native::RowFn) given the value as its index.
     pub const SWITCH_CASE: u16 = AT + 17;
     /// How many rows: a number, or a whole-number state.
     pub const EACH_COUNT: u16 = AT + 18;
-    /// What makes a row by its place: a [`crate::native::RowFn`].
+    /// What makes a row by its place: a [`RowFn`](crate::native::RowFn).
     pub const EACH_ROW: u16 = AT + 19;
-    /// Rows keyed by their items: a [`crate::native::KeysFn`], with `EACH_KEYED_ROW`.
+    /// Rows keyed by their items: a [`KeysFn`](crate::native::KeysFn), with `EACH_KEYED_ROW`.
     pub const EACH_KEYS: u16 = AT + 20;
-    /// What makes a keyed row: a [`crate::native::KeyedRowFn`].
+    /// What makes a keyed row: a [`KeyedRowFn`](crate::native::KeyedRowFn).
     pub const EACH_KEYED_ROW: u16 = AT + 21;
 }
 

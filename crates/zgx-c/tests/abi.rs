@@ -295,7 +295,7 @@ fn names(text: &str, before: &str, after: &str) -> std::collections::BTreeSet<St
 fn the_header_and_the_bindings_declare_every_function() {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     let read = |p: &str| std::fs::read_to_string(dir.join(p)).expect(p);
-    let mut lib = read("src/lib.rs") + &read("src/compose.rs");
+    let mut lib = read("src/lib.rs") + &read("src/compose.rs") + &read("src/post.rs");
     let mut header_text = read("include/zgx.h");
     let mut odin_text = read("../../bindings/odin/zgx/foreign.odin");
     // Each area's own: its module, header and Odin file.

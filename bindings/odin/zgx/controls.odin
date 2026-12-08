@@ -56,8 +56,10 @@ disclosure :: proc(open: Bool, summary: Node, content: proc() -> Node, args: []A
 	return node(KIND_DISCLOSURE, all, own[:])
 }
 
-// A control's value, both ways: a state of its type.
+// A control's or an input's value, both ways: a state of its type (an
+// input's a `Str`).
 value :: proc {
+	value_str,
 	value_bool,
 	value_int,
 	value_num,
