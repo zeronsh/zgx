@@ -669,8 +669,29 @@ fn run(seed: u64, steps: usize) {
             .or_insert_with(|| composition.owner(name))
     };
     let mut was = Model { rules: &[] }.expand(&case.app);
-    for at in 0..steps {
-        let step = case.step();
+    // Then each native owner still there taken back, in an order the seed
+    // draws, checked as each goes.
+    let mut last: Option<Vec<Step>> = None;
+    for at in 0.. {
+        let step = if at < steps {
+            case.step()
+        } else {
+            let tail = last.get_or_insert_with(|| {
+                let mut names: Vec<&'static str> = owners.borrow().keys().copied().collect();
+                names.sort();
+                let mut order = Vec::new();
+                while !names.is_empty() {
+                    order.push(Step::Retract(
+                        names.swap_remove(case.rng.below(names.len())),
+                    ));
+                }
+                order
+            });
+            match tail.pop() {
+                Some(step) => step,
+                None => break,
+            }
+        };
         if std::env::var_os("ZGX_MODEL_TRACE").is_some() {
             eprintln!("step {at}: {step:?}");
         }
@@ -741,10 +762,8 @@ fn run(seed: u64, steps: usize) {
         assert_eq!(error, None, "seed {seed}, step {at}: {step:?}");
         was = now;
     }
-    // Every owner taken back, every script gone: back to the start.
-    for (_, owner) in owners.borrow_mut().drain() {
-        composition.retract(owner).unwrap();
-    }
+    // Every script gone too: back to the start.
+    assert!(owners.borrow().is_empty());
     h.host.set_scripts(Vec::new());
     h.host.reload().unwrap();
     h.host
