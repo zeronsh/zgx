@@ -117,3 +117,5 @@ anything unlisted, stale, or naming a proc that doesn't exist. Each area has
 its own Odin file (`zgx/<area>.odin`, numbers in `zgx/generated_<area>.odin`),
 C module and header (`crates/zgx-c/src/<area>.rs`, `include/zgx_<area>.h`)
 and views (`zgx_script::native::areas::<area>`), so areas grow apart.
+An area's C functions are declared in `zgx/foreign.odin`'s `foreign lib`
+block, under the area's name: Odin's `foreign import` is its file's alone.

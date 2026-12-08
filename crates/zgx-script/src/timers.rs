@@ -75,6 +75,12 @@ impl Timers {
         }
         *self.tasks.borrow_mut() = Some(tasks);
     }
+    /// The view whose tasks timers ran on went: those made from now wait
+    /// for the next.
+    #[cfg_attr(not(feature = "native"), allow(dead_code))]
+    pub fn forget_tasks(&self) {
+        *self.tasks.borrow_mut() = None;
+    }
     pub fn set_frames(&self, frames: zgx::frame::FrameClock) {
         *self.frames.borrow_mut() = Some(frames);
     }
