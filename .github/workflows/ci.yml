@@ -363,6 +363,14 @@ jobs:
           token: ${{ github.token }}
       # With 3D scenes (zgx-script's `scene3d`, off by default; the Windows
       # and macOS jobs test without it).
+      # SCRATCH: why cargo calls everything stale in the container.
+      - name: Why cargo rebuilds
+        continue-on-error: true
+        run: |
+          env | grep -E '^(CARGO|RUST|CC|CXX|CFLAGS|PKG_CONFIG|LD_|SCCACHE_(DIR|CACHE_SIZE|C_))' | sort
+          ls -la --time-style=full-iso target/debug/.fingerprint | head -5
+          ls target/debug/.fingerprint | grep -E '^adler2-' | head
+          CARGO_LOG=cargo::core::compiler::fingerprint=info cargo test -p zgx -p zgx-components -p zgx-desktop -p zgx-workload -p zgx-script --all-targets --features zgx-script/scene3d --locked --no-run 2>&1 | grep -E 'dirty|stale|fingerprint' | head -60
       - run: cargo test -p zgx -p zgx-components -p zgx-desktop -p zgx-workload -p zgx-script --all-targets --features zgx-script/scene3d --locked
       # Ladybird pages' client (the ladybird feature; no host here, so the
       # tests that drive one say they were skipped).
