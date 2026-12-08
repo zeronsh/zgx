@@ -276,6 +276,9 @@ ui.contribute { target = "#bar", append = ui.text { "Script last" } }"##,
     );
 }
 
+/// A script's element starts again as the removal goes; a native tree's,
+/// made once, is kept hidden and shows again with its state
+/// (`compose_remove_native`).
 #[test]
 fn a_removed_element_isnt_built_and_is_built_fresh_as_the_removal_goes() {
     let mut h = with(&[]);

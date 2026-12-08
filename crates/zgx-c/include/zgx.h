@@ -153,7 +153,11 @@ void zgx_app_render(zgx_app *app, zgx_view *view);
 #define ZGX_COMPOSE_BAD_PROP (-3)
 #define ZGX_COMPOSE_FAILED (-4)
 /* Where a contribution goes: beside the element, in its place, as its first
- * or last child; ZGX_REMOVE builds nothing and the element isn't shown. */
+ * or last child; ZGX_REMOVE builds nothing and hides the element as if it
+ * weren't there (no room in layout, accessible node, focus, tab stop, hits
+ * or paint, and none of it laid out or walked a frame). A native tree's
+ * element is made once: as its owner is taken back it shows again, its
+ * state kept, where a script's element is built fresh. */
 #define ZGX_BEFORE 0
 #define ZGX_AFTER 1
 #define ZGX_REPLACE 2

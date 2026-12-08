@@ -883,7 +883,9 @@ Place :: enum u32 {
 	// Its first child, and its last.
 	Prepend,
 	Append,
-	// Not shown: `build` is never called.
+	// Hidden as if it weren't there (no room, accessible node, focus, hits
+	// or paint): `build` is never called. Shows again, its state kept, as
+	// the owner is taken back.
 	Remove,
 }
 Compose_Error :: enum i32 {
