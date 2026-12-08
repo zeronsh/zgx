@@ -67,6 +67,7 @@ pub(super) const AREA: Area = Area {
         ("EACH_ROW", extra::EACH_ROW),
         ("EACH_KEYS", extra::EACH_KEYS),
         ("EACH_KEYED_ROW", extra::EACH_KEYED_ROW),
+        ("EACH_LIST", extra::EACH_LIST),
     ],
 };
 
@@ -143,6 +144,9 @@ pub mod extra {
     pub const EACH_KEYS: u16 = AT + 20;
     /// What makes a keyed row: a [`KeyedRowFn`](crate::native::KeyedRowFn).
     pub const EACH_KEYED_ROW: u16 = AT + 21;
+    /// A row per word of a list state (`a`, zgx-c's `zgx_list_new`), keyed
+    /// by it, with `EACH_KEYED_ROW`: in place of a count and keys.
+    pub const EACH_LIST: u16 = AT + 22;
 }
 
 /// The view of a node of one of this area's kinds.
@@ -379,8 +383,11 @@ unsafe fn switch_of(own: &[RawProp]) -> View {
 /// As [`crate::native::build`]'s.
 unsafe fn each_of(own: &[RawProp]) -> View {
     let (mut fixed, mut state, mut row, mut keys, mut keyed_row) = (0, None, None, None, None);
+    let mut list = None;
     for p in own {
         match (p.prop, p.tag) {
+            // SAFETY: the caller's: a live list state.
+            (extra::EACH_LIST, _) if p.a != 0 => list = Some(unsafe { held::<Vec<u64>>(p.a) }),
             (extra::EACH_COUNT, tag::NUM) => fixed = f64::from_bits(p.a).max(0.) as usize,
             // SAFETY: the caller's.
             (extra::EACH_COUNT, tag::STATE_INT) => state = Some(unsafe { held::<i64>(p.a) }),
@@ -403,9 +410,23 @@ unsafe fn each_of(own: &[RawProp]) -> View {
         Some(state) => state.get().max(0) as usize,
         None => fixed,
     };
+    if let (Some(list), Some(keyed_row)) = (list, keyed_row) {
+        // SAFETY: the caller's.
+        return unsafe { each_keyed(move || list.with(Vec::clone), keyed_row) };
+    }
     match (keys, keyed_row, row) {
         // SAFETY: the caller's.
-        (Some(keys), Some(keyed_row), _) => unsafe { each_keyed(count, keys, keyed_row) },
+        (Some((keys, data, user)), Some(keyed_row), _) => unsafe {
+            each_keyed(
+                move || {
+                    let mut now = vec![0; count()];
+                    // Room for every key.
+                    keys(data, user, now.len() as u64, now.as_mut_ptr());
+                    now
+                },
+                keyed_row,
+            )
+        },
         // A row by place: its index its key, so a row stays as others are
         // added after it.
         (_, _, Some(row)) => keyed(
@@ -423,8 +444,7 @@ unsafe fn each_of(own: &[RawProp]) -> View {
 /// # Safety
 /// As [`crate::native::build`]'s.
 unsafe fn each_keyed(
-    count: impl Fn() -> usize + 'static,
-    (keys, data, user): Called<KeysFn>,
+    keys: impl Fn() -> Vec<u64> + 'static,
     (f, row_data, row_user): Called<KeyedRowFn>,
 ) -> View {
     // Each shown row's place, by its key: set as the keys change.
@@ -449,12 +469,8 @@ unsafe fn each_keyed(
     };
     keyed(
         move || {
-            let n = count();
             let mut now = known.borrow_mut();
-            now.clear();
-            now.resize(n, 0);
-            // SAFETY: the caller's; `n` keys' room.
-            unsafe { keys(data, user, n as u64, now.as_mut_ptr()) };
+            *now = keys();
             let mut places = set_places.borrow_mut();
             let shown: HashSet<u64> = now.iter().copied().collect();
             places.retain(|key, _| shown.contains(key));

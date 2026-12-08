@@ -119,6 +119,9 @@ Each :: struct {
 	row:   proc(r: Row) -> Node,
 	key:   proc(r: Row) -> u64,
 	data:  rawptr,
+	// A row per word, keyed by it (`Row.key`), in place of `count` and
+	// `key`.
+	items: Items,
 }
 each :: proc(e: Each) -> Node {
 	own: [3]Raw_Prop
@@ -129,6 +132,11 @@ each :: proc(e: Each) -> Node {
 		own[0] = {prop = EXTRA_EACH_COUNT, tag = TAG_STATE_INT, a = u64(uintptr(c))}
 	}
 	row, data := u64(uintptr(rawptr(e.row))), u64(uintptr(e.data))
+	if e.items != nil {
+		own[0] = {prop = EXTRA_EACH_LIST, a = u64(uintptr(e.items))}
+		own[1] = {prop = EXTRA_EACH_KEYED_ROW, tag = TAG_FN, a = u64(uintptr(rawptr(call_keyed_row))), b = row, c = data}
+		return node(KIND_EACH, nil, own[:2])
+	}
 	if e.key != nil {
 		own[1] = {prop = EXTRA_EACH_KEYS, tag = TAG_FN, a = u64(uintptr(rawptr(call_keys))), b = u64(uintptr(rawptr(e.key))), c = data}
 		own[2] = {prop = EXTRA_EACH_KEYED_ROW, tag = TAG_FN, a = u64(uintptr(rawptr(call_keyed_row))), b = row, c = data}

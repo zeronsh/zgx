@@ -131,7 +131,11 @@ ref :: proc {
 release_ref :: proc(r: Ref) {zgx_ref_release(rawptr(r))}
 
 // How many elements hold `r` now.
-count :: proc(r: Ref) -> int {return int(zgx_ref_count(rawptr(r)))}
+count_ref :: proc(r: Ref) -> int {return int(zgx_ref_count(rawptr(r)))}
+count :: proc {
+	count_ref,
+	count_items,
+}
 // Whether an element holding `r` is mounted.
 mounted :: proc(r: Ref) -> bool {return zgx_ref_count(rawptr(r)) > 0}
 // Where the first element holding `r` is laid out in the window: x, y,
@@ -177,3 +181,60 @@ scroll_to_row :: proc(r: Ref, index: int, align := Row_Align.Nearest) -> bool {
 // whether the system locked it.
 lock_pointer :: proc(r: Ref) -> bool {return zgx_ref_lock_pointer(rawptr(r))}
 unlock_pointer :: proc(r: Ref) {zgx_ref_unlock_pointer(rawptr(r))}
+
+// Items: a state holding words in order (the app's ids, indexes or
+// handles), changed in place, each change updating what follows it once.
+// `each({items = ids, row = item_row})` makes a row per word, keyed by it:
+// a row keeps its view as its word moves, and only rows whose words came
+// or went are made or dropped. Reads (`count`, `item_at`, `read_items`,
+// `index_of`) in a computed value or an effect follow it.
+//
+//	ids := ui.items_of(1, 2, 3)
+//	ui.push(ids, 4)
+//	ui.remove_at(ids, 0)
+Items :: distinct rawptr
+
+items_of :: proc(words: ..u64) -> Items {
+	return Items(zgx_list_new(current_runtime, raw_data(words), uint(len(words))))
+}
+release_items :: proc(l: Items) {zgx_list_release(rawptr(l))}
+// How many words it holds.
+count_items :: proc(l: Items) -> int {return int(zgx_list_len(rawptr(l)))}
+// The word at `index`; not ok past its end.
+item_at :: proc(l: Items, index: int) -> (word: u64, ok: bool) {
+	ok = zgx_list_at(rawptr(l), u64(index), &word)
+	return
+}
+// Its words, made with `allocator`.
+read_items :: proc(l: Items, allocator := context.allocator) -> []u64 {
+	n := zgx_list_len(rawptr(l))
+	out := make([]u64, n, allocator)
+	zgx_list_read(rawptr(l), raw_data(out), n)
+	return out
+}
+// Where `word` first is, or -1.
+index_of :: proc(l: Items, word: u64) -> int {return int(zgx_list_index_of(rawptr(l), word))}
+// Adds `word` at its end.
+push :: proc(l: Items, word: u64) {zgx_list_push(rawptr(l), word)}
+// Puts `word` at `index` (its end, past it).
+insert_at :: proc(l: Items, index: int, word: u64) {zgx_list_insert(rawptr(l), u64(index), word)}
+// Takes out the word at `index`; not ok (nothing changed) past its end.
+remove_at :: proc(l: Items, index: int) -> (word: u64, ok: bool) {
+	ok = zgx_list_remove(rawptr(l), u64(index), &word)
+	return
+}
+// Sets the word at `index`; false (nothing changed) past its end.
+set_at :: proc(l: Items, index: int, word: u64) -> bool {return zgx_list_set(rawptr(l), u64(index), word)}
+// Moves the word at `from` to `to`: its row moves with it, keeping its view.
+move_item :: proc(l: Items, from, to: int) {zgx_list_move(rawptr(l), u64(from), u64(to))}
+// Holds `words` in place of what it held.
+replace_items :: proc(l: Items, words: []u64) {zgx_list_replace(rawptr(l), raw_data(words), uint(len(words)))}
+// Adds `words` at its end, in one change.
+append_items :: proc(l: Items, words: ..u64) {
+	if len(words) == 0 {return}
+	now := read_items(l, context.temp_allocator)
+	all := make([]u64, len(now) + len(words), context.temp_allocator)
+	copy(all, now)
+	copy(all[len(now):], words)
+	replace_items(l, all)
+}
