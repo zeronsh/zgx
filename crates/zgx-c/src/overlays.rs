@@ -69,3 +69,11 @@ pub unsafe extern "C" fn zgx_dismiss_toast(runtime: *const Runtime, id: u64) {
     // SAFETY: the caller's.
     dismiss_toast(unsafe { &*runtime }, id);
 }
+
+/// Makes the `overlays` area's kinds and properties work: called before an app
+/// first builds one (the Odin bindings' overlays.odin does). An app that
+/// never calls it doesn't link the area.
+#[unsafe(no_mangle)]
+pub extern "C" fn zgx_area_overlays() {
+    zgx_script::native::areas::overlays::enable();
+}

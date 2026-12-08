@@ -4,7 +4,11 @@
  * are bindings/odin/zgx/generated.odin's. ABI 5 adds composition: owners
  * adding at, and filtering, the elements selectors name (docs/plugins.md).
  * ABI 6 adds inputs (kind 6: a string state both ways, a placeholder,
- * several lines, a submit), text states, and zgx_post from any thread. */
+ * several lines, a submit), text states, and zgx_post from any thread.
+ * An area's kinds and properties (0xF000 + area * 0x100 on) work once the
+ * app enables the area: zgx_area_containers, zgx_area_events,
+ * zgx_area_controls and zgx_area_overlays (the others always work), so a
+ * statically linked app links only the areas it uses. */
 #ifndef ZGX_H
 #define ZGX_H
 

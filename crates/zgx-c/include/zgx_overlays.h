@@ -20,6 +20,11 @@ typedef struct zgx_toast_spec {
 uint64_t zgx_toast(const zgx_runtime *runtime, const zgx_toast_spec *toast);
 void zgx_dismiss_toast(const zgx_runtime *runtime, uint64_t id);
 
+/* Makes this area's kinds and properties work: call it before building
+ * one. An app that never calls it doesn't link the area (its views and
+ * their code); a kind or property of it built before is not made. */
+void zgx_area_overlays(void);
+
 #ifdef __cplusplus
 }
 #endif

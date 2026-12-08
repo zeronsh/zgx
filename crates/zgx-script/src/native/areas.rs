@@ -6,6 +6,7 @@
 //! properties `0xF000 + n * 0x100..`; a node holding one of its properties
 //! has `flag::AREA`. The core's (area 0) stay in `native`.
 use super::{RawNode, RawProp, Tree, kind};
+use std::sync::atomic::{AtomicPtr, Ordering};
 use zgx::compose::View;
 
 pub mod anim;
@@ -67,6 +68,64 @@ pub const fn first_extra(n: u16) -> u16 {
     0xF000 + n * 0x100
 }
 
+/// An area's entry points, registered as an app first uses the area
+/// ([`enable`]): `made` and `apply` reach only areas enabled, so an app
+/// links (and its loader relocates) only the areas it uses, not every
+/// area's views, closures and state types. zgx-c's `zgx_area_*` enable
+/// them; the Odin bindings call those as an area's procs are first used.
+struct Entry {
+    made: unsafe fn(&Tree, usize, &RawNode, &[RawProp]) -> Option<Made>,
+    composed: unsafe fn(&Tree, usize, &RawNode, &[RawProp]) -> Option<Made>,
+    apply: unsafe fn(View, &[RawProp], u16) -> View,
+}
+
+impl Entry {
+    /// An area's entry points: its views (`made`, both ways) and its
+    /// properties (`apply`).
+    const fn new(
+        made: unsafe fn(&Tree, usize, &RawNode, &[RawProp]) -> Option<Made>,
+        composed: unsafe fn(&Tree, usize, &RawNode, &[RawProp]) -> Option<Made>,
+        apply: unsafe fn(View, &[RawProp], u16) -> View,
+    ) -> Self {
+        Self {
+            made,
+            composed,
+            apply,
+        }
+    }
+}
+
+/// The areas enabled, by number.
+static ENABLED: [AtomicPtr<Entry>; 16] = [const { AtomicPtr::new(std::ptr::null_mut()) }; 16];
+
+/// Enables area `n`: its kinds and properties work from now on.
+fn enable(n: u16, entry: &'static Entry) {
+    ENABLED[usize::from(n)].store(std::ptr::from_ref(entry).cast_mut(), Ordering::Release);
+}
+
+/// Area `n`'s entry points, if it is enabled. One not enabled is a
+/// binding's mistake (an area's proc that doesn't enable it): loud in a
+/// debug build, nothing made in a release one.
+fn enabled(n: u16) -> Option<&'static Entry> {
+    let entry = ENABLED[usize::from(n)].load(Ordering::Acquire);
+    // SAFETY: null, or an `&'static Entry` (`enable`).
+    let entry = unsafe { entry.as_ref() };
+    debug_assert!(
+        entry.is_some(),
+        "zgx area {n} used before it was enabled (zgx-c's zgx_area_*)"
+    );
+    entry
+}
+
+/// Enables every area: for hosts and tests that build any kind.
+#[doc(hidden)]
+pub fn enable_all() {
+    containers::enable();
+    events::enable();
+    controls::enable();
+    overlays::enable();
+}
+
 /// The view of a node whose kind is an area's (`None`: no area's).
 ///
 /// # Safety
@@ -81,10 +140,14 @@ pub(super) unsafe fn made<const COMPOSED: bool>(
 ) -> Option<Made> {
     // SAFETY (each): the caller's.
     match raw.kind / kind::AREA {
-        containers::AREA_NUMBER => unsafe { containers::made::<COMPOSED>(tree, at, raw, own) },
-        events::AREA_NUMBER => unsafe { events::made::<COMPOSED>(tree, at, raw, own) },
-        controls::AREA_NUMBER => unsafe { controls::made::<COMPOSED>(tree, at, raw, own) },
-        overlays::AREA_NUMBER => unsafe { overlays::made::<COMPOSED>(tree, at, raw, own) },
+        n @ (containers::AREA_NUMBER
+        | events::AREA_NUMBER
+        | controls::AREA_NUMBER
+        | overlays::AREA_NUMBER) => {
+            let entry = enabled(n)?;
+            let made = if COMPOSED { entry.composed } else { entry.made };
+            unsafe { made(tree, at, raw, own) }
+        }
         reactive::AREA_NUMBER => unsafe { reactive::made::<COMPOSED>(tree, at, raw, own) },
         platform::AREA_NUMBER => unsafe { platform::made::<COMPOSED>(tree, at, raw, own) },
         media::AREA_NUMBER => unsafe { media::made::<COMPOSED>(tree, at, raw, own) },
@@ -120,12 +183,15 @@ pub(super) unsafe fn apply(mut view: View, own: &[RawProp], kind: u16) -> View {
         view = match area {
             anim::AREA_NUMBER => unsafe { anim::apply(view, own) },
             components::AREA_NUMBER => unsafe { components::apply(view, own) },
-            containers::AREA_NUMBER => unsafe { containers::apply(view, own) },
-            controls::AREA_NUMBER => unsafe { controls::apply(view, own, kind) },
+            n @ (containers::AREA_NUMBER
+            | controls::AREA_NUMBER
+            | events::AREA_NUMBER
+            | overlays::AREA_NUMBER) => match enabled(n) {
+                Some(entry) => unsafe { (entry.apply)(view, own, kind) },
+                None => view,
+            },
             embed::AREA_NUMBER => unsafe { embed::apply(view, own) },
-            events::AREA_NUMBER => unsafe { events::apply(view, own) },
             media::AREA_NUMBER => unsafe { media::apply(view, own) },
-            overlays::AREA_NUMBER => unsafe { overlays::apply(view, own) },
             platform::AREA_NUMBER => unsafe { platform::apply(view, own) },
             reactive::AREA_NUMBER => unsafe { reactive::apply(view, own) },
             text::AREA_NUMBER => unsafe { text::apply(view, own) },

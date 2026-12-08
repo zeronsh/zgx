@@ -22,6 +22,25 @@ use zgx::{
 /// This area's number.
 pub const AREA_NUMBER: u16 = 4;
 
+/// This area's entry points, reached once it is enabled.
+static ENTRY: super::Entry = super::Entry::new(made::<false>, made::<true>, apply_kinded);
+
+/// Makes this area's kinds and properties work (zgx-c's `zgx_area_overlays`):
+/// an app that never enables it doesn't link it.
+#[doc(hidden)]
+pub fn enable() {
+    super::enable(AREA_NUMBER, &ENTRY);
+}
+
+/// [`apply`], as every area's entry takes it.
+///
+/// # Safety
+/// As [`apply`]'s.
+unsafe fn apply_kinded(view: View, own: &[RawProp], _kind: u16) -> View {
+    // SAFETY: the caller's.
+    unsafe { apply(view, own) }
+}
+
 pub(super) const AREA: Area = Area {
     name: "overlays",
     number: AREA_NUMBER,

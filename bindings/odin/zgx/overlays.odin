@@ -14,21 +14,34 @@
 // API is `bindings/odin/parity/overlays.txt`'s.
 package zgx
 
+// The `overlays` area works once enabled: the first of its procs an app uses
+// enables it, so an app that uses none doesn't link it (zgx_area_overlays).
+@(private)
+overlays_on: bool
+@(private)
+in_overlays :: #force_inline proc "contextless" (n: u16) -> u16 {
+	if !overlays_on {
+		overlays_on = true
+		zgx_area_overlays()
+	}
+	return n
+}
+
 // A dialog over the window while `open`: its children. Named by `ui.label`.
-modal :: proc(open: Bool, args: []Arg) -> Node {return opened(KIND_MODAL, open, args)}
+modal :: proc(open: Bool, args: []Arg) -> Node {return opened(in_overlays(KIND_MODAL), open, args)}
 // `anchor`, and beside it while `open`, the rest.
 popover :: proc(open: Bool, anchor: Node, args: []Arg) -> Node {
-	return opened(KIND_POPOVER, open, first(anchor, args))
+	return opened(in_overlays(KIND_POPOVER), open, first(anchor, args))
 }
 // `anchor`, and beside it while `open`, a menu of the rest: menu items,
 // submenus, separators.
 menu :: proc(open: Bool, anchor: Node, args: []Arg) -> Node {
-	return opened(KIND_MENU, open, first(anchor, args))
+	return opened(in_overlays(KIND_MENU), open, first(anchor, args))
 }
 // In a menu: `trigger` (a menu item) the row it opens from, the rest its
 // items, while `open`.
 submenu :: proc(open: Bool, trigger: Node, args: []Arg) -> Node {
-	return opened(KIND_SUBMENU, open, first(trigger, args))
+	return opened(in_overlays(KIND_SUBMENU), open, first(trigger, args))
 }
 // A menu's row showing `label`, run by `ui.on_click`.
 menu_item :: proc(label: string, args: []Arg = nil) -> Node {
@@ -36,16 +49,16 @@ menu_item :: proc(label: string, args: []Arg = nil) -> Node {
 	all := make([]Arg, len(args) + 1, context.temp_allocator)
 	all[0] = label
 	copy(all[1:], args)
-	return node(KIND_MENU_ITEM, all, own[:])
+	return node(in_overlays(KIND_MENU_ITEM), all, own[:])
 }
 // Over the window and non-modal (toasts): no focus, no backdrop; the pointer
 // passes through but for what it holds. Shown while `open`.
-layer :: proc(open: Bool, args: []Arg) -> Node {return opened(KIND_LAYER, open, args)}
+layer :: proc(open: Bool, args: []Arg) -> Node {return opened(in_overlays(KIND_LAYER), open, args)}
 
 // Focus moves into it as it opens (true unless given).
-autofocus :: proc(on := true) -> Prop {return area_flag(EXTRA_AUTOFOCUS, on)}
+autofocus :: proc(on := true) -> Prop {return area_flag(in_overlays(EXTRA_AUTOFOCUS), on)}
 // A click outside closes it.
-dismiss_on_backdrop :: proc(on := true) -> Prop {return area_flag(EXTRA_DISMISS_ON_BACKDROP, on)}
+dismiss_on_backdrop :: proc(on := true) -> Prop {return area_flag(in_overlays(EXTRA_DISMISS_ON_BACKDROP), on)}
 Placement_Side :: enum u32 {
 	Bottom,
 	Top,
@@ -60,34 +73,34 @@ Edge :: enum u32 {
 // Where an anchored overlay opens: which side of its anchor, aligned how,
 // `offset` points away (4 if not given).
 placement :: proc(side: Placement_Side, align := Edge.Center, offset := f32(4)) -> Prop {
-	return {prop = EXTRA_PLACEMENT, tag = TAG_NUM, word = u32(side) | u32(align) << 4, a = transmute(u64)f64(offset)}
+	return {prop = in_overlays(EXTRA_PLACEMENT), tag = TAG_NUM, word = u32(side) | u32(align) << 4, a = transmute(u64)f64(offset)}
 }
 // Where a modal sits, across and down, `inset` points in from the window's
 // edges.
 modal_placement :: proc(x := Edge.Center, y := Edge.Center, inset := f32(0)) -> Prop {
-	return {prop = EXTRA_MODAL_PLACEMENT, tag = TAG_NUM, word = u32(x) | u32(y) << 4, a = transmute(u64)f64(inset)}
+	return {prop = in_overlays(EXTRA_MODAL_PLACEMENT), tag = TAG_NUM, word = u32(x) | u32(y) << 4, a = transmute(u64)f64(inset)}
 }
 // A popover's arrow toward its anchor, `size` points.
-arrow :: proc(size: f32) -> Prop {return area_num(EXTRA_ARROW, size)}
+arrow :: proc(size: f32) -> Prop {return area_num(in_overlays(EXTRA_ARROW), size)}
 // As wide as its anchor.
-match_anchor_width :: proc(on := true) -> Prop {return area_flag(EXTRA_MATCH_ANCHOR_WIDTH, on)}
+match_anchor_width :: proc(on := true) -> Prop {return area_flag(in_overlays(EXTRA_MATCH_ANCHOR_WIDTH), on)}
 // At the text caret of the field it anchors to.
-at_caret :: proc(on := true) -> Prop {return area_flag(EXTRA_AT_CARET, on)}
+at_caret :: proc(on := true) -> Prop {return area_flag(in_overlays(EXTRA_AT_CARET), on)}
 // A modal raised as a layer.
-in_layer :: proc(on := true) -> Prop {return area_flag(EXTRA_IN_LAYER, on)}
+in_layer :: proc(on := true) -> Prop {return area_flag(in_overlays(EXTRA_IN_LAYER), on)}
 // Called as it is dismissed (Escape, a click outside).
 on_close :: proc {
 	on_close_plain,
 	on_close_data,
 }
 on_close_plain :: proc(handler: proc()) -> Prop {
-	return {prop = EXTRA_ON_CLOSE, tag = TAG_FN, a = u64(uintptr(rawptr(call_plain))), b = u64(uintptr(rawptr(handler)))}
+	return {prop = in_overlays(EXTRA_ON_CLOSE), tag = TAG_FN, a = u64(uintptr(rawptr(call_plain))), b = u64(uintptr(rawptr(handler)))}
 }
 on_close_data :: proc(handler: proc(data: rawptr), data: rawptr) -> Prop {
-	return {prop = EXTRA_ON_CLOSE, tag = TAG_FN, a = u64(uintptr(rawptr(call_with))), b = u64(uintptr(rawptr(handler))), c = u64(uintptr(data))}
+	return {prop = in_overlays(EXTRA_ON_CLOSE), tag = TAG_FN, a = u64(uintptr(rawptr(call_with))), b = u64(uintptr(rawptr(handler))), c = u64(uintptr(data))}
 }
 // A menu item that leaves its menu open as it runs.
-keep_open :: proc(on := true) -> Prop {return area_flag(EXTRA_KEEP_OPEN, on)}
+keep_open :: proc(on := true) -> Prop {return area_flag(in_overlays(EXTRA_KEEP_OPEN), on)}
 // A menu item's check, shown while `s` is true. On any element, whether a
 // control of the app's own is checked (a switch, a radio), as assistive
 // technology hears it.
@@ -95,26 +108,26 @@ checked :: proc {
 	checked_state,
 	checked_bool,
 }
-checked_state :: proc(s: Bool) -> Prop {return {prop = EXTRA_CHECKED, tag = TAG_STATE_BOOL, a = u64(uintptr(s))}}
-checked_bool :: proc(on: bool) -> Prop {return area_flag(EXTRA_CHECKED, on)}
+checked_state :: proc(s: Bool) -> Prop {return {prop = in_overlays(EXTRA_CHECKED), tag = TAG_STATE_BOOL, a = u64(uintptr(s))}}
+checked_bool :: proc(on: bool) -> Prop {return area_flag(in_overlays(EXTRA_CHECKED), on)}
 // A menu item that is one of a group's choices (Luau's `radio`).
-menu_radio :: proc(on := true) -> Prop {return area_flag(EXTRA_RADIO, on)}
+menu_radio :: proc(on := true) -> Prop {return area_flag(in_overlays(EXTRA_RADIO), on)}
 // A menu item's keys, shown beside it ("cmd+shift+z").
-shortcut :: proc(keys: string) -> Prop {return Prop(string_prop(EXTRA_SHORTCUT, keys))}
+shortcut :: proc(keys: string) -> Prop {return Prop(string_prop(in_overlays(EXTRA_SHORTCUT), keys))}
 
 // Text shown as the pointer rests on it (any element).
-tooltip :: proc(text: string) -> Prop {return Prop(string_prop(EXTRA_TOOLTIP, text))}
+tooltip :: proc(text: string) -> Prop {return Prop(string_prop(in_overlays(EXTRA_TOOLTIP), text))}
 // The menu a secondary click on it opens (any element): `items` returns an
 // element whose children are the menu's items, made as it opens.
 context_menu :: proc(items: proc() -> Node) -> Prop {
-	return {prop = EXTRA_CONTEXT_MENU, tag = TAG_FN, a = u64(uintptr(rawptr(call_branch))), b = u64(uintptr(rawptr(items)))}
+	return {prop = in_overlays(EXTRA_CONTEXT_MENU), tag = TAG_FN, a = u64(uintptr(rawptr(call_branch))), b = u64(uintptr(rawptr(items)))}
 }
 // Its context menu opens below it, as a button's would.
-context_menu_below :: proc(on := true) -> Prop {return area_flag(EXTRA_CONTEXT_MENU_BELOW, on)}
+context_menu_below :: proc(on := true) -> Prop {return area_flag(in_overlays(EXTRA_CONTEXT_MENU_BELOW), on)}
 
 @(private)
 opened :: proc(kind: u16, open: Bool, args: []Arg) -> Node {
-	own := [1]Raw_Prop{{prop = EXTRA_OPEN, tag = TAG_STATE_BOOL, a = u64(uintptr(open))}}
+	own := [1]Raw_Prop{{prop = in_overlays(EXTRA_OPEN), tag = TAG_STATE_BOOL, a = u64(uintptr(open))}}
 	return node(kind, args, own[:])
 }
 // `node` first, then `args`: an anchor or trigger before what it opens.

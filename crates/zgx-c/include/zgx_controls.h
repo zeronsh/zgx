@@ -37,6 +37,11 @@ typedef struct zgx_form_field {
 /* Told a tab went to the strip labelled `strip` of its group (TABS_ON_MOVE). */
 typedef void (*zgx_moved_fn)(void *data, void *user, uint64_t word, zgx_str strip);
 
+/* Makes this area's kinds and properties work: call it before building
+ * one. An app that never calls it doesn't link the area (its views and
+ * their code); a kind or property of it built before is not made. */
+void zgx_area_controls(void);
+
 #ifdef __cplusplus
 }
 #endif

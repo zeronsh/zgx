@@ -190,10 +190,10 @@ router_view :: proc(r: ^Router, case_of: proc(r: ^Router) -> Node, args: []Arg =
 	// A trackpad's swipe between pages over it (macOS).
 	append(&all, on_navigate(proc(forward: bool, r: ^Router) {if forward {go_forward(r)} else {go_back(r)}}, r))
 	own := [2]Raw_Prop {
-		{prop = EXTRA_SWITCH_VALUE, tag = TAG_STATE_INT, a = u64(uintptr(r.moves))},
-		{prop = EXTRA_SWITCH_CASE, tag = TAG_FN, a = u64(uintptr(rawptr(call_route_case))), b = u64(uintptr(rawptr(case_of))), c = u64(uintptr(r))},
+		{prop = in_containers(EXTRA_SWITCH_VALUE), tag = TAG_STATE_INT, a = u64(uintptr(r.moves))},
+		{prop = in_containers(EXTRA_SWITCH_CASE), tag = TAG_FN, a = u64(uintptr(rawptr(call_route_case))), b = u64(uintptr(rawptr(case_of))), c = u64(uintptr(r))},
 	}
-	append(&all, node(KIND_SWITCH, nil, own[:]))
+	append(&all, node(in_containers(KIND_SWITCH), nil, own[:]))
 	return column(all[:])
 }
 

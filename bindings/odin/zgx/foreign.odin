@@ -32,7 +32,10 @@ when !#exists(ZGX_LIB) {
 when ZGX_SHARED {
 	foreign import lib {ZGX_LIB}
 } else when ODIN_OS == .Darwin {
-	// What the Rust library links (`--print native-static-libs`).
+	// What the Rust library links (`--print native-static-libs`). Dead
+	// stripped: an app links only the zgx it calls (and the areas it
+	// enables), not the whole archive.
+	@(extra_linker_flags = "-Wl,-dead_strip")
 	foreign import lib {
 		ZGX_LIB,
 		"system:System.framework",
@@ -85,6 +88,8 @@ when ZGX_SHARED {
 		"system:windowsapp.lib",
 	}
 } else {
+	// Sections no one reaches are dropped, as on macOS.
+	@(extra_linker_flags = "-Wl,--gc-sections")
 	foreign import lib {
 		ZGX_LIB,
 		// Linking needs libdbus-1's and ALSA's development packages (ALSA
@@ -287,6 +292,10 @@ foreign lib {
 	// The controls area's (crates/zgx-c/src/controls.rs).
 	zgx_combo_item :: proc(out: rawptr, value, label, detail: Raw_Str, has_detail: bool) ---
 	zgx_drag_export_item :: proc(out: rawptr, kind: u32, bytes: Raw_Str) ---
+	zgx_area_containers :: proc() ---
+	zgx_area_events :: proc() ---
+	zgx_area_controls :: proc() ---
+	zgx_area_overlays :: proc() ---
 	zgx_tab_label :: proc(out: rawptr, label: Raw_Str, closable: bool) ---
 	zgx_select_option :: proc(out: rawptr, value, label: Raw_Str, disabled: bool) ---
 
