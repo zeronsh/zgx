@@ -62,6 +62,11 @@ a_router_moves_between_routes_and_back :: proc(t: ^testing.T) {
 	testing.expect(t, ui.has_text(h, "Thread 42"))
 	testing.expect(t, ui.click_button(h, "Thread 42", 4))
 	testing.expect(t, ui.has_text(h, "Thread 7"))
+	// A trackpad's swipe between pages.
+	testing.expect(t, ui.swipe(h, "Thread 7", forward = true))
+	testing.expect(t, ui.has_text(h, "Thread 42"))
+	testing.expect(t, ui.swipe(h, "Thread 42"))
+	testing.expect(t, ui.has_text(h, "Thread 7"))
 	testing.expect(t, ui.get(nav.can_forward))
 	testing.expect(t, ui.run_command("router.back"))
 	ui.wait(h, 0)

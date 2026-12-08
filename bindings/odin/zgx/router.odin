@@ -167,14 +167,15 @@ route_param :: proc(r: ^Router, name: string, allocator := context.temp_allocato
 }
 
 // What the route shows: `case_of`'s node, made again at every move (to a
-// new route, or new params). The mouse's back and forward buttons over it
-// go back and forward. It grows (`grow = 1`) unless `args` size it.
+// new route, or new params). The mouse's back and forward buttons over it,
+// and a trackpad's swipe between pages, go back and forward. It grows
+// (`grow = 1`) unless `args` size it.
 router_view :: proc(r: ^Router, case_of: proc(r: ^Router) -> Node, args: []Arg = nil) -> Node {
 	sized := false
 	for arg in args {
 		if p, ok := arg.(Prop); ok && (p.prop == u16(Style.Grow) || p.prop == u16(Style.W) || p.prop == u16(Style.H)) {sized = true}
 	}
-	all := make([dynamic]Arg, 0, len(args) + 3, context.temp_allocator)
+	all := make([dynamic]Arg, 0, len(args) + 4, context.temp_allocator)
 	append(&all, ..args)
 	if !sized {append(&all, grow(1))}
 	append(&all, on_aux_click(proc(e: Event, data: rawptr) -> bool {
@@ -186,6 +187,8 @@ router_view :: proc(r: ^Router, case_of: proc(r: ^Router) -> Node, args: []Arg =
 			}
 			return true
 		}, rawptr(r)))
+	// A trackpad's swipe between pages over it (macOS).
+	append(&all, on_navigate(proc(forward: bool, r: ^Router) {if forward {go_forward(r)} else {go_back(r)}}, r))
 	own := [2]Raw_Prop {
 		{prop = EXTRA_SWITCH_VALUE, tag = TAG_STATE_INT, a = u64(uintptr(r.moves))},
 		{prop = EXTRA_SWITCH_CASE, tag = TAG_FN, a = u64(uintptr(rawptr(call_route_case))), b = u64(uintptr(rawptr(case_of))), c = u64(uintptr(r))},
