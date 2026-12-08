@@ -260,6 +260,43 @@ active :: proc(args: []Arg) -> Group {return staged(args, SLOT_ACTIVE)}
 focus_style :: proc(args: []Arg) -> Group {return staged(args, SLOT_FOCUS)}
 disabled :: proc(args: []Arg) -> Group {return staged(args, SLOT_DISABLED)}
 
+// A button's look (Luau's `variant`): its background, text and hover from
+// the theme. Put it before the button's own styles, which go over it.
+//
+//	ui.button({ui.button_variant(.Primary), "Save"})
+Button_Variant :: enum {
+	Default,
+	// The accent.
+	Primary,
+	// No background until hovered.
+	Ghost,
+	Danger,
+}
+button_variant :: proc(v: Button_Variant) -> Group {
+	b := builder()
+	start := u32(len(b.staged))
+	add :: proc(b: ^Builder, p: Prop, slot: u8) {
+		r := Raw_Prop(p)
+		r.slot = slot
+		append(&b.staged, r)
+	}
+	switch v {
+	case .Default:
+	case .Primary:
+		add(b, bg(Color_Token.Accent), 0)
+		add(b, color(Color_Token.Accent_Text), 0)
+		add(b, bg(Color_Token.Accent_Hover), SLOT_HOVER)
+	case .Danger:
+		add(b, bg(Color_Token.Danger), 0)
+		add(b, color(Color_Token.Accent_Text), 0)
+		add(b, num(.Brightness, 1.1), SLOT_HOVER)
+	case .Ghost:
+		add(b, bg(rgba(0)), 0)
+		add(b, bg(Color_Token.Hover), SLOT_HOVER)
+	}
+	return {start, u32(len(b.staged)) - start}
+}
+
 // Recipes: a component's styles by variant, as Luau's `ui.variants`. Made
 // once; an element picks its options, its own styles over the recipe's.
 //

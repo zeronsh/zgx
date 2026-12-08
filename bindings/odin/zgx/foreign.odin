@@ -304,9 +304,15 @@ foreign lib {
 	zgx_area_containers :: proc() ---
 	zgx_scrollbar_style_new :: proc(style: ^Raw_Scrollbar_Style) -> rawptr ---
 	zgx_scrollbar_style_release :: proc(style: rawptr) ---
+	zgx_focus_hold_new :: proc() -> rawptr ---
+	zgx_focus_hold_take :: proc(hold: rawptr) ---
+	zgx_focus_hold_forget :: proc(hold: rawptr) ---
+	zgx_focus_hold_free :: proc(hold: rawptr) ---
 	zgx_area_events :: proc() ---
+	zgx_copy_answer :: proc(out: rawptr, text, html: Raw_Str, has_html: bool) ---
 	zgx_area_controls :: proc() ---
 	zgx_area_overlays :: proc() ---
+	zgx_ids_on :: proc() ---
 	zgx_tab_label :: proc(out: rawptr, label: Raw_Str, closable: bool) ---
 	zgx_select_option :: proc(out: rawptr, value, label: Raw_Str, disabled: bool) ---
 
@@ -381,6 +387,7 @@ foreign lib {
 	zgx_command_add :: proc(command: ^Raw_App_Command, run: proc "c" (data, user: rawptr), data, user: rawptr, free: proc "c" (data, user: rawptr)) -> bool ---
 	zgx_command_remove :: proc(id: [^]u8, len: uint) -> bool ---
 	zgx_command_run :: proc(id: [^]u8, len: uint) -> bool ---
+	zgx_shortcut_owner :: proc(keys: [^]u8, len: uint, f: Raw_Text_Fn, data, user: rawptr) -> bool ---
 	zgx_app_run_with :: proc(options: ^Raw_App_Options, setup: Raw_Setup, data: rawptr) -> i32 ---
 	zgx_app_quit :: proc() ---
 	zgx_release_thread_heap :: proc() ---

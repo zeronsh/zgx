@@ -92,6 +92,14 @@ pub(super) const AREA: Area = Area {
         ("FOCUS_GROUP", extra::FOCUS_GROUP),
         ("ZOOMABLE", extra::ZOOMABLE),
         ("ON_PASTE", extra::ON_PASTE),
+        ("ON_DOCUMENT_EVENT", extra::ON_DOCUMENT_EVENT),
+        ("UNFOCUSED_KEYS", extra::UNFOCUSED_KEYS),
+        ("ON_CLICK_WITH", extra::ON_CLICK_WITH),
+        ("ON_LIST_END", extra::ON_LIST_END),
+        ("ON_LIST_START", extra::ON_LIST_START),
+        ("ON_AT_END", extra::ON_AT_END),
+        ("LIST_NAVIGATION", extra::LIST_NAVIGATION),
+        ("ON_COPY", extra::ON_COPY),
     ],
 };
 
@@ -192,6 +200,34 @@ pub mod extra {
     /// [`PasteFn`](crate::native::areas::events::PasteFn); true
     /// back takes it, so nothing goes in.
     pub const ON_PASTE: u16 = AT + 40;
+    /// Every key, press, release, move and wheel the window is given while
+    /// it is mounted, before it goes where it goes, and one that goes
+    /// nowhere (a key with nothing focused): an `EventFn`, its answer
+    /// unread.
+    pub const ON_DOCUMENT_EVENT: u16 = AT + 41;
+    /// With nothing focused, keys go to it and bubble from it, as a page's
+    /// go to its body (a boolean): where an app's shortcuts listen.
+    pub const UNFOCUSED_KEYS: u16 = AT + 42;
+    /// Clicked, or pressed from the keyboard once focused, told the keys
+    /// held (an `EventFn`, its `flags`): a Command-click opening in full.
+    pub const ON_CLICK_WITH: u16 = AT + 43;
+    /// A virtual list's end within `word` points (an `f32`'s bits) of its
+    /// viewport's bottom: an `EventFn`, once each time and again once its
+    /// content has grown (an infinite scroll's next page).
+    pub const ON_LIST_END: u16 = AT + 44;
+    /// Its start within `word` points of the top: an `EventFn` (a
+    /// history's earlier page; rows added above keep those in view).
+    pub const ON_LIST_START: u16 = AT + 45;
+    /// Whether a virtual list rests at its end, once laid out and as that
+    /// changes: an `EventFn`, `ON` held at its end.
+    pub const ON_AT_END: u16 = AT + 46;
+    /// A virtual list's rows moved among with the arrow keys, Home, End and
+    /// the page keys (a boolean).
+    pub const LIST_NAVIGATION: u16 = AT + 47;
+    /// A copy out of a selectable region: a [`CopyFn`](super::CopyFn),
+    /// answering with `copy_answer`, or nothing for the selection's own
+    /// text.
+    pub const ON_COPY: u16 = AT + 48;
 }
 
 /// Which event a [`RawEvent`] is.
@@ -214,6 +250,10 @@ pub mod event {
     pub const FILE_HOVER: u32 = 15;
     pub const NAVIGATE: u32 = 16;
     pub const POINTER_LOCK: u32 = 17;
+    pub const CLICK: u32 = 18;
+    pub const LIST_END: u32 = 19;
+    pub const LIST_START: u32 = 20;
+    pub const AT_END: u32 = 21;
 }
 /// A [`RawEvent`]'s `flags`: the keys held and what else is true of it.
 pub mod held {
@@ -269,6 +309,35 @@ pub struct RawEvent {
 
 /// A paste's handler, given the clipboard's text (`has_text` false where
 /// it holds none, as with an image), lent for the call: true takes it.
+/// A copy out of a selectable region (`ON_COPY`): what is selected, its
+/// text and HTML, lent for the call. The handler writes what goes on the
+/// clipboard with [`copy_answer`] into `out` and returns true, or returns
+/// false for the selection's own text.
+pub type CopyFn = unsafe extern "C" fn(
+    data: *mut c_void,
+    user: *mut c_void,
+    text: *const u8,
+    text_len: usize,
+    html: *const u8,
+    html_len: usize,
+    out: *mut c_void,
+) -> bool;
+
+/// What a copy puts on the clipboard, from an `ON_COPY` handler: `text`,
+/// and `html` beside it if given.
+///
+/// # Safety
+///
+/// `out` is the answer an `ON_COPY` handler was given, during its call.
+pub unsafe fn copy_answer(out: *mut c_void, text: &str, html: Option<&str>) {
+    // SAFETY: the caller's.
+    let out = unsafe { &mut *out.cast::<Option<zgx::widgets::ClipboardContent>>() };
+    *out = Some(zgx::widgets::ClipboardContent::new(
+        text.to_owned(),
+        html.map(str::to_owned),
+    ));
+}
+
 pub type PasteFn = unsafe extern "C" fn(
     data: *mut c_void,
     user: *mut c_void,
@@ -324,7 +393,7 @@ pub(super) unsafe fn apply(mut view: View, own: &[RawProp]) -> View {
             extra::CAPTURE_KEYS => view = view.capture_keys(flag),
             extra::FOCUSABLE => view = view.focusable(flag),
             extra::FOCUS_ON_PRESS => view = view.focus_on_press(flag),
-            extra::POINTER_EVENTS => view = view.pointer_events(flag),
+            extra::POINTER_EVENTS if p.tag == tag::BOOL => view = view.pointer_events(flag),
             extra::WINDOW_DRAG if flag => view = view.window_drag(),
             prop if (extra::ON_KEY..=extra::ON_MOUNT).contains(&prop)
                 && p.tag == tag::FN
@@ -411,6 +480,50 @@ pub(super) unsafe fn apply(mut view: View, own: &[RawProp]) -> View {
                     unsafe { f(data, user, at, len, text.is_some()) }
                 });
             }
+            // Followed: a boolean state.
+            extra::POINTER_EVENTS if p.tag == tag::STATE_BOOL && p.a != 0 => {
+                // SAFETY: the caller's.
+                let on = unsafe { crate::native::held::<bool>(p.a) };
+                view = view.pointer_events_when(move || on.get());
+            }
+            extra::UNFOCUSED_KEYS if flag => view = view.takes_unfocused_keys(),
+            extra::LIST_NAVIGATION => view = view.keyboard_navigation(flag),
+            extra::ON_DOCUMENT_EVENT
+            | extra::ON_CLICK_WITH
+            | extra::ON_LIST_END
+            | extra::ON_LIST_START
+            | extra::ON_AT_END
+                if p.tag == tag::FN && p.a != 0 =>
+            {
+                // SAFETY: a function of this type, the caller's.
+                let f: EventFn = unsafe { std::mem::transmute::<usize, EventFn>(p.a as usize) };
+                let h = Handler(f, p.b as usize as *mut c_void, p.c as usize as *mut c_void);
+                // SAFETY: the handler's data, the caller's.
+                view = unsafe { told(view, p.prop, h, f32::from_bits(p.word)) };
+            }
+            extra::ON_COPY if p.tag == tag::FN && p.a != 0 => {
+                // SAFETY: a function of this type, the caller's.
+                let f: CopyFn = unsafe { std::mem::transmute::<usize, CopyFn>(p.a as usize) };
+                let (data, user) = (p.b as usize as *mut c_void, p.c as usize as *mut c_void);
+                view = view.on_selection_copy(move |request| {
+                    let mut answer: Option<zgx::widgets::ClipboardContent> = None;
+                    let out = (&raw mut answer).cast::<c_void>();
+                    let (text, html) = (request.text, request.html);
+                    // SAFETY: the caller's.
+                    let answered = unsafe {
+                        f(
+                            data,
+                            user,
+                            text.as_ptr(),
+                            text.len(),
+                            html.as_ptr(),
+                            html.len(),
+                            out,
+                        )
+                    };
+                    answer.filter(|_| answered)
+                });
+            }
             extra::VISIBLE_MARGIN if p.tag == tag::NUM => {
                 handlers.1 = Some(f64::from_bits(p.a) as f32);
             }
@@ -428,6 +541,87 @@ pub(super) unsafe fn apply(mut view: View, own: &[RawProp]) -> View {
         view = listened(view, handlers, handle);
     }
     view
+}
+
+/// `view` telling `h` of a document's events, a click with its keys, or a
+/// virtual list's edges (`distance` points off), as `prop` says.
+///
+/// # Safety
+/// The caller's: `h` lives as long as the view.
+#[cold]
+#[inline(never)]
+unsafe fn told(view: View, prop: u16, h: Handler, distance: f32) -> View {
+    let simple = move |kind: u32, flags: u32| {
+        let e = RawEvent {
+            kind,
+            flags,
+            ..RawEvent::default()
+        };
+        // SAFETY: the caller's.
+        unsafe { h.call(&e) };
+    };
+    let distance = if distance.is_finite() { distance } else { 0. };
+    match prop {
+        extra::ON_CLICK_WITH => view.on_click_with(move |m| simple(event::CLICK, flags_of(m))),
+        extra::ON_LIST_END => view.on_end(distance, move || simple(event::LIST_END, 0)),
+        extra::ON_LIST_START => view.on_start(distance, move || simple(event::LIST_START, 0)),
+        extra::ON_AT_END => {
+            view.on_at_end(move |at| simple(event::AT_END, if at { held::ON } else { 0 }))
+        }
+        _ => view.on_document_event(move |event| {
+            let (kind, x, y, dx, dy, flags, key) = match event {
+                InputEvent::KeyDown {
+                    key,
+                    modifiers,
+                    repeat,
+                    ..
+                } => (
+                    event::KEY,
+                    0.,
+                    0.,
+                    0.,
+                    0.,
+                    flags_of(*modifiers) | if *repeat { held::REPEAT } else { 0 },
+                    Some(key_name(key)),
+                ),
+                InputEvent::KeyUp { key, modifiers, .. } => (
+                    event::KEY_UP,
+                    0.,
+                    0.,
+                    0.,
+                    0.,
+                    flags_of(*modifiers),
+                    Some(key_name(key)),
+                ),
+                InputEvent::PointerDown { x, y, .. } => (event::PRESS, *x, *y, 0., 0., 0, None),
+                InputEvent::PointerUp { x, y, .. } => (event::RELEASE, *x, *y, 0., 0., 0, None),
+                InputEvent::PointerMove { x, y } => (event::POINTER_MOVE, *x, *y, 0., 0., 0, None),
+                InputEvent::Scroll {
+                    x,
+                    y,
+                    delta_x,
+                    delta_y,
+                } => (event::WHEEL, *x, *y, *delta_x, *delta_y, 0, None),
+                _ => return,
+            };
+            let key = key.unwrap_or_default();
+            let e = RawEvent {
+                kind,
+                flags,
+                x,
+                y,
+                local_x: x,
+                local_y: y,
+                dx,
+                dy,
+                key: key.as_ptr(),
+                key_len: key.len(),
+                ..RawEvent::default()
+            };
+            // SAFETY: the caller's.
+            unsafe { h.call(&e) };
+        }),
+    }
 }
 
 fn get(handlers: &Handlers, which: u32) -> Option<Handler> {

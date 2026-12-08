@@ -70,7 +70,54 @@ paging :: proc(on := true) -> Prop {return area_flag(in_containers(EXTRA_SCROLL_
 // An interactive scrollbar over its edge.
 scrollbar :: proc(on := true) -> Prop {return area_flag(in_containers(EXTRA_SCROLL_BAR), on)}
 // Kept clear on every side as what it holds scrolls into view.
-scroll_padding :: proc(points: f32) -> Prop {return area_num(in_containers(EXTRA_SCROLL_PADDING), points)}
+// A number, or a number state followed (a composer growing).
+scroll_padding :: proc {
+	scroll_padding_points,
+	scroll_padding_state,
+}
+scroll_padding_points :: proc(points: f32) -> Prop {return area_num(in_containers(EXTRA_SCROLL_PADDING), points)}
+scroll_padding_state :: proc(points: Num) -> Prop {
+	return {prop = in_containers(EXTRA_SCROLL_PADDING), tag = TAG_STATE_NUM, a = u64(uintptr(points))}
+}
+
+// A vertical scrollbar drawn apart from its scroll view: place it over the
+// view's right edge, after what it shouldn't cover (a frosted bar the view
+// scrolls under), as tall as the view. `offset` is the view's (`ui.offset`),
+// `extent` its content's height, a number or a number state followed.
+scrollbar_view :: proc(offset: Scroll, extent: union {
+		f32,
+		Num,
+	}, args: []Arg = nil) -> Node {
+	own: [2]Raw_Prop
+	own[0] = {prop = in_containers(EXTRA_SCROLL_OFFSET), tag = TAG_STATE_F32, a = u64(uintptr(offset))}
+	switch e in extent {
+	case f32:
+		own[1] = {prop = in_containers(EXTRA_SCROLLBAR_EXTENT), tag = TAG_NUM, a = transmute(u64)f64(e)}
+	case Num:
+		own[1] = {prop = in_containers(EXTRA_SCROLLBAR_EXTENT), tag = TAG_STATE_NUM, a = u64(uintptr(e))}
+	}
+	return node(in_containers(KIND_SCROLLBAR), args, own[:])
+}
+
+// Laid out as its last child would be in its place, as CSS's `display:
+// contents`: the child's size and flex are its, and it fills this box; of
+// its own styles only margins, paint and clipping apply. `false`: a box of
+// its own again.
+contents :: proc(on := true) -> Prop {return area_flag(in_containers(EXTRA_CONTENTS), on)}
+
+// `child` kept to this box, which fills its parent: drawn and hit inside
+// it, and the modals, layers and popovers it opens mounted in it, cut to it
+// too (a preview pane's app).
+confined :: proc(child: Node) -> Node {return node(in_containers(KIND_CONFINED), {child})}
+
+// A virtual list's rows built ahead of each edge of its view in spare time,
+// in viewports (1 unless set; 0: what shows and its overscan alone).
+list_ahead :: proc(viewports: f32) -> Prop {return area_num(in_containers(EXTRA_LIST_AHEAD), viewports)}
+// A virtual list that doesn't scroll itself but with the scroll view
+// around it (a panel scrolling whole, its sections lists): as tall as all
+// its rows, building those the view shows (Luau's `virtualize =
+// "ancestor"`).
+virtualize_in_ancestor :: proc() -> Prop {return area_flag(in_containers(EXTRA_VIRTUALIZE_ANCESTOR), true)}
 
 // Its descendants' `when_container` styles read its size, as CSS's
 // `container-type` (Luau's `container = true`).
@@ -244,13 +291,35 @@ show :: proc(cond: Bool, then: proc() -> Node, otherwise: proc() -> Node = nil) 
 //		}
 //		return ui.div({})
 //	})
-switch_view :: proc(value: Int, case_of: proc(value: int) -> Node) -> Node {
-	own := [2]Raw_Prop {
+//
+// `keep_focus`: focus in a branch it replaces is found again in the next
+// (a focusable element of the same role and name, else the one in its
+// place); with `hold`, where `take_focus` took it rather than as it
+// switches (an interface built again).
+switch_view :: proc(value: Int, case_of: proc(value: int) -> Node, keep_focus := false, hold: Focus_Hold = nil) -> Node {
+	own := [3]Raw_Prop {
 		{prop = in_containers(EXTRA_SWITCH_VALUE), tag = TAG_STATE_INT, a = u64(uintptr(value))},
 		{prop = in_containers(EXTRA_SWITCH_CASE), tag = TAG_FN, a = u64(uintptr(rawptr(call_case))), b = u64(uintptr(rawptr(case_of)))},
+		{},
+	}
+	if hold != nil {
+		own[2] = {prop = in_containers(EXTRA_SWITCH_KEEP_FOCUS), a = u64(uintptr(rawptr(hold)))}
+	} else if keep_focus {
+		own[2] = Raw_Prop(area_flag(in_containers(EXTRA_SWITCH_KEEP_FOCUS), true))
+	} else {
+		return node(in_containers(KIND_SWITCH), nil, own[:2])
 	}
 	return node(in_containers(KIND_SWITCH), nil, own[:])
 }
+
+// Where focus is in a `switch_view`'s branch, taken before it switches:
+// `take_focus` before running what may move focus, then switch.
+Focus_Hold :: distinct rawptr
+focus_hold :: proc() -> Focus_Hold {return Focus_Hold(zgx_focus_hold_new())}
+take_focus :: proc(h: Focus_Hold) {zgx_focus_hold_take(rawptr(h))}
+// Forget what was taken (the switch doesn't come).
+forget_focus :: proc(h: Focus_Hold) {zgx_focus_hold_forget(rawptr(h))}
+free_focus_hold :: proc(h: Focus_Hold) {zgx_focus_hold_free(rawptr(h))}
 
 // A row for each of `count`'s items, every one made (`ui.list` makes only
 // those in view): by place, or by `key` (a row keeping its elements as its

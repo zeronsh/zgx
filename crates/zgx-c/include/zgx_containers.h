@@ -30,6 +30,14 @@ typedef struct zgx_scrollbar_style {
 const void *zgx_scrollbar_style_new(const zgx_scrollbar_style *style);
 void zgx_scrollbar_style_release(const void *style);
 
+/* A focus hold, for ZGX_EXTRA_SWITCH_KEEP_FOCUS: a switch given it finds
+ * focus again where zgx_focus_hold_take took it (before the app runs what
+ * may move focus), not as it switches; _forget drops what was taken. */
+const void *zgx_focus_hold_new(void);
+void zgx_focus_hold_take(const void *hold);
+void zgx_focus_hold_forget(const void *hold);
+void zgx_focus_hold_free(const void *hold);
+
 #ifdef __cplusplus
 }
 #endif

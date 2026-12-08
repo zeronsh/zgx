@@ -508,6 +508,7 @@ unsafe fn tree_view(raw: &RawTree, composed: Option<&'static Composed>) -> View 
             kids: slice(raw.kids, raw.kids_len),
             composed,
             animating: animating(),
+            ids: ids(),
         }
     };
     match tree.nodes.len() {
@@ -665,6 +666,26 @@ struct Tree<'a> {
     /// What makes its named elements anime's, if the thread animates: read
     /// once a tree, not a node.
     animating: Option<&'static crate::native::areas::anim::anime::Animating>,
+    /// Whether an element's `ID` becomes its `View::id` ([`ids_on`]), read
+    /// once a tree.
+    ids: bool,
+}
+
+thread_local! {
+    static IDS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// From now on, on this thread, an element's `ID` becomes its `View::id`,
+/// what a menu's `open_over` finds its item by: called as an app first asks
+/// for one (Odin's `open_over`), before the tree holding it builds. Until
+/// then a named element pays nothing for it.
+#[doc(hidden)]
+pub fn ids_on() {
+    IDS.with(|ids| ids.set(true));
+}
+/// Whether [`ids_on`] has been called on this thread.
+pub(crate) fn ids() -> bool {
+    IDS.with(std::cell::Cell::get)
 }
 
 /// Node `at`'s view, with its children's: each an earlier node (a later one,
@@ -768,8 +789,10 @@ unsafe fn made<const COMPOSED: bool>(tree: &Tree, at: usize) -> View {
     // What `View::id` finds (a menu's `open_over` item), as a script's `id`,
     // and what animations find by its ID and classes.
     if raw.flags & flag::NAMED != 0 {
-        // SAFETY: the caller's.
-        view = unsafe { with_id(view, own) };
+        if tree.ids {
+            // SAFETY: the caller's.
+            view = unsafe { with_id(view, own) };
+        }
         if let Some(animating) = tree.animating {
             // SAFETY: the caller's.
             view = unsafe { (animating.element)(view, raw, own) };

@@ -124,6 +124,54 @@ context_menu :: proc(items: proc() -> Node) -> Prop {
 }
 // Its context menu opens below it, as a button's would.
 context_menu_below :: proc(on := true) -> Prop {return area_flag(in_overlays(EXTRA_CONTEXT_MENU_BELOW), on)}
+// Where a context menu was asked for: in the window (`x`, `y`) and in the
+// view, and on which run of its paragraph (`span` from 0, its link and
+// text; -1 off its runs), so one menu serves every run and link in it.
+Menu_Event :: struct {
+	x, y, local_x, local_y: f32,
+	span:                   int,
+	href, text:             string,
+}
+// `context_menu`, told where and on which run it was asked for. A link run
+// with no menu of its own asks it too: nothing back shows its Open Link and
+// Copy Link.
+context_menu_span :: proc(items: proc(e: Menu_Event) -> Node) -> Prop {
+	return {prop = in_overlays(EXTRA_CONTEXT_MENU_SPAN), tag = TAG_FN, a = u64(uintptr(rawptr(call_span_menu))), b = u64(uintptr(rawptr(items)))}
+}
+@(private, thread_local)
+menu_asked: Menu_Event
+@(private)
+call_span_menu :: proc "c" (data, _: rawptr, at: ^[4]f32, span: i64, href: [^]u8, href_len: uint, text: [^]u8, text_len: uint, out: ^Raw_Tree) {
+	context = handler_context
+	menu_asked = {at[0], at[1], at[2], at[3], int(span), string(href[:href_len]), string(text[:text_len])}
+	row_tree(proc(r: Row) -> Node {return (cast(proc(e: Menu_Event) -> Node)r.data)(menu_asked)}, {data = data}, out)
+}
+
+// A modal's or popover's content, made each time it opens (a form starting
+// from what it edits, its state new) and kept while it closes: `content`
+// is given how many times it has opened.
+build :: proc(content: proc(opened: int) -> Node) -> Prop {
+	return {prop = in_overlays(EXTRA_BUILD), tag = TAG_FN, a = u64(uintptr(rawptr(call_case))), b = u64(uintptr(rawptr(content)))}
+}
+// A submenu's trigger's id: what `open_over` and selectors find it by.
+trigger_id :: proc(id: string) -> Prop {return Prop(string_prop(in_overlays(EXTRA_TRIGGER_ID), id))}
+
+// `content` in the window's top layer, drawn and hit over `holder` and cut
+// to what shows of it, wherever `holder` is as it scrolls: `holder` stays
+// in flow taking `content`'s room, but where `fill_w`, `fill_h` say it has a
+// size of its own, which `content` then takes. `shown` (if given) is kept
+// saying whether at least half of it shows. A video over a scrolling page.
+hoist :: proc(holder, content: Node, label: string, fill_w := false, fill_h := false, shown: Bool = nil) -> Node {
+	own: [3]Raw_Prop
+	own[0] = Raw_Prop(string_prop(EXTRA_LABEL, label))
+	own[1] = {prop = in_overlays(EXTRA_HOIST_FILLS), tag = TAG_NUM, word = u32(fill_w) | u32(fill_h) << 1}
+	n := 2
+	if shown != nil {
+		own[2] = {prop = in_overlays(EXTRA_HOIST_SHOWN), tag = TAG_STATE_BOOL, a = u64(uintptr(shown))}
+		n = 3
+	}
+	return node(in_overlays(KIND_HOIST), {holder, content}, own[:n])
+}
 // How tooltips wait from now on, on this thread (nil: the system's again,
 // 300 ms, 500 on Linux): the rest before one shows; how soon after another
 // the next is a reshow, and how long that waits; whether the soon counts
@@ -161,8 +209,25 @@ context_menu_open :: proc(open: Bool) -> Prop {
 // A menu opens with its item of this `id` over the trigger, highlighted,
 // as a pop-up button's (a select's) does: a string, or a string state read
 // as it opens. One not in the menu places it as usual.
-open_over_id :: proc(id: string) -> Prop {return Prop(string_prop(in_overlays(EXTRA_OPEN_OVER), id))}
-open_over_state :: proc(id: Str) -> Prop {return {prop = in_overlays(EXTRA_OPEN_OVER), tag = TAG_STATE_STR, a = u64(uintptr(id))}}
+open_over_id :: proc(id: string) -> Prop {
+	ids_on()
+	return Prop(string_prop(in_overlays(EXTRA_OPEN_OVER), id))
+}
+open_over_state :: proc(id: Str) -> Prop {
+	ids_on()
+	return {prop = in_overlays(EXTRA_OPEN_OVER), tag = TAG_STATE_STR, a = u64(uintptr(id))}
+}
+// Elements' ids found from now on (`zgx_ids_on`): asked once, by the first
+// `open_over`, so an app without one pays nothing for its ids.
+@(private, thread_local)
+ids_asked: bool
+@(private)
+ids_on :: #force_inline proc "contextless" () {
+	if !ids_asked {
+		ids_asked = true
+		zgx_ids_on()
+	}
+}
 open_over :: proc {
 	open_over_id,
 	open_over_state,

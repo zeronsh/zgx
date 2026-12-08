@@ -35,6 +35,10 @@ void zgx_set_tooltip_timing(const zgx_tooltip_timing *timing);
  * one. An app that never calls it doesn't link the area (its views and
  * their code); a kind or property of it built before is not made. */
 void zgx_area_overlays(void);
+/* From now on an element's id is what a menu's `open_over` finds its item
+ * by: call it before the first tree holding an `open_over` builds. Until
+ * then named elements pay nothing for it. */
+void zgx_ids_on(void);
 
 #ifdef __cplusplus
 }
