@@ -268,33 +268,31 @@ jobs:
       # stylua.toml and .styluaignore have them.
       - name: Luau format
         run: stylua --check .
-      - run: cargo clippy --workspace --all-targets --features zgx-desktop/webkitgtk,zgx-desktop/ladybird --locked -- -D warnings
+      - run: cargo clippy --workspace --all-targets --features zgx-desktop/webkitgtk,zgx-desktop/ladybird,zgx-desktop/audio,zgx-run/audio-all --locked -- -D warnings
       # Feature gating stays honest: the crates build without their defaults,
       # on the oldest Rust they claim (`rust-version`): a check this job
       # makes anyway, so the minimum costs only the toolchain's download.
       - name: No default features, on the minimum Rust
         run: |
           msrv=$(grep -m1 '^rust-version' Cargo.toml | cut -d'"' -f2)
-          rustup toolchain install "$msrv" --profile minimal --no-self-update
+          if ! rustup toolchain list | grep -Fq "$msrv"; then
+            rustup toolchain install "$msrv" --profile minimal --no-self-update
+          fi
           cargo "+$msrv" check -p zgx-components -p zgx-desktop -p zgx-script --no-default-features --locked
       # Lints too: code only a default feature uses (the component
       # library's) is left out with it, not left unused.
       - run: cargo clippy -p zgx-script --no-default-features --all-targets --locked -- -D warnings
-      # zgx-desktop's `audio` (the default output opened at the first
-      # sound) and zgx-run's, linted (their tests: linux-test).
-      - run: cargo clippy -p zgx-desktop -p zgx-run --features zgx-desktop/audio,zgx-run/audio-all --all-targets --locked -- -D warnings
-      # zgx-script's best-practice lint over every example script. The CLI
-      # lints and checks with the rules and definitions of the features it
-      # is built with: those the examples use (the sounds example's).
-      - name: Script lint
-        run: cargo run -q -p zgx-script --bin zgx --locked --features audio-effects,audio-streams -- lint crates/zgx-script/examples crates/zgx-desktop/examples crates/zgx-fx/examples/gallery
-      # Every example script type checks (luau-lsp, the shipped ui/anime
-      # types).
-      - name: Script type check
-        run: cargo run -q -p zgx-script --bin zgx --locked --features audio-effects,audio-streams -- check crates/zgx-script/examples crates/zgx-desktop/examples crates/zgx-fx/examples/gallery
+      # zgx-script's best-practice lint and luau-lsp type check over every
+      # example script. Built once, run twice.
+      - name: Script lint and type check
+        run: |
+          cargo build -q -p zgx-script --bin zgx --locked --features audio-effects,audio-streams
+          target/debug/zgx lint crates/zgx-script/examples crates/zgx-desktop/examples crates/zgx-fx/examples/gallery
+          target/debug/zgx check crates/zgx-script/examples crates/zgx-desktop/examples crates/zgx-fx/examples/gallery
       # As an app from crates.io builds them: without the workspace's patched
-      # winit, wgpu-hal and AccessKit (docs/releasing.md).
-      - run: scripts/unpatched_check.sh
+      # winit, wgpu-hal and AccessKit (docs/releasing.md). `--in-place` keeps
+      # workspace/vendor paths identical so Cargo and sccache skip untouched crates.
+      - run: scripts/unpatched_check.sh --in-place
       # The API docs build without a warning (a broken link, a name collision).
       - run: cargo doc --workspace --no-deps --locked
         env:
@@ -357,9 +355,11 @@ jobs:
       - uses: ./.github/actions/luau-tools
         with:
           token: ${{ github.token }}
-      # With 3D scenes (zgx-script's `scene3d`, off by default; the Windows
-      # and macOS jobs test without it).
-      - run: cargo test -p zgx -p zgx-components -p zgx-desktop -p zgx-workload -p zgx-script --all-targets --features zgx-script/scene3d --locked
+      # Core, component, desktop and workload unit/integration tests plus only
+      # the examples that actually contain `#[test]` (verified by test_ci_plan.py):
+      # `--all-targets` linked 240+ unused examples. Kept separate from zgx-run
+      # so zgx-desktop's `accessibility_allocations` builds without `mimalloc`.
+      - run: cargo test -p zgx -p zgx-components -p zgx-desktop -p zgx-workload --lib --bins --tests --example model --example component_workload --example kitchen_sink --example zeron --example zgx_monitor --locked
       # Ladybird pages' client (the ladybird feature; no host here, so the
       # tests that drive one say they were skipped).
       - run: cargo test -p zgx-desktop --features ladybird --lib --locked -- 'native_host::ladybird::'
@@ -370,9 +370,9 @@ jobs:
       # has them (scene3d, i18n, gltf, inspect): ICU's plural rules change
       # what the i18n lint finds, and each feature may add lazy `ui`
       # modules (`lazy_ui::` checks each against what its maker sets).
-      - run: cargo test -p zgx-script --all-features --locked
-      # zgx audit over the Luau examples (zgx-run's own tests need sockets).
-      - run: cargo test -p zgx-run --test audit --locked
+      - run: cargo test -p zgx-script --all-features --lib --bins --tests --locked
+      # The one test gated on `not(feature = "gltf")` with `scene3d` on.
+      - run: "cargo test -p zgx-script --features scene3d --test ui --locked -- scene3d::"
       # Devtools tracing (zgx's `trace`, off by default; zgx-script's
       # `inspect` turns it on): what it keeps stays bounded. Quoted, as the
       # line below is.
@@ -430,14 +430,14 @@ jobs:
       - run: cargo test --manifest-path vendor/alacritty-terminal/Cargo.toml --target-dir target --locked
       # The optional effects package: every effect drawn, on each job's backend.
       - run: cargo test -p zgx-fx --locked
-      # The mixer offline, against its references, sample for sample; then
-      # its decoders (AAC is an error here: no platform decoder yet). No test
-      # opens a sound device, and `device` (cpal) needs ALSA headers.
-      - run: cargo test -p zgx-audio --locked
+      # The mixer offline, against its references, sample for sample: default
+      # codec-off error path (`reads`), then full suite with all decoders (AAC
+      # is an error here: no platform decoder yet).
+      - run: "cargo test -p zgx-audio --lib --locked -- reads"
       - run: cargo test -p zgx-audio --features vorbis,mp3,opus,aac,hrtf --locked
       # zgx-desktop's `audio` (the default output opened at the first
-      # sound) and zgx-run's tests, none of which plays a sound or opens a
-      # device (linted in linux-lint).
+      # sound) and zgx-run's tests (including `--test audit`), none of which
+      # plays a sound or opens a device (linted in linux-lint).
       - run: "cargo test -p zgx-desktop --features audio --lib --locked -- audio::"
       - run: cargo test -p zgx-run --features audio-all --locked
       - if: always()
@@ -547,14 +547,11 @@ jobs:
           fi
           export WASI_SDK="$sdk"
           . crates/zgx-dom/luau-env.sh
-          cargo clippy -p zgx-dom --features luau --target wasm32-unknown-unknown --all-targets --locked -- -D warnings
-          CHROMEDRIVER="$(command -v chromedriver || echo "$CHROMEWEBDRIVER/chromedriver")" \
-            CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER="$HOME/.local/wasm-bindgen-$WASM_BINDGEN/bin/wasm-bindgen-test-runner" \
-            cargo test --release -p zgx-dom --features luau --test luau --test fetch --test luau_memory --target wasm32-unknown-unknown --locked
-          # Luau's `audio` on the audio worklet: clippy and its tests, with every
-          # part on. A context runs only after a trusted press, and a test's
-          # click() isn't one: Chrome is told to let it (no other args are
-          # given to Chrome here; webdriver.json is each machine's own).
+          # Luau and audio on the audio worklet: `audio` enables `luau`, so one
+          # clippy and one `--profile wasm-test` build (opt-level=2, no LTO,
+          # 16 codegen units) tests all four binaries without 6+ min of ThinLTO.
+          # A context runs only after a trusted press, and a test's click()
+          # isn't one: Chrome is told to let it (no other args are given).
           echo '{"goog:chromeOptions":{"args":["--autoplay-policy=no-user-gesture-required"]}}' > crates/zgx-dom/webdriver.json
           cargo clippy -p zgx-dom --features audio-effects,audio-vorbis,audio-mp3,audio-opus,audio-streams --target wasm32-unknown-unknown --all-targets --locked -- -D warnings
           # The audio tests wait out real sound (holds, stalls, a context
@@ -562,7 +559,7 @@ jobs:
           CHROMEDRIVER="$(command -v chromedriver || echo "$CHROMEWEBDRIVER/chromedriver")" \
             CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER="$HOME/.local/wasm-bindgen-$WASM_BINDGEN/bin/wasm-bindgen-test-runner" \
             WASM_BINDGEN_TEST_TIMEOUT=120 \
-            cargo test --release -p zgx-dom --features audio --test audio --target wasm32-unknown-unknown --locked -- --nocapture
+            cargo test --profile wasm-test -p zgx-dom --features audio --test luau --test fetch --test luau_memory --test audio --target wasm32-unknown-unknown --locked -- --nocapture
       - name: Remote compile cache
         if: always() && env.RUSTC_WRAPPER != ''
         shell: bash
@@ -715,8 +712,7 @@ jobs:
           # The zgx tool beside zgx-run (native-modules runs `zgx run` and
           # `zgx build`), with every feature, as zgx-script's tests build it.
           cargo build -p zgx-script --bin zgx --all-features --locked
-          cargo test -p zgx-desktop --lib --no-run --locked
-          cargo test -p zgx-gpu --lib --no-run --locked
+          cargo test -p zgx-desktop -p zgx-gpu --lib --no-run --locked
       # Each probe owns its display or compositor, so they run side by side,
       # eight at once on four cores (they mostly wait: 150 s at four, 80 at
       # eight); every probe runs and reports even after another fails.
@@ -852,15 +848,19 @@ jobs:
     permissions:
       contents: read
       actions: read  # main's kept binaries (Actions cache entries)
+    environment:
+      name: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'ci-cache-write' || '' }}
+      deployment: false
     outputs:
       chunk: ${{ steps.chunk.outputs.chunk }}
+      inline: ${{ steps.inline.outputs.inline }}
     env:
       PARTS: main
       ZGX_GATE_MACHINE: hosted
     steps:
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 0
+          fetch-depth: 50
       - uses: dtolnay/rust-toolchain@stable
       # As the linux jobs': last month's .debs, and a stalled mirror fails
       # fast and retries (one held this step its whole 10 minutes, #491).
@@ -894,6 +894,12 @@ jobs:
         with:
           shared-key: perf-gate-perf
           save-if: false
+      # After rust-cache, whose key reads RUST* variables.
+      - uses: ./.github/actions/sccache
+        with:
+          endpoint: ${{ secrets.ZGX_CACHE_URL }}
+          token: ${{ secrets.ZGX_CACHE_RW_TOKEN || secrets.ZGX_CACHE_RO_TOKEN }}
+          prefix: x24
       # Each binary is counted warm (gate.py's `warm`): run once uncounted,
       # with a cache directory of its own, before its first count.
       - name: Warm counting
@@ -907,10 +913,12 @@ jobs:
         id: base
         run: |
           if [ "${{ github.event_name }}" = pull_request ]; then
-            echo "sha=$(git rev-parse HEAD^1)" >> "$GITHUB_OUTPUT"
+            base=$(git rev-parse HEAD^1)
           else
-            echo "sha=${{ github.event.before }}" >> "$GITHUB_OUTPUT"
+            base="${{ github.event.before }}"
+            git cat-file -e "$base^{commit}" 2>/dev/null || git fetch --depth=1 origin "$base"
           fi
+          echo "sha=$base" >> "$GITHUB_OUTPUT"
       # The head's binaries first: a pull request looks for its base's
       # (kept by perf-base.yml) only once its own are, minutes after a merge
       # rather than at once, so it builds its side alone.
@@ -927,10 +935,10 @@ jobs:
       # it grow fails at perf's Gate step, as one the gate refuses does. The
       # step itself carries on, so a slow or broken one leaves the gate's
       # counts to run; one that never finished leaves no output, a failure.
-      # Here, with the head's crates alone in the target: once the gate has
-      # built the base there, cargo links the base's zgx with the head's
-      # script crate, a compile error at best and at worst the base's engine
-      # counted as the head's.
+      # Here, with the head's crates alone in the target: once Inlining (on
+      # failure) or the gate has built the base there, cargo links the base's
+      # zgx with the head's script crate, a compile error at best and at worst
+      # the base's engine counted as the head's.
       - name: Streamed Markdown per chunk
         id: chunk
         if: ${{ !cancelled() }}
@@ -938,11 +946,36 @@ jobs:
         timeout-minutes: 15
         env:
           ZGX_GATE_TARGET: target/perf-gate
+          ZGX_GATE_JOBS: "4"
         run: |
           chunk=0
           python3 scripts/perf/flat_chunks.py --markdown "$GITHUB_STEP_SUMMARY" || chunk=$?
           if [ "${{ github.event_name }}" != pull_request ]; then chunk=0; fi
           echo "chunk=$chunk" >> "$GITHUB_OUTPUT"
+      # Run inlining right after Streamed Markdown per chunk with `--fresh-head`
+      # while target/perf-gate still holds pure head crates (skips rebuilding all
+      # deps; if it fails and builds base, nothing after it builds head).
+      - name: Inlining
+        id: inline
+        if: ${{ !cancelled() }}
+        timeout-minutes: 20
+        env:
+          BASE: ${{ steps.base.outputs.sha }}
+        run: |
+          set -o pipefail
+          inline=0
+          sources='^crates/zgx(-gpu|-script|-fx|-components|-3d)?/.*\.rs$|^vendor/.*\.rs$|^Cargo\.(lock|toml)$|^scripts/perf/inline_scopes\.'
+          if ! git diff --name-only "$BASE" HEAD | grep -qE "$sources"; then
+            echo "### Inlining: skipped, no change to what zgx, zgx-gpu and zgx-script compile" >> "$GITHUB_STEP_SUMMARY"
+            echo "inline=0" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          start=$SECONDS
+          python3 scripts/perf/inline_scopes.py --fresh-head --target target/perf-gate --base "$BASE" 2>&1 | tee inline.txt || inline=$?
+          minutes=$(( (SECONDS - start + 30) / 60 ))
+          { echo "### Inlining ($minutes min)"; echo '```'; cat inline.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          if [ "${{ github.event_name }}" != pull_request ]; then inline=0; fi
+          echo "inline=$inline" >> "$GITHUB_OUTPUT"
       - run: rm -rf "$RUNNER_TEMP/gate-bin"
       # The base's binaries as main kept them (perf-base.yml): the base's
       # own, or else those of the newest kept commit that differs from it in
@@ -1014,15 +1047,16 @@ jobs:
     permissions:
       contents: read
       actions: read  # main's kept binaries (Actions cache entries)
-    outputs:
-      inline: ${{ steps.inline.outputs.inline }}
+    environment:
+      name: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'ci-cache-write' || '' }}
+      deployment: false
     env:
       PARTS: zgx-3d,zgx-video,zgx-terminal,zgx-c
       ZGX_GATE_MACHINE: hosted
     steps:
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 0
+          fetch-depth: 50
       - uses: dtolnay/rust-toolchain@stable
       - id: apt-key
         run: echo "month=$(date +%Y-%m)" >> "$GITHUB_OUTPUT"
@@ -1045,14 +1079,21 @@ jobs:
         with:
           shared-key: perf-gate-perf
           save-if: false
+      - uses: ./.github/actions/sccache
+        with:
+          endpoint: ${{ secrets.ZGX_CACHE_URL }}
+          token: ${{ secrets.ZGX_CACHE_RW_TOKEN || secrets.ZGX_CACHE_RO_TOKEN }}
+          prefix: x24
       - name: Base
         id: base
         run: |
           if [ "${{ github.event_name }}" = pull_request ]; then
-            echo "sha=$(git rev-parse HEAD^1)" >> "$GITHUB_OUTPUT"
+            base=$(git rev-parse HEAD^1)
           else
-            echo "sha=${{ github.event.before }}" >> "$GITHUB_OUTPUT"
+            base="${{ github.event.before }}"
+            git cat-file -e "$base^{commit}" 2>/dev/null || git fetch --depth=1 origin "$base"
           fi
+          echo "sha=$base" >> "$GITHUB_OUTPUT"
       - name: Head binaries
         env:
           ZGX_GATE_TARGET: target/perf-gate
@@ -1108,38 +1149,10 @@ jobs:
           path: ${{ runner.temp }}/gate-functions
           if-no-files-found: ignore
           retention-days: 14
-      # Whether the hot functions in zgx, zgx-gpu and zgx-script still
-      # inline what they did (scripts/perf/inline_scopes.py): a change far
-      # from one can make rustc's MIR inliner give up on it (#1740) or pull
-      # a callee into it (#1824). One MIR build of each crate, on the gate's
-      # release dependencies; the base is built only on a failure, to name
-      # the callees. On main, reported and not failing, as the gate. Skipped
-      # when nothing those crates compile changed: their sources and the
-      # crates they inline from (zgx-fx, zgx-components, zgx-3d, vendor/),
-      # the lockfile and profiles, and the check itself.
-      - name: Inlining
-        id: inline
-        if: ${{ !cancelled() }}
-        timeout-minutes: 20
-        env:
-          BASE: ${{ steps.base.outputs.sha }}
-        run: |
-          # The default shell (`bash -e`) has no pipefail: the check's status,
-          # not tee's.
-          set -o pipefail
-          inline=0
-          sources='^crates/zgx(-gpu|-script|-fx|-components|-3d)?/.*\.rs$|^vendor/.*\.rs$|^Cargo\.(lock|toml)$|^scripts/perf/inline_scopes\.'
-          if ! git diff --name-only "$BASE" HEAD | grep -qE "$sources"; then
-            echo "### Inlining: skipped, no change to what zgx, zgx-gpu and zgx-script compile" >> "$GITHUB_STEP_SUMMARY"
-            echo "inline=0" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          start=$SECONDS
-          python3 scripts/perf/inline_scopes.py --target target/perf-gate --base "$BASE" 2>&1 | tee inline.txt || inline=$?
-          minutes=$(( (SECONDS - start + 30) / 60 ))
-          { echo "### Inlining ($minutes min)"; echo '```'; cat inline.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
-          if [ "${{ github.event_name }}" != pull_request ]; then inline=0; fi
-          echo "inline=$inline" >> "$GITHUB_OUTPUT"
+      - name: Remote compile cache
+        if: always() && env.RUSTC_WRAPPER != ''
+        shell: bash
+        run: "\"$RUSTC_WRAPPER\" --show-stats"
   perf-xeon:
     # The whole gate on xeon (plan.py's perf_runner: while it is up and not too busy,
     # for this repository's own code), in place of perf-main and perf-rest:
@@ -1154,7 +1167,7 @@ jobs:
     runs-on: xeon
     timeout-minutes: 75
     container:
-      image: ubuntu:24.04
+      image: ${{ vars.ZGX_PERF_IMAGE || 'ubuntu:24.04' }}
       # setarch -R: personality(ADDR_NO_RANDOMIZE), which Docker's default
       # seccomp profile refuses. The container is rootless (a user namespace).
       options: --security-opt seccomp=unconfined
@@ -1202,14 +1215,17 @@ jobs:
       - name: The hosted runner's tools
         working-directory: /
         run: |
+          mkdir -p /home/runner/work/zgx /home/runner/work/_temp
+          if [ -n "${ZGX_PERF_IMAGE:-}" ]; then
+            echo "prebuilt perf image: tools installed"
+            exit 0
+          fi
           apt-get update -qq
           DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
             sudo git curl ca-certificates python3 build-essential xz-utils zstd > /dev/null
-          # HOME: the hosted runner's, which the image lacks.
-          mkdir -p /home/runner/work/zgx /home/runner/work/_temp
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 0
+          fetch-depth: 50
       # Where the hosted runner checks out: a path the binaries embed.
       - name: The checkout where the hosted runner has it
         working-directory: /
@@ -1219,14 +1235,21 @@ jobs:
       - name: Rust
         working-directory: /
         run: |
-          curl -fsSL --retry 3 https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable --no-modify-path
+          if [ ! -x "$CARGO_HOME/bin/rustc" ]; then
+            curl -fsSL --retry 3 https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable --no-modify-path
+          fi
           echo "$CARGO_HOME/bin" >> "$GITHUB_PATH"
       # The hosted perf jobs' packages, from the same 24.04 archive. (zstd
       # above: actions/cache compresses with it when it can, and an entry
       # saved one way is not found the other.)
       - name: Packages
         timeout-minutes: 10
-        run: sh .github/apt-install.sh valgrind cmake pkg-config fonts-dejavu-core libdbus-1-dev libfontconfig1-dev libwayland-dev libxcb1-dev libxkbcommon-dev libxrandr-dev mesa-vulkan-drivers libvulkan1
+        run: |
+          if [ -n "${ZGX_PERF_IMAGE:-}" ]; then
+            echo "prebuilt perf image: packages installed"
+            exit 0
+          fi
+          sh .github/apt-install.sh valgrind cmake pkg-config fonts-dejavu-core libdbus-1-dev libfontconfig1-dev libwayland-dev libxcb1-dev libxkbcommon-dev libxrandr-dev mesa-vulkan-drivers libvulkan1
       - name: Warm counting
         run: python3 scripts/perf/test_gate.py -v
       # The dependencies' objects from the remote compile cache: the gate's
@@ -1246,19 +1269,37 @@ jobs:
         id: base
         run: |
           if [ "${{ github.event_name }}" = pull_request ]; then
-            echo "sha=$(git rev-parse HEAD^1)" >> "$GITHUB_OUTPUT"
+            base=$(git rev-parse HEAD^1)
           else
-            echo "sha=${{ github.event.before }}" >> "$GITHUB_OUTPUT"
+            base="${{ github.event.before }}"
+            git cat-file -e "$base^{commit}" 2>/dev/null || git fetch --depth=1 origin "$base"
           fi
-      # The head's binaries first: a pull request looks for its base's
-      # (kept by perf-base.yml) only once its own are, minutes after a merge
-      # rather than at once, so it builds its side alone.
+          echo "sha=$base" >> "$GITHUB_OUTPUT"
+      # The head's binaries first: build all 5 parts side by side on xeon's 32
+      # threads (sharing sccache), and on main save them immediately so PRs
+      # get base binaries in ~4 min instead of waiting 35 min for perf-base.yml.
       - name: Head binaries
+        id: head
         env:
           ZGX_GATE_TARGET: target/perf-gate
           ZGX_GATE_BIN_CACHE: /home/runner/work/_temp/gate-bin
           BASE: ${{ steps.base.outputs.sha }}
-        run: python3 scripts/perf/gate.py "$BASE" --stage head --parts "$PARTS"
+        run: |
+          python3 scripts/perf/gate.py "$BASE" --stage head --parts "$PARTS"
+          if [ "${{ github.event_name }}" = push ] && [ "${{ github.ref }}" = refs/heads/main ] && [ -f "$ZGX_GATE_BIN_CACHE/built-from" ]; then
+            rm -rf "$RUNNER_TEMP/gate-bin"
+            cp -a "$ZGX_GATE_BIN_CACHE" "$RUNNER_TEMP/gate-bin"
+            echo "binaries=yes" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/cache/save@v4
+        if: steps.head.outputs.binaries == 'yes'
+        continue-on-error: true
+        with:
+          path: ${{ runner.temp }}/gate-bin
+          key: gate-bin-u24-${{ github.sha }}
+      - name: Clean staged head binaries
+        if: always() && steps.head.outputs.binaries == 'yes'
+        run: rm -rf "$RUNNER_TEMP/gate-bin"
       # What was built, to compare across runs (a cached build's binaries
       # are a cold one's, byte for byte), and how much the cache gave.
       - name: The head binaries' sha256
@@ -1268,16 +1309,9 @@ jobs:
             "$RUSTC_WRAPPER" --show-stats | grep -E '^(Compile requests|Cache hits|Cache misses|Cache write errors|Non-cacheable)' || true
           fi
       # One chunk of a streamed Markdown reply costs the same at 800 sections
-      # as at 100, within 1.25x, in zgx's own instructions (malloc's and
-      # Luau's collector's move ±15% run to run: scripts/perf/flat_chunks.py; by phase,
-      # crates/zgx-script/tests/md_chunk_flat.rs): a pull request that makes
-      # it grow fails at perf's Gate step, as one the gate refuses does. The
-      # step itself carries on, so a slow or broken one leaves the gate's
-      # counts to run; one that never finished leaves no output, a failure.
-      # Here, with the head's crates alone in the target: once the gate has
-      # built the base there, cargo links the base's zgx with the head's
-      # script crate, a compile error at best and at worst the base's engine
-      # counted as the head's.
+      # as at 100, within 1.25x, in zgx's own instructions (all 8 callgrind runs
+      # execute in parallel). Runs before Inlining so target/perf-gate holds
+      # pure head crates even if Inlining fails and inspects base.
       - name: Streamed Markdown per chunk
         id: chunk
         if: ${{ !cancelled() }}
@@ -1285,16 +1319,41 @@ jobs:
         timeout-minutes: 15
         env:
           ZGX_GATE_TARGET: target/perf-gate
+          ZGX_GATE_JOBS: "8"
         run: |
           chunk=0
           python3 scripts/perf/flat_chunks.py --markdown "$GITHUB_STEP_SUMMARY" || chunk=$?
           if [ "${{ github.event_name }}" != pull_request ]; then chunk=0; fi
           echo "chunk=$chunk" >> "$GITHUB_OUTPUT"
+      # Run inlining immediately after Streamed Markdown per chunk with
+      # `--fresh-head` while target/perf-gate still holds fresh head artifacts
+      # (~20 s instead of 256 s).
+      - name: Inlining
+        id: inline
+        if: ${{ !cancelled() }}
+        timeout-minutes: 20
+        env:
+          BASE: ${{ steps.base.outputs.sha }}
+        run: |
+          set -o pipefail
+          inline=0
+          sources='^crates/zgx(-gpu|-script|-fx|-components|-3d)?/.*\.rs$|^vendor/.*\.rs$|^Cargo\.(lock|toml)$|^scripts/perf/inline_scopes\.'
+          if ! git diff --name-only "$BASE" HEAD | grep -qE "$sources"; then
+            echo "### Inlining: skipped, no change to what zgx, zgx-gpu and zgx-script compile" >> "$GITHUB_STEP_SUMMARY"
+            echo "inline=0" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          start=$SECONDS
+          python3 scripts/perf/inline_scopes.py --fresh-head --target target/perf-gate --base "$BASE" 2>&1 | tee inline.txt || inline=$?
+          minutes=$(( (SECONDS - start + 30) / 60 ))
+          { echo "### Inlining ($minutes min)"; echo '```'; cat inline.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          if [ "${{ github.event_name }}" != pull_request ]; then inline=0; fi
+          echo "inline=$inline" >> "$GITHUB_OUTPUT"
       - run: rm -rf /home/runner/work/_temp/gate-bin "$RUNNER_TEMP/gate-bin"
-      # The base's binaries as main kept them (perf-base.yml): the base's
-      # own, or else those of the newest kept commit that differs from it in
-      # nothing perf builds (a docs-only push keeps none), stamped as the
-      # base's. None found, and the gate builds the base.
+      # The base's binaries as main kept them (perf-base.yml or perf-xeon):
+      # the base's own, or else those of the newest kept commit that differs
+      # from it in nothing perf builds (a docs-only push keeps none), stamped
+      # as the base's. None found, and the gate builds the base.
       - name: Base binaries kept on main
         id: kept
         continue-on-error: true
@@ -1331,10 +1390,9 @@ jobs:
           ZGX_GATE_BIN_CACHE: /home/runner/work/_temp/gate-bin
           # Cells that grew, explained by function (job log and artifact).
           ZGX_GATE_FUNCTIONS: /home/runner/work/_temp/gate-functions
-          # The scenes gate.py's AT_ONCE names, 16 at once (half of xeon's
-          # threads: the build is done, and Wing's own work keeps the rest).
-          # The rest, alone after them.
-          ZGX_GATE_JOBS: "16"
+          # 24 concurrent cachegrind workers on xeon's 32 threads (base & head
+          # sides and same-binary scenes all run in parallel in LPT order).
+          ZGX_GATE_JOBS: "24"
           BASE: ${{ steps.base.outputs.sha }}
         run: |
           mkdir -p perf-part
@@ -1359,38 +1417,6 @@ jobs:
           path: /home/runner/work/_temp/gate-functions
           if-no-files-found: ignore
           retention-days: 14
-      # Whether the hot functions in zgx, zgx-gpu and zgx-script still
-      # inline what they did (scripts/perf/inline_scopes.py): a change far
-      # from one can make rustc's MIR inliner give up on it (#1740) or pull
-      # a callee into it (#1824). One MIR build of each crate, on the gate's
-      # release dependencies; the base is built only on a failure, to name
-      # the callees. On main, reported and not failing, as the gate. Skipped
-      # when nothing those crates compile changed: their sources and the
-      # crates they inline from (zgx-fx, zgx-components, zgx-3d, vendor/),
-      # the lockfile and profiles, and the check itself.
-      - name: Inlining
-        id: inline
-        if: ${{ !cancelled() }}
-        timeout-minutes: 20
-        env:
-          BASE: ${{ steps.base.outputs.sha }}
-        run: |
-          # The default shell (`bash -e`) has no pipefail: the check's status,
-          # not tee's.
-          set -o pipefail
-          inline=0
-          sources='^crates/zgx(-gpu|-script|-fx|-components|-3d)?/.*\.rs$|^vendor/.*\.rs$|^Cargo\.(lock|toml)$|^scripts/perf/inline_scopes\.'
-          if ! git diff --name-only "$BASE" HEAD | grep -qE "$sources"; then
-            echo "### Inlining: skipped, no change to what zgx, zgx-gpu and zgx-script compile" >> "$GITHUB_STEP_SUMMARY"
-            echo "inline=0" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          start=$SECONDS
-          python3 scripts/perf/inline_scopes.py --target target/perf-gate --base "$BASE" 2>&1 | tee inline.txt || inline=$?
-          minutes=$(( (SECONDS - start + 30) / 60 ))
-          { echo "### Inlining ($minutes min)"; echo '```'; cat inline.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
-          if [ "${{ github.event_name }}" != pull_request ]; then inline=0; fi
-          echo "inline=$inline" >> "$GITHUB_OUTPUT"
   # The gate's verdict: perf-xeon's, or both hosted parts' as one table and
   # comment, as one run writes (gate.py --merge), and the chunk and inlining
   # checks. Created once the counting jobs end (admit.py's LATE_JOBS), so it
@@ -1443,9 +1469,9 @@ jobs:
       - name: Gate
         env:
           chunk: ${{ needs.perf-xeon.outputs.chunk || needs.perf-main.outputs.chunk }}
-          inline: ${{ needs.perf-xeon.outputs.inline || needs.perf-rest.outputs.inline }}
+          inline: ${{ needs.perf-xeon.outputs.inline || needs.perf-main.outputs.inline }}
         run: |
-          if [ "${inline:-1}" != 0 ]; then echo "a hot function inlines differently, or wasn't checked: see perf-rest's (or perf-xeon's) Inlining"; fi
+          if [ "${inline:-1}" != 0 ]; then echo "a hot function inlines differently, or wasn't checked: see perf-main's (or perf-xeon's) Inlining"; fi
           if [ "${chunk:-1}" != 0 ]; then
             echo "A streamed Markdown chunk grew with the reply past 1.25x, or wasn't counted (perf-main's or perf-xeon's 'Streamed Markdown per chunk' step)."
             exit 1
@@ -1469,6 +1495,9 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
+        # The merge's base too, for the Video step to see what changed.
+        with:
+          fetch-depth: 2
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy, rustfmt
@@ -1485,59 +1514,79 @@ jobs:
           prefix: macos
       # Also here: a change to macOS-only code runs this job without the Linux one.
       - run: cargo fmt --all -- --check
+      - run: cargo clippy --workspace --all-targets --features zgx-desktop/ladybird,zgx-desktop/audio,zgx-run/audio-all --locked -- -D warnings
       # As an app from crates.io builds them: without the workspace's patched
-      # winit, wgpu-hal and AccessKit (docs/releasing.md).
-      - run: scripts/unpatched_check.sh
-      - run: cargo clippy --workspace --all-targets --features zgx-desktop/ladybird --locked -- -D warnings
-      - run: cargo test -p zgx -p zgx-components -p zgx-desktop -p zgx-workload --all-targets --locked
+      # winit, wgpu-hal and AccessKit (docs/releasing.md). Run after clippy with
+      # `--in-place` so Cargo and sccache reuse untouched workspace/vendor crates.
+      - run: scripts/unpatched_check.sh --in-place
+      # Unit/integration tests plus only the examples that contain `#[test]`
+      # (verified by test_ci_plan.py); avoids linking ~180 unused examples.
+      - run: cargo test -p zgx -p zgx-components -p zgx-desktop -p zgx-workload --lib --bins --tests --example model --example component_workload --example kitchen_sink --example zeron --example zgx_monitor --locked
       # Confirm the patched macOS AccessKit KVO teardown probe actually ran
-      # (not its unpatched no-op stub).
+      # (not its unpatched no-op stub), reusing the exact same `-p` set so
+      # Cargo doesn't recompile.
       - run: |
-          output="$(cargo test -p zgx-desktop --test macos_kvo_teardown --locked -- --nocapture)"
+          output="$(cargo test -p zgx -p zgx-components -p zgx-desktop -p zgx-workload --test macos_kvo_teardown --locked -- --nocapture)"
           printf '%s\n' "$output"
           printf '%s\n' "$output" | grep -Fq "macos_kvo_teardown: KVO observer survives AccessKit teardown"
-      # Text in every script, shaped in the system's own fonts.
-      - run: cargo test -p zgx-gpu --test text_scripts --test editor_selection --test patched_wgpu_hal --locked
-      # Metal's queue really goes at rest (zgx's wgpu-hal patch).
-      - run: cargo test -p zgx-gpu --lib --locked -- queue_rest_tests
+      # HTML, custom types, and image round-trips through the system pasteboard
+      # (ignored locally: replaces the clipboard), in one Cargo invocation
+      # reusing the same `-p` feature set.
+      - run: |
+          cargo test -p zgx -p zgx-components -p zgx-desktop -p zgx-workload --lib --locked -- --ignored --exact \
+            clipboard::tests::html_and_its_text_round_trip_through_the_system_clipboard \
+            clipboard::tests::types_round_trip_through_the_system_clipboard \
+            clipboard::tests::an_image_with_its_text_and_types_round_trips_through_the_system_clipboard
+      # Text in every script, shaped in the system's own fonts, and Metal's
+      # queue rest check (zgx's wgpu-hal patch), in one invocation.
+      - run: "cargo test -p zgx-gpu --lib --test text --test platform --locked -- text_scripts:: editor_selection:: patched_wgpu_hal:: queue_rest_tests"
       - run: cargo test -p zgx-fx --locked
-      # The mixer offline; its decoders (AAC through AudioToolbox) and the
-      # device host, which builds CoreAudio's but opens no output.
-      - run: cargo test -p zgx-audio --locked
+      # The mixer offline (default codec-off error path `reads`), then full
+      # suite with decoders (AAC through AudioToolbox) and CoreAudio device host.
+      - run: "cargo test -p zgx-audio --lib --locked -- reads"
       - run: cargo test -p zgx-audio --features device,vorbis,mp3,opus,aac,hrtf --locked
-      # zgx-desktop's `audio` (the default output opened at the first
-      # sound) and zgx-run's: built and linted, and their tests, none of
-      # which plays a sound or opens a device.
-      - run: cargo clippy -p zgx-desktop -p zgx-run --features zgx-desktop/audio,zgx-run/audio-all --all-targets --locked -- -D warnings
+      # zgx-desktop's `audio` and zgx-run's tests (including `--test audit`),
+      # none of which plays a sound or opens a device.
       - run: "cargo test -p zgx-desktop --features audio --lib --locked -- audio::"
       - run: cargo test -p zgx-run --features audio-all --locked
       # Terminal sessions on real ptys (openpty, ConPTY): exact cells, input, exits.
       - run: cargo test -p zgx-terminal --locked
-      # HTML and its text through the system pasteboard (ignored locally:
-      # it replaces the clipboard of whoever runs it).
-      - run: cargo test -p zgx-desktop --lib --locked clipboard::tests::html_and_its_text_round_trip_through_the_system_clipboard -- --ignored --exact
-      # Types of an app's own, as Chromium's web custom data, the same way.
-      - run: cargo test -p zgx-desktop --lib --locked clipboard::tests::types_round_trip_through_the_system_clipboard -- --ignored --exact
-      # An image with its text, HTML and types in one change, the same way.
-      - run: cargo test -p zgx-desktop --lib --locked clipboard::tests::an_image_with_its_text_and_types_round_trips_through_the_system_clipboard -- --ignored --exact
       # The soak (an app used for a while holds what it did), on Metal.
       - run: cargo test -p zgx-script --test soak --locked
-      - run: cargo test -p zgx-run --test audit --locked
       # The watchdog's budgets and memory limits, whose timing is each OS's,
       # one at a time: run together on the runner's three cores, five busy
       # tests kept the watchdog's thread off a core 130 ms (a runaway
       # stopped at 157 ms of CPU), as an app's few threads never do.
       - run: cargo test -p zgx-script --test state --locked -- --test-threads=1 script::runaway script::a_script_short_of_its_budget script::garbage_from_builtins script::copies_of_state script::a_script_keeping_nodes
       - run: cargo test --workspace --doc --locked
+      - name: Video plan
+        id: video
+        if: ${{ !cancelled() }}
+        run: |
+          sources='^crates/zgx(-video|-gpu|-script|-3d|-run|-desktop|-components|-fx|-terminal)?/|^comparisons/workload/|^vendor/|^Cargo\.(lock|toml)$|^\.github/workflows/ci\.yml$'
+          if [ "${{ github.event_name }}" = pull_request ] && ! git diff --name-only HEAD^1 HEAD | grep -qE "$sources"; then
+            echo "### Video: skipped, no change to what zgx-video compiles" >> "$GITHUB_STEP_SUMMARY"
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Homebrew ffmpeg cache
+        if: ${{ !cancelled() && steps.video.outputs.run == 'true' }}
+        uses: actions/cache@v4
+        with:
+          path: ~/Library/Caches/Homebrew
+          key: brew-ffmpeg-${{ runner.os }}-${{ runner.arch }}-v1
       # Without ffmpeg, the tests of what it encodes pass by skipping: here it
       # must be there.
       - name: Video
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.video.outputs.run == 'true' }}
         env:
           HOMEBREW_NO_AUTO_UPDATE: "1"
           HOMEBREW_NO_INSTALL_CLEANUP: "1"
         run: |
-          brew install ffmpeg
+          if ! command -v ffmpeg > /dev/null 2>&1 || ! command -v ffprobe > /dev/null 2>&1; then
+            brew install ffmpeg
+          fi
           ffmpeg -version > /dev/null
           ffprobe -version > /dev/null
           cargo test -p zgx-video --locked
@@ -1570,16 +1619,13 @@ jobs:
           endpoint: ${{ secrets.ZGX_CACHE_URL }}
           token: ${{ secrets.ZGX_CACHE_RW_TOKEN || secrets.ZGX_CACHE_RO_TOKEN }}
           prefix: macos
+      # Runs parallel Metal zgx-gpu tests, accessibility probe, and all 6
+      # automated window lifecycle checks (including component_host_smoke.py).
       - name: Metal rendering and damage readback
         shell: bash
         run: |
           set -o pipefail
-          python3 scripts/macos_native_validation.py --target-dir target --output "$RUNNER_TEMP/zgx-macos-parity" 2>&1 | tee "$RUNNER_TEMP/zgx-metal-tests.log"
-      - name: Native component window lifecycle
-        if: ${{ !cancelled() }}
-        run: |
-          cargo build -p zgx-desktop --example component_workload --locked
-          python3 scripts/component_host_smoke.py target/debug/examples/component_workload --output "$RUNNER_TEMP/zgx-macos-host"
+          python3 scripts/macos_native_validation.py --ci --target-dir target --output "$RUNNER_TEMP/zgx-macos-parity" 2>&1 | tee "$RUNNER_TEMP/zgx-metal-tests.log"
       # Off-screen: no window is shown, the keys go straight to it.
       - name: Shortcuts while a web page has the keyboard
         if: ${{ !cancelled() }}
@@ -1662,8 +1708,8 @@ jobs:
       # Also here: a change to Windows-only code runs this job without the Linux one.
       - run: cargo fmt --all -- --check
       # Clippy compiles what `cargo check` would, and lints the Windows-only
-      # code Linux and macOS never build; WebView2 (off by default) with it.
-      - run: cargo clippy --workspace --all-targets --features zgx-desktop/webview2 --locked -- -D warnings
+      # code Linux and macOS never build; WebView2 and audio features with it.
+      - run: cargo clippy --workspace --all-targets --features zgx-desktop/webview2,zgx-desktop/audio,zgx-run/audio-all --locked -- -D warnings
       # A WebView2 page in a window on the runner's desktop, driven through
       # the example's stdin: certificate errors (no handler and a dropped
       # responder cancel; a proceed loads nothing, and later loads, in the
@@ -1678,40 +1724,29 @@ jobs:
       # notifications) and its bundled script paths (caught a Windows
       # separator bug), in one run.
       - run: cargo test -p zgx -p zgx-components -p zgx-desktop -p zgx-script --lib --test components --test bundle --locked
-      # Text in every script, shaped in the system's own fonts.
-      - run: cargo test -p zgx-gpu --test text_scripts --test editor_selection --test patched_wgpu_hal --locked
+      # HTML (CF_HTML's fragment), custom types, and image round-trips through
+      # the system clipboard (ignored locally), reusing the exact `-p` set.
+      - run: cargo test -p zgx -p zgx-components -p zgx-desktop -p zgx-script --lib --locked -- --ignored --exact clipboard::tests::html_and_its_text_round_trip_through_the_system_clipboard clipboard::tests::types_round_trip_through_the_system_clipboard clipboard::tests::an_image_with_its_text_and_types_round_trips_through_the_system_clipboard
+      # Windows-only desktop tests (swap chain alpha #513, wake handle #478)
+      # reusing the same `-p` set.
+      - run: "cargo test -p zgx -p zgx-components -p zgx-desktop -p zgx-script --test desktop --locked -- opaque_swap_chain:: proxy_wake:: early_context::"
+      # Windows platform UI shapes (WinUI menus, focus visual, scrollbars, RTL)
+      # in a single Cargo invocation.
+      - run: "cargo test -p zgx -p zgx-components -p zgx-desktop -p zgx-script --test overlays --test input --test lists --test layout --locked -- composition_menu::a_menu_takes_its_platforms_shape focus_visible:: overlay_scrollbars:: composition_menu::a_chosen_item_flashes_first_where_menus_do composition_menu_scroll:: composition_scrollbar:: rtl_scroll::"
+      # Paths as Windows writes them: upload, test CLI, reference docs.
+      - run: "cargo test -p zgx -p zgx-components -p zgx-desktop -p zgx-script --test state --test tooling --locked -- upload:: test_cli:: reference_docs::"
+      # `zgx test` leaves nothing in the temp directory, and Ctrl-Break cleans up.
+      - run: cargo test -p zgx -p zgx-components -p zgx-desktop -p zgx-script --test test_runner_temp --locked
+      # The watchdog's budgets and memory limits, one at a time on 3 cores.
+      - run: cargo test -p zgx -p zgx-components -p zgx-desktop -p zgx-script --test state --locked -- --test-threads=1 script::runaway script::a_script_short_of_its_budget script::garbage_from_builtins script::copies_of_state script::a_script_keeping_nodes
+      # Native modules, loaded as Windows libraries.
+      - run: cargo test -p zgx-script --features modules --test native_modules --locked
       - run: cargo test -p zgx-fx --locked
-      - run: cargo test -p zgx-audio --locked
+      - run: "cargo test -p zgx-audio --lib --locked -- reads"
       - run: cargo test -p zgx-audio --features device,vorbis,mp3,opus,aac,hrtf --locked
-      # zgx-desktop's `audio` (the default output opened at the first
-      # sound) and zgx-run's: built and linted, and their tests, none of
-      # which plays a sound or opens a device.
-      - run: cargo clippy -p zgx-desktop -p zgx-run --features zgx-desktop/audio,zgx-run/audio-all --all-targets --locked -- -D warnings
+      # zgx-desktop's `audio` and zgx-run's tests, none of which opens a device.
       - run: "cargo test -p zgx-desktop --features audio --lib --locked -- audio::"
       - run: cargo test -p zgx-run --features audio-all --locked
-      # Menus, popovers and tooltips in Windows' shapes there (WinUI's).
-      - run: "cargo test -p zgx --test overlays --locked -- composition_menu::a_menu_takes_its_platforms_shape"
-      # Focus drawn as Windows' focus visual there (outside the control,
-      # two rings), as the Linux and macOS jobs test it inside.
-      - run: "cargo test -p zgx --test input --locked -- focus_visible::"
-      # And its scrollbars, as WinUI's: widening and narrowing on single wakes.
-      - run: "cargo test -p zgx --test lists --locked -- overlay_scrollbars::"
-      # And its menus closing at once when an item is chosen, no flash.
-      - run: "cargo test -p zgx --test overlays --locked -- composition_menu::a_chosen_item_flashes_first_where_menus_do"
-      # Scrolling with Windows' shapes: menu items spaced as WinUI's,
-      # scrollbars with arrow buttons, a right-to-left view's thumb.
-      - run: "cargo test -p zgx --test overlays --test lists --test layout --locked -- composition_menu_scroll:: composition_scrollbar:: rtl_scroll::"
-      # Paths as Windows writes them: a file a script uploads, a test's
-      # file and line the CLI names, and the reference's examples written
-      # out with their plugins (`-- file: … (granted …)`).
-      - run: "cargo test -p zgx-script --test state --test tooling --locked -- upload:: test_cli:: reference_docs::"
-      # HTML (CF_HTML's fragment) and its text through the system clipboard
-      # (ignored locally: it replaces the clipboard of whoever runs it).
-      - run: cargo test -p zgx-desktop --lib --locked clipboard::tests::html_and_its_text_round_trip_through_the_system_clipboard -- --ignored --exact
-      # Types of an app's own, as Chromium's web custom data, the same way.
-      - run: cargo test -p zgx-desktop --lib --locked clipboard::tests::types_round_trip_through_the_system_clipboard -- --ignored --exact
-      # An image with its text, HTML and types in one change, the same way.
-      - run: cargo test -p zgx-desktop --lib --locked clipboard::tests::an_image_with_its_text_and_types_round_trips_through_the_system_clipboard -- --ignored --exact
       # Terminal sessions on real ptys (openpty, ConPTY): exact cells, input, exits.
       - run: cargo test -p zgx-terminal --locked
       # Real programs through ConPTY, from the image (zgx-terminal's ignored
@@ -1726,63 +1761,26 @@ jobs:
             $t::powershell_runs_completes_and_recalls $t::cmd_runs_commands $t::git_bash_runs_and_pages \
             2>&1 | tee programs.txt
           grep -q "test result: ok. 3 passed" programs.txt
-      # The swap chain's alpha (opaque windows aren't blended by DWM, #513)
-      # and the event loop's wake by an event handle (#478): Windows only.
-      - run: cargo test -p zgx-desktop --test opaque_swap_chain --test proxy_wake --test early_context --locked
-      - run: cargo test -p winit --lib --locked occlusion_area
-      - run: cargo test -p winit --lib --locked hwnd_dpi_keeps_no_gdi_handles
-      - run: cargo test -p winit --lib --locked a_deadline_already_armed_isnt_armed_again
-      # A mouse message's Shift and Control, to a window without focus.
-      - run: cargo test -p winit --lib --locked a_wheel_with_shift_down_has_shift_without_focus
-      # The watchdog's budgets and memory limits, whose timing is each OS's,
-      # one at a time: run together on the runner's three cores, five busy
-      # tests kept the watchdog's thread off a core 130 ms (a runaway
-      # stopped at 157 ms of CPU), as an app's few threads never do.
-      # `zgx test` leaves nothing in the temp directory, and Ctrl-Break (a
-      # console interrupt) mid-run removes what it made first.
-      - run: cargo test -p zgx-script --test test_runner_temp --locked
-      # Native modules, loaded as Windows libraries: source bundles, module
-      # checks, manifests refused. The Linux job runs them with all features.
-      - run: cargo test -p zgx-script --features modules --test native_modules --locked
-      - run: cargo test -p zgx-script --test state --locked -- --test-threads=1 script::runaway script::a_script_short_of_its_budget script::garbage_from_builtins script::copies_of_state script::a_script_keeping_nodes
+      - run: cargo test -p winit --lib --locked -- occlusion_area hwnd_dpi_keeps_no_gdi_handles a_deadline_already_armed_isnt_armed_again a_wheel_with_shift_down_has_shift_without_focus
       # The vendored accesskit_windows' tests of zgx's patches (UIA's
       # HeadingLevel, and a grid cell named by its text for Narrator;
       # vendor/accesskit_windows/ZGX_PATCH.md), alone: its other tests move
       # the foreground window. Built in the workspace's target, which shares
       # what it can of the build above.
       - run: cargo test --manifest-path vendor/accesskit_windows/Cargo.toml --target-dir target --locked -- heading cell_name find_text
-      # Direct3D 12 on WARP (no GPU on the runner): pixel tests of what the
-      # D3D shader compiler alone gets wrong (coarse derivatives, #38), the
-      # device on DXGI's first low-power adapter (`adapter`, #217), every
-      # shader module compiled by FXC optimizing as a release build does
-      # (`every_shader`), and canvas strokes drawn: FXC once overflowed its
-      # stack on the polyline module, which crashed apps on first draw; and an
-      # app's own shaders compiled by FXC in a process of its own drawing
-      # as wgpu builds them (`app_shaders_d3d12`); and renderers on threads
-      # on WARP's one device, made as others draw and as the last one goes
-      # (`renderers_on_threads`, `warp_handover`, #2402), its loss failing
-      # every context on it (`shared_device_loss`). With an empty
-      # folder for the shader cache, every shader compiles.
-      - run: cargo test -p zgx-gpu --test borders --test transforms --test rounded_clip --test adapter --test shader_cache --test every_shader --test canvas --test box_model --test popup_backdrop --test app_shaders_d3d12 --test renderers_on_threads --test warp_handover --test shared_device_loss --test shared_device_rest --locked
+      # Direct3D 12 on WARP (no GPU on the runner): standalone process-isolated
+      # binaries with empty shader cache so every shader compiles fresh, then
+      # filtered area-binary tests (text_scripts, editor_selection, patched_wgpu_hal,
+      # borders, transforms, rounded_clip, adapter, every_shader, box_model,
+      # popup_backdrop, layer_shader, colour_layers, color_glyphs, dx12_fill, fxc_child).
+      - run: cargo test -p zgx-gpu --test shader_cache --test canvas --test app_shaders_d3d12 --test renderers_on_threads --test warp_handover --test shared_device_loss --test shared_device_rest --locked
         env:
           LOCALAPPDATA: ${{ runner.temp }}\zgx-cold
           ZGX_EXPECT_COLD_CACHE: "1"
-      # Tests that once failed on a real Windows GPU alone, which this job
-      # never ran: a scaled layer reading its own texels (`layer_shader`),
-      # and colour emoji drawn opaque (`color_glyphs`, `colour_layers`: Segoe
-      # UI Emoji is COLR).
-      - run: cargo test -p zgx-gpu --test layer_shader --test color_glyphs --test colour_layers --locked
-      # Not `pixels`: on WARP two of its tests read text a level apart where a
-      # real GPU reads it exact (`a_long_text_draws_only_the_lines_in_its_clip`,
-      # `naturally_measured_streaming_rows_reflow_with_damage_and_stable_anchor`).
-      # WARP's linear sampling lands a hair off a glyph's texel centres, so a
-      # glyph copied by a scroll, or read from another atlas cell, differs by 1
-      # in a channel. Metal and an RTX 4090 are exact, measured; reading texels
-      # exactly instead cost 1-8% GPU on Metal or 0.6-1.2% CPU on fx cells, so
-      # zgx doesn't pay it for a software rasterizer.
-      # The app-shader HLSL generator's register map and the FXC child's
-      # job and cache key (dx12_fill, fxc_child: Windows-only modules).
-      - run: cargo test -p zgx-gpu --lib --locked -- dx12_fill fxc_child
+      - run: "cargo test -p zgx-gpu --lib --test rendering --test layers --test text --test platform --locked -- borders:: transforms:: rounded_clip:: adapter:: every_shader:: box_model:: popup_backdrop:: layer_shader:: colour_layers:: color_glyphs:: text_scripts:: editor_selection:: patched_wgpu_hal:: dx12_fill fxc_child"
+        env:
+          LOCALAPPDATA: ${{ runner.temp }}\zgx-cold
+          ZGX_EXPECT_COLD_CACHE: "1"
       # zgx-video's tests, as the linux and macOS jobs run them, with
       # ffmpeg (without it, the tests of what it encodes pass by skipping).
       # On a pull request only when it changes what zgx-video compiles:
@@ -1937,13 +1935,22 @@ jobs:
           args=()
           for skip in "${skips[@]}"; do args+=(--skip "$skip"); done
           d3d11=() targets=(--lib)
-          for test in crates/zgx-gpu/tests/*.rs; do
-            name=$(basename "$test" .rs)
+          while IFS= read -r name; do
+            name=${name%$'\r'}
+            [ -n "$name" ] || continue
             case $name in
               d3d11_*) d3d11+=(--test "$name") ;;
               *) targets+=(--test "$name") ;;
             esac
-          done
+          done < <(python - <<'PY'
+          import json, subprocess
+          meta = json.loads(subprocess.check_output(
+              ["cargo", "metadata", "--no-deps", "--format-version", "1"], text=True))
+          pkg = next(p for p in meta["packages"] if p["name"] == "zgx-gpu")
+          for t in sorted(t["name"] for t in pkg["targets"] if "test" in t["kind"]):
+              print(t)
+          PY
+          )
           LOCALAPPDATA="$RUNNER_TEMP\\zgx-cold-d3d11" cargo test -p zgx-gpu --features d3d11 --locked "${d3d11[@]}"
           ZGX_D3D11=1 cargo test -p zgx-gpu --features d3d11 --locked "${targets[@]}" -- "${args[@]}"
       # Its ahead-compiled shaders (dxbc/) are FXC's bytecode of naga's HLSL

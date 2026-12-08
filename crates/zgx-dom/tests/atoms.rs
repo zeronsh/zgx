@@ -2,7 +2,6 @@
 //! contenteditable over its model, its atoms chips, its edits the model's
 //! (`beforeinput`, an input method's end, undo); one without atoms is the
 //! browser's own field, as before.
-#![cfg(target_arch = "wasm32")]
 
 use wasm_bindgen::JsCast;
 use wasm_bindgen_test::*;
@@ -13,8 +12,6 @@ use zgx::{
     style::Styled,
     text_edit::Atom,
 };
-
-wasm_bindgen_test_configure!(run_in_browser);
 
 fn host() -> web_sys::Element {
     let document = web_sys::window().unwrap().document().unwrap();

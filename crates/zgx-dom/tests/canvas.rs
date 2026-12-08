@@ -1,6 +1,5 @@
 //! Canvas drawing (`canvas`) with Canvas 2D: its commands drawn at the
 //! element's size, again as what they read changes.
-#![cfg(target_arch = "wasm32")]
 
 use wasm_bindgen::JsCast;
 use wasm_bindgen_test::*;
@@ -14,8 +13,6 @@ use zgx::{
     scene::{Color, Rect},
     style::Styled,
 };
-
-wasm_bindgen_test_configure!(run_in_browser);
 
 fn host() -> web_sys::Element {
     let document = web_sys::window().unwrap().document().unwrap();

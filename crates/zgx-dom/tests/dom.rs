@@ -1,7 +1,6 @@
 //! zgx views mounted as DOM, in a headless browser
 //! (`wasm-pack test --headless --chrome`, or `cargo test --target
 //! wasm32-unknown-unknown` with wasm-bindgen-test-runner).
-#![cfg(target_arch = "wasm32")]
 
 use wasm_bindgen::JsCast;
 use wasm_bindgen_test::*;
@@ -14,8 +13,6 @@ use zgx::{
     scene::Color,
     style::{Styled, Styles},
 };
-
-wasm_bindgen_test_configure!(run_in_browser);
 
 fn host() -> web_sys::Element {
     let document = web_sys::window().unwrap().document().unwrap();

@@ -2,7 +2,6 @@
 //! people run it: what it chose and why, the streams' tags, the frames held
 //! to the PNGs of the same render and to what ffmpeg writes of them, and the
 //! no-ffmpeg path (`ZGX_VIDEO_FFMPEG=none`).
-#![cfg(target_os = "macos")]
 mod common;
 use common::*;
 use std::path::Path;

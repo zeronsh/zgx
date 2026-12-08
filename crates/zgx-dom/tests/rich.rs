@@ -1,6 +1,5 @@
 //! Rich text (`rich_text`, `rich_text_signal`) as the browser's inline
 //! text: text nodes and styled `<span>`s and `<a>`s in one paragraph.
-#![cfg(target_arch = "wasm32")]
 
 use std::{cell::Cell, rc::Rc, sync::Arc};
 use wasm_bindgen::JsCast;
@@ -14,8 +13,6 @@ use zgx::{
     scene::Color,
     svg::SvgData,
 };
-
-wasm_bindgen_test_configure!(run_in_browser);
 
 fn host() -> web_sys::Element {
     let document = web_sys::window().unwrap().document().unwrap();

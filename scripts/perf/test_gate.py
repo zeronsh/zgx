@@ -452,8 +452,9 @@ class OutputTests(unittest.TestCase):
 
 
 class AtOnceTests(unittest.TestCase):
-    """`counted_at_once`: a binary's scenes in the table's order, one at a
-    time; scenes not in `AT_ONCE` alone after the rest; an Infra kept as a result."""
+    """`counted_at_once`: `AT_ONCE` scenes run concurrently (even when sharing a
+    binary, each with its own equal-length cache copy); scenes not in `AT_ONCE`
+    run alone after the rest; an Infra is kept as a result."""
 
     def test_order_and_alone(self):
         import threading
@@ -465,13 +466,12 @@ class AtOnceTests(unittest.TestCase):
 
         def compare(name, package, example, env):
             with lock:
-                self.assertNotIn(example, running, name)  # never two of one binary at once
-                running.add(example)
+                running.add(name)
                 most.append(len(running))
                 order.append(name)
             time.sleep(0.05)
             with lock:
-                running.discard(example)
+                running.discard(name)
             if name == 'bad':
                 raise gate.Infra('broke')
             return 1, 2, 100.0, [100.0]
@@ -481,10 +481,61 @@ class AtOnceTests(unittest.TestCase):
         self.assertEqual(set(found), {s[0] for s in scenes})
         self.assertIsInstance(found['bad'], gate.Infra)
         self.assertEqual(found['a1'], (1, 2, 100.0, [100.0]))
-        self.assertLess(order.index('a1'), order.index('a2'))
-        self.assertLess(order.index('b1'), order.index('b2'))
         self.assertEqual(order[-1], 's')
         self.assertGreater(max(most), 1)
+
+    def test_same_binary_scenes_get_equal_length_isolated_caches(self):
+        with tempfile.TemporaryDirectory() as work:
+            work = pathlib.Path(work)
+            base_bin = work / 'gate-bin-base' / 'heavy_headless'
+            head_bin = work / 'gate-bin-head' / 'heavy_headless'
+            with patch.object(gate, 'WORK', work):
+                c1_base = gate.cache_of(base_bin, 'heavy-both')
+                c1_head = gate.cache_of(head_bin, 'heavy-both')
+                c2_head = gate.cache_of(head_bin, 'heavy-scroll')
+            self.assertEqual(len(str(c1_base)), len(str(c1_head)))
+            self.assertNotEqual(c1_head, c2_head)
+
+    def test_identical_binaries_short_circuit_and_respect_scripts(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            base_bin = root / 'gate-bin-base' / 'style_bench'
+            head_bin = root / 'gate-bin-head' / 'style_bench'
+            base_bin.parent.mkdir(parents=True)
+            head_bin.parent.mkdir(parents=True)
+            base_bin.write_bytes(b'same-elf')
+            head_bin.write_bytes(b'same-elf')
+            sb = root / 'scripts-base'
+            sh = root / 'scripts-head'
+            sb.mkdir()
+            sh.mkdir()
+            (sb / 'app.luau').write_text('return 1')
+            (sh / 'app.luau').write_text('return 1')
+            with patch.object(gate, '_HASHES', {}), \
+                    patch.object(gate, 'scripts_of', side_effect=lambda c: sb if c == root / 'base' else sh):
+                self.assertTrue(gate.identical_work('style', 'zgx', {}, base_bin, head_bin, root / 'base'))
+                self.assertTrue(gate.identical_work('mount', 'zgx-script', {}, base_bin, head_bin, root / 'base'))
+                # Changing a script invalidates scripted scenes even with identical binaries.
+                (sh / 'app.luau').write_text('return 2')
+                gate._HASHES.clear()
+                self.assertFalse(gate.identical_work('mount', 'zgx-script', {}, base_bin, head_bin, root / 'base'))
+                # Non-scripted scenes remain identical.
+                self.assertTrue(gate.identical_work('style', 'zgx', {}, base_bin, head_bin, root / 'base'))
+                # Changing the binary invalidates non-scripted scenes too.
+                head_bin.write_bytes(b'other-elf')
+                gate._HASHES.clear()
+                self.assertFalse(gate.identical_work('style', 'zgx', {}, base_bin, head_bin, root / 'base'))
+            table = gate.table_lines([('style', 0, 0, 0.0, [0.0])], [], 1.0, 'abc1234', '')
+            self.assertIn('| style | (identical) | (identical) | +0.00% |', table)
+
+    def test_flat_chunks_measure_all_parallel_preserves_order(self):
+        import flat_chunks
+        with tempfile.TemporaryDirectory() as scratch:
+            def fake_total(binary, sections, chunks, _scratch):
+                return (sections * chunks * 100, sections * chunks * 50)
+            with patch.object(flat_chunks, 'total', side_effect=fake_total):
+                got = flat_chunks.measure_all(pathlib.Path('bench'), pathlib.Path(scratch), jobs=4)
+        self.assertEqual(got, [(s * 100, s * 50) for s in flat_chunks.SIZES])
 
 
     def test_at_once_names_scenes(self):

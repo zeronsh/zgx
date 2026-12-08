@@ -1,7 +1,6 @@
 //! `NodeHandle::focus_snapshot` and `restore_focus` on the DOM, in a
 //! headless browser: the document's focus and a field's selection, in UTF-8
 //! bytes of its value, put back with nothing scrolled.
-#![cfg(target_arch = "wasm32")]
 
 use std::{cell::RefCell, rc::Rc};
 use wasm_bindgen::JsCast;
@@ -11,8 +10,6 @@ use zgx::{
     reactive::Runtime,
     style::Styled,
 };
-
-wasm_bindgen_test_configure!(run_in_browser);
 
 fn host() -> web_sys::Element {
     let document = web_sys::window().unwrap().document().unwrap();

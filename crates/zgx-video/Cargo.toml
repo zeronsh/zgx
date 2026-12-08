@@ -11,6 +11,7 @@ publish = false
 description = "Programmatic video for zgx: an interface played on a virtual clock, rendered frame by frame to a video file, with a studio to preview it. Optional: an app that doesn't depend on it pays nothing."
 keywords = ["gui", "video", "animation", "motion-graphics", "luau"]
 categories = ["multimedia::video", "rendering"]
+autotests = false
 
 [features]
 default = ["window", "3d"]
@@ -52,3 +53,21 @@ objc2-core-video = "0.3.2"
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSString", "NSURL", "NSDictionary", "NSValue", "NSError", "NSObject", "NSArray"] }
 objc2-av-foundation = { version = "0.3.2", default-features = false, features = ["std", "AVAssetWriter", "AVAssetWriterInput", "AVMediaFormat", "AVVideoSettings", "block2", "objc2-core-media", "objc2-core-video"] }
 objc2-core-media = { version = "0.3.2", default-features = false, features = ["std", "CMBase", "CMTime"] }
+
+# Area binary (see AGENTS.md).
+[[test]]
+name = "video"
+path = "tests/video/main.rs"
+
+# Standalone: process-wide child rusage, RSS, global allocator, or probe target.
+[[test]]
+name = "encoder_memory"
+
+[[test]]
+name = "render"
+
+[[test]]
+name = "render_leaves"
+
+[[test]]
+name = "render_memory"

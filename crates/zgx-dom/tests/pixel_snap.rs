@@ -1,7 +1,6 @@
 //! A view that snaps (`View::pixel_snap`) rests on whole device pixels in
 //! the DOM too: its translation, static or reactive, is rounded by the page
 //! to `--zgx-device-px`, and a view that doesn't snap keeps its exact offset.
-#![cfg(target_arch = "wasm32")]
 
 use wasm_bindgen_test::*;
 use zgx::{
@@ -9,8 +8,6 @@ use zgx::{
     reactive::Runtime,
     style::{Styled, Styles},
 };
-
-wasm_bindgen_test_configure!(run_in_browser);
 
 fn document() -> web_sys::Document {
     web_sys::window().unwrap().document().unwrap()

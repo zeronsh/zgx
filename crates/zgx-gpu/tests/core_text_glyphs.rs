@@ -5,7 +5,6 @@
 //! placed alike within a tenth of a pixel; at 13 px, where Core Text draws
 //! its own way (as macOS's own text does), placed within half a pixel and
 //! as heavy within 12%.
-#![cfg(target_os = "macos")]
 use cosmic_text::{CacheKey, CacheKeyFlags, FontSystem, SwashCache, SwashImage, fontdb};
 
 const DEJAVU: &[u8] = include_bytes!("../../../comparisons/fonts/DejaVuSans.ttf");

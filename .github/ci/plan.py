@@ -141,21 +141,33 @@ LINUX_ONLY = [
     "crates/zgx-script/src/file_events_linux.rs",
 ]
 
-# The jobs that build only part of the workspace -> the packages whose
-# targets they build: ("dev", package) its tests and examples too (its
-# dev-dependencies with it), ("lib", package) the package alone. With what
-# those depend on, what each job compiles (`crate_jobs`).
+# The jobs that build only part of the workspace -> the packages and exact
+# Cargo features they build: ("dev", package, features) builds tests/examples
+# too (its dev-dependencies with it), ("lib", package, features) builds the
+# package alone. `"all"` enables every feature of that package (`--all-features`).
+# With feature-resolved transitive dependencies, `crate_jobs` computes the
+# exact set of packages each job actually compiles (never walking disabled
+# optional dependencies).
 PART_JOBS = {
-    "linux-wasm": [("dev", "zgx-dom"), ("dev", "zgx-audio")],
-    "linux-gpu": [("dev", "zgx-gpu"), ("dev", "zgx-3d"), ("dev", "zgx-video")],
-    "linux-probes": [("dev", "zgx-desktop"), ("lib", "zgx-run")],
-    "linux-odin": [("lib", "zgx-c")],
-    "macos-metal": [("dev", "zgx-gpu"), ("dev", "zgx-desktop")],
-    "windows-d3d11": [("dev", "zgx-gpu")],
+    "linux-wasm": [
+        ("dev", "zgx-dom", ("audio-effects", "audio-vorbis", "audio-mp3", "audio-opus", "audio-streams")),
+        ("dev", "zgx-audio", ("vorbis", "mp3", "opus", "hrtf")),
+    ],
+    "linux-gpu": [("dev", "zgx-gpu", ()), ("dev", "zgx-3d", ("gltf",)), ("dev", "zgx-video", ())],
+    "linux-probes": [
+        ("dev", "zgx-desktop", ("terminal", "webkitgtk")),
+        ("lib", "zgx-run", ()),
+        ("lib", "zgx-script", ("all",)),
+    ],
+    "linux-odin": [("lib", "zgx-c", ())],
+    "macos-metal": [("dev", "zgx-gpu", ()), ("dev", "zgx-desktop", ())],
+    "windows-d3d11": [("dev", "zgx-gpu", ("d3d11",))],
     # Its scenes are these packages' examples; the inlining check reads
     # zgx-fx, which zgx-gpu inlines from.
-    "perf": [("dev", "zgx-desktop"), ("dev", "zgx-script"), ("dev", "zgx-c"), ("dev", "zgx"),
-             ("dev", "zgx-terminal"), ("dev", "zgx-3d"), ("dev", "zgx-video"), ("lib", "zgx-fx")],
+    "perf": [
+        ("dev", "zgx-desktop", ()), ("dev", "zgx-script", ()), ("dev", "zgx-c", ()), ("dev", "zgx", ()),
+        ("dev", "zgx-terminal", ()), ("dev", "zgx-3d", ()), ("dev", "zgx-video", ()), ("lib", "zgx-fx", ()),
+    ],
 }
 
 # A workspace package's directory -> the jobs that compile it: the WORKSPACE
@@ -166,25 +178,23 @@ CRATE_JOBS = {
     "comparisons/demo": WORKSPACE,
     "comparisons/workload": WORKSPACE + ("linux-gpu", "linux-probes", "perf", "macos-metal"),
     "crates/zgx": ALL,
-    "crates/zgx-3d": WORKSPACE + ("linux-wasm", "linux-gpu", "linux-probes", "linux-odin", "perf", "macos-metal"),
-    "crates/zgx-audio": WORKSPACE + ("linux-wasm", "linux-gpu", "linux-probes", "linux-odin", "perf", "macos-metal"),
+    "crates/zgx-3d": WORKSPACE + ("linux-gpu", "linux-probes", "perf"),
+    "crates/zgx-audio": WORKSPACE + ("linux-wasm", "linux-probes"),
     "crates/zgx-c": WORKSPACE + ("linux-odin", "perf"),
-    "crates/zgx-components": WORKSPACE + ("linux-wasm", "linux-gpu", "linux-probes", "linux-odin", "perf",
-                                          "macos-metal"),
+    "crates/zgx-components": WORKSPACE + ("linux-gpu", "linux-probes", "perf", "macos-metal"),
     "crates/zgx-desktop": WORKSPACE + ("linux-gpu", "linux-probes", "linux-odin", "perf", "macos-metal"),
     "crates/zgx-dom": WORKSPACE + ("linux-wasm",),
     "crates/zgx-fx": WORKSPACE + ("linux-gpu", "perf", "macos-metal", "windows-d3d11"),
-    "crates/zgx-ghostty-sys": WORKSPACE + ("linux-gpu", "linux-probes", "linux-odin", "perf", "macos-metal"),
+    "crates/zgx-ghostty-sys": WORKSPACE,
     "crates/zgx-gpu": ALL,
     "crates/zgx-ladybird-sys": WORKSPACE,
     "crates/zgx-module": WORKSPACE + ("linux-wasm", "linux-gpu", "linux-probes", "linux-odin", "perf", "macos-metal"),
     "crates/zgx-module/fixture": WORKSPACE + ("perf",),
     "crates/zgx-module/fixture-typed": WORKSPACE + ("perf",),
-    "crates/zgx-module/macros": WORKSPACE + ("linux-wasm", "linux-gpu", "linux-probes", "linux-odin", "perf",
-                                             "macos-metal"),
+    "crates/zgx-module/macros": WORKSPACE + ("perf",),
     "crates/zgx-run": WORKSPACE + ("linux-gpu", "linux-probes", "perf", "macos-metal"),
     "crates/zgx-script": WORKSPACE + ("linux-wasm", "linux-gpu", "linux-probes", "linux-odin", "perf", "macos-metal"),
-    "crates/zgx-terminal": WORKSPACE + ("linux-gpu", "linux-probes", "linux-odin", "perf", "macos-metal"),
+    "crates/zgx-terminal": WORKSPACE + ("linux-probes", "perf"),
     "crates/zgx-text": ALL,
     "crates/zgx-video": WORKSPACE + ("linux-gpu", "perf"),
     "scripts/perf/fingerprint": WORKSPACE + ("linux-gpu", "linux-probes", "perf", "macos-metal"),
@@ -217,6 +227,7 @@ RULES: list[tuple[tuple[str, ...], list[str]]] = [
         ".github/workflows/site.yml", ".github/workflows/changelog.yml", ".github/workflows/release.yml",
         ".github/workflows/d3d12-debug-layer.yml", ".github/workflows/ci-caches.yml",
         ".github/workflows/perf-base.yml",
+        ".github/workflows/perf-image.yml",
         ".github/workflows/xeon.yml",
         ".github/workflows/ci-rerun.yml",
         "docs/results/**", "docs/platform-validation/**", "docs/performance/**", "scripts/**/*.md",
@@ -264,28 +275,87 @@ SCRIPT_RULES: list[tuple[tuple[str, ...], list[str]]] = [
 
 def crate_jobs(metadata: dict, root: str) -> dict[str, tuple[str, ...]]:
     """CRATE_JOBS as `cargo metadata --no-deps` (`metadata`, of the workspace at
-    `root`) has it."""
+    `root`) has it, following only enabled dependencies and features."""
     packages = {p["name"]: p for p in metadata["packages"]}
 
-    def closure(names):
-        seen, stack = set(), list(names)
-        while stack:
-            name = stack.pop()
-            if name not in seen:
-                seen.add(name)
-                stack += [d["name"] for d in packages[name]["dependencies"]
-                          if d["name"] in packages and d.get("kind") in (None, "build")]
-        return seen
+    def enabled_closure(roots):
+        visited: set[str] = set()
+        enabled: dict[str, set[str]] = {}
+        pending_weak: dict[str, set[str]] = {}
+        queue: list[tuple[str, str | None, bool]] = []
 
-    reach = {}
-    for job, roots in PART_JOBS.items():
-        names = set()
-        for how, name in roots:
-            names |= closure([name])
-            if how == "dev":
-                names |= closure([d["name"] for d in packages[name]["dependencies"]
-                                  if d["name"] in packages and d.get("kind") == "dev"])
-        reach[job] = names
+        def enable_feature(pkg_name: str, feat: str) -> None:
+            feats = enabled.setdefault(pkg_name, set())
+            if feat in packages[pkg_name]["features"] and feat not in feats:
+                feats.add(feat)
+                queue.append((pkg_name, feat, False))
+
+        def add_pkg(name: str, default_feats: bool = True, extra: tuple[str, ...] = (), dev: bool = False) -> None:
+            if name not in packages:
+                return
+            newly_visited = name not in visited
+            if newly_visited:
+                visited.add(name)
+                enabled.setdefault(name, set())
+                queue.append((name, None, False))
+                for weak_feat in pending_weak.pop(name, ()):
+                    enable_feature(name, weak_feat)
+            if default_feats:
+                enable_feature(name, "default")
+            if "all" in extra:
+                for f in packages[name]["features"]:
+                    enable_feature(name, f)
+            else:
+                for f in extra:
+                    enable_feature(name, f)
+            if dev:
+                queue.append((name, "__DEV__", True))
+
+        for how, name, extra in roots:
+            add_pkg(name, True, extra, dev=(how == "dev"))
+
+        while queue:
+            pkg_name, feat, is_dev = queue.pop()
+            pkg = packages[pkg_name]
+            if is_dev:
+                for d in pkg["dependencies"]:
+                    if d.get("kind") == "dev" and not d.get("optional"):
+                        add_pkg(d["name"], d.get("uses_default_features", True), tuple(d.get("features", ())))
+                continue
+            if feat is None:
+                for d in pkg["dependencies"]:
+                    if d.get("kind") in (None, "build") and not d.get("optional"):
+                        add_pkg(d["name"], d.get("uses_default_features", True), tuple(d.get("features", ())))
+                continue
+            for item in pkg["features"].get(feat, ()):
+                if item.startswith("dep:"):
+                    dep_key = item[4:]
+                    for d in pkg["dependencies"]:
+                        if (d.get("rename") or d["name"]) == dep_key and d.get("kind") in (None, "build"):
+                            add_pkg(d["name"], d.get("uses_default_features", True), tuple(d.get("features", ())))
+                elif "/" in item:
+                    dep_key, sub_feat = item.split("/", 1)
+                    weak = dep_key.endswith("?")
+                    dep_key = dep_key.rstrip("?")
+                    for d in pkg["dependencies"]:
+                        if (d.get("rename") or d["name"]) == dep_key and d.get("kind") in (None, "build"):
+                            if weak and d.get("optional") and d["name"] not in visited:
+                                pending_weak.setdefault(d["name"], set()).add(sub_feat)
+                            else:
+                                add_pkg(
+                                    d["name"],
+                                    d.get("uses_default_features", True),
+                                    tuple(d.get("features", ())) + (sub_feat,),
+                                )
+                else:
+                    if item in pkg["features"]:
+                        enable_feature(pkg_name, item)
+                    for d in pkg["dependencies"]:
+                        if (d.get("rename") or d["name"]) == item and d.get("kind") in (None, "build") and d.get("optional"):
+                            add_pkg(d["name"], d.get("uses_default_features", True), tuple(d.get("features", ())))
+        return visited
+
+    reach = {job: enabled_closure(roots) for job, roots in PART_JOBS.items()}
     out = {}
     for name, package in packages.items():
         directory = os.path.relpath(os.path.dirname(package["manifest_path"]), root).replace(os.sep, "/")

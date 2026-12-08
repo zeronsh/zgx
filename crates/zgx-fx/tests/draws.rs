@@ -8,13 +8,34 @@ use std::time::Instant;
 use zgx::decoration::{Background, Decoration};
 use zgx::scene::*;
 use zgx_fx::*;
-use zgx_gpu::GpuRenderer;
+use zgx_gpu::{GpuContext, GpuRenderer};
 
-fn gpu_fixture() -> std::sync::MutexGuard<'static, ()> {
-    static DEVICE_TEST: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    DEVICE_TEST
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
+thread_local! {
+    static CONTEXT: std::cell::RefCell<Option<GpuContext>> = const { std::cell::RefCell::new(None) };
+}
+
+struct GpuFixture;
+
+impl Drop for GpuFixture {
+    fn drop(&mut self) {
+        CONTEXT.with(|slot| {
+            slot.borrow_mut().take();
+        });
+    }
+}
+
+fn renderer(width: u32, height: u32) -> GpuRenderer {
+    CONTEXT.with(|slot| {
+        let mut slot = slot.borrow_mut();
+        if slot.is_none() {
+            *slot = Some(GpuContext::new().unwrap());
+        }
+        GpuRenderer::new_with_context(width, height, slot.as_ref().unwrap()).unwrap()
+    })
+}
+
+fn gpu_fixture() -> GpuFixture {
+    GpuFixture
 }
 const SIZE: u32 = 240;
 const BLUE: Color = Color(30, 60, 200, 255);
@@ -140,7 +161,7 @@ fn every_effect_compiles_as_the_renderer_compiles_it() {
 #[test]
 fn every_effect_draws_and_every_frame_follows_from_its_time_and_seed() {
     let _gpu = gpu_fixture();
-    let mut gpu = GpuRenderer::new(SIZE, SIZE).unwrap();
+    let mut gpu = renderer(SIZE, SIZE);
     let base = plain(&mut gpu);
     let start = Instant::now();
     for (name, fx) in each() {
@@ -155,23 +176,41 @@ fn every_effect_draws_and_every_frame_follows_from_its_time_and_seed() {
         } else {
             40
         };
-        // Some are quiet between beats and sweeps: at one of these moments.
-        let most = [0.1, 0.45, 0.8, 1.31]
-            .map(|time| differing(&draw(&mut gpu, &fx, time, false, later), &base))
-            .into_iter()
-            .max();
-        assert!(most >= Some(least), "{name}: draws {most:?} pixels");
+        // Cache drawn moments so a time is never rendered twice across the
+        // visibility and animation checks.
+        let mut frames: Vec<(f32, Vec<u8>)> = Vec::new();
+        let mut most = differing(&one, &base);
+        if most < least {
+            for time in [0.1, 0.45, 0.8] {
+                let frame = draw(&mut gpu, &fx, time, false, later);
+                most = most.max(differing(&frame, &base));
+                frames.push((time, frame));
+                if most >= least {
+                    break;
+                }
+            }
+        }
+        assert!(most >= least, "{name}: draws {most} pixels");
         let again = draw(&mut gpu, &fx, 1.31, false, later);
         assert_eq!(one, again, "{name}: another run of the same moment differs");
         if fx.is_animated() && fx.shots().is_none() {
-            let moved = [0.1, 0.45, 0.8, 5.77]
-                .map(|time| differing(&one, &draw(&mut gpu, &fx, time, false, later)))
-                .into_iter()
-                .max();
-            assert!(
-                moved > Some(0),
-                "{name} is animated: other times look the same"
-            );
+            let mut moved = frames
+                .iter()
+                .map(|(_, frame)| differing(&one, frame))
+                .max()
+                .unwrap_or(0);
+            if moved == 0 {
+                for time in [0.1, 0.45, 0.8, 5.77] {
+                    if frames.iter().any(|(t, _)| *t == time) {
+                        continue;
+                    }
+                    moved = moved.max(differing(&one, &draw(&mut gpu, &fx, time, false, later)));
+                    if moved > 0 {
+                        break;
+                    }
+                }
+            }
+            assert!(moved > 0, "{name} is animated: other times look the same");
         }
     }
 }
@@ -179,7 +218,7 @@ fn every_effect_draws_and_every_frame_follows_from_its_time_and_seed() {
 #[test]
 fn seeds_give_other_frames() {
     let _gpu = gpu_fixture();
-    let mut gpu = GpuRenderer::new(SIZE, SIZE).unwrap();
+    let mut gpu = renderer(SIZE, SIZE);
     let now = Instant::now();
     let sparkles = |seed| {
         Fx::from(Sparkles {
@@ -198,7 +237,7 @@ fn seeds_give_other_frames() {
 #[test]
 fn no_intensity_draws_nothing_and_makes_no_layer() {
     let _gpu = gpu_fixture();
-    let mut gpu = GpuRenderer::new(SIZE, SIZE).unwrap();
+    let mut gpu = renderer(SIZE, SIZE);
     let base = plain(&mut gpu);
     for fx in [
         Fx::from(Glow {
@@ -230,7 +269,7 @@ fn no_intensity_draws_nothing_and_makes_no_layer() {
 #[test]
 fn with_motion_reduced_an_effect_holds_one_pose() {
     let _gpu = gpu_fixture();
-    let mut gpu = GpuRenderer::new(SIZE, SIZE).unwrap();
+    let mut gpu = renderer(SIZE, SIZE);
     let now = Instant::now();
     for (name, fx) in each() {
         if fx.shots().is_some() {
@@ -247,7 +286,7 @@ fn a_metaball_is_whole_at_its_centre() {
     // Its field climbs without bound there: an edge taken from its slope
     // left dark pixels around each blob's centre, the background mixed in.
     let _gpu = gpu_fixture();
-    let mut gpu = GpuRenderer::new(SIZE * 2, SIZE * 2).unwrap();
+    let mut gpu = renderer(SIZE * 2, SIZE * 2);
     gpu.set_scale_factor(2.);
     let fx: Fx = Metaballs::default().into();
     let side = (SIZE * 2) as usize;

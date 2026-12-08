@@ -3,7 +3,6 @@
 //! in d3d10warp.dll, or drew nothing, when their queues executed command
 //! lists together; the vendored wgpu-hal takes one lock around WARP's
 //! submissions (vendor/wgpu-hal/ZGX_PATCH.md).
-#![cfg(windows)]
 
 const THREADS: u8 = 16;
 const FRAMES: u32 = 12;

@@ -1,7 +1,6 @@
 //! Context menus (`View::context_menu`, `context_menu_with_span`,
 //! `TextSpan::context_menu`) in the DOM: a menu of the entries built for a
 //! secondary click, at the pointer, the browser's own kept when none are.
-#![cfg(target_arch = "wasm32")]
 
 use std::{cell::RefCell, rc::Rc};
 use wasm_bindgen::JsCast;
@@ -11,8 +10,6 @@ use zgx::{
     reactive::Runtime,
     style::Styled,
 };
-
-wasm_bindgen_test_configure!(run_in_browser);
 
 fn host() -> web_sys::Element {
     let document = web_sys::window().unwrap().document().unwrap();

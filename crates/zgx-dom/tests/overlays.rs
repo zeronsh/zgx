@@ -1,6 +1,5 @@
 //! Overlays as the browser's own: a modal as a `<dialog>`, popovers, menus
 //! and tooltips in its top layer, their closing reported to their signals.
-#![cfg(target_arch = "wasm32")]
 
 use std::{cell::Cell, rc::Rc, time::Duration};
 use wasm_bindgen::{JsCast, JsValue};
@@ -12,8 +11,6 @@ use zgx::{
     reactive::Runtime,
     style::Styled,
 };
-
-wasm_bindgen_test_configure!(run_in_browser);
 
 fn host() -> web_sys::Element {
     let document = web_sys::window().unwrap().document().unwrap();

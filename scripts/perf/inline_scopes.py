@@ -149,9 +149,13 @@ def touch(root):
             os.utime(file)
 
 
-def measure(root, target, wanted, crates=CRATES):
-    """Each wanted function's inlined callees and lines, crate by crate."""
-    touch(root)
+def measure(root, target, wanted, crates=CRATES, fresh_head=False):
+    """Each wanted function's inlined callees and lines, crate by crate.
+    When `fresh_head` is True, `target` was just built from `root` (before any
+    base build touched it), so touching tracked files is skipped and cargo
+    reuses all already-compiled dependencies instead of rebuilding them."""
+    if not fresh_head:
+        touch(root)
     got = {}
     for crate in crates:
         if not any(c == crate for c, _ in wanted):
@@ -200,6 +204,11 @@ def main():
     parser.add_argument("--list", type=pathlib.Path, help="the list to read and write (default: next to this)")
     parser.add_argument("--base", help="on a failure, the ref to name gained and lost callees against")
     parser.add_argument("--triple", help="the target to build for (default: the host's; CI's is x86_64 Linux)")
+    parser.add_argument(
+        "--fresh-head",
+        action="store_true",
+        help="target was just built from --root (not overwritten by a base build); skip touching sources",
+    )
     args = parser.parse_args()
     global LIST, TRIPLE
     if args.list:
@@ -210,7 +219,7 @@ def main():
     # for it (#2485: no callee named, of four that went).
     target = (args.target or args.root / "target").resolve()
     rows = listed()
-    got = measure(args.root, target, rows)
+    got = measure(args.root, target, rows, fresh_head=args.fresh_head)
     missing = [key for key, callees in got.items() if callees is None]
     compiler = rustc(args.root)
     if args.command == "record":

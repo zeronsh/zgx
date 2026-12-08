@@ -2,7 +2,6 @@
 //! are: no clicks or focus reach them, their own disabled styles show, and
 //! they are heard disabled. Enabled again, each is as it was, its own
 //! disabled state kept.
-#![cfg(target_arch = "wasm32")]
 
 use std::{cell::Cell, rc::Rc};
 use wasm_bindgen::JsCast;
@@ -12,8 +11,6 @@ use zgx::{
     reactive::Runtime,
     style::Styled,
 };
-
-wasm_bindgen_test_configure!(run_in_browser);
 
 fn host() -> web_sys::Element {
     let document = web_sys::window().unwrap().document().unwrap();

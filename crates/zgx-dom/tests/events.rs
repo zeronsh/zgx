@@ -1,7 +1,6 @@
 //! `on_event` listeners, keymaps and focus groups in the DOM: the browser's
 //! events routed to zgx's listeners in their phases, keys to keymaps first,
 //! and arrows moving within a group.
-#![cfg(target_arch = "wasm32")]
 
 use std::{cell::RefCell, rc::Rc};
 use wasm_bindgen::JsCast;
@@ -13,8 +12,6 @@ use zgx::{
     reactive::Runtime,
     style::Styled,
 };
-
-wasm_bindgen_test_configure!(run_in_browser);
 
 fn host() -> web_sys::Element {
     let document = web_sys::window().unwrap().document().unwrap();
