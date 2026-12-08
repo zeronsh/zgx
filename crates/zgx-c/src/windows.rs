@@ -174,6 +174,7 @@ pub(crate) fn end_app() {
     drop(all);
     MAIN.with(|m| m.set(0));
     FACTORY.with(|f| f.borrow_mut().take());
+    crate::embed::audio::app_ended();
     MENUS.with(|m| m.borrow_mut().take());
     MENU_ACTION.with(|m| m.set(None));
     SET_MENUS.with(|m| m.borrow_mut().clear());
@@ -1083,7 +1084,7 @@ pub extern "C" fn zgx_window_forget(declared: u64) {
 
 /// What opens the app's windows, and the runtime they share: none
 /// without an app running.
-fn factory() -> Option<(WindowFactory, Runtime)> {
+pub(crate) fn factory() -> Option<(WindowFactory, Runtime)> {
     FACTORY.with(|f| f.borrow().clone())
 }
 

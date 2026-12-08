@@ -37,9 +37,11 @@ when ZGX_SHARED {
 		ZGX_LIB,
 		"system:System.framework",
 		"system:AppKit.framework",
+		"system:AudioToolbox.framework",
 		"system:ApplicationServices.framework",
 		"system:AVFoundation.framework",
 		"system:Carbon.framework",
+		"system:CoreAudio.framework",
 		"system:CoreFoundation.framework",
 		"system:CoreGraphics.framework",
 		"system:CoreMedia.framework",
@@ -85,9 +87,11 @@ when ZGX_SHARED {
 } else {
 	foreign import lib {
 		ZGX_LIB,
-		// Linking needs libdbus-1's development package; the rest of what
-		// zgx uses (X11, Wayland, fonts, Vulkan) it loads as it runs.
+		// Linking needs libdbus-1's and ALSA's development packages (ALSA
+		// for sound); the rest of what zgx uses (X11, Wayland, fonts,
+		// Vulkan) it loads as it runs.
 		"system:dbus-1",
+		"system:asound",
 		CXX_LIB,
 		"system:gcc_s",
 		"system:util",
@@ -411,4 +415,57 @@ foreign lib {
 	// The text area's (crates/zgx-c/src/text.rs).
 	zgx_load_font :: proc(bytes: [^]u8, len: uint, family: Raw_Text_Fn, why: Raw_Text_Fn, data, user: rawptr) -> bool ---
 	zgx_fade_now :: proc() -> f64 ---
+
+	// Sound (crates/zgx-c/src/embed/audio.rs).
+	zgx_audio_offline :: proc(runtime: Raw_Runtime, config: ^Audio_Config) -> bool ---
+	zgx_audio_render :: proc(out: [^]f32, len: uint) -> bool ---
+	zgx_audio_pulled :: proc(runtime: Raw_Runtime, config: ^Audio_Config, wake: proc "c" (data, user: rawptr), data, user: rawptr, free: proc "c" (data, user: rawptr)) -> rawptr ---
+	zgx_audio_pull_fill :: proc(pull: rawptr, out: [^]f32, len: uint) -> bool ---
+	zgx_audio_pull_release :: proc(pull: rawptr) ---
+	zgx_audio_end :: proc() ---
+	zgx_audio_update :: proc() ---
+	zgx_audio_now :: proc() -> f64 ---
+	zgx_audio_prewarm :: proc() ---
+	zgx_audio_ui_sounds_enabled :: proc() -> bool ---
+	zgx_audio_stats :: proc(out: ^Audio_Stats) ---
+	zgx_audio_device_error :: proc(f: Raw_Text_Fn, data, user: rawptr) -> bool ---
+	zgx_sound_load :: proc(runtime: Raw_Runtime, path: [^]u8, len: uint, preload: bool) -> rawptr ---
+	zgx_sound_load_bytes :: proc(runtime: Raw_Runtime, at: [^]u8, len: uint) -> rawptr ---
+	zgx_sound_from_samples :: proc(runtime: Raw_Runtime, samples: [^]f32, len: uint, channels, rate: u32) -> rawptr ---
+	zgx_sound_release :: proc(sound: rawptr) ---
+	zgx_sound_ready :: proc(sound: rawptr) -> bool ---
+	zgx_sound_duration :: proc(sound: rawptr) -> f64 ---
+	zgx_sound_error :: proc(sound: rawptr, f: Raw_Text_Fn, data, user: rawptr) -> bool ---
+	zgx_sound_level :: proc(gain, pitch: f32) -> rawptr ---
+	zgx_sound_activate :: proc(sound, level: rawptr) ---
+	zgx_audio_play :: proc(sound: rawptr, play: ^Raw_Play) -> rawptr ---
+	zgx_audio_music :: proc(path: [^]u8, len: uint, play: ^Raw_Play) -> rawptr ---
+	zgx_voice_release :: proc(voice: rawptr) ---
+	zgx_voice_playing :: proc(voice: rawptr) -> bool ---
+	zgx_voice_id :: proc(voice: rawptr) -> u64 ---
+	zgx_voice_at :: proc(voice: rawptr, seconds: f64) ---
+	zgx_voice_stop :: proc(voice: rawptr, seconds: f64) ---
+	zgx_voice_fade :: proc(voice: rawptr, gain: f32, seconds: f64, curve: Curve) ---
+	zgx_voice_set :: proc(voice: rawptr, which: u32, value: f32, state: rawptr) ---
+	zgx_voice_crossfade :: proc(voice, to: rawptr, seconds: f64, gain: f32) ---
+	zgx_audio_bus :: proc(name: [^]u8, len: uint) -> rawptr ---
+	zgx_audio_add_bus :: proc(name: [^]u8, name_len: uint, parent: [^]u8, parent_len: uint) -> rawptr ---
+	zgx_bus_release :: proc(bus: rawptr) ---
+	zgx_bus_name :: proc(bus: rawptr, f: Raw_Text_Fn, data, user: rawptr) ---
+	zgx_bus_at :: proc(bus: rawptr, seconds: f64) ---
+	zgx_bus_set :: proc(bus: rawptr, which: u32, value: f32, state: rawptr) ---
+	zgx_bus_fade :: proc(bus: rawptr, gain: f32, seconds: f64, curve: Curve) ---
+	zgx_bus_level :: proc(bus: rawptr, out: ^[2]f32) ---
+	zgx_bus_add_effect :: proc(bus: rawptr, effect: ^Raw_Effect) -> rawptr ---
+	zgx_bus_duck :: proc(bus, side: rawptr, values: ^[4]f32, states: ^[4]rawptr) -> rawptr ---
+	zgx_bus_add_custom_effect :: proc(bus: rawptr, effect: ^Raw_Custom_Effect) -> rawptr ---
+	zgx_audio_effect_release :: proc(effect: rawptr) ---
+	zgx_audio_effect_at :: proc(effect: rawptr, seconds: f64) ---
+	zgx_audio_effect_set :: proc(effect: rawptr, name: [^]u8, len: uint, value: f32, state: rawptr) -> bool ---
+	zgx_audio_effect_fade :: proc(effect: rawptr, name: [^]u8, len: uint, value: f32, seconds: f64, curve: Curve) -> bool ---
+	zgx_audio_effect_remove :: proc(effect: rawptr) ---
+	zgx_effect_context_value :: proc(ctx: rawptr, index: uint) -> f32 ---
+	zgx_effect_context_value_at :: proc(ctx: rawptr, index, frame: uint) -> f32 ---
+	zgx_effect_context_block :: proc(ctx: rawptr, out: ^[3]u64) ---
+	zgx_wav_write :: proc(path: [^]u8, path_len: uint, samples: [^]f32, len: uint, channels, rate, encoding: u32, error: Raw_Text_Fn, data, user: rawptr) -> bool ---
 }

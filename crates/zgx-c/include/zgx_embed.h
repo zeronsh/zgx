@@ -172,6 +172,124 @@ double zgx_session_num(const void *session, uint32_t which);
 void zgx_session_screen(const void *session, zgx_text_fn f, void *data, void *user);
 void zgx_process_name(uint32_t pid, zgx_text_fn f, void *data, void *user);
 
+/* Sound (crates/zgx-c/src/embed/audio.rs): the thread's engine, the app's
+ * (zgx-c's `audio` feature), an offline one rendered by the caller, or one
+ * the caller's output pulls. Curves: 0 linear, 1 equal power, 2
+ * exponential. `at`: the next call on a voice, bus or effect lands on that
+ * frame (seconds on zgx_audio_now's clock). A state given in place of a
+ * number is followed: one command a change. */
+typedef struct zgx_audio_config {
+    /* Each 0 for zgx-audio's default. */
+    uint32_t rate, channels, voices;
+    float limiter;                   /* master's ceiling; below 0 none */
+    uint32_t interpolation;          /* 0 cubic, 1 linear */
+    float gain;
+} zgx_audio_config;
+typedef struct zgx_mixer_stats {
+    uint64_t voices, stolen, dropped, late, dry, streams, underruns, starts, stops, frames;
+    uint64_t latency;                /* frames, the limiter's look-ahead */
+    /* On the device's clock, in ns (0 until a device says). */
+    uint64_t block_asked, block_heard, play_heard, play_asked;
+    uint64_t start_micros, losses, failures;
+    float peak;
+    bool running;
+} zgx_mixer_stats;
+typedef struct zgx_play {
+    const void *bus;                 /* null: the call's default */
+    float gain, pan, pitch;
+    const void *gain_state, *pan_state, *pitch_state; /* number states, or null */
+    double at;                       /* below 0: as soon as it can */
+    double loop_start, loop_end;     /* seconds; end <= start: the whole */
+    double fade_in;                  /* seconds, 0 none */
+    uint32_t fade_curve, law;        /* law 0 a balance, 1 equal power */
+    int8_t priority;
+    bool looping;
+} zgx_play;
+typedef struct zgx_effect {
+    uint32_t kind;                   /* 0 low pass, 1 high pass, 2 peaking, 3 delay, 4 reverb, 5 compressor */
+    float values[8];                 /* by index; NaN the default */
+    const void *states[8];           /* number states, or null */
+    uint32_t slope;                  /* 12 or 24 */
+    float longest;                   /* a delay's longest time; 0: 1 s */
+} zgx_effect;
+typedef struct zgx_effect_parameter {
+    zgx_str name;
+    float default_value, min, max;
+    bool wraps;
+} zgx_effect_parameter;
+typedef void (*zgx_effect_prepare_fn)(void *data, void *user, uint32_t rate, uint32_t channels, size_t max_block);
+typedef void (*zgx_effect_process_fn)(void *data, void *user, float *block, size_t len, const void *context);
+typedef double (*zgx_effect_tail_fn)(void *data, void *user);
+typedef struct zgx_custom_effect {
+    const zgx_effect_parameter *parameters;
+    size_t count;
+    zgx_effect_prepare_fn prepare;   /* may be null */
+    zgx_effect_process_fn process;
+    zgx_effect_tail_fn tail;         /* may be null: none */
+    void *data, *user;
+    zgx_free free;
+} zgx_custom_effect;
+
+bool zgx_audio_offline(const zgx_runtime *runtime, const zgx_audio_config *config);
+bool zgx_audio_render(float *out, size_t len);
+void *zgx_audio_pulled(const zgx_runtime *runtime, const zgx_audio_config *config, zgx_free wake, void *data, void *user, zgx_free free);
+bool zgx_audio_pull_fill(void *pull, float *out, size_t len);
+void zgx_audio_pull_release(void *pull);
+void zgx_audio_end(void);
+void zgx_audio_update(void);
+double zgx_audio_now(void);
+void zgx_audio_prewarm(void);
+bool zgx_audio_ui_sounds_enabled(void);
+void zgx_audio_stats(zgx_mixer_stats *out);
+bool zgx_audio_device_error(zgx_text_fn f, void *data, void *user);
+
+const void *zgx_sound_load(const zgx_runtime *runtime, const uint8_t *path, size_t len, bool preload);
+const void *zgx_sound_load_bytes(const zgx_runtime *runtime, const uint8_t *at, size_t len);
+const void *zgx_sound_from_samples(const zgx_runtime *runtime, const float *samples, size_t len, uint32_t channels, uint32_t rate);
+void zgx_sound_release(const void *sound);
+bool zgx_sound_ready(const void *sound);
+double zgx_sound_duration(const void *sound);
+bool zgx_sound_error(const void *sound, zgx_text_fn f, void *data, void *user);
+/* A SOUND property: FN, `a` zgx_sound_activate, `b` the sound, `c` zgx_sound_level's. */
+void *zgx_sound_level(float gain, float pitch);
+void zgx_sound_activate(void *sound, void *level);
+
+const void *zgx_audio_play(const void *sound, const zgx_play *play);
+const void *zgx_audio_music(const uint8_t *path, size_t len, const zgx_play *play);
+void zgx_voice_release(const void *voice);
+bool zgx_voice_playing(const void *voice);
+uint64_t zgx_voice_id(const void *voice);
+void zgx_voice_at(const void *voice, double seconds);
+void zgx_voice_stop(const void *voice, double seconds);
+void zgx_voice_fade(const void *voice, float gain, double seconds, uint32_t curve);
+/* which: 0 gain, 1 pan, 2 pitch. */
+void zgx_voice_set(const void *voice, uint32_t which, float value, const void *state);
+void zgx_voice_crossfade(const void *voice, const void *to, double seconds, float gain);
+
+const void *zgx_audio_bus(const uint8_t *name, size_t len);
+const void *zgx_audio_add_bus(const uint8_t *name, size_t name_len, const uint8_t *parent, size_t parent_len);
+void zgx_bus_release(const void *bus);
+void zgx_bus_name(const void *bus, zgx_text_fn f, void *data, void *user);
+void zgx_bus_at(const void *bus, double seconds);
+/* which: 0 gain (a number state), 1 mute, 2 solo (flag states). */
+void zgx_bus_set(const void *bus, uint32_t which, float value, const void *state);
+void zgx_bus_fade(const void *bus, float gain, double seconds, uint32_t curve);
+void zgx_bus_level(const void *bus, float *out);
+const void *zgx_bus_add_effect(const void *bus, const zgx_effect *effect);
+const void *zgx_bus_duck(const void *bus, const void *side, const float *values, const void *const *states);
+const void *zgx_bus_add_custom_effect(const void *bus, const zgx_custom_effect *effect);
+void zgx_audio_effect_release(const void *effect);
+void zgx_audio_effect_at(const void *effect, double seconds);
+bool zgx_audio_effect_set(const void *effect, const uint8_t *name, size_t len, float value, const void *state);
+bool zgx_audio_effect_fade(const void *effect, const uint8_t *name, size_t len, float value, double seconds, uint32_t curve);
+void zgx_audio_effect_remove(const void *effect);
+float zgx_effect_context_value(const void *context, size_t index);
+float zgx_effect_context_value_at(const void *context, size_t index, size_t frame);
+void zgx_effect_context_block(const void *context, uint64_t *out);
+
+/* encoding: 0 16-bit, 1 24-bit, 2 32-bit float. */
+bool zgx_wav_write(const uint8_t *path, size_t path_len, const float *samples, size_t len, uint32_t channels, uint32_t rate, uint32_t encoding, zgx_text_fn error, void *data, void *user);
+
 #ifdef __cplusplus
 }
 #endif

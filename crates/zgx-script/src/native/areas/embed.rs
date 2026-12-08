@@ -17,6 +17,7 @@ pub(super) const AREA: Area = Area {
         ("TERM", extra::TERM),
         ("WEB", extra::WEB),
         ("WEB_SRC", extra::WEB_SRC),
+        ("SOUND", extra::SOUND),
     ],
 };
 
@@ -45,6 +46,11 @@ pub mod extra {
     /// Where a web view's page is: `tag::STR`, or `tag::STATE_STR` followed
     /// as it changes.
     pub const WEB_SRC: u16 = AT + 2;
+    /// What plays as the node is activated (a press, Enter or Space,
+    /// assistive technology's), before its click handler: `tag::FN`, `a` a
+    /// `crate::native::Callback` told `b` and `c`, live as long as the view
+    /// (zgx-c's `zgx_sound_activate`, or the app's choosing one).
+    pub const SOUND: u16 = AT + 3;
 }
 
 /// The view of a node of one of this area's kinds.
@@ -103,6 +109,18 @@ pub(super) unsafe fn made<const COMPOSED: bool>(
 ///
 /// # Safety
 /// As [`crate::native::build`]'s.
-pub(super) unsafe fn apply(view: View, _own: &[RawProp]) -> View {
+pub(super) unsafe fn apply(mut view: View, own: &[RawProp]) -> View {
+    for p in own {
+        if p.prop == extra::SOUND && p.tag == tag::FN && p.a != 0 {
+            // SAFETY: the caller's: a function of this type, as wide as `usize`.
+            let f: crate::native::Callback = unsafe { std::mem::transmute(p.a as usize) };
+            let (data, user) = (
+                p.b as usize as *mut std::ffi::c_void,
+                p.c as usize as *mut _,
+            );
+            // SAFETY: the caller's: live as long as the view.
+            view = view.before_click(move || unsafe { f(data, user) });
+        }
+    }
     view
 }
