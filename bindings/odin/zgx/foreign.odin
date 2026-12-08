@@ -162,6 +162,7 @@ Raw_Build :: #type proc "c" (data: rawptr, user: rawptr) -> Raw_View
 Raw_Free :: #type proc "c" (data: rawptr, user: rawptr)
 Raw_Filter_Text :: #type proc "c" (data: rawptr, user: rawptr, text: [^]u8, len: uint, out: Raw_Text_Out)
 Raw_Filter_Bool :: #type proc "c" (data: rawptr, user: rawptr, value: bool) -> bool
+Raw_Submit :: #type proc "c" (data: rawptr, user: rawptr, text: [^]u8, len: uint)
 
 @(default_calling_convention = "c")
 foreign lib {
@@ -185,6 +186,10 @@ foreign lib {
 	zgx_state_bool_get :: proc(state: rawptr) -> bool ---
 	zgx_state_bool_set :: proc(state: rawptr, value: bool) ---
 	zgx_state_bool_release :: proc(state: rawptr) ---
+	zgx_state_str_new :: proc(runtime: Raw_Runtime, text: [^]u8, len: uint) -> rawptr ---
+	zgx_state_str_get :: proc(state: rawptr, out: [^]u8, cap: uint) -> uint ---
+	zgx_state_str_set :: proc(state: rawptr, text: [^]u8, len: uint) ---
+	zgx_state_str_release :: proc(state: rawptr) ---
 	zgx_computed_int_new :: proc(runtime: Raw_Runtime, f: proc "c" (data, user: rawptr) -> i64, data, user: rawptr) -> rawptr ---
 	zgx_computed_num_new :: proc(runtime: Raw_Runtime, f: proc "c" (data, user: rawptr) -> f64, data, user: rawptr) -> rawptr ---
 	zgx_computed_bool_new :: proc(runtime: Raw_Runtime, f: proc "c" (data, user: rawptr) -> bool, data, user: rawptr) -> rawptr ---
@@ -209,6 +214,8 @@ foreign lib {
 	zgx_text_out_set :: proc(out: Raw_Text_Out, text: [^]u8, len: uint) ---
 	zgx_retract :: proc(runtime: Raw_Runtime, owner: u64) -> i32 ---
 
+	zgx_post :: proc(f: Raw_Callback, data, user: rawptr, free: Raw_Free) ---
+
 	zgx_headless_new :: proc(width: f32, height: f32) -> Raw_Headless ---
 	zgx_headless_runtime :: proc(headless: Raw_Headless) -> Raw_Runtime ---
 	zgx_headless_mount :: proc(headless: Raw_Headless, view: Raw_View) ---
@@ -217,5 +224,6 @@ foreign lib {
 	zgx_headless_click_text :: proc(headless: Raw_Headless, text: [^]u8, len: uint) -> bool ---
 	zgx_headless_hover_text :: proc(headless: Raw_Headless, text: [^]u8, len: uint) -> bool ---
 	zgx_headless_bounds :: proc(headless: Raw_Headless, text: [^]u8, len: uint, up: u32, out: ^[4]f32) -> bool ---
+	zgx_headless_type :: proc(headless: Raw_Headless, text: [^]u8, len: uint) -> bool ---
 	zgx_headless_free :: proc(headless: Raw_Headless) ---
 }

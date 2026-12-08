@@ -49,6 +49,7 @@ A text editor bound to a string state: selection, undo, clipboard and IME includ
 | `value` | `State<string>`, or `() -> string \| number` | required | the text, both ways; or, controlled as React's inputs are, a function it shows, edits going out by `on_change` and `on_commit`. Focused, it keeps what is being typed (the function's answer to an edit, a number formatted, waits), and shows a change from elsewhere at once (a send clearing the draft); left, it shows the function's text again |
 | `on_change` | `(text: string) -> ()` | none | a controlled input's every edit |
 | `on_commit` | `(text: string) -> ()` | none | a controlled input's text on Enter, or on leaving it changed: where an inspector's field applies, and an undo step records |
+| `on_submit` | `(text: string) -> ()` | none | the text as it is submitted: Enter in a one-line `input` (Shift+Enter is the field's), ⌘Enter (Ctrl+Enter on Windows and Linux) in a `textarea`, where a plain Enter inserts a line break and a submit inserts none. A composer's send, which may clear its state (`draft:set("")`); with `value` a state or a function |
 | `label` | `string` | `""` | its accessible name (not drawn) |
 | `placeholder` | `Reactive<string>` | none | shown while the value is empty, never part of it |
 | `placeholder_color` | `Reactive<Color>` | `"#8a9ab0"` | |

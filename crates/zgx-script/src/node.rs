@@ -1287,6 +1287,8 @@ pub(crate) struct InputRare {
     pub(crate) active_descendant: Option<Source>,
     /// `on_paste`: hears a person's paste first (`View::on_paste`).
     pub(crate) on_paste: Option<Function>,
+    /// `on_submit(text)`: Enter in a one-line input, ⌘Enter in a textarea.
+    pub(crate) on_submit: Option<Handler>,
     /// `overscroll = "contain"`: a wheel over it stays with it.
     pub(crate) contain: bool,
     /// `read_only = true` (or a state or function of one): selectable and
@@ -4250,6 +4252,7 @@ const LATE_FIELDS: &[&str] = &[
     "ahead",
     "at_end",
     "on_paste",
+    "on_submit",
     "overscroll",
     "wheel_across",
     "paging",
@@ -4306,7 +4309,7 @@ fn atom_field(
 /// A key no style property names, taken where it lies once the walk finds
 /// it, so no style key compares against it: an input's caret (few set it,
 /// read only from those that do), the node's declared point (`hook`), an
-/// input's `on_paste`, `active_descendant`, `read_only`,
+/// input's `on_paste`, `on_submit`, `active_descendant`, `read_only`,
 /// `autocorrect`, `smart_punctuation` and `drop_caret`, a
 /// popover's `at_caret`; `inputmode` is read by `ui.input` itself, `on_end` and
 /// `end_distance` by `ui.list`. Any other key is unknown.
@@ -4407,6 +4410,11 @@ fn late_field(lua: &Lua, node: &mut Node, name: &str, value: mlua::Value) -> mlu
         "on_paste" => {
             if let Kind::Input { rare, .. } = &mut node.kind {
                 rare.get_or_insert_default().on_paste = Some(lua.unpack(value)?);
+            }
+        }
+        "on_submit" => {
+            if let Kind::Input { rare, .. } = &mut node.kind {
+                rare.get_or_insert_default().on_submit = Some(handler(value)?);
             }
         }
         "read_only" => {

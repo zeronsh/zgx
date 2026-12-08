@@ -50,7 +50,7 @@ pub(super) const AREA: Area = Area {
 
 /// This area's kinds.
 pub mod kind {}
-/// This area's properties: each handler an [`super::EventFn`] (`a`) and its
+/// This area's properties: each handler an [`EventFn`](crate::native::areas::events::EventFn) (`a`) and its
 /// two words (`b`, `c`), each flag a boolean.
 pub mod extra {
     use super::{AREA_NUMBER, first_extra};

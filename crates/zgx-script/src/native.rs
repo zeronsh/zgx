@@ -71,6 +71,10 @@ pub mod kind {
     pub const BUTTON: u16 = 4;
     /// A virtual list: its rows made as they come into view (`extra::LIST_*`).
     pub const LIST: u16 = 5;
+    /// A text editor bound to a string state (`extra::INPUT_VALUE`), as a
+    /// script's `ui.input` is: one line, or several with
+    /// `extra::MULTILINE` (a script's `ui.textarea`).
+    pub const INPUT: u16 = 6;
     /// How many kinds an area has: area `n`'s are `n * AREA..` (the
     /// core's, these, area 0's; `areas`).
     pub const AREA: u16 = 64;
@@ -125,6 +129,8 @@ pub mod tag {
     pub const INDEX: u8 = 12;
     /// A boolean state (`a`, a `Signal<bool>`'s handle).
     pub const STATE_BOOL: u8 = 13;
+    /// A text state (`a`, a `Signal<String>`'s handle).
+    pub const STATE_STR: u8 = 14;
 }
 
 /// The words styles take (`items`, `justify`, `direction`, `overflow`…),
@@ -179,6 +185,13 @@ pub mod extra {
     /// A measured list's view kept at its end as rows are added (a boolean):
     /// a chat's.
     pub const LIST_FOLLOW: u16 = 0xF00C;
+    /// An input's text, both ways: a text state.
+    pub const INPUT_VALUE: u16 = 0xF00D;
+    /// What an empty input shows (never part of its text): a text, or a
+    /// text state followed.
+    pub const PLACEHOLDER: u16 = 0xF00E;
+    /// An input of several lines (a boolean).
+    pub const MULTILINE: u16 = 0xF00F;
     /// What selectors match (`#id`, `.class`, `hook:name`, `role:… "name"`):
     /// carried for the targeting plugins use, read only once one registers.
     pub const ID: u16 = 0xF010;
@@ -186,6 +199,10 @@ pub mod extra {
     pub const HOOK: u16 = 0xF012;
     pub const ROLE: u16 = 0xF013;
     pub const LABEL: u16 = 0xF014;
+    /// What an input's submit calls ([`super::SubmitFn`]), and its words:
+    /// Enter in a one-line input, ⌘Enter (Ctrl+Enter elsewhere) in one of
+    /// several lines. An input's `LABEL` is also its accessible name.
+    pub const ON_SUBMIT: u16 = 0xF015;
     /// The first area's first property: area `n`'s are `0xF000 + n * 0x100..`
     /// (`areas`).
     pub const AREA: u16 = 0xF100;
@@ -239,6 +256,9 @@ pub type KeyedRowFn = unsafe extern "C" fn(
 
 /// A handler.
 pub type Callback = unsafe extern "C" fn(data: *mut c_void, user: *mut c_void);
+/// An input's submit: its text, UTF-8, `len` long, live for the call.
+pub type SubmitFn =
+    unsafe extern "C" fn(data: *mut c_void, user: *mut c_void, text: *const u8, len: usize);
 
 /// One layer of a recipe: its base (`axis` [`BASE`]), an axis's option, or
 /// a compound rule ([`COMPOUND`]) applying where each axis's option is in
@@ -616,6 +636,8 @@ unsafe fn made<const COMPOSED: bool>(tree: &Tree, at: usize) -> View {
         // SAFETY: the caller's.
         kind::LIST => unsafe { list_of(own) },
         // SAFETY: the caller's.
+        kind::INPUT => unsafe { input_of(own) },
+        // SAFETY: the caller's.
         k if k >= kind::AREA => match unsafe { areas::made::<COMPOSED>(tree, at, raw, own) } {
             Some(made) => {
                 kids_made = made.kids_made;
@@ -787,6 +809,7 @@ unsafe fn selectable(
         at.role = match raw.kind {
             kind::BUTTON => Some("button".into()),
             kind::TEXT => Some("text".into()),
+            kind::INPUT => Some("textbox".into()),
             _ => None,
         };
     }
@@ -800,7 +823,7 @@ unsafe fn selectable(
         }
     }
     // What owners add as its first or last child goes in a container's.
-    let inside = !matches!(raw.kind, kind::TEXT | kind::LIST);
+    let inside = !matches!(raw.kind, kind::TEXT | kind::LIST | kind::INPUT);
     mount_point(view, Rc::new(at), filtering, inside)
 }
 
@@ -981,6 +1004,7 @@ unsafe fn text_of(own: &[RawProp]) -> View {
         Str(Box<str>),
         Int(Signal<i64>),
         Num(Signal<f64>),
+        Text(Signal<String>),
     }
     let mut texts = own.iter().filter(|p| p.prop == extra::TEXT);
     // Most texts are one literal: copied once, as a Rust app's `text` is.
@@ -999,6 +1023,8 @@ unsafe fn text_of(own: &[RawProp]) -> View {
             tag::STATE_INT => Part::Int(unsafe { held(p.a) }),
             // SAFETY: the caller's.
             tag::STATE_NUM => Part::Num(unsafe { held(p.a) }),
+            // SAFETY: the caller's.
+            tag::STATE_STR => Part::Text(unsafe { held(p.a) }),
             _ => continue,
         });
     }
@@ -1027,6 +1053,7 @@ unsafe fn text_of(own: &[RawProp]) -> View {
                         Part::Num(n) => {
                             let _ = write!(out, "{}", crate::Value::Num(n.get()));
                         }
+                        Part::Text(t) => t.with(|t| out.push_str(t)),
                     }
                 }
                 out
@@ -1042,6 +1069,66 @@ unsafe fn str_of<'a>(p: &RawProp) -> &'a str {
     // SAFETY: the caller's.
     let bytes = unsafe { std::slice::from_raw_parts(p.a as usize as *const u8, p.b as usize) };
     std::str::from_utf8(bytes).unwrap_or("")
+}
+
+/// An input's view, from its `INPUT_VALUE`, `PLACEHOLDER`, `MULTILINE`,
+/// `LABEL` and `ON_SUBMIT` properties: zgx's editor, as a script's
+/// `ui.input` lowers to, so selection, undo, the clipboard and input
+/// methods are its. Without a value, its text is a state of its own.
+///
+/// # Safety
+/// As [`made`]'s.
+#[cold]
+#[inline(never)]
+unsafe fn input_of(own: &[RawProp]) -> View {
+    enum Placeholder {
+        Fixed(String),
+        State(Signal<String>),
+    }
+    let (mut value, mut label, mut multiline) = (None, String::new(), false);
+    let (mut placeholder, mut submit) = (None, None);
+    for p in own {
+        match (p.prop, p.tag) {
+            // SAFETY: the caller's.
+            (extra::INPUT_VALUE, tag::STATE_STR) => value = Some(unsafe { held::<String>(p.a) }),
+            // SAFETY: the caller's.
+            (extra::LABEL, tag::STR) => label = unsafe { str_of(p) }.to_owned(),
+            (extra::MULTILINE, tag::BOOL) => multiline = p.word != 0,
+            (extra::PLACEHOLDER, tag::STR) => {
+                // SAFETY: the caller's.
+                placeholder = Some(Placeholder::Fixed(unsafe { str_of(p) }.to_owned()));
+            }
+            (extra::PLACEHOLDER, tag::STATE_STR) => {
+                // SAFETY: the caller's.
+                placeholder = Some(Placeholder::State(unsafe { held(p.a) }));
+            }
+            (extra::ON_SUBMIT, tag::FN) if p.a != 0 => {
+                // SAFETY: a function of this type, the caller's.
+                let f: SubmitFn = unsafe { std::mem::transmute::<usize, SubmitFn>(p.a as usize) };
+                submit = Some(called(f, p));
+            }
+            _ => {}
+        }
+    }
+    let made = move |value: Signal<String>| {
+        let mut view = zgx::compose::editor_view(label, value.clone().into(), multiline);
+        match placeholder {
+            Some(Placeholder::Fixed(text)) => view = view.placeholder(text),
+            Some(Placeholder::State(text)) => view = view.placeholder_when(move || text.get()),
+            None => {}
+        }
+        if let Some((f, data, user)) = submit {
+            view = crate::lower::on_submit(view, multiline, value.into(), move |text| {
+                // SAFETY: the caller's: live as long as the view.
+                unsafe { f(data, user, text.as_ptr(), text.len()) }
+            });
+        }
+        view
+    };
+    match value {
+        Some(value) => made(value),
+        None => component(move |cx| made(cx.state(String::new()))),
+    }
 }
 
 /// A virtual list's view, from its `LIST_*` properties.

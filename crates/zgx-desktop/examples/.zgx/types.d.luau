@@ -9713,6 +9713,10 @@ export type InputProps = {
 	-- The text on Enter, or on leaving the input changed: where an
 	-- inspector's field applies, and undo records.
 	on_commit: ((text: string) -> ...unknown)?,
+	-- The text as it is submitted: Enter in a one-line input (Shift+Enter
+	-- is the input's), ⌘Enter (Ctrl+Enter off macOS) in a textarea, whose
+	-- plain Enter inserts a line break. A composer's send.
+	on_submit: ((text: string) -> ...unknown)?,
 	label: Label?,
 	-- input only: several lines (textarea always has them).
 	multiline: boolean?,

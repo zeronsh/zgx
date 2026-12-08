@@ -2,7 +2,7 @@
 // `ZGX_BLESS=1 cargo test -p zgx-c --test odin_generated` writes it. Don't edit.
 package zgx
 
-ABI :: 5
+ABI :: 6
 
 // A style, by its index (zgx-script's property table: the names scripts write).
 Style :: enum u16 {
@@ -337,6 +337,7 @@ KIND_DIV :: u16(2)
 KIND_TEXT :: u16(3)
 KIND_BUTTON :: u16(4)
 KIND_LIST :: u16(5)
+KIND_INPUT :: u16(6)
 TAG_NUM :: u8(1)
 TAG_PERCENT :: u8(2)
 TAG_COLOR :: u8(3)
@@ -350,6 +351,7 @@ TAG_STATE_F32 :: u8(10)
 TAG_WORD :: u8(11)
 TAG_INDEX :: u8(12)
 TAG_STATE_BOOL :: u8(13)
+TAG_STATE_STR :: u8(14)
 EXTRA_TEXT :: u16(0xf000)
 EXTRA_ON_CLICK :: u16(0xf001)
 EXTRA_LIST_COUNT :: u16(0xf002)
@@ -363,12 +365,16 @@ EXTRA_LIST_MEASURED :: u16(0xf009)
 EXTRA_LIST_KEYS :: u16(0xf00a)
 EXTRA_LIST_KEYED_ROW :: u16(0xf00b)
 EXTRA_LIST_FOLLOW :: u16(0xf00c)
+EXTRA_INPUT_VALUE :: u16(0xf00d)
+EXTRA_PLACEHOLDER :: u16(0xf00e)
+EXTRA_MULTILINE :: u16(0xf00f)
 EXTRA_ID :: u16(0xf010)
 EXTRA_CLASS :: u16(0xf011)
 EXTRA_HOOK :: u16(0xf012)
 EXTRA_ROLE :: u16(0xf013)
 EXTRA_LABEL :: u16(0xf014)
 EXTRA_AREA :: u16(0xf100)
+EXTRA_ON_SUBMIT :: u16(0xf015)
 SLOT_HOVER :: u8(1)
 SLOT_ACTIVE :: u8(2)
 SLOT_FOCUS :: u8(3)

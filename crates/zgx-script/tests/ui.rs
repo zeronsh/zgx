@@ -4880,6 +4880,54 @@ fn an_input_bound_to_a_state_commits_on_enter_and_on_leaving_it_changed() {
     assert_eq!(h.error(), None);
 }
 
+/// `on_submit(text)`: Enter in a one-line input (Shift+Enter isn't one),
+/// ⌘Enter (Ctrl+Enter off macOS) in a textarea, where a plain Enter keeps
+/// inserting a line break and a submit inserts none. A send clearing its
+/// state empties the field.
+#[test]
+fn on_submit_hears_enter_in_an_input_and_command_enter_in_a_textarea() {
+    let mut h = Harness::inline(
+        r##"local draft = ui.state("draft", "")
+        local body = ui.state("body", "")
+        local sent = ui.state("sent", "")
+        local sends = ui.state("sends", 0)
+        return ui.column {
+            ui.input { id = "field", w = 200, value = draft,
+                on_submit = function(t) sent:set(t); sends:add(1); draft:set("") end },
+            ui.textarea { id = "area", w = 200, h = 80, value = body,
+                on_submit = function(t) sent:set(t); sends:add(1) end },
+            ui.text { id = "sent", "{sent}" },
+            ui.text { id = "sends", "{sends}" },
+            -- The textarea's whole text, its line breaks shown.
+            ui.text { id = "body", function() return (body:get():gsub("\n", "|")) end },
+        }"##,
+    );
+    h.type_text("field", "ada");
+    h.frames(1);
+    assert_eq!(h.text("sends"), "0", "typing doesn't submit");
+    h.keys("shift+enter");
+    h.frames(1);
+    assert_eq!(h.text("sends"), "0", "Shift+Enter doesn't submit");
+    h.key(zgx::input::Key::Enter);
+    h.frames(1);
+    assert_eq!(h.text("sent"), "ada");
+    assert_eq!(h.text("sends"), "1");
+    assert_eq!(h.text("field"), "", "the send cleared it");
+
+    h.type_text("area", "one");
+    h.key(zgx::input::Key::Enter);
+    h.ui.dispatch(zgx::input::InputEvent::Text("two".into()));
+    h.settle();
+    h.frames(1);
+    assert_eq!(h.text("sends"), "1", "Enter in a textarea is a line break");
+    assert_eq!(h.text("body"), "one|two");
+    h.keys("cmd+enter");
+    h.frames(1);
+    assert_eq!(h.text("sends"), "2");
+    assert_eq!(h.text("body"), "one|two", "a submit inserts no line break");
+    assert_eq!(h.error(), None);
+}
+
 #[test]
 fn a_list_of_data_builds_rows_from_items_and_runs_only_the_row_that_changed() {
     let mut h = Harness::inline(

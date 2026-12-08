@@ -2061,6 +2061,65 @@ fn state_commit(
     }
 }
 
+/// `view`, an editor's, calling `submit` with its text as it is submitted:
+/// Enter in a one-line input (Shift+Enter is left to it), ⌘Enter
+/// (Ctrl+Enter elsewhere) in one of several lines, where a plain Enter
+/// inserts a line break and a submit inserts none. Heard before the
+/// editor's own keys, so a submit can keep its line break out. A script's
+/// `on_submit` and a native input's (`native`'s `extra::ON_SUBMIT`).
+#[cold]
+#[inline(never)]
+pub(crate) fn on_submit(
+    view: View,
+    multiline: bool,
+    value: zgx::widgets::EditorValue,
+    mut submit: impl FnMut(String) + 'static,
+) -> View {
+    view.on_mount(move |handle| {
+        handle.on_event(move |cx| {
+            if cx.phase != EventPhase::Target || cx.default_prevented() {
+                return;
+            }
+            let InputEvent::KeyDown {
+                key: zgx::input::Key::Enter,
+                modifiers,
+                ..
+            } = &cx.event
+            else {
+                return;
+            };
+            let submits = match multiline {
+                true => modifiers.primary_shortcut() && !modifiers.shift,
+                false => !modifiers.shift,
+            };
+            if !submits {
+                return;
+            }
+            if multiline {
+                cx.prevent_default();
+            }
+            submit(value.get());
+        });
+    })
+}
+
+/// A script's `on_submit(text)` on its input ([`on_submit`]).
+#[cold]
+#[inline(never)]
+fn script_submit(
+    view: View,
+    multiline: bool,
+    value: zgx::widgets::EditorValue,
+    handler: Handler,
+    vm: &Rc<Vm>,
+    low: &Rc<Lowering>,
+) -> View {
+    let (vm, actions) = (vm.clone(), low.actions.clone());
+    on_submit(view, multiline, value, move |text| {
+        run(&handler, &vm, &actions, text);
+    })
+}
+
 /// A modifier's names in key text (`cmd+shift+s`), and how it shows: its
 /// glyph on macOS, its word elsewhere. In macOS's order (⌃⌥⇧⌘).
 const MODIFIERS: [(&[&str], &str, &str); 5] = [
@@ -3502,7 +3561,18 @@ fn kind_view(
                     (text.into(), Some(control))
                 }
             };
+            // `on_submit`: told the text it edits.
+            let submitted = match rare.as_deref() {
+                Some(crate::node::InputRare {
+                    on_submit: Some(submit),
+                    ..
+                }) => Some((submit.clone(), value.clone())),
+                _ => None,
+            };
             let mut view = zgx::compose::editor_view(label.clone(), value, *multiline);
+            if let Some((submit, value)) = submitted {
+                view = script_submit(view, *multiline, value, submit, vm, low);
+            }
             if let Some(text) = placeholder {
                 let (text, vm) = (resolve_owned(text), vm.clone());
                 view = view.placeholder_when(move || match resolve(&text, Ty::Str, None, &vm) {

@@ -20,6 +20,8 @@ use zgx::{
     reactive::{Runtime, Signal},
     theme::{Themes, TokenId, TokenInput},
 };
+#[doc(hidden)]
+pub use zgx_script::native::SubmitFn;
 pub use zgx_script::native::{
     BASE, COMPOUND, Callback, KeyedRowFn, KeysFn, RawLayer, RawNode, RawProp, RawRecipe, RawTree,
     RowFn, WORDS, areas, extra, flag, kind, lent, prop_names, slot, tag,
@@ -40,8 +42,10 @@ pub mod reactive;
 pub mod text;
 pub mod windows;
 
-/// The interface's number: the Odin bindings check it as they start.
-pub const ABI: u32 = 5;
+/// The interface's number: the Odin bindings check it as they start. 6
+/// adds inputs (`kind::INPUT`), text states and posting from any thread
+/// (`zgx_post`).
+pub const ABI: u32 = 6;
 
 /// The interface's number (`ABI`).
 #[unsafe(no_mangle)]
@@ -148,6 +152,75 @@ states! {
     f64: zgx_state_num_new, zgx_state_num_get, zgx_state_num_set, zgx_state_num_release;
     f32: zgx_state_f32_new, zgx_state_f32_get, zgx_state_f32_set, zgx_state_f32_release;
     bool: zgx_state_bool_new, zgx_state_bool_get, zgx_state_bool_set, zgx_state_bool_release;
+}
+
+// Text states: UTF-8 in and out, copied (text that isn't UTF-8 is read
+// with U+FFFD in its place).
+
+/// A text state on `runtime`, holding the `len` bytes at `text`.
+///
+/// # Safety
+/// `runtime` is live; `text` is `len` bytes, live for the call.
+#[doc(hidden)]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_state_str_new(
+    runtime: *const Runtime,
+    text: *const u8,
+    len: usize,
+) -> *const c_void {
+    // SAFETY: the caller's.
+    let value = String::from_utf8_lossy(unsafe { bytes(text, len) }).into_owned();
+    // SAFETY: the caller's.
+    unsafe { &*runtime }.signal(value).into_raw().cast()
+}
+/// The state's text: as much as fits copied into `out` (`cap` bytes), and
+/// its whole length returned (more than `cap`: call again with room).
+/// Read in a computed value or an effect, followed.
+///
+/// # Safety
+/// `state` is a live text state; `out` has room for `cap` bytes (null for 0).
+#[doc(hidden)]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_state_str_get(
+    state: *const c_void,
+    out: *mut u8,
+    cap: usize,
+) -> usize {
+    // SAFETY: the caller's.
+    unsafe { lent::<String>(state) }.with(|text| {
+        let n = text.len().min(cap);
+        if n > 0 {
+            // SAFETY: the caller's: room for `cap` bytes.
+            unsafe { std::ptr::copy_nonoverlapping(text.as_ptr(), out, n) };
+        }
+        text.len()
+    })
+}
+/// Sets the state to the `len` bytes at `text`: what reads it updates if it
+/// changed.
+///
+/// # Safety
+/// `state` is a live text state; `text` is `len` bytes, live for the call.
+#[doc(hidden)]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_state_str_set(state: *const c_void, text: *const u8, len: usize) {
+    // SAFETY: the caller's.
+    let value = String::from_utf8_lossy(unsafe { bytes(text, len) });
+    // SAFETY: the caller's.
+    let state = unsafe { lent::<String>(state) };
+    if state.with_untracked(|now| *now != value) {
+        state.set(value.into_owned());
+    }
+}
+/// Lets go of the caller's handle; the state lives on while views show it.
+///
+/// # Safety
+/// `state` is a live text state, let go once.
+#[doc(hidden)]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_state_str_release(state: *const c_void) {
+    // SAFETY: the caller's.
+    drop(unsafe { Signal::<String>::from_raw(state.cast()) });
 }
 
 // Computed values: states kept current by a C function, as `ui.computed`'s
@@ -413,10 +486,15 @@ pub unsafe extern "C" fn zgx_app_run(
     let ran = zgx_desktop::Application::new()
         .window(options)
         .run(move |cx| {
+            // What was posted, and what is from now on, runs here.
+            let wake = cx.windows.remote_wake(|| post::POSTS.deliver());
+            post::POSTS.start(Box::new(move || wake.wake()));
             let mut app = App { cx };
             // SAFETY: the caller's.
             unsafe { setup(data, &mut app) };
         });
+    // Ended: what waits is freed unrun, and a post from now on only frees.
+    post::POSTS.end();
     match ran {
         Ok(()) => 0,
         Err(why) => {
@@ -425,6 +503,10 @@ pub unsafe extern "C" fn zgx_app_run(
         }
     }
 }
+
+// Posting: a function to run on the app's UI thread, from any thread.
+mod post;
+pub use post::zgx_post;
 
 /// The app's runtime, for its states and theme.
 ///
@@ -628,6 +710,70 @@ pub unsafe extern "C" fn zgx_headless_bounds(
     let r = scene.bounds(node);
     // SAFETY: the caller's: four floats.
     unsafe { std::ptr::copy_nonoverlapping([r.x, r.y, r.width, r.height].as_ptr(), out, 4) };
+    true
+}
+
+/// Types `text` into the focused input, or the first input (depth first)
+/// as it is clicked: each line as typed, each line break (`\n`) as Enter;
+/// then lays out. False if there is no input.
+///
+/// # Safety
+/// `headless` is live; `text` is `len` bytes, live for the call.
+#[doc(hidden)]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_headless_type(
+    headless: *mut Headless,
+    text_at: *const u8,
+    len: usize,
+) -> bool {
+    use zgx::input::{InputEvent, Key, Modifiers, PointerButton};
+    // SAFETY: the caller's.
+    let (headless, Some(typed)) = (unsafe { &mut *headless }, unsafe { text(text_at, len) }) else {
+        return false;
+    };
+    let ui = &mut headless.ui;
+    ui.prepare_frame();
+    if ui.focused_editor().is_none() {
+        let found = {
+            let scene = ui.scene.borrow();
+            let mut stack = vec![scene.root()];
+            let mut found = None;
+            while let Some(node) = stack.pop() {
+                if ui.is_editor(node) {
+                    found = Some(scene.bounds(node));
+                    break;
+                }
+                stack.extend(scene.children(node).iter().rev().copied());
+            }
+            found
+        };
+        let Some(r) = found else {
+            return false;
+        };
+        let (x, y, button) = (
+            r.x + r.width / 2.,
+            r.y + r.height / 2.,
+            PointerButton::Primary,
+        );
+        ui.dispatch(InputEvent::PointerDown { x, y, button });
+        ui.dispatch(InputEvent::PointerUp { x, y, button });
+        ui.prepare_frame();
+    }
+    for (i, line) in typed.split('\n').enumerate() {
+        if i > 0 {
+            let (key, modifiers) = (Key::Enter, Modifiers::default());
+            ui.dispatch(InputEvent::KeyDown {
+                key: key.clone(),
+                modifiers,
+                repeat: false,
+            });
+            ui.dispatch(InputEvent::KeyUp { key, modifiers });
+        }
+        if !line.is_empty() {
+            ui.dispatch(InputEvent::Text(line.into()));
+        }
+        ui.prepare_frame();
+    }
     true
 }
 
