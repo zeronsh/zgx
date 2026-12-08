@@ -434,3 +434,70 @@ a_shortcut_names_the_command_holding_it :: proc(t: ^testing.T) {
 	_, held := ui.shortcut_owner("cmd+e")
 	testing.expect(t, !held)
 }
+
+// Clicks the sliding buttons took: this test's alone.
+slid_shown, slid_target: int
+
+@(test)
+an_element_sliding_away_takes_hits_where_it_is_going :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	away := ui.state(0.0)
+	slid_shown, slid_target = 0, 0
+	ui.mount(h, ui.column({
+		ui.button({ui.animated(.X, ui.tween(away, ms = 5000)), ui.on_click(proc() {slid_shown += 1}), "Shown"}),
+		ui.button({ui.animated(.X, ui.tween(away, ms = 5000)), ui.hit_target(), ui.on_click(proc() {slid_target += 1}), "Target"}),
+	}))
+	// At rest both are where they show.
+	testing.expect(t, ui.click(h, "Shown"))
+	testing.expect(t, ui.click(h, "Target"))
+	testing.expect_value(t, slid_shown, 1)
+	testing.expect_value(t, slid_target, 1)
+	// Sent 600 points away over 5 s, a moment in: each still shows where it
+	// was; the one hit at its target no longer takes a click there.
+	ui.set(away, 600)
+	ui.wait(h, 16)
+	ui.click(h, "Shown")
+	ui.click(h, "Target")
+	testing.expect_value(t, slid_shown, 2)
+	testing.expect_value(t, slid_target, 1)
+}
+
+Bubbled :: struct {
+	inner, outer: int,
+	stop:         bool,
+}
+
+@(test)
+an_event_bubbles_up_until_a_listener_stops_it :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	b := Bubbled{}
+	field := ui.ref()
+	defer ui.release_ref(field)
+	ui.mount(h, ui.column({
+		ui.on_event(proc(e: ui.Event, data: rawptr) -> bool {
+				if e.kind == .Key {(cast(^Bubbled)data).outer += 1}
+				return false
+			}, &b),
+		ui.column({
+			ui.on_event(proc(e: ui.Event, data: rawptr) -> bool {
+					b := cast(^Bubbled)data
+					if e.kind != .Key {return false}
+					b.inner += 1
+					return b.stop
+				}, &b),
+			ui.button({ui.ref(field), "Inside"}),
+		}),
+	}))
+	testing.expect(t, ui.focus(field))
+	ui.wait(h, 0)
+	testing.expect(t, ui.press_key(h, "x"))
+	testing.expect_value(t, b.inner, 1)
+	testing.expect_value(t, b.outer, 1)
+	// Stopped by the nearer: the outer doesn't hear it.
+	b.stop = true
+	testing.expect(t, ui.press_key(h, "x"))
+	testing.expect_value(t, b.inner, 2)
+	testing.expect_value(t, b.outer, 1)
+}

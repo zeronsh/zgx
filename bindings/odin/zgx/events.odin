@@ -115,6 +115,12 @@ unfocused_keys :: proc(on := true) -> Prop {return area_flag(in_events(EXTRA_UNF
 on_document_event :: proc {on_document_event_plain, on_document_event_data}
 on_document_event_plain :: proc(h: proc(e: Event) -> bool) -> Prop {return event_prop(in_events(EXTRA_ON_DOCUMENT_EVENT), h)}
 on_document_event_data :: proc(h: proc(e: Event, data: rawptr) -> bool, data: rawptr) -> Prop {return event_prop_data(in_events(EXTRA_ON_DOCUMENT_EVENT), h, data)}
+// Every key, press, release, move and wheel coming to it or bubbling up
+// through it from what it holds, `e.kind` saying which: answering true
+// stops it there (an ancestor's doesn't hear it).
+on_event :: proc {on_event_plain, on_event_data}
+on_event_plain :: proc(h: proc(e: Event) -> bool) -> Prop {return event_prop(in_events(EXTRA_ON_EVENT), h)}
+on_event_data :: proc(h: proc(e: Event, data: rawptr) -> bool, data: rawptr) -> Prop {return event_prop_data(in_events(EXTRA_ON_EVENT), h, data)}
 // Clicked, or pressed from the keyboard once focused, told the keys held
 // (`e.held`): a Command-click opening in full, a Shift-click a range.
 on_click_with :: proc {on_click_with_plain, on_click_with_data}
@@ -166,6 +172,11 @@ call_copy :: proc "c" (data, _: rawptr, text: [^]u8, text_len: uint, html: [^]u8
 	zgx_copy_answer(out, raw_str(t), raw_str(h), len(h) > 0)
 	return true
 }
+// While its animated styles (`animated` with a tween or spring) move it,
+// it and what it holds take clicks and hover where they're going, not
+// where they show (Luau's `hit = "target"`): a list's row sliding away
+// can't be clicked on its way out. A loop has no goal: it hits as shown.
+hit_target :: proc(on := true) -> Prop {return {prop = EXTRA_HIT, tag = TAG_BOOL, word = u32(on)}}
 // Dragging it drags the window (a title bar of the app's own).
 window_drag :: proc(on := true) -> Prop {return area_flag(in_events(EXTRA_WINDOW_DRAG), on)}
 

@@ -93,6 +93,7 @@ pub(super) const AREA: Area = Area {
         ("ZOOMABLE", extra::ZOOMABLE),
         ("ON_PASTE", extra::ON_PASTE),
         ("ON_DOCUMENT_EVENT", extra::ON_DOCUMENT_EVENT),
+        ("ON_EVENT", extra::ON_EVENT),
         ("UNFOCUSED_KEYS", extra::UNFOCUSED_KEYS),
         ("ON_CLICK_WITH", extra::ON_CLICK_WITH),
         ("ON_LIST_END", extra::ON_LIST_END),
@@ -228,6 +229,9 @@ pub mod extra {
     /// answering with `copy_answer`, or nothing for the selection's own
     /// text.
     pub const ON_COPY: u16 = AT + 48;
+    /// Every key, press, release, move and wheel coming to it or bubbling
+    /// up through it (an `EventFn`): answering true stops it there.
+    pub const ON_EVENT: u16 = AT + 49;
 }
 
 /// Which event a [`RawEvent`] is.
@@ -489,6 +493,7 @@ pub(super) unsafe fn apply(mut view: View, own: &[RawProp]) -> View {
             extra::UNFOCUSED_KEYS if flag => view = view.takes_unfocused_keys(),
             extra::LIST_NAVIGATION => view = view.keyboard_navigation(flag),
             extra::ON_DOCUMENT_EVENT
+            | extra::ON_EVENT
             | extra::ON_CLICK_WITH
             | extra::ON_LIST_END
             | extra::ON_LIST_START
@@ -568,60 +573,79 @@ unsafe fn told(view: View, prop: u16, h: Handler, distance: f32) -> View {
         extra::ON_AT_END => {
             view.on_at_end(move |at| simple(event::AT_END, if at { held::ON } else { 0 }))
         }
-        _ => view.on_document_event(move |event| {
-            let (kind, x, y, dx, dy, flags, key) = match event {
-                InputEvent::KeyDown {
-                    key,
-                    modifiers,
-                    repeat,
-                    ..
-                } => (
-                    event::KEY,
-                    0.,
-                    0.,
-                    0.,
-                    0.,
-                    flags_of(*modifiers) | if *repeat { held::REPEAT } else { 0 },
-                    Some(key_name(key)),
-                ),
-                InputEvent::KeyUp { key, modifiers, .. } => (
-                    event::KEY_UP,
-                    0.,
-                    0.,
-                    0.,
-                    0.,
-                    flags_of(*modifiers),
-                    Some(key_name(key)),
-                ),
-                InputEvent::PointerDown { x, y, .. } => (event::PRESS, *x, *y, 0., 0., 0, None),
-                InputEvent::PointerUp { x, y, .. } => (event::RELEASE, *x, *y, 0., 0., 0, None),
-                InputEvent::PointerMove { x, y } => (event::POINTER_MOVE, *x, *y, 0., 0., 0, None),
-                InputEvent::Scroll {
-                    x,
-                    y,
-                    delta_x,
-                    delta_y,
-                } => (event::WHEEL, *x, *y, *delta_x, *delta_y, 0, None),
-                _ => return,
-            };
-            let key = key.unwrap_or_default();
-            let e = RawEvent {
-                kind,
-                flags,
-                x,
-                y,
-                local_x: x,
-                local_y: y,
-                dx,
-                dy,
-                key: key.as_ptr(),
-                key_len: key.len(),
-                ..RawEvent::default()
-            };
+        extra::ON_EVENT => view.on_event(move |cx| {
+            if cx.phase == zgx::input::EventPhase::Capture {
+                return;
+            }
             // SAFETY: the caller's.
-            unsafe { h.call(&e) };
+            if unsafe { told_event(&h, &cx.event) } {
+                cx.stop_propagation();
+            }
+        }),
+        _ => view.on_document_event(move |event| {
+            // SAFETY: the caller's.
+            unsafe { told_event(&h, event) };
         }),
     }
+}
+
+/// Tells `h` a key, press, release, move or wheel `event` as a script's
+/// handler hears it (others not at all); its answer, false for those.
+///
+/// # Safety
+/// `h`'s function and data are live.
+unsafe fn told_event(h: &Handler, event: &InputEvent) -> bool {
+    let (kind, x, y, dx, dy, flags, key) = match event {
+        InputEvent::KeyDown {
+            key,
+            modifiers,
+            repeat,
+            ..
+        } => (
+            event::KEY,
+            0.,
+            0.,
+            0.,
+            0.,
+            flags_of(*modifiers) | if *repeat { held::REPEAT } else { 0 },
+            Some(key_name(key)),
+        ),
+        InputEvent::KeyUp { key, modifiers, .. } => (
+            event::KEY_UP,
+            0.,
+            0.,
+            0.,
+            0.,
+            flags_of(*modifiers),
+            Some(key_name(key)),
+        ),
+        InputEvent::PointerDown { x, y, .. } => (event::PRESS, *x, *y, 0., 0., 0, None),
+        InputEvent::PointerUp { x, y, .. } => (event::RELEASE, *x, *y, 0., 0., 0, None),
+        InputEvent::PointerMove { x, y } => (event::POINTER_MOVE, *x, *y, 0., 0., 0, None),
+        InputEvent::Scroll {
+            x,
+            y,
+            delta_x,
+            delta_y,
+        } => (event::WHEEL, *x, *y, *delta_x, *delta_y, 0, None),
+        _ => return false,
+    };
+    let key = key.unwrap_or_default();
+    let e = RawEvent {
+        kind,
+        flags,
+        x,
+        y,
+        local_x: x,
+        local_y: y,
+        dx,
+        dy,
+        key: key.as_ptr(),
+        key_len: key.len(),
+        ..RawEvent::default()
+    };
+    // SAFETY: the caller's.
+    unsafe { h.call(&e) }
 }
 
 fn get(handlers: &Handlers, which: u32) -> Option<Handler> {

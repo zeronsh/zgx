@@ -28,7 +28,7 @@ pub(super) const AREA: Area = Area {
     name: "anim",
     number: AREA_NUMBER,
     kinds: &[],
-    extras: &[("ANIM", extra::ANIM)],
+    extras: &[("ANIM", extra::ANIM), ("HIT", extra::HIT)],
 };
 
 /// This area's kinds.
@@ -42,6 +42,10 @@ pub mod extra {
     /// `STATE_INT`, `STATE_NUM`, `STATE_BOOL` or `STATE_F32`; none for a
     /// loop), the curve in `b` (a [`super::Spec`] from [`super::spec`]).
     pub const ANIM: u16 = AT;
+    /// Takes hits where its bound styles are going, not where they show
+    /// (a boolean in `word`; Luau's `hit = "target"`): a loop has no goal,
+    /// so hits where it shows.
+    pub const HIT: u16 = AT + 1;
 }
 
 /// A binding's curve and what its 0 to 1 maps to: with neither `from` nor
@@ -221,6 +225,9 @@ pub(super) unsafe fn apply(mut view: View, own: &[RawProp]) -> View {
     if bound.is_empty() {
         return view;
     }
+    if own.iter().any(|p| p.prop == extra::HIT && p.word != 0) {
+        view = hit_at_goals(view, &bound);
+    }
     if bound.iter().any(|(p, ..)| matches!(p, Prop::X | Prop::Y)) {
         view = view.pixel_snap();
     }
@@ -247,6 +254,41 @@ pub(super) unsafe fn apply(mut view: View, own: &[RawProp]) -> View {
                 }
             }
             styles
+        })
+    })
+}
+
+/// `view` taking hits where `bound`'s styles are going: each tween's or
+/// spring's state is its goal, kept on the scene as it changes.
+#[cold]
+#[inline(never)]
+fn hit_at_goals(view: View, bound: &[(Prop, Rc<Spec>, Option<Source>)]) -> View {
+    let goals: Vec<(Prop, Rc<Spec>, Source)> = bound
+        .iter()
+        .filter_map(|(prop, spec, source)| Some((*prop, spec.clone(), source.clone()?)))
+        .collect();
+    component(move |cx| {
+        let runtime = cx.runtime();
+        view.on_mount(move |handle| {
+            let (target, goals) = (handle.clone(), goals.clone());
+            let effect = runtime.effect(move || {
+                let lits: Vec<(Prop, Lit)> = goals
+                    .iter()
+                    .filter_map(|(prop, spec, source)| {
+                        let t = source();
+                        let lit = match (&spec.from, &spec.to) {
+                            (Some(a), Some(b)) => crate::lower::mixed(a, b, t)?,
+                            _ => Lit::Num(t),
+                        };
+                        Some((*prop, lit))
+                    })
+                    .collect();
+                let goal = crate::lower::hit_goal(&lits);
+                if let Some(scene) = target.scene() {
+                    scene.borrow_mut().set_hit_target(target.node(), Some(goal));
+                }
+            });
+            handle.retain(effect);
         })
     })
 }

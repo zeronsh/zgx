@@ -59,7 +59,7 @@ rust:zgx::compose::switch_or_none             show
 ui.each                                       each
 ui.grid                                       grid
 ui.overlay                                    overlay
-ui.presence                                   missing
+ui.presence                                   presence
 ui.scroll                                     scroll
 ui.scroll_x                                   scroll_x
 ui.show                                       show

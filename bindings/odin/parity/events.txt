@@ -11,7 +11,7 @@ NodeProps.drop_when                drop_when
 NodeProps.focus_group              focus_group
 NodeProps.focus_on_press           focus_on_press
 NodeProps.focusable                focusable
-NodeProps.hit                      missing
+NodeProps.hit                      hit_target
 NodeProps.on_aux_click             on_aux_click
 NodeProps.on_blur                  on_blur
 NodeProps.on_click                 on_click
@@ -55,7 +55,7 @@ rust:View::focus_group             focus_group
 rust:View::focus_on_press          focus_on_press
 rust:View::focusable               focusable
 rust:View::keyboard_navigation     list_keys
-rust:View::on_action               odin-core: Rust-typed actions downcast from a value; Odin apps name theirs as commands (command, run_command) and keys (on_key, shortcut)
+rust:View::on_action               odin-core: a Rust app's typed actions come from its keymap (View::keymap), which Odin doesn't have yet (editing.txt's row, missing): until it does there is no action to hear
 rust:View::on_at_end               on_at_end
 rust:View::on_click_with           on_click_with
 rust:View::on_document_event       on_document_event
@@ -66,7 +66,7 @@ rust:View::on_drag_spring          on_drag_spring
 rust:View::on_drop                 on_drop
 rust:View::on_drop_when            drop_when
 rust:View::on_end                  on_list_end
-rust:View::on_event                odin-core: a raw EventContext listener; Odin has a typed handler for each kind (on_key, on_press, on_wheel...) and on_document_event for all of them
+rust:View::on_event                on_event
 rust:View::on_files_drop           on_file_drop
 rust:View::on_mount                on_mount
 rust:View::on_navigate             on_navigate
