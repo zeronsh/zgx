@@ -507,6 +507,7 @@ unsafe fn tree_view(raw: &RawTree, composed: Option<&'static Composed>) -> View 
             props: slice(raw.props, raw.props_len),
             kids: slice(raw.kids, raw.kids_len),
             composed,
+            animating: animating(),
         }
     };
     match tree.nodes.len() {
@@ -661,6 +662,9 @@ struct Tree<'a> {
     /// selectors can name is a mount point (`mount_point`), made through
     /// these.
     composed: Option<&'static Composed>,
+    /// What makes its named elements anime's, if the thread animates: read
+    /// once a tree, not a node.
+    animating: Option<&'static crate::native::areas::anim::anime::Animating>,
 }
 
 /// Node `at`'s view, with its children's: each an earlier node (a later one,
@@ -766,7 +770,7 @@ unsafe fn made<const COMPOSED: bool>(tree: &Tree, at: usize) -> View {
     if raw.flags & flag::NAMED != 0 {
         // SAFETY: the caller's.
         view = unsafe { with_id(view, own) };
-        if let Some(animating) = animating() {
+        if let Some(animating) = tree.animating {
             // SAFETY: the caller's.
             view = unsafe { (animating.element)(view, raw, own) };
         }

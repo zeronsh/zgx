@@ -9,7 +9,8 @@
 //! area's own, so it grows without touching another's.
 use super::{Area, Made, first_extra, first_kind};
 use crate::native::{
-    Callback, RawNode, RawProp, RawTree, RowFn, Tree, called, composed, held, slice, str_of, tag,
+    Callback, RawNode, RawProp, RawTree, RowFn, Tree, animating, called, composed, held, slice,
+    str_of, tag,
 };
 use zgx::{
     compose::{
@@ -465,6 +466,7 @@ pub(super) unsafe fn items(raw: &RawTree) -> Vec<View> {
             props: slice(raw.props, raw.props_len),
             kids: slice(raw.kids, raw.kids_len),
             composed: composed(),
+            animating: animating(),
         }
     };
     let Some(root) = tree.nodes.len().checked_sub(1) else {

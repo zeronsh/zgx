@@ -54,7 +54,10 @@ fn named(out: &Signal<f32>, anim: &Anim) {
     let _ = (out, anim);
 }
 
-/// The animated scalar for `anim`, owned by the component in `cx`.
+/// The animated scalar for `anim`, owned by the component in `cx`. Never
+/// inlined: `lower::styled` calls it for an animated property, rarely, and
+/// inlined it cost every node `styled` makes.
+#[inline(never)]
 pub(crate) fn drive(cx: &mut Context, anim: &Anim) -> Signal<f32> {
     let source = anim
         .source
