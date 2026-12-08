@@ -11,6 +11,7 @@ import argparse
 import os
 import pathlib
 import re
+import resource
 import select
 import shutil
 import signal
@@ -255,7 +256,7 @@ def run(smoke, args):
     shutil.rmtree(output, ignore_errors=True)
     probe_log = args.output / f"zgx-{name}.log"
     argv = [part.format(bin=args.binaries, out=output) for part in command.split()]
-    started = time.monotonic()
+    started, began = time.monotonic(), time.time()
     helpers, env = [], dict(os.environ)
     with probe_log.open("w") as log, (args.output / f"zgx-{name}-desktop.log").open("w") as desktop_log:
         try:
@@ -284,7 +285,59 @@ def run(smoke, args):
         status = drew_on_raster(output, probe_log, "ZGX_SHADER_LOG=1" in command)
     if status == 0 and argv[:2] == ["cargo", "test"]:
         status = ran_cargo_tests(probe_log, exact="--exact" in argv)
+    args.spans.append((name, began, time.time()))
     return name, status, time.monotonic() - started, probe_log
+
+
+CORE_PATTERN = pathlib.Path("/proc/sys/kernel/core_pattern")
+
+
+def keep_cores(directory, pattern_file=CORE_PATTERN):
+    """Every process a probe starts (its example, a web view's helpers) that
+    dies on a signal leaves its core in `directory`, named for its
+    executable's path (`%E`, its slashes as `!`) and pid, so gdb can read it
+    afterwards (`backtraces`): web-view-schemes died of SIGSEGV at its exit
+    once (47942060415) and left nothing to read. The kernel's pattern is
+    set as root, or with sudo where that needs no password (CI's runners);
+    the directory, or None and why not (a container, which shares its host's
+    pattern)."""
+    directory.mkdir(parents=True, exist_ok=True)
+    pattern = f"{directory}/core.%E.%p"
+    soft, hard = resource.getrlimit(resource.RLIMIT_CORE)
+    resource.setrlimit(resource.RLIMIT_CORE, (hard, hard))
+    if hard == 0:
+        return None, "the core size limit is 0"
+    try:
+        pattern_file.write_text(pattern)
+    except OSError:
+        subprocess.run(["sudo", "-n", "sysctl", "-q", f"kernel.core_pattern={pattern}"],
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+    try:
+        now = pattern_file.read_text().strip()
+    except OSError as error:
+        return None, f"the core pattern can't be read ({error})"
+    return (directory, None) if now == pattern else (None, f"the kernel's core pattern is {now!r}")
+
+
+def backtraces(directory, spans):
+    """A backtrace of every thread for each core in `directory`, written
+    beside it (`.bt.txt`): [(core, executable, the probes running as it was
+    written (`spans`: name, start, end, wall-clock), its backtrace)]."""
+    found = []
+    for core in sorted(directory.glob("core.*")):
+        if core.suffix == ".txt":
+            continue
+        executable = core.name[len("core."):].rsplit(".", 1)[0].replace("!", "/")
+        written = core.stat().st_mtime
+        probes = [name for name, start, end in spans if start - 1 <= written <= end + 1]
+        try:
+            text = subprocess.run(["gdb", "-batch", "-nx", "-ex", "info sharedlibrary", "-ex", "thread apply all bt",
+                                   executable, str(core)], capture_output=True, text=True, timeout=300).stdout
+        except (OSError, subprocess.TimeoutExpired) as error:
+            text = f"gdb couldn't read it: {error!r}"
+        core.with_name(core.name + ".bt.txt").write_text(text)
+        found.append((core, executable, probes, text))
+    return found
 
 
 def ran_cargo_tests(probe_log, exact=False):
@@ -350,6 +403,10 @@ def main():
     smokes.sort(key=lambda s: -COST.get(s[0], 10))
     args.output.mkdir(parents=True, exist_ok=True)
     group = os.environ.get("GITHUB_ACTIONS") == "true"
+    cores, why_not = keep_cores(args.output / "zgx-cores")
+    if not cores:
+        print(f"cores of probes that die on a signal aren't kept: {why_not}", flush=True)
+    args.spans = []
     failures, results = [], []
     started = time.monotonic()
     # A fresh runner builds font caches on first use: once, here, rather
@@ -403,6 +460,11 @@ def main():
                         print(f"::group::{path}\n{body}::endgroup::" if group else f"--- {path}\n{body}", flush=True)
                 if group:
                     print(f"::error title=Linux smoke {name} failed::{log}", flush=True)
+    for core, executable, probes, text in backtraces(cores, args.spans) if cores else []:
+        header = f"core of {executable} ({core}), while {', '.join(probes) or 'no probe'} ran"
+        print(f"::group::{header}\n{text}::endgroup::" if group else f"--- {header}\n{text}", flush=True)
+        if group:
+            print(f"::error title=A probe's process died on a signal::{header}; backtrace in {core}.bt.txt", flush=True)
     print(f"\n{len(smokes)} probes in {time.monotonic() - started:.0f}s wall, "
           f"{sum(r[0] for r in results):.0f}s total, {args.jobs} at a time")
     for seconds, name, status in sorted(results, reverse=True):
