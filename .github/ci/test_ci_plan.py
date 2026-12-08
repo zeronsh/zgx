@@ -49,7 +49,8 @@ class RuleTests(unittest.TestCase):
             ("crates/zgx-gpu/README.md", NONE), ("vendor/winit/ZGX_PATCH.md", NONE),
             ("scripts/perf/README.md", NONE), (".github/workflows/release.yml", NONE),
             (".github/workflows/site.yml", NONE), (".github/workflows/ci-caches.yml", NONE),
-            (".github/workflows/perf-base.yml", NONE), (".github/ci/cache-worker/worker.js", NONE),
+            (".github/workflows/perf-base.yml", NONE), (".github/workflows/xeon.yml", NONE),
+            (".github/ci/cache-worker/worker.js", NONE),
             ("comparisons/gpui/src/main.rs", NONE), ("fuzz/fuzz_targets/parse.rs", NONE),
         ])
 
@@ -203,8 +204,13 @@ class SelectTests(unittest.TestCase):
 
     def test_core_change(self):
         jobs, _ = plan.select(["crates/zgx/src/layout.rs", "docs/layout.md"], "pull_request")
-        self.assertTrue(all(jobs.values()))
+        self.assertTrue(all(on for job, on in jobs.items() if job != plan.PERF_XEON))
         self.assertEqual(self.reserve(jobs), {"linux": 10, "windows": 2, "macos": 2})
+        # On xeon, perf's parts are one job there: two hosted runners fewer.
+        plan.use_xeon(jobs, {"perf": "`x`"}, "xeon")
+        self.assertTrue(jobs[plan.PERF_XEON])
+        self.assertFalse(any(jobs[part] for part in plan.PERF_PARTS))
+        self.assertEqual(self.reserve(jobs), {"linux": 8, "windows": 2, "macos": 2})
 
     def test_perf_on_pull_requests_only_for_what_it_measures_or_the_label(self):
         tests_only = ["crates/zgx/tests/overlays.rs"]
@@ -216,6 +222,29 @@ class SelectTests(unittest.TestCase):
             self.assertIn("ci:perf", why[job])
         jobs, _ = plan.select(["crates/zgx-desktop/src/x11_startup.rs"], "pull_request")
         self.assertFalse(jobs["perf"])  # linked, but no headless scene runs it
+
+    def test_perf_takes_xeon_only_when_up_free_and_ours(self):
+        now = 10_000_000.0
+        beat = {"name": "heartbeat", "status": "completed", "created": now - 600, "started": now - 590}
+        self.assertEqual(plan.perf_runner(True, True, [beat], now), (True, "xeon"))
+        for enabled, own, jobs, why in [
+            (False, True, [beat], "ZGX_PERF_XEON"),
+            (True, False, [beat], "fork"),
+            (True, True, [], "heartbeat"),
+            (True, True, [{**beat, "created": now - 3600, "started": now - 3590}], "heartbeat"),
+            # Queued past ten minutes: down, though a heartbeat started since.
+            (True, True, [beat, {"name": "perf-xeon", "status": "queued", "created": now - 700, "started": None}],
+             "queued 11 min"),
+            # Busy: the next perf goes to the hosted runners rather than wait.
+            (True, True, [beat, {"name": "perf-xeon", "status": "queued", "created": now - 60, "started": None}],
+             "waiting"),
+        ]:
+            on, reason = plan.perf_runner(enabled, own, jobs, now)
+            self.assertFalse(on, why)
+            self.assertIn(why, reason)
+        # A perf job running there is xeon up, heartbeat or not.
+        running = {"name": "perf-xeon", "status": "in_progress", "created": now - 900, "started": now - 880}
+        self.assertTrue(plan.perf_runner(True, True, [running], now)[0])
 
     def test_perf_with_every_main_run(self):
         jobs, _ = plan.select(["crates/zgx/tests/overlays.rs"], "push")
@@ -241,22 +270,24 @@ class SelectTests(unittest.TestCase):
         self.assertIn("cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}\n", block)
 
     def test_workflow_jobs_match(self):
-        """ci.yml's jobs are plan.JOBS, each gated on the plan and admission, all in the result's needs."""
+        """ci.yml's jobs are plan.JOBS, each gated on the plan and admission (perf-xeon on the plan
+        alone: xeon is no runner of the shared pool), all in the result's needs."""
         text = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
-        workflow = set(re.findall(r"^  ([\w-]+):\n    needs: \[plan, admit[\],]", text, re.M))
+        workflow = set(re.findall(r"^  ([\w-]+):\n(?:    #.*\n)*    needs: \[plan[\],]", text, re.M))
         self.assertEqual(workflow, set(plan.JOBS))
         for job, runner in plan.JOBS.items():
             block = re.search(rf"^  {re.escape(job)}:\n((?:    .*\n|\s*\n)*)", text, re.M)
             self.assertIsNotNone(block, job)
             # perf merges its parts' counts: created once they end (admit.py's LATE_JOBS).
-            needs = "needs: [plan, admit, perf-main, perf-rest]" if job == "perf" else "needs: [plan, admit]"
+            needs = {"perf": "needs: [plan, admit, perf-main, perf-rest, perf-xeon]",
+                     plan.PERF_XEON: "needs: [plan]\n"}.get(job, "needs: [plan, admit]")
             self.assertIn(needs, block.group(1), job)
             gate = re.search(r"if: (?:\$\{\{ !cancelled\(\) && )?fromJSON\(needs\.plan\.outputs\.jobs\)"
                              r"(?:\.(\w+)|\['([\w-]+)'\])(?: \}\})?\n", block.group(1))
             self.assertIsNotNone(gate, job)
             self.assertEqual(gate.group(1) or gate.group(2), job)
             runs_on = re.search(r"runs-on: (\S+)", block.group(1)).group(1)
-            self.assertIn({"linux": "ubuntu", "macos": "macos", "windows": "windows"}[runner], runs_on, job)
+            self.assertIn({"linux": "ubuntu", "macos": "macos", "windows": "windows", "xeon": "xeon"}[runner], runs_on, job)
         needs = re.search(r"name: CI result\n\s+needs: \[(.*)\]", text).group(1)
         self.assertEqual(set(needs.replace(" ", "").split(",")), {"plan", "admit", *plan.JOBS})
 

@@ -19,7 +19,8 @@
 //! Beside the page, a gray zgx drop target at (660, 100), 90 × 60, prints
 //! `DROPPED <text>` for each drag dropped on it.
 //!
-//! Prints `FINISHED <url>` as the page loads, `EVAL <json>` for a script it
+//! Prints `FINISHED <url>` as the page loads (`FAILED <url> <error>` as it
+//! doesn't), `EVAL <json>` for a script it
 //! then evaluates, `PAGE <json>` for each message the page sends (what it
 //! heard: clicks, typing, compositions, keys, choices, scrolling) and `ACTION <name>`
 //! for each of the app's shortcuts that fired: Ctrl+J (the page takes it),
@@ -173,6 +174,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 } => {
                     println!("PAGE {body} origin={origin} main={main_frame}")
                 }
+                WebViewEvent::NavigationFailed { url, error } => println!("FAILED {url} {error}"),
                 _ => {}
             });
             // A toggle button of zgx's beside the page (`pressed_when`):

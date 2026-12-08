@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Check native Wayland source-over alpha on an owned nested Sway compositor."""
-from sway_host import wait_for_openbox, sway_config
+from sway_host import openbox_command, wait_for_openbox, sway_config
 import argparse
 import json
 import os
@@ -58,7 +58,7 @@ def main():
                                    "1400x1000x24", "-ac"], stdout=subprocess.PIPE, text=True)
             assert select.select([xvfb.stdout], [], [], 30)[0], "owned Xvfb startup timed out"
             env["DISPLAY"] = ":" + xvfb.stdout.readline().strip()
-            wm = launch("openbox", ["openbox"], env=env)
+            wm = launch("openbox", openbox_command(args.output), env=env)
             wait_for_openbox(env, args.output, wm)
             compositor = launch("sway", ["sway", "--unsupported-gpu", "--config", str(config)], env=env)
             deadline = time.monotonic() + 8

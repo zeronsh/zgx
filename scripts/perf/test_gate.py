@@ -492,6 +492,21 @@ class AtOnceTests(unittest.TestCase):
         self.assertLessEqual(gate.AT_ONCE, {scene[0] for scene in gate.SCENES})
 
 
+class LeftOverTests(unittest.TestCase):
+    def test_a_stage_refuses_what_a_job_before_it_left(self):
+        """The binary cache or functions directory holding anything when the
+        gate begins is another job's (a wipe that failed): named, never
+        written into; empty or absent ones are a fresh start."""
+        with tempfile.TemporaryDirectory() as work:
+            work = pathlib.Path(work)
+            empty, full = work / 'empty', work / 'full'
+            empty.mkdir()
+            full.mkdir()
+            (full / 'style_bench').write_text('stale')
+            self.assertIsNone(gate.left_over([None, work / 'absent', empty]))
+            self.assertEqual(gate.left_over([empty, str(full)]), full)
+
+
 class PartsTests(unittest.TestCase):
     """`--parts`: a part builds with the very command a whole run gives it
     (the same binaries), and parts' results merge into one run's report."""
@@ -535,7 +550,7 @@ class PartsTests(unittest.TestCase):
         # SCENES' order (heavy-both, style, terminal), whichever part counted them.
         order = [line.split(' | ')[0][2:] for line in text.splitlines() if line.startswith('| ') and ' M |' in line]
         self.assertEqual(order, ['heavy-both', 'style', 'terminal'])
-        whole = gate.table_lines([main[0], main[1], terminal[0]], ['style'], 1.0, 'abc1234')
+        whole = gate.table_lines([main[0], main[1], terminal[0]], ['style'], 1.0, 'abc1234', '')  # parts naming no machine
         self.assertTrue(text.startswith('\n'.join(whole) + '\n'))
         self.assertIn('| style | 10.0 M | 10.5 M | +5.00% ⚠️ |', text)
         self.assertIn('**Output**', text)
@@ -550,6 +565,25 @@ class PartsTests(unittest.TestCase):
             with self.assertRaises(SystemExit) as failed:
                 gate.merge([work / 'a.json', work / 'b.json'], 1.0, None)
             self.assertIn('INFRA', str(failed.exception))
+
+    def test_the_table_names_the_machine_and_never_mixes_two(self):
+        """Counts move with the CPU (CI's xeon against its hosted runners): the
+        report says where both sides were counted, and parts counted on two
+        machines are no result."""
+        with tempfile.TemporaryDirectory() as work:
+            work = pathlib.Path(work)
+            one, other = self.result(['main'], []), self.result(['zgx-c'], [])
+            one['machine'] = other['machine'] = 'xeon'
+            (work / 'a.json').write_text(gate.json.dumps(one))
+            (work / 'b.json').write_text(gate.json.dumps(other))
+            gate.merge([work / 'a.json', work / 'b.json'], 1.0, work / 'perf.md')
+            self.assertIn('on **xeon**', (work / 'perf.md').read_text().splitlines()[0])
+            other['machine'] = 'hosted'
+            (work / 'b.json').write_text(gate.json.dumps(other))
+            with self.assertRaises(SystemExit) as failed:
+                gate.merge([work / 'a.json', work / 'b.json'], 1.0, None)
+            self.assertIn('INFRA', str(failed.exception))
+        self.assertNotIn('**', gate.table_lines([], [], 1.0, 'abc1234', '')[0].split('`abc1234`')[1])
 
 
 if __name__ == '__main__':

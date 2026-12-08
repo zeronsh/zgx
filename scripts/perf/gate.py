@@ -675,12 +675,13 @@ JOBS = int(os.environ.get('ZGX_GATE_JOBS', '1'))
 # animate) that counted the same on xeon, base and head, alone, then 16
 # at once with every other scene, then alone, in two runs of main
 # (47926376341, 47931571648; animate in the second, with getrusage on the
-# stepped clock). Every other scene is counted alone, after
+# stepped clock), and the fifteen after them (micro-vscroll-fixed-luau to
+# md-stream-fade), whose counts moved with zgx's timer thread or the
+# script watchdog until #2616 and counted the same in the same way on main
+# after its merge (47974098681). Every other scene is counted alone, after
 # them, so a new scene stays serial until shown to count the same. Not
-# here: those whose counts move with zgx's timer thread or the script
-# watchdog (list-state, list-estimate, library-scroll, transcript-scroll,
-# app-mail, ...), with Luau's string table (app-code), or with malloc's
-# placement (video).
+# here: those whose counts move with Luau's string table (app-sketch,
+# app-code, app-code-search) or with malloc's placement (video).
 AT_ONCE = frozenset((
     'heavy-both', 'heavy-stream', 'heavy-scroll', 'heavy-stream-at', 'lab-stream', 'lab-scroll', 'micro-state',
     'micro-vscroll-fixed', 'micro-vscroll-variable', 'editor-scroll', 'micro-state-luau', 'marks-rust', 'style',
@@ -691,6 +692,9 @@ AT_ONCE = frozenset((
     'fx-none', 'fx-layer', 'fx-reader', 'fx-passes', 'scroll-glass', 'scroll-glass-pointer',
     'mount', 'script-layout', 'spans-plain', 'spans-md', 'md-stream', 'md-stream-text', 'md-stream-fade-between',
     'note-letters', 'note-fence', 'animate',
+    'micro-vscroll-fixed-luau', 'micro-vscroll-variable-luau', 'script-update', 'anime', 'spans-follow',
+    'list-state', 'app-mail', 'list-estimate', 'library-scroll', 'library-scroll-lazy', 'transcript-scroll',
+    'transcript-scroll-plain', 'startup', 'app-chat', 'md-stream-fade',
 ))
 
 
@@ -1139,9 +1143,17 @@ def allocation_lines(rows):
     return lines
 
 
-def table_lines(rows, failed, threshold, sha):
+# What the counts were made on (ZGX_GATE_MACHINE: CI's `xeon` or `hosted`).
+# A count is exact on one machine and moves with the CPU (core count, caches:
+# up to 27% on one scene between CI's two), so only a change measured on one
+# machine means anything: the table names it.
+MACHINE = os.environ.get('ZGX_GATE_MACHINE', '')
+
+
+def table_lines(rows, failed, threshold, sha, machine=MACHINE):
     """The instruction table, a row a scene of `rows`."""
-    table = [f'**Instruction counts** (cachegrind, exact) against `{sha}`; the gate fails above '
+    on = f' on **{machine}**, base and head alike (compare changes, not counts, across machines)' if machine else ''
+    table = [f'**Instruction counts** (cachegrind, exact) against `{sha}`{on}; the gate fails above '
              f'+{threshold:g}%.', '', '| scene | base | head | change |', '| --- | ---: | ---: | ---: |']
     for name, before, after, delta, deltas in rows:
         flag = ' ⚠️' if name in failed else ''
@@ -1190,9 +1202,12 @@ def merge(paths, threshold, markdown):
     shas = {r['base'] for r in results}
     if len(shas) != 1:
         sys.exit(f'GATE INFRA FAILURE (not a performance result): the parts measured against {sorted(shas)}')
+    machines = {r.get('machine', '') for r in results}
+    if len(machines) != 1:
+        sys.exit(f'GATE INFRA FAILURE (not a performance result): the parts counted on {sorted(machines)}')
     parts = [part for part in PARTS if any(part in r['parts'] for r in results)]
     order = {scene[0]: at for at, scene in enumerate(SCENES)}
-    whole = {'base': shas.pop()}
+    whole = {'base': shas.pop(), 'machine': machines.pop()}
     for key in ('rows', 'printed', 'allocated', 'told'):
         whole[key] = sorted((item for r in results for item in r[key]), key=lambda item: order.get(item[0], 0))
     whole['explained'] = [row for r in results for row in r['explained']]
@@ -1204,7 +1219,7 @@ def merge(paths, threshold, markdown):
         verdict += f' (of the builds {", ".join(parts)} alone)'
     print(verdict, flush=True)
     if markdown:
-        text = table_lines(whole['rows'], whole['failed'], threshold, whole['base'])
+        text = table_lines(whole['rows'], whole['failed'], threshold, whole['base'], whole['machine'])
         for lines in sections(whole):
             text += [''] + lines
         for lines in explanations(whole):
@@ -1212,6 +1227,18 @@ def merge(paths, threshold, markdown):
         pathlib.Path(markdown).write_text('\n'.join(text) + '\n')
     if whole['failed']:
         sys.exit(verdict)
+
+
+def left_over(dirs):
+    """The first of `dirs` (paths, or None) that already holds something:
+    the binary cache before the head is built into it, the functions
+    directory before the counts. On a self-hosted runner whose wipe failed,
+    another job's binaries sat where this one's go (perf-xeon, Dec 7); a
+    run starts from nothing or doesn't start."""
+    for path in dirs:
+        if path and pathlib.Path(path).is_dir() and any(pathlib.Path(path).iterdir()):
+            return pathlib.Path(path)
+    return None
 
 
 def main():
@@ -1249,6 +1276,10 @@ def main():
                    capture_output=True)
     cache = os.environ.get('ZGX_GATE_BIN_CACHE')
     cache = pathlib.Path(cache) if cache else None
+    left = left_over(([cache] if args.stage != 'run' else []) + ([FUNCTIONS] if args.stage != 'head' else []))
+    if left:
+        sys.exit(f'INFRA: the gate found {left} written before it began: a job before this one left it (a wipe that '
+                 'failed), and what this run writes there could be mixed with it, so nothing is counted')
     # The base's from the cache, before the head's take its place there.
     cached = args.stage != 'head' and cache is not None and built(base, cache, parts)
     if cached:
@@ -1268,7 +1299,7 @@ def main():
         build(base, target, WORK / 'gate-bin-base', parts)
     sha = subprocess.run(['git', 'rev-parse', '--short', args.base], cwd=ROOT, capture_output=True,
                          text=True).stdout.strip()
-    result = {'base': sha, 'parts': list(parts), 'rows': [], 'failed': [], 'printed': [], 'print_time': 0.0,
+    result = {'base': sha, 'machine': MACHINE, 'parts': list(parts), 'rows': [], 'failed': [], 'printed': [], 'print_time': 0.0,
               'allocated': [], 'allocs_time': 0.0, 'explained': [], 'told': [], 'layout_time': None}
 
     def keep():
