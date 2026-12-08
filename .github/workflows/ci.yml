@@ -16,3 +16,18 @@ jobs:
     container: ubuntu:24.04
     steps:
       - run: echo "xeon is up"
+  # EXPERIMENT: an empty container image runs the job on the runner itself.
+  no-image:
+    if: github.repository == 'zeronsh/zgx'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    container:
+      image: ${{ github.event_name == 'never' && 'ubuntu:24.04' || '' }}
+      options: --cpus 2
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ github.token }}
+    env:
+      KIND: ${{ github.event_name == 'never' && 'xeon-' || '' }}
+    steps:
+      - run: 'if [ -e /.dockerenv ]; then echo IN-CONTAINER; else echo ON-RUNNER; fi; echo "kind=[$KIND]"; whoami'
