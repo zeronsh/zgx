@@ -496,3 +496,40 @@ end }"##,
     assert!(empty.error().is_some());
     assert_eq!(shown(&mut empty, &["Save"]), ["Save"]);
 }
+
+/// A wrap whose node holds mount points (every element is one while a
+/// target names a class) keeps what lowers them: a row added to a list
+/// after the wrap shows inside it.
+#[test]
+fn a_row_added_after_a_wrap_shows_inside_it() {
+    const ROWS: &str = r##"
+local items = ui.shared("items", { "a" })
+return ui.column {
+    ui.each(items, function(item)
+        return ui.row { id = "row-" .. item, class = "row", ui.text { id = "t-" .. item, "Row " .. item } }
+    end),
+}
+"##;
+    let mut h = Harness::new(|runtime| {
+        let host = ScriptHost::inline(runtime, "app", ROWS);
+        host.set_scripts(vec![Script::code(
+            "card.luau",
+            r##"ui.contribute { target = ".row", before = ui.text { "Before" } }
+ui.contribute { target = "#t-e", wrap = function(el)
+    return ui.column { ui.text { "Card" }, el }
+end }"##,
+        )]);
+        host
+    });
+    h.frames(2);
+    assert_eq!(h.error(), None);
+    let rows = |items: &[&str]| {
+        let items: Vec<zgx_script::Value> = items.iter().map(|i| (*i).into()).collect();
+        zgx_script::Value::List(zgx_script::Slice::from(items.as_slice()))
+    };
+    h.host.shared("items", rows(&[])).set(rows(&["a", "e"]));
+    assert_eq!(
+        shown(&mut h, &["Before", "Row a", "Card", "Row e"]),
+        ["Before", "Row a", "Before", "Card", "Row e"]
+    );
+}

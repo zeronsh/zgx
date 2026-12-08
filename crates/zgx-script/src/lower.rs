@@ -1265,6 +1265,9 @@ pub(crate) fn wrap_layer(
                 let view = build_scoped_seeing(&vm, cx, &inside, WRAP_FN, &f, el, |root| {
                     made.set(matches!(root, mlua::Value::UserData(ud) if ud.is::<NodeUd>()));
                 });
+                // What it built reads its lowering (mount points hold it
+                // weakly): kept while the wrap is mounted.
+                cx.retain(inside.clone());
                 match made.get() {
                     true => view,
                     false => original(),
