@@ -21,7 +21,7 @@ ui.component<P>(build: (props: P) -> Node) -> (props: P) -> Node
 ui.on_mount(f: () -> ...unknown) -> ()
 ui.slot(name: string, props: Props?) -> Node
 ui.contribute(name: string, node: Node) -> ()
-ui.contribute({ target: string, before: Node?, after: Node?, replace: Node? }) -> ()
+ui.contribute({ target: string, before: Node?, after: Node?, replace: Node?, prepend: Node?, append: Node?, remove: boolean? }) -> ()
 ui.set<T>(state: State<T>, value: T) -> Action
 ui.toggle(state: State<boolean>) -> Action
 ui.add(state: State<number>, by: number?) -> Action
@@ -708,12 +708,12 @@ ui.contribute(
 
 ### Hooks
 
-`ui.contribute { target, before | after | replace = node }` adds at an element of the root script's without a slot. `target` takes the inspector's and `zgx test`'s selectors, matched against what the app's source writes as the interface is built:
+`ui.contribute { target, before | after | replace | prepend | append = node }` (or `remove = true`) adds at an element without a slot: the root script's, or one another script or native code added. `target` takes the inspector's and `zgx test`'s selectors, matched against what the app's source writes as the interface is built:
 
 - `#id`; `hook:name` (an element declaring `hook = "name"`); `.class`, every element with that class (`class = "session-row"`), and `.a.b`, both; `role:button "Save"` or a name (its `role` or its kind's, its `label` or literal text). Parts in one element narrow it: `#save .primary`.
 - `a >> b`: `b` anywhere inside `a`, as `#sidebar >> .session-row`. A chain is checked as each element mounts, so it holds inside list rows and components built later; where it doesn't, nothing is added.
 - A target matching several elements contributes at each. `@n`, `row` and `[n]` are refused: they are known only once the interface shows.
-- Targets match only the root script's elements, never what a script contributed.
+- Targets match the root script's elements and what owners added (other scripts, native code), never what the same script added, and never inside what the contribution itself added: so each applies once at most along a path, and two scripts targeting each other's additions end. A node another script put in a slot is no target.
 
 Under strict types a `target` is one of the app's ids, declared hooks or classes (`HookTarget`, which `zgx types` writes from its source, for an editor to offer), a chain (`HookChain`, any text: its parts combine freely, and `zgx lint` warns of each `#id`, `hook:` or `.class` in it that the app doesn't declare), or `ui.selector('role:button "Save"')` for a role or a name, which marks it as the app's internals.
 
@@ -721,6 +721,8 @@ Under strict types a `target` is one of the app's ids, declared hooks or classes
 - At the root of a `ui.show`'s or `ui.switch`'s branch, a component or a `ui.presence`'s content, they are siblings in the parent's flow that come and go with it (a presence's leave when its exit ends) and read what the root provides; at the app's root or a window's root, which can't have siblings, they are an error (`contributions()`).
 - At the root of a `ui.each` or `ui.list` row they apply a row each: what is added lays out as the list's own items, moves with its row as the list reorders, goes with it when it is removed, and reads what the row's root provides (`ui.use_context`), live. What a script adds reads what the app provides above where it lands, nearest first: a value converted into the script's VM, a state as the same state, which it may write. A function can't cross: an error naming it.
 - `replace` takes the element's place (an element in a container's children, or the root of a `ui.presence`'s content at any depth, each entry replaced as it enters and leaving with it: not the app's root, nor a split's panes); the last script's wins.
+- `prepend` and `append` (unstable) add the element's first and last child. Its own children stay as they are, their state kept, as these come and go. The first script or owner adding so (where none did as the interface was built) builds the interface again, once.
+- `remove = true` (unstable) leaves the element out: it isn't built at all. Of a removal and a replacement at one element, the later in the order below shows. When the removal goes (the script reloads without it, or its owner is taken back), the element is built fresh: its state starts again.
 - `host.contributions()` (`zgx inspect contributions`, MCP `zgx_contributions`) says what each does now: its script, target, place, how many elements it applies at (0: its target matches nothing showing) and its latest error, then each command's shortcut dropped because the root script's command (or an earlier script's) holds it (place `shortcut`; typed: `host.dropped_shortcuts()`). `host.elements(&ui, &handle)` (`zgx inspect elements`, MCP `zgx_elements`) lists the app's ids, classes and hooks grouped by the elements that provide context, with a selector that reaches each group and the names it provides and inherits: where a script can put something, and what it can read there.
 
 With the app above, a script adds a button before its Save:

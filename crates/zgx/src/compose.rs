@@ -1339,6 +1339,22 @@ impl View {
         self.children.push(child.into());
         self
     }
+    /// Add `child` before the existing children (what an owner adds as an
+    /// element's first child).
+    #[doc(hidden)]
+    pub fn first_child(mut self, child: impl Into<View>) -> Self {
+        self.children.insert(0, child.into());
+        self
+    }
+    /// Whether it is an element children are added to (a container, a
+    /// button, a scroll), not a text, a widget or a region.
+    #[doc(hidden)]
+    pub fn holds_children(&self) -> bool {
+        matches!(
+            self.kind,
+            Kind::Container(_) | Kind::Button | Kind::Scroll { .. }
+        )
+    }
     /// Add `children` after the existing children, in order.
     pub fn children(mut self, children: impl IntoIterator<Item = View>) -> Self {
         let children = children.into_iter();

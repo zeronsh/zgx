@@ -137,10 +137,14 @@ void zgx_app_render(zgx_app *app, zgx_view *view);
 #define ZGX_COMPOSE_BAD_TARGET (-2)
 #define ZGX_COMPOSE_BAD_PROP (-3)
 #define ZGX_COMPOSE_FAILED (-4)
-/* Where a contribution goes. */
+/* Where a contribution goes: beside the element, in its place, as its first
+ * or last child; ZGX_REMOVE builds nothing and the element isn't shown. */
 #define ZGX_BEFORE 0
 #define ZGX_AFTER 1
 #define ZGX_REPLACE 2
+#define ZGX_PREPEND 3
+#define ZGX_APPEND 4
+#define ZGX_REMOVE 5
 typedef struct zgx_text_out zgx_text_out;
 typedef zgx_view *(*zgx_build)(void *data, void *user);
 /* Called once, as what holds data and user is taken back or the runtime ends. */

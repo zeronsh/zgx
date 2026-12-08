@@ -127,8 +127,9 @@ fn contributing_and_taking_back_returns_to_the_baseline() {
         assert!(!shown.iter().any(|t| t == "Added") && shown.iter().any(|t| t == "Title"));
     };
     // Warm: what grows to its working size once (the scene's, the
-    // runtime's) does.
-    for _ in 0..64 {
+    // runtime's) does, some of it only past a hundred cycles (measured
+    // flat over a thousand after).
+    for _ in 0..200 {
         cycle(&mut ui, "warm");
     }
     let mut grew = Vec::with_capacity(4);
@@ -141,7 +142,7 @@ fn contributing_and_taking_back_returns_to_the_baseline() {
     }
     assert_eq!(
         freed.get(),
-        2 * 264,
+        2 * 400,
         "every filter and contribution let go of"
     );
     assert!(

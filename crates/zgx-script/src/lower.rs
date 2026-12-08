@@ -5,6 +5,7 @@
 //! what animations write, resolved over the node's own styles.
 use crate::Field;
 use crate::Slice;
+use crate::registry::Applied;
 use crate::{
     Actions, Vm, anim,
     anime::{Key as Property, target::Target, value::V},
@@ -439,6 +440,9 @@ pub(crate) struct Index {
     /// The parts targets name before `>>`, each once: elements matching one
     /// tell their subtree so (`Ancestry`).
     marks: Vec<crate::driver::Static>,
+    /// Whether any adds as an element's first or last child: then a mount
+    /// point's children have a region before and after them (`inside`).
+    inner: bool,
 }
 /// The registry's entries as the lowering reads them: the `Index` of its
 /// last change, swapped as owners change it (`Hooks::update`), so rows and
@@ -451,14 +455,18 @@ pub(crate) struct Hooks {
     /// elements`): those with an id, classes, a hook, values they provide,
     /// or that are private.
     pub(crate) mounted: std::cell::RefCell<HashMap<zgx::scene::NodeId, Rc<Node>>>,
-    /// The application's script: only its elements are targets, not what
-    /// scripts add (a replacement that matched its own target would
-    /// replace itself without end).
+    /// The application's script: its elements are targets outside what
+    /// owners add (another script's node in a slot is not); inside, every
+    /// owner's are, as `registry::Applied` lets each hook.
     app: std::rc::Weak<Vm>,
     /// Whether targets naming neither an id nor a hook were there as the
     /// interface was built: then every element of the app's is a mount
     /// point (`mount_point`), else those with an id or a hook alone.
     loose_built: bool,
+    /// Whether any added as an element's first or last child as the
+    /// interface was built: then mount points have regions for them
+    /// (`inside`).
+    inner_built: bool,
     /// What each mount point follows: one signal per id (`#id`) and per
     /// hook (`hook:name`) targets name, and one for the rest (`""`), made
     /// as a mount point first reads it and bumped as what targets it
@@ -503,6 +511,7 @@ impl Index {
                     }
                 })
                 .collect();
+            self.inner |= hook.inside();
             match (&hook.target.id, &hook.target.hook) {
                 (Some(id), _) => self.by_id.entry(id.as_str().into()).or_default().push(at),
                 (None, Some(name)) => self
@@ -531,6 +540,7 @@ impl Hooks {
     pub(crate) fn new(index: Index, app: Option<&Rc<Vm>>) -> Self {
         Hooks {
             loose_built: !index.loose.is_empty(),
+            inner_built: index.inner,
             index: std::cell::RefCell::new(Rc::new(index)),
             mounted: Default::default(),
             app: app.map(Rc::downgrade).unwrap_or_default(),
@@ -544,9 +554,13 @@ impl Hooks {
     /// Whether `index` can take this one's place in the interface built
     /// from it: no target naming neither an id nor a hook where there was
     /// none (an element without either is a mount point only where there
-    /// was), and the same `>>` parts (elements were marked by them).
+    /// was), the same `>>` parts (elements were marked by them), and none
+    /// adding inside an element where none did (mount points have no
+    /// regions for it).
     pub(crate) fn takes(&self, index: &Index) -> bool {
-        (index.loose.is_empty() || self.loose_built) && index.marks == self.index.borrow().marks
+        (index.loose.is_empty() || self.loose_built)
+            && (!index.inner || self.inner_built)
+            && index.marks == self.index.borrow().marks
     }
     /// `index` in place of what held, the mount points whose targets it
     /// changes told.
@@ -601,26 +615,33 @@ impl Hooks {
             self.signal(runtime, "").get();
         }
     }
-    /// Whether `node`, a child of the app's, is a mount point: what is
+    /// Whether `node` is a target, on the path `applied`: the app's own
+    /// outside what owners add, any owner's inside (where `Applied` says
+    /// which hooks apply), never a node holding another in its place.
+    fn targetable(&self, node: &Node, applied: Option<&Applied>) -> bool {
+        (applied.is_some() || std::rc::Weak::ptr_eq(&node.owner, &self.app))
+            && node.press_flags & crate::node::IN_PLACE == 0
+    }
+    /// Whether `node`, a child of a target's, is a mount point: what is
     /// added at it may change while it is shown.
-    fn mounts(&self, node: &Node) -> bool {
-        std::rc::Weak::ptr_eq(&node.owner, &self.app)
+    fn mounts(&self, node: &Node, applied: Option<&Applied>) -> bool {
+        self.targetable(node, applied)
             && (node.id.is_some() || node.hook().is_some() || self.loose_built)
     }
-    /// The `marks` an element of the app's matches, if any target is a
-    /// chain (`a >> b`).
-    fn marks_of(&self, node: &Node) -> Vec<usize> {
+    /// The `marks` a target matches, if any target is a chain (`a >> b`).
+    fn marks_of(&self, node: &Node, applied: Option<&Applied>) -> Vec<usize> {
         let index = self.index.borrow();
-        if index.marks.is_empty() || !std::rc::Weak::ptr_eq(&node.owner, &self.app) {
+        if index.marks.is_empty() || !self.targetable(node, applied) {
             return Vec::new();
         }
         (0..index.marks.len())
             .filter(|at| targets(&index.marks[*at], node))
             .collect()
     }
-    /// Whether a host lists `node` (`mounted`).
-    fn listed(&self, node: &Node) -> bool {
-        std::rc::Weak::ptr_eq(&node.owner, &self.app)
+    /// Whether a host lists `node` (`mounted`): the app's own alone.
+    fn listed(&self, node: &Node, applied: Option<&Applied>) -> bool {
+        applied.is_none()
+            && std::rc::Weak::ptr_eq(&node.owner, &self.app)
             && (node.id.is_some()
                 || !node.classes.is_empty()
                 || node.hook().is_some()
@@ -630,15 +651,21 @@ impl Hooks {
     pub(crate) fn all(&self) -> Vec<Rc<Hooked>> {
         self.index.borrow().all.clone()
     }
-    /// What is added at `node`, in the registry's order: none at one
-    /// another script added (a replacement that matched its own target
-    /// would replace itself without end).
+    /// What is added at `node`, on the path `applied`, in the registry's
+    /// order: at any owner's element, but no hook at its own owner's, nor
+    /// inside what it made (`Applied::lets`: a replacement matching its
+    /// own target would replace itself without end).
     /// `by_name`: whether its name may match (not the text that names its
     /// parent, the button and its label being one thing).
-    fn at(&self, node: &Node, by_name: bool) -> smallvec::SmallVec<[Rc<Hooked>; 2]> {
+    fn at(
+        &self,
+        node: &Node,
+        by_name: bool,
+        applied: Option<&Applied>,
+    ) -> smallvec::SmallVec<[Rc<Hooked>; 2]> {
         let index = self.index.borrow();
         if (node.id.is_none() && node.hook().is_none() && index.loose.is_empty())
-            || !std::rc::Weak::ptr_eq(&node.owner, &self.app)
+            || !self.targetable(node, applied)
         {
             return smallvec::SmallVec::new();
         }
@@ -654,7 +681,11 @@ impl Hooks {
         found
             .into_iter()
             .map(|at| &index.all[at])
-            .filter(|hook| (by_name || hook.target.text.is_none()) && targets(&hook.target, node))
+            .filter(|hook| {
+                (by_name || hook.target.text.is_none())
+                    && targets(&hook.target, node)
+                    && applied.is_none_or(|applied| applied.lets(hook))
+            })
             .cloned()
             .collect()
     }
@@ -707,7 +738,7 @@ fn chain_holds(chain: &[usize], mut at: Option<Rc<Ancestry>>) -> bool {
 /// `view`, an element of the app's a host lists (`Hooks::listed`), kept in
 /// `Hooks::mounted` while it is.
 fn listed(view: View, node: &Rc<Node>, hooks: &Hooks, low: &Rc<Lowering>) -> View {
-    if !hooks.listed(node) {
+    if !hooks.listed(node, low.applied.as_deref()) {
         return view;
     }
     struct Listed(std::rc::Weak<Lowering>, zgx::scene::NodeId);
@@ -790,40 +821,48 @@ fn contributed(hook: &Hooked, piece: &crate::node::Piece, low: &Rc<Lowering>) ->
     if !hook.chain.is_empty() {
         return chained_contribution(hook, piece, low);
     }
-    contributed_now(&hook.stats, piece, low)
+    contributed_now(&hook.hook, piece, low)
 }
 /// `contributed` for a chained target (`a >> b`): drawn where its
 /// ancestors hold, as it mounts; else nothing, not even a flex item.
 #[cold]
 #[inline(never)]
 fn chained_contribution(hook: &Hooked, piece: &crate::node::Piece, low: &Rc<Lowering>) -> View {
-    let (stats, chain) = (hook.stats.clone(), hook.chain.clone());
+    let (hook, chain) = (hook.hook.clone(), hook.chain.clone());
     let (piece, low) = (piece.clone(), low.clone());
     component(
         move |cx| match chain_holds(&chain, cx.try_service::<Ancestry>()) {
-            true => contributed_now(&stats, &piece, &low),
+            true => contributed_now(&hook, &piece, &low),
             false => div().hidden(),
         },
     )
 }
+/// What `hook` adds, built on its path (`registry::Applied`): its elements
+/// are its owner's, targets for every other owner's hooks, and none of
+/// its own owner's apply in it, nor it again. A script's node lowers as
+/// the app's does, its root a target too; native code's view is given
+/// the path its points read.
 fn contributed_now(
-    stats: &Rc<crate::node::ContributionStats>,
+    hook: &Rc<crate::node::HookContribution>,
     piece: &crate::node::Piece,
     low: &Rc<Lowering>,
 ) -> View {
-    let view = match piece {
-        crate::node::Piece::Node(node) => lower(node, low),
-        crate::node::Piece::Built(build) => host_built(build),
-    };
-    counted(view, stats)
-}
-/// What native code builds for a contribution, while the registry holds
-/// what that code changes in it (`registry::Hold`).
-#[cold]
-#[inline(never)]
-pub(crate) fn host_built(build: &Rc<dyn Fn() -> View>) -> View {
-    let _hold = crate::registry::Hold::new();
-    build()
+    let applied = Applied::inside(low.applied.as_ref(), hook);
+    match piece {
+        crate::node::Piece::Node(node) => {
+            let inside = low.inside(applied);
+            let view = match inside.hooks.as_deref() {
+                Some(hooks) => hooked_child(node, &inside, hooks, None, true, Some(&hook.stats)),
+                None => counted(lower(node, &inside), &hook.stats),
+            };
+            // What its rows, branches and mount points build later lowers
+            // on its path: kept while it is.
+            view.on_mount(move |handle| handle.retain(inside))
+        }
+        crate::node::Piece::Built(build) => {
+            counted(crate::points::host_built(build, applied), &hook.stats)
+        }
+    }
 }
 /// What a slot shows for one contribution. Apart from `kind_view`, as few
 /// elements are a slot.
@@ -846,34 +885,117 @@ fn slot_item(n: &Rc<Node>, context: Option<&Value>, low: &Rc<Lowering>) -> View 
 #[inline(never)]
 fn hooked_children(
     view: View,
-    node: &Node,
+    node: &Rc<Node>,
     low: &Rc<Lowering>,
     hooks: &Hooks,
     flow: Option<&[(Prop, Lit)]>,
 ) -> View {
     let parent = static_name(node);
-    let mut children = Vec::with_capacity(node.children.len());
+    // A mount point's children, with what owners add as its first and last.
+    let inner = hooks.inner_built && hooks.mounts(node, low.applied.as_deref());
+    let mut children = Vec::with_capacity(node.children.len() + 2 * usize::from(inner));
+    if inner {
+        children.push(inside(node, low, crate::node::Place::Prepend));
+    }
     for child in &node.children {
         let by_name = parent.is_none_or(|name| static_name(child) != Some(name));
-        if hooks.mounts(child) {
-            children.push(mount_point(child, low, flow, by_name));
-            continue;
-        }
-        // Nothing is added at it, nor can be while it shows.
-        let main = hooked_lower(child, low, hooks);
-        let main = match flow {
-            Some(flow) if child.kind.flows() => apply_all(main, flow),
-            _ => main,
-        };
-        children.push(element_of(main, child, low, hooks));
+        children.push(hooked_child(child, low, hooks, flow, by_name, None));
+    }
+    if inner {
+        children.push(inside(node, low, crate::node::Place::Append));
     }
     view.children(children)
+}
+/// A childless container that is a mount point, where owners may add its
+/// first and last child: built with regions for them.
+#[cold]
+#[inline(never)]
+fn hooked_container(view: View, node: &Rc<Node>, low: &Rc<Lowering>, hooks: &Hooks) -> View {
+    let container = matches!(
+        node.kind,
+        Kind::Column | Kind::Row | Kind::Div | Kind::Overlay | Kind::Button
+    );
+    match container && hooks.inner_built && hooks.mounts(node, low.applied.as_deref()) {
+        true => hooked_children(view, node, low, hooks, None),
+        false => view,
+    }
+}
+/// A child lowered where owners add: a mount point if what is added at it
+/// may change while it shows, else as it is (nothing is added at it, nor
+/// can be). `stats`: a contribution's, for its root, counted where the
+/// element shows.
+fn hooked_child(
+    child: &Rc<Node>,
+    low: &Rc<Lowering>,
+    hooks: &Hooks,
+    flow: Option<&[(Prop, Lit)]>,
+    by_name: bool,
+    stats: Option<&Rc<crate::node::ContributionStats>>,
+) -> View {
+    if hooks.mounts(child, low.applied.as_deref()) {
+        return mount_point(child, low, flow, by_name, stats.cloned());
+    }
+    let main = hooked_lower(child, low, hooks);
+    let main = match flow {
+        Some(flow) if child.kind.flows() => apply_all(main, flow),
+        _ => main,
+    };
+    let view = element_of(main, child, low, hooks);
+    match stats {
+        Some(stats) => counted(view, stats),
+        None => view,
+    }
+}
+/// What owners add as `node`'s first or last child (`place`), each kept by
+/// key: the element's own children stay as they come and go. Laid out
+/// among them (`display = "contents"`).
+#[cold]
+#[inline(never)]
+fn inside(node: &Rc<Node>, low: &Rc<Lowering>, place: crate::node::Place) -> View {
+    let (keys_node, keys_low) = (node.clone(), Rc::downgrade(low));
+    let node = node.clone();
+    let low = Rc::downgrade(low);
+    zgx::compose::keyed(
+        move || {
+            let Some(low) = keys_low.upgrade() else {
+                return Vec::new();
+            };
+            let Some(hooks) = low.hooks.as_deref() else {
+                return Vec::new();
+            };
+            hooks.follow(&low.runtime, &keys_node);
+            hooks
+                .at(&keys_node, true, low.applied.as_deref())
+                .iter()
+                .filter(|hook| hook.placed(place).is_some())
+                .map(|hook| ByAddress::of(hook))
+                .collect()
+        },
+        move |key, _| {
+            let Some(low) = low.upgrade() else {
+                return div();
+            };
+            let Some(hooks) = low.hooks.as_deref() else {
+                return div().hidden();
+            };
+            let now = hooks.at(&node, true, low.applied.as_deref());
+            let piece = now
+                .iter()
+                .find(|hook| ByAddress::of(hook) == key)
+                .and_then(|hook| Some((hook, hook.placed(place)?)));
+            match piece {
+                Some((hook, piece)) => contributed(hook, piece, &low),
+                None => div().hidden(),
+            }
+        },
+    )
+    .display_contents()
 }
 /// `view`, an element of the app's: listed for the host, and marked for
 /// chained targets.
 fn element_of(view: View, child: &Rc<Node>, low: &Rc<Lowering>, hooks: &Hooks) -> View {
     let view = listed(view, child, hooks, low);
-    let marks = hooks.marks_of(child);
+    let marks = hooks.marks_of(child, low.applied.as_deref());
     match marks.is_empty() {
         true => view,
         false => marked(view, marks),
@@ -919,6 +1041,7 @@ fn mount_point(
     low: &Rc<Lowering>,
     flow: Option<&[(Prop, Lit)]>,
     by_name: bool,
+    stats: Option<Rc<crate::node::ContributionStats>>,
 ) -> View {
     let (keys_child, keys_low) = (child.clone(), Rc::downgrade(low));
     let (child, low) = (child.clone(), Rc::downgrade(low));
@@ -932,19 +1055,18 @@ fn mount_point(
                 return vec![Mount::Element(smallvec::SmallVec::new())];
             };
             hooks.follow(&low.runtime, &keys_child);
-            let at = hooks.at(&keys_child, by_name);
+            let at = hooks.at(&keys_child, by_name, low.applied.as_deref());
             let added = |place| {
                 at.iter()
                     .filter(move |hook| hook.placed(place).is_some())
                     .map(|hook| Mount::Added(ByAddress::of(hook)))
             };
             let mut keys: Vec<Mount> = added(crate::node::Place::Before).collect();
+            // What is added inside it comes and goes in its regions, the
+            // element kept (`inside`).
             keys.push(Mount::Element(
                 at.iter()
-                    .filter(|hook| {
-                        hook.placed(crate::node::Place::Before).is_none()
-                            && hook.placed(crate::node::Place::After).is_none()
-                    })
+                    .filter(|hook| !hook.beside() && !hook.inside())
                     .map(|hook| ByAddress::of(hook))
                     .collect(),
             ));
@@ -959,7 +1081,7 @@ fn mount_point(
                 return plugged(&child, &low);
             };
             // What the key names, as the registry holds it now.
-            let now = hooks.at(&child, by_name);
+            let now = hooks.at(&child, by_name, low.applied.as_deref());
             let named = |key: &ByAddress| now.iter().find(|hook| ByAddress::of(hook) == *key);
             match key {
                 Mount::Added(key) => {
@@ -977,7 +1099,11 @@ fn mount_point(
                 Mount::Element(keys) => {
                     let at: Vec<Rc<Hooked>> = keys.iter().filter_map(named).cloned().collect();
                     let main = hooked_element(&child, &at, &low, hooks, flow.as_deref(), by_name);
-                    element_of(main, &child, &low, hooks)
+                    let view = element_of(main, &child, &low, hooks);
+                    match &stats {
+                        Some(stats) => counted(view, stats),
+                        None => view,
+                    }
                 }
             }
         },
@@ -999,7 +1125,10 @@ fn hooked_element(
         return chained_element(child, low, flow, by_name);
     }
     if let Some((hook, piece)) = replacement(at) {
-        return contributed(hook, piece, low);
+        return match piece {
+            Some(piece) => contributed(hook, piece, low),
+            None => removed(&hook.stats),
+        };
     }
     let filters = filters_in(at);
     match filters.is_empty() {
@@ -1041,16 +1170,17 @@ fn chained_element(
             return lowered(&child);
         };
         let at: Vec<Rc<Hooked>> = hooks
-            .at(&child, by_name)
+            .at(&child, by_name, low.applied.as_deref())
             .into_iter()
             .filter(|hook| {
-                hook.placed(crate::node::Place::Before).is_none()
-                    && hook.placed(crate::node::Place::After).is_none()
-                    && chain_holds(&hook.chain, above.clone())
+                !hook.beside() && !hook.inside() && chain_holds(&hook.chain, above.clone())
             })
             .collect();
         if let Some((hook, piece)) = replacement(&at) {
-            return contributed_now(&hook.stats, piece, &low);
+            return match piece {
+                Some(piece) => contributed_now(&hook.hook, piece, &low),
+                None => removed(&hook.stats),
+            };
         }
         let filters = filters_in(&at);
         match filters.is_empty() {
@@ -1059,15 +1189,16 @@ fn chained_element(
         }
     })
 }
-/// What replaces an element: the last replacement in the registry's order
-/// (its priority, then its owner, then as its owner added it).
+/// What goes in an element's place: the last replacement or removal in
+/// the registry's order (its priority, then its owner, then as its owner
+/// added it), with what shows (none: removed).
 /// Another owner's replacement it overrides is reported to that owner in
 /// debug builds, once, never dropped in silence.
-fn replacement(at: &[Rc<Hooked>]) -> Option<(&Hooked, &crate::node::Piece)> {
+fn replacement(at: &[Rc<Hooked>]) -> Option<(&Hooked, Option<&crate::node::Piece>)> {
     let mut replacing = at
         .iter()
         .rev()
-        .filter_map(|hook| Some((&**hook, hook.placed(crate::node::Place::Replace)?)));
+        .filter_map(|hook| Some((&**hook, hook.in_place()?)));
     let shown = replacing.next()?;
     if cfg!(debug_assertions) {
         for (lost, _) in replacing.filter(|(lost, _)| lost.key != shown.0.key) {
@@ -1076,19 +1207,39 @@ fn replacement(at: &[Rc<Hooked>]) -> Option<(&Hooked, &crate::node::Piece)> {
     }
     Some(shown)
 }
+/// What shows of an element an owner removes: nothing, not even a flex
+/// item, counted among the removal's matches.
+#[cold]
+#[inline(never)]
+fn removed(stats: &Rc<crate::node::ContributionStats>) -> View {
+    counted(div().hidden(), stats)
+}
 #[cold]
 #[inline(never)]
 fn overridden(lost: &Hooked, shown: &Hooked) {
     if lost.stats.error.borrow().is_some() {
         return;
     }
-    let message = format!(
-        "{}ui.contribute {{ target = \"{}\", replace = … }}: {} replaces this element too, \
-         and its replacement shows (the later by order, then by script)",
-        site_of(lost),
-        lost.target_text(),
-        shown.key,
-    );
+    let what = match lost.in_place() {
+        Some(None) => "remove = true",
+        _ => "replace = …",
+    };
+    let message = match shown.in_place() {
+        Some(None) => format!(
+            "{}ui.contribute {{ target = \"{}\", {what} }}: {} removes this element (the later \
+             by order, then by script)",
+            site_of(lost),
+            lost.target_text(),
+            shown.key,
+        ),
+        _ => format!(
+            "{}ui.contribute {{ target = \"{}\", {what} }}: {} replaces this element too, and \
+             its replacement shows (the later by order, then by script)",
+            site_of(lost),
+            lost.target_text(),
+            shown.key,
+        ),
+    };
     *lost.stats.error.borrow_mut() = Some(message.clone());
     if let Some(vm) = lost.vm.upgrade() {
         vm.report(mlua::Error::runtime(message));
@@ -1106,7 +1257,7 @@ fn filters_in(
     at.iter()
         .filter_map(|hook| match &hook.adds {
             crate::node::Adds::Filters(filters) => Some((&***hook, filters)),
-            crate::node::Adds::Node(..) => None,
+            crate::node::Adds::Node(..) | crate::node::Adds::Remove => None,
         })
         .flat_map(|(hook, filters)| filters.iter().map(move |(what, f)| (hook, *what, f)))
         .collect()
@@ -1126,10 +1277,11 @@ fn hooked_shown(node: &Rc<Node>, low: &Rc<Lowering>, hooks: &Hooks) -> View {
     // Scripts add beside it, or may while it shows (a mount point): in a
     // node of the app's laid out in its place, where it is a child as any
     // other (`beside_a_branch`, `mount_point`).
-    if adds_beside(hooks, node) || hooks.mounts(node) {
+    let applied = low.applied.as_deref();
+    if adds_beside(hooks, node, applied) || hooks.mounts(node, applied) {
         return lower(&Rc::new(in_place(node)), low);
     }
-    let at = hooks.at(node, true);
+    let at = hooks.at(node, true, applied);
     let view = hooked_element(node, &at, low, hooks, None, true);
     element_of(view, node, low, hooks)
 }
@@ -1433,9 +1585,13 @@ fn filtered_items(
 
 pub(crate) struct Lowering {
     /// What each slot shows: its contributions and who made them.
-    pub slots: crate::node::Slots,
-    /// What scripts add at the root script's elements.
-    pub hooks: Option<Box<Hooks>>,
+    pub slots: Rc<crate::node::Slots>,
+    /// What scripts and native owners add at the app's elements, and at
+    /// what they add.
+    pub hooks: Option<Rc<Hooks>>,
+    /// The hooks applied above what this lowers: none for the app's own
+    /// tree, one more for each owner's addition it lies in (`inside`).
+    pub applied: Option<Rc<Applied>>,
     pub actions: Actions,
     pub elements: Rc<crate::element::Elements>,
     pub runtime: zgx::reactive::Runtime,
@@ -1448,6 +1604,25 @@ pub(crate) struct Lowering {
     /// The app's commands, for a command palette listing them.
     #[cfg(feature = "components")]
     pub commands: Rc<crate::command::Commands>,
+}
+
+impl Lowering {
+    /// This lowering, for what an owner added on the path `applied`.
+    fn inside(&self, applied: Rc<Applied>) -> Rc<Lowering> {
+        Rc::new(Lowering {
+            slots: self.slots.clone(),
+            hooks: self.hooks.clone(),
+            applied: Some(applied),
+            actions: self.actions.clone(),
+            elements: self.elements.clone(),
+            runtime: self.runtime.clone(),
+            assets: self.assets.clone(),
+            inspector: self.inspector.clone(),
+            depth: std::cell::Cell::new(self.depth.get()),
+            #[cfg(feature = "components")]
+            commands: self.commands.clone(),
+        })
+    }
 }
 
 pub(crate) fn lower(node: &Rc<Node>, low: &Rc<Lowering>) -> View {
@@ -2562,25 +2737,30 @@ fn hooked_root(
     let Ok(node) = ud.borrow::<NodeUd>().map(|n| n.0.clone()) else {
         return Ok(root);
     };
+    let applied = low.applied.as_deref();
     let held = match built {
         // Rows scripts add at, or a host lists (`ScriptHost::elements`),
         // or what can be added at while it shows (`mount_point`).
         Built::Row => {
-            !hooks.at(&node, true).is_empty() || hooks.listed(&node) || hooks.mounts(&node)
+            !hooks.at(&node, true, applied).is_empty()
+                || hooks.listed(&node, applied)
+                || hooks.mounts(&node, applied)
         }
         // Or what can be added at while it shows: a child of the node in
         // place, it is a mount point (`mount_point`).
-        Built::Component => adds_beside(hooks, &node) || hooks.mounts(&node),
+        Built::Component => adds_beside(hooks, &node, applied) || hooks.mounts(&node, applied),
         // In place, its additions enter and leave with it: the region and
         // the entry lay out flat over it (`Scene::flat_item`), and as it
         // leaves it is kept where it lay (`pin_in_place`). A replacement
         // too: held so, the root is a child as any other, which scripts
         // replace (or filter) where it is built, each branch anew.
-        Built::Presence => !hooks.at(&node, true).is_empty() || hooks.mounts(&node),
+        Built::Presence => {
+            !hooks.at(&node, true, applied).is_empty() || hooks.mounts(&node, applied)
+        }
     };
     // A root that is a component, a presence or a branching region gets
     // what `hooked_lower` gives it among children: as in place, it's one.
-    let node = match held || beside_a_branch(hooks, &node) {
+    let node = match held || beside_a_branch(hooks, &node, applied) {
         true => Rc::new(in_place(&node)),
         false => match &node.kind {
             Kind::Component { .. } | Kind::Presence { .. } => rebuilt(&node, low),
@@ -2593,7 +2773,7 @@ fn hooked_root(
 /// (`what` it is): an error, once each, in `ScriptHost::contributions` and
 /// to the script, never nothing in silence.
 pub(crate) fn no_siblings(hooks: &Hooks, node: &Node, what: &str) {
-    for hook in hooks.at(node, true) {
+    for hook in hooks.at(node, true, None) {
         let place = match () {
             _ if hook.placed(crate::node::Place::Before).is_some() => "before",
             _ if hook.placed(crate::node::Place::After).is_some() => "after",
@@ -2620,6 +2800,7 @@ pub(crate) fn no_siblings(hooks: &Hooks, node: &Node, what: &str) {
 /// what it would inside it.
 fn in_place(node: &Rc<Node>) -> Node {
     let mut held = Node::new(node.owner.clone(), Kind::Div);
+    held.press_flags |= crate::node::IN_PLACE;
     held.props
         .push((Prop::Display, Source::Lit(Lit::Str("contents".into()))));
     if let Some(provide) = &node.rare().provide {
@@ -2628,12 +2809,12 @@ fn in_place(node: &Rc<Node>) -> Node {
     held.children = vec![node.clone()];
     held
 }
-/// Whether scripts add before or after `node`.
-fn adds_beside(hooks: &Hooks, node: &Node) -> bool {
-    hooks.at(node, true).iter().any(|hook| {
-        hook.placed(crate::node::Place::Before).is_some()
-            || hook.placed(crate::node::Place::After).is_some()
-    })
+/// Whether owners add before or after `node`, on the path `applied`.
+fn adds_beside(hooks: &Hooks, node: &Node, applied: Option<&Applied>) -> bool {
+    hooks
+        .at(node, true, applied)
+        .iter()
+        .any(|hook| hook.beside())
 }
 /// `node` lowered where scripts are loaded, so lowering without them is
 /// as it was: a component's or a presence's builder wrapped for what
@@ -2649,7 +2830,7 @@ fn hooked_lower(node: &Rc<Node>, low: &Rc<Lowering>, hooks: &Hooks) -> View {
             copy = rebuilt(node, low);
             (&copy, false)
         }
-        _ => (node, beside_a_branch(hooks, node)),
+        _ => (node, beside_a_branch(hooks, node, low.applied.as_deref())),
     };
     // One call of `lower`: a second sways how it inlines elsewhere.
     let view = lower(node, low);
@@ -2670,7 +2851,7 @@ pub(crate) fn plugged(node: &Rc<Node>, low: &Rc<Lowering>) -> View {
 }
 /// Whether `node` is a `ui.show` or `ui.switch` scripts add beside a
 /// branch root of.
-fn beside_a_branch(hooks: &Hooks, node: &Node) -> bool {
+fn beside_a_branch(hooks: &Hooks, node: &Node, applied: Option<&Applied>) -> bool {
     let roots: Vec<&Rc<Node>> = match &node.kind {
         Kind::Show {
             then, otherwise, ..
@@ -2680,7 +2861,9 @@ fn beside_a_branch(hooks: &Hooks, node: &Node) -> bool {
         }
         _ => return false,
     };
-    roots.into_iter().any(|root| adds_beside(hooks, root))
+    roots
+        .into_iter()
+        .any(|root| adds_beside(hooks, root, applied))
 }
 /// A component or a presence as `node`, its builder wrapped for what
 /// scripts add at the root it builds (`wrapped_builder`).
@@ -4010,6 +4193,8 @@ fn build(node: &Rc<Node>, vm: &Rc<Vm>, low: &Rc<Lowering>, mut cx: Option<&mut C
             // What scripts add at an element is its sibling, or in its place.
             Some(hooks) => view = hooked_children(view, node, low, hooks, flow.as_deref()),
         }
+    } else if let Some(hooks) = low.hooks.as_deref() {
+        view = hooked_container(view, node, low, hooks);
     }
     styled(view, node, vm, low, cx, element)
 }

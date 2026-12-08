@@ -35,11 +35,14 @@ pub const BUILD_REV: &str = env!("ZGX_BUILD_REV");
 mod actions;
 mod composition;
 mod gc_paths;
+mod points;
 mod registry;
 mod script_only;
 #[doc(hidden)]
 pub use composition::{ComposeError, Composition, Owner, Placement};
 pub use gc_paths::{GcFound, GcHolder, GcQuery};
+#[doc(hidden)]
+pub use points::point;
 mod anim;
 mod anime;
 pub mod app_config;
@@ -1906,7 +1909,7 @@ fn require_module(state: &Require, lua: &Lua, name: String) -> mlua::Result<mlua
             } else {
                 &h.package_hits
             };
-            count.set(count.get() + 1);
+            count.set(count.get().saturating_add(1));
             entry
         });
     let compiled = match files {
@@ -2271,8 +2274,8 @@ pub struct ReloadReport {
     pub taken: bool,
 }
 
-/// A script's contribution at the root script's elements, as
-/// `ScriptHost::contributions` reports it.
+/// A script's contribution at the app's elements (or at what other owners
+/// added), as `ScriptHost::contributions` reports it.
 #[derive(Clone, Debug, Default, PartialEq)]
 #[non_exhaustive]
 pub struct ContributionReport {
@@ -2280,7 +2283,8 @@ pub struct ContributionReport {
     pub script: String,
     /// Its target, as a selector reads it: `#save`, `hook:toolbar.save`.
     pub target: String,
-    /// What it does there: "before", "after", "replace" or "filter"; or
+    /// What it does there: "before", "after", "replace", "prepend",
+    /// "append", "remove" or "filter"; or
     /// "shortcut", a command's shortcut dropped
     /// (`ScriptHost::dropped_shortcuts`), its target the command's id.
     pub place: &'static str,
@@ -2407,9 +2411,9 @@ struct Inner {
     /// What a load writes to state that outlives it, undone if it fails.
     journal: Rc<journal::Journal>,
     /// Packages' modules it compiled, and found compiled by another host
-    /// (`sources::package_compiled`).
-    package_compiles: Cell<u64>,
-    package_hits: Cell<u64>,
+    /// (`sources::package_compiled`): each saturates at `u32::MAX`.
+    package_compiles: Cell<u32>,
+    package_hits: Cell<u32>,
     /// The scripts' bytecode by what their files held, once the host
     /// hot-reloads: a reload compiles only what changed.
     sources: sources::Sources,
@@ -2451,7 +2455,7 @@ struct Inner {
     #[cfg(debug_assertions)]
     registrations: RefCell<Registrations>,
     /// The theme file error shown, if any (cleared when the file reads).
-    theme_error: RefCell<Option<String>>,
+    theme_error: RefCell<Option<Box<str>>>,
     /// Collects the VMs' garbage as the host goes idle (`zgx::idle`).
     idle: RefCell<Option<zgx::idle::IdleTrim>>,
     /// The scripts' `audio`: the host's engine, made at their first call.
@@ -2472,14 +2476,19 @@ impl Drop for Inner {
     }
 }
 
-/// The identity of host `host`'s root script, as its scripts' owners in
-/// `registry` name it (`Entry::identity`).
-pub(crate) fn root_identity(registry: &registry::Registry, host: u64) -> Option<Rc<str>> {
+/// The host on `registry`'s runtime a script's VM is of (its `Env`'s
+/// `journal`, the host's own), by its number, with its root script's
+/// identity as its scripts' owners in `registry` name it (`Entry::identity`).
+pub(crate) fn live_host(
+    registry: &registry::Registry,
+    journal: &Rc<journal::Journal>,
+) -> Option<(u64, Rc<str>)> {
     let inner = registry::hosts_of(registry)
         .into_iter()
-        .find(|inner| inner.id == host)?;
+        .find(|inner| Rc::ptr_eq(&inner.journal, journal))?;
+    let id = inner.id;
     let app = ScriptHost(inner).app();
-    Some(app.identity(app.dir().as_deref()).into())
+    Some((id, app.identity(app.dir().as_deref()).into()))
 }
 
 /// A wake-up for one waiting task: `notify` before or during the wait ends it.
@@ -4544,7 +4553,7 @@ impl ScriptHost {
                 let message = error.to_string();
                 eprintln!("{message}");
                 report(&self.0.error, message.clone());
-                *self.0.theme_error.borrow_mut() = Some(message);
+                *self.0.theme_error.borrow_mut() = Some(message.into_boxed_str());
                 true
             }
         }
@@ -4682,10 +4691,11 @@ impl ScriptHost {
             _ => {
                 let low = &loaded.lowering;
                 let hooks = (!index.is_empty())
-                    .then(|| Box::new(lower::Hooks::new(index, loaded._vms.last())));
+                    .then(|| Rc::new(lower::Hooks::new(index, loaded._vms.last())));
                 let lowering = Rc::new(lower::Lowering {
-                    slots,
+                    slots: Rc::new(slots),
                     hooks,
+                    applied: None,
                     actions: low.actions.clone(),
                     elements: low.elements.clone(),
                     runtime: low.runtime.clone(),
@@ -4918,10 +4928,13 @@ impl ScriptHost {
         others
     }
     /// The packages' modules this host compiled, and those it found compiled
-    /// by another host (for tests).
+    /// by another host (for tests); each saturates at `u32::MAX`.
     #[doc(hidden)]
     pub fn package_compiles(&self) -> (u64, u64) {
-        (self.0.package_compiles.get(), self.0.package_hits.get())
+        (
+            self.0.package_compiles.get().into(),
+            self.0.package_hits.get().into(),
+        )
     }
     /// Whether `stamps`, read now, name the files of the last load and each
     /// whose time moved holds what that load read.
@@ -5067,9 +5080,8 @@ impl ScriptHost {
                 continue;
             }
             // What it adds while the app shows goes under its identity.
-            if let Some(env) = vm.lua.app_data_ref::<node::Env>() {
-                *env.identity.borrow_mut() = Some(identity.as_str().into());
-            }
+            vm.lua
+                .set_app_data(node::Identity(identity.as_str().into()));
             // Only what added something: a load with none allocates nothing
             // for the registry.
             if !contributions.is_empty() || !added.is_empty() {
@@ -5134,7 +5146,7 @@ impl ScriptHost {
                 }
                 let (slots, index) = registry.snapshot(self.0.id);
                 let hooks =
-                    (!index.is_empty()).then(|| Box::new(lower::Hooks::new(index, vms.last())));
+                    (!index.is_empty()).then(|| Rc::new(lower::Hooks::new(index, vms.last())));
                 (slots, hooks)
             }
         };
@@ -5150,9 +5162,10 @@ impl ScriptHost {
             })
             .collect();
         let lowering = Rc::new(lower::Lowering {
-            slots,
-            // Boxed, and none without scripts adding at the root's elements.
+            slots: Rc::new(slots),
+            // None without scripts adding at the root's elements.
             hooks,
+            applied: None,
             actions: self.0.actions.clone(),
             elements: self.0.elements.clone(),
             runtime: self.0.runtime.clone(),
@@ -5165,7 +5178,7 @@ impl ScriptHost {
         // From now on what the scripts add applies at once.
         for vm in &vms {
             if let Some(env) = vm.lua.app_data_ref::<node::Env>() {
-                env.live.set(Some(self.0.id));
+                env.live.set(true);
             }
         }
         // What scripts add beside the root's root element, which has no siblings:
@@ -5231,7 +5244,7 @@ impl ScriptHost {
         tracker.begin_kept(self.app_key(), &last, ran);
         // Loading again: what it adds is the load's until it is done.
         if let Some(env) = vm.lua.app_data_ref::<node::Env>() {
-            env.live.set(None);
+            env.live.set(false);
         }
         let (app, files) = (self.app(), self.files());
         let loaded = app.code(&files).and_then(|code| {
@@ -5485,8 +5498,7 @@ impl ScriptHost {
                 .filter(|_| memory > 0 && limits.count_state)
                 .map(|watch| meter::Meter::new(&lua, memory, watch)),
             assets: self.0.assets.clone(),
-            live: Cell::new(None),
-            identity: RefCell::new(None),
+            live: Cell::new(false),
         });
         // A script beside the root always loads again in full: nothing of it
         // recorded.

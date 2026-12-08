@@ -177,6 +177,11 @@ SCENES = [
                                                                 'WARMUP': '50', 'RENDER': '0', 'IDS': 'named',
                                                                 'READS': 'IDS'}),
     ('mount', 'zgx-script', 'mount_bench', {}),
+    # The same, 1,000 rows, with a native owner adding at an element the
+    # script lacks: every element built where owners add, none matching
+    # (each checks its origin and path), as an app with a plugin pays.
+    ('mount-composed', 'zgx-script', 'mount_bench', {'N': '1000', 'ONLY': 'luau', 'COMPOSE': 'unrelated',
+                                                     'READS': 'COMPOSE'}),
     # The rows it publishes, made beforehand for every update, are the
     # bench's own and uncounted (`gate_marks`: cachegrind's client requests),
     # since 0.1.8; before, they were a quarter of the cell. Its allocator
