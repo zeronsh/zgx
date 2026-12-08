@@ -10707,8 +10707,9 @@ impl GpuRenderer {
     ) -> Result<GpuStats, GpuError> {
         let mut stats = GpuStats::default();
         // The copy for scenes whose boxes may want the corners module asks
-        // each box whether it does: continuous corners, or radii of its own
-        // per corner reaching past its middle (`corners_reach`). The other
+        // each box whether it does: continuous corners, radii of its own
+        // per corner reaching past its middle, or rounded corners where sides
+        // of two widths meet (`corners_reach`). The other
         // copy asks nothing.
         let continuous = CURVES && scene.has_corner_curves();
         let reach = CURVES && scene.has_corner_radii();
@@ -22240,12 +22241,20 @@ const CONTINUOUS_LINES: [(&str, &str); 6] = [
             "   let gradient=select(select(select(vec2(0.,1.),vec2(1.,0.),q.x>q.y),outside/max(reach,1e-20),reach>0.),edge.yz,continuous);\n"
         ),
     ),
+    // A ring's inside where sides of two widths meet at a rounded corner
+    // (`corners_past_middle` sends such a box here): an ellipse, as CSS's
+    // padding edge, the outer radius less each side (a circle of their mean
+    // thickened the thinner side along the curve). Its distance the
+    // ellipse's implicit function over its gradient, worked out only in its
+    // corner's quadrant; beside it, the distance to the side. A radius run
+    // out, a square corner. (Here, not in draw.wgsl: there it cost every
+    // frame's quads 2% of the GPU's time, though none took it.)
     (
         wgsl_text!(
             "     let inside=length(max(iq,vec2f()))+min(max(iq.x,iq.y),0.)-inner_radius;\n"
         ),
         wgsl_text!(
-            "     let curved=continuous&&inner_radius>0.;\n     var inner=vec3f();\n     if curved {inner=corner_edge(box.zw*0.5-abs(centred(v.position.xy,box)),inner_radius,box.zw);}\n     let inside=select(length(max(iq,vec2f()))+min(max(iq.x,iq.y),0.)-inner_radius,inner.x,curved);\n"
+            "     let curved=continuous&&inner_radius>0.;\n     var inner=vec3f();\n     if curved {inner=corner_edge(box.zw*0.5-abs(centred(v.position.xy,box)),inner_radius,box.zw);}\n     var inside=select(length(max(iq,vec2f()))+min(max(iq.x,iq.y),0.)-inner_radius,inner.x,curved);\n     if across!=down&&!curved {\n       var radii=clamp(vec2(radius)-vec2(across,down),vec2f(),inner_cap);\n       radii=select(radii,vec2f(),vec2(min(radii.x,radii.y)<=0.));\n       let eq=iq-vec2(inner_radius)+radii;\n       inside=max(eq.x-radii.x,eq.y-radii.y);\n       if min(eq.x,eq.y)>0. {\n         if min(radii.x,radii.y)>0. {\n           let k0=length(eq/radii); let k1=length(eq/(radii*radii));\n           inside=k0*(k0-1.)/k1;\n         } else {inside=length(eq);}\n       }\n     }\n"
         ),
     ),
     // `CALayer`'s ramp is a pixel across its gradient, however thin that is.
@@ -22292,7 +22301,7 @@ const REACH_LINES: [(&str, &str); 3] = [
             "     let inner_radius=clamp(radius-(across+down)*0.5,0.,min(box.z,box.w)*0.5);\n     let iq=abs(centred(v.position.xy,box))-(box.zw*0.5-vec2(inner_radius));\n"
         ),
         wgsl_text!(
-            "     let inner_radius=clamp(radius-(across+down)*0.5,0.,select(min(box.z,box.w)*0.5,radius,limit>0.75));\n     let iq=select(centred(v.position.xy,box)*side,abs(centred(v.position.xy,box)),side==vec2f())-(box.zw*0.5-vec2(inner_radius));\n"
+            "     let inner_cap=select(box.zw*0.5,vec2(radius),limit>0.75); let inner_radius=clamp(radius-(across+down)*0.5,0.,min(inner_cap.x,inner_cap.y));\n     let iq=select(centred(v.position.xy,box)*side,abs(centred(v.position.xy,box)),side==vec2f())-(box.zw*0.5-vec2(inner_radius));\n"
         ),
     ),
 ];
@@ -22597,14 +22606,23 @@ fn corners_reach(style: &zgx::scene::QuadStyle, bounds: Rect) -> bool {
     style
         .decoration
         .as_ref()
-        .is_some_and(|d| d.corners.is_some())
+        .is_some_and(|d| d.corners.is_some() || d.border_widths.is_some())
         && corners_past_middle(style, bounds)
 }
+/// Whether a box's corners reach past its middle, or are rounded where
+/// sides of unequal widths meet: the corners module's (its inner corners
+/// ellipses, as CSS's padding edge).
 #[cold]
 #[inline(never)]
 fn corners_past_middle(style: &zgx::scene::QuadStyle, bounds: Rect) -> bool {
     let radii = decoration::shadow_corners(style, bounds.width, bounds.height, 0.);
-    radii.into_iter().fold(0f32, f32::max) > bounds.width.min(bounds.height) * 0.5
+    let round = radii.into_iter().fold(0f32, f32::max);
+    let sides = style.border_sides();
+    round > bounds.width.min(bounds.height) * 0.5
+        || (round > 0.
+            && (sides.top != sides.right
+                || sides.right != sides.bottom
+                || sides.bottom != sides.left))
 }
 fn blur_corners(kind: &NodeKind, bounds: Rect) -> [f32; 4] {
     match kind {

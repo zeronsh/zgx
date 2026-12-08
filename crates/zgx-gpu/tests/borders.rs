@@ -308,3 +308,45 @@ fn a_fractional_border_paints_whole_device_pixels() {
     let half = pixel(&exact, 50, 20)[0];
     assert!(half > 100 && half < 160, "half covered: {half}");
 }
+
+#[test]
+fn sides_of_two_widths_meet_round_an_elliptical_inner_corner() {
+    // CSS's padding edge: the outer radius less each side's width, 18
+    // across and 10 down here (top and bottom 10, left and right 2), where a
+    // circle of their mean (14) thickened the thin side along the curve.
+    let _gpu_fixture = gpu_fixture();
+    let sides = Insets {
+        top: 10.,
+        right: 2.,
+        bottom: 10.,
+        left: 2.,
+    };
+    for (direct, mut gpu) in renderers() {
+        let mut scene = scene();
+        panel(&mut scene, (100., 55.), sides, Corners::all(20.), false);
+        let (_, p) = render(&mut gpu, &mut scene);
+        // Direct3D 11 draws the corners module's boxes circular, recorded
+        // by the frame drawn (`d3d11_left_out`).
+        #[cfg(d3d11)]
+        if GpuRenderer::debug_d3d11_left_out().contains(&"continuous corners (drawn circular)") {
+            eprintln!("skipped: Direct3D 11 draws inner corners circular (d3d11_left_out)");
+            return;
+        }
+        // Rows through the right corners' curves: (the centre of a row, the
+        // ellipse's centre's y, the first column wholly outside the inner
+        // edge, within the outer).
+        for (y, centre, end) in [(14.5, 20., 98), (18.5, 20., 98), (40.5, 35., 98)] {
+            let expected = 80. + 18. * (1. - ((y - centre) / 10f32).powi(2)).sqrt();
+            // The border's coverage from column 80 to `end`, each pixel
+            // between the fill (20) and the border (255).
+            let border: f32 = (80..end)
+                .map(|x| (f32::from(pixel(&p, 40 + x, 40 + y as u32)[0]) - 20.) / 235.)
+                .sum();
+            let inner = end as f32 - border;
+            assert!(
+                (inner - expected).abs() < 0.3,
+                "direct {direct}: row {y}'s inner edge at {inner:.2}, as CSS's at {expected:.2}"
+            );
+        }
+    }
+}
