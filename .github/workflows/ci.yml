@@ -1034,6 +1034,13 @@ jobs:
       # setarch -R: personality(ADDR_NO_RANDOMIZE), which Docker's default
       # seccomp profile refuses. The container is rootless (a user namespace).
       options: --security-opt seccomp=unconfined
+    # Main's runs write the remote compile cache (the ci-cache-write
+    # environment's token, which deploys from main alone); a pull request's
+    # reads it. Its keys are its own (prefix x24): this container's, not the
+    # hosted image's.
+    environment:
+      name: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'ci-cache-write' || '' }}
+      deployment: false
     permissions:
       contents: read
       actions: read  # main's kept binaries (Actions cache entries)
@@ -1096,6 +1103,14 @@ jobs:
         run: sh .github/apt-install.sh valgrind cmake pkg-config fonts-dejavu-core libdbus-1-dev libfontconfig1-dev libwayland-dev libxcb1-dev libxkbcommon-dev libxrandr-dev mesa-vulkan-drivers libvulkan1
       - name: Warm counting
         run: python3 scripts/perf/test_gate.py -v
+      # The dependencies' objects from the remote compile cache: the gate's
+      # profile and flags as ever, rustc's output the same whoever made it
+      # (the same paths, compiler and arguments are its key).
+      - uses: ./.github/actions/sccache
+        with:
+          endpoint: ${{ secrets.ZGX_CACHE_URL }}
+          token: ${{ secrets.ZGX_CACHE_RW_TOKEN || secrets.ZGX_CACHE_RO_TOKEN }}
+          prefix: x24
       # What a pull request is measured against: the main commit its merge
       # ref (the checkout) was made on, its first parent; not base.sha,
       # where the branch left main, which a later main has passed: a PR
@@ -1118,6 +1133,14 @@ jobs:
           ZGX_GATE_BIN_CACHE: /home/runner/work/_temp/gate-bin
           BASE: ${{ steps.base.outputs.sha }}
         run: python3 scripts/perf/gate.py "$BASE" --stage head --parts "$PARTS"
+      # What was built, to compare across runs (a cached build's binaries
+      # are a cold one's, byte for byte), and how much the cache gave.
+      - name: The head binaries' sha256
+        run: |
+          (cd /home/runner/work/_temp/gate-bin && find . -type f | sort | xargs sha256sum)
+          if [ -n "${RUSTC_WRAPPER:-}" ]; then
+            "$RUSTC_WRAPPER" --show-stats | grep -E '^(Compile requests|Cache hits|Cache misses|Cache write errors|Non-cacheable)' || true
+          fi
       # One chunk of a streamed Markdown reply costs the same at 800 sections
       # as at 100, within 1.25x, in zgx's own instructions (malloc's and
       # Luau's collector's move ±15% run to run: scripts/perf/flat_chunks.py; by phase,
