@@ -485,6 +485,16 @@ foreign lib {
 	zgx_effect_context_block :: proc(ctx: rawptr, out: ^[3]u64) ---
 	zgx_wav_write :: proc(path: [^]u8, path_len: uint, samples: [^]f32, len: uint, channels, rate, encoding: u32, error: Raw_Text_Fn, data, user: rawptr) -> bool ---
 
+	// Sound in space (spatial.odin).
+	zgx_spatial_place :: proc(e: ^Raw_Emitter, position, velocity: ^[3]f32, l: ^Raw_Listener, out: ^Placement) ---
+	zgx_spatial_update :: proc(voice, air: rawptr, e: ^Raw_Emitter, position, velocity: ^[3]f32, l: ^Raw_Listener, until_next: f64, out: ^Placement) -> bool ---
+	zgx_spatial_falloff :: proc(f: ^Raw_Falloff, distance: f32) -> f32 ---
+	zgx_spatial_cone :: proc(c: ^Cone, facing, to_listener: ^[3]f32) -> f32 ---
+	zgx_spatial_air_cutoff :: proc(distance: f32) -> f32 ---
+	zgx_spatial_doppler :: proc(emitter, emitter_velocity, listener, listener_velocity: ^[3]f32, factor: f32) -> f32 ---
+	zgx_spatial_equal_power :: proc(pan: f32, out: ^[2]f32) ---
+	zgx_spatial_vbap :: proc(speakers: [^]f32, azimuth: f32, gains: [^]f32, len: uint) ---
+	zgx_spatial_pan :: proc(l: ^Raw_Listener, point: ^[3]f32) -> f32 ---
 	// 3D scenes (scene3d.odin): the library's `scene3d` feature.
 	zgx_scene_new :: proc() -> rawptr ---
 	zgx_scene_release :: proc(scene: rawptr) ---
