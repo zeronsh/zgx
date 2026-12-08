@@ -1,63 +1,63 @@
 # The `windows` area (bindings/odin/zgx/windows.odin).
 # One line per item: its Odin proc, `missing`, or an exception with its reason
 # (crates/zgx-c/tests/odin_parity.rs).
-WindowApi.__call                          missing
-WindowApi.active                          missing
-WindowApi.controls                        missing
-WindowApi.full_screen                     missing
-WindowApi.full_screen_transition          missing
-WindowApi.hold_frames                     missing
-WindowApi.maximized                       missing
-WindowApi.popups                          missing
-WindowApi.release_frames                  missing
-WindowApi.shown                           missing
-WindowApi.size                            missing
-WindowApi.titlebar_area                   missing
-WindowApi.visible                         missing
-WindowApi.zoom                            missing
-WindowApi.zoomable                        missing
-rust:zgx::compose::native_surface         missing
-rust:zgx::compose::native_surface_signal  missing
-rust:zgx_desktop::APPLICATION_MENU        missing
-rust:zgx_desktop::AppMenu                 missing
-rust:zgx_desktop::AppMenuEntry            missing
-rust:zgx_desktop::AppMenuError            missing
-rust:zgx_desktop::Application             missing
-rust:zgx_desktop::ApplicationEvent        missing
-rust:zgx_desktop::ApplicationEventError   missing
-rust:zgx_desktop::BackdropReport          missing
-rust:zgx_desktop::CompositionLayer        missing
-rust:zgx_desktop::DisplayInfo             missing
-rust:zgx_desktop::DisplaySelector         missing
-rust:zgx_desktop::FullScreenTransition    missing
-rust:zgx_desktop::Glass                   missing
-rust:zgx_desktop::GlassMaterial           missing
-rust:zgx_desktop::MenuAccelerator         missing
-rust:zgx_desktop::MenuAction              missing
-rust:zgx_desktop::NativeDiagnostics       missing
-rust:zgx_desktop::NativeViewReport        missing
-rust:zgx_desktop::StandardItem            missing
-rust:zgx_desktop::Tabbing                 missing
-rust:zgx_desktop::Titlebar                missing
-rust:zgx_desktop::WindowBounds            missing
-rust:zgx_desktop::WindowCapabilities      missing
-rust:zgx_desktop::WindowComposition       missing
-rust:zgx_desktop::WindowContext           missing
-rust:zgx_desktop::WindowFactory           missing
-rust:zgx_desktop::WindowHandle            missing
-rust:zgx_desktop::WindowInfo              missing
-rust:zgx_desktop::WindowLevel             missing
-rust:zgx_desktop::WindowOptions           missing
-rust:zgx_desktop::accessibility           missing
-rust:zgx_desktop::app_menu                missing
-rust:zgx_desktop::app_menu_bar            missing
-rust:zgx_desktop::application             missing
-rust:zgx_desktop::has_native_app_menu     missing
-rust:zgx_desktop::presentation            missing
-rust:zgx_desktop::raster                  missing
-rust:zgx_desktop::release_thread_heap     missing
-rust:zgx_desktop::viewport                missing
-rust:zgx_desktop::wgpu                    missing
+WindowApi.__call                          window
+WindowApi.active                          window_active
+WindowApi.controls                        window_controls
+WindowApi.full_screen                     window_full_screen
+WindowApi.full_screen_transition          window_full_screen_transition
+WindowApi.hold_frames                     hold_frames
+WindowApi.maximized                       window_maximized
+WindowApi.popups                          window_popups
+WindowApi.release_frames                  release_frames
+WindowApi.shown                           window_shown
+WindowApi.size                            window_size
+WindowApi.titlebar_area                   window_titlebar_area
+WindowApi.visible                         window_visible
+WindowApi.zoom                            window_zoom
+WindowApi.zoomable                        window_zoomable
+rust:zgx::compose::native_surface         native_surface_frame
+rust:zgx::compose::native_surface_signal  native_surface_state
+rust:zgx_desktop::APPLICATION_MENU        APPLICATION_MENU
+rust:zgx_desktop::AppMenu                 App_Menu
+rust:zgx_desktop::AppMenuEntry            Menu_Entry
+rust:zgx_desktop::AppMenuError            set_menus
+rust:zgx_desktop::Application             run
+rust:zgx_desktop::ApplicationEvent        App_Event
+rust:zgx_desktop::ApplicationEventError   RUN_BAD_APPLICATION_ID
+rust:zgx_desktop::BackdropReport          not-for-apps: the native host's diagnostics, for zgx's own probes; an app never calls it.
+rust:zgx_desktop::CompositionLayer        not-for-apps: what WindowHandle::debug_composition reads of the window server, for fixtures; an app never calls it.
+rust:zgx_desktop::DisplayInfo             Display_Info
+rust:zgx_desktop::DisplaySelector         Display
+rust:zgx_desktop::FullScreenTransition    Full_Screen_Transition
+rust:zgx_desktop::Glass                   Glass
+rust:zgx_desktop::GlassMaterial           Glass_Material
+rust:zgx_desktop::MenuAccelerator         Menu_Item
+rust:zgx_desktop::MenuAction              on_menu_action
+rust:zgx_desktop::NativeDiagnostics       not-for-apps: the native host's diagnostics, for zgx's own probes; an app never calls it.
+rust:zgx_desktop::NativeViewReport        not-for-apps: the native host's diagnostics, for zgx's own probes; an app never calls it.
+rust:zgx_desktop::StandardItem            Standard_Item
+rust:zgx_desktop::Tabbing                 Tabbing
+rust:zgx_desktop::Titlebar                Titlebar
+rust:zgx_desktop::WindowBounds            Window_Bounds
+rust:zgx_desktop::WindowCapabilities      Window_Capabilities
+rust:zgx_desktop::WindowComposition       not-for-apps: what WindowHandle::debug_composition reads of the window server, for fixtures; an app never calls it.
+rust:zgx_desktop::WindowContext           main_window
+rust:zgx_desktop::WindowFactory           open_window
+rust:zgx_desktop::WindowHandle            Window_Id
+rust:zgx_desktop::WindowInfo              window_info
+rust:zgx_desktop::WindowLevel             Window_Level
+rust:zgx_desktop::WindowOptions           Window
+rust:zgx_desktop::accessibility           not-for-apps: the host's own accessibility tree (zgx-desktop translates every window's semantics for the platform); an app never calls it.
+rust:zgx_desktop::app_menu                set_menus
+rust:zgx_desktop::app_menu_bar            app_menu_bar
+rust:zgx_desktop::application             run
+rust:zgx_desktop::has_native_app_menu     has_native_app_menu
+rust:zgx_desktop::presentation            not-for-apps: the host's own buffer repair for software-presented windows; an app never calls it.
+rust:zgx_desktop::raster                  not-for-apps: the host's software renderer, for its reference and headless tests; an app never calls it.
+rust:zgx_desktop::release_thread_heap     release_thread_heap
+rust:zgx_desktop::viewport                not-for-apps: Rust wgpu re-exports; the GPU view is covered by rust:zgx::compose::gpu_view in media.
+rust:zgx_desktop::wgpu                    not-for-apps: Rust wgpu re-exports; the GPU view is covered by rust:zgx::compose::gpu_view in media.
 rust:zgx_gpu::Caret                       not-for-apps: the renderer's own machinery (its contexts, frames, caches and readbacks), which zgx-desktop runs for every app; an app never calls it.
 rust:zgx_gpu::DebugCacheStats             not-for-apps: the renderer's own machinery (its contexts, frames, caches and readbacks), which zgx-desktop runs for every app; an app never calls it.
 rust:zgx_gpu::GpuContext                  not-for-apps: the renderer's own machinery (its contexts, frames, caches and readbacks), which zgx-desktop runs for every app; an app never calls it.
@@ -83,7 +83,7 @@ rust:zgx_gpu::present_log                 not-for-apps: the renderer's own machi
 rust:zgx_gpu::shader_cache_counts         not-for-apps: the renderer's own machinery (its contexts, frames, caches and readbacks), which zgx-desktop runs for every app; an app never calls it.
 rust:zgx_gpu::viewport                    not-for-apps: the renderer's own machinery (its contexts, frames, caches and readbacks), which zgx-desktop runs for every app; an app never calls it.
 rust:zgx_gpu::wgpu                        not-for-apps: the renderer's own machinery (its contexts, frames, caches and readbacks), which zgx-desktop runs for every app; an app never calls it.
-ui.host_view                              missing
-ui.window                                 missing
-ui.window_rect                            missing
-ui.windows                                missing
+ui.host_view                              host_view
+ui.window                                 window
+ui.window_rect                            ref_bounds
+ui.windows                                windows

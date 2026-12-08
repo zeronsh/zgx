@@ -483,24 +483,65 @@ pub unsafe extern "C" fn zgx_app_run(
         height: window.height,
         ..Default::default()
     };
-    let ran = zgx_desktop::Application::new()
-        .window(options)
-        .run(move |cx| {
-            // What was posted, and what is from now on, runs here.
-            let wake = cx.windows.remote_wake(|| post::POSTS.deliver());
-            post::POSTS.start(Box::new(move || wake.wake()));
-            let mut app = App { cx };
-            // SAFETY: the caller's.
-            unsafe { setup(data, &mut app) };
-        });
+    // SAFETY: the caller's.
+    unsafe {
+        run(
+            zgx_desktop::Application::new().window(options),
+            true,
+            setup,
+            data,
+        )
+    }
+}
+
+/// Runs `app`, its first window shown as it opens if `shown`.
+///
+/// # Safety
+/// As [`zgx_app_run`]'s.
+unsafe fn run(app: zgx_desktop::Application, shown: bool, setup: Setup, data: *mut c_void) -> i32 {
+    let ran = app.run(move |cx| {
+        // What was posted, and what is from now on, runs here.
+        let wake = cx.windows.remote_wake(|| post::POSTS.deliver());
+        post::POSTS.start(Box::new(move || wake.wake()));
+        windows::keep_main(cx, shown);
+        windows::follow_first(cx);
+        let mut app = App { cx };
+        // SAFETY: the caller's.
+        unsafe { setup(data, &mut app) };
+    });
     // Ended: what waits is freed unrun, and a post from now on only frees.
     post::POSTS.end();
+    windows::end_app();
     match ran {
         Ok(()) => 0,
         Err(why) => {
             eprintln!("zgx: {why}");
             1
         }
+    }
+}
+
+/// Runs an app with `options` (its first window's, its id, what the system
+/// tells it), `setup` building its first window's interface, until it
+/// quits: as its last window closes, or at `zgx_app_quit`. 0 when it ran;
+/// 1 when it couldn't start (printed); 2 when its application id isn't a
+/// reverse-DNS one.
+///
+/// # Safety
+/// `options`' texts are as long as they say, live for the call; its
+/// `on_event` may be called with its words while the app runs; `data` is
+/// what `setup` expects, live while the app runs.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_app_run_with(
+    options: *const windows::RawAppOptions,
+    setup: Setup,
+    data: *mut c_void,
+) -> i32 {
+    // SAFETY: the caller's.
+    match unsafe { windows::application(&*options) } {
+        // SAFETY: the caller's.
+        Ok((app, shown)) => unsafe { run(app, shown, setup, data) },
+        Err(()) => 2,
     }
 }
 
@@ -541,6 +582,13 @@ pub struct Headless {
     tasks: std::rc::Rc<std::cell::RefCell<zgx::task::LocalExecutor>>,
     /// None when the thread has one already (another headless interface's).
     clock: Option<zgx::clock::VirtualClock>,
+    /// Its window's number (`windows`): the thread's main one while it lives.
+    window: windows::WindowId,
+}
+impl Drop for Headless {
+    fn drop(&mut self) {
+        windows::forget_headless(self.window);
+    }
 }
 
 /// A headless interface's platform: a clipboard, and links and badges
@@ -584,11 +632,13 @@ pub extern "C" fn zgx_headless_new(width: f32, height: f32) -> *mut Headless {
     let ui = zgx::widgets::Ui::new(width, height);
     let text = zgx_gpu::TextServices::new();
     text.install(&mut ui.scene.borrow_mut());
+    let window = windows::keep_headless(&ui, width, height);
     Box::into_raw(Box::new(Headless {
         ui,
         _text: text,
         tasks: std::rc::Rc::default(),
         clock,
+        window,
     }))
 }
 
@@ -659,15 +709,19 @@ pub unsafe extern "C" fn zgx_headless_frame(headless: *mut Headless) {
     unsafe { &mut *headless }.settle();
 }
 
-/// The first text node showing exactly `text`, depth first.
+/// The first text node showing exactly `text` (a paragraph, all its runs'),
+/// depth first.
 fn find_text(
     scene: &zgx::scene::Scene,
     node: zgx::scene::NodeId,
     text: &str,
 ) -> Option<zgx::scene::NodeId> {
-    if let zgx::scene::NodeKind::Text { text: shown, .. } = scene.kind(node)
-        && &**shown == text
-    {
+    let shows = match scene.kind(node) {
+        zgx::scene::NodeKind::Text { text: shown, .. } => **shown == *text,
+        zgx::scene::NodeKind::RichText { text: shown } => shown.text() == text,
+        _ => false,
+    };
+    if shows {
         return Some(node);
     }
     scene

@@ -2329,6 +2329,11 @@ impl View {
         self.rare_mut().row_text = Some(std::rc::Rc::new(text));
         self
     }
+    /// Whether it is a virtual list: what takes `row_text`.
+    #[doc(hidden)]
+    pub fn is_virtual_list(&self) -> bool {
+        matches!(self.kind, Kind::VirtualList(_))
+    }
     /// `row_text`, for a list that also says how many rows it has
     /// (`count`): a copy's hook asked where a selection ends past them all
     /// reads the count, building no row.

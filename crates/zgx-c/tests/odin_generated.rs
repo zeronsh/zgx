@@ -379,7 +379,16 @@ fn the_odin_bindings_numbers_are_zgxs() {
         ("styles.odin".to_string(), styles()),
     ];
     for a in areas::AREAS {
-        files.push((format!("generated_{}.odin", a.name), area(a)));
+        // Odin reads a file name ending `_<os>` (`_windows`) as a build tag.
+        let tagged = [
+            "windows", "darwin", "linux", "freebsd", "openbsd", "netbsd", "haiku", "js", "wasi",
+        ];
+        let file = if tagged.contains(&a.name) {
+            format!("generated_{}_area.odin", a.name)
+        } else {
+            format!("generated_{}.odin", a.name)
+        };
+        files.push((file, area(a)));
     }
     for (file, made) in files {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))

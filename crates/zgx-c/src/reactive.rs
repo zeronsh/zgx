@@ -218,7 +218,7 @@ pub unsafe extern "C" fn zgx_ref_select_all(r: *const c_void) -> bool {
 }
 
 /// A place as `RowAlign`: 0 start, 1 center, 2 end, else nearest.
-fn row_align(align: u32) -> RowAlign {
+pub(crate) fn row_align(align: u32) -> RowAlign {
     match align {
         0 => RowAlign::Start,
         1 => RowAlign::Center,

@@ -14,9 +14,9 @@ void zgx_combo_item(zgx_combo_items *out, zgx_str value, zgx_str label, zgx_str 
 
 /* Tabs (TABS_LABEL): what the tab `word` shows and whether it closes,
  * written to `out`, run again as the states it reads change. */
-typedef struct zgx_tab_label zgx_tab_label;
-typedef void (*zgx_tab_label_fn)(void *data, void *user, uint64_t word, zgx_tab_label *out);
-void zgx_tab_label(zgx_tab_label *out, zgx_str label, bool closable);
+typedef struct zgx_tab_out zgx_tab_out;
+typedef void (*zgx_tab_label_fn)(void *data, void *user, uint64_t word, zgx_tab_out *out);
+void zgx_tab_label(zgx_tab_out *out, zgx_str label, bool closable);
 /* A select's options as they change (SELECT_OPTIONS): listed into `out`,
  * run again as the states it reads change. A label empty shows its value. */
 typedef struct zgx_select_items zgx_select_items;

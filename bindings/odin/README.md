@@ -36,6 +36,22 @@ ui.input({draft, ui.label("New note"), ui.placeholder("Write a note"), ui.on_sub
 ui.post(add_note, n, free_note)
 ```
 
+## Pictures, painting and rich text
+
+`ui.image`, `ui.svg`, `ui.canvas` and `ui.glass` are Luau's elements
+(`zgx/media.odin`); a canvas's draw proc records rects, paths, gradients,
+pictures, shadows and text into the canvas it is given, again only as its
+size or the states it read change. Bitmaps and shaders are handles, held by
+each element showing one; `ui.render_canvas` makes a drawing into a PNG,
+JPEG or WebP with no window. `ui.rich` lays out its texts and `ui.span`s as
+one paragraph (`zgx/text.odin`):
+
+```odin
+ui.image({ui.src("photo.png"), ui.label("The bay"), ui.w(240), ui.fallback(initials)})
+ui.canvas({ui.h(120), ui.w_full(), ui.draw(draw_chart, &prices)})
+ui.rich({"Read the ", ui.span({"guide", ui.href(url), ui.color(.Accent)}), "."})
+```
+
 ## Plugins: owners
 
 An app's elements carry what selectors match (`ui.id("save")`,
@@ -114,8 +130,9 @@ every call, element, property, event and method of Luau's API, every style,
 and the public app-facing Rust API, each with its Odin proc, `missing`, or an
 exception and its reason; `cargo test -p zgx-c --test odin_parity` fails on
 anything unlisted, stale, or naming a proc that doesn't exist. Each area has
-its own Odin file (`zgx/<area>.odin`, numbers in `zgx/generated_<area>.odin`),
-C module and header (`crates/zgx-c/src/<area>.rs`, `include/zgx_<area>.h`)
+its own Odin file (`zgx/<area>.odin`, numbers in `zgx/generated_<area>.odin`;
+`generated_windows_area.odin` for windows, as Odin builds a file ending
+`_windows` on Windows alone), C module and header (`crates/zgx-c/src/<area>.rs`, `include/zgx_<area>.h`)
 and views (`zgx_script::native::areas::<area>`), so areas grow apart.
 An area's C functions are declared in `zgx/foreign.odin`'s `foreign lib`
 block, under the area's name: Odin's `foreign import` is its file's alone.
