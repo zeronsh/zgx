@@ -172,7 +172,7 @@ pub(crate) struct EffectAtlas {
     blank_bind: wgpu::BindGroup,
     /// Bound masks, each with the texture it was made for: drawn larger, an
     /// image's texture is another.
-    masks: FxHashMap<u64, (wgpu::BindGroup, wgpu::Texture)>,
+    pub(crate) masks: FxHashMap<u64, (wgpu::BindGroup, wgpu::Texture)>,
     shelves: Vec<Shelf>,
     bottom: u32,
     pub(crate) slots: FxHashMap<(NodeId, Purpose), Slot>,

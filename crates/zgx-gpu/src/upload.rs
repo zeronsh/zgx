@@ -26,6 +26,8 @@ struct Slot {
     /// The CPU may write the buffer: mapped, or (written in place) the GPU
     /// has finished the submission that read it.
     mapped: Arc<AtomicBool>,
+    /// `map_async` returned an error: drop this slot instead of stalling forever.
+    failed: Arc<AtomicBool>,
     /// Written for the coming submission; released once it completes.
     remap: bool,
     /// Written in place with a kept frame's quads first (`write_kept`):
@@ -166,28 +168,77 @@ impl KeptQuads {
         }
         let staged = self.staged.as_ref().expect("allocated above");
         let buffer = staged.buffer.clone();
-        // One staging copy, including the records at the end. Prefix quads
-        // before the earliest patch already reside in this buffer.
-        let start = staged
-            .held
-            .and_then(|(generation, version, len)| {
-                if !self.tracking || generation != self.generation || len != kept_bytes {
-                    return None;
+        // Stage only changed quad spans when smaller than staging the whole tail,
+        // so patching quad 0 does not re-upload the entire vertex buffer on discrete GPUs.
+        let mut partial_done = false;
+        if let Some((generation, version, len)) = staged.held
+            && self.tracking
+            && generation == self.generation
+            && len == kept_bytes
+            && let Some(changed) = self.since(version)
+        {
+            let q = size_of::<super::Quad>();
+            let mut spans: Vec<(usize, usize)> = changed
+                .filter_map(|(from, to)| {
+                    let a = (from as usize * q).min(kept_bytes);
+                    let b = (to as usize * q).min(kept_bytes);
+                    (a < b).then_some((a, b))
+                })
+                .collect();
+            spans.sort_unstable_by_key(|&(a, _)| a);
+            let mut coalesced: Vec<(usize, usize)> = Vec::with_capacity(spans.len());
+            for (a, b) in spans {
+                if let Some(last) = coalesced.last_mut()
+                    && a <= last.1 + 64
+                {
+                    last.1 = last.1.max(b);
+                } else {
+                    coalesced.push((a, b));
                 }
-                let changed = self.since(version)?;
-                Some(
-                    changed
-                        .map(|(at, _)| at as usize * size_of::<super::Quad>())
-                        .min()
-                        .unwrap_or(kept_bytes),
-                )
-            })
-            .unwrap_or(0);
-        let tail = &bytes[start..];
-        if let Some(size) = wgpu::BufferSize::new((tail.len() + records.len()) as u64) {
-            let mut view = belt.write_buffer(encoder, &buffer, start as u64, size);
-            view.slice(..tail.len()).copy_from_slice(tail);
-            view.slice(tail.len()..).copy_from_slice(records);
+            }
+            let min_start = coalesced.first().map_or(kept_bytes, |&(a, _)| a);
+            let dirty_bytes: usize = coalesced.iter().map(|&(a, b)| b - a).sum();
+            let tail_bytes = bytes.len() - min_start;
+            if coalesced.len() <= 16 && dirty_bytes * 2 < tail_bytes {
+                for (a, b) in coalesced {
+                    if let Some(size) = wgpu::BufferSize::new((b - a) as u64) {
+                        belt.write_buffer(encoder, &buffer, a as u64, size)
+                            .copy_from_slice(&bytes[a..b]);
+                    }
+                }
+                let extra = &bytes[kept_bytes..];
+                if let Some(size) = wgpu::BufferSize::new((extra.len() + records.len()) as u64) {
+                    let mut view = belt.write_buffer(encoder, &buffer, kept_bytes as u64, size);
+                    view.slice(..extra.len()).copy_from_slice(extra);
+                    view.slice(extra.len()..).copy_from_slice(records);
+                }
+                partial_done = true;
+            }
+        }
+        if !partial_done {
+            // One staging copy, including the records at the end. Prefix quads
+            // before the earliest patch already reside in this buffer.
+            let start = staged
+                .held
+                .and_then(|(generation, version, len)| {
+                    if !self.tracking || generation != self.generation || len != kept_bytes {
+                        return None;
+                    }
+                    let changed = self.since(version)?;
+                    Some(
+                        changed
+                            .map(|(at, _)| at as usize * size_of::<super::Quad>())
+                            .min()
+                            .unwrap_or(kept_bytes),
+                    )
+                })
+                .unwrap_or(0);
+            let tail = &bytes[start..];
+            if let Some(size) = wgpu::BufferSize::new((tail.len() + records.len()) as u64) {
+                let mut view = belt.write_buffer(encoder, &buffer, start as u64, size);
+                view.slice(..tail.len()).copy_from_slice(tail);
+                view.slice(tail.len()..).copy_from_slice(records);
+            }
         }
         self.staged.as_mut().expect("allocated above").held =
             self.tracking
@@ -275,11 +326,15 @@ impl MappedRing {
         if index.is_none() {
             // Deliver callbacks for frames the GPU has already finished.
             let _ = self.device.poll(wgpu::PollType::Poll);
+            self.slots
+                .retain(|slot| !slot.failed.load(Ordering::Acquire));
             index = self.ready(len);
         }
         if index.is_none() && self.slots.len() >= RING {
             // Every buffer is in flight: wait for the GPU rather than grow.
             let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
+            self.slots
+                .retain(|slot| !slot.failed.load(Ordering::Acquire));
             index = self.ready(len);
         }
         let allocated = index.is_none();
@@ -456,6 +511,7 @@ impl MappedRing {
             buffer,
             capacity,
             mapped: Arc::new(AtomicBool::new(true)),
+            failed: Arc::new(AtomicBool::new(false)),
             remap: false,
             holds: None,
             contents,
@@ -484,6 +540,7 @@ impl MappedRing {
             buffer,
             capacity,
             mapped: Arc::new(AtomicBool::new(true)),
+            failed: Arc::new(AtomicBool::new(false)),
             remap: false,
             holds: None,
             #[cfg(windows)]
@@ -497,6 +554,7 @@ impl MappedRing {
         for slot in self.slots.iter_mut().filter(|slot| slot.remap) {
             slot.remap = false;
             let mapped = slot.mapped.clone();
+            let failed = slot.failed.clone();
             if slot.in_place().is_some() {
                 written.push(mapped);
             } else {
@@ -505,6 +563,8 @@ impl MappedRing {
                     .map_async(wgpu::MapMode::Write, move |result| {
                         if result.is_ok() {
                             mapped.store(true, Ordering::Release);
+                        } else {
+                            failed.store(true, Ordering::Release);
                         }
                     });
             }
@@ -519,8 +579,9 @@ impl MappedRing {
     }
     /// Drop buffers not in flight; in-flight ones are reused as usual.
     pub(crate) fn trim(&mut self) {
-        self.slots
-            .retain(|slot| !slot.mapped.load(Ordering::Acquire));
+        self.slots.retain(|slot| {
+            !slot.mapped.load(Ordering::Acquire) && !slot.failed.load(Ordering::Acquire)
+        });
     }
     /// Buffers held.
     pub(crate) fn len(&self) -> usize {
@@ -684,14 +745,14 @@ pub(crate) fn uncompressed_texture(
     width: u32,
     height: u32,
     label: &str,
-) -> wgpu::Texture {
+) -> Option<wgpu::Texture> {
     use objc2_metal::{
         MTLDevice, MTLPixelFormat, MTLStorageMode, MTLTextureDescriptor, MTLTextureType,
         MTLTextureUsage,
     };
     // SAFETY: The raw device only makes a texture; nothing destroys it, and
     // the guard is dropped before wgpu is called again.
-    let hal = unsafe { device.as_hal::<wgpu::hal::api::Metal>() }.expect("a Metal device");
+    let hal = unsafe { device.as_hal::<wgpu::hal::api::Metal>() }?;
     // SAFETY: A plain 2D texture descriptor of this size.
     let descriptor = unsafe {
         MTLTextureDescriptor::texture2DDescriptorWithPixelFormat_width_height_mipmapped(
@@ -712,7 +773,7 @@ pub(crate) fn uncompressed_texture(
     // SAFETY: Metal made this texture on this device, in `FORMAT`, this size,
     // one mip level and layer, readable by shaders and drawn into as the
     // descriptor says (copies need no usage); wgpu takes ownership of it.
-    unsafe {
+    Some(unsafe {
         let raw = wgpu::hal::metal::Device::texture_from_raw(
             metal,
             crate::FORMAT,
@@ -745,7 +806,7 @@ pub(crate) fn uncompressed_texture(
                 view_formats: &[],
             },
         )
-    }
+    })
 }
 
 /// Whether `texture`, made by `uncompressed_texture` or by wgpu, may be

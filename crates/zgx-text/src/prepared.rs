@@ -29,7 +29,10 @@ use std::{
     ops::Range,
     sync::Arc,
 };
-use zgx::{rich_text::RichText, text_layout::FontStyle};
+use zgx::{
+    rich_text::RichText,
+    text_layout::{FontFamily, FontStyle, TextAlign},
+};
 #[path = "prepared_words.rs"]
 mod words;
 
@@ -189,6 +192,7 @@ impl Key {
         HASHED_BYTES.with(|count| count.set(read));
         hash
     }
+    #[inline(always)]
     fn hash_span(
         hasher: &mut FxHasher,
         range: &Range<usize>,
@@ -200,8 +204,47 @@ impl Key {
         size.to_bits().hash(hasher);
         padding.0.to_bits().hash(hasher);
         padding.1.to_bits().hash(hasher);
-        font.weight.hash(hasher);
-        font.italic.hash(hasher);
+        let family_tag: u64 = match &font.family {
+            FontFamily::SansSerif => 0,
+            FontFamily::Serif => 1,
+            FontFamily::Monospace => 2,
+            FontFamily::Named(_) => 3,
+        };
+        let align_tag: u64 = match font.align {
+            TextAlign::Start => 0,
+            TextAlign::Left => 1,
+            TextAlign::Center => 2,
+            TextAlign::Right => 3,
+            TextAlign::End => 4,
+        };
+        let packed: u64 = (font.weight as u64)
+            | ((font.italic as u64) << 16)
+            | (family_tag << 17)
+            | (align_tag << 19)
+            | ((font.masked as u64) << 22);
+        hasher.write_u64(packed);
+        font.line_height.hash(hasher);
+        font.letter_spacing.hash(hasher);
+        if let FontFamily::Named(name) = &font.family {
+            name.hash(hasher);
+        }
+        if font.underline.is_some()
+            || !font.features.settings().is_empty()
+            || !font.fallbacks.is_empty()
+        {
+            Self::hash_font_rare(hasher, font);
+        }
+    }
+    #[cold]
+    #[inline(never)]
+    fn hash_font_rare(hasher: &mut FxHasher, font: &FontStyle) {
+        font.underline.hash(hasher);
+        if !font.features.settings().is_empty() {
+            font.features.hash(hasher);
+        }
+        if !font.fallbacks.is_empty() {
+            font.fallbacks.hash(hasher);
+        }
     }
     /// Plain text's key: one run over all of it, as `Key::of` makes for
     /// that text as rich text.

@@ -184,6 +184,8 @@ type Font = (FontStyle, u32, Option<(u32, usize)>);
 pub(super) struct WordCache {
     /// Each style and size words are shaped in, with its attributes.
     fonts: Vec<(Font, AttrsList)>,
+    /// O(1) lookup from `Font` key to index in `fonts`.
+    font_index: FxHashMap<Font, u32>,
     shapes: FxHashMap<u64, (u32, Box<str>, Arc<Shape>)>,
     bytes: usize,
     /// The room a long paragraph's word ranges took, kept for the next
@@ -241,10 +243,9 @@ impl WordCache {
         let span = run
             .span
             .map(|(height, metadata)| (height.to_bits(), metadata));
-        if let Some(at) = self.fonts.iter().position(|((style, size, kept), _)| {
-            *size == bits && *kept == span && style == run.font
-        }) {
-            return at as u32;
+        let key = (run.font.clone(), bits, span);
+        if let Some(&at) = self.font_index.get(&key) {
+            return at;
         }
         let mut attrs = crate::text::attrs(run.font, size);
         if let Some((height, metadata)) = run.span {
@@ -253,8 +254,10 @@ impl WordCache {
                 .metadata(metadata);
         }
         let attrs = AttrsList::new(&attrs);
-        self.fonts.push(((run.font.clone(), bits, span), attrs));
-        self.fonts.len() as u32 - 1
+        let at = self.fonts.len() as u32;
+        self.fonts.push((key.clone(), attrs));
+        self.font_index.insert(key, at);
+        at
     }
     /// `text`'s words in its `runs` (in order, the last ending at its end),
     /// shaped, where it is a paragraph laid out from them (`qualifies`,

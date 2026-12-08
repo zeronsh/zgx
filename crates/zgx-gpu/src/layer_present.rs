@@ -1470,14 +1470,34 @@ impl Layer {
         let Some(drawables) = &mut self.drawables else {
             return;
         };
-        if drawables.layer.presentsWithTransaction() != transactional {
-            drawables.layer.setPresentsWithTransaction(transactional);
+        let switching = !drawables.shown;
+        let present_in_tx = transactional || switching;
+        if drawables.layer.presentsWithTransaction() != present_in_tx {
+            drawables.layer.setPresentsWithTransaction(present_in_tx);
         }
         if let Some(drawable) = drawables.pending.take() {
             if transactional {
                 // Its work scheduled before the transaction (`schedule_plane`
                 // on the same queue): shown with it, no wait in it.
                 drawable.present();
+            } else if switching {
+                // First frame switching from tiles to drawables: wait until scheduled
+                // so the new drawable commits atomically with hiding the plain tiles,
+                // avoiding a 1-frame blank/stale flash.
+                if let Some(buffer) = queue.and_then(|queue| queue.commandBuffer()) {
+                    buffer.commit();
+                    buffer.waitUntilScheduled();
+                }
+                let layer = drawables.layer.clone();
+                transaction(|| {
+                    drawable.present();
+                    layer.setHidden(false);
+                    hide_tiles(&self.plain, None);
+                });
+                drawables.shown = true;
+                self.plain_shows.set(false);
+                drawables.layer.setPresentsWithTransaction(false);
+                return;
             } else if let Some(buffer) = queue.and_then(|queue| queue.commandBuffer()) {
                 buffer.presentDrawable(ProtocolObject::<dyn MTLDrawable>::from_ref(&*drawable));
                 buffer.commit();
@@ -1491,6 +1511,9 @@ impl Layer {
                 hide_tiles(&self.plain, None);
             });
             self.plain_shows.set(false);
+            if !transactional && drawables.layer.presentsWithTransaction() {
+                drawables.layer.setPresentsWithTransaction(false);
+            }
         }
     }
     /// What the window server did with the drawables (`Feedback`), if any.
@@ -1646,7 +1669,26 @@ impl Layer {
         }
     }
     pub fn set_caret(&mut self, caret: Option<Caret>) {
-        if self.caret.as_ref().map(|(_, shown)| *shown) == Some(caret)
+        // When geometry is not flipped, vertical resize moves the bottom-origin
+        // Y coordinate even when `caret.rect` is unchanged: check actual frame.
+        let host_height = self.host.bounds().size.height;
+        if let (Some((layer, shown)), Some(next)) = (&self.caret, caret)
+            && *shown == Some(next)
+        {
+            let (x, y, width, height) = next.rect;
+            let y = if self.host.isGeometryFlipped() || self.host.contentsAreFlipped() {
+                y
+            } else {
+                host_height - y - height
+            };
+            let expected = objc2_core_foundation::CGRect::new(
+                objc2_core_foundation::CGPoint::new(x, y),
+                objc2_core_foundation::CGSize::new(width, height),
+            );
+            if layer.frame() == expected {
+                return;
+            }
+        } else if self.caret.as_ref().map(|(_, shown)| *shown) == Some(caret)
             || (self.caret.is_none() && caret.is_none())
         {
             return;
@@ -1887,6 +1929,14 @@ impl Drop for Layer {
             }
             if let Some(probe) = &self.probe {
                 probe.layer.removeFromSuperlayer();
+            }
+            if let Some((caret, _)) = &self.caret {
+                caret.removeAllAnimations();
+                caret.removeFromSuperlayer();
+            }
+            for (_, loop_layer, _) in &self.loops {
+                loop_layer.removeAllAnimations();
+                loop_layer.removeFromSuperlayer();
             }
             for plane in &self.planes {
                 plane.layer.removeFromSuperlayer();

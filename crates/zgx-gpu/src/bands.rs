@@ -128,6 +128,61 @@ struct BandStrips {
     as_one: Vec<Pixels>,
     /// Its bands this frame draws where nothing stacks: item by item.
     by_item: Vec<Pixels>,
+    /// Precomputed `item_paint_reach` for each item in the run so `band_run`,
+    /// `interior`, and `plain` reuse it without recomputing.
+    reaches: Vec<Option<Pixels>>,
+}
+
+/// Conservative device-pixel bounds that `item` can actually paint within
+/// `target`. Returns `None` for non-painting containers/clear boxes and items
+/// outside `target` so fade-band passes skip items far away from the fade strip.
+#[inline]
+fn item_paint_reach(
+    has_text_shadows: bool,
+    item: &PaintItem<'_>,
+    target: Pixels,
+    scale: f32,
+) -> Option<Pixels> {
+    if item.effects.opacity <= 0. {
+        return None;
+    }
+    let clip = item
+        .clip
+        .map_or(target, |c| Pixels::around(c, scale).meet(target));
+    if clip.empty() {
+        return None;
+    }
+    if item.isolated || item.projective().is_some() || item.effects.blur_radius > 0. {
+        return Some(clip);
+    }
+    let area = match item.kind {
+        NodeKind::Container(_) => return None,
+        NodeKind::Quad(quad) | NodeKind::Panel { quad, .. } => {
+            if quad.paints_nothing() {
+                return None;
+            }
+            quad.paint_bounds(item.bounds)
+        }
+        NodeKind::Rect(color) if color.3 == 0 => return None,
+        NodeKind::Image(image) => image.paint_bounds(item.bounds),
+        NodeKind::Svg(svg) => svg.paint_bounds(item.bounds),
+        NodeKind::Text { font_size, .. } => {
+            if has_text_shadows {
+                return Some(clip);
+            }
+            // Small margin covers italic / antialiased glyph overhangs across a band edge.
+            item.bounds.expand((font_size * 0.5).max(4.))
+        }
+        NodeKind::RichText { .. } => {
+            if has_text_shadows {
+                return Some(clip);
+            }
+            item.bounds.expand(8.)
+        }
+        _ => item.bounds,
+    };
+    let px = Pixels::around(area, scale).meet(clip);
+    (!px.empty()).then_some(px)
 }
 
 /// `extras` without their fade masks, an outer one's too (shared, for
@@ -270,6 +325,7 @@ impl GpuRenderer {
                             inner,
                             as_one: _,
                             by_item,
+                            reaches,
                         },
                         groups,
                     )),
@@ -277,46 +333,58 @@ impl GpuRenderer {
                 ) => {
                     // Its bands where nothing stacks, faded item by item:
                     // each item cut to each, as the run draws with none.
-                    let plain: Vec<PaintItem<'a>> = by_item
-                        .iter()
-                        .flat_map(|strip| {
-                            let within = strip.clip(scale);
-                            // Cut first: only those it cuts cloned.
-                            run.iter().filter_map(move |item| {
-                                let clip = item.clip.unwrap_or(within).intersection(within)?;
-                                let mut item = item.clone();
-                                item.clip = Some(clip);
-                                Some(item)
+                    let plain: Vec<PaintItem<'a>> = if by_item.is_empty() {
+                        Vec::new()
+                    } else {
+                        by_item
+                            .iter()
+                            .flat_map(|strip| {
+                                let within = strip.clip(scale);
+                                let strip = *strip;
+                                // Cut first: only items that actually paint into this strip.
+                                run.iter().zip(&reaches).filter_map(move |(item, reach)| {
+                                    let reach = (*reach)?;
+                                    if strip.meet(reach).empty() {
+                                        return None;
+                                    }
+                                    let clip = item.clip.unwrap_or(within).intersection(within)?;
+                                    let mut item = item.clone();
+                                    item.clip = Some(clip);
+                                    Some(item)
+                                })
                             })
-                        })
-                        .collect();
+                            .collect()
+                    };
                     // Bands apart each in a texture of their own, as many as
                     // it has items to key them: one over them all is as
                     // large as the box (a page-sized texture for two strips).
                     if groups.len() > 1 && keys.len() >= groups.len() {
-                        for (at, (group, key)) in groups.into_iter().zip(keys).enumerate() {
-                            // The interior once, with the first.
-                            let inner = if at == 0 { inner } else { Pixels([0.; 4]) };
-                            let run = run.clone();
-                            phases.push(self.band_run(
-                                run,
-                                mask,
-                                (inner, group),
-                                key,
-                                target,
-                                &mut out,
-                            ));
+                        for (group, key) in groups.into_iter().zip(keys) {
+                            phases.push(self.band_run(&run, &reaches, mask, group, key, &mut out));
                         }
                     } else {
                         let strips = groups.into_iter().flatten().collect();
-                        phases.push(self.band_run(
-                            run,
-                            mask,
-                            (inner, strips),
-                            key,
-                            target,
-                            &mut out,
-                        ));
+                        phases.push(self.band_run(&run, &reaches, mask, strips, key, &mut out));
+                    }
+                    // The interior once: drawn as it is, its mask (1 there) dropped,
+                    // skipping empty containers and items wholly inside the fade bands.
+                    if !inner.empty() {
+                        let interior = inner.clip(scale);
+                        let mut last = None;
+                        out.extend(
+                            run.into_iter()
+                                .zip(reaches)
+                                .filter_map(|(mut item, reach)| {
+                                    let reach = reach?;
+                                    if inner.meet(reach).empty() {
+                                        return None;
+                                    }
+                                    item.clip =
+                                        Some(item.clip.unwrap_or(interior).intersection(interior)?);
+                                    item.extras = unmasked(&item.extras, &mut last);
+                                    Some(item)
+                                }),
+                        );
                     }
                     out.extend(plain);
                 }
@@ -497,12 +565,7 @@ impl GpuRenderer {
                 _ if item.isolated => item.clip.unwrap_or(item.bounds),
                 NodeKind::Container(_) => return None,
                 NodeKind::Quad(quad) | NodeKind::Panel { quad, .. } => {
-                    if quad.fill.3 == 0
-                        && quad.border_width <= 0.
-                        && quad.shadow.is_none()
-                        && quad.outline.is_none()
-                        && quad.decoration.is_none()
-                    {
+                    if quad.paints_nothing() {
                         return None;
                     }
                     quad.paint_bounds(item.bounds)
@@ -522,22 +585,27 @@ impl GpuRenderer {
                 .any(|strip| !strip.meet(area).empty())
                 .then_some(area)
         };
-        // What each item can paint (its clip, in this target), worked out
-        // once for the passes below: a transcript's run is hundreds.
-        let reaches = |item: &PaintItem<'_>| {
-            item.clip
-                .map_or(target, |clip| Pixels::around(clip, scale).meet(target))
-        };
-        let item_reach: Vec<Pixels> = run.iter().map(reaches).collect();
+        // What each item can actually paint in this target, worked out once for
+        // the passes below: skips empty containers and items far from the fade bands.
+        let has_text_shadows = scene.has_text_shadows();
+        let item_reach: Vec<Option<Pixels>> = run
+            .iter()
+            .map(|item| item_paint_reach(has_text_shadows, item, target, scale))
+            .collect();
         // Whether two of the run stack in `strips`. One pass, to the first
-        // two that do; one whose clip reaches none of them paints none
-        // there (what it paints lies in its clip).
+        // two that do; one whose bounds reach none of them paints none there.
         let stacks = |strips: &[Pixels]| {
             let mut painting: Vec<Pixels> = Vec::new();
             run.iter()
                 .zip(&item_reach)
-                .filter(|(_, reach)| strips.iter().any(|strip| !strip.meet(**reach).empty()))
-                .filter_map(|(item, _)| painted(item, strips))
+                .filter_map(|(item, reach)| {
+                    let reach = (*reach)?;
+                    strips
+                        .iter()
+                        .any(|strip| !strip.meet(reach).empty())
+                        .then_some(item)
+                })
+                .filter_map(|item| painted(item, strips))
                 .any(|area| {
                     let stacks = painting.iter().any(|other| {
                         let both = area.meet(*other);
@@ -548,23 +616,19 @@ impl GpuRenderer {
                 })
         };
         // What the run can paint, its bands cut to it.
-        let content = run
-            .iter()
-            .zip(&item_reach)
-            .filter(|(item, _)| item.effects.opacity > 0.)
-            .map(|(_, reach)| *reach)
-            .reduce(|a, b| {
-                Pixels([
-                    a.0[0].min(b.0[0]),
-                    a.0[1].min(b.0[1]),
-                    a.0[2].max(b.0[2]),
-                    a.0[3].max(b.0[3]),
-                ])
-            })?;
+        let content = item_reach.iter().copied().flatten().reduce(|a, b| {
+            Pixels([
+                a.0[0].min(b.0[0]),
+                a.0[1].min(b.0[1]),
+                a.0[2].max(b.0[2]),
+                a.0[3].max(b.0[3]),
+            ])
+        })?;
         let mut found = BandStrips {
             inner,
             as_one: Vec::new(),
             by_item: Vec::new(),
+            reaches: Vec::new(),
         };
         // (Grouped whole, before this frame's reach cuts them: the same
         // groups whatever it repaints.)
@@ -587,40 +651,39 @@ impl GpuRenderer {
                 .map(|strip| strip.meet(content))
                 .filter(|strip| !strip.empty())
                 .collect();
-            let crossing = |item: &PaintItem<'_>, reach: Pixels| {
-                item.effects.opacity > 0. && cut.iter().any(|strip| !strip.meet(reach).empty())
+            let crossing = |reach: Option<Pixels>| {
+                reach.is_some_and(|r| cut.iter().any(|strip| !strip.meet(r).empty()))
             };
             match run
                 .iter()
                 .zip(&item_reach)
-                .filter(|(item, reach)| crossing(item, **reach))
+                .filter(|(_, reach)| crossing(**reach))
                 .all(|(item, _)| fades_apart(scene, item))
             {
                 true => found.as_one.extend(cut),
                 false => found.by_item.extend(drawn),
             }
         }
-        (!found.as_one.is_empty()).then_some(found)
+        if found.as_one.is_empty() {
+            return None;
+        }
+        found.reaches = item_reach;
+        Some(found)
     }
-    /// One run under `mask` into `out`, its interior and `bands`
-    /// (`band_strips`), and its bands' phase, its texture keyed by `key`.
+    /// One run under `mask` into `out`, its `strips` (`band_strips`), and its
+    /// bands' phase, its texture keyed by `key`.
+    #[allow(clippy::too_many_arguments)]
     fn band_run<'a>(
         &mut self,
-        run: Vec<PaintItem<'a>>,
+        run: &[PaintItem<'a>],
+        reaches: &[Option<Pixels>],
         mask: FadeMask,
-        (inner, strips): (Pixels, Vec<Pixels>),
+        strips: Vec<Pixels>,
         key: NodeId,
-        target: Pixels,
         out: &mut Vec<PaintItem<'a>>,
     ) -> BandPhase<'a> {
         let scale = self.scale;
         let (rect, [top, right, bottom, left]) = mask;
-        let crossing = |item: &PaintItem<'_>| {
-            let reaches = item
-                .clip
-                .map_or(target, |clip| Pixels::around(clip, scale).meet(target));
-            item.effects.opacity > 0. && strips.iter().any(|strip| !strip.meet(reaches).empty())
-        };
         // Its bands: what reaches each, unfaded, into one texture over
         // them all, texel for pixel.
         let over = strips
@@ -644,9 +707,14 @@ impl GpuRenderer {
         let (kind, font, text_options) = (run[0].kind, run[0].font, run[0].text_options);
         // A fade around the run's (one mask, one ancestor: one outer).
         let outer_mask = run[0].outer_mask();
-        // At most the run's: made once, not grown item by item.
-        let mut items: Vec<PaintItem<'a>> = Vec::with_capacity(run.len());
-        items.extend(run.iter().filter(|item| crossing(item)).filter_map(|item| {
+        // Only items whose painted bounds actually touch the fade strips enter
+        // the band pass (typically a small fraction of a scrolled list).
+        let mut items: Vec<PaintItem<'a>> = Vec::with_capacity(run.len().min(64));
+        items.extend(run.iter().zip(reaches).filter_map(|(item, reach)| {
+            let reach = (*reach)?;
+            if over.meet(reach).empty() || !strips.iter().any(|strip| !strip.meet(reach).empty()) {
+                return None;
+            }
             let clip = item.clip.unwrap_or(within).intersection(within)?;
             let mut item = item.clone();
             item.clip = Some(clip);
@@ -654,17 +722,6 @@ impl GpuRenderer {
             Some(item)
         }));
         zgx::scene::translate_items(&mut items, -bounds.x, -bounds.y);
-        // The interior: drawn as it is, its mask (1 there) dropped, so it
-        // takes the plainer shaders (which pay for its bands' pass, GPU).
-        if !inner.empty() {
-            let interior = inner.clip(scale);
-            let mut last = None;
-            out.extend(run.into_iter().filter_map(|mut item| {
-                item.clip = Some(item.clip.unwrap_or(interior).intersection(interior)?);
-                item.extras = unmasked(&item.extras, &mut last);
-                Some(item)
-            }));
-        }
         let (width, height) = (
             (over.0[2] - over.0[0]) as u32,
             (over.0[3] - over.0[1]) as u32,

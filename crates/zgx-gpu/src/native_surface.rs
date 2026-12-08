@@ -32,6 +32,7 @@ pub(crate) struct SurfaceCache {
     submitted: std::cell::Cell<u64>,
     completed: Arc<AtomicU64>,
     conversion: Option<wgpu::ComputePipeline>,
+    sampler: wgpu::Sampler,
     /// When it last let go of a retired surface, while CoreVideo's cache may
     /// still hold that surface (`collect`).
     released: Option<std::time::Instant>,
@@ -65,6 +66,12 @@ impl SurfaceCache {
             .ok_or_else(|| GpuError("CoreVideo returned no texture cache".into()))?;
         // SAFETY: A successful Create returns a +1 reference, adopted here.
         let cache = unsafe { CFRetained::from_raw(pointer) };
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("NV12 linear sampler"),
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
         Ok(Self {
             cache,
             device: device.clone(),
@@ -74,6 +81,7 @@ impl SurfaceCache {
             submitted: std::cell::Cell::new(0),
             completed: Arc::new(AtomicU64::new(0)),
             conversion: None,
+            sampler,
             released: None,
             collections: 0,
         })
@@ -284,11 +292,6 @@ impl SurfaceCache {
                 ));
             }
             let pipeline = self.conversion.as_ref().unwrap();
-            let sampler = self.device.create_sampler(&wgpu::SamplerDescriptor {
-                mag_filter: wgpu::FilterMode::Linear,
-                min_filter: wgpu::FilterMode::Linear,
-                ..Default::default()
-            });
             let bind = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("NV12 planes"),
                 layout: &pipeline.get_bind_group_layout(0),
@@ -313,7 +316,7 @@ impl SurfaceCache {
                     },
                     wgpu::BindGroupEntry {
                         binding: 3,
-                        resource: wgpu::BindingResource::Sampler(&sampler),
+                        resource: wgpu::BindingResource::Sampler(&self.sampler),
                     },
                 ],
             });
