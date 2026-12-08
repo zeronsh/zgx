@@ -626,12 +626,16 @@ preedit followed by Commit remains valid; Wayland protocol-serial limitations
 and the distinction from a complete native session epoch remain explicit.
 On Wayland (`wayland-external-ime`, `wayland-readonly-ime`: Fcitx5 over
 text-input-v3 in Sway on Xvfb) the probe activates Sway's X11 host window
-before the app starts, never after: wlroots' X11 backend makes each
-ConfigureNotify of that window an output state request, Sway re-applying its
-output dropped the seat's keyboard focus for good, and a loaded runner saw the
-app, rightly, disable text input with no key reaching it. Before typing it
-waits for the app's last keyboard event to be an enter and its last
-text-input request an enable.
+before the app starts, and clicks into the field only once the window's
+surface has entered Sway's output. Sway gives a window the keyboard as it
+maps it, while its fullscreen transaction still waits for the app's first
+frame at the new size; a click in that gap lands on the bare workspace,
+which Sway focuses, and the keyboard never comes back (Sway's own trace: the
+leave and the deactivating configure, then the surface entering the output
+and the pointer's enter, with no client request between). A loaded runner's
+slower first frame failed about one run in six so, the app, rightly,
+disabling text input. Before typing the probe waits for the app's last
+keyboard event to be an enter and its last text-input request an enable.
 
 ## Committed editor text normalization
 
