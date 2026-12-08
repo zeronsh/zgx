@@ -73,9 +73,9 @@ anime.svg                       missing
 anime.text                      missing
 anime.timeline                  missing
 anime.utils                     missing
-rust:zgx::compose::TextFade     missing
-rust:zgx::compose::fade_now     missing
-ui.loop                         missing
-ui.spring                       missing
-ui.spring_to                    missing
-ui.tween                        missing
+rust:zgx::compose::TextFade                   fade_in
+rust:zgx::compose::fade_now                   fade_now
+ui.loop                                       missing
+ui.spring                                     missing
+ui.spring_to                                  missing
+ui.tween                                      missing

@@ -1117,7 +1117,7 @@ headless :: proc(width: f32 = 800, height: f32 = 600) -> Headless {
 }
 // Mounts the tree written so far, its root `root`, and lays it out.
 mount :: proc(h: Headless, root: Node) {zgx_headless_mount(Raw_Headless(h), take(root))}
-// Whether a text shows exactly `s`.
+// Whether a text (or a paragraph, all its runs) shows exactly `s`.
 has_text :: proc(h: Headless, s: string) -> bool {
 	return zgx_headless_has_text(Raw_Headless(h), raw_data(s), uint(len(s)))
 }
