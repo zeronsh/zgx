@@ -670,7 +670,7 @@ fn run(seed: u64, steps: usize) {
     };
     let mut was = Model { rules: &[] }.expand(&case.app);
     // Then each native owner still there taken back, in an order the seed
-    // draws, checked as each goes.
+    // draws.
     let mut last: Option<Vec<Step>> = None;
     for at in 0.. {
         let step = if at < steps {
@@ -739,6 +739,11 @@ fn run(seed: u64, steps: usize) {
             h.host.reload().unwrap();
             // Every component's state starts again.
             case.app.counters.clear();
+        }
+        // Owners taken back at the end go together at times: in one frame,
+        // what one left parked still there as the next changes.
+        if last.as_ref().is_some_and(|tail| !tail.is_empty()) && case.rng.below(2) == 0 {
+            continue;
         }
         // The counters' state: kept where nothing above them changed what
         // goes in their place, else built again.
