@@ -171,4 +171,18 @@ void zgx_headless_free(zgx_headless *headless);
 #ifdef __cplusplus
 }
 #endif
+/* zgx's interface by area: each its own header. */
+#include "zgx_containers.h"
+#include "zgx_events.h"
+#include "zgx_controls.h"
+#include "zgx_overlays.h"
+#include "zgx_reactive.h"
+#include "zgx_platform.h"
+#include "zgx_media.h"
+#include "zgx_text.h"
+#include "zgx_anim.h"
+#include "zgx_windows.h"
+#include "zgx_components.h"
+#include "zgx_embed.h"
+
 #endif

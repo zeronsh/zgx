@@ -80,3 +80,14 @@ On Linux, linking needs libdbus-1's development package (`libdbus-1-dev`);
 X11, Wayland, fonts and Vulkan are loaded as the app runs. A library built on
 one machine links apps for the same platform anywhere; on Linux, the glibc it
 needs is the one of the machine that built it.
+
+## Parity with Luau and Rust
+
+Odin is to have everything an app can do with zgx. `parity/<area>.txt` lists
+every call, element, property, event and method of Luau's API, every style,
+and the public app-facing Rust API, each with its Odin proc, `missing`, or an
+exception and its reason; `cargo test -p zgx-c --test odin_parity` fails on
+anything unlisted, stale, or naming a proc that doesn't exist. Each area has
+its own Odin file (`zgx/<area>.odin`, numbers in `zgx/generated_<area>.odin`),
+C module and header (`crates/zgx-c/src/<area>.rs`, `include/zgx_<area>.h`)
+and views (`zgx_script::native::areas::<area>`), so areas grow apart.

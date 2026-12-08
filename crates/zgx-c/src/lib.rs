@@ -22,8 +22,23 @@ use zgx::{
 };
 pub use zgx_script::native::{
     BASE, COMPOUND, Callback, KeyedRowFn, KeysFn, RawLayer, RawNode, RawProp, RawRecipe, RawTree,
-    RowFn, WORDS, extra, flag, kind, lent, prop_names, slot, tag,
+    RowFn, WORDS, areas, extra, flag, kind, lent, prop_names, slot, tag,
 };
+
+// zgx's interface by area (`zgx_script::native::areas`): each its own
+// module, header and Odin file.
+pub mod anim;
+pub mod components;
+pub mod containers;
+pub mod controls;
+pub mod embed;
+pub mod events;
+pub mod media;
+pub mod overlays;
+pub mod platform;
+pub mod reactive;
+pub mod text;
+pub mod windows;
 
 /// The interface's number: the Odin bindings check it as they start.
 pub const ABI: u32 = 5;

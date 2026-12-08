@@ -123,6 +123,10 @@ node :: proc(kind: u16, args: []Arg, own: []Raw_Prop = nil) -> Node {
 	append(&b.props, ..own)
 	kids := u32(len(b.kids))
 	flags: u16
+	// An area's own properties (`controls.odin`'s, say): read by its area.
+	for p in own {
+		if p.prop >= EXTRA_AREA {flags |= NODE_AREA}
+	}
 	next_word := 0
 	for arg in args {
 		switch v in arg {
@@ -130,6 +134,8 @@ node :: proc(kind: u16, args: []Arg, own: []Raw_Prop = nil) -> Node {
 			append(&b.props, Raw_Prop(v))
 			// What selectors match: a mount point.
 			if v.prop >= EXTRA_ID && v.prop <= EXTRA_LABEL {flags |= NODE_NAMED}
+			// An area's (`events.odin`'s handlers, say): read by its area.
+			if v.prop >= EXTRA_AREA {flags |= NODE_AREA}
 		case Group:
 			// Interaction styles or a variant: styled apart.
 			append(&b.props, ..b.staged[v.start:v.start + v.len])
