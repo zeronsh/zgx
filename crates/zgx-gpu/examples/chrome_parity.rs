@@ -1084,6 +1084,10 @@ fn diff(dir: &std::path::Path, scale: &str, a: &str, b: &str) {
 }
 
 fn main() {
+    // macOS thickens text by its colour as AppKit draws it (font smoothing,
+    // `text::smoothing`), and keeps that weight on purpose: Chrome draws
+    // without it. The harness compares the rest, unsmoothed on both sides.
+    zgx_gpu::text::set_font_smoothing(Some(false));
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args
         .iter()
