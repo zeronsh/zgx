@@ -7,7 +7,11 @@
 //! Kinds `2 * kind::AREA..`, properties `0xF000 + 2 * 0x100..`: this
 //! area's own, so it grows without touching another's.
 use super::{Area, Made, first_extra};
+
+mod drag;
 use crate::native::{RawNode, RawProp, Tree, tag};
+#[doc(hidden)]
+pub use drag::{DragFn, FilesFn, PayloadFn, RawDrag};
 use std::{
     cell::{Cell, OnceCell, RefCell},
     ffi::c_void,
@@ -47,6 +51,20 @@ pub(super) const AREA: Area = Area {
         ("WINDOW_DRAG", extra::WINDOW_DRAG),
         ("ON_VISIBLE", extra::ON_VISIBLE),
         ("VISIBLE_MARGIN", extra::VISIBLE_MARGIN),
+        ("ON_DRAG", extra::ON_DRAG),
+        ("DRAG_PREVIEW", extra::DRAG_PREVIEW),
+        ("DRAG_PREVIEW_ANCHOR", extra::DRAG_PREVIEW_ANCHOR),
+        ("DRAG_PREVIEW_OFFSET", extra::DRAG_PREVIEW_OFFSET),
+        ("ON_DRAG_END", extra::ON_DRAG_END),
+        ("ON_DRAG_OUTSIDE", extra::ON_DRAG_OUTSIDE),
+        ("DRAG_MOVES_WINDOW", extra::DRAG_MOVES_WINDOW),
+        ("DROP_WHEN", extra::DROP_WHEN),
+        ("ON_DRAG_OVER", extra::ON_DRAG_OVER),
+        ("ON_DRAG_LEAVE", extra::ON_DRAG_LEAVE),
+        ("ON_DROP", extra::ON_DROP),
+        ("ON_DRAG_SPRING", extra::ON_DRAG_SPRING),
+        ("ON_FILE_DROP", extra::ON_FILE_DROP),
+        ("ON_FILE_HOVER", extra::ON_FILE_HOVER),
     ],
 };
 
@@ -100,6 +118,34 @@ pub mod extra {
     /// With `ON_VISIBLE`, points (a number): it counts as in view once any
     /// of it comes within that many of showing.
     pub const VISIBLE_MARGIN: u16 = AT + 20;
+    /// A drag starts from it (a `drag::DragFn` giving its payload).
+    pub const ON_DRAG: u16 = AT + 21;
+    /// What follows the pointer while it drags: a `RowFn` given the payload.
+    pub const DRAG_PREVIEW: u16 = AT + 22;
+    /// The preview's point (`a`, `b`: fractions of its size, `f64`s) ...
+    pub const DRAG_PREVIEW_ANCHOR: u16 = AT + 23;
+    /// ... goes these points (`a`, `b`) from the pointer.
+    pub const DRAG_PREVIEW_OFFSET: u16 = AT + 24;
+    /// The drag from it ended (`dropped` said); each below a `drag::PayloadFn`.
+    pub const ON_DRAG_END: u16 = AT + 25;
+    /// Released outside every window of the app (macOS).
+    pub const ON_DRAG_OUTSIDE: u16 = AT + 26;
+    /// True back moves the window with the drag instead of a preview (macOS).
+    pub const DRAG_MOVES_WINDOW: u16 = AT + 27;
+    /// Whether it takes a payload (without it, every one).
+    pub const DROP_WHEN: u16 = AT + 28;
+    /// A drag it takes moves over it.
+    pub const ON_DRAG_OVER: u16 = AT + 29;
+    /// The drag left it.
+    pub const ON_DRAG_LEAVE: u16 = AT + 30;
+    /// A drag it takes is released over it.
+    pub const ON_DROP: u16 = AT + 31;
+    /// A drag it takes rested on it: false back says it didn't spring open.
+    pub const ON_DRAG_SPRING: u16 = AT + 32;
+    /// Files from another app dropped on it (a `drag::FilesFn`).
+    pub const ON_FILE_DROP: u16 = AT + 33;
+    /// Files from another app came over it (`ON` set) or left (an `EventFn`).
+    pub const ON_FILE_HOVER: u16 = AT + 34;
 }
 
 /// Which event a [`RawEvent`] is.
@@ -119,6 +165,7 @@ pub mod event {
     pub const RESIZE: u32 = 12;
     pub const MOUNT: u32 = 13;
     pub const VISIBLE: u32 = 14;
+    pub const FILE_HOVER: u32 = 15;
 }
 /// A [`RawEvent`]'s `flags`: the keys held and what else is true of it.
 pub mod held {
@@ -208,6 +255,8 @@ struct Handlers([Option<Handler>; 15], Option<f32>);
 /// # Safety
 /// As [`crate::native::build`]'s: each handler lives as long as the view.
 pub(super) unsafe fn apply(mut view: View, own: &[RawProp]) -> View {
+    // SAFETY: the caller's.
+    view = unsafe { drag::apply(view, own) };
     let mut handlers = Handlers::default();
     let mut any = false;
     for p in own {

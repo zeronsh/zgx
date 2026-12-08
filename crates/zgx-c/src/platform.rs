@@ -137,22 +137,7 @@ pub unsafe extern "C" fn zgx_notify(
     });
 }
 
-/// Text by place and length, as a C array holds it.
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct RawStr {
-    pub at: *const u8,
-    pub len: usize,
-}
-impl RawStr {
-    /// `text`, lent: live as long as it is.
-    pub(crate) fn of(text: &str) -> Self {
-        Self {
-            at: text.as_ptr(),
-            len: text.len(),
-        }
-    }
-}
+pub use zgx_script::native::RawStr;
 
 /// A file dialog's filter: its name, and its extensions (without the dot)
 /// split by commas.

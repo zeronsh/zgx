@@ -228,6 +228,7 @@ foreign lib {
 	zgx_headless_has_text :: proc(headless: Raw_Headless, text: [^]u8, len: uint) -> bool ---
 	zgx_headless_click_text :: proc(headless: Raw_Headless, text: [^]u8, len: uint) -> bool ---
 	zgx_headless_hover_text :: proc(headless: Raw_Headless, text: [^]u8, len: uint) -> bool ---
+	zgx_headless_drag_text :: proc(headless: Raw_Headless, from: [^]u8, from_len: uint, to: [^]u8, to_len: uint) -> bool ---
 	zgx_headless_bounds :: proc(headless: Raw_Headless, text: [^]u8, len: uint, up: u32, out: ^[4]f32) -> bool ---
 	zgx_headless_type :: proc(headless: Raw_Headless, text: [^]u8, len: uint) -> bool ---
 	zgx_headless_free :: proc(headless: Raw_Headless) ---
@@ -262,6 +263,9 @@ foreign lib {
 	zgx_save_file :: proc(picker: ^Raw_Picker, done: Raw_Paths_Fn, data, user: rawptr) ---
 	zgx_open_folder :: proc(picker: ^Raw_Picker, done: Raw_Paths_Fn, data, user: rawptr) ---
 
+	// The overlays area's (crates/zgx-c/src/overlays.rs).
+	zgx_toast :: proc(runtime: Raw_Runtime, toast: ^Raw_Toast) -> u64 ---
+	zgx_dismiss_toast :: proc(runtime: Raw_Runtime, id: u64) ---
 	// The components area's (crates/zgx-c/src/components.rs).
 	zgx_days_in_month :: proc(year: i32, month: u8) -> u8 ---
 	zgx_is_leap_year :: proc(year: i32) -> bool ---

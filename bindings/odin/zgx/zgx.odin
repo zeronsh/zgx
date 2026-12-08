@@ -1129,6 +1129,11 @@ click :: proc(h: Headless, s: string) -> bool {
 hover_over :: proc(h: Headless, s: string) -> bool {
 	return zgx_headless_hover_text(Raw_Headless(h), raw_data(s), uint(len(s)))
 }
+// Drags from the text showing exactly `from` to the one showing `to`, and
+// lets go there.
+drag_to :: proc(h: Headless, from, to: string) -> bool {
+	return zgx_headless_drag_text(Raw_Headless(h), raw_data(from), uint(len(from)), raw_data(to), uint(len(to)))
+}
 // Where the text showing exactly `s` is laid out (`up` levels above it: 1,
 // the button a label is in), as x, y, width and height.
 headless_bounds :: proc(h: Headless, s: string, up := 0) -> (rect: [4]f32, ok: bool) {

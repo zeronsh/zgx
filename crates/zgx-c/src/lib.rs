@@ -809,6 +809,57 @@ pub unsafe extern "C" fn zgx_headless_hover_text(
     true
 }
 
+/// Drags from the middle of the text showing exactly `from` to the middle
+/// of the text showing exactly `to`, in steps past the drag threshold,
+/// and lets go there; lays out. False if either shows nowhere.
+///
+/// # Safety
+/// `headless` is live; each text is its length in bytes, live for the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_headless_drag_text(
+    headless: *mut Headless,
+    from: *const u8,
+    from_len: usize,
+    to: *const u8,
+    to_len: usize,
+) -> bool {
+    use zgx::input::{InputEvent, PointerButton};
+    // SAFETY: the caller's.
+    let (headless, Some(from), Some(to)) = (
+        unsafe { &mut *headless },
+        unsafe { text(from, from_len) },
+        unsafe { text(to, to_len) },
+    ) else {
+        return false;
+    };
+    let (Some(start), Some(end)) = (middle_of(headless, from), middle_of(headless, to)) else {
+        return false;
+    };
+    let button = PointerButton::Primary;
+    headless.ui.dispatch(InputEvent::PointerDown {
+        x: start.0,
+        y: start.1,
+        button,
+    });
+    headless.settle();
+    for step in 1..=8 {
+        let t = step as f32 / 8.;
+        let (x, y) = (
+            start.0 + (end.0 - start.0) * t,
+            start.1 + (end.1 - start.1) * t,
+        );
+        headless.ui.dispatch(InputEvent::PointerMove { x, y });
+        headless.settle();
+    }
+    headless.ui.dispatch(InputEvent::PointerUp {
+        x: end.0,
+        y: end.1,
+        button,
+    });
+    headless.settle();
+    true
+}
+
 /// Where the text showing exactly `text` is laid out, or the element `up`
 /// levels above it (1, a button holding the label): `x`, `y`, width and
 /// height into `out`. False if no text shows it.

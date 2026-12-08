@@ -95,3 +95,46 @@ on_visible_tells_as_it_scrolls_into_view_and_out :: proc(t: ^testing.T) {
 	testing.expect_value(t, seen.told, 3)
 	testing.expect(t, !seen.on)
 }
+
+Dropped :: struct {
+	payload: u64,
+	drops:   int,
+	ended:   bool,
+	inside:  bool,
+}
+
+@(test)
+a_drag_carries_its_payload_to_the_destination_that_takes_it :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	got := Dropped{}
+	ui.mount(h, ui.column({
+		ui.gap(40),
+		ui.text({ui.on_drag(proc() -> (u64, bool) {return 42, true}), ui.on_drag_end(proc(payload: u64, dropped: bool) {
+				drag_ended = dropped
+			}), "source"}),
+		ui.column({
+			ui.p(20),
+			ui.drop_when(proc(payload: u64) -> bool {return payload == 42}),
+			ui.on_drop(proc(payload: u64, at: ui.Drag, data: rawptr) {
+					d := cast(^Dropped)data
+					d.payload, d.drops = payload, d.drops + 1
+					d.inside = at.local_x >= 0 && at.local_x <= at.width && at.local_y >= 0 && at.local_y <= at.height
+				}, &got),
+			ui.text({"target"}),
+		}),
+		ui.text({"elsewhere"}),
+	}))
+	drag_ended = false
+	testing.expect(t, ui.drag_to(h, "source", "target"))
+	testing.expect_value(t, got.drops, 1)
+	testing.expect_value(t, got.payload, 42)
+	testing.expect(t, got.inside)
+	testing.expect(t, drag_ended)
+	// Dropped where nothing takes it: no drop, and the end says so.
+	testing.expect(t, ui.drag_to(h, "source", "elsewhere"))
+	testing.expect_value(t, got.drops, 1)
+	testing.expect(t, !drag_ended)
+}
+
+drag_ended: bool

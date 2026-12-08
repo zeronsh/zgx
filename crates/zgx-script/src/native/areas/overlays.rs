@@ -389,3 +389,76 @@ unsafe fn items(raw: &RawTree) -> Vec<View> {
         None => unsafe { kids::<false>(&tree, root, raw) },
     }
 }
+
+/// `view` with the runtime's toasts ([`toast`]) shown over it, as a
+/// script's root holds them: the host (a portal on the window's layer,
+/// leaving an absolute 0×0 node behind) goes before it, in a box laid out
+/// as `view` alone (`View::contents`), so the app's layout is untouched.
+/// Nothing is built until a toast shows.
+#[cfg(feature = "components")]
+pub(super) fn with_toasts(view: View) -> View {
+    let host = zgx::compose::component(|cx| {
+        let toaster = zgx_components::Toaster::of(&cx.runtime());
+        div().contents().child_when(
+            move || toaster.any().then_some(()),
+            |_, _| zgx_components::toast_host(),
+        )
+    });
+    div().contents().child(host).child(view)
+}
+#[cfg(not(feature = "components"))]
+pub(super) fn with_toasts(view: View) -> View {
+    view
+}
+
+/// A toast as the C interface gives it (`ui.toast`): its title, body and
+/// action's label (each empty for none), kind (0 info, 1 success, 2
+/// warning, 3 error), how long it stays in milliseconds (below 0: its
+/// kind's default), and what its action runs.
+#[doc(hidden)]
+#[cfg(feature = "components")]
+pub struct ToastSpec<'a> {
+    pub title: &'a str,
+    pub body: &'a str,
+    pub kind: u32,
+    pub duration_ms: f64,
+    pub action_label: &'a str,
+    pub action: Option<(Callback, *mut std::ffi::c_void, *mut std::ffi::c_void)>,
+}
+
+/// Shows a toast over the interface shown; its id dismisses it.
+///
+/// # Safety
+/// `spec.action` may be called with its words while the toast shows.
+#[doc(hidden)]
+#[cfg(feature = "components")]
+pub unsafe fn toast(runtime: &zgx::reactive::Runtime, spec: ToastSpec) -> u64 {
+    use zgx_components::{Toast, ToastKind, Toaster};
+    let mut toast = Toast::new(spec.title);
+    if !spec.body.is_empty() {
+        toast = toast.body(spec.body);
+    }
+    toast = toast.kind(match spec.kind {
+        1 => ToastKind::Success,
+        2 => ToastKind::Warning,
+        3 => ToastKind::Error,
+        _ => ToastKind::Info,
+    });
+    if spec.duration_ms >= 0. && spec.duration_ms.is_finite() {
+        toast = toast.duration(std::time::Duration::from_secs_f64(spec.duration_ms / 1000.));
+    }
+    if let Some((f, data, user)) = spec.action
+        && !spec.action_label.is_empty()
+    {
+        // SAFETY: the caller's.
+        toast = toast.action(spec.action_label, move || unsafe { f(data, user) });
+    }
+    Toaster::of(runtime).show(toast)
+}
+
+/// Takes the toast `id` away, if it still shows.
+#[doc(hidden)]
+#[cfg(feature = "components")]
+pub fn dismiss_toast(runtime: &zgx::reactive::Runtime, id: u64) {
+    zgx_components::Toaster::of(runtime).dismiss(id);
+}
