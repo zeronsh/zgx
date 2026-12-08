@@ -473,7 +473,7 @@ fn call_method(
             let op = match name {
                 "add" => match (arg(0), arg(1)) {
                     (targets, mlua::Value::Table(params)) => TlOp::Add {
-                        targets: Targets::Lua(super::script::targets(targets)),
+                        targets: Targets::Lua(super::script::value(targets)),
                         params: super::script::table(params),
                         position: P::from_lua(arg(2)),
                     },
@@ -488,7 +488,7 @@ fn call_method(
                     }
                 },
                 "set" => TlOp::Set {
-                    targets: Targets::Lua(super::script::targets(arg(0))),
+                    targets: Targets::Lua(super::script::value(arg(0))),
                     params: super::script::table(lua.unpack(arg(1))?),
                     position: P::from_lua(arg(2)),
                 },

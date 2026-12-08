@@ -194,7 +194,7 @@ thread_local! {
 pub(crate) enum Target {
     Element(Rc<Element>),
     State(Signal<Value>),
-    Table(super::script::Held<dyn super::script::ScriptTable>),
+    Table(super::script::ScriptTable),
 }
 impl Target {
     /// Identifies the target while it lives.
