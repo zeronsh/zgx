@@ -124,6 +124,49 @@ context_menu :: proc(items: proc() -> Node) -> Prop {
 }
 // Its context menu opens below it, as a button's would.
 context_menu_below :: proc(on := true) -> Prop {return area_flag(in_overlays(EXTRA_CONTEXT_MENU_BELOW), on)}
+// How tooltips wait from now on, on this thread (nil: the system's again,
+// 300 ms, 500 on Linux): the rest before one shows; how soon after another
+// the next is a reshow, and how long that waits; whether the soon counts
+// from the last one's opening. A tooltip's own `tooltip_delay` waits its own.
+Tooltip_Timing :: struct {
+	delay_ms, reshow_within_ms, reshow_delay_ms: f64,
+	reshow_from_open:                            bool,
+}
+set_tooltip_timing :: proc(timing: Maybe(Tooltip_Timing)) {
+	t, ok := timing.?
+	zgx_set_tooltip_timing(&t if ok else nil)
+}
+// Where its tooltip sits (above it, centred, 6 points off unless given).
+tooltip_placement :: proc(side: Placement_Side, align := Edge.Center, offset := f32(6)) -> Prop {
+	return {prop = in_overlays(EXTRA_TOOLTIP_PLACEMENT), tag = TAG_NUM, word = u32(side) | u32(align) << 4, a = transmute(u64)f64(offset)}
+}
+// How long the pointer rests on it before its tooltip shows, in ms (the
+// system's 300 unless given). Keyboard focus shows it too.
+tooltip_delay :: proc(ms: f64) -> Prop {return {prop = in_overlays(EXTRA_TOOLTIP_DELAY), tag = TAG_NUM, a = transmute(u64)ms}}
+// Its tooltip is a hover card the pointer can move into and click in: it
+// stays while the pointer is over the element or the card, typing goes to
+// its fields, and Escape closes it.
+tooltip_interactive :: proc(on := true) -> Prop {return area_flag(in_overlays(EXTRA_TOOLTIP_INTERACTIVE), on)}
+// Its context menu panel's look (plain values, as `hover` takes):
+//
+//	ui.context_menu(items), ui.context_menu_style({ui.bg(.Surface), ui.rounded(10), ui.p(4)})
+context_menu_style :: proc(args: []Arg) -> Group {return staged(args, SLOT_CONTEXT_MENU)}
+// Internal, subject to change (Luau's too): `open` kept saying whether its
+// context menu shows, true as it opens and false as it closes however it
+// does; written false, the menu closes. For a floating panel that hides
+// while the menu shows.
+context_menu_open :: proc(open: Bool) -> Prop {
+	return {prop = in_overlays(EXTRA_CONTEXT_MENU_OPEN), tag = TAG_STATE_BOOL, a = u64(uintptr(open))}
+}
+// A menu opens with its item of this `id` over the trigger, highlighted,
+// as a pop-up button's (a select's) does: a string, or a string state read
+// as it opens. One not in the menu places it as usual.
+open_over_id :: proc(id: string) -> Prop {return Prop(string_prop(in_overlays(EXTRA_OPEN_OVER), id))}
+open_over_state :: proc(id: Str) -> Prop {return {prop = in_overlays(EXTRA_OPEN_OVER), tag = TAG_STATE_STR, a = u64(uintptr(id))}}
+open_over :: proc {
+	open_over_id,
+	open_over_state,
+}
 
 @(private)
 opened :: proc(kind: u16, open: Bool, args: []Arg) -> Node {

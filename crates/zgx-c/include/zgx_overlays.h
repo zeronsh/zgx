@@ -20,6 +20,17 @@ typedef struct zgx_toast_spec {
 uint64_t zgx_toast(const zgx_runtime *runtime, const zgx_toast_spec *toast);
 void zgx_dismiss_toast(const zgx_runtime *runtime, uint64_t id);
 
+/* How tooltips wait on this thread from now on, in ms (null: the system's
+ * again): the rest before one shows; how soon after another the next is a
+ * reshow, and how long that waits; whether the soon counts from the last
+ * one's opening. A tooltip's own delay (ZGX_EXTRA_TOOLTIP_DELAY) waits its
+ * own. */
+typedef struct zgx_tooltip_timing {
+    double delay_ms, reshow_within_ms, reshow_delay_ms;
+    bool reshow_from_open;
+} zgx_tooltip_timing;
+void zgx_set_tooltip_timing(const zgx_tooltip_timing *timing);
+
 /* Makes this area's kinds and properties work: call it before building
  * one. An app that never calls it doesn't link the area (its views and
  * their code); a kind or property of it built before is not made. */

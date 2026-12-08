@@ -70,6 +70,11 @@ pub(super) const AREA: Area = Area {
         ("CONTEXT_MENU", extra::CONTEXT_MENU),
         ("CONTEXT_MENU_BELOW", extra::CONTEXT_MENU_BELOW),
         ("IN_LAYER", extra::IN_LAYER),
+        ("TOOLTIP_PLACEMENT", extra::TOOLTIP_PLACEMENT),
+        ("TOOLTIP_DELAY", extra::TOOLTIP_DELAY),
+        ("TOOLTIP_INTERACTIVE", extra::TOOLTIP_INTERACTIVE),
+        ("CONTEXT_MENU_OPEN", extra::CONTEXT_MENU_OPEN),
+        ("OPEN_OVER", extra::OPEN_OVER),
     ],
 };
 
@@ -137,6 +142,19 @@ pub mod extra {
     pub const CONTEXT_MENU_BELOW: u16 = AT + 15;
     /// A modal raised as a layer (a boolean).
     pub const IN_LAYER: u16 = AT + 16;
+    /// Where its tooltip sits: as `PLACEMENT`.
+    pub const TOOLTIP_PLACEMENT: u16 = AT + 17;
+    /// How long the pointer rests before its tooltip shows, in ms (a
+    /// number).
+    pub const TOOLTIP_DELAY: u16 = AT + 18;
+    /// Its tooltip is a hover card the pointer can move into (a boolean).
+    pub const TOOLTIP_INTERACTIVE: u16 = AT + 19;
+    /// Kept saying whether its context menu shows, both ways: a boolean
+    /// state. Internal, as Luau's `context_menu_open`.
+    pub const CONTEXT_MENU_OPEN: u16 = AT + 20;
+    /// A menu opens with the item of this id over its trigger: a string or
+    /// a string state, read as it opens.
+    pub const OPEN_OVER: u16 = AT + 21;
 }
 
 /// What an overlay reads of its node.
@@ -157,6 +175,24 @@ struct Read {
     radio: bool,
     shortcut: Option<String>,
     in_layer: bool,
+    /// The item of this id opens over the trigger (a menu's).
+    open_over: Option<Box<dyn Fn() -> String>>,
+}
+
+/// A placement as `extra::PLACEMENT` gives it: `word` its side and
+/// alignment, `a` its offset (`fallback` where it isn't a number).
+fn placement(p: &RawProp, fallback: f32) -> Placement {
+    let offset = f64::from_bits(p.a) as f32;
+    Placement {
+        side: match p.word & 15 {
+            1 => PlacementSide::Top,
+            2 => PlacementSide::Left,
+            3 => PlacementSide::Right,
+            _ => PlacementSide::Bottom,
+        },
+        align: edge(p.word >> 4),
+        offset: if offset.is_finite() { offset } else { fallback },
+    }
 }
 
 fn edge(n: u32) -> PlacementEdge {
@@ -182,21 +218,17 @@ unsafe fn read(own: &[RawProp]) -> Read {
             extra::OPEN if p.tag == tag::STATE_BOOL => r.open = Some(unsafe { held(p.a) }),
             extra::AUTOFOCUS => r.autofocus = Some(on),
             extra::DISMISS_ON_BACKDROP => r.dismiss = Some(on),
-            extra::PLACEMENT => {
-                let offset = f64::from_bits(p.a) as f32;
-                r.placement = Some(Placement {
-                    side: match p.word & 15 {
-                        1 => PlacementSide::Top,
-                        2 => PlacementSide::Left,
-                        3 => PlacementSide::Right,
-                        _ => PlacementSide::Bottom,
-                    },
-                    align: edge(p.word >> 4),
-                    offset: match offset.is_finite() {
-                        true => offset,
-                        false => Placement::default().offset,
-                    },
-                });
+            extra::PLACEMENT => r.placement = Some(placement(p, Placement::default().offset)),
+            // A string, or a string state followed as it opens.
+            extra::OPEN_OVER if p.tag == tag::STR => {
+                // SAFETY: the caller's.
+                let id = unsafe { str_of(p) }.to_string();
+                r.open_over = Some(Box::new(move || id.clone()));
+            }
+            extra::OPEN_OVER if p.tag == tag::STATE_STR && p.a != 0 => {
+                // SAFETY: the caller's.
+                let id: Signal<String> = unsafe { held(p.a) };
+                r.open_over = Some(Box::new(move || id.get()));
             }
             extra::MODAL_PLACEMENT => {
                 let inset = f64::from_bits(p.a) as f32;
@@ -272,7 +304,7 @@ pub(super) unsafe fn made<const COMPOSED: bool>(
     own: &[RawProp],
 ) -> Option<Made> {
     // SAFETY: the caller's.
-    let r = unsafe { read(own) };
+    let mut r = unsafe { read(own) };
     // Every overlay opens and closes by its state: none, nothing made.
     let shown = r.open.clone()?;
     let open = || shown.clone();
@@ -308,6 +340,9 @@ pub(super) unsafe fn made<const COMPOSED: bool>(
             }
             if let Some(at) = r.placement {
                 view = view.placement(at);
+            }
+            if let Some(id) = r.open_over.take() {
+                view = view.open_over(id);
             }
             (views.fold(view, View::child), true)
         }
@@ -357,10 +392,24 @@ pub(super) unsafe fn made<const COMPOSED: bool>(
 /// long as the view.
 pub(super) unsafe fn apply(mut view: View, own: &[RawProp]) -> View {
     let mut tip = None;
+    let (mut tip_at, mut tip_delay, mut tip_card) = (None, None, false);
     for p in own {
         match p.prop {
             // SAFETY: the caller's.
             extra::TOOLTIP if p.tag == tag::STR => tip = Some(unsafe { str_of(p) }.to_string()),
+            // Above it, 6 points off, unless it says.
+            extra::TOOLTIP_PLACEMENT => tip_at = Some(placement(p, 6.)),
+            extra::TOOLTIP_DELAY if p.tag == tag::NUM => {
+                let ms = f64::from_bits(p.a);
+                if ms.is_finite() && ms >= 0. {
+                    tip_delay = Some(std::time::Duration::from_secs_f64(ms / 1000.));
+                }
+            }
+            extra::TOOLTIP_INTERACTIVE => tip_card = p.tag == tag::BOOL && p.word != 0,
+            extra::CONTEXT_MENU_OPEN if p.tag == tag::STATE_BOOL && p.a != 0 => {
+                // SAFETY: the caller's.
+                view = view.context_menu_open(unsafe { held(p.a) });
+            }
             // Checked, to assistive technology (a menu item's own too): a
             // boolean or a boolean state, followed.
             extra::CHECKED if p.tag == tag::BOOL => {
@@ -391,10 +440,17 @@ pub(super) unsafe fn apply(mut view: View, own: &[RawProp]) -> View {
             _ => {}
         }
     }
-    match tip {
-        Some(tip) => view.tooltip(tip),
-        None => view,
+    let Some(tip) = tip else {
+        return view;
+    };
+    let mut tip = zgx::compose::Tooltip::from(tip).interactive(tip_card);
+    if let Some(at) = tip_at {
+        tip = tip.placement(at);
     }
+    if let Some(delay) = tip_delay {
+        tip = tip.delay(delay);
+    }
+    view.tooltip(tip)
 }
 
 /// A context menu's items: the tree's root's children, each its own view.

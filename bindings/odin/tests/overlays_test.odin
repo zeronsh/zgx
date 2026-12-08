@@ -75,3 +75,105 @@ a_toast_shows_over_the_window_until_dismissed_or_its_time :: proc(t: ^testing.T)
 	ui.wait(h, 1000)
 	testing.expect(t, !ui.has_text(h, "Brief"))
 }
+
+@(test)
+a_tooltip_waits_its_delay_and_sits_where_placed :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	ui.mount(h, ui.column({
+		ui.p(200),
+		ui.button({ui.tooltip("Saves now"), ui.tooltip_delay(1000), ui.tooltip_placement(.Bottom), "Save"}),
+	}))
+	testing.expect(t, ui.hover_over(h, "Save"))
+	ui.wait(h, 500)
+	// Not yet: the system's delay (300 ms, 500 on Linux) would have shown it.
+	testing.expect(t, !ui.has_text(h, "Saves now"))
+	ui.wait(h, 600)
+	testing.expect(t, ui.has_text(h, "Saves now"))
+	button, _ := ui.headless_bounds(h, "Save", 1)
+	tip, _ := ui.headless_bounds(h, "Saves now")
+	// Below the button, not above it as by default.
+	testing.expect(t, tip[1] >= button[1] + button[3])
+}
+
+@(test)
+an_interactive_tooltip_stays_under_the_pointer :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	ui.mount(h, ui.column({
+		ui.p(200),
+		ui.gap(100),
+		ui.text({ui.tooltip("A card"), ui.tooltip_interactive(), "Person"}),
+		ui.text({ui.tooltip("Just text"), "Plain"}),
+	}))
+	testing.expect(t, ui.hover_over(h, "Person"))
+	ui.wait(h, 700)
+	testing.expect(t, ui.has_text(h, "A card"))
+	// Onto the card: it stays, as a hover card does.
+	testing.expect(t, ui.hover_over(h, "A card"))
+	ui.wait(h, 700)
+	testing.expect(t, ui.has_text(h, "A card"))
+	ui.wait(h, 2000)
+	testing.expect(t, ui.hover_over(h, "Plain"))
+	ui.wait(h, 700)
+	testing.expect(t, ui.has_text(h, "Just text"))
+}
+
+@(private = "file")
+menu_items :: proc() -> ui.Node {return ui.column({ui.menu_item("Copy"), ui.menu_item("Paste")})}
+
+@(test)
+a_context_menu_takes_its_style_and_says_it_shows :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	showing := ui.state(false)
+	ui.mount(h, ui.column({
+		ui.text({ui.context_menu(menu_items), ui.context_menu_style({ui.w(320)}), ui.context_menu_open(showing), "Target"}),
+	}))
+	testing.expect(t, ui.click_button(h, "Target", 2))
+	ui.wait(h, 0)
+	testing.expect(t, ui.has_text(h, "Copy"))
+	testing.expect(t, ui.get(showing))
+	// The panel is the style's width: its items fill it.
+	row, _ := ui.headless_bounds(h, "Copy", 1)
+	testing.expect(t, row[2] > 250)
+	// Closed, it says so.
+	testing.expect(t, ui.press_key(h, "Escape"))
+	testing.expect(t, !ui.get(showing))
+}
+
+@(test)
+a_menu_opens_with_its_chosen_item_over_the_trigger :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	open := ui.state(false)
+	chosen := ui.state("c")
+	ui.mount(h, ui.column({
+		ui.p(200),
+		ui.menu(open, ui.text({"Pick"}), {
+			ui.label("Letters"),
+			ui.open_over(chosen),
+			ui.menu_item("Alpha", {ui.id("a")}),
+			ui.menu_item("Bravo", {ui.id("b")}),
+			ui.menu_item("Charlie", {ui.id("c")}),
+		}),
+	}))
+	ui.set(open, true)
+	ui.wait(h, 0)
+	trigger, _ := ui.headless_bounds(h, "Pick")
+	item, _ := ui.headless_bounds(h, "Charlie")
+	// Over the trigger, not below it: the third item where the trigger is.
+	testing.expect(t, abs(item[1] - trigger[1]) < 12)
+}
+
+@(test)
+tooltips_take_the_apps_timing :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	ui.set_tooltip_timing(ui.Tooltip_Timing{delay_ms = 50, reshow_within_ms = 0})
+	defer ui.set_tooltip_timing(nil)
+	ui.mount(h, ui.column({ui.p(200), ui.text({ui.tooltip("Soon"), "Quick"})}))
+	testing.expect(t, ui.hover_over(h, "Quick"))
+	ui.wait(h, 100)
+	testing.expect(t, ui.has_text(h, "Soon"))
+}

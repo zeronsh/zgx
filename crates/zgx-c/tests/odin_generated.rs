@@ -188,6 +188,7 @@ fn generated() -> String {
         ("ACTIVE", slot::ACTIVE),
         ("FOCUS", slot::FOCUS),
         ("DISABLED", slot::DISABLED),
+        ("CONTEXT_MENU", slot::CONTEXT_MENU),
     ] {
         writeln!(w, "SLOT_{name} :: u8({value})").unwrap();
     }
