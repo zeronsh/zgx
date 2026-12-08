@@ -68,6 +68,6 @@ ui.data_grid                          data_grid
 ui.date_picker                        date_picker
 ui.editor                             editor_undo
 ui.form                               missing
-ui.router                             missing
+ui.router                             router
 ui.time_field                         time_field
 ui.tree                               tree

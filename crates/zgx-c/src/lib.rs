@@ -756,6 +756,24 @@ pub unsafe extern "C" fn zgx_headless_click_text(
     text_at: *const u8,
     len: usize,
 ) -> bool {
+    // SAFETY: the caller's.
+    unsafe { zgx_headless_click_button(headless, text_at, len, 0) }
+}
+
+/// Clicks the middle of the text showing exactly `text` with mouse button
+/// `button` (0 the primary, 1 the middle, 2 the secondary, 4 back, 5
+/// forward: an aux click's numbers), then lays out. False if no text shows
+/// it.
+///
+/// # Safety
+/// As `zgx_headless_has_text`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_headless_click_button(
+    headless: *mut Headless,
+    text_at: *const u8,
+    len: usize,
+    button: u32,
+) -> bool {
     use zgx::input::{InputEvent, PointerButton};
     // SAFETY: the caller's.
     let (headless, Some(text)) = (unsafe { &mut *headless }, unsafe { text(text_at, len) }) else {
@@ -764,7 +782,12 @@ pub unsafe extern "C" fn zgx_headless_click_text(
     let Some((x, y)) = middle_of(headless, text) else {
         return false;
     };
-    let button = PointerButton::Primary;
+    let button = match button {
+        0 => PointerButton::Primary,
+        1 => PointerButton::Middle,
+        2 => PointerButton::Secondary,
+        n => PointerButton::Other(u16::try_from(n).unwrap_or(u16::MAX)),
+    };
     headless
         .ui
         .dispatch(InputEvent::PointerDown { x, y, button });
