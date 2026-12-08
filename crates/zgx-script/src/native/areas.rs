@@ -97,31 +97,39 @@ pub(super) unsafe fn made<const COMPOSED: bool>(
     }
 }
 
-/// `view` given its node's area properties (a node with `flag::AREA`).
+/// `view` given its node's area properties (a node with `flag::AREA`):
+/// each area present reads its own, all at once (`own`, the node's
+/// properties), so one can join several into one listener.
 ///
 /// # Safety
 /// As [`super::build`]'s.
 #[cold]
 #[inline(never)]
 pub(super) unsafe fn apply(mut view: View, own: &[RawProp]) -> View {
+    let mut present = 0u32;
     for p in own {
-        if p.prop < first_extra(1) {
+        if p.prop >= first_extra(1) {
+            present |= 1 << ((p.prop - 0xF000) >> 8).min(31);
+        }
+    }
+    for area in 1..32u16 {
+        if present & (1 << area) == 0 {
             continue;
         }
         // SAFETY (each): the caller's.
-        view = match (p.prop - 0xF000) >> 8 {
-            containers::AREA_NUMBER => unsafe { containers::apply(view, p) },
-            events::AREA_NUMBER => unsafe { events::apply(view, p) },
-            controls::AREA_NUMBER => unsafe { controls::apply(view, p) },
-            overlays::AREA_NUMBER => unsafe { overlays::apply(view, p) },
-            reactive::AREA_NUMBER => unsafe { reactive::apply(view, p) },
-            platform::AREA_NUMBER => unsafe { platform::apply(view, p) },
-            media::AREA_NUMBER => unsafe { media::apply(view, p) },
-            text::AREA_NUMBER => unsafe { text::apply(view, p) },
-            anim::AREA_NUMBER => unsafe { anim::apply(view, p) },
-            windows::AREA_NUMBER => unsafe { windows::apply(view, p) },
-            components::AREA_NUMBER => unsafe { components::apply(view, p) },
-            embed::AREA_NUMBER => unsafe { embed::apply(view, p) },
+        view = match area {
+            anim::AREA_NUMBER => unsafe { anim::apply(view, own) },
+            components::AREA_NUMBER => unsafe { components::apply(view, own) },
+            containers::AREA_NUMBER => unsafe { containers::apply(view, own) },
+            controls::AREA_NUMBER => unsafe { controls::apply(view, own) },
+            embed::AREA_NUMBER => unsafe { embed::apply(view, own) },
+            events::AREA_NUMBER => unsafe { events::apply(view, own) },
+            media::AREA_NUMBER => unsafe { media::apply(view, own) },
+            overlays::AREA_NUMBER => unsafe { overlays::apply(view, own) },
+            platform::AREA_NUMBER => unsafe { platform::apply(view, own) },
+            reactive::AREA_NUMBER => unsafe { reactive::apply(view, own) },
+            text::AREA_NUMBER => unsafe { text::apply(view, own) },
+            windows::AREA_NUMBER => unsafe { windows::apply(view, own) },
             _ => view,
         };
     }

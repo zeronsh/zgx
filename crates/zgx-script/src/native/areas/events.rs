@@ -1,11 +1,22 @@
-//! Handlers past `on_click`: keys, pointer, wheel, pinch, drag and drop, resize, visibility, focus, mount and cleanup, copy and paste.
+//! Handlers past `on_click`: keys, pointer, wheel, pinch, focus, double
+//! and aux clicks, resize and mount; and the flags that steer input
+//! (`capture_keys`, `focusable`, `focus_on_press`, `pointer_events`,
+//! `window_drag`). One listener a node hears them all through, as lower.rs
+//! gives a script's, each handler an [`EventFn`] given a [`RawEvent`].
 //!
 //! Kinds `2 * kind::AREA..`, properties `0xF000 + 2 * 0x100..`: this
 //! area's own, so it grows without touching another's.
-#![allow(unused_imports, unused_variables)]
-use super::{Area, Made};
-use crate::native::{RawNode, RawProp, Tree};
-use zgx::compose::View;
+use super::{Area, Made, first_extra};
+use crate::native::{RawNode, RawProp, Tree, tag};
+use std::{
+    cell::{Cell, OnceCell},
+    ffi::c_void,
+    rc::Rc,
+};
+use zgx::{
+    compose::{NodeHandle, View},
+    input::{EventPhase, InputEvent, Key, Modifiers, PointerButton},
+};
 
 /// This area's number.
 pub const AREA_NUMBER: u16 = 2;
@@ -14,31 +25,523 @@ pub(super) const AREA: Area = Area {
     name: "events",
     number: AREA_NUMBER,
     kinds: &[],
-    extras: &[],
+    extras: &[
+        ("ON_KEY", extra::ON_KEY),
+        ("ON_KEY_UP", extra::ON_KEY_UP),
+        ("ON_PRESS", extra::ON_PRESS),
+        ("ON_RELEASE", extra::ON_RELEASE),
+        ("ON_POINTER_MOVE", extra::ON_POINTER_MOVE),
+        ("ON_HOVER", extra::ON_HOVER),
+        ("ON_FOCUS", extra::ON_FOCUS),
+        ("ON_BLUR", extra::ON_BLUR),
+        ("ON_WHEEL", extra::ON_WHEEL),
+        ("ON_PINCH", extra::ON_PINCH),
+        ("ON_DOUBLE_CLICK", extra::ON_DOUBLE_CLICK),
+        ("ON_AUX_CLICK", extra::ON_AUX_CLICK),
+        ("ON_RESIZE", extra::ON_RESIZE),
+        ("ON_MOUNT", extra::ON_MOUNT),
+        ("CAPTURE_KEYS", extra::CAPTURE_KEYS),
+        ("FOCUSABLE", extra::FOCUSABLE),
+        ("FOCUS_ON_PRESS", extra::FOCUS_ON_PRESS),
+        ("POINTER_EVENTS", extra::POINTER_EVENTS),
+        ("WINDOW_DRAG", extra::WINDOW_DRAG),
+    ],
 };
 
 /// This area's kinds.
 pub mod kind {}
-/// This area's properties.
-pub mod extra {}
+/// This area's properties: each handler an [`super::EventFn`] (`a`) and its
+/// two words (`b`, `c`), each flag a boolean.
+pub mod extra {
+    use super::{AREA_NUMBER, first_extra};
+    const AT: u16 = first_extra(AREA_NUMBER);
+    /// A key pressed while it (or what it holds) has focus; `true` back
+    /// takes it (nothing else hears it).
+    pub const ON_KEY: u16 = AT;
+    pub const ON_KEY_UP: u16 = AT + 1;
+    /// The primary button pressed on it (`clicks`: 2 for a double click's
+    /// second). With `ON_POINTER_MOVE` or `ON_RELEASE`, the pointer is
+    /// its until released, wherever it goes.
+    pub const ON_PRESS: u16 = AT + 2;
+    pub const ON_RELEASE: u16 = AT + 3;
+    /// The pointer moved over it (`dx`, `dy` since the last move).
+    pub const ON_POINTER_MOVE: u16 = AT + 4;
+    /// The pointer came over it (`ON` set) or left.
+    pub const ON_HOVER: u16 = AT + 5;
+    pub const ON_FOCUS: u16 = AT + 6;
+    pub const ON_BLUR: u16 = AT + 7;
+    /// A wheel or trackpad scroll over it (`dx`, `dy` in its points);
+    /// `true` back takes it from the scroll views around it.
+    pub const ON_WHEEL: u16 = AT + 8;
+    /// A pinch over it (`scale`); `true` back takes it.
+    pub const ON_PINCH: u16 = AT + 9;
+    pub const ON_DOUBLE_CLICK: u16 = AT + 10;
+    /// A press and release of a button past the primary (`button`).
+    pub const ON_AUX_CLICK: u16 = AT + 11;
+    /// Its size changed (`width`, `height`), first as it is laid out.
+    pub const ON_RESIZE: u16 = AT + 12;
+    /// It was mounted.
+    pub const ON_MOUNT: u16 = AT + 13;
+    /// Keys go to it before the focused element's own handling.
+    pub const CAPTURE_KEYS: u16 = AT + 14;
+    pub const FOCUSABLE: u16 = AT + 15;
+    /// Pressing it moves focus to it (false: focus stays where it was).
+    pub const FOCUS_ON_PRESS: u16 = AT + 16;
+    /// Whether the pointer reaches it (false: it goes through).
+    pub const POINTER_EVENTS: u16 = AT + 17;
+    /// Dragging it drags the window (a custom title bar).
+    pub const WINDOW_DRAG: u16 = AT + 18;
+}
 
-/// The view of a node of one of this area's kinds.
+/// Which event a [`RawEvent`] is.
+pub mod event {
+    pub const KEY: u32 = 0;
+    pub const KEY_UP: u32 = 1;
+    pub const PRESS: u32 = 2;
+    pub const RELEASE: u32 = 3;
+    pub const POINTER_MOVE: u32 = 4;
+    pub const HOVER: u32 = 5;
+    pub const FOCUS: u32 = 6;
+    pub const BLUR: u32 = 7;
+    pub const WHEEL: u32 = 8;
+    pub const PINCH: u32 = 9;
+    pub const DOUBLE_CLICK: u32 = 10;
+    pub const AUX_CLICK: u32 = 11;
+    pub const RESIZE: u32 = 12;
+    pub const MOUNT: u32 = 13;
+}
+/// A [`RawEvent`]'s `flags`: the keys held and what else is true of it.
+pub mod held {
+    pub const SHIFT: u32 = 1;
+    pub const CTRL: u32 = 2;
+    pub const ALT: u32 = 4;
+    pub const META: u32 = 8;
+    /// The platform's shortcut key: Command on macOS, Control elsewhere.
+    pub const CMD: u32 = 16;
+    /// A key held down, repeating.
+    pub const REPEAT: u32 = 32;
+    /// A key while text is being edited in it.
+    pub const EDITING: u32 = 64;
+    /// Hover: the pointer came over it (else left).
+    pub const ON: u32 = 128;
+    /// A move while the pointer is locked: `dx`, `dy` as the mouse moved.
+    pub const LOCKED: u32 = 256;
+}
+
+/// An event, as a handler is given it: live for the call.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct RawEvent {
+    /// Which ([`event`]).
+    pub kind: u32,
+    /// The keys held and more ([`held`]).
+    pub flags: u32,
+    /// A press's count (2 for a double click's second).
+    pub clicks: u32,
+    /// An aux click's button: 1 the middle, 3 and up others.
+    pub button: u32,
+    /// Where, in the window's points, and in its own.
+    pub x: f32,
+    pub y: f32,
+    pub local_x: f32,
+    pub local_y: f32,
+    /// A move's, or a wheel's (in its own points), distance.
+    pub dx: f32,
+    pub dy: f32,
+    /// A pinch's scale change.
+    pub scale: f32,
+    /// Its size, as it resizes.
+    pub width: f32,
+    pub height: f32,
+    /// A key's name (`"a"`, `"Enter"`, `"ArrowLeft"`), UTF-8.
+    pub key: *const u8,
+    pub key_len: usize,
+    /// A key's physical code (`"KeyA"`), if known.
+    pub code: *const u8,
+    pub code_len: usize,
+}
+
+/// A handler: true back takes the event (for keys, wheels and pinches).
+pub type EventFn =
+    unsafe extern "C" fn(data: *mut c_void, user: *mut c_void, event: *const RawEvent) -> bool;
+
+/// The view of a node of one of this area's kinds: it has none.
 ///
 /// # Safety
 /// As [`crate::native::build`]'s.
 pub(super) unsafe fn made<const COMPOSED: bool>(
-    tree: &Tree,
-    at: usize,
-    raw: &RawNode,
-    own: &[RawProp],
+    _tree: &Tree,
+    _at: usize,
+    _raw: &RawNode,
+    _own: &[RawProp],
 ) -> Option<Made> {
     None
 }
 
-/// `view` given one of this area's properties.
+#[derive(Clone, Copy)]
+struct Handler(EventFn, *mut c_void, *mut c_void);
+impl Handler {
+    /// # Safety
+    /// The caller's: the function and its words live as long as the view.
+    unsafe fn call(&self, e: &RawEvent) -> bool {
+        // SAFETY: the caller's.
+        unsafe { (self.0)(self.1, self.2, e) }
+    }
+}
+
+/// Every handler of a node, by its event.
+#[derive(Default)]
+struct Handlers([Option<Handler>; 14]);
+
+/// `view` given this area's properties among its node's (`own`).
 ///
 /// # Safety
-/// As [`crate::native::build`]'s.
-pub(super) unsafe fn apply(view: View, p: &RawProp) -> View {
+/// As [`crate::native::build`]'s: each handler lives as long as the view.
+pub(super) unsafe fn apply(mut view: View, own: &[RawProp]) -> View {
+    let mut handlers = Handlers::default();
+    let mut any = false;
+    for p in own {
+        let flag = p.tag == tag::BOOL && p.word != 0;
+        match p.prop {
+            extra::CAPTURE_KEYS => view = view.capture_keys(flag),
+            extra::FOCUSABLE => view = view.focusable(flag),
+            extra::FOCUS_ON_PRESS => view = view.focus_on_press(flag),
+            extra::POINTER_EVENTS => view = view.pointer_events(flag),
+            extra::WINDOW_DRAG if flag => view = view.window_drag(),
+            prop if (extra::ON_KEY..=extra::ON_MOUNT).contains(&prop)
+                && p.tag == tag::FN
+                && p.a != 0 =>
+            {
+                // SAFETY: a function of this type, the caller's.
+                let f: EventFn = unsafe { std::mem::transmute::<usize, EventFn>(p.a as usize) };
+                handlers.0[(prop - extra::ON_KEY) as usize] = Some(Handler(
+                    f,
+                    p.b as usize as *mut c_void,
+                    p.c as usize as *mut c_void,
+                ));
+                any = true;
+            }
+            _ => {}
+        }
+    }
+    if !any {
+        return view;
+    }
+    let handlers = Rc::new(handlers);
+    let handle: Rc<OnceCell<NodeHandle>> = Rc::default();
+    view = mounted(view, &handlers, handle.clone());
+    let input = (event::KEY..=event::AUX_CLICK).any(|e| handlers.0[e as usize].is_some());
+    if input {
+        view = listened(view, handlers, handle);
+    }
     view
+}
+
+fn get(handlers: &Handlers, which: u32) -> Option<Handler> {
+    handlers.0[which as usize]
+}
+
+fn flags_of(m: Modifiers) -> u32 {
+    let mut flags = 0;
+    for (on, bit) in [
+        (m.shift, held::SHIFT),
+        (m.control, held::CTRL),
+        (m.alt, held::ALT),
+        (m.meta, held::META),
+        (m.primary_shortcut(), held::CMD),
+    ] {
+        if on {
+            flags |= bit;
+        }
+    }
+    flags
+}
+
+/// A key's name, as a script's handler gets it.
+fn key_name(key: &Key) -> String {
+    match key {
+        Key::Character(c) => c.clone(),
+        Key::Space => " ".into(),
+        Key::Function(n) => format!("F{n}"),
+        other => format!("{other:?}"),
+    }
+}
+
+/// The handle as it mounts (for points in its own space), with `ON_MOUNT`
+/// and `ON_RESIZE` heard there.
+fn mounted(view: View, handlers: &Rc<Handlers>, handle: Rc<OnceCell<NodeHandle>>) -> View {
+    let (mount, resize) = (get(handlers, event::MOUNT), get(handlers, event::RESIZE));
+    view.on_mount(move |node| {
+        let _ = handle.set(node.clone());
+        if let Some(h) = mount {
+            let e = RawEvent {
+                kind: event::MOUNT,
+                ..RawEvent::default()
+            };
+            // SAFETY: the caller's.
+            unsafe { h.call(&e) };
+        }
+        // An observer only for a handler: each costs every frame that
+        // moves anything. Size changes only: moving does not report.
+        if let Some(h) = resize
+            && let Some(sizes) = node.observe_size()
+            && let Some(ui) = node.ui()
+        {
+            let runtime = ui.runtime.clone();
+            drop(ui);
+            let last = Cell::new(None::<(f32, f32)>);
+            let inner = runtime.clone();
+            let effect = runtime.effect(move || {
+                let size = sizes.get();
+                if last.get().is_none() && size == (0., 0.) {
+                    return;
+                }
+                if last.replace(Some(size)) == Some(size) {
+                    return;
+                }
+                let e = RawEvent {
+                    kind: event::RESIZE,
+                    width: size.0,
+                    height: size.1,
+                    ..RawEvent::default()
+                };
+                // SAFETY: the caller's.
+                inner.untracked(|| unsafe { h.call(&e) });
+            });
+            node.retain(effect);
+        }
+    })
+}
+
+/// One listener for the input handlers, as lower.rs's `with_events`.
+fn listened(view: View, handlers: Rc<Handlers>, handle: Rc<OnceCell<NodeHandle>>) -> View {
+    let captures = get(&handlers, event::PRESS).is_some()
+        && (get(&handlers, event::POINTER_MOVE).is_some()
+            || get(&handlers, event::RELEASE).is_some());
+    // Where the last move was, for the next one's `dx`, `dy`.
+    let mut last: Option<(f32, f32)> = None;
+    let mut double_armed = false;
+    let mut aux_pressed: Option<PointerButton> = None;
+    view.on_event(move |cx| {
+        let local = |x: f32, y: f32| {
+            handle
+                .get()
+                .and_then(|h| h.scene().map(|s| s.borrow().local_point(h.node(), x, y)))
+                .unwrap_or((x, y))
+        };
+        let pointer = |kind: u32, x: f32, y: f32, flags: u32| {
+            let (local_x, local_y) = local(x, y);
+            RawEvent {
+                kind,
+                flags,
+                x,
+                y,
+                local_x,
+                local_y,
+                ..RawEvent::default()
+            }
+        };
+        let held_now = flags_of(cx.pointer_modifiers());
+        if captures
+            && cx.phase == EventPhase::Target
+            && matches!(
+                cx.event,
+                InputEvent::PointerDown {
+                    button: PointerButton::Primary,
+                    ..
+                }
+            )
+        {
+            cx.capture_pointer();
+        }
+        // A child's events reach this node going down and coming back up:
+        // the handlers hear them once, as they bubble.
+        if cx.phase == EventPhase::Capture {
+            return;
+        }
+        // SAFETY (every call): the caller's.
+        match &cx.event {
+            InputEvent::PointerDown {
+                x,
+                y,
+                button: PointerButton::Primary,
+            } => {
+                double_armed = cx.click_count() == 2;
+                if let Some(h) = get(&handlers, event::PRESS) {
+                    let mut e = pointer(event::PRESS, *x, *y, held_now);
+                    e.clicks = u32::from(cx.click_count());
+                    unsafe { h.call(&e) };
+                }
+            }
+            InputEvent::PointerUp {
+                x,
+                y,
+                button: PointerButton::Primary,
+            } => {
+                if let Some(h) = get(&handlers, event::RELEASE) {
+                    unsafe { h.call(&pointer(event::RELEASE, *x, *y, held_now)) };
+                }
+                if std::mem::take(&mut double_armed)
+                    && let Some(h) = get(&handlers, event::DOUBLE_CLICK)
+                {
+                    let e = pointer(event::DOUBLE_CLICK, *x, *y, held_now);
+                    cx.stop_propagation();
+                    unsafe { h.call(&e) };
+                }
+            }
+            InputEvent::PointerDown { button, .. } if *button != PointerButton::Primary => {
+                aux_pressed = Some(*button);
+            }
+            InputEvent::PointerUp { x, y, button } if *button != PointerButton::Primary => {
+                if aux_pressed.take() == Some(*button)
+                    && let Some(h) = get(&handlers, event::AUX_CLICK)
+                {
+                    let mut e = pointer(event::AUX_CLICK, *x, *y, held_now);
+                    e.button = match button {
+                        PointerButton::Middle => 1,
+                        PointerButton::Secondary => 2,
+                        PointerButton::Other(n) => u32::from(*n),
+                        PointerButton::Primary => 0,
+                    };
+                    cx.stop_propagation();
+                    unsafe { h.call(&e) };
+                }
+            }
+            InputEvent::PointerMove { x, y } => {
+                let (dx, dy) = last.map_or((0., 0.), |(lx, ly)| (x - lx, y - ly));
+                last = Some((*x, *y));
+                if let Some(h) = get(&handlers, event::POINTER_MOVE) {
+                    let mut e = pointer(event::POINTER_MOVE, *x, *y, held_now);
+                    (e.dx, e.dy) = (dx, dy);
+                    unsafe { h.call(&e) };
+                }
+            }
+            InputEvent::PointerMotion { dx, dy } => {
+                let (x, y) = handle.get().and_then(|h| h.pointer()).unwrap_or_default();
+                if let Some(h) = get(&handlers, event::POINTER_MOVE) {
+                    let mut e = pointer(event::POINTER_MOVE, x, y, held_now | held::LOCKED);
+                    (e.dx, e.dy) = (*dx, *dy);
+                    unsafe { h.call(&e) };
+                }
+            }
+            InputEvent::PointerEnter => {
+                if let Some(h) = get(&handlers, event::HOVER) {
+                    let e = RawEvent {
+                        kind: event::HOVER,
+                        flags: held::ON,
+                        ..RawEvent::default()
+                    };
+                    unsafe { h.call(&e) };
+                }
+            }
+            InputEvent::PointerLeave => {
+                last = None;
+                double_armed = false;
+                aux_pressed = None;
+                if let Some(h) = get(&handlers, event::HOVER) {
+                    let e = RawEvent {
+                        kind: event::HOVER,
+                        ..RawEvent::default()
+                    };
+                    unsafe { h.call(&e) };
+                }
+            }
+            InputEvent::KeyDown {
+                key,
+                modifiers,
+                repeat,
+            } => {
+                if let Some(h) = get(&handlers, event::KEY) {
+                    let name = key_name(key);
+                    let code = cx.key_code().unwrap_or_default().to_string();
+                    let mut flags = flags_of(*modifiers);
+                    if *repeat {
+                        flags |= held::REPEAT;
+                    }
+                    if handle.get().is_some_and(|h| h.editing()) {
+                        flags |= held::EDITING;
+                    }
+                    let e = RawEvent {
+                        kind: event::KEY,
+                        flags,
+                        key: name.as_ptr(),
+                        key_len: name.len(),
+                        code: code.as_ptr(),
+                        code_len: code.len(),
+                        ..RawEvent::default()
+                    };
+                    if unsafe { h.call(&e) } {
+                        cx.prevent_default();
+                        cx.stop_propagation();
+                    }
+                }
+            }
+            InputEvent::KeyUp { key, modifiers, .. } => {
+                if let Some(h) = get(&handlers, event::KEY_UP) {
+                    let name = key_name(key);
+                    let e = RawEvent {
+                        kind: event::KEY_UP,
+                        flags: flags_of(*modifiers),
+                        key: name.as_ptr(),
+                        key_len: name.len(),
+                        ..RawEvent::default()
+                    };
+                    unsafe { h.call(&e) };
+                }
+            }
+            InputEvent::Focus => {
+                if let Some(h) = get(&handlers, event::FOCUS) {
+                    let e = RawEvent {
+                        kind: event::FOCUS,
+                        ..RawEvent::default()
+                    };
+                    unsafe { h.call(&e) };
+                }
+            }
+            InputEvent::Blur => {
+                if let Some(h) = get(&handlers, event::BLUR) {
+                    let e = RawEvent {
+                        kind: event::BLUR,
+                        ..RawEvent::default()
+                    };
+                    unsafe { h.call(&e) };
+                }
+            }
+            InputEvent::Scroll {
+                x,
+                y,
+                delta_x,
+                delta_y,
+            } => {
+                if let Some(h) = get(&handlers, event::WHEEL) {
+                    // In the box's own points, as `local_x` is.
+                    let (dx, dy) = handle
+                        .get()
+                        .and_then(|h| {
+                            let scene = h.scene()?;
+                            let delta = (*delta_x, *delta_y);
+                            Some(scene.borrow().local_delta(h.node(), (*x, *y), delta))
+                        })
+                        .unwrap_or((*delta_x, *delta_y));
+                    let mut e = pointer(event::WHEEL, *x, *y, held_now);
+                    (e.dx, e.dy) = (dx, dy);
+                    if unsafe { h.call(&e) } {
+                        cx.prevent_default();
+                        cx.stop_propagation();
+                    }
+                }
+            }
+            InputEvent::Pinch { x, y, delta } => {
+                if let Some(h) = get(&handlers, event::PINCH) {
+                    let mut e = pointer(event::PINCH, *x, *y, held_now);
+                    e.scale = *delta;
+                    if unsafe { h.call(&e) } {
+                        cx.prevent_default();
+                        cx.stop_propagation();
+                    }
+                }
+            }
+            _ => {}
+        }
+    })
 }

@@ -185,11 +185,12 @@ pub(super) unsafe fn made<const COMPOSED: bool>(
     })
 }
 
-/// `view` given one of this area's properties: each is read by its kind.
+/// `view` given this area's properties among its node's (`own`): each is
+/// read by its kind.
 ///
 /// # Safety
 /// As [`crate::native::build`]'s.
-pub(super) unsafe fn apply(view: View, _p: &RawProp) -> View {
+pub(super) unsafe fn apply(view: View, _own: &[RawProp]) -> View {
     view
 }
 
