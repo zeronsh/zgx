@@ -78,6 +78,21 @@ an_animation_moves_what_it_names :: proc(t: ^testing.T) {
 	ui.release_animation(e)
 }
 
+// Each interface a thread shows animates, the first's engine gone with it.
+@(test)
+the_next_interface_animates_too :: proc(t: ^testing.T) {
+	for want in ([2]f64{120, 140}) {
+		h := ui.headless()
+		ui.mount(h, ui.column({ui.column({ui.id("card"), ui.w(40), ui.h(20), ui.text({"card"})})}))
+		a := ui.animate("#card", {{"width", want}}, {duration = 100, ease = "linear"})
+		ui.wait(h, 200)
+		r, _ := ui.headless_bounds(h, "card", 1)
+		testing.expect_value(t, r[2], f32(want))
+		ui.release_animation(a)
+		ui.destroy(h)
+	}
+}
+
 @(test)
 nothing_animates_before_an_interface_shows :: proc(t: ^testing.T) {
 	testing.expect(t, ui.animate("#card", {{"x", 10}}) == nil)

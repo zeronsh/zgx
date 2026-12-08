@@ -535,7 +535,7 @@ unsafe fn kept(raw: &RawTree) -> View {
     let copy = unsafe { Copied::of(raw) };
     // SAFETY: the caller's.
     let view = unsafe { tree_view(raw, None) };
-    keep(view, copy, (false, animating().is_some()))
+    keep(view, copy, (false, animates()))
 }
 
 /// `view`, built from `copy` with `built` (owners' mount points, anime's
@@ -561,7 +561,7 @@ fn keep(view: View, copy: Copied, built: (bool, bool)) -> View {
                 return;
             };
             let composed = composed();
-            let now = (composed.is_some(), animating().is_some());
+            let now = (composed.is_some(), animates());
             let gained = now.0 && !built.0 || now.1 && !built.1;
             if !gained {
                 return;
@@ -823,6 +823,11 @@ pub(crate) fn animate_on(animating: &'static crate::native::areas::anim::anime::
 }
 fn animating() -> Option<&'static crate::native::areas::anim::anime::Animating> {
     ANIMATING.with(std::cell::Cell::get)
+}
+/// Whether trees built now make named elements an engine's: built
+/// without one, a tree is built again as it is made (`keep`).
+fn animates() -> bool {
+    animating().is_some_and(|a| (a.engine)())
 }
 
 /// Native trees built on this thread from now on, while it has a registry,
