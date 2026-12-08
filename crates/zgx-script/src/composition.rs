@@ -77,6 +77,14 @@ impl Composition {
     pub(crate) fn new(registry: Rc<Registry>) -> Self {
         Composition { registry }
     }
+    /// `runtime`'s composition, made now if no owner made it: what it
+    /// adds applies at every host on the runtime that has loaded or loads,
+    /// as a host's own ([`crate::ScriptHost::composition`]) does.
+    pub fn of(runtime: &zgx::reactive::Runtime) -> Self {
+        Composition {
+            registry: Registry::of(runtime),
+        }
+    }
     /// A new owner, named `name`: what owners add at one element goes by
     /// priority, then by owner (scripts', then native owners' by name).
     pub fn owner(&self, name: &str) -> Owner {

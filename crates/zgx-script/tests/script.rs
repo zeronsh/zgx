@@ -212,6 +212,58 @@ fn runaway_scripts_hit_their_time_budget() {
 }
 
 #[test]
+fn slow_calls_and_large_heaps_do_not_crash_scenes_under_default_or_app_budgets() {
+    // Under default limits and `Limits::app_budgets()`, neither a call taking
+    // longer than the old 50 ms budget nor a heap past 40 MB aborts the scene.
+    let code = r#"
+        local done = ui.state("done", 0)
+        local cpu = function() return ui.call_sync("cpu") end
+        local function spin_ms(ms)
+            local start = cpu()
+            while (cpu() - start) * 1000 < ms do end
+        end
+        local big = string.rep("x", 40 * 1024 * 1024)
+        spin_ms(80)
+        return ui.column {
+            ui.button { id = "work", w = 80, h = 30, on_click = function()
+                spin_ms(80)
+                done:set(#big)
+            end },
+            ui.text { "{done}", id = "done" },
+        }
+    "#;
+    for limits in [Limits::default(), Limits::app_budgets()] {
+        let mut h = Harness::new(move |runtime| {
+            let host = ScriptHost::inline(runtime, "app", code).limits(limits);
+            host.function("cpu", |_| {
+                Value::Num(zgx_script::thread_cpu_time().as_secs_f64())
+            });
+            host
+        });
+        assert_eq!(h.host.error().get(), None, "slow load completes");
+        h.click("work");
+        assert_eq!(h.host.error().get(), None, "slow call completes");
+        assert_eq!(h.text("done"), (40 * 1024 * 1024).to_string());
+    }
+
+    // Explicit opt-in time budgets still stop the same slow handler.
+    let mut limited = Harness::new(move |runtime| {
+        let host = ScriptHost::inline(runtime, "app", code).limits(Limits {
+            call: Some(Duration::from_millis(20)),
+            ..Limits::default()
+        });
+        host.function("cpu", |_| {
+            Value::Num(zgx_script::thread_cpu_time().as_secs_f64())
+        });
+        host
+    });
+    assert_eq!(limited.host.error().get(), None, "load is unbounded");
+    limited.click("work");
+    let error = limited.host.error().get().unwrap_or_default();
+    assert!(error.contains("time budget"), "{error}");
+}
+
+#[test]
 fn a_script_short_of_its_budget_is_never_stopped() {
     // Budgets start from a CPU reading up to 1 ms old, so a script is
     // stopped up to 1 ms short of its budget at most: one whose load uses

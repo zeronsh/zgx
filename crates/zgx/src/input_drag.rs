@@ -225,6 +225,7 @@ pub(super) struct Visit {
 }
 #[derive(Clone)]
 pub(super) struct DragSession {
+    pub(super) id: u64,
     pub(super) source: NodeId,
     payload: Action,
     x: f32,
@@ -258,6 +259,100 @@ impl Visit {
     /// The node it names.
     pub(super) fn node(&self) -> Option<NodeId> {
         self.destination
+    }
+}
+/// Stack of live `(session_id, source)` entries in one drag lifecycle phase.
+/// Allocates zero heap memory when idle (`Empty`) or during ordinary non-nested
+/// drags (`One`), spilling to a `Vec` only on reentrant same-dispatcher drags
+/// and releasing that buffer as soon as nesting unwinds.
+#[derive(Default)]
+pub(super) enum DragSlots {
+    #[default]
+    Empty,
+    One(u64, NodeId),
+    Many(Vec<(u64, NodeId)>),
+}
+impl DragSlots {
+    #[inline]
+    pub(super) fn is_empty(&self) -> bool {
+        matches!(self, Self::Empty)
+    }
+    #[inline]
+    pub(super) fn push(&mut self, id: u64, source: NodeId) {
+        match std::mem::take(self) {
+            Self::Empty => *self = Self::One(id, source),
+            Self::One(a_id, a_source) => *self = Self::Many(vec![(a_id, a_source), (id, source)]),
+            Self::Many(mut list) => {
+                list.push((id, source));
+                *self = Self::Many(list);
+            }
+        }
+    }
+    #[inline]
+    pub(super) fn remove(&mut self, id: u64) {
+        match self {
+            Self::Empty => {}
+            Self::One(cur, _) => {
+                if *cur == id {
+                    *self = Self::Empty;
+                }
+            }
+            Self::Many(list) => {
+                if let Some(pos) = list.iter().rposition(|(cur, _)| *cur == id) {
+                    list.remove(pos);
+                    match list.len() {
+                        0 => *self = Self::Empty,
+                        1 => {
+                            let (a_id, a_source) = list[0];
+                            *self = Self::One(a_id, a_source);
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+    }
+    #[inline]
+    pub(super) fn contains(&self, id: u64) -> bool {
+        match self {
+            Self::Empty => false,
+            Self::One(cur, _) => *cur == id,
+            Self::Many(list) => list.iter().any(|(cur, _)| *cur == id),
+        }
+    }
+    #[inline]
+    pub(super) fn contains_source(&self, source: NodeId) -> bool {
+        match self {
+            Self::Empty => false,
+            Self::One(_, cur) => *cur == source,
+            Self::Many(list) => list.iter().any(|(_, cur)| *cur == source),
+        }
+    }
+    /// Visit entries newest-first.
+    #[inline]
+    pub(super) fn for_each_rev(&self, mut f: impl FnMut(u64, NodeId)) {
+        match self {
+            Self::Empty => {}
+            Self::One(id, source) => f(*id, *source),
+            Self::Many(list) => {
+                for &(id, source) in list.iter().rev() {
+                    f(id, source);
+                }
+            }
+        }
+    }
+    #[inline]
+    pub(super) fn sources(&self) -> impl Iterator<Item = NodeId> + '_ {
+        let slice: &[(u64, NodeId)] = match self {
+            Self::Empty | Self::One(..) => &[],
+            Self::Many(list) => list.as_slice(),
+        };
+        let one = match self {
+            Self::One(_, source) => Some(*source),
+            _ => None,
+        };
+        one.into_iter()
+            .chain(slice.iter().map(|(_, source)| *source))
     }
 }
 impl DragSession {
@@ -324,16 +419,71 @@ impl InputDispatcher {
             drag.preview_origin = origin;
         }
     }
-    /// The node a drag under way started from, or one starting: its source's
-    /// `on_drag` asked for its payload, and what that changed is applied
-    /// before the drag begins (`starting_drag`).
-    pub(crate) fn drag_source(&self) -> Option<NodeId> {
-        self.state
-            .borrow()
-            .drag
-            .as_ref()
-            .map(|drag| drag.source)
-            .or_else(|| DRAG_STARTING.with(std::cell::Cell::get))
+    /// Whether any drag session is active, starting, pending, or ending on
+    /// this dispatcher.
+    #[inline(always)]
+    pub(crate) fn has_drag_session(&self) -> bool {
+        let state = self.state.borrow();
+        state.drag.is_some()
+            || !state.drag_starting.is_empty()
+            || !state.drag_pending.is_empty()
+            || !state.drag_ending.is_empty()
+    }
+    /// Whether `session` is still live in any active, starting, pending, or
+    /// ending drag slot on this dispatcher (including suspended outer sessions
+    /// during nested same-dispatcher dispatch).
+    #[inline]
+    pub(crate) fn is_drag_session_active(&self, session: u64) -> bool {
+        drag_session_active(&self.state.borrow(), session)
+    }
+    /// Visit every live drag session on this dispatcher in priority order
+    /// (active, starting, pending, ending; newest first within each phase).
+    pub(crate) fn for_each_drag_session(&self, mut f: impl FnMut(u64, NodeId)) {
+        let state = self.state.borrow();
+        if let Some(drag) = &state.drag {
+            f(drag.id, drag.source);
+        }
+        state.drag_starting.for_each_rev(&mut f);
+        state.drag_pending.for_each_rev(&mut f);
+        state.drag_ending.for_each_rev(&mut f);
+    }
+    /// Drain drag-end notifications and detached source listeners deferred
+    /// during a caught panic unwind. No-op while an unwind is still in flight
+    /// (for example when a destructor reenters input dispatch or frame
+    /// preparation before `catch_unwind` returns).
+    #[inline(always)]
+    pub(crate) fn flush_deferred_drag_end(&self) {
+        if self.state.try_borrow().is_ok_and(|s| {
+            !s.deferred_drag_end_notify.is_empty() || !s.deferred_drag_orphans.is_empty()
+        }) {
+            self.flush_deferred_drag_end_slow();
+        }
+    }
+    #[cold]
+    #[inline(never)]
+    fn flush_deferred_drag_end_slow(&self) {
+        drain_deferred_drag_end(&self.state);
+    }
+    /// Notify `signal` once when drag `session` finishes clearing across all
+    /// lifecycle phases (so lists that kept a folded dragged row can unmount
+    /// it without waiting for another scroll or data write). If `session` has
+    /// already ended, notifies immediately without retaining the signal.
+    pub(crate) fn notify_on_drag_session_end(
+        &self,
+        session: u64,
+        signal: crate::reactive::Signal<u64>,
+    ) {
+        let still_active = {
+            let mut s = self.state.borrow_mut();
+            let active = drag_session_active(&s, session);
+            if active {
+                s.drag_end_notify.push((session, signal.clone()));
+            }
+            active
+        };
+        if !still_active {
+            signal.update(|v| *v = v.wrapping_add(1));
+        }
     }
     /// The drag under way, if any.
     pub fn drag_state(&self) -> Option<DragState> {
@@ -514,23 +664,24 @@ impl InputDispatcher {
     pub(super) fn begin_drag(
         &self,
         scene: &Rc<RefCell<Scene>>,
-        source: NodeId,
-        payload: Action,
-        x: f32,
-        y: f32,
-        pressed_at: (f32, f32),
+        request: super::DragRequest,
+        (x, y): (f32, f32),
+        pending: Option<super::PendingDragGuard>,
     ) {
+        let (source, payload, pressed_at, session) = request;
+        let pressed_at = pressed_at.unwrap_or((x, y));
         if self.is_dragging() || !self.enabled(&scene.borrow(), source) {
             return;
         }
         self.cancel_pending_keys();
         self.set_hover(scene, None);
-        if !self.enabled(&scene.borrow(), source) {
+        if self.is_dragging() || !self.enabled(&scene.borrow(), source) {
             return;
         }
         // From where it shows: a preview goes in the window's points.
         let origin = scene.borrow().transformed_bounds(source);
         let drag = DragSession {
+            id: session,
             source,
             payload,
             x,
@@ -551,8 +702,12 @@ impl InputDispatcher {
             let pressed = state.pressed.take();
             state.key_pressed = None;
             state.clicks.0 = None;
-            (pressed, std::mem::take(&mut state.drag_orphans))
+            let orphans = take_dead_drag_orphans(&mut state);
+            (pressed, orphans)
         };
+        // Hand off from `drag_pending` to the now-active `state.drag` before
+        // `PointerCancel`, `DragPhase::Start`, or `update_drag` can cancel it.
+        drop(pending);
         // A last drag's orphaned listeners, out of the borrow (see `finish`).
         drop(orphans);
         if let Some(pressed) = pressed.filter(|id| *id != source && scene.borrow().contains(*id)) {
@@ -609,7 +764,12 @@ impl InputDispatcher {
             active.y = y;
             active.left = false;
         }
-        self.to_source(scene, drag.source, drag.event(DragPhase::Move, false));
+        self.to_source(
+            scene,
+            drag.id,
+            drag.source,
+            drag.event(DragPhase::Move, false),
+        );
         // Over another window, its destinations hear it (`drag_over`).
         if drag.away {
             return;
@@ -720,17 +880,37 @@ impl InputDispatcher {
     /// End the drag: dropped here (`drop`), or ended elsewhere, taken there
     /// (`elsewhere`) or released `outside` the app's windows.
     fn finish(&self, scene: &Rc<RefCell<Scene>>, drop: bool, elsewhere: bool, outside: bool) {
-        let Some(drag) = self.state.borrow_mut().drag.take() else {
-            return;
-        };
-        self.state.borrow_mut().spring = None;
-        self.state.borrow_mut().drag_ending = Some(drag.source);
-        {
+        let drag = {
             let mut state = self.state.borrow_mut();
+            let Some(drag) = state.drag.take() else {
+                return;
+            };
+            state.spring = None;
             state.pressed = None;
             state.captured = None;
             state.capture_button = None;
+            state.drag_ending.push(drag.id, drag.source);
+            drag
+        };
+        struct ClearEnding<'a> {
+            state: &'a Rc<RefCell<State>>,
+            id: u64,
         }
+        impl Drop for ClearEnding<'_> {
+            fn drop(&mut self) {
+                if let Ok(mut state) = self.state.try_borrow_mut() {
+                    state.drag_ending.remove(self.id);
+                    if crate::reactive::unwinding() {
+                        defer_drag_end_notify(&mut state, self.id);
+                        defer_drag_orphans(&mut state, self.id);
+                    }
+                }
+            }
+        }
+        let _clear_ending = ClearEnding {
+            state: &self.state,
+            id: drag.id,
+        };
         let (dropped, focus) = drag
             .destination
             .filter(|id| drop && !elsewhere && self.enabled(&scene.borrow(), *id))
@@ -747,13 +927,13 @@ impl InputDispatcher {
         if let InputEvent::Drag(event) = &mut end {
             event.outside = outside;
         }
-        let torn = self.to_source(scene, drag.source, end).prevented;
+        let torn = self.to_source(scene, drag.id, drag.source, end).prevented;
         // The source's orphaned listeners go out of the borrow: what they
         // hold (a preview's view, say) may reach input as it drops.
         let orphans = {
             let mut state = self.state.borrow_mut();
-            state.drag_ending = None;
-            std::mem::take(&mut state.drag_orphans)
+            state.drag_ending.remove(drag.id);
+            take_drag_orphans_for_session(&mut state, drag.id)
         };
         std::mem::drop(orphans);
         self.state.borrow_mut().drag_ended = Some(DragEnded {
@@ -762,25 +942,37 @@ impl InputDispatcher {
             accepted,
             outside: outside && torn,
         });
-        if drop {
+        if drop && !self.is_dragging() {
             let hovered = self.hit_target(&scene.borrow(), drag.x, drag.y);
             self.set_hover(scene, hovered);
         }
+        flush_drag_end_notify(&self.state, drag.id);
     }
     /// `event` to the drag's source; or, the source gone during the drag,
-    /// to its own listeners, which still learn how it goes (and whether it
-    /// was taken), at the target phase.
+    /// to its own listeners for `session`, which still learn how it goes (and
+    /// whether it was taken), at the target phase.
     fn to_source(
         &self,
         scene: &Rc<RefCell<Scene>>,
+        session: u64,
         source: NodeId,
         event: InputEvent,
     ) -> EventContext {
         if scene.borrow().contains(source) {
             return self.route(scene, source, event);
         }
-        let orphans = self.state.borrow().drag_orphans.clone();
-        let mut cx = EventContext::new(event, source);
+        let orphans: Vec<super::Callback> = self
+            .state
+            .borrow()
+            .drag_orphans
+            .iter()
+            .filter(|(id, _)| *id == session)
+            .map(|(_, callback)| callback.clone())
+            .collect();
+        let mut cx = EventContext {
+            state: Some(self.state.clone()),
+            ..EventContext::new(event, source)
+        };
         for callback in orphans {
             if let Ok(mut callback) = callback.try_borrow_mut() {
                 callback(&mut cx);
@@ -894,19 +1086,250 @@ impl InputDispatcher {
 }
 
 thread_local! {
-    /// The node whose drag is starting, while its `on_drag` makes the payload.
-    static DRAG_STARTING: std::cell::Cell<Option<NodeId>> = const { std::cell::Cell::new(None) };
+    /// Monotonic id for drag sessions so per-list drag memory resets cleanly
+    /// if a new drag starts on the same node without an intervening list pass.
+    static NEXT_DRAG_ID: std::cell::Cell<u64> = const { std::cell::Cell::new(1) };
 }
 
-/// Run `payload`, a drag from `source` starting: a list it's in keeps its
-/// row while what the payload changes folds that row's place away.
-pub(crate) fn starting_drag<R>(source: NodeId, payload: impl FnOnce() -> R) -> R {
-    struct Reset(Option<NodeId>);
-    impl Drop for Reset {
+pub(super) fn next_drag_id() -> u64 {
+    NEXT_DRAG_ID.with(|next| {
+        let id = next.get();
+        next.set(id.wrapping_add(1).max(1));
+        id
+    })
+}
+
+/// Run `payload` while recording `source` as a starting drag on `state` (if
+/// present). Per-dispatcher storage preserves outer starting sessions across
+/// nested dispatch to other windows, and session-specific cleanup handles
+/// reentrancy and unwinds cleanly.
+pub(super) fn starting_drag<R>(
+    state: Option<&Rc<RefCell<State>>>,
+    source: NodeId,
+    payload: impl FnOnce() -> R,
+) -> (u64, R) {
+    struct Reset<'a> {
+        state: &'a Rc<RefCell<State>>,
+        id: u64,
+    }
+    impl Drop for Reset<'_> {
         fn drop(&mut self) {
-            DRAG_STARTING.with(|starting| starting.set(self.0));
+            if let Ok(mut s) = self.state.try_borrow_mut() {
+                s.drag_starting.remove(self.id);
+                if crate::reactive::unwinding() {
+                    defer_drag_end_notify(&mut s, self.id);
+                }
+            }
         }
     }
-    let _reset = Reset(DRAG_STARTING.with(|starting| starting.replace(Some(source))));
-    payload()
+    let id = next_drag_id();
+    let _reset = state.map(|state| {
+        state.borrow_mut().drag_starting.push(id, source);
+        Reset { state, id }
+    });
+    (id, payload())
+}
+
+/// Preserve a detached listener for every active or ending drag session whose
+/// source is `node`, tagged by session id so nested drags stay isolated.
+#[inline(always)]
+pub(super) fn save_drag_orphan(s: &mut State, node: NodeId, callback: &super::Callback) {
+    if s.drag.is_none() && s.drag_ending.is_empty() {
+        return;
+    }
+    save_drag_orphan_cold(s, node, callback);
+}
+#[cold]
+#[inline(never)]
+fn save_drag_orphan_cold(s: &mut State, node: NodeId, callback: &super::Callback) {
+    if let Some(drag) = &s.drag
+        && drag.source == node
+    {
+        s.drag_orphans.push((drag.id, callback.clone()));
+    }
+    let active_id = s.drag.as_ref().map(|drag| drag.id);
+    let mut ending_ids: [u64; 4] = [0; 4];
+    let mut extra_ids: Vec<u64> = Vec::new();
+    let mut count = 0usize;
+    s.drag_ending.for_each_rev(|id, source| {
+        if source == node && Some(id) != active_id {
+            if count < ending_ids.len() {
+                ending_ids[count] = id;
+                count += 1;
+            } else {
+                extra_ids.push(id);
+            }
+        }
+    });
+    for &id in &ending_ids[..count] {
+        s.drag_orphans.push((id, callback.clone()));
+    }
+    for id in extra_ids {
+        s.drag_orphans.push((id, callback.clone()));
+    }
+}
+
+/// Preserve all detached listeners of `node` for every active or ending drag
+/// session whose source is `node`, tagged by session id.
+#[inline(always)]
+pub(super) fn save_drag_orphans(s: &mut State, node: NodeId, entries: &[super::Entry]) {
+    if s.drag.is_none() && s.drag_ending.is_empty() {
+        return;
+    }
+    save_drag_orphans_cold(s, node, entries);
+}
+#[cold]
+#[inline(never)]
+fn save_drag_orphans_cold(s: &mut State, node: NodeId, entries: &[super::Entry]) {
+    if s.drag.as_ref().is_none_or(|drag| drag.source != node)
+        && !s.drag_ending.contains_source(node)
+    {
+        return;
+    }
+    for entry in entries {
+        save_drag_orphan_cold(s, node, &entry.callback);
+    }
+}
+
+/// Take orphaned listeners belonging to `session`, preserving listeners for
+/// any other live drag session and freeing buffer capacity once empty.
+fn take_drag_orphans_for_session(s: &mut State, session: u64) -> Vec<super::Callback> {
+    if s.drag_orphans.is_empty() {
+        return Vec::new();
+    }
+    let mut taken = Vec::new();
+    let mut remaining = Vec::new();
+    for (id, callback) in std::mem::take(&mut s.drag_orphans) {
+        if id == session {
+            taken.push(callback);
+        } else {
+            remaining.push((id, callback));
+        }
+    }
+    s.drag_orphans = remaining;
+    taken
+}
+
+/// Take orphaned listeners whose drag session is no longer active or ending,
+/// preserving detached listeners belonging to any live outer ending drag.
+fn take_dead_drag_orphans(s: &mut State) -> Vec<super::Callback> {
+    if s.drag_orphans.is_empty() {
+        return Vec::new();
+    }
+    let mut dead = Vec::new();
+    let mut remaining = Vec::new();
+    for (id, callback) in std::mem::take(&mut s.drag_orphans) {
+        let live = s.drag.as_ref().is_some_and(|d| d.id == id) || s.drag_ending.contains(id);
+        if live {
+            remaining.push((id, callback));
+        } else {
+            dead.push(callback);
+        }
+    }
+    s.drag_orphans = remaining;
+    dead
+}
+
+fn drag_session_active(s: &State, session: u64) -> bool {
+    s.drag.as_ref().is_some_and(|d| d.id == session)
+        || s.drag_starting.contains(session)
+        || s.drag_pending.contains(session)
+        || s.drag_ending.contains(session)
+}
+
+/// Move any pending end notifications for `session` into the deferred queue
+/// once `session` is no longer present in any lifecycle slot, without running
+/// reactive effects. Returns `true` if any signal was moved.
+pub(super) fn defer_drag_end_notify(s: &mut State, session: u64) -> bool {
+    if s.drag_end_notify.is_empty() || drag_session_active(s, session) {
+        return false;
+    }
+    let mut moved = false;
+    let mut remaining = Vec::new();
+    for (id, signal) in std::mem::take(&mut s.drag_end_notify) {
+        if id == session {
+            s.deferred_drag_end_notify.push(signal);
+            moved = true;
+        } else {
+            remaining.push((id, signal));
+        }
+    }
+    s.drag_end_notify = remaining;
+    moved
+}
+
+/// Move detached listeners belonging to `session` into the deferred-drop queue
+/// during an unwind once `session` is no longer live so their captures are
+/// released on the next safe UI turn without dropping callbacks while
+/// panicking.
+fn defer_drag_orphans(s: &mut State, session: u64) {
+    if s.drag_orphans.is_empty() || drag_session_active(s, session) {
+        return;
+    }
+    let mut remaining = Vec::new();
+    for (id, callback) in std::mem::take(&mut s.drag_orphans) {
+        if id == session {
+            s.deferred_drag_orphans.push(callback);
+        } else {
+            remaining.push((id, callback));
+        }
+    }
+    s.drag_orphans = remaining;
+}
+
+/// Drain deferred drag-end notifications and detached listeners outside the
+/// state borrow, popping one item at a time so an unwinding effect or
+/// destructor leaves any remaining entries queued for a later turn and resets
+/// queue capacity to zero once empty.
+fn drain_deferred_drag_end(state: &Rc<RefCell<State>>) {
+    if crate::reactive::unwinding() {
+        return;
+    }
+    loop {
+        let next = {
+            let Ok(mut s) = state.try_borrow_mut() else {
+                return;
+            };
+            let next = s.deferred_drag_end_notify.pop();
+            if s.deferred_drag_end_notify.is_empty() {
+                s.deferred_drag_end_notify = Vec::new();
+            }
+            next
+        };
+        let Some(signal) = next else {
+            break;
+        };
+        signal.update(|v| *v = v.wrapping_add(1));
+    }
+    loop {
+        let next = {
+            let Ok(mut s) = state.try_borrow_mut() else {
+                return;
+            };
+            let next = s.deferred_drag_orphans.pop();
+            if s.deferred_drag_orphans.is_empty() {
+                s.deferred_drag_orphans = Vec::new();
+            }
+            next
+        };
+        let Some(orphan) = next else {
+            return;
+        };
+        drop(orphan);
+    }
+}
+
+/// Flush any list notifications registered for `session` once `session` is no
+/// longer present in any active, starting, pending, or ending drag slot on
+/// `state`.
+pub(super) fn flush_drag_end_notify(state: &Rc<RefCell<State>>, session: u64) {
+    let moved = {
+        let Ok(mut s) = state.try_borrow_mut() else {
+            return;
+        };
+        defer_drag_end_notify(&mut s, session)
+    };
+    if moved {
+        drain_deferred_drag_end(state);
+    }
 }

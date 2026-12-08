@@ -671,12 +671,17 @@ def compared(name, package, env, base, head):
 JOBS = int(os.environ.get('ZGX_GATE_JOBS', '1'))
 # The scenes counted at once with others: those that counted the same in
 # three serial runs and three runs four at a time, each cell and every
-# function (Dec 7, CI's ubuntu-24.04). Every other scene is counted alone,
-# after them, so a new scene stays serial until shown to count the same.
-# Not here: the Luau scenes whose counts moved with what else ran (mount
-# 35k instructions, note-fence 8k; the threaded FAIR scenes), and those
-# whose counts already move from one serial run to the next (list-estimate,
-# library-scroll, transcript-scroll, video, ...).
+# function (Dec 7, CI's ubuntu-24.04), and the ten after them (mount to
+# animate) that counted the same on xeon, base and head, alone, then 16
+# at once with every other scene, then alone, in two runs of main
+# (47926376341, 47931571648; animate in the second, with getrusage on the
+# stepped clock), and the fifteen after them (micro-vscroll-fixed-luau to
+# md-stream-fade), whose counts moved with zgx's timer thread or the
+# script watchdog until #2616 and counted the same in the same way on main
+# after its merge (47974098681). Every other scene is counted alone, after
+# them, so a new scene stays serial until shown to count the same. Not
+# here: those whose counts move with Luau's string table (app-sketch,
+# app-code, app-code-search) or with malloc's placement (video).
 AT_ONCE = frozenset((
     'heavy-both', 'heavy-stream', 'heavy-scroll', 'heavy-stream-at', 'lab-stream', 'lab-scroll', 'micro-state',
     'micro-vscroll-fixed', 'micro-vscroll-variable', 'editor-scroll', 'micro-state-luau', 'marks-rust', 'style',
@@ -685,6 +690,11 @@ AT_ONCE = frozenset((
     'micro-state-c', 'micro-vscroll-fixed-c', 'micro-vscroll-variable-c', 'terminal', 'terminal-reader',
     'terminal-slow', 'terminal-search', 'terminal-search-open', 'terminal-pictures', '3d-textured', '3d-mixed',
     'fx-none', 'fx-layer', 'fx-reader', 'fx-passes', 'scroll-glass', 'scroll-glass-pointer',
+    'mount', 'script-layout', 'spans-plain', 'spans-md', 'md-stream', 'md-stream-text', 'md-stream-fade-between',
+    'note-letters', 'note-fence', 'animate',
+    'micro-vscroll-fixed-luau', 'micro-vscroll-variable-luau', 'script-update', 'anime', 'spans-follow',
+    'list-state', 'app-mail', 'list-estimate', 'library-scroll', 'library-scroll-lazy', 'transcript-scroll',
+    'transcript-scroll-plain', 'startup', 'app-chat', 'md-stream-fade',
 ))
 
 

@@ -2434,6 +2434,12 @@ pub(crate) struct Env {
     pub assets: Rc<crate::lower::Assets>,
     /// What a load writes to state that outlives it, while one runs.
     pub journal: Rc<crate::journal::Journal>,
+    /// Its host's number once its load is done: from then on what it adds
+    /// at the app's elements applies at once. None while it loads.
+    pub live: std::cell::Cell<Option<u64>>,
+    /// Its identity among the host's scripts (`Entry::identity`), given to
+    /// a script beside the root; the root's is its host's app's.
+    pub identity: RefCell<Option<Rc<str>>>,
 }
 /// What a script adds to a slot: the slot, who added it (`ui.slot`'s
 /// `from`) and the node.
@@ -5718,6 +5724,11 @@ pub(crate) fn install_composition(lua: &Lua, ui: &Table) -> mlua::Result<()> {
                 (mlua::Value::Table(table), None) => {
                     let mut hook = hook_contribution(&env, &table, owner)?;
                     hook.site = crate::call_site(lua);
+                    if let Some(host) = env.live.get() {
+                        let identity = env.identity.borrow().clone();
+                        drop(env);
+                        return added_live(lua, host, identity, hook);
+                    }
                     env.hooks.borrow_mut().push(hook);
                     drop(env);
                     crate::reloads::per_load(lua, "ui.contribute");
@@ -5738,12 +5749,39 @@ pub(crate) fn install_composition(lua: &Lua, ui: &Table) -> mlua::Result<()> {
             let env = env(lua)?;
             let mut hook = hook_filter(&env, &table, env.owner.clone())?;
             hook.site = crate::call_site(lua);
+            if let Some(host) = env.live.get() {
+                let identity = env.identity.borrow().clone();
+                drop(env);
+                return added_live(lua, host, identity, hook);
+            }
             env.hooks.borrow_mut().push(hook);
             drop(env);
             crate::reloads::per_load(lua, "ui.filter");
             Ok(())
         })?,
     )?;
+    Ok(())
+}
+
+/// What a script adds while its app shows (`Env::live`): in the registry
+/// at once, under its owner. A load of the script takes it back with the
+/// rest.
+#[cold]
+#[inline(never)]
+fn added_live(
+    lua: &Lua,
+    host: u64,
+    identity: Option<Rc<str>>,
+    hook: HookContribution,
+) -> mlua::Result<()> {
+    let runtime = env(lua)?.runtime.clone();
+    let registry = crate::registry::Registry::of(&runtime);
+    let identity = match identity {
+        Some(identity) => identity,
+        None => crate::root_identity(&registry, host)
+            .ok_or_else(|| mlua::Error::runtime("ui.contribute: the script's host has gone"))?,
+    };
+    registry.add_script(host, identity, hook);
     Ok(())
 }
 

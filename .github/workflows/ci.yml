@@ -204,6 +204,8 @@ jobs:
         run: python3 scripts/test_semver_verdict.py -v
       - name: The probes' Xvfb goes with what started it
         run: python3 scripts/test_xvfb_retry.py -v
+      - name: The probes' processes that die on a signal leave a core and its backtrace
+        run: python3 scripts/test_linux_smokes_cores.py -v
       - name: The web view probes' TLS server answers past a connection that never shook hands
         run: python3 scripts/test_trust_servers.py -v
       - name: The instruction gate counts each binary warm, with a cache of its own
@@ -608,6 +610,7 @@ jobs:
           # `zgx build`), with every feature, as zgx-script's tests build it.
           cargo build -p zgx-script --bin zgx --all-features --locked
           cargo test -p zgx-desktop --lib --no-run --locked
+          cargo test -p zgx-gpu --lib --no-run --locked
       # Each probe owns its display or compositor, so they run side by side,
       # eight at once on four cores (they mostly wait: 150 s at four, 80 at
       # eight); every probe runs and reports even after another fails.
@@ -1360,6 +1363,12 @@ jobs:
       - run: scripts/unpatched_check.sh
       - run: cargo clippy --workspace --all-targets --features zgx-desktop/ladybird --locked -- -D warnings
       - run: cargo test -p zgx -p zgx-components -p zgx-desktop -p zgx-workload --all-targets --locked
+      # Confirm the patched macOS AccessKit KVO teardown probe actually ran
+      # (not its unpatched no-op stub).
+      - run: |
+          output="$(cargo test -p zgx-desktop --test macos_kvo_teardown --locked -- --nocapture)"
+          printf '%s\n' "$output"
+          printf '%s\n' "$output" | grep -Fq "macos_kvo_teardown: KVO observer survives AccessKit teardown"
       # Text in every script, shaped in the system's own fonts.
       - run: cargo test -p zgx-gpu --test text_scripts --test editor_selection --test patched_wgpu_hal --locked
       # Metal's queue really goes at rest (zgx's wgpu-hal patch).
