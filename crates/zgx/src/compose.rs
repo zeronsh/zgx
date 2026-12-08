@@ -1460,6 +1460,19 @@ impl View {
         self.click = Some(Box::new(callback));
         self
     }
+    /// Run `first` as the view is activated, before the click handler it
+    /// has (a control's own, or `on_click`'s): a control's sound.
+    #[doc(hidden)]
+    pub fn before_click(mut self, mut first: impl FnMut() + 'static) -> Self {
+        let mut then = self.click.take();
+        self.click = Some(Box::new(move |held| {
+            first();
+            if let Some(then) = &mut then {
+                then(held);
+            }
+        }));
+        self
+    }
     /// Append an owned listener for capture, target and bubble events.
     /// Inspect `EventContext::phase` to select a phase. Listeners run in declaration
     /// order, before built-in handlers; component wrapper listeners follow inner ones.

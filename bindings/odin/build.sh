@@ -24,6 +24,10 @@ target=${CARGO_TARGET_DIR:-"$root/target"}
 profile=${ZGX_C_PROFILE:-release}
 [ "$profile" = dev ] && built="$target/debug" || built="$target/$profile"
 
+# zgx-c's features: sound on the system's output, with Ogg Vorbis, MP3 and
+# Opus beside WAV. `ZGX_C_FEATURES=` (empty) builds the library without.
+features=${ZGX_C_FEATURES-audio,audio-vorbis,audio-mp3,audio-opus}
+
 # The platform names opm and foreign.odin use.
 case "$(uname -s)" in
 Darwin) os=macos ;;
@@ -44,7 +48,7 @@ platform="$os-$arch"
 # the shared library for where apps find it (`@rpath`, its SONAME).
 for kind in staticlib cdylib; do
 	cargo rustc --profile "$profile" --locked -p zgx-c --lib --crate-type "$kind" \
-		--manifest-path "$root/Cargo.toml"
+		--features "$features" --manifest-path "$root/Cargo.toml"
 done
 
 dir="$out/zgx/$platform"
@@ -73,7 +77,8 @@ esac
 if [ -n "$archive" ]; then
 	python=${PYTHON:-python3}
 	cp "$root/LICENSE" "$dir/"
-	"$python" "$root/scripts/third_party_notices.py" -p zgx-c --manifest-path "$root/Cargo.toml" >"$dir/THIRD-PARTY.md"
+	"$python" "$root/scripts/third_party_notices.py" -p zgx-c --features "$features" \
+		--manifest-path "$root/Cargo.toml" >"$dir/THIRD-PARTY.md"
 	name="zgx-foreign-$platform"
 	if [ "$os" = windows ]; then
 		(cd "$out" && rm -f "$name.zip" && "$python" -m zipfile -c "$name.zip" zgx)

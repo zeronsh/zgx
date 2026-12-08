@@ -5,7 +5,7 @@
 //! shown by a tree's `ZGX_KIND_TERMINAL` node, its state read field by field
 //! (each read follows its field alone), its events told to the app. Web
 //! views: a page made by [`zgx_web_new`], shown by a `ZGX_KIND_WEB_VIEW`
-//! node, read, told and telling the same way.
+//! node, read, told and telling the same way. Sound: [`audio`].
 use crate::{
     Runtime, bytes,
     platform::{RawStr, TextFn},
@@ -20,6 +20,8 @@ use zgx::{
     web_view::{WebView, WebViewEvent, WebViewState, WebViewSubscription},
 };
 use zgx_script::native::Callback;
+
+pub mod audio;
 
 /// How a session starts: its command line (empty: the login shell), where
 /// (empty: home; a leading `~` is home), what it adds to the environment

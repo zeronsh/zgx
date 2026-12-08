@@ -69,6 +69,27 @@ once, as its owner is taken back or the app ends. An owner made after a tree
 mounted applies to it if the tree names an element: give a list whose rows
 name theirs an id too.
 
+## Sound
+
+`ui.load_sound`, `ui.play_sound`, `ui.play_music`, buses, effects (the stock
+ones and the app's own, its procs on the audio thread) and `ui.sound(click)`
+on a control are Luau's `audio` (`zgx/audio.odin`, `docs/reference/audio.md`).
+The engine is the app's, made as first asked for. The prebuilt library
+(what opm fetches, and `build.sh`'s by default) has sound built in, with
+Ogg Vorbis, MP3 and Opus beside WAV. A library built without it
+(`ZGX_C_FEATURES= bindings/odin/build.sh`) plays nothing: the first sound an
+app plays logs once that sound isn't built in, rather than staying silent
+without a word. `ui.audio_offline` makes an engine rendered by the app
+(`ui.audio_render`: tests, a file with `ui.wav_write`), and
+`ui.audio_pulled` one the app's own output pulls; both work in any build.
+
+```odin
+click := ui.load_sound("assets/click.wav")      // once: decoded off the main thread
+ui.button({"Save", ui.sound(click), ui.on_click(save)})
+music := ui.play_music("assets/dawn.ogg", {loop = true, fade_in = 2})
+ui.bus_gain(ui.bus("music"), volume)            // a Num state, followed: no proc per block
+```
+
 ## The library
 
 The package links zgx's library (zgx-c, Rust built ahead of time) from the
@@ -102,7 +123,8 @@ odin test bindings/odin/tests \
   -collection:lib=bindings/odin -collection:foreign=bindings/odin/foreign
 ```
 
-On Linux, linking needs libdbus-1's development package (`libdbus-1-dev`);
+On Linux, linking needs libdbus-1's and ALSA's development packages
+(`libdbus-1-dev`, `libasound2-dev`: the latter for sound);
 X11, Wayland, fonts and Vulkan are loaded as the app runs. A library built on
 one machine links apps for the same platform anywhere; on Linux, the glibc it
 needs is the one of the machine that built it.
