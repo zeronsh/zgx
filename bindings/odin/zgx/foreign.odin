@@ -21,7 +21,8 @@ ZGX_LIB :: #config(ZGX_LIB, "foreign:zgx/" + PLATFORM + ("/shared/" when ZGX_SHA
 // Whether the static library links the C++ runtime, as `build.sh` marks
 // it: an unoptimized one (`ZGX_C_PROFILE=dev`) links the script engine's
 // C++, an optimized one only with video (zgx-c's `video` runs Luau
-// compositions); one that calls none never names it.
+// compositions); one that calls none never names it. Linux's never does:
+// it holds its C++ runtime.
 ZGX_CXX :: #config(ZGX_CXX, #exists("foreign:zgx/" + PLATFORM + "/static/links-c++"))
 // Linked in its place when it isn't: a library already named.
 CXX_LIB :: "system:c++" when ZGX_CXX && ODIN_OS == .Darwin else "system:stdc++" when ZGX_CXX else "system:c"
