@@ -331,3 +331,50 @@ fetch :: proc(url: string, done: proc(r: Response, data: rawptr), opts := Fetch_
 // Stops a request still going: its connection closes, and `done` hears
 // "cancelled" (nothing else after).
 cancel_fetch :: proc(f: Fetch) {zgx_fetch_cancel(u64(f))}
+
+// What the system asks the app to open: a file opened with it, a link to
+// it (its `application_id`'s scheme), a second launch's. `f` hears the
+// files' paths and the other URLs, lent for the call. Several may listen (a
+// router's beside the app's own); what came before the first was added
+// waits for it (the launch's files). Each listens until `release_opener`.
+//
+//	ui.on_open(proc(files, urls: []string) {for f in files {open_document(f)}})
+Opener :: distinct u64
+on_open_plain :: proc(f: proc(files, urls: []string)) -> Opener {
+	return Opener(zgx_on_open(call_open, rawptr(f), nil))
+}
+on_open_data :: proc(f: proc(files, urls: []string, data: ^$T), data: ^T) -> Opener {
+	return Opener(zgx_on_open(call_open_data, rawptr(f), data))
+}
+on_open :: proc {
+	on_open_plain,
+	on_open_data,
+}
+// Stops a handler `on_open` added; false if it had stopped.
+release_opener :: proc(o: Opener) -> bool {return zgx_on_open_release(u64(o))}
+// Hands the handlers `urls` as the system does (`file://` URLs, or paths of
+// files, as files): the files the app's command line names.
+//
+//	ui.open_urls(..os.args[1:])
+open_urls :: proc(urls: ..string) {
+	raw := make([]Raw_Str, len(urls), context.temp_allocator)
+	for u, i in urls {raw[i] = raw_str(u)}
+	zgx_open_urls(raw_data(raw), uint(len(raw)))
+}
+@(private)
+strings_of :: proc(list: [^]Raw_Str, n: uint) -> []string {
+	out := make([]string, n, context.temp_allocator)
+	for i in 0 ..< int(n) {out[i] = string(list[i].at[:list[i].len])}
+	return out
+}
+@(private)
+call_open :: proc "c" (data, _: rawptr, files: [^]Raw_Str, nf: uint, urls: [^]Raw_Str, nu: uint) {
+	context = handler_context
+	(cast(proc(_, _: []string))data)(strings_of(files, nf), strings_of(urls, nu))
+}
+@(private)
+call_open_data :: proc "c" (data, user: rawptr, files: [^]Raw_Str, nf: uint, urls: [^]Raw_Str, nu: uint) {
+	context = handler_context
+	(cast(proc(_, _: []string, _: rawptr))data)(strings_of(files, nf), strings_of(urls, nu), user)
+}
+

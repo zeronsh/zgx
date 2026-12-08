@@ -338,3 +338,8 @@ pub unsafe extern "C" fn zgx_open_folder(
 mod fetch;
 #[cfg(feature = "fetch")]
 pub use fetch::*;
+
+// What the system asks the app to open (`ui.on_open`).
+mod opens;
+pub(crate) use opens::opened;
+pub use opens::{OpenFn, zgx_on_open, zgx_on_open_release, zgx_open_urls};

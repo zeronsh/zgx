@@ -288,6 +288,9 @@ foreign lib {
 	zgx_open_folder :: proc(picker: ^Raw_Picker, done: Raw_Paths_Fn, data, user: rawptr) ---
 	zgx_fetch :: proc(runtime: Raw_Runtime, request: ^Raw_Request, calls: ^Raw_Fetch_Calls) -> u64 ---
 	zgx_fetch_cancel :: proc(id: u64) ---
+	zgx_on_open :: proc(f: proc "c" (data, user: rawptr, files: [^]Raw_Str, file_count: uint, urls: [^]Raw_Str, url_count: uint), data, user: rawptr) -> u64 ---
+	zgx_on_open_release :: proc(id: u64) -> bool ---
+	zgx_open_urls :: proc(urls: [^]Raw_Str, count: uint) ---
 
 	// The overlays area's (crates/zgx-c/src/overlays.rs).
 	zgx_toast :: proc(runtime: Raw_Runtime, toast: ^Raw_Toast) -> u64 ---

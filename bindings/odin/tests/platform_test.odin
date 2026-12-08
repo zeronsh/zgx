@@ -61,3 +61,40 @@ a_file_dialog_tells_why_it_could_not_ask :: proc(t: ^testing.T) {
 	testing.expect(t, dialog_refused)
 	testing.expect(t, save_refused)
 }
+
+Opened :: struct {
+	calls:       int,
+	file_ok:     bool,
+	url_ok:      bool,
+	file_count:  int,
+	url_count:   int,
+}
+
+@(test)
+every_open_handler_hears_what_the_app_is_asked_to_open :: proc(t: ^testing.T) {
+	heard :: proc(files, urls: []string, o: ^Opened) {
+		o.calls += 1
+		o.file_count, o.url_count = len(files), len(urls)
+		o.file_ok = len(files) == 1 && files[0] == "/tmp/notes and more.txt"
+		o.url_ok = len(urls) == 1 && urls[0] == "zgx-notes://thread/42"
+	}
+	// Before any handler: it waits for the first.
+	ui.open_urls("file:///tmp/notes%20and%20more.txt", "zgx-notes://thread/42")
+	app, router := Opened{}, Opened{}
+	a := ui.on_open(heard, &app)
+	testing.expect_value(t, app.calls, 1)
+	testing.expect(t, app.file_ok && app.url_ok)
+	b := ui.on_open(heard, &router)
+	testing.expect_value(t, router.calls, 0)
+	// Both hear what comes next.
+	ui.open_urls("zgx-notes://thread/42")
+	testing.expect_value(t, app.calls, 2)
+	testing.expect_value(t, router.calls, 1)
+	testing.expect(t, router.url_ok && router.file_count == 0)
+	testing.expect(t, ui.release_opener(a))
+	testing.expect(t, !ui.release_opener(a))
+	ui.open_urls("zgx-notes://thread/42")
+	testing.expect_value(t, app.calls, 2)
+	testing.expect_value(t, router.calls, 2)
+	testing.expect(t, ui.release_opener(b))
+}
