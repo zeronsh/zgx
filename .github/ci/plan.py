@@ -217,6 +217,7 @@ RULES: list[tuple[tuple[str, ...], list[str]]] = [
         ".github/workflows/d3d12-debug-layer.yml", ".github/workflows/ci-caches.yml",
         ".github/workflows/perf-base.yml",
         ".github/workflows/xeon.yml",
+        ".github/workflows/ci-rerun.yml",
         "docs/results/**", "docs/platform-validation/**", "docs/performance/**", "scripts/**/*.md",
         # Comparisons outside the workspace and the fuzz crate: no job builds them.
         "comparisons/gpui/**", "comparisons/gpui-fast/**", "comparisons/gpui-fast-micro/**",
