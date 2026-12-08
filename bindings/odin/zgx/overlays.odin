@@ -119,8 +119,7 @@ first :: proc(n: Node, args: []Arg) -> []Arg {
 	return all
 }
 
-// Toasts: shown where the tree's `toast_host()` is (put one in the window,
-// over its content), from anywhere.
+// Toasts: shown in the window's corner, over its content, from anywhere.
 //
 //	ui.toast({title = "Saved", kind = .Success, action_label = "Undo", action = undo})
 Toast_Kind :: enum u32 {
@@ -153,8 +152,6 @@ Raw_Toast :: struct {
 	data, user:   rawptr,
 }
 
-// Where the toasts show: the window's bottom corner, at the end of the line.
-toast_host :: proc() -> Node {return node(KIND_TOAST_HOST, nil, nil)}
 // Shows a toast; its id dismisses it.
 toast :: proc(t: Toast) -> u64 {
 	raw := Raw_Toast {

@@ -196,6 +196,8 @@ void zgx_headless_wait(zgx_headless *headless, double ms);
 bool zgx_headless_has_text(zgx_headless *headless, const uint8_t *text, size_t len);
 bool zgx_headless_click_text(zgx_headless *headless, const uint8_t *text, size_t len);
 bool zgx_headless_hover_text(zgx_headless *headless, const uint8_t *text, size_t len);
+/* Drags from the text `from` to the text `to` and lets go there. */
+bool zgx_headless_drag_text(zgx_headless *headless, const uint8_t *from, size_t from_len, const uint8_t *to, size_t to_len);
 bool zgx_headless_bounds(zgx_headless *headless, const uint8_t *text, size_t len, uint32_t up, float *out);
 /* Types into the focused input (else the first, clicked): "\n" is Enter. */
 bool zgx_headless_type(zgx_headless *headless, const uint8_t *text, size_t len);

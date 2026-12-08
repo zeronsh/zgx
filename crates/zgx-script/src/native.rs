@@ -256,6 +256,14 @@ pub type KeyedRowFn = unsafe extern "C" fn(
 
 /// A handler.
 pub type Callback = unsafe extern "C" fn(data: *mut c_void, user: *mut c_void);
+
+/// Text by place and length (UTF-8), as a C array holds it.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct RawStr {
+    pub at: *const u8,
+    pub len: usize,
+}
 /// An input's submit: its text, UTF-8, `len` long, live for the call.
 pub type SubmitFn =
     unsafe extern "C" fn(data: *mut c_void, user: *mut c_void, text: *const u8, len: usize);

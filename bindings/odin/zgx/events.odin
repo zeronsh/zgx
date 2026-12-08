@@ -31,6 +31,8 @@ Event_Kind :: enum u32 {
 	Mount,
 	// Any of it came into view (`.On` held), or all of it left.
 	Visible,
+	// Files from another app came over it (`.On` held), or left.
+	File_Hover,
 }
 
 // What is held, and what else is true of an event.
@@ -193,3 +195,131 @@ call_event_data :: proc "c" (data, user: rawptr, e: ^Raw_Event) -> bool {
 	context = handler_context
 	return (cast(proc(e: Event, data: rawptr) -> bool)data)(event_of(e), user)
 }
+
+// Drag and drop: a source's payload is a word of the app's (an index, a
+// handle), carried to the destinations that take it.
+//
+//	ui.text({ui.on_drag(proc() -> (u64, bool) {return 7, true}), "drag me"})
+//	ui.column({ui.on_drop(proc(payload: u64, at: ui.Drag) {moved(int(payload))}), ...})
+
+// Where a drag is: in the window's points and the element's own, the
+// element's size; where it was grabbed (`on_drag_outside`), and whether it
+// was dropped on a destination (`on_drag_end`).
+Drag :: struct {
+	x, y, local_x, local_y: f32,
+	width, height:          f32,
+	grab_x, grab_y:         f32,
+	dropped:                bool,
+}
+@(private)
+Raw_Drag :: Drag
+@(private)
+Raw_Str_Array :: [^]Raw_Str
+
+@(private)
+drag_prop :: proc(prop: u16, trampoline: rawptr, f: rawptr, data: rawptr = nil) -> Prop {
+	return {prop = prop, tag = TAG_FN, a = u64(uintptr(trampoline)), b = u64(uintptr(f)), c = u64(uintptr(data))}
+}
+@(private)
+call_drag :: proc "c" (data, _: rawptr, out: ^u64) -> bool {
+	context = handler_context
+	payload, ok := (cast(proc() -> (u64, bool))data)()
+	out^ = payload
+	return ok
+}
+@(private)
+call_drag_data :: proc "c" (data, user: rawptr, out: ^u64) -> bool {
+	context = handler_context
+	payload, ok := (cast(proc(_: rawptr) -> (u64, bool))data)(user)
+	out^ = payload
+	return ok
+}
+@(private)
+call_payload_at :: proc "c" (data, _: rawptr, payload: u64, at: ^Raw_Drag) -> bool {
+	context = handler_context
+	(cast(proc(_: u64, _: Drag))data)(payload, at^)
+	return true
+}
+@(private)
+call_payload_at_data :: proc "c" (data, user: rawptr, payload: u64, at: ^Raw_Drag) -> bool {
+	context = handler_context
+	(cast(proc(_: u64, _: Drag, _: rawptr))data)(payload, at^, user)
+	return true
+}
+@(private)
+call_payload :: proc "c" (data, _: rawptr, payload: u64, _: ^Raw_Drag) -> bool {
+	context = handler_context
+	(cast(proc(_: u64))data)(payload)
+	return true
+}
+@(private)
+call_payload_bool :: proc "c" (data, _: rawptr, payload: u64, _: ^Raw_Drag) -> bool {
+	context = handler_context
+	return (cast(proc(_: u64) -> bool)data)(payload)
+}
+@(private)
+call_payload_end :: proc "c" (data, _: rawptr, payload: u64, at: ^Raw_Drag) -> bool {
+	context = handler_context
+	(cast(proc(_: u64, _: bool))data)(payload, at.dropped)
+	return true
+}
+@(private)
+call_files :: proc "c" (data, _: rawptr, paths: Raw_Str_Array, count: uint, at: ^Raw_Drag) -> bool {
+	context = handler_context
+	picked := make([]string, count, context.temp_allocator)
+	for i in 0 ..< int(count) {
+		picked[i] = string(paths[i].at[:paths[i].len])
+	}
+	(cast(proc(_: []string, _: Drag))data)(picked, at^)
+	return true
+}
+
+// A drag starts from it as a press moves past the system's threshold,
+// carrying what `f` returns; not ok starts none (the press stays a press).
+on_drag :: proc {on_drag_plain, on_drag_data}
+on_drag_plain :: proc(f: proc() -> (payload: u64, ok: bool)) -> Prop {return drag_prop(EXTRA_ON_DRAG, rawptr(call_drag), rawptr(f))}
+on_drag_data :: proc(f: proc(data: rawptr) -> (payload: u64, ok: bool), data: rawptr) -> Prop {
+	return drag_prop(EXTRA_ON_DRAG, rawptr(call_drag_data), rawptr(f), data)
+}
+// What follows the pointer while it drags, made for its payload.
+drag_preview :: proc(f: proc(payload: int) -> Node) -> Prop {return drag_prop(EXTRA_DRAG_PREVIEW, rawptr(call_case), rawptr(f))}
+// The preview's point `x`, `y` (fractions of its size: 0.5, 0 its top
+// middle) goes `drag_preview_offset` points from the pointer.
+drag_preview_anchor :: proc(x, y: f32) -> Prop {return pair_prop(EXTRA_DRAG_PREVIEW_ANCHOR, x, y)}
+drag_preview_offset :: proc(x, y: f32) -> Prop {return pair_prop(EXTRA_DRAG_PREVIEW_OFFSET, x, y)}
+@(private)
+pair_prop :: proc(prop: u16, x, y: f32) -> Prop {
+	return {prop = prop, tag = TAG_NUM, a = transmute(u64)f64(x), b = transmute(u64)f64(y)}
+}
+// The drag from it ended: dropped on a destination, or not.
+on_drag_end :: proc(f: proc(payload: u64, dropped: bool)) -> Prop {return drag_prop(EXTRA_ON_DRAG_END, rawptr(call_payload_end), rawptr(f))}
+// Released outside every window of the app (macOS): a tab torn off.
+on_drag_outside :: proc(f: proc(payload: u64, at: Drag)) -> Prop {return drag_prop(EXTRA_ON_DRAG_OUTSIDE, rawptr(call_payload_at), rawptr(f))}
+// As the drag starts: true moves its window with the pointer instead of
+// showing a preview (macOS), as a window's only tab does.
+drag_moves_window :: proc(f: proc(payload: u64) -> bool) -> Prop {return drag_prop(EXTRA_DRAG_MOVES_WINDOW, rawptr(call_payload_bool), rawptr(f))}
+// Whether it takes a payload coming over it (without it, every one).
+drop_when :: proc(f: proc(payload: u64) -> bool) -> Prop {return drag_prop(EXTRA_DROP_WHEN, rawptr(call_payload_bool), rawptr(f))}
+// A drag it takes moves over it.
+on_drag_over :: proc {on_drag_over_plain, on_drag_over_data}
+on_drag_over_plain :: proc(f: proc(payload: u64, at: Drag)) -> Prop {return drag_prop(EXTRA_ON_DRAG_OVER, rawptr(call_payload_at), rawptr(f))}
+on_drag_over_data :: proc(f: proc(payload: u64, at: Drag, data: rawptr), data: rawptr) -> Prop {
+	return drag_prop(EXTRA_ON_DRAG_OVER, rawptr(call_payload_at_data), rawptr(f), data)
+}
+// The drag left it.
+on_drag_leave :: proc(f: proc(payload: u64)) -> Prop {return drag_prop(EXTRA_ON_DRAG_LEAVE, rawptr(call_payload), rawptr(f))}
+// A drag it takes is released over it.
+on_drop :: proc {on_drop_plain, on_drop_data}
+on_drop_plain :: proc(f: proc(payload: u64, at: Drag)) -> Prop {return drag_prop(EXTRA_ON_DROP, rawptr(call_payload_at), rawptr(f))}
+on_drop_data :: proc(f: proc(payload: u64, at: Drag, data: rawptr), data: rawptr) -> Prop {
+	return drag_prop(EXTRA_ON_DROP, rawptr(call_payload_at_data), rawptr(f), data)
+}
+// Spring-loading: a drag it takes rested on it (or Space was pressed):
+// open what it stands for; false says it didn't.
+on_drag_spring :: proc(f: proc(payload: u64) -> bool) -> Prop {return drag_prop(EXTRA_ON_DRAG_SPRING, rawptr(call_payload_bool), rawptr(f))}
+// Files from another app dropped on it: their paths, lent for the call.
+on_file_drop :: proc(f: proc(paths: []string, at: Drag)) -> Prop {return drag_prop(EXTRA_ON_FILE_DROP, rawptr(call_files), rawptr(f))}
+// Files from another app came over it (`.On` held) or left.
+on_file_hover :: proc {on_file_hover_plain, on_file_hover_data}
+on_file_hover_plain :: proc(h: proc(e: Event) -> bool) -> Prop {return event_prop(EXTRA_ON_FILE_HOVER, h)}
+on_file_hover_data :: proc(h: proc(e: Event, data: rawptr) -> bool, data: rawptr) -> Prop {return event_prop_data(EXTRA_ON_FILE_HOVER, h, data)}

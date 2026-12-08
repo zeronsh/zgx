@@ -75,7 +75,7 @@ rust:zgx_components::Toast             Toast
 rust:zgx_components::ToastAction       Toast
 rust:zgx_components::ToastKind         Toast_Kind
 rust:zgx_components::Toaster           toast
-rust:zgx_components::toast_host        toast_host
+rust:zgx_components::toast_host        toast
 ui.dismiss_toast                       dismiss_toast
 ui.layer                               layer
 ui.menu                                menu
