@@ -7353,25 +7353,30 @@ impl Ui {
     #[cold]
     #[inline(never)]
     fn remove_parked(&self) {
-        let root = self.scene.borrow().root();
         for parked in self.storage.portables.take_parked() {
-            if self.scene.borrow().contains(parked) {
-                let inside = {
-                    let scene = self.scene.borrow();
-                    let mut ids = vec![parked];
-                    let mut i = 0;
-                    while i < ids.len() {
-                        ids.extend_from_slice(scene.children(ids[i]));
-                        i += 1;
-                    }
-                    ids
-                };
-                self.storage.portables.forget_in(&inside);
-                self.scene.borrow_mut().attach(parked, root);
-                let _held = self.runtime.hold_effects();
-                self.remove_as(parked, usize::MAX);
-            }
+            self.remove_parked_one(parked);
         }
+    }
+    /// Remove the parked portable `parked`, and every portable inside it.
+    fn remove_parked_one(&self, parked: NodeId) {
+        if !self.scene.borrow().contains(parked) {
+            return;
+        }
+        let inside = {
+            let scene = self.scene.borrow();
+            let mut ids = vec![parked];
+            let mut i = 0;
+            while i < ids.len() {
+                ids.extend_from_slice(scene.children(ids[i]));
+                i += 1;
+            }
+            ids
+        };
+        self.storage.portables.forget_in(&inside);
+        let root = self.scene.borrow().root();
+        self.scene.borrow_mut().attach(parked, root);
+        let _held = self.runtime.hold_effects();
+        self.remove_as(parked, usize::MAX);
     }
     /// Mount `key`'s portable under `parent`: the one parked or mounted
     /// elsewhere, moved here (its state kept), if there is one.
@@ -7394,6 +7399,15 @@ impl Ui {
                 false => None,
             }
         };
+        // Out of a parked one (`parked_top`), that one goes now: what is
+        // left of it would show a hole if mounted again, and its regions,
+        // live until it goes, would find a child gone.
+        let broken = match from {
+            Some(from) if self.storage.portables.any_parked.get() => self
+                .parked_top(from)
+                .filter(|&top| self.parked_top(parent) != Some(top)),
+            _ => None,
+        };
         let root = self.storage.portables.take(key, from)?;
         let mut scene = self.scene.borrow_mut();
         if !scene.contains(root) {
@@ -7403,7 +7417,24 @@ impl Ui {
             scene.detach(root);
         }
         scene.attach(root, parent);
+        drop(scene);
+        if let Some(top) = broken {
+            self.remove_parked_one(top);
+        }
         Some(root)
+    }
+    /// The parked portable `node` is in (or is), if it is in one.
+    #[cold]
+    #[inline(never)]
+    fn parked_top(&self, node: NodeId) -> Option<NodeId> {
+        let scene = self.scene.borrow();
+        let mut top = node;
+        while let Some(parent) = scene.parent(top) {
+            top = parent;
+        }
+        let parked =
+            top != scene.root() && self.storage.portables.state.borrow().parked.contains(&top);
+        parked.then_some(top)
     }
     /// `root`, mounted as no portable, as `key`'s if the key names none.
     pub(crate) fn adopt_portable(&self, key: &std::rc::Rc<str>, root: NodeId) {

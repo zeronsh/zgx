@@ -262,3 +262,70 @@ fn a_portable_moved_out_of_a_wrapper_then_removed_in_one_frame_goes() {
     ui.prepare_frame();
     assert_eq!((built.get(), dropped.get()), (1, 1));
 }
+
+#[test]
+fn a_portable_taken_out_of_a_parked_one_takes_it_down_at_once() {
+    let mut ui = Ui::new(400., 300.);
+    let baseline = ui.runtime.effect_count();
+    // 0: none, 1: the counter in an outer portable, beside a row the
+    // outer's own region keys by `flip`, 2: the counter alone.
+    let (shape, flip) = (ui.runtime.signal(1u8), ui.runtime.signal(false));
+    let (built, dropped) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(0)));
+    let outer_dropped = Rc::new(Cell::new(0));
+    let handle = ui.mount(switch(
+        {
+            let shape = shape.clone();
+            move || shape.get()
+        },
+        {
+            let (built, dropped) = (built.clone(), dropped.clone());
+            let (flip, outer_dropped) = (flip.clone(), outer_dropped.clone());
+            move |shape, _| match shape {
+                0 => text("none"),
+                1 => {
+                    let (built, dropped) = (built.clone(), dropped.clone());
+                    let (flip, outer_dropped) = (flip.clone(), outer_dropped.clone());
+                    portable(
+                        "outer",
+                        component(move |cx| {
+                            cx.retain(Dropped(outer_dropped.clone()));
+                            let (built, dropped) = (built.clone(), dropped.clone());
+                            let flip = flip.clone();
+                            column().child(keyed(
+                                move || vec![0u8, 1 + flip.get() as u8],
+                                move |key, _| match key {
+                                    0 => counter(built.clone(), dropped.clone()),
+                                    _ => text(key.to_string()),
+                                },
+                            ))
+                        }),
+                    )
+                }
+                _ => counter(built.clone(), dropped.clone()),
+            }
+        },
+    ));
+    ui.prepare_frame();
+    let button = handle.find("counter").unwrap();
+    ui.input
+        .dispatch_to(&ui.scene, button, InputEvent::Activate);
+    // The outer parked, then the counter taken out of it, in one frame.
+    shape.set(0);
+    shape.set(2);
+    assert_eq!(
+        handle.find("counter"),
+        Some(button),
+        "moved, its state kept"
+    );
+    assert_eq!(shown(&ui, button), "1");
+    assert_eq!(outer_dropped.get(), 1, "the rest of the outer gone at once");
+    // Its region gone with it: nothing of it reacts.
+    flip.set(true);
+    ui.prepare_frame();
+    assert_eq!((built.get(), dropped.get()), (1, 0));
+    assert_eq!(handle.find("counter"), Some(button));
+    handle.unmount();
+    ui.prepare_frame();
+    assert_eq!(dropped.get(), 1);
+    assert_eq!(ui.runtime.effect_count(), baseline);
+}
