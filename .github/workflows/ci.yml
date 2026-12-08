@@ -1138,7 +1138,7 @@ jobs:
           python3 scripts/perf/flat_chunks.py --markdown "$GITHUB_STEP_SUMMARY" || chunk=$?
           if [ "${{ github.event_name }}" != pull_request ]; then chunk=0; fi
           echo "chunk=$chunk" >> "$GITHUB_OUTPUT"
-      - run: rm -rf /home/runner/work/_temp/gate-bin
+      - run: rm -rf /home/runner/work/_temp/gate-bin "$RUNNER_TEMP/gate-bin"
       # The base's binaries as main kept them (perf-base.yml): the base's
       # own, or else those of the newest kept commit that differs from it in
       # nothing perf builds (a docs-only push keeps none), stamped as the
@@ -1155,6 +1155,13 @@ jobs:
         with:
           path: /home/runner/work/_temp/gate-bin
           key: ${{ steps.kept.outputs.key }}
+      # actions/cache keeps a path relative to the workspace: saved from the
+      # hosted runner's /home/runner/work/zgx/zgx, it lands relative to this
+      # container's /__w/zgx/zgx, in $RUNNER_TEMP. Left there, the gate found
+      # no base and built it again (16 minutes, run 47963224649).
+      - name: The kept binaries where the gate reads them
+        if: steps.kept.outputs.key != ''
+        run: if [ -d "$RUNNER_TEMP/gate-bin" ]; then mv "$RUNNER_TEMP/gate-bin" /home/runner/work/_temp/; fi
       - name: The kept binaries stand for the base's
         if: steps.kept.outputs.from != '' && steps.kept.outputs.from != steps.base.outputs.sha
         continue-on-error: true
