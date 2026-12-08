@@ -7899,7 +7899,7 @@ fn resolve(source: &Owned, ty: Ty, scalar: Option<&Signal<f32>>, vm: &Vm) -> Opt
                 (Some(a), Some(b)) => {
                     let (a, b) = (lit(a, ty)?, lit(b, ty)?);
                     match ty {
-                        Ty::Color => mix_theme(&a, &b, t).or_else(|| lerp(&a, &b, t)),
+                        Ty::Color => mixed(&a, &b, t),
                         _ => lerp(&a, &b, t),
                     }
                 }

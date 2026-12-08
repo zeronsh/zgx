@@ -103,7 +103,7 @@ pub(crate) fn drive_from(
                 } else {
                     cycles.fract()
                 };
-                value.set(ease.at(phase as f64, None) as f32);
+                value.set(ease.at_native(phase as f64) as f32);
             }
         });
         return out;
@@ -152,7 +152,7 @@ pub(crate) fn drive_from(
                         } else {
                             // In f64: `to - from` may pass f32's range.
                             let at = f64::from(from)
-                                + (f64::from(to) - f64::from(from)) * ease.at(t as f64, None);
+                                + (f64::from(to) - f64::from(from)) * ease.at_native(t as f64);
                             at as f32
                         });
                     }
