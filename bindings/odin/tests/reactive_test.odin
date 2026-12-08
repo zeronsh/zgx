@@ -192,3 +192,46 @@ a_peek_reads_without_following_and_text_states_read_in_part :: proc(t: ^testing.
 	testing.expect(t, len(found) == 2 && found[0] == ui.Match{0, 5} && found[1] == ui.Match{6, 11})
 	testing.expect(t, more)
 }
+
+// The input the test below selects in: this test's alone.
+editing_ref: ui.Ref
+
+@(test)
+a_refs_input_selects_and_replaces_in_characters_or_bytes :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	editing_ref = ui.ref()
+	defer ui.release_ref(editing_ref)
+	words := ui.state("héllo world")
+	rows := ui.ref()
+	defer ui.release_ref(rows)
+	ui.mount(h, ui.column({
+		ui.input({ui.ref(editing_ref), ui.value(words)}),
+		ui.scroll({ui.ref(rows), ui.h(50), ui.div({ui.h(500)})}),
+		ui.text({ui.ref(rows), "plain"}),
+	}))
+	// "llo": characters 2 to 5, bytes 3 to 6 (é is two).
+	testing.expect(t, ui.set_selection(editing_ref, 2, 5))
+	a, f, ok := ui.selection(editing_ref)
+	testing.expect(t, ok && a == 2 && f == 5)
+	a, f, ok = ui.selection_bytes(editing_ref)
+	testing.expect(t, ok && a == 3 && f == 6)
+	testing.expect(t, ui.replace_selection(editing_ref, "LP"))
+	ui.wait(h, 0)
+	testing.expect_value(t, ui.get(words), "héLP world")
+	// A caret in bytes, after "hé".
+	testing.expect(t, ui.set_selection_bytes(editing_ref, 3))
+	a, f, _ = ui.selection(editing_ref)
+	testing.expect(t, a == 2 && f == 2)
+	m, measured := ui.text_metrics(editing_ref, 400)
+	testing.expect(t, measured && m.unwrapped_width > 0 && m.line_height > 0)
+	// A scroll view's extent: 500 tall in 50.
+	info, scrolls := ui.scroll_info(rows)
+	testing.expect(t, scrolls && info.at_start && !info.at_end)
+	testing.expect_value(t, info.range, 450)
+	// No input, no selection.
+	_, _, ok = ui.selection(rows)
+	testing.expect(t, !ok)
+	// Headless: no host takes pictures.
+	testing.expect(t, ui.snapshot(editing_ref) == nil)
+}

@@ -343,3 +343,33 @@ pub use fetch::*;
 mod opens;
 pub(crate) use opens::opened;
 pub use opens::{OpenFn, zgx_on_open, zgx_on_open_release, zgx_open_urls};
+
+// The system's display settings and the modifier keys held: each read
+// in a computed value or an effect is followed.
+
+/// The system's display settings as bits: `1` reduced motion, `2` more
+/// contrast, `4` reduced transparency (CSS's `prefers-*`). Followed.
+///
+/// # Safety
+/// `runtime` is live.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_prefers(runtime: *const crate::Runtime) -> u32 {
+    // SAFETY: the caller's.
+    let p = zgx::theme::Themes::of(unsafe { &*runtime }).system_preferences();
+    u32::from(p.reduced_motion)
+        | u32::from(p.increased_contrast) << 1
+        | u32::from(p.reduced_transparency) << 2
+}
+
+/// The modifier keys held now, a modifier alone included (Command held to
+/// show shortcut hints), as bits: shift `1`, control `2`, alt `4`, meta `8`.
+/// All up as the window loses focus. Followed.
+///
+/// # Safety
+/// `runtime` is live.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_modifiers(runtime: *const crate::Runtime) -> u32 {
+    // SAFETY: the caller's.
+    let m = zgx::input::held_modifiers(unsafe { &*runtime }).get();
+    u32::from(m.shift) | u32::from(m.control) << 1 | u32::from(m.alt) << 2 | u32::from(m.meta) << 3
+}

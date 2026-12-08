@@ -598,3 +598,170 @@ pub unsafe extern "C" fn zgx_state_str_find(
     }
     found.len()
 }
+
+// What a ref's first element is beyond its box: an input's selection and
+// text, a scroll view's extent, a picture of it.
+
+/// The first element's editor, if it is an input.
+///
+/// # Safety
+/// `r` is a live ref.
+unsafe fn editor_of(r: *const c_void) -> Option<zgx::widgets::EditorHandle> {
+    // SAFETY: the caller's.
+    unsafe { first(r) }.and_then(|n| n.editor())
+}
+
+/// An input's selection, its anchor and focus (where the caret is) written
+/// to `out`: in characters (Unicode code points from 0), or in bytes with
+/// `bytes`. False for other elements.
+///
+/// # Safety
+/// `r` is a live ref; `out` has room for two words.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_ref_selection(r: *const c_void, bytes: bool, out: *mut u64) -> bool {
+    // SAFETY: the caller's.
+    let Some(editor) = (unsafe { editor_of(r) }) else {
+        return false;
+    };
+    let (anchor, focus) = editor.selection();
+    let (anchor, focus) = if bytes {
+        (anchor, focus)
+    } else {
+        let text = editor.editor.borrow();
+        let chars = |byte: usize| text.slice(0..byte).chars().count();
+        (chars(anchor), chars(focus))
+    };
+    // SAFETY: the caller's: two words.
+    unsafe { *out = anchor as u64 };
+    unsafe { *out.add(1) = focus as u64 };
+    true
+}
+
+/// Selects an input's text from `anchor` to `focus` (equal: a caret), in
+/// characters, or in bytes with `bytes` (then scrolled into view, focused or
+/// not). False for other elements.
+///
+/// # Safety
+/// `r` is a live ref.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_ref_set_selection(
+    r: *const c_void,
+    anchor: u64,
+    focus: u64,
+    bytes: bool,
+) -> bool {
+    // SAFETY: the caller's.
+    let Some(editor) = (unsafe { editor_of(r) }) else {
+        return false;
+    };
+    let (anchor, focus) = if bytes {
+        (anchor as usize, focus as usize)
+    } else {
+        let held = editor.editor.borrow();
+        let text = held.text();
+        let byte = |chars: u64| {
+            text.char_indices()
+                .nth(chars as usize)
+                .map_or(text.len(), |(at, _)| at)
+        };
+        (byte(anchor), byte(focus))
+    };
+    editor.set_selection(anchor, focus);
+    true
+}
+
+/// Replaces an input's selection with the `len` bytes at `text`, as typing
+/// them would (one step of undo): a search's Replace, a snippet. False
+/// for other elements.
+///
+/// # Safety
+/// `r` is a live ref; `text` is `len` bytes, live for the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_ref_replace_selection(
+    r: *const c_void,
+    text: *const u8,
+    len: usize,
+) -> bool {
+    // SAFETY: the caller's.
+    let (Some(editor), Some(text)) = (unsafe { editor_of(r) }, unsafe { crate::text(text, len) })
+    else {
+        return false;
+    };
+    editor.paste(text);
+    true
+}
+
+/// How far a scroll view or list is scrolled along its axis and how far
+/// it can go, in points, written to `out`. False for other elements.
+///
+/// # Safety
+/// `r` is a live ref; `out` has room for two floats.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_ref_scroll_info(r: *const c_void, out: *mut f32) -> bool {
+    // SAFETY: the caller's.
+    let Some((offset, range)) = (unsafe { first(r) }).and_then(|n| n.scroll_extent()) else {
+        return false;
+    };
+    // SAFETY: the caller's: two floats.
+    unsafe { *out = offset };
+    unsafe { *out.add(1) = range };
+    true
+}
+
+/// An input's text measured as if laid out `width` points wide: its widest
+/// line, its width unwrapped, its height wrapped and a line's, in points,
+/// and its text's revision.
+#[repr(C)]
+#[derive(Default)]
+pub struct RawTextMetrics {
+    pub width: f32,
+    pub unwrapped_width: f32,
+    pub wrapped_height: f32,
+    pub line_height: f32,
+    pub revision: u64,
+}
+
+/// An input's text measured at `width` points (`RawTextMetrics`), written to
+/// `out`; false for other elements, a width not positive, or a secure
+/// input.
+///
+/// # Safety
+/// `r` is a live ref; `out` is writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_ref_text_metrics(
+    r: *const c_void,
+    width: f32,
+    out: *mut RawTextMetrics,
+) -> bool {
+    // SAFETY: the caller's.
+    let Some(m) = (unsafe { editor_of(r) }).and_then(|e| e.text_metrics(width)) else {
+        return false;
+    };
+    // SAFETY: the caller's.
+    unsafe {
+        *out = RawTextMetrics {
+            width: m.width,
+            unwrapped_width: m.unwrapped_width,
+            wrapped_height: m.wrapped_height,
+            line_height: m.line_height,
+            revision: m.revision,
+        }
+    };
+    true
+}
+
+/// A picture of the first element as the window last showed it, at most
+/// `max_width` pixels wide: a bitmap (`zgx_bitmap_release` lets go of
+/// it), or null if it isn't laid out or the host takes none (the desktop
+/// host on macOS does). Native views in it show as what is under them.
+///
+/// # Safety
+/// `r` is a live ref.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_ref_snapshot(r: *const c_void, max_width: u32) -> *const c_void {
+    // SAFETY: the caller's.
+    match unsafe { first(r) }.and_then(|n| n.snapshot(max_width)) {
+        Some(image) => std::sync::Arc::into_raw(image).cast(),
+        None => std::ptr::null(),
+    }
+}

@@ -78,6 +78,13 @@ typedef struct zgx_fetch_calls {
 uint64_t zgx_fetch(const zgx_runtime *runtime, const zgx_request *request, const zgx_fetch_calls *calls);
 void zgx_fetch_cancel(uint64_t id);
 
+/* The system's display settings: 1 reduced motion, 2 more contrast, 4
+ * reduced transparency. The modifier keys held now, one alone included:
+ * shift 1, control 2, alt 4, meta 8 (all up as the window loses focus).
+ * Each read in a computed value or an effect is followed. */
+uint32_t zgx_prefers(const zgx_runtime *runtime);
+uint32_t zgx_modifiers(const zgx_runtime *runtime);
+
 /* What the system asks the app to open (ui.on_open): the files' paths and
  * the other URLs, lent for the call. Several handlers may listen; what comes
  * before the first is added waits for it. */

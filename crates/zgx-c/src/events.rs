@@ -21,3 +21,11 @@ pub unsafe extern "C" fn zgx_drag_export_item(out: *mut DragExport, kind: u32, b
     // SAFETY: the caller's.
     unsafe { &mut *out }.push(kind, bytes);
 }
+
+/// Makes the `events` area's kinds and properties work: called before an app
+/// first builds one (the Odin bindings' events.odin does). An app that
+/// never calls it doesn't link the area.
+#[unsafe(no_mangle)]
+pub extern "C" fn zgx_area_events() {
+    zgx_script::native::areas::events::enable();
+}

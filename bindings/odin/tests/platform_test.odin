@@ -98,3 +98,32 @@ every_open_handler_hears_what_the_app_is_asked_to_open :: proc(t: ^testing.T) {
 	testing.expect_value(t, router.calls, 2)
 	testing.expect(t, ui.release_opener(b))
 }
+
+System_Seen :: struct {
+	prefers: bit_set[ui.Preference;u32],
+	held:    bit_set[ui.Held;u32],
+	runs:    int,
+}
+
+@(test)
+the_systems_settings_and_held_keys_are_followed :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	seen := System_Seen{}
+	e := ui.effect(proc(s: ^System_Seen) {
+			s.runs += 1
+			s.prefers, s.held = ui.prefers(), ui.modifiers()
+		}, &seen)
+	defer ui.release_effect(e)
+	ui.mount(h, ui.text({"x"}))
+	testing.expect_value(t, seen.runs, 1)
+	testing.expect(t, seen.prefers == {} && seen.held == {})
+	ui.report_system(h, {.Reduced_Motion, .Reduced_Transparency}, {.Meta})
+	ui.wait(h, 0)
+	testing.expect(t, seen.prefers == {.Reduced_Motion, .Reduced_Transparency})
+	testing.expect(t, seen.held == {.Meta})
+	// The window lost focus: none held.
+	ui.report_system(h, {.Reduced_Motion, .Reduced_Transparency}, {})
+	ui.wait(h, 0)
+	testing.expect(t, seen.held == {})
+}

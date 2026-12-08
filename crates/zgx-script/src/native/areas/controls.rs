@@ -16,6 +16,16 @@ use zgx::{
 /// This area's number.
 pub const AREA_NUMBER: u16 = 3;
 
+/// This area's entry points, reached once it is enabled.
+static ENTRY: super::Entry = super::Entry::new(made::<false>, made::<true>, apply);
+
+/// Makes this area's kinds and properties work (zgx-c's `zgx_area_controls`):
+/// an app that never enables it doesn't link it.
+#[doc(hidden)]
+pub fn enable() {
+    super::enable(AREA_NUMBER, &ENTRY);
+}
+
 pub(super) const AREA: Area = Area {
     name: "controls",
     number: AREA_NUMBER,

@@ -3,23 +3,23 @@
 # (crates/zgx-c/tests/odin_parity.rs).
 Element.blur                      blur
 Element.focus                     focus
-Element.has_class                 missing
+Element.has_class                 luau-only: a script reads back what it declared on an element it reached by an event or a selector; Odin reaches elements only through its own refs, whose id and class it gave them
 Element.height                    ref_bounds
-Element.id                        missing
+Element.id                        luau-only: a script reads back what it declared on an element it reached by an event or a selector; Odin reaches elements only through its own refs, whose id and class it gave them
 Element.lock_pointer              lock_pointer
 Element.mounted                   mounted
-Element.replace_selection         missing
-Element.scroll_info               missing
+Element.replace_selection         replace_selection
+Element.scroll_info               scroll_info
 Element.scroll_into_view          scroll_into_view
 Element.scroll_to_row             scroll_to_row
 Element.select_all                select_all
-Element.selection                 missing
-Element.selection_bytes           missing
-Element.set_selection             missing
-Element.set_selection_bytes       missing
-Element.snapshot                  missing
-Element.tag                       missing
-Element.text_metrics              missing
+Element.selection                 selection
+Element.selection_bytes           selection_bytes
+Element.set_selection             set_selection
+Element.set_selection_bytes       set_selection_bytes
+Element.snapshot                  snapshot
+Element.tag                       luau-only: a script reads back what it declared on an element it reached by an event or a selector; Odin reaches elements only through its own refs, whose id and class it gave them
+Element.text_metrics              text_metrics
 Element.unlock_pointer            unlock_pointer
 Element.width                     ref_bounds
 Element.x                         ref_bounds
@@ -29,7 +29,7 @@ NodeProps.provide                 missing
 NodeProps.ref                     ref
 Ref.count                         count
 Ref.element                       luau-only: Odin acts on a ref's first mounted element through the ref itself (focus(r), bounds(r)): no element handle to get
-Ref.elements                      missing
+Ref.elements                      luau-only: Odin acts on a ref's elements through the ref itself (count(r), and the first's bounds, focus and selection): no element handles to list
 Ref.get                           luau-only: Odin acts on a ref's first mounted element through the ref itself (focus(r), bounds(r)): no element handle to get
 Ref.height                        ref_bounds
 Ref.mounted                       mounted
@@ -53,20 +53,20 @@ State.set_key                     set_at
 State.sub                         sub
 State.toggle                      toggle
 State.update                      update
-UiError.__concat                  missing
-UiError.__tostring                missing
-UiError.body                      missing
-UiError.find                      missing
-UiError.gsub                      missing
-UiError.kind                      missing
-UiError.len                       missing
-UiError.lower                     missing
-UiError.match                     missing
-UiError.message                   missing
-UiError.status                    missing
-UiError.sub                       missing
-UiError.upper                     missing
-UiError.value                     missing
+UiError.__concat                  luau-only: a script's errors are values with string methods; Odin's failures are strings beside what failed (fetch's Response.error, status and body; a dialog's or a notification's why), read with core:strings
+UiError.__tostring                luau-only: a script's errors are values with string methods; Odin's failures are strings beside what failed (fetch's Response.error, status and body; a dialog's or a notification's why), read with core:strings
+UiError.body                      luau-only: a script's errors are values with string methods; Odin's failures are strings beside what failed (fetch's Response.error, status and body; a dialog's or a notification's why), read with core:strings
+UiError.find                      luau-only: a script's errors are values with string methods; Odin's failures are strings beside what failed (fetch's Response.error, status and body; a dialog's or a notification's why), read with core:strings
+UiError.gsub                      luau-only: a script's errors are values with string methods; Odin's failures are strings beside what failed (fetch's Response.error, status and body; a dialog's or a notification's why), read with core:strings
+UiError.kind                      luau-only: a script's errors are values with string methods; Odin's failures are strings beside what failed (fetch's Response.error, status and body; a dialog's or a notification's why), read with core:strings
+UiError.len                       luau-only: a script's errors are values with string methods; Odin's failures are strings beside what failed (fetch's Response.error, status and body; a dialog's or a notification's why), read with core:strings
+UiError.lower                     luau-only: a script's errors are values with string methods; Odin's failures are strings beside what failed (fetch's Response.error, status and body; a dialog's or a notification's why), read with core:strings
+UiError.match                     luau-only: a script's errors are values with string methods; Odin's failures are strings beside what failed (fetch's Response.error, status and body; a dialog's or a notification's why), read with core:strings
+UiError.message                   luau-only: a script's errors are values with string methods; Odin's failures are strings beside what failed (fetch's Response.error, status and body; a dialog's or a notification's why), read with core:strings
+UiError.status                    luau-only: a script's errors are values with string methods; Odin's failures are strings beside what failed (fetch's Response.error, status and body; a dialog's or a notification's why), read with core:strings
+UiError.sub                       luau-only: a script's errors are values with string methods; Odin's failures are strings beside what failed (fetch's Response.error, status and body; a dialog's or a notification's why), read with core:strings
+UiError.upper                     luau-only: a script's errors are values with string methods; Odin's failures are strings beside what failed (fetch's Response.error, status and body; a dialog's or a notification's why), read with core:strings
+UiError.value                     luau-only: a script's errors are values with string methods; Odin's failures are strings beside what failed (fetch's Response.error, status and body; a dialog's or a notification's why), read with core:strings
 rust:zgx::compose::Context        missing
 rust:zgx::compose::Followed       missing
 rust:zgx::compose::FollowedLabel  missing

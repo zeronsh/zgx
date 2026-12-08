@@ -32,7 +32,10 @@ when !#exists(ZGX_LIB) {
 when ZGX_SHARED {
 	foreign import lib {ZGX_LIB}
 } else when ODIN_OS == .Darwin {
-	// What the Rust library links (`--print native-static-libs`).
+	// What the Rust library links (`--print native-static-libs`). Dead
+	// stripped: an app links only the zgx it calls (and the areas it
+	// enables), not the whole archive.
+	@(extra_linker_flags = "-Wl,-dead_strip")
 	foreign import lib {
 		ZGX_LIB,
 		"system:System.framework",
@@ -85,6 +88,8 @@ when ZGX_SHARED {
 		"system:windowsapp.lib",
 	}
 } else {
+	// Sections no one reaches are dropped, as on macOS.
+	@(extra_linker_flags = "-Wl,--gc-sections")
 	foreign import lib {
 		ZGX_LIB,
 		// Linking needs libdbus-1's and ALSA's development packages (ALSA
@@ -231,6 +236,8 @@ foreign lib {
 	zgx_headless_hover_text :: proc(headless: Raw_Headless, text: [^]u8, len: uint) -> bool ---
 	zgx_headless_drag_text :: proc(headless: Raw_Headless, from: [^]u8, from_len: uint, to: [^]u8, to_len: uint) -> bool ---
 	zgx_headless_bounds :: proc(headless: Raw_Headless, text: [^]u8, len: uint, up: u32, out: ^[4]f32) -> bool ---
+	zgx_headless_system :: proc(headless: Raw_Headless, prefers, held: u32) ---
+	zgx_headless_paste :: proc(headless: Raw_Headless) -> bool ---
 	zgx_headless_key :: proc(headless: Raw_Headless, name: [^]u8, len: uint, held: u32) -> bool ---
 	zgx_headless_swipe_text :: proc(headless: Raw_Headless, text: [^]u8, len: uint, forward: bool) -> bool ---
 	zgx_headless_semantics :: proc(headless: Raw_Headless, text: [^]u8, len: uint, up: u32, out: ^Raw_Semantics) -> bool ---
@@ -263,6 +270,12 @@ foreign lib {
 	zgx_list_at :: proc(list: rawptr, index: u64, out: ^u64) -> bool ---
 	zgx_list_read :: proc(list: rawptr, out: [^]u64, room: u64) -> u64 ---
 	zgx_list_index_of :: proc(list: rawptr, word: u64) -> i64 ---
+	zgx_ref_selection :: proc(r: rawptr, bytes: bool, out: ^[2]u64) -> bool ---
+	zgx_ref_set_selection :: proc(r: rawptr, anchor, focus: u64, bytes: bool) -> bool ---
+	zgx_ref_replace_selection :: proc(r: rawptr, text: [^]u8, len: uint) -> bool ---
+	zgx_ref_scroll_info :: proc(r: rawptr, out: ^[2]f32) -> bool ---
+	zgx_ref_text_metrics :: proc(r: rawptr, width: f32, out: ^Text_Metrics) -> bool ---
+	zgx_ref_snapshot :: proc(r: rawptr, max_width: u32) -> rawptr ---
 	zgx_state_int_peek :: proc(state: rawptr) -> i64 ---
 	zgx_state_num_peek :: proc(state: rawptr) -> f64 ---
 	zgx_state_bool_peek :: proc(state: rawptr) -> bool ---
@@ -279,6 +292,10 @@ foreign lib {
 	// The controls area's (crates/zgx-c/src/controls.rs).
 	zgx_combo_item :: proc(out: rawptr, value, label, detail: Raw_Str, has_detail: bool) ---
 	zgx_drag_export_item :: proc(out: rawptr, kind: u32, bytes: Raw_Str) ---
+	zgx_area_containers :: proc() ---
+	zgx_area_events :: proc() ---
+	zgx_area_controls :: proc() ---
+	zgx_area_overlays :: proc() ---
 	zgx_tab_label :: proc(out: rawptr, label: Raw_Str, closable: bool) ---
 	zgx_select_option :: proc(out: rawptr, value, label: Raw_Str, disabled: bool) ---
 
@@ -293,6 +310,8 @@ foreign lib {
 	zgx_open_folder :: proc(picker: ^Raw_Picker, done: Raw_Paths_Fn, data, user: rawptr) ---
 	zgx_fetch :: proc(runtime: Raw_Runtime, request: ^Raw_Request, calls: ^Raw_Fetch_Calls) -> u64 ---
 	zgx_fetch_cancel :: proc(id: u64) ---
+	zgx_prefers :: proc(runtime: Raw_Runtime) -> u32 ---
+	zgx_modifiers :: proc(runtime: Raw_Runtime) -> u32 ---
 	zgx_on_open :: proc(f: proc "c" (data, user: rawptr, files: [^]Raw_Str, file_count: uint, urls: [^]Raw_Str, url_count: uint), data, user: rawptr) -> u64 ---
 	zgx_on_open_release :: proc(id: u64) -> bool ---
 	zgx_open_urls :: proc(urls: [^]Raw_Str, count: uint) ---

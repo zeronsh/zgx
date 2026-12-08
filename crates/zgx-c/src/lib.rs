@@ -645,6 +645,8 @@ pub extern "C" fn zgx_headless_new(width: f32, height: f32) -> *mut Headless {
 impl Headless {
     /// Runs what is ready to, then lays out, until nothing more is.
     fn settle(&mut self) {
+        // The presses and keys dispatched since, at this turn's time.
+        self.ui.input.settle_gestures(std::time::Instant::now());
         while self.tasks.borrow_mut().tick() > 0 {}
         self.ui.prepare_frame();
         while self.tasks.borrow_mut().tick() > 0 {
@@ -792,10 +794,65 @@ pub unsafe extern "C" fn zgx_headless_click_button(
         2 => PointerButton::Secondary,
         n => PointerButton::Other(u16::try_from(n).unwrap_or(u16::MAX)),
     };
+    // A person's press and release, as a host notes them: a pointer lock
+    // may come just after.
+    headless.ui.input.note_gesture();
     headless
         .ui
         .dispatch(InputEvent::PointerDown { x, y, button });
+    headless.ui.input.note_gesture();
     headless.ui.dispatch(InputEvent::PointerUp { x, y, button });
+    headless.settle();
+    true
+}
+
+/// Reports the system's display settings (`zgx_prefers`' bits) and the
+/// modifier keys held (`zgx_modifiers`' bits), as a desktop host does.
+///
+/// # Safety
+/// `headless` is live.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_headless_system(headless: *mut Headless, prefers: u32, held: u32) {
+    // SAFETY: the caller's.
+    let headless = unsafe { &mut *headless };
+    let runtime = &headless.ui.runtime;
+    zgx::theme::Themes::of(runtime).set_system_preferences(zgx::theme::SystemPreferences {
+        reduced_motion: prefers & 1 != 0,
+        increased_contrast: prefers & 2 != 0,
+        reduced_transparency: prefers & 4 != 0,
+    });
+    zgx::input::set_held_modifiers(
+        runtime,
+        zgx::input::Modifiers {
+            shift: held & 1 != 0,
+            control: held & 2 != 0,
+            alt: held & 4 != 0,
+            meta: held & 8 != 0,
+        },
+    );
+    headless.settle();
+}
+
+/// Pastes the clipboard (its platform stand-in's, `zgx_clipboard_write`)
+/// into the focused input (else the first, clicked), as a person's ⌘V
+/// does: its `on_paste` hears it first. False if there is no input.
+///
+/// # Safety
+/// `headless` is live.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_headless_paste(headless: *mut Headless) -> bool {
+    // SAFETY: the caller's.
+    let headless = unsafe { &mut *headless };
+    // An empty typing focuses the first input when none is.
+    // SAFETY: a live headless interface, and no text.
+    if !unsafe { zgx_headless_type(headless, std::ptr::null(), 0) } {
+        return false;
+    }
+    let Some(editor) = headless.ui.focused_editor() else {
+        return false;
+    };
+    let text = areas::reactive::platform().and_then(|p| p.0.clipboard_text());
+    headless.ui.paste_into(&editor, text.as_deref());
     headless.settle();
     true
 }
@@ -886,11 +943,13 @@ pub unsafe extern "C" fn zgx_headless_key(
     };
     let ui = &mut headless.ui;
     ui.prepare_frame();
+    ui.input.note_gesture();
     ui.dispatch(InputEvent::KeyDown {
         key: key.clone(),
         modifiers,
         repeat: false,
     });
+    ui.input.note_gesture();
     ui.dispatch(InputEvent::KeyUp { key, modifiers });
     headless.settle();
     true
@@ -956,6 +1015,7 @@ pub unsafe extern "C" fn zgx_headless_drag_text(
         return false;
     };
     let button = PointerButton::Primary;
+    headless.ui.input.note_gesture();
     headless.ui.dispatch(InputEvent::PointerDown {
         x: start.0,
         y: start.1,
@@ -971,6 +1031,7 @@ pub unsafe extern "C" fn zgx_headless_drag_text(
         headless.ui.dispatch(InputEvent::PointerMove { x, y });
         headless.settle();
     }
+    headless.ui.input.note_gesture();
     headless.ui.dispatch(InputEvent::PointerUp {
         x: end.0,
         y: end.1,
@@ -1208,18 +1269,22 @@ pub unsafe extern "C" fn zgx_headless_type(
             r.y + r.height / 2.,
             PointerButton::Primary,
         );
+        ui.input.note_gesture();
         ui.dispatch(InputEvent::PointerDown { x, y, button });
+        ui.input.note_gesture();
         ui.dispatch(InputEvent::PointerUp { x, y, button });
         ui.prepare_frame();
     }
     for (i, line) in typed.split('\n').enumerate() {
         if i > 0 {
             let (key, modifiers) = (Key::Enter, Modifiers::default());
+            ui.input.note_gesture();
             ui.dispatch(InputEvent::KeyDown {
                 key: key.clone(),
                 modifiers,
                 repeat: false,
             });
+            ui.input.note_gesture();
             ui.dispatch(InputEvent::KeyUp { key, modifiers });
         }
         if !line.is_empty() {

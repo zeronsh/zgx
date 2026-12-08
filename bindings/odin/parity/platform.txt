@@ -30,12 +30,12 @@ ui.badge                             badge
 ui.clipboard                         clipboard_read
 ui.controls                          missing
 ui.fetch                             fetch
-ui.modifiers                         missing
+ui.modifiers                         modifiers
 ui.notify                            notify
 ui.on_open                           on_open
 ui.open_files                        open_files
 ui.open_folder                       open_folder
-ui.prefers                           missing
+ui.prefers                           prefers
 ui.press                             missing
 ui.read_file                         odin-core: Odin reads the files a dialog picked with core:os (no script sandbox to pass)
 ui.remembered_folder                 missing
