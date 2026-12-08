@@ -431,6 +431,14 @@ foreign lib {
 	zgx_anim :: proc(raw: ^Raw_Anim, why: Raw_Text_Fn, data, user: rawptr) -> rawptr ---
 	zgx_spring_to :: proc(state: rawptr, target: f64, params: ^Raw_Spring_To, done: Raw_Callback, data, user: rawptr) -> rawptr ---
 	zgx_spring_stop :: proc(run: rawptr) -> f64 ---
+	zgx_anime_table_new :: proc() -> rawptr ---
+	zgx_anime_table_free :: proc(table: rawptr) ---
+	zgx_anime_put :: proc(table: rawptr, key: [^]u8, key_len: uint, value: ^Raw_Anime_Value) ---
+	zgx_animate :: proc(targets: [^]u8, len: uint, params: rawptr, why: Raw_Text_Fn, data, user: rawptr) -> rawptr ---
+	zgx_anime_set :: proc(targets: [^]u8, len: uint, props: rawptr, why: Raw_Text_Fn, data, user: rawptr) -> bool ---
+	zgx_animation_do :: proc(animation: rawptr, op: u32, arg: f64) -> f64 ---
+	zgx_animation_then :: proc(animation: rawptr, f: Raw_Anime_Clip_Fn, data, user: rawptr) ---
+	zgx_animation_release :: proc(animation: rawptr) ---
 	// Sound (crates/zgx-c/src/embed/audio.rs).
 	zgx_audio_offline :: proc(runtime: Raw_Runtime, config: ^Audio_Config) -> bool ---
 	zgx_audio_render :: proc(out: [^]f32, len: uint) -> bool ---

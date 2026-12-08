@@ -155,3 +155,251 @@ spring_to :: proc(state: Num, target: f64, opts := Spring_To{}, done: proc() = n
 // Stops a run where it is (no `done`), letting go of its handle: its speed,
 // for the next run to carry.
 spring_stop :: proc(run: Spring_Run) -> f64 {return zgx_spring_stop(rawptr(run))}
+
+// anime: elements animated by their ids and classes (`ui.id`, `ui.class`),
+// as Luau's anime.animate animates a script's, each frame in Rust.
+//
+//	a := ui.animate("#card", {{"x", 240}, {"opacity", 0.4}, {"backgroundColor", "#5b8def"}},
+//		{duration = 600, ease = "outBack", on_complete = landed})
+//	ui.animation_reverse(a)
+//	ui.release_animation(a)  // it plays on: the handle is let go of
+//
+// A value is a number, a text (`"+=40"`, `"50%"`, `"20deg"`, a colour), a
+// list of keyframes (the first where it starts), a `Tween` (its own `from`,
+// duration, delay and ease) or a value per target (`Per_Target`). An
+// animation plays whether its handle is held or not; holding it lets the
+// app pause, seek or reverse it, and each handle is let go of once.
+
+// An animation `ui.animate` made: the app's until `ui.release_animation`.
+Animation :: distinct rawptr
+
+// A property's value.
+Anime_Value :: union {
+	f64,
+	string,
+	[]Anime_Value,
+	Tween,
+	Per_Target,
+}
+// One tween of a property: where it goes (and from where), when and how.
+// A duration or delay below 0 is the animation's.
+Tween :: struct {
+	to, from:        Anime_Scalar,
+	duration, delay: f64,
+	ease:            string,
+}
+Anime_Scalar :: union {
+	f64,
+	string,
+}
+// A value for each target: `index` of `count`.
+Per_Target :: struct {
+	f:    proc(index, count: int, data: rawptr) -> f64,
+	data: rawptr,
+}
+// A property animated, by its anime name: `x`, `y`, `scale`, `rotate`,
+// `opacity`, `width`, `height`, `backgroundColor`, `borderRadius`… (Luau's
+// anime takes the same, `docs/reference/`).
+Anime_Prop :: struct {
+	name:  string,
+	value: Anime_Value,
+}
+// How an animation plays. Times are milliseconds; `duration` and `delay`
+// may vary by target (a `Per_Target`), and nil is anime's (1000, 0).
+// `loop` -1 repeats forever. Callbacks get the animation, lent for the
+// call: `on_update` and `on_render` each frame it changes.
+Animate :: struct {
+	duration, delay:                        Anime_Value,
+	ease:                                   string,
+	loop:                                   int,
+	loop_delay:                             f64,
+	alternate, reversed:                    bool,
+	paused:                                 bool,
+	playback_rate, frame_rate:              f64,
+	composition:                            string,
+	id:                                     string,
+	on_begin, on_complete, on_loop:         proc(a: Animation),
+	on_pause, on_update, on_before_update:  proc(a: Animation),
+	on_render:                              proc(a: Animation),
+}
+
+@(private)
+Raw_Anime_Value :: struct {
+	tag:        u32,
+	num:        f64,
+	text:       [^]u8,
+	len:        uint,
+	ptr:        rawptr,
+	data, user: rawptr,
+}
+@(private)
+Raw_Anime_Clip_Fn :: #type proc "c" (animation: rawptr, data, user: rawptr)
+@(private)
+Raw_Anime_Target_Fn :: #type proc "c" (index, count: u32, out: ^Raw_Anime_Value, data, user: rawptr)
+
+@(private)
+ANIME_NIL :: 0
+@(private)
+ANIME_NUM :: 2
+@(private)
+ANIME_TEXT :: 3
+@(private)
+ANIME_TABLE :: 4
+@(private)
+ANIME_CALLBACK :: 5
+@(private)
+ANIME_TARGET_FN :: 7
+
+@(private)
+anime_called :: proc "c" (animation: rawptr, data, _: rawptr) {
+	context = handler_context
+	(cast(proc(a: Animation))data)(Animation(animation))
+}
+@(private)
+anime_per_target :: proc "c" (index, count: u32, out: ^Raw_Anime_Value, data, user: rawptr) {
+	context = handler_context
+	f := cast(proc(index, count: int, data: rawptr) -> f64)data
+	out^ = {tag = ANIME_NUM, num = f(int(index), int(count), user)}
+}
+@(private)
+anime_put :: proc(table: rawptr, key: string, v: Raw_Anime_Value) {
+	v := v
+	zgx_anime_put(table, raw_data(key) if key != "" else nil, uint(len(key)), &v)
+}
+@(private)
+anime_text :: proc(s: string) -> Raw_Anime_Value {
+	return {tag = ANIME_TEXT, text = raw_data(s), len = uint(len(s))}
+}
+@(private)
+anime_scalar :: proc(v: Anime_Scalar) -> Raw_Anime_Value {
+	switch s in v {
+	case f64:
+		return {tag = ANIME_NUM, num = s}
+	case string:
+		return anime_text(s)
+	}
+	return {}
+}
+// `v` as the C ABI takes it: a table made for a list or a tween.
+@(private)
+anime_raw :: proc(v: Anime_Value) -> Raw_Anime_Value {
+	switch e in v {
+	case f64:
+		return {tag = ANIME_NUM, num = e}
+	case string:
+		return anime_text(e)
+	case []Anime_Value:
+		t := zgx_anime_table_new()
+		for item in e {
+			anime_put(t, "", anime_raw(item))
+		}
+		return {tag = ANIME_TABLE, ptr = t}
+	case Tween:
+		t := zgx_anime_table_new()
+		if e.to != nil {anime_put(t, "to", anime_scalar(e.to))}
+		if e.from != nil {anime_put(t, "from", anime_scalar(e.from))}
+		if e.duration >= 0 {anime_put(t, "duration", {tag = ANIME_NUM, num = e.duration})}
+		if e.delay > 0 {anime_put(t, "delay", {tag = ANIME_NUM, num = e.delay})}
+		if e.ease != "" {anime_put(t, "ease", anime_text(e.ease))}
+		return {tag = ANIME_TABLE, ptr = t}
+	case Per_Target:
+		return {tag = ANIME_TARGET_FN, ptr = rawptr(anime_per_target), data = rawptr(e.f), user = e.data}
+	}
+	return {}
+}
+@(private)
+anime_params :: proc(props: []Anime_Prop, opts: Animate) -> rawptr {
+	t := zgx_anime_table_new()
+	for p in props {
+		anime_put(t, p.name, anime_raw(p.value))
+	}
+	if opts.duration != nil {anime_put(t, "duration", anime_raw(opts.duration))}
+	if opts.delay != nil {anime_put(t, "delay", anime_raw(opts.delay))}
+	if opts.ease != "" {anime_put(t, "ease", anime_text(opts.ease))}
+	if opts.loop != 0 {
+		anime_put(t, "loop", {tag = 1, num = 1} if opts.loop < 0 else {tag = ANIME_NUM, num = f64(opts.loop)})
+	}
+	if opts.loop_delay > 0 {anime_put(t, "loopDelay", {tag = ANIME_NUM, num = opts.loop_delay})}
+	if opts.alternate {anime_put(t, "alternate", {tag = 1, num = 1})}
+	if opts.reversed {anime_put(t, "reversed", {tag = 1, num = 1})}
+	if opts.paused {anime_put(t, "autoplay", {tag = 1, num = 0})}
+	if opts.playback_rate != 0 {anime_put(t, "playbackRate", {tag = ANIME_NUM, num = opts.playback_rate})}
+	if opts.frame_rate != 0 {anime_put(t, "frameRate", {tag = ANIME_NUM, num = opts.frame_rate})}
+	if opts.composition != "" {anime_put(t, "composition", anime_text(opts.composition))}
+	if opts.id != "" {anime_put(t, "id", anime_text(opts.id))}
+	callback :: proc(t: rawptr, name: string, f: proc(a: Animation)) {
+		if f != nil {
+			anime_put(t, name, {tag = ANIME_CALLBACK, ptr = rawptr(anime_called), data = rawptr(f)})
+		}
+	}
+	callback(t, "onBegin", opts.on_begin)
+	callback(t, "onComplete", opts.on_complete)
+	callback(t, "onLoop", opts.on_loop)
+	callback(t, "onPause", opts.on_pause)
+	callback(t, "onUpdate", opts.on_update)
+	callback(t, "onBeforeUpdate", opts.on_before_update)
+	callback(t, "onRender", opts.on_render)
+	return t
+}
+
+// Animates the elements `targets` names (`"#card"`, `".row"`, several
+// comma-separated) by `props`: the animation, the app's until
+// `ui.release_animation` (it plays on without it). Nil, and why said,
+// before an interface shows or for a value that isn't one.
+@(require_results)
+animate :: proc(targets: string, props: []Anime_Prop, opts := Animate{}) -> Animation {
+	return Animation(zgx_animate(raw_data(targets), uint(len(targets)), anime_params(props, opts), say_why, nil, nil))
+}
+// Sets `props` on the elements `targets` names now, taking each from any
+// animation holding it (anime's `utils.set`).
+set_now :: proc(targets: string, props: []Anime_Prop) -> bool {
+	return zgx_anime_set(raw_data(targets), uint(len(targets)), anime_params(props, {}), say_why, nil, nil)
+}
+// Lets go of an animation's handle: it plays on while the interface shows.
+release_animation :: proc(a: Animation) {zgx_animation_release(rawptr(a))}
+// Calls `f` once `a` completes (at once if it has).
+animation_then :: proc(a: Animation, f: proc(a: Animation)) {
+	zgx_animation_then(rawptr(a), anime_called, rawptr(f), nil)
+}
+
+@(private)
+anime_do :: proc(a: Animation, op: u32, arg: f64 = 0) -> f64 {return zgx_animation_do(rawptr(a), op, arg)}
+
+animation_play :: proc(a: Animation) {anime_do(a, 0)}
+animation_pause :: proc(a: Animation) {anime_do(a, 1)}
+animation_resume :: proc(a: Animation) {anime_do(a, 2)}
+animation_restart :: proc(a: Animation) {anime_do(a, 3)}
+animation_reverse :: proc(a: Animation) {anime_do(a, 4)}
+animation_alternate :: proc(a: Animation) {anime_do(a, 5)}
+// To its end, as if it played there.
+animation_complete :: proc(a: Animation) {anime_do(a, 6)}
+// Stopped where it is.
+animation_cancel :: proc(a: Animation) {anime_do(a, 7)}
+// Stopped, what it animated as it was before.
+animation_revert :: proc(a: Animation) {anime_do(a, 8)}
+// To its start, paused.
+animation_reset :: proc(a: Animation) {anime_do(a, 9)}
+// Its per-target values asked again as it next plays.
+animation_refresh :: proc(a: Animation) {anime_do(a, 10)}
+// Built now (what it targets found): its duration then known.
+animation_init :: proc(a: Animation) {anime_do(a, 11)}
+animation_seek :: proc(a: Animation, ms: f64) {anime_do(a, 12, ms)}
+// Its duration made `ms`, every part scaled.
+animation_stretch :: proc(a: Animation, ms: f64) {anime_do(a, 13, ms)}
+animation_set_speed :: proc(a: Animation, speed: f64) {anime_do(a, 14, speed)}
+animation_set_progress :: proc(a: Animation, progress: f64) {anime_do(a, 15, progress)}
+animation_set_paused :: proc(a: Animation, paused: bool) {anime_do(a, 16, 1 if paused else 0)}
+animation_current_time :: proc(a: Animation) -> f64 {return anime_do(a, 32)}
+animation_duration :: proc(a: Animation) -> f64 {return anime_do(a, 33)}
+animation_iteration_duration :: proc(a: Animation) -> f64 {return anime_do(a, 34)}
+animation_progress :: proc(a: Animation) -> f64 {return anime_do(a, 35)}
+animation_iteration_progress :: proc(a: Animation) -> f64 {return anime_do(a, 36)}
+animation_iteration_current_time :: proc(a: Animation) -> f64 {return anime_do(a, 37)}
+animation_current_iteration :: proc(a: Animation) -> int {return int(anime_do(a, 38))}
+animation_paused :: proc(a: Animation) -> bool {return anime_do(a, 39) != 0}
+animation_began :: proc(a: Animation) -> bool {return anime_do(a, 40) != 0}
+animation_completed :: proc(a: Animation) -> bool {return anime_do(a, 41) != 0}
+animation_reversed :: proc(a: Animation) -> bool {return anime_do(a, 42) != 0}
+animation_speed :: proc(a: Animation) -> f64 {return anime_do(a, 43)}
+// Its number, one per animation the interface made.
+animation_id :: proc(a: Animation) -> int {return int(anime_do(a, 44))}

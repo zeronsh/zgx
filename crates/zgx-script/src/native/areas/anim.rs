@@ -18,6 +18,9 @@ use zgx::{
     style::Styles,
 };
 
+#[doc(hidden)]
+pub mod anime;
+
 /// This area's number.
 pub const AREA_NUMBER: u16 = 9;
 
@@ -287,7 +290,7 @@ impl SpringRun {
 /// `state` run to `target` on a spring, a frame at a time on the shown
 /// interface's frame clock, in Rust (`ui.spring_to`): for a value
 /// something else also writes (a page a drag lets go). `done` as it rests.
-/// With no frame clock (a headless interface) it lands at once.
+/// With no frame clock it lands at once.
 pub fn spring_to(
     state: zgx::reactive::Signal<f64>,
     target: f64,
