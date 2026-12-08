@@ -26,7 +26,7 @@ InputProps.on_atoms                  missing
 InputProps.on_caret                  missing
 InputProps.on_change                 missing
 InputProps.on_commit                 missing
-InputProps.on_paste                  missing
+InputProps.on_paste                  on_paste
 InputProps.on_submit                 on_submit
 InputProps.on_top_line               missing
 InputProps.overscroll                missing

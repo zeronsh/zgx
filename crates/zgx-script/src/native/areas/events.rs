@@ -69,6 +69,10 @@ pub(super) const AREA: Area = Area {
         ("ON_FILE_HOVER", extra::ON_FILE_HOVER),
         ("DRAG_EXPORT", extra::DRAG_EXPORT),
         ("ON_NAVIGATE", extra::ON_NAVIGATE),
+        ("ON_POINTER_LOCK", extra::ON_POINTER_LOCK),
+        ("FOCUS_GROUP", extra::FOCUS_GROUP),
+        ("ZOOMABLE", extra::ZOOMABLE),
+        ("ON_PASTE", extra::ON_PASTE),
     ],
 };
 
@@ -157,6 +161,18 @@ pub mod extra {
     /// back, 1 forward): on macOS a trackpad's swipe between pages, where
     /// nothing under the fingers scrolls that way. The nearest takes it.
     pub const ON_NAVIGATE: u16 = AT + 36;
+    /// It took the pointer's lock (an `EventFn`, `ON` held), then lost it.
+    pub const ON_POINTER_LOCK: u16 = AT + 37;
+    /// One Tab stop for the focusable things inside, the arrows moving
+    /// among them: 0 up and down, 1 left and right, 2 all four (a number).
+    pub const FOCUS_GROUP: u16 = AT + 38;
+    /// Its zoom, bound both ways to a number state: Control with the wheel
+    /// and a pinch over it change it, from 0.25 to 5.
+    pub const ZOOMABLE: u16 = AT + 39;
+    /// A paste into it (an editor) before it goes in: a
+    /// [`PasteFn`](crate::native::areas::events::PasteFn); true
+    /// back takes it, so nothing goes in.
+    pub const ON_PASTE: u16 = AT + 40;
 }
 
 /// Which event a [`RawEvent`] is.
@@ -178,6 +194,7 @@ pub mod event {
     pub const VISIBLE: u32 = 14;
     pub const FILE_HOVER: u32 = 15;
     pub const NAVIGATE: u32 = 16;
+    pub const POINTER_LOCK: u32 = 17;
 }
 /// A [`RawEvent`]'s `flags`: the keys held and what else is true of it.
 pub mod held {
@@ -230,6 +247,16 @@ pub struct RawEvent {
     pub code: *const u8,
     pub code_len: usize,
 }
+
+/// A paste's handler, given the clipboard's text (`has_text` false where
+/// it holds none, as with an image), lent for the call: true takes it.
+pub type PasteFn = unsafe extern "C" fn(
+    data: *mut c_void,
+    user: *mut c_void,
+    text: *const u8,
+    len: usize,
+    has_text: bool,
+) -> bool;
 
 /// A handler: true back takes the event (for keys, wheels and pinches).
 pub type EventFn =
@@ -315,6 +342,54 @@ pub(super) unsafe fn apply(mut view: View, own: &[RawProp]) -> View {
                     };
                     // SAFETY: the caller's.
                     unsafe { f(data, user, &e) };
+                });
+            }
+            extra::ON_POINTER_LOCK if p.tag == tag::FN && p.a != 0 => {
+                // SAFETY: a function of this type, the caller's.
+                let f: EventFn = unsafe { std::mem::transmute::<usize, EventFn>(p.a as usize) };
+                let (data, user) = (p.b as usize as *mut c_void, p.c as usize as *mut c_void);
+                view = view.on_event(move |cx| {
+                    if cx.phase == EventPhase::Target
+                        && let InputEvent::PointerLockChange(locked) = cx.event
+                    {
+                        let e = RawEvent {
+                            kind: event::POINTER_LOCK,
+                            flags: if locked { held::ON } else { 0 },
+                            ..RawEvent::default()
+                        };
+                        // SAFETY: the caller's.
+                        unsafe { f(data, user, &e) };
+                    }
+                });
+            }
+            extra::FOCUS_GROUP if p.tag == tag::NUM => {
+                use zgx::input::FocusGroup;
+                view = view.focus_group(match f64::from_bits(p.a) as u32 {
+                    0 => FocusGroup::Vertical,
+                    1 => FocusGroup::Horizontal,
+                    _ => FocusGroup::Both,
+                });
+            }
+            extra::ZOOMABLE if p.tag == tag::STATE_NUM && p.a != 0 => {
+                // SAFETY: the caller's: a number state, live as the view.
+                let zoom = unsafe { crate::native::held::<f64>(p.a) };
+                let (read, written) = (zoom.clone(), zoom.clone());
+                view = view.zoomable_with(
+                    Box::new(move || zoom.get() as f32),
+                    Box::new(move || read.with_untracked(|z| *z as f32)),
+                    Box::new(move |next| {
+                        written.set(f64::from(next));
+                    }),
+                );
+            }
+            extra::ON_PASTE if p.tag == tag::FN && p.a != 0 => {
+                // SAFETY: a function of this type, the caller's.
+                let f: PasteFn = unsafe { std::mem::transmute::<usize, PasteFn>(p.a as usize) };
+                let (data, user) = (p.b as usize as *mut c_void, p.c as usize as *mut c_void);
+                view = view.on_paste(move |text| {
+                    let (at, len) = text.map_or((std::ptr::null(), 0), |t| (t.as_ptr(), t.len()));
+                    // SAFETY: the caller's.
+                    unsafe { f(data, user, at, len, text.is_some()) }
                 });
             }
             extra::VISIBLE_MARGIN if p.tag == tag::NUM => {
