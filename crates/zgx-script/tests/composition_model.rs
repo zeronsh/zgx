@@ -172,8 +172,6 @@ struct El {
     kids: Vec<El>,
     /// Children may be added to it (a row, a column, a button).
     container: bool,
-    /// Made by native code (a `point`).
-    native: bool,
     /// The counter it holds the state of, if it is one's button.
     counter: Option<&'static str>,
 }
@@ -295,7 +293,6 @@ impl Model<'_> {
             id: Some(made.label.clone()),
             classes: vec![made.class],
             text: Some(made.label.clone()),
-            native: matches!(rule.who, Who::Native(_)),
             ..El::default()
         };
         let mut path = path.to_vec();
@@ -778,9 +775,11 @@ fn composition_follows_the_model_through_random_sequences() {
     let cases = var("ZGX_MODEL_CASES", 24);
     let steps = var("ZGX_MODEL_STEPS", 60) as usize;
     for case in 0..cases {
-        run(
-            seed.wrapping_add(case.wrapping_mul(0x9E37_79B9_7F4A_7C15)),
-            steps,
-        );
+        let seed = seed.wrapping_add(case.wrapping_mul(0x9E37_79B9_7F4A_7C15));
+        // A panic in the engine names its seed too.
+        if let Err(panic) = std::panic::catch_unwind(|| run(seed, steps)) {
+            eprintln!("seed {seed} (ZGX_MODEL_SEED={seed} ZGX_MODEL_CASES=1)");
+            std::panic::resume_unwind(panic);
+        }
     }
 }
