@@ -511,12 +511,26 @@ class PartsTests(unittest.TestCase):
     """`--parts`: a part builds with the very command a whole run gives it
     (the same binaries), and parts' results merge into one run's report."""
 
-    def commands(self, parts):
-        made = []
+    def commands(self, parts, at_once=False, fails=(), log=None):
+        made, log = [], [] if log is None else log
+
+        class Cargo:
+            def __init__(self, command, env, **_):
+                made.append(command)
+                self.target = env['CARGO_TARGET_DIR']
+                log.append(('start', self.target))
+
+            def wait(self):
+                log.append(('wait', self.target))
+                return int(self.target in fails)
+
+        env = {'ZGX_GATE_BUILDS_AT_ONCE': '1'} if at_once else {}
         with tempfile.TemporaryDirectory() as into, \
                 patch.object(gate, 'touch'), patch.object(gate, 'has_example', return_value=True), \
                 patch.object(gate, 'stamp', return_value=None), patch.object(gate.shutil, 'copy2'), \
-                patch.object(gate.subprocess, 'run', side_effect=lambda command, **_: made.append(command)):
+                patch.dict(gate.os.environ, env), patch.object(gate.subprocess, 'Popen', Cargo):
+            if 'ZGX_GATE_BUILDS_AT_ONCE' not in env:
+                gate.os.environ.pop('ZGX_GATE_BUILDS_AT_ONCE', None)
             gate.build(pathlib.Path('.'), pathlib.Path('target'), pathlib.Path(into), parts)
         return made
 
@@ -530,6 +544,32 @@ class PartsTests(unittest.TestCase):
         for at, part in enumerate(gate.PARTS):
             self.assertEqual(self.commands((part,)), [whole[at]], part)
         self.assertEqual(self.commands(('main', 'zgx-c')), [whole[0], whole[-1]])
+
+    def test_parts_build_at_once_with_the_same_commands_each_in_its_own_target(self):
+        log = []
+        self.assertEqual(self.commands(gate.PARTS, at_once=True, log=log), self.commands(gate.PARTS))
+        targets = [t for what, t in log if what == 'start']
+        self.assertEqual(targets, ['target'] + [f'target/part-{p}' for p in gate.ALONE])
+        # Every build starts before the gate waits for any.
+        self.assertEqual([what for what, _ in log], ['start'] * len(gate.PARTS) + ['wait'] * len(gate.PARTS))
+
+    def test_one_after_another_a_failed_part_stops_the_build(self):
+        log = []
+        with self.assertRaises(gate.subprocess.CalledProcessError):
+            self.commands(gate.PARTS, fails=('target/part-zgx-3d',), log=log)
+        self.assertEqual([t for what, t in log if what == 'start'], ['target', 'target/part-zgx-3d'])
+
+    def test_at_once_a_failed_part_fails_the_build_once_all_end(self):
+        log = []
+        with self.assertRaises(gate.subprocess.CalledProcessError) as failed:
+            self.commands(gate.PARTS, at_once=True, fails=('target/part-zgx-video',), log=log)
+        self.assertIn('zgx-video', str(failed.exception))
+        self.assertEqual(len([w for w, _ in log if w == 'wait']), len(gate.PARTS))
+
+    def test_the_first_part_built_takes_the_target_itself(self):
+        log = []
+        self.commands(('zgx-video', 'zgx-c'), at_once=True, log=log)
+        self.assertEqual([t for what, t in log if what == 'start'], ['target', 'target/part-zgx-c'])
 
     def result(self, parts, rows, failed=()):
         return {'base': 'abc1234', 'parts': list(parts), 'rows': rows, 'failed': list(failed),
