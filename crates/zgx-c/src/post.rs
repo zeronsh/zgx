@@ -225,12 +225,8 @@ mod tests {
             0,
             "not run after the end"
         );
-        for id in 0..11 {
-            assert_eq!(
-                seen.frees[id].load(Ordering::SeqCst),
-                1,
-                "post {id} freed once"
-            );
+        for (id, free) in seen.frees.iter().enumerate() {
+            assert_eq!(free.load(Ordering::SeqCst), 1, "post {id} freed once");
         }
         posts.deliver();
         assert_eq!(seen.after_end.load(Ordering::SeqCst), 0);

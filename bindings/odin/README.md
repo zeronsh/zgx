@@ -3,8 +3,8 @@
 zgx's retained interface, built from Odin: windows, elements, styles from the
 theme's tokens, states, lists and handlers, with no Rust in the app. The
 package is `zgx/` (`import ui "lib:zgx"` with `-collection:lib=bindings/odin`);
-`zgx/zgx.odin`'s header shows an app, and `examples/` has two (`counter`,
-`messages`).
+`zgx/zgx.odin`'s header shows an app, and `examples/` has three (`counter`,
+`messages`, `notes`).
 
 ```odin
 app :: proc() -> ui.Node {
@@ -15,6 +15,25 @@ app :: proc() -> ui.Node {
 		ui.button({ui.on_click(add_one, count), "Add"}),
 	})
 }
+```
+
+## Text input, and posting from other threads
+
+`ui.input` and `ui.textarea` are zgx's editor (selection, undo, the
+clipboard and input methods its own), bound both ways to a text state, as
+Luau's are. `ui.on_submit` hears Enter in a one-line input, and ⌘Enter
+(Ctrl+Enter off macOS) in a textarea, whose plain Enter adds a line break.
+`ui.post` runs a proc on the app's thread from any thread, in the order
+posted. Posts made before the app runs wait for it; once it has ended, a
+post only calls its `free`, which runs once either way. Nothing wakes
+while nothing is posted.
+
+```odin
+draft := ui.state("")
+ui.input({draft, ui.label("New note"), ui.placeholder("Write a note"), ui.on_submit(send)})
+
+// On a reader's thread: `add_note(n)` runs on the app's, then `free_note(n)`.
+ui.post(add_note, n, free_note)
 ```
 
 ## Plugins: owners

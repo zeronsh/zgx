@@ -68,17 +68,19 @@ remote_free :: proc(n: ^Remote) {
 	free(n)
 }
 
+// The first note is posted at once, most likely before the window is up:
+// it waits, and shows as the app starts.
 feed :: proc() {
 	next := time.now()
 	for i := 1; ; i += 1 {
+		n := new(Remote)
+		n.text = fmt.aprintf("Remote note %d, from node-2", i)
+		ui.post(remote_arrived, n, remote_free)
 		next = time.time_add(next, every)
 		for time.diff(time.now(), next) > 0 {
 			if !sync.atomic_load(&feeding) {return}
 			time.sleep(min(time.diff(time.now(), next), 50 * time.Millisecond))
 		}
-		n := new(Remote)
-		n.text = fmt.aprintf("Remote note %d, from node-2", i)
-		ui.post(remote_arrived, n, remote_free)
 	}
 }
 

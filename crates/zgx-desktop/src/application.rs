@@ -496,6 +496,8 @@ impl TaskSpawner {
         let _ = self.proxy.send_event(Event::Wake(self.token));
     }
 }
+/// What runs on the UI thread as another thread wakes it ([`RemoteWake`]).
+type RemoteDelivery = Box<dyn FnMut()>;
 /// Wakes the app's loop from any thread to run what it was given
 /// ([`WindowFactory::remote_wake`]) on its UI thread, at its next turn. It
 /// sends nothing until woken: an idle app stays idle.
@@ -739,7 +741,7 @@ pub struct WindowFactory {
     proxy: EventLoopProxy<Event>,
     /// What runs on the UI thread as another thread wakes it
     /// ([`RemoteWake`]).
-    remote: Rc<RefCell<Vec<Box<dyn FnMut()>>>>,
+    remote: Rc<RefCell<Vec<RemoteDelivery>>>,
     /// What every window's `Ui` runs on: one runtime, so state one window
     /// shows the others follow (`Ui::with_runtime`).
     runtime: zgx::reactive::Runtime,
