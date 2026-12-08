@@ -88,8 +88,15 @@ on_close_data :: proc(handler: proc(data: rawptr), data: rawptr) -> Prop {
 }
 // A menu item that leaves its menu open as it runs.
 keep_open :: proc(on := true) -> Prop {return area_flag(EXTRA_KEEP_OPEN, on)}
-// A menu item's check, shown while `s` is true.
-checked :: proc(s: Bool) -> Prop {return {prop = EXTRA_CHECKED, tag = TAG_STATE_BOOL, a = u64(uintptr(s))}}
+// A menu item's check, shown while `s` is true. On any element, whether a
+// control of the app's own is checked (a switch, a radio), as assistive
+// technology hears it.
+checked :: proc {
+	checked_state,
+	checked_bool,
+}
+checked_state :: proc(s: Bool) -> Prop {return {prop = EXTRA_CHECKED, tag = TAG_STATE_BOOL, a = u64(uintptr(s))}}
+checked_bool :: proc(on: bool) -> Prop {return area_flag(EXTRA_CHECKED, on)}
 // A menu item that is one of a group's choices (Luau's `radio`).
 menu_radio :: proc(on := true) -> Prop {return area_flag(EXTRA_RADIO, on)}
 // A menu item's keys, shown beside it ("cmd+shift+z").

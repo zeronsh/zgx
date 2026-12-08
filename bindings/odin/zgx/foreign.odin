@@ -226,6 +226,9 @@ foreign lib {
 	zgx_headless_hover_text :: proc(headless: Raw_Headless, text: [^]u8, len: uint) -> bool ---
 	zgx_headless_drag_text :: proc(headless: Raw_Headless, from: [^]u8, from_len: uint, to: [^]u8, to_len: uint) -> bool ---
 	zgx_headless_bounds :: proc(headless: Raw_Headless, text: [^]u8, len: uint, up: u32, out: ^[4]f32) -> bool ---
+	zgx_headless_swipe_text :: proc(headless: Raw_Headless, text: [^]u8, len: uint, forward: bool) -> bool ---
+	zgx_headless_semantics :: proc(headless: Raw_Headless, text: [^]u8, len: uint, up: u32, out: ^Raw_Semantics) -> bool ---
+	zgx_headless_semantics_ref :: proc(headless: Raw_Headless, r: rawptr, out: ^Raw_Semantics) -> bool ---
 	zgx_headless_type :: proc(headless: Raw_Headless, text: [^]u8, len: uint) -> bool ---
 	zgx_headless_free :: proc(headless: Raw_Headless) ---
 
@@ -254,6 +257,12 @@ foreign lib {
 	zgx_list_at :: proc(list: rawptr, index: u64, out: ^u64) -> bool ---
 	zgx_list_read :: proc(list: rawptr, out: [^]u64, room: u64) -> u64 ---
 	zgx_list_index_of :: proc(list: rawptr, word: u64) -> i64 ---
+	zgx_state_int_peek :: proc(state: rawptr) -> i64 ---
+	zgx_state_num_peek :: proc(state: rawptr) -> f64 ---
+	zgx_state_bool_peek :: proc(state: rawptr) -> bool ---
+	zgx_state_str_peek :: proc(state: rawptr, out: [^]u8, cap: uint) -> uint ---
+	zgx_state_str_sub :: proc(state: rawptr, from, to: uint, out: [^]u8, cap: uint) -> uint ---
+	zgx_state_str_find :: proc(state: rawptr, query: [^]u8, len: uint, match_case: bool, limit: uint, out: [^]u64, cap: uint, more: ^bool) -> uint ---
 	zgx_list_push :: proc(list: rawptr, word: u64) ---
 	zgx_list_insert :: proc(list: rawptr, index: u64, word: u64) ---
 	zgx_list_remove :: proc(list: rawptr, index: u64, out: ^u64) -> bool ---
@@ -263,7 +272,9 @@ foreign lib {
 
 	// The controls area's (crates/zgx-c/src/controls.rs).
 	zgx_combo_item :: proc(out: rawptr, value, label, detail: Raw_Str, has_detail: bool) ---
+	zgx_drag_export_item :: proc(out: rawptr, kind: u32, bytes: Raw_Str) ---
 	zgx_tab_label :: proc(out: rawptr, label: Raw_Str, closable: bool) ---
+	zgx_select_option :: proc(out: rawptr, value, label: Raw_Str, disabled: bool) ---
 
 	// The platform area's (crates/zgx-c/src/platform.rs).
 	zgx_clipboard_read :: proc(f: Raw_Text_Fn, data, user: rawptr) -> bool ---

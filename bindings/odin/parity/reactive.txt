@@ -39,20 +39,20 @@ State.add                         add
 State.append                      append_items
 State.at                          item_at
 State.count                       count_items
-State.find                        missing
+State.find                        find
 State.get                         get
 State.index_of                    index_of
 State.insert                      insert_at
 State.len                         count_items
-State.patch                       missing
-State.peek                        missing
+State.patch                       luau-only: Odin's states each hold one value (Int, Num, Bool, Str, Items), never a table of fields to merge into; an app's struct of states sets each
+State.peek                        peek
 State.push                        push
 State.remove                      remove_at
 State.set                         set
 State.set_key                     set_at
-State.sub                         missing
+State.sub                         sub
 State.toggle                      toggle
-State.update                      missing
+State.update                      update
 UiError.__concat                  missing
 UiError.__tostring                missing
 UiError.body                      missing

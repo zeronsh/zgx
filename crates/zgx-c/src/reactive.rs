@@ -179,7 +179,7 @@ pub unsafe extern "C" fn zgx_ref_bounds(r: *const c_void, out: *mut f32) -> bool
 ///
 /// # Safety
 /// `r` is a live ref.
-unsafe fn first(r: *const c_void) -> Option<zgx::compose::NodeHandle> {
+pub(crate) unsafe fn first(r: *const c_void) -> Option<zgx::compose::NodeHandle> {
     // SAFETY: the caller's.
     unsafe { node_ref(r) }.peek()
 }
@@ -475,4 +475,126 @@ pub unsafe extern "C" fn zgx_list_replace(l: *const c_void, items: *const u64, c
     if l.with_untracked(|v| v.as_slice() != items) {
         l.set(items.to_vec());
     }
+}
+
+// States read without being followed, and text states read in part.
+
+macro_rules! peeks {
+    ($($ty:ty: $peek:ident;)*) => {$(
+        /// The state's value, not followed: a computed value or an effect
+        /// reading it isn't run again as it changes.
+        ///
+        /// # Safety
+        #[doc = concat!("`state` is a live `", stringify!($ty), "` state.")]
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn $peek(state: *const c_void) -> $ty {
+            // SAFETY: the caller's.
+            unsafe { crate::lent::<$ty>(state) }.with_untracked(|v| *v)
+        }
+    )*};
+}
+peeks! {
+    i64: zgx_state_int_peek;
+    f64: zgx_state_num_peek;
+    bool: zgx_state_bool_peek;
+}
+
+/// Copies as much of `bytes` as fits into `out` (`cap` bytes); its length.
+///
+/// # Safety
+/// `out` has room for `cap` bytes (null for 0).
+unsafe fn copy_out(bytes: &[u8], out: *mut u8, cap: usize) -> usize {
+    let n = bytes.len().min(cap);
+    if n > 0 {
+        // SAFETY: the caller's: room for `cap` bytes.
+        unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), out, n) };
+    }
+    bytes.len()
+}
+
+/// `zgx_state_str_get`, not followed.
+///
+/// # Safety
+/// As `zgx_state_str_get`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_state_str_peek(
+    state: *const c_void,
+    out: *mut u8,
+    cap: usize,
+) -> usize {
+    // SAFETY: the caller's.
+    unsafe { crate::lent::<String>(state) }
+        // SAFETY: the caller's.
+        .with_untracked(|text| unsafe { copy_out(text.as_bytes(), out, cap) })
+}
+
+/// Bytes `from` to `to` (not included) of a text state's text, past its
+/// end cut short: as much as fits copied into `out`, their length returned.
+/// Only those bytes are copied (a draft's line, not the whole draft);
+/// followed as `zgx_state_str_get` is.
+///
+/// # Safety
+/// As `zgx_state_str_get`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_state_str_sub(
+    state: *const c_void,
+    from: usize,
+    to: usize,
+    out: *mut u8,
+    cap: usize,
+) -> usize {
+    // SAFETY: the caller's.
+    unsafe { crate::lent::<String>(state) }.with(|text| {
+        let bytes = text.as_bytes();
+        let to = to.min(bytes.len());
+        let from = from.min(to);
+        // SAFETY: the caller's.
+        unsafe { copy_out(&bytes[from..to], out, cap) }
+    })
+}
+
+/// Where `query` (`len` bytes) is in a text state's text, searched where
+/// it is held: each match's byte range, `from` then `to`, written as two
+/// words into `out` while there is room (`cap` matches), at most `limit`
+/// (ASCII letters' case folded unless `match_case`). Returns how many
+/// there are up to `limit` (more than `cap`: call again with room), and
+/// `more` whether there were more than `limit`. Followed as
+/// `zgx_state_str_get` is.
+///
+/// # Safety
+/// As `zgx_state_str_get`; `query` is `len` bytes; `out` has room for
+/// `cap` pairs of words; `more` is writable or null.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_state_str_find(
+    state: *const c_void,
+    query: *const u8,
+    len: usize,
+    match_case: bool,
+    limit: usize,
+    out: *mut u64,
+    cap: usize,
+    more: *mut bool,
+) -> usize {
+    let needle = if query.is_null() || len == 0 {
+        &[][..]
+    } else {
+        // SAFETY: the caller's.
+        unsafe { std::slice::from_raw_parts(query, len) }
+    };
+    // SAFETY: the caller's.
+    let (found, past) = unsafe { crate::lent::<String>(state) }.with(|text| {
+        zgx_script::native::areas::reactive::find_text(text, needle, match_case, limit)
+    });
+    for (i, &(from, to)) in found.iter().take(cap).enumerate() {
+        // SAFETY: the caller's: room for `cap` pairs.
+        unsafe {
+            *out.add(2 * i) = from as u64;
+            *out.add(2 * i + 1) = to as u64;
+        }
+    }
+    if !more.is_null() {
+        // SAFETY: the caller's.
+        unsafe { *more = past };
+    }
+    found.len()
 }

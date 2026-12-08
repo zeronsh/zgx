@@ -4,7 +4,7 @@
 //! A combobox's items are listed by the app's function into
 //! [`zgx_combo_item`].
 use crate::{platform::RawStr, text};
-use zgx_script::native::areas::controls::{ComboItems, TabLabel};
+use zgx_script::native::areas::controls::{ComboItems, SelectItems, TabLabel};
 
 /// Lists an item in a combobox's list (`out`, as its items function was
 /// given it): its value, what it shows (its value if empty), and a detail
@@ -44,4 +44,27 @@ pub unsafe extern "C" fn zgx_tab_label(out: *mut TabLabel, label: RawStr, closab
     let out = unsafe { &mut *out };
     out.label = label.to_owned();
     out.closable = closable;
+}
+
+/// Lists an option in a select's options (`out`, as its function was
+/// given it): its value, what it shows (its value if empty), and whether it
+/// is shown but not chosen.
+///
+/// # Safety
+/// `out` is what a select's options function was given, during its call;
+/// each text is as long as it says, live for the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_select_option(
+    out: *mut SelectItems,
+    value: RawStr,
+    label: RawStr,
+    disabled: bool,
+) {
+    // SAFETY: the caller's, as each below.
+    let value = unsafe { text(value.at, value.len) }.unwrap_or("");
+    let label = match unsafe { text(label.at, label.len) } {
+        Some("") | None => value,
+        Some(label) => label,
+    };
+    unsafe { &mut *out }.push(value, label, disabled);
 }

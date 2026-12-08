@@ -154,3 +154,41 @@ items_change_in_place_and_each_keeps_a_rows_view :: proc(t: ^testing.T) {
 	ui.replace_items(ids, {2})
 	testing.expect(t, ui.has_text(h, "two") && !ui.has_text(h, "four"))
 }
+
+Peeked :: struct {
+	n:    ui.Int,
+	runs: int,
+}
+
+@(test)
+a_peek_reads_without_following_and_text_states_read_in_part :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	seen := Peeked{n = ui.state(1)}
+	e := ui.effect(proc(s: ^Peeked) {
+			s.runs += 1
+			_ = ui.peek(s.n)
+		}, &seen)
+	defer ui.release_effect(e)
+	ui.mount(h, ui.text({"x"}))
+	ui.set(seen.n, 2)
+	ui.wait(h, 0)
+	testing.expect_value(t, seen.runs, 1)
+	testing.expect_value(t, ui.peek(seen.n), 2)
+	ui.update(seen.n, proc(v: int) -> int {return v * 10})
+	testing.expect_value(t, ui.get(seen.n), 20)
+	draft := ui.state("Hello hello HELLO")
+	ui.update(draft, proc(v: string) -> string {return "Hello hello HELLO!"})
+	testing.expect_value(t, ui.peek(draft), "Hello hello HELLO!")
+	testing.expect_value(t, ui.sub(draft, 6, 11), "hello")
+	testing.expect_value(t, ui.sub(draft, 12, 99), "HELLO!")
+	testing.expect_value(t, ui.sub(draft, 50, 99), "")
+	found, more := ui.find(draft, "hello")
+	testing.expect_value(t, len(found), 1)
+	testing.expect(t, len(found) == 1 && found[0] == ui.Match{6, 11})
+	testing.expect(t, !more)
+	found, more = ui.find(draft, "hello", match_case = false, limit = 2)
+	testing.expect_value(t, len(found), 2)
+	testing.expect(t, len(found) == 2 && found[0] == ui.Match{0, 5} && found[1] == ui.Match{6, 11})
+	testing.expect(t, more)
+}

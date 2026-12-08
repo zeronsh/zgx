@@ -128,6 +128,46 @@ tabs :: proc(t: Tabs, args: []Arg = nil) -> Node {
 	return node(KIND_TABS, args, own[:n])
 }
 
+// A select's options as they change (relabelled in another locale, added,
+// removed), in place of its `ui.option`s: `f` lists them with
+// `ui.select_option`, and runs again as the states it reads change; the
+// menu and what the select shows follow, options kept by their value.
+Select_List :: distinct rawptr
+select_options_plain :: proc(f: proc(list: Select_List)) -> Prop {
+	return {prop = EXTRA_SELECT_OPTIONS, tag = TAG_FN, a = u64(uintptr(rawptr(items_plain))), b = u64(uintptr(rawptr(f)))}
+}
+select_options_data :: proc(f: proc(list: Select_List, data: ^$T), data: ^T) -> Prop {
+	return {prop = EXTRA_SELECT_OPTIONS, tag = TAG_FN, a = u64(uintptr(rawptr(items_with))), b = u64(uintptr(rawptr(f))), c = u64(uintptr(data))}
+}
+select_options :: proc {
+	select_options_plain,
+	select_options_data,
+}
+// Lists an option: its value, what it shows (`value` if ""), and whether
+// it shows without being chosen.
+select_option :: proc(list: Select_List, value: string, label := "", disabled := false) {
+	zgx_select_option(rawptr(list), raw_str(value), raw_str(label), disabled)
+}
+
+// Sections, one open at most: `open` is the open one's place (from 0), or
+// -1, both ways; opening one closes the one open. A section's content is
+// made as it opens.
+//
+//	ui.accordion(open, {{"Shipping", shipping}, {"Payment", payment}})
+Section :: struct {
+	title:   string,
+	content: proc() -> Node,
+}
+accordion :: proc(open: Int, sections: []Section, args: []Arg = nil) -> Node {
+	own := make([]Raw_Prop, 1 + 2 * len(sections), context.temp_allocator)
+	own[0] = {prop = EXTRA_VALUE, tag = TAG_STATE_INT, a = u64(uintptr(open))}
+	for s, i in sections {
+		own[1 + 2 * i] = string_prop(EXTRA_OPTION, s.title)
+		own[2 + 2 * i] = {prop = EXTRA_CONTENT, tag = TAG_FN, a = u64(uintptr(rawptr(call_branch))), b = u64(uintptr(rawptr(s.content)))}
+	}
+	return node(KIND_ACCORDION, args, own)
+}
+
 // A field editing `ui.combo_text(text)` with `ui.combo_items(f)` listed
 // under it as it is typed in: choosing one sets its value (a `Str`, "" for
 // none) to the item's, and the field to its label. `f` lists what should
@@ -222,3 +262,205 @@ option_label :: proc(label: string, disabled := false) -> Prop {
 	p.c = 1 if disabled else 0
 	return p
 }
+
+// Controlled, as React's controls are: a change the person makes (a
+// checkbox's, a slider's, a radio button's, a segmented control's, a
+// stepper's or a select's) goes to `f` instead of the control's value,
+// which it shows again until the app changes it. Its value is then
+// usually a computed one: an optimistic switch showing the loaded record.
+//
+//	ui.checkbox({ui.label("Done"), ui.value(done_of_task), ui.on_change(proc(on: bool) {save(on)})})
+on_change :: proc {
+	on_change_bool,
+	on_change_bool_data,
+	on_change_int,
+	on_change_int_data,
+	on_change_num,
+	on_change_num_data,
+	on_change_text,
+	on_change_text_data,
+}
+@(private)
+Raw_Changed :: #type proc "c" (data, user: rawptr, number: f64, text: Raw_Str)
+@(private)
+changed :: proc(call: Raw_Changed, f: rawptr, data: rawptr) -> Prop {
+	return {prop = EXTRA_ON_CHANGE, tag = TAG_FN, a = u64(uintptr(rawptr(call))), b = u64(uintptr(f)), c = u64(uintptr(data))}
+}
+on_change_bool :: proc(f: proc(on: bool)) -> Prop {
+	return changed(proc "c" (data, _: rawptr, n: f64, _: Raw_Str) {
+		context = handler_context
+		(cast(proc(_: bool))data)(n != 0)
+	}, rawptr(f), nil)
+}
+on_change_bool_data :: proc(f: proc(on: bool, data: ^$T), data: ^T) -> Prop {
+	return changed(proc "c" (data, user: rawptr, n: f64, _: Raw_Str) {
+		context = handler_context
+		(cast(proc(_: bool, _: rawptr))data)(n != 0, user)
+	}, rawptr(f), data)
+}
+on_change_int :: proc(f: proc(n: int)) -> Prop {
+	return changed(proc "c" (data, _: rawptr, n: f64, _: Raw_Str) {
+		context = handler_context
+		(cast(proc(_: int))data)(int(n))
+	}, rawptr(f), nil)
+}
+on_change_int_data :: proc(f: proc(n: int, data: ^$T), data: ^T) -> Prop {
+	return changed(proc "c" (data, user: rawptr, n: f64, _: Raw_Str) {
+		context = handler_context
+		(cast(proc(_: int, _: rawptr))data)(int(n), user)
+	}, rawptr(f), data)
+}
+on_change_num :: proc(f: proc(v: f64)) -> Prop {
+	return changed(proc "c" (data, _: rawptr, n: f64, _: Raw_Str) {
+		context = handler_context
+		(cast(proc(_: f64))data)(n)
+	}, rawptr(f), nil)
+}
+on_change_num_data :: proc(f: proc(v: f64, data: ^$T), data: ^T) -> Prop {
+	return changed(proc "c" (data, user: rawptr, n: f64, _: Raw_Str) {
+		context = handler_context
+		(cast(proc(_: f64, _: rawptr))data)(n, user)
+	}, rawptr(f), data)
+}
+on_change_text :: proc(f: proc(s: string)) -> Prop {
+	return changed(proc "c" (data, _: rawptr, _: f64, s: Raw_Str) {
+		context = handler_context
+		(cast(proc(_: string))data)(str_of(s))
+	}, rawptr(f), nil)
+}
+on_change_text_data :: proc(f: proc(s: string, data: ^$T), data: ^T) -> Prop {
+	return changed(proc "c" (data, user: rawptr, _: f64, s: Raw_Str) {
+		context = handler_context
+		(cast(proc(_: string, _: rawptr))data)(str_of(s), user)
+	}, rawptr(f), data)
+}
+
+// A form's field, as the form keeps it (`ui.form`'s: it lives as long as
+// the form): its value (a state, of the type `value_tag` says), whether it
+// has been left, its error ("" for none), its ref, and what submits the
+// form. `ui.field(f)` binds a control or an input to it: its value unless
+// one is given, `touched` set as it loses focus, its error said, its ref
+// held, and Enter in a one-line input submitting, after the input's own
+// `on_key` (one that takes the key stops it).
+Form_Field :: struct {
+	value_tag: u8,
+	value:     rawptr,
+	touched:   Bool,
+	error:     Str,
+	ref:       Ref,
+	submit:    proc "c" (data, user: rawptr),
+	data:      rawptr,
+	user:      rawptr,
+}
+field :: proc(f: ^Form_Field) -> Prop {return {prop = EXTRA_FIELD, tag = TAG_INDEX, a = u64(uintptr(f))}}
+
+// What assistive technology hears of any element (Luau's `role`,
+// `heading`, `selected`, `expanded`, `live` ...): read by VoiceOver,
+// Narrator and Orca, and by `role:` selectors' readers. A state given is
+// followed.
+//
+//	ui.row({ui.aria_role("tab"), ui.selected(is_open), ui.on_click(open), "Inbox"})
+//
+// Its role, by ARIA's name ("button", "tab", "listbox", "switch" ...):
+// what assistive technology takes it for (`ui.role` is what selectors
+// match).
+aria_role :: proc(name: string) -> Prop {return Prop(string_prop(EXTRA_ARIA_ROLE, name))}
+// Its name to assistive technology, fixed or followed (`ui.label` names a
+// control or an input, and what selectors match).
+aria_label :: proc {
+	aria_label_text,
+	aria_label_state,
+}
+aria_label_text :: proc(name: string) -> Prop {return Prop(string_prop(EXTRA_ARIA_LABEL, name))}
+aria_label_state :: proc(name: Str) -> Prop {return {prop = EXTRA_ARIA_LABEL, tag = TAG_STATE_STR, a = u64(uintptr(name))}}
+// A section title of `level`, 1 to 6 (`h1`...`h6`): readers list headings
+// and move between them.
+heading :: proc(level: int) -> Prop {return {prop = EXTRA_HEADING, tag = TAG_NUM, a = transmute(u64)f64(level)}}
+// Its level in a tree or an outline, from 1.
+level :: proc {
+	level_int,
+	level_state,
+}
+level_int :: proc(n: int) -> Prop {return {prop = EXTRA_LEVEL, tag = TAG_NUM, a = transmute(u64)f64(n)}}
+level_state :: proc(n: Int) -> Prop {return {prop = EXTRA_LEVEL, tag = TAG_STATE_INT, a = u64(uintptr(n))}}
+@(private)
+a11y_flag :: proc(prop: u16, on: bool) -> Prop {return {prop = prop, tag = TAG_BOOL, word = u32(on)}}
+@(private)
+a11y_state :: proc(prop: u16, s: Bool) -> Prop {return {prop = prop, tag = TAG_STATE_BOOL, a = u64(uintptr(s))}}
+// Whether an option, tab or item is the chosen one.
+selected :: proc {
+	selected_bool,
+	selected_state,
+}
+selected_bool :: proc(on: bool) -> Prop {return a11y_flag(EXTRA_SELECTED, on)}
+selected_state :: proc(s: Bool) -> Prop {return a11y_state(EXTRA_SELECTED, s)}
+// Whether what it opens shows.
+expanded :: proc {
+	expanded_bool,
+	expanded_state,
+}
+expanded_bool :: proc(on: bool) -> Prop {return a11y_flag(EXTRA_EXPANDED, on)}
+expanded_state :: proc(s: Bool) -> Prop {return a11y_state(EXTRA_EXPANDED, s)}
+// Whether a toggle button is pressed in.
+pressed :: proc {
+	pressed_bool,
+	pressed_state,
+}
+pressed_bool :: proc(on: bool) -> Prop {return a11y_flag(EXTRA_PRESSED, on)}
+pressed_state :: proc(s: Bool) -> Prop {return a11y_state(EXTRA_PRESSED, s)}
+// A checked element is one of a group's choices (a radio's).
+radio_item :: proc() -> Prop {return a11y_flag(EXTRA_RADIO_ITEM, true)}
+Live :: enum {
+	Off,
+	// Announced once the reader is idle: a count, a "Sent" note.
+	Polite,
+	// Announced at once, interrupting.
+	Assertive,
+}
+// Changes to the text in it are announced.
+live :: proc(how: Live) -> Prop {return {prop = EXTRA_LIVE, tag = TAG_NUM, a = transmute(u64)f64(int(how))}}
+// Read after its name, as a hint.
+description :: proc {
+	description_text,
+	description_state,
+}
+description_text :: proc(text: string) -> Prop {return Prop(string_prop(EXTRA_DESCRIPTION, text))}
+description_state :: proc(text: Str) -> Prop {return {prop = EXTRA_DESCRIPTION, tag = TAG_STATE_STR, a = u64(uintptr(text))}}
+// What is wrong with its value ("" while fine): heard as invalid, the
+// message after its description.
+error :: proc {
+	error_text,
+	error_state,
+}
+error_text :: proc(text: string) -> Prop {return Prop(string_prop(EXTRA_ERROR, text))}
+error_state :: proc(text: Str) -> Prop {return {prop = EXTRA_ERROR, tag = TAG_STATE_STR, a = u64(uintptr(text))}}
+// Left out of the accessibility tree, with what it holds: decoration, or
+// what is said elsewhere.
+aria_hidden :: proc() -> Prop {return a11y_flag(EXTRA_HIDDEN, true)}
+// While it shows, read alone (a sheet or dialog the app builds itself).
+aria_modal :: proc() -> Prop {return a11y_flag(EXTRA_MODAL, true)}
+// What its value reads as ("High", "40%"): a slider's, or a `numeric` one's.
+value_text :: proc {
+	value_text_text,
+	value_text_state,
+}
+value_text_text :: proc(text: string) -> Prop {return Prop(string_prop(EXTRA_VALUE_TEXT, text))}
+value_text_state :: proc(text: Str) -> Prop {return {prop = EXTRA_VALUE_TEXT, tag = TAG_STATE_STR, a = u64(uintptr(text))}}
+// The id (`ui.id`) of the descendant the focus is on in its place, "" for
+// none: a list's highlighted row while its field keeps the keyboard.
+active_descendant :: proc(id: Str) -> Prop {return {prop = EXTRA_ACTIVE_DESCENDANT, tag = TAG_STATE_STR, a = u64(uintptr(id))}}
+// A value in `ui.value_min`..`ui.value_max` (a control of the app's own:
+// `ui.aria_role("slider")`).
+numeric :: proc(value: Num) -> Prop {return {prop = EXTRA_NUMERIC, tag = TAG_STATE_NUM, a = u64(uintptr(value))}}
+// What moves a `numeric` value by `ui.step`: assistive technology's
+// increment and decrement, given the value asked for.
+adjust :: proc(f: proc(v: f64)) -> Prop {
+	p := changed(proc "c" (data, _: rawptr, n: f64, _: Raw_Str) {
+		context = handler_context
+		(cast(proc(_: f64))data)(n)
+	}, rawptr(f), nil)
+	p.prop = EXTRA_ADJUST
+	return p
+}
+// The arrow keys, Page Up and Down, Home and End move it too.
+adjust_keys :: proc() -> Prop {return a11y_flag(EXTRA_ADJUST_KEYS, true)}

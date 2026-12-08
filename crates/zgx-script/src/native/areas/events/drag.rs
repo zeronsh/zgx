@@ -57,6 +57,32 @@ pub type FilesFn = unsafe extern "C" fn(
     at: *const RawDrag,
 ) -> bool;
 
+/// What a drag carries to other apps, listed by its source's
+/// [`ExportFn`] with [`DragExport::push`].
+#[doc(hidden)]
+#[derive(Default)]
+pub struct DragExport(Vec<zgx::input::DragItem>);
+impl DragExport {
+    /// Adds an item: `kind` 0 text, 1 a URL, 2 a file's path, 3 an
+    /// encoded image (PNG, JPEG, TIFF); text not UTF-8 is skipped.
+    pub fn push(&mut self, kind: u32, bytes: &[u8]) {
+        use zgx::input::DragItem;
+        let text = || std::str::from_utf8(bytes).ok().map(str::to_owned);
+        self.0.extend(match kind {
+            0 => text().map(DragItem::Text),
+            1 => text().map(DragItem::Url),
+            2 => text().map(|path| DragItem::File(path.into())),
+            3 => Some(DragItem::Image(bytes.into())),
+            _ => None,
+        });
+    }
+}
+/// A source's export, given its payload, listing into `out` what other
+/// apps take as the drag leaves the window.
+#[doc(hidden)]
+pub type ExportFn =
+    unsafe extern "C" fn(data: *mut c_void, user: *mut c_void, payload: u64, out: *mut DragExport);
+
 /// A function of the caller's and its two words.
 #[derive(Clone, Copy)]
 struct Fn3<F>(F, *mut c_void, *mut c_void);
@@ -103,6 +129,7 @@ struct Drags {
     spring: Option<Fn3<PayloadFn>>,
     file_drop: Option<Fn3<FilesFn>>,
     file_hover: Option<Fn3<super::EventFn>>,
+    export: Option<Fn3<ExportFn>>,
 }
 
 /// `view` given its node's drag properties among `own`; untouched without.
@@ -129,6 +156,7 @@ pub(super) unsafe fn apply(mut view: View, own: &[RawProp]) -> View {
                 extra::ON_DRAG_SPRING => d.spring = fn_of(p),
                 extra::ON_FILE_DROP => d.file_drop = fn_of(p),
                 extra::ON_FILE_HOVER => d.file_hover = fn_of(p),
+                extra::DRAG_EXPORT => d.export = fn_of(p),
                 _ => {}
             }
         }
@@ -181,6 +209,14 @@ pub(super) unsafe fn apply(mut view: View, own: &[RawProp]) -> View {
             };
             // SAFETY: the caller's.
             unsafe { outside.call(*payload, &at) };
+        });
+    }
+    if let Some(Fn3(f, data, user)) = d.export {
+        view = view.drag_export(move |payload: &Payload| {
+            let mut out = DragExport::default();
+            // SAFETY: the caller's.
+            unsafe { f(data, user, payload.0, &mut out) };
+            out.0
         });
     }
     if let Some(moves) = d.moves_window {

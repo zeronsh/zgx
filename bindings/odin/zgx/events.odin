@@ -33,6 +33,8 @@ Event_Kind :: enum u32 {
 	Visible,
 	// Files from another app came over it (`.On` held), or left.
 	File_Hover,
+	// A step back (`button` 0) or forward (1): `on_navigate`.
+	Navigate,
 }
 
 // What is held, and what else is true of an event.
@@ -126,6 +128,29 @@ on_double_click_data :: proc(h: proc(e: Event, data: rawptr) -> bool, data: rawp
 on_aux_click :: proc {on_aux_click_plain, on_aux_click_data}
 on_aux_click_plain :: proc(h: proc(e: Event) -> bool) -> Prop {return event_prop(EXTRA_ON_AUX_CLICK, h)}
 on_aux_click_data :: proc(h: proc(e: Event, data: rawptr) -> bool, data: rawptr) -> Prop {return event_prop_data(EXTRA_ON_AUX_CLICK, h, data)}
+// A step back or forward made over it, `forward` saying which: on macOS a
+// trackpad's swipe between pages (two fingers across, or three, as the
+// system's setting has it), where nothing under the fingers scrolls that
+// way, as Safari goes back and forward. The nearest with it takes it.
+on_navigate :: proc {on_navigate_plain, on_navigate_data}
+on_navigate_plain :: proc(f: proc(forward: bool)) -> Prop {
+	return drag_prop(EXTRA_ON_NAVIGATE, rawptr(call_navigate), rawptr(f))
+}
+on_navigate_data :: proc(f: proc(forward: bool, data: ^$T), data: ^T) -> Prop {
+	return drag_prop(EXTRA_ON_NAVIGATE, rawptr(call_navigate_data), rawptr(f), data)
+}
+@(private)
+call_navigate :: proc "c" (data, _: rawptr, e: ^Raw_Event) -> bool {
+	context = handler_context
+	(cast(proc(_: bool))data)(e.button == 1)
+	return true
+}
+@(private)
+call_navigate_data :: proc "c" (data, user: rawptr, e: ^Raw_Event) -> bool {
+	context = handler_context
+	(cast(proc(_: bool, _: rawptr))data)(e.button == 1, user)
+	return true
+}
 // Its size changed (`e.width`, `e.height`), first as it is laid out; moving doesn't call it.
 on_resize :: proc {on_resize_plain, on_resize_data}
 on_resize_plain :: proc(h: proc(e: Event) -> bool) -> Prop {return event_prop(EXTRA_ON_RESIZE, h)}
@@ -298,6 +323,29 @@ on_drag_outside :: proc(f: proc(payload: u64, at: Drag)) -> Prop {return drag_pr
 // As the drag starts: true moves its window with the pointer instead of
 // showing a preview (macOS), as a window's only tab does.
 drag_moves_window :: proc(f: proc(payload: u64) -> bool) -> Prop {return drag_prop(EXTRA_DRAG_MOVES_WINDOW, rawptr(call_payload_bool), rawptr(f))}
+// What a drag from it carries to other apps as it leaves the window
+// (macOS: Finder, Mail or a browser take it; `on_drag_end` hears whether
+// one did): `f` lists it with `export_text`, `export_url`, `export_file`
+// and `export_image`.
+//
+//	ui.drag_export(proc(payload: u64, out: ui.Drag_Export) {ui.export_file(out, paths[payload])})
+Drag_Export :: distinct rawptr
+drag_export :: proc(f: proc(payload: u64, out: Drag_Export)) -> Prop {
+	return drag_prop(EXTRA_DRAG_EXPORT, rawptr(call_export), rawptr(f))
+}
+@(private)
+call_export :: proc "c" (data, _: rawptr, payload: u64, out: rawptr) {
+	context = handler_context
+	(cast(proc(_: u64, _: Drag_Export))data)(payload, Drag_Export(out))
+}
+export_text :: proc(out: Drag_Export, text: string) {zgx_drag_export_item(rawptr(out), 0, raw_str(text))}
+export_url :: proc(out: Drag_Export, url: string) {zgx_drag_export_item(rawptr(out), 1, raw_str(url))}
+// A file, by its path.
+export_file :: proc(out: Drag_Export, path: string) {zgx_drag_export_item(rawptr(out), 2, raw_str(path))}
+// An encoded image (PNG, JPEG, TIFF).
+export_image :: proc(out: Drag_Export, bytes: []u8) {
+	zgx_drag_export_item(rawptr(out), 3, {at = raw_data(bytes), len = uint(len(bytes))})
+}
 // Whether it takes a payload coming over it (without it, every one).
 drop_when :: proc(f: proc(payload: u64) -> bool) -> Prop {return drag_prop(EXTRA_DROP_WHEN, rawptr(call_payload_bool), rawptr(f))}
 // A drag it takes moves over it.
