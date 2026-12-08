@@ -1463,6 +1463,19 @@ impl View {
         self.click = Some(Box::new(callback));
         self
     }
+    /// Run `first` as the view is activated, before the click handler it
+    /// has (a control's own, or `on_click`'s): a control's sound.
+    #[doc(hidden)]
+    pub fn before_click(mut self, mut first: impl FnMut() + 'static) -> Self {
+        let mut then = self.click.take();
+        self.click = Some(Box::new(move |held| {
+            first();
+            if let Some(then) = &mut then {
+                then(held);
+            }
+        }));
+        self
+    }
     /// Append an owned listener for capture, target and bubble events.
     /// Inspect `EventContext::phase` to select a phase. Listeners run in declaration
     /// order, before built-in handlers; component wrapper listeners follow inner ones.
@@ -2331,6 +2344,11 @@ impl View {
     pub fn row_text(mut self, text: impl Fn(usize) -> Option<String> + 'static) -> Self {
         self.rare_mut().row_text = Some(std::rc::Rc::new(text));
         self
+    }
+    /// Whether it is a virtual list: what takes `row_text`.
+    #[doc(hidden)]
+    pub fn is_virtual_list(&self) -> bool {
+        matches!(self.kind, Kind::VirtualList(_))
     }
     /// `row_text`, for a list that also says how many rows it has
     /// (`count`): a copy's hook asked where a selection ends past them all

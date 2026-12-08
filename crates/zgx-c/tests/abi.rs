@@ -301,6 +301,14 @@ fn the_header_and_the_bindings_declare_every_function() {
     // Each area's own: its module, header and Odin file.
     for area in areas::AREAS {
         lib += &read(&format!("src/{}.rs", area.name));
+        // And its submodules' (`src/embed/audio.rs`, `src/platform/fetch.rs`).
+        if let Ok(dir) = std::fs::read_dir(dir.join("src").join(area.name)) {
+            let mut files: Vec<_> = dir.filter_map(|e| Some(e.ok()?.path())).collect();
+            files.sort();
+            for file in files {
+                lib += &std::fs::read_to_string(&file).expect("an area's submodule");
+            }
+        }
         header_text += &read(&format!("include/zgx_{}.h", area.name));
         odin_text += &read(&format!("../../bindings/odin/zgx/{}.odin", area.name));
     }
@@ -309,12 +317,34 @@ fn the_header_and_the_bindings_declare_every_function() {
     exported.extend(names(&lib, ": ", ","));
     exported.extend(names(&lib, ", ", ","));
     exported.extend(names(&lib, ", ", ";"));
+    // The peeks', one a line (`i64: zgx_state_int_peek;`).
+    exported.extend(names(&lib, ": ", ";"));
     assert!(exported.contains("zgx_state_bool_release") && exported.contains("zgx_view_build"));
     let header = names(&header_text, " *", "(");
     let header = &header | &names(&header_text, " ", "(");
     let odin = names(&odin_text, "\t", " :: proc(");
     assert_eq!(header, exported, "include/zgx.h");
     assert_eq!(odin, exported, "bindings/odin/zgx/foreign.odin");
+}
+
+/// The headers compile as C, each area's after zgx.h's own: a name two
+/// declare differently fails here, not in a C caller's build. Where no C
+/// compiler is on the path (`cc`), nothing to check.
+#[test]
+fn the_headers_compile_as_c() {
+    let header = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("include/zgx.h");
+    let checked = std::process::Command::new("cc")
+        .args(["-fsyntax-only", "-Wall", "-Werror", "-x", "c"])
+        .arg(&header)
+        .output();
+    let Ok(checked) = checked else {
+        return;
+    };
+    assert!(
+        checked.status.success(),
+        "include/zgx.h: {}",
+        String::from_utf8_lossy(&checked.stderr)
+    );
 }
 
 /// A child must be an earlier node: one later, or the node itself, is left

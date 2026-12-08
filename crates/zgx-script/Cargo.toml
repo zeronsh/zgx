@@ -232,6 +232,12 @@ name = "compose_remove_native"
 path = "tests/compose_remove_native.rs"
 required-features = ["native"]
 
+# The windows area's kinds in a native tree: also the `native` feature.
+[[test]]
+name = "windows_native"
+path = "tests/windows_native.rs"
+required-features = ["native"]
+
 [[test]]
 # Its own process: it points `TMPDIR` at a directory of its own.
 name = "test_runner_temp"

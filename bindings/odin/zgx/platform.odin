@@ -186,3 +186,195 @@ save_file :: proc(p: Picker, done: proc(path: string, err: string)) {
 open_folder :: proc(p: Picker, done: proc(path: string, err: string)) {
 	ask(p, zgx_open_folder, call_path, rawptr(done))
 }
+
+// HTTP requests (Luau's `ui.fetch`), over HTTP and HTTPS: each on a thread
+// of its own, the window waking only as its answer arrives. `done` hears
+// the answer once, on the interface's thread, what it shows lent for the
+// call; a body that is JSON reads with core:encoding/json.
+//
+//	ui.fetch("https://api.example/people", proc(r: ui.Response, _: rawptr) {
+//		if r.ok {fmt.println(r.body)}
+//	})
+//
+// A body can be read as it arrives (a model's reply, a log): `on_chunk`
+// hears its text in whole characters, `on_event` each server-sent event
+// (`text/event-stream`); `done`'s body is then empty. A file is sent by
+// reading it (core:os) as the body.
+Fetch :: distinct u64
+Header :: struct {
+	name, value: string,
+}
+Response :: struct {
+	// 0 when none came: `error` says why ("cancelled" after `cancel_fetch`).
+	status:  int,
+	// A 2xx status.
+	ok:      bool,
+	// Names in lower case.
+	headers: []Header,
+	body:    string,
+	error:   string,
+}
+Server_Event :: struct {
+	// "message" unless named.
+	event: string,
+	// Its `data` lines, joined by line breaks.
+	data:  string,
+	id:    string,
+	has_id: bool,
+}
+Fetch_Options :: struct {
+	// "GET" when empty.
+	method:      string,
+	headers:     []Header,
+	// Sent when not empty.
+	body:        string,
+	on_chunk:    proc(text: string, data: rawptr),
+	on_event:    proc(e: Server_Event, data: rawptr),
+	// How much of the body has gone out (an upload's bar).
+	on_progress: proc(sent, total: u64, data: rawptr),
+	// What each handler and `done` is given.
+	data:        rawptr,
+}
+
+@(private)
+Raw_Request :: struct {
+	url, method:  Raw_Str,
+	headers:      [^]Raw_Str,
+	header_count: uint,
+	body:         Raw_Str,
+	has_body:     bool,
+}
+@(private)
+Raw_Response :: struct {
+	status:       u16,
+	headers:      [^]Raw_Str,
+	header_count: uint,
+	body, error:  Raw_Str,
+}
+@(private)
+Raw_Server_Event :: struct {
+	event, data, id: Raw_Str,
+	has_id:          bool,
+}
+@(private)
+Raw_Fetch_Calls :: struct {
+	done:     proc "c" (data, user: rawptr, r: ^Raw_Response),
+	chunk:    proc "c" (data, user: rawptr, text: Raw_Str),
+	event:    proc "c" (data, user: rawptr, e: ^Raw_Server_Event),
+	progress: proc "c" (data, user: rawptr, sent, total: u64),
+	data:     rawptr,
+	user:     rawptr,
+}
+// A request's handlers, kept until `done` is told.
+@(private)
+Fetching :: struct {
+	done: proc(r: Response, data: rawptr),
+	opts: Fetch_Options,
+}
+
+@(private)
+str_of :: proc "contextless" (s: Raw_Str) -> string {return string(s.at[:s.len])}
+
+@(private)
+fetch_done :: proc "c" (data, _: rawptr, raw: ^Raw_Response) {
+	context = handler_context
+	f := cast(^Fetching)data
+	headers := make([]Header, raw.header_count, context.temp_allocator)
+	for &h, i in headers {
+		h = {str_of(raw.headers[2 * i]), str_of(raw.headers[2 * i + 1])}
+	}
+	status := int(raw.status)
+	if f.done != nil {
+		f.done({status, status >= 200 && status < 300, headers, str_of(raw.body), str_of(raw.error)}, f.opts.data)
+	}
+	// The heap's: told on whichever context the interface's thread has.
+	free(f, runtime.heap_allocator())
+}
+@(private)
+fetch_chunk :: proc "c" (data, _: rawptr, text: Raw_Str) {
+	context = handler_context
+	f := cast(^Fetching)data
+	f.opts.on_chunk(str_of(text), f.opts.data)
+}
+@(private)
+fetch_event :: proc "c" (data, _: rawptr, e: ^Raw_Server_Event) {
+	context = handler_context
+	f := cast(^Fetching)data
+	f.opts.on_event({str_of(e.event), str_of(e.data), str_of(e.id), e.has_id}, f.opts.data)
+}
+@(private)
+fetch_progress :: proc "c" (data, _: rawptr, sent, total: u64) {
+	context = handler_context
+	f := cast(^Fetching)data
+	f.opts.on_progress(sent, total, f.opts.data)
+}
+
+// Requests `url`: `done` hears the answer once (a cancelled request's too,
+// its error "cancelled"), given `opts.data`. The options' texts are copied.
+fetch :: proc(url: string, done: proc(r: Response, data: rawptr), opts := Fetch_Options{}) -> Fetch {
+	f := new(Fetching, runtime.heap_allocator())
+	f^ = {done, opts}
+	headers := make([]Raw_Str, 2 * len(opts.headers), context.temp_allocator)
+	for h, i in opts.headers {
+		headers[2 * i], headers[2 * i + 1] = raw_str(h.name), raw_str(h.value)
+	}
+	request := Raw_Request{raw_str(url), raw_str(opts.method), raw_data(headers), uint(len(opts.headers)), raw_str(opts.body), len(opts.body) > 0}
+	calls := Raw_Fetch_Calls {
+		done     = fetch_done,
+		chunk    = fetch_chunk if opts.on_chunk != nil else nil,
+		event    = fetch_event if opts.on_event != nil else nil,
+		progress = fetch_progress if opts.on_progress != nil else nil,
+		data     = f,
+	}
+	return Fetch(zgx_fetch(current_runtime, &request, &calls))
+}
+// Stops a request still going: its connection closes, and `done` hears
+// "cancelled" (nothing else after).
+cancel_fetch :: proc(f: Fetch) {zgx_fetch_cancel(u64(f))}
+
+// What the system asks the app to open: a file opened with it, a link to
+// it (its `application_id`'s scheme), a second launch's. `f` hears the
+// files' paths and the other URLs, lent for the call. Several may listen (a
+// router's beside the app's own); what came before the first was added
+// waits for it (the launch's files). Each listens until `release_opener`.
+//
+//	ui.on_open(proc(files, urls: []string) {for f in files {open_document(f)}})
+Opener :: distinct u64
+on_open_plain :: proc(f: proc(files, urls: []string)) -> Opener {
+	return Opener(zgx_on_open(call_open, rawptr(f), nil))
+}
+on_open_data :: proc(f: proc(files, urls: []string, data: ^$T), data: ^T) -> Opener {
+	return Opener(zgx_on_open(call_open_data, rawptr(f), data))
+}
+on_open :: proc {
+	on_open_plain,
+	on_open_data,
+}
+// Stops a handler `on_open` added; false if it had stopped.
+release_opener :: proc(o: Opener) -> bool {return zgx_on_open_release(u64(o))}
+// Hands the handlers `urls` as the system does (`file://` URLs, or paths of
+// files, as files): the files the app's command line names.
+//
+//	ui.open_urls(..os.args[1:])
+open_urls :: proc(urls: ..string) {
+	raw := make([]Raw_Str, len(urls), context.temp_allocator)
+	for u, i in urls {raw[i] = raw_str(u)}
+	zgx_open_urls(raw_data(raw), uint(len(raw)))
+}
+@(private)
+strings_of :: proc(list: [^]Raw_Str, n: uint) -> []string {
+	out := make([]string, n, context.temp_allocator)
+	for i in 0 ..< int(n) {out[i] = string(list[i].at[:list[i].len])}
+	return out
+}
+@(private)
+call_open :: proc "c" (data, _: rawptr, files: [^]Raw_Str, nf: uint, urls: [^]Raw_Str, nu: uint) {
+	context = handler_context
+	(cast(proc(_, _: []string))data)(strings_of(files, nf), strings_of(urls, nu))
+}
+@(private)
+call_open_data :: proc "c" (data, user: rawptr, files: [^]Raw_Str, nf: uint, urls: [^]Raw_Str, nu: uint) {
+	context = handler_context
+	(cast(proc(_, _: []string, _: rawptr))data)(strings_of(files, nf), strings_of(urls, nu), user)
+}
+

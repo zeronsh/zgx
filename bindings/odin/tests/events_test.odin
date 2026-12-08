@@ -95,3 +95,149 @@ on_visible_tells_as_it_scrolls_into_view_and_out :: proc(t: ^testing.T) {
 	testing.expect_value(t, seen.told, 3)
 	testing.expect(t, !seen.on)
 }
+
+Dropped :: struct {
+	payload: u64,
+	drops:   int,
+	ended:   bool,
+	inside:  bool,
+}
+
+@(test)
+a_drag_carries_its_payload_to_the_destination_that_takes_it :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	got := Dropped{}
+	ui.mount(h, ui.column({
+		ui.gap(40),
+		ui.text({ui.on_drag(proc() -> (u64, bool) {return 42, true}), ui.on_drag_end(proc(payload: u64, dropped: bool) {
+				drag_ended = dropped
+			}), "source"}),
+		ui.column({
+			ui.p(20),
+			ui.drop_when(proc(payload: u64) -> bool {return payload == 42}),
+			ui.on_drop(proc(payload: u64, at: ui.Drag, data: rawptr) {
+					d := cast(^Dropped)data
+					d.payload, d.drops = payload, d.drops + 1
+					d.inside = at.local_x >= 0 && at.local_x <= at.width && at.local_y >= 0 && at.local_y <= at.height
+				}, &got),
+			ui.text({"target"}),
+		}),
+		ui.text({"elsewhere"}),
+	}))
+	drag_ended = false
+	testing.expect(t, ui.drag_to(h, "source", "target"))
+	testing.expect_value(t, got.drops, 1)
+	testing.expect_value(t, got.payload, 42)
+	testing.expect(t, got.inside)
+	testing.expect(t, drag_ended)
+	// Dropped where nothing takes it: no drop, and the end says so.
+	testing.expect(t, ui.drag_to(h, "source", "elsewhere"))
+	testing.expect_value(t, got.drops, 1)
+	testing.expect(t, !drag_ended)
+}
+
+drag_ended: bool
+
+// What the export below was asked for: this test's alone.
+exported_payload: u64
+exports: int
+
+@(test)
+a_drag_lists_what_it_carries_to_other_apps_as_it_starts :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	ui.mount(h, ui.column({
+		ui.gap(40),
+		ui.text({ui.on_drag(proc() -> (u64, bool) {return 9, true}), ui.drag_export(proc(payload: u64, out: ui.Drag_Export) {
+				exported_payload, exports = payload, exports + 1
+				ui.export_text(out, "notes.txt")
+				ui.export_url(out, "https://example.com/notes")
+				ui.export_file(out, "/tmp/notes.txt")
+				ui.export_image(out, {0x89, 'P', 'N', 'G'})
+			}), "file"}),
+		ui.text({"elsewhere"}),
+	}))
+	testing.expect(t, ui.drag_to(h, "file", "elsewhere"))
+	testing.expect_value(t, exports, 1)
+	testing.expect_value(t, exported_payload, 9)
+}
+
+Steps :: struct {
+	back, forward: int,
+}
+
+@(test)
+a_swipe_steps_back_or_forward_at_the_nearest_that_takes_it :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	outer, inner := Steps{}, Steps{}
+	step :: proc(forward: bool, s: ^Steps) {
+		if forward {s.forward += 1} else {s.back += 1}
+	}
+	ui.mount(h, ui.column({
+		ui.on_navigate(step, &outer),
+		ui.column({ui.on_navigate(step, &inner), ui.text({"page"})}),
+		ui.text({"around"}),
+	}))
+	testing.expect(t, ui.swipe(h, "page"))
+	testing.expect(t, ui.swipe(h, "page", forward = true))
+	testing.expect_value(t, inner.back, 1)
+	testing.expect_value(t, inner.forward, 1)
+	testing.expect_value(t, outer.back, 0)
+	testing.expect(t, ui.swipe(h, "around"))
+	testing.expect_value(t, outer.back, 1)
+}
+
+// The button the focus last came to: this test's alone.
+focused_label: string
+
+@(test)
+a_focus_group_is_one_tab_stop_its_arrows_moving_inside :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	first := ui.ref()
+	defer ui.release_ref(first)
+	labels := [?]string{"Before", "Bold", "Italic", "Under", "After"}
+	took :: proc(e: ui.Event, data: rawptr) -> bool {
+		focused_label = (cast(^string)data)^
+		return false
+	}
+	ui.mount(h, ui.column({
+		ui.button({ui.ref(first), ui.on_focus(took, &labels[0]), labels[0]}),
+		ui.row({
+			ui.focus_group(.Horizontal),
+			ui.button({ui.on_focus(took, &labels[1]), labels[1]}),
+			ui.button({ui.on_focus(took, &labels[2]), labels[2]}),
+			ui.button({ui.on_focus(took, &labels[3]), labels[3]}),
+		}),
+		ui.button({ui.on_focus(took, &labels[4]), labels[4]}),
+	}))
+	testing.expect(t, ui.focus(first))
+	ui.wait(h, 0)
+	testing.expect_value(t, focused_label, "Before")
+	// Tab lands on the group's first, the arrows move along it, and Tab
+	// leaves the group whole.
+	testing.expect(t, ui.press_key(h, "Tab"))
+	testing.expect_value(t, focused_label, "Bold")
+	testing.expect(t, ui.press_key(h, "ArrowRight"))
+	testing.expect_value(t, focused_label, "Italic")
+	testing.expect(t, ui.press_key(h, "Tab"))
+	testing.expect_value(t, focused_label, "After")
+	// Back in, Shift-Tab lands where it left.
+	testing.expect(t, ui.press_key(h, "Tab", {.Shift}))
+	testing.expect_value(t, focused_label, "Italic")
+	testing.expect(t, !ui.press_key(h, "NoSuchKey"))
+}
+
+@(test)
+a_zoomable_element_holds_its_zoom_in_a_state :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	zoom := ui.state(1.0)
+	ui.mount(h, ui.column({ui.zoomable(zoom), ui.text({"map"})}))
+	testing.expect(t, ui.has_text(h, "map"))
+	ui.set(zoom, 2.0)
+	ui.wait(h, 0)
+	testing.expect_value(t, ui.get(zoom), 2.0)
+}

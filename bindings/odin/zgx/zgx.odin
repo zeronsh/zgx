@@ -1071,13 +1071,7 @@ set_theme :: proc(name: string) -> bool {
 	return zgx_theme_set(current_runtime, raw_data(name), uint(len(name)))
 }
 
-// An app: a window, run until it closes.
-
-Window :: struct {
-	title:  string,
-	width:  f64,
-	height: f64,
-}
+// An app: a window (`windows.odin`'s `Window`), run until it closes.
 
 @(private, thread_local)
 current_app: Raw_App
@@ -1096,14 +1090,16 @@ setup :: proc "c" (data: rawptr, app: Raw_App) {
 	zgx_app_render(app, take(running.build()))
 }
 
-// Opens a window and runs until it closes, `build` making its interface
-// (once: what changes, changes through states). 0 when it ran.
-run :: proc(window: Window, build: proc() -> Node) -> int {
+// Opens a window and runs until the app quits (as its last window closes,
+// unless `app.keep_running`), `build` making its interface (once: what
+// changes, changes through states). 0 when it ran; 1 when it couldn't
+// start; `RUN_BAD_APPLICATION_ID`.
+run :: proc(window: Window, build: proc() -> Node, app: App_Options = {}) -> int {
 	assert(zgx_abi() == ABI, "zgx: the library and these bindings are of different versions")
 	handler_context = context
 	running := Running{build}
-	raw := Raw_Window{raw_data(window.title), uint(len(window.title)), window.width, window.height}
-	ran := int(zgx_app_run(&raw, setup, &running))
+	raw := raw_app(window, app)
+	ran := int(zgx_app_run_with(&raw, setup, &running))
 	release_builder()
 	return ran
 }
@@ -1121,7 +1117,7 @@ headless :: proc(width: f32 = 800, height: f32 = 600) -> Headless {
 }
 // Mounts the tree written so far, its root `root`, and lays it out.
 mount :: proc(h: Headless, root: Node) {zgx_headless_mount(Raw_Headless(h), take(root))}
-// Whether a text shows exactly `s`.
+// Whether a text (or a paragraph, all its runs) shows exactly `s`.
 has_text :: proc(h: Headless, s: string) -> bool {
 	return zgx_headless_has_text(Raw_Headless(h), raw_data(s), uint(len(s)))
 }
@@ -1129,14 +1125,96 @@ has_text :: proc(h: Headless, s: string) -> bool {
 click :: proc(h: Headless, s: string) -> bool {
 	return zgx_headless_click_text(Raw_Headless(h), raw_data(s), uint(len(s)))
 }
+// Clicks it with mouse button `button`, numbered as `Event.button` (4 back,
+// 5 forward).
+click_button :: proc(h: Headless, s: string, button: int) -> bool {
+	return zgx_headless_click_button(Raw_Headless(h), raw_data(s), uint(len(s)), u32(button))
+}
 // Moves the pointer over the text showing exactly `s`.
 hover_over :: proc(h: Headless, s: string) -> bool {
 	return zgx_headless_hover_text(Raw_Headless(h), raw_data(s), uint(len(s)))
+}
+// Presses and lets go the key named `name` ("Tab", "ArrowDown", "Escape",
+// "F5", a character) where the focus is, `held` (of Shift, Ctrl, Alt,
+// Meta) held; false if no key has that name.
+press_key :: proc(h: Headless, name: string, held: bit_set[Held;u32] = {}) -> bool {
+	return zgx_headless_key(Raw_Headless(h), raw_data(name), uint(len(name)), transmute(u32)held)
+}
+// Steps back (or forward) over the text showing exactly `s`, as a
+// trackpad's swipe between pages there does; whether something took it.
+swipe :: proc(h: Headless, s: string, forward := false) -> bool {
+	return zgx_headless_swipe_text(Raw_Headless(h), raw_data(s), uint(len(s)), forward)
+}
+// Drags from the text showing exactly `from` to the one showing `to`, and
+// lets go there.
+drag_to :: proc(h: Headless, from, to: string) -> bool {
+	return zgx_headless_drag_text(Raw_Headless(h), raw_data(from), uint(len(from)), raw_data(to), uint(len(to)))
 }
 // Where the text showing exactly `s` is laid out (`up` levels above it: 1,
 // the button a label is in), as x, y, width and height.
 headless_bounds :: proc(h: Headless, s: string, up := 0) -> (rect: [4]f32, ok: bool) {
 	ok = zgx_headless_bounds(Raw_Headless(h), raw_data(s), uint(len(s)), u32(up), &rect)
+	return
+}
+// What assistive technology hears of a node: `describe(h, "Save", 1)`,
+// the button whose label is "Save". Its texts are lent until the next call.
+Semantics :: struct {
+	role, name, value, description, error: string,
+	checked, selected, expanded, pressed:  Maybe(bool),
+	hidden, modal, radio_item:             bool,
+	// 0 for none.
+	level:                                 int,
+	live:                                  Live,
+	numeric:                               Maybe(f64),
+}
+@(private)
+Raw_Semantics :: struct {
+	role, name, value, description, error: Raw_Str,
+	states, level, live:                   u32,
+	numeric:                               f64,
+}
+// What the node holding the text showing exactly `s` (`up` levels above
+// it) tells assistive technology; not ok if no text shows it.
+describe :: proc {
+	describe_text,
+	describe_ref,
+}
+describe_text :: proc(h: Headless, s: string, up := 0) -> (out: Semantics, ok: bool) {
+	raw: Raw_Semantics
+	ok = zgx_headless_semantics(Raw_Headless(h), raw_data(s), uint(len(s)), u32(up), &raw)
+	return semantics_of(raw), ok
+}
+// The same of the first element holding `r` (an input, whose text no text
+// shows); not ok while none is mounted.
+describe_ref :: proc(h: Headless, r: Ref) -> (out: Semantics, ok: bool) {
+	raw: Raw_Semantics
+	ok = zgx_headless_semantics_ref(Raw_Headless(h), rawptr(r), &raw)
+	return semantics_of(raw), ok
+}
+@(private)
+semantics_of :: proc(raw: Raw_Semantics) -> (out: Semantics) {
+	str :: proc(r: Raw_Str) -> string {return string(r.at[:r.len])}
+	known :: proc(states, on, set: u32) -> Maybe(bool) {
+		if states & set == 0 {return nil}
+		return states & on != 0
+	}
+	out = {
+		role        = str(raw.role),
+		name        = str(raw.name),
+		value       = str(raw.value),
+		description = str(raw.description),
+		error       = str(raw.error),
+		checked     = known(raw.states, 1, 2),
+		selected    = known(raw.states, 4, 8),
+		expanded    = known(raw.states, 16, 32),
+		pressed     = known(raw.states, 64, 128),
+		hidden      = raw.states & 256 != 0,
+		modal       = raw.states & 512 != 0,
+		radio_item  = raw.states & 1024 != 0,
+		level       = int(raw.level),
+		live        = Live(raw.live),
+	}
+	if raw.states & 2048 != 0 {out.numeric = raw.numeric}
 	return
 }
 // Moves the headless interface's time on by `ms` milliseconds: each timer

@@ -131,7 +131,11 @@ ref :: proc {
 release_ref :: proc(r: Ref) {zgx_ref_release(rawptr(r))}
 
 // How many elements hold `r` now.
-count :: proc(r: Ref) -> int {return int(zgx_ref_count(rawptr(r)))}
+count_ref :: proc(r: Ref) -> int {return int(zgx_ref_count(rawptr(r)))}
+count :: proc {
+	count_ref,
+	count_items,
+}
 // Whether an element holding `r` is mounted.
 mounted :: proc(r: Ref) -> bool {return zgx_ref_count(rawptr(r)) > 0}
 // Where the first element holding `r` is laid out in the window: x, y,
@@ -177,3 +181,132 @@ scroll_to_row :: proc(r: Ref, index: int, align := Row_Align.Nearest) -> bool {
 // whether the system locked it.
 lock_pointer :: proc(r: Ref) -> bool {return zgx_ref_lock_pointer(rawptr(r))}
 unlock_pointer :: proc(r: Ref) {zgx_ref_unlock_pointer(rawptr(r))}
+
+// Items: a state holding words in order (the app's ids, indexes or
+// handles), changed in place, each change updating what follows it once.
+// `each({items = ids, row = item_row})` makes a row per word, keyed by it:
+// a row keeps its view as its word moves, and only rows whose words came
+// or went are made or dropped. Reads (`count`, `item_at`, `read_items`,
+// `index_of`) in a computed value or an effect follow it.
+//
+//	ids := ui.items_of(1, 2, 3)
+//	ui.push(ids, 4)
+//	ui.remove_at(ids, 0)
+Items :: distinct rawptr
+
+items_of :: proc(words: ..u64) -> Items {
+	return Items(zgx_list_new(current_runtime, raw_data(words), uint(len(words))))
+}
+release_items :: proc(l: Items) {zgx_list_release(rawptr(l))}
+// How many words it holds.
+count_items :: proc(l: Items) -> int {return int(zgx_list_len(rawptr(l)))}
+// The word at `index`; not ok past its end.
+item_at :: proc(l: Items, index: int) -> (word: u64, ok: bool) {
+	ok = zgx_list_at(rawptr(l), u64(index), &word)
+	return
+}
+// Its words, made with `allocator`.
+read_items :: proc(l: Items, allocator := context.allocator) -> []u64 {
+	n := zgx_list_len(rawptr(l))
+	out := make([]u64, n, allocator)
+	zgx_list_read(rawptr(l), raw_data(out), n)
+	return out
+}
+// Where `word` first is, or -1.
+index_of :: proc(l: Items, word: u64) -> int {return int(zgx_list_index_of(rawptr(l), word))}
+// Adds `word` at its end.
+push :: proc(l: Items, word: u64) {zgx_list_push(rawptr(l), word)}
+// Puts `word` at `index` (its end, past it).
+insert_at :: proc(l: Items, index: int, word: u64) {zgx_list_insert(rawptr(l), u64(index), word)}
+// Takes out the word at `index`; not ok (nothing changed) past its end.
+remove_at :: proc(l: Items, index: int) -> (word: u64, ok: bool) {
+	ok = zgx_list_remove(rawptr(l), u64(index), &word)
+	return
+}
+// Sets the word at `index`; false (nothing changed) past its end.
+set_at :: proc(l: Items, index: int, word: u64) -> bool {return zgx_list_set(rawptr(l), u64(index), word)}
+// Moves the word at `from` to `to`: its row moves with it, keeping its view.
+move_item :: proc(l: Items, from, to: int) {zgx_list_move(rawptr(l), u64(from), u64(to))}
+// Holds `words` in place of what it held.
+replace_items :: proc(l: Items, words: []u64) {zgx_list_replace(rawptr(l), raw_data(words), uint(len(words)))}
+// Adds `words` at its end, in one change.
+append_items :: proc(l: Items, words: ..u64) {
+	if len(words) == 0 {return}
+	now := read_items(l, context.temp_allocator)
+	all := make([]u64, len(now) + len(words), context.temp_allocator)
+	copy(all, now)
+	copy(all[len(now):], words)
+	replace_items(l, all)
+}
+
+// A state's value, not followed: a computed value or an effect reading it
+// isn't run again as it changes (Luau's `state:peek()`). For handlers, and
+// what an effect should read but not follow.
+peek_int :: proc(s: Int) -> int {return int(zgx_state_int_peek(rawptr(s)))}
+peek_num :: proc(s: Num) -> f64 {return zgx_state_num_peek(rawptr(s))}
+peek_bool :: proc(s: Bool) -> bool {return zgx_state_bool_peek(rawptr(s))}
+// Copied into the temporary allocator unless given one.
+peek_str :: proc(s: Str, allocator := context.temp_allocator) -> string {
+	n := zgx_state_str_peek(rawptr(s), nil, 0)
+	out := make([]u8, n, allocator)
+	zgx_state_str_peek(rawptr(s), raw_data(out), n)
+	return string(out)
+}
+peek :: proc {
+	peek_int,
+	peek_num,
+	peek_bool,
+	peek_str,
+}
+
+// Sets a state to what `f` makes of its value (read, not followed).
+update_int :: proc(s: Int, f: proc(v: int) -> int) {set_int(s, f(peek_int(s)))}
+update_num :: proc(s: Num, f: proc(v: f64) -> f64) {set_num(s, f(peek_num(s)))}
+update_bool :: proc(s: Bool, f: proc(v: bool) -> bool) {set_bool(s, f(peek_bool(s)))}
+update_str :: proc(s: Str, f: proc(v: string) -> string) {set_str(s, f(peek_str(s)))}
+update :: proc {
+	update_int,
+	update_num,
+	update_bool,
+	update_str,
+}
+
+// Bytes `from` to `to` (not included; past its end, cut short) of a text
+// state's text, only those copied: a draft's line at its caret, not the
+// whole draft. Followed as `get` is; made with `allocator`.
+sub :: proc(s: Str, from, to: int, allocator := context.temp_allocator) -> string {
+	from, to := uint(max(from, 0)), uint(max(to, 0))
+	room: [256]u8
+	n := zgx_state_str_sub(rawptr(s), from, to, &room[0], len(room))
+	out := make([]u8, n, allocator)
+	if n <= len(room) {
+		copy(out, room[:n])
+	} else {
+		zgx_state_str_sub(rawptr(s), from, to, raw_data(out), n)
+	}
+	return string(out)
+}
+
+// Where `query` is in a text state's text, searched where the text is
+// held (a long document isn't copied out): each match's bytes `[from, to)`,
+// not overlapping, at most `limit` (-1: all), ASCII letters' case folded
+// unless `match_case`; `more` whether there were more than `limit`.
+// Followed as `get` is; made with `allocator`.
+Match :: struct {
+	from, to: int,
+}
+find :: proc(s: Str, query: string, match_case := true, limit := -1, allocator := context.temp_allocator) -> (found: []Match, more: bool) {
+	cap := uint(limit) if limit >= 0 else max(uint)
+	room: [32][2]u64
+	n := int(zgx_state_str_find(rawptr(s), raw_data(query), uint(len(query)), match_case, cap, cast([^]u64)&room, len(room), &more))
+	words := room[:min(n, len(room))]
+	if n > len(room) {
+		all := make([][2]u64, n, context.temp_allocator)
+		zgx_state_str_find(rawptr(s), raw_data(query), uint(len(query)), match_case, cap, cast([^]u64)raw_data(all), uint(n), &more)
+		words = all
+	}
+	found = make([]Match, len(words), allocator)
+	for w, i in words {found[i] = {int(w[0]), int(w[1])}}
+	return
+}
+

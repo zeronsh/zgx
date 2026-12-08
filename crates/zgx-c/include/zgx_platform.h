@@ -36,6 +36,59 @@ void zgx_open_files(const zgx_picker *picker, zgx_paths_fn done, void *data, voi
 void zgx_save_file(const zgx_picker *picker, zgx_paths_fn done, void *data, void *user);
 void zgx_open_folder(const zgx_picker *picker, zgx_paths_fn done, void *data, void *user);
 
+/* HTTP requests (feature `fetch`, on by default): each on a thread of its
+ * own, told on the interface's thread. A request's method is empty for GET;
+ * its headers are `header_count` pairs of name and value; its body is sent
+ * if `has_body`. Each lent for the call. */
+typedef struct zgx_request {
+    zgx_str url, method;
+    const zgx_str *headers;
+    size_t header_count;
+    zgx_str body;
+    bool has_body;
+} zgx_request;
+/* An answer, lent for the call: status 0 when none came (`error` says why,
+ * `cancelled` after zgx_fetch_cancel); header names in lower case; the body
+ * empty when it was told as it arrived. */
+typedef struct zgx_response {
+    uint16_t status;
+    const zgx_str *headers;
+    size_t header_count;
+    zgx_str body, error;
+} zgx_response;
+typedef struct zgx_server_event {
+    zgx_str event, data, id;
+    bool has_id;
+} zgx_server_event;
+typedef void (*zgx_fetched_fn)(void *data, void *user, const zgx_response *response);
+typedef void (*zgx_chunk_fn)(void *data, void *user, zgx_str text);
+typedef void (*zgx_server_event_fn)(void *data, void *user, const zgx_server_event *event);
+typedef void (*zgx_progress_fn)(void *data, void *user, uint64_t sent, uint64_t total);
+/* What hears a request: `done` once; `chunk` (text in whole characters) and
+ * `event` (server-sent events) as the body arrives, either keeping it from
+ * `done`; `progress` as the request's body goes out. */
+typedef struct zgx_fetch_calls {
+    zgx_fetched_fn done;
+    zgx_chunk_fn chunk;
+    zgx_server_event_fn event;
+    zgx_progress_fn progress;
+    void *data, *user;
+} zgx_fetch_calls;
+/* Its id, for zgx_fetch_cancel. */
+uint64_t zgx_fetch(const zgx_runtime *runtime, const zgx_request *request, const zgx_fetch_calls *calls);
+void zgx_fetch_cancel(uint64_t id);
+
+/* What the system asks the app to open (ui.on_open): the files' paths and
+ * the other URLs, lent for the call. Several handlers may listen; what comes
+ * before the first is added waits for it. */
+typedef void (*zgx_open_fn)(void *data, void *user, const zgx_str *files, size_t file_count, const zgx_str *urls, size_t url_count);
+/* Its id, for zgx_on_open_release. */
+uint64_t zgx_on_open(zgx_open_fn f, void *data, void *user);
+bool zgx_on_open_release(uint64_t id);
+/* Hands the handlers `count` URLs (file:// ones, or paths of files, as
+ * files), as the system does: the files an app's command line names. */
+void zgx_open_urls(const zgx_str *urls, size_t count);
+
 #ifdef __cplusplus
 }
 #endif

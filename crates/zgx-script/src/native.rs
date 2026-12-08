@@ -256,6 +256,24 @@ pub type KeyedRowFn = unsafe extern "C" fn(
 
 /// A handler.
 pub type Callback = unsafe extern "C" fn(data: *mut c_void, user: *mut c_void);
+
+/// Text by place and length (UTF-8), as a C array holds it.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct RawStr {
+    pub at: *const u8,
+    pub len: usize,
+}
+impl RawStr {
+    /// `text`, lent: live as long as it is.
+    #[doc(hidden)]
+    pub fn of(text: &str) -> Self {
+        Self {
+            at: text.as_ptr(),
+            len: text.len(),
+        }
+    }
+}
 /// An input's submit: its text, UTF-8, `len` long, live for the call.
 pub type SubmitFn =
     unsafe extern "C" fn(data: *mut c_void, user: *mut c_void, text: *const u8, len: usize);
@@ -688,7 +706,7 @@ unsafe fn made<const COMPOSED: bool>(tree: &Tree, at: usize) -> View {
     }
     if raw.flags & flag::AREA != 0 {
         // SAFETY: the caller's.
-        view = unsafe { areas::apply(view, own) };
+        view = unsafe { areas::apply(view, own, raw.kind) };
     }
     let range = match kids_made {
         true => 0..0,
@@ -1087,6 +1105,7 @@ unsafe fn input_of(own: &[RawProp]) -> View {
     }
     let (mut value, mut label, mut multiline) = (None, String::new(), false);
     let (mut placeholder, mut submit) = (None, None);
+    let mut field_value = None;
     for p in own {
         match (p.prop, p.tag) {
             // SAFETY: the caller's.
@@ -1102,6 +1121,16 @@ unsafe fn input_of(own: &[RawProp]) -> View {
                 // SAFETY: the caller's.
                 placeholder = Some(Placeholder::State(unsafe { held(p.a) }));
             }
+            // A form's field, its value a text state: bound unless a value
+            // is given (`areas::controls` hears the rest).
+            (areas::controls::extra::FIELD, tag::INDEX) if p.a != 0 => {
+                // SAFETY: the caller's: a field, live as long as the view.
+                let field = unsafe { &*(p.a as usize as *const areas::controls::RawFormField) };
+                if field.value_tag == tag::STATE_STR && !field.value.is_null() {
+                    // SAFETY: the caller's.
+                    field_value = Some(unsafe { held::<String>(field.value as usize as u64) });
+                }
+            }
             (extra::ON_SUBMIT, tag::FN) if p.a != 0 => {
                 // SAFETY: a function of this type, the caller's.
                 let f: SubmitFn = unsafe { std::mem::transmute::<usize, SubmitFn>(p.a as usize) };
@@ -1110,6 +1139,7 @@ unsafe fn input_of(own: &[RawProp]) -> View {
             _ => {}
         }
     }
+    let value = value.or(field_value);
     let made = move |value: Signal<String>| {
         let mut view = zgx::compose::editor_view(label, value.clone().into(), multiline);
         match placeholder {

@@ -1,0 +1,133 @@
+// The embed area: terminals, web views and sessions. Headless there is no
+// platform terminal or web engine: a terminal or a page shows nothing, says
+// nothing yet, and takes what it is told without one, and what needs an
+// engine says so. A session runs a real shell's command.
+package zgx_test
+
+import "core:strings"
+import "core:testing"
+import "core:time"
+import ui "lib:zgx"
+
+heard_term: [dynamic]ui.Term_Event_Kind
+hear_term :: proc(e: ui.Term_Event) {append(&heard_term, e.kind)}
+
+@(test)
+a_terminal_session_before_its_platform_terminal :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	shell := ui.term({cwd = "~", env = {{"ZGX_TEST", "1"}}})
+	other := ui.term({command = "true"})
+	defer ui.release_term(other)
+	ui.mount(h, ui.column({ui.terminal(shell, {ui.grow(1)}), ui.text({"below"})}))
+	testing.expect(t, ui.has_text(h, "below"))
+	testing.expect(t, ui.term_id(shell) != ui.term_id(other))
+	testing.expect_value(t, ui.term_title(shell), "")
+	testing.expect_value(t, ui.term_pwd(shell), "")
+	testing.expect_value(t, ui.term_pid(shell), 0)
+	_, exited := ui.term_exited(shell)
+	testing.expect(t, !exited)
+	_, progress := ui.term_progress(shell)
+	testing.expect(t, !progress)
+	_, status := ui.term_status(shell)
+	testing.expect(t, !status)
+	_, pointer := ui.term_pointer(shell)
+	testing.expect(t, !pointer)
+	_, pixels := ui.term_snapshot(shell)
+	testing.expect(t, !pixels)
+	testing.expect(t, !ui.term_focused(shell))
+	testing.expect(t, !ui.term_bell(shell))
+	testing.expect(t, !ui.term_needs_confirm(shell))
+	// Told with no platform terminal: kept for one, or dropped.
+	ui.focus_term(shell)
+	ui.term_input(shell, "ls\n")
+	ui.term_paste(shell, "echo hi")
+	ui.term_binding(shell, "clear_screen")
+	ui.blur_term(shell)
+	ui.on_term_event(shell, hear_term)
+	ui.on_term_event(shell, nil)
+	testing.expect_value(t, len(heard_term), 0)
+	ui.mount(h, ui.text({"gone"}))
+	ui.release_term(shell)
+	testing.expect(t, ui.has_text(h, "gone"))
+}
+
+web_failed: string
+hear_web_failure :: proc(ok: bool, text: string) {
+	if !ok {web_failed = strings.clone(text, context.temp_allocator)}
+}
+snapshot_failed: bool
+hear_snapshot :: proc(ok: bool, _: ui.Pixels, _: string) {snapshot_failed = !ok}
+
+@(test)
+a_page_before_its_engine :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	page := ui.web({profile = "ephemeral", messages = false})
+	defer ui.release_web(page)
+	url := ui.state("https://example.com/")
+	ui.mount(h, ui.column({ui.webview({web = page, src = url}, {ui.grow(1)}), ui.text({"under"})}))
+	testing.expect(t, ui.has_text(h, "under"))
+	testing.expect_value(t, ui.web_title(page), "")
+	testing.expect(t, !ui.web_loading(page))
+	testing.expect(t, !ui.web_can_go_back(page))
+	_, failed := ui.web_error(page)
+	testing.expect(t, !failed)
+	_, themed := ui.web_theme_color(page)
+	testing.expect(t, !themed)
+	_, pointer := ui.web_pointer(page)
+	testing.expect(t, !pointer)
+	// No engine: what needs one says so, at once.
+	testing.expect(t, !ui.web_reload_ignoring_cache(page))
+	testing.expect(t, !ui.web_edit(page, .Select_All))
+	web_failed = ""
+	ui.web_clear_site_data(page, "https://example.com/", hear_web_failure)
+	testing.expect(t, web_failed != "")
+	snapshot_failed = false
+	ui.web_snapshot(page, hear_snapshot)
+	testing.expect(t, snapshot_failed)
+	// Told, kept for an engine or dropped.
+	ui.web_load(page, "https://example.org/")
+	ui.web_zoom(page, 1.25)
+	ui.web_back(page)
+	ui.on_web_event(page, nil)
+	ui.on_web_download(page, nil)
+	other := ui.web()
+	testing.expect(t, ui.web_id(other) != ui.web_id(page))
+	ui.mount(h, ui.webview({web = other, html = "<p>hi</p>"}))
+	ui.release_web(other)
+}
+
+session_woken: bool
+wake_session :: proc() {session_woken = true}
+session_titles: [dynamic]string
+hear_session :: proc(e: ui.Session_Event) {
+	if e.kind == .Title {append(&session_titles, strings.clone(e.text, context.temp_allocator))}
+}
+
+@(test)
+a_session_runs_its_command_and_shows_what_it_wrote :: proc(t: ^testing.T) {
+	s, error, ok := ui.spawn_session({command = "printf '\\033]2;built\\007hello from odin'; exit 3"}, {columns = 40, rows = 5}, wake_session)
+	testing.expectf(t, ok, "spawned: %s", error)
+	if !ok {return}
+	defer ui.release_session(s)
+	testing.expect_value(t, ui.session_size(s), ui.Grid_Size{columns = 40, rows = 5})
+	testing.expect(t, ui.session_pid(s) != 0)
+	code, exited := 0, false
+	for _ in 0 ..< 500 {
+		code, exited = ui.session_exited(s)
+		if exited && strings.contains(ui.session_screen(s), "hello") {break}
+		time.sleep(10 * time.Millisecond)
+	}
+	testing.expect(t, exited)
+	testing.expect_value(t, code, 3)
+	testing.expect(t, strings.has_prefix(ui.session_screen(s), "hello from odin"))
+	testing.expect(t, session_woken)
+	ui.session_events(s, hear_session)
+	testing.expect_value(t, len(session_titles), 1)
+	if len(session_titles) == 1 {testing.expect_value(t, session_titles[0], "built")}
+	delete(session_titles)
+	ui.session_resize(s, {columns = 20, rows = 3})
+	testing.expect_value(t, ui.session_size(s).columns, 20)
+	ui.session_set_palette(s, {foreground = 0xffffff})
+}

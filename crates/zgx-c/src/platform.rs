@@ -137,13 +137,7 @@ pub unsafe extern "C" fn zgx_notify(
     });
 }
 
-/// Text by place and length, as a C array holds it.
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct RawStr {
-    pub at: *const u8,
-    pub len: usize,
-}
+pub use zgx_script::native::RawStr;
 
 /// A file dialog's filter: its name, and its extensions (without the dot)
 /// split by commas.
@@ -338,3 +332,14 @@ pub unsafe extern "C" fn zgx_open_folder(
     // SAFETY: the caller's.
     unsafe { ask(Dialog::Folder, picker, done, data, user) }
 }
+
+// HTTP requests (`ui.fetch`).
+#[cfg(feature = "fetch")]
+mod fetch;
+#[cfg(feature = "fetch")]
+pub use fetch::*;
+
+// What the system asks the app to open (`ui.on_open`).
+mod opens;
+pub(crate) use opens::opened;
+pub use opens::{OpenFn, zgx_on_open, zgx_on_open_release, zgx_open_urls};

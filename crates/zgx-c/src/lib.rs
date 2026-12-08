@@ -483,24 +483,65 @@ pub unsafe extern "C" fn zgx_app_run(
         height: window.height,
         ..Default::default()
     };
-    let ran = zgx_desktop::Application::new()
-        .window(options)
-        .run(move |cx| {
-            // What was posted, and what is from now on, runs here.
-            let wake = cx.windows.remote_wake(|| post::POSTS.deliver());
-            post::POSTS.start(Box::new(move || wake.wake()));
-            let mut app = App { cx };
-            // SAFETY: the caller's.
-            unsafe { setup(data, &mut app) };
-        });
+    // SAFETY: the caller's.
+    unsafe {
+        run(
+            zgx_desktop::Application::new().window(options),
+            true,
+            setup,
+            data,
+        )
+    }
+}
+
+/// Runs `app`, its first window shown as it opens if `shown`.
+///
+/// # Safety
+/// As [`zgx_app_run`]'s.
+unsafe fn run(app: zgx_desktop::Application, shown: bool, setup: Setup, data: *mut c_void) -> i32 {
+    let ran = app.run(move |cx| {
+        // What was posted, and what is from now on, runs here.
+        let wake = cx.windows.remote_wake(|| post::POSTS.deliver());
+        post::POSTS.start(Box::new(move || wake.wake()));
+        windows::keep_main(cx, shown);
+        windows::follow_first(cx);
+        let mut app = App { cx };
+        // SAFETY: the caller's.
+        unsafe { setup(data, &mut app) };
+    });
     // Ended: what waits is freed unrun, and a post from now on only frees.
     post::POSTS.end();
+    windows::end_app();
     match ran {
         Ok(()) => 0,
         Err(why) => {
             eprintln!("zgx: {why}");
             1
         }
+    }
+}
+
+/// Runs an app with `options` (its first window's, its id, what the system
+/// tells it), `setup` building its first window's interface, until it
+/// quits: as its last window closes, or at `zgx_app_quit`. 0 when it ran;
+/// 1 when it couldn't start (printed); 2 when its application id isn't a
+/// reverse-DNS one.
+///
+/// # Safety
+/// `options`' texts are as long as they say, live for the call; its
+/// `on_event` may be called with its words while the app runs; `data` is
+/// what `setup` expects, live while the app runs.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_app_run_with(
+    options: *const windows::RawAppOptions,
+    setup: Setup,
+    data: *mut c_void,
+) -> i32 {
+    // SAFETY: the caller's.
+    match unsafe { windows::application(&*options) } {
+        // SAFETY: the caller's.
+        Ok((app, shown)) => unsafe { run(app, shown, setup, data) },
+        Err(()) => 2,
     }
 }
 
@@ -541,6 +582,13 @@ pub struct Headless {
     tasks: std::rc::Rc<std::cell::RefCell<zgx::task::LocalExecutor>>,
     /// None when the thread has one already (another headless interface's).
     clock: Option<zgx::clock::VirtualClock>,
+    /// Its window's number (`windows`): the thread's main one while it lives.
+    window: windows::WindowId,
+}
+impl Drop for Headless {
+    fn drop(&mut self) {
+        windows::forget_headless(self.window);
+    }
 }
 
 /// A headless interface's platform: a clipboard, and links and badges
@@ -584,11 +632,13 @@ pub extern "C" fn zgx_headless_new(width: f32, height: f32) -> *mut Headless {
     let ui = zgx::widgets::Ui::new(width, height);
     let text = zgx_gpu::TextServices::new();
     text.install(&mut ui.scene.borrow_mut());
+    let window = windows::keep_headless(&ui, width, height);
     Box::into_raw(Box::new(Headless {
         ui,
         _text: text,
         tasks: std::rc::Rc::default(),
         clock,
+        window,
     }))
 }
 
@@ -659,15 +709,19 @@ pub unsafe extern "C" fn zgx_headless_frame(headless: *mut Headless) {
     unsafe { &mut *headless }.settle();
 }
 
-/// The first text node showing exactly `text`, depth first.
+/// The first text node showing exactly `text` (a paragraph, all its runs'),
+/// depth first.
 fn find_text(
     scene: &zgx::scene::Scene,
     node: zgx::scene::NodeId,
     text: &str,
 ) -> Option<zgx::scene::NodeId> {
-    if let zgx::scene::NodeKind::Text { text: shown, .. } = scene.kind(node)
-        && &**shown == text
-    {
+    let shows = match scene.kind(node) {
+        zgx::scene::NodeKind::Text { text: shown, .. } => **shown == *text,
+        zgx::scene::NodeKind::RichText { text: shown } => shown.text() == text,
+        _ => false,
+    };
+    if shows {
         return Some(node);
     }
     scene
@@ -706,6 +760,24 @@ pub unsafe extern "C" fn zgx_headless_click_text(
     text_at: *const u8,
     len: usize,
 ) -> bool {
+    // SAFETY: the caller's.
+    unsafe { zgx_headless_click_button(headless, text_at, len, 0) }
+}
+
+/// Clicks the middle of the text showing exactly `text` with mouse button
+/// `button` (0 the primary, 1 the middle, 2 the secondary, 4 back, 5
+/// forward: an aux click's numbers), then lays out. False if no text shows
+/// it.
+///
+/// # Safety
+/// As `zgx_headless_has_text`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_headless_click_button(
+    headless: *mut Headless,
+    text_at: *const u8,
+    len: usize,
+    button: u32,
+) -> bool {
     use zgx::input::{InputEvent, PointerButton};
     // SAFETY: the caller's.
     let (headless, Some(text)) = (unsafe { &mut *headless }, unsafe { text(text_at, len) }) else {
@@ -714,7 +786,12 @@ pub unsafe extern "C" fn zgx_headless_click_text(
     let Some((x, y)) = middle_of(headless, text) else {
         return false;
     };
-    let button = PointerButton::Primary;
+    let button = match button {
+        0 => PointerButton::Primary,
+        1 => PointerButton::Middle,
+        2 => PointerButton::Secondary,
+        n => PointerButton::Other(u16::try_from(n).unwrap_or(u16::MAX)),
+    };
     headless
         .ui
         .dispatch(InputEvent::PointerDown { x, y, button });
@@ -759,6 +836,150 @@ pub unsafe extern "C" fn zgx_headless_hover_text(
     true
 }
 
+/// Presses and lets go the key named `name` ("Tab", "ArrowDown", "Escape",
+/// "Home", "PageUp", "F5", or a character), `held` its modifiers (shift 1,
+/// ctrl 2, alt 4, meta 8), where the focus is; lays out. False if the name
+/// is no key's.
+///
+/// # Safety
+/// As `zgx_headless_has_text`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_headless_key(
+    headless: *mut Headless,
+    name_at: *const u8,
+    len: usize,
+    held: u32,
+) -> bool {
+    use zgx::input::{InputEvent, Key, Modifiers};
+    // SAFETY: the caller's.
+    let (headless, Some(name)) = (unsafe { &mut *headless }, unsafe { text(name_at, len) }) else {
+        return false;
+    };
+    let key = match name {
+        "Tab" => Key::Tab,
+        "Enter" => Key::Enter,
+        "Space" | " " => Key::Space,
+        "Escape" => Key::Escape,
+        "Backspace" => Key::Backspace,
+        "Delete" => Key::Delete,
+        "ArrowLeft" => Key::ArrowLeft,
+        "ArrowRight" => Key::ArrowRight,
+        "ArrowUp" => Key::ArrowUp,
+        "ArrowDown" => Key::ArrowDown,
+        "Home" => Key::Home,
+        "End" => Key::End,
+        "PageUp" => Key::PageUp,
+        "PageDown" => Key::PageDown,
+        "Insert" => Key::Insert,
+        "ContextMenu" => Key::ContextMenu,
+        _ if let Some(n) = name.strip_prefix('F').and_then(|n| n.parse::<u8>().ok()) => {
+            Key::Function(n)
+        }
+        _ if name.chars().count() == 1 => Key::Character(name.to_owned()),
+        _ => return false,
+    };
+    let modifiers = Modifiers {
+        shift: held & 1 != 0,
+        control: held & 2 != 0,
+        alt: held & 4 != 0,
+        meta: held & 8 != 0,
+    };
+    let ui = &mut headless.ui;
+    ui.prepare_frame();
+    ui.dispatch(InputEvent::KeyDown {
+        key: key.clone(),
+        modifiers,
+        repeat: false,
+    });
+    ui.dispatch(InputEvent::KeyUp { key, modifiers });
+    headless.settle();
+    true
+}
+
+/// Steps back (or forward) over the middle of the text showing exactly
+/// `text`, as a trackpad's swipe between pages there does; lays out.
+/// Whether something took it.
+///
+/// # Safety
+/// As `zgx_headless_has_text`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_headless_swipe_text(
+    headless: *mut Headless,
+    text_at: *const u8,
+    len: usize,
+    forward: bool,
+) -> bool {
+    // SAFETY: the caller's.
+    let (headless, Some(text)) = (unsafe { &mut *headless }, unsafe { text(text_at, len) }) else {
+        return false;
+    };
+    let Some((x, y)) = middle_of(headless, text) else {
+        return false;
+    };
+    let navigation = if forward {
+        zgx::input::Navigation::Forward
+    } else {
+        zgx::input::Navigation::Back
+    };
+    let taken = headless
+        .ui
+        .input
+        .navigate(&headless.ui.scene, x, y, navigation);
+    headless.settle();
+    taken
+}
+
+/// Drags from the middle of the text showing exactly `from` to the middle
+/// of the text showing exactly `to`, in steps past the drag threshold,
+/// and lets go there; lays out. False if either shows nowhere.
+///
+/// # Safety
+/// `headless` is live; each text is its length in bytes, live for the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_headless_drag_text(
+    headless: *mut Headless,
+    from: *const u8,
+    from_len: usize,
+    to: *const u8,
+    to_len: usize,
+) -> bool {
+    use zgx::input::{InputEvent, PointerButton};
+    // SAFETY: the caller's.
+    let (headless, Some(from), Some(to)) = (
+        unsafe { &mut *headless },
+        unsafe { text(from, from_len) },
+        unsafe { text(to, to_len) },
+    ) else {
+        return false;
+    };
+    let (Some(start), Some(end)) = (middle_of(headless, from), middle_of(headless, to)) else {
+        return false;
+    };
+    let button = PointerButton::Primary;
+    headless.ui.dispatch(InputEvent::PointerDown {
+        x: start.0,
+        y: start.1,
+        button,
+    });
+    headless.settle();
+    for step in 1..=8 {
+        let t = step as f32 / 8.;
+        let (x, y) = (
+            start.0 + (end.0 - start.0) * t,
+            start.1 + (end.1 - start.1) * t,
+        );
+        headless.ui.dispatch(InputEvent::PointerMove { x, y });
+        headless.settle();
+    }
+    headless.ui.dispatch(InputEvent::PointerUp {
+        x: end.0,
+        y: end.1,
+        button,
+    });
+    headless.settle();
+    true
+}
+
 /// Where the text showing exactly `text` is laid out, or the element `up`
 /// levels above it (1, a button holding the label): `x`, `y`, width and
 /// height into `out`. False if no text shows it.
@@ -791,6 +1012,157 @@ pub unsafe extern "C" fn zgx_headless_bounds(
     let r = scene.bounds(node);
     // SAFETY: the caller's: four floats.
     unsafe { std::ptr::copy_nonoverlapping([r.x, r.y, r.width, r.height].as_ptr(), out, 4) };
+    true
+}
+
+/// What assistive technology hears of a node ([`zgx_headless_semantics`]):
+/// its role (zgx's name for it: "Tab", "Heading"), name, value,
+/// description and error, lent until the next call; `states` its bits
+/// (`1` checked, `2` checked known, `4` selected, `8` selected known, `16`
+/// expanded, `32` expanded known, `64` pressed, `128` pressed known, `256`
+/// hidden, `512` modal, `1024` one of a group, `2048` a numeric value), its
+/// level (0 for none), how changes are announced (0 not, 1 politely, 2 at
+/// once) and its numeric value.
+#[repr(C)]
+pub struct RawSemantics {
+    pub role: platform::RawStr,
+    pub name: platform::RawStr,
+    pub value: platform::RawStr,
+    pub description: platform::RawStr,
+    pub error: platform::RawStr,
+    pub states: u32,
+    pub level: u32,
+    pub live: u32,
+    pub numeric: f64,
+}
+
+thread_local! {
+    /// The texts the last [`zgx_headless_semantics`] lent.
+    static SEMANTIC_TEXTS: std::cell::RefCell<[String; 5]> = Default::default();
+}
+
+/// What assistive technology hears of the node holding the text showing
+/// exactly `text`, `up` levels above it (1: the button a label is in),
+/// written to `out`. False if no text shows it, or it has none.
+///
+/// # Safety
+/// As `zgx_headless_has_text`; `out` is writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_headless_semantics(
+    headless: *mut Headless,
+    text_at: *const u8,
+    len: usize,
+    up: u32,
+    out: *mut RawSemantics,
+) -> bool {
+    // SAFETY: the caller's.
+    let (headless, Some(text)) = (unsafe { &mut *headless }, unsafe { text(text_at, len) }) else {
+        return false;
+    };
+    headless.settle();
+    let node = {
+        let scene = headless.ui.scene.borrow();
+        let Some(mut node) = find_text(&scene, scene.root(), text) else {
+            return false;
+        };
+        for _ in 0..up {
+            match scene.parent(node) {
+                Some(parent) => node = parent,
+                None => return false,
+            }
+        }
+        node
+    };
+    // SAFETY: the caller's.
+    unsafe { semantics_of(headless, node, out) }
+}
+
+/// What assistive technology hears of the first node holding `r` (an
+/// input, whose text no text node shows), as [`zgx_headless_semantics`]
+/// says; false while none is mounted.
+///
+/// # Safety
+/// `headless` is live; `r` is a live ref; `out` is writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_headless_semantics_ref(
+    headless: *mut Headless,
+    r: *const c_void,
+    out: *mut RawSemantics,
+) -> bool {
+    // SAFETY: the caller's.
+    let headless = unsafe { &mut *headless };
+    headless.settle();
+    // SAFETY: the caller's.
+    let Some(node) = (unsafe { reactive::first(r) }) else {
+        return false;
+    };
+    // SAFETY: the caller's.
+    unsafe { semantics_of(headless, node.node(), out) }
+}
+
+/// `node`'s semantics written to `out`: false if it has none.
+///
+/// # Safety
+/// `out` is writable.
+unsafe fn semantics_of(
+    headless: &Headless,
+    node: zgx::scene::NodeId,
+    out: *mut RawSemantics,
+) -> bool {
+    let semantics = headless.ui.semantics.borrow();
+    let Some(n) = semantics.get(node) else {
+        return false;
+    };
+    let known = |v: Option<bool>, on: u32, set: u32| match v {
+        Some(true) => on | set,
+        Some(false) => set,
+        None => 0,
+    };
+    let mut states = known(n.checked, 1, 2)
+        | known(n.selected, 4, 8)
+        | known(n.expanded, 16, 32)
+        | known(n.pressed, 64, 128);
+    for (on, bit) in [(n.hidden, 256), (n.modal, 512), (n.radio, 1024)] {
+        if on {
+            states |= bit;
+        }
+    }
+    if n.numeric_value.is_some() {
+        states |= 2048;
+    }
+    let texts = [
+        format!("{:?}", n.role),
+        n.label.clone(),
+        n.value.clone().unwrap_or_default(),
+        n.description.clone().unwrap_or_default(),
+        semantics.error(node).unwrap_or_default().to_owned(),
+    ];
+    let raw = SEMANTIC_TEXTS.with(|kept| {
+        *kept.borrow_mut() = texts;
+        kept.borrow().each_ref().map(|t| platform::RawStr {
+            at: t.as_ptr(),
+            len: t.len(),
+        })
+    });
+    let [role, name, value, description, error] = raw;
+    // SAFETY: the caller's.
+    unsafe {
+        *out = RawSemantics {
+            role,
+            name,
+            value,
+            description,
+            error,
+            states,
+            level: n.level.unwrap_or(0) as u32,
+            live: match n.live {
+                Some(zgx::semantics::Live::Polite) => 1,
+                Some(zgx::semantics::Live::Assertive) => 2,
+                None => 0,
+            },
+            numeric: n.numeric_value.unwrap_or(0.),
+        }
+    };
     true
 }
 

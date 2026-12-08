@@ -105,7 +105,7 @@ pub(super) unsafe fn made<const COMPOSED: bool>(
 /// As [`super::build`]'s.
 #[cold]
 #[inline(never)]
-pub(super) unsafe fn apply(mut view: View, own: &[RawProp]) -> View {
+pub(super) unsafe fn apply(mut view: View, own: &[RawProp], kind: u16) -> View {
     let mut present = 0u32;
     for p in own {
         if p.prop >= first_extra(1) {
@@ -121,7 +121,7 @@ pub(super) unsafe fn apply(mut view: View, own: &[RawProp]) -> View {
             anim::AREA_NUMBER => unsafe { anim::apply(view, own) },
             components::AREA_NUMBER => unsafe { components::apply(view, own) },
             containers::AREA_NUMBER => unsafe { containers::apply(view, own) },
-            controls::AREA_NUMBER => unsafe { controls::apply(view, own) },
+            controls::AREA_NUMBER => unsafe { controls::apply(view, own, kind) },
             embed::AREA_NUMBER => unsafe { embed::apply(view, own) },
             events::AREA_NUMBER => unsafe { events::apply(view, own) },
             media::AREA_NUMBER => unsafe { media::apply(view, own) },

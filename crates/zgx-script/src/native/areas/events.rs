@@ -7,7 +7,13 @@
 //! Kinds `2 * kind::AREA..`, properties `0xF000 + 2 * 0x100..`: this
 //! area's own, so it grows without touching another's.
 use super::{Area, Made, first_extra};
+
+mod drag;
 use crate::native::{RawNode, RawProp, Tree, tag};
+#[doc(hidden)]
+pub use drag::{DragExport, ExportFn};
+#[doc(hidden)]
+pub use drag::{DragFn, FilesFn, PayloadFn, RawDrag};
 use std::{
     cell::{Cell, OnceCell, RefCell},
     ffi::c_void,
@@ -47,6 +53,26 @@ pub(super) const AREA: Area = Area {
         ("WINDOW_DRAG", extra::WINDOW_DRAG),
         ("ON_VISIBLE", extra::ON_VISIBLE),
         ("VISIBLE_MARGIN", extra::VISIBLE_MARGIN),
+        ("ON_DRAG", extra::ON_DRAG),
+        ("DRAG_PREVIEW", extra::DRAG_PREVIEW),
+        ("DRAG_PREVIEW_ANCHOR", extra::DRAG_PREVIEW_ANCHOR),
+        ("DRAG_PREVIEW_OFFSET", extra::DRAG_PREVIEW_OFFSET),
+        ("ON_DRAG_END", extra::ON_DRAG_END),
+        ("ON_DRAG_OUTSIDE", extra::ON_DRAG_OUTSIDE),
+        ("DRAG_MOVES_WINDOW", extra::DRAG_MOVES_WINDOW),
+        ("DROP_WHEN", extra::DROP_WHEN),
+        ("ON_DRAG_OVER", extra::ON_DRAG_OVER),
+        ("ON_DRAG_LEAVE", extra::ON_DRAG_LEAVE),
+        ("ON_DROP", extra::ON_DROP),
+        ("ON_DRAG_SPRING", extra::ON_DRAG_SPRING),
+        ("ON_FILE_DROP", extra::ON_FILE_DROP),
+        ("ON_FILE_HOVER", extra::ON_FILE_HOVER),
+        ("DRAG_EXPORT", extra::DRAG_EXPORT),
+        ("ON_NAVIGATE", extra::ON_NAVIGATE),
+        ("ON_POINTER_LOCK", extra::ON_POINTER_LOCK),
+        ("FOCUS_GROUP", extra::FOCUS_GROUP),
+        ("ZOOMABLE", extra::ZOOMABLE),
+        ("ON_PASTE", extra::ON_PASTE),
     ],
 };
 
@@ -100,6 +126,53 @@ pub mod extra {
     /// With `ON_VISIBLE`, points (a number): it counts as in view once any
     /// of it comes within that many of showing.
     pub const VISIBLE_MARGIN: u16 = AT + 20;
+    /// A drag starts from it (a `drag::DragFn` giving its payload).
+    pub const ON_DRAG: u16 = AT + 21;
+    /// What follows the pointer while it drags: a `RowFn` given the payload.
+    pub const DRAG_PREVIEW: u16 = AT + 22;
+    /// The preview's point (`a`, `b`: fractions of its size, `f64`s) ...
+    pub const DRAG_PREVIEW_ANCHOR: u16 = AT + 23;
+    /// ... goes these points (`a`, `b`) from the pointer.
+    pub const DRAG_PREVIEW_OFFSET: u16 = AT + 24;
+    /// The drag from it ended (`dropped` said); each below a `drag::PayloadFn`.
+    pub const ON_DRAG_END: u16 = AT + 25;
+    /// Released outside every window of the app (macOS).
+    pub const ON_DRAG_OUTSIDE: u16 = AT + 26;
+    /// True back moves the window with the drag instead of a preview (macOS).
+    pub const DRAG_MOVES_WINDOW: u16 = AT + 27;
+    /// Whether it takes a payload (without it, every one).
+    pub const DROP_WHEN: u16 = AT + 28;
+    /// A drag it takes moves over it.
+    pub const ON_DRAG_OVER: u16 = AT + 29;
+    /// The drag left it.
+    pub const ON_DRAG_LEAVE: u16 = AT + 30;
+    /// A drag it takes is released over it.
+    pub const ON_DROP: u16 = AT + 31;
+    /// A drag it takes rested on it: false back says it didn't spring open.
+    pub const ON_DRAG_SPRING: u16 = AT + 32;
+    /// Files from another app dropped on it (a `drag::FilesFn`).
+    pub const ON_FILE_DROP: u16 = AT + 33;
+    /// Files from another app came over it (`ON` set) or left (an `EventFn`).
+    pub const ON_FILE_HOVER: u16 = AT + 34;
+    /// What a drag from it carries to other apps as it leaves the window
+    /// (a `drag::ExportFn`).
+    pub const DRAG_EXPORT: u16 = AT + 35;
+    /// A step back or forward made over it (an `EventFn`, its `button` 0
+    /// back, 1 forward): on macOS a trackpad's swipe between pages, where
+    /// nothing under the fingers scrolls that way. The nearest takes it.
+    pub const ON_NAVIGATE: u16 = AT + 36;
+    /// It took the pointer's lock (an `EventFn`, `ON` held), then lost it.
+    pub const ON_POINTER_LOCK: u16 = AT + 37;
+    /// One Tab stop for the focusable things inside, the arrows moving
+    /// among them: 0 up and down, 1 left and right, 2 all four (a number).
+    pub const FOCUS_GROUP: u16 = AT + 38;
+    /// Its zoom, bound both ways to a number state: Control with the wheel
+    /// and a pinch over it change it, from 0.25 to 5.
+    pub const ZOOMABLE: u16 = AT + 39;
+    /// A paste into it (an editor) before it goes in: a
+    /// [`PasteFn`](crate::native::areas::events::PasteFn); true
+    /// back takes it, so nothing goes in.
+    pub const ON_PASTE: u16 = AT + 40;
 }
 
 /// Which event a [`RawEvent`] is.
@@ -119,6 +192,9 @@ pub mod event {
     pub const RESIZE: u32 = 12;
     pub const MOUNT: u32 = 13;
     pub const VISIBLE: u32 = 14;
+    pub const FILE_HOVER: u32 = 15;
+    pub const NAVIGATE: u32 = 16;
+    pub const POINTER_LOCK: u32 = 17;
 }
 /// A [`RawEvent`]'s `flags`: the keys held and what else is true of it.
 pub mod held {
@@ -148,7 +224,8 @@ pub struct RawEvent {
     pub flags: u32,
     /// A press's count (2 for a double click's second).
     pub clicks: u32,
-    /// An aux click's button: 1 the middle, 3 and up others.
+    /// An aux click's button: 1 the middle, 3 and up others; a
+    /// navigation's direction: 0 back, 1 forward.
     pub button: u32,
     /// Where, in the window's points, and in its own.
     pub x: f32,
@@ -170,6 +247,16 @@ pub struct RawEvent {
     pub code: *const u8,
     pub code_len: usize,
 }
+
+/// A paste's handler, given the clipboard's text (`has_text` false where
+/// it holds none, as with an image), lent for the call: true takes it.
+pub type PasteFn = unsafe extern "C" fn(
+    data: *mut c_void,
+    user: *mut c_void,
+    text: *const u8,
+    len: usize,
+    has_text: bool,
+) -> bool;
 
 /// A handler: true back takes the event (for keys, wheels and pinches).
 pub type EventFn =
@@ -208,6 +295,8 @@ struct Handlers([Option<Handler>; 15], Option<f32>);
 /// # Safety
 /// As [`crate::native::build`]'s: each handler lives as long as the view.
 pub(super) unsafe fn apply(mut view: View, own: &[RawProp]) -> View {
+    // SAFETY: the caller's.
+    view = unsafe { drag::apply(view, own) };
     let mut handlers = Handlers::default();
     let mut any = false;
     for p in own {
@@ -240,6 +329,68 @@ pub(super) unsafe fn apply(mut view: View, own: &[RawProp]) -> View {
                     p.c as usize as *mut c_void,
                 ));
                 any = true;
+            }
+            extra::ON_NAVIGATE if p.tag == tag::FN && p.a != 0 => {
+                // SAFETY: a function of this type, the caller's.
+                let f: EventFn = unsafe { std::mem::transmute::<usize, EventFn>(p.a as usize) };
+                let (data, user) = (p.b as usize as *mut c_void, p.c as usize as *mut c_void);
+                view = view.on_navigate(move |navigation| {
+                    let e = RawEvent {
+                        kind: event::NAVIGATE,
+                        button: u32::from(navigation == zgx::input::Navigation::Forward),
+                        ..RawEvent::default()
+                    };
+                    // SAFETY: the caller's.
+                    unsafe { f(data, user, &e) };
+                });
+            }
+            extra::ON_POINTER_LOCK if p.tag == tag::FN && p.a != 0 => {
+                // SAFETY: a function of this type, the caller's.
+                let f: EventFn = unsafe { std::mem::transmute::<usize, EventFn>(p.a as usize) };
+                let (data, user) = (p.b as usize as *mut c_void, p.c as usize as *mut c_void);
+                view = view.on_event(move |cx| {
+                    if cx.phase == EventPhase::Target
+                        && let InputEvent::PointerLockChange(locked) = cx.event
+                    {
+                        let e = RawEvent {
+                            kind: event::POINTER_LOCK,
+                            flags: if locked { held::ON } else { 0 },
+                            ..RawEvent::default()
+                        };
+                        // SAFETY: the caller's.
+                        unsafe { f(data, user, &e) };
+                    }
+                });
+            }
+            extra::FOCUS_GROUP if p.tag == tag::NUM => {
+                use zgx::input::FocusGroup;
+                view = view.focus_group(match f64::from_bits(p.a) as u32 {
+                    0 => FocusGroup::Vertical,
+                    1 => FocusGroup::Horizontal,
+                    _ => FocusGroup::Both,
+                });
+            }
+            extra::ZOOMABLE if p.tag == tag::STATE_NUM && p.a != 0 => {
+                // SAFETY: the caller's: a number state, live as the view.
+                let zoom = unsafe { crate::native::held::<f64>(p.a) };
+                let (read, written) = (zoom.clone(), zoom.clone());
+                view = view.zoomable_with(
+                    Box::new(move || zoom.get() as f32),
+                    Box::new(move || read.with_untracked(|z| *z as f32)),
+                    Box::new(move |next| {
+                        written.set(f64::from(next));
+                    }),
+                );
+            }
+            extra::ON_PASTE if p.tag == tag::FN && p.a != 0 => {
+                // SAFETY: a function of this type, the caller's.
+                let f: PasteFn = unsafe { std::mem::transmute::<usize, PasteFn>(p.a as usize) };
+                let (data, user) = (p.b as usize as *mut c_void, p.c as usize as *mut c_void);
+                view = view.on_paste(move |text| {
+                    let (at, len) = text.map_or((std::ptr::null(), 0), |t| (t.as_ptr(), t.len()));
+                    // SAFETY: the caller's.
+                    unsafe { f(data, user, at, len, text.is_some()) }
+                });
             }
             extra::VISIBLE_MARGIN if p.tag == tag::NUM => {
                 handlers.1 = Some(f64::from_bits(p.a) as f32);

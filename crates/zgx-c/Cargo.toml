@@ -12,17 +12,58 @@ publish = false
 [lib]
 crate-type = ["rlib", "cdylib", "staticlib"]
 
+[features]
+# What zgx-run has: terminals drawn by zgx on every platform, web views on
+# Linux (WebKitGTK, opened at run time), and HTTP requests.
+default = ["terminal", "webkitgtk", "fetch"]
+# HTTP requests (`zgx_fetch`, Odin's `ui.fetch`).
+fetch = ["dep:ureq"]
+# zgx-desktop's: `ui.terminal` drawn by zgx (a pseudoterminal and its
+# screen); `ghostty` draws them with Ghostty on macOS (builds it with Zig).
+terminal = ["zgx-desktop/terminal"]
+ghostty = ["zgx-desktop/ghostty"]
+# zgx-desktop's: web views on Linux (WebKitGTK), on Windows (WebView2), and
+# Ladybird pages where the host has it. macOS's WKWebView needs none.
+webkitgtk = ["zgx-desktop/webkitgtk"]
+webview2 = ["zgx-desktop/webview2"]
+ladybird = ["zgx-desktop/ladybird"]
+# Sound on the system's output: the app's engine (zgx-desktop's `audio`),
+# made as first asked for. Off by default, as in zgx-run: without it an
+# app's sounds play nothing, and an offline or pulled engine still plays.
+audio = ["zgx-desktop/audio"]
+# Ogg Vorbis, MP3 and Ogg Opus sounds and music (zgx-audio's); WAV is
+# always there.
+audio-vorbis = ["zgx-audio/vorbis"]
+audio-mp3 = ["zgx-audio/mp3"]
+audio-opus = ["zgx-audio/opus"]
+
 [dependencies]
 zgx = { path = "../zgx", default-features = false }
 zgx-script = { path = "../zgx-script", default-features = false, features = ["native", "components"] }
+# Dates and fuzzy matching outside a tree (`src/components.rs`).
+zgx-components = { path = "../zgx-components" }
 # The window an app runs in.
 zgx-desktop = { path = "../zgx-desktop" }
+# Sound: sounds, voices, buses and effects (`src/embed/audio.rs`); the
+# system's output only with `audio`.
+zgx-audio = { path = "../zgx-audio" }
+# Terminal sessions of the app's own, with no view (`zgx_session_*`).
+zgx-terminal = { path = "../zgx-terminal" }
 # Text measured with no window (`zgx_headless_*`, for tests).
 zgx-gpu = { path = "../zgx-gpu", default-features = false }
+# `zgx_fetch`'s transport (zgx-run's, built as this crate's own): HTTP and
+# HTTPS, TLS by rustls with Mozilla's roots. `~3.5` as zgx-run's.
+ureq = { version = "~3.5", default-features = false, features = ["rustls", "gzip"], optional = true }
 
 # An app on the main thread, offscreen (`ZGX_OFFSCREEN`, read once).
 [[test]]
 name = "idle_post"
+harness = false
+
+# An app's windows, opened, declared and by item: offscreen, on the main
+# thread, one app a process.
+[[test]]
+name = "app_windows"
 harness = false
 
 [dev-dependencies]

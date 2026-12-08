@@ -198,6 +198,8 @@ mod zip;
 
 pub use bundle::{Bundle, BundleFile, MemoryFiles, build};
 pub use calls::{Body, Request, Response};
+#[doc(hidden)]
+pub use calls::{ServerEvent, TextStream};
 pub use command::{Command, DroppedShortcut};
 pub use design::DesignLint;
 pub use persist::app_data_dir;

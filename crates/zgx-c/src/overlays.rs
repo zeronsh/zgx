@@ -1,8 +1,8 @@
 //! The C functions of zgx's `overlays` area (`zgx_script::native::areas::overlays`):
 //! declared in `include/zgx_overlays.h`, called from `bindings/odin/zgx/overlays.odin`.
 //!
-//! Toasts (`ui.toast`, `ui.dismiss_toast`): shown where the tree's
-//! `kind::TOAST_HOST` is, from anywhere.
+//! Toasts (`ui.toast`, `ui.dismiss_toast`): shown over the interface,
+//! from anywhere.
 use crate::{Callback, Runtime, platform::RawStr, text};
 use std::ffi::c_void;
 use zgx_script::native::areas::overlays::{ToastSpec, dismiss_toast, toast};
@@ -35,7 +35,7 @@ unsafe fn str_or_empty<'a>(s: RawStr) -> &'a str {
     }
 }
 
-/// Shows a toast where the tree's toast host is; its id, for
+/// Shows a toast over the interface shown; its id, for
 /// [`zgx_dismiss_toast`].
 ///
 /// # Safety

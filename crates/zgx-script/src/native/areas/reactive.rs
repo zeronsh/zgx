@@ -174,7 +174,7 @@ impl Drop for Unhost {
 
 /// `view` as an app's (or a headless interface's) whole interface: its
 /// tasks run this thread's timers, its platform serves the clipboard and
-/// the rest of `areas::platform`.
+/// the rest of `areas::platform`, and toasts show over it.
 #[doc(hidden)]
 pub fn hosted(view: View) -> View {
     component(move |cx| {
@@ -189,7 +189,7 @@ pub fn hosted(view: View) -> View {
         }
         let platform = cx.try_service::<zgx::platform::PlatformService>();
         PLATFORM.with(|p| *p.borrow_mut() = platform.map(|p| (*p).clone()));
-        view
+        super::overlays::with_toasts(view)
     })
 }
 
@@ -229,4 +229,17 @@ pub fn timer(period: Duration, repeat: bool, fire: impl FnMut() -> bool + 'stati
     let stop = TIMERS.with(|timers| timers.start(period, repeat, fire));
     let handle = stop.handle();
     Timer(stop, handle)
+}
+
+/// Where `needle` is in `text`, as a script's `state:find` finds it: each
+/// match's byte range (not overlapping, ASCII letters' case folded unless
+/// `case`), at most `limit`, and whether there were more.
+#[doc(hidden)]
+pub fn find_text(
+    text: &str,
+    needle: &[u8],
+    case: bool,
+    limit: usize,
+) -> (Vec<(usize, usize)>, bool) {
+    crate::value::find_all(&[text.as_bytes()], needle, case, limit)
 }
