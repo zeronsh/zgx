@@ -957,9 +957,11 @@ def compose(session, checks, typing, nudge=False):
     it showed (IBus its candidate, Fcitx5 the letters), one end with that
     text after 你好. `typing` composes "ni" again. With `nudge` (IBus over
     XIM), an end not heard 1.5 s after Escape gets one F24, a key libpinyin
-    ignores: ibus-x11 1.5.29 can hold its preedit update until its next XIM
-    event (IBus took the Escape, gave back only its release, and sent the
-    app no ClientMessage until another key, as `native_ime_smoke.py` found).
+    ignores: IBus (1.5.34 on Ubuntu 26.04) can hold its preedit update until
+    its next XIM event (IBus took the Escape, gave back only its release, and
+    sent the app no X event at all until another key, as `native_ime_smoke.py`
+    found). A GtkEntry over XIM, zgx's native editor and this page driven
+    alone never missed the end in 2,560 Escapes; only this probe's run did.
     The nudge is recorded, and the end it lets go is checked as any other."""
     session.wait(lambda: any(m[0].get("composition") == "start" for m in session.messages()), "no composition started", 15)
     started = next(i for i, m in enumerate(session.messages()) if m[0].get("composition") == "start")
