@@ -2176,7 +2176,7 @@ pub(crate) struct SpringParams {
 }
 /// How far from its goal a spring is `t` seconds on and how fast it is going, from
 /// `left` away at `speed`: stiffness and damping for a mass of 1, in closed form.
-fn spring_at(left: f64, speed: f64, stiffness: f64, damping: f64, t: f64) -> (f64, f64) {
+pub(crate) fn spring_at(left: f64, speed: f64, stiffness: f64, damping: f64, t: f64) -> (f64, f64) {
     let half = damping / 2.;
     let rest = half * half - stiffness;
     if rest > 1e-6 {

@@ -302,4 +302,9 @@ foreign lib {
 	// The text area's (crates/zgx-c/src/text.rs).
 	zgx_load_font :: proc(bytes: [^]u8, len: uint, family: Raw_Text_Fn, why: Raw_Text_Fn, data, user: rawptr) -> bool ---
 	zgx_fade_now :: proc() -> f64 ---
+
+	// The anim area's (crates/zgx-c/src/anim.rs).
+	zgx_anim :: proc(raw: ^Raw_Anim, why: Raw_Text_Fn, data, user: rawptr) -> rawptr ---
+	zgx_spring_to :: proc(state: rawptr, target: f64, params: ^Raw_Spring_To, done: Raw_Callback, data, user: rawptr) -> rawptr ---
+	zgx_spring_stop :: proc(run: rawptr) -> f64 ---
 }

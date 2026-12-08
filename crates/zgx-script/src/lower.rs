@@ -7935,6 +7935,10 @@ fn mix_theme(a: &Lit, b: &Lit, t: f32) -> Option<Lit> {
         _ => return None,
     })
 }
+/// `a` `t` of the way to `b`: numbers, pairs, colours, theme colours.
+pub(crate) fn mixed(a: &Lit, b: &Lit, t: f32) -> Option<Lit> {
+    mix_theme(a, b, t).or_else(|| lerp(a, b, t))
+}
 fn lerp(a: &Lit, b: &Lit, t: f32) -> Option<Lit> {
     let mix = |x: f32, y: f32| x + (y - x) * t;
     Some(match (a, b) {

@@ -156,6 +156,8 @@ thread_local! {
     /// The platform of the interface shown: clipboard, URLs, notifications.
     static PLATFORM: RefCell<Option<zgx::platform::PlatformService>> =
         const { RefCell::new(None) };
+    /// The frame clock of the interface shown, where it has one.
+    static FRAMES: RefCell<Option<zgx::frame::FrameClock>> = const { RefCell::new(None) };
     /// Which interface shown set them: the last to mount.
     static HOST: Cell<u64> = const { Cell::new(0) };
 }
@@ -168,6 +170,7 @@ impl Drop for Unhost {
         if HOST.with(Cell::get) == self.0 {
             TIMERS.with(|timers| timers.forget_tasks());
             PLATFORM.with(|p| p.borrow_mut().take());
+            FRAMES.with(|f| f.borrow_mut().take());
         }
     }
 }
@@ -189,8 +192,16 @@ pub fn hosted(view: View) -> View {
         }
         let platform = cx.try_service::<zgx::platform::PlatformService>();
         PLATFORM.with(|p| *p.borrow_mut() = platform.map(|p| (*p).clone()));
+        let frames = cx.try_service::<zgx::frame::FrameClock>();
+        FRAMES.with(|f| *f.borrow_mut() = frames.map(|f| (*f).clone()));
         super::overlays::with_toasts(view)
     })
+}
+
+/// The frame clock of the interface shown, if it has one.
+#[doc(hidden)]
+pub fn frames() -> Option<zgx::frame::FrameClock> {
+    FRAMES.with(|f| f.borrow().clone())
 }
 
 /// The platform of the interface shown, if it has one.
