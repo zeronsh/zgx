@@ -32,7 +32,7 @@ ui.controls                          missing
 ui.fetch                             fetch
 ui.modifiers                         missing
 ui.notify                            notify
-ui.on_open                           missing
+ui.on_open                           on_open
 ui.open_files                        open_files
 ui.open_folder                       open_folder
 ui.prefers                           missing
