@@ -1963,8 +1963,13 @@ fn apply_resolved(
                 if let Some(value) = resolved.corners {
                     detail.corners = value;
                 }
+                // A rounded box given a width per side has corners of its
+                // own (where two differ, its inner corners are ellipses):
+                // asked only of a style that gives them.
+                let mut sides = false;
                 if let Some(value) = resolved.border_edges {
                     detail.border_widths = value;
+                    sides = value.is_some() && quad.radius > 0.;
                 }
                 if let Some(value) = resolved.rare().border_style {
                     detail.border_style = value;
@@ -1978,7 +1983,7 @@ fn apply_resolved(
                 if let Some(value) = resolved.rare().clip_feather {
                     detail.clip_feather = value;
                 }
-                corners = detail.corners.is_some();
+                corners = detail.corners.is_some() | sides;
                 quad.decoration = (detail != crate::decoration::Decoration::default())
                     .then(|| std::sync::Arc::new(detail));
             }

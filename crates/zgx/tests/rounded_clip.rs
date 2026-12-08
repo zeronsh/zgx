@@ -482,6 +482,38 @@ fn a_feathered_clip_reaches_descendants_and_rounds_its_inset_box() {
     );
 }
 
+/// A rounded box its style gives a border width per side has corners of its
+/// own (where two differ, its inner corners are ellipses: the renderer's
+/// corners module's); one with one width for every side, or square, has not.
+#[test]
+fn a_rounded_box_with_sides_of_two_widths_counts_as_its_own_corners() {
+    use zgx::scene::Insets;
+    let sides = Insets {
+        top: 10.,
+        right: 2.,
+        bottom: 10.,
+        left: 2.,
+    };
+    let corners = |view: View| {
+        let mut ui = Ui::new(200., 200.);
+        let _view = ui.mount(view);
+        ui.prepare_frame();
+        ui.scene.borrow_mut().flush();
+        ui.scene.borrow().has_corner_radii()
+    };
+    assert!(corners(
+        div().size(100., 60.).rounded(20.).border_edges(sides)
+    ));
+    assert!(
+        !corners(div().size(100., 60.).rounded(20.).border(2.)),
+        "one width"
+    );
+    assert!(
+        !corners(div().size(100., 60.).border_edges(sides)),
+        "square"
+    );
+}
+
 /// The scene knows whether any box has radii of its own per corner (what a
 /// renderer asks before looking for corners past a box's middle): a box
 /// given them, one taking a kind without them, and one removed.

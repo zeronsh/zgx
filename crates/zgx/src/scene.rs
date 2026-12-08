@@ -2367,8 +2367,8 @@ struct ColdMaps {
     outline_styles: NodeMap<crate::decoration::BorderStyle>,
     /// Boxes with continuous corners (`set_corner_curve`): no circular one.
     corner_curves: NodeMap<crate::decoration::CornerCurve>,
-    /// Boxes with radii of their own per corner (a decoration's `corners`),
-    /// which alone can reach past a box's middle (`has_corner_radii`).
+    /// Boxes with corners of their own: radii per corner, or rounded with a
+    /// style's border width per side (`has_corner_radii`).
     corner_radii: NodeMap<PerCorner>,
     /// Outlines' inner rings (`set_outline_inner`).
     outline_inners: NodeMap<(f32, Color)>,
@@ -2965,7 +2965,9 @@ pub(crate) fn clips(style: &Style) -> bool {
             .as_deref()
             .is_some_and(|o| o.clip_x == Some(true) || o.clip_y == Some(true))
 }
-/// Whether `kind` is a box with radii of its own per corner.
+/// Whether `kind` is a box with radii of its own per corner. (A rounded box
+/// a style gives a border width per side has corners of its own too: compose
+/// says so, `set_kind_known`.)
 #[inline(always)]
 fn per_corner(kind: &NodeKind) -> bool {
     match kind {
@@ -8545,7 +8547,9 @@ impl Scene {
     /// nothing, so `corners` can be anything for it.
     #[inline]
     pub(crate) fn set_kind_known(&mut self, id: NodeId, kind: NodeKind, corners: bool) {
-        debug_assert!(corners == per_corner(&kind) || self.node(id).kind == kind);
+        // (Compose says so of more: a rounded box its style gives a border
+        // width per side.)
+        debug_assert!(corners >= per_corner(&kind) || self.node(id).kind == kind);
         // Corners and borders are asked after alone, where there are any
         // or a pixel scale is set (`kinds_watched`).
         if corners || self.kinds_watched {
@@ -10234,9 +10238,10 @@ impl Scene {
         self.watch_kinds();
         self.sync_cold(id);
     }
-    /// Whether any box has radii of its own per corner (a decoration's
-    /// `corners`): only such a box's corners can reach past its middle, so
-    /// a renderer asks the others nothing.
+    /// Whether any box has corners of its own: radii per corner (a
+    /// decoration's `corners`), which alone can reach past a box's middle,
+    /// or rounded with a style's border width per side (where two differ,
+    /// its inner corners are ellipses). A renderer asks the others nothing.
     #[doc(hidden)]
     #[inline(always)]
     pub fn has_corner_radii(&self) -> bool {
