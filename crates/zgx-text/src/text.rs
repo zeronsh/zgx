@@ -385,6 +385,9 @@ pub struct ShapedText {
     text: Arc<str>,
     line_offsets: Vec<usize>,
     line_height: f32,
+    /// Whether `buffer` ends with a synthetic `'…'` appended by truncation
+    /// (`glyph.metadata == usize::MAX`), which is not part of `self.text`.
+    has_ellipsis: bool,
 }
 impl ShapedText {
     /// `text` shaped in the default font at `font_size`, wrapped at `width`
@@ -438,6 +441,7 @@ impl ShapedText {
             text,
             line_offsets,
             line_height,
+            has_ellipsis: false,
         }
     }
     /// Shape all styled spans together, preserving paragraph bidi and wrapping.
@@ -446,12 +450,13 @@ impl ShapedText {
         rich: &zgx::rich_text::RichText,
         width: Option<f32>,
     ) -> Self {
-        let mut buffer = rich_buffer(fonts, rich, width, None);
+        let (mut buffer, has_ellipsis) = rich_buffer_with_ellipsis(fonts, rich, width, None);
         let line_height = rich
             .runs()
             .first()
             .map_or(1., |run| run.font.line_height.resolve(run.font_size));
-        if rich.options() == Default::default()
+        if !has_ellipsis
+            && rich.options() == Default::default()
             && rich.text().ends_with(['\r', '\n'])
             && ends_open(&buffer)
         {
@@ -484,6 +489,7 @@ impl ShapedText {
             text: rich.text_arc(),
             line_offsets,
             line_height,
+            has_ellipsis,
         }
     }
     /// The text.
@@ -501,8 +507,21 @@ impl ShapedText {
     /// The caret position at `x`, `y`, if the text has one there.
     pub fn hit_test(&self, x: f32, y: f32) -> Option<TextCursor> {
         let cursor = self.buffer.hit(x, y)?;
+        let line_offset = *self.line_offsets.get(cursor.line)?;
+        let index = if self.has_ellipsis && cursor.line + 1 == self.buffer.lines.len() {
+            // The synthetic `'…'` appended by truncation sits at the end of the
+            // last buffer line and is not in `self.text`. Clamp hits on or past
+            // it to the end of the real text prefix on that line in O(1).
+            let limit = self.buffer.lines[cursor.line]
+                .text()
+                .strip_suffix('…')
+                .map_or(cursor.index, str::len);
+            cursor.index.min(limit)
+        } else {
+            cursor.index
+        };
         Some(TextCursor {
-            byte_index: self.line_offsets.get(cursor.line)? + cursor.index,
+            byte_index: line_offset + index,
             affinity: cursor.affinity,
         })
     }
@@ -518,7 +537,12 @@ impl ShapedText {
             if run.glyphs.is_empty() && cursor.byte_index == offset {
                 return Some(Rect::new(0., run.line_top, 1., run.line_height));
             }
+            let mut has_real = false;
             for glyph in run.glyphs {
+                if glyph.metadata == usize::MAX {
+                    continue;
+                }
+                has_real = true;
                 let start = offset + glyph.start;
                 let end = offset + glyph.end;
                 if cursor.byte_index < start || cursor.byte_index > end {
@@ -545,6 +569,13 @@ impl ShapedText {
                 }
                 fallback = Some(rect);
             }
+            if !has_real
+                && self.has_ellipsis
+                && let Some(first) = run.glyphs.first()
+                && cursor.byte_index == offset + first.start
+            {
+                return Some(Rect::new(0., run.line_top, 1., run.line_height));
+            }
         }
         fallback
     }
@@ -559,6 +590,9 @@ impl ShapedText {
         for run in self.buffer.layout_runs() {
             let offset = self.line_offsets[run.line_i];
             for glyph in run.glyphs {
+                if glyph.metadata == usize::MAX {
+                    continue;
+                }
                 let end = offset + glyph.end;
                 if end <= byte_index && before.is_none_or(|(at, _)| end >= at) {
                     let x = if glyph.level.is_rtl() {
@@ -658,9 +692,10 @@ pub(crate) fn inline_box_places<'a>(
     let mut boxes = Vec::new();
     for run in runs {
         for glyph in run.glyphs {
-            if glyph
-                .cache_key_flags
-                .contains(cosmic_text::CacheKeyFlags::INLINE_BOX)
+            if glyph.metadata != usize::MAX
+                && glyph
+                    .cache_key_flags
+                    .contains(cosmic_text::CacheKeyFlags::INLINE_BOX)
             {
                 boxes.push((
                     line_starts.get(run.line_i).copied().unwrap_or(0) + glyph.start,
@@ -753,19 +788,32 @@ impl zgx::text_layout::TextLayout for ShapedText {
         let mut lines = Vec::new();
         for run in self.buffer.layout_runs() {
             let offset = self.line_offsets[run.line_i];
-            // (start, end, x, width, right to left), by start.
+            // (start, end, x, width, right to left), by start; skip synthetic
+            // truncation ellipsis glyphs (`metadata == usize::MAX`), whose
+            // byte range does not belong to `self.text`.
             let mut clusters: Vec<(usize, usize, f32, f32, bool)> = run
                 .glyphs
                 .iter()
+                .filter(|g| g.metadata != usize::MAX)
                 .map(|g| (offset + g.start, offset + g.end, g.x, g.w, g.level.is_rtl()))
                 .collect();
             #[cfg(test)]
             GLYPH_STEPS.with(|steps| steps.set(steps.get() + clusters.len()));
             clusters.sort_by_key(|c| c.0);
             let Some(start) = clusters.first().map(|c| c.0) else {
-                // An empty line: its caret at its start.
+                // An empty or ellipsis-only line: its caret at its start.
+                let at = if self.has_ellipsis {
+                    run.glyphs
+                        .iter()
+                        .map(|g| offset + g.start)
+                        .min()
+                        .unwrap_or(offset)
+                        .min(self.text.len())
+                } else {
+                    offset
+                };
                 lines.push(zgx::text_layout::LineCarets {
-                    range: offset..offset,
+                    range: at..at,
                     top: run.line_top,
                     height: run.line_height,
                     carets: vec![0.],
@@ -820,6 +868,9 @@ impl zgx::text_layout::TextLayout for ShapedText {
         for run in self.buffer.layout_runs() {
             let offset = self.line_offsets[run.line_i];
             for glyph in run.glyphs {
+                if glyph.metadata == usize::MAX {
+                    continue;
+                }
                 clusters.push((
                     offset + glyph.start,
                     offset + glyph.end,
@@ -920,20 +971,28 @@ impl zgx::text_layout::TextLayout for ShapedText {
         };
         let offset = self.line_offsets[run.line_i];
         let line_len = self.buffer.lines[run.line_i].text().len();
-        let start = run
-            .glyphs
-            .iter()
-            .map(|glyph| glyph.start)
-            .min()
-            .unwrap_or(0)
-            .min(line_len);
-        let end = run
-            .glyphs
-            .iter()
-            .map(|glyph| glyph.end)
-            .max()
-            .unwrap_or(0)
-            .min(line_len);
+        let mut real = run.glyphs.iter().filter(|g| g.metadata != usize::MAX);
+        let (start, end) = match real.next() {
+            Some(first) => {
+                let (s, e) = real.fold((first.start, first.end), |(s, e), g| {
+                    (s.min(g.start), e.max(g.end))
+                });
+                (s.min(line_len), e.min(line_len))
+            }
+            None => {
+                let at = if self.has_ellipsis {
+                    run.glyphs
+                        .iter()
+                        .map(|g| g.start)
+                        .min()
+                        .unwrap_or(0)
+                        .min(self.text.len().saturating_sub(offset))
+                } else {
+                    0
+                };
+                (at, at)
+            }
+        };
         (
             TextPosition {
                 byte_offset: offset + start,
@@ -1874,12 +1933,26 @@ pub fn rich_buffer(
     width: Option<f32>,
     height: Option<f32>,
 ) -> Buffer {
+    rich_buffer_with_ellipsis(fonts, rich, width, height).0
+}
+fn rich_buffer_with_ellipsis(
+    fonts: &mut FontSystem,
+    rich: &zgx::rich_text::RichText,
+    width: Option<f32>,
+    height: Option<f32>,
+) -> (Buffer, bool) {
     let Some(limit) = clamp(rich) else {
-        return rich_buffer_raw(fonts, rich, width, height, false);
+        return (rich_buffer_raw(fonts, rich, width, height, false), false);
     };
     let original = rich_buffer_raw(fonts, rich, width, None, false);
     let rows = Rows::of(original.layout_runs(), &original.lines, limit);
-    truncated(fonts, rich, width, limit, &rows).unwrap_or(original)
+    match truncated(fonts, rich, width, limit, &rows) {
+        Some(buffer) => (
+            buffer,
+            rich.options().overflow == zgx::text_layout::TextOverflow::Ellipsis,
+        ),
+        None => (original, false),
+    }
 }
 /// The lines a clamped or ellipsized text keeps at most (`rich_buffer`),
 /// or None for one that is neither.
@@ -2787,6 +2860,267 @@ mod rich_tests {
                 .any(|g| g.font_size == 28.)
         );
         assert_eq!(narrow.text(), content);
+    }
+
+    #[test]
+    fn synthetic_ellipsis_never_panics_or_exposes_invalid_offsets() {
+        use zgx::text_layout::{TextAffinity, TextLayout, TextOptions, TextOverflow, TextPosition};
+        let mut fonts = bundled_test_fonts();
+        // Exercise:
+        // - 23-byte ASCII truncated at byte 21 -> synthetic `'…'` ends at 24 > 23 (live crash)
+        // - multi-byte UTF-8 (`'ô'`, `'é'`, CJK, ZWJ emoji) where `cut + 3` lands mid-char
+        // - ellipsis-only lines at ultra-narrow widths (single-line and multi-line)
+        // - RTL & mixed BiDi truncation
+        // - trailing U+001E editor break with ellipsis truncation
+        let cases = [
+            ("mention_target_file.txt", 1), // 23 bytes
+            ("WWWWWWWWWWWWWW", 1),          // unbreakable wide ASCII -> cut = len - 1 (end > len)
+            ("café hôtel résumé naïve", 1),
+            ("aôbôcôdôeôfôgôhô", 1),
+            ("alpha βeta 👩‍💻 gamma δelta", 1),
+            ("中文测试文本截断边界", 1),
+            ("line one\nvery_long_second_line_here", 2),
+            ("line one\n\nline three overflow", 2),
+            ("שלום עולם ועוד מילים ארוכות", 1),
+            ("abc שלום עולם xyz overflow", 1),
+            ("truncated editor line\u{1e}", 1),
+        ];
+        let mut saw_oob_ellipsis = false;
+        let mut saw_midchar_ellipsis = false;
+        let mut saw_ellipsis_only = false;
+        for (content, clamp) in cases {
+            let rich = RichText::new(
+                content,
+                vec![TextRun {
+                    range: 0..content.len(),
+                    font: FontStyle {
+                        family: zgx::text_layout::FontFamily::from("DejaVu Sans"),
+                        ..Default::default()
+                    },
+                    font_size: 16.,
+                    ..Default::default()
+                }],
+            )
+            .unwrap()
+            .with_options(TextOptions {
+                overflow: TextOverflow::Ellipsis,
+                line_clamp: std::num::NonZeroU32::new(clamp),
+            });
+            let full_w = ShapedText::with_runs(&mut fonts, &rich, None).size().0;
+            // Sweep from ultra-narrow (ellipsis-only) up past full width (no truncation).
+            let mut widths: Vec<f32> = vec![1., 4., 12., 24., 40., 64., 96., 128., full_w + 40.];
+            // Dense sweep near full width so `cut = len - 1` or `len - 2` (`cut + 3 > len`) hits.
+            for step in 1..=25 {
+                let w = (full_w - step as f32 * 2.5).max(1.);
+                widths.push(w);
+            }
+            let boundaries: Vec<usize> = content
+                .grapheme_indices(true)
+                .map(|(i, _)| i)
+                .chain([content.len()])
+                .collect();
+            for width in widths {
+                let layout = ShapedText::with_runs(&mut fonts, &rich, Some(width));
+                let has_synth = layout
+                    .buffer
+                    .layout_runs()
+                    .flat_map(|r| r.glyphs)
+                    .any(|g| g.metadata == usize::MAX);
+                assert_eq!(layout.has_ellipsis, has_synth, "{content:?} w={width}");
+                for run in layout.buffer.layout_runs() {
+                    let offset = layout.line_offsets[run.line_i];
+                    if !run.glyphs.is_empty() && run.glyphs.iter().all(|g| g.metadata == usize::MAX)
+                    {
+                        saw_ellipsis_only = true;
+                    }
+                    for g in run.glyphs {
+                        if g.metadata == usize::MAX {
+                            let end = offset + g.end;
+                            if end > content.len() {
+                                saw_oob_ellipsis = true;
+                            } else if !content.is_char_boundary(end) {
+                                saw_midchar_ellipsis = true;
+                            }
+                        }
+                    }
+                }
+                // 1. line_carets (the live accessibility crash path)
+                let lines = layout.line_carets(content).expect("matching text");
+                for pair in lines.windows(2) {
+                    assert!(
+                        pair[0].range.end <= pair[1].range.start,
+                        "{content:?} w={width}: non-monotonic ranges {:?} {:?}",
+                        pair[0].range,
+                        pair[1].range
+                    );
+                }
+                for line in &lines {
+                    let slice = content.get(line.range.clone()).unwrap_or_else(|| {
+                        panic!(
+                            "{content:?} w={width}: invalid range {:?} (len {})",
+                            line.range,
+                            content.len()
+                        )
+                    });
+                    assert_eq!(
+                        line.carets.len(),
+                        slice.graphemes(true).count() + 1,
+                        "{content:?} w={width} {:?}",
+                        line.range
+                    );
+                    assert!(line.carets.iter().all(|x| x.is_finite()));
+                }
+                // 2. carets_x for every grapheme boundary + end
+                let xs = layout.carets_x(&boundaries);
+                assert_eq!(xs.len(), boundaries.len());
+                assert!(xs.iter().all(|x| x.is_finite()));
+                // 3. caret, caret_position, visual_line_range, visual_line_edge
+                for &at in &boundaries {
+                    for affinity in [TextAffinity::Before, TextAffinity::After] {
+                        let pos = TextPosition {
+                            byte_offset: at,
+                            affinity,
+                        };
+                        let rect = layout.caret_position(pos);
+                        assert!(
+                            rect.x.is_finite() && rect.y.is_finite() && rect.height.is_finite()
+                        );
+                        let (start, end) = layout.visual_line_range(pos);
+                        assert!(
+                            start.byte_offset <= end.byte_offset
+                                && end.byte_offset <= content.len()
+                                && content.is_char_boundary(start.byte_offset)
+                                && content.is_char_boundary(end.byte_offset),
+                            "{content:?} w={width} pos={pos:?} range=({start:?}, {end:?})"
+                        );
+                        for to_end in [false, true] {
+                            let edge = layout.visual_line_edge(pos, to_end);
+                            assert!(
+                                edge.byte_offset <= content.len()
+                                    && content.is_char_boundary(edge.byte_offset),
+                                "{content:?} w={width} edge={edge:?}"
+                            );
+                        }
+                    }
+                }
+                // 4. hit_test & hit_position across left, middle, ellipsis, right edge, below
+                let (w_size, h_size) = layout.size();
+                for y in [-5., 1., h_size * 0.5, h_size - 1., h_size + 20.] {
+                    for x in [-10., 0., w_size * 0.5, w_size - 2., w_size, w_size + 50.] {
+                        if let Some(hit) = layout.hit_test(x, y) {
+                            assert!(
+                                hit.byte_index <= content.len()
+                                    && content.is_char_boundary(hit.byte_index),
+                                "{content:?} w={width} hit({x},{y})={hit:?}"
+                            );
+                            if has_synth {
+                                // Must never point past the last visible real character.
+                                let max_real = lines.last().map_or(0, |l| l.range.end);
+                                assert!(
+                                    hit.byte_index <= max_real,
+                                    "{content:?} w={width} hit({x},{y})={} > max_real={max_real}",
+                                    hit.byte_index
+                                );
+                            }
+                        }
+                    }
+                }
+                // 5. selection & inline_boxes
+                for rect in layout.selection(0..content.len()) {
+                    assert!(rect.x.is_finite() && rect.width >= 0.);
+                }
+                assert!(layout.inline_boxes().is_empty());
+            }
+        }
+        assert!(saw_oob_ellipsis, "test must exercise end > text.len()");
+        assert!(
+            saw_midchar_ellipsis,
+            "test must exercise end inside multi-byte UTF-8 char"
+        );
+        assert!(
+            saw_ellipsis_only,
+            "test must exercise ellipsis-only visual line"
+        );
+    }
+
+    #[test]
+    fn literal_ellipsis_in_source_text_stays_intact() {
+        use zgx::text_layout::{TextLayout, TextOptions, TextOverflow, TextPosition};
+        let mut fonts = bundled_test_fonts();
+        let content = "Wait… more";
+        let make_rich = |options| {
+            RichText::new(
+                content,
+                vec![TextRun {
+                    range: 0..content.len(),
+                    font: FontStyle {
+                        family: zgx::text_layout::FontFamily::from("DejaVu Sans"),
+                        ..Default::default()
+                    },
+                    font_size: 16.,
+                    ..Default::default()
+                }],
+            )
+            .unwrap()
+            .with_options(options)
+        };
+        // Non-truncated literal `'…'` even with TextOverflow::Ellipsis enabled.
+        let full = ShapedText::with_runs(
+            &mut fonts,
+            &make_rich(TextOptions {
+                overflow: TextOverflow::Ellipsis,
+                line_clamp: std::num::NonZeroU32::new(1),
+            }),
+            Some(500.),
+        );
+        assert!(!full.has_ellipsis);
+        let lines = full.line_carets(content).unwrap();
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0].range, 0..content.len());
+        assert_eq!(full.hit_position(500., 4.).byte_offset, content.len());
+        let after_literal = "Wait…".len();
+        let caret_after = TextLayout::caret(&full, after_literal);
+        let caret_before = TextLayout::caret(&full, "Wait".len());
+        assert!(caret_after.x > caret_before.x);
+        assert_eq!(
+            full.visual_line_range(TextPosition::default())
+                .1
+                .byte_offset,
+            content.len()
+        );
+        // Truncated right after the literal `'…'` -> `"Wait……"` (literal + synthetic).
+        // Clicking past the synthetic `'…'` clamps to after the literal `'…'`, not before it.
+        let w_with_two = ShapedText::with_runs(
+            &mut fonts,
+            &RichText::new(
+                "Wait……",
+                vec![TextRun {
+                    range: 0.."Wait……".len(),
+                    font: FontStyle {
+                        family: zgx::text_layout::FontFamily::from("DejaVu Sans"),
+                        ..Default::default()
+                    },
+                    font_size: 16.,
+                    ..Default::default()
+                }],
+            )
+            .unwrap(),
+            None,
+        )
+        .size()
+        .0;
+        let truncated = ShapedText::with_runs(
+            &mut fonts,
+            &make_rich(TextOptions {
+                overflow: TextOverflow::Ellipsis,
+                line_clamp: std::num::NonZeroU32::new(1),
+            }),
+            Some(w_with_two + 1.),
+        );
+        assert!(truncated.has_ellipsis);
+        let lines = truncated.line_carets(content).unwrap();
+        assert_eq!(lines[0].range, 0..after_literal);
+        assert_eq!(truncated.hit_position(500., 4.).byte_offset, after_literal);
     }
 }
 

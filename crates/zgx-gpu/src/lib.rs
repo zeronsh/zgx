@@ -355,6 +355,10 @@ const KEPT_WASTE_MIN: usize = 1024;
 /// Cap on catch-up and accumulated changed rectangles so `scissor_minus`
 /// cannot fragment exponentially.
 const CATCH_UP_MAX: usize = 64;
+/// Glyph count above which clipped text nodes always cull offscreen glyphs
+/// before building quads, even when more than half of the text is in view,
+/// so a single huge clipped node cannot blow past `VERTEX_BUDGET`.
+const LARGE_TEXT_CULL: usize = 16_384;
 
 fn kept_overgrown(total_quads: usize, wasted_quads: usize) -> bool {
     total_quads > KEPT_QUAD_LIMIT
@@ -2942,11 +2946,39 @@ fn plain_panel_quad(
         mask: NO_MASK,
     }
 }
+/// Drops untransformed quads in `quads[start..]` that lie completely outside
+/// `limit` while keeping those that intersect or are cut by `limit` (and any
+/// transformed quads). Out of line: only called when a multi-quad item has a
+/// quad cut by its clip so the GPU scissor `clip` stays in place.
+#[cold]
+#[inline(never)]
+fn cull_outside(
+    quads: &mut Vec<Quad>,
+    start: usize,
+    limit: Rect,
+    clip: Rect,
+) -> (Rect, Option<Rect>) {
+    let mut kept = start;
+    let mut bounds: Option<Rect> = None;
+    for index in start..quads.len() {
+        let quad = quads[index];
+        let rect = quad_rect(&quad);
+        if quad.options[2] >= 0.5 || !rect_outside(rect, limit) {
+            quads[kept] = quad;
+            kept += 1;
+            bounds = Some(bounds.map_or(rect, |all| all.union(rect)));
+        }
+    }
+    quads.truncate(kept);
+    (clip, Some(bounds.unwrap_or_default()))
+}
 /// When `clip` only culls whole quads of those from `start`, apply it on
 /// the CPU and draw under the viewport, so a change of clip never splits a
 /// batch: neighbouring text, icons and rows become one draw. Quads it
-/// would cut and transformed quads keep the scissor. The draw's clip, and
-/// the kept quads' bounds when culled here.
+/// would cut and transformed quads keep the scissor, while offscreen sibling
+/// quads are still dropped when `drop_outside` is set so huge clipped nodes
+/// cannot exhaust `VERTEX_BUDGET`. The draw's clip, and the kept quads'
+/// bounds when culled here.
 #[inline(always)]
 fn cull_on_cpu(
     quads: &mut Vec<Quad>,
@@ -2954,6 +2986,7 @@ fn cull_on_cpu(
     clip: Rect,
     viewport: Rect,
     scale: f32,
+    drop_outside: bool,
 ) -> (Rect, Option<Rect>) {
     let limit = snap_out(clip, scale);
     // One pass: each quad inside the clip, outside it, or cut.
@@ -2974,6 +3007,9 @@ fn cull_on_cpu(
         }
     }
     if cut {
+        if drop_outside && quads.len() - start > 1 {
+            return cull_outside(quads, start, limit, clip);
+        }
         return (clip, None);
     }
     if outside {
@@ -2998,13 +3034,14 @@ fn cull_glyphs(
     clip: Rect,
     viewport: Rect,
     scale: f32,
+    drop_outside: bool,
 ) -> (Rect, Option<Rect>) {
     let limit = snap_out(clip, scale);
     let (mut outside, mut kept) = (false, None::<Rect>);
     for quad in &quads[start..] {
         let [x, y, width, height] = quad.rect;
         if quad.options[2] >= 0.5 || width < 0. || height < 0. {
-            return cull_on_cpu(quads, start, clip, viewport, scale);
+            return cull_on_cpu(quads, start, clip, viewport, scale, drop_outside);
         }
         // (As `quad_rect` has it: a zero size's sign dropped.)
         let rect = Rect::new(x, y, width.abs(), height.abs());
@@ -3013,6 +3050,9 @@ fn cull_glyphs(
         } else if rect_outside(rect, limit) {
             outside = true;
         } else {
+            if drop_outside && quads.len() - start > 1 {
+                return cull_outside(quads, start, limit, clip);
+            }
             return (clip, None);
         }
     }
@@ -3029,8 +3069,9 @@ fn cull_glyphs(
     (viewport, Some(kept.unwrap_or_default()))
 }
 /// Close the open item range (`render_flat`'s `item_ranges`): its quads'
-/// count, its room (`pad`: a text's spare quads, added empty) and where
-/// its draws end.
+/// count, its room (`pad`: a text's spare quads, added empty, capped so spare
+/// padding never pushes a frame past `KEPT_QUAD_LIMIT`) and where its draws
+/// end.
 fn close_range(
     quads: &mut Vec<Quad>,
     draws: &[Draw],
@@ -3041,7 +3082,13 @@ fn close_range(
         return;
     };
     let made = quads.len() as u32 - open.0;
-    let room = made + if pad { text_room(made) } else { 0 };
+    let extra = if pad {
+        let headroom = KEPT_QUAD_LIMIT.saturating_sub(quads.len());
+        text_room(made).min(headroom as u32)
+    } else {
+        0
+    };
+    let room = made + extra;
     quads.resize((open.0 + room) as usize, bytemuck::Zeroable::zeroed());
     *open = (open.0, made, room, open.3, draws.len() as u32);
 }
@@ -9437,6 +9484,7 @@ impl GpuRenderer {
         self.draw_made = true;
         if ranges.len() != ids.len()
             || inherited.len() != ids.len()
+            || self.frame_quads.len() > KEPT_QUAD_LIMIT
             || !self.frame_points.is_empty()
             || self.frame_draws.iter().any(|draw| {
                 matches!(
@@ -9890,7 +9938,7 @@ impl GpuRenderer {
     }
     fn recycle_kept(&mut self, kept: Kept) -> Option<GpuStats> {
         let mut quads = kept.quads;
-        if quads.capacity() > self.frame_quads.capacity() {
+        if quads.capacity() > self.frame_quads.capacity() && quads.capacity() <= KEPT_QUAD_LIMIT {
             quads.clear();
             self.frame_quads = quads;
         }
@@ -9923,8 +9971,11 @@ impl GpuRenderer {
         }
         let fade = [bounds.x, bounds.y, bounds.width, bounds.height];
         (quad.rect, quad.fade) = (fade, fade);
-        // (A flat colour's quad isn't split; a box's is, past a size.)
-        if quad.shape[3] > 0.5 && !panel_whole(&quad, self.split_shading) {
+        // `patch_box_moved` runs only for `plain_quad` (`Quad` / `Panel`),
+        // whose unsplit quad always has `shape[3] == 1.`. A surviving flat
+        // interior (`shape[3] <= 0.5`) after outer bands were culled must
+        // fall back to `patch_box` so moving borders back into view redraws them.
+        if quad.shape[3] <= 0.5 || !panel_whole(&quad, self.split_shading) {
             return false;
         }
         let Some((clip, whole_clip)) = moved_box_clip(clip, viewport, bounds) else {
@@ -10046,7 +10097,8 @@ impl GpuRenderer {
                     };
                     return true;
                 }
-                let (draw_clip, culled) = cull_on_cpu(quads, 0, clip, viewport, self.scale);
+                let (draw_clip, culled) =
+                    cull_on_cpu(quads, 0, clip, viewport, self.scale, self.cull_glyphs);
                 if !quads.is_empty() {
                     let draw = Draw {
                         shading: Shading::Full,
@@ -11677,14 +11729,18 @@ impl GpuRenderer {
                                 && outer.x + outer.width >= bounds.x + bounds.width
                                 && outer.y + outer.height >= bounds.y + bounds.height
                         };
+                        let whole =
+                            !self.cull_glyphs || (holds(viewport) && item.clip.is_none_or(holds));
                         // Find's marks, under the selection.
                         let marks = scene.text_marks(item.id);
                         if !marks.is_empty() {
-                            push_marks(&mut quads, scene, &item, bounds, (x, y), self.scale);
+                            let cull = (!whole).then(|| snap_out(clip, self.scale));
+                            push_marks(&mut quads, scene, &item, bounds, (x, y), self.scale, cull);
                         }
                         // A text selection, under the glyphs.
                         let highlight = scene.text_highlight(item.id);
                         if let Some(highlight) = highlight {
+                            let cull = (!whole).then(|| snap_out(clip, self.scale));
                             if highlight.radius > 0. {
                                 push_highlight(
                                     &mut quads,
@@ -11693,17 +11749,31 @@ impl GpuRenderer {
                                     self.scale,
                                     item.effects.opacity,
                                     item.effects.edge_fade,
+                                    cull,
                                 );
                             } else {
-                                quads.extend(highlight.rects.iter().map(|r| Quad {
-                                    rect: [bounds.x + r.x, bounds.y + r.y, r.width, r.height],
-                                    uv: [0.; 4],
-                                    color: rgba(highlight.color, item.effects.opacity),
-                                    fade,
-                                    options: [item.effects.edge_fade, 0., 0., 0.],
-                                    shape: [0.; 4],
-                                    border: [0.; 4],
-                                    mask: NO_MASK,
+                                quads.extend(highlight.rects.iter().filter_map(|r| {
+                                    let rect = Rect::new(
+                                        bounds.x + r.x,
+                                        bounds.y + r.y,
+                                        r.width,
+                                        r.height,
+                                    );
+                                    if let Some(limit) = cull
+                                        && rect_outside(rect, limit)
+                                    {
+                                        return None;
+                                    }
+                                    Some(Quad {
+                                        rect: [rect.x, rect.y, rect.width, rect.height],
+                                        uv: [0.; 4],
+                                        color: rgba(highlight.color, item.effects.opacity),
+                                        fade,
+                                        options: [item.effects.edge_fade, 0., 0., 0.],
+                                        shape: [0.; 4],
+                                        border: [0.; 4],
+                                        mask: NO_MASK,
+                                    })
                                 }));
                             }
                         }
@@ -11865,8 +11935,6 @@ impl GpuRenderer {
                         };
                         // Its shape as it was, inside its clip and with the atlas it
                         // was placed in: its quads, borrowed where they are kept.
-                        let whole =
-                            !self.cull_glyphs || (holds(viewport) && item.clip.is_none_or(holds));
                         if whole
                             && let Some(mut shaped) =
                                 fresh.take_if(|shaped| shaped.atlas_epoch == self.atlas_epoch)
@@ -11898,12 +11966,12 @@ impl GpuRenderer {
                                     shaped
                                 }
                             };
-                            let partial = self.cull_glyphs
-                                && !(holds(viewport) && item.clip.is_none_or(holds))
+                            let partial = !whole
                                 && self.visible_lines(
                                     &shaped,
-                                    clip.y - y,
-                                    clip.height,
+                                    clip,
+                                    (x, glyph_x, y, bounds),
+                                    shadows,
                                     font_size,
                                     &mut stats,
                                 )?;
@@ -12077,11 +12145,23 @@ impl GpuRenderer {
                     (image, runs)
                 });
                 let (draw_clip, culled_bounds) = match item.effects.blur_radius <= 0. {
-                    true if filled_runs.is_some() => (clip, None),
-                    true if glyphs_alone => {
-                        cull_glyphs(&mut quads, start as usize, clip, viewport, self.scale)
-                    }
-                    true => cull_on_cpu(&mut quads, start as usize, clip, viewport, self.scale),
+                    true if filled_runs.is_some() || canvas_tiled => (clip, None),
+                    true if glyphs_alone => cull_glyphs(
+                        &mut quads,
+                        start as usize,
+                        clip,
+                        viewport,
+                        self.scale,
+                        self.cull_glyphs,
+                    ),
+                    true => cull_on_cpu(
+                        &mut quads,
+                        start as usize,
+                        clip,
+                        viewport,
+                        self.scale,
+                        self.cull_glyphs,
+                    ),
                     false => (clip, None),
                 };
                 if quads.len() as u32 > start || item.effects.blur_radius > 0. {
@@ -16375,19 +16455,43 @@ impl GpuRenderer {
         }
         Ok(())
     }
-    /// Make `visible_glyphs` the quads of `shaped`'s lines that can reach
-    /// the band `top` to `top + height` (from its origin, logical points),
-    /// if that leaves out most of its glyphs; whether it did. Out of line:
-    /// what the per-glyph loops of `render_flat` hold stays small.
+    /// Make `visible_glyphs` the quads of `shaped`'s glyphs that can reach
+    /// `clip` (vertically, and horizontally when clipped across), if that
+    /// leaves out enough glyphs to beat copying `shaped.quads` or keeps a huge
+    /// node within `VERTEX_BUDGET`; whether it did. Out of line: what the
+    /// per-glyph loops of `render_flat` hold stays small.
     #[inline(never)]
     fn visible_lines(
         &mut self,
         shaped: &Shaped,
-        top: f32,
-        height: f32,
+        clip: Rect,
+        (x, glyph_x, y, bounds): (f32, f32, f32, Rect),
+        shadows: &[zgx::scene::TextShadow],
         font_size: f32,
         stats: &mut GpuStats,
     ) -> Result<bool, GpuError> {
+        let (mut local_top, mut local_height) = (clip.y - y, clip.height);
+        let clip_x = clip.x > bounds.x || clip.x + clip.width < bounds.x + bounds.width;
+        let (mut local_left, mut local_width) = (clip.x - glyph_x, clip.width);
+        if !shadows.is_empty() {
+            let (mut min_ox, mut max_ox) = (0f32, 0f32);
+            let (mut min_oy, mut max_oy) = (0f32, 0f32);
+            for shadow in shadows {
+                let blur = shadow.blur.max(0.) * 3.;
+                min_ox = min_ox.min(shadow.offset.x - blur);
+                max_ox = max_ox.max(shadow.offset.x + blur);
+                min_oy = min_oy.min(shadow.offset.y - blur);
+                max_oy = max_oy.max(shadow.offset.y + blur);
+            }
+            local_top -= max_oy;
+            local_height += max_oy - min_oy;
+            if clip_x {
+                let origin_min = glyph_x.min(x);
+                let origin_max = glyph_x.max(x);
+                local_left = clip.x - origin_max - max_ox;
+                local_width = clip.width + (origin_max - origin_min) + (max_ox - min_ox);
+            }
+        }
         // Lines are laid out downward: glyph baselines (device pixels from
         // its top) never decrease. Glyphs reach past their line by less
         // than `reach`.
@@ -16398,31 +16502,56 @@ impl GpuRenderer {
                 .fold(font_size, f32::max)
         });
         let reach = 3. * largest;
-        let (top, bottom) = (top - reach, top + height + reach);
+        let (top, bottom) = (local_top - reach, local_top + local_height + reach);
         let glyphs = &shaped.glyphs;
         let first = glyphs.partition_point(|g| g.y < top * self.scale);
         let end = glyphs
             .partition_point(|g| g.y <= bottom * self.scale)
             .max(first);
-        // Worth it when it leaves out most of its glyphs: a label cut by an
-        // edge copies its kept quads, as before.
-        if (end - first) * 2 >= glyphs.len() {
+        let vert_culled = (end - first) * 2 < glyphs.len()
+            || (glyphs.len() > LARGE_TEXT_CULL && end - first < glyphs.len());
+        let horiz_band = if clip_x
+            && (vert_culled
+                || (glyphs.len() > 256 && local_width * 2. < bounds.width)
+                || glyphs.len() > LARGE_TEXT_CULL)
+        {
+            let x_reach = 4. * largest;
+            Some((local_left - x_reach, local_left + local_width + x_reach))
+        } else {
+            None
+        };
+        // Worth it when it leaves out most of its glyphs (or guards a huge
+        // clipped node against the 32 MiB vertex budget): a small label cut by
+        // an edge copies its kept quads, as before.
+        if !vert_culled && horiz_band.is_none() {
             return Ok(false);
         }
         let mut visible = std::mem::take(&mut self.visible_glyphs);
         visible.clear();
         let mut colored = false;
-        let lines = |quad: &TextQuad| quad.rect[1] + quad.rect[3] >= top && quad.rect[1] <= bottom;
+        let in_band = |quad: &TextQuad| {
+            quad.rect[1] + quad.rect[3] >= top
+                && quad.rect[1] <= bottom
+                && horiz_band.is_none_or(|(left, right)| {
+                    quad.rect[0] + quad.rect[2] >= left && quad.rect[0] <= right
+                })
+        };
         let decorations = |background: bool| {
             shaped
                 .decorations
                 .iter()
                 .filter(move |d| d.background == background)
                 .map(rich_decoration_quad)
-                .filter(lines)
+                .filter(in_band)
         };
         visible.extend(decorations(true));
+        let x_pixels = horiz_band.map(|(left, right)| (left * self.scale, right * self.scale));
         for glyph in &glyphs[first..end] {
+            if let Some((left, right)) = x_pixels
+                && (glyph.x < left || glyph.x > right)
+            {
+                continue;
+            }
             // As `glyph`, through another lookup: `glyph` keeps its one caller.
             let size = f32::from_bits(glyph.key.font_size_bits);
             if !size.is_finite() || size > MAX_ATLAS as f32 {
@@ -16444,11 +16573,18 @@ impl GpuRenderer {
         }
         let lines_from = visible.len();
         for decoration in shaped.decorations.iter().filter(|d| !d.background) {
+            let b = decoration.bounds;
+            if b.y + b.height < top
+                || b.y > bottom
+                || horiz_band.is_some_and(|(left, right)| b.x + b.width < left || b.x > right)
+            {
+                continue;
+            }
             self.line_quads(decoration, shaped.rich.as_deref(), &mut visible, stats)?;
         }
         let mut kept = lines_from;
         for k in lines_from..visible.len() {
-            if lines(&visible[k]) {
+            if in_band(&visible[k]) {
                 visible.swap(kept, k);
                 kept += 1;
             }
@@ -16609,8 +16745,8 @@ impl GpuRenderer {
                 None => start as usize,
             };
             let (draw_clip, culled) = match shading {
-                Some(_) => cull_glyphs(quads, from, clip, viewport, self.scale),
-                None => cull_on_cpu(quads, from, clip, viewport, self.scale),
+                Some(_) => cull_glyphs(quads, from, clip, viewport, self.scale, self.cull_glyphs),
+                None => cull_on_cpu(quads, from, clip, viewport, self.scale, self.cull_glyphs),
             };
             if quads.len() <= from {
                 continue;
@@ -18267,6 +18403,12 @@ impl GpuRenderer {
             format!("{plane} trim")
         });
         self.flush_pending();
+        if let Some(kept) = &mut self.kept
+            && kept.quads.capacity() > kept.quads.len().saturating_mul(2)
+            && kept.quads.capacity() * std::mem::size_of::<Quad>() > 64 << 10
+        {
+            kept.quads.shrink_to_fit();
+        }
         // Fade bands' textures: a window at rest shows none being drawn.
         self.release_bands();
         // The font cache read at launch, checked as the host first goes idle.
@@ -20739,14 +20881,19 @@ fn push_highlight(
     scale: f32,
     opacity: f32,
     edge_fade: f32,
+    cull: Option<Rect>,
 ) {
     let color = rgba(highlight.color, opacity);
     let pieces = highlight.pieces(x, y, scale);
-    quads.extend(
-        pieces
-            .into_iter()
-            .map(|piece| piece_quad(piece, color, edge_fade)),
-    );
+    quads.extend(pieces.into_iter().filter_map(|piece| {
+        let quad = piece_quad(piece, color, edge_fade);
+        if let Some(limit) = cull
+            && rect_outside(quad_rect(&quad), limit)
+        {
+            return None;
+        }
+        Some(quad)
+    }));
 }
 /// A text node's marks: as shapes, as a selection is, if they were set so
 /// (`Scene::set_text_mark_shapes`); otherwise each rounded a little, as a
@@ -20760,23 +20907,35 @@ fn push_marks(
     bounds: Rect,
     (x, y): (f32, f32),
     scale: f32,
+    cull: Option<Rect>,
 ) {
     let (opacity, edge_fade) = (item.effects.opacity, item.effects.edge_fade);
     if let Some(pieces) = scene.text_mark_pieces(item.id, x, y, scale) {
-        quads.extend(
-            (pieces.into_iter())
-                .map(|(piece, color)| piece_quad(piece, rgba(color, opacity), edge_fade)),
-        );
+        quads.extend(pieces.into_iter().filter_map(|(piece, color)| {
+            let quad = piece_quad(piece, rgba(color, opacity), edge_fade);
+            if let Some(limit) = cull
+                && rect_outside(quad_rect(&quad), limit)
+            {
+                return None;
+            }
+            Some(quad)
+        }));
         return;
     }
-    quads.extend(scene.text_marks(item.id).iter().map(|m| {
-        let rect = [
+    quads.extend(scene.text_marks(item.id).iter().filter_map(|m| {
+        let r = Rect::new(
             bounds.x + m.rect.x,
             bounds.y + m.rect.y,
             m.rect.width,
             m.rect.height,
-        ];
-        Quad {
+        );
+        if let Some(limit) = cull
+            && rect_outside(r, limit)
+        {
+            return None;
+        }
+        let rect = [r.x, r.y, r.width, r.height];
+        Some(Quad {
             rect,
             uv: [0.; 4],
             color: rgba(m.color, opacity),
@@ -20785,7 +20944,7 @@ fn push_marks(
             shape: [MARK_RADIUS, 0., 0., 1.],
             border: [0.; 4],
             mask: NO_MASK,
-        }
+        })
     }));
 }
 /// A piece of a shape (`TextHighlight::pieces`) as a quad.
@@ -23855,7 +24014,19 @@ mod atlas_glyph_errors_tests {
                 .unwrap()
                 .is_none()
         );
-        assert!(gpu.visible_lines(&shaped, 0., 1., 12., &mut stats).unwrap());
+        let test_clip = Rect::new(0., 0., 4., 1.);
+        let test_bounds = Rect::new(0., 0., 4., 201.);
+        assert!(
+            gpu.visible_lines(
+                &shaped,
+                test_clip,
+                (0., 0., 0., test_bounds),
+                &[],
+                12.,
+                &mut stats,
+            )
+            .unwrap()
+        );
         assert!(gpu.visible_glyphs.is_empty());
         for size in [
             f32::NAN,
@@ -23864,7 +24035,14 @@ mod atlas_glyph_errors_tests {
             MAX_ATLAS as f32 + 1.,
         ] {
             shaped.glyphs[0].key = key(u16::MAX, size);
-            let result = gpu.visible_lines(&shaped, 0., 1., 12., &mut stats);
+            let result = gpu.visible_lines(
+                &shaped,
+                test_clip,
+                (0., 0., 0., test_bounds),
+                &[],
+                12.,
+                &mut stats,
+            );
             assert!(result.unwrap(), "the frame goes on");
             assert!(gpu.visible_glyphs.is_empty(), "without it");
             assert_eq!(
@@ -26546,6 +26724,314 @@ mod geometry_budget_and_surface_tests {
             rects.capacity() <= super::CATCH_UP_MAX,
             "backing capacity must stay within CATCH_UP_MAX: {}",
             rects.capacity()
+        );
+    }
+
+    #[test]
+    fn cull_on_cpu_and_cull_glyphs_drop_offscreen_siblings_when_a_quad_is_cut() {
+        let make_quad = |x: f32, y: f32, w: f32, h: f32, transformed: bool| super::Quad {
+            rect: [x, y, w, h],
+            uv: [0.; 4],
+            color: [1.; 4],
+            fade: [x, y, w, h],
+            options: [0., 1., if transformed { 1. } else { 0. }, 0.],
+            shape: if transformed {
+                [1., 0., 0., 1.]
+            } else {
+                [0.; 4]
+            },
+            border: [0.; 4],
+            mask: super::NO_MASK,
+        };
+        let viewport = Rect::new(0., 0., 200., 200.);
+        let clip = Rect::new(20., 20., 100., 100.);
+
+        // Multi-quad glyph draw: 1 cut quad straddling clip.x, 1 inside, 2000 offscreen.
+        let mut glyph_quads = vec![
+            make_quad(15., 30., 12., 12., false), // cut
+            make_quad(40., 40., 10., 10., false), // inside
+        ];
+        for i in 0..2_000 {
+            glyph_quads.push(make_quad(300. + i as f32 * 10., 40., 8., 12., false));
+        }
+        let mut unculled = glyph_quads.clone();
+        let (draw_clip_off, bounds_off) =
+            super::cull_glyphs(&mut unculled, 0, clip, viewport, 1., false);
+        assert_eq!(draw_clip_off, clip);
+        assert!(bounds_off.is_none());
+        assert_eq!(unculled.len(), 2_002);
+
+        let (draw_clip_on, bounds_on) =
+            super::cull_glyphs(&mut glyph_quads, 0, clip, viewport, 1., true);
+        assert_eq!(draw_clip_on, clip);
+        assert_eq!(glyph_quads.len(), 2);
+        assert_eq!(bounds_on, Some(Rect::new(15., 30., 35., 20.)));
+
+        // General cull_on_cpu preserves transformed quads while dropping offscreen untransformed ones.
+        let mut general = vec![
+            make_quad(15., 30., 12., 12., false),     // cut
+            make_quad(500., 500., 10., 10., true),    // transformed: kept
+            make_quad(500., 500., 10., 10., false),   // offscreen: dropped
+            make_quad(-100., -100., 10., 10., false), // offscreen: dropped
+        ];
+        let (draw_clip, bounds) = super::cull_on_cpu(&mut general, 0, clip, viewport, 1., true);
+        assert_eq!(draw_clip, clip);
+        assert_eq!(general.len(), 2);
+        assert!(bounds.is_some());
+
+        // Single cut quad skips compaction and keeps (clip, None).
+        let mut single = vec![make_quad(15., 30., 12., 12., false)];
+        let (single_clip, single_bounds) =
+            super::cull_on_cpu(&mut single, 0, clip, viewport, 1., true);
+        assert_eq!(single_clip, clip);
+        assert!(single_bounds.is_none());
+        assert_eq!(single.len(), 1);
+    }
+
+    #[test]
+    fn close_range_caps_spare_padding_at_kept_quad_limit() {
+        let mut quads: Vec<super::Quad> = vec![bytemuck::Zeroable::zeroed(); KEPT_QUAD_LIMIT - 10];
+        let draws: Vec<super::Draw> = Vec::new();
+        let mut ranges = vec![(0u32, 0u32, 0u32, 0u32, u32::MAX)];
+        super::close_range(&mut quads, &draws, &mut ranges, true);
+        assert_eq!(
+            quads.len(),
+            KEPT_QUAD_LIMIT,
+            "spare text padding must stop at KEPT_QUAD_LIMIT"
+        );
+        assert_eq!(ranges[0].1, (KEPT_QUAD_LIMIT - 10) as u32);
+        assert_eq!(ranges[0].2, KEPT_QUAD_LIMIT as u32);
+
+        // Already past KEPT_QUAD_LIMIT: zero spare quads added.
+        let mut over: Vec<super::Quad> = vec![bytemuck::Zeroable::zeroed(); KEPT_QUAD_LIMIT + 5];
+        let mut ranges = vec![(0u32, 0u32, 0u32, 0u32, u32::MAX)];
+        super::close_range(&mut over, &draws, &mut ranges, true);
+        assert_eq!(over.len(), KEPT_QUAD_LIMIT + 5);
+        assert_eq!(ranges[0].1, ranges[0].2);
+    }
+
+    #[test]
+    fn wide_horizontally_clipped_text_stays_under_budget_and_matches_unculled() {
+        use zgx::scene::{Layout, Transform};
+        let render = |chars: usize, cull: bool, translate_x: f32| {
+            let mut gpu = GpuRenderer::new(320, 80).expect("a renderer");
+            gpu.debug_cull_glyphs(cull);
+            let mut scene = Scene::new(320., 80.);
+            gpu.install_text(&mut scene);
+            scene.set_kind(scene.root(), NodeKind::Container(Layout::Overlay));
+            let clip_box = scene.append(
+                scene.root(),
+                NodeKind::Container(Layout::Overlay),
+                Style {
+                    width: Some(240.),
+                    height: Some(40.),
+                    clip: true,
+                    ..Default::default()
+                },
+            );
+            let line: String = (0..chars)
+                .map(|i| char::from(b'a' + (i % 26) as u8))
+                .collect();
+            let text_width = chars as f32 * 10.;
+            let node = scene.append(
+                clip_box,
+                NodeKind::Text {
+                    text: line.into(),
+                    font_size: 14.,
+                    color: Color(255, 255, 255, 255),
+                },
+                Style {
+                    width: Some(text_width),
+                    height: Some(24.),
+                    ..Default::default()
+                },
+            );
+            scene.set_transform(
+                node,
+                Transform {
+                    x: translate_x,
+                    y: 4.,
+                },
+            );
+            let damage = scene.flush().damage;
+            let stats = gpu.render(&scene, &damage).expect("wide text renders");
+            (gpu.readback().unwrap(), stats.instances)
+        };
+        // Exact pixel match on a horizontally scrolled wide line where glyphs
+        // straddle both clip edges.
+        let (culled, few) = render(4_000, true, -1_203.);
+        let (whole, all) = render(4_000, false, -1_203.);
+        assert_eq!(culled, whole, "horizontal culling must not change pixels");
+        assert!(
+            culled.chunks(4).any(|p| p[0] > 200),
+            "visible glyphs must draw"
+        );
+        assert!(few * 20 < all, "culled={few} whole={all}");
+
+        // 300,000 characters on a single line would exceed the 32 MiB vertex
+        // budget (262,144 quads) if unculled; horizontal culling keeps it tiny.
+        let (huge_pixels, huge_instances) = render(300_000, true, -50_003.);
+        assert!(
+            huge_pixels.chunks(4).any(|p| p[0] > 200),
+            "visible slice of 300k-char line must draw"
+        );
+        assert!(
+            huge_instances < 500,
+            "300k-char horizontally clipped line emitted {huge_instances} quads"
+        );
+    }
+
+    #[test]
+    fn clipped_marks_highlights_and_canvas_drop_offscreen_quads() {
+        use zgx::canvas::{Brush, Canvas, Path};
+        use zgx::scene::{Layout, TextHighlight, TextMark, Transform};
+        let render_text = |cull: bool| {
+            let mut gpu = GpuRenderer::new(240, 120).expect("a renderer");
+            gpu.debug_cull_glyphs(cull);
+            let mut scene = Scene::new(240., 120.);
+            gpu.install_text(&mut scene);
+            scene.set_kind(scene.root(), NodeKind::Container(Layout::Overlay));
+            let clip_box = scene.append(
+                scene.root(),
+                NodeKind::Container(Layout::Overlay),
+                Style {
+                    width: Some(200.),
+                    height: Some(80.),
+                    clip: true,
+                    ..Default::default()
+                },
+            );
+            let lines = 2_000usize;
+            let text: String = (0..lines).map(|i| format!("row {i}\n")).collect();
+            let node = scene.append(
+                clip_box,
+                NodeKind::Text {
+                    text: text.into(),
+                    font_size: 12.,
+                    color: Color(240, 240, 240, 255),
+                },
+                Style {
+                    width: Some(200.),
+                    height: Some(lines as f32 * 16.),
+                    ..Default::default()
+                },
+            );
+            scene.set_transform(node, Transform { x: 0., y: -1_605. });
+            let marks: Vec<TextMark> = (0..lines)
+                .map(|i| TextMark {
+                    rect: Rect::new(4., i as f32 * 16., 40., 14.),
+                    color: Color(255, 200, 0, 160),
+                })
+                .collect();
+            scene.set_text_marks(node, marks);
+            let rects: Vec<Rect> = (0..lines)
+                .map(|i| Rect::new(50., i as f32 * 16., 60., 14.))
+                .collect();
+            scene.set_text_highlight(
+                node,
+                Some(TextHighlight {
+                    rects,
+                    color: Color(60, 120, 255, 140),
+                    text_color: None,
+                    radius: 0.,
+                }),
+            );
+            let damage = scene.flush().damage;
+            let stats = gpu
+                .render(&scene, &damage)
+                .expect("marks + highlights render");
+            (gpu.readback().unwrap(), stats.instances)
+        };
+        let (culled, few) = render_text(true);
+        let (whole, all) = render_text(false);
+        assert_eq!(culled, whole, "culled marks & highlights must match pixels");
+        assert!(few * 20 < all, "culled={few} whole={all}");
+
+        // Multi-quad canvas with a cut background + 4,000 offscreen rects.
+        let render_canvas = |cull: bool| {
+            let mut gpu = GpuRenderer::new(200, 200).expect("a renderer");
+            gpu.debug_cull_glyphs(cull);
+            let mut scene = Scene::new(200., 200.);
+            scene.set_kind(scene.root(), NodeKind::Container(Layout::Overlay));
+            let clip_box = scene.append(
+                scene.root(),
+                NodeKind::Container(Layout::Overlay),
+                Style {
+                    width: Some(120.),
+                    height: Some(120.),
+                    clip: true,
+                    ..Default::default()
+                },
+            );
+            let mut canvas = Canvas::new();
+            // Straddles clip edge.
+            canvas.fill(
+                Path::rectangle(Rect::new(0., 0., 200., 200.)),
+                Brush::Solid(Color(30, 60, 90, 255)),
+            );
+            // Visible rect inside clip.
+            canvas.fill(
+                Path::rectangle(Rect::new(20., 20., 40., 40.)),
+                Brush::Solid(Color(240, 80, 40, 255)),
+            );
+            // 4,000 offscreen rects.
+            for i in 0..4_000 {
+                canvas.fill(
+                    Path::rectangle(Rect::new(300. + i as f32 * 10., 10., 8., 8.)),
+                    Brush::Solid(Color(0, 255, 0, 255)),
+                );
+            }
+            scene.append(
+                clip_box,
+                NodeKind::Canvas(std::sync::Arc::new(canvas)),
+                Style {
+                    width: Some(50_000.),
+                    height: Some(200.),
+                    ..Default::default()
+                },
+            );
+            let damage = scene.flush().damage;
+            let stats = gpu.render(&scene, &damage).expect("canvas renders");
+            (gpu.readback().unwrap(), stats.instances)
+        };
+        let (culled_c, few_c) = render_canvas(true);
+        let (whole_c, all_c) = render_canvas(false);
+        assert_eq!(culled_c, whole_c, "culled canvas must match pixels");
+        assert!(few_c < 20 && all_c > 4_000, "culled={few_c} whole={all_c}");
+    }
+
+    #[test]
+    fn recycle_kept_drops_overgrown_quad_buffer() {
+        let mut gpu = GpuRenderer::new(64, 64).expect("a renderer");
+        gpu.frame_quads = Vec::new();
+        let make_kept = |cap: usize| super::Kept {
+            quads: Vec::with_capacity(cap),
+            draws: Vec::new(),
+            clips: Vec::new(),
+            items: Vec::new(),
+            by_node: super::KeptIndex::new(&[]),
+            flushes: 0,
+            revision: 0,
+            identity: 0,
+            atlas_epoch: 0,
+            viewport: Rect::new(0., 0., 64., 64.),
+            scale: 1.,
+            background: Color(0, 0, 0, 255),
+            patched: false,
+            upload: super::upload::KeptQuads::new(),
+            ordered: 0,
+            wasted: 0,
+        };
+        gpu.recycle_kept(make_kept(KEPT_QUAD_LIMIT + 16));
+        assert_eq!(
+            gpu.frame_quads.capacity(),
+            0,
+            "overgrown kept buffer must be dropped, not retained"
+        );
+        gpu.recycle_kept(make_kept(512));
+        assert!(
+            gpu.frame_quads.capacity() >= 512,
+            "normal-sized kept buffer should be reused"
         );
     }
 }
