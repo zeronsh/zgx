@@ -467,7 +467,7 @@ call_ask_download :: proc "c" (data: rawptr, _: rawptr, paths: [^]Raw_Str, count
 	path := string(paths[0].at[:paths[0].len]) if count > 0 else ""
 	if path != "" {save_download(a.download, path, a.status)} else {cancel_download(a.download)}
 	if a.done != nil {a.done(path)}
-	free(a)
+	free(a, runtime.heap_allocator())
 }
 // Asks the person where to save a download (Luau's `d:ask`): the save
 // dialog, suggesting its name unless `p` names another, then saves it
@@ -481,7 +481,120 @@ ask_download :: proc(
 ) {
 	p := p
 	if p.file_name == "" {p.file_name = d.name}
-	a := new(Asking)
+	a := new(Asking, runtime.heap_allocator())
 	a^ = {d, status, done}
 	ask(p, zgx_save_file, call_ask_download, a)
 }
+
+// WebSockets (Luau's `ui.socket`), `ws://` and `wss://`: a connection kept
+// open (a chat's, a feed's), its handlers called on the interface's thread.
+// Its `status` is a state, for a banner; what is sent while it isn't open
+// waits and goes in order once it is. A connection that ends or fails
+// opens again after a wait growing with each attempt (`reconnect`), until
+// `close_socket` or `release_socket`.
+//
+//	on_message :: proc(message: string, binary: bool, _: rawptr) {fmt.println(message)}
+//	chat := ui.socket("wss://chat.example/room/1", {on_message = on_message})
+//	defer ui.release_socket(chat)
+//	ui.send(chat, "hello")
+//	ui.text({ui.computed(proc() -> string {return "open" if ui.get(chat.status) == 1 else "…"})})
+Socket :: struct {
+	raw:      rawptr,
+	// 0 connecting, 1 open, 2 reconnecting, 3 closed (`Socket_Status`).
+	status:   Int,
+	// Attempts since it was last open.
+	attempt:  Int,
+	// The wait before it opens again, in ms.
+	retry_in: Num,
+	// The bytes sent and not yet taken by the connection.
+	buffered: Num,
+}
+Socket_Status :: enum i64 {
+	Connecting,
+	Open,
+	Reconnecting,
+	Closed,
+}
+// The wait before it opens again: `min` ms after the first failure,
+// `factor` times longer each attempt after, at most `max`, give or take
+// `jitter` of it, for at most `attempts`. All zero: Luau's default (500,
+// 30,000, 2, 0.2, no limit).
+Reconnect :: struct {
+	min, max, factor, jitter, attempts: f64,
+}
+Socket_Options :: struct {
+	// The subprotocols it asks for, in order.
+	protocols:    []string,
+	reconnect:    Reconnect,
+	// It doesn't open again once it ends.
+	no_reconnect: bool,
+	// The bytes it queues at most (0: 16 MB): past them `send` refuses.
+	max_buffered: f64,
+	on_open:      proc(data: rawptr),
+	// A message, lent for the call: text, or a binary message's bytes.
+	on_message:   proc(message: string, binary: bool, data: rawptr),
+	// It ended: `error` why if it failed, else "".
+	on_close:     proc(error: string, data: rawptr),
+	// What each handler is given.
+	data:         rawptr,
+}
+
+@(private)
+Raw_Socket_Options :: struct {
+	url:                                              Raw_Str,
+	protocols:                                        [^]Raw_Str,
+	protocol_count:                                   uint,
+	reconnect:                                        bool,
+	min, max, factor, jitter, attempts, max_buffered: f64,
+}
+@(private)
+socket_heard :: proc "c" (data, _: rawptr, kind: u32, at: [^]u8, len: uint) {
+	context = handler_context
+	o := cast(^Socket_Options)data
+	text := string(at[:len])
+	switch kind {
+	case 0:
+		if o.on_open != nil {o.on_open(o.data)}
+	case 1, 2:
+		if o.on_message != nil {o.on_message(text, kind == 2, o.data)}
+	case 3:
+		if o.on_close != nil {o.on_close(text, o.data)}
+	}
+}
+@(private)
+socket_free :: proc "c" (data, _: rawptr) {
+	context = handler_context
+	free(cast(^Socket_Options)data, runtime.heap_allocator())
+}
+
+// Opens a WebSocket to `url`.
+socket :: proc(url: string, opts := Socket_Options{}) -> Socket {
+	protocols := make([]Raw_Str, len(opts.protocols), context.temp_allocator)
+	for p, i in opts.protocols {protocols[i] = raw_str(p)}
+	r := opts.reconnect
+	if r == {} {r = {500, 30_000, 2, 0.2, max(f64)}}
+	raw := Raw_Socket_Options{raw_str(url), raw_data(protocols), uint(len(protocols)), !opts.no_reconnect, r.min, r.max, r.factor, r.jitter, r.attempts, opts.max_buffered}
+	held := new(Socket_Options, runtime.heap_allocator())
+	held^ = opts
+	held.protocols = nil
+	s := zgx_socket_open(current_runtime, &raw, socket_heard, held, nil, socket_free)
+	return {s, Int(zgx_socket_state(s, 0)), Int(zgx_socket_state(s, 1)), Num(zgx_socket_state(s, 2)), Num(zgx_socket_state(s, 3))}
+}
+// Sends text (or with `binary`, a binary message) once it is open: false
+// past `max_buffered`, or once it is closed for good.
+send :: proc(s: Socket, message: string, binary := false) -> bool {
+	return zgx_socket_send(s.raw, raw_data(message), uint(len(message)), binary)
+}
+// Closes it until `reconnect_socket`.
+close_socket :: proc(s: Socket) {zgx_socket_close(s.raw)}
+// Opens it again now: after `close_socket`, or cutting a wait short.
+reconnect_socket :: proc(s: Socket) {zgx_socket_reconnect(s.raw)}
+// Why it last ended, if it failed, made with `allocator`; followed where
+// read in a computed value or an effect.
+socket_error :: proc(s: Socket, allocator := context.allocator) -> (error: string, failed: bool) {
+	into := Read_Into{allocator = allocator}
+	failed = zgx_socket_error(s.raw, read_into, &into, nil)
+	return into.text, failed
+}
+// Closes it and lets go of it (not from its own handlers).
+release_socket :: proc(s: Socket) {zgx_socket_release(s.raw)}

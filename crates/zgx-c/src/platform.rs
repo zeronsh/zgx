@@ -338,6 +338,10 @@ pub unsafe extern "C" fn zgx_open_folder(
 mod fetch;
 #[cfg(feature = "fetch")]
 pub use fetch::*;
+#[cfg(feature = "socket")]
+mod socket;
+#[cfg(feature = "socket")]
+pub use socket::*;
 
 // What the system asks the app to open (`ui.on_open`).
 mod opens;

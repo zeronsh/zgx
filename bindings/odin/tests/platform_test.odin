@@ -197,3 +197,75 @@ a_download_asks_where_to_save_it :: proc(t: ^testing.T) {
 	}
 	testing.expect_value(t, saving.finished, 1)
 }
+
+@(private = "file")
+Heard :: struct {
+	opened:   int,
+	messages: [dynamic]string,
+	binary:   int,
+	closed:   [dynamic]string,
+}
+@(private = "file")
+heard: Heard
+
+@(test)
+a_socket_sends_hears_and_opens_again :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	ui.mount(h, ui.text({"x"}))
+	ui.echo_sockets(h)
+	defer ui.echo_sockets(h, false)
+	heard = {}
+	defer {
+		for m in heard.messages {delete(m)}
+		for c in heard.closed {delete(c)}
+		delete(heard.messages)
+		delete(heard.closed)
+	}
+	on_open :: proc(_: rawptr) {heard.opened += 1}
+	on_message :: proc(message: string, binary: bool, _: rawptr) {
+		append(&heard.messages, strings.clone(message))
+		if binary {heard.binary += 1}
+	}
+	on_close :: proc(error: string, _: rawptr) {append(&heard.closed, strings.clone(error))}
+	s := ui.socket("wss://chat.example/room/1", {on_open = on_open, on_message = on_message, on_close = on_close, reconnect = {min = 10, max = 10, factor = 1, attempts = 3}})
+	defer ui.release_socket(s)
+	// Sent before it opens: it waits, then goes.
+	testing.expect(t, ui.send(s, "early"))
+	ui.wait(h, 0)
+	testing.expect_value(t, ui.Socket_Status(ui.get(s.status)), ui.Socket_Status.Open)
+	testing.expect_value(t, heard.opened, 1)
+	testing.expect(t, ui.send(s, "\x00\x01", binary = true))
+	ui.wait(h, 0)
+	testing.expect_value(t, len(heard.messages), 2)
+	if len(heard.messages) == 2 {
+		testing.expect_value(t, heard.messages[0], "early")
+		testing.expect_value(t, heard.messages[1], "\x00\x01")
+	}
+	testing.expect_value(t, heard.binary, 1)
+	testing.expect_value(t, ui.get(s.buffered), 0)
+	// The peer fails it: it says why, and opens again after its wait.
+	ui.send(s, "fail")
+	ui.wait(h, 0)
+	testing.expect_value(t, ui.Socket_Status(ui.get(s.status)), ui.Socket_Status.Reconnecting)
+	testing.expect_value(t, ui.get(s.attempt), 1)
+	error, failed := ui.socket_error(s)
+	defer delete(error)
+	testing.expect(t, failed)
+	testing.expect_value(t, error, "the peer failed")
+	testing.expect_value(t, len(heard.closed), 1)
+	if len(heard.closed) == 1 {testing.expect_value(t, heard.closed[0], "the peer failed")}
+	ui.wait(h, 50)
+	testing.expect_value(t, ui.Socket_Status(ui.get(s.status)), ui.Socket_Status.Open)
+	testing.expect_value(t, heard.opened, 2)
+	testing.expect_value(t, ui.get(s.attempt), 0)
+	// Closed by the app: sends refused, until it opens it again.
+	ui.close_socket(s)
+	ui.wait(h, 0)
+	testing.expect_value(t, ui.Socket_Status(ui.get(s.status)), ui.Socket_Status.Closed)
+	testing.expect(t, !ui.send(s, "late"))
+	ui.reconnect_socket(s)
+	ui.wait(h, 0)
+	testing.expect_value(t, ui.Socket_Status(ui.get(s.status)), ui.Socket_Status.Open)
+	testing.expect_value(t, heard.opened, 3)
+}

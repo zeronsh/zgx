@@ -40,7 +40,7 @@ ui.press                             missing
 ui.read_file                         odin-core: Odin reads the files a dialog picked with core:os (no script sandbox to pass)
 ui.remembered_folder                 kept_folder
 ui.save_file                         save_file
-ui.socket                            missing
+ui.socket                            socket
 ui.text_of                           missing
 ui.write_file                        odin-core: Odin writes where a save dialog said with core:os (no script sandbox to pass)
 ui.zip                               missing

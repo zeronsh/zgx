@@ -5481,7 +5481,11 @@ dependencies = [
 name = "zgx-c"
 version = "0.2.1"
 dependencies = [
+ "polling",
+ "rustls",
+ "tungstenite",
  "ureq",
+ "webpki-roots",
  "zgx",
  "zgx-audio",
  "zgx-components",

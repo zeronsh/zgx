@@ -240,6 +240,7 @@ foreign lib {
 	zgx_headless_paste :: proc(headless: Raw_Headless) -> bool ---
 	zgx_headless_save_into :: proc(headless: Raw_Headless, dir: Raw_Str) ---
 	zgx_headless_download :: proc(f: Raw_Text_Fn, data, user: rawptr) -> rawptr ---
+	zgx_headless_sockets :: proc(headless: Raw_Headless, echo: bool) ---
 	zgx_headless_key :: proc(headless: Raw_Headless, name: [^]u8, len: uint, held: u32) -> bool ---
 	zgx_headless_swipe_text :: proc(headless: Raw_Headless, text: [^]u8, len: uint, forward: bool) -> bool ---
 	zgx_headless_semantics :: proc(headless: Raw_Headless, text: [^]u8, len: uint, up: u32, out: ^Raw_Semantics) -> bool ---
@@ -320,6 +321,13 @@ foreign lib {
 	zgx_folder_grant :: proc(path: Raw_Str, f: Raw_Text_Fn, data, user: rawptr) -> bool ---
 	zgx_folder_resolve :: proc(grant: [^]u8, len: uint, f: proc "c" (data, user: rawptr, path, renewed: Raw_Str, has_renewed: bool), data, user: rawptr) -> bool ---
 	zgx_folder_release :: proc(path: Raw_Str) ---
+	zgx_socket_open :: proc(runtime: Raw_Runtime, options: ^Raw_Socket_Options, f: proc "c" (data, user: rawptr, kind: u32, at: [^]u8, len: uint), data, user: rawptr, free: proc "c" (data, user: rawptr)) -> rawptr ---
+	zgx_socket_state :: proc(socket: rawptr, which: u32) -> rawptr ---
+	zgx_socket_send :: proc(socket: rawptr, at: [^]u8, len: uint, binary: bool) -> bool ---
+	zgx_socket_close :: proc(socket: rawptr) ---
+	zgx_socket_reconnect :: proc(socket: rawptr) ---
+	zgx_socket_error :: proc(socket: rawptr, f: Raw_Text_Fn, data, user: rawptr) -> bool ---
+	zgx_socket_release :: proc(socket: rawptr) ---
 
 	// The overlays area's (crates/zgx-c/src/overlays.rs).
 	zgx_toast :: proc(runtime: Raw_Runtime, toast: ^Raw_Toast) -> u64 ---
