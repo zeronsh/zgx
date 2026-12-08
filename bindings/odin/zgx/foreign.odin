@@ -236,6 +236,7 @@ foreign lib {
 	zgx_headless_hover_text :: proc(headless: Raw_Headless, text: [^]u8, len: uint) -> bool ---
 	zgx_headless_drag_text :: proc(headless: Raw_Headless, from: [^]u8, from_len: uint, to: [^]u8, to_len: uint) -> bool ---
 	zgx_headless_bounds :: proc(headless: Raw_Headless, text: [^]u8, len: uint, up: u32, out: ^[4]f32) -> bool ---
+	zgx_headless_scrollbar :: proc(headless: Raw_Headless, out: ^[8]f32) -> bool ---
 	zgx_headless_system :: proc(headless: Raw_Headless, prefers, held: u32) ---
 	zgx_headless_paste :: proc(headless: Raw_Headless) -> bool ---
 	zgx_headless_save_into :: proc(headless: Raw_Headless, dir: Raw_Str) ---
@@ -296,6 +297,8 @@ foreign lib {
 	zgx_combo_item :: proc(out: rawptr, value, label, detail: Raw_Str, has_detail: bool) ---
 	zgx_drag_export_item :: proc(out: rawptr, kind: u32, bytes: Raw_Str) ---
 	zgx_area_containers :: proc() ---
+	zgx_scrollbar_style_new :: proc(style: ^Raw_Scrollbar_Style) -> rawptr ---
+	zgx_scrollbar_style_release :: proc(style: rawptr) ---
 	zgx_area_events :: proc() ---
 	zgx_area_controls :: proc() ---
 	zgx_area_overlays :: proc() ---

@@ -106,6 +106,9 @@ pub mod slot {
     /// The context menu's panel (`context_menu_style`): plain values, as
     /// the others take.
     pub const CONTEXT_MENU: u8 = 5;
+    /// A container query's styles (`queries`): the query is the
+    /// containers area's `QUERY` before them.
+    pub const QUERY: u8 = 6;
 }
 pub mod tag {
     /// A number of points (`a`, an `f64`'s bits).
@@ -1020,7 +1023,7 @@ fn interactions(mut view: View, slots: [Vec<(Prop, Lit)>; 4]) -> View {
     view
 }
 
-fn lit(p: &RawProp) -> Option<Lit> {
+pub(crate) fn lit(p: &RawProp) -> Option<Lit> {
     Some(match p.tag {
         tag::NUM => Lit::Num(f64::from_bits(p.a) as f32),
         tag::PERCENT => Lit::Len(Length::Percent(f64::from_bits(p.a) as f32)),

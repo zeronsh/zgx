@@ -20,10 +20,12 @@ use std::{
     rc::Rc,
 };
 use zgx::{
+    compose::ScrollbarStyle,
     compose::{
         Context, SplitOptions, View, keyed, overlay, prelude::*, scroll, scroll_x, split, switch,
         switch_or_none,
     },
+    container_query::Query,
     reactive::Signal,
     scene::Insets,
 };
@@ -87,6 +89,9 @@ pub(super) const AREA: Area = Area {
         ("EACH_KEYS", extra::EACH_KEYS),
         ("EACH_KEYED_ROW", extra::EACH_KEYED_ROW),
         ("EACH_LIST", extra::EACH_LIST),
+        ("CONTAINER", extra::CONTAINER),
+        ("QUERY", extra::QUERY),
+        ("SCROLLBAR_STYLE", extra::SCROLLBAR_STYLE),
     ],
 };
 
@@ -166,6 +171,20 @@ pub mod extra {
     /// A row per word of a list state (`a`, zgx-c's `zgx_list_new`), keyed
     /// by it, with `EACH_KEYED_ROW`: in place of a count and keys.
     pub const EACH_LIST: u16 = AT + 22;
+    /// Its descendants' queries (`QUERY`) read its size, as CSS's
+    /// `container-type` (a boolean).
+    pub const CONTAINER: u16 = AT + 23;
+    /// Styles while the nearest container above is within bounds, as a
+    /// CSS `@container` rule: the properties after it with
+    /// [`slot::QUERY`](crate::native::slot::QUERY). Its bounds in points,
+    /// `a` the least and most width and `b` height (each an `f32`'s bits,
+    /// the least low), `word` which are set (1 least width, 2 most, 4 least
+    /// height, 8 most). In order: the last that holds wins.
+    pub const QUERY: u16 = AT + 24;
+    /// Its scrollbar drawn and timed its own way (a scroll view, list or
+    /// text area): `a` a `ScrollbarStyle` zgx-c's
+    /// `zgx_scrollbar_style_new` made (an `Rc`'s), live for the build.
+    pub const SCROLLBAR_STYLE: u16 = AT + 25;
 }
 
 /// The view of a node of one of this area's kinds.
@@ -213,8 +232,56 @@ pub(super) unsafe fn made<const COMPOSED: bool>(
 ///
 /// # Safety
 /// As [`crate::native::build`]'s.
-pub(super) unsafe fn apply(view: View, _own: &[RawProp]) -> View {
+pub(super) unsafe fn apply(mut view: View, own: &[RawProp]) -> View {
+    let mut query: Option<(Query, Vec<(Prop, Lit)>)> = None;
+    for p in own {
+        match p.prop {
+            extra::CONTAINER if on(p) => view = view.container(),
+            extra::QUERY => {
+                if let Some((query, styles)) = query.take() {
+                    view = when_container(view, query, styles);
+                }
+                let bound = |bits: u64, set: u32| {
+                    (p.word & set != 0).then_some(f32::from_bits(bits as u32))
+                };
+                query = Some((
+                    Query {
+                        min_w: bound(p.a, 1),
+                        max_w: bound(p.a >> 32, 2),
+                        min_h: bound(p.b, 4),
+                        max_h: bound(p.b >> 32, 8),
+                    },
+                    Vec::new(),
+                ));
+            }
+            extra::SCROLLBAR_STYLE if p.a != 0 => {
+                // SAFETY: the caller's: a live style (zgx-c's).
+                let style = unsafe { &*(p.a as usize as *const ScrollbarStyle) };
+                view = view.scrollbar_style(style.clone());
+            }
+            prop if p.slot == crate::native::slot::QUERY => {
+                if let (Some((_, styles)), Some(prop), Some(lit)) = (
+                    query.as_mut(),
+                    Prop::ALL.get(usize::from(prop)),
+                    crate::native::lit(p),
+                ) {
+                    styles.push((*prop, lit));
+                }
+            }
+            _ => {}
+        }
+    }
+    if let Some((query, styles)) = query {
+        view = when_container(view, query, styles);
+    }
     view
+}
+
+/// `view` with `styles` while `query` holds (`View::when_container`).
+#[cold]
+#[inline(never)]
+fn when_container(view: View, query: Query, styles: Vec<(Prop, Lit)>) -> View {
+    view.when_container(query, move |s| crate::lower::apply_all(s, &styles))
 }
 
 fn on(p: &RawProp) -> bool {

@@ -1127,6 +1127,38 @@ pub unsafe extern "C" fn zgx_headless_bounds(
     true
 }
 
+/// The first scrollbar shown, its track's box and then its thumb's as
+/// drawn (`x`, `y`, width, height each) into `out`: a thumb not shown is 0
+/// tall. False if no scrollbar is shown.
+///
+/// # Safety
+/// `headless` is live; `out` holds eight `f32`s.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_headless_scrollbar(headless: *mut Headless, out: *mut f32) -> bool {
+    // SAFETY: the caller's.
+    let headless = unsafe { &mut *headless };
+    headless.settle();
+    let Some(bar) = headless
+        .ui
+        .semantics
+        .borrow()
+        .iter()
+        .find(|(_, n)| n.role == zgx::semantics::Role::ScrollBar)
+        .map(|(id, _)| id)
+    else {
+        return false;
+    };
+    let scene = headless.ui.scene.borrow();
+    let Some(&thumb) = scene.children(bar).last() else {
+        return false;
+    };
+    let (a, b) = (scene.bounds(bar), scene.bounds(thumb));
+    let rects = [a.x, a.y, a.width, a.height, b.x, b.y, b.width, b.height];
+    // SAFETY: the caller's: eight floats.
+    unsafe { std::ptr::copy_nonoverlapping(rects.as_ptr(), out, 8) };
+    true
+}
+
 /// What assistive technology hears of a node ([`zgx_headless_semantics`]):
 /// its role (zgx's name for it: "Tab", "Heading"), name, value,
 /// description and error, lent until the next call; `states` its bits

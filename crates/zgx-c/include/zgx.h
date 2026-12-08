@@ -218,6 +218,9 @@ bool zgx_headless_swipe_text(zgx_headless *headless, const uint8_t *text, size_t
 /* Drags from the text `from` to the text `to` and lets go there. */
 bool zgx_headless_drag_text(zgx_headless *headless, const uint8_t *from, size_t from_len, const uint8_t *to, size_t to_len);
 bool zgx_headless_bounds(zgx_headless *headless, const uint8_t *text, size_t len, uint32_t up, float *out);
+/* The first scrollbar shown: its track's box, then its thumb's as drawn
+ * (0 tall while hidden), x, y, width, height each; false if none. */
+bool zgx_headless_scrollbar(zgx_headless *headless, float *out);
 /* What assistive technology hears of the node holding the text `text`, `up`
  * levels above it; its texts lent until the next call. `states`: 1 checked,
  * 2 checked known, 4 selected, 8 selected known, 16 expanded, 32 expanded

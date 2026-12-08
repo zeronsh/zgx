@@ -189,6 +189,7 @@ fn generated() -> String {
         ("FOCUS", slot::FOCUS),
         ("DISABLED", slot::DISABLED),
         ("CONTEXT_MENU", slot::CONTEXT_MENU),
+        ("QUERY", slot::QUERY),
     ] {
         writeln!(w, "SLOT_{name} :: u8({value})").unwrap();
     }

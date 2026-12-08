@@ -141,6 +141,10 @@ node :: proc(kind: u16, args: []Arg, own: []Raw_Prop = nil) -> Node {
 			// Interaction styles or a variant: styled apart.
 			append(&b.props, ..b.staged[v.start:v.start + v.len])
 			flags |= NODE_STYLED
+			// A container query's bounds: read by its area.
+			for p in b.staged[v.start:v.start + v.len] {
+				if p.prop >= EXTRA_AREA {flags |= NODE_AREA}
+			}
 		case Node:
 			append(&b.kids, u32(v))
 		case string:
@@ -1182,6 +1186,13 @@ drag_to :: proc(h: Headless, from, to: string) -> bool {
 headless_bounds :: proc(h: Headless, s: string, up := 0) -> (rect: [4]f32, ok: bool) {
 	ok = zgx_headless_bounds(Raw_Headless(h), raw_data(s), uint(len(s)), u32(up), &rect)
 	return
+}
+// The first scrollbar shown: its track's box and its thumb's as drawn (0
+// tall while hidden), each x, y, width, height.
+headless_scrollbar :: proc(h: Headless) -> (track, thumb: [4]f32, ok: bool) {
+	out: [8]f32
+	ok = zgx_headless_scrollbar(Raw_Headless(h), &out)
+	return {out[0], out[1], out[2], out[3]}, {out[4], out[5], out[6], out[7]}, ok
 }
 // What assistive technology hears of a node: `describe(h, "Save", 1)`,
 // the button whose label is "Save". Its texts are lent until the next call.
