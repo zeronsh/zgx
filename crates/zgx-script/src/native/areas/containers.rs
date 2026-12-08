@@ -1,0 +1,472 @@
+//! Containers past column, row and div (`ui.overlay`, `ui.grid`,
+//! `ui.scroll`, `ui.scroll_x`, `ui.split`), and what shows its children as
+//! state changes (`ui.show`, `ui.switch`, `ui.each`), made as lower.rs makes
+//! a script's.
+//!
+//! Kinds `1 * kind::AREA..`, properties `0xF000 + 1 * 0x100..`: this
+//! area's own, so it grows without touching another's.
+use super::{Area, Made, first_extra, first_kind};
+use crate::native::{
+    Called, KeyedRowFn, KeysFn, RawNode, RawProp, RawTree, RowFn, Tree, build_row, called, held,
+    str_of, tag,
+};
+use crate::{
+    lower::apply as style,
+    node::{Lit, Prop},
+};
+use std::{
+    cell::RefCell,
+    collections::{HashMap, HashSet},
+    rc::Rc,
+};
+use zgx::{
+    compose::{
+        Context, SplitOptions, View, keyed, overlay, prelude::*, scroll, scroll_x, split, switch,
+        switch_or_none,
+    },
+    reactive::Signal,
+    scene::Insets,
+};
+
+/// This area's number.
+pub const AREA_NUMBER: u16 = 1;
+
+pub(super) const AREA: Area = Area {
+    name: "containers",
+    number: AREA_NUMBER,
+    kinds: &[
+        ("OVERLAY", kind::OVERLAY),
+        ("GRID", kind::GRID),
+        ("SCROLL", kind::SCROLL),
+        ("SCROLL_X", kind::SCROLL_X),
+        ("SPLIT", kind::SPLIT),
+        ("SHOW", kind::SHOW),
+        ("SWITCH", kind::SWITCH),
+        ("EACH", kind::EACH),
+    ],
+    extras: &[
+        ("SCROLL_OFFSET", extra::SCROLL_OFFSET),
+        ("SCROLL_FOLLOW", extra::SCROLL_FOLLOW),
+        ("SCROLL_CONTAIN", extra::SCROLL_CONTAIN),
+        ("SCROLL_WHEEL_ACROSS", extra::SCROLL_WHEEL_ACROSS),
+        ("SCROLL_PAGING", extra::SCROLL_PAGING),
+        ("SCROLL_BAR", extra::SCROLL_BAR),
+        ("SCROLL_PADDING", extra::SCROLL_PADDING),
+        ("SPLIT_SIZE", extra::SPLIT_SIZE),
+        ("SPLIT_VERTICAL", extra::SPLIT_VERTICAL),
+        ("SPLIT_SECOND", extra::SPLIT_SECOND),
+        ("SPLIT_MIN", extra::SPLIT_MIN),
+        ("SPLIT_MAX", extra::SPLIT_MAX),
+        ("SPLIT_MIN_REST", extra::SPLIT_MIN_REST),
+        ("SHOW_WHEN", extra::SHOW_WHEN),
+        ("SHOW_THEN", extra::SHOW_THEN),
+        ("SHOW_OTHERWISE", extra::SHOW_OTHERWISE),
+        ("SWITCH_VALUE", extra::SWITCH_VALUE),
+        ("SWITCH_CASE", extra::SWITCH_CASE),
+        ("EACH_COUNT", extra::EACH_COUNT),
+        ("EACH_ROW", extra::EACH_ROW),
+        ("EACH_KEYS", extra::EACH_KEYS),
+        ("EACH_KEYED_ROW", extra::EACH_KEYED_ROW),
+    ],
+};
+
+/// This area's kinds.
+pub mod kind {
+    use super::{AREA_NUMBER, first_kind};
+    const AT: u16 = first_kind(AREA_NUMBER);
+    /// Children stacked in one box, each aligned on its own.
+    pub const OVERLAY: u16 = AT;
+    /// A div laid out as a grid (`grid = true`).
+    pub const GRID: u16 = AT + 1;
+    /// A vertical scroll view (`extra::SCROLL_*`).
+    pub const SCROLL: u16 = AT + 2;
+    /// A horizontal scroll view (`extra::SCROLL_*`).
+    pub const SCROLL_X: u16 = AT + 3;
+    /// Two resizable panes, its first two children (`extra::SPLIT_*`).
+    pub const SPLIT: u16 = AT + 4;
+    /// One branch while a boolean state is true, the other (or nothing)
+    /// while false, each made as it shows (`extra::SHOW_*`).
+    pub const SHOW: u16 = AT + 5;
+    /// What a whole-number state's value makes, made as it changes
+    /// (`extra::SWITCH_*`).
+    pub const SWITCH: u16 = AT + 6;
+    /// A row for each of a count's items, every one made (not virtual),
+    /// by place or by key (`extra::EACH_*`).
+    pub const EACH: u16 = AT + 7;
+}
+/// This area's properties.
+pub mod extra {
+    use super::{AREA_NUMBER, first_extra};
+    const AT: u16 = first_extra(AREA_NUMBER);
+    /// Where a scroll view is scrolled to: a 32-bit number state (one made
+    /// if not given).
+    pub const SCROLL_OFFSET: u16 = AT;
+    /// Kept at its end as its content grows, until scrolled away (a boolean).
+    pub const SCROLL_FOLLOW: u16 = AT + 1;
+    /// A wheel over it stays with it, not its ancestors (a boolean:
+    /// `overscroll = "contain"`).
+    pub const SCROLL_CONTAIN: u16 = AT + 2;
+    /// A mouse wheel moves a horizontal one (a boolean).
+    pub const SCROLL_WHEEL_ACROSS: u16 = AT + 3;
+    /// It comes to rest on whole pages (a boolean).
+    pub const SCROLL_PAGING: u16 = AT + 4;
+    /// An interactive scrollbar over its edge (a boolean).
+    pub const SCROLL_BAR: u16 = AT + 5;
+    /// Kept clear as what it holds scrolls into view: points on every side
+    /// (a number).
+    pub const SCROLL_PADDING: u16 = AT + 6;
+    /// The sized pane's size, both ways: a 32-bit number state.
+    pub const SPLIT_SIZE: u16 = AT + 7;
+    /// One pane over the other (a boolean).
+    pub const SPLIT_VERTICAL: u16 = AT + 8;
+    /// The size is the second pane's (a boolean).
+    pub const SPLIT_SECOND: u16 = AT + 9;
+    pub const SPLIT_MIN: u16 = AT + 10;
+    pub const SPLIT_MAX: u16 = AT + 11;
+    /// The other pane's smallest size.
+    pub const SPLIT_MIN_REST: u16 = AT + 12;
+    /// Whether `SHOW_THEN` shows: a boolean state (or a computed one).
+    pub const SHOW_WHEN: u16 = AT + 13;
+    /// What shows while true: a [`RowFn`] (its index 1).
+    pub const SHOW_THEN: u16 = AT + 14;
+    /// What shows while false: a [`RowFn`] (its index 0); nothing if absent.
+    pub const SHOW_OTHERWISE: u16 = AT + 15;
+    /// What chooses: a whole-number state.
+    pub const SWITCH_VALUE: u16 = AT + 16;
+    /// What its value makes: a [`RowFn`] given the value as its index.
+    pub const SWITCH_CASE: u16 = AT + 17;
+    /// How many rows: a number, or a whole-number state.
+    pub const EACH_COUNT: u16 = AT + 18;
+    /// What makes a row by its place: a [`RowFn`].
+    pub const EACH_ROW: u16 = AT + 19;
+    /// Rows keyed by their items: a [`KeysFn`], with `EACH_KEYED_ROW`.
+    pub const EACH_KEYS: u16 = AT + 20;
+    /// What makes a keyed row: a [`KeyedRowFn`].
+    pub const EACH_KEYED_ROW: u16 = AT + 21;
+}
+
+/// The view of a node of one of this area's kinds.
+///
+/// # Safety
+/// As [`crate::native::build`]'s.
+pub(super) unsafe fn made<const COMPOSED: bool>(
+    tree: &Tree,
+    at: usize,
+    raw: &RawNode,
+    own: &[RawProp],
+) -> Option<Made> {
+    let view = match raw.kind {
+        kind::OVERLAY => overlay(),
+        // A div with `grid = true`, as a script's `ui.grid`.
+        kind::GRID => {
+            let mut view = div();
+            style(view.styles_mut(), Prop::Grid, &Lit::Bool(true));
+            view
+        }
+        // SAFETY: the caller's.
+        kind::SCROLL | kind::SCROLL_X => unsafe { scroll_of(raw.kind == kind::SCROLL_X, own) },
+        kind::SPLIT => {
+            // SAFETY: the caller's.
+            let view = unsafe { split_of::<COMPOSED>(tree, at, raw, own) };
+            return Some(Made {
+                view,
+                kids_made: true,
+            });
+        }
+        // SAFETY (each): the caller's.
+        kind::SHOW => unsafe { show_of(own) },
+        kind::SWITCH => unsafe { switch_of(own) },
+        kind::EACH => unsafe { each_of(own) },
+        _ => return None,
+    };
+    Some(Made {
+        view,
+        kids_made: false,
+    })
+}
+
+/// `view` given this area's properties among its node's (`own`): each is
+/// read by its kind.
+///
+/// # Safety
+/// As [`crate::native::build`]'s.
+pub(super) unsafe fn apply(view: View, _own: &[RawProp]) -> View {
+    view
+}
+
+fn on(p: &RawProp) -> bool {
+    p.tag == tag::BOOL && p.word != 0
+}
+fn number(p: &RawProp) -> Option<f32> {
+    (p.tag == tag::NUM).then(|| f64::from_bits(p.a) as f32)
+}
+fn row_fn(p: &RawProp) -> Option<Called<RowFn>> {
+    (p.tag == tag::FN && p.a != 0).then(|| {
+        // SAFETY: a function of this type, the caller's.
+        let f: RowFn = unsafe { std::mem::transmute::<usize, RowFn>(p.a as usize) };
+        called(f, p)
+    })
+}
+/// The view a row function makes for `index`.
+///
+/// # Safety
+/// The caller's: `f` writes a whole tree, or none.
+unsafe fn row_view((f, data, user): Called<RowFn>, index: u64) -> View {
+    let mut out = RawTree::EMPTY;
+    // SAFETY: the caller's.
+    unsafe {
+        f(data, user, index, &mut out);
+        build_row(&out)
+    }
+}
+
+/// # Safety
+/// As [`crate::native::build`]'s.
+unsafe fn scroll_of(horizontal: bool, own: &[RawProp]) -> View {
+    let mut offset = None;
+    let (mut follow, mut contain, mut across, mut paging, mut bar) =
+        (false, false, false, false, false);
+    let mut padding = None;
+    for p in own {
+        match p.prop {
+            // SAFETY: the caller's.
+            extra::SCROLL_OFFSET if p.tag == tag::STATE_F32 => {
+                offset = Some(unsafe { held::<f32>(p.a) })
+            }
+            extra::SCROLL_FOLLOW => follow = on(p),
+            extra::SCROLL_CONTAIN => contain = on(p),
+            extra::SCROLL_WHEEL_ACROSS => across = on(p),
+            extra::SCROLL_PAGING => paging = on(p),
+            extra::SCROLL_BAR => bar = on(p),
+            extra::SCROLL_PADDING => padding = number(p),
+            _ => {}
+        }
+    }
+    let Some(offset) = offset else {
+        return column();
+    };
+    let mut view = match horizontal {
+        true => scroll_x(offset),
+        false => scroll(offset),
+    };
+    if follow {
+        view = view.follow_end(true);
+    }
+    if contain {
+        view = view.overscroll_contain();
+    }
+    if across {
+        view = view.wheel_across();
+    }
+    if paging {
+        view = view.paging(true);
+    }
+    if bar {
+        view = view.scrollbar(true);
+    }
+    if let Some(all) = padding {
+        view = view.scroll_padding(Insets::all(all));
+    }
+    view
+}
+
+/// # Safety
+/// As [`crate::native::build`]'s.
+unsafe fn split_of<const COMPOSED: bool>(
+    tree: &Tree,
+    at: usize,
+    raw: &RawNode,
+    own: &[RawProp],
+) -> View {
+    let mut size = None;
+    let mut options = SplitOptions::default();
+    for p in own {
+        match p.prop {
+            // SAFETY: the caller's.
+            extra::SPLIT_SIZE if p.tag == tag::STATE_F32 => {
+                size = Some(unsafe { held::<f32>(p.a) })
+            }
+            extra::SPLIT_VERTICAL => options.vertical = on(p),
+            extra::SPLIT_SECOND => options.second = on(p),
+            extra::SPLIT_MIN => options.min = number(p).unwrap_or(options.min),
+            extra::SPLIT_MAX => options.max = number(p).unwrap_or(options.max),
+            extra::SPLIT_MIN_REST => options.min_rest = number(p).unwrap_or(options.min_rest),
+            // What assistive technology calls the divider, as selectors
+            // name it (`ui.label`).
+            // SAFETY: the caller's.
+            crate::native::extra::LABEL if p.tag == tag::STR => {
+                options.label = Some(unsafe { str_of(p) }.to_string());
+            }
+            _ => {}
+        }
+    }
+    let range = raw.kids as usize..(raw.kids as usize).saturating_add(raw.kids_len as usize);
+    let mut panes = tree
+        .kids
+        .get(range)
+        .unwrap_or(&[])
+        .iter()
+        .filter(|&&kid| (kid as usize) < at)
+        // SAFETY: the caller's.
+        .map(|&kid| unsafe { crate::native::made::<COMPOSED>(tree, kid as usize) });
+    let (first, second) = (
+        panes.next().unwrap_or_else(div),
+        panes.next().unwrap_or_else(div),
+    );
+    let Some(size) = size else {
+        return div();
+    };
+    split(size, options, first, second)
+}
+
+/// # Safety
+/// As [`crate::native::build`]'s.
+unsafe fn show_of(own: &[RawProp]) -> View {
+    let (mut when, mut then, mut otherwise) = (None, None, None);
+    for p in own {
+        match p.prop {
+            // SAFETY: the caller's.
+            extra::SHOW_WHEN if p.tag == tag::STATE_BOOL => {
+                when = Some(unsafe { held::<bool>(p.a) })
+            }
+            extra::SHOW_THEN => then = row_fn(p),
+            extra::SHOW_OTHERWISE => otherwise = row_fn(p),
+            _ => {}
+        }
+    }
+    let Some(when) = when else {
+        return div().hidden();
+    };
+    switch_or_none(
+        move || when.get(),
+        // SAFETY: the caller's: the functions live as long as the view.
+        move |shown, _| match (shown, then, otherwise) {
+            (true, Some(f), _) => Some(unsafe { row_view(f, 1) }),
+            (false, _, Some(f)) => Some(unsafe { row_view(f, 0) }),
+            _ => None,
+        },
+    )
+    // Lays out as what it shows, as if in its place.
+    .contents()
+}
+
+/// # Safety
+/// As [`crate::native::build`]'s.
+unsafe fn switch_of(own: &[RawProp]) -> View {
+    let (mut value, mut case) = (None, None);
+    for p in own {
+        match p.prop {
+            // SAFETY: the caller's.
+            extra::SWITCH_VALUE if p.tag == tag::STATE_INT => {
+                value = Some(unsafe { held::<i64>(p.a) })
+            }
+            extra::SWITCH_CASE => case = row_fn(p),
+            _ => {}
+        }
+    }
+    let (Some(value), Some(case)) = (value, case) else {
+        return div().hidden();
+    };
+    // SAFETY: the caller's: the function lives as long as the view.
+    switch(
+        move || value.get(),
+        move |v, _| unsafe { row_view(case, v as u64) },
+    )
+    .contents()
+}
+
+/// # Safety
+/// As [`crate::native::build`]'s.
+unsafe fn each_of(own: &[RawProp]) -> View {
+    let (mut fixed, mut state, mut row, mut keys, mut keyed_row) = (0, None, None, None, None);
+    for p in own {
+        match (p.prop, p.tag) {
+            (extra::EACH_COUNT, tag::NUM) => fixed = f64::from_bits(p.a).max(0.) as usize,
+            // SAFETY: the caller's.
+            (extra::EACH_COUNT, tag::STATE_INT) => state = Some(unsafe { held::<i64>(p.a) }),
+            (extra::EACH_ROW, _) => row = row_fn(p),
+            (extra::EACH_KEYS, tag::FN) if p.a != 0 => {
+                // SAFETY: a function of this type, the caller's.
+                let f: KeysFn = unsafe { std::mem::transmute::<usize, KeysFn>(p.a as usize) };
+                keys = Some(called(f, p));
+            }
+            (extra::EACH_KEYED_ROW, tag::FN) if p.a != 0 => {
+                // SAFETY: a function of this type, the caller's.
+                let f: KeyedRowFn =
+                    unsafe { std::mem::transmute::<usize, KeyedRowFn>(p.a as usize) };
+                keyed_row = Some(called(f, p));
+            }
+            _ => {}
+        }
+    }
+    let count = move || match &state {
+        Some(state) => state.get().max(0) as usize,
+        None => fixed,
+    };
+    match (keys, keyed_row, row) {
+        // SAFETY: the caller's.
+        (Some(keys), Some(keyed_row), _) => unsafe { each_keyed(count, keys, keyed_row) },
+        // A row by place: its index its key, so a row stays as others are
+        // added after it.
+        (_, _, Some(row)) => keyed(
+            move || (0..count() as u64).collect::<Vec<_>>(),
+            // SAFETY: the caller's: the function lives as long as the view.
+            move |index, _| unsafe { row_view(row, index) },
+        ),
+        _ => div().hidden(),
+    }
+}
+
+/// Rows keyed by their items: each keeps its view as its item moves, its
+/// place a state it reads (`Row.at`), kept current.
+///
+/// # Safety
+/// As [`crate::native::build`]'s.
+unsafe fn each_keyed(
+    count: impl Fn() -> usize + 'static,
+    (keys, data, user): Called<KeysFn>,
+    (f, row_data, row_user): Called<KeyedRowFn>,
+) -> View {
+    // Each shown row's place, by its key: set as the keys change.
+    let places: Rc<RefCell<HashMap<u64, Signal<i64>>>> = Rc::default();
+    let set_places = places.clone();
+    let known: Rc<RefCell<Vec<u64>>> = Rc::default();
+    let read = known.clone();
+    let made = move |key: u64, cx: &mut Context| {
+        let index = read.borrow().iter().position(|k| *k == key).unwrap_or(0);
+        let place = cx.runtime().signal(index as i64);
+        places.borrow_mut().insert(key, place.clone());
+        let raw = place.into_raw();
+        let mut out = RawTree::EMPTY;
+        // SAFETY: the caller's: a whole tree written, or none; the handle
+        // taken back once (the map keeps the state).
+        unsafe {
+            f(row_data, row_user, key, index as u64, raw.cast(), &mut out);
+            let view = build_row(&out);
+            drop(Signal::<i64>::from_raw(raw));
+            view
+        }
+    };
+    keyed(
+        move || {
+            let n = count();
+            let mut now = known.borrow_mut();
+            now.clear();
+            now.resize(n, 0);
+            // SAFETY: the caller's; `n` keys' room.
+            unsafe { keys(data, user, n as u64, now.as_mut_ptr()) };
+            let mut places = set_places.borrow_mut();
+            let shown: HashSet<u64> = now.iter().copied().collect();
+            places.retain(|key, _| shown.contains(key));
+            for (i, key) in now.iter().enumerate() {
+                if let Some(place) = places.get(key)
+                    && place.with_untracked(|at| *at) != i as i64
+                {
+                    place.set(i as i64);
+                }
+            }
+            now.clone()
+        },
+        made,
+    )
+}

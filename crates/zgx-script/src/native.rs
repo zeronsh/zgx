@@ -15,6 +15,8 @@ use crate::{
     points::{Filtering, Selectable, filtered, mount_point},
     variants::{Layer, Recipe, covers, over},
 };
+#[doc(hidden)]
+pub mod areas;
 use std::{ffi::c_void, mem::ManuallyDrop, rc::Rc};
 use zgx::{
     compose::{View, prelude::*},
@@ -69,6 +71,9 @@ pub mod kind {
     pub const BUTTON: u16 = 4;
     /// A virtual list: its rows made as they come into view (`extra::LIST_*`).
     pub const LIST: u16 = 5;
+    /// How many kinds an area has: area `n`'s are `n * AREA..` (the
+    /// core's, these, area 0's; `areas`).
+    pub const AREA: u16 = 64;
 }
 /// A node's `flags`.
 pub mod flag {
@@ -83,6 +88,9 @@ pub mod flag {
     /// nothing; a tree naming none is never kept (a list whose rows name
     /// theirs is named itself for them to follow a later owner).
     pub const NAMED: u16 = 2;
+    /// It has an area's property (`extra::AREA..`): read by its area
+    /// (`areas::apply`). A node without one reads none of them.
+    pub const AREA: u16 = 4;
 }
 /// When a style applies (`RawProp::slot`): zgx's interaction styles.
 pub mod slot {
@@ -115,6 +123,8 @@ pub mod tag {
     pub const WORD: u8 = 11;
     /// A place among options (`a`): a variant's option.
     pub const INDEX: u8 = 12;
+    /// A boolean state (`a`, a `Signal<bool>`'s handle).
+    pub const STATE_BOOL: u8 = 13;
 }
 
 /// The words styles take (`items`, `justify`, `direction`, `overflow`…),
@@ -176,6 +186,9 @@ pub mod extra {
     pub const HOOK: u16 = 0xF012;
     pub const ROLE: u16 = 0xF013;
     pub const LABEL: u16 = 0xF014;
+    /// The first area's first property: area `n`'s are `0xF000 + n * 0x100..`
+    /// (`areas`).
+    pub const AREA: u16 = 0xF100;
 }
 
 /// A flat tree for zgx to read: its nodes (the root last), their
@@ -586,6 +599,7 @@ unsafe fn made<const COMPOSED: bool>(tree: &Tree, at: usize) -> View {
         true => filtering(own),
         false => None,
     };
+    let mut kids_made = false;
     let mut view = match raw.kind {
         kind::ROW => row(),
         kind::DIV => div(),
@@ -601,6 +615,14 @@ unsafe fn made<const COMPOSED: bool>(tree: &Tree, at: usize) -> View {
         kind::BUTTON => button(),
         // SAFETY: the caller's.
         kind::LIST => unsafe { list_of(own) },
+        // SAFETY: the caller's.
+        k if k >= kind::AREA => match unsafe { areas::made::<COMPOSED>(tree, at, raw, own) } {
+            Some(made) => {
+                kids_made = made.kids_made;
+                made.view
+            }
+            None => column(),
+        },
         _ => column(),
     };
     if raw.flags & flag::STYLED != 0 {
@@ -642,7 +664,14 @@ unsafe fn made<const COMPOSED: bool>(tree: &Tree, at: usize) -> View {
             apply_in(view.styles_mut(), &lits);
         }
     }
-    let range = raw.kids as usize..(raw.kids as usize).saturating_add(raw.kids_len as usize);
+    if raw.flags & flag::AREA != 0 {
+        // SAFETY: the caller's.
+        view = unsafe { areas::apply(view, own) };
+    }
+    let range = match kids_made {
+        true => 0..0,
+        false => raw.kids as usize..(raw.kids as usize).saturating_add(raw.kids_len as usize),
+    };
     for &kid in kids.get(range).unwrap_or(&[]) {
         if (kid as usize) < at {
             // SAFETY: the caller's.
