@@ -253,7 +253,7 @@ staged :: proc(args: []Arg, slot: u8) -> Group {
 }
 hover :: proc(args: []Arg) -> Group {return staged(args, SLOT_HOVER)}
 active :: proc(args: []Arg) -> Group {return staged(args, SLOT_ACTIVE)}
-focus :: proc(args: []Arg) -> Group {return staged(args, SLOT_FOCUS)}
+focus_style :: proc(args: []Arg) -> Group {return staged(args, SLOT_FOCUS)}
 disabled :: proc(args: []Arg) -> Group {return staged(args, SLOT_DISABLED)}
 
 // Recipes: a component's styles by variant, as Luau's `ui.variants`. Made
@@ -291,7 +291,7 @@ Recipe_Builder :: struct {
 }
 
 @(private)
-layer :: proc(r: ^Recipe_Builder, axis, option: u16, args: []Arg, matches: [4]u32 = {}) {
+recipe_layer :: proc(r: ^Recipe_Builder, axis, option: u16, args: []Arg, matches: [4]u32 = {}) {
 	start := u32(len(r.props))
 	b := builder()
 	for arg in args {
@@ -308,7 +308,7 @@ layer :: proc(r: ^Recipe_Builder, axis, option: u16, args: []Arg, matches: [4]u3
 @(private)
 options_of :: proc(r: ^Recipe_Builder, axis: u16, options: [$E][]Arg) {
 	for e in E {
-		layer(r, axis, u16(int(e) - int(min(E))), options[e])
+		recipe_layer(r, axis, u16(int(e) - int(min(E))), options[e])
 	}
 }
 
@@ -342,7 +342,7 @@ recipe :: proc($A: typeid, base: []Arg, options: [A][]Arg) -> Recipe(A) {
 		layers = make([dynamic]Raw_Layer, context.temp_allocator),
 		props  = make([dynamic]Raw_Prop, context.temp_allocator),
 	}
-	layer(&r, LAYER_BASE, 0, base)
+	recipe_layer(&r, LAYER_BASE, 0, base)
 	options_of(&r, 0, options)
 	return {made_recipe(&r, {u16(len(A)), 0, 0, 0})}
 }
@@ -353,7 +353,7 @@ recipe2 :: proc($A, $B: typeid, base: []Arg, a: [A][]Arg, b: [B][]Arg, compound:
 		layers = make([dynamic]Raw_Layer, context.temp_allocator),
 		props  = make([dynamic]Raw_Prop, context.temp_allocator),
 	}
-	layer(&r, LAYER_BASE, 0, base)
+	recipe_layer(&r, LAYER_BASE, 0, base)
 	options_of(&r, 0, a)
 	options_of(&r, 1, b)
 	waiting := builder().staged[:]
@@ -447,7 +447,7 @@ textarea :: proc(args: []Arg) -> Node {
 	return node(KIND_INPUT, args, {{prop = EXTRA_MULTILINE, tag = TAG_BOOL, word = 1}})
 }
 // An input's text, both ways (a `Str` given to it says the same).
-value :: proc(s: Str) -> Prop {return {prop = EXTRA_INPUT_VALUE, tag = TAG_STATE_STR, a = u64(uintptr(s))}}
+value_str :: proc(s: Str) -> Prop {return {prop = EXTRA_INPUT_VALUE, tag = TAG_STATE_STR, a = u64(uintptr(s))}}
 multiline :: proc(on := true) -> Prop {return {prop = EXTRA_MULTILINE, tag = TAG_BOOL, word = u32(on)}}
 placeholder_text :: proc(text: string) -> Prop {return Prop(string_prop(EXTRA_PLACEHOLDER, text))}
 placeholder_state :: proc(s: Str) -> Prop {return {prop = EXTRA_PLACEHOLDER, tag = TAG_STATE_STR, a = u64(uintptr(s))}}
@@ -883,7 +883,9 @@ Place :: enum u32 {
 	// Its first child, and its last.
 	Prepend,
 	Append,
-	// Not shown: `build` is never called.
+	// Hidden as if it weren't there (no room, accessible node, focus, hits
+	// or paint): `build` is never called. Shows again, its state kept, as
+	// the owner is taken back.
 	Remove,
 }
 Compose_Error :: enum i32 {
@@ -1133,10 +1135,13 @@ hover_over :: proc(h: Headless, s: string) -> bool {
 }
 // Where the text showing exactly `s` is laid out (`up` levels above it: 1,
 // the button a label is in), as x, y, width and height.
-bounds :: proc(h: Headless, s: string, up := 0) -> (rect: [4]f32, ok: bool) {
+headless_bounds :: proc(h: Headless, s: string, up := 0) -> (rect: [4]f32, ok: bool) {
 	ok = zgx_headless_bounds(Raw_Headless(h), raw_data(s), uint(len(s)), u32(up), &rect)
 	return
 }
+// Moves the headless interface's time on by `ms` milliseconds: each timer
+// due by then fires, in order, and what it changed is laid out.
+wait :: proc(h: Headless, ms: f64) {zgx_headless_wait(Raw_Headless(h), ms)}
 // Types `s` into the focused input (else the first, clicked), each "\n"
 // pressing Enter.
 type_text :: proc(h: Headless, s: string) -> bool {

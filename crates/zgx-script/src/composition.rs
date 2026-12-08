@@ -20,8 +20,11 @@ use crate::node::{Adds, FilterFn, Filtered, HookContribution, Piece, Place};
 
 /// Where a contribution goes against the element its target names:
 /// beside it, in its place, as its first or last child, or nothing in its
-/// place (`Remove`: the element isn't built; taken back, it is built
-/// fresh).
+/// place (`Remove`: a script's element isn't built, and taken back it is
+/// built fresh; a native tree's or a [`crate::point`]'s, made once, is
+/// hidden as if it weren't there, with no room, accessible node, focus,
+/// hits, paint or work a frame, and taken back it shows again, its state
+/// kept).
 #[doc(hidden)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Placement {

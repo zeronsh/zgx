@@ -3893,6 +3893,10 @@ pub struct Scene {
     /// Nodes the hit walk visited (`hit_nodes_walked`), debug builds alone.
     #[cfg(debug_assertions)]
     hit_walked: std::cell::Cell<u64>,
+    /// Nodes layout and the paint walk visited (`nodes_walked`), debug
+    /// builds alone.
+    #[cfg(debug_assertions)]
+    walked: std::cell::Cell<u64>,
     cursor_styles: usize,
     /// Scroll content translated since the last flush: its transform before
     /// the first move, and how often it moved again (see `resolve_moves`).
@@ -4187,6 +4191,8 @@ impl Scene {
             hit_memo: Default::default(),
             #[cfg(debug_assertions)]
             hit_walked: Default::default(),
+            #[cfg(debug_assertions)]
+            walked: Default::default(),
             cursor_styles: 0,
             contents_styles: Default::default(),
             hidden_when_empty: Default::default(),
@@ -4547,6 +4553,18 @@ impl Scene {
             !self.slots[id.index as usize].dead,
             "layout or paint reached a removed node"
         );
+        #[cfg(debug_assertions)]
+        self.walked.set(self.walked.get() + 1);
+    }
+    /// How many nodes layout (measuring and placing) and the paint walk
+    /// have visited so far: a test's measure of their work. Debug builds
+    /// count; a release build says 0.
+    #[doc(hidden)]
+    pub fn nodes_walked(&self) -> u64 {
+        #[cfg(debug_assertions)]
+        return self.walked.get();
+        #[cfg(not(debug_assertions))]
+        0
     }
     /// Always false: a scene keeps its root.
     pub fn is_empty(&self) -> bool {

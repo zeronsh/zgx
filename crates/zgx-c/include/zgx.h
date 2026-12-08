@@ -73,6 +73,11 @@ typedef struct zgx_app zgx_app;
 typedef struct zgx_headless zgx_headless;
 
 typedef void (*zgx_callback)(void *data, void *user);
+/* Text by place and length (UTF-8). */
+typedef struct zgx_str {
+    const uint8_t *at;
+    size_t len;
+} zgx_str;
 /* Each function zgx calls takes the two words it was given with it (a
  * property's b and c; a computed value's data and user). */
 typedef void (*zgx_row)(void *data, void *user, uint64_t index, zgx_tree *out);
@@ -148,7 +153,11 @@ void zgx_app_render(zgx_app *app, zgx_view *view);
 #define ZGX_COMPOSE_BAD_PROP (-3)
 #define ZGX_COMPOSE_FAILED (-4)
 /* Where a contribution goes: beside the element, in its place, as its first
- * or last child; ZGX_REMOVE builds nothing and the element isn't shown. */
+ * or last child; ZGX_REMOVE builds nothing and hides the element as if it
+ * weren't there (no room in layout, accessible node, focus, tab stop, hits
+ * or paint, and none of it laid out or walked a frame). A native tree's
+ * element is made once: as its owner is taken back it shows again, its
+ * state kept, where a script's element is built fresh. */
 #define ZGX_BEFORE 0
 #define ZGX_AFTER 1
 #define ZGX_REPLACE 2
@@ -181,6 +190,9 @@ zgx_headless *zgx_headless_new(float width, float height);
 const zgx_runtime *zgx_headless_runtime(zgx_headless *headless);
 void zgx_headless_mount(zgx_headless *headless, zgx_view *view);
 void zgx_headless_frame(zgx_headless *headless);
+/* Moves its time on by `ms` milliseconds, each timer due by then firing in
+ * order; lays out. */
+void zgx_headless_wait(zgx_headless *headless, double ms);
 bool zgx_headless_has_text(zgx_headless *headless, const uint8_t *text, size_t len);
 bool zgx_headless_click_text(zgx_headless *headless, const uint8_t *text, size_t len);
 bool zgx_headless_hover_text(zgx_headless *headless, const uint8_t *text, size_t len);

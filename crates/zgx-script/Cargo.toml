@@ -226,6 +226,13 @@ path = "tests/compose_memory_native.rs"
 required-features = ["native"]
 
 [[test]]
+# Its own binary: it builds native trees (the `native` feature), which the
+# area binaries are built without.
+name = "compose_remove_native"
+path = "tests/compose_remove_native.rs"
+required-features = ["native"]
+
+[[test]]
 # Its own process: it points `TMPDIR` at a directory of its own.
 name = "test_runner_temp"
 path = "tests/test_runner_temp.rs"

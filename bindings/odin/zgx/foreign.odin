@@ -220,10 +220,45 @@ foreign lib {
 	zgx_headless_runtime :: proc(headless: Raw_Headless) -> Raw_Runtime ---
 	zgx_headless_mount :: proc(headless: Raw_Headless, view: Raw_View) ---
 	zgx_headless_frame :: proc(headless: Raw_Headless) ---
+	zgx_headless_wait :: proc(headless: Raw_Headless, ms: f64) ---
 	zgx_headless_has_text :: proc(headless: Raw_Headless, text: [^]u8, len: uint) -> bool ---
 	zgx_headless_click_text :: proc(headless: Raw_Headless, text: [^]u8, len: uint) -> bool ---
 	zgx_headless_hover_text :: proc(headless: Raw_Headless, text: [^]u8, len: uint) -> bool ---
 	zgx_headless_bounds :: proc(headless: Raw_Headless, text: [^]u8, len: uint, up: u32, out: ^[4]f32) -> bool ---
 	zgx_headless_type :: proc(headless: Raw_Headless, text: [^]u8, len: uint) -> bool ---
 	zgx_headless_free :: proc(headless: Raw_Headless) ---
+
+	// The reactive area's (crates/zgx-c/src/reactive.rs).
+	zgx_effect_new :: proc(runtime: Raw_Runtime, f: proc "c" (data, user: rawptr), data, user: rawptr) -> rawptr ---
+	zgx_effect_release :: proc(effect: rawptr) ---
+	zgx_batch :: proc(runtime: Raw_Runtime, f: proc "c" (data, user: rawptr), data, user: rawptr) ---
+	zgx_timer_new :: proc(ms: f64, repeat: bool, f: Raw_Tick, data, user: rawptr) -> rawptr ---
+	zgx_timer_running :: proc(timer: rawptr) -> bool ---
+	zgx_timer_stop :: proc(timer: rawptr) ---
+	zgx_now :: proc() -> f64 ---
+	zgx_ref_new :: proc(runtime: Raw_Runtime) -> rawptr ---
+	zgx_ref_release :: proc(ref: rawptr) ---
+	zgx_ref_count :: proc(ref: rawptr) -> u32 ---
+	zgx_ref_bounds :: proc(ref: rawptr, out: ^[4]f32) -> bool ---
+	zgx_ref_focus :: proc(ref: rawptr) -> bool ---
+	zgx_ref_blur :: proc(ref: rawptr) ---
+	zgx_ref_select_all :: proc(ref: rawptr) -> bool ---
+	zgx_ref_scroll_into_view :: proc(ref: rawptr, block: u32, across: u32) -> bool ---
+	zgx_ref_scroll_to_row :: proc(ref: rawptr, index: u64, align: u32) -> bool ---
+	zgx_ref_lock_pointer :: proc(ref: rawptr) -> bool ---
+	zgx_ref_unlock_pointer :: proc(ref: rawptr) ---
+
+	// The platform area's (crates/zgx-c/src/platform.rs).
+	zgx_clipboard_read :: proc(f: Raw_Text_Fn, data, user: rawptr) -> bool ---
+	zgx_clipboard_write :: proc(at: [^]u8, len: uint) -> bool ---
+	zgx_open_url :: proc(at: [^]u8, len: uint) -> bool ---
+	zgx_badge :: proc(at: [^]u8, len: uint) -> bool ---
+	zgx_notify :: proc(title: [^]u8, title_len: uint, body: [^]u8, body_len: uint, tag: [^]u8, tag_len: uint, done: Raw_Notified, data, user: rawptr) ---
+	zgx_open_files :: proc(picker: ^Raw_Picker, done: Raw_Paths_Fn, data, user: rawptr) ---
+	zgx_save_file :: proc(picker: ^Raw_Picker, done: Raw_Paths_Fn, data, user: rawptr) ---
+	zgx_open_folder :: proc(picker: ^Raw_Picker, done: Raw_Paths_Fn, data, user: rawptr) ---
+
+	// The overlays area's (crates/zgx-c/src/overlays.rs).
+	zgx_toast :: proc(runtime: Raw_Runtime, toast: ^Raw_Toast) -> u64 ---
+	zgx_dismiss_toast :: proc(runtime: Raw_Runtime, id: u64) ---
 }

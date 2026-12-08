@@ -1,8 +1,179 @@
-// State past whole numbers, numbers and booleans (text, tables, lists),
-// effects, batches, refs, context, timers and tasks.
+// Effects, batches, timers, the time and refs: Luau's `ui.effect`,
+// `ui.batch`, `ui.every`, `ui.after`, `ui.now`, `ui.on_cleanup` and
+// `ui.ref`, made as zgx-script makes a script's.
+//
+//	shown := ui.ref()
+//	ui.input({ui.ref(shown)})
+//	ui.button({ui.on_click(proc() {ui.focus(shown)}), "Edit"})
+//	tick := ui.every(1000, proc() {ui.add(seconds, 1)})
 //
 // This area's numbers are `generated_reactive.odin`'s, its C functions
-// `crates/zgx-c/src/reactive.rs`'s (declared in a `foreign lib` block here), its
+// `crates/zgx-c/src/reactive.rs`'s (declared in foreign.odin, whose
+// `foreign import` is its file's alone), its
 // views `zgx_script::native::areas::reactive`'s; what it still lacks of Luau's
 // API is `bindings/odin/parity/reactive.txt`'s.
 package zgx
+
+@(private)
+Raw_Tick :: #type proc "c" (data: rawptr, user: rawptr) -> bool
+
+// Effects: `f` now, then again each time a state it read changes, until
+// `release_effect` (or the app ends). What it sets updates what shows it
+// after it returns.
+Effect :: distinct rawptr
+
+effect_plain :: proc(f: proc()) -> Effect {
+	return Effect(zgx_effect_new(current_runtime, call_plain, rawptr(f), nil))
+}
+effect_data :: proc(f: proc(data: ^$T), data: ^T) -> Effect {
+	return Effect(zgx_effect_new(current_runtime, call_with, rawptr(f), data))
+}
+effect :: proc {
+	effect_plain,
+	effect_data,
+}
+release_effect :: proc(e: Effect) {zgx_effect_release(rawptr(e))}
+
+// Calls `f`, what it sets updating what follows it once, after it returns.
+batch_plain :: proc(f: proc()) {zgx_batch(current_runtime, call_plain, rawptr(f), nil)}
+batch_data :: proc(f: proc(data: ^$T), data: ^T) {zgx_batch(current_runtime, call_with, rawptr(f), data)}
+batch :: proc {
+	batch_plain,
+	batch_data,
+}
+
+// Timers, on zgx's clock: the app wakes only as one fires. They run on the
+// tasks of the interface shown (one made before it shows starts as it
+// does), until `stop`.
+Timer :: distinct rawptr
+
+@(private)
+tick_plain :: proc "c" (data: rawptr, _: rawptr) -> bool {
+	context = handler_context
+	(cast(proc())data)()
+	return true
+}
+@(private)
+tick_while :: proc "c" (data: rawptr, _: rawptr) -> bool {
+	context = handler_context
+	return (cast(proc() -> bool)data)()
+}
+@(private)
+tick_with :: proc "c" (data: rawptr, user: rawptr) -> bool {
+	context = handler_context
+	(cast(proc(_: rawptr))data)(user)
+	return true
+}
+
+// `f` every `ms` milliseconds (no faster than each millisecond); one
+// returning false stops.
+every_plain :: proc(ms: f64, f: proc()) -> Timer {
+	return Timer(zgx_timer_new(ms, true, tick_plain, rawptr(f), nil))
+}
+every_while :: proc(ms: f64, f: proc() -> bool) -> Timer {
+	return Timer(zgx_timer_new(ms, true, tick_while, rawptr(f), nil))
+}
+every_data :: proc(ms: f64, f: proc(data: ^$T), data: ^T) -> Timer {
+	return Timer(zgx_timer_new(ms, true, tick_with, rawptr(f), data))
+}
+every :: proc {
+	every_plain,
+	every_while,
+	every_data,
+}
+// `f` once, after `ms` milliseconds (0: before the next frame).
+after_plain :: proc(ms: f64, f: proc()) -> Timer {
+	return Timer(zgx_timer_new(ms, false, tick_plain, rawptr(f), nil))
+}
+after_data :: proc(ms: f64, f: proc(data: ^$T), data: ^T) -> Timer {
+	return Timer(zgx_timer_new(ms, false, tick_with, rawptr(f), data))
+}
+after :: proc {
+	after_plain,
+	after_data,
+}
+// Whether a timer still runs: not once its proc stopped it, or it fired
+// once after `after`.
+running :: proc(t: Timer) -> bool {return zgx_timer_running(rawptr(t))}
+// Stops a timer and lets go of it.
+stop :: proc(t: Timer) {zgx_timer_stop(rawptr(t))}
+
+// The time, in milliseconds since 1970 (a headless interface's own clock's).
+// Not followed: a computed reading it isn't run again as it passes.
+now :: proc() -> f64 {return zgx_now()}
+
+// Called as the element goes (its own, or what holds it, unmounted).
+on_cleanup_plain :: proc(f: proc()) -> Prop {
+	return {prop = EXTRA_ON_CLEANUP, tag = TAG_FN, a = u64(uintptr(rawptr(call_plain))), b = u64(uintptr(rawptr(f)))}
+}
+on_cleanup_data :: proc(f: proc(data: rawptr), data: rawptr) -> Prop {
+	return {prop = EXTRA_ON_CLEANUP, tag = TAG_FN, a = u64(uintptr(rawptr(call_with))), b = u64(uintptr(rawptr(f))), c = u64(uintptr(data))}
+}
+on_cleanup :: proc {
+	on_cleanup_plain,
+	on_cleanup_data,
+}
+
+// Refs: the elements mounted with `ref(r)` among their properties, focused,
+// measured and scrolled to through it. `count`, `mounted` and `bounds`
+// read in an effect or computed follow it as they mount and go. Each acts
+// on the first mounted, if any.
+Ref :: distinct rawptr
+
+// A ref, for elements to hold with `ref(r)`; it lives until `release_ref`.
+make_ref :: proc() -> Ref {return Ref(zgx_ref_new(current_runtime))}
+// The element holds `r` while it is mounted.
+ref_prop :: proc(r: Ref) -> Prop {return {prop = EXTRA_REF, a = u64(uintptr(r))}}
+ref :: proc {
+	make_ref,
+	ref_prop,
+}
+release_ref :: proc(r: Ref) {zgx_ref_release(rawptr(r))}
+
+// How many elements hold `r` now.
+count :: proc(r: Ref) -> int {return int(zgx_ref_count(rawptr(r)))}
+// Whether an element holding `r` is mounted.
+mounted :: proc(r: Ref) -> bool {return zgx_ref_count(rawptr(r)) > 0}
+// Where the first element holding `r` is laid out in the window: x, y,
+// width and height. Not ok while none is mounted.
+ref_bounds :: proc(r: Ref) -> (rect: [4]f32, ok: bool) {
+	ok = zgx_ref_bounds(rawptr(r), &rect)
+	return
+}
+bounds :: proc {
+	headless_bounds,
+	ref_bounds,
+}
+// Focuses the element (scrolled into view); whether it took focus.
+focus_ref :: proc(r: Ref) -> bool {return zgx_ref_focus(rawptr(r))}
+// `focus(r)` focuses an element; `focus({...})` styles it while focused.
+focus :: proc {
+	focus_style,
+	focus_ref,
+}
+blur :: proc(r: Ref) {zgx_ref_blur(rawptr(r))}
+// Selects all of its text (an input's, or selectable text's); whether it
+// holds text.
+select_all :: proc(r: Ref) -> bool {return zgx_ref_select_all(rawptr(r))}
+
+// Where a scroll places what it shows.
+Row_Align :: enum u32 {
+	Start,
+	Center,
+	End,
+	// As little scrolling as shows it all (none if it does).
+	Nearest,
+}
+// Scrolls what holds the element until it shows, eased unless the system
+// reduces motion; whether anything holds it.
+scroll_into_view :: proc(r: Ref, block := Row_Align.Start, across := Row_Align.Nearest) -> bool {
+	return zgx_ref_scroll_into_view(rawptr(r), u32(block), u32(across))
+}
+// Scrolls the element (a list) to row `index`; whether it is a list.
+scroll_to_row :: proc(r: Ref, index: int, align := Row_Align.Nearest) -> bool {
+	return zgx_ref_scroll_to_row(rawptr(r), u64(index), u32(align))
+}
+// Locks the pointer to the element (hidden, its moves told as deltas);
+// whether the system locked it.
+lock_pointer :: proc(r: Ref) -> bool {return zgx_ref_lock_pointer(rawptr(r))}
+unlock_pointer :: proc(r: Ref) {zgx_ref_unlock_pointer(rawptr(r))}

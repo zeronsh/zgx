@@ -56,9 +56,11 @@ ui.retract(tools)                                          // all of it, at once
 Each returns a `Compose_Error`: `.Stale_Owner` once the owner is taken back,
 `.Bad_Target` for a target that is no selector, `.Bad_Prop` for a prop the
 filter doesn't take. `.Prepend` and `.Append` add a container's first and
-last child, its own children kept; `.Remove` hides the element (an Odin
-tree's element is made once: it shows again, as it was, as the owner is
-taken back) and calls no `build`. What an owner adds is a target for other
+last child, its own children kept; `.Remove` hides the element as if it
+weren't there (no room in layout, accessible node, focus, tab stop, hits or
+paint, and none of it laid out a frame) and calls no `build`: an Odin
+tree's element is made once, so it shows again as the owner is taken
+back, its state kept, where a script's element starts again. What an owner adds is a target for other
 owners' (name its elements), never for its own. An Odin tree's elements
 take contributions, `hidden` filters, and a single-literal text's `text`
 filters, by one-part targets;
@@ -115,3 +117,5 @@ anything unlisted, stale, or naming a proc that doesn't exist. Each area has
 its own Odin file (`zgx/<area>.odin`, numbers in `zgx/generated_<area>.odin`),
 C module and header (`crates/zgx-c/src/<area>.rs`, `include/zgx_<area>.h`)
 and views (`zgx_script::native::areas::<area>`), so areas grow apart.
+An area's C functions are declared in `zgx/foreign.odin`'s `foreign lib`
+block, under the area's name: Odin's `foreign import` is its file's alone.

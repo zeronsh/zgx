@@ -9,7 +9,7 @@
 use super::{Area, Made, first_extra};
 use crate::native::{RawNode, RawProp, Tree, tag};
 use std::{
-    cell::{Cell, OnceCell},
+    cell::{Cell, OnceCell, RefCell},
     ffi::c_void,
     rc::Rc,
 };
@@ -45,6 +45,8 @@ pub(super) const AREA: Area = Area {
         ("FOCUS_ON_PRESS", extra::FOCUS_ON_PRESS),
         ("POINTER_EVENTS", extra::POINTER_EVENTS),
         ("WINDOW_DRAG", extra::WINDOW_DRAG),
+        ("ON_VISIBLE", extra::ON_VISIBLE),
+        ("VISIBLE_MARGIN", extra::VISIBLE_MARGIN),
     ],
 };
 
@@ -91,6 +93,13 @@ pub mod extra {
     pub const POINTER_EVENTS: u16 = AT + 17;
     /// Dragging it drags the window (a custom title bar).
     pub const WINDOW_DRAG: u16 = AT + 18;
+    /// Any of it came into view (`ON` set), or all of it left (inside
+    /// every clip and scroll viewport above it), and at its first layout:
+    /// once a frame, after it, as an IntersectionObserver reports.
+    pub const ON_VISIBLE: u16 = AT + 19;
+    /// With `ON_VISIBLE`, points (a number): it counts as in view once any
+    /// of it comes within that many of showing.
+    pub const VISIBLE_MARGIN: u16 = AT + 20;
 }
 
 /// Which event a [`RawEvent`] is.
@@ -109,6 +118,7 @@ pub mod event {
     pub const AUX_CLICK: u32 = 11;
     pub const RESIZE: u32 = 12;
     pub const MOUNT: u32 = 13;
+    pub const VISIBLE: u32 = 14;
 }
 /// A [`RawEvent`]'s `flags`: the keys held and what else is true of it.
 pub mod held {
@@ -122,7 +132,7 @@ pub mod held {
     pub const REPEAT: u32 = 32;
     /// A key while text is being edited in it.
     pub const EDITING: u32 = 64;
-    /// Hover: the pointer came over it (else left).
+    /// Hover: the pointer came over it (else left); visible: it shows.
     pub const ON: u32 = 128;
     /// A move while the pointer is locked: `dx`, `dy` as the mouse moved.
     pub const LOCKED: u32 = 256;
@@ -191,7 +201,7 @@ impl Handler {
 
 /// Every handler of a node, by its event.
 #[derive(Default)]
-struct Handlers([Option<Handler>; 14]);
+struct Handlers([Option<Handler>; 15], Option<f32>);
 
 /// `view` given this area's properties among its node's (`own`).
 ///
@@ -220,6 +230,19 @@ pub(super) unsafe fn apply(mut view: View, own: &[RawProp]) -> View {
                     p.c as usize as *mut c_void,
                 ));
                 any = true;
+            }
+            extra::ON_VISIBLE if p.tag == tag::FN && p.a != 0 => {
+                // SAFETY: a function of this type, the caller's.
+                let f: EventFn = unsafe { std::mem::transmute::<usize, EventFn>(p.a as usize) };
+                handlers.0[event::VISIBLE as usize] = Some(Handler(
+                    f,
+                    p.b as usize as *mut c_void,
+                    p.c as usize as *mut c_void,
+                ));
+                any = true;
+            }
+            extra::VISIBLE_MARGIN if p.tag == tag::NUM => {
+                handlers.1 = Some(f64::from_bits(p.a) as f32);
             }
             _ => {}
         }
@@ -271,7 +294,11 @@ fn key_name(key: &Key) -> String {
 /// and `ON_RESIZE` heard there.
 fn mounted(view: View, handlers: &Rc<Handlers>, handle: Rc<OnceCell<NodeHandle>>) -> View {
     let (mount, resize) = (get(handlers, event::MOUNT), get(handlers, event::RESIZE));
+    let (visible, margin) = (get(handlers, event::VISIBLE), handlers.1);
     view.on_mount(move |node| {
+        if let Some(h) = visible {
+            on_visible(&node, h, margin);
+        }
         let _ = handle.set(node.clone());
         if let Some(h) = mount {
             let e = RawEvent {
@@ -311,6 +338,73 @@ fn mounted(view: View, handlers: &Rc<Handlers>, handle: Rc<OnceCell<NodeHandle>>
             node.retain(effect);
         }
     })
+}
+
+/// `ON_VISIBLE` heard at `node`, as lower.rs hears a script's: changes
+/// only, and the first layout's answer, delivered after the frame (an
+/// IntersectionObserver's way), so what the handler builds or drops lays
+/// out next frame, never feeding back into the layout that reported it.
+fn on_visible(node: &NodeHandle, h: Handler, margin: Option<f32>) {
+    let shown = match margin {
+        Some(margin) => node.observe_visibility_within(margin),
+        None => node.observe_visibility(),
+    };
+    let (Some(shown), Some(ui)) = (shown, node.ui()) else {
+        return;
+    };
+    let runtime = ui.runtime.clone();
+    drop(ui);
+    let sizes = node.observe_size();
+    let latest = Rc::new(Cell::new(None::<bool>));
+    let told = Rc::new(Cell::new(None::<bool>));
+    let pending: Rc<RefCell<Option<super::reactive::Timer>>> = Rc::default();
+    let deliver = {
+        let (latest, told, pending, inner) = (
+            latest.clone(),
+            told.clone(),
+            pending.clone(),
+            runtime.clone(),
+        );
+        Rc::new(move || {
+            pending.borrow_mut().take();
+            let Some(on) = latest.get() else { return };
+            if told.replace(Some(on)) == Some(on) {
+                return;
+            }
+            let e = RawEvent {
+                kind: event::VISIBLE,
+                flags: if on { held::ON } else { 0 },
+                ..RawEvent::default()
+            };
+            // SAFETY: the caller's.
+            inner.untracked(|| unsafe { h.call(&e) });
+        })
+    };
+    let effect = runtime.effect(move || {
+        let on = shown.get();
+        // Nothing to report before the first layout.
+        if latest.get().is_none() && sizes.as_ref().is_some_and(|s| s.get() == (0., 0.)) {
+            return;
+        }
+        latest.set(Some(on));
+        if pending.borrow().is_some() {
+            return;
+        }
+        // The first report is due at once (what a list's new rows build
+        // lays out before that frame is drawn); a change after waits a
+        // millisecond, past this frame.
+        let wait = match told.get() {
+            None => std::time::Duration::ZERO,
+            Some(_) => std::time::Duration::from_millis(1),
+        };
+        let deliver = deliver.clone();
+        let timer = super::reactive::timer(wait, false, move || {
+            deliver();
+            false
+        });
+        *pending.borrow_mut() = Some(timer);
+    });
+    node.retain(effect);
 }
 
 /// One listener for the input handlers, as lower.rs's `with_events`.
