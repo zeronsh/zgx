@@ -1,0 +1,131 @@
+//! `portable`: a subtree a rebuild takes out and mounts again under its key
+//! moves, its state kept; one not mounted again goes at the next frame.
+use std::{cell::Cell, rc::Rc};
+use zgx::{
+    compose::{portable, prelude::*},
+    input::InputEvent,
+    scene::{NodeId, NodeKind},
+    widgets::Ui,
+};
+
+struct Dropped(Rc<Cell<usize>>);
+impl Drop for Dropped {
+    fn drop(&mut self) {
+        self.0.set(self.0.get() + 1);
+    }
+}
+fn shown(ui: &Ui, id: NodeId) -> String {
+    let scene = ui.scene.borrow();
+    let mut stack = vec![id];
+    while let Some(at) = stack.pop() {
+        if let NodeKind::Text { text, .. } = scene.kind(at) {
+            return text.to_string();
+        }
+        stack.extend(scene.children(at).iter().copied());
+    }
+    panic!("no text under {id:?}")
+}
+/// A button counting its clicks in its own state, and what it was built.
+fn counter(built: Rc<Cell<usize>>, dropped: Rc<Cell<usize>>) -> View {
+    portable(
+        "counter",
+        component(move |cx| {
+            built.set(built.get() + 1);
+            cx.retain(Dropped(dropped.clone()));
+            let clicks = cx.state(0);
+            let shown = clicks.clone();
+            button()
+                .id("counter")
+                .on_click(move || {
+                    clicks.set(clicks.get() + 1);
+                })
+                .child(text_signal(move || shown.get().to_string()))
+        }),
+    )
+}
+
+#[test]
+fn a_wrapper_coming_and_going_keeps_the_portable_and_its_state() {
+    let mut ui = Ui::new(400., 300.);
+    let wrapped = ui.runtime.signal(false);
+    let (built, dropped) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(0)));
+    let handle = ui.mount(switch(
+        {
+            let wrapped = wrapped.clone();
+            move || wrapped.get()
+        },
+        {
+            let (built, dropped) = (built.clone(), dropped.clone());
+            move |wrap, _| {
+                let inner = counter(built.clone(), dropped.clone());
+                match wrap {
+                    true => column().id("wrapper").child(inner),
+                    false => inner,
+                }
+            }
+        },
+    ));
+    ui.prepare_frame();
+    let button = handle.find("counter").unwrap();
+    ui.input
+        .dispatch_to(&ui.scene, button, InputEvent::Activate);
+    ui.input
+        .dispatch_to(&ui.scene, button, InputEvent::Activate);
+    assert_eq!(shown(&ui, button), "2");
+    for wrap in [true, false, true] {
+        wrapped.set(wrap);
+        ui.prepare_frame();
+        let now = handle.find("counter").unwrap();
+        assert_eq!(now, button, "the same node, moved");
+        assert_eq!(shown(&ui, now), "2", "its state kept");
+        assert_eq!(
+            (built.get(), dropped.get()),
+            (1, 0),
+            "built once, never dropped"
+        );
+        let wrapper = handle.find("wrapper");
+        assert_eq!(wrapper.is_some(), wrap);
+        if let Some(wrapper) = wrapper {
+            assert_eq!(ui.scene.borrow().parent(now), Some(wrapper));
+        }
+    }
+    // It still answers, where it is now.
+    ui.input
+        .dispatch_to(&ui.scene, button, InputEvent::Activate);
+    assert_eq!(shown(&ui, button), "3");
+}
+
+#[test]
+fn a_portable_not_mounted_again_goes_at_the_next_frame() {
+    let mut ui = Ui::new(400., 300.);
+    let baseline = ui.runtime.effect_count();
+    let on = ui.runtime.signal(true);
+    let (built, dropped) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(0)));
+    let handle = ui.mount(switch(
+        {
+            let on = on.clone();
+            move || on.get()
+        },
+        {
+            let (built, dropped) = (built.clone(), dropped.clone());
+            move |on, _| match on {
+                true => counter(built.clone(), dropped.clone()),
+                false => text("none"),
+            }
+        },
+    ));
+    ui.prepare_frame();
+    on.set(false);
+    // Parked: out of the tree, nothing of it reached, not yet dropped.
+    assert!(handle.find("counter").is_none());
+    assert_eq!(dropped.get(), 0);
+    ui.prepare_frame();
+    assert_eq!(dropped.get(), 1, "dropped as the next frame is prepared");
+    on.set(true);
+    ui.prepare_frame();
+    assert_eq!(built.get(), 2, "built anew, its key long gone");
+    handle.unmount();
+    ui.prepare_frame();
+    assert_eq!(dropped.get(), 2);
+    assert_eq!(ui.runtime.effect_count(), baseline);
+}

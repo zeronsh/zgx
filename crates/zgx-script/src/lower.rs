@@ -864,6 +864,24 @@ fn contributed_now(
         }
     }
 }
+/// Script owner `hook`'s node at a mount point outside the scripts' trees
+/// (a native tree's element, a Rust `point`), lowered by its host's `low`
+/// on the path `applied` (which already holds `hook`).
+pub(crate) fn piece_at_point(
+    hook: &Rc<crate::node::HookContribution>,
+    applied: Rc<Applied>,
+    low: &Rc<Lowering>,
+) -> Option<View> {
+    let crate::node::Adds::Node(_, crate::node::Piece::Node(node)) = &hook.adds else {
+        return None;
+    };
+    let inside = low.inside(applied);
+    let view = match inside.hooks.as_deref() {
+        Some(hooks) => hooked_child(node, &inside, hooks, None, true, Some(&hook.stats)),
+        None => counted(lower(node, &inside), &hook.stats),
+    };
+    Some(view.on_mount(move |handle| handle.retain(inside)))
+}
 /// What a slot shows for one contribution. Apart from `kind_view`, as few
 /// elements are a slot.
 #[cold]

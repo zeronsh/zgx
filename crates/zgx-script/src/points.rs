@@ -144,13 +144,20 @@ pub(crate) fn mount_point(
                         .map(Keyed::of)
                         .collect::<Vec<Keyed>>()
                 },
-                move |key, _| {
+                move |key, cx| {
                     let entries = built_of();
                     let hook = entries.iter().find(|hook| Keyed::of(hook) == key);
                     match hook.and_then(|hook| Some((hook, hook.placed(place)?))) {
                         Some((hook, Piece::Built(build))) => {
                             host_built(build, Applied::inside(applied.as_ref(), hook))
                         }
+                        // A script owner's node, built in its own host.
+                        Some((hook, Piece::Node(_))) => crate::registry::script_piece(
+                            &cx.runtime(),
+                            hook,
+                            Applied::inside(applied.as_ref(), hook),
+                        )
+                        .unwrap_or_else(|| div().hidden()),
                         _ => div().hidden(),
                     }
                 },

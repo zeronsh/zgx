@@ -347,3 +347,48 @@ fn of_a_replacement_and_a_removal_the_later_by_order_shows() {
     ]);
     assert_eq!(count(&mut h, "Instead"), 1);
 }
+
+#[test]
+fn script_and_native_owners_reach_each_others_elements() {
+    let mut h = with(&[(
+        "crossing.luau",
+        r##"ui.contribute { target = "#rusty", after = ui.text { "From script" } }
+ui.contribute { target = "#save", after = ui.text { id = "scripted", "Scripted" } }"##,
+    )]);
+    assert_eq!(h.error(), None);
+    let composition = h.host.composition();
+    let native = composition.owner("native");
+    // A script owner's entry at a Rust point a native owner added.
+    composition
+        .contribute(native, "#title", Placement::After, 0, || {
+            point("#rusty", || text("Rusty"))
+        })
+        .unwrap();
+    assert_eq!(
+        shown(&mut h, &["Title", "Rusty", "From script"]),
+        ["Title", "Rusty", "From script"]
+    );
+    // A native owner's entry at an element a script owner added.
+    let other = composition.owner("other");
+    composition
+        .contribute(other, "#scripted", Placement::After, 0, || {
+            text("Native at script")
+        })
+        .unwrap();
+    assert_eq!(
+        shown(&mut h, &["Save", "Scripted", "Native at script"]),
+        ["Save", "Scripted", "Native at script"]
+    );
+    // Taken back, each goes, the other's staying.
+    composition.retract(other).unwrap();
+    assert_eq!(
+        shown(
+            &mut h,
+            &["Save", "Scripted", "Native at script", "From script"]
+        ),
+        ["Save", "Scripted", "From script"]
+    );
+    composition.retract(native).unwrap();
+    assert_eq!(count(&mut h, "Rusty"), 0);
+    assert_eq!(count(&mut h, "From script"), 0);
+}

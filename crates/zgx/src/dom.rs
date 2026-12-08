@@ -1137,6 +1137,9 @@ pub fn element(mut view: View, parent: &Scope) -> Element {
                 resources.extend(finish(cx));
                 view = view.refine(inner);
             }
+            // A moved subtree is built anew here: the DOM keeps no
+            // detached elements across a rebuild (yet).
+            Kind::Portable(_, child) => view = view.refine(*child),
             Kind::Provider(provide, child) => {
                 let scope = scope.get_or_insert_with(|| parent.clone());
                 scope.environment.services = scope.environment.services.child();
@@ -1253,7 +1256,11 @@ pub fn element(mut view: View, parent: &Scope) -> Element {
                     Kind::Svg { .. } => ElementKind::Unsupported("svg"),
                     #[cfg(target_os = "macos")]
                     Kind::NativeSurface { .. } => ElementKind::Unsupported("native surface"),
-                    Kind::Component(_) | Kind::Provider(..) | Kind::Slot(_) | Kind::Confined(_) => {
+                    Kind::Component(_)
+                    | Kind::Provider(..)
+                    | Kind::Slot(_)
+                    | Kind::Confined(_)
+                    | Kind::Portable(..) => {
                         unreachable!()
                     }
                 };

@@ -2254,6 +2254,23 @@ struct Loaded {
     lowering: Rc<lower::Lowering>,
 }
 
+/// Script owner `hook`'s node at a mount point outside the scripts' trees,
+/// built by the host that loaded its script (`registry::SCRIPT_PIECE`).
+fn script_piece_at_point(
+    runtime: &zgx::reactive::Runtime,
+    hook: &Rc<node::HookContribution>,
+    applied: Rc<registry::Applied>,
+) -> Option<zgx::compose::View> {
+    let Some(registry::OwnerKey::Script { host, .. }) = &hook.by else {
+        return None;
+    };
+    let registry = registry::Registry::existing(runtime)?;
+    let host = registry::hosts_of(&registry)
+        .into_iter()
+        .find(|inner| inner.id == *host)?;
+    let loaded = host.current.borrow().clone()?;
+    lower::piece_at_point(hook, applied, &loaded.lowering)
+}
 /// A reload as `ScriptHost::reload_report` says it: what keeping the
 /// modules a save didn't change would have done (#1369, phase a1).
 #[doc(hidden)]

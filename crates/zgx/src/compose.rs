@@ -470,6 +470,8 @@ enum Kind {
     Component(Builder),
     /// `confined`: a box holding what it mounts, portals included.
     Confined(Box<View>),
+    /// `portable`: its key, and what it mounts.
+    Portable(Rc<str>, Box<View>),
     Provider(Box<dyn FnOnce(&mut Context)>, Box<View>),
     Slot(Slot),
     Region(RegionBuilder),
@@ -3618,6 +3620,16 @@ pub fn hoist(
 pub fn confined(child: View) -> View {
     View::new(Kind::Confined(Box::new(child)))
 }
+/// `view`, moved rather than built again when a rebuild takes it out and
+/// mounts the same `key` again before the next frame: its nodes, its
+/// state and its effects kept under its new parent (what a wrapper coming or
+/// going around an element keeps). A key not mounted again by then goes as
+/// any removal does. One mount at a time per key; `view` is mounted as it
+/// is (styles on the portable itself are not applied on a move).
+#[doc(hidden)]
+pub fn portable(key: impl Into<Rc<str>>, view: View) -> View {
+    View::new(Kind::Portable(key.into(), Box::new(view)))
+}
 /// A signal-controlled modal portal. Children and fluent styles describe its panel.
 pub fn modal(label: impl Into<String>, open: Signal<bool>) -> View {
     View::new(Kind::Modal {
@@ -6351,6 +6363,24 @@ impl Drop for IdRegistration {
         }
     }
 }
+/// `compose::portable`: the subtree its key names moved here, or mounted.
+#[cold]
+#[inline(never)]
+fn mount_portable(
+    ui: &mut Ui,
+    parent: NodeId,
+    key: Rc<str>,
+    child: View,
+    view: View,
+    environment: Environment,
+) -> NodeId {
+    if let Some(root) = ui.take_portable(&key, parent) {
+        return root;
+    }
+    let root = mount(ui, parent, view.refine(child), environment);
+    ui.mounted_portable(key, root);
+    root
+}
 /// `compose::confined`: a box clipping what it holds, portals included.
 #[cold]
 #[inline(never)]
@@ -6392,6 +6422,7 @@ pub(crate) fn mount(
     let root = match kind {
         Kind::Component(build) => mount_component(ui, parent, build, view, environment),
         Kind::Confined(child) => mount_confined(ui, parent, *child, environment),
+        Kind::Portable(key, child) => mount_portable(ui, parent, key, *child, view, environment),
         Kind::Provider(provide, child) => {
             mount_provider(ui, parent, provide, *child, view, environment)
         }
@@ -11823,11 +11854,14 @@ impl ViewHandle {
     pub fn find(&self, id: &str) -> Option<NodeId> {
         let ui = self.ui.upgrade()?;
         let registry = self.registry.borrow();
+        let scene = ui.scene.borrow();
+        // A parked portable's nodes are live, out of the tree.
+        let parked = ui.storage.portables.any_parked.get();
         registry
             .get(id)?
             .iter()
             .copied()
-            .find(|node| ui.scene.borrow().contains(*node))
+            .find(|node| scene.contains(*node) && (!parked || scene.attached(*node)))
     }
     /// Every mounted node named `id` in this tree (rows of a list may share
     /// one), in the order they were made.
@@ -11840,10 +11874,11 @@ impl ViewHandle {
         registry
             .get(id)
             .map(|nodes| {
+                let parked = ui.storage.portables.any_parked.get();
                 nodes
                     .iter()
                     .copied()
-                    .filter(|n| scene.contains(*n))
+                    .filter(|n| scene.contains(*n) && (!parked || scene.attached(*n)))
                     .collect()
             })
             .unwrap_or_default()
