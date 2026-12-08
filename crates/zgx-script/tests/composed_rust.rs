@@ -3,7 +3,7 @@
 //! reaching the points and the other's parts; taken back, the points are
 //! empty again.
 #[path = "../examples/support/composed_rust.rs"]
-mod composed_rust;
+mod owners;
 
 use zgx::{input::InputEvent, scene::NodeKind, widgets::Ui};
 use zgx_script::Composition;
@@ -46,9 +46,9 @@ fn a_rust_app_of_contributions_alone_shows_its_owners_parts() {
     let mut ui = Ui::new(480., 320.);
     let composition = Composition::of(&ui.runtime);
     let (count, counting) = (ui.runtime.signal(0), ui.runtime.signal(true));
-    let counter = composed_rust::counter(&composition, count.clone());
-    let guard = composed_rust::guard(&composition, counting.clone());
-    let _handle = ui.mount(composed_rust::shell());
+    let counter = owners::counter(&composition, count.clone());
+    let guard = owners::guard(&composition, counting.clone());
+    let _handle = ui.mount(owners::shell());
     ui.prepare_frame();
     assert_eq!(
         texts(&ui),
