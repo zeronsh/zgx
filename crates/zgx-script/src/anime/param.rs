@@ -55,6 +55,9 @@ impl Func {
     }
     /// A number through it (an ease's progress, a modifier's value); `n`
     /// unchanged where it can't run (its script gone, or no such function).
+    /// Out of line: a frame's eases and modifiers only call it for a
+    /// function's.
+    #[inline(never)]
     pub fn num(&self, n: f64, vm: Option<&Vm>) -> f64 {
         match self {
             Func::Script(f) => vm.map_or(n, |vm| f.num(n, vm)),

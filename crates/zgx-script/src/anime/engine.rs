@@ -550,6 +550,7 @@ impl Clip {
             return None;
         }
         let vm = self.owner.vm();
+        let vm = vm.as_deref().map(|v| v.vm());
         let tracks = self.tracks.borrow();
         let frames: Vec<(f32, f32)> = (0..count)
             .map(|frame| {
@@ -561,10 +562,7 @@ impl Clip {
                 }
                 let (mut opacity, mut time) = (element.opacity(), 0.);
                 for track in tracks.iter() {
-                    let Some(value) = track
-                        .at(t, vm.as_deref().map(|v| v.vm()))
-                        .and_then(|v| v.num())
-                    else {
+                    let Some(value) = track.at(t, vm).and_then(|v| v.num()) else {
                         continue;
                     };
                     match track.key {
@@ -805,6 +803,7 @@ impl Clip {
             self.queue(Event::Loop);
         }
         let vm = self.owner.vm();
+        let vm = vm.as_deref().map(|v| v.vm());
         if self.deferring.get() {
             self.take_deferred(t, engine);
         }
@@ -821,7 +820,7 @@ impl Clip {
                 STILL_SKIPPED.with(|n| n.set(n.get() + 1));
                 continue;
             }
-            if let Some(value) = track.at(t, vm.as_deref().map(|v| v.vm())) {
+            if let Some(value) = track.at(t, vm) {
                 engine.write(track, value);
             }
         }
@@ -981,6 +980,7 @@ impl Clip {
         }
         let Some(engine) = self.engine() else { return };
         let vm = self.owner.vm();
+        let vm = vm.as_deref().map(|v| v.vm());
         engine.runtime.clone().batch(|| {
             for track in self.tracks.borrow().iter() {
                 if track.composition == Composition::Add {
@@ -993,7 +993,7 @@ impl Clip {
                 {
                     continue;
                 }
-                if let Some(value) = track.at(0., vm.as_deref().map(|v| v.vm())) {
+                if let Some(value) = track.at(0., vm) {
                     engine.write(track, value);
                 }
             }

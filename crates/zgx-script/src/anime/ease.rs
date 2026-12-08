@@ -212,17 +212,18 @@ impl Ease {
     pub const DEFAULT: Ease = Ease::Curve(Mode::Out, Base::Power(2.));
 
     pub fn at(&self, t: f64, vm: Option<&crate::Vm>) -> f64 {
-        match self {
-            Ease::Mirror(inner) => 1. - inner.at(1. - t, vm),
-            Ease::Script(f) => f.num(t, vm),
-            _ => self.at_native(t),
-        }
+        self.eval(t, &|f, t| f.num(t, vm))
     }
     /// [`Ease::at`] with no VM, a script's ease as linear: it reaches no
     /// `Vm`, so hosts without one (zgx-c) link none.
     pub fn at_native(&self, t: f64) -> f64 {
+        self.eval(t, &|_, t| t)
+    }
+    /// The one match both take: `script` runs a function's ease.
+    #[inline(always)]
+    fn eval(&self, t: f64, script: &dyn Fn(&super::param::Func, f64) -> f64) -> f64 {
         match self {
-            Ease::Linear | Ease::Script(_) => t,
+            Ease::Linear => t,
             Ease::Curve(mode, base) => base.apply(*mode, t),
             Ease::Steps { count, from_start } => {
                 let scaled = t.clamp(0., 1.) * count;
@@ -254,7 +255,8 @@ impl Ease {
                     spring.at(t * spring.settle)
                 }
             }
-            Ease::Mirror(inner) => 1. - inner.at_native(1. - t),
+            Ease::Script(f) => script(f, t),
+            Ease::Mirror(inner) => 1. - inner.eval(1. - t, script),
         }
     }
     /// The duration a spring sets for tweens that do not give their own.
