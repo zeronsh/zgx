@@ -5,7 +5,7 @@
 use super::{
     ease::Ease,
     engine::{Clip, Modifier},
-    script::{ScriptFn, ScriptTable, ScriptTargets, ScriptValue, ScriptVm},
+    script::{Held, ScriptFn, ScriptTable, ScriptTargets, ScriptValue, ScriptVm},
     stagger::Stagger,
     target::Target,
 };
@@ -15,7 +15,7 @@ use std::rc::{Rc, Weak};
 /// A function an animation calls: a script's, or an app's.
 #[derive(Clone)]
 pub(crate) enum Func {
-    Script(Rc<dyn ScriptFn>),
+    Script(Held<dyn ScriptFn>),
     App(Rc<AppFn>),
 }
 /// An app's function, by what it is given (only native interfaces make
@@ -42,7 +42,7 @@ impl std::fmt::Debug for Func {
 impl PartialEq for Func {
     fn eq(&self, other: &Self) -> bool {
         match (self, other) {
-            (Func::Script(a), Func::Script(b)) => a.same(&**b),
+            (Func::Script(a), Func::Script(b)) => a.same(b),
             (Func::App(a), Func::App(b)) => Rc::ptr_eq(a, b),
             _ => false,
         }
@@ -51,7 +51,7 @@ impl PartialEq for Func {
 impl Func {
     /// A script's function.
     pub fn script(f: mlua::Function) -> Func {
-        Func::Script(Rc::new(f))
+        Func::Script(super::script::func(f))
     }
     /// A number through it (an ease's progress, a modifier's value); `n`
     /// unchanged where it can't run (its script gone, or no such function).
@@ -142,7 +142,7 @@ pub(crate) enum P {
     Scroll,
     /// A script's value of another kind (a colour, a state's): what it
     /// converts to.
-    Other(Rc<dyn ScriptValue>),
+    Other(Held<dyn ScriptValue>),
 }
 impl P {
     pub fn is_nil(&self) -> bool {
@@ -183,10 +183,10 @@ impl P {
                 } else if ud.is::<super::scroll::ScrollUd>() {
                     P::Scroll
                 } else {
-                    P::Other(Rc::new(mlua::Value::UserData(ud)))
+                    P::Other(super::script::value(mlua::Value::UserData(ud)))
                 }
             }
-            other => P::Other(Rc::new(other)),
+            other => P::Other(super::script::value(other)),
         }
     }
     /// The value it is, as state holds values: tables in full.
@@ -230,7 +230,7 @@ impl P {
 /// A table of parameters: a script's, read where it is, or an app's.
 #[derive(Clone)]
 pub(crate) enum Tbl {
-    Lua(Rc<dyn ScriptTable>),
+    Lua(Held<dyn ScriptTable>),
     #[cfg_attr(not(feature = "native"), allow(dead_code))]
     App(Rc<AppTable>),
 }
@@ -285,7 +285,10 @@ impl Tbl {
     /// The script's table it is, if a script's.
     pub fn lua(&self) -> Option<&mlua::Table> {
         match self {
-            Tbl::Lua(t) => t.as_any().downcast_ref(),
+            Tbl::Lua(t) => match t.lua() {
+                mlua::Value::Table(t) => Some(t),
+                _ => None,
+            },
             Tbl::App(_) => None,
         }
     }
@@ -296,7 +299,7 @@ impl Tbl {
 #[derive(Clone)]
 pub(crate) enum Targets {
     /// A script's: selectors, refs, elements, states, tables, lists of them.
-    Lua(Rc<dyn ScriptTargets>),
+    Lua(Held<dyn ScriptTargets>),
     /// An app's selectors (`#id`, `.class`, kinds, comma-separated).
     #[cfg_attr(not(feature = "native"), allow(dead_code))]
     Selectors(Rc<str>),

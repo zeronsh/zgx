@@ -122,7 +122,7 @@ fn collect(
                     collect(ctx, item.map_err(|e| e.to_string())?, out, seen)?;
                 }
             } else {
-                push(Target::Table(Rc::new(t)));
+                push(Target::Table(super::script::held_table(t)));
             }
         }
         other => return Err(format!("targets cannot be {}", other.type_name())),
@@ -473,7 +473,7 @@ fn call_method(
             let op = match name {
                 "add" => match (arg(0), arg(1)) {
                     (targets, mlua::Value::Table(params)) => TlOp::Add {
-                        targets: Targets::Lua(Rc::new(targets)),
+                        targets: Targets::Lua(super::script::targets(targets)),
                         params: super::script::table(params),
                         position: P::from_lua(arg(2)),
                     },
@@ -488,7 +488,7 @@ fn call_method(
                     }
                 },
                 "set" => TlOp::Set {
-                    targets: Targets::Lua(Rc::new(arg(0))),
+                    targets: Targets::Lua(super::script::targets(arg(0))),
                     params: super::script::table(lua.unpack(arg(1))?),
                     position: P::from_lua(arg(2)),
                 },
