@@ -21,12 +21,13 @@ pub(crate) struct Portables {
 }
 #[derive(Default)]
 pub(crate) struct State {
-    /// Each portable's root, and its key.
-    pub(crate) roots: NodeMap<Rc<str>>,
+    /// Each portable's root, and its keys: one held directly in another
+    /// (nothing between) shares its root, and both keys name it.
+    pub(crate) roots: NodeMap<smallvec::SmallVec<[Rc<str>; 1]>>,
     /// Each key's root, mounted or parked.
     pub(crate) keys: HashMap<Rc<str>, NodeId>,
-    /// The keys parked: out of the tree, waiting to be mounted again.
-    pub(crate) parked: Vec<Rc<str>>,
+    /// The roots parked: out of the tree, waiting to be mounted again.
+    pub(crate) parked: Vec<NodeId>,
     /// Roots moved from where they were mounted to a new mount of their key
     /// before their old region took them out: that region's removal of one
     /// finds it gone (`Portables::moved_away`).
@@ -36,7 +37,10 @@ impl Portables {
     /// `root`, just mounted as `key`'s.
     pub(crate) fn mounted(&self, key: Rc<str>, root: NodeId) {
         let mut state = self.state.borrow_mut();
-        state.roots.insert(root, key.clone());
+        let keys = state.roots.entry(root).or_default();
+        if !keys.contains(&key) {
+            keys.push(key.clone());
+        }
         if state.keys.insert(key, root).is_none() {
             self.live.set(self.live.get() + 1);
         }
@@ -46,7 +50,7 @@ impl Portables {
     pub(crate) fn take(&self, key: &str, attached: bool) -> Option<NodeId> {
         let mut state = self.state.borrow_mut();
         let root = *state.keys.get(key)?;
-        state.parked.retain(|parked| &**parked != key);
+        state.parked.retain(|parked| *parked != root);
         if attached {
             state.moved.push(root);
             // Forgotten as the next frame is prepared.
@@ -72,25 +76,31 @@ impl Portables {
     /// `root`, taken out of the tree, waiting.
     pub(crate) fn park(&self, root: NodeId) {
         let mut state = self.state.borrow_mut();
-        if let Some(key) = state.roots.get(&root).cloned()
-            && !state.parked.contains(&key)
-        {
-            state.parked.push(key);
+        if state.roots.contains_key(&root) && !state.parked.contains(&root) {
+            state.parked.push(root);
             self.any_parked.set(true);
         }
+    }
+    /// `root`'s keys forgotten, as it goes.
+    fn forget(&self, state: &mut State, root: NodeId) -> bool {
+        let Some(keys) = state.roots.remove(&root) else {
+            return false;
+        };
+        for key in keys {
+            if state.keys.get(&key) == Some(&root) {
+                state.keys.remove(&key);
+                self.live.set(self.live.get() - 1);
+            }
+        }
+        true
     }
     /// The portables among `ids` (a parked subtree going whole) forgotten:
     /// what is inside one goes with it, never parked in its turn.
     pub(crate) fn forget_in(&self, ids: &[NodeId]) {
         let mut state = self.state.borrow_mut();
-        for id in ids {
-            let Some(key) = state.roots.remove(id) else {
-                continue;
-            };
-            if state.keys.get(&key) == Some(id) {
-                state.keys.remove(&key);
-                state.parked.retain(|parked| *parked != key);
-                self.live.set(self.live.get() - 1);
+        for &id in ids {
+            if self.forget(&mut state, id) {
+                state.parked.retain(|parked| *parked != id);
             }
         }
     }
@@ -100,14 +110,9 @@ impl Portables {
         let mut state = self.state.borrow_mut();
         state.moved.clear();
         let parked = std::mem::take(&mut state.parked);
-        let mut roots = Vec::with_capacity(parked.len());
-        for key in parked {
-            if let Some(root) = state.keys.remove(&key) {
-                state.roots.remove(&root);
-                self.live.set(self.live.get() - 1);
-                roots.push(root);
-            }
-        }
-        roots
+        parked
+            .into_iter()
+            .filter(|&root| self.forget(&mut state, root))
+            .collect()
     }
 }

@@ -7400,7 +7400,6 @@ impl Ui {
         scene.attach(root, parent);
         Some(root)
     }
-    /// `root`, just mounted as `key`'s portable.
     /// `root`, mounted as no portable, as `key`'s if the key names none.
     pub(crate) fn adopt_portable(&self, key: &std::rc::Rc<str>, root: NodeId) {
         let named = self
@@ -7414,6 +7413,7 @@ impl Ui {
             self.storage.portables.mounted(key.clone(), root);
         }
     }
+    /// `root`, just mounted as `key`'s portable.
     pub(crate) fn mounted_portable(&self, key: std::rc::Rc<str>, root: NodeId) {
         self.storage.portables.mounted(key, root);
     }

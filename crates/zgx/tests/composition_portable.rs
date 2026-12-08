@@ -180,3 +180,52 @@ fn portables_inside_one_not_mounted_again_go_with_it_in_one_frame() {
         "their effects with them"
     );
 }
+
+#[test]
+fn portables_nested_with_nothing_between_move_and_go_as_one() {
+    let mut ui = Ui::new(400., 300.);
+    let baseline = ui.runtime.effect_count();
+    // 0: none, 1: the pair bare, 2: in a wrapper.
+    let shape = ui.runtime.signal(1u8);
+    let (built, dropped) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(0)));
+    let handle = ui.mount(switch(
+        {
+            let shape = shape.clone();
+            move || shape.get()
+        },
+        {
+            let (built, dropped) = (built.clone(), dropped.clone());
+            move |shape, _| {
+                // One portable's view is another: both keys name one root.
+                let pair = || portable("outer", counter(built.clone(), dropped.clone()));
+                match shape {
+                    0 => text("none"),
+                    1 => pair(),
+                    _ => column().id("wrapper").child(pair()),
+                }
+            }
+        },
+    ));
+    ui.prepare_frame();
+    let button = handle.find("counter").unwrap();
+    ui.input
+        .dispatch_to(&ui.scene, button, InputEvent::Activate);
+    for next in [2, 1, 2, 1] {
+        shape.set(next);
+        ui.prepare_frame();
+        let now = handle.find("counter").unwrap();
+        assert_eq!(now, button, "the same node, moved");
+        assert_eq!(shown(&ui, now), "1", "its state kept");
+        assert_eq!((built.get(), dropped.get()), (1, 0));
+    }
+    shape.set(0);
+    ui.prepare_frame();
+    assert_eq!(dropped.get(), 1, "gone as one, at the next frame");
+    shape.set(1);
+    ui.prepare_frame();
+    assert_eq!(built.get(), 2, "built anew, both keys gone");
+    handle.unmount();
+    ui.prepare_frame();
+    assert_eq!(dropped.get(), 2);
+    assert_eq!(ui.runtime.effect_count(), baseline);
+}
