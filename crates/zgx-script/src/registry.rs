@@ -175,6 +175,9 @@ impl Registry {
             if let Some(n) = existing {
                 self.scripts.borrow_mut().remove(&(host, identity));
                 let gone = self.owners.borrow_mut().remove(&(key, n));
+                if let Some(gone) = &gone {
+                    self.tell_native_of(&gone.hooks);
+                }
                 drop(gone);
             }
             return;
@@ -187,7 +190,7 @@ impl Registry {
             .into_iter()
             .map(|(slot, name, node)| (slot, name, ScriptOnly::new(node)))
             .collect();
-        let hooks = hooks
+        let hooks: Vec<Rc<HookContribution>> = hooks
             .into_iter()
             .map(|mut hook| {
                 hook.key = identity.clone();
@@ -195,10 +198,18 @@ impl Registry {
                 Rc::new(hook)
             })
             .collect();
+        // Told once in: a mount point told reads the owners at once.
+        let told = (!self.native_signals.borrow().is_empty()).then(|| hooks.clone());
         let was = self
             .owners
             .borrow_mut()
             .insert((key, n), Owned { slots, hooks });
+        if let Some(told) = told {
+            self.tell_native_of(&told);
+        }
+        if let Some(was) = &was {
+            self.tell_native_of(&was.hooks);
+        }
         // Dropped outside the borrow: what it held (a script's functions)
         // may run code as it goes.
         drop(was);
@@ -221,6 +232,9 @@ impl Registry {
                 })
                 .collect()
         };
+        for owned in &gone {
+            self.tell_native_of(&owned.hooks);
+        }
         drop(gone);
     }
     /// `host` gone: its scripts' additions with it.
@@ -353,6 +367,18 @@ impl Registry {
         let told = key.and_then(|key| self.native_signals.borrow().get(&key).cloned());
         if let Some(signal) = told {
             signal.update(|n| *n = n.wrapping_add(1));
+        }
+    }
+    /// The native trees' mount points following `hooks`' targets told, as a
+    /// script's load or reload adds or takes them back: a native tree
+    /// outside its host shows the change too. Nothing while no native tree
+    /// follows a key.
+    fn tell_native_of(&self, hooks: &[Rc<HookContribution>]) {
+        if self.native_signals.borrow().is_empty() {
+            return;
+        }
+        for hook in hooks {
+            self.tell_native(Some(crate::lower::signal_key(&hook.target)));
         }
     }
     /// The signal native mount points of `key` follow, made the first time.
