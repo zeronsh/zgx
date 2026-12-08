@@ -106,7 +106,7 @@ pub unsafe extern "C" fn zgx_load_font(
     let bytes: Arc<[u8]> = Arc::from(unsafe { std::slice::from_raw_parts(bytes, len) });
     let font = match zgx_gpu::text::FontData::new(bytes.clone()) {
         Ok(font) => font,
-        Err(e) => return fail(&e.to_string()),
+        Err(e) => return fail(e),
     };
     {
         let mut fonts = FONTS.lock().unwrap_or_else(|e| e.into_inner());
