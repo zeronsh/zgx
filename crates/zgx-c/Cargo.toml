@@ -36,6 +36,10 @@ audio = ["zgx-desktop/audio"]
 audio-vorbis = ["zgx-audio/vorbis"]
 audio-mp3 = ["zgx-audio/mp3"]
 audio-opus = ["zgx-audio/opus"]
+# 3D scenes (`zgx_scene_*`, kind `ZGX_KIND_SCENE3D`): meshes, lights, glTF
+# models and environments drawn by zgx-3d. Off by default, as in zgx-script:
+# it links the 3D renderer. The prebuilt library has it.
+scene3d = ["dep:zgx-3d", "zgx-script/scene3d", "zgx-script/gltf"]
 
 [dependencies]
 zgx = { path = "../zgx", default-features = false }
@@ -47,6 +51,8 @@ zgx-desktop = { path = "../zgx-desktop" }
 # Sound: sounds, voices, buses and effects (`src/embed/audio.rs`); the
 # system's output only with `audio`.
 zgx-audio = { path = "../zgx-audio" }
+# 3D scenes (`src/embed/scene3d.rs`), with `scene3d`.
+zgx-3d = { path = "../zgx-3d", features = ["gltf"], optional = true }
 # Terminal sessions of the app's own, with no view (`zgx_session_*`).
 zgx-terminal = { path = "../zgx-terminal" }
 # Text measured with no window (`zgx_headless_*`, for tests).

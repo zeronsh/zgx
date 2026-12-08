@@ -290,6 +290,132 @@ void zgx_effect_context_block(const void *context, uint64_t *out);
 /* encoding: 0 16-bit, 1 24-bit, 2 32-bit float. */
 bool zgx_wav_write(const uint8_t *path, size_t path_len, const float *samples, size_t len, uint32_t channels, uint32_t rate, uint32_t encoding, zgx_text_fn error, void *data, void *user);
 
+/* 3D scenes (crates/zgx-c/src/embed/scene3d.rs, zgx-c's `scene3d`
+ * feature): a world of meshes, groups, lights, glTF models and an
+ * environment, shown by a node of kind SCENE3D (its SCENE property's `a` the
+ * scene). Objects and lights by id (0 none); colours sRGB, 0 to 1;
+ * rotations degrees about X, then Y, then Z. Models and environments read
+ * off the thread, delivered at an app's next turn (a headless one's at
+ * zgx_scene_update). */
+typedef struct zgx_camera {
+    float position[3], target[3];
+    float fov;                       /* degrees top to bottom; orthographic: units */
+    float near, far;
+    bool orthographic;
+} zgx_camera;
+typedef struct zgx_transform {
+    float position[3], rotation[3], scale[3];
+    float quaternion[4];             /* x, y, z, w: in place of rotation if use_quaternion */
+    bool use_quaternion;
+} zgx_transform;
+typedef struct zgx_material {
+    float color[4];                  /* sRGB and opacity */
+    float metallic, roughness;
+    float emissive[3];
+    bool unlit, double_sided;
+} zgx_material;
+typedef struct zgx_shape {
+    uint32_t kind;                   /* 0 box, 1 sphere, 2 plane, 3 cylinder, 4 cone, 5 torus */
+    float size[3];
+    float radius, height, tube;
+    uint32_t segments;
+} zgx_shape;
+typedef struct zgx_triangles {
+    const float *positions; size_t positions_len;
+    const uint32_t *indices; size_t indices_len;     /* null: three vertices a triangle */
+    const float *normals; size_t normals_len;
+    const float *colors; size_t colors_len;
+    const float *face_normals; size_t face_normals_len;
+    const float *face_colors; size_t face_colors_len;
+    const float *uvs; size_t uvs_len;
+    bool flat;
+    /* Of a mesh not drawn flat: */
+    const float *second_uvs; size_t second_uvs_len;
+    const uint16_t *joints; size_t joints_len;       /* four a vertex */
+    const float *weights; size_t weights_len;        /* four a vertex */
+    size_t morph_targets;
+    const float *morph_positions; size_t morph_positions_len; /* three a vertex a target */
+    const float *morph_normals; size_t morph_normals_len;
+} zgx_triangles;
+typedef struct zgx_transmission {
+    float factor, ior, thickness;
+    float color[3];
+    float distance;
+} zgx_transmission;
+typedef struct zgx_placement {
+    float offset[2], rotation, scale[2];
+    uint32_t uv_set;
+    uint32_t wrap[2];                /* 0 repeat, 1 clamp, 2 mirror */
+} zgx_placement;
+typedef struct zgx_light {
+    uint32_t kind;                   /* 0 directional, 1 point, 2 hemisphere */
+    float color[3], ground[3];
+    float intensity;
+    float direction[3], position[3];
+    float range;
+} zgx_light;
+typedef struct zgx_hit {
+    uint64_t object;
+    float point[3];
+    float distance;
+} zgx_hit;
+
+void *zgx_scene_new(void);
+void zgx_scene_release(void *scene);
+void zgx_scene_background(const void *scene, uint32_t rgba, bool on);
+/* tone_mapping: 0 neutral, 1 ACES, 2 linear. */
+void zgx_scene_look(const void *scene, bool shadows, uint32_t tone_mapping, float exposure, uint32_t samples);
+void zgx_scene_exposure(const void *scene, float stops);
+void zgx_scene_set_camera(const void *scene, const zgx_camera *camera);
+void zgx_scene_camera(const void *scene, zgx_camera *out);
+/* shape null: a group. */
+uint64_t zgx_scene_add(const void *scene, const zgx_shape *shape, const zgx_material *material, uint64_t parent, const zgx_transform *transform);
+uint64_t zgx_scene_add_triangles(const void *scene, const zgx_triangles *triangles, const zgx_material *material, uint64_t parent, const zgx_transform *transform, zgx_text_fn error, void *data, void *user);
+void zgx_scene_remove(const void *scene, uint64_t object);
+void zgx_scene_set_transform(const void *scene, uint64_t object, const zgx_transform *transform);
+void zgx_scene_set_material(const void *scene, uint64_t object, const zgx_material *material);
+void zgx_scene_set_visible(const void *scene, uint64_t object, bool visible);
+uint64_t zgx_scene_parent(const void *scene, uint64_t object);
+void zgx_scene_set_parent(const void *scene, uint64_t object, uint64_t parent);
+bool zgx_scene_world_matrix(const void *scene, uint64_t object, float out[16]);
+bool zgx_scene_set_skin(const void *scene, uint64_t object, const uint64_t *joints, const float (*inverse_binds)[16], size_t len);
+void zgx_scene_set_double_sided(const void *scene, uint64_t object, bool on);
+void zgx_scene_set_alpha_cutoff(const void *scene, uint64_t object, float cutoff);
+void zgx_scene_set_morph_weights(const void *scene, uint64_t object, const float *weights, size_t len);
+void zgx_scene_set_transmission(const void *scene, uint64_t object, const zgx_transmission *t);
+void zgx_scene_set_clearcoat(const void *scene, uint64_t object, float factor, float roughness);
+void zgx_scene_set_specular(const void *scene, uint64_t object, float factor, const float color[3], float ior);
+void *zgx_texture_decode(const uint8_t *at, size_t len, zgx_text_fn error, void *data, void *user);
+void zgx_texture_release(void *texture);
+void zgx_texture_size(const void *texture, uint32_t out[2]);
+/* map: 0 base colour, 1 metal and roughness, 2 normal, 3 emission, 4
+ * occlusion, 5 transmission, 6 thickness, 7 clear coat, 8 its roughness, 9
+ * its normal. */
+void zgx_scene_set_map(const void *scene, uint64_t object, uint32_t map, const void *texture, const zgx_placement *placement);
+uint64_t zgx_scene_add_light(const void *scene, const zgx_light *light);
+void zgx_scene_set_light(const void *scene, uint64_t id, const zgx_light *light);
+void zgx_scene_remove_light(const void *scene, uint64_t id);
+void zgx_scene_set_light_parent(const void *scene, uint64_t light, uint64_t parent);
+void zgx_scene_set_spot(const void *scene, uint64_t light, const float direction[3], float inner, float outer);
+bool zgx_scene_pick(const void *scene, float x, float y, float width, float height, zgx_hit *out);
+void zgx_scene_update(void);
+void *zgx_environment_studio(void);
+void *zgx_environment_load(const uint8_t *path, size_t len);
+bool zgx_environment_ready(const void *env);
+bool zgx_environment_error(const void *env, zgx_text_fn f, void *data, void *user);
+void zgx_environment_release(void *env);
+void zgx_scene_set_environment(const void *scene, const void *env, float intensity, float degrees);
+void *zgx_model_load(const uint8_t *path, size_t len);
+void *zgx_model_from_bytes(const uint8_t *at, size_t len);
+bool zgx_model_ready(const void *model);
+bool zgx_model_error(const void *model, zgx_text_fn f, void *data, void *user);
+void zgx_model_release(void *model);
+int64_t zgx_model_clips(const void *model);
+float zgx_model_clip(const void *model, size_t index, zgx_text_fn f, void *data, void *user);
+uint64_t zgx_scene_add_model(const void *scene, const void *model, uint64_t parent, const zgx_transform *transform, float fit);
+/* name empty: clip `index` (below 0 none); seconds below 0: played round and round. */
+void zgx_scene_model_clip(const void *scene, uint64_t group, const uint8_t *name, size_t len, int64_t index, float seconds);
+
 #ifdef __cplusplus
 }
 #endif
