@@ -46,7 +46,9 @@ impl Selectable {
 pub(crate) type Entries = Rc<dyn Fn() -> Vec<Rc<HookContribution>>>;
 pub(crate) type Filtering = Rc<std::cell::RefCell<Option<Entries>>>;
 
-/// `value` through the native filters of `what` among `entries`, in order.
+/// `value` through the filters of `what` among `entries`, in order: a
+/// native owner's called here, a script owner's in its own VM
+/// (`registry::script_filter`).
 pub(crate) fn filtered(
     entries: &[Rc<HookContribution>],
     what: Filtered,
@@ -56,10 +58,11 @@ pub(crate) fn filtered(
     for hook in entries {
         if let Adds::Filters(filters) = &hook.adds {
             for (filtered, f) in filters {
-                if *filtered == what
-                    && let FilterFn::Rust(f) = f
-                {
-                    value = f(value);
+                if *filtered == what {
+                    value = match f {
+                        FilterFn::Rust(f) => f(value),
+                        FilterFn::Lua(_) => crate::registry::script_filter(hook, f, value),
+                    };
                 }
             }
         }
@@ -185,15 +188,20 @@ pub(crate) fn mount_point(
                 false => styles.display_contents(),
             }
         });
-        let held = {
+        // What wraps it holds what is in its place too: the element (or
+        // what replaces it), then the wraps, as in a script's tree.
+        let base = {
             let at = held_at.clone();
-            held.on_mount(move |handle| at.set(Some(handle.node())))
+            div()
+                .display_contents()
+                .child(held)
+                .child(placed(Place::Replace))
+                .on_mount(move |handle| at.set(Some(handle.node())))
         };
         div()
             .display_contents()
             .child(placed(Place::Before))
-            .child(wrapped(held, held_at, entries.clone(), applied.clone()))
-            .child(placed(Place::Replace))
+            .child(wrapped(base, held_at, entries.clone(), applied.clone()))
             .child(placed(Place::After))
     })
 }
@@ -310,5 +318,21 @@ pub fn point(names: &str, build: impl FnOnce() -> View) -> View {
         name: target.text.clone(),
         classes: target.classes.clone(),
     };
-    mount_point(build(), Rc::new(at), None, true)
+    // A text's content passes through what filters `text` there.
+    let filtering: Filtering = Rc::default();
+    let reads = filtering.clone();
+    let view = build().filter_text(move |text| {
+        let entries = reads.borrow().clone();
+        match entries {
+            Some(entries) => {
+                match filtered(&entries(), Filtered::Text, crate::Value::Str(text.into())) {
+                    crate::Value::Str(text) => text.to_string(),
+                    crate::Value::Nil => String::new(),
+                    other => other.to_string(),
+                }
+            }
+            None => text,
+        }
+    });
+    mount_point(view, Rc::new(at), Some(filtering), true)
 }

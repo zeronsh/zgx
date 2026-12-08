@@ -1453,6 +1453,15 @@ fn hooked_shown(node: &Rc<Node>, low: &Rc<Lowering>, hooks: &Hooks) -> View {
     let view = hooked_element(node, &at, low, hooks, None, true);
     element_of(view, node, low, hooks)
 }
+/// `value` through owner `hook`'s filter `f`, in its VM (a mount point
+/// outside the scripts' trees: `registry::script_filter`).
+pub(crate) fn passed_by(
+    hook: &crate::node::HookContribution,
+    f: &crate::node::FilterFn,
+    value: Value,
+) -> Value {
+    passed(&hook.vm, f, value)
+}
 /// A value passed through a script's filter, by its script: what it
 /// returns, or (when it fails, reported as its error) the value as it was.
 fn passed(filterer: &std::rc::Weak<Vm>, f: &crate::node::FilterFn, value: Value) -> Value {

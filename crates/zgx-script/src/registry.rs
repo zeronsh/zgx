@@ -539,6 +539,26 @@ thread_local! {
     /// host, set as a host first loads: native code alone has none, and its
     /// points take native owners' entries only.
     static SCRIPT_PIECE: Cell<Option<ScriptPiece>> = const { Cell::new(None) };
+    /// What passes a value through a script owner's filter at a mount
+    /// point outside the scripts' trees, in its own VM: set as a host
+    /// first loads, as `SCRIPT_PIECE` is.
+    static SCRIPT_FILTER: Cell<Option<ScriptFilter>> = const { Cell::new(None) };
+}
+/// `SCRIPT_FILTER`'s function: `value` through script owner `hook`'s
+/// filter `f`, what it returns (or `value`, if it fails: reported).
+pub(crate) type ScriptFilter =
+    fn(&HookContribution, &crate::node::FilterFn, crate::Value) -> crate::Value;
+/// `value` through script owner `hook`'s filter `f`, if a host has loaded
+/// (else as it is).
+pub(crate) fn script_filter(
+    hook: &HookContribution,
+    f: &crate::node::FilterFn,
+    value: crate::Value,
+) -> crate::Value {
+    match SCRIPT_FILTER.with(Cell::get) {
+        Some(pass) => pass(hook, f, value),
+        None => value,
+    }
 }
 /// `SCRIPT_PIECE`'s function: the view of script owner `hook`'s node on the
 /// path `applied`, or, given what makes the element (`inner`), what its
@@ -586,6 +606,7 @@ pub(crate) fn link(host: &Rc<crate::Inner>) {
     }
     TELL_HOSTS.with(|tell| tell.set(Some(tell_hosts)));
     SCRIPT_PIECE.with(|piece| piece.set(Some(crate::script_piece_at_point)));
+    SCRIPT_FILTER.with(|filter| filter.set(Some(crate::lower::passed_by)));
     let first = FIRST_HOST.with(Cell::get);
     link.prev.set(std::ptr::null());
     link.next.set(first);

@@ -1358,6 +1358,18 @@ impl View {
             Kind::Container(_) | Kind::Button | Kind::Scroll { .. }
         )
     }
+    /// A text (`text`, `text_fn`) showing what `f` makes of its content,
+    /// followed as `text_fn`'s function is; any other view as it is (what
+    /// filters a text at a point composition reaches).
+    #[doc(hidden)]
+    pub fn filter_text(mut self, f: impl Fn(String) -> String + 'static) -> Self {
+        self.kind = match std::mem::replace(&mut self.kind, Kind::Button) {
+            Kind::Text(text) => Kind::BoundText(Box::new(move || f(text.clone()))),
+            Kind::BoundText(mut text) => Kind::BoundText(Box::new(move || f(text()))),
+            kind => kind,
+        };
+        self
+    }
     /// Add `children` after the existing children, in order.
     pub fn children(mut self, children: impl IntoIterator<Item = View>) -> Self {
         let children = children.into_iter();
