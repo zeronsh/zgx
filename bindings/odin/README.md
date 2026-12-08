@@ -98,6 +98,10 @@ app plays logs once that sound isn't built in, rather than staying silent
 without a word. `ui.audio_offline` makes an engine rendered by the app
 (`ui.audio_render`: tests, a file with `ui.wav_write`), and
 `ui.audio_pulled` one the app's own output pulls; both work in any build.
+Sound in space (`zgx/spatial.odin`): an `Emitter` heard by a `Listener`
+gives a voice its gain, pan, pitch and the air's cutoff (`emitter_update`,
+ramped to the next update), with the falloff, cone, Doppler and panning
+numbers alone beside it.
 
 ```odin
 click := ui.load_sound("assets/click.wav")      // once: decoded off the main thread

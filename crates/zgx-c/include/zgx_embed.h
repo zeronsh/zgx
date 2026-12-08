@@ -290,6 +290,43 @@ void zgx_effect_context_block(const void *context, uint64_t *out);
 /* encoding: 0 16-bit, 1 24-bit, 2 32-bit float. */
 bool zgx_wav_write(const uint8_t *path, size_t path_len, const float *samples, size_t len, uint32_t channels, uint32_t rate, uint32_t encoding, zgx_text_fn error, void *data, void *user);
 
+/* Sound in space (crates/zgx-c/src/embed/spatial.rs, zgx-audio's
+ * spatial): metres, right-handed, y up, the listener looking down -z by
+ * default. A falloff's kind: 0 inverse, 1 linear, 2 exponential; `curve`
+ * (if given) the app's own, called on this thread. */
+typedef float (*zgx_falloff_fn)(void *data, void *user, float distance);
+typedef struct zgx_falloff {
+    uint32_t kind;
+    float reference, max, rolloff;
+    zgx_falloff_fn curve;
+    void *data, *user;
+} zgx_falloff;
+typedef struct zgx_cone {
+    float inner, outer, outer_gain;  /* degrees, full angles */
+} zgx_cone;
+typedef struct zgx_listener {
+    float position[3], forward[3], up[3], velocity[3];
+} zgx_listener;
+typedef struct zgx_emitter {
+    zgx_falloff falloff;
+    bool coned;
+    zgx_cone cone;
+    float facing[3];
+    float gain, doppler;
+} zgx_emitter;
+typedef struct zgx_spatial_placement {
+    float gain, pan, pitch, cutoff;
+} zgx_spatial_placement;
+void zgx_spatial_place(const zgx_emitter *e, const float position[3], const float velocity[3], const zgx_listener *l, zgx_spatial_placement *out);
+bool zgx_spatial_update(const void *voice, const void *air, const zgx_emitter *e, const float position[3], const float velocity[3], const zgx_listener *l, double until_next, zgx_spatial_placement *out);
+float zgx_spatial_falloff(const zgx_falloff *f, float distance);
+float zgx_spatial_cone(const zgx_cone *c, const float facing[3], const float to_listener[3]);
+float zgx_spatial_air_cutoff(float distance);
+float zgx_spatial_doppler(const float emitter[3], const float emitter_velocity[3], const float listener[3], const float listener_velocity[3], float factor);
+void zgx_spatial_equal_power(float pan, float out[2]);
+void zgx_spatial_vbap(const float *speakers, float azimuth, float *gains, size_t len);
+float zgx_spatial_pan(const zgx_listener *l, const float point[3]);
+
 /* 3D scenes (crates/zgx-c/src/embed/scene3d.rs, zgx-c's `scene3d`
  * feature): a world of meshes, groups, lights, glTF models and an
  * environment, shown by a node of kind SCENE3D (its SCENE property's `a` the
