@@ -39,4 +39,26 @@ their `AXValue`, which VoiceOver reads ("heading level 2").
    nodes far larger than its nodes gives back its room, as the consumer's does
    (vendor/accesskit_consumer/ZGX_PATCH.md).
 
+6. `SubclassingAdapter` (`src/subclass.rs`, `src/patch.rs`, AccessKit #823):
+   AppKit attaches key-value observers (`_NSTouchBarFinderObservation`) to the
+   window's first responder, wrapping our dynamic subclass in
+   `NSKVONotifying_...`. On drop, detaching the associated object and restoring
+   the previous class only when the view's runtime `isa` (`AnyObject::class`,
+   bypassing KVO's `-class` override) is still our subclass prevents AppKit
+   from throwing an uncaught `NSRangeException` in
+   `removeObserver:forKeyPath:context:` during `NSDisplayCycleFlush`. When the
+   associated object is gone, the subclass's methods forward to `prev_class`.
+   If a view is already KVO-observed (`NSKVONotifying_...` masking `-class`)
+   before attachment, the associated-object key is reserved at construction
+   (and released on drop) and forwarding accessibility selectors are installed
+   on the underlying stable `NSView` subclass (via `class_addMethod`) without
+   mutating the view's KVO `isa`, so accessibility queries reach the adapter
+   immediately both during KVO and on an idle window after observer removal
+   without waiting for a redraw or focus event (falling back to deferred
+   `try_attach()` only if the base class already defines its own selectors).
+   Non-KVO views that override `-class` attach immediately to their actual
+   runtime class. Objective-C callbacks retain the associated object for the
+   duration of the call so synchronous teardown inside an `ActivationHandler`
+   cannot free the borrowed adapter state.
+
 Drop the patch when an upstream release does the same.

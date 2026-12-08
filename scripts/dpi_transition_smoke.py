@@ -92,22 +92,53 @@ def main():
                     time.sleep(.4)
                     state = ipc("-t", "get_outputs")[0]
                     assert state["scale"] == scale
+                    heard = (args.output / "protocol.log").stat().st_size
                     click(29, 70)
                     xdo("type", "--clearmodifiers", character)
-                    time.sleep(.15)
-                    subprocess.run(["grim", "-o", output_name, str((args.output / f"dpi-{stage}.png").resolve())], env=env, check=True)
-                    picture = Image.open(args.output / f"dpi-{stage}.png").convert("RGB")
                     # Sway's logical output is whole points: 533 at 1.5 makes 799.
                     height = int(math.floor(800 / scale) * scale)
-                    assert picture.size == (1200, height), picture.size
-                    # Solid editor fill below glyphs and above rounded corners:
-                    # the focused editor's ring, GNOME's outline 2 logical
-                    # pixels wide inset over its border, surrounds a
-                    # 396-pixel interior.
-                    fill = [x for x in range(picture.width)
-                            if picture.getpixel((x, round(90 * scale))) == (32, 48, 80)]
                     # An edge between pixels blends the one it crosses.
                     first, last = 22 * scale, 418 * scale - 1
+                    # A shot shows what the client last committed. On a
+                    # loaded runner a fixed wait shot the frame before the
+                    # click and key, and the editor's focus, kept from the
+                    # stage before, can't tell the two apart: so wait for
+                    # the client's own log (WAYLAND_DEBUG) to show a commit
+                    # after the key's release. Once (CI, lavapipe) a shot
+                    # held zgx's frame copied 1024 pixels a row into the
+                    # 1200-pixel buffers lavapipe's software swap chain
+                    # declared (docs/validation.md): shoot again for a few
+                    # seconds while the editor's fill is missing, keeping the
+                    # first shot as dpi-N-early.png. One still scrambled at
+                    # the end fails.
+                    deadline = time.monotonic() + 5
+                    while time.monotonic() < deadline:
+                        with (args.output / "protocol.log").open() as log:
+                            log.seek(heard)
+                            since = log.read()
+                        releases = [m.end() for m in re.finditer(r"wl_keyboard#\d+\.key\(\d+, \d+, \d+, 0\)", since)]
+                        if releases and re.search(r"wl_surface#\d+\.commit\(\)", since[releases[-1]:]):
+                            break
+                        time.sleep(.05)
+                    shot = args.output / f"dpi-{stage}.png"
+                    deadline = time.monotonic() + 5
+                    while True:
+                        time.sleep(.05)
+                        subprocess.run(["grim", "-o", output_name, str(shot.resolve())], env=env, check=True)
+                        picture = Image.open(shot).convert("RGB")
+                        # Solid editor fill below glyphs and above rounded
+                        # corners: the focused editor's ring, GNOME's outline
+                        # 2 logical pixels wide inset over its border,
+                        # surrounds a 396-pixel interior.
+                        fill = [x for x in range(picture.width)
+                                if picture.getpixel((x, round(90 * scale))) == (32, 48, 80)]
+                        if fill or time.monotonic() > deadline:
+                            break
+                        early = shot.with_name(f"dpi-{stage}-early.png")
+                        if not early.exists():
+                            shot.replace(early)
+                    assert picture.size == (1200, height), picture.size
+                    assert fill, (stage, "no editor fill on its row")
                     assert fill == list(range(fill[0], fill[-1] + 1)), (stage, "gaps", fill[:3], fill[-3:])
                     assert math.floor(first) <= fill[0] <= math.ceil(first) and math.floor(last) <= fill[-1] <= math.ceil(last), (stage, fill[:3], fill[-3:])
                     click(60, 125)

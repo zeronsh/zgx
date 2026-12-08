@@ -232,6 +232,8 @@ fn words(
         .left(x)
         .top(y)
         .w(w)
+        // CSS wraps a block's text at its width; zgx wraps only when asked.
+        .text_wrap(true)
         .font_family("Geist")
         .font_weight(weight)
         .text_size(size)

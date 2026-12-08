@@ -1123,9 +1123,10 @@ fn shown(node: &Rc<Node>, low: &Rc<Lowering>) -> View {
 #[cold]
 #[inline(never)]
 fn hooked_shown(node: &Rc<Node>, low: &Rc<Lowering>, hooks: &Hooks) -> View {
-    // Scripts add beside it: in a node of the app's laid out in its place,
-    // where it is a child as any other (`beside_a_branch`).
-    if adds_beside(hooks, node) {
+    // Scripts add beside it, or may while it shows (a mount point): in a
+    // node of the app's laid out in its place, where it is a child as any
+    // other (`beside_a_branch`, `mount_point`).
+    if adds_beside(hooks, node) || hooks.mounts(node) {
         return lower(&Rc::new(in_place(node)), low);
     }
     let at = hooks.at(node, true);
@@ -2562,8 +2563,11 @@ fn hooked_root(
         return Ok(root);
     };
     let held = match built {
-        // Rows scripts add at, or a host lists (`ScriptHost::elements`).
-        Built::Row => !hooks.at(&node, true).is_empty() || hooks.listed(&node),
+        // Rows scripts add at, or a host lists (`ScriptHost::elements`),
+        // or what can be added at while it shows (`mount_point`).
+        Built::Row => {
+            !hooks.at(&node, true).is_empty() || hooks.listed(&node) || hooks.mounts(&node)
+        }
         // Or what can be added at while it shows: a child of the node in
         // place, it is a mount point (`mount_point`).
         Built::Component => adds_beside(hooks, &node) || hooks.mounts(&node),
@@ -2572,7 +2576,7 @@ fn hooked_root(
         // leaves it is kept where it lay (`pin_in_place`). A replacement
         // too: held so, the root is a child as any other, which scripts
         // replace (or filter) where it is built, each branch anew.
-        Built::Presence => !hooks.at(&node, true).is_empty(),
+        Built::Presence => !hooks.at(&node, true).is_empty() || hooks.mounts(&node),
     };
     // A root that is a component, a presence or a branching region gets
     // what `hooked_lower` gives it among children: as in place, it's one.
@@ -8190,6 +8194,7 @@ fn swept(view: View, low: &Lowering) -> View {
 /// A list row's key: its index, or (`key`) its item's key, a number,
 /// string or boolean (any other kind keys by index).
 #[derive(Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(test, derive(Debug))]
 enum ListKey {
     Index(usize),
     Num(u64),
@@ -8745,22 +8750,29 @@ fn same_item(was: &Value, now: &Value) -> bool {
 /// streaming in) asks `key` of that row's item alone.
 #[derive(Default)]
 struct KeptKeys {
-    keys: HashMap<usize, (Value, ListKey)>,
+    /// Cached key per table address (`None` means `key(item)` returned no
+    /// usable key, so the item uses its current index rather than a stale one).
+    keys: HashMap<usize, (Value, Option<ListKey>)>,
     /// `key` read past an item's short fields (`KeyViews`): it's given the
     /// items themselves from then on.
     whole_items: bool,
 }
 impl KeptKeys {
-    fn get(&self, item: &Value) -> Option<ListKey> {
+    fn get(&self, item: &Value, index: usize) -> Option<ListKey> {
         let at = crate::value::identity(item);
         (at != 0)
-            .then(|| self.keys.get(&at).map(|(_, k)| k.clone()))
+            .then(|| {
+                self.keys
+                    .get(&at)
+                    .map(|(_, k)| k.clone().unwrap_or(ListKey::Index(index)))
+            })
             .flatten()
     }
     fn keep(&mut self, item: &Value, key: &ListKey) {
         let at = crate::value::identity(item);
         if at != 0 {
-            self.keys.insert(at, (item.clone(), key.clone()));
+            let stored = (!matches!(key, ListKey::Index(_))).then(|| key.clone());
+            self.keys.insert(at, (item.clone(), stored));
         }
     }
 }
@@ -8850,7 +8862,11 @@ fn asked_keys(
 fn item_keys(vm: &Vm, key: &mlua::Function, items: &Value, kept: &mut KeptKeys) -> Vec<ListKey> {
     const LOOP: &str = "zgx_item_keys";
     let list = items.list();
-    let mut keys: Vec<Option<ListKey>> = list.iter().map(|item| kept.get(item)).collect();
+    let mut keys: Vec<Option<ListKey>> = list
+        .iter()
+        .enumerate()
+        .map(|(i, item)| kept.get(item, i))
+        .collect();
     let missing: Vec<usize> = (0..list.len()).filter(|&i| keys[i].is_none()).collect();
     let mut unknown = Vec::new();
     if missing.len() <= 8 {
@@ -9016,7 +9032,7 @@ fn lower_item_list(
                 return ListKey::Index(index);
             };
             let item = items.with(|l| l.item(index).cloned().unwrap_or(Value::Nil));
-            if let Some(known) = kept.borrow().get(&item) {
+            if let Some(known) = kept.borrow().get(&item, index) {
                 return known;
             }
             let mut whole_items = kept.borrow().whole_items;
@@ -10936,4 +10952,21 @@ fn a_list_keeping_its_first_items_passes_over_the_rest_as_the_full_pass_does() {
             assert!(skipped > 0, "seed {seed}");
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn kept_keys_resolves_keyless_items_to_current_index() {
+    let mut kept = KeptKeys::default();
+    let keyless = Value::record([("label", Value::from("moved"))]);
+    assert_ne!(crate::value::identity(&keyless), 0);
+    kept.keep(&keyless, &ListKey::Index(0));
+    assert_eq!(kept.get(&keyless, 0), Some(ListKey::Index(0)));
+    assert_eq!(kept.get(&keyless, 1), Some(ListKey::Index(1)));
+    assert_eq!(kept.get(&keyless, 7), Some(ListKey::Index(7)));
+
+    let keyed = Value::record([("id", Value::from("row-a"))]);
+    kept.keep(&keyed, &ListKey::Str("row-a".into()));
+    assert_eq!(kept.get(&keyed, 0), Some(ListKey::Str("row-a".into())));
+    assert_eq!(kept.get(&keyed, 5), Some(ListKey::Str("row-a".into())));
 }

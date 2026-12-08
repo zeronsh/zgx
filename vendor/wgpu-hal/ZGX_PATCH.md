@@ -207,3 +207,17 @@ suboptimal acquire, an expose or the window shown again (`forget_presented`).
 `scripts/partial_repaint_smoke.py` reads every partly copied image back under
 `ZGX_SWAP_CHECK` (sway and X11, a resize and a hide/show mid-stream) and
 finds none differing from its frame.
+
+## Cross-backend `Surface::configure` outcome observation
+
+`src/dynamic/surface.rs` (re-exported via `src/dynamic/mod.rs` and `src/lib.rs`)
+adds `observe_surface_configure`, a thread-local RAII observer around
+`DynSurface::configure`. `wgpu` 29.0.4 exposes only `Surface::configure -> ()`,
+and `wgpu-core`'s `Device::configure_surface` dispatches queued completion
+callbacks (`user_callbacks.fire()`) only after the HAL `Surface::configure`
+call returns `Ok(())`. Recording the outermost HAL configure result before
+callbacks run lets `zgx-gpu` attribute failures strictly to the surface being
+configured—even if a completion callback on a shared device configures another
+surface with an invalid configuration—while leaving zero idle CPU or memory
+overhead and keeping crates.io unpatched builds working behind
+`#[cfg(zgx_wgpu_hal_patched)]`.
