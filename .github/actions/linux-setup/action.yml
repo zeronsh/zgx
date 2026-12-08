@@ -26,15 +26,18 @@ runs:
     # runs (Android, .NET, Haskell, Swift, CodeQL, PowerShell: about 28 GB)
     # go while it builds.
     - shell: bash
+      if: env.ZGX_CACHE_KIND == ''
       run: |
         df -h /
         sudo nohup rm -rf /usr/local/lib/android /usr/share/dotnet /usr/local/.ghcup /usr/share/swift /opt/hostedtoolcache/CodeQL /usr/local/share/powershell > /dev/null 2>&1 &
     # Ubuntu mirrors are sometimes very slow; reuse last month's .debs.
     - id: apt-key
+      if: env.ZGX_CACHE_KIND == ''
       shell: bash
       run: echo "month=$(date +%Y-%m)" >> "$GITHUB_OUTPUT"
     - uses: actions/cache/restore@v4
       id: apt-cache
+      if: env.ZGX_CACHE_KIND == ''
       with:
         path: ~/apt-archives
         key: apt-u26-${{ runner.arch }}-${{ steps.apt-key.outputs.month }}-${{ hashFiles('.github/linux-packages.txt') }}
@@ -46,9 +49,12 @@ runs:
     - name: Linux packages
       id: linux-packages
       shell: bash
-      run: timeout 15m sh .github/apt-install.sh $(grep -v '^#' .github/linux-packages.txt)
+      # In the CI image (xeon-linux) they're installed: .github/ci/linux-image.
+      run: |
+        if [ -n "${ZGX_CI_IMAGE:-}" ]; then echo "in the CI image: installed"; exit 0; fi
+        timeout 15m sh .github/apt-install.sh $(grep -v '^#' .github/linux-packages.txt)
     - uses: actions/cache/save@v4
-      if: inputs.save == 'true' && steps.apt-cache.outputs.cache-hit != 'true'
+      if: inputs.save == 'true' && env.ZGX_CACHE_KIND == '' && steps.apt-cache.outputs.cache-hit != 'true'
       with:
         path: ~/apt-archives
         key: ${{ steps.apt-cache.outputs.cache-primary-key }}
@@ -60,20 +66,21 @@ runs:
     # runs until the script changes.
     - uses: actions/cache/restore@v4
       id: vulkan-loader
-      if: inputs.vulkan == 'true'
+      if: inputs.vulkan == 'true' && env.ZGX_CACHE_KIND == ''
       with:
         path: ~/zgx-vulkan-loader/build/loader
         key: vulkan-loader-u26-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/build_vulkan_loader.sh') }}
     - name: Build private patched Vulkan loader
-      if: inputs.vulkan == 'true' && steps.vulkan-loader.outputs.cache-hit != 'true'
+      if: inputs.vulkan == 'true' && env.ZGX_CACHE_KIND == '' && steps.vulkan-loader.outputs.cache-hit != 'true'
       shell: bash
       run: scripts/build_vulkan_loader.sh ~/zgx-vulkan-loader
     - uses: actions/cache/save@v4
-      if: inputs.vulkan == 'true' && inputs.save == 'true' && steps.vulkan-loader.outputs.cache-hit != 'true'
+      if: inputs.vulkan == 'true' && inputs.save == 'true' && env.ZGX_CACHE_KIND == '' && steps.vulkan-loader.outputs.cache-hit != 'true'
       with:
         path: ~/zgx-vulkan-loader/build/loader
         key: ${{ steps.vulkan-loader.outputs.cache-primary-key }}
     - name: Use the private Vulkan loader
       if: inputs.vulkan == 'true'
       shell: bash
-      run: printf 'LD_LIBRARY_PATH=%s/zgx-vulkan-loader/build/loader\n' "$HOME" >> "$GITHUB_ENV"
+      # The CI image's (ZGX_VULKAN_LOADER), or the one built or restored above.
+      run: printf 'LD_LIBRARY_PATH=%s\n' "${ZGX_VULKAN_LOADER:-$HOME/zgx-vulkan-loader/build/loader}" >> "$GITHUB_ENV"

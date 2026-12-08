@@ -53,6 +53,17 @@ name: Rust
 #   CI_PEERS             the other repositories in the queue (zeronsh/zeron:ci.yml)
 #   CI_SEE_OUTSIDE       off: ignore runs of other workflows (releases, the site)
 # Admission never blocks CI: after 2 hours, or when the API fails, a run starts.
+#
+# xeon, a self-hosted machine (zeronsh/zgx's alone; every job in a fresh
+# rootless container, off the LAN; fork pull requests never reach it), takes
+# what the plan sends it, and the hosted runners the rest, as before:
+#   ZGX_PERF_XEON   1: perf runs as one job, perf-xeon, on the `xeon` runner
+#   ZGX_LINUX_XEON  1: the Linux jobs run on the `xeon-linux` runners, in the
+#                   CI image (.github/ci/linux-image, built from main by
+#                   linux-image.yml), with caches of their own (keys `xeon-`)
+# Either goes hosted when xeon's heartbeat (xeon.yml) is stale, a job of its
+# waits too long, or (Linux) the image of the tree isn't built: plan.py's
+# perf_runner and linux_runner, which the plan's summary quotes.
 on:
   push:
     branches: [main]
@@ -91,15 +102,22 @@ jobs:
       contents: read
       pull-requests: read
       actions: read  # whether xeon is up and free (plan.py's xeon_jobs)
+      packages: read  # whether the Linux image of this tree is built (linux_image.py)
     outputs:
       jobs: ${{ steps.plan.outputs.jobs }}
       reservation: ${{ steps.plan.outputs.reservation }}
+      linux_runner: ${{ steps.plan.outputs.linux_runner }}
+      linux_image: ${{ steps.plan.outputs.linux_image }}
+      linux_cache: ${{ steps.plan.outputs.linux_cache }}
       pr: ${{ steps.plan.outputs.pr }}
       any: ${{ steps.plan.outputs.any }}
     steps:
       - uses: actions/checkout@v4
         with:
-          sparse-checkout: .github
+          # .github, and what the Linux image's tag reads (linux_image.py's INPUTS).
+          sparse-checkout: |
+            .github
+            scripts/build_vulkan_loader.sh
       - name: Planner and admission tests
         run: python3 -m unittest discover -s .github/ci -p 'test_*.py'
       - id: plan
@@ -108,6 +126,8 @@ jobs:
           # 1: perf prefers xeon (plan.py's perf_runner); unset it to send
           # every run to the hosted runners at once.
           ZGX_PERF_XEON: ${{ vars.ZGX_PERF_XEON }}
+          # 1: the Linux jobs prefer xeon-linux (plan.py's linux_runner).
+          ZGX_LINUX_XEON: ${{ vars.ZGX_LINUX_XEON }}
         run: python3 -I .github/ci/plan.py
 
   # Skipped when no job runs (only `CI result`, which needs no admission).
@@ -164,7 +184,15 @@ jobs:
   linux-lint:
     needs: [plan, admit]
     if: fromJSON(needs.plan.outputs.jobs)['linux-lint']
-    runs-on: ubuntu-26.04
+    runs-on: ${{ needs.plan.outputs.linux_runner }}
+    # On xeon-linux, in the CI image (.github/ci/linux-image, plan.py's
+    # linux_runner); hosted, an empty image: on the runner itself.
+    container:
+      image: ${{ needs.plan.outputs.linux_image }}
+      options: --cpus 8 --shm-size 2g
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ github.token }}
     # Main's runs write the remote compile cache (its token is the
     # ci-cache-write environment's, which deploys from main alone); every
     # other run reads it (.github/actions/sccache).
@@ -172,8 +200,14 @@ jobs:
       name: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'ci-cache-write' || '' }}
       deployment: false
     timeout-minutes: 60
+    env:
+      # xeon's cache keys are its own (plan.py's linux_cache).
+      ZGX_CACHE_KIND: ${{ needs.plan.outputs.linux_cache }}
     steps:
       - uses: actions/checkout@v4
+      # In the image, the checkout is the runner user's and git runs as root.
+      - if: needs.plan.outputs.linux_image != ''
+        run: git config --global --add safe.directory '*'
       - uses: ./.github/actions/linux-setup
         with:
           vulkan: "false"
@@ -183,6 +217,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: u26-lint
+          prefix-key: ${{ needs.plan.outputs.linux_cache }}v0-rust
           cache-on-failure: true
           save-if: ${{ github.ref == 'refs/heads/main' }}
       # After rust-cache, whose key reads RUST* variables.
@@ -190,7 +225,7 @@ jobs:
         with:
           endpoint: ${{ secrets.ZGX_CACHE_URL }}
           token: ${{ secrets.ZGX_CACHE_RW_TOKEN || secrets.ZGX_CACHE_RO_TOKEN }}
-          prefix: u26
+          prefix: ${{ needs.plan.outputs.linux_cache }}u26
       # A fork changed without a version fails here, on its own pull request,
       # not at the release. A second or two: no build.
       - run: python3 scripts/check_forks.py --offline-ok
@@ -266,7 +301,15 @@ jobs:
   linux-test:
     needs: [plan, admit]
     if: fromJSON(needs.plan.outputs.jobs)['linux-test']
-    runs-on: ubuntu-26.04
+    runs-on: ${{ needs.plan.outputs.linux_runner }}
+    # On xeon-linux, in the CI image (.github/ci/linux-image, plan.py's
+    # linux_runner); hosted, an empty image: on the runner itself.
+    container:
+      image: ${{ needs.plan.outputs.linux_image }}
+      options: --cpus 8 --shm-size 2g
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ github.token }}
     # Main's runs write the remote compile cache (its token is the
     # ci-cache-write environment's, which deploys from main alone); every
     # other run reads it (.github/actions/sccache).
@@ -274,8 +317,14 @@ jobs:
       name: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'ci-cache-write' || '' }}
       deployment: false
     timeout-minutes: 60
+    env:
+      # xeon's cache keys are its own (plan.py's linux_cache).
+      ZGX_CACHE_KIND: ${{ needs.plan.outputs.linux_cache }}
     steps:
       - uses: actions/checkout@v4
+      # In the image, the checkout is the runner user's and git runs as root.
+      - if: needs.plan.outputs.linux_image != ''
+        run: git config --global --add safe.directory '*'
       # This job saves the .debs and the Vulkan loader for the others.
       - uses: ./.github/actions/linux-setup
         with:
@@ -286,6 +335,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: u26-linux
+          prefix-key: ${{ needs.plan.outputs.linux_cache }}v0-rust
           cache-on-failure: true
           save-if: ${{ github.ref == 'refs/heads/main' }}
       # After rust-cache, whose key reads RUST* variables.
@@ -293,7 +343,7 @@ jobs:
         with:
           endpoint: ${{ secrets.ZGX_CACHE_URL }}
           token: ${{ secrets.ZGX_CACHE_RW_TOKEN || secrets.ZGX_CACHE_RO_TOKEN }}
-          prefix: u26
+          prefix: ${{ needs.plan.outputs.linux_cache }}u26
       # zgx-script's check tests run with luau-lsp.
       - uses: ./.github/actions/luau-tools
         with:
@@ -338,7 +388,7 @@ jobs:
           path: |
             ~/.local/nvim-0.11.4
             ~/.local/lazygit-0.44.1
-          key: terminal-programs-nvim-0.11.4-lazygit-0.44.1-linux-x86_64
+          key: ${{ env.ZGX_CACHE_KIND }}terminal-programs-nvim-0.11.4-lazygit-0.44.1-linux-x86_64
       - name: Terminal programs
         env:
           GH_TOKEN: ${{ github.token }}
@@ -392,7 +442,15 @@ jobs:
   linux-wasm:
     needs: [plan, admit]
     if: fromJSON(needs.plan.outputs.jobs)['linux-wasm']
-    runs-on: ubuntu-26.04
+    runs-on: ${{ needs.plan.outputs.linux_runner }}
+    # On xeon-linux, in the CI image (.github/ci/linux-image, plan.py's
+    # linux_runner); hosted, an empty image: on the runner itself.
+    container:
+      image: ${{ needs.plan.outputs.linux_image }}
+      options: --cpus 8 --shm-size 2g
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ github.token }}
     # Main's runs write the remote compile cache (its token is the
     # ci-cache-write environment's, which deploys from main alone); every
     # other run reads it (.github/actions/sccache).
@@ -400,8 +458,14 @@ jobs:
       name: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'ci-cache-write' || '' }}
       deployment: false
     timeout-minutes: 60
+    env:
+      # xeon's cache keys are its own (plan.py's linux_cache).
+      ZGX_CACHE_KIND: ${{ needs.plan.outputs.linux_cache }}
     steps:
       - uses: actions/checkout@v4
+      # In the image, the checkout is the runner user's and git runs as root.
+      - if: needs.plan.outputs.linux_image != ''
+        run: git config --global --add safe.directory '*'
       - uses: ./.github/actions/linux-setup
         with:
           vulkan: "false"
@@ -412,6 +476,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: u26-wasm
+          prefix-key: ${{ needs.plan.outputs.linux_cache }}v0-rust
           cache-on-failure: true
           save-if: ${{ github.ref == 'refs/heads/main' }}
       # After rust-cache, whose key reads RUST* variables.
@@ -419,7 +484,7 @@ jobs:
         with:
           endpoint: ${{ secrets.ZGX_CACHE_URL }}
           token: ${{ secrets.ZGX_CACHE_RW_TOKEN || secrets.ZGX_CACHE_RO_TOKEN }}
-          prefix: u26
+          prefix: ${{ needs.plan.outputs.linux_cache }}u26
       # zgx-dom's lints (zgx's `dom` plumbing with them), the table
       # benchmark built, and its tests in headless Chrome: the image's Chrome
       # and chromedriver, and the wasm-bindgen-test-runner of the
@@ -431,7 +496,7 @@ jobs:
       - uses: actions/cache@v4
         with:
           path: ~/.local/wasm-bindgen-${{ steps.wasm-bindgen.outputs.version }}
-          key: wasm-bindgen-cli-${{ steps.wasm-bindgen.outputs.version }}-${{ runner.os }}-${{ runner.arch }}
+          key: ${{ env.ZGX_CACHE_KIND }}wasm-bindgen-cli-${{ steps.wasm-bindgen.outputs.version }}-${{ runner.os }}-${{ runner.arch }}
       - name: zgx-dom on wasm32
         env:
           WASM_BINDGEN: ${{ steps.wasm-bindgen.outputs.version }}
@@ -458,7 +523,7 @@ jobs:
       - uses: actions/cache@v4
         with:
           path: ~/.local/wasi-sdk-34.0
-          key: wasi-sdk-34.0-${{ runner.os }}-${{ runner.arch }}
+          key: ${{ env.ZGX_CACHE_KIND }}wasi-sdk-34.0-${{ runner.os }}-${{ runner.arch }}
       - name: Luau on wasm32
         env:
           GH_TOKEN: ${{ github.token }}
@@ -498,7 +563,15 @@ jobs:
   linux-gpu:
     needs: [plan, admit]
     if: fromJSON(needs.plan.outputs.jobs)['linux-gpu']
-    runs-on: ubuntu-26.04
+    runs-on: ${{ needs.plan.outputs.linux_runner }}
+    # On xeon-linux, in the CI image (.github/ci/linux-image, plan.py's
+    # linux_runner); hosted, an empty image: on the runner itself.
+    container:
+      image: ${{ needs.plan.outputs.linux_image }}
+      options: --cpus 8 --shm-size 2g
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ github.token }}
     # Main's runs write the remote compile cache (its token is the
     # ci-cache-write environment's, which deploys from main alone); every
     # other run reads it (.github/actions/sccache).
@@ -507,21 +580,27 @@ jobs:
       deployment: false
     timeout-minutes: 60
     env:
+      # xeon's cache keys are its own (plan.py's linux_cache).
+      ZGX_CACHE_KIND: ${{ needs.plan.outputs.linux_cache }}
       XDG_RUNTIME_DIR: /tmp
     steps:
       - uses: actions/checkout@v4
+      # In the image, the checkout is the runner user's and git runs as root.
+      - if: needs.plan.outputs.linux_image != ''
+        run: git config --global --add safe.directory '*'
       - uses: ./.github/actions/linux-setup
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: u26-linux
+          prefix-key: ${{ needs.plan.outputs.linux_cache }}v0-rust
           save-if: "false"
       # After rust-cache, whose key reads RUST* variables.
       - uses: ./.github/actions/sccache
         with:
           endpoint: ${{ secrets.ZGX_CACHE_URL }}
           token: ${{ secrets.ZGX_CACHE_RW_TOKEN || secrets.ZGX_CACHE_RO_TOKEN }}
-          prefix: u26
+          prefix: ${{ needs.plan.outputs.linux_cache }}u26
       # Without lavapipe every GPU test panics ("No suitable graphics
       # adapter found"), which hides the cause: say it once, here.
       - name: The software Vulkan adapter
@@ -575,7 +654,15 @@ jobs:
   linux-probes:
     needs: [plan, admit]
     if: fromJSON(needs.plan.outputs.jobs)['linux-probes']
-    runs-on: ubuntu-26.04
+    runs-on: ${{ needs.plan.outputs.linux_runner }}
+    # On xeon-linux, in the CI image (.github/ci/linux-image, plan.py's
+    # linux_runner); hosted, an empty image: on the runner itself.
+    container:
+      image: ${{ needs.plan.outputs.linux_image }}
+      options: --cpus 8 --shm-size 2g
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ github.token }}
     # Main's runs write the remote compile cache (its token is the
     # ci-cache-write environment's, which deploys from main alone); every
     # other run reads it (.github/actions/sccache).
@@ -583,20 +670,27 @@ jobs:
       name: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'ci-cache-write' || '' }}
       deployment: false
     timeout-minutes: 60
+    env:
+      # xeon's cache keys are its own (plan.py's linux_cache).
+      ZGX_CACHE_KIND: ${{ needs.plan.outputs.linux_cache }}
     steps:
       - uses: actions/checkout@v4
+      # In the image, the checkout is the runner user's and git runs as root.
+      - if: needs.plan.outputs.linux_image != ''
+        run: git config --global --add safe.directory '*'
       - uses: ./.github/actions/linux-setup
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: u26-linux
+          prefix-key: ${{ needs.plan.outputs.linux_cache }}v0-rust
           save-if: "false"
       # After rust-cache, whose key reads RUST* variables.
       - uses: ./.github/actions/sccache
         with:
           endpoint: ${{ secrets.ZGX_CACHE_URL }}
           token: ${{ secrets.ZGX_CACHE_RW_TOKEN || secrets.ZGX_CACHE_RO_TOKEN }}
-          prefix: u26
+          prefix: ${{ needs.plan.outputs.linux_cache }}u26
       - name: Build native fixtures
         # The examples the probes run, not every example.
         run: |
@@ -650,7 +744,15 @@ jobs:
   linux-odin:
     needs: [plan, admit]
     if: fromJSON(needs.plan.outputs.jobs)['linux-odin']
-    runs-on: ubuntu-26.04
+    runs-on: ${{ needs.plan.outputs.linux_runner }}
+    # On xeon-linux, in the CI image (.github/ci/linux-image, plan.py's
+    # linux_runner); hosted, an empty image: on the runner itself.
+    container:
+      image: ${{ needs.plan.outputs.linux_image }}
+      options: --cpus 8 --shm-size 2g
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ github.token }}
     # Main's runs write the remote compile cache (its token is the
     # ci-cache-write environment's, which deploys from main alone); every
     # other run reads it (.github/actions/sccache).
@@ -658,24 +760,31 @@ jobs:
       name: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'ci-cache-write' || '' }}
       deployment: false
     timeout-minutes: 60
+    env:
+      # xeon's cache keys are its own (plan.py's linux_cache).
+      ZGX_CACHE_KIND: ${{ needs.plan.outputs.linux_cache }}
     steps:
       - uses: actions/checkout@v4
+      # In the image, the checkout is the runner user's and git runs as root.
+      - if: needs.plan.outputs.linux_image != ''
+        run: git config --global --add safe.directory '*'
       - uses: ./.github/actions/linux-setup
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: u26-linux
+          prefix-key: ${{ needs.plan.outputs.linux_cache }}v0-rust
           save-if: "false"
       # After rust-cache, whose key reads RUST* variables.
       - uses: ./.github/actions/sccache
         with:
           endpoint: ${{ secrets.ZGX_CACHE_URL }}
           token: ${{ secrets.ZGX_CACHE_RW_TOKEN || secrets.ZGX_CACHE_RO_TOKEN }}
-          prefix: u26
+          prefix: ${{ needs.plan.outputs.linux_cache }}u26
       - uses: actions/cache@v4
         with:
           path: ~/.local/odin-dev-2026-11a
-          key: odin-dev-2026-11a-linux-amd64
+          key: ${{ env.ZGX_CACHE_KIND }}odin-dev-2026-11a-linux-amd64
       - name: Odin bindings
         env:
           GH_TOKEN: ${{ github.token }}

@@ -56,6 +56,9 @@ import time
 import urllib.error
 import urllib.request
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import linux_image  # noqa: E402
+
 # Suite -> its jobs in ci.yml and the runner each takes (its runs-on), in the
 # shape zeron's plan.py has, which test_ci_admit.py reads. A suite's jobs run
 # side by side: Linux as one job took 45 minutes of steps one after another.
@@ -407,13 +410,49 @@ def use_xeon(jobs: dict[str, bool], why: dict[str, str], reason: str) -> None:
     jobs[PERF_XEON], why[PERF_XEON] = True, f"{why['perf']}; {reason}"
 
 
+# The Linux jobs take the xeon-linux runners (four instances on xeon, each a
+# job at a time, in the CI image: .github/ci/linux-image) when the variable
+# ZGX_LINUX_XEON is 1, the code is this repository's own, the image of this
+# tree's tag is built (main builds it: linux-image.yml), and the runners are
+# up and not already behind; otherwise the hosted runners, as before. There
+# they wait for nothing in GitHub's queue, at a share of xeon that yields to
+# perf and to Wing (systemd weights): slower a job, but never queued an hour.
+XEON_LINUX_LABEL = "xeon-linux"
+XEON_LINUX_BEHIND = 6  # Linux jobs already waiting for xeon-linux: past this, hosted
+
+
+def linux_runner(enabled: bool, own: bool, image: bool | None, jobs: list[dict], now: float) -> tuple[bool, str]:
+    """Whether the Linux jobs run on xeon-linux, and why (or why not).
+
+    `image`: whether ghcr has the CI image of this tree's tag (None: couldn't
+    tell). `jobs`: recent jobs that asked for xeon-linux, as perf_runner's."""
+    if not enabled:
+        return False, "hosted: the ZGX_LINUX_XEON variable isn't 1"
+    if not own:
+        return False, "hosted: a fork's pull request never runs on xeon"
+    if image is None:
+        return False, "hosted: couldn't tell whether the CI image of this tree is built"
+    if not image:
+        return False, "hosted: the CI image of this tree isn't built (main builds it: linux-image.yml)"
+    late = [j for j in jobs if j["status"] == "queued" and now - j["created"] > XEON_LATE]
+    if late:
+        return False, f"hosted: xeon-linux left `{late[0]['name']}` queued {int((now - late[0]['created']) // 60)} min"
+    started = [j["started"] for j in jobs if j["started"]]
+    if not started or now - max(started) > XEON_ALIVE:
+        return False, f"hosted: no job started on xeon-linux in the last {XEON_ALIVE // 60} min (heartbeat)"
+    waiting = sum(1 for j in jobs if j["status"] == "queued")
+    if waiting >= XEON_LINUX_BEHIND:
+        return False, f"hosted: {waiting} jobs wait for xeon-linux already"
+    return True, "xeon-linux"
+
+
 def epoch(timestamp: str | None) -> float | None:
     return calendar.timegm(time.strptime(timestamp, "%Y-%m-%dT%H:%M:%SZ")) if timestamp else None
 
 
-def xeon_jobs(repo: str) -> list[dict]:
-    """Jobs that asked for xeon in the last few runs of ci.yml and xeon.yml."""
-    found = []
+def xeon_jobs(repo: str, labels: tuple[str, ...] = (XEON_LABEL,)) -> dict[str, list[dict]]:
+    """Jobs that asked for each of `labels` in the last few runs of ci.yml and xeon.yml."""
+    found: dict[str, list[dict]] = {label: [] for label in labels}
     for workflow, runs in (("ci.yml", 10), ("xeon.yml", 3)):
         try:
             listed = api(f"/repos/{repo}/actions/workflows/{workflow}/runs?per_page={runs}")["workflow_runs"]
@@ -424,9 +463,11 @@ def xeon_jobs(repo: str) -> list[dict]:
         for run in listed:
             for job in api(f"/repos/{repo}/actions/runs/{run['id']}/jobs?per_page=100")["jobs"]:
                 # A skipped job never reached xeon: no sign it is up.
-                if XEON_LABEL in (job.get("labels") or []) and job.get("conclusion") != "skipped":
-                    found.append({"name": job["name"], "status": job["status"],
-                                  "created": epoch(job.get("created_at")), "started": epoch(job.get("started_at"))})
+                for label in labels:
+                    if label in (job.get("labels") or []) and job.get("conclusion") != "skipped":
+                        found[label].append({"name": job["name"], "status": job["status"],
+                                             "created": epoch(job.get("created_at")),
+                                             "started": epoch(job.get("started_at"))})
     return found
 
 
@@ -447,6 +488,16 @@ def job_flags(running: dict[str, list[tuple[str, str]]]) -> dict[str, bool]:
     """Each of ci.yml's jobs -> whether it runs (the plan's `jobs` output)."""
     chosen = {job for jobs in running.values() for job, _ in jobs}
     return {job: job in chosen for job in JOBS}
+
+
+# The hosted runner the Linux jobs take off xeon (ci.yml's runs-on before xeon).
+HOSTED_LINUX = "ubuntu-26.04"
+
+
+def on_xeon_linux(running: dict[str, list[tuple[str, str]]]) -> dict[str, list[tuple[str, str]]]:
+    """The Linux jobs on xeon-linux: none of them takes a hosted runner."""
+    return {suite: [(job, XEON_LINUX_LABEL if job in LINUX else runner) for job, runner in jobs]
+            for suite, jobs in running.items()}
 
 
 def reservation(running: dict[str, list[tuple[str, str]]], event: str = "", ref: str = "") -> dict[str, int]:
@@ -538,22 +589,56 @@ def main() -> int:
         paths = None
 
     jobs, why = select(paths, event, labels)
-    if jobs["perf"]:
-        own = event != "pull_request" or payload["pull_request"]["head"]["repo"]["full_name"] == repo
+    own = event != "pull_request" or payload["pull_request"]["head"]["repo"]["full_name"] == repo
+    perf_on = jobs["perf"] and os.environ.get("ZGX_PERF_XEON") == "1"
+    linux = any(jobs[job] for job in LINUX)
+    linux_on = linux and os.environ.get("ZGX_LINUX_XEON") == "1"
+    seen: dict[str, list[dict]] = {XEON_LABEL: [], XEON_LINUX_LABEL: []}
+    read_error = None
+    if own and (perf_on or linux_on):
         try:
-            xeon = os.environ.get("ZGX_PERF_XEON") == "1" and own and xeon_jobs(repo)
-            on, reason = perf_runner(os.environ.get("ZGX_PERF_XEON") == "1", own, xeon or [], time.time())
+            seen = xeon_jobs(repo, (XEON_LABEL, XEON_LINUX_LABEL))
         except (OSError, KeyError, ValueError) as error:
-            on, reason = False, f"hosted: couldn't read xeon's jobs ({error})"
+            read_error = error
+    if jobs["perf"]:
+        if read_error is not None:
+            on, reason = False, f"hosted: couldn't read xeon's jobs ({read_error})"
+        else:
+            on, reason = perf_runner(os.environ.get("ZGX_PERF_XEON") == "1", own, seen[XEON_LABEL], time.time())
         if on:
             use_xeon(jobs, why, reason)
         else:
             why["perf"] = f"{why['perf']}; {reason}"
+    image_ref = ""
+    linux_xeon = False
+    if linux:
+        image = None
+        if linux_on and own and read_error is None:
+            try:
+                image_ref = linux_image.ref()
+                image = linux_image.exists(linux_image.tag(), os.environ["GITHUB_TOKEN"])
+            except (OSError, KeyError, ValueError):
+                image = None
+        if read_error is not None and linux_on and own:
+            linux_xeon, reason = False, f"hosted: couldn't read xeon's jobs ({read_error})"
+        else:
+            linux_xeon, reason = linux_runner(linux_on, own, image, seen[XEON_LINUX_LABEL], time.time())
+        for job in LINUX:
+            if jobs[job]:
+                why[job] = f"{why[job]}; {reason}"
     running = jobs_to_run(*suites_of(jobs))
+    if linux_xeon:
+        running = on_xeon_linux(running)
     counts = reservation(running)
     out = {
         "jobs": json.dumps(job_flags(running), separators=(",", ":")),
         "reservation": format_reservation(counts),
+        # The Linux jobs' runner, image ('' on a hosted runner: no container)
+        # and cache keys' prefix (xeon's caches are its own: actions/cache
+        # keeps paths relative to the workspace, which a container moves).
+        "linux_runner": XEON_LINUX_LABEL if linux_xeon else HOSTED_LINUX,
+        "linux_image": image_ref if linux_xeon else "",
+        "linux_cache": "xeon-" if linux_xeon else "",
         "pr": str(payload["pull_request"]["number"]) if event == "pull_request" else "",
         "any": "true" if any(jobs.values()) else "false",
     }
