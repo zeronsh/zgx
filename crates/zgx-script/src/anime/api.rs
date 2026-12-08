@@ -5,7 +5,7 @@ use super::{
     ease::{Ease, Spring},
     engine::{Clip, Engine, Modifier},
     param::{ClipOwner, Func, P, Targets, Tbl},
-    stagger::{From, Stagger},
+    stagger::Stagger,
     target::{Key, Target, Unit},
     value::{self, V},
 };
@@ -628,85 +628,13 @@ fn display(lua: &Lua, key: &Key, v: &V) -> mlua::Result<mlua::Value> {
 }
 
 fn stagger(lua: &Lua, (v, params): (mlua::Value, Option<Table>)) -> mlua::Result<StaggerUd> {
-    let parse = |v: &mlua::Value| -> mlua::Result<(f64, Option<Rc<str>>)> {
-        Ok(match v {
-            mlua::Value::Integer(n) => (*n as f64, None),
-            mlua::Value::Number(n) => (*n, None),
-            mlua::Value::String(s) => match value::parse_str(&s.to_string_lossy()).kind {
-                value::RawKind::Num(n, unit) => (n, unit),
-                _ => {
-                    return Err(mlua::Error::runtime(
-                        "stagger takes a number, a number with a unit, or a range",
-                    ));
-                }
-            },
-            other => {
-                return Err(mlua::Error::runtime(format!(
-                    "stagger cannot take {}",
-                    other.type_name()
-                )));
-            }
-        })
-    };
-    let (value, range_end, unit) = match &v {
-        mlua::Value::Table(t) => {
-            let (a, ua) = parse(&t.raw_get(1)?)?;
-            let (b, ub) = parse(&t.raw_get(2)?)?;
-            (a, Some(b), ub.or(ua))
-        }
-        other => {
-            let (a, u) = parse(other)?;
-            (a, None, u)
-        }
-    };
     let params = match params {
         Some(p) => p,
         None => lua.create_table()?,
     };
-    let ctx = ctx(lua)?;
-    let from = match params.raw_get::<mlua::Value>("from")? {
-        mlua::Value::Nil => From::Index(0.),
-        mlua::Value::String(s) => match &*s.to_string_lossy() {
-            "first" => From::Index(0.),
-            "center" => From::Center,
-            "last" => From::Last,
-            "random" => From::Random,
-            other => {
-                return Err(mlua::Error::runtime(format!(
-                    "unknown stagger from `{other}`"
-                )));
-            }
-        },
-        v => From::Index(lua.unpack::<f64>(v)?),
-    };
-    let grid = match params.raw_get::<Option<Table>>("grid")? {
-        Some(g) => Some((g.raw_get::<usize>(1)?, g.raw_get::<usize>(2)?)),
-        None => None,
-    };
-    let axis = params
-        .raw_get::<Option<String>>("axis")?
-        .and_then(|a| a.chars().next());
-    let index = match params.raw_get::<mlua::Value>("use")? {
-        mlua::Value::Function(f) => Some(Func::script(f)),
-        _ => None,
-    };
-    Ok(StaggerUd(Rc::new(Stagger::new(
-        value,
-        range_end,
-        unit,
-        params.raw_get::<Option<f64>>("start")?,
-        from,
-        params.raw_get::<Option<bool>>("reversed")?.unwrap_or(false),
-        ctx.ease(&P::from_lua(params.raw_get("ease")?))
-            .map_err(rt)?,
-        grid,
-        axis,
-        params.raw_get::<Option<usize>>("total")?,
-        index,
-        params
-            .raw_get::<Option<mlua::Function>>("modifier")?
-            .map(Func::script),
-    ))))
+    build::stagger(&P::from_lua(v), &super::script::table(params))
+        .map(|s| StaggerUd(Rc::new(s)))
+        .map_err(rt)
 }
 
 fn spring(params: Option<Table>, perceptual: bool) -> mlua::Result<EaseUd> {

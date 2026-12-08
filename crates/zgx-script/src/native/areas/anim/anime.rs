@@ -227,6 +227,11 @@ pub mod value {
     pub const NUM_FN: u32 = 6;
     /// A value per target, `ptr` a [`super::TargetFn`].
     pub const TARGET_FN: u32 = 7;
+    /// A stagger: `ptr` a table (taken) of its value (`value`, a number,
+    /// a text or a list of two) and its parameters.
+    pub const STAGGER: u32 = 8;
+    /// A modifier rounding to `num` decimals (`utils.round(n)`), in Rust.
+    pub const ROUND: u32 = 9;
 }
 /// A callback: the animation it's about (lent for the call).
 pub type ClipFn =
@@ -322,6 +327,16 @@ unsafe fn param(v: &RawValue) -> P {
                 f(n, data, user)
             })))))
         }
+        value::STAGGER if !v.ptr.is_null() => {
+            // SAFETY: the caller's: a table from `table_new`, taken.
+            let table = Tbl::App(Rc::from(unsafe { Box::from_raw(v.ptr.cast_mut().cast::<AppTable>()) }));
+            match build::stagger(&table.get("value"), &table) {
+                Ok(stagger) => P::Stagger(Rc::new(stagger)),
+                // Read as it builds: the animation says why.
+                Err(e) => P::Str(Rc::from(format!("stagger: {e}"))),
+            }
+        }
+        value::ROUND => P::Modifier(crate::anime::engine::Modifier::Round(v.num)),
         value::TARGET_FN if !v.ptr.is_null() => {
             // SAFETY: a function of this type, the caller's.
             let f = unsafe { std::mem::transmute::<*const c_void, TargetFn>(v.ptr) };
@@ -525,4 +540,382 @@ pub unsafe fn animation_then(
 pub unsafe fn animation_release(animation: *const c_void) {
     // SAFETY: the caller's.
     drop(unsafe { Rc::from_raw(animation.cast::<Clip>()) });
+}
+
+/// The context an app's animation builds in.
+fn app_ctx(engine: Rc<Engine>) -> Ctx {
+    Ctx {
+        script: None,
+        engine,
+    }
+}
+
+/// `createTimeline(params)` for an app: empty, filled by [`timeline_op`].
+pub(crate) fn timeline(params: Tbl) -> Result<Rc<Clip>, String> {
+    let (engine, owner) = engine()?;
+    let ctx = app_ctx(engine.clone());
+    let p = Params::new(&params, None);
+    let timing = build::timing(&ctx, &p)?;
+    let autoplay = timing.autoplay;
+    let builder: Builder = Box::new(move |clip| {
+        let ctx = app_ctx(clip.engine().ok_or("the interface went")?);
+        let ops = std::mem::take(&mut *clip.ops.borrow_mut());
+        let defaults = clip.defaults.borrow().clone();
+        let result = build::build_timeline(&ctx, clip, &ops, defaults.as_ref());
+        *clip.ops.borrow_mut() = ops;
+        result
+    });
+    let clip = Clip::new(&engine, owner, timing, Some(builder));
+    clip.is_timeline.set(true);
+    *clip.callbacks.borrow_mut() = Rc::new(build::callbacks(&p));
+    if let P::Table(defaults) = p.get(&["defaults"]) {
+        *clip.defaults.borrow_mut() = Some(defaults);
+    }
+    if autoplay {
+        clip.start();
+    }
+    Ok(clip)
+}
+
+/// `createTimer(params)` for an app: an animation of nothing, endless
+/// unless given a duration.
+pub(crate) fn timer(params: Tbl) -> Result<Rc<Clip>, String> {
+    let (engine, owner) = engine()?;
+    let ctx = app_ctx(engine.clone());
+    let p = Params::new(&params, None);
+    let mut timing = build::timing(&ctx, &p)?;
+    let time = |v: P, none: f64| match v {
+        P::Nil => Ok(none),
+        v => build::number(&v)
+            .map(|d| engine.ms(d))
+            .ok_or_else(|| format!("expected a time, got {}", v.type_name())),
+    };
+    timing.iteration = time(p.get(&["duration"]), f64::INFINITY)?;
+    timing.delay = time(p.get(&["delay"]), 0.)?;
+    let autoplay = timing.autoplay;
+    let clip = Clip::new(&engine, owner, timing, None);
+    *clip.callbacks.borrow_mut() = Rc::new(build::callbacks(&p));
+    if autoplay {
+        clip.start();
+    }
+    Ok(clip)
+}
+
+/// Adds `op` to timeline `clip` (`add`, `set`, `call`, `label`, `sync`).
+pub(crate) fn timeline_op(clip: &Rc<Clip>, op: build::TlOp) -> Result<(), String> {
+    if !clip.is_timeline.get() {
+        return Err("only a timeline takes add, set, call, label and sync".into());
+    }
+    clip.ops.borrow_mut().push(op);
+    clip.invalidate();
+    Ok(())
+}
+
+/// Drops what `selectors` names from timeline `clip` (`remove`).
+pub(crate) fn timeline_remove(clip: &Rc<Clip>, selectors: &str) -> Result<(), String> {
+    let ctx = app_ctx(clip.engine().ok_or("the interface went")?);
+    let gone = build::targets(&ctx, &Targets::Selectors(Rc::from(selectors)))?;
+    clip.ensure_built();
+    clip.tracks
+        .borrow_mut()
+        .retain(|t| !gone.iter().any(|g| g.same(&t.target)));
+    Ok(())
+}
+
+/// A property's value now, as anime reads it: a number (angles in
+/// degrees) or a text (colours, values with units).
+#[doc(hidden)]
+pub enum Got {
+    Num(f64),
+    Text(String),
+}
+/// `utils.get(targets, property)`: the first target's.
+#[doc(hidden)]
+pub fn get(selectors: &str, name: &str) -> Result<Option<Got>, String> {
+    use crate::anime::{target::Unit, value::V};
+    let (engine, _) = engine()?;
+    let found = build::targets(&app_ctx(engine), &Targets::Selectors(Rc::from(selectors)))?;
+    let Some(target) = found.first() else {
+        return Ok(None);
+    };
+    let key = target.key_for(name)?;
+    Ok(Some(match target.read(&key) {
+        V::Num(n) if key.unit() == Unit::Angle => Got::Num(n.to_degrees()),
+        V::Num(n) => Got::Num(n),
+        V::Color(c) => Got::Text(crate::anime::value::format_color(c)),
+        V::Complex { pieces, numbers } => {
+            Got::Text(crate::anime::value::compose(&pieces, &numbers))
+        }
+        V::Discrete(v) => match v {
+            crate::value::Value::Num(n) => Got::Num(n),
+            crate::value::Value::Bool(b) => Got::Num(b as u8 as f64),
+            crate::value::Value::Str(s) => Got::Text(s.to_string()),
+            _ => return Ok(None),
+        },
+    }))
+}
+/// `utils.remove(targets)`: stops every animation of what `selectors` names.
+#[doc(hidden)]
+pub fn remove(selectors: &str) -> Result<(), String> {
+    let (engine, _) = engine()?;
+    let found = build::targets(&app_ctx(engine.clone()), &Targets::Selectors(Rc::from(selectors)))?;
+    engine.remove_targets(&found);
+    Ok(())
+}
+/// `utils.cleanInlineStyles`: gives back what animations set on `targets`
+/// (named elements, or an animation's), only `props` if any are named.
+pub(crate) fn clean(targets: Result<&str, &Rc<Clip>>, props: &[&str]) -> Result<(), String> {
+    let keys = props
+        .iter()
+        .map(|name| {
+            crate::anime::Key::for_element(name)
+                .ok_or_else(|| format!("`{name}` is not an animatable property"))
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    let list = match targets {
+        Ok(selectors) => {
+            let (engine, _) = engine()?;
+            build::targets(&app_ctx(engine), &Targets::Selectors(Rc::from(selectors)))?
+        }
+        Err(clip) => {
+            clip.ensure_built();
+            clip.tracks.borrow().iter().map(|t| t.target.clone()).collect()
+        }
+    };
+    let keys = (!keys.is_empty()).then_some(&keys[..]);
+    for target in list {
+        if let Target::Element(e) = target {
+            e.clear_only(keys);
+        }
+    }
+    Ok(())
+}
+
+/// What [`engine_do`] does, to the shown interface's engine.
+pub mod engine_op {
+    pub const SPEED: u32 = 0;
+    pub const SET_SPEED: u32 = 1;
+    /// Frames a second it ticks at (0: every display frame).
+    pub const FPS: u32 = 2;
+    pub const SET_FPS: u32 = 3;
+    /// Whether times are seconds (1) or milliseconds (0).
+    pub const SECONDS: u32 = 4;
+    pub const SET_SECONDS: u32 = 5;
+    pub const CURRENT_TIME: u32 = 6;
+    pub const PAUSED: u32 = 7;
+    pub const PAUSE: u32 = 8;
+    pub const RESUME: u32 = 9;
+}
+/// `anime.engine`: does `op`, or reads what it names (a boolean 0 or 1).
+#[doc(hidden)]
+pub fn engine_do(op: u32, arg: f64) -> Result<f64, String> {
+    let (engine, _) = engine()?;
+    let flag = |b: bool| b as u8 as f64;
+    Ok(match op {
+        engine_op::SPEED => engine.speed.get(),
+        engine_op::SET_SPEED => {
+            engine.speed.set(arg.max(0.));
+            0.
+        }
+        engine_op::FPS => engine.fps.get().unwrap_or(0.),
+        engine_op::SET_FPS => {
+            engine.fps.set(Some(arg).filter(|v| *v > 0.));
+            0.
+        }
+        engine_op::SECONDS => flag(engine.seconds.get()),
+        engine_op::SET_SECONDS => {
+            engine.seconds.set(arg != 0.);
+            0.
+        }
+        engine_op::CURRENT_TIME => engine.script_time(engine.now.get()),
+        engine_op::PAUSED => flag(engine.paused.get()),
+        engine_op::PAUSE => {
+            engine.paused.set(true);
+            0.
+        }
+        engine_op::RESUME => {
+            engine.paused.set(false);
+            engine.wake();
+            0.
+        }
+        other => return Err(format!("no engine operation {other}")),
+    })
+}
+
+// Timelines, timers, the engine and `utils`, for the C ABI.
+
+/// A table's parameters, or none (null).
+///
+/// # Safety
+/// `table` is null or came from [`table_new`] (taken).
+unsafe fn taken(table: *mut c_void) -> Tbl {
+    if table.is_null() {
+        return Tbl::App(Rc::default());
+    }
+    // SAFETY: the caller's.
+    Tbl::App(Rc::from(unsafe { Box::from_raw(table.cast::<AppTable>()) }))
+}
+/// A position (`at`): null, or a value.
+///
+/// # Safety
+/// `at` is null or live for the call (as [`table_put`]'s value).
+unsafe fn position(at: *const RawValue) -> P {
+    // SAFETY: the caller's.
+    unsafe { at.as_ref() }.map_or(P::Nil, |at| unsafe { param(at) })
+}
+/// An animation lent: `animation`'s, not taken.
+///
+/// # Safety
+/// `animation` is a live handle.
+unsafe fn lent(animation: *const c_void) -> std::mem::ManuallyDrop<Rc<Clip>> {
+    // SAFETY: the caller's.
+    std::mem::ManuallyDrop::new(unsafe { Rc::from_raw(animation.cast::<Clip>()) })
+}
+
+/// `createTimeline(params)` (`params` null, or a table taken): its handle,
+/// as [`animate_raw`]'s.
+///
+/// # Safety
+/// As [`taken`]'s.
+#[doc(hidden)]
+pub unsafe fn timeline_raw(params: *mut c_void) -> Result<*const c_void, String> {
+    // SAFETY: the caller's.
+    timeline(unsafe { taken(params) }).map(|clip| Rc::into_raw(clip).cast())
+}
+/// `createTimer(params)`: its handle, as [`animate_raw`]'s.
+///
+/// # Safety
+/// As [`taken`]'s.
+#[doc(hidden)]
+pub unsafe fn timer_raw(params: *mut c_void) -> Result<*const c_void, String> {
+    // SAFETY: the caller's.
+    timer(unsafe { taken(params) }).map(|clip| Rc::into_raw(clip).cast())
+}
+/// A timeline's `add(targets, params, at)`, or with no `targets`
+/// `add(timerParams, at)`; with `set`, its `set(targets, params, at)`.
+///
+/// # Safety
+/// `timeline` is a live handle; `params` and `at` as [`taken`]'s and
+/// [`position`]'s.
+#[doc(hidden)]
+pub unsafe fn timeline_add_raw(
+    timeline: *const c_void,
+    targets: Option<&str>,
+    params: *mut c_void,
+    at: *const RawValue,
+    set: bool,
+) -> Result<(), String> {
+    // SAFETY: the caller's.
+    let (clip, params, position) = unsafe { (lent(timeline), taken(params), position(at)) };
+    let targets = targets.map(|t| Targets::Selectors(Rc::from(t)));
+    let op = match (targets, set) {
+        (Some(targets), false) => build::TlOp::Add {
+            targets,
+            params,
+            position,
+        },
+        (Some(targets), true) => build::TlOp::Set {
+            targets,
+            params,
+            position,
+        },
+        (None, false) => build::TlOp::Timer { params, position },
+        (None, true) => return Err("set names its targets".into()),
+    };
+    timeline_op(&clip, op)
+}
+/// A timeline's `call(f, at)`.
+///
+/// # Safety
+/// As [`timeline_add_raw`]'s; `f` may be called with `data` and `user`
+/// while the timeline lives.
+#[doc(hidden)]
+pub unsafe fn timeline_call_raw(
+    timeline: *const c_void,
+    f: ClipFn,
+    data: *mut c_void,
+    user: *mut c_void,
+    at: *const RawValue,
+) -> Result<(), String> {
+    // SAFETY: the caller's.
+    let (clip, position) = unsafe { (lent(timeline), position(at)) };
+    let f = Func::App(Rc::new(AppFn::Clip(Box::new(move |clip| {
+        // SAFETY: the caller's.
+        unsafe { f(Rc::as_ptr(clip).cast(), data, user) }
+    }))));
+    timeline_op(&clip, build::TlOp::Call { f, position })
+}
+/// A timeline's `label(name, at)`.
+///
+/// # Safety
+/// As [`timeline_add_raw`]'s.
+#[doc(hidden)]
+pub unsafe fn timeline_label_raw(
+    timeline: *const c_void,
+    name: &str,
+    at: *const RawValue,
+) -> Result<(), String> {
+    // SAFETY: the caller's.
+    let (clip, position) = unsafe { (lent(timeline), position(at)) };
+    let name = name.to_owned();
+    timeline_op(&clip, build::TlOp::Label { name, position })
+}
+/// A timeline's `sync(animation, at)`.
+///
+/// # Safety
+/// As [`timeline_add_raw`]'s; `animation` a live handle.
+#[doc(hidden)]
+pub unsafe fn timeline_sync_raw(
+    timeline: *const c_void,
+    animation: *const c_void,
+    at: *const RawValue,
+) -> Result<(), String> {
+    // SAFETY: the caller's.
+    let (clip, other, position) = unsafe { (lent(timeline), lent(animation), position(at)) };
+    let clip_other: Rc<Clip> = (*other).clone();
+    timeline_op(
+        &clip,
+        build::TlOp::Sync {
+            clip: clip_other,
+            position,
+        },
+    )
+}
+/// A timeline's `remove(targets)`.
+///
+/// # Safety
+/// `timeline` is a live handle.
+#[doc(hidden)]
+pub unsafe fn timeline_remove_raw(timeline: *const c_void, targets: &str) -> Result<(), String> {
+    // SAFETY: the caller's.
+    let clip = unsafe { lent(timeline) };
+    timeline_remove(&clip, targets)
+}
+/// Where a timeline's label `name` is (its `labels`), in the engine's time
+/// unit.
+///
+/// # Safety
+/// `animation` is a live handle.
+#[doc(hidden)]
+pub unsafe fn label_at(animation: *const c_void, name: &str) -> Option<f64> {
+    // SAFETY: the caller's.
+    let clip = unsafe { lent(animation) };
+    clip.ensure_built();
+    let at = clip.labels.borrow().get(name).copied()?;
+    Some(clip.engine().map_or(at, |engine| engine.script_time(at)))
+}
+/// `utils.cleanInlineStyles(animation, props)`.
+///
+/// # Safety
+/// `animation` is a live handle.
+#[doc(hidden)]
+pub unsafe fn clean_animation(animation: *const c_void, props: &[&str]) -> Result<(), String> {
+    // SAFETY: the caller's.
+    let clip = unsafe { lent(animation) };
+    clean(Err(&clip), props)
+}
+/// `utils.cleanInlineStyles(targets, props)`.
+#[doc(hidden)]
+pub fn clean_targets(selectors: &str, props: &[&str]) -> Result<(), String> {
+    clean(Ok(selectors), props)
 }

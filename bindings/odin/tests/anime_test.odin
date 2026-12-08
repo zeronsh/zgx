@@ -82,3 +82,142 @@ an_animation_moves_what_it_names :: proc(t: ^testing.T) {
 nothing_animates_before_an_interface_shows :: proc(t: ^testing.T) {
 	testing.expect(t, ui.animate("#card", {{"x", 10}}) == nil)
 }
+
+Timeline_Seen :: struct {
+	called: int,
+}
+timeline_seen: Timeline_Seen
+timeline_called :: proc(a: ui.Animation) {timeline_seen.called += 1}
+halve :: proc(n: f64) -> f64 {return n / 2}
+
+@(test)
+a_timeline_plays_what_it_holds_in_order :: proc(t: ^testing.T) {
+	timeline_seen = {}
+	h := ui.headless()
+	defer ui.destroy(h)
+	ui.mount(h, ui.column({
+		ui.column({ui.id("a"), ui.w(10), ui.h(10), ui.text({"a"})}),
+		ui.column({ui.id("b"), ui.w(10), ui.h(10), ui.text({"b"})}),
+		ui.column({ui.class("dot"), ui.w(10), ui.text({"dot one"})}),
+		ui.column({ui.class("dot"), ui.w(10), ui.text({"dot two"})}),
+		ui.column({ui.class("dot"), ui.w(10), ui.text({"dot three"})}),
+	}))
+	tl := ui.timeline(defaults = ui.Animate{duration = 100, ease = "linear"})
+	testing.expect(t, tl != nil)
+	testing.expect(t, ui.timeline_add(tl, "#a", {{"width", 110}}))
+	testing.expect(t, ui.timeline_label(tl, "next"))
+	testing.expect(t, ui.timeline_add(tl, "#b", {{"width", 210}}, at = "next+=50"))
+	testing.expect(t, ui.timeline_call(tl, timeline_called, at = "next"))
+	testing.expect(t, ui.timeline_set(tl, ".dot", {{"width", 30}}, at = 0))
+	at, ok := ui.animation_label(tl, "next")
+	testing.expect(t, ok)
+	testing.expect_value(t, at, 100)
+	testing.expect_value(t, ui.animation_duration(tl), 250)
+	_, none := ui.animation_label(tl, "nowhere")
+	testing.expect(t, !none)
+
+	ui.wait(h, 50)
+	a, _ := ui.headless_bounds(h, "a", 1)
+	b, _ := ui.headless_bounds(h, "b", 1)
+	dot, _ := ui.headless_bounds(h, "dot one", 1)
+	testing.expectf(t, a[2] > 30 && a[2] < 90, "a half way, got %v", a[2])
+	testing.expect_value(t, b[2], 10)
+	testing.expect_value(t, dot[2], 30)
+	ui.wait(h, 300)
+	a, _ = ui.headless_bounds(h, "a", 1)
+	b, _ = ui.headless_bounds(h, "b", 1)
+	testing.expect_value(t, a[2], 110)
+	testing.expect_value(t, b[2], 210)
+	testing.expect_value(t, timeline_seen.called, 1)
+	testing.expect(t, ui.animation_completed(tl))
+
+	// Only a timeline takes children.
+	plain := ui.animate("#a", {{"width", 40}}, {duration = 10})
+	testing.expect(t, !ui.timeline_add(plain, "#b", {{"width", 10}}))
+	ui.release_animation(plain)
+	ui.release_animation(tl)
+
+	// A stagger: a value per target, from the centre; rounded in Rust.
+	s := ui.animate(".dot", {{"width", ui.stagger(20, from = "center", start = 40)}}, {duration = 50, ease = "linear", modifier = ui.round(0)})
+	ui.wait(h, 200)
+	one, _ := ui.headless_bounds(h, "dot one", 1)
+	two, _ := ui.headless_bounds(h, "dot two", 1)
+	three, _ := ui.headless_bounds(h, "dot three", 1)
+	testing.expect_value(t, one[2], 60)
+	testing.expect_value(t, two[2], 40)
+	testing.expect_value(t, three[2], 60)
+	ui.release_animation(s)
+	// A modifier proc, and a range spread over the targets.
+	m := ui.animate(".dot", {{"width", ui.stagger(20, to = 60)}}, {duration = 50, modifier = halve})
+	ui.wait(h, 200)
+	one, _ = ui.headless_bounds(h, "dot one", 1)
+	three, _ = ui.headless_bounds(h, "dot three", 1)
+	testing.expect_value(t, one[2], 10)
+	testing.expect_value(t, three[2], 30)
+	ui.release_animation(m)
+	testing.expect_value(t, ui.ease("outElastic", 1, 0.5), "outElastic(1,0.5)")
+}
+
+@(test)
+timers_the_engine_and_utils :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	ui.mount(h, ui.column({
+		ui.column({ui.id("box"), ui.w(10), ui.h(10), ui.text({"box"})}),
+	}))
+	timer := ui.timer({duration = 100})
+	ui.wait(h, 50)
+	now := ui.animation_current_time(timer)
+	testing.expectf(t, now > 30 && now < 70, "a timer's time, got %v", now)
+	ui.wait(h, 100)
+	testing.expect(t, ui.animation_completed(timer))
+	ui.release_animation(timer)
+	endless := ui.timer()
+	ui.wait(h, 100)
+	testing.expect(t, !ui.animation_completed(endless))
+	ui.release_animation(endless)
+
+	// The engine: its speed scales everything; paused, nothing moves.
+	testing.expect_value(t, ui.anime_speed(), 1)
+	ui.set_anime_speed(2)
+	a := ui.animate("#box", {{"width", 110}}, {duration = 200, ease = "linear"})
+	ui.wait(h, 50)
+	r, _ := ui.headless_bounds(h, "box", 1)
+	testing.expectf(t, r[2] > 40 && r[2] < 80, "twice as fast, got %v", r[2])
+	ui.anime_pause()
+	testing.expect(t, ui.anime_paused())
+	ui.wait(h, 200)
+	paused, _ := ui.headless_bounds(h, "box", 1)
+	testing.expect_value(t, paused[2], r[2])
+	ui.anime_resume()
+	ui.set_anime_speed(1)
+	ui.wait(h, 300)
+	r, _ = ui.headless_bounds(h, "box", 1)
+	testing.expect_value(t, r[2], 110)
+	ui.release_animation(a)
+
+	// utils: get, clean, remove.
+	testing.expect_value(t, ui.anime_get("#box", "width"), 110)
+	testing.expect(t, ui.anime_get("#nothing", "width") == nil)
+	testing.expect(t, ui.set_now("#box", {{"rotate", 90}, {"backgroundColor", "#ff0000"}}))
+	ui.wait(h, 1)
+	// In degrees, as it was given (kept in radians).
+	rotate, _ := ui.anime_get("#box", "rotate").(f64)
+	testing.expectf(t, abs(rotate - 90) < 1e-4, "rotate, got %v", rotate)
+	colour := ui.anime_get("#box", "backgroundColor", context.temp_allocator)
+	_, is_text := colour.(string)
+	testing.expectf(t, is_text, "a colour reads as a text, got %v", colour)
+	testing.expect(t, ui.clean_inline_styles("#box", "width"))
+	ui.wait(h, 1)
+	r, _ = ui.headless_bounds(h, "box", 1)
+	testing.expect_value(t, r[2], 10)
+	b := ui.animate("#box", {{"width", 300}}, {duration = 1000})
+	ui.wait(h, 50)
+	testing.expect(t, ui.anime_remove("#box"))
+	ui.wait(h, 100)
+	moved, _ := ui.headless_bounds(h, "box", 1)
+	ui.wait(h, 300)
+	still, _ := ui.headless_bounds(h, "box", 1)
+	testing.expect_value(t, still[2], moved[2])
+	ui.release_animation(b)
+}

@@ -47,7 +47,9 @@ enum {
 	ZGX_ANIME_TABLE = 4,  /* ptr: a zgx_anime_table, taken */
 	ZGX_ANIME_CALLBACK = 5,  /* ptr: a zgx_anime_clip_fn */
 	ZGX_ANIME_NUM_FN = 6,    /* ptr: a zgx_anime_num_fn (an ease, a modifier) */
-	ZGX_ANIME_TARGET_FN = 7  /* ptr: a zgx_anime_target_fn (a value per target) */
+	ZGX_ANIME_TARGET_FN = 7, /* ptr: a zgx_anime_target_fn (a value per target) */
+	ZGX_ANIME_STAGGER = 8,   /* ptr: a zgx_anime_table, taken: `value` and the stagger's parameters */
+	ZGX_ANIME_ROUND = 9      /* num: decimals, a modifier rounding in Rust (utils.round(n)) */
 };
 typedef struct {
 	uint32_t tag;
@@ -91,6 +93,38 @@ double zgx_animation_do(const zgx_animation *animation, uint32_t op, double arg)
 /* Calls `f` once it completes, at once if it has. */
 void zgx_animation_then(const zgx_animation *animation, zgx_anime_clip_fn f, void *data, void *user);
 void zgx_animation_release(const zgx_animation *animation);
+
+/* Timelines and timers (anime.createTimeline, createTimer): `params` taken,
+ * or null. A timeline plays what is added to it at `at` (null: after what it
+ * has; a number, "+=100", "<", "label"...). Null targets add a timer of
+ * `params`; `set` sets them at once there. */
+const zgx_animation *zgx_anime_timeline(zgx_anime_table *params, zgx_text_fn why, void *data, void *user);
+const zgx_animation *zgx_anime_timer(zgx_anime_table *params, zgx_text_fn why, void *data, void *user);
+bool zgx_timeline_add(const zgx_animation *timeline, const uint8_t *targets, size_t len, zgx_anime_table *params, const zgx_anime_value *at, bool set, zgx_text_fn why, void *data, void *user);
+bool zgx_timeline_call(const zgx_animation *timeline, zgx_anime_clip_fn f, void *data, void *user, const zgx_anime_value *at);
+bool zgx_timeline_label(const zgx_animation *timeline, const uint8_t *name, size_t len, const zgx_anime_value *at);
+bool zgx_timeline_sync(const zgx_animation *timeline, const zgx_animation *animation, const zgx_anime_value *at);
+bool zgx_timeline_remove(const zgx_animation *timeline, const uint8_t *targets, size_t len);
+/* Where label `name` is, in the engine's time unit; NaN for none. */
+double zgx_animation_label(const zgx_animation *animation, const uint8_t *name, size_t len);
+
+/* The shown interface's engine (anime.engine): NaN where nothing shows. */
+enum {
+	ZGX_ANIME_ENGINE_SPEED = 0, ZGX_ANIME_ENGINE_SET_SPEED = 1,
+	ZGX_ANIME_ENGINE_FPS = 2, ZGX_ANIME_ENGINE_SET_FPS = 3, /* 0: every display frame */
+	ZGX_ANIME_ENGINE_SECONDS = 4, ZGX_ANIME_ENGINE_SET_SECONDS = 5, /* times in seconds (1) or ms */
+	ZGX_ANIME_ENGINE_CURRENT_TIME = 6, ZGX_ANIME_ENGINE_PAUSED = 7,
+	ZGX_ANIME_ENGINE_PAUSE = 8, ZGX_ANIME_ENGINE_RESUME = 9
+};
+double zgx_anime_engine(uint32_t op, double arg);
+/* utils.get: the first target's `property`, ZGX_ANIME_NUM in `num` or
+ * ZGX_ANIME_TEXT told `text`; ZGX_ANIME_NIL for none. */
+uint32_t zgx_anime_get(const uint8_t *targets, size_t len, const uint8_t *property, size_t prop_len, double *num, zgx_text_fn text, void *data, void *user);
+/* utils.remove: stops every animation of what `targets` names. */
+bool zgx_anime_remove(const uint8_t *targets, size_t len);
+/* utils.cleanInlineStyles: of `targets`, or (null targets) `animation`'s;
+ * only the `count` properties named if any. */
+bool zgx_anime_clean(const uint8_t *targets, size_t len, const zgx_animation *animation, const uint8_t *const *props, const size_t *lens, size_t count);
 
 #ifdef __cplusplus
 }

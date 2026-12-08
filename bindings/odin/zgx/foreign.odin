@@ -439,6 +439,18 @@ foreign lib {
 	zgx_animation_do :: proc(animation: rawptr, op: u32, arg: f64) -> f64 ---
 	zgx_animation_then :: proc(animation: rawptr, f: Raw_Anime_Clip_Fn, data, user: rawptr) ---
 	zgx_animation_release :: proc(animation: rawptr) ---
+	zgx_anime_timeline :: proc(params: rawptr, why: Raw_Text_Fn, data, user: rawptr) -> rawptr ---
+	zgx_anime_timer :: proc(params: rawptr, why: Raw_Text_Fn, data, user: rawptr) -> rawptr ---
+	zgx_timeline_add :: proc(timeline: rawptr, targets: [^]u8, len: uint, params: rawptr, at: ^Raw_Anime_Value, set: bool, why: Raw_Text_Fn, data, user: rawptr) -> bool ---
+	zgx_timeline_call :: proc(timeline: rawptr, f: Raw_Anime_Clip_Fn, data, user: rawptr, at: ^Raw_Anime_Value) -> bool ---
+	zgx_timeline_label :: proc(timeline: rawptr, name: [^]u8, len: uint, at: ^Raw_Anime_Value) -> bool ---
+	zgx_timeline_sync :: proc(timeline, animation: rawptr, at: ^Raw_Anime_Value) -> bool ---
+	zgx_timeline_remove :: proc(timeline: rawptr, targets: [^]u8, len: uint) -> bool ---
+	zgx_animation_label :: proc(animation: rawptr, name: [^]u8, len: uint) -> f64 ---
+	zgx_anime_engine :: proc(op: u32, arg: f64) -> f64 ---
+	zgx_anime_get :: proc(targets: [^]u8, len: uint, property: [^]u8, prop_len: uint, num: ^f64, text: Raw_Text_Fn, data, user: rawptr) -> u32 ---
+	zgx_anime_remove :: proc(targets: [^]u8, len: uint) -> bool ---
+	zgx_anime_clean :: proc(targets: [^]u8, len: uint, animation: rawptr, props: [^][^]u8, lens: [^]uint, count: uint) -> bool ---
 	// Sound (crates/zgx-c/src/embed/audio.rs).
 	zgx_audio_offline :: proc(runtime: Raw_Runtime, config: ^Audio_Config) -> bool ---
 	zgx_audio_render :: proc(out: [^]f32, len: uint) -> bool ---

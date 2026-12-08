@@ -7,6 +7,7 @@ use super::{
     ease::Ease,
     engine::{Callbacks, Composition, Engine, Mark, Modifier, Seg, Span, Timing, Track},
     param::{AppFn, Func, P, Targets, Tbl},
+    stagger::{From, Stagger},
     target::{Key, Target, Unit},
     value::{self, Op, Raw, RawKind, V},
 };
@@ -97,6 +98,21 @@ const RESERVED: &[&str] = &[
     "direction",
 ];
 
+/// An ease parameter: a name, a function or a spring.
+pub(crate) fn ease(v: &P) -> Result<Option<Ease>, String> {
+    Ok(match v {
+        P::Nil => None,
+        P::Str(s) => Some(Ease::parse(s)?),
+        P::Func(f) => Some(Ease::Script(f.clone())),
+        P::Ease(e) => Some(e.clone()),
+        other => {
+            return Err(format!(
+                "an ease is a name, function or spring, not {}",
+                other.type_name()
+            ));
+        }
+    })
+}
 pub(crate) fn number(v: &P) -> Option<f64> {
     match v {
         P::Num(n) => Some(*n),
@@ -188,18 +204,7 @@ impl Ctx {
         }
     }
     pub fn ease(&self, v: &P) -> Result<Option<Ease>, String> {
-        Ok(match v {
-            P::Nil => None,
-            P::Str(s) => Some(Ease::parse(s)?),
-            P::Func(f) => Some(Ease::Script(f.clone())),
-            P::Ease(e) => Some(e.clone()),
-            other => {
-                return Err(format!(
-                    "an ease is a name, function or spring, not {}",
-                    other.type_name()
-                ));
-            }
-        })
+        ease(v)
     }
     fn modifier(&self, params: &Params) -> Result<Option<Modifier>, String> {
         Ok(match params.get(&["modifier"]) {
@@ -811,6 +816,82 @@ pub(crate) enum TlOp {
         clip: Rc<super::engine::Clip>,
         position: P,
     },
+}
+
+/// `stagger(value, params)`: a script's or an app's.
+pub(crate) fn stagger(v: &P, params: &Tbl) -> Result<Stagger, String> {
+    let parse = |v: &P| -> Result<(f64, Option<Rc<str>>), String> {
+        Ok(match v {
+            P::Num(n) => (*n, None),
+            P::Str(s) => match value::parse_str(s).kind {
+                RawKind::Num(n, unit) => (n, unit),
+                _ => return Err("stagger takes a number, a number with a unit, or a range".into()),
+            },
+            other => return Err(format!("stagger cannot take {}", other.type_name())),
+        })
+    };
+    let (value, range_end, unit) = match v {
+        P::Table(t) => {
+            let range = t.list()?;
+            let (a, ua) = parse(range.first().unwrap_or(&P::Nil))?;
+            let (b, ub) = parse(range.get(1).unwrap_or(&P::Nil))?;
+            (a, Some(b), ub.or(ua))
+        }
+        other => {
+            let (a, u) = parse(other)?;
+            (a, None, u)
+        }
+    };
+    let from = match params.get("from") {
+        P::Nil => From::Index(0.),
+        P::Str(s) => match &*s {
+            "first" => From::Index(0.),
+            "center" => From::Center,
+            "last" => From::Last,
+            "random" => From::Random,
+            other => return Err(format!("unknown stagger from `{other}`")),
+        },
+        v => From::Index(
+            number(&v).ok_or_else(|| format!("stagger's from is an index or a name, not {}", v.type_name()))?,
+        ),
+    };
+    let grid = match params.get("grid") {
+        P::Table(g) => {
+            let sizes = g.list()?;
+            let size = |i: usize| {
+                sizes
+                    .get(i)
+                    .and_then(number)
+                    .map(|n| n as usize)
+                    .ok_or("a stagger's grid is { columns, rows }")
+            };
+            Some((size(0)?, size(1)?))
+        }
+        _ => None,
+    };
+    let axis = match params.get("axis") {
+        P::Str(a) => a.chars().next(),
+        _ => None,
+    };
+    let func = |key: &str| match params.get(key) {
+        P::Func(f) => Some(f),
+        _ => None,
+    };
+    let num = |key: &str| number(&params.get(key));
+    Ok(Stagger::new(
+        value,
+        range_end,
+        unit,
+        num("start"),
+        from,
+        matches!(params.get("reversed"), P::Bool(true)),
+        ease(&params.get("ease"))?,
+        grid,
+        axis,
+        num("total").map(|n| n as usize),
+        func("use"),
+        func("modifier"),
+    ))
 }
 
 /// The targets `targets` names now.
