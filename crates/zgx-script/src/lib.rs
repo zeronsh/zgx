@@ -2258,6 +2258,27 @@ struct Loaded {
     lowering: Rc<lower::Lowering>,
 }
 
+/// Script owner `hook`'s node at a mount point outside the scripts' trees,
+/// built by the host that loaded its script (`registry::SCRIPT_PIECE`).
+fn script_piece_at_point(
+    runtime: &zgx::reactive::Runtime,
+    hook: &Rc<node::HookContribution>,
+    applied: Rc<registry::Applied>,
+    inner: Option<lower::Make>,
+) -> Option<zgx::compose::View> {
+    let Some(registry::OwnerKey::Script { host, .. }) = &hook.by else {
+        return None;
+    };
+    let registry = registry::Registry::existing(runtime)?;
+    let host = registry::hosts_of(&registry)
+        .into_iter()
+        .find(|inner| inner.id == *host)?;
+    let loaded = host.current.borrow().clone()?;
+    match inner {
+        Some(inner) => Some(lower::wrap_layer(hook, inner, &loaded.lowering, applied)),
+        None => lower::piece_at_point(hook, applied, &loaded.lowering),
+    }
+}
 /// A reload as `ScriptHost::reload_report` says it: what keeping the
 /// modules a save didn't change would have done (#1369, phase a1).
 #[doc(hidden)]
@@ -2940,7 +2961,9 @@ impl ScriptHost {
             .map(|hook| &hook.stats);
         let slotted = lowering
             .slots
-            .values()
+            .as_deref()
+            .into_iter()
+            .flat_map(|slots| slots.values())
             .flatten()
             .filter(|(owner, _, _)| &**owner == script)
             .map(|(_, _, stats)| stats);
@@ -4697,7 +4720,7 @@ impl ScriptHost {
                 let hooks = (!index.is_empty())
                     .then(|| Rc::new(lower::Hooks::new(index, loaded._vms.last())));
                 let lowering = Rc::new(lower::Lowering {
-                    slots: Rc::new(slots),
+                    slots: lower::held_slots(slots),
                     hooks,
                     applied: None,
                     actions: low.actions.clone(),
@@ -5166,7 +5189,7 @@ impl ScriptHost {
             })
             .collect();
         let lowering = Rc::new(lower::Lowering {
-            slots: Rc::new(slots),
+            slots: lower::held_slots(slots),
             // None without scripts adding at the root's elements.
             hooks,
             applied: None,

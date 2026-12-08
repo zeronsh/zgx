@@ -79,6 +79,11 @@ pub mod kind {
     /// script's `ui.input` is: one line, or several with
     /// `extra::MULTILINE` (a script's `ui.textarea`).
     pub const INPUT: u16 = 6;
+    /// What a wrap's tree holds in place of the element it wraps
+    /// (`zgx_contribute`'s `ZGX_WRAP`): the element as the layers beneath
+    /// leave it, moved in, its state kept. Takes no properties or
+    /// children; outside a wrap it is empty.
+    pub const ORIGINAL: u16 = 7;
     /// How many kinds an area has: area `n`'s are `n * AREA..` (the
     /// core's, these, area 0's; `areas`).
     pub const AREA: u16 = 64;
@@ -465,6 +470,19 @@ pub unsafe fn build(raw: &RawTree) -> View {
     unsafe { tree_view(raw, composed) }
 }
 
+/// `wrapper`, a wrap's view, holding `element` where its tree has a
+/// [`kind::ORIGINAL`] (the first only; any other is empty).
+#[doc(hidden)]
+pub fn around(element: View, wrapper: View) -> View {
+    let element = std::cell::RefCell::new(Some(element));
+    zgx::compose::provide(
+        crate::host_views::Original(Rc::new(move || {
+            element.borrow_mut().take().unwrap_or_else(div)
+        })),
+        wrapper,
+    )
+}
+
 /// A list's row, as [`build`] makes a tree, never kept: a tree holding
 /// the list is if it names an element (the list, say), and builds it
 /// again with the list.
@@ -678,6 +696,7 @@ unsafe fn made<const COMPOSED: bool>(tree: &Tree, at: usize) -> View {
         kind::LIST => unsafe { list_of(own) },
         // SAFETY: the caller's.
         kind::INPUT => unsafe { input_of(own) },
+        kind::ORIGINAL => return crate::host_views::view(crate::host_views::ORIGINAL),
         // SAFETY: the caller's.
         k if k >= kind::AREA => match unsafe { areas::made::<COMPOSED>(tree, at, raw, own) } {
             Some(made) => {

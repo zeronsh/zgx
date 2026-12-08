@@ -4,6 +4,8 @@
 //! no room in layout, no accessible node, no focus or tab stop, no hits, no
 //! paint, and no work a frame beyond its flag. (A script's element is not
 //! built, and built fresh as the removal goes: `composition_targets`.)
+//! A script owner reaches a native tree's elements as a native owner does
+//! (`a_script_owner_adds_at_wraps_and_filters_a_native_trees_elements`).
 //!
 //! Its own binary: it needs the `native` feature, which the area binaries
 //! are built without.
@@ -466,4 +468,197 @@ fn a_removed_native_element_is_what_an_absent_one_is_and_comes_back_as_it_was() 
     assert_eq!(stops, ["A", "Inside", "input", "B"]);
     let tree = accessible(&ui);
     assert!(tree.iter().any(|(node, _)| within(&ui, *node)));
+}
+
+/// The editor inside `gone`'s subtree.
+fn editor_in(ui: &Ui, gone: NodeId) -> NodeId {
+    let scene = ui.scene.borrow();
+    let mut stack = vec![gone];
+    while let Some(at) = stack.pop() {
+        if ui.is_editor(at) {
+            return at;
+        }
+        stack.extend(scene.children(at).iter().copied());
+    }
+    panic!("no editor")
+}
+fn texts(ui: &Ui) -> Vec<String> {
+    laid_out(ui).into_iter().map(|(text, _)| text).collect()
+}
+
+#[test]
+fn a_wrapped_native_element_moves_into_its_wraps_and_back_as_it_was() {
+    let mut ui = Ui::new(400., 2000.);
+    let composition = Composition::of(&ui.runtime);
+    let top = ui.signal("Top".to_string());
+    let clicks = Clicks::default();
+    app(&mut ui, Some(2), &top, &clicks);
+    let inside = find_text(&ui, "Inside").unwrap();
+    let editor = editor_in(&ui, holding(&ui, inside, find_text(&ui, "Gone 0").unwrap()));
+    ui.input.focus(&ui.scene, Some(editor));
+    ui.dispatch(InputEvent::Text("kept".into()));
+    ui.prepare_frame();
+
+    let card = composition.owner("card");
+    composition
+        .wrap(card, "#gone", 0, |el| {
+            zgx::compose::column()
+                .child(zgx::compose::text("Card"))
+                .child(el)
+        })
+        .unwrap();
+    ui.prepare_frame();
+    let outer = composition.owner("outer");
+    composition
+        .wrap(outer, "#gone", 1, |el| {
+            zgx::compose::column()
+                .child(zgx::compose::text("Outer"))
+                .child(el)
+        })
+        .unwrap();
+    ui.prepare_frame();
+    assert_eq!(
+        texts(&ui),
+        [
+            "Top", "A", "Outer", "Card", "Inside", "kept", "Gone 0", "Gone 1", "B"
+        ]
+    );
+    // Moved, not made again: the same nodes, what was typed kept.
+    assert_eq!(find_text(&ui, "Inside"), Some(inside));
+    assert_eq!(ui.editor(editor).unwrap().value().get(), "kept");
+    let (x, y) = center(ui.scene.borrow().bounds(inside));
+    click(&mut ui, x, y);
+    assert_eq!(clicks.inside.get(), 1, "it takes clicks where it moved");
+
+    composition.retract(card).unwrap();
+    ui.prepare_frame();
+    assert_eq!(
+        texts(&ui),
+        [
+            "Top", "A", "Outer", "Inside", "kept", "Gone 0", "Gone 1", "B"
+        ]
+    );
+    composition.retract(outer).unwrap();
+    ui.prepare_frame();
+    assert_eq!(
+        texts(&ui),
+        ["Top", "A", "Inside", "kept", "Gone 0", "Gone 1", "B"]
+    );
+    assert_eq!(find_text(&ui, "Inside"), Some(inside));
+    assert_eq!(ui.editor(editor).unwrap().value().get(), "kept");
+    // Nothing parked or left behind: the wrappers' nodes went.
+    ui.prepare_frame();
+    assert_eq!(find_text(&ui, "Card"), None);
+    assert_eq!(find_text(&ui, "Outer"), None);
+}
+
+/// A script owner reaches a native tree's elements as a native owner does:
+/// it adds beside one, wraps one, passes one's text through a function,
+/// hides one, sets a style of one and calls its click twice. Its script
+/// taken out, all of that goes, and the tree is as it was, made once.
+#[test]
+fn a_script_owner_adds_at_wraps_and_filters_a_native_trees_elements() {
+    let mut ui = Ui::new(400., 2000.);
+    let clicks = Clicks::default();
+    let mut t = Flat::default();
+    let size = || [num("w", 120.), num("h", 30.)];
+    let note = t.add(
+        kind::TEXT,
+        vec![str_prop(extra::ID, "note"), str_prop(extra::TEXT, "Note")],
+        &[],
+    );
+    let hidden = t.add(
+        kind::TEXT,
+        vec![str_prop(extra::ID, "spare"), str_prop(extra::TEXT, "Spare")],
+        &[],
+    );
+    let a = t.add(kind::TEXT, vec![str_prop(extra::TEXT, "A")], &[]);
+    let mut props = vec![str_prop(extra::ID, "a"), clicked(&clicks.a)];
+    props.extend(size());
+    let a = t.add(kind::BUTTON, props, &[a]);
+    let inside = t.add(kind::TEXT, vec![str_prop(extra::TEXT, "Inside")], &[]);
+    let mut props = vec![clicked(&clicks.inside)];
+    props.extend(size());
+    let inside = t.add(kind::BUTTON, props, &[inside]);
+    let gone = t.add(kind::COLUMN, vec![str_prop(extra::ID, "gone")], &[inside]);
+    let b = t.add(kind::TEXT, vec![str_prop(extra::TEXT, "B")], &[]);
+    let mut props = vec![str_prop(extra::ID, "b"), clicked(&clicks.b)];
+    props.extend(size());
+    let b = t.add(kind::BUTTON, props, &[b]);
+    t.add(
+        kind::COLUMN,
+        vec![num("gap", 10.), num("w", 200.)],
+        &[note, hidden, a, gone, b],
+    );
+    let host = zgx_script::ScriptHost::inline(&ui.runtime, "app", "return ui.text { \"Host\" }");
+    host.set_scripts(vec![zgx_script::Script::code(
+        "owner.luau",
+        r##"ui.contribute { target = "#a", after = ui.text { "After A" } }
+ui.contribute { target = "#gone", wrap = function(el) return ui.column { ui.text { "Card" }, el } end }
+ui.filter { target = "#note", text = function(s) return s .. "!" end }
+ui.filter { target = "#spare", hidden = true }
+ui.filter { target = "#b", w = 150, on_click = function(original) original() original() end }"##,
+    )]);
+    host.reload().unwrap();
+    // SAFETY: a whole tree, live through the call; the clicks' cells live
+    // as long as the view.
+    let tree = unsafe { zgx_script::native::build(&t.raw()) };
+    ui.mount(zgx::compose::column().child(host.view()).child(tree));
+    for _ in 0..3 {
+        ui.prepare_frame();
+    }
+    assert_eq!(
+        texts(&ui),
+        ["Host", "Note!", "A", "After A", "Card", "Inside", "B"]
+    );
+    let inside = find_text(&ui, "Inside").unwrap();
+    let button_b = ui
+        .scene
+        .borrow()
+        .parent(find_text(&ui, "B").unwrap())
+        .unwrap();
+    assert_eq!(ui.scene.borrow().bounds(button_b).width, 150.);
+    let (x, y) = center(ui.scene.borrow().bounds(button_b));
+    click(&mut ui, x, y);
+    assert_eq!(clicks.b.get(), 2, "the script's filter calls it twice");
+    let (x, y) = center(ui.scene.borrow().bounds(inside));
+    click(&mut ui, x, y);
+    assert_eq!(clicks.inside.get(), 1, "the wrapped element takes clicks");
+
+    host.set_scripts(Vec::new());
+    host.reload().unwrap();
+    for _ in 0..3 {
+        ui.prepare_frame();
+    }
+    assert_eq!(texts(&ui), ["Host", "Note", "Spare", "A", "Inside", "B"]);
+    assert_eq!(
+        find_text(&ui, "Inside"),
+        Some(inside),
+        "moved back, not made again"
+    );
+    let button_b = ui
+        .scene
+        .borrow()
+        .parent(find_text(&ui, "B").unwrap())
+        .unwrap();
+    assert_eq!(ui.scene.borrow().bounds(button_b).width, 120.);
+    let (x, y) = center(ui.scene.borrow().bounds(button_b));
+    click(&mut ui, x, y);
+    assert_eq!(clicks.b.get(), 3);
+    assert_eq!(find_text(&ui, "Card"), None);
+
+    // Loaded again with the tree showing, it reaches it at once.
+    host.set_scripts(vec![zgx_script::Script::code(
+        "owner.luau",
+        r##"ui.contribute { target = "#a", after = ui.text { "After A" } }
+ui.filter { target = "#note", text = function(s) return s .. "!" end }"##,
+    )]);
+    host.reload().unwrap();
+    for _ in 0..3 {
+        ui.prepare_frame();
+    }
+    assert_eq!(
+        texts(&ui),
+        ["Host", "Note!", "Spare", "A", "After A", "Inside", "B"]
+    );
 }

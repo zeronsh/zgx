@@ -443,6 +443,9 @@ pub(crate) struct Index {
     /// Whether any adds as an element's first or last child: then a mount
     /// point's children have a region before and after them (`inside`).
     inner: bool,
+    /// Whether any wraps an element (`wrap`): then each mount point's
+    /// element is portable, kept as wraps come and go (`wrapped_element`).
+    wraps: bool,
 }
 /// The registry's entries as the lowering reads them: the `Index` of its
 /// last change, swapped as owners change it (`Hooks::update`), so rows and
@@ -467,6 +470,9 @@ pub(crate) struct Hooks {
     /// interface was built: then mount points have regions for them
     /// (`inside`).
     inner_built: bool,
+    /// Whether any wrapped an element as the interface was built: then each
+    /// mount point's element moves between its wraps (`wrapped_element`).
+    wraps_built: bool,
     /// What each mount point follows: one signal per id (`#id`) and per
     /// hook (`hook:name`) targets name, and one for the rest (`""`), made
     /// as a mount point first reads it and bumped as what targets it
@@ -512,6 +518,7 @@ impl Index {
                 })
                 .collect();
             self.inner |= hook.inside();
+            self.wraps |= hook.wraps().is_some();
             match (&hook.target.id, &hook.target.hook) {
                 (Some(id), _) => self.by_id.entry(id.as_str().into()).or_default().push(at),
                 (None, Some(name)) => self
@@ -541,6 +548,7 @@ impl Hooks {
         Hooks {
             loose_built: !index.loose.is_empty(),
             inner_built: index.inner,
+            wraps_built: index.wraps,
             index: std::cell::RefCell::new(Rc::new(index)),
             mounted: Default::default(),
             app: app.map(Rc::downgrade).unwrap_or_default(),
@@ -556,10 +564,12 @@ impl Hooks {
     /// none (an element without either is a mount point only where there
     /// was), the same `>>` parts (elements were marked by them), and none
     /// adding inside an element where none did (mount points have no
-    /// regions for it).
+    /// regions for it), nor wrapping where none did (mount points' elements
+    /// are not portable).
     pub(crate) fn takes(&self, index: &Index) -> bool {
         (index.loose.is_empty() || self.loose_built)
             && (!index.inner || self.inner_built)
+            && (!index.wraps || self.wraps_built)
             && index.marks == self.index.borrow().marks
     }
     /// `index` in place of what held, the mount points whose targets it
@@ -864,6 +874,24 @@ fn contributed_now(
         }
     }
 }
+/// Script owner `hook`'s node at a mount point outside the scripts' trees
+/// (a native tree's element, a Rust `point`), lowered by its host's `low`
+/// on the path `applied` (which already holds `hook`).
+pub(crate) fn piece_at_point(
+    hook: &Rc<crate::node::HookContribution>,
+    applied: Rc<Applied>,
+    low: &Rc<Lowering>,
+) -> Option<View> {
+    let crate::node::Adds::Node(_, crate::node::Piece::Node(node)) = &hook.adds else {
+        return None;
+    };
+    let inside = low.inside(applied);
+    let view = match inside.hooks.as_deref() {
+        Some(hooks) => hooked_child(node, &inside, hooks, None, true, Some(&hook.stats)),
+        None => counted(lower(node, &inside), &hook.stats),
+    };
+    Some(view.on_mount(move |handle| handle.retain(inside)))
+}
 /// What a slot shows for one contribution. Apart from `kind_view`, as few
 /// elements are a slot.
 #[cold]
@@ -1046,6 +1074,12 @@ fn mount_point(
     let (keys_child, keys_low) = (child.clone(), Rc::downgrade(low));
     let (child, low) = (child.clone(), Rc::downgrade(low));
     let flow: Option<Vec<(Prop, Lit)>> = flow.map(<[_]>::to_vec);
+    // Where wraps may come, its element's key among the portables.
+    let point = low
+        .upgrade()
+        .and_then(|low| low.hooks.as_ref().map(|hooks| hooks.wraps_built))
+        .unwrap_or(false)
+        .then(next_point);
     zgx::compose::keyed(
         move || {
             let Some(low) = keys_low.upgrade() else {
@@ -1098,6 +1132,17 @@ fn mount_point(
                 }
                 Mount::Element(keys) => {
                     let at: Vec<Rc<Hooked>> = keys.iter().filter_map(named).cloned().collect();
+                    if let Some(point) = point {
+                        return wrapped_element(
+                            &child,
+                            at,
+                            &low,
+                            flow.clone(),
+                            by_name,
+                            stats.clone(),
+                            point,
+                        );
+                    }
                     let main = hooked_element(&child, &at, &low, hooks, flow.as_deref(), by_name);
                     let view = element_of(main, &child, &low, hooks);
                     match &stats {
@@ -1109,6 +1154,130 @@ fn mount_point(
         },
     )
     .display_contents()
+}
+/// A number for each mount point where wraps may come (`mount_point`).
+fn next_point() -> u64 {
+    thread_local!(static NEXT: std::cell::Cell<u64> = const { std::cell::Cell::new(0) });
+    NEXT.with(|next| {
+        next.set(next.get() + 1);
+        next.get()
+    })
+}
+/// What makes an element, or a layer of what wraps it.
+pub(crate) type Make = Rc<dyn Fn() -> View>;
+/// An element of the app's at a mount point (`point`) where wraps may
+/// come: it as what replaces, filters or chains at it makes it, portable
+/// under a key of the point and of those, inside what wraps it there, the
+/// lowest priority innermost. A wrap coming or going builds the wraps again
+/// and moves the element into them, its state kept; what makes it changing
+/// builds it anew.
+#[cold]
+#[inline(never)]
+fn wrapped_element(
+    child: &Rc<Node>,
+    at: Vec<Rc<Hooked>>,
+    low: &Rc<Lowering>,
+    flow: Option<Vec<(Prop, Lit)>>,
+    by_name: bool,
+    stats: Option<Rc<crate::node::ContributionStats>>,
+    point: u64,
+) -> View {
+    use std::fmt::Write as _;
+    let (wraps, base): (Vec<Rc<Hooked>>, Vec<Rc<Hooked>>) =
+        at.into_iter().partition(|hook| hook.wraps().is_some());
+    let mut key = format!("\0wrap:{point}");
+    for hook in &base {
+        let _ = write!(key, ":{:x}", hook.key());
+    }
+    let key: Rc<str> = key.into();
+    let element: Make = {
+        let (child, weak) = (child.clone(), Rc::downgrade(low));
+        Rc::new(move || {
+            let Some(low) = weak.upgrade() else {
+                return div();
+            };
+            let view = match low.hooks.as_deref() {
+                Some(hooks) => {
+                    let main = hooked_element(&child, &base, &low, hooks, flow.as_deref(), by_name);
+                    element_of(main, &child, &low, hooks)
+                }
+                None => plugged(&child, &low),
+            };
+            let view = match &stats {
+                Some(stats) => counted(view, stats),
+                None => view,
+            };
+            zgx::compose::portable(key.clone(), view)
+        })
+    };
+    let made = wraps.into_iter().fold(element, |inner, hook| {
+        let weak = Rc::downgrade(low);
+        Rc::new(move || match weak.upgrade() {
+            Some(low) => {
+                let applied = Applied::inside(low.applied.as_ref(), &hook.hook);
+                wrap_layer(&hook.hook, inner.clone(), &low, applied)
+            }
+            None => inner(),
+        }) as Make
+    });
+    made()
+}
+/// What `hook` wraps the element `inner` makes in, on its path (`applied`,
+/// which holds it): a native
+/// owner's function given it, or a script's given `el` (`host_views::
+/// ORIGINAL`) for it, run once as a component's is. A script's that fails
+/// or returns no node is reported, and the element shows as it is.
+pub(crate) fn wrap_layer(
+    hook: &Rc<crate::node::HookContribution>,
+    inner: Make,
+    low: &Rc<Lowering>,
+    applied: Rc<Applied>,
+) -> View {
+    let view = match hook.wraps() {
+        Some(crate::node::WrapFn::Rust(f)) => {
+            let (f, inside) = (f.clone(), inner.clone());
+            let build: Rc<dyn Fn() -> View> = Rc::new(move || f(inside()));
+            crate::points::host_built(&build, applied)
+        }
+        Some(crate::node::WrapFn::Lua(f)) => {
+            let Some(vm) = hook.vm.upgrade() else {
+                return inner();
+            };
+            let (f, owner, inside, original) = (
+                (**f).clone(),
+                hook.vm.clone(),
+                low.inside(applied),
+                inner.clone(),
+            );
+            let view = component(move |cx| {
+                let el = Node::new(
+                    owner.clone(),
+                    Kind::Host(crate::host_views::ORIGINAL.into()),
+                );
+                let el = match crate::node::node_ud(&vm.lua, el) {
+                    Ok(el) => el,
+                    Err(error) => {
+                        vm.report(error);
+                        return original();
+                    }
+                };
+                let made = std::cell::Cell::new(false);
+                let view = build_scoped_seeing(&vm, cx, &inside, WRAP_FN, &f, el, |root| {
+                    made.set(matches!(root, mlua::Value::UserData(ud) if ud.is::<NodeUd>()));
+                });
+                // What it built reads its lowering (mount points hold it
+                // weakly): kept while the wrap is mounted.
+                cx.retain(inside.clone());
+                match made.get() {
+                    true => view,
+                    false => original(),
+                }
+            });
+            zgx::compose::provide(crate::host_views::Original(inner), view)
+        }
+        None => return inner(),
+    };
+    counted(view, &hook.stats)
 }
 /// An element of the app's as what replaces, filters or chains at it
 /// (`at`) makes it.
@@ -1257,7 +1426,9 @@ fn filters_in(
     at.iter()
         .filter_map(|hook| match &hook.adds {
             crate::node::Adds::Filters(filters) => Some((&***hook, filters)),
-            crate::node::Adds::Node(..) | crate::node::Adds::Remove => None,
+            crate::node::Adds::Node(..)
+            | crate::node::Adds::Remove
+            | crate::node::Adds::Wrap(_) => None,
         })
         .flat_map(|(hook, filters)| filters.iter().map(move |(what, f)| (hook, *what, f)))
         .collect()
@@ -1284,6 +1455,49 @@ fn hooked_shown(node: &Rc<Node>, low: &Rc<Lowering>, hooks: &Hooks) -> View {
     let at = hooks.at(node, true, applied);
     let view = hooked_element(node, &at, low, hooks, None, true);
     element_of(view, node, low, hooks)
+}
+/// Owner `hook`'s handler filter `f`, in its VM, given the element's
+/// handler (`original`) and what it is called with (a mount point outside
+/// the scripts' trees: `registry::script_handler`).
+pub(crate) fn handled_by(
+    hook: &crate::node::HookContribution,
+    f: &crate::node::FilterFn,
+    original: crate::registry::Call,
+    args: Vec<Value>,
+) -> Value {
+    let (crate::node::FilterFn::Lua(f), Some(vm)) = (f, hook.vm.upgrade()) else {
+        return original(args);
+    };
+    let run = || -> mlua::Result<Value> {
+        let original = vm
+            .lua
+            .create_function(move |lua, given: mlua::MultiValue| {
+                let given = given
+                    .into_iter()
+                    .map(|arg| crate::value::convert(arg, None))
+                    .collect::<mlua::Result<Vec<Value>>>()?;
+                crate::value::to_lua(&original(given), lua, false)
+            })?;
+        let mut given = mlua::MultiValue::new();
+        given.push_back(mlua::Value::Function(original));
+        for arg in &args {
+            given.push_back(crate::value::to_lua(arg, &vm.lua, false)?);
+        }
+        crate::value::convert(vm.call::<mlua::Value>(f, given)?, None)
+    };
+    run().unwrap_or_else(|error| {
+        vm.report_as(error, "a handler filter", f);
+        Value::Nil
+    })
+}
+/// `value` through owner `hook`'s filter `f`, in its VM (a mount point
+/// outside the scripts' trees: `registry::script_filter`).
+pub(crate) fn passed_by(
+    hook: &crate::node::HookContribution,
+    f: &crate::node::FilterFn,
+    value: Value,
+) -> Value {
+    passed(&hook.vm, f, value)
 }
 /// A value passed through a script's filter, by its script: what it
 /// returns, or (when it fails, reported as its error) the value as it was.
@@ -1401,6 +1615,7 @@ fn filtered(
     };
     let mut copy = (**node).clone();
     let (mut items, mut order) = (Vec::new(), Vec::new());
+    let (mut styles, mut ons) = (Vec::new(), Vec::new());
     for &(hook, what, f) in filters {
         let filterer = &hook.vm;
         match what {
@@ -1480,6 +1695,35 @@ fn filtered(
                     order.push((filterer.clone(), f.clone()));
                 }
             }
+            Filtered::Style(prop) => styles.push((prop, filterer.clone(), f.clone())),
+            // Its classes, read once as it is built (as a tooltip is).
+            Filtered::Class => {
+                let now = copy
+                    .classes
+                    .iter()
+                    .map(|c| &**c)
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                copy.classes = match passed(filterer, f, Value::Str(now.into())) {
+                    Value::Str(classes) => classes.split_whitespace().map(Rc::from).collect(),
+                    _ => Rc::from([]),
+                };
+            }
+            Filtered::On(name) => ons.push((name, filterer.clone(), f.clone())),
+        }
+    }
+    filter_styles(&mut copy, styles, &app);
+    // Only a handler the element has: one without stays without (it would
+    // catch what goes to what holds it).
+    for (name, filterer, f) in ons {
+        let Some(events) = copy.events.as_mut() else {
+            continue;
+        };
+        if let Some(slot) = crate::node::handler_slot(events, name)
+            && slot.is_some()
+        {
+            let original = slot.take();
+            *slot = filtered_handler(original, filterer, f, &app, &low.actions);
         }
     }
     let shown = move |copy: Node, low: &Rc<Lowering>| match items.is_empty() {
@@ -1518,6 +1762,181 @@ fn filtered(
     )
     // A box of its own around the node, as it has always been.
     .not_contents()
+}
+/// `node`'s styles passed through what filters them (`styles`, in order,
+/// each style's chain from the element's value): each a computed source of
+/// the app's script, followed as any is.
+fn filter_styles(
+    node: &mut Node,
+    styles: Vec<(Prop, std::rc::Weak<Vm>, crate::node::FilterFn)>,
+    app: &Rc<Vm>,
+) {
+    let mut done: Vec<Prop> = Vec::new();
+    for &(prop, ..) in &styles {
+        if done.contains(&prop) {
+            continue;
+        }
+        done.push(prop);
+        let chain: Vec<(std::rc::Weak<Vm>, crate::node::FilterFn)> = styles
+            .iter()
+            .filter(|(of, ..)| *of == prop)
+            .map(|(_, filterer, f)| (filterer.clone(), f.clone()))
+            .collect();
+        let at = node.props.iter().position(|(of, _)| *of == prop);
+        let own = at.map(|at| resolve_owned(&node.props[at].1));
+        let (ty, vm) = (prop.ty(), Rc::downgrade(app));
+        let Some(f) = computed_fn(app, move || {
+            let now = match (&own, vm.upgrade()) {
+                (Some(own), Some(vm)) => resolve(own, ty, None, &vm)
+                    .map(|lit| lit_value(&lit))
+                    .unwrap_or(Value::Nil),
+                _ => Value::Nil,
+            };
+            chain
+                .iter()
+                .fold(now, |value, (filterer, f)| passed(filterer, f, value))
+        }) else {
+            continue;
+        };
+        match at {
+            Some(at) => node.props[at].1 = Source::Computed(f),
+            None => node.props.push((prop, Source::Computed(f))),
+        }
+    }
+}
+/// A style's value as a script writes it: a number, `"50%"`, `"auto"`, a
+/// colour's `"#rrggbbaa"`, a pair; nil for what has no plain form.
+fn lit_value(lit: &Lit) -> Value {
+    match lit {
+        Lit::Num(n) => Value::Num(f64::from(*n)),
+        Lit::Bool(b) => Value::Bool(*b),
+        Lit::Str(s) => Value::Str(s.clone()),
+        Lit::Color(c) => {
+            Value::Str(format!("#{:02x}{:02x}{:02x}{:02x}", c.0, c.1, c.2, c.3).into())
+        }
+        Lit::Pair(a, b) => Value::List(Slice::from(
+            [Value::Num(f64::from(*a)), Value::Num(f64::from(*b))].as_slice(),
+        )),
+        Lit::Len(zgx::layout::Length::Px(n)) => Value::Num(f64::from(*n)),
+        Lit::Len(zgx::layout::Length::Percent(f)) => Value::Str(format!("{}%", f * 100.).into()),
+        Lit::Len(zgx::layout::Length::Auto) => Value::Str("auto".into()),
+        _ => Value::Nil,
+    }
+}
+/// A handler passed through owner `filterer`'s filter `f`, the element's
+/// own (`original`) beneath it: a script's function is called with the
+/// element's (a function of its own VM) and what the handler is given; a
+/// host's is given those as a list, and what it returns is what the
+/// element's is called with (nil: it isn't).
+fn filtered_handler(
+    original: Option<Handler>,
+    filterer: std::rc::Weak<Vm>,
+    f: crate::node::FilterFn,
+    app: &Rc<Vm>,
+    actions: &Actions,
+) -> Option<Handler> {
+    let (weak, actions) = (Rc::downgrade(app), actions.clone());
+    // The element's handler, called with its own VM's values.
+    let call_raw: Rc<dyn Fn(mlua::MultiValue) -> Value> = Rc::new(move |args| {
+        let (Some(original), Some(app)) = (&original, weak.upgrade()) else {
+            return Value::Nil;
+        };
+        run(original, &app, &actions, args)
+            .and_then(|returned| crate::value::convert(returned, None).ok())
+            .unwrap_or(Value::Nil)
+    });
+    // The element's handler, called with values from any VM.
+    let weak = Rc::downgrade(app);
+    let call_original: Rc<dyn Fn(Vec<Value>) -> Value> = {
+        let call_raw = call_raw.clone();
+        Rc::new(move |args: Vec<Value>| {
+            let Some(app) = weak.upgrade() else {
+                return Value::Nil;
+            };
+            call_raw(
+                args.iter()
+                    .filter_map(|arg| crate::value::to_lua(arg, &app.lua, false).ok())
+                    .collect(),
+            )
+        })
+    };
+    // What a script's filter was last given, and the element's arguments it
+    // was made of: passed back as they were (a pointer move's event table,
+    // the same table), the element's are called with its own again, not
+    // made twice more across the VMs.
+    type Passing = std::cell::RefCell<Option<(Vec<mlua::Value>, mlua::MultiValue)>>;
+    let passing: Rc<Passing> = Rc::default();
+    // Seen from the filter's VM: a function of its own.
+    let original_fn = match &f {
+        crate::node::FilterFn::Lua(_) => {
+            let vm = filterer.upgrade()?;
+            let (call, call_raw, passing) =
+                (call_original.clone(), call_raw.clone(), passing.clone());
+            vm.lua
+                .create_function(move |lua, args: mlua::MultiValue| {
+                    let same = passing.borrow().as_ref().and_then(|(given, own)| {
+                        (args.len() == given.len() && args.iter().zip(given).all(|(a, b)| a == b))
+                            .then(|| own.clone())
+                    });
+                    let returned = match same {
+                        Some(own) => call_raw(own),
+                        None => call(
+                            args.into_iter()
+                                .map(|arg| crate::value::convert(arg, None))
+                                .collect::<mlua::Result<Vec<Value>>>()?,
+                        ),
+                    };
+                    crate::value::to_lua(&returned, lua, false)
+                })
+                .map_err(|error| vm.report(error))
+                .ok()
+        }
+        crate::node::FilterFn::Rust(_) => None,
+    };
+    let handler = app
+        .lua
+        .create_function(move |lua, args: mlua::MultiValue| {
+            let returned = match &f {
+                crate::node::FilterFn::Rust(f) => {
+                    let args = args
+                        .into_iter()
+                        .map(|arg| crate::value::convert(arg, None))
+                        .collect::<mlua::Result<Vec<Value>>>()?;
+                    match f(Value::List(Slice::from(args.as_slice()))) {
+                        Value::Nil => Value::Nil,
+                        Value::List(args) => call_original(args.to_vec()),
+                        one => call_original(vec![one]),
+                    }
+                }
+                crate::node::FilterFn::Lua(f) => match (filterer.upgrade(), &original_fn) {
+                    (Some(vm), Some(original_fn)) => {
+                        let mut given = Vec::with_capacity(args.len());
+                        for arg in &args {
+                            let value = crate::value::convert(arg.clone(), None)?;
+                            given.push(crate::value::to_lua(&value, &vm.lua, false)?);
+                        }
+                        let mut call = mlua::MultiValue::new();
+                        call.push_back(mlua::Value::Function(original_fn.clone()));
+                        call.extend(given.iter().cloned());
+                        let before = passing.replace(Some((given, args)));
+                        let returned = vm.call::<mlua::Value>(f, call);
+                        passing.replace(before);
+                        match returned {
+                            Ok(returned) => crate::value::convert(returned, None)?,
+                            Err(error) => {
+                                vm.report_as(error, "a handler filter", f);
+                                Value::Nil
+                            }
+                        }
+                    }
+                    _ => call_raw(args),
+                },
+            };
+            crate::value::to_lua(&returned, lua, false)
+        })
+        .map_err(|error| app.report(error))
+        .ok()?;
+    Some(Handler::Lua(handler))
 }
 /// The places of `ids` in the order `value` lists them: those it names
 /// first, the rest after them as they were (an order filter moves
@@ -1583,9 +2002,14 @@ fn filtered_items(
     })
 }
 
+/// `slots` as a lowering holds them (`Lowering::slots`).
+pub(crate) fn held_slots(slots: crate::node::Slots) -> Option<Rc<crate::node::Slots>> {
+    (!slots.is_empty()).then(|| Rc::new(slots))
+}
 pub(crate) struct Lowering {
-    /// What each slot shows: its contributions and who made them.
-    pub slots: Rc<crate::node::Slots>,
+    /// What each slot shows: its contributions and who made them. None
+    /// while no slot has any: a host loads without allocating for them.
+    pub slots: Option<Rc<crate::node::Slots>>,
     /// What scripts and native owners add at the app's elements, and at
     /// what they add.
     pub hooks: Option<Rc<Hooks>>,
@@ -3255,6 +3679,7 @@ pub(crate) const EACH_ROW: &str = "the row function of ui.each";
 pub(crate) const LIST_ROW: &str = "the row function of ui.list";
 pub(crate) const EACH_KEY: &str = "the key function of ui.each";
 pub(crate) const LIST_KEY: &str = "the key function of ui.list";
+const WRAP_FN: &str = "the wrap function of ui.contribute";
 
 /// Builds a node script function `f` returned, called as `role`: what
 /// else it returned is an error naming it and where it is defined.
@@ -4198,7 +4623,8 @@ fn kind_view(
             from,
         } => column().children(
             low.slots
-                .get(name)
+                .as_deref()
+                .and_then(|slots| slots.get(name))
                 .into_iter()
                 .flatten()
                 .filter(|(owner, _, _)| from.as_deref().is_none_or(|from| **owner == *from))

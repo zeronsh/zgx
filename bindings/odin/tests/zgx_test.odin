@@ -339,6 +339,61 @@ an_owner_adds_first_and_last_children_and_removes_an_element :: proc(t: ^testing
 	testing.expect(t, note[2] > 0)
 }
 
+card :: proc(el: ui.Node) -> ui.Node {return ui.column({ui.text({"Card"}), el})}
+outer :: proc(el: ui.Node) -> ui.Node {return ui.column({ui.text({"Outer"}), el})}
+
+@(test)
+owners_wrap_an_element_and_stack_by_priority :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	ui.mount(h, ui.column({
+		ui.text({ui.id("title"), "Title"}),
+		ui.text({"Below"}),
+	}))
+	inner, out := ui.owner("card"), ui.owner("outer")
+	testing.expect_value(t, ui.contribute(out, "#title", .Wrap, outer, priority = 1), ui.Compose_Error.None)
+	testing.expect_value(t, ui.contribute(inner, "#title", .Wrap, card), ui.Compose_Error.None)
+	testing.expect_value(t, ui.contribute(inner, "#title", .After, card), ui.Compose_Error.Bad_Prop)
+	o, _ := ui.bounds(h, "Outer")
+	c, _ := ui.bounds(h, "Card")
+	title, _ := ui.bounds(h, "Title")
+	below, _ := ui.bounds(h, "Below")
+	testing.expect(t, o[1] < c[1] && c[1] < title[1] && title[1] < below[1])
+
+	testing.expect_value(t, ui.retract(inner), ui.Compose_Error.None)
+	testing.expect(t, !ui.has_text(h, "Card") && ui.has_text(h, "Outer"))
+	testing.expect_value(t, ui.retract(out), ui.Compose_Error.None)
+	testing.expect(t, !ui.has_text(h, "Outer"))
+	title, _ = ui.bounds(h, "Title")
+	testing.expect(t, title[2] > 0)
+}
+
+wide :: proc(w: f64) -> f64 {return 120 if w != w else w} // NaN: an Odin tree's own isn't read back
+let_clicks_through: bool
+gate :: proc() -> bool {return let_clicks_through}
+
+@(test)
+an_owner_filters_a_style_and_a_click :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	clicks := ui.state(0)
+	ui.mount(h, ui.column({ui.button({ui.id("go"), ui.w(60), ui.on_click(add_one, clicks), "Go"})}))
+	gatekeeper := ui.owner("gatekeeper")
+	testing.expect_value(t, ui.filter(gatekeeper, "#go", "w", wide), ui.Compose_Error.None)
+	testing.expect_value(t, ui.filter(gatekeeper, "#go", "on_click", gate), ui.Compose_Error.None)
+	testing.expect_value(t, ui.filter(gatekeeper, "#go", "w", gate), ui.Compose_Error.Bad_Prop)
+	go, _ := ui.bounds(h, "Go", 1)
+	testing.expect_value(t, go[2], 120)
+	testing.expect(t, ui.click(h, "Go"))
+	testing.expect_value(t, ui.get(clicks), 0)
+	let_clicks_through = true
+	testing.expect(t, ui.click(h, "Go"))
+	testing.expect_value(t, ui.get(clicks), 1)
+	testing.expect_value(t, ui.retract(gatekeeper), ui.Compose_Error.None)
+	go, _ = ui.bounds(h, "Go", 1)
+	testing.expect_value(t, go[2], 60)
+}
+
 // Tests run on threads of their own: each its own list.
 on_submitted :: proc(into: ^[dynamic]string, text: string) {append(into, strings.clone(text))}
 

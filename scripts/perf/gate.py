@@ -182,6 +182,9 @@ SCENES = [
     # (each checks its origin and path), as an app with a plugin pays.
     ('mount-composed', 'zgx-script', 'mount_bench', {'N': '1000', 'ONLY': 'luau', 'COMPOSE': 'unrelated',
                                                      'READS': 'COMPOSE'}),
+    # The same, the first row wrapped (an owner's `wrap`) and unwrapped 20
+    # times, a frame each: the row moves into the wrap and back, kept.
+    ('mount-wrap', 'zgx-script', 'mount_bench', {'N': '1000', 'ONLY': 'luau', 'WRAPS': '20', 'READS': 'WRAPS'}),
     # The rows it publishes, made beforehand for every update, are the
     # bench's own and uncounted (`gate_marks`: cachegrind's client requests),
     # since 0.1.8; before, they were a quarter of the cell. Its allocator

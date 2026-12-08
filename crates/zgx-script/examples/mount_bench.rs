@@ -6,7 +6,12 @@
 //! (`N` sets the row count, 2,000 by default; `ONLY=luau|rust` runs one;
 //! `COMPOSE=unrelated` has a native owner add after an element the script
 //! doesn't have, so every element is built where owners add, matching
-//! none: what composition costs an interface it doesn't reach.)
+//! none: what composition costs an interface it doesn't reach. `WRAPS=n`
+//! has the first row wrapped and unwrapped `n` times once mounted, each a
+//! frame: the row moved into the wrap and back, never built again.
+//! `REBUILD=inner|wrap` has, once mounted, a native owner add the first
+//! child inside an element, or the first wrap, where none was: the
+//! interface built again, once, measured as a phase of its own.)
 #[path = "support/bench_limits.rs"]
 mod bench_limits;
 use std::{
@@ -109,13 +114,26 @@ return ui.column { w = 1200, gap = 4, rows }
 "##;
 
 /// Build, mount and lay out, tear down; each phase's cost, and the nodes.
-fn run(luau: bool, n: usize) -> ([Phase; 3], usize) {
-    let mut phases: [Phase; 3] = Default::default();
+fn run(luau: bool, n: usize) -> ([Phase; 4], usize) {
+    let mut phases: [Phase; 4] = Default::default();
     let mut ui = Ui::new(1200., 900.);
     let mut host = None;
     let view = measure(&mut phases[0], || {
         if luau {
-            let code = SCRIPT.replace("local N = ...", &format!("local N = {n}"));
+            let mut code = SCRIPT.replace("local N = ...", &format!("local N = {n}"));
+            if wraps() > 0 {
+                // Wrapped where the interface is built: elements with an id
+                // are portable from the start.
+                code = code.replace(
+                    "gap = 8, px = 12",
+                    "id = i == 1 and \"first\" or nil, gap = 8, px = 12",
+                );
+                let composition = zgx_script::Composition::of(&ui.runtime);
+                let owner = composition.owner("wraps");
+                composition
+                    .wrap(owner, "#nowhere", 0, |el| el)
+                    .expect("a target");
+            }
             if std::env::var("COMPOSE").is_ok_and(|c| c == "unrelated") {
                 let composition = zgx_script::Composition::of(&ui.runtime);
                 let owner = composition.owner("bench");
@@ -142,13 +160,55 @@ fn run(luau: bool, n: usize) -> ([Phase; 3], usize) {
                 zgx_fingerprint::frame(&ui.scene.borrow(), &flushed);
             }
         }
+        if luau {
+            let composition = zgx_script::Composition::of(&ui.runtime);
+            for _ in 0..wraps() {
+                let card = composition.owner("card");
+                composition
+                    .wrap(card, "#first", 0, |el| {
+                        column().gap(2.).child(text("Card")).child(el)
+                    })
+                    .expect("a target");
+                ui.prepare_frame();
+                composition.retract(card).expect("an owner");
+                ui.prepare_frame();
+            }
+        }
     });
+    let rebuild = std::env::var("REBUILD").ok();
+    if luau && let Some(rebuild) = rebuild {
+        let composition = zgx_script::Composition::of(&ui.runtime);
+        let owner = composition.owner("first");
+        measure(&mut phases[3], || {
+            match rebuild.as_str() {
+                "wrap" => composition.wrap(owner, "#nowhere", 0, |el| el),
+                _ => composition.contribute(
+                    owner,
+                    "#nowhere",
+                    zgx_script::Placement::Prepend,
+                    0,
+                    div,
+                ),
+            }
+            .expect("a target");
+            ui.prepare_frame();
+            ui.scene.borrow_mut().flush();
+        });
+    }
     let nodes = ui.scene.borrow().len();
     measure(&mut phases[2], || {
         drop(ui);
         drop(host);
     });
     (phases, nodes)
+}
+
+/// How often the first row is wrapped and unwrapped (`WRAPS`).
+fn wraps() -> usize {
+    std::env::var("WRAPS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0)
 }
 
 fn main() {
@@ -179,5 +239,8 @@ fn main() {
             cell(&phases[1]),
             cell(&phases[2])
         );
+        if phases[3].time > Duration::ZERO {
+            println!("  {name:5} rebuild {}", cell(&phases[3]));
+        }
     }
 }
