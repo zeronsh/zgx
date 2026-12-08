@@ -257,4 +257,8 @@ foreign lib {
 	zgx_open_files :: proc(picker: ^Raw_Picker, done: Raw_Paths_Fn, data, user: rawptr) ---
 	zgx_save_file :: proc(picker: ^Raw_Picker, done: Raw_Paths_Fn, data, user: rawptr) ---
 	zgx_open_folder :: proc(picker: ^Raw_Picker, done: Raw_Paths_Fn, data, user: rawptr) ---
+
+	// The overlays area's (crates/zgx-c/src/overlays.rs).
+	zgx_toast :: proc(runtime: Raw_Runtime, toast: ^Raw_Toast) -> u64 ---
+	zgx_dismiss_toast :: proc(runtime: Raw_Runtime, id: u64) ---
 }

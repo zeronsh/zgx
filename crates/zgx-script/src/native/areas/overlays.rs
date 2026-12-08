@@ -32,6 +32,7 @@ pub(super) const AREA: Area = Area {
         ("SUBMENU", kind::SUBMENU),
         ("MENU_ITEM", kind::MENU_ITEM),
         ("LAYER", kind::LAYER),
+        ("TOAST_HOST", kind::TOAST_HOST),
     ],
     extras: &[
         ("OPEN", extra::OPEN),
@@ -73,6 +74,9 @@ pub mod kind {
     /// Over the window and non-modal (toasts): no focus, no backdrop; the
     /// pointer passes through but for what it holds.
     pub const LAYER: u16 = AT + 5;
+    /// Where the runtime's toasts ([`super::toast`]) show: the window's
+    /// corner, over the content. Nothing while none shows.
+    pub const TOAST_HOST: u16 = AT + 6;
 }
 /// This area's properties.
 pub mod extra {
@@ -250,6 +254,9 @@ pub(super) unsafe fn made<const COMPOSED: bool>(
     raw: &RawNode,
     own: &[RawProp],
 ) -> Option<Made> {
+    if raw.kind == kind::TOAST_HOST {
+        return toast_host();
+    }
     // SAFETY: the caller's.
     let r = unsafe { read(own) };
     // Every overlay opens and closes by its state: none, nothing made.
@@ -388,4 +395,76 @@ unsafe fn items(raw: &RawTree) -> Vec<View> {
         Some(_) => unsafe { kids::<true>(&tree, root, raw) },
         None => unsafe { kids::<false>(&tree, root, raw) },
     }
+}
+
+/// The toasts' host, while one shows: as a script's root holds it.
+#[cfg(feature = "components")]
+fn toast_host() -> Option<Made> {
+    let view = zgx::compose::component(|cx| {
+        let toaster = zgx_components::Toaster::of(&cx.runtime());
+        div().child_when(
+            move || toaster.any().then_some(()),
+            |_, _| zgx_components::toast_host(),
+        )
+    });
+    Some(Made {
+        view,
+        kids_made: false,
+    })
+}
+#[cfg(not(feature = "components"))]
+fn toast_host() -> Option<Made> {
+    None
+}
+
+/// A toast as the C interface gives it (`ui.toast`): its title, body and
+/// action's label (each empty for none), kind (0 info, 1 success, 2
+/// warning, 3 error), how long it stays in milliseconds (below 0: its
+/// kind's default), and what its action runs.
+#[doc(hidden)]
+#[cfg(feature = "components")]
+pub struct ToastSpec<'a> {
+    pub title: &'a str,
+    pub body: &'a str,
+    pub kind: u32,
+    pub duration_ms: f64,
+    pub action_label: &'a str,
+    pub action: Option<(Callback, *mut std::ffi::c_void, *mut std::ffi::c_void)>,
+}
+
+/// Shows a toast on `runtime`'s host; its id dismisses it.
+///
+/// # Safety
+/// `spec.action` may be called with its words while the toast shows.
+#[doc(hidden)]
+#[cfg(feature = "components")]
+pub unsafe fn toast(runtime: &zgx::reactive::Runtime, spec: ToastSpec) -> u64 {
+    use zgx_components::{Toast, ToastKind, Toaster};
+    let mut toast = Toast::new(spec.title);
+    if !spec.body.is_empty() {
+        toast = toast.body(spec.body);
+    }
+    toast = toast.kind(match spec.kind {
+        1 => ToastKind::Success,
+        2 => ToastKind::Warning,
+        3 => ToastKind::Error,
+        _ => ToastKind::Info,
+    });
+    if spec.duration_ms >= 0. && spec.duration_ms.is_finite() {
+        toast = toast.duration(std::time::Duration::from_secs_f64(spec.duration_ms / 1000.));
+    }
+    if let Some((f, data, user)) = spec.action
+        && !spec.action_label.is_empty()
+    {
+        // SAFETY: the caller's.
+        toast = toast.action(spec.action_label, move || unsafe { f(data, user) });
+    }
+    Toaster::of(runtime).show(toast)
+}
+
+/// Takes the toast `id` away, if it still shows.
+#[doc(hidden)]
+#[cfg(feature = "components")]
+pub fn dismiss_toast(runtime: &zgx::reactive::Runtime, id: u64) {
+    zgx_components::Toaster::of(runtime).dismiss(id);
 }

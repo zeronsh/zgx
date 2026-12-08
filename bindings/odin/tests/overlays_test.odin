@@ -40,3 +40,38 @@ overlays_open_and_close_by_their_state :: proc(t: ^testing.T) {
 	testing.expect(t, ui.click(h, "New"))
 	testing.expect_value(t, ran, 1)
 }
+
+undone: int
+
+@(test)
+a_toast_shows_at_the_host_until_dismissed_or_its_time :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	ui.mount(h, ui.column({ui.text({"content"}), ui.toast_host()}))
+	undone = 0
+	id := ui.toast({title = "Saved", body = "All changes", kind = .Success, action_label = "Undo", action = proc() {undone += 1}})
+	ui.wait(h, 0)
+	testing.expect(t, ui.has_text(h, "Saved"))
+	testing.expect(t, ui.has_text(h, "All changes"))
+	testing.expect(t, ui.click(h, "Undo"))
+	testing.expect_value(t, undone, 1)
+	ui.wait(h, 1000)
+	testing.expect(t, !ui.has_text(h, "Saved"))
+	_ = id
+	gone := ui.toast({title = "Failed", kind = .Error})
+	ui.wait(h, 0)
+	testing.expect(t, ui.has_text(h, "Failed"))
+	// An error's stays until dismissed.
+	ui.wait(h, 10_000)
+	testing.expect(t, ui.has_text(h, "Failed"))
+	ui.dismiss_toast(gone)
+	ui.wait(h, 1000)
+	testing.expect(t, !ui.has_text(h, "Failed"))
+	// Off the toasts: one under the pointer waits for it to leave.
+	testing.expect(t, ui.hover_over(h, "content"))
+	ui.toast({title = "Brief", duration_ms = 100})
+	ui.wait(h, 0)
+	testing.expect(t, ui.has_text(h, "Brief"))
+	ui.wait(h, 1000)
+	testing.expect(t, !ui.has_text(h, "Brief"))
+}

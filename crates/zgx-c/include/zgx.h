@@ -73,6 +73,11 @@ typedef struct zgx_app zgx_app;
 typedef struct zgx_headless zgx_headless;
 
 typedef void (*zgx_callback)(void *data, void *user);
+/* Text by place and length (UTF-8). */
+typedef struct zgx_str {
+    const uint8_t *at;
+    size_t len;
+} zgx_str;
 /* Each function zgx calls takes the two words it was given with it (a
  * property's b and c; a computed value's data and user). */
 typedef void (*zgx_row)(void *data, void *user, uint64_t index, zgx_tree *out);
