@@ -675,12 +675,13 @@ JOBS = int(os.environ.get('ZGX_GATE_JOBS', '1'))
 # animate) that counted the same on xeon, base and head, alone, then 16
 # at once with every other scene, then alone, in two runs of main
 # (47926376341, 47931571648; animate in the second, with getrusage on the
-# stepped clock). Every other scene is counted alone, after
+# stepped clock), and the fifteen after them (micro-vscroll-fixed-luau to
+# md-stream-fade), whose counts moved with zgx's timer thread or the
+# script watchdog until #2616 and counted the same in the same way on main
+# after its merge (47974098681). Every other scene is counted alone, after
 # them, so a new scene stays serial until shown to count the same. Not
-# here: those whose counts move with zgx's timer thread or the script
-# watchdog (list-state, list-estimate, library-scroll, transcript-scroll,
-# app-mail, ...), with Luau's string table (app-code), or with malloc's
-# placement (video).
+# here: those whose counts move with Luau's string table (app-sketch,
+# app-code, app-code-search) or with malloc's placement (video).
 AT_ONCE = frozenset((
     'heavy-both', 'heavy-stream', 'heavy-scroll', 'heavy-stream-at', 'lab-stream', 'lab-scroll', 'micro-state',
     'micro-vscroll-fixed', 'micro-vscroll-variable', 'editor-scroll', 'micro-state-luau', 'marks-rust', 'style',
@@ -691,6 +692,9 @@ AT_ONCE = frozenset((
     'fx-none', 'fx-layer', 'fx-reader', 'fx-passes', 'scroll-glass', 'scroll-glass-pointer',
     'mount', 'script-layout', 'spans-plain', 'spans-md', 'md-stream', 'md-stream-text', 'md-stream-fade-between',
     'note-letters', 'note-fence', 'animate',
+    'micro-vscroll-fixed-luau', 'micro-vscroll-variable-luau', 'script-update', 'anime', 'spans-follow',
+    'list-state', 'app-mail', 'list-estimate', 'library-scroll', 'library-scroll-lazy', 'transcript-scroll',
+    'transcript-scroll-plain', 'startup', 'app-chat', 'md-stream-fade',
 ))
 
 
