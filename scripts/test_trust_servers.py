@@ -47,6 +47,15 @@ class Https(unittest.TestCase):
                 ssl.create_default_context().wrap_socket(raw, server_hostname="127.0.0.1")
         self.assertTrue(self.get().startswith(b"HTTP/1.0 200"))
 
+    def test_each_connection_says_what_it_came_to(self):
+        with socket.create_connection(("127.0.0.1", self.port), timeout=5) as raw:
+            with self.assertRaises(ssl.SSLCertVerificationError):
+                ssl.create_default_context().wrap_socket(raw, server_hostname="127.0.0.1")
+        self.get()
+        # Each on its own thread: the refusal may be told after the next connection.
+        said = sorted(line.split(" ", 1)[1].split(":")[0] for line in self.server.connections)
+        self.assertEqual(said, ["connected", "connected", "refused", "shook hands"])
+
 
 if __name__ == "__main__":
     unittest.main()

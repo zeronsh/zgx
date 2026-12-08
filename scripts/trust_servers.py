@@ -7,13 +7,15 @@ wrong is its issuer: a page that loads posts `{"tls": "<path>"}` to the app.
 (user `zgx`, password `secret`): with them a page posts `{"auth": "ok"}`,
 without them the refusal's page posts `{"auth": "refused"}`. Each runs on a
 thread of its own and returns its base URL; each request's path is kept in
-the server's `paths`.
+the server's `paths`, and what each TLS connection came to in its
+`connections`.
 """
 import base64
 import http.server
 import pathlib
 import ssl
 import threading
+import time
 
 FIXTURE = pathlib.Path(__file__).resolve().parent / "fixtures" / "selfsigned-127.0.0.1.pem"
 CREDENTIALS = "Basic " + base64.b64encode(b"zgx:secret").decode()
@@ -37,18 +39,29 @@ class TlsServer(http.server.ThreadingHTTPServer):
     handshake_seconds = 10
 
     def finish_request(self, request, client_address):
+        # What each connection came to, for a probe's failure to say:
+        # `connected`, then `shook hands` or `refused: <why>`.
+        self.seen("connected")
         request.settimeout(self.handshake_seconds)
         try:
             request = self.context.wrap_socket(request, server_side=True)
-        except (ssl.SSLError, OSError):
-            return  # a client refusing the certificate, or never starting, ends here
+        except (ssl.SSLError, OSError) as error:
+            # A client refusing the certificate, or never starting, ends here.
+            self.seen(f"refused: {error}")
+            return
+        self.seen("shook hands")
         request.settimeout(None)
         super().finish_request(request, client_address)
+
+    def seen(self, what):
+        now = time.time()
+        self.connections.append(f"{time.strftime('%H:%M:%S', time.localtime(now))}.{int(now * 1000) % 1000:03} {what}")
 
 
 def serve(handler, context=None):
     server = (TlsServer if context is not None else http.server.ThreadingHTTPServer)(("127.0.0.1", 0), handler)
     server.paths = []
+    server.connections = []
     server.context = context
     threading.Thread(target=server.serve_forever, daemon=True).start()
     scheme = "https" if context is not None else "http"
