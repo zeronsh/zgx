@@ -126,9 +126,18 @@ fn contributing_and_taking_back_returns_to_the_baseline() {
         let shown = texts(ui);
         assert!(!shown.iter().any(|t| t == "Added") && shown.iter().any(|t| t == "Title"));
     };
-    // Warm: what grows to its working size once (the scene's, the
-    // runtime's) does, some of it only past a hundred cycles (measured
-    // flat over a thousand after).
+    // Warm: what grows to its working size once does. Each cycle mounts
+    // and removes the same few nodes under new generations, so two
+    // collections step up a few times and then hold:
+    // - the scene's `dirty` queue doubles at cycles 13 and 45 (+256, +512
+    //   bytes): with no frame painted it is only compacted past twice the
+    //   arena's slots (`Scene::remove`), so its room is bounded by them;
+    // - the `Ui`'s per-node `owned` map: removed nodes' entries leave
+    //   tombstones, and the rehash they force once, near cycle 97 on macOS
+    //   (+2,592 bytes), may move it to the next size if the live entries
+    //   then reach half its buckets; later ones rehash in place, as its live
+    //   entries (the nodes mounted) do not grow.
+    // Measured flat over 2,000 cycles after, on macOS and Linux.
     for _ in 0..200 {
         cycle(&mut ui, "warm");
     }
