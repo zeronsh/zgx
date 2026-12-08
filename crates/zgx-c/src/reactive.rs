@@ -7,6 +7,7 @@
 use crate::Runtime;
 use std::{ffi::c_void, rc::Rc, time::Duration};
 use zgx::compose::{RowAlign, ScrollIntoView};
+use zgx::reactive::Signal;
 use zgx_script::native::{
     Callback,
     areas::reactive::{NodeRef, Timer, timer},
@@ -278,5 +279,200 @@ pub unsafe extern "C" fn zgx_ref_unlock_pointer(r: *const c_void) {
     // SAFETY: the caller's.
     if let Some(n) = unsafe { first(r) } {
         n.unlock_pointer();
+    }
+}
+
+// Lists: a state holding words in order (an app's ids, indexes or
+// handles), changed in place as `State:push`, `:insert`, `:remove` and
+// `:set_key` change a script's list, each change updating what follows
+// it once. `each` makes a row per word, keyed by it (`extra::EACH_LIST`).
+
+/// The list behind a handle.
+///
+/// # Safety
+/// `list` came from [`zgx_list_new`] and is live.
+unsafe fn list(list: *const c_void) -> std::mem::ManuallyDrop<zgx::reactive::Signal<Vec<u64>>> {
+    // SAFETY: the caller's.
+    unsafe { crate::lent::<Vec<u64>>(list) }
+}
+
+/// A list state holding `count` words from `items`.
+///
+/// # Safety
+/// `runtime` is live; `items` is `count` words, live for the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_list_new(
+    runtime: *const Runtime,
+    items: *const u64,
+    count: usize,
+) -> *const c_void {
+    // SAFETY: the caller's.
+    let items = unsafe { words(items, count) }.to_vec();
+    // SAFETY: the caller's.
+    unsafe { &*runtime }.signal(items).into_raw().cast()
+}
+
+/// `count` words at `at`, or none.
+///
+/// # Safety
+/// `at` is `count` words.
+unsafe fn words<'a>(at: *const u64, count: usize) -> &'a [u64] {
+    match count {
+        0 => &[],
+        // SAFETY: the caller's.
+        n => unsafe { std::slice::from_raw_parts(at, n) },
+    }
+}
+
+/// Lets go of the caller's handle; the list lives on while views show it.
+///
+/// # Safety
+/// `list` is a live list, let go once.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_list_release(list: *const c_void) {
+    // SAFETY: the caller's.
+    drop(unsafe { Signal::<Vec<u64>>::from_raw(list.cast()) });
+}
+
+/// How many words it holds: followed.
+///
+/// # Safety
+/// `l` is a live list.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_list_len(l: *const c_void) -> u64 {
+    // SAFETY: the caller's.
+    unsafe { list(l) }.with(|v| v.len() as u64)
+}
+
+/// The word at `index` into `out`: false past its end. Followed.
+///
+/// # Safety
+/// `l` is a live list; `out` one word.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_list_at(l: *const c_void, index: u64, out: *mut u64) -> bool {
+    // SAFETY: the caller's.
+    let found = unsafe { list(l) }.with(|v| v.get(index as usize).copied());
+    // SAFETY: the caller's: one word.
+    found.inspect(|w| unsafe { *out = *w }).is_some()
+}
+
+/// Its words, up to `room` of them, into `out`; how many it holds (more
+/// than `room`: not all were written). Followed.
+///
+/// # Safety
+/// `l` is a live list; `out` has `room` words.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_list_read(l: *const c_void, out: *mut u64, room: u64) -> u64 {
+    // SAFETY: the caller's.
+    unsafe { list(l) }.with(|v| {
+        let n = v.len().min(room as usize);
+        // SAFETY: the caller's: `room` words.
+        unsafe { std::ptr::copy_nonoverlapping(v.as_ptr(), out, n) };
+        v.len() as u64
+    })
+}
+
+/// Where `word` first is, or -1. Followed.
+///
+/// # Safety
+/// `l` is a live list.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_list_index_of(l: *const c_void, word: u64) -> i64 {
+    // SAFETY: the caller's.
+    unsafe { list(l) }.with(|v| v.iter().position(|w| *w == word).map_or(-1, |i| i as i64))
+}
+
+/// Adds `word` at its end.
+///
+/// # Safety
+/// `l` is a live list.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_list_push(l: *const c_void, word: u64) {
+    // SAFETY: the caller's.
+    unsafe { list(l) }.update(|v| v.push(word));
+}
+
+/// Puts `word` at `index` (its end, past it).
+///
+/// # Safety
+/// `l` is a live list.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_list_insert(l: *const c_void, index: u64, word: u64) {
+    // SAFETY: the caller's.
+    unsafe { list(l) }.update(|v| v.insert((index as usize).min(v.len()), word));
+}
+
+/// Takes out the word at `index` into `out`; false (nothing changed) past
+/// its end.
+///
+/// # Safety
+/// `l` is a live list; `out` one word, or null.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_list_remove(l: *const c_void, index: u64, out: *mut u64) -> bool {
+    // SAFETY: the caller's.
+    let l = unsafe { list(l) };
+    if index >= l.with_untracked(|v| v.len() as u64) {
+        return false;
+    }
+    let mut gone = 0;
+    l.update(|v| gone = v.remove(index as usize));
+    if !out.is_null() {
+        // SAFETY: the caller's: one word.
+        unsafe { *out = gone };
+    }
+    true
+}
+
+/// Sets the word at `index`; false (nothing changed) past its end.
+///
+/// # Safety
+/// `l` is a live list.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_list_set(l: *const c_void, index: u64, word: u64) -> bool {
+    // SAFETY: the caller's.
+    let l = unsafe { list(l) };
+    let i = index as usize;
+    match l.with_untracked(|v| v.get(i).copied()) {
+        None => false,
+        Some(w) if w == word => true,
+        Some(_) => {
+            l.update(|v| v[i] = word);
+            true
+        }
+    }
+}
+
+/// Moves the word at `from` to `to` (each clamped to its end); a keyed
+/// row moves with it, keeping its view.
+///
+/// # Safety
+/// `l` is a live list.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_list_move(l: *const c_void, from: u64, to: u64) {
+    // SAFETY: the caller's.
+    let l = unsafe { list(l) };
+    let len = l.with_untracked(Vec::len);
+    let (from, to) = (from as usize, (to as usize).min(len.saturating_sub(1)));
+    if from >= len || from == to {
+        return;
+    }
+    l.update(|v| {
+        let w = v.remove(from);
+        v.insert(to, w);
+    });
+}
+
+/// Holds `count` words from `items` in place of what it held.
+///
+/// # Safety
+/// `l` is a live list; `items` is `count` words, live for the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_list_replace(l: *const c_void, items: *const u64, count: usize) {
+    // SAFETY: the caller's.
+    let items = unsafe { words(items, count) };
+    // SAFETY: the caller's.
+    let l = unsafe { list(l) };
+    if l.with_untracked(|v| v.as_slice() != items) {
+        l.set(items.to_vec());
     }
 }

@@ -248,6 +248,22 @@ foreign lib {
 	zgx_ref_scroll_to_row :: proc(ref: rawptr, index: u64, align: u32) -> bool ---
 	zgx_ref_lock_pointer :: proc(ref: rawptr) -> bool ---
 	zgx_ref_unlock_pointer :: proc(ref: rawptr) ---
+	zgx_list_new :: proc(runtime: Raw_Runtime, items: [^]u64, count: uint) -> rawptr ---
+	zgx_list_release :: proc(list: rawptr) ---
+	zgx_list_len :: proc(list: rawptr) -> u64 ---
+	zgx_list_at :: proc(list: rawptr, index: u64, out: ^u64) -> bool ---
+	zgx_list_read :: proc(list: rawptr, out: [^]u64, room: u64) -> u64 ---
+	zgx_list_index_of :: proc(list: rawptr, word: u64) -> i64 ---
+	zgx_list_push :: proc(list: rawptr, word: u64) ---
+	zgx_list_insert :: proc(list: rawptr, index: u64, word: u64) ---
+	zgx_list_remove :: proc(list: rawptr, index: u64, out: ^u64) -> bool ---
+	zgx_list_set :: proc(list: rawptr, index: u64, word: u64) -> bool ---
+	zgx_list_move :: proc(list: rawptr, from: u64, to: u64) ---
+	zgx_list_replace :: proc(list: rawptr, items: [^]u64, count: uint) ---
+
+	// The controls area's (crates/zgx-c/src/controls.rs).
+	zgx_combo_item :: proc(out: rawptr, value, label, detail: Raw_Str, has_detail: bool) ---
+	zgx_tab_label :: proc(out: rawptr, label: Raw_Str, closable: bool) ---
 
 	// The platform area's (crates/zgx-c/src/platform.rs).
 	zgx_clipboard_read :: proc(f: Raw_Text_Fn, data, user: rawptr) -> bool ---
@@ -258,6 +274,8 @@ foreign lib {
 	zgx_open_files :: proc(picker: ^Raw_Picker, done: Raw_Paths_Fn, data, user: rawptr) ---
 	zgx_save_file :: proc(picker: ^Raw_Picker, done: Raw_Paths_Fn, data, user: rawptr) ---
 	zgx_open_folder :: proc(picker: ^Raw_Picker, done: Raw_Paths_Fn, data, user: rawptr) ---
+	zgx_fetch :: proc(runtime: Raw_Runtime, request: ^Raw_Request, calls: ^Raw_Fetch_Calls) -> u64 ---
+	zgx_fetch_cancel :: proc(id: u64) ---
 
 	// The overlays area's (crates/zgx-c/src/overlays.rs).
 	zgx_toast :: proc(runtime: Raw_Runtime, toast: ^Raw_Toast) -> u64 ---
