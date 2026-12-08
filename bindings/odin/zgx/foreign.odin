@@ -37,9 +37,11 @@ when ZGX_SHARED {
 		ZGX_LIB,
 		"system:System.framework",
 		"system:AppKit.framework",
+		"system:AudioToolbox.framework",
 		"system:ApplicationServices.framework",
 		"system:AVFoundation.framework",
 		"system:Carbon.framework",
+		"system:CoreAudio.framework",
 		"system:CoreFoundation.framework",
 		"system:CoreGraphics.framework",
 		"system:CoreMedia.framework",
@@ -85,9 +87,11 @@ when ZGX_SHARED {
 } else {
 	foreign import lib {
 		ZGX_LIB,
-		// Linking needs libdbus-1's development package; the rest of what
-		// zgx uses (X11, Wayland, fonts, Vulkan) it loads as it runs.
+		// Linking needs libdbus-1's and ALSA's development packages (ALSA
+		// for sound); the rest of what zgx uses (X11, Wayland, fonts,
+		// Vulkan) it loads as it runs.
 		"system:dbus-1",
+		"system:asound",
 		CXX_LIB,
 		"system:gcc_s",
 		"system:util",
@@ -226,6 +230,9 @@ foreign lib {
 	zgx_headless_hover_text :: proc(headless: Raw_Headless, text: [^]u8, len: uint) -> bool ---
 	zgx_headless_drag_text :: proc(headless: Raw_Headless, from: [^]u8, from_len: uint, to: [^]u8, to_len: uint) -> bool ---
 	zgx_headless_bounds :: proc(headless: Raw_Headless, text: [^]u8, len: uint, up: u32, out: ^[4]f32) -> bool ---
+	zgx_headless_swipe_text :: proc(headless: Raw_Headless, text: [^]u8, len: uint, forward: bool) -> bool ---
+	zgx_headless_semantics :: proc(headless: Raw_Headless, text: [^]u8, len: uint, up: u32, out: ^Raw_Semantics) -> bool ---
+	zgx_headless_semantics_ref :: proc(headless: Raw_Headless, r: rawptr, out: ^Raw_Semantics) -> bool ---
 	zgx_headless_type :: proc(headless: Raw_Headless, text: [^]u8, len: uint) -> bool ---
 	zgx_headless_free :: proc(headless: Raw_Headless) ---
 
@@ -248,6 +255,30 @@ foreign lib {
 	zgx_ref_scroll_to_row :: proc(ref: rawptr, index: u64, align: u32) -> bool ---
 	zgx_ref_lock_pointer :: proc(ref: rawptr) -> bool ---
 	zgx_ref_unlock_pointer :: proc(ref: rawptr) ---
+	zgx_list_new :: proc(runtime: Raw_Runtime, items: [^]u64, count: uint) -> rawptr ---
+	zgx_list_release :: proc(list: rawptr) ---
+	zgx_list_len :: proc(list: rawptr) -> u64 ---
+	zgx_list_at :: proc(list: rawptr, index: u64, out: ^u64) -> bool ---
+	zgx_list_read :: proc(list: rawptr, out: [^]u64, room: u64) -> u64 ---
+	zgx_list_index_of :: proc(list: rawptr, word: u64) -> i64 ---
+	zgx_state_int_peek :: proc(state: rawptr) -> i64 ---
+	zgx_state_num_peek :: proc(state: rawptr) -> f64 ---
+	zgx_state_bool_peek :: proc(state: rawptr) -> bool ---
+	zgx_state_str_peek :: proc(state: rawptr, out: [^]u8, cap: uint) -> uint ---
+	zgx_state_str_sub :: proc(state: rawptr, from, to: uint, out: [^]u8, cap: uint) -> uint ---
+	zgx_state_str_find :: proc(state: rawptr, query: [^]u8, len: uint, match_case: bool, limit: uint, out: [^]u64, cap: uint, more: ^bool) -> uint ---
+	zgx_list_push :: proc(list: rawptr, word: u64) ---
+	zgx_list_insert :: proc(list: rawptr, index: u64, word: u64) ---
+	zgx_list_remove :: proc(list: rawptr, index: u64, out: ^u64) -> bool ---
+	zgx_list_set :: proc(list: rawptr, index: u64, word: u64) -> bool ---
+	zgx_list_move :: proc(list: rawptr, from: u64, to: u64) ---
+	zgx_list_replace :: proc(list: rawptr, items: [^]u64, count: uint) ---
+
+	// The controls area's (crates/zgx-c/src/controls.rs).
+	zgx_combo_item :: proc(out: rawptr, value, label, detail: Raw_Str, has_detail: bool) ---
+	zgx_drag_export_item :: proc(out: rawptr, kind: u32, bytes: Raw_Str) ---
+	zgx_tab_label :: proc(out: rawptr, label: Raw_Str, closable: bool) ---
+	zgx_select_option :: proc(out: rawptr, value, label: Raw_Str, disabled: bool) ---
 
 	// The platform area's (crates/zgx-c/src/platform.rs).
 	zgx_clipboard_read :: proc(f: Raw_Text_Fn, data, user: rawptr) -> bool ---
@@ -258,10 +289,103 @@ foreign lib {
 	zgx_open_files :: proc(picker: ^Raw_Picker, done: Raw_Paths_Fn, data, user: rawptr) ---
 	zgx_save_file :: proc(picker: ^Raw_Picker, done: Raw_Paths_Fn, data, user: rawptr) ---
 	zgx_open_folder :: proc(picker: ^Raw_Picker, done: Raw_Paths_Fn, data, user: rawptr) ---
+	zgx_fetch :: proc(runtime: Raw_Runtime, request: ^Raw_Request, calls: ^Raw_Fetch_Calls) -> u64 ---
+	zgx_fetch_cancel :: proc(id: u64) ---
 
 	// The overlays area's (crates/zgx-c/src/overlays.rs).
 	zgx_toast :: proc(runtime: Raw_Runtime, toast: ^Raw_Toast) -> u64 ---
 	zgx_dismiss_toast :: proc(runtime: Raw_Runtime, id: u64) ---
+	// The components area's (crates/zgx-c/src/components.rs).
+	zgx_days_in_month :: proc(year: i32, month: u8) -> u8 ---
+	zgx_is_leap_year :: proc(year: i32) -> bool ---
+	zgx_fuzzy_score :: proc(query: [^]u8, query_len: uint, candidate: [^]u8, candidate_len: uint, score: ^i32) -> bool ---
+	zgx_editor_step :: proc(r: rawptr, which: u32) -> bool ---
+	zgx_editor_scroll_to_line :: proc(r: rawptr, line: u64, align: u32) -> bool ---
+	zgx_editor_offset_at :: proc(r: rawptr, x, y: f32, out: ^u64) -> bool ---
+	zgx_editor_insert_atom :: proc(r: rawptr, label: [^]u8, label_len: uint, atom: ^Raw_Atom, key: Raw_Text_Fn, data, user: rawptr) -> bool ---
+	zgx_editor_atoms :: proc(r: rawptr, f: proc "c" (data, user: rawptr, atoms: [^]Raw_Atom, n: uint), data, user: rawptr) -> bool ---
+	// The windows area's (crates/zgx-c/src/windows.rs).
+	zgx_window_main :: proc() -> u64 ---
+	zgx_window_open_now :: proc(window: u64) -> bool ---
+	zgx_window_bool :: proc(window: u64, which: u32) -> rawptr ---
+	zgx_window_num :: proc(window: u64, which: u32) -> rawptr ---
+	zgx_window_rect :: proc(window: u64, which: u32, out: ^[4]f32) -> bool ---
+	zgx_window_transition :: proc(window: u64, duration: ^f64) -> u32 ---
+	zgx_window_popups :: proc(window: u64, out: [^]Popup, cap: uint) -> uint ---
+	zgx_window_info_get :: proc(window: u64, out: ^Raw_Window_Info) -> bool ---
+	zgx_window_last_error :: proc(window: u64, f: Raw_Text_Fn, data, user: rawptr) -> bool ---
+	zgx_window_displays :: proc(window: u64, f: proc "c" (data, user: rawptr, at: [^]Raw_Display, count: uint), data, user: rawptr) -> bool ---
+	zgx_window_hold_frames :: proc(window: u64, ms: f64) ---
+	zgx_window_set_flag :: proc(window: u64, which: u32, on: bool) ---
+	zgx_window_set_size :: proc(window: u64, which: u32, width, height: f64) ---
+	zgx_window_set_bounds :: proc(window: u64, x, y: i32, width, height: u32, placed: bool) ---
+	zgx_window_set_title :: proc(window: u64, at: [^]u8, len: uint) ---
+	zgx_window_set_glass :: proc(window: u64, glass: u32, plain: bool) ---
+	zgx_window_set_appearance :: proc(window: u64, appearance: u32) ---
+	zgx_window_set_frame_rate :: proc(window: u64, hz: f64) ---
+	zgx_window_do :: proc(window: u64, what: u32) ---
+	zgx_window_open :: proc(options: ^Raw_Window_Options, build: proc "c" (data, user: rawptr, window: u64) -> Raw_View, data, user: rawptr, free: Raw_Free) -> u64 ---
+	zgx_window_declare :: proc(open: rawptr, options: ^Raw_Window_Options, build: proc "c" (data, user: rawptr, window: u64) -> Raw_View, data, user: rawptr, free: Raw_Free) -> u64 ---
+	zgx_window_forget :: proc(declared: u64) ---
+	zgx_windows_follow :: proc(items: ^Raw_Item_Windows) -> u64 ---
+	zgx_on_menu_action :: proc(f: proc "c" (data, user: rawptr, at: [^]u8, len: uint), data, user: rawptr) ---
+	zgx_set_menus :: proc(menus: [^]Raw_Menu, len: uint, error: Raw_Text_Fn, data, user: rawptr) -> bool ---
+	zgx_set_menu_state :: proc(action: [^]u8, len: uint, enabled, checked: u32) -> bool ---
+	zgx_has_native_app_menu :: proc() -> bool ---
+	zgx_command_add :: proc(command: ^Raw_App_Command, run: proc "c" (data, user: rawptr), data, user: rawptr, free: proc "c" (data, user: rawptr)) -> bool ---
+	zgx_command_remove :: proc(id: [^]u8, len: uint) -> bool ---
+	zgx_command_run :: proc(id: [^]u8, len: uint) -> bool ---
+	zgx_app_run_with :: proc(options: ^Raw_App_Options, setup: Raw_Setup, data: rawptr) -> i32 ---
+	zgx_app_quit :: proc() ---
+	zgx_release_thread_heap :: proc() ---
+	// The embed area's (crates/zgx-c/src/embed.rs).
+	zgx_term_new :: proc(runtime: Raw_Runtime, options: ^Raw_Term_Options) -> rawptr ---
+	zgx_term_release :: proc(term: rawptr) ---
+	zgx_term_terminal :: proc(term: rawptr) -> rawptr ---
+	zgx_term_id :: proc(term: rawptr) -> u64 ---
+	zgx_term_on_event :: proc(term: rawptr, f: proc "c" (data, user: rawptr, e: ^Raw_Term_Event), data, user: rawptr, free: proc "c" (data, user: rawptr)) ---
+	zgx_term_on_clipboard_read :: proc(term: rawptr, f: proc "c" (data, user: rawptr, request: rawptr), data, user: rawptr, free: proc "c" (data, user: rawptr)) ---
+	zgx_term_clipboard_answer :: proc(request: rawptr, allow: bool) ---
+	zgx_term_text :: proc(term: rawptr, which: u32, f: Raw_Text_Fn, data, user: rawptr) ---
+	zgx_term_num :: proc(term: rawptr, which: u32) -> f64 ---
+	zgx_term_status :: proc(term: rawptr, f: proc "c" (data, user: rawptr, s: ^Raw_Program_Status), data, user: rawptr) -> bool ---
+	zgx_term_pointer :: proc(term: rawptr, out: ^[2]f32) -> bool ---
+	zgx_term_do :: proc(term: rawptr, what: u32) ---
+	zgx_term_send :: proc(term: rawptr, how: u32, text: [^]u8, len: uint) ---
+	zgx_term_needs_confirm :: proc(term: rawptr) -> bool ---
+	zgx_term_snapshot :: proc(term: rawptr, max_width: u32, f: proc "c" (data, user: rawptr, width, height: u32, rgba: [^]u8, n: uint), data, user: rawptr) -> bool ---
+	zgx_term_resolve_processes :: proc(f: proc "c" (data, user: rawptr, pid: u32, out: ^Raw_Foreground) -> bool, data, user: rawptr, free: proc "c" (data, user: rawptr)) ---
+	zgx_term_processes_pushed :: proc(pushed: bool) ---
+	zgx_term_processes_changed :: proc() ---
+	zgx_web_new :: proc(runtime: Raw_Runtime, options: ^Raw_Web_Options) -> rawptr ---
+	zgx_web_release :: proc(web: rawptr) ---
+	zgx_web_view :: proc(web: rawptr) -> rawptr ---
+	zgx_web_id :: proc(web: rawptr) -> u64 ---
+	zgx_web_on_event :: proc(web: rawptr, f: proc "c" (data, user: rawptr, e: ^Raw_Web_Event), data, user: rawptr, free: proc "c" (data, user: rawptr)) ---
+	zgx_web_text :: proc(web: rawptr, which: u32, f: Raw_Text_Fn, data, user: rawptr) -> bool ---
+	zgx_web_num :: proc(web: rawptr, which: u32) -> f64 ---
+	zgx_web_pointer :: proc(web: rawptr, out: ^[2]f32) -> bool ---
+	zgx_web_favicon :: proc(web: rawptr, f: proc "c" (data, user: rawptr, width, height: u32, rgba: [^]u8, n: uint), data, user: rawptr) -> bool ---
+	zgx_web_do :: proc(web: rawptr, what: u32) -> bool ---
+	zgx_web_send :: proc(web: rawptr, how: u32, text, base: Raw_Str) ---
+	zgx_web_zoom :: proc(web: rawptr, zoom: f64) ---
+	zgx_web_eval :: proc(web: rawptr, js: Raw_Str, f: proc "c" (data, user: rawptr, ok: bool, text: Raw_Str), data, user: rawptr, free: proc "c" (data, user: rawptr)) ---
+	zgx_web_clear_site_data :: proc(web: rawptr, url: Raw_Str, f: proc "c" (data, user: rawptr, ok: bool, text: Raw_Str), data, user: rawptr, free: proc "c" (data, user: rawptr)) ---
+	zgx_web_snapshot :: proc(web: rawptr, full_page: bool, f: proc "c" (data, user: rawptr, ok: bool, width, height: u32, rgba: [^]u8, n: uint), data, user: rawptr, free: proc "c" (data, user: rawptr)) ---
+	zgx_web_on_download :: proc(web: rawptr, f: proc "c" (data, user: rawptr, request: rawptr, url, name, mime: Raw_Str), data, user: rawptr, free: proc "c" (data, user: rawptr)) ---
+	zgx_web_download_save :: proc(request: rawptr, path: Raw_Str, f: proc "c" (data, user: rawptr, state: u32, received: u64, total: i64, error: Raw_Str), data, user: rawptr, free: proc "c" (data, user: rawptr)) ---
+	zgx_web_download_cancel :: proc(request: rawptr) ---
+	zgx_session_spawn :: proc(options: ^Raw_Session_Options, size: ^Grid_Size, wake: proc "c" (data, user: rawptr), data, user: rawptr, free: proc "c" (data, user: rawptr), error: Raw_Text_Fn, error_data: rawptr) -> rawptr ---
+	zgx_session_release :: proc(session: rawptr) ---
+	zgx_session_write :: proc(session: rawptr, bytes: [^]u8, len: uint) ---
+	zgx_session_resize :: proc(session: rawptr, size: ^Grid_Size) ---
+	zgx_session_size :: proc(session: rawptr, out: ^Grid_Size) ---
+	zgx_session_set_palette :: proc(session: rawptr, palette: ^Term_Palette) ---
+	zgx_session_events :: proc(session: rawptr, f: proc "c" (data, user: rawptr, e: ^Raw_Session_Event), data, user: rawptr) ---
+	zgx_session_answer_clipboard :: proc(session: rawptr, request: rawptr, allow: bool, text: Raw_Str) ---
+	zgx_session_num :: proc(session: rawptr, which: u32) -> f64 ---
+	zgx_session_screen :: proc(session: rawptr, f: Raw_Text_Fn, data, user: rawptr) ---
+	zgx_process_name :: proc(pid: u32, f: Raw_Text_Fn, data, user: rawptr) ---
 
 	// The media area's (crates/zgx-c/src/media.rs).
 	zgx_bitmap_alpha :: proc(w, h: u32, alpha: Raw_Alpha, data, user: rawptr) -> rawptr ---
@@ -307,4 +431,56 @@ foreign lib {
 	zgx_anim :: proc(raw: ^Raw_Anim, why: Raw_Text_Fn, data, user: rawptr) -> rawptr ---
 	zgx_spring_to :: proc(state: rawptr, target: f64, params: ^Raw_Spring_To, done: Raw_Callback, data, user: rawptr) -> rawptr ---
 	zgx_spring_stop :: proc(run: rawptr) -> f64 ---
+	// Sound (crates/zgx-c/src/embed/audio.rs).
+	zgx_audio_offline :: proc(runtime: Raw_Runtime, config: ^Audio_Config) -> bool ---
+	zgx_audio_render :: proc(out: [^]f32, len: uint) -> bool ---
+	zgx_audio_pulled :: proc(runtime: Raw_Runtime, config: ^Audio_Config, wake: proc "c" (data, user: rawptr), data, user: rawptr, free: proc "c" (data, user: rawptr)) -> rawptr ---
+	zgx_audio_pull_fill :: proc(pull: rawptr, out: [^]f32, len: uint) -> bool ---
+	zgx_audio_pull_release :: proc(pull: rawptr) ---
+	zgx_audio_end :: proc() ---
+	zgx_audio_update :: proc() ---
+	zgx_audio_now :: proc() -> f64 ---
+	zgx_audio_prewarm :: proc() ---
+	zgx_audio_ui_sounds_enabled :: proc() -> bool ---
+	zgx_audio_stats :: proc(out: ^Audio_Stats) ---
+	zgx_audio_device_error :: proc(f: Raw_Text_Fn, data, user: rawptr) -> bool ---
+	zgx_sound_load :: proc(runtime: Raw_Runtime, path: [^]u8, len: uint, preload: bool) -> rawptr ---
+	zgx_sound_load_bytes :: proc(runtime: Raw_Runtime, at: [^]u8, len: uint) -> rawptr ---
+	zgx_sound_from_samples :: proc(runtime: Raw_Runtime, samples: [^]f32, len: uint, channels, rate: u32) -> rawptr ---
+	zgx_sound_release :: proc(sound: rawptr) ---
+	zgx_sound_ready :: proc(sound: rawptr) -> bool ---
+	zgx_sound_duration :: proc(sound: rawptr) -> f64 ---
+	zgx_sound_error :: proc(sound: rawptr, f: Raw_Text_Fn, data, user: rawptr) -> bool ---
+	zgx_sound_level :: proc(gain, pitch: f32) -> rawptr ---
+	zgx_sound_activate :: proc(sound, level: rawptr) ---
+	zgx_audio_play :: proc(sound: rawptr, play: ^Raw_Play) -> rawptr ---
+	zgx_audio_music :: proc(path: [^]u8, len: uint, play: ^Raw_Play) -> rawptr ---
+	zgx_voice_release :: proc(voice: rawptr) ---
+	zgx_voice_playing :: proc(voice: rawptr) -> bool ---
+	zgx_voice_id :: proc(voice: rawptr) -> u64 ---
+	zgx_voice_at :: proc(voice: rawptr, seconds: f64) ---
+	zgx_voice_stop :: proc(voice: rawptr, seconds: f64) ---
+	zgx_voice_fade :: proc(voice: rawptr, gain: f32, seconds: f64, curve: Curve) ---
+	zgx_voice_set :: proc(voice: rawptr, which: u32, value: f32, state: rawptr) ---
+	zgx_voice_crossfade :: proc(voice, to: rawptr, seconds: f64, gain: f32) ---
+	zgx_audio_bus :: proc(name: [^]u8, len: uint) -> rawptr ---
+	zgx_audio_add_bus :: proc(name: [^]u8, name_len: uint, parent: [^]u8, parent_len: uint) -> rawptr ---
+	zgx_bus_release :: proc(bus: rawptr) ---
+	zgx_bus_name :: proc(bus: rawptr, f: Raw_Text_Fn, data, user: rawptr) ---
+	zgx_bus_at :: proc(bus: rawptr, seconds: f64) ---
+	zgx_bus_set :: proc(bus: rawptr, which: u32, value: f32, state: rawptr) ---
+	zgx_bus_fade :: proc(bus: rawptr, gain: f32, seconds: f64, curve: Curve) ---
+	zgx_bus_level :: proc(bus: rawptr, out: ^[2]f32) ---
+	zgx_bus_add_effect :: proc(bus: rawptr, effect: ^Raw_Effect) -> rawptr ---
+	zgx_bus_duck :: proc(bus, side: rawptr, values: ^[4]f32, states: ^[4]rawptr) -> rawptr ---
+	zgx_bus_add_custom_effect :: proc(bus: rawptr, effect: ^Raw_Custom_Effect) -> rawptr ---
+	zgx_audio_effect_release :: proc(effect: rawptr) ---
+	zgx_audio_effect_at :: proc(effect: rawptr, seconds: f64) ---
+	zgx_audio_effect_set :: proc(effect: rawptr, name: [^]u8, len: uint, value: f32, state: rawptr) -> bool ---
+	zgx_audio_effect_fade :: proc(effect: rawptr, name: [^]u8, len: uint, value: f32, seconds: f64, curve: Curve) -> bool ---
+	zgx_audio_effect_remove :: proc(effect: rawptr) ---
+	zgx_effect_context_value :: proc(ctx: rawptr, index: uint) -> f32 ---
+	zgx_effect_context_value_at :: proc(ctx: rawptr, index, frame: uint) -> f32 ---
+	zgx_effect_context_block :: proc(ctx: rawptr, out: ^[3]u64) ---
+	zgx_wav_write :: proc(path: [^]u8, path_len: uint, samples: [^]f32, len: uint, channels, rate, encoding: u32, error: Raw_Text_Fn, data, user: rawptr) -> bool ---
 }

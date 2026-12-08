@@ -29,7 +29,7 @@ rust:zgx_desktop::open_url           open_url
 ui.badge                             badge
 ui.clipboard                         clipboard_read
 ui.controls                          missing
-ui.fetch                             missing
+ui.fetch                             fetch
 ui.modifiers                         missing
 ui.notify                            notify
 ui.on_open                           missing

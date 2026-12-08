@@ -241,3 +241,16 @@ pub fn timer(period: Duration, repeat: bool, fire: impl FnMut() -> bool + 'stati
     let handle = stop.handle();
     Timer(stop, handle)
 }
+
+/// Where `needle` is in `text`, as a script's `state:find` finds it: each
+/// match's byte range (not overlapping, ASCII letters' case folded unless
+/// `case`), at most `limit`, and whether there were more.
+#[doc(hidden)]
+pub fn find_text(
+    text: &str,
+    needle: &[u8],
+    case: bool,
+    limit: usize,
+) -> (Vec<(usize, usize)>, bool) {
+    crate::value::find_all(&[text.as_bytes()], needle, case, limit)
+}

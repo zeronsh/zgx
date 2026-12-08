@@ -34,6 +34,36 @@ bool zgx_ref_scroll_to_row(const void *ref, uint64_t index, uint32_t align);
 bool zgx_ref_lock_pointer(const void *ref);
 void zgx_ref_unlock_pointer(const void *ref);
 
+/* Lists: a state of words in order, changed in place; `each` makes a row
+ * per word, keyed by it (ZGX_EXTRA_EACH_LIST). Reads are followed. */
+const void *zgx_list_new(const zgx_runtime *runtime, const uint64_t *items, size_t count);
+void zgx_list_release(const void *list);
+uint64_t zgx_list_len(const void *list);
+bool zgx_list_at(const void *list, uint64_t index, uint64_t *out);
+uint64_t zgx_list_read(const void *list, uint64_t *out, uint64_t room);
+int64_t zgx_list_index_of(const void *list, uint64_t word);
+void zgx_list_push(const void *list, uint64_t word);
+void zgx_list_insert(const void *list, uint64_t index, uint64_t word);
+bool zgx_list_remove(const void *list, uint64_t index, uint64_t *out);
+bool zgx_list_set(const void *list, uint64_t index, uint64_t word);
+void zgx_list_move(const void *list, uint64_t from, uint64_t to);
+void zgx_list_replace(const void *list, const uint64_t *items, size_t count);
+
+/* States read without being followed: a computed value or an effect reading
+ * one isn't run again as it changes. */
+int64_t zgx_state_int_peek(const void *state);
+double zgx_state_num_peek(const void *state);
+bool zgx_state_bool_peek(const void *state);
+size_t zgx_state_str_peek(const void *state, uint8_t *out, size_t cap);
+/* Bytes `from` to `to` (not included) of a text state's text, only those
+ * copied; their length returned. Followed as zgx_state_str_get is. */
+size_t zgx_state_str_sub(const void *state, size_t from, size_t to, uint8_t *out, size_t cap);
+/* Where `query` is in a text state's text: each match's byte range written
+ * as two words into `out` (room for `cap` matches), at most `limit` (ASCII
+ * case folded unless `match_case`); how many returned, `more` whether there
+ * were more than `limit`. Followed as zgx_state_str_get is. */
+size_t zgx_state_str_find(const void *state, const uint8_t *query, size_t len, bool match_case, size_t limit, uint64_t *out, size_t cap, bool *more);
+
 #ifdef __cplusplus
 }
 #endif

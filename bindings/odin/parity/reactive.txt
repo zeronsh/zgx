@@ -36,23 +36,23 @@ Ref.mounted                       mounted
 Ref.peek                          luau-only: Odin acts on a ref's first mounted element through the ref itself (focus(r), bounds(r)): no element handle to get
 Ref.width                         ref_bounds
 State.add                         add
-State.append                      missing
-State.at                          missing
-State.count                       missing
-State.find                        missing
+State.append                      append_items
+State.at                          item_at
+State.count                       count_items
+State.find                        find
 State.get                         get
-State.index_of                    missing
-State.insert                      missing
-State.len                         missing
-State.patch                       missing
-State.peek                        missing
-State.push                        missing
-State.remove                      missing
+State.index_of                    index_of
+State.insert                      insert_at
+State.len                         count_items
+State.patch                       luau-only: Odin's states each hold one value (Int, Num, Bool, Str, Items), never a table of fields to merge into; an app's struct of states sets each
+State.peek                        peek
+State.push                        push
+State.remove                      remove_at
 State.set                         set
-State.set_key                     missing
-State.sub                         missing
+State.set_key                     set_at
+State.sub                         sub
 State.toggle                      toggle
-State.update                      missing
+State.update                      update
 UiError.__concat                  missing
 UiError.__tostring                missing
 UiError.body                      missing

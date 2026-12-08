@@ -7,6 +7,7 @@
 use crate::Runtime;
 use std::{ffi::c_void, rc::Rc, time::Duration};
 use zgx::compose::{RowAlign, ScrollIntoView};
+use zgx::reactive::Signal;
 use zgx_script::native::{
     Callback,
     areas::reactive::{NodeRef, Timer, timer},
@@ -178,7 +179,7 @@ pub unsafe extern "C" fn zgx_ref_bounds(r: *const c_void, out: *mut f32) -> bool
 ///
 /// # Safety
 /// `r` is a live ref.
-unsafe fn first(r: *const c_void) -> Option<zgx::compose::NodeHandle> {
+pub(crate) unsafe fn first(r: *const c_void) -> Option<zgx::compose::NodeHandle> {
     // SAFETY: the caller's.
     unsafe { node_ref(r) }.peek()
 }
@@ -217,7 +218,7 @@ pub unsafe extern "C" fn zgx_ref_select_all(r: *const c_void) -> bool {
 }
 
 /// A place as `RowAlign`: 0 start, 1 center, 2 end, else nearest.
-fn row_align(align: u32) -> RowAlign {
+pub(crate) fn row_align(align: u32) -> RowAlign {
     match align {
         0 => RowAlign::Start,
         1 => RowAlign::Center,
@@ -279,4 +280,321 @@ pub unsafe extern "C" fn zgx_ref_unlock_pointer(r: *const c_void) {
     if let Some(n) = unsafe { first(r) } {
         n.unlock_pointer();
     }
+}
+
+// Lists: a state holding words in order (an app's ids, indexes or
+// handles), changed in place as `State:push`, `:insert`, `:remove` and
+// `:set_key` change a script's list, each change updating what follows
+// it once. `each` makes a row per word, keyed by it (`extra::EACH_LIST`).
+
+/// The list behind a handle.
+///
+/// # Safety
+/// `list` came from [`zgx_list_new`] and is live.
+unsafe fn list(list: *const c_void) -> std::mem::ManuallyDrop<zgx::reactive::Signal<Vec<u64>>> {
+    // SAFETY: the caller's.
+    unsafe { crate::lent::<Vec<u64>>(list) }
+}
+
+/// A list state holding `count` words from `items`.
+///
+/// # Safety
+/// `runtime` is live; `items` is `count` words, live for the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_list_new(
+    runtime: *const Runtime,
+    items: *const u64,
+    count: usize,
+) -> *const c_void {
+    // SAFETY: the caller's.
+    let items = unsafe { words(items, count) }.to_vec();
+    // SAFETY: the caller's.
+    unsafe { &*runtime }.signal(items).into_raw().cast()
+}
+
+/// `count` words at `at`, or none.
+///
+/// # Safety
+/// `at` is `count` words.
+unsafe fn words<'a>(at: *const u64, count: usize) -> &'a [u64] {
+    match count {
+        0 => &[],
+        // SAFETY: the caller's.
+        n => unsafe { std::slice::from_raw_parts(at, n) },
+    }
+}
+
+/// Lets go of the caller's handle; the list lives on while views show it.
+///
+/// # Safety
+/// `list` is a live list, let go once.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_list_release(list: *const c_void) {
+    // SAFETY: the caller's.
+    drop(unsafe { Signal::<Vec<u64>>::from_raw(list.cast()) });
+}
+
+/// How many words it holds: followed.
+///
+/// # Safety
+/// `l` is a live list.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_list_len(l: *const c_void) -> u64 {
+    // SAFETY: the caller's.
+    unsafe { list(l) }.with(|v| v.len() as u64)
+}
+
+/// The word at `index` into `out`: false past its end. Followed.
+///
+/// # Safety
+/// `l` is a live list; `out` one word.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_list_at(l: *const c_void, index: u64, out: *mut u64) -> bool {
+    // SAFETY: the caller's.
+    let found = unsafe { list(l) }.with(|v| v.get(index as usize).copied());
+    // SAFETY: the caller's: one word.
+    found.inspect(|w| unsafe { *out = *w }).is_some()
+}
+
+/// Its words, up to `room` of them, into `out`; how many it holds (more
+/// than `room`: not all were written). Followed.
+///
+/// # Safety
+/// `l` is a live list; `out` has `room` words.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_list_read(l: *const c_void, out: *mut u64, room: u64) -> u64 {
+    // SAFETY: the caller's.
+    unsafe { list(l) }.with(|v| {
+        let n = v.len().min(room as usize);
+        // SAFETY: the caller's: `room` words.
+        unsafe { std::ptr::copy_nonoverlapping(v.as_ptr(), out, n) };
+        v.len() as u64
+    })
+}
+
+/// Where `word` first is, or -1. Followed.
+///
+/// # Safety
+/// `l` is a live list.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_list_index_of(l: *const c_void, word: u64) -> i64 {
+    // SAFETY: the caller's.
+    unsafe { list(l) }.with(|v| v.iter().position(|w| *w == word).map_or(-1, |i| i as i64))
+}
+
+/// Adds `word` at its end.
+///
+/// # Safety
+/// `l` is a live list.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_list_push(l: *const c_void, word: u64) {
+    // SAFETY: the caller's.
+    unsafe { list(l) }.update(|v| v.push(word));
+}
+
+/// Puts `word` at `index` (its end, past it).
+///
+/// # Safety
+/// `l` is a live list.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_list_insert(l: *const c_void, index: u64, word: u64) {
+    // SAFETY: the caller's.
+    unsafe { list(l) }.update(|v| v.insert((index as usize).min(v.len()), word));
+}
+
+/// Takes out the word at `index` into `out`; false (nothing changed) past
+/// its end.
+///
+/// # Safety
+/// `l` is a live list; `out` one word, or null.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_list_remove(l: *const c_void, index: u64, out: *mut u64) -> bool {
+    // SAFETY: the caller's.
+    let l = unsafe { list(l) };
+    if index >= l.with_untracked(|v| v.len() as u64) {
+        return false;
+    }
+    let mut gone = 0;
+    l.update(|v| gone = v.remove(index as usize));
+    if !out.is_null() {
+        // SAFETY: the caller's: one word.
+        unsafe { *out = gone };
+    }
+    true
+}
+
+/// Sets the word at `index`; false (nothing changed) past its end.
+///
+/// # Safety
+/// `l` is a live list.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_list_set(l: *const c_void, index: u64, word: u64) -> bool {
+    // SAFETY: the caller's.
+    let l = unsafe { list(l) };
+    let i = index as usize;
+    match l.with_untracked(|v| v.get(i).copied()) {
+        None => false,
+        Some(w) if w == word => true,
+        Some(_) => {
+            l.update(|v| v[i] = word);
+            true
+        }
+    }
+}
+
+/// Moves the word at `from` to `to` (each clamped to its end); a keyed
+/// row moves with it, keeping its view.
+///
+/// # Safety
+/// `l` is a live list.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_list_move(l: *const c_void, from: u64, to: u64) {
+    // SAFETY: the caller's.
+    let l = unsafe { list(l) };
+    let len = l.with_untracked(Vec::len);
+    let (from, to) = (from as usize, (to as usize).min(len.saturating_sub(1)));
+    if from >= len || from == to {
+        return;
+    }
+    l.update(|v| {
+        let w = v.remove(from);
+        v.insert(to, w);
+    });
+}
+
+/// Holds `count` words from `items` in place of what it held.
+///
+/// # Safety
+/// `l` is a live list; `items` is `count` words, live for the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_list_replace(l: *const c_void, items: *const u64, count: usize) {
+    // SAFETY: the caller's.
+    let items = unsafe { words(items, count) };
+    // SAFETY: the caller's.
+    let l = unsafe { list(l) };
+    if l.with_untracked(|v| v.as_slice() != items) {
+        l.set(items.to_vec());
+    }
+}
+
+// States read without being followed, and text states read in part.
+
+macro_rules! peeks {
+    ($($ty:ty: $peek:ident;)*) => {$(
+        /// The state's value, not followed: a computed value or an effect
+        /// reading it isn't run again as it changes.
+        ///
+        /// # Safety
+        #[doc = concat!("`state` is a live `", stringify!($ty), "` state.")]
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn $peek(state: *const c_void) -> $ty {
+            // SAFETY: the caller's.
+            unsafe { crate::lent::<$ty>(state) }.with_untracked(|v| *v)
+        }
+    )*};
+}
+peeks! {
+    i64: zgx_state_int_peek;
+    f64: zgx_state_num_peek;
+    bool: zgx_state_bool_peek;
+}
+
+/// Copies as much of `bytes` as fits into `out` (`cap` bytes); its length.
+///
+/// # Safety
+/// `out` has room for `cap` bytes (null for 0).
+unsafe fn copy_out(bytes: &[u8], out: *mut u8, cap: usize) -> usize {
+    let n = bytes.len().min(cap);
+    if n > 0 {
+        // SAFETY: the caller's: room for `cap` bytes.
+        unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), out, n) };
+    }
+    bytes.len()
+}
+
+/// `zgx_state_str_get`, not followed.
+///
+/// # Safety
+/// As `zgx_state_str_get`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_state_str_peek(
+    state: *const c_void,
+    out: *mut u8,
+    cap: usize,
+) -> usize {
+    // SAFETY: the caller's.
+    unsafe { crate::lent::<String>(state) }
+        // SAFETY: the caller's.
+        .with_untracked(|text| unsafe { copy_out(text.as_bytes(), out, cap) })
+}
+
+/// Bytes `from` to `to` (not included) of a text state's text, past its
+/// end cut short: as much as fits copied into `out`, their length returned.
+/// Only those bytes are copied (a draft's line, not the whole draft);
+/// followed as `zgx_state_str_get` is.
+///
+/// # Safety
+/// As `zgx_state_str_get`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_state_str_sub(
+    state: *const c_void,
+    from: usize,
+    to: usize,
+    out: *mut u8,
+    cap: usize,
+) -> usize {
+    // SAFETY: the caller's.
+    unsafe { crate::lent::<String>(state) }.with(|text| {
+        let bytes = text.as_bytes();
+        let to = to.min(bytes.len());
+        let from = from.min(to);
+        // SAFETY: the caller's.
+        unsafe { copy_out(&bytes[from..to], out, cap) }
+    })
+}
+
+/// Where `query` (`len` bytes) is in a text state's text, searched where
+/// it is held: each match's byte range, `from` then `to`, written as two
+/// words into `out` while there is room (`cap` matches), at most `limit`
+/// (ASCII letters' case folded unless `match_case`). Returns how many
+/// there are up to `limit` (more than `cap`: call again with room), and
+/// `more` whether there were more than `limit`. Followed as
+/// `zgx_state_str_get` is.
+///
+/// # Safety
+/// As `zgx_state_str_get`; `query` is `len` bytes; `out` has room for
+/// `cap` pairs of words; `more` is writable or null.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_state_str_find(
+    state: *const c_void,
+    query: *const u8,
+    len: usize,
+    match_case: bool,
+    limit: usize,
+    out: *mut u64,
+    cap: usize,
+    more: *mut bool,
+) -> usize {
+    let needle = if query.is_null() || len == 0 {
+        &[][..]
+    } else {
+        // SAFETY: the caller's.
+        unsafe { std::slice::from_raw_parts(query, len) }
+    };
+    // SAFETY: the caller's.
+    let (found, past) = unsafe { crate::lent::<String>(state) }.with(|text| {
+        zgx_script::native::areas::reactive::find_text(text, needle, match_case, limit)
+    });
+    for (i, &(from, to)) in found.iter().take(cap).enumerate() {
+        // SAFETY: the caller's: room for `cap` pairs.
+        unsafe {
+            *out.add(2 * i) = from as u64;
+            *out.add(2 * i + 1) = to as u64;
+        }
+    }
+    if !more.is_null() {
+        // SAFETY: the caller's.
+        unsafe { *more = past };
+    }
+    found.len()
 }

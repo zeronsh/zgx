@@ -138,3 +138,53 @@ a_drag_carries_its_payload_to_the_destination_that_takes_it :: proc(t: ^testing.
 }
 
 drag_ended: bool
+
+// What the export below was asked for: this test's alone.
+exported_payload: u64
+exports: int
+
+@(test)
+a_drag_lists_what_it_carries_to_other_apps_as_it_starts :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	ui.mount(h, ui.column({
+		ui.gap(40),
+		ui.text({ui.on_drag(proc() -> (u64, bool) {return 9, true}), ui.drag_export(proc(payload: u64, out: ui.Drag_Export) {
+				exported_payload, exports = payload, exports + 1
+				ui.export_text(out, "notes.txt")
+				ui.export_url(out, "https://example.com/notes")
+				ui.export_file(out, "/tmp/notes.txt")
+				ui.export_image(out, {0x89, 'P', 'N', 'G'})
+			}), "file"}),
+		ui.text({"elsewhere"}),
+	}))
+	testing.expect(t, ui.drag_to(h, "file", "elsewhere"))
+	testing.expect_value(t, exports, 1)
+	testing.expect_value(t, exported_payload, 9)
+}
+
+Steps :: struct {
+	back, forward: int,
+}
+
+@(test)
+a_swipe_steps_back_or_forward_at_the_nearest_that_takes_it :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	outer, inner := Steps{}, Steps{}
+	step :: proc(forward: bool, s: ^Steps) {
+		if forward {s.forward += 1} else {s.back += 1}
+	}
+	ui.mount(h, ui.column({
+		ui.on_navigate(step, &outer),
+		ui.column({ui.on_navigate(step, &inner), ui.text({"page"})}),
+		ui.text({"around"}),
+	}))
+	testing.expect(t, ui.swipe(h, "page"))
+	testing.expect(t, ui.swipe(h, "page", forward = true))
+	testing.expect_value(t, inner.back, 1)
+	testing.expect_value(t, inner.forward, 1)
+	testing.expect_value(t, outer.back, 0)
+	testing.expect(t, ui.swipe(h, "around"))
+	testing.expect_value(t, outer.back, 1)
+}
