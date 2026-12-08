@@ -1,5 +1,5 @@
 //! Composition against a model: random sequences of what owners do
-//! (scripts' and native code's contributions at every place, filters, a
+//! (scripts' and native code's contributions at every place, wraps, filters, a
 //! native owner taken back, a script reloaded with its rules changed or
 //! not) and what the app does (a branch opening and closing, rows added,
 //! dropped and reordered, counters clicked), the interface checked after
@@ -95,6 +95,8 @@ enum Act {
     Append(Made),
     Replace(Made),
     Remove,
+    /// Inside a column of `Made` and it (`wrap`).
+    Wrap(Made),
     /// `text` passed through, the label added.
     Text(String),
     /// `hidden` passed through: true.
@@ -144,6 +146,11 @@ impl Rule {
             Act::Remove => format!(
                 "ui.contribute {{ target = \"{target}\", remove = true, priority = {priority} }}"
             ),
+            Act::Wrap(m) => format!(
+                "ui.contribute {{ target = \"{target}\", priority = {priority}, \
+                 wrap = function(el) return ui.column {{ {}, el }} end }}",
+                made(m)
+            ),
             Act::Text(label) => format!(
                 "ui.filter {{ target = \"{target}\", priority = {priority}, \
                  text = function(t) return t .. \"+{label}\" end }}"
@@ -165,8 +172,7 @@ struct El {
     kids: Vec<El>,
     /// Children may be added to it (a row, a column, a button).
     container: bool,
-    /// Made by native code (a `point`): every owner's entries apply there
-    /// but scripts' filters, and no text filter.
+    /// Made by native code (a `point`).
     native: bool,
     /// The counter it holds the state of, if it is one's button.
     counter: Option<&'static str>,
@@ -274,16 +280,8 @@ impl Model<'_> {
                 el.matches(&rule.target)
                     && origin != Some(&rule.who)
                     && !path.contains(n)
-                    // A script's filters reach a native element in A3c.
-                    && (!el.native
-                        || matches!(rule.who, Who::Native(_))
-                        || !matches!(rule.act, Act::Text(_) | Act::Hidden))
                     && match &rule.act {
                         Act::Prepend(_) | Act::Append(_) => el.container,
-                        // Its text, or its first child's if that is a text
-                        // (with neither, still a filter there: it lowers the
-                        // element again as it comes and goes).
-                        Act::Text(_) => !el.native,
                         _ => true,
                     }
             })
@@ -318,6 +316,14 @@ impl Model<'_> {
         let at = self.at(el, origin, path);
         for (n, rule) in &at {
             if let Act::Before(made) = &rule.act {
+                self.made(*n, made, path, shows, out);
+            }
+        }
+        // Wraps, outermost first (the lowest priority innermost): each a
+        // column of its text and what it wraps. A wrap coming or going
+        // moves the element, its state kept.
+        for (n, rule) in at.iter().rev() {
+            if let Act::Wrap(made) = &rule.act {
                 self.made(*n, made, path, shows, out);
             }
         }
@@ -424,9 +430,11 @@ impl Case {
             .rules
             .iter()
             .filter_map(|rule| match &rule.act {
-                Act::Before(m) | Act::After(m) | Act::Prepend(m) | Act::Append(m) => {
-                    Some(format!("#{}", m.label))
-                }
+                Act::Before(m)
+                | Act::After(m)
+                | Act::Prepend(m)
+                | Act::Append(m)
+                | Act::Wrap(m) => Some(format!("#{}", m.label)),
                 Act::Replace(m) => Some(format!("#{}", m.label)),
                 _ => None,
             })
@@ -470,7 +478,7 @@ impl Case {
             class: self.rng.pick(&CLASSES),
         };
         let target = self.target();
-        let act = match self.rng.below(8) {
+        let act = match self.rng.below(9) {
             0 => Act::Before(made),
             1 => Act::After(made),
             2 => Act::Prepend(made),
@@ -478,6 +486,7 @@ impl Case {
             4 => Act::Replace(made),
             5 => Act::Remove,
             6 => Act::Text(made.label),
+            7 => Act::Wrap(made),
             _ => Act::Hidden,
         };
         let priority = match self.rng.chance(20) {
@@ -580,6 +589,14 @@ fn apply_native(composition: &Composition, owner: Owner, rule: &Rule, token: &Rc
         Act::Remove => composition
             .contribute(owner, target, Placement::Remove, rule.priority, div)
             .unwrap(),
+        Act::Wrap(m) => {
+            let label = view(m);
+            composition
+                .wrap(owner, target, rule.priority, move |el| {
+                    column().child(label()).child(el)
+                })
+                .unwrap()
+        }
         Act::Text(label) => {
             let (label, held) = (label.clone(), token.clone());
             composition
@@ -643,6 +660,7 @@ fn run(seed: u64, steps: usize) {
     composition
         .contribute(base, ".nothing", Placement::Prepend, 0, div)
         .unwrap();
+    composition.wrap(base, ".nothing", 0, |el| el).unwrap();
     h.frames(2);
     let effects = h.ui.runtime.effect_count();
     let token = Rc::new(());
