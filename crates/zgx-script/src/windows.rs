@@ -253,7 +253,7 @@ impl Windows {
                 };
                 let items = group.list.get();
                 let mut seen = std::collections::HashSet::new();
-                for item in items.list() {
+                for item in items.items() {
                     let Some(id) = runtime.untracked(|| key_of(&vm, group, n, item)) else {
                         continue;
                     };

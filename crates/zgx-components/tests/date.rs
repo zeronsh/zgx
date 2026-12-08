@@ -338,4 +338,9 @@ fn a_time_fields_segments_step_take_digits_and_clear() {
     ui.prepare_frame();
     assert_eq!(said(&ui, segments[0]).as_deref(), Some("12"));
     assert_eq!(said(&ui, segments[2]).as_deref(), Some("AM"));
+    // Backspace on the meridiem segment does not clear the hour.
+    ui.input.focus(&ui.scene, Some(segments[2]));
+    ui.prepare_frame();
+    key(&mut ui, Key::Backspace);
+    assert_eq!(value.get(), TimeOfDay::new(0, 5));
 }

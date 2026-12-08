@@ -98,7 +98,7 @@ pub(crate) fn drive(cx: &mut Context, anim: &Anim) -> Signal<f32> {
         let (target, notify) = (target.clone(), notify.clone());
         cx.runtime().effect(move || {
             let next = scalar(&source.get());
-            if next != target.replace(next) {
+            if next.is_finite() && next.to_bits() != target.replace(next).to_bits() {
                 notify.notify();
             }
         })
@@ -118,7 +118,11 @@ pub(crate) fn drive(cx: &mut Context, anim: &Anim) -> Signal<f32> {
             loop {
                 let goal = target.get();
                 let current = value.with_untracked(|v| *v);
-                if current == goal {
+                if !goal.is_finite() || current == goal {
+                    break;
+                }
+                if !current.is_finite() {
+                    value.set(goal);
                     break;
                 }
                 let frame = frames.next().await;

@@ -709,9 +709,14 @@ impl Value {
     /// slice once), else none: for a reader of a state's list as a whole.
     /// (`list`, which a table's every read takes, leaves the grown one out.)
     pub fn items(&self) -> &[Value] {
+        #[cold]
+        #[inline(never)]
+        fn folded_items(value: &Value) -> &[Value] {
+            grown_list(value).map_or(&[], |list| &list.flat()[..])
+        }
         match self {
             Value::List(items) => items,
-            Value::Folded(_) => grown_list(self).map_or(&[], |list| &list.flat()[..]),
+            Value::Folded(_) => folded_items(self),
             _ => &[],
         }
     }
@@ -2207,6 +2212,9 @@ fn shared_part(value: &Value, lua: &Lua) -> mlua::Result<mlua::Value> {
         }
         Value::Map(fields) => {
             let table = lua.create_table_with_capacity(0, fields.len())?;
+            if fields.is_empty() {
+                table.set_metatable(Some(object_marker(lua)?))?;
+            }
             for Field(key, value) in fields.iter() {
                 table.raw_set(&**key, shared_part(value, lua)?)?;
                 count_items(1);
@@ -2221,12 +2229,12 @@ fn shared_part(value: &Value, lua: &Lua) -> mlua::Result<mlua::Value> {
 }
 /// Whether `value` holds an element or an image: userdata, which only
 /// mlua makes (`raw_shared` pushes neither), or a folded value, opened where
-/// it's reached.
+/// it's reached, or an empty object (`ui.object()`, which needs its metatable).
 fn has_element(value: &Value) -> bool {
     match value {
         Value::Element(_) | Value::Image(_) | Value::Folded(_) => true,
         Value::List(items) => items.iter().any(has_element),
-        Value::Map(fields) => fields.iter().any(|Field(_, v)| has_element(v)),
+        Value::Map(fields) => fields.is_empty() || fields.iter().any(|Field(_, v)| has_element(v)),
         _ => false,
     }
 }
@@ -2478,6 +2486,8 @@ pub(crate) fn sweep_idle(lua: &Lua) {
     };
     cache.bases.borrow_mut().clear();
     cache.strings.borrow_mut().clear();
+    cache.recent.borrow_mut().clear();
+    cache.next_recent.set(0);
     drop(cache);
     let _ = sweep_when(lua, true);
     let _ = rebuild_cache(lua);
@@ -3598,7 +3608,7 @@ impl UserData for State {
         });
         methods.add_method("remove", |lua, s, index: usize| {
             let next = s.0.with_untracked(|v| {
-                let items = v.list();
+                let items = v.items();
                 (1..=items.len()).contains(&index).then(|| {
                     let mut next = Vec::with_capacity(items.len() - 1);
                     next.extend_from_slice(&items[..index - 1]);
@@ -3779,7 +3789,7 @@ fn add_reads<T: 'static, M: UserDataMethods<T>>(
             let value = convert(value, None)?;
             let field = field.to_str()?;
             Ok(state(s).fresh().with(|v| {
-                v.list()
+                v.items()
                     .iter()
                     .position(|item| item.field(&field) == Some(&value))
                     .map(|i| i + 1)

@@ -1468,29 +1468,46 @@ fn runs_value(runs: &[Run]) -> Value {
         runs.iter()
             .filter(|r| !r.text.is_empty() || r.img.is_some())
             .map(|r| {
-                let mut f = vec![("x", Value::Str(r.text.as_str().into()))];
+                // Fast path for plain text runs (the common case): avoid Vec
+                // allocation and sorting altogether.
+                if !r.style.bold
+                    && !r.style.italic
+                    && !r.style.strike
+                    && !r.code
+                    && r.link.is_none()
+                    && r.file.is_none()
+                    && r.img.is_none()
+                {
+                    return Value::Map(crate::Slice::from([Field(
+                        key("x"),
+                        Value::Str(r.text.as_str().into()),
+                    )]));
+                }
+                // Emit fields directly in sorted byte order: a, b, c, f, i, img, s, x.
+                let mut f = Vec::with_capacity(4);
+                if let Some(link) = &r.link {
+                    f.push(Field(key("a"), Value::Str(link.as_str().into())));
+                }
                 if r.style.bold {
-                    f.push(("b", Value::Bool(true)));
-                }
-                if r.style.italic {
-                    f.push(("i", Value::Bool(true)));
-                }
-                if r.style.strike {
-                    f.push(("s", Value::Bool(true)));
+                    f.push(Field(key("b"), Value::Bool(true)));
                 }
                 if r.code {
-                    f.push(("c", Value::Bool(true)));
-                }
-                if let Some(link) = &r.link {
-                    f.push(("a", Value::Str(link.as_str().into())));
+                    f.push(Field(key("c"), Value::Bool(true)));
                 }
                 if let Some(file) = &r.file {
-                    f.push(("f", Value::Str(file.as_str().into())));
+                    f.push(Field(key("f"), Value::Str(file.as_str().into())));
+                }
+                if r.style.italic {
+                    f.push(Field(key("i"), Value::Bool(true)));
                 }
                 if let Some(img) = &r.img {
-                    f.push(("img", Value::Str(img.as_str().into())));
+                    f.push(Field(key("img"), Value::Str(img.as_str().into())));
                 }
-                map(f)
+                if r.style.strike {
+                    f.push(Field(key("s"), Value::Bool(true)));
+                }
+                f.push(Field(key("x"), Value::Str(r.text.as_str().into())));
+                Value::Map(f.into())
             })
             .collect(),
     )

@@ -1486,6 +1486,26 @@ impl Engine {
         self.held
             .borrow_mut()
             .retain(|c| c.owner.strong_count() > 0);
+        if !self.adds.borrow().is_empty() {
+            self.prune_adds();
+        }
+    }
+    /// Drops additive slots once no live or held clip writes additive tracks,
+    /// restoring the `holds()` still-track and direct `write()` fast paths.
+    #[cold]
+    #[inline(never)]
+    fn prune_adds(&self) {
+        let has_additive = |clips: &[Rc<Clip>]| {
+            clips.iter().any(|c| {
+                c.tracks
+                    .borrow()
+                    .iter()
+                    .any(|t| t.composition == Composition::Add)
+            })
+        };
+        if !has_additive(&self.clips.borrow()) && !has_additive(&self.held.borrow()) {
+            self.adds.borrow_mut().clear();
+        }
     }
     /// Ticks once per display frame while anything plays.
     pub async fn run(self: Rc<Self>, frames: FrameClock) {
@@ -1846,12 +1866,16 @@ impl Engine {
                     })
                 })
                 .collect();
+            let had_adds = !adds.is_empty();
             drop(adds);
             // In the order the slots were made, not the map's: what they
             // damage comes in the same order every run.
             touched.sort_unstable_by_key(|(order, ..)| *order);
             for (_, target, key, unit, total) in touched {
                 self.put(&target, &key, &V::Num(total), unit.as_deref());
+            }
+            if had_adds {
+                self.prune_adds();
             }
         }
         let mut dirty = std::mem::take(&mut *self.dirty.borrow_mut());

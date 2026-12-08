@@ -147,13 +147,14 @@ fn extent(all: &str, at: usize, domain: usize, dot: bool, source: &str) -> Optio
     let mut end = text
         .find(|c: char| c.is_whitespace() || c == '<')
         .unwrap_or(text.len());
+    let has_entity = source.as_bytes().contains(&b'&');
     loop {
         let link = &text[..end];
         let Some(last) = link.chars().next_back() else {
             break;
         };
         let cut = end - last.len_utf8();
-        if cut > domain && entity_in_source(source, &text[..cut]) {
+        if has_entity && cut > domain && entity_in_source(source, &text[..cut]) {
             end = cut;
             continue;
         }
@@ -204,10 +205,20 @@ fn entity_in_source(source: &str, before: &str) -> bool {
 /// segments.
 fn valid_domain(domain: &str, dot: bool) -> bool {
     let domain = domain.trim_end_matches('.');
-    let segments: Vec<&str> = domain.split('.').collect();
-    segments.len() >= if dot { 2 } else { 1 }
-        && segments.iter().all(|s| !s.is_empty())
-        && segments.iter().rev().take(2).all(|s| !s.contains('_'))
+    let mut count = 0usize;
+    let mut prev: Option<&str> = None;
+    let mut last: Option<&str> = None;
+    for seg in domain.split('.') {
+        if seg.is_empty() {
+            return false;
+        }
+        count += 1;
+        prev = last;
+        last = Some(seg);
+    }
+    count >= if dot { 2 } else { 1 }
+        && last.is_none_or(|s| !s.contains('_'))
+        && prev.is_none_or(|s| !s.contains('_'))
 }
 
 /// An email around the `@` at `at`: a local part of letters, digits, `.`,
@@ -262,6 +273,17 @@ pub(super) fn link_runs(runs: &mut Vec<Run>, top: usize) {
 
 /// `link_runs`, reading `source` for what was written.
 fn link_runs_in(runs: &mut Vec<Run>, source: &str) {
+    // Fast path: skip allocating/concatenating runs when no plain run contains
+    // a possible URL/email trigger (http://, www., or @).
+    let maybe_link = runs.iter().any(|r| {
+        plain(r)
+            && (r.text.as_bytes().contains(&b'@')
+                || r.text.as_bytes().contains(&b':')
+                || r.text.as_bytes().contains(&b'.'))
+    });
+    if !maybe_link {
+        return;
+    }
     let mut out: Vec<Run> = Vec::with_capacity(runs.len());
     let mut i = 0;
     while i < runs.len() {

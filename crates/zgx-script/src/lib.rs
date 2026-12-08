@@ -4555,22 +4555,34 @@ impl ScriptHost {
     /// `check_on_reload`) when luau-lsp is installed and nothing chose
     /// otherwise.
     pub fn watch(&self, every: Duration) -> impl std::future::Future<Output = ()> + 'static {
-        // From the next load on, loads record their modules: what a reload
-        // would keep (`zgx inspect reloads`). A host that never watches
-        // records nothing.
-        reloads::start(&self.0);
-        if self.0.check.get().is_none()
-            && cfg!(debug_assertions)
-            && check::find_luau_lsp().is_some()
-        {
-            self.0.check.set(Some(true));
-            // The load before this watch is checked too.
-            if self.0.current.borrow().is_some() || self.0.error.with_untracked(Option::is_some) {
-                self.start_check();
+        let static_bundle = matches!(
+            *self.0.files.borrow(),
+            Files::Bundle(..) | Files::Memory(..) | Files::Folder(..)
+        ) && self.0.managed.borrow().is_empty()
+            && self.watched_files().is_empty()
+            && self.watched_dirs().is_empty();
+        if !static_bundle {
+            // From the next load on, loads record their modules: what a reload
+            // would keep (`zgx inspect reloads`). A host that never watches
+            // records nothing.
+            reloads::start(&self.0);
+            if self.0.check.get().is_none()
+                && cfg!(debug_assertions)
+                && check::find_luau_lsp().is_some()
+            {
+                self.0.check.set(Some(true));
+                // The load before this watch is checked too.
+                if self.0.current.borrow().is_some() || self.0.error.with_untracked(Option::is_some)
+                {
+                    self.start_check();
+                }
             }
         }
         let host = self.clone();
         async move {
+            if static_bundle {
+                return;
+            }
             // A bundle never changes; the scripts beside it (on the disk)
             // are watched as any file is.
             // The kernel says when a file changes; nothing runs meanwhile.

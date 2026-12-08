@@ -129,7 +129,7 @@ impl TreeRows {
         }
         if added != removed {
             for (i, row) in self.rows[end..].iter().enumerate() {
-                *self.indices.get_mut(&row.item.id).unwrap() = end + i;
+                self.indices.insert(row.item.id.clone(), end + i);
             }
         }
     }
@@ -180,22 +180,25 @@ impl TreeBranches {
 
     fn set_open(self: &Rc<Self>, next: HashSet<String>) {
         let previous = self.open.replace(next);
-        let open = self.open.borrow();
-        self.shown.mutate(|shown| {
-            let mut changed = false;
-            let mut watches = self.watches.borrow_mut();
-            for id in previous.difference(&open) {
-                if let Some((range, _)) = shown.children_of(Some(id)) {
-                    let index = range.start - 1;
-                    shown.rows[index].open = false;
-                    watches.remove(id);
-                    shown.replace(range, Vec::new(), &mut watches);
-                    changed = true;
+        let opened: Vec<String> = {
+            let open = self.open.borrow();
+            self.shown.mutate(|shown| {
+                let mut changed = false;
+                let mut watches = self.watches.borrow_mut();
+                for id in previous.difference(&open) {
+                    if let Some((range, _)) = shown.children_of(Some(id)) {
+                        let index = range.start - 1;
+                        shown.rows[index].open = false;
+                        watches.remove(id);
+                        shown.replace(range, Vec::new(), &mut watches);
+                        changed = true;
+                    }
                 }
-            }
-            changed
-        });
-        for id in open.difference(&previous) {
+                changed
+            });
+            open.difference(&previous).cloned().collect()
+        };
+        for id in &opened {
             if self.shown.mutate(|shown| {
                 let Some(i) = shown.index(id) else {
                     return false;
@@ -466,7 +469,15 @@ pub fn tree(
                         .map(NodeHandle::node)
                 });
                 handle.update_semantics(|node| node.active_descendant = target);
-                // Each row's place: its level, and where among its siblings.
+            }));
+        }
+        // Each row's place: its level, and where among its siblings. Separate
+        // from `selected` so arrowing through rows does not rewrite every row's
+        // semantics on each keystroke.
+        {
+            let (shown, row_nodes, mounted) = (shown.clone(), row_nodes.clone(), mounted.clone());
+            cx.retain(runtime.effect(move || {
+                mounted.with(|_| ());
                 shown.with(|shown| {
                     row_nodes.borrow_mut().retain(|id, handle| {
                         if !handle.is_mounted() {

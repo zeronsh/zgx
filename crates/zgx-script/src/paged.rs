@@ -69,10 +69,12 @@ impl Pages {
         }
         let mine = self.current.get() + 1;
         self.current.set(mine);
-        self.loading.set(Value::Bool(true));
-        if fresh {
-            self.status.set(Value::Str("loading".into()));
-        }
+        vm.runtime.batch(|| {
+            self.loading.set(Value::Bool(true));
+            if fresh {
+                self.status.set(Value::Str("loading".into()));
+            }
+        });
         let pages = self.clone();
         let done = vm
             .lua
@@ -124,10 +126,13 @@ impl Pages {
                     Value::List(items) => items,
                     Value::Nil => Slice::from([]),
                     _ => {
-                        self.fail(Rc::new(Failure::new(
-                            errors::Kind::Raised,
-                            "ui.paged's load returns { items, next }: `items` is a list",
-                        )));
+                        self.fail(
+                            lua,
+                            Rc::new(Failure::new(
+                                errors::Kind::Raised,
+                                "ui.paged's load returns { items, next }: `items` is a list",
+                            )),
+                        );
                         return;
                     }
                 };
@@ -140,20 +145,34 @@ impl Pages {
                 };
                 let last = next == Value::Nil;
                 *self.next.borrow_mut() = next;
-                self.items.set(Value::List(shown));
-                self.done.set(Value::Bool(last));
-                self.error.set(None);
-                self.status.set(Value::Str("ready".into()));
-                self.loading.set(Value::Bool(false));
+                let batch = || {
+                    self.items.set(Value::List(shown));
+                    self.done.set(Value::Bool(last));
+                    self.error.set(None);
+                    self.status.set(Value::Str("ready".into()));
+                    self.loading.set(Value::Bool(false));
+                };
+                if let Ok(env) = env(lua) {
+                    env.runtime.batch(batch);
+                } else {
+                    batch();
+                }
             }
-            Err(failure) => self.fail(failure),
+            Err(failure) => self.fail(lua, failure),
         }
     }
 
-    fn fail(&self, failure: Rc<Failure>) {
-        self.error.set(Some(failure));
-        self.status.set(Value::Str("failed".into()));
-        self.loading.set(Value::Bool(false));
+    fn fail(&self, lua: &Lua, failure: Rc<Failure>) {
+        let batch = || {
+            self.error.set(Some(failure));
+            self.status.set(Value::Str("failed".into()));
+            self.loading.set(Value::Bool(false));
+        };
+        if let Ok(env) = env(lua) {
+            env.runtime.batch(batch);
+        } else {
+            batch();
+        }
     }
 }
 
@@ -272,43 +291,69 @@ fn debounced(
     let period = crate::duration_ms("ui.debounced", ms)?;
     let out = runtime.signal(source.with_untracked(Clone::clone));
     // Each change begins the wait again; the timer that outlives the rest
-    // writes what the state then holds.
-    let generation = Rc::new(Cell::new(0u64));
+    // writes what the state then holds; at most one sleeping task runs at a
+    // time, extending its deadline on rapid changes instead of spawning a task
+    // per keystroke.
+    let deadline: Rc<Cell<Option<std::time::Instant>>> = Rc::new(Cell::new(None));
+    let running = Rc::new(Cell::new(false));
     let (timers, write, read) = (env.timers.clone(), out.clone(), source.clone());
     let mut first = true;
     let effect = runtime.effect({
-        let generation = generation.clone();
+        let (deadline, running) = (deadline.clone(), running.clone());
         move || {
             source.with(|_| ());
             if std::mem::take(&mut first) {
                 return;
             }
-            let mine = generation.get().wrapping_add(1);
-            generation.set(mine);
-            let (generation, write, read) = (generation.clone(), write.clone(), read.clone());
+            deadline.set(Some(std::time::Instant::now() + period));
+            if running.replace(true) {
+                return;
+            }
+            let (deadline, running, write, read) = (
+                deadline.clone(),
+                running.clone(),
+                write.clone(),
+                read.clone(),
+            );
             timers.spawn(async move {
-                zgx::timer::sleep(period).await;
-                if generation.get() == mine {
-                    let now = read.with_untracked(Clone::clone);
-                    if every {
-                        write.mutate(|held| {
-                            *held = now;
-                            true
-                        });
-                    } else {
-                        write.set(now);
+                loop {
+                    let Some(until) = deadline.get() else {
+                        running.set(false);
+                        return;
+                    };
+                    let now = std::time::Instant::now();
+                    if now >= until {
+                        deadline.set(None);
+                        running.set(false);
+                        let value = read.with_untracked(Clone::clone);
+                        if every {
+                            write.mutate(|held| {
+                                *held = value;
+                                true
+                            });
+                        } else {
+                            write.set(value);
+                        }
+                        if deadline.get().is_none() || running.replace(true) {
+                            return;
+                        }
+                        continue;
                     }
+                    zgx::timer::sleep(until - now).await;
                 }
             });
         }
     });
-    struct Owned(#[allow(dead_code)] zgx::reactive::Effect, Rc<Cell<u64>>);
+    struct Owned(
+        #[allow(dead_code)] zgx::reactive::Effect,
+        Rc<Cell<Option<std::time::Instant>>>,
+    );
     impl Drop for Owned {
         fn drop(&mut self) {
             // A wait still out writes nothing.
-            self.1.set(u64::MAX);
+            self.1.set(None);
         }
     }
-    crate::node::retain(&env, Box::new(Owned(effect, generation)));
+    crate::node::retain(&env, Box::new(Owned(effect, deadline)));
     Ok(ReadState(State::new(out), "debounced".into()))
 }

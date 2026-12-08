@@ -581,20 +581,26 @@ struct Animatable {
     props: Vec<(String, Table)>,
     defaults: Table,
     playing: RefCell<Vec<Rc<Clip>>>,
+    methods: RefCell<rustc_hash::FxHashMap<String, mlua::Function>>,
 }
 #[derive(Clone)]
 struct AnimatableUd(Rc<Animatable>);
 impl UserData for AnimatableUd {
     fn add_methods<M: UserDataMethods<Self>>(methods: &mut M) {
         methods.add_meta_method(MetaMethod::Index, |lua, this, key: String| {
+            if let Some(cached) = this.0.methods.borrow().get(&key) {
+                return Ok(mlua::Value::Function(cached.clone()));
+            }
             let a = this.0.clone();
             if key == "revert" || key == "cancel" {
+                let kind = key.clone();
                 let f = lua.create_function(move |_, _: mlua::MultiValue| {
                     for clip in a.playing.borrow_mut().drain(..) {
-                        if key == "revert" { clip.revert() } else { clip.cancel() }
+                        if kind == "revert" { clip.revert() } else { clip.cancel() }
                     }
                     Ok(())
                 })?;
+                this.0.methods.borrow_mut().insert(key, f.clone());
                 return Ok(mlua::Value::Function(f));
             }
             let Some((name, config)) = a.props.iter().find(|(n, _)| *n == key).cloned() else {
@@ -635,6 +641,7 @@ impl UserData for AnimatableUd {
                 playing.push(clip.0);
                 Ok(mlua::Value::Nil)
             })?;
+            this.0.methods.borrow_mut().insert(key, f.clone());
             Ok(mlua::Value::Function(f))
         });
     }
@@ -873,6 +880,7 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
                 props,
                 defaults,
                 playing: RefCell::default(),
+                methods: RefCell::default(),
             })))
         })?,
     )?;

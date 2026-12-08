@@ -195,3 +195,21 @@ fn a_disclosure_shows_its_content_and_an_accordion_one_section() {
     click(&mut ui, buttons[2]);
     assert_eq!(section.get(), None);
 }
+
+#[test]
+fn stepper_with_inverted_bounds_or_nan_does_not_panic() {
+    let mut ui = Ui::new(300., 100.);
+    let value = ui.signal(f64::NAN);
+    let options = StepperOptions {
+        min: 10.0,
+        max: 2.0,
+        step: 1.0,
+        decimals: 0,
+    };
+    let view = ui.mount(stepper("Count", value.clone(), options));
+    ui.prepare_frame();
+    let buttons = with_role(&ui, &view, Role::Button);
+    assert_eq!(buttons.len(), 2);
+    click(&mut ui, buttons[1]);
+    assert!(value.get().is_finite());
+}

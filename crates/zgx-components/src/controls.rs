@@ -117,8 +117,16 @@ pub fn stepper(label: impl Into<String>, value: Signal<f64>, options: StepperOpt
     } = options;
     let clamp = move |v: f64| {
         let v = if v.is_finite() { v } else { 0. };
-        let scale = 10f64.powi(decimals as i32);
-        ((v * scale).round() / scale).clamp(min, max)
+        let scale = 10f64.powi(decimals.min(15) as i32);
+        let rounded = (v * scale).round() / scale;
+        let v = if rounded.is_finite() { rounded } else { v };
+        if min.is_nan() || max.is_nan() {
+            v
+        } else if min <= max {
+            v.clamp(min, max)
+        } else {
+            v.clamp(max, min)
+        }
     };
     let shown = move |v: f64| format!("{v:.decimals$}");
     component(move |cx| {
@@ -205,7 +213,7 @@ pub fn stepper(label: impl Into<String>, value: Signal<f64>, options: StepperOpt
                 })
         };
         let arrow = |up: bool| {
-            let (set, value) = (set.clone(), value.clone());
+            let (set, value, typed) = (set.clone(), value.clone(), text_value.clone());
             let at_end = value.clone();
             button()
                 .accessible_label(if up { "Increment" } else { "Decrement" })
@@ -226,6 +234,7 @@ pub fn stepper(label: impl Into<String>, value: Signal<f64>, options: StepperOpt
                 .on_click(move || {
                     let now = value.with_untracked(|v| *v);
                     set(if up { now + step } else { now - step });
+                    typed.set(shown(value.with_untracked(|v| *v)));
                 })
                 .child(text(if up { "▲" } else { "▼" }).text_size(7.))
         };

@@ -154,7 +154,8 @@ local function form(spec)
         for _, field in self.fields do
             if field.problem:peek() ~= nil then
                 local el = field.ref:peek()
-                local y, x = if el then el.y else math.huge, if el then el.x else math.huge
+                local y = if el and el.y ~= nil then el.y else math.huge
+                local x = if el and el.x ~= nil then el.x else math.huge
                 if first == nil or y < fy or (y == fy and x < fx) then
                     first, fy, fx = field, y, x
                 end
@@ -173,8 +174,10 @@ local function form(spec)
         local values = self.snapshot()
         self.failure:set(nil)
         self.pending:set(true)
-        running = ui.task(function()
+        local finished = false
+        local task = ui.task(function()
             local ok, result = pcall(spec.submit, values, self)
+            finished = true
             running = nil
             self.pending:set(false)
             if ok then
@@ -185,6 +188,9 @@ local function form(spec)
                 self.failure:set(message(result))
             end
         end)
+        if not finished then
+            running = task
+        end
     end
     -- Stop a submit under way: what it awaits is not heard.
     function self.cancel()

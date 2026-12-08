@@ -555,6 +555,7 @@ pub fn tabs_with(
                                         strip.land(&id_focused, false);
                                     }
                                     drag.set(None);
+                                    DRAGGED.with(|d| d.set(false));
                                     let tab = items.with_untracked(|l| {
                                         l.iter().find(|t| t.id == id_focused).cloned()
                                     });

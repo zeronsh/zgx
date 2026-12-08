@@ -119,18 +119,17 @@ pub fn combobox(
                 highlight.set(any.then_some(0));
             }));
         }
-        // New options: the highlight stays on the list.
+        // New options: the highlight stays on the list (and picks the first
+        // option when async results arrive while open).
         {
-            let (items, highlight) = (items.clone(), highlight.clone());
+            let (items, highlight, open) = (items.clone(), highlight.clone(), open.clone());
             cx.retain(runtime.effect(move || {
                 let n = items.with(Vec::len);
                 let now = highlight.with_untracked(|h| *h);
                 let next = match now {
-                    Some(i) if n == 0 => {
-                        let _ = i;
-                        None
-                    }
+                    Some(_) if n == 0 => None,
                     Some(i) => Some(i.min(n - 1)),
+                    None if n > 0 && open.with_untracked(|o| *o) => Some(0),
                     None => None,
                 };
                 if next != now {
@@ -170,7 +169,9 @@ pub fn combobox(
                 };
                 let target = at.filter(|_| shown).and_then(|i| {
                     let value = items.with_untracked(|l| l.get(i).map(|o| o.value.clone()))?;
-                    rows.borrow().get(&value).map(NodeHandle::node)
+                    let mut rows = rows.borrow_mut();
+                    rows.retain(|_, h| h.is_mounted());
+                    rows.get(&value).map(NodeHandle::node)
                 });
                 field.update_semantics(|node| node.active_descendant = target);
             }));

@@ -98,9 +98,15 @@ impl PartialEq for Spring {
 }
 impl Spring {
     pub fn new(mass: f64, stiffness: f64, damping: f64, velocity: f64) -> Self {
-        let mass = mass.clamp(1e-3, 1e4);
-        let stiffness = stiffness.clamp(1e-3, 1e5);
-        let damping = damping.clamp(1e-3, 1e4);
+        let mass = if mass.is_finite() { mass } else { 1. }.clamp(1e-3, 1e4);
+        let stiffness = if stiffness.is_finite() {
+            stiffness
+        } else {
+            100.
+        }
+        .clamp(1e-3, 1e5);
+        let damping = if damping.is_finite() { damping } else { 10. }.clamp(1e-3, 1e4);
+        let velocity = if velocity.is_finite() { velocity } else { 0. };
         let w0 = (stiffness / mass).sqrt();
         let zeta = damping / (2. * (stiffness * mass).sqrt());
         let wd = if zeta < 1. {
@@ -139,7 +145,8 @@ impl Spring {
     /// From perceived `bounce` (-1..1, 0 = critically damped) and duration
     /// in seconds, as anime.js `spring()` and SwiftUI define it.
     pub fn perceptual(bounce: f64, duration: f64) -> Self {
-        let duration = duration.max(1e-3);
+        let bounce = if bounce.is_finite() { bounce } else { 0. };
+        let duration = if duration.is_finite() { duration } else { 0.5 }.max(1e-3);
         let stiffness = (2. * PI / duration).powi(2);
         let ratio = (1. - bounce.clamp(-1., 0.99)).max(0.01);
         Self::new(1., stiffness, 2. * ratio * stiffness.sqrt(), 0.)
