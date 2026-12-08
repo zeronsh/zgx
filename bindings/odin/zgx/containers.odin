@@ -72,6 +72,137 @@ scrollbar :: proc(on := true) -> Prop {return area_flag(in_containers(EXTRA_SCRO
 // Kept clear on every side as what it holds scrolls into view.
 scroll_padding :: proc(points: f32) -> Prop {return area_num(in_containers(EXTRA_SCROLL_PADDING), points)}
 
+// Its descendants' `when_container` styles read its size, as CSS's
+// `container-type` (Luau's `container = true`).
+container :: proc(on := true) -> Prop {return area_flag(in_containers(EXTRA_CONTAINER), on)}
+// A container query's bounds, in points of the container's content box:
+// each unset is no bound.
+Query :: struct {
+	min_w, max_w, min_h, max_h: Maybe(f32),
+}
+// Styles while the nearest container above (`ui.container()`) is within
+// `q`, as a CSS `@container` rule (Luau's `queries`): they follow its size
+// as layout changes it, in the frame it changes, with no Odin run. Several
+// apply in order, the last that holds winning; interaction styles go over
+// them. Without a container it never holds.
+//
+//	ui.div({ui.container(), ui.row({ui.flex_col(), ui.when_container({min_w = 600}, {ui.flex_row()}), a, b})})
+when_container :: proc(q: Query, args: []Arg) -> Group {
+	b := builder()
+	start := u32(len(b.staged))
+	bound :: proc(v: Maybe(f32), set: u32, word: ^u32) -> u64 {
+		f, ok := v.?
+		if !ok {return 0}
+		word^ |= set
+		return u64(transmute(u32)f)
+	}
+	query := Raw_Prop{prop = in_containers(EXTRA_QUERY)}
+	query.a = bound(q.min_w, 1, &query.word) | bound(q.max_w, 2, &query.word) << 32
+	query.b = bound(q.min_h, 4, &query.word) | bound(q.max_h, 8, &query.word) << 32
+	append(&b.staged, query)
+	for arg in args {
+		#partial switch v in arg {
+		case Prop:
+			p := Raw_Prop(v)
+			p.slot = SLOT_QUERY
+			append(&b.staged, p)
+		}
+	}
+	return {start, u32(len(b.staged)) - start}
+}
+
+// A scrollbar's own look and timing (Luau's `scrollbar = {…}`), each
+// over the platform's where set: an app's floating rail, say, thin, its
+// ends clear of a card's corners. Made once (`make_scrollbar_style`), given
+// to scroll views, lists and text areas by `scrollbar_style`.
+Scrollbar_Style :: struct {
+	// false: over zgx's own look on every platform, the same bar wherever
+	// the app runs.
+	platform:                                                       Maybe(bool),
+	// The thumb across, and under the pointer or dragged; the strip taking
+	// the pointer, and the thumb from the view's edge; how far its track
+	// stops short of each end; how far its drawing is inset; the shortest.
+	thickness, active_thickness, strip, side, ends, inset, min_thumb: Maybe(f32),
+	// How long it stays once the view stops scrolling, how long it fades
+	// (ms), whether it fades in too, and on which curve.
+	linger_ms, fade_ms:                                             Maybe(f64),
+	fade_in:                                                        Maybe(bool),
+	ease:                                                           Scrollbar_Ease,
+	// How long its track is from the view's start, followed (a transcript's
+	// rail stopping above a composer).
+	track:                                                          Num,
+	// Shown while this holds (what can't be seen to scroll until tried).
+	hint:                                                           Bool,
+	// Under the pointer, the theme's active thumb; whether its track is
+	// drawn; a press beside the thumb brings its middle there (not a page);
+	// let go, it lingers from the last scroll; a press focuses it; an
+	// overlay even where scrollbars always show; assistive technology has it.
+	active_color, track_fill, press_jumps, linger_from_scroll, focusable, always_overlay, accessible: Maybe(bool),
+}
+Scrollbar_Ease :: enum u8 {
+	Platform,
+	Linear,
+	Out_Quad,
+	Out_Cubic,
+}
+// A scrollbar style, made once: given by `scrollbar_style`, let go of with
+// `release_scrollbar_style` once no tree being made uses it.
+Scrollbar :: distinct rawptr
+
+@(private)
+Raw_Scrollbar_Style :: struct {
+	platform:                                                                 i8,
+	thickness, active_thickness, strip, side, ends, inset, min_thumb:           f32,
+	linger, fade:                                                             f64,
+	fade_in:                                                                  i8,
+	ease:                                                                     u8,
+	track, hint:                                                              rawptr,
+	active_color, track_fill, press_jumps, linger_from_scroll, focusable, always_overlay, accessible: i8,
+}
+
+make_scrollbar_style :: proc(s: Scrollbar_Style) -> Scrollbar {
+	yes :: proc(v: Maybe(bool)) -> i8 {
+		b, ok := v.?
+		return -1 if !ok else i8(b)
+	}
+	length :: proc(v: Maybe(f32)) -> f32 {
+		f, ok := v.?
+		return f if ok else transmute(f32)u32(0x7fc00000)
+	}
+	ms :: proc(v: Maybe(f64)) -> f64 {
+		f, ok := v.?
+		return f if ok else -1
+	}
+	raw := Raw_Scrollbar_Style {
+		platform           = yes(s.platform),
+		thickness          = length(s.thickness),
+		active_thickness   = length(s.active_thickness),
+		strip              = length(s.strip),
+		side               = length(s.side),
+		ends               = length(s.ends),
+		inset              = length(s.inset),
+		min_thumb          = length(s.min_thumb),
+		linger             = ms(s.linger_ms),
+		fade               = ms(s.fade_ms),
+		fade_in            = yes(s.fade_in),
+		ease               = u8(s.ease),
+		track              = rawptr(s.track),
+		hint               = rawptr(s.hint),
+		active_color       = yes(s.active_color),
+		track_fill         = yes(s.track_fill),
+		press_jumps        = yes(s.press_jumps),
+		linger_from_scroll = yes(s.linger_from_scroll),
+		focusable          = yes(s.focusable),
+		always_overlay     = yes(s.always_overlay),
+		accessible         = yes(s.accessible),
+	}
+	return Scrollbar(zgx_scrollbar_style_new(&raw))
+}
+release_scrollbar_style :: proc(s: Scrollbar) {zgx_scrollbar_style_release(rawptr(s))}
+// Its scrollbar shown, drawn and timed as `s` says: a scroll view's, a
+// list's or a text area's.
+scrollbar_style :: proc(s: Scrollbar) -> Prop {return {prop = in_containers(EXTRA_SCROLLBAR_STYLE), a = u64(uintptr(rawptr(s)))}}
+
 // Resizable panes, its first two children: the divider drags (no Odin
 // runs), takes the arrow keys focused, and resets on a double click.
 //

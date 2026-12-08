@@ -237,8 +237,12 @@ foreign lib {
 	zgx_headless_hover_text :: proc(headless: Raw_Headless, text: [^]u8, len: uint) -> bool ---
 	zgx_headless_drag_text :: proc(headless: Raw_Headless, from: [^]u8, from_len: uint, to: [^]u8, to_len: uint) -> bool ---
 	zgx_headless_bounds :: proc(headless: Raw_Headless, text: [^]u8, len: uint, up: u32, out: ^[4]f32) -> bool ---
+	zgx_headless_scrollbar :: proc(headless: Raw_Headless, out: ^[8]f32) -> bool ---
 	zgx_headless_system :: proc(headless: Raw_Headless, prefers, held: u32) ---
 	zgx_headless_paste :: proc(headless: Raw_Headless) -> bool ---
+	zgx_headless_save_into :: proc(headless: Raw_Headless, dir: Raw_Str) ---
+	zgx_headless_download :: proc(f: Raw_Text_Fn, data, user: rawptr) -> rawptr ---
+	zgx_headless_sockets :: proc(headless: Raw_Headless, echo: bool) ---
 	zgx_headless_key :: proc(headless: Raw_Headless, name: [^]u8, len: uint, held: u32) -> bool ---
 	zgx_headless_swipe_text :: proc(headless: Raw_Headless, text: [^]u8, len: uint, forward: bool) -> bool ---
 	zgx_headless_semantics :: proc(headless: Raw_Headless, text: [^]u8, len: uint, up: u32, out: ^Raw_Semantics) -> bool ---
@@ -294,6 +298,8 @@ foreign lib {
 	zgx_combo_item :: proc(out: rawptr, value, label, detail: Raw_Str, has_detail: bool) ---
 	zgx_drag_export_item :: proc(out: rawptr, kind: u32, bytes: Raw_Str) ---
 	zgx_area_containers :: proc() ---
+	zgx_scrollbar_style_new :: proc(style: ^Raw_Scrollbar_Style) -> rawptr ---
+	zgx_scrollbar_style_release :: proc(style: rawptr) ---
 	zgx_area_events :: proc() ---
 	zgx_area_controls :: proc() ---
 	zgx_area_overlays :: proc() ---
@@ -316,9 +322,20 @@ foreign lib {
 	zgx_on_open :: proc(f: proc "c" (data, user: rawptr, files: [^]Raw_Str, file_count: uint, urls: [^]Raw_Str, url_count: uint), data, user: rawptr) -> u64 ---
 	zgx_on_open_release :: proc(id: u64) -> bool ---
 	zgx_open_urls :: proc(urls: [^]Raw_Str, count: uint) ---
+	zgx_folder_grant :: proc(path: Raw_Str, f: Raw_Text_Fn, data, user: rawptr) -> bool ---
+	zgx_folder_resolve :: proc(grant: [^]u8, len: uint, f: proc "c" (data, user: rawptr, path, renewed: Raw_Str, has_renewed: bool), data, user: rawptr) -> bool ---
+	zgx_folder_release :: proc(path: Raw_Str) ---
+	zgx_socket_open :: proc(runtime: Raw_Runtime, options: ^Raw_Socket_Options, f: proc "c" (data, user: rawptr, kind: u32, at: [^]u8, len: uint), data, user: rawptr, free: proc "c" (data, user: rawptr)) -> rawptr ---
+	zgx_socket_state :: proc(socket: rawptr, which: u32) -> rawptr ---
+	zgx_socket_send :: proc(socket: rawptr, at: [^]u8, len: uint, binary: bool) -> bool ---
+	zgx_socket_close :: proc(socket: rawptr) ---
+	zgx_socket_reconnect :: proc(socket: rawptr) ---
+	zgx_socket_error :: proc(socket: rawptr, f: Raw_Text_Fn, data, user: rawptr) -> bool ---
+	zgx_socket_release :: proc(socket: rawptr) ---
 
 	// The overlays area's (crates/zgx-c/src/overlays.rs).
 	zgx_toast :: proc(runtime: Raw_Runtime, toast: ^Raw_Toast) -> u64 ---
+	zgx_set_tooltip_timing :: proc(timing: ^Tooltip_Timing) ---
 	zgx_dismiss_toast :: proc(runtime: Raw_Runtime, id: u64) ---
 	// The components area's (crates/zgx-c/src/components.rs).
 	zgx_days_in_month :: proc(year: i32, month: u8) -> u8 ---

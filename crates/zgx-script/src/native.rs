@@ -107,6 +107,12 @@ pub mod slot {
     pub const ACTIVE: u8 = 2;
     pub const FOCUS: u8 = 3;
     pub const DISABLED: u8 = 4;
+    /// The context menu's panel (`context_menu_style`): plain values, as
+    /// the others take.
+    pub const CONTEXT_MENU: u8 = 5;
+    /// A container query's styles (`queries`): the query is the
+    /// containers area's `QUERY` before them.
+    pub const QUERY: u8 = 6;
 }
 pub mod tag {
     /// A number of points (`a`, an `f64`'s bits).
@@ -721,10 +727,6 @@ unsafe fn made<const COMPOSED: bool>(tree: &Tree, at: usize) -> View {
             apply_in(view.styles_mut(), &lits);
         }
     }
-    if raw.flags & flag::AREA != 0 {
-        // SAFETY: the caller's.
-        view = unsafe { areas::apply(view, own, raw.kind) };
-    }
     let range = match kids_made {
         true => 0..0,
         false => raw.kids as usize..(raw.kids as usize).saturating_add(raw.kids_len as usize),
@@ -735,17 +737,43 @@ unsafe fn made<const COMPOSED: bool>(tree: &Tree, at: usize) -> View {
             view = view.child(unsafe { made::<COMPOSED>(tree, kid as usize) });
         }
     }
-    if raw.flags & flag::NAMED != 0
-        && let Some(animating) = animating()
-    {
+    // After its children: what wraps it (a tooltip) wraps it whole.
+    if raw.flags & flag::AREA != 0 {
         // SAFETY: the caller's.
-        view = unsafe { (animating.element)(view, raw, own) };
+        view = unsafe { areas::apply(view, own, raw.kind) };
+    }
+    // What `View::id` finds (a menu's `open_over` item), as a script's `id`,
+    // and what animations find by its ID and classes.
+    if raw.flags & flag::NAMED != 0 {
+        // SAFETY: the caller's.
+        view = unsafe { with_id(view, own) };
+        if let Some(animating) = animating() {
+            // SAFETY: the caller's.
+            view = unsafe { (animating.element)(view, raw, own) };
+        }
     }
     if COMPOSED && let Some(composed) = tree.composed {
         // SAFETY: the caller's.
         return unsafe { (composed.selectable)(view, raw, own, filtering) };
     }
     view
+}
+
+/// `view` with its `ID`, if it has one (`View::id`).
+///
+/// # Safety
+/// As [`build`]'s.
+#[cold]
+#[inline(never)]
+unsafe fn with_id(view: View, own: &[RawProp]) -> View {
+    match own
+        .iter()
+        .find(|p| p.prop == extra::ID && p.tag == tag::STR)
+    {
+        // SAFETY: the caller's.
+        Some(p) => view.id(unsafe { str_of(p) }),
+        None => view,
+    }
 }
 
 /// What makes a native tree's named elements mount points: reached through
@@ -915,6 +943,7 @@ enum Pick {
 unsafe fn styled(mut view: View, own: &[RawProp]) -> View {
     let mut lits: Vec<(Prop, Lit)> = Vec::new();
     let mut slots: [Vec<(Prop, Lit)>; 4] = Default::default();
+    let mut menu: Vec<(Prop, Lit)> = Vec::new();
     let mut recipe: Option<Rc<Recipe>> = None;
     let mut picks: smallvec::SmallVec<[(usize, Pick); 4]> = smallvec::SmallVec::new();
     for p in own {
@@ -943,11 +972,15 @@ unsafe fn styled(mut view: View, own: &[RawProp]) -> View {
                         s @ slot::HOVER..=slot::DISABLED => {
                             slots[usize::from(s - 1)].push((*prop, lit));
                         }
+                        slot::CONTEXT_MENU => menu.push((*prop, lit)),
                         _ => {}
                     }
                 }
             }
         }
+    }
+    if !menu.is_empty() {
+        view = view.context_menu_style(apply_all(zgx::style::Styles::new(), &menu));
     }
     let Some(recipe) = recipe else {
         apply_in(view.styles_mut(), &lits);
@@ -1029,7 +1062,7 @@ fn interactions(mut view: View, slots: [Vec<(Prop, Lit)>; 4]) -> View {
     view
 }
 
-fn lit(p: &RawProp) -> Option<Lit> {
+pub(crate) fn lit(p: &RawProp) -> Option<Lit> {
     Some(match p.tag {
         tag::NUM => Lit::Num(f64::from_bits(p.a) as f32),
         tag::PERCENT => Lit::Len(Length::Percent(f64::from_bits(p.a) as f32)),

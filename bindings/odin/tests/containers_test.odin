@@ -104,3 +104,63 @@ keyed_each_rows_follow_their_items :: proc(t: ^testing.T) {
 	testing.expect(t, !ui.has_text(h, "ada"))
 	_ = fmt.tprint
 }
+
+@(test)
+container_queries_follow_the_containers_size :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	card :: proc(label: string, width: f32) -> ui.Node {
+		return ui.div({ui.w(width), ui.container(), ui.text({
+			ui.w(50),
+			ui.when_container({min_w = 300}, {ui.w(120)}),
+			// The last that holds wins.
+			ui.when_container({min_w = 500}, {ui.w(160)}),
+			ui.when_container({max_w = 100}, {ui.w(20)}),
+			label,
+		})})
+	}
+	ui.mount(h, ui.column({card("narrow", 200), card("wide", 400), card("widest", 600), card("tiny", 80)}))
+	labels := []string{"narrow", "wide", "widest", "tiny"}
+	widths := []f32{50, 120, 160, 20}
+	for label, i in labels {
+		r, ok := ui.headless_bounds(h, label)
+		testing.expectf(t, ok && r[2] == widths[i], "%s is %v wide, not %v", label, widths[i], r[2])
+	}
+	// Without a container above, no query holds.
+	ui.mount(h, ui.div({ui.w(600), ui.text({ui.w(50), ui.when_container({min_w = 300}, {ui.w(120)}), "alone"})}))
+	r, _ := ui.headless_bounds(h, "alone")
+	testing.expect_value(t, r[2], 50)
+}
+
+@(test)
+a_scrollbar_style_draws_its_own_rail :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	hinted := ui.state(false)
+	track := ui.state(f64(60))
+	rail := ui.make_scrollbar_style({
+		platform = false,
+		thickness = 3,
+		strip = 10,
+		side = 2,
+		ends = 4,
+		inset = 0,
+		min_thumb = 24,
+		fade_ms = 0,
+		hint = hinted,
+		track = track,
+		always_overlay = true,
+	})
+	ui.mount(h, ui.scroll({ui.w(200), ui.h(100), ui.scrollbar_style(rail), ui.div({ui.h(400), ui.text({"inside"})})}))
+	ui.release_scrollbar_style(rail)
+	_, thumb, ok := ui.headless_scrollbar(h)
+	testing.expect(t, ok, "it has a scrollbar")
+	testing.expect_value(t, thumb[3], 0) // hidden until scrolled or hinted
+	ui.set(hinted, true)
+	ui.wait(h, 300)
+	bar, thumb2, _ := ui.headless_scrollbar(h)
+	testing.expect_value(t, thumb2[2], 3)
+	testing.expect_value(t, thumb2[0] + thumb2[2], 198)
+	testing.expect_value(t, bar[3], 60) // its own track
+	testing.expect(t, thumb2[3] >= 24 && thumb2[1] + thumb2[3] <= bar[1] + 56.01, "within it, 4 short of its end")
+}

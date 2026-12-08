@@ -8,3 +8,107 @@
 pub extern "C" fn zgx_area_containers() {
     zgx_script::native::areas::containers::enable();
 }
+
+use std::{ffi::c_void, rc::Rc, time::Duration};
+use zgx::compose::{ScrollbarEase, ScrollbarStyle};
+
+/// A scrollbar's own look and timing (`zgx_scrollbar_style_new`), each
+/// over the platform's where set: a length NaN, a duration (ms) NaN, a
+/// tri-state below 0, an `ease` 0, and a state null leave the platform's.
+#[repr(C)]
+pub struct RawScrollbarStyle {
+    /// Over the platform's look (1) or zgx's own everywhere (0).
+    pub platform: i8,
+    pub thickness: f32,
+    pub active_thickness: f32,
+    pub strip: f32,
+    pub side: f32,
+    pub ends: f32,
+    pub inset: f32,
+    pub min_thumb: f32,
+    pub linger: f64,
+    pub fade: f64,
+    pub fade_in: i8,
+    /// 1 linear, 2 out quad, 3 out cubic.
+    pub ease: u8,
+    /// Its track's length from the view's start: a number state, followed.
+    pub track: *const c_void,
+    /// Shown while this boolean state holds.
+    pub hint: *const c_void,
+    pub active_color: i8,
+    pub track_fill: i8,
+    /// A press beside the thumb brings its middle there (1), or pages (0).
+    pub press_jumps: i8,
+    /// Let go, it lingers from the last scroll (1), or from then (0).
+    pub linger_from_scroll: i8,
+    pub focusable: i8,
+    pub always_overlay: i8,
+    pub accessible: i8,
+}
+
+/// A scrollbar style, for the containers area's `SCROLLBAR_STYLE` on a
+/// scroll view, list or text area: what `style` says, read once (its
+/// states kept). Let go of with `zgx_scrollbar_style_release` once no tree
+/// being made uses it; built elements keep their own.
+///
+/// # Safety
+/// `style` is live for the call; its states (if any) are live handles.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_scrollbar_style_new(style: *const RawScrollbarStyle) -> *const c_void {
+    // SAFETY: the caller's.
+    let r = unsafe { &*style };
+    let len = |v: f32| (!v.is_nan()).then_some(v);
+    let ms = |v: f64| (v.is_finite() && v >= 0.).then(|| Duration::from_secs_f64(v / 1000.));
+    let yes = |v: i8| (v >= 0).then_some(v != 0);
+    let track = (!r.track.is_null()).then(|| {
+        // SAFETY: the caller's: a live number state, counted once more.
+        let state =
+            zgx::reactive::Signal::clone(&*unsafe { zgx_script::native::lent::<f64>(r.track) });
+        Rc::new(move || state.get() as f32) as Rc<dyn Fn() -> f32>
+    });
+    let hint = (!r.hint.is_null()).then(|| {
+        // SAFETY: the caller's: a live boolean state, counted once more.
+        let state =
+            zgx::reactive::Signal::clone(&*unsafe { zgx_script::native::lent::<bool>(r.hint) });
+        Rc::new(move || state.get()) as Rc<dyn Fn() -> bool>
+    });
+    let style = ScrollbarStyle {
+        platform: yes(r.platform),
+        thickness: len(r.thickness),
+        active_thickness: len(r.active_thickness),
+        strip: len(r.strip),
+        side: len(r.side),
+        ends: len(r.ends),
+        inset: len(r.inset),
+        min_thumb: len(r.min_thumb),
+        linger: ms(r.linger),
+        fade: ms(r.fade),
+        fade_in: yes(r.fade_in),
+        ease: match r.ease {
+            1 => Some(ScrollbarEase::Linear),
+            2 => Some(ScrollbarEase::OutQuad),
+            3 => Some(ScrollbarEase::OutCubic),
+            _ => None,
+        },
+        track,
+        hint,
+        active_color: yes(r.active_color),
+        track_fill: yes(r.track_fill),
+        press_jumps: yes(r.press_jumps),
+        linger_from_scroll: yes(r.linger_from_scroll),
+        focusable: yes(r.focusable),
+        always_overlay: yes(r.always_overlay),
+        accessible: yes(r.accessible),
+    };
+    Rc::into_raw(Rc::new(style)).cast()
+}
+
+/// Lets go of a scrollbar style.
+///
+/// # Safety
+/// `style` came from `zgx_scrollbar_style_new`, let go of once.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_scrollbar_style_release(style: *const c_void) {
+    // SAFETY: the caller's.
+    drop(unsafe { Rc::from_raw(style.cast::<ScrollbarStyle>()) });
+}

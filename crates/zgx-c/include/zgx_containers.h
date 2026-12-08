@@ -11,6 +11,25 @@ extern "C" {
  * their code); a kind or property of it built before is not made. */
 void zgx_area_containers(void);
 
+/* A scrollbar's own look and timing, for ZGX_EXTRA_SCROLLBAR_STYLE on a
+ * scroll view, list or text area: each over the platform's where set (a
+ * length or a duration in ms NaN, a tri-state below 0, `ease` 0 and a
+ * state null leave the platform's). `track` is a number state (its track's
+ * length from the view's start), `hint` a boolean state (shown while it
+ * holds); `ease` 1 linear, 2 out quad, 3 out cubic. Read once; released
+ * once no tree being made uses it (built elements keep their own). */
+typedef struct zgx_scrollbar_style {
+    int8_t platform;
+    float thickness, active_thickness, strip, side, ends, inset, min_thumb;
+    double linger, fade;
+    int8_t fade_in;
+    uint8_t ease;
+    const void *track, *hint;
+    int8_t active_color, track_fill, press_jumps, linger_from_scroll, focusable, always_overlay, accessible;
+} zgx_scrollbar_style;
+const void *zgx_scrollbar_style_new(const zgx_scrollbar_style *style);
+void zgx_scrollbar_style_release(const void *style);
+
 #ifdef __cplusplus
 }
 #endif

@@ -15,12 +15,12 @@ ModalProps.open                        modal
 ModalProps.placement                   modal_placement
 NodeProps.context_menu                 context_menu
 NodeProps.context_menu_below           context_menu_below
-NodeProps.context_menu_open            missing
-NodeProps.context_menu_style           missing
+NodeProps.context_menu_open            context_menu_open
+NodeProps.context_menu_style           context_menu_style
 NodeProps.tooltip                      tooltip
-NodeProps.tooltip_delay                missing
-NodeProps.tooltip_interactive          missing
-NodeProps.tooltip_placement            missing
+NodeProps.tooltip_delay                tooltip_delay
+NodeProps.tooltip_interactive          tooltip_interactive
+NodeProps.tooltip_placement            tooltip_placement
 PopoverProps.anchor                    popover
 PopoverProps.arrow                     arrow
 PopoverProps.at_caret                  at_caret
@@ -31,7 +31,7 @@ PopoverProps.label                     label
 PopoverProps.match_anchor_width        match_anchor_width
 PopoverProps.on_close                  on_close
 PopoverProps.open                      popover
-PopoverProps.open_over                 missing
+PopoverProps.open_over                 open_over
 PopoverProps.placement                 placement
 SubmenuProps.label                     label
 SubmenuProps.on_close                  missing
@@ -41,7 +41,7 @@ SubmenuProps.trigger                   submenu
 rust:View::arrow                       arrow
 rust:View::context_menu                context_menu
 rust:View::context_menu_below          context_menu_below
-rust:View::context_menu_style          missing
+rust:View::context_menu_style          context_menu_style
 rust:View::context_menu_with_span      missing
 rust:View::dismiss_on_backdrop         dismiss_on_backdrop
 rust:View::keep_open                   keep_open
@@ -51,7 +51,7 @@ rust:View::menu_checked                missing
 rust:View::menu_checked_when           checked
 rust:View::menu_radio                  menu_radio
 rust:View::modal_placement             modal_placement
-rust:View::open_over                   missing
+rust:View::open_over                   open_over
 rust:View::placement                   placement
 rust:View::tooltip                     tooltip
 rust:View::top_layer                   layer
@@ -69,7 +69,7 @@ rust:zgx::compose::menu                menu
 rust:zgx::compose::menu_item           menu_item
 rust:zgx::compose::modal               modal
 rust:zgx::compose::popover             popover
-rust:zgx::compose::set_tooltip_timing  missing
+rust:zgx::compose::set_tooltip_timing  set_tooltip_timing
 rust:zgx::compose::submenu             submenu
 rust:zgx_components::Toast             Toast
 rust:zgx_components::ToastAction       Toast

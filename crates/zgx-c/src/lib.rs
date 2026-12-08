@@ -595,6 +595,12 @@ impl Drop for Headless {
     }
 }
 
+thread_local! {
+    /// Where a headless save dialog answers (`zgx_headless_save_into`).
+    static SAVE_INTO: std::cell::RefCell<Option<std::path::PathBuf>> =
+        const { std::cell::RefCell::new(None) };
+}
+
 /// A headless interface's platform: a clipboard, and links and badges
 /// taken (and dropped).
 #[derive(Default)]
@@ -623,9 +629,19 @@ impl zgx::platform::Platform for StandIn {
     }
     fn save_file(
         &self,
-        _: zgx::platform::FilePicker,
+        picker: zgx::platform::FilePicker,
     ) -> zgx::platform::Pending<Result<Option<std::path::PathBuf>, String>> {
-        Box::pin(async { Err("no file dialogs here (headless)".into()) })
+        // As if the person took the suggested name in the folder a test
+        // named (`zgx_headless_save_into`).
+        let answer = SAVE_INTO
+            .with_borrow(Clone::clone)
+            .map(|dir| dir.join(picker.file_name.unwrap_or_else(|| "untitled".into())));
+        Box::pin(async move {
+            match answer {
+                Some(path) => Ok(Some(path)),
+                None => Err("no file dialogs here (headless)".into()),
+            }
+        })
     }
 }
 
@@ -836,6 +852,41 @@ pub unsafe extern "C" fn zgx_headless_click_button(
     headless.ui.dispatch(InputEvent::PointerUp { x, y, button });
     headless.settle();
     true
+}
+
+/// From now on a save dialog (`zgx_save_file`) answers as if the person
+/// took its suggested name in folder `dir` ("": they find no dialog again).
+///
+/// # Safety
+/// `headless` is live; `dir` is live for the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_headless_save_into(_headless: *mut Headless, dir: platform::RawStr) {
+    // SAFETY: the caller's.
+    let dir = unsafe { text(dir.at, dir.len) }.filter(|d| !d.is_empty());
+    SAVE_INTO.set(dir.map(std::path::PathBuf::from));
+}
+
+/// A download as a page starts one (for `zgx_web_download_save` or
+/// `zgx_web_download_cancel`): once answered, `f` (with `data` and `user`)
+/// hears where it was saved, or "" if cancelled.
+///
+/// # Safety
+/// `f` may be called with `data` and `user` until the download is answered.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_headless_download(
+    f: platform::TextFn,
+    data: *mut c_void,
+    user: *mut c_void,
+) -> *mut c_void {
+    let deliver = move |to: Option<(std::path::PathBuf, zgx::web_view::DownloadStatusFn)>| {
+        let path = to.map_or(String::new(), |(path, mut status)| {
+            status(zgx::web_view::DownloadStatus::Finished);
+            path.to_string_lossy().into_owned()
+        });
+        // SAFETY: the caller's.
+        unsafe { f(data, user, path.as_ptr(), path.len()) };
+    };
+    Box::into_raw(Box::new(zgx::web_view::DownloadResponder::new(deliver))).cast()
 }
 
 /// Reports the system's display settings (`zgx_prefers`' bits) and the
@@ -1105,6 +1156,38 @@ pub unsafe extern "C" fn zgx_headless_bounds(
     let r = scene.bounds(node);
     // SAFETY: the caller's: four floats.
     unsafe { std::ptr::copy_nonoverlapping([r.x, r.y, r.width, r.height].as_ptr(), out, 4) };
+    true
+}
+
+/// The first scrollbar shown, its track's box and then its thumb's as
+/// drawn (`x`, `y`, width, height each) into `out`: a thumb not shown is 0
+/// tall. False if no scrollbar is shown.
+///
+/// # Safety
+/// `headless` is live; `out` holds eight `f32`s.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_headless_scrollbar(headless: *mut Headless, out: *mut f32) -> bool {
+    // SAFETY: the caller's.
+    let headless = unsafe { &mut *headless };
+    headless.settle();
+    let Some(bar) = headless
+        .ui
+        .semantics
+        .borrow()
+        .iter()
+        .find(|(_, n)| n.role == zgx::semantics::Role::ScrollBar)
+        .map(|(id, _)| id)
+    else {
+        return false;
+    };
+    let scene = headless.ui.scene.borrow();
+    let Some(&thumb) = scene.children(bar).last() else {
+        return false;
+    };
+    let (a, b) = (scene.bounds(bar), scene.bounds(thumb));
+    let rects = [a.x, a.y, a.width, a.height, b.x, b.y, b.width, b.height];
+    // SAFETY: the caller's: eight floats.
+    unsafe { std::ptr::copy_nonoverlapping(rects.as_ptr(), out, 8) };
     true
 }
 

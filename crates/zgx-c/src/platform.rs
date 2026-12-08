@@ -338,6 +338,10 @@ pub unsafe extern "C" fn zgx_open_folder(
 mod fetch;
 #[cfg(feature = "fetch")]
 pub use fetch::*;
+#[cfg(feature = "socket")]
+mod socket;
+#[cfg(feature = "socket")]
+pub use socket::*;
 
 // What the system asks the app to open (`ui.on_open`).
 mod opens;
@@ -372,4 +376,103 @@ pub unsafe extern "C" fn zgx_modifiers(runtime: *const crate::Runtime) -> u32 {
     // SAFETY: the caller's.
     let m = zgx::input::held_modifiers(unsafe { &*runtime }).get();
     u32::from(m.shift) | u32::from(m.control) << 1 | u32::from(m.alt) << 2 | u32::from(m.meta) << 3
+}
+
+// Folders kept past a run (Luau's `ui.open_folder { remember }`,
+// `ui.remembered_folder` and `folder:forget()`): the platform's grant to a
+// folder the person picked (a bookmark on macOS, which follows it moved or
+// renamed; its path elsewhere), for the app to keep where it keeps its own
+// data, and the folder it names on a later run.
+
+/// The folder a kept grant names: its path, and the grant to keep instead
+/// when the old one went stale (`has_renewed`), each lent for the call.
+pub type ResolvedFn = unsafe extern "C" fn(
+    data: *mut c_void,
+    user: *mut c_void,
+    path: RawStr,
+    renewed: RawStr,
+    has_renewed: bool,
+);
+
+/// The platform's grant to `path`, a folder the person picked, lent to `f`
+/// (with `data` and `user`) for the call. False, and `f` not called, when
+/// the platform makes none (no interface shown, or it refused).
+///
+/// # Safety
+/// `path` is live for the call; `f` may be called with `data` and `user`
+/// during it.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_folder_grant(
+    path: RawStr,
+    f: TextFn,
+    data: *mut c_void,
+    user: *mut c_void,
+) -> bool {
+    // SAFETY: the caller's.
+    let Some(path) = (unsafe { text(path.at, path.len) }) else {
+        return false;
+    };
+    let Some(grant) = platform().and_then(|p| p.0.bookmark_folder(std::path::Path::new(path)))
+    else {
+        return false;
+    };
+    // SAFETY: the caller's.
+    unsafe { f(data, user, grant.as_ptr(), grant.len()) };
+    true
+}
+
+/// The folder `len` bytes of a kept grant name, if it still resolves, told
+/// to `f` (with `data` and `user`) for the call, its access begun (a
+/// sandboxed macOS app's scope) until `zgx_folder_release`. False, and `f`
+/// not called, when it no longer resolves (gone, refused) or no interface
+/// is shown.
+///
+/// # Safety
+/// `grant` is `len` bytes, live for the call; `f` may be called with
+/// `data` and `user` during it.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_folder_resolve(
+    grant: *const u8,
+    len: usize,
+    f: ResolvedFn,
+    data: *mut c_void,
+    user: *mut c_void,
+) -> bool {
+    // SAFETY: the caller's.
+    let grant = unsafe { crate::bytes(grant, len) };
+    let Some(platform) = platform() else {
+        return false;
+    };
+    let Some(found) = platform.0.resolve_folder(grant) else {
+        return false;
+    };
+    let path = found.path.to_string_lossy();
+    let renewed = found.renewed.as_deref().unwrap_or(&[]);
+    let raw = |b: &[u8]| RawStr {
+        at: b.as_ptr(),
+        len: b.len(),
+    };
+    // SAFETY: the caller's.
+    unsafe {
+        f(
+            data,
+            user,
+            raw(path.as_bytes()),
+            raw(renewed),
+            found.renewed.is_some(),
+        );
+    }
+    true
+}
+
+/// Ends the access `zgx_folder_resolve` began to `path`.
+///
+/// # Safety
+/// `path` is live for the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_folder_release(path: RawStr) {
+    // SAFETY: the caller's.
+    if let (Some(path), Some(platform)) = (unsafe { text(path.at, path.len) }, platform()) {
+        platform.0.release_folder(std::path::Path::new(path));
+    }
 }

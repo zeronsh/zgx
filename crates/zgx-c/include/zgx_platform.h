@@ -96,6 +96,59 @@ bool zgx_on_open_release(uint64_t id);
  * files), as the system does: the files an app's command line names. */
 void zgx_open_urls(const zgx_str *urls, size_t count);
 
+/* Folders kept past a run (ui.open_folder's remember): the platform's
+ * grant to a folder the person picked (a bookmark on macOS; its path
+ * elsewhere), lent to `f` for the call, for the app to keep; false when it
+ * makes none. On a later run, the folder a kept grant names, lent to `f`
+ * with the grant to keep instead if it went stale, its access begun until
+ * zgx_folder_release; false when it no longer resolves. */
+typedef void (*zgx_resolved_fn)(void *data, void *user, zgx_str path, zgx_str renewed, bool has_renewed);
+bool zgx_folder_grant(zgx_str path, zgx_text_fn f, void *data, void *user);
+bool zgx_folder_resolve(const uint8_t *grant, size_t len, zgx_resolved_fn f, void *data, void *user);
+void zgx_folder_release(zgx_str path);
+
+/* WebSockets (ui.socket), ws:// and wss://: open with its options (each
+ * lent for the call); its handler hears, on the interface's thread, kind 0
+ * it opened, 1 a text message, 2 a binary one, 3 it ended (the bytes why
+ * if it failed, else none), each lent for the call; `free` (if given) as
+ * it is released. What is sent while it isn't open waits and goes in
+ * order once it is; past max_buffered (0: 16 MB) a send is refused, as it
+ * is once the socket is closed for good. An ended connection opens again
+ * after a wait if `reconnect`: `min` ms, `factor` times longer each
+ * attempt, at most `max`, give or take `jitter`, `attempts` times. */
+typedef struct zgx_socket zgx_socket;
+typedef struct zgx_socket_options {
+    zgx_str url;
+    const zgx_str *protocols;
+    size_t protocol_count;
+    bool reconnect;
+    double min, max, factor, jitter, attempts, max_buffered;
+} zgx_socket_options;
+typedef void (*zgx_socket_fn)(void *data, void *user, uint32_t kind, const uint8_t *at, size_t len);
+zgx_socket *zgx_socket_open(const zgx_runtime *runtime, const zgx_socket_options *options, zgx_socket_fn f, void *data, void *user, zgx_free free);
+/* Its states, lent while it lives: 0 status (int: 0 connecting, 1 open,
+ * 2 reconnecting, 3 closed), 1 attempts since last open (int), 2 the wait
+ * before it opens again in ms (num), 3 the bytes queued (num). */
+const void *zgx_socket_state(const zgx_socket *socket, uint32_t which);
+bool zgx_socket_send(const zgx_socket *socket, const uint8_t *at, size_t len, bool binary);
+void zgx_socket_close(const zgx_socket *socket);
+void zgx_socket_reconnect(const zgx_socket *socket);
+/* Why it last ended, if it failed (followed where read in an effect). */
+bool zgx_socket_error(const zgx_socket *socket, zgx_text_fn f, void *data, void *user);
+/* Closes it and lets go of it; not from its own handler. */
+void zgx_socket_release(zgx_socket *socket);
+
+/* Headless tests: save dialogs answer as if the person took the suggested
+ * name in folder `dir` ("": no dialog again). A download as a page starts
+ * one, for zgx_web_download_save or _cancel: `f` hears where it was saved,
+ * or "" if cancelled. */
+void zgx_headless_save_into(zgx_headless *headless, zgx_str dir);
+void *zgx_headless_download(zgx_text_fn f, void *data, void *user);
+/* Sockets opened from now on reach a peer echoing each message (the text
+ * "end" ends the connection, "fail" fails it), not the network; false: the
+ * network again. */
+void zgx_headless_sockets(zgx_headless *headless, bool echo);
+
 #ifdef __cplusplus
 }
 #endif

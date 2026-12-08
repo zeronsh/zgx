@@ -1,19 +1,19 @@
 # The `platform` area (bindings/odin/zgx/platform.odin).
 # One line per item: its Odin proc, `missing`, or an exception with its reason
 # (crates/zgx-c/tests/odin_parity.rs).
-Download.ask                         missing
-Download.cancel                      missing
-Download.mime                        missing
-Download.name                        missing
-Download.save_temp                   missing
-Download.save_to                     missing
-Download.url                         missing
-Folder.file                          missing
-Folder.forget                        missing
-Folder.list                          missing
-Folder.name                          missing
-Folder.read                          missing
-Folder.write                         missing
+Download.ask                         ask_download
+Download.cancel                      cancel_download
+Download.mime                        Download
+Download.name                        Download
+Download.save_temp                   luau-only: internal to Luau and subject to change (the host's own download folder); Odin saves where it names (save_download)
+Download.save_to                     save_download
+Download.url                         Download
+Folder.file                          odin-core: Odin reaches a picked folder's files with core:os (no script sandbox to pass)
+Folder.forget                        forget_folder
+Folder.list                          odin-core: Odin lists a picked folder with core:os (no script sandbox to pass)
+Folder.name                          odin-core: a folder is its path (core:path/filepath's base)
+Folder.read                          odin-core: Odin reads a picked folder's files with core:os (no script sandbox to pass)
+Folder.write                         odin-core: Odin writes a picked folder's files with core:os (no script sandbox to pass)
 rust:zgx_desktop::FileDialogError    open_files
 rust:zgx_desktop::FileDialogOptions  Picker
 rust:zgx_desktop::FileDialogResult   open_files
@@ -38,9 +38,9 @@ ui.open_folder                       open_folder
 ui.prefers                           prefers
 ui.press                             missing
 ui.read_file                         odin-core: Odin reads the files a dialog picked with core:os (no script sandbox to pass)
-ui.remembered_folder                 missing
+ui.remembered_folder                 kept_folder
 ui.save_file                         save_file
-ui.socket                            missing
+ui.socket                            socket
 ui.text_of                           missing
 ui.write_file                        odin-core: Odin writes where a save dialog said with core:os (no script sandbox to pass)
 ui.zip                               missing
