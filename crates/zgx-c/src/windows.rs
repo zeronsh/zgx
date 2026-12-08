@@ -193,6 +193,10 @@ pub extern "C" fn zgx_window_open_now(id: WindowId) -> bool {
     win(id).is_some_and(|w| w.handle.as_ref().is_none_or(|h| !h.is_closed()))
 }
 
+// What went wrong that an app goes on through (`zgx::issues`).
+mod issues;
+pub use issues::{IssueFn, zgx_issue_listen, zgx_issue_listener_release, zgx_issue_report};
+
 // States.
 
 /// Which boolean state: its source, and whether setting it acts.

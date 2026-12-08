@@ -343,6 +343,9 @@ foreign lib {
 	zgx_app_run_with :: proc(options: ^Raw_App_Options, setup: Raw_Setup, data: rawptr) -> i32 ---
 	zgx_app_quit :: proc() ---
 	zgx_release_thread_heap :: proc() ---
+	zgx_issue_report :: proc(runtime: Raw_Runtime, kind: u32, at: [^]u8, len: uint) ---
+	zgx_issue_listen :: proc(runtime: Raw_Runtime, f: proc "c" (data, user: rawptr, kind: u32, at: [^]u8, len: uint), data, user: rawptr) -> rawptr ---
+	zgx_issue_listener_release :: proc(listener: rawptr) ---
 	// The embed area's (crates/zgx-c/src/embed.rs).
 	zgx_term_new :: proc(runtime: Raw_Runtime, options: ^Raw_Term_Options) -> rawptr ---
 	zgx_term_release :: proc(term: rawptr) ---

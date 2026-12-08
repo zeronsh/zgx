@@ -167,6 +167,16 @@ int32_t zgx_app_run_with(const zgx_app_options *options, zgx_setup setup, void *
 void zgx_app_quit(void);
 void zgx_release_thread_heap(void);
 
+/* What went wrong that an app goes on through (zgx::issues): a window's
+ * host shows an error (kind 0) in its banner, a degraded one (kind 1: the
+ * app went on with less than asked) in debug builds only. Every listener
+ * hears each once, as it is reported; the message is lent for the call. */
+typedef void (*zgx_issue_fn)(void *data, void *user, uint32_t kind, const uint8_t *at, size_t len);
+void zgx_issue_report(const zgx_runtime *runtime, uint32_t kind, const uint8_t *at, size_t len);
+/* Hears until let go. */
+void *zgx_issue_listen(const zgx_runtime *runtime, zgx_issue_fn f, void *data, void *user);
+void zgx_issue_listener_release(void *listener);
+
 #ifdef __cplusplus
 }
 #endif
