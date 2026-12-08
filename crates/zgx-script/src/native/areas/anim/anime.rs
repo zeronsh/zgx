@@ -329,7 +329,9 @@ unsafe fn param(v: &RawValue) -> P {
         }
         value::STAGGER if !v.ptr.is_null() => {
             // SAFETY: the caller's: a table from `table_new`, taken.
-            let table = Tbl::App(Rc::from(unsafe { Box::from_raw(v.ptr.cast_mut().cast::<AppTable>()) }));
+            let table = Tbl::App(Rc::from(unsafe {
+                Box::from_raw(v.ptr.cast_mut().cast::<AppTable>())
+            }));
             match build::stagger(&table.get("value"), &table) {
                 Ok(stagger) => P::Stagger(Rc::new(stagger)),
                 // Read as it builds: the animation says why.
@@ -658,7 +660,10 @@ pub fn get(selectors: &str, name: &str) -> Result<Option<Got>, String> {
 #[doc(hidden)]
 pub fn remove(selectors: &str) -> Result<(), String> {
     let (engine, _) = engine()?;
-    let found = build::targets(&app_ctx(engine.clone()), &Targets::Selectors(Rc::from(selectors)))?;
+    let found = build::targets(
+        &app_ctx(engine.clone()),
+        &Targets::Selectors(Rc::from(selectors)),
+    )?;
     engine.remove_targets(&found);
     Ok(())
 }
@@ -679,7 +684,11 @@ pub(crate) fn clean(targets: Result<&str, &Rc<Clip>>, props: &[&str]) -> Result<
         }
         Err(clip) => {
             clip.ensure_built();
-            clip.tracks.borrow().iter().map(|t| t.target.clone()).collect()
+            clip.tracks
+                .borrow()
+                .iter()
+                .map(|t| t.target.clone())
+                .collect()
         }
     };
     let keys = (!keys.is_empty()).then_some(&keys[..]);

@@ -851,9 +851,12 @@ pub(crate) fn stagger(v: &P, params: &Tbl) -> Result<Stagger, String> {
             "random" => From::Random,
             other => return Err(format!("unknown stagger from `{other}`")),
         },
-        v => From::Index(
-            number(&v).ok_or_else(|| format!("stagger's from is an index or a name, not {}", v.type_name()))?,
-        ),
+        v => From::Index(number(&v).ok_or_else(|| {
+            format!(
+                "stagger's from is an index or a name, not {}",
+                v.type_name()
+            )
+        })?),
     };
     let grid = match params.get("grid") {
         P::Table(g) => {
