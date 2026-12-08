@@ -2,6 +2,7 @@
 // and ahead, and a view made again at every move.
 package zgx_test
 
+import "core:strings"
 import "core:testing"
 import ui "lib:zgx"
 
@@ -107,4 +108,54 @@ a_routers_history_keeps_the_last_places :: proc(t: ^testing.T) {
 	}
 	testing.expect_value(t, back, 3)
 	testing.expect_value(t, ui.get(nav.path), "/thread/7")
+}
+
+@(test)
+a_routers_scheme_opens_its_links :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	Heard :: struct {
+		issues: [dynamic]string,
+	}
+	heard := Heard{make([dynamic]string)}
+	defer {
+		for m in heard.issues {delete(m)}
+		delete(heard.issues)
+	}
+	l := ui.on_issue(proc(kind: ui.Issue_Kind, message: string, heard: ^Heard) {
+		if kind == .Error {append(&heard.issues, strings.clone(message, heard.issues.allocator))}
+	}, &heard)
+	defer ui.release_issue_listener(l)
+	// The app's own, beside the router's: no link waits for a handler
+	// after the test.
+	own := ui.on_open(proc(_, _: []string) {})
+	defer ui.release_opener(own)
+	nav := ui.router([Route]string{.List = "/", .Thread = "/thread/:id", .Settings = "/settings"}, {scheme = "mail"})
+	defer ui.release_router(nav)
+
+	ui.open_urls("mail://thread/42")
+	testing.expect(t, ui.route_is(nav, Route.Thread))
+	testing.expect_value(t, ui.route_param(nav, "id"), "42")
+	// Slashes after the scheme's are one; another scheme's link isn't the
+	// router's.
+	ui.open_urls("mail:///settings", "news://thread/1")
+	testing.expect(t, ui.route_is(nav, Route.Settings))
+	testing.expect(t, ui.get(nav.can_back))
+	testing.expect_value(t, len(heard.issues), 0)
+
+	// A link that matches none goes nowhere, reported once.
+	ui.open_urls("mail://nowhere/at/all")
+	ui.open_urls("mail://nowhere/at/all")
+	testing.expect(t, ui.route_is(nav, Route.Settings))
+	testing.expect_value(t, len(heard.issues), 1)
+	if len(heard.issues) == 1 {
+		testing.expect_value(t, heard.issues[0], "router: the link `mail://nowhere/at/all` matches no route")
+	}
+
+	// Let go, the router hears no more links.
+	ui.release_router(nav)
+	nav = ui.router([Route]string{.List = "/", .Thread = "/thread/:id", .Settings = "/settings"})
+	ui.open_urls("mail://thread/7")
+	testing.expect(t, ui.route_is(nav, Route.List))
+	testing.expect_value(t, len(heard.issues), 1)
 }

@@ -343,6 +343,9 @@ foreign lib {
 	zgx_app_run_with :: proc(options: ^Raw_App_Options, setup: Raw_Setup, data: rawptr) -> i32 ---
 	zgx_app_quit :: proc() ---
 	zgx_release_thread_heap :: proc() ---
+	zgx_issue_report :: proc(runtime: Raw_Runtime, kind: u32, at: [^]u8, len: uint) ---
+	zgx_issue_listen :: proc(runtime: Raw_Runtime, f: proc "c" (data, user: rawptr, kind: u32, at: [^]u8, len: uint), data, user: rawptr) -> rawptr ---
+	zgx_issue_listener_release :: proc(listener: rawptr) ---
 	// The embed area's (crates/zgx-c/src/embed.rs).
 	zgx_term_new :: proc(runtime: Raw_Runtime, options: ^Raw_Term_Options) -> rawptr ---
 	zgx_term_release :: proc(term: rawptr) ---
@@ -490,6 +493,17 @@ foreign lib {
 	zgx_spring_to :: proc(state: rawptr, target: f64, params: ^Raw_Spring_To, done: Raw_Callback, data, user: rawptr) -> rawptr ---
 	zgx_spring_stop :: proc(run: rawptr) -> f64 ---
 
+
+	// Sound in space (spatial.odin).
+	zgx_spatial_place :: proc(e: ^Raw_Emitter, position, velocity: ^[3]f32, l: ^Raw_Listener, out: ^Placement) ---
+	zgx_spatial_update :: proc(voice, air: rawptr, e: ^Raw_Emitter, position, velocity: ^[3]f32, l: ^Raw_Listener, until_next: f64, out: ^Placement) -> bool ---
+	zgx_spatial_falloff :: proc(f: ^Raw_Falloff, distance: f32) -> f32 ---
+	zgx_spatial_cone :: proc(c: ^Cone, facing, to_listener: ^[3]f32) -> f32 ---
+	zgx_spatial_air_cutoff :: proc(distance: f32) -> f32 ---
+	zgx_spatial_doppler :: proc(emitter, emitter_velocity, listener, listener_velocity: ^[3]f32, factor: f32) -> f32 ---
+	zgx_spatial_equal_power :: proc(pan: f32, out: ^[2]f32) ---
+	zgx_spatial_vbap :: proc(speakers: [^]f32, azimuth: f32, gains: [^]f32, len: uint) ---
+	zgx_spatial_pan :: proc(l: ^Raw_Listener, point: ^[3]f32) -> f32 ---
 	// 3D scenes (scene3d.odin): the library's `scene3d` feature.
 	zgx_scene_new :: proc() -> rawptr ---
 	zgx_scene_release :: proc(scene: rawptr) ---

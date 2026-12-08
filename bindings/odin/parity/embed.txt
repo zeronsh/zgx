@@ -219,7 +219,7 @@ rust:zgx_audio::Time                                audio_now
 rust:zgx_audio::Timing                              audio_stats
 rust:zgx_audio::Voice                               Voice
 rust:zgx_audio::effects                             low_pass
-rust:zgx_audio::spatial                             missing
+rust:zgx_audio::spatial                             emitter_update
 rust:zgx_audio::wav                                 wav_write
 rust:zgx_desktop::AudioEvent                        ui_sounds_enabled
 rust:zgx_desktop::AudioListening                    voice_playing

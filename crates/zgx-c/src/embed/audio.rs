@@ -795,7 +795,7 @@ pub unsafe extern "C" fn zgx_sound_activate(sound: *mut c_void, level: *mut c_vo
 /// A voice, as the C interface holds it: playing, or waiting for its sound.
 pub struct VoiceCell {
     voice: RefCell<Option<Voice>>,
-    playing: Signal<bool>,
+    pub(super) playing: Signal<bool>,
     /// Stopped before it started: it never will.
     cancelled: Cell<bool>,
     /// The frame the next call lands on (`zgx_voice_at`).
@@ -805,7 +805,7 @@ pub struct VoiceCell {
 }
 impl VoiceCell {
     /// Its voice, for the next call: at the frame `zgx_voice_at` set.
-    fn voice(&self) -> Option<Voice> {
+    pub(super) fn voice(&self) -> Option<Voice> {
         let voice = self.voice.borrow().clone()?;
         Some(match self.at.take() {
             Some(at) => voice.at(at),
@@ -1018,7 +1018,7 @@ fn voice_setter(voice: &Voice, which: usize) -> impl Fn(f32) + 'static {
 
 /// # Safety
 /// `v` is a live voice.
-unsafe fn cell<'a>(v: *const c_void) -> &'a Rc<VoiceCell> {
+pub(super) unsafe fn cell<'a>(v: *const c_void) -> &'a Rc<VoiceCell> {
     // SAFETY: the caller's: a `Box<Rc<VoiceCell>>`.
     unsafe { &*v.cast::<Rc<VoiceCell>>() }
 }
@@ -1470,6 +1470,14 @@ impl EffectCell {
     }
 }
 
+/// Effect `e`'s handle, at the time `zgx_audio_effect_at` put its next call.
+///
+/// # Safety
+/// `e` is a live effect.
+pub(super) unsafe fn effect_handle_of(e: *const c_void) -> EffectHandle {
+    // SAFETY: the caller's.
+    unsafe { effect_of(e) }.handle()
+}
 /// # Safety
 /// `e` is a live effect.
 unsafe fn effect_of<'a>(e: *const c_void) -> &'a EffectCell {
