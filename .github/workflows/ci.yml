@@ -1052,6 +1052,20 @@ jobs:
         shell: bash
         working-directory: /home/runner/work/zgx/zgx
     steps:
+      # The runner's mounts (the workspace, its temp directory) are all one
+      # job's container shares with the next. Anything a job before left
+      # there (its wipe failed: files its container's users wrote, which
+      # the runner's own user can't remove) stops this one as infra before
+      # a count could read it; the gate refuses its own directories too.
+      - name: Nothing left from a job before
+        working-directory: /
+        run: |
+          left=$(find "$GITHUB_WORKSPACE" -mindepth 1 -print -quit 2>&1)
+          [ -n "$left" ] || left=$(find "$RUNNER_TEMP" -mindepth 1 \( -name 'gate-*' -o ! -user 0 \) -print -quit 2>&1)
+          if [ -n "$left" ]; then
+            echo "::error::INFRA: $left is left from a job before this one (xeon's wipe failed); nothing is counted"
+            exit 1
+          fi
       - name: The hosted runner's tools
         working-directory: /
         run: |
