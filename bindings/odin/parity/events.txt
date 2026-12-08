@@ -38,10 +38,10 @@ NodeProps.on_pointer_move          on_pointer_move
 NodeProps.on_press                 on_press
 NodeProps.on_release               on_release
 NodeProps.on_resize                on_resize
-NodeProps.on_visible               missing
+NodeProps.on_visible               on_visible
 NodeProps.on_wheel                 on_wheel
 NodeProps.pointer_events           pointer_events
-NodeProps.visible_margin           missing
+NodeProps.visible_margin           visible_margin
 NodeProps.window_drag              window_drag
 NodeProps.zoomable                 missing
 rust:View::at_caret                at_caret

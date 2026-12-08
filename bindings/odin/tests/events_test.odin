@@ -56,3 +56,42 @@ pointer_mount_and_resize_handlers_hear_their_events :: proc(t: ^testing.T) {
 	testing.expect_value(t, heard.resizes, 1)
 	testing.expect_value(t, heard.width, 120)
 }
+
+Seen :: struct {
+	told: int,
+	on:   bool,
+}
+
+@(test)
+on_visible_tells_as_it_scrolls_into_view_and_out :: proc(t: ^testing.T) {
+	h := ui.headless(400, 300)
+	defer ui.destroy(h)
+	at := ui.scroll_state(0)
+	seen := Seen{}
+	ui.mount(h, ui.scroll({
+		ui.offset(at),
+		ui.h(300),
+		ui.column({
+			ui.h(1000),
+			ui.text({"far down"}),
+		}),
+		ui.text({ui.on_visible(proc(e: ui.Event, data: rawptr) -> bool {
+				s := cast(^Seen)data
+				s.told += 1
+				s.on = .On in e.held
+				return false
+			}, &seen), "below"}),
+	}))
+	ui.wait(h, 0)
+	// Its first layout's answer: out of view, below the fold.
+	testing.expect_value(t, seen.told, 1)
+	testing.expect(t, !seen.on)
+	ui.set(at, 900)
+	ui.wait(h, 2)
+	testing.expect_value(t, seen.told, 2)
+	testing.expect(t, seen.on)
+	ui.set(at, 0)
+	ui.wait(h, 2)
+	testing.expect_value(t, seen.told, 3)
+	testing.expect(t, !seen.on)
+}

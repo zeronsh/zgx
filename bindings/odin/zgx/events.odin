@@ -29,6 +29,8 @@ Event_Kind :: enum u32 {
 	Aux_Click,
 	Resize,
 	Mount,
+	// Any of it came into view (`.On` held), or all of it left.
+	Visible,
 }
 
 // What is held, and what else is true of an event.
@@ -130,6 +132,16 @@ on_resize_data :: proc(h: proc(e: Event, data: rawptr) -> bool, data: rawptr) ->
 on_mount :: proc {on_mount_plain, on_mount_data}
 on_mount_plain :: proc(h: proc(e: Event) -> bool) -> Prop {return event_prop(EXTRA_ON_MOUNT, h)}
 on_mount_data :: proc(h: proc(e: Event, data: rawptr) -> bool, data: rawptr) -> Prop {return event_prop_data(EXTRA_ON_MOUNT, h, data)}
+// Any of it came into view (`.On in e.held`), or all of it left (inside
+// every clip and scroll viewport above it), and at its first layout: told
+// after the frame, so what it builds lays out next. Build what only matters
+// on screen.
+on_visible :: proc {on_visible_plain, on_visible_data}
+on_visible_plain :: proc(h: proc(e: Event) -> bool) -> Prop {return event_prop(EXTRA_ON_VISIBLE, h)}
+on_visible_data :: proc(h: proc(e: Event, data: rawptr) -> bool, data: rawptr) -> Prop {return event_prop_data(EXTRA_ON_VISIBLE, h, data)}
+// With `on_visible`: it counts as in view once any of it comes within
+// `points` of showing (build what is about to scroll in before it does).
+visible_margin :: proc(points: f32) -> Prop {return area_num(EXTRA_VISIBLE_MARGIN, points)}
 
 @(private)
 Raw_Event :: struct {
