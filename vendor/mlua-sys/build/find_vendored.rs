@@ -54,7 +54,10 @@ pub fn probe_lua() {
                 .expect("ZGX_STATIC_CXX: the C++ compiler runs");
             let path = std::path::PathBuf::from(String::from_utf8_lossy(&found.stdout).trim());
             // A compiler without it prints the bare name back.
-            assert!(path.is_absolute(), "ZGX_STATIC_CXX: {cxx} has no libstdc++.a");
+            assert!(
+                path.is_absolute(),
+                "ZGX_STATIC_CXX: {cxx} has no libstdc++.a"
+            );
             let dir = path.parent().expect("a file's directory");
             println!("cargo:rustc-link-search=native={}", dir.display());
             // SAFETY: a build script's one thread, before anything reads it.
