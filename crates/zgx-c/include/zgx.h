@@ -4,7 +4,11 @@
  * are bindings/odin/zgx/generated.odin's. ABI 5 adds composition: owners
  * adding at, and filtering, the elements selectors name (docs/plugins.md).
  * ABI 6 adds inputs (kind 6: a string state both ways, a placeholder,
- * several lines, a submit), text states, and zgx_post from any thread. */
+ * several lines, a submit), text states, and zgx_post from any thread.
+ * An area's kinds and properties (0xF000 + area * 0x100 on) work once the
+ * app enables the area: zgx_area_containers, zgx_area_events,
+ * zgx_area_controls and zgx_area_overlays (the others always work), so a
+ * statically linked app links only the areas it uses. */
 #ifndef ZGX_H
 #define ZGX_H
 
@@ -199,6 +203,12 @@ bool zgx_headless_click_text(zgx_headless *headless, const uint8_t *text, size_t
  * secondary, 4 back, 5 forward. */
 bool zgx_headless_click_button(zgx_headless *headless, const uint8_t *text, size_t len, uint32_t button);
 bool zgx_headless_hover_text(zgx_headless *headless, const uint8_t *text, size_t len);
+/* Reports the system's display settings (zgx_prefers' bits) and the modifier
+ * keys held (zgx_modifiers'), as a desktop host does. */
+void zgx_headless_system(zgx_headless *headless, uint32_t prefers, uint32_t held);
+/* Pastes its clipboard (zgx_clipboard_write's) into the focused input (else
+ * the first, clicked), its on_paste first; false if there is no input. */
+bool zgx_headless_paste(zgx_headless *headless);
 /* Presses and lets go the key named `name` ("Tab", "ArrowDown", "F5", a
  * character), `held` shift 1, ctrl 2, alt 4, meta 8; false if no key's. */
 bool zgx_headless_key(zgx_headless *headless, const uint8_t *name, size_t len, uint32_t held);
@@ -208,6 +218,9 @@ bool zgx_headless_swipe_text(zgx_headless *headless, const uint8_t *text, size_t
 /* Drags from the text `from` to the text `to` and lets go there. */
 bool zgx_headless_drag_text(zgx_headless *headless, const uint8_t *from, size_t from_len, const uint8_t *to, size_t to_len);
 bool zgx_headless_bounds(zgx_headless *headless, const uint8_t *text, size_t len, uint32_t up, float *out);
+/* The first scrollbar shown: its track's box, then its thumb's as drawn
+ * (0 tall while hidden), x, y, width, height each; false if none. */
+bool zgx_headless_scrollbar(zgx_headless *headless, float *out);
 /* What assistive technology hears of the node holding the text `text`, `up`
  * levels above it; its texts lent until the next call. `states`: 1 checked,
  * 2 checked known, 4 selected, 8 selected known, 16 expanded, 32 expanded

@@ -68,3 +68,11 @@ pub unsafe extern "C" fn zgx_select_option(
     };
     unsafe { &mut *out }.push(value, label, disabled);
 }
+
+/// Makes the `controls` area's kinds and properties work: called before an app
+/// first builds one (the Odin bindings' controls.odin does). An app that
+/// never calls it doesn't link the area.
+#[unsafe(no_mangle)]
+pub extern "C" fn zgx_area_controls() {
+    zgx_script::native::areas::controls::enable();
+}

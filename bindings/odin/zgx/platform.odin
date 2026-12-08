@@ -15,6 +15,7 @@
 package zgx
 
 import "base:runtime"
+import "core:os"
 import "core:strings"
 
 @(private)
@@ -378,3 +379,222 @@ call_open_data :: proc "c" (data, user: rawptr, files: [^]Raw_Str, nf: uint, url
 	(cast(proc(_, _: []string, _: rawptr))data)(strings_of(files, nf), strings_of(urls, nu), user)
 }
 
+// The system's display settings, as CSS's `prefers-*` media queries read
+// them. Read in a computed value or an effect, followed.
+//
+//	if .Reduced_Motion in ui.prefers() {ui.set(pose, rest)}
+Preference :: enum u32 {
+	Reduced_Motion,
+	More_Contrast,
+	Reduced_Transparency,
+}
+prefers :: proc() -> bit_set[Preference;u32] {return transmute(bit_set[Preference;u32])zgx_prefers(current_runtime)}
+// The modifier keys held now, one alone included (Command held to show
+// shortcut hints, which no `on_key` hears): of `.Shift`, `.Ctrl`, `.Alt`,
+// `.Meta`. All up as the window loses focus. Read in a computed value or
+// an effect, followed.
+modifiers :: proc() -> bit_set[Held;u32] {return transmute(bit_set[Held;u32])zgx_modifiers(current_runtime)}
+
+// Folders kept past a run (Luau's `ui.open_folder { remember }`,
+// `ui.remembered_folder` and `folder:forget()`): the platform's grant to a
+// folder the person picked (a bookmark on macOS, which follows the folder
+// moved or renamed; its path elsewhere), kept in a file of the app's own
+// data, and on a later run the folder it names.
+//
+//	ui.open_folder({}, proc(path, err: string) {
+//		if path != "" {ui.keep_folder(path, library_grant)}
+//	})
+//	// a later run:
+//	if folder, ok := ui.kept_folder(library_grant); ok {defer delete(folder)}
+//
+// A sandboxed macOS app needs the `com.apple.security.files.bookmarks.app-scope`
+// entitlement to make one. Each needs the interface shown.
+
+// Keeps `folder`'s grant in `file`; whether the platform made one and it
+// was written.
+keep_folder :: proc(folder, file: string) -> bool {
+	grant := Read_Into{allocator = context.temp_allocator}
+	if !zgx_folder_grant(raw_str(folder), read_into, &grant, nil) {return false}
+	return os.write_entire_file(file, transmute([]u8)grant.text) == nil
+}
+
+@(private)
+Resolved_Into :: struct {
+	path:      string,
+	renewed:   []u8,
+	stale:     bool,
+	allocator: runtime.Allocator,
+}
+@(private)
+resolved_into :: proc "c" (data, _: rawptr, path, renewed: Raw_Str, has_renewed: bool) {
+	context = handler_context
+	into := cast(^Resolved_Into)data
+	into.path = strings.clone(string(path.at[:path.len]), into.allocator)
+	if has_renewed {
+		into.renewed = transmute([]u8)strings.clone(string(renewed.at[:renewed.len]), context.temp_allocator)
+		into.stale = true
+	}
+}
+
+// The folder whose grant `file` keeps, made with `allocator`, if it still
+// resolves (not ok: no file, the folder gone, or the grant refused); its
+// access begun until `release_folder`. A stale grant (the folder moved) is
+// renewed in `file`.
+kept_folder :: proc(file: string, allocator := context.allocator) -> (folder: string, ok: bool) {
+	grant, err := os.read_entire_file(file, context.temp_allocator)
+	if err != nil {return "", false}
+	into := Resolved_Into{allocator = allocator}
+	if !zgx_folder_resolve(raw_data(grant), uint(len(grant)), resolved_into, &into, nil) {return "", false}
+	if into.stale {_ = os.write_entire_file(file, into.renewed)}
+	return into.path, true
+}
+// Ends the access `kept_folder` began to `folder`.
+release_folder :: proc(folder: string) {zgx_folder_release(raw_str(folder))}
+// Keeps the grant in `file` no more (Luau's `folder:forget()`): a later
+// `kept_folder(file)` is not ok. This run's access stays.
+forget_folder :: proc(file: string) -> bool {return os.remove(file) == nil}
+
+@(private)
+Asking :: struct {
+	download: Download,
+	status:   proc(state: Download_State, received: u64, total: i64, error: string),
+	done:     proc(path: string),
+}
+@(private)
+call_ask_download :: proc "c" (data: rawptr, _: rawptr, paths: [^]Raw_Str, count: uint, error: [^]u8, error_len: uint) {
+	context = handler_context
+	a := cast(^Asking)data
+	path := string(paths[0].at[:paths[0].len]) if count > 0 else ""
+	if path != "" {save_download(a.download, path, a.status)} else {cancel_download(a.download)}
+	if a.done != nil {a.done(path)}
+	free(a, runtime.heap_allocator())
+}
+// Asks the person where to save a download (Luau's `d:ask`): the save
+// dialog, suggesting its name unless `p` names another, then saves it
+// there, `status` (if given) hearing how it goes; cancelled with the
+// dialog. `done` hears the path ("" cancelled).
+ask_download :: proc(
+	d: Download,
+	p := Picker{},
+	status: proc(state: Download_State, received: u64, total: i64, error: string) = nil,
+	done: proc(path: string) = nil,
+) {
+	p := p
+	if p.file_name == "" {p.file_name = d.name}
+	a := new(Asking, runtime.heap_allocator())
+	a^ = {d, status, done}
+	ask(p, zgx_save_file, call_ask_download, a)
+}
+
+// WebSockets (Luau's `ui.socket`), `ws://` and `wss://`: a connection kept
+// open (a chat's, a feed's), its handlers called on the interface's thread.
+// Its `status` is a state, for a banner; what is sent while it isn't open
+// waits and goes in order once it is. A connection that ends or fails
+// opens again after a wait growing with each attempt (`reconnect`), until
+// `close_socket` or `release_socket`.
+//
+//	on_message :: proc(message: string, binary: bool, _: rawptr) {fmt.println(message)}
+//	chat := ui.socket("wss://chat.example/room/1", {on_message = on_message})
+//	defer ui.release_socket(chat)
+//	ui.send(chat, "hello")
+//	ui.text({ui.computed(proc() -> string {return "open" if ui.get(chat.status) == 1 else "…"})})
+Socket :: struct {
+	raw:      rawptr,
+	// 0 connecting, 1 open, 2 reconnecting, 3 closed (`Socket_Status`).
+	status:   Int,
+	// Attempts since it was last open.
+	attempt:  Int,
+	// The wait before it opens again, in ms.
+	retry_in: Num,
+	// The bytes sent and not yet taken by the connection.
+	buffered: Num,
+}
+Socket_Status :: enum i64 {
+	Connecting,
+	Open,
+	Reconnecting,
+	Closed,
+}
+// The wait before it opens again: `min` ms after the first failure,
+// `factor` times longer each attempt after, at most `max`, give or take
+// `jitter` of it, for at most `attempts`. All zero: Luau's default (500,
+// 30,000, 2, 0.2, no limit).
+Reconnect :: struct {
+	min, max, factor, jitter, attempts: f64,
+}
+Socket_Options :: struct {
+	// The subprotocols it asks for, in order.
+	protocols:    []string,
+	reconnect:    Reconnect,
+	// It doesn't open again once it ends.
+	no_reconnect: bool,
+	// The bytes it queues at most (0: 16 MB): past them `send` refuses.
+	max_buffered: f64,
+	on_open:      proc(data: rawptr),
+	// A message, lent for the call: text, or a binary message's bytes.
+	on_message:   proc(message: string, binary: bool, data: rawptr),
+	// It ended: `error` why if it failed, else "".
+	on_close:     proc(error: string, data: rawptr),
+	// What each handler is given.
+	data:         rawptr,
+}
+
+@(private)
+Raw_Socket_Options :: struct {
+	url:                                              Raw_Str,
+	protocols:                                        [^]Raw_Str,
+	protocol_count:                                   uint,
+	reconnect:                                        bool,
+	min, max, factor, jitter, attempts, max_buffered: f64,
+}
+@(private)
+socket_heard :: proc "c" (data, _: rawptr, kind: u32, at: [^]u8, len: uint) {
+	context = handler_context
+	o := cast(^Socket_Options)data
+	text := string(at[:len])
+	switch kind {
+	case 0:
+		if o.on_open != nil {o.on_open(o.data)}
+	case 1, 2:
+		if o.on_message != nil {o.on_message(text, kind == 2, o.data)}
+	case 3:
+		if o.on_close != nil {o.on_close(text, o.data)}
+	}
+}
+@(private)
+socket_free :: proc "c" (data, _: rawptr) {
+	context = handler_context
+	free(cast(^Socket_Options)data, runtime.heap_allocator())
+}
+
+// Opens a WebSocket to `url`.
+socket :: proc(url: string, opts := Socket_Options{}) -> Socket {
+	protocols := make([]Raw_Str, len(opts.protocols), context.temp_allocator)
+	for p, i in opts.protocols {protocols[i] = raw_str(p)}
+	r := opts.reconnect
+	if r == {} {r = {500, 30_000, 2, 0.2, max(f64)}}
+	raw := Raw_Socket_Options{raw_str(url), raw_data(protocols), uint(len(protocols)), !opts.no_reconnect, r.min, r.max, r.factor, r.jitter, r.attempts, opts.max_buffered}
+	held := new(Socket_Options, runtime.heap_allocator())
+	held^ = opts
+	held.protocols = nil
+	s := zgx_socket_open(current_runtime, &raw, socket_heard, held, nil, socket_free)
+	return {s, Int(zgx_socket_state(s, 0)), Int(zgx_socket_state(s, 1)), Num(zgx_socket_state(s, 2)), Num(zgx_socket_state(s, 3))}
+}
+// Sends text (or with `binary`, a binary message) once it is open: false
+// past `max_buffered`, or once it is closed for good.
+send :: proc(s: Socket, message: string, binary := false) -> bool {
+	return zgx_socket_send(s.raw, raw_data(message), uint(len(message)), binary)
+}
+// Closes it until `reconnect_socket`.
+close_socket :: proc(s: Socket) {zgx_socket_close(s.raw)}
+// Opens it again now: after `close_socket`, or cutting a wait short.
+reconnect_socket :: proc(s: Socket) {zgx_socket_reconnect(s.raw)}
+// Why it last ended, if it failed, made with `allocator`; followed where
+// read in a computed value or an effect.
+socket_error :: proc(s: Socket, allocator := context.allocator) -> (error: string, failed: bool) {
+	into := Read_Into{allocator = allocator}
+	failed = zgx_socket_error(s.raw, read_into, &into, nil)
+	return into.text, failed
+}
+// Closes it and lets go of it (not from its own handlers).
+release_socket :: proc(s: Socket) {zgx_socket_release(s.raw)}

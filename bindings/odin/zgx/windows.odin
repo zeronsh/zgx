@@ -745,6 +745,13 @@ command :: proc(c: Command) -> bool {
 remove_command :: proc(id: string) -> bool {return zgx_command_remove(raw_data(id), uint(len(id)))}
 // Runs command `id` as its menu item would; whether there is one.
 run_command :: proc(id: string) -> bool {return zgx_command_run(raw_data(id), uint(len(id)))}
+// The id of the command holding the shortcut `keys` ("cmd+shift+n", its
+// parts in any order) now, made with `allocator`: a rebinding's conflict.
+shortcut_owner :: proc(keys: string, allocator := context.allocator) -> (id: string, ok: bool) {
+	into := Read_Into{allocator = allocator}
+	ok = zgx_shortcut_owner(raw_data(keys), uint(len(keys)), read_into, &into, nil)
+	return into.text, ok
+}
 
 // The app.
 
