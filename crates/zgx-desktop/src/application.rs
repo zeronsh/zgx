@@ -9297,6 +9297,10 @@ impl WindowManager {
         }
     }
     fn about_to_wait_turn(&mut self, event_loop: &ActiveEventLoop) {
+        // A page's composition an input method ended this turn, no commit
+        // after it: ended now.
+        #[cfg(all(target_os = "linux", feature = "webkitgtk"))]
+        crate::native_host::webkitgtk::end_compositions();
         self.app_active();
         #[cfg(target_os = "macos")]
         self.apply_full_screen();

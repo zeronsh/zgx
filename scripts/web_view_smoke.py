@@ -20,7 +20,9 @@ Sway with `--wayland`), checked as the page's composition events and value.
 `--slow-replies`: WebKit's answers 800 ms late, as on a loaded machine: on
 each key, after Ctrl is up (a shortcut the page leaves alone still reaches
 the app with the modifiers it was pressed with); with `--ime`, where the
-caret is, after IBus's candidates showed (they still go under it).
+caret is, after IBus's candidates showed (they still go under it), and the
+app's thread 100 ms behind each input method event, so GTK's loop runs
+what came before the next (the preedit's end, its commit still to come).
 `--transparent`: a transparent page with no background of its own shows
 its box's yellow through it. `--orca` (X11): over a private AT-SPI bus, the
 page's own accessible tree is a child of its box (an internal frame) and
@@ -940,7 +942,7 @@ def composing(session, seconds=20):
         session.key("BackSpace")
 
 
-def compose(session, checks, typing):
+def compose(session, checks, typing, nudge=False):
     """Pinyin "nihao", then Space: 你好 composed in the page's field, as one
     composition: one compositionend, carrying 你好. zgx once emptied the
     preedit before committing, and WebKit ended the composition with no text
@@ -953,7 +955,14 @@ def compose(session, checks, typing):
     IBus and Fcitx5): Escape cancels it, one end with no data and the field
     as it was; the focus leaving the page has the input method commit what
     it showed (IBus its candidate, Fcitx5 the letters), one end with that
-    text after 你好. `typing` composes "ni" again."""
+    text after 你好. `typing` composes "ni" again. With `nudge` (IBus over
+    XIM), an end not heard 1.5 s after Escape gets one F24, a key libpinyin
+    ignores: IBus (1.5.34 on Ubuntu 26.04) can hold its preedit update until
+    its next XIM event (IBus took the Escape, gave back only its release, and
+    sent the app no X event at all until another key, as `native_ime_smoke.py`
+    found). A GtkEntry over XIM, zgx's native editor and this page driven
+    alone never missed the end in 2,560 Escapes; only this probe's run did.
+    The nudge is recorded, and the end it lets go is checked as any other."""
     session.wait(lambda: any(m[0].get("composition") == "start" for m in session.messages()), "no composition started", 15)
     started = next(i for i, m in enumerate(session.messages()) if m[0].get("composition") == "start")
     session.key("space")
@@ -974,6 +983,12 @@ def compose(session, checks, typing):
         how()
         def ended():
             return [m[0] for m in session.messages()[before:] if m[0].get("composition") == "end"]
+        if nudge and cancel == "Escape":
+            try:
+                session.wait(ended, "", 1.5)
+            except AssertionError:
+                checks["nudged"] = checks.get("nudged", []) + [cancel]
+                session.key("F24")
         end = session.wait(ended, f"{cancel} never ended the composition", 15)[-1]
         time.sleep(1)
         ends = ended()
@@ -1363,7 +1378,7 @@ def x11(args, output, private):
             def typing():
                 composing(session)
                 session.type("i")
-            return compose(session, checks, typing)
+            return compose(session, checks, typing, nudge=True)
         def read(session, checks):
             return orca_checks(session, env, output, checks)
         if args.media:
@@ -1523,7 +1538,7 @@ def main():
     parser.add_argument("--inspector", action="store_true", help="Web Inspector opens in a window of its own and takes input")
     parser.add_argument("--unaccelerated", action="store_true", help="the page painted on the CPU, uploading what changed")
     parser.add_argument("--slow-replies", action="store_true",
-                        help="WebKit's answers come 800 ms late (ZGX_WEBKITGTK_REPLY_DELAY_MS, debug builds only): on keys, after Ctrl is up; on the caret, after its frame")
+                        help="WebKit's answers come 800 ms late (ZGX_WEBKITGTK_REPLY_DELAY_MS, debug builds only): on keys, after Ctrl is up; on the caret, after its frame; and the app's thread 100 ms behind each input method event (ZGX_WEBKITGTK_IME_GAP_MS)")
     args = parser.parse_args()
     needed = ["sway", "swaymsg", "grim", "dbus-daemon", "wl-copy", "wl-paste"] + (["fcitx5", "fcitx5-remote"] if args.ime else []) \
         if args.wayland else ["Xvfb", "openbox", "xdotool", "xwininfo"]
@@ -1538,6 +1553,7 @@ def main():
     (args.output / "result.json").unlink(missing_ok=True)
     if args.slow_replies:
         os.environ["ZGX_WEBKITGTK_REPLY_DELAY_MS"] = "800"
+        os.environ["ZGX_WEBKITGTK_IME_GAP_MS"] = "100"
     with private_runtime("zgx-web-view-") as private:
         checks, backend = (wayland if args.wayland else x11)(args, args.output, private)
     result = {"result": "pass", "backend": backend + (" IME" if args.ime else "") + (" Orca" if args.orca else "") + (" media" if args.media else "") + (" transparent" if args.transparent else "") + (" unaccelerated" if args.unaccelerated else ""), "checks": checks}
