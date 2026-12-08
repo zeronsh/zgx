@@ -29,9 +29,9 @@ pub(crate) struct State {
     /// The roots parked: out of the tree, waiting to be mounted again.
     pub(crate) parked: Vec<NodeId>,
     /// Roots moved from where they were mounted to a new mount of their key
-    /// before their old region took them out: that region's removal of one
-    /// finds it gone (`Portables::moved_away`).
-    pub(crate) moved: Vec<NodeId>,
+    /// before their old region took them out, and the parent each left:
+    /// that region's removal of one finds it gone (`Portables::moved_away`).
+    pub(crate) moved: Vec<(NodeId, NodeId)>,
 }
 impl Portables {
     /// `root`, just mounted as `key`'s.
@@ -46,24 +46,27 @@ impl Portables {
         }
     }
     /// `key`'s root, if one is mounted or parked: taken out of the parked,
-    /// or, still mounted (`attached`), noted as moved away from there.
-    pub(crate) fn take(&self, key: &str, attached: bool) -> Option<NodeId> {
+    /// or, still mounted (under `from`), noted as moved away from there.
+    pub(crate) fn take(&self, key: &str, from: Option<NodeId>) -> Option<NodeId> {
         let mut state = self.state.borrow_mut();
         let root = *state.keys.get(key)?;
         state.parked.retain(|parked| *parked != root);
-        if attached {
-            state.moved.push(root);
+        if let Some(from) = from {
+            state.moved.retain(|(moved, _)| *moved != root);
+            state.moved.push((root, from));
             // Forgotten as the next frame is prepared.
             self.any_parked.set(true);
         }
         Some(root)
     }
-    /// Whether `root`, about to be removed by the region it was mounted in,
-    /// moved to its key's new mount: nothing of it to remove.
-    pub(crate) fn moved_away(&self, root: NodeId) -> bool {
+    /// The parent `root` left as it moved to its key's new mount, if it did
+    /// since the last frame: its old region, removing it, finds nothing of
+    /// it to remove while that parent is there (gone, the region went whole
+    /// and the removal is of where it is now).
+    pub(crate) fn moved_away(&self, root: NodeId) -> Option<NodeId> {
         let mut state = self.state.borrow_mut();
-        let at = state.moved.iter().position(|moved| *moved == root);
-        at.map(|at| state.moved.swap_remove(at)).is_some()
+        let at = state.moved.iter().position(|(moved, _)| *moved == root)?;
+        Some(state.moved.swap_remove(at).1)
     }
     /// The portable roots among `ids` (a subtree about to go), in its order.
     pub(crate) fn roots_in(&self, ids: &[NodeId]) -> Vec<NodeId> {

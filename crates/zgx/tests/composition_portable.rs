@@ -229,3 +229,36 @@ fn portables_nested_with_nothing_between_move_and_go_as_one() {
     assert_eq!(dropped.get(), 2);
     assert_eq!(ui.runtime.effect_count(), baseline);
 }
+
+#[test]
+fn a_portable_moved_out_of_a_wrapper_then_removed_in_one_frame_goes() {
+    let mut ui = Ui::new(400., 300.);
+    // 0: none, 1: bare, 2: in a wrapper.
+    let shape = ui.runtime.signal(2u8);
+    let (built, dropped) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(0)));
+    let handle = ui.mount(switch(
+        {
+            let shape = shape.clone();
+            move || shape.get()
+        },
+        {
+            let (built, dropped) = (built.clone(), dropped.clone());
+            move |shape, _| match shape {
+                0 => text("none"),
+                1 => counter(built.clone(), dropped.clone()),
+                _ => column()
+                    .id("wrapper")
+                    .child(counter(built.clone(), dropped.clone())),
+            }
+        },
+    ));
+    ui.prepare_frame();
+    // Out of the wrapper (which goes whole), then removed where it is now,
+    // before a frame forgets the move.
+    shape.set(1);
+    assert!(handle.find("wrapper").is_none());
+    shape.set(0);
+    assert!(handle.find("counter").is_none(), "removed, not left");
+    ui.prepare_frame();
+    assert_eq!((built.get(), dropped.get()), (1, 1));
+}

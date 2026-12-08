@@ -7303,7 +7303,9 @@ impl Ui {
     #[cold]
     #[inline(never)]
     fn park_portables(&self, node: NodeId) -> bool {
-        if self.storage.portables.moved_away(node) {
+        if let Some(from) = self.storage.portables.moved_away(node)
+            && self.scene.borrow().contains(from)
+        {
             return true;
         }
         let ids = {
@@ -7377,7 +7379,7 @@ impl Ui {
         if self.storage.portables.live.get() == 0 {
             return None;
         }
-        let attached = {
+        let from = {
             let scene = self.scene.borrow();
             let root = self
                 .storage
@@ -7387,14 +7389,17 @@ impl Ui {
                 .keys
                 .get(key)
                 .copied()?;
-            scene.contains(root) && scene.parent(root).is_some()
+            match scene.contains(root) {
+                true => scene.parent(root),
+                false => None,
+            }
         };
-        let root = self.storage.portables.take(key, attached)?;
+        let root = self.storage.portables.take(key, from)?;
         let mut scene = self.scene.borrow_mut();
         if !scene.contains(root) {
             return None;
         }
-        if attached {
+        if from.is_some() {
             scene.detach(root);
         }
         scene.attach(root, parent);
