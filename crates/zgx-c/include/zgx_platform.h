@@ -19,6 +19,27 @@ typedef void (*zgx_notified_fn)(void *data, void *user, uint32_t outcome, const 
 void zgx_notify(const uint8_t *title, size_t title_len, const uint8_t *body, size_t body_len,
                 const uint8_t *tag, size_t tag_len, zgx_notified_fn done, void *data, void *user);
 
+/* File dialogs: what one shows (empty texts for none; each filter's
+ * extensions split by commas), and what the person picked (none if they
+ * cancelled) or why it couldn't ask, lent for the call. */
+typedef struct zgx_str {
+    const uint8_t *at;
+    size_t len;
+} zgx_str;
+typedef struct zgx_filter {
+    zgx_str name, extensions;
+} zgx_filter;
+typedef struct zgx_picker {
+    zgx_str title, directory, file_name;
+    const zgx_filter *filters;
+    size_t filters_len;
+    bool multiple;
+} zgx_picker;
+typedef void (*zgx_paths_fn)(void *data, void *user, const zgx_str *paths, size_t count, const uint8_t *error, size_t error_len);
+void zgx_open_files(const zgx_picker *picker, zgx_paths_fn done, void *data, void *user);
+void zgx_save_file(const zgx_picker *picker, zgx_paths_fn done, void *data, void *user);
+void zgx_open_folder(const zgx_picker *picker, zgx_paths_fn done, void *data, void *user);
+
 #ifdef __cplusplus
 }
 #endif

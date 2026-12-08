@@ -254,4 +254,7 @@ foreign lib {
 	zgx_open_url :: proc(at: [^]u8, len: uint) -> bool ---
 	zgx_badge :: proc(at: [^]u8, len: uint) -> bool ---
 	zgx_notify :: proc(title: [^]u8, title_len: uint, body: [^]u8, body_len: uint, tag: [^]u8, tag_len: uint, done: Raw_Notified, data, user: rawptr) ---
+	zgx_open_files :: proc(picker: ^Raw_Picker, done: Raw_Paths_Fn, data, user: rawptr) ---
+	zgx_save_file :: proc(picker: ^Raw_Picker, done: Raw_Paths_Fn, data, user: rawptr) ---
+	zgx_open_folder :: proc(picker: ^Raw_Picker, done: Raw_Paths_Fn, data, user: rawptr) ---
 }

@@ -136,3 +136,205 @@ pub unsafe extern "C" fn zgx_notify(
         }
     });
 }
+
+/// Text by place and length, as a C array holds it.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct RawStr {
+    pub at: *const u8,
+    pub len: usize,
+}
+
+/// A file dialog's filter: its name, and its extensions (without the dot)
+/// split by commas.
+#[repr(C)]
+pub struct RawFilter {
+    pub name: RawStr,
+    pub extensions: RawStr,
+}
+
+/// What a file dialog shows (`zgx::platform::FilePicker`): its title,
+/// where it opens and the name a save suggests (each empty for none), its
+/// filters, and whether an open picks several.
+#[repr(C)]
+pub struct RawPicker {
+    pub title: RawStr,
+    pub directory: RawStr,
+    pub file_name: RawStr,
+    pub filters: *const RawFilter,
+    pub filters_len: usize,
+    pub multiple: bool,
+}
+
+/// What a dialog picked: `count` paths (none if the person cancelled), or
+/// why it couldn't ask (`error`, else empty); all lent for the call.
+pub type PathsFn = unsafe extern "C" fn(
+    data: *mut c_void,
+    user: *mut c_void,
+    paths: *const RawStr,
+    count: usize,
+    error: *const u8,
+    error_len: usize,
+);
+
+/// Text, or none where empty or not UTF-8.
+///
+/// # Safety
+/// `s` is as long as it says.
+unsafe fn given(s: RawStr) -> Option<String> {
+    // SAFETY: the caller's.
+    (s.len > 0)
+        .then(|| unsafe { text(s.at, s.len) })
+        .flatten()
+        .map(str::to_owned)
+}
+
+/// The picker `raw` describes.
+///
+/// # Safety
+/// As [`zgx_open_files`]'.
+unsafe fn picker(raw: &RawPicker) -> zgx::platform::FilePicker {
+    let filters = match raw.filters_len {
+        0 => &[][..],
+        // SAFETY: the caller's.
+        n => unsafe { std::slice::from_raw_parts(raw.filters, n) },
+    };
+    zgx::platform::FilePicker {
+        // SAFETY: the caller's, as each below.
+        title: unsafe { given(raw.title) }.unwrap_or_default(),
+        directory: unsafe { given(raw.directory) }.map(Into::into),
+        file_name: unsafe { given(raw.file_name) },
+        filters: filters
+            .iter()
+            .map(|f| {
+                let name = unsafe { given(f.name) }.unwrap_or_default();
+                let extensions = unsafe { given(f.extensions) }.unwrap_or_default();
+                let extensions = extensions
+                    .split(',')
+                    .map(|e| e.trim().trim_start_matches('.').to_owned())
+                    .filter(|e| !e.is_empty())
+                    .collect();
+                (name, extensions)
+            })
+            .collect(),
+        multiple: raw.multiple,
+    }
+}
+
+/// Tells `done` what a dialog picked, or why it couldn't ask.
+fn picked(
+    (done, data, user): (PathsFn, *mut c_void, *mut c_void),
+    paths: Result<Vec<std::path::PathBuf>, String>,
+) {
+    let (paths, error) = match paths {
+        Ok(paths) => (paths, String::new()),
+        Err(why) => (Vec::new(), why),
+    };
+    let paths: Vec<String> = paths
+        .iter()
+        .map(|p| p.to_string_lossy().into_owned())
+        .collect();
+    let raw: Vec<RawStr> = paths
+        .iter()
+        .map(|p| RawStr {
+            at: p.as_ptr(),
+            len: p.len(),
+        })
+        .collect();
+    // SAFETY: the caller's.
+    unsafe {
+        done(
+            data,
+            user,
+            raw.as_ptr(),
+            raw.len(),
+            error.as_ptr(),
+            error.len(),
+        )
+    }
+}
+
+/// Which dialog asks.
+#[derive(Clone, Copy)]
+enum Dialog {
+    Open,
+    Save,
+    Folder,
+}
+
+/// Asks with `dialog`, `done` told once the person answers.
+///
+/// # Safety
+/// As [`zgx_open_files`]'.
+unsafe fn ask(
+    dialog: Dialog,
+    raw: *const RawPicker,
+    done: PathsFn,
+    data: *mut c_void,
+    user: *mut c_void,
+) {
+    // SAFETY: the caller's.
+    let picker = unsafe { picker(&*raw) };
+    let done = (done, data, user);
+    let Some(platform) = platform() else {
+        return picked(done, Err("no system here (nothing shown yet)".into()));
+    };
+    spawn(async move {
+        let paths = match dialog {
+            Dialog::Open => platform.0.open_files(picker).await,
+            Dialog::Save => platform.0.save_file(picker).await.map(Vec::from_iter),
+            Dialog::Folder => platform.0.open_folder(picker).await.map(Vec::from_iter),
+        };
+        picked(done, paths);
+    });
+}
+
+/// Asks the person for files to open (`ui.open_files`); `done` hears the
+/// paths they picked (none if they cancelled), or why it couldn't ask.
+///
+/// # Safety
+/// `picker`'s texts and filters are as long as they say, live for the
+/// call; `done` may be called with `data` and `user` until it has been,
+/// once.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_open_files(
+    picker: *const RawPicker,
+    done: PathsFn,
+    data: *mut c_void,
+    user: *mut c_void,
+) {
+    // SAFETY: the caller's.
+    unsafe { ask(Dialog::Open, picker, done, data, user) }
+}
+
+/// Asks the person where to save (`ui.save_file`): `done` hears one path,
+/// none if they cancelled.
+///
+/// # Safety
+/// As [`zgx_open_files`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_save_file(
+    picker: *const RawPicker,
+    done: PathsFn,
+    data: *mut c_void,
+    user: *mut c_void,
+) {
+    // SAFETY: the caller's.
+    unsafe { ask(Dialog::Save, picker, done, data, user) }
+}
+
+/// Asks the person for a folder (`ui.open_folder`): `done` hears one
+/// path, none if they cancelled.
+///
+/// # Safety
+/// As [`zgx_open_files`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_open_folder(
+    picker: *const RawPicker,
+    done: PathsFn,
+    data: *mut c_void,
+    user: *mut c_void,
+) {
+    // SAFETY: the caller's.
+    unsafe { ask(Dialog::Folder, picker, done, data, user) }
+}

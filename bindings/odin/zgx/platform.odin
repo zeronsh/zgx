@@ -96,3 +96,93 @@ notify :: proc(title: string, body := "", tag := "", done: proc(outcome: Notifie
 		nil,
 	)
 }
+
+// File dialogs: what one shows. Empty texts are none; a filter's
+// extensions go without the dot.
+//
+//	ui.open_files({title = "Open", filters = {{"Images", {"png", "jpg"}}}, multiple = true},
+//		proc(paths: []string, err: string) {for p in paths {fmt.println(p)}})
+File_Filter :: struct {
+	name:       string,
+	extensions: []string,
+}
+Picker :: struct {
+	title:     string,
+	// Where it opens.
+	directory: string,
+	// The name a save suggests.
+	file_name: string,
+	filters:   []File_Filter,
+	// An open dialog picks several files.
+	multiple:  bool,
+}
+
+@(private)
+Raw_Str :: struct {
+	at:  [^]u8,
+	len: uint,
+}
+@(private)
+Raw_Filter :: struct {
+	name, extensions: Raw_Str,
+}
+@(private)
+Raw_Picker :: struct {
+	title, directory, file_name: Raw_Str,
+	filters:                     [^]Raw_Filter,
+	filters_len:                 uint,
+	multiple:                    bool,
+}
+@(private)
+Raw_Paths_Fn :: #type proc "c" (data: rawptr, user: rawptr, paths: [^]Raw_Str, count: uint, error: [^]u8, error_len: uint)
+
+@(private)
+raw_str :: proc(s: string) -> Raw_Str {return {raw_data(s), uint(len(s))}}
+
+// Asks with `dialog`, the picker's texts made for the call.
+@(private)
+ask :: proc(
+	p: Picker,
+	dialog: proc "c" (picker: ^Raw_Picker, done: Raw_Paths_Fn, data, user: rawptr),
+	done: Raw_Paths_Fn,
+	f: rawptr,
+) {
+	filters := make([]Raw_Filter, len(p.filters), context.temp_allocator)
+	for filter, i in p.filters {
+		filters[i] = {raw_str(filter.name), raw_str(strings.join(filter.extensions, ",", context.temp_allocator))}
+	}
+	raw := Raw_Picker{raw_str(p.title), raw_str(p.directory), raw_str(p.file_name), raw_data(filters), uint(len(filters)), p.multiple}
+	dialog(&raw, done, f, nil)
+}
+
+@(private)
+call_paths :: proc "c" (data: rawptr, _: rawptr, paths: [^]Raw_Str, count: uint, error: [^]u8, error_len: uint) {
+	context = handler_context
+	picked := make([]string, count, context.temp_allocator)
+	for i in 0 ..< int(count) {
+		picked[i] = string(paths[i].at[:paths[i].len])
+	}
+	(cast(proc(_: []string, _: string))data)(picked, string(error[:error_len]))
+}
+@(private)
+call_path :: proc "c" (data: rawptr, _: rawptr, paths: [^]Raw_Str, count: uint, error: [^]u8, error_len: uint) {
+	context = handler_context
+	path := string(paths[0].at[:paths[0].len]) if count > 0 else ""
+	(cast(proc(_: string, _: string))data)(path, string(error[:error_len]))
+}
+
+// Asks the person for files to open: `done` hears the paths they picked
+// (none if they cancelled), or why it couldn't ask; each lent for the call.
+open_files :: proc(p: Picker, done: proc(paths: []string, err: string)) {
+	ask(p, zgx_open_files, call_paths, rawptr(done))
+}
+// Asks the person where to save: `done` hears the path ("" if they
+// cancelled), or why it couldn't ask.
+save_file :: proc(p: Picker, done: proc(path: string, err: string)) {
+	ask(p, zgx_save_file, call_path, rawptr(done))
+}
+// Asks the person for a folder: `done` hears its path ("" if they
+// cancelled), or why it couldn't ask.
+open_folder :: proc(p: Picker, done: proc(path: string, err: string)) {
+	ask(p, zgx_open_folder, call_path, rawptr(done))
+}
