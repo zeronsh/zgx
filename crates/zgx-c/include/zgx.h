@@ -197,6 +197,10 @@ void zgx_headless_frame(zgx_headless *headless);
 /* Moves its time on by `ms` milliseconds, each timer due by then firing in
  * order; lays out. */
 void zgx_headless_wait(zgx_headless *headless, double ms);
+/* Gives the view mounted next display frames at `hz` a second (0: none,
+ * as by default), delivered as zgx_headless_wait moves time on, one each
+ * refresh while something waits for one (an animation, a frame measure). */
+void zgx_headless_frames(zgx_headless *headless, double hz);
 bool zgx_headless_has_text(zgx_headless *headless, const uint8_t *text, size_t len);
 bool zgx_headless_click_text(zgx_headless *headless, const uint8_t *text, size_t len);
 /* Clicks it with mouse button `button`: 0 the primary, 1 the middle, 2 the

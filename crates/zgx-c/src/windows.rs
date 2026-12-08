@@ -49,6 +49,8 @@ struct Win {
     /// Its states, as first asked: each a handle lent to the caller, and
     /// what keeps it.
     states: RefCell<HashMap<u32, LentState>>,
+    /// Its native prompts; None for a headless interface's.
+    dialogs: Option<zgx_desktop::FileDialogs>,
 }
 /// How a lent state's handle is let go.
 type Release = unsafe fn(*const c_void);
@@ -116,6 +118,7 @@ fn keep(id: WindowId, cx: &mut WindowContext, visible: bool) {
         transition: Some(cx.full_screen_transition.clone()),
         visible,
         states: RefCell::default(),
+        dialogs: Some(cx.dialogs.clone()),
     };
     WINDOWS.with(|w| w.borrow_mut().insert(id, Rc::new(record)));
     cx.on_menu_action(|action| {
@@ -152,6 +155,7 @@ pub(crate) fn keep_headless(ui: &zgx::widgets::Ui, width: f32, height: f32) -> W
         transition: None,
         visible: true,
         states: RefCell::default(),
+        dialogs: None,
     };
     WINDOWS.with(|w| w.borrow_mut().insert(id, Rc::new(record)));
     MAIN.with(|m| m.set(id));
@@ -1557,6 +1561,77 @@ pub unsafe extern "C" fn zgx_shortcut_owner(
     // SAFETY: the caller's.
     unsafe { f(data, user, id.as_ptr(), id.len()) };
     true
+}
+
+/// How a prompt was answered: 0 OK, 1 Cancel, 2 Yes, 3 No, 4 a button the
+/// platform labelled otherwise (its label), 5 it couldn't show (why); the
+/// text lent for the call.
+pub type PromptFn = unsafe extern "C" fn(
+    data: *mut c_void,
+    user: *mut c_void,
+    answer: u32,
+    at: *const u8,
+    len: usize,
+);
+
+/// Shows a native prompt over `window` (0: the main one): its heading and
+/// message, its level (0 information, 1 a warning, 2 an error: its icon)
+/// and buttons (0 OK, 1 OK and Cancel, 2 Yes and No, 3 Yes, No and
+/// Cancel). `done` hears the answer once, on the interface's thread; a
+/// window off screen answers Cancel, a headless one 5.
+///
+/// # Safety
+/// The texts are as long as they say, live for the call; `done` may be
+/// called with `data` and `user` until it has been, once.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn zgx_prompt(
+    window: WindowId,
+    title: RawStr,
+    description: RawStr,
+    level: u32,
+    buttons: u32,
+    done: PromptFn,
+    data: *mut c_void,
+    user: *mut c_void,
+) {
+    use zgx_desktop::{PromptButtons, PromptLevel, PromptOptions, PromptResponse};
+    // SAFETY: the caller's.
+    let (title, description) = unsafe { (owned(title), owned(description)) };
+    let tell = move |answer: u32, text: &str| {
+        // SAFETY: the caller's: once.
+        unsafe { done(data, user, answer, text.as_ptr(), text.len()) }
+    };
+    let window = if window == 0 {
+        zgx_window_main()
+    } else {
+        window
+    };
+    let Some(dialogs) = win(window).and_then(|w| w.dialogs.clone()) else {
+        return tell(5, "no native window to show it over");
+    };
+    let options = PromptOptions::new(title, description)
+        .level(match level {
+            1 => PromptLevel::Warning,
+            2 => PromptLevel::Error,
+            _ => PromptLevel::Info,
+        })
+        .buttons(match buttons {
+            1 => PromptButtons::OkCancel,
+            2 => PromptButtons::YesNo,
+            3 => PromptButtons::YesNoCancel,
+            _ => PromptButtons::Ok,
+        });
+    zgx_script::native::areas::reactive::spawn(async move {
+        match dialogs.prompt(options).await {
+            Ok(PromptResponse::Ok) => tell(0, ""),
+            Ok(PromptResponse::Cancel) => tell(1, ""),
+            Ok(PromptResponse::Yes) => tell(2, ""),
+            Ok(PromptResponse::No) => tell(3, ""),
+            Ok(PromptResponse::Custom(label)) => tell(4, &label),
+            Err(why) => tell(5, &why.to_string()),
+        }
+    });
 }
 
 /// The host view's name `app_menu_bar` shows (`ui.host_view`).

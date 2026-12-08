@@ -155,6 +155,15 @@ bool zgx_command_run(const uint8_t *id, size_t len);
  * order), lent to `f`: a rebinding's conflict; false when none holds it. */
 bool zgx_shortcut_owner(const uint8_t *keys, size_t len, zgx_text_fn f, void *data, void *user);
 
+/* A native prompt over `window` (0: the main one): level 0 information, 1 a
+ * warning, 2 an error; buttons 0 OK, 1 OK and Cancel, 2 Yes and No, 3 Yes,
+ * No and Cancel. `done` hears once: 0 OK, 1 Cancel, 2 Yes, 3 No, 4 a
+ * button the platform labelled otherwise (its label), 5 it couldn't show
+ * (why), the text lent for the call. Off screen it answers Cancel. */
+typedef void (*zgx_prompt_fn)(void *data, void *user, uint32_t answer, const uint8_t *at, size_t len);
+void zgx_prompt(zgx_window_id window, zgx_str title, zgx_str description, uint32_t level, uint32_t buttons,
+                zgx_prompt_fn done, void *data, void *user);
+
 /* The app: its first window's options and its own. Events: kind 0 open
  * these URLs, 1 show a window again. Runs to 0; 1 couldn't start; 2 the
  * application id isn't reverse-DNS. */

@@ -765,3 +765,49 @@ pub unsafe extern "C" fn zgx_ref_snapshot(r: *const c_void, max_width: u32) -> *
         None => std::ptr::null(),
     }
 }
+
+/// Records the interface's frames from now (`ui.frames`): until `window_ms`
+/// has passed with two frames at least (0: until zgx_frames_finish, 30 s
+/// at most), then tells `done` what they came to, once, on the interface's
+/// thread; with no interface shown, at once with none. A handle to end it
+/// with, or let go of with zgx_frames_free.
+///
+/// # Safety
+/// `done` may be called with `data` and `user` until it has been, once.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_frames_begin(
+    window_ms: f64,
+    done: zgx_script::native::areas::reactive::FramesFn,
+    data: *mut c_void,
+    user: *mut c_void,
+) -> *const zgx_script::native::areas::reactive::FrameMeasure {
+    // SAFETY: the caller's.
+    Rc::into_raw(unsafe {
+        zgx_script::native::areas::reactive::frames_begin(window_ms, done, data, user)
+    })
+}
+
+/// Ends the measure now (its `done` hears what it has) and lets go of it.
+///
+/// # Safety
+/// `measure` came from zgx_frames_begin, not yet let go of.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_frames_finish(
+    measure: *const zgx_script::native::areas::reactive::FrameMeasure,
+) {
+    // SAFETY: the caller's.
+    let measure = unsafe { Rc::from_raw(measure) };
+    measure.finish();
+}
+
+/// Lets go of the measure, which runs on to its window.
+///
+/// # Safety
+/// As zgx_frames_finish.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_frames_free(
+    measure: *const zgx_script::native::areas::reactive::FrameMeasure,
+) {
+    // SAFETY: the caller's.
+    drop(unsafe { Rc::from_raw(measure) });
+}

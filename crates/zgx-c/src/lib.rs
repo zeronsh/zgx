@@ -584,6 +584,9 @@ pub struct Headless {
     clock: Option<zgx::clock::VirtualClock>,
     /// Its window's number (`windows`): the thread's main one while it lives.
     window: windows::WindowId,
+    /// Display frames, if asked for (`zgx_headless_frames`): the clock its
+    /// view is given, a refresh's length, and the refreshes so far.
+    frames: Option<(zgx::frame::FrameClock, std::time::Duration, u64)>,
 }
 impl Drop for Headless {
     fn drop(&mut self) {
@@ -655,6 +658,7 @@ pub extern "C" fn zgx_headless_new(width: f32, height: f32) -> *mut Headless {
         tasks: std::rc::Rc::default(),
         clock,
         window,
+        frames: None,
     }))
 }
 
@@ -685,9 +689,51 @@ pub unsafe extern "C" fn zgx_headless_wait(headless: *mut Headless, ms: f64) {
         return;
     };
     let by = std::time::Duration::from_secs_f64(ms.max(0.) / 1000.);
-    clock.advance(clock.elapsed() + by, || headless.settle());
+    let to = clock.elapsed() + by;
+    match headless.frames.clone() {
+        // A refresh at a time, each delivered while something waits for one.
+        Some((frames, interval, _)) => {
+            while clock.elapsed() < to {
+                let at = (clock.elapsed() + interval).min(to);
+                clock.advance(at, || headless.settle());
+                if frames.wants_frame() {
+                    let index = headless.frames.as_ref().map_or(0, |f| f.2) + 1;
+                    if let Some(f) = &mut headless.frames {
+                        f.2 = index;
+                    }
+                    frames.deliver(zgx::frame::Frame {
+                        index,
+                        time: zgx::clock::now(),
+                        interval,
+                    });
+                    headless.settle();
+                }
+            }
+        }
+        None => clock.advance(to, || headless.settle()),
+    }
     headless.clock = Some(clock);
     headless.settle();
+}
+
+/// Gives the view mounted next display frames at `hz` refreshes a second
+/// (0: none, as by default), delivered as `zgx_headless_wait` moves time
+/// on, one each refresh while something waits for one: an animation, a
+/// frame measure.
+///
+/// # Safety
+/// `headless` is live.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_headless_frames(headless: *mut Headless, hz: f64) {
+    // SAFETY: the caller's.
+    let headless = unsafe { &mut *headless };
+    headless.frames = (hz.is_finite() && hz > 0.).then(|| {
+        (
+            zgx::frame::FrameClock::new(),
+            std::time::Duration::from_secs_f64(1. / hz),
+            0,
+        )
+    });
 }
 
 /// Its runtime, for its states and theme.
@@ -710,9 +756,13 @@ pub unsafe extern "C" fn zgx_headless_mount(headless: *mut Headless, view: *mut 
     let (headless, view) = unsafe { (&mut *headless, take_view(view)) };
     let platform = zgx::platform::PlatformService(std::rc::Rc::new(StandIn::default()));
     let tasks = zgx::compose::TaskRunner::from_executor(headless.tasks.clone());
+    let mut view = areas::reactive::hosted(view);
+    if let Some((frames, ..)) = &headless.frames {
+        view = zgx::compose::provide(frames.clone(), view);
+    }
     headless.ui.mount(zgx::compose::provide(
         tasks,
-        zgx::compose::provide(platform, areas::reactive::hosted(view)),
+        zgx::compose::provide(platform, view),
     ));
     headless.settle();
 }

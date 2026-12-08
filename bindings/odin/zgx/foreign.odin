@@ -230,6 +230,7 @@ foreign lib {
 	zgx_headless_mount :: proc(headless: Raw_Headless, view: Raw_View) ---
 	zgx_headless_frame :: proc(headless: Raw_Headless) ---
 	zgx_headless_wait :: proc(headless: Raw_Headless, ms: f64) ---
+	zgx_headless_frames :: proc(headless: Raw_Headless, hz: f64) ---
 	zgx_headless_has_text :: proc(headless: Raw_Headless, text: [^]u8, len: uint) -> bool ---
 	zgx_headless_click_text :: proc(headless: Raw_Headless, text: [^]u8, len: uint) -> bool ---
 	zgx_headless_click_button :: proc(headless: Raw_Headless, text: [^]u8, len: uint, button: u32) -> bool ---
@@ -256,6 +257,9 @@ foreign lib {
 	zgx_timer_new :: proc(ms: f64, repeat: bool, f: Raw_Tick, data, user: rawptr) -> rawptr ---
 	zgx_timer_running :: proc(timer: rawptr) -> bool ---
 	zgx_timer_stop :: proc(timer: rawptr) ---
+	zgx_frames_begin :: proc(window_ms: f64, done: proc "c" (data, user: rawptr, frames: ^Raw_Frames), data, user: rawptr) -> rawptr ---
+	zgx_frames_finish :: proc(measure: rawptr) ---
+	zgx_frames_free :: proc(measure: rawptr) ---
 	zgx_now :: proc() -> f64 ---
 	zgx_ref_new :: proc(runtime: Raw_Runtime) -> rawptr ---
 	zgx_ref_release :: proc(ref: rawptr) ---
@@ -320,6 +324,7 @@ foreign lib {
 	zgx_open_files :: proc(picker: ^Raw_Picker, done: Raw_Paths_Fn, data, user: rawptr) ---
 	zgx_save_file :: proc(picker: ^Raw_Picker, done: Raw_Paths_Fn, data, user: rawptr) ---
 	zgx_open_folder :: proc(picker: ^Raw_Picker, done: Raw_Paths_Fn, data, user: rawptr) ---
+	zgx_prompt :: proc(window: u64, title, description: Raw_Str, level, buttons: u32, done: proc "c" (data, user: rawptr, answer: u32, at: [^]u8, len: uint), data, user: rawptr) ---
 	zgx_fetch :: proc(runtime: Raw_Runtime, request: ^Raw_Request, calls: ^Raw_Fetch_Calls) -> u64 ---
 	zgx_fetch_cancel :: proc(id: u64) ---
 	zgx_prefers :: proc(runtime: Raw_Runtime) -> u32 ---
