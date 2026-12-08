@@ -88,7 +88,7 @@ pub mod extra {
     /// A choice: a radio button's number, or a segmented control's text.
     pub const OPTION: u16 = AT + 5;
     pub const DECIMALS: u16 = AT + 6;
-    /// What a disclosure opens: a [`RowFn`], made as it opens.
+    /// What a disclosure opens: a [`crate::native::RowFn`], made as it opens.
     pub const CONTENT: u16 = AT + 7;
 }
 

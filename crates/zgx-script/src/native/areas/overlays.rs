@@ -97,7 +97,7 @@ pub mod extra {
     pub const MATCH_ANCHOR_WIDTH: u16 = AT + 6;
     /// At the text caret of the field it anchors to (a boolean).
     pub const AT_CARET: u16 = AT + 7;
-    /// Called as it is dismissed: a [`Callback`].
+    /// Called as it is dismissed: a [`crate::native::Callback`].
     pub const ON_CLOSE: u16 = AT + 8;
     /// A menu item that leaves its menu open as it runs (a boolean).
     pub const KEEP_OPEN: u16 = AT + 9;
@@ -109,7 +109,7 @@ pub mod extra {
     pub const SHORTCUT: u16 = AT + 12;
     /// Text shown as the pointer rests on it (any element).
     pub const TOOLTIP: u16 = AT + 13;
-    /// The menu a secondary click on it opens (any element): a [`RowFn`]
+    /// The menu a secondary click on it opens (any element): a [`crate::native::RowFn`]
     /// writing a tree whose root's children are the menu's items.
     pub const CONTEXT_MENU: u16 = AT + 14;
     /// Its context menu opens below it, as a button's would (a boolean).
