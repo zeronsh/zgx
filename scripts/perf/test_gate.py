@@ -524,6 +524,9 @@ class PartsTests(unittest.TestCase):
                 log.append(('wait', self.target))
                 return int(self.target in fails)
 
+            def poll(self):
+                return int(self.target in fails)
+
         env = {'ZGX_GATE_BUILDS_AT_ONCE': '1'} if at_once else {}
         with tempfile.TemporaryDirectory() as into, \
                 patch.object(gate, 'touch'), patch.object(gate, 'has_example', return_value=True), \

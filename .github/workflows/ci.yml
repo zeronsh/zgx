@@ -1050,6 +1050,8 @@ jobs:
     env:
       PARTS: main,zgx-3d,zgx-video,zgx-terminal,zgx-c
       ZGX_GATE_MACHINE: xeon
+      # Its 32 threads build the five parts at once (gate.py's `build`).
+      ZGX_GATE_BUILDS_AT_ONCE: '1'
       # The hosted runner's: the binaries embed these paths.
       HOME: /home/runner
       CARGO_HOME: /home/runner/.cargo
