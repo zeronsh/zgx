@@ -172,10 +172,18 @@ jobs:
       name: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'ci-cache-write' || '' }}
       deployment: false
     timeout-minutes: 60
+    # SCRATCH: the hosted runner's paths, which the compile caches key on.
+    env:
+      HOME: /home/runner
+    defaults:
+      run:
+        shell: bash
+        working-directory: /home/runner/work/zgx/zgx
     steps:
       # SCRATCH (never merged): what the CI image will hold, timed.
       - name: Container tools
         shell: bash
+        working-directory: /
         run: |
           t0=$(date +%s)
           export DEBIAN_FRONTEND=noninteractive
@@ -183,6 +191,13 @@ jobs:
           apt-get install -y -qq --no-install-recommends sudo git curl wget ca-certificates build-essential python3 python3-venv xz-utils zstd unzip jq file lsb-release gnupg vim less locales tzdata nodejs libglib2.0-bin gh dbus psmisc procps iproute2 xdg-utils > /dev/null
           echo "::notice::container tools took $(( $(date +%s) - t0 )) s"
       - uses: actions/checkout@v4
+      # SCRATCH: where the hosted runner checks out (a path the caches and binaries embed).
+      - name: The checkout where the hosted runner has it
+        working-directory: /
+        run: |
+          git config --global --add safe.directory '*'
+          mkdir -p /home/runner/work/zgx /home/runner/work/_temp
+          cp -a "$GITHUB_WORKSPACE" /home/runner/work/zgx/
       - uses: ./.github/actions/linux-setup
         with:
           vulkan: "false"
@@ -191,6 +206,7 @@ jobs:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
         with:
+          workspaces: /home/runner/work/zgx/zgx -> target
           shared-key: u26-lint
           cache-on-failure: true
           save-if: ${{ github.ref == 'refs/heads/main' }}
@@ -285,10 +301,18 @@ jobs:
       name: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'ci-cache-write' || '' }}
       deployment: false
     timeout-minutes: 60
+    # SCRATCH: the hosted runner's paths, which the compile caches key on.
+    env:
+      HOME: /home/runner
+    defaults:
+      run:
+        shell: bash
+        working-directory: /home/runner/work/zgx/zgx
     steps:
       # SCRATCH (never merged): what the CI image will hold, timed.
       - name: Container tools
         shell: bash
+        working-directory: /
         run: |
           t0=$(date +%s)
           export DEBIAN_FRONTEND=noninteractive
@@ -296,6 +320,13 @@ jobs:
           apt-get install -y -qq --no-install-recommends sudo git curl wget ca-certificates build-essential python3 python3-venv xz-utils zstd unzip jq file lsb-release gnupg vim less locales tzdata nodejs libglib2.0-bin gh dbus psmisc procps iproute2 xdg-utils > /dev/null
           echo "::notice::container tools took $(( $(date +%s) - t0 )) s"
       - uses: actions/checkout@v4
+      # SCRATCH: where the hosted runner checks out (a path the caches and binaries embed).
+      - name: The checkout where the hosted runner has it
+        working-directory: /
+        run: |
+          git config --global --add safe.directory '*'
+          mkdir -p /home/runner/work/zgx /home/runner/work/_temp
+          cp -a "$GITHUB_WORKSPACE" /home/runner/work/zgx/
       # This job saves the .debs and the Vulkan loader for the others.
       - uses: ./.github/actions/linux-setup
         with:
@@ -305,6 +336,7 @@ jobs:
       # linux-probes and linux-odin restore it too); this job saves it.
       - uses: Swatinem/rust-cache@v2
         with:
+          workspaces: /home/runner/work/zgx/zgx -> target
           shared-key: u26-linux
           cache-on-failure: true
           save-if: ${{ github.ref == 'refs/heads/main' }}
@@ -423,10 +455,18 @@ jobs:
       name: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'ci-cache-write' || '' }}
       deployment: false
     timeout-minutes: 60
+    # SCRATCH: the hosted runner's paths, which the compile caches key on.
+    env:
+      HOME: /home/runner
+    defaults:
+      run:
+        shell: bash
+        working-directory: /home/runner/work/zgx/zgx
     steps:
       # SCRATCH (never merged): what the CI image will hold, timed.
       - name: Container tools
         shell: bash
+        working-directory: /
         run: |
           t0=$(date +%s)
           export DEBIAN_FRONTEND=noninteractive
@@ -436,6 +476,7 @@ jobs:
       # SCRATCH: the hosted image's Chrome and chromedriver, as the CI image will hold them.
       - name: Chrome for Testing
         shell: bash
+        working-directory: /
         run: |
           t0=$(date +%s)
           v=158.0.8127.107
@@ -449,6 +490,13 @@ jobs:
           google-chrome --version; chromedriver --version
           echo "::notice::Chrome took $(( $(date +%s) - t0 )) s"
       - uses: actions/checkout@v4
+      # SCRATCH: where the hosted runner checks out (a path the caches and binaries embed).
+      - name: The checkout where the hosted runner has it
+        working-directory: /
+        run: |
+          git config --global --add safe.directory '*'
+          mkdir -p /home/runner/work/zgx /home/runner/work/_temp
+          cp -a "$GITHUB_WORKSPACE" /home/runner/work/zgx/
       - uses: ./.github/actions/linux-setup
         with:
           vulkan: "false"
@@ -458,6 +506,7 @@ jobs:
           targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
         with:
+          workspaces: /home/runner/work/zgx/zgx -> target
           shared-key: u26-wasm
           cache-on-failure: true
           save-if: ${{ github.ref == 'refs/heads/main' }}
@@ -557,11 +606,17 @@ jobs:
       deployment: false
     timeout-minutes: 60
     env:
+      HOME: /home/runner
       XDG_RUNTIME_DIR: /tmp
+    defaults:
+      run:
+        shell: bash
+        working-directory: /home/runner/work/zgx/zgx
     steps:
       # SCRATCH (never merged): what the CI image will hold, timed.
       - name: Container tools
         shell: bash
+        working-directory: /
         run: |
           t0=$(date +%s)
           export DEBIAN_FRONTEND=noninteractive
@@ -569,10 +624,18 @@ jobs:
           apt-get install -y -qq --no-install-recommends sudo git curl wget ca-certificates build-essential python3 python3-venv xz-utils zstd unzip jq file lsb-release gnupg vim less locales tzdata nodejs libglib2.0-bin gh dbus psmisc procps iproute2 xdg-utils > /dev/null
           echo "::notice::container tools took $(( $(date +%s) - t0 )) s"
       - uses: actions/checkout@v4
+      # SCRATCH: where the hosted runner checks out (a path the caches and binaries embed).
+      - name: The checkout where the hosted runner has it
+        working-directory: /
+        run: |
+          git config --global --add safe.directory '*'
+          mkdir -p /home/runner/work/zgx /home/runner/work/_temp
+          cp -a "$GITHUB_WORKSPACE" /home/runner/work/zgx/
       - uses: ./.github/actions/linux-setup
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
+          workspaces: /home/runner/work/zgx/zgx -> target
           shared-key: u26-linux
           save-if: "false"
       # After rust-cache, whose key reads RUST* variables.
@@ -645,10 +708,18 @@ jobs:
       name: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'ci-cache-write' || '' }}
       deployment: false
     timeout-minutes: 60
+    # SCRATCH: the hosted runner's paths, which the compile caches key on.
+    env:
+      HOME: /home/runner
+    defaults:
+      run:
+        shell: bash
+        working-directory: /home/runner/work/zgx/zgx
     steps:
       # SCRATCH (never merged): what the CI image will hold, timed.
       - name: Container tools
         shell: bash
+        working-directory: /
         run: |
           t0=$(date +%s)
           export DEBIAN_FRONTEND=noninteractive
@@ -656,10 +727,18 @@ jobs:
           apt-get install -y -qq --no-install-recommends sudo git curl wget ca-certificates build-essential python3 python3-venv xz-utils zstd unzip jq file lsb-release gnupg vim less locales tzdata nodejs libglib2.0-bin gh dbus psmisc procps iproute2 xdg-utils > /dev/null
           echo "::notice::container tools took $(( $(date +%s) - t0 )) s"
       - uses: actions/checkout@v4
+      # SCRATCH: where the hosted runner checks out (a path the caches and binaries embed).
+      - name: The checkout where the hosted runner has it
+        working-directory: /
+        run: |
+          git config --global --add safe.directory '*'
+          mkdir -p /home/runner/work/zgx /home/runner/work/_temp
+          cp -a "$GITHUB_WORKSPACE" /home/runner/work/zgx/
       - uses: ./.github/actions/linux-setup
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
+          workspaces: /home/runner/work/zgx/zgx -> target
           shared-key: u26-linux
           save-if: "false"
       # After rust-cache, whose key reads RUST* variables.
@@ -732,10 +811,18 @@ jobs:
       name: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'ci-cache-write' || '' }}
       deployment: false
     timeout-minutes: 60
+    # SCRATCH: the hosted runner's paths, which the compile caches key on.
+    env:
+      HOME: /home/runner
+    defaults:
+      run:
+        shell: bash
+        working-directory: /home/runner/work/zgx/zgx
     steps:
       # SCRATCH (never merged): what the CI image will hold, timed.
       - name: Container tools
         shell: bash
+        working-directory: /
         run: |
           t0=$(date +%s)
           export DEBIAN_FRONTEND=noninteractive
@@ -743,10 +830,18 @@ jobs:
           apt-get install -y -qq --no-install-recommends sudo git curl wget ca-certificates build-essential python3 python3-venv xz-utils zstd unzip jq file lsb-release gnupg vim less locales tzdata nodejs libglib2.0-bin gh dbus psmisc procps iproute2 xdg-utils > /dev/null
           echo "::notice::container tools took $(( $(date +%s) - t0 )) s"
       - uses: actions/checkout@v4
+      # SCRATCH: where the hosted runner checks out (a path the caches and binaries embed).
+      - name: The checkout where the hosted runner has it
+        working-directory: /
+        run: |
+          git config --global --add safe.directory '*'
+          mkdir -p /home/runner/work/zgx /home/runner/work/_temp
+          cp -a "$GITHUB_WORKSPACE" /home/runner/work/zgx/
       - uses: ./.github/actions/linux-setup
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
+          workspaces: /home/runner/work/zgx/zgx -> target
           shared-key: u26-linux
           save-if: "false"
       # After rust-cache, whose key reads RUST* variables.
