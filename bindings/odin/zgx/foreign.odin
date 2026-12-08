@@ -261,6 +261,10 @@ foreign lib {
 	zgx_list_move :: proc(list: rawptr, from: u64, to: u64) ---
 	zgx_list_replace :: proc(list: rawptr, items: [^]u64, count: uint) ---
 
+	// The controls area's (crates/zgx-c/src/controls.rs).
+	zgx_combo_item :: proc(out: rawptr, value, label, detail: Raw_Str, has_detail: bool) ---
+	zgx_tab_label :: proc(out: rawptr, label: Raw_Str, closable: bool) ---
+
 	// The platform area's (crates/zgx-c/src/platform.rs).
 	zgx_clipboard_read :: proc(f: Raw_Text_Fn, data, user: rawptr) -> bool ---
 	zgx_clipboard_write :: proc(at: [^]u8, len: uint) -> bool ---
