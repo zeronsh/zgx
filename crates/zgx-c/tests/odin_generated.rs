@@ -406,3 +406,48 @@ fn the_odin_bindings_numbers_are_zgxs() {
         );
     }
 }
+
+/// An area enabled on first use (`zgx_area_*`) works only once one of its
+/// procs enables it: every use of its numbers in the bindings goes through
+/// `in_<area>(…)`, or an app using only that proc builds nothing of it.
+#[test]
+fn the_odin_bindings_enable_an_area_before_its_numbers() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../bindings/odin/zgx");
+    let mut bare = Vec::new();
+    for a in areas::AREAS {
+        if !["containers", "events", "controls", "overlays"].contains(&a.name) {
+            continue;
+        }
+        let names: Vec<String> = (a.kinds.iter().map(|(n, _)| format!("KIND_{n}")))
+            .chain(a.extras.iter().map(|(n, _)| format!("EXTRA_{n}")))
+            .collect();
+        let wrapped = format!("in_{}(", a.name);
+        for entry in std::fs::read_dir(&dir).expect("the bindings") {
+            let path = entry.unwrap().path();
+            let file = path.file_name().unwrap().to_string_lossy().into_owned();
+            if !file.ends_with(".odin") || file.starts_with("generated") {
+                continue;
+            }
+            let text = std::fs::read_to_string(&path).unwrap();
+            for (line_no, line) in text.lines().enumerate() {
+                let code = line.split("//").next().unwrap_or("");
+                for name in &names {
+                    for (at, _) in code.match_indices(name.as_str()) {
+                        let after = code[at + name.len()..].chars().next();
+                        let before = code[..at].chars().next_back();
+                        let word = !after.is_some_and(|c| c.is_alphanumeric() || c == '_')
+                            && !before.is_some_and(|c| c.is_alphanumeric() || c == '_' || c == '.');
+                        if word && !code[..at].ends_with(&wrapped) {
+                            bare.push(format!("{file}:{}: {name}", line_no + 1));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        bare.is_empty(),
+        "area numbers used without enabling their area (wrap them in in_<area>(…)):\n{}",
+        bare.join("\n")
+    );
+}
