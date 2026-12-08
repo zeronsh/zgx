@@ -5811,6 +5811,8 @@ pub struct GpuRenderer {
     /// more texels new tiles may take before a frame wants none: a quarter
     /// of the atlas (`shadow_tile`).
     shadow_tile_credit: (u64, u32),
+    /// Whether this frame's shadows read a corner tile (`shadow_tile`).
+    shadows_tiled: bool,
     /// Frame of the last atlas recycle, to detect thrashing.
     atlas_recycled_at: u64,
     /// Compiled on the first backdrop filter.
@@ -6572,6 +6574,7 @@ impl GpuRenderer {
             blur_pipelines: None,
             image_cells: FxHashMap::default(),
             shadow_tile_credit: (0, 259 * 259),
+            shadows_tiled: false,
             // As if last recycled long ago: the first fill recycles.
             atlas_recycled_at: 0_u64.wrapping_sub(ATLAS_THRASH_FRAMES),
             blur_scratch: None,
@@ -12660,11 +12663,6 @@ impl GpuRenderer {
                             TextureSource::Atlas
                         },
                     };
-                    // Shadows' corner tiles lie in the glyph atlas: under an
-                    // image, their corners worked out instead.
-                    if !matches!(draw.source, TextureSource::Atlas) {
-                        untile_shadows(&mut quads[draw.start as usize..]);
-                    }
                     if let Some((image, runs)) = filled_runs {
                         push_gradient_text(&mut draws, &quads, &draw, runs, image);
                         continue;
@@ -12700,6 +12698,12 @@ impl GpuRenderer {
                 let start = if index == 0 { 0 } else { ends[index - 1] };
                 bands[index].draws = banded.split_off(start);
             }
+        }
+        // Shadows' corner tiles lie in the glyph atlas: under an image, their
+        // corners worked out instead. Only in a frame that read a tile
+        // (`shadow_tile`): items' own path stays as it was without them.
+        if std::mem::take(&mut self.shadows_tiled) {
+            untile_image_draws(&draws, &mut quads);
         }
         if MODE == PATCH {
             close_range(
@@ -17554,6 +17558,7 @@ impl GpuRenderer {
                 cell
             }
         };
+        self.shadows_tiled = true;
         ((side - 1) as f32, [-(x as f32 + 0.5), -(y as f32 + 0.5)])
     }
     /// A cell of the atlas as `atlas_cell` takes one, its texels from an
@@ -20477,10 +20482,19 @@ const WAVE_CELL: u64 = 1 << 63;
 /// Where shadows' corner tiles sit among `image_cells`: this bit and a hash
 /// of their corners and sigma.
 const SHADOW_CELL: u64 = 1 << 62;
-/// A draw's shadows (`shape.z` their sigma) read from no corner tile
-/// (`shape.y` 0): its texture isn't the atlas they lie in.
+/// `untile_shadows` for the quads of each draw sampling another texture
+/// than the atlas.
 #[cold]
 #[inline(never)]
+fn untile_image_draws(draws: &[Draw], quads: &mut [Quad]) {
+    for draw in draws {
+        if !matches!(draw.source, TextureSource::Atlas) {
+            untile_shadows(&mut quads[draw.start as usize..draw.end as usize]);
+        }
+    }
+}
+/// A draw's shadows (`shape.z` their sigma) read from no corner tile
+/// (`shape.y` 0): its texture isn't the atlas they lie in.
 fn untile_shadows(quads: &mut [Quad]) {
     for quad in quads {
         if quad.shape[2] > 0. && quad.shape[1] > 0. {
