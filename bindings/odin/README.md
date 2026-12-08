@@ -61,6 +61,26 @@ ui.column({ui.animated(.W, ui.tween(open, ms = 120, from = 40, to = 200)), ui.an
 run := ui.spring_to(page, 3, {response = 300, bounce = 0.1}, landed)
 ```
 
+`ui.animate` is Luau's `anime.animate`, run by the same engine: it animates
+the elements an app named (`ui.id`, `ui.class`) by selectors, and the
+`ui.Animation` it returns plays, pauses, seeks, reverses and says where it
+is; callbacks come on events (begin, loop, completion), never a frame
+unasked. An app's elements become anime's as it first animates, so an app
+that never does pays nothing:
+
+```odin
+a := ui.animate("#card", {{"width", 200}, {"opacity", []ui.Anime_Value{0, 1}}}, {duration = 300, ease = "outQuad", on_complete = shown})
+ui.animation_reverse(a)
+```
+
+Timelines, timers, `ui.stagger` and anime's engine and `utils` come with it:
+
+```odin
+tl := ui.timeline(defaults = ui.Animate{duration = 300, ease = "inOut(2)"})
+ui.timeline_add(tl, "#card", {{"x", 100}})
+ui.timeline_add(tl, ".dot", {{"y", -12}}, {delay = ui.stagger(60, from = "center")}, at = "-=100")
+```
+
 ## Plugins: owners
 
 An app's elements carry what selectors match (`ui.id("save")`,

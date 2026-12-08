@@ -9,11 +9,11 @@ use super::{
     engine::{Clip, Engine},
     target::Target,
 };
-use crate::{Vm, element::Element};
+use crate::element::Element;
 use mlua::{Function, Lua, Table, UserData};
 use std::{
     cell::{Cell, RefCell},
-    rc::{Rc, Weak},
+    rc::Rc,
 };
 
 #[derive(Clone)]
@@ -150,7 +150,7 @@ pub(crate) fn on_scroll(lua: &Lua, params: Option<Table>) -> mlua::Result<Scroll
 struct Observer {
     clip: Rc<Clip>,
     params: Rc<ScrollParams>,
-    owner: Weak<Vm>,
+    owner: super::param::ClipOwner,
     inside: Cell<bool>,
     progress: Cell<f64>,
     /// Smoothed progress and whether a ticker is easing toward the target.
@@ -159,9 +159,10 @@ struct Observer {
 }
 impl Observer {
     fn call(&self, which: usize) {
-        let (Some(f), Some(vm)) = (&self.params.callbacks[which], self.owner.upgrade()) else {
+        let (Some(f), Some(vm)) = (&self.params.callbacks[which], self.owner.vm()) else {
             return;
         };
+        let vm = vm.vm();
         if let Err(e) = vm.call::<()>(f, ClipUd(self.clip.clone())) {
             vm.report(e);
         }
@@ -245,17 +246,13 @@ pub(crate) fn link(engine: &Rc<Engine>, clip: Rc<Clip>, params: Rc<ScrollParams>
     let (weak_engine, linked) = (Rc::downgrade(engine), Rc::new(RefCell::new(None)));
     let keep = linked.clone();
     engine.defer(Rc::new(move || {
-        let (Some(engine), Some(vm)) = (weak_engine.upgrade(), observer.owner.upgrade()) else {
+        let (Some(engine), Some(vm)) = (weak_engine.upgrade(), observer.owner.vm()) else {
             return true;
         };
         if keep.borrow().is_some() {
             return true;
         }
-        let ctx = super::build::Ctx {
-            lua: vm.lua.clone(),
-            vm,
-            engine: engine.clone(),
-        };
+        let ctx = super::build::Ctx::of(vm, engine.clone());
         let element_of = |v: &mlua::Value| -> Option<Rc<Element>> {
             super::api::targets(&ctx, v.clone())
                 .ok()?

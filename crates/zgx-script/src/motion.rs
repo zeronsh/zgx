@@ -154,7 +154,13 @@ fn start(engine: &Rc<Engine>, vm: Weak<Vm>, writes: Vec<(Target, Key, f64, f64)>
         .collect();
     engine.set_now(from);
     let (ease, duration) = timing.resolve();
-    engine.tween(vm, to, duration, ease, Default::default());
+    engine.tween(
+        crate::anime::param::ClipOwner::Script(vm),
+        to,
+        duration,
+        ease,
+        Default::default(),
+    );
 }
 
 /// Moves `element` holds its node by: from where it was laid out (`dx`,

@@ -511,6 +511,16 @@ unsafe fn kept(raw: &RawTree) -> View {
     let copy = unsafe { Copied::of(raw) };
     // SAFETY: the caller's.
     let view = unsafe { tree_view(raw, None) };
+    keep(view, copy, (false, animating().is_some()))
+}
+
+/// `view`, built from `copy` with `built` (owners' mount points, anime's
+/// elements), built again in its place as its runtime gains what it was
+/// built without: an owner's registry, or an app's first animation.
+fn keep(view: View, copy: Copied, built: (bool, bool)) -> View {
+    if built == (true, true) {
+        return view;
+    }
     view.on_mount(move |handle| {
         let Some(mut ui) = handle.ui() else {
             return;
@@ -519,23 +529,26 @@ unsafe fn kept(raw: &RawTree) -> View {
         let node = handle.node();
         let mut copy = Some(copy);
         ui.bind(node, move || {
-            made.get();
-            let Some(mut ui) = handle.ui() else {
-                return;
-            };
-            // Bumped as its runtime's registry is made.
+            // Bumped as its runtime's registry is made, or anime's engine.
             if made.get() == 0 {
                 return;
             }
-            let Some(composed) = composed() else {
+            let Some(mut ui) = handle.ui() else {
                 return;
             };
+            let composed = composed();
+            let now = (composed.is_some(), animating().is_some());
+            let gained = now.0 && !built.0 || now.1 && !built.1;
+            if !gained {
+                return;
+            }
             let Some(copy) = copy.take() else {
                 return;
             };
             // SAFETY: the copy's texts, and the caller's states and
             // functions, live as long as the view.
-            let again = unsafe { tree_view(&copy.raw(), Some(composed)) };
+            let again = unsafe { tree_view(&copy.raw(), composed) };
+            let again = keep(again, copy, (now.0 || built.0, now.1 || built.1));
             let runtime = ui.runtime.clone();
             runtime.untracked(|| {
                 let mounted = ui.mount(again).node();
@@ -722,6 +735,12 @@ unsafe fn made<const COMPOSED: bool>(tree: &Tree, at: usize) -> View {
             view = view.child(unsafe { made::<COMPOSED>(tree, kid as usize) });
         }
     }
+    if raw.flags & flag::NAMED != 0
+        && let Some(animating) = animating()
+    {
+        // SAFETY: the caller's.
+        view = unsafe { (animating.element)(view, raw, own) };
+    }
     if COMPOSED && let Some(composed) = tree.composed {
         // SAFETY: the caller's.
         return unsafe { (composed.selectable)(view, raw, own, filtering) };
@@ -745,6 +764,20 @@ thread_local! {
     static COMPOSING: std::cell::Cell<Option<&'static Composed>> =
         const { std::cell::Cell::new(None) };
 }
+thread_local! {
+    static ANIMATING: std::cell::Cell<Option<&'static crate::native::areas::anim::anime::Animating>> =
+        const { std::cell::Cell::new(None) };
+}
+/// Native trees built on this thread from now on make named elements
+/// anime's (`areas::anim::anime`): set by an app's first animation, so an
+/// app that never animates links none of it.
+pub(crate) fn animate_on(animating: &'static crate::native::areas::anim::anime::Animating) {
+    ANIMATING.with(|on| on.set(Some(animating)));
+}
+fn animating() -> Option<&'static crate::native::areas::anim::anime::Animating> {
+    ANIMATING.with(std::cell::Cell::get)
+}
+
 /// Native trees built on this thread from now on, while it has a registry,
 /// make named elements mount points.
 pub(crate) fn compose_on() {

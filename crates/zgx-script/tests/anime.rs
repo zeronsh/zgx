@@ -2063,3 +2063,26 @@ fn finished_animations_of_states_and_tables_let_their_properties_go() {
         "ended (their handles kept): nothing owned"
     );
 }
+
+/// An animation built in `on_mount` (asking its duration) reads its
+/// target's size before layout: the width it was given, not zero.
+#[test]
+fn a_size_read_before_layout_is_the_size_given() {
+    let mut h = Harness::inline(
+        r##"local log = ui.state("log", "")
+        return ui.column {
+            ui.div { id = "box", w = 40, h = 10, on_mount = function(el)
+                local a = anime.animate(el, { width = 200, duration = 300, ease = "linear" })
+                log:set(tostring(a.duration))
+            end },
+            ui.text { "{log}", id = "log" },
+        }"##,
+    );
+    h.frame();
+    assert_eq!(h.host.error().get(), None);
+    assert_eq!(h.text("log"), "300");
+    h.run_ms(150.);
+    let node = h.find("box").unwrap();
+    let width = h.ui.scene.borrow().bounds(node).width;
+    close(width, 120., "half way from 40");
+}

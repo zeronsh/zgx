@@ -5531,7 +5531,13 @@ fn layout_box(inner: View, layout: &LayoutAnim, vm: &Rc<Vm>, low: &Rc<Lowering>)
             }
             engine.set_now(from);
             let (ease, duration) = layout_ease(&layout);
-            engine.tween(vm2.clone(), to, duration, ease, Default::default());
+            engine.tween(
+                crate::anime::param::ClipOwner::Script(vm2.clone()),
+                to,
+                duration,
+                ease,
+                Default::default(),
+            );
         });
         handle.retain(effect);
     });

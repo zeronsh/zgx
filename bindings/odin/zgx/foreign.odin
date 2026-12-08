@@ -455,6 +455,30 @@ foreign lib {
 	zgx_load_font :: proc(bytes: [^]u8, len: uint, family: Raw_Text_Fn, why: Raw_Text_Fn, data, user: rawptr) -> bool ---
 	zgx_fade_now :: proc() -> f64 ---
 
+	// The anim area's (crates/zgx-c/src/anim.rs).
+	zgx_anim :: proc(raw: ^Raw_Anim, why: Raw_Text_Fn, data, user: rawptr) -> rawptr ---
+	zgx_spring_to :: proc(state: rawptr, target: f64, params: ^Raw_Spring_To, done: Raw_Callback, data, user: rawptr) -> rawptr ---
+	zgx_spring_stop :: proc(run: rawptr) -> f64 ---
+	zgx_anime_table_new :: proc() -> rawptr ---
+	zgx_anime_table_free :: proc(table: rawptr) ---
+	zgx_anime_put :: proc(table: rawptr, key: [^]u8, key_len: uint, value: ^Raw_Anime_Value) ---
+	zgx_animate :: proc(targets: [^]u8, len: uint, params: rawptr, why: Raw_Text_Fn, data, user: rawptr) -> rawptr ---
+	zgx_anime_set :: proc(targets: [^]u8, len: uint, props: rawptr, why: Raw_Text_Fn, data, user: rawptr) -> bool ---
+	zgx_animation_do :: proc(animation: rawptr, op: u32, arg: f64) -> f64 ---
+	zgx_animation_then :: proc(animation: rawptr, f: Raw_Anime_Clip_Fn, data, user: rawptr) ---
+	zgx_animation_release :: proc(animation: rawptr) ---
+	zgx_anime_timeline :: proc(params: rawptr, why: Raw_Text_Fn, data, user: rawptr) -> rawptr ---
+	zgx_anime_timer :: proc(params: rawptr, why: Raw_Text_Fn, data, user: rawptr) -> rawptr ---
+	zgx_timeline_add :: proc(timeline: rawptr, targets: [^]u8, len: uint, params: rawptr, at: ^Raw_Anime_Value, set: bool, why: Raw_Text_Fn, data, user: rawptr) -> bool ---
+	zgx_timeline_call :: proc(timeline: rawptr, f: Raw_Anime_Clip_Fn, data, user: rawptr, at: ^Raw_Anime_Value) -> bool ---
+	zgx_timeline_label :: proc(timeline: rawptr, name: [^]u8, len: uint, at: ^Raw_Anime_Value) -> bool ---
+	zgx_timeline_sync :: proc(timeline, animation: rawptr, at: ^Raw_Anime_Value) -> bool ---
+	zgx_timeline_remove :: proc(timeline: rawptr, targets: [^]u8, len: uint) -> bool ---
+	zgx_animation_label :: proc(animation: rawptr, name: [^]u8, len: uint) -> f64 ---
+	zgx_anime_engine :: proc(op: u32, arg: f64) -> f64 ---
+	zgx_anime_get :: proc(targets: [^]u8, len: uint, property: [^]u8, prop_len: uint, num: ^f64, text: Raw_Text_Fn, data, user: rawptr) -> u32 ---
+	zgx_anime_remove :: proc(targets: [^]u8, len: uint) -> bool ---
+	zgx_anime_clean :: proc(targets: [^]u8, len: uint, animation: rawptr, props: [^][^]u8, lens: [^]uint, count: uint) -> bool ---
 	// Sound (crates/zgx-c/src/embed/audio.rs).
 	zgx_audio_offline :: proc(runtime: Raw_Runtime, config: ^Audio_Config) -> bool ---
 	zgx_audio_render :: proc(out: [^]f32, len: uint) -> bool ---
@@ -507,12 +531,6 @@ foreign lib {
 	zgx_effect_context_value_at :: proc(ctx: rawptr, index, frame: uint) -> f32 ---
 	zgx_effect_context_block :: proc(ctx: rawptr, out: ^[3]u64) ---
 	zgx_wav_write :: proc(path: [^]u8, path_len: uint, samples: [^]f32, len: uint, channels, rate, encoding: u32, error: Raw_Text_Fn, data, user: rawptr) -> bool ---
-
-	// The anim area's (crates/zgx-c/src/anim.rs).
-	zgx_anim :: proc(raw: ^Raw_Anim, why: Raw_Text_Fn, data, user: rawptr) -> rawptr ---
-	zgx_spring_to :: proc(state: rawptr, target: f64, params: ^Raw_Spring_To, done: Raw_Callback, data, user: rawptr) -> rawptr ---
-	zgx_spring_stop :: proc(run: rawptr) -> f64 ---
-
 
 	// Sound in space (spatial.odin).
 	zgx_spatial_place :: proc(e: ^Raw_Emitter, position, velocity: ^[3]f32, l: ^Raw_Listener, out: ^Placement) ---
