@@ -733,18 +733,24 @@ With the app above, a script adds a button before its Save:
 ui.contribute { target = "#save", before = ui.button { label = "Preview" } }
 ```
 
-`ui.filter { target, text | label | hidden | disabled | tooltip | items | order = fn }` passes an element's prop through a function of the script's, which takes the value as it is and returns it changed. It runs in that script's VM, again whenever what it reads changes (the app's state the value follows, the script's own), never per frame.
+`ui.filter { target, text | label | hidden | disabled | tooltip | items | order | class | <style> | on_<event> = fn }` passes an element's prop through a function of the script's, which takes the value as it is and returns it changed. It runs in that script's VM, again whenever what it reads changes (the app's state the value follows, the script's own), never per frame. A value instead of a function sets the prop (a state: to what it holds, followed); a handler takes a function only.
 
 - `text` is the element's text, or a button's or item's (its first child's); `label` its accessible name.
 - `hidden` and `disabled` take and return a boolean.
 - `tooltip` is a written tooltip's text, passed through as the element is built.
 - `items` is what a `ui.each` or a `ui.list` with `data` shows: a list in, a list out.
 - `order` is the element's children's order: it gets their ids (a position from 1 for one without) and returns those it puts first; the rest follow as they were. A changed order rebuilds the element's children; an unchanged one keeps them.
-- Nothing else is filtered: its handlers, styles and state stay the app's. A filter that fails is reported as the script's error, and the value shows as it was.
+- `class` is the element's classes as one string (`"card selected"`), read as it is built; selectors then find what it returns.
+- Any style by its name (`w`, `bg`, `opacity`, `p`…), or several as `style = { … }`: given as a script writes it (a number, `"50%"`, `"auto"`, a colour's `"#rrggbbaa"`; nil where the element sets none), returned as any value of that style.
+- A handler (`on_click`, `on_press`, `on_release`, `on_aux_click`, `on_double_click`, `on_pointer_lock`, `on_navigate`, `on_file_drop`, `on_file_hover`, `on_hover`, `on_pointer_move`, `on_key`, `on_key_up`, `on_focus`, `on_blur`, `on_wheel`, `on_pinch`) is `function(original, ...)`: called as the element's would be, given it (`original(...)` calls it) and what it was called with. Only a handler the element has is filtered. Of several, the last by order is called first, its `original` the one before it.
+- Its state stays the app's. A filter that fails is reported as the script's error, and the value shows as it was (a handler's: the element's isn't called).
 
 ```luau
 -- file: scripts/shout.luau
 ui.filter { target = "#title", text = function(text) return string.upper(text) end }
+ui.filter { target = "#save", style = { bg = "$accent", p = 8 }, on_click = function(original)
+	if confirmed:get() then original() end
+end }
 ui.filter {
 	target = "#tasks",
 	items = function(items)

@@ -67,6 +67,8 @@ ui.contribute(tools, "#save", .Before, note_of, &mine, free_mine)
 ui.contribute(tools, "#card", .Wrap, proc(el: ui.Node) -> ui.Node {return ui.column({ui.text({"New"}), el})})
 ui.filter(tools, "#title", "text", proc(s: string) -> string {return "Draft"})
 ui.filter(tools, ".note", "hidden", proc(_: bool) -> bool {return true})
+ui.filter(tools, "#save", "w", proc(w: f64) -> f64 {return 120})           // a style's number (NaN: an Odin tree's own isn't read back)
+ui.filter(tools, "#save", "on_click", proc() -> bool {return confirmed})   // whether the element's handler runs
 ui.retract(tools)                                          // all of it, at once
 ```
 
