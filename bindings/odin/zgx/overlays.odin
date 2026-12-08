@@ -161,8 +161,25 @@ context_menu_open :: proc(open: Bool) -> Prop {
 // A menu opens with its item of this `id` over the trigger, highlighted,
 // as a pop-up button's (a select's) does: a string, or a string state read
 // as it opens. One not in the menu places it as usual.
-open_over_id :: proc(id: string) -> Prop {return Prop(string_prop(in_overlays(EXTRA_OPEN_OVER), id))}
-open_over_state :: proc(id: Str) -> Prop {return {prop = in_overlays(EXTRA_OPEN_OVER), tag = TAG_STATE_STR, a = u64(uintptr(id))}}
+open_over_id :: proc(id: string) -> Prop {
+	ids_on()
+	return Prop(string_prop(in_overlays(EXTRA_OPEN_OVER), id))
+}
+open_over_state :: proc(id: Str) -> Prop {
+	ids_on()
+	return {prop = in_overlays(EXTRA_OPEN_OVER), tag = TAG_STATE_STR, a = u64(uintptr(id))}
+}
+// Elements' ids found from now on (`zgx_ids_on`): asked once, by the first
+// `open_over`, so an app without one pays nothing for its ids.
+@(private, thread_local)
+ids_asked: bool
+@(private)
+ids_on :: #force_inline proc "contextless" () {
+	if !ids_asked {
+		ids_asked = true
+		zgx_ids_on()
+	}
+}
 open_over :: proc {
 	open_over_id,
 	open_over_state,

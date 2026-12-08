@@ -177,3 +177,41 @@ tooltips_take_the_apps_timing :: proc(t: ^testing.T) {
 	ui.wait(h, 100)
 	testing.expect(t, ui.has_text(h, "Soon"))
 }
+
+// The late menu's states: this test's alone.
+late_open: ui.Bool
+late_chosen: ui.Str
+
+@(test)
+a_menu_made_after_its_window_mounted_finds_its_chosen_item :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	late_open, late_chosen = ui.state(false), ui.state("c")
+	which := ui.state(0)
+	// Mounted first, with named elements and no open_over yet: on a thread
+	// of its own, ids are off as this builds.
+	ui.mount(h, ui.column({
+		ui.p(200),
+		ui.text({ui.id("c"), "Named early"}),
+		ui.switch_view(which, proc(v: int) -> ui.Node {
+			if v == 0 {return ui.text({"no menu yet"})}
+			// The first open_over runs here, at run time, building this case.
+			return ui.menu(late_open, ui.text({"Pick"}), {
+				ui.label("Letters"),
+				ui.open_over(late_chosen),
+				ui.menu_item("Alpha", {ui.id("a")}),
+				ui.menu_item("Bravo", {ui.id("b")}),
+				ui.menu_item("Charlie", {ui.id("c")}),
+			})
+		}),
+	}))
+	ui.set(which, 1)
+	ui.wait(h, 0)
+	ui.set(late_open, true)
+	ui.wait(h, 0)
+	trigger, _ := ui.headless_bounds(h, "Pick")
+	item, _ := ui.headless_bounds(h, "Charlie")
+	// Over the trigger: its item found by id, though the window was built
+	// before ids were on.
+	testing.expect(t, abs(item[1] - trigger[1]) < 12)
+}

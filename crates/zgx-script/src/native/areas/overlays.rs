@@ -465,6 +465,7 @@ pub(super) unsafe fn items(raw: &RawTree) -> Vec<View> {
             props: slice(raw.props, raw.props_len),
             kids: slice(raw.kids, raw.kids_len),
             composed: composed(),
+            ids: crate::native::ids(),
         }
     };
     let Some(root) = tree.nodes.len().checked_sub(1) else {

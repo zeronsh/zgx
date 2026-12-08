@@ -78,6 +78,14 @@ pub extern "C" fn zgx_area_overlays() {
     zgx_script::native::areas::overlays::enable();
 }
 
+/// From now on an element's id is what a menu's `open_over` finds its item
+/// by: called before the first tree holding an `open_over` builds (the Odin
+/// bindings' `open_over` does). Until then named elements pay nothing for it.
+#[unsafe(no_mangle)]
+pub extern "C" fn zgx_ids_on() {
+    zgx_script::native::ids_on();
+}
+
 /// How tooltips wait (zgx's `TooltipTiming`), in ms: the rest on a view
 /// before one shows; how soon after another the next is a reshow, and how
 /// long that waits; whether the soon counts from when the last opened.

@@ -306,6 +306,7 @@ foreign lib {
 	zgx_area_events :: proc() ---
 	zgx_area_controls :: proc() ---
 	zgx_area_overlays :: proc() ---
+	zgx_ids_on :: proc() ---
 	zgx_tab_label :: proc(out: rawptr, label: Raw_Str, closable: bool) ---
 	zgx_select_option :: proc(out: rawptr, value, label: Raw_Str, disabled: bool) ---
 
