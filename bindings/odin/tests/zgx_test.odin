@@ -307,3 +307,32 @@ an_owner_adds_filters_and_takes_it_all_back :: proc(t: ^testing.T) {
 	testing.expect(t, note[2] > 0)
 	testing.expect_value(t, ui.retract(tools), ui.Compose_Error.Stale_Owner)
 }
+
+first_note :: proc() -> ui.Node {return ui.text({"First"})}
+last_note :: proc() -> ui.Node {return ui.text({"Last"})}
+
+@(test)
+an_owner_adds_first_and_last_children_and_removes_an_element :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	ui.mount(h, ui.column({
+		ui.row({ui.id("bar"), ui.text({"Middle"})}),
+		ui.text({ui.class("note"), "A note"}),
+	}))
+	tools := ui.owner("inside")
+	testing.expect_value(t, ui.contribute(tools, "#bar", .Prepend, first_note), ui.Compose_Error.None)
+	testing.expect_value(t, ui.contribute(tools, "#bar", .Append, last_note), ui.Compose_Error.None)
+	testing.expect_value(t, ui.contribute(tools, ".note", .Remove, saved_note), ui.Compose_Error.None)
+	first, _ := ui.bounds(h, "First")
+	middle, _ := ui.bounds(h, "Middle")
+	last, _ := ui.bounds(h, "Last")
+	testing.expect(t, first[0] < middle[0] && middle[0] < last[0])
+	note, _ := ui.bounds(h, "A note")
+	testing.expect_value(t, note[2], 0)
+	testing.expect(t, !ui.has_text(h, "Saved?"))
+
+	testing.expect_value(t, ui.retract(tools), ui.Compose_Error.None)
+	testing.expect(t, !ui.has_text(h, "First"))
+	note, _ = ui.bounds(h, "A note")
+	testing.expect(t, note[2] > 0)
+}

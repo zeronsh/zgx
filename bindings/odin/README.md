@@ -27,7 +27,7 @@ plugins do (`docs/plugins.md`):
 
 ```odin
 tools := ui.owner("tools")
-ui.contribute(tools, "#save", .After, saved_note)         // or .Before, .Replace
+ui.contribute(tools, "#save", .After, saved_note)         // or .Before, .Replace, .Prepend, .Append, .Remove
 ui.contribute(tools, "#save", .Before, note_of, &mine, free_mine)
 ui.filter(tools, "#title", "text", proc(s: string) -> string {return "Draft"})
 ui.filter(tools, ".note", "hidden", proc(_: bool) -> bool {return true})
@@ -36,8 +36,13 @@ ui.retract(tools)                                          // all of it, at once
 
 Each returns a `Compose_Error`: `.Stale_Owner` once the owner is taken back,
 `.Bad_Target` for a target that is no selector, `.Bad_Prop` for a prop the
-filter doesn't take. An Odin tree's elements take contributions, `hidden`
-filters, and a single-literal text's `text` filters, by one-part targets;
+filter doesn't take. `.Prepend` and `.Append` add a container's first and
+last child, its own children kept; `.Remove` hides the element (an Odin
+tree's element is made once: it shows again, as it was, as the owner is
+taken back) and calls no `build`. What an owner adds is a target for other
+owners' (name its elements), never for its own. An Odin tree's elements
+take contributions, `hidden` filters, and a single-literal text's `text`
+filters, by one-part targets;
 the other props filter in script hosts. A contribution's `free` is called
 once, as its owner is taken back or the app ends. An owner made after a tree
 mounted applies to it if the tree names an element: give a list whose rows

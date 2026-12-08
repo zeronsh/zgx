@@ -746,6 +746,11 @@ Place :: enum u32 {
 	Before,
 	After,
 	Replace,
+	// Its first child, and its last.
+	Prepend,
+	Append,
+	// Not shown: `build` is never called.
+	Remove,
 }
 Compose_Error :: enum i32 {
 	None        = 0,

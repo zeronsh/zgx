@@ -35,11 +35,14 @@ pub const BUILD_REV: &str = env!("ZGX_BUILD_REV");
 mod actions;
 mod composition;
 mod gc_paths;
+mod points;
 mod registry;
 mod script_only;
 #[doc(hidden)]
 pub use composition::{ComposeError, Composition, Owner, Placement};
 pub use gc_paths::{GcFound, GcHolder, GcQuery};
+#[doc(hidden)]
+pub use points::point;
 mod anim;
 mod anime;
 pub mod app_config;
@@ -2271,8 +2274,8 @@ pub struct ReloadReport {
     pub taken: bool,
 }
 
-/// A script's contribution at the root script's elements, as
-/// `ScriptHost::contributions` reports it.
+/// A script's contribution at the app's elements (or at what other owners
+/// added), as `ScriptHost::contributions` reports it.
 #[derive(Clone, Debug, Default, PartialEq)]
 #[non_exhaustive]
 pub struct ContributionReport {
@@ -2280,7 +2283,8 @@ pub struct ContributionReport {
     pub script: String,
     /// Its target, as a selector reads it: `#save`, `hook:toolbar.save`.
     pub target: String,
-    /// What it does there: "before", "after", "replace" or "filter"; or
+    /// What it does there: "before", "after", "replace", "prepend",
+    /// "append", "remove" or "filter"; or
     /// "shortcut", a command's shortcut dropped
     /// (`ScriptHost::dropped_shortcuts`), its target the command's id.
     pub place: &'static str,
@@ -4687,10 +4691,11 @@ impl ScriptHost {
             _ => {
                 let low = &loaded.lowering;
                 let hooks = (!index.is_empty())
-                    .then(|| Box::new(lower::Hooks::new(index, loaded._vms.last())));
+                    .then(|| Rc::new(lower::Hooks::new(index, loaded._vms.last())));
                 let lowering = Rc::new(lower::Lowering {
-                    slots,
+                    slots: Rc::new(slots),
                     hooks,
+                    applied: None,
                     actions: low.actions.clone(),
                     elements: low.elements.clone(),
                     runtime: low.runtime.clone(),
@@ -5141,7 +5146,7 @@ impl ScriptHost {
                 }
                 let (slots, index) = registry.snapshot(self.0.id);
                 let hooks =
-                    (!index.is_empty()).then(|| Box::new(lower::Hooks::new(index, vms.last())));
+                    (!index.is_empty()).then(|| Rc::new(lower::Hooks::new(index, vms.last())));
                 (slots, hooks)
             }
         };
@@ -5157,9 +5162,10 @@ impl ScriptHost {
             })
             .collect();
         let lowering = Rc::new(lower::Lowering {
-            slots,
-            // Boxed, and none without scripts adding at the root's elements.
+            slots: Rc::new(slots),
+            // None without scripts adding at the root's elements.
             hooks,
+            applied: None,
             actions: self.0.actions.clone(),
             elements: self.0.elements.clone(),
             runtime: self.0.runtime.clone(),

@@ -18,13 +18,19 @@ use zgx::compose::View;
 use crate::Value;
 use crate::node::{Adds, FilterFn, Filtered, HookContribution, Piece, Place};
 
-/// Where a contribution goes against the element its target names.
+/// Where a contribution goes against the element its target names:
+/// beside it, in its place, as its first or last child, or nothing in its
+/// place (`Remove`: the element isn't built; taken back, it is built
+/// fresh).
 #[doc(hidden)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Placement {
     Before,
     After,
     Replace,
+    Prepend,
+    Append,
+    Remove,
 }
 
 /// An owner native code made ([`Composition::owner`]): what it adds is
@@ -103,8 +109,10 @@ impl Composition {
     }
     /// `build`'s view `place`d at each element `target` names (a selector,
     /// `#id`, `hook:name`, `role:button "Save"`, `a >> b`), built each
-    /// time one mounts. Among other owners' at one element it goes by
-    /// `priority` (lower first), then by owner, then as `owner` added.
+    /// time one mounts (never for `Placement::Remove`). Among other owners'
+    /// at one element it goes by `priority` (lower first), then by owner,
+    /// then as `owner` added. It applies at any owner's elements but its
+    /// own, and never inside what it built.
     pub fn contribute(
         &self,
         owner: Owner,
@@ -117,6 +125,9 @@ impl Composition {
             Placement::Before => Place::Before,
             Placement::After => Place::After,
             Placement::Replace => Place::Replace,
+            Placement::Prepend => Place::Prepend,
+            Placement::Append => Place::Append,
+            Placement::Remove => return self.add(owner, target, priority, Adds::Remove),
         };
         self.add(
             owner,
@@ -165,6 +176,7 @@ impl Composition {
             adds,
             owner: name.clone(),
             key: name,
+            by: None,
             vm: Weak::new(),
             stats: Rc::default(),
             priority,

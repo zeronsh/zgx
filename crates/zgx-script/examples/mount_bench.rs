@@ -3,7 +3,10 @@
 //! texts, padded, rounded and coloured, in a column. Counts instructions
 //! retired by phase (macOS), allocations, and times them.
 //! Run: cargo run --release -p zgx-script --example mount_bench
-//! (`N` sets the row count, 2,000 by default; `ONLY=luau|rust` runs one.)
+//! (`N` sets the row count, 2,000 by default; `ONLY=luau|rust` runs one;
+//! `COMPOSE=unrelated` has a native owner add after an element the script
+//! doesn't have, so every element is built where owners add, matching
+//! none: what composition costs an interface it doesn't reach.)
 #[path = "support/bench_limits.rs"]
 mod bench_limits;
 use std::{
@@ -113,6 +116,13 @@ fn run(luau: bool, n: usize) -> ([Phase; 3], usize) {
     let view = measure(&mut phases[0], || {
         if luau {
             let code = SCRIPT.replace("local N = ...", &format!("local N = {n}"));
+            if std::env::var("COMPOSE").is_ok_and(|c| c == "unrelated") {
+                let composition = zgx_script::Composition::of(&ui.runtime);
+                let owner = composition.owner("bench");
+                composition
+                    .contribute(owner, "#nowhere", zgx_script::Placement::After, 0, div)
+                    .expect("a target");
+            }
             let script =
                 ScriptHost::inline(&ui.runtime, "bench", code).limits(bench_limits::limits());
             script.reload().expect("the bench script loads");

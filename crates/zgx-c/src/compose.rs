@@ -100,10 +100,14 @@ pub unsafe extern "C" fn zgx_owner_new(
     .unwrap_or(0)
 }
 
-/// What `build` makes, added `place` (0 before, 1 after, 2 in place of)
-/// each element `target` names (`#id`, `.class`, `hook:name`, `role:button
-/// "Save"`), among other owners' by `priority` (lower first). Applies at
-/// once where it is mounted. `free`, if given, is called with `data` and
+/// What `build` makes, added `place` (0 before, 1 after, 2 in place of,
+/// 3 as the first child of, 4 as the last child of) each element `target`
+/// names (`#id`, `.class`, `hook:name`, `role:button "Save"`), among other
+/// owners' by `priority` (lower first); 5 removes the element (`build` is
+/// never called; in a tree another language built, made once, it is
+/// hidden, and shows again as the owner is taken back). Applies at once
+/// where it is mounted, at any owner's elements but this one's, and never
+/// inside what it built. `free`, if given, is called with `data` and
 /// `user` once, as the owner is taken back or the runtime ends. A code:
 /// `COMPOSE_OK`, `COMPOSE_STALE_OWNER`, `COMPOSE_BAD_TARGET` (nothing
 /// changed; `free` is called at once).
@@ -132,6 +136,9 @@ pub unsafe extern "C" fn zgx_contribute(
     let place = match place {
         0 => zgx_script::Placement::Before,
         1 => zgx_script::Placement::After,
+        3 => zgx_script::Placement::Prepend,
+        4 => zgx_script::Placement::Append,
+        5 => zgx_script::Placement::Remove,
         _ => zgx_script::Placement::Replace,
     };
     guarded(|| {
