@@ -1129,6 +1129,15 @@ click :: proc(h: Headless, s: string) -> bool {
 hover_over :: proc(h: Headless, s: string) -> bool {
 	return zgx_headless_hover_text(Raw_Headless(h), raw_data(s), uint(len(s)))
 }
+// Reports the system's display settings and the modifier keys held, as a
+// desktop host does: what `prefers()` and `modifiers()` read.
+report_system :: proc(h: Headless, prefers: bit_set[Preference;u32] = {}, held: bit_set[Held;u32] = {}) {
+	zgx_headless_system(Raw_Headless(h), transmute(u32)prefers, transmute(u32)held)
+}
+// Pastes the clipboard (`clipboard_write`'s) into the focused input (else
+// the first, clicked), as a person's paste does: its `on_paste` hears it
+// first. False if there is no input.
+paste :: proc(h: Headless) -> bool {return zgx_headless_paste(Raw_Headless(h))}
 // Presses and lets go the key named `name` ("Tab", "ArrowDown", "Escape",
 // "F5", a character) where the focus is, `held` (of Shift, Ctrl, Alt,
 // Meta) held; false if no key has that name.

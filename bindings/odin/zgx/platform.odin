@@ -378,3 +378,19 @@ call_open_data :: proc "c" (data, user: rawptr, files: [^]Raw_Str, nf: uint, url
 	(cast(proc(_, _: []string, _: rawptr))data)(strings_of(files, nf), strings_of(urls, nu), user)
 }
 
+// The system's display settings, as CSS's `prefers-*` media queries read
+// them. Read in a computed value or an effect, followed.
+//
+//	if .Reduced_Motion in ui.prefers() {ui.set(pose, rest)}
+Preference :: enum u32 {
+	Reduced_Motion,
+	More_Contrast,
+	Reduced_Transparency,
+}
+prefers :: proc() -> bit_set[Preference;u32] {return transmute(bit_set[Preference;u32])zgx_prefers(current_runtime)}
+// The modifier keys held now, one alone included (Command held to show
+// shortcut hints, which no `on_key` hears): of `.Shift`, `.Ctrl`, `.Alt`,
+// `.Meta`. All up as the window loses focus. Read in a computed value or
+// an effect, followed.
+modifiers :: proc() -> bit_set[Held;u32] {return transmute(bit_set[Held;u32])zgx_modifiers(current_runtime)}
+

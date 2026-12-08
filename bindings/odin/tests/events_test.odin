@@ -241,3 +241,66 @@ a_zoomable_element_holds_its_zoom_in_a_state :: proc(t: ^testing.T) {
 	ui.wait(h, 0)
 	testing.expect_value(t, ui.get(zoom), 2.0)
 }
+
+Pasted :: struct {
+	heard:    int,
+	had_text: bool,
+	took:     bool,
+}
+
+@(test)
+an_input_hears_a_paste_before_it_goes_in_and_can_take_it :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	draft := ui.state("")
+	p := Pasted{}
+	ui.mount(h, ui.column({ui.input({ui.value(draft), ui.on_paste(proc(text: string, has_text: bool, p: ^Pasted) -> bool {
+			p.heard += 1
+			p.had_text = has_text && text == "a picture, say"
+			return p.took
+		}, &p)})}))
+	testing.expect(t, ui.clipboard_write("a picture, say"))
+	// Not taken: it goes in.
+	testing.expect(t, ui.paste(h))
+	testing.expect_value(t, p.heard, 1)
+	testing.expect(t, p.had_text)
+	testing.expect_value(t, ui.get(draft), "a picture, say")
+	// Taken: nothing goes in.
+	ui.set(draft, "")
+	p.took = true
+	testing.expect(t, ui.paste(h))
+	testing.expect_value(t, p.heard, 2)
+	testing.expect_value(t, ui.get(draft), "")
+}
+
+Locks :: struct {
+	target:  ui.Ref,
+	changes: [4]bool,
+	count:   int,
+}
+
+@(test)
+an_element_hears_it_took_the_pointers_lock_and_lost_it :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	l := Locks{target = ui.ref()}
+	defer ui.release_ref(l.target)
+	ui.mount(h, ui.column({
+		ui.div({ui.ref(l.target), ui.w(100), ui.h(100), ui.on_pointer_lock(proc(locked: bool, l: ^Locks) {
+				l.changes[l.count] = locked
+				l.count += 1
+			}, &l), ui.text({"view"})}),
+		ui.button({ui.on_click(proc(l: ^Locks) {_ = ui.lock_pointer(l.target)}, &l), "Look around"}),
+	}))
+	// No press just before: refused.
+	testing.expect(t, !ui.lock_pointer(l.target))
+	testing.expect_value(t, l.count, 0)
+	// From a click's handler: locked, then let go.
+	testing.expect(t, ui.click(h, "Look around"))
+	testing.expect_value(t, l.count, 1)
+	testing.expect(t, l.changes[0])
+	ui.unlock_pointer(l.target)
+	ui.wait(h, 0)
+	testing.expect_value(t, l.count, 2)
+	testing.expect(t, !l.changes[1])
+}
