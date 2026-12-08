@@ -265,7 +265,7 @@ route_path_of :: proc(r: ^Router, at: int, params: []Route_Param) -> (string, bo
 	return strings.to_string(b), true
 }
 @(private = "file")
-here :: proc(r: ^Router) -> Route_Place {return {get(r.route), get(r.path, r.allocator)}}
+here :: proc(r: ^Router) -> Route_Place {return {peek(r.route), peek(r.path, r.allocator)}}
 @(private = "file")
 leave :: proc(r: ^Router, p: Route_Place) {
 	append(&r.behind, p)
@@ -281,7 +281,7 @@ arrive :: proc(r: ^Router, p: Route_Place) {
 	delete(p.path, r.allocator)
 	set(r.can_back, len(r.behind) > 0)
 	set(r.can_forward, len(r.ahead) > 0)
-	add(r.moves, 1)
+	set(r.moves, peek(r.moves) + 1)
 }
 @(private = "file")
 go_to :: proc(r: ^Router, route: int, path: string, replace: bool) {

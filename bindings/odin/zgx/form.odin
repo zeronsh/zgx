@@ -237,7 +237,7 @@ form_reset :: proc(f: ^Form) {
 		}
 		set(f.attempted, false)
 		set(f.failure, "")
-		add(f.resets, 1)
+		bump(f.resets)
 	}, f)
 }
 // Field `name` filled with `value` (a loaded record's): what it is reset
@@ -250,9 +250,13 @@ form_fill :: proc(f: ^Form, name: $F, value: Form_Value) where intrinsics.type_i
 		c.filled = owned(value, f.allocator)
 		if !edited {put(c, value)}
 	}
-	add(f.resets, 1)
+	bump(f.resets)
 }
 
+// One more, read and not followed: a fill runs in the app's `values`
+// effect, which would otherwise follow what it sets, and run again.
+@(private = "file")
+bump :: proc(s: Int) {set(s, peek(s) + 1)}
 @(private = "file")
 finish :: proc(f: ^Form) {
 	if f.options.on_success != nil {f.options.on_success(f)}
