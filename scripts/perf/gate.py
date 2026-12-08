@@ -671,10 +671,11 @@ def compared(name, package, env, base, head):
 JOBS = int(os.environ.get('ZGX_GATE_JOBS', '1'))
 # The scenes counted at once with others: those that counted the same in
 # three serial runs and three runs four at a time, each cell and every
-# function (Dec 7, CI's ubuntu-24.04), and the nine after them (mount to
-# note-fence) that counted the same on xeon, base and head, alone, then 16
+# function (Dec 7, CI's ubuntu-24.04), and the ten after them (mount to
+# animate) that counted the same on xeon, base and head, alone, then 16
 # at once with every other scene, then alone, in two runs of main
-# (47926376341, 47931571648). Every other scene is counted alone, after
+# (47926376341, 47931571648; animate in the second, with getrusage on the
+# stepped clock). Every other scene is counted alone, after
 # them, so a new scene stays serial until shown to count the same. Not
 # here: those whose counts move with zgx's timer thread or the script
 # watchdog (list-state, list-estimate, library-scroll, transcript-scroll,
@@ -689,7 +690,7 @@ AT_ONCE = frozenset((
     'terminal-slow', 'terminal-search', 'terminal-search-open', 'terminal-pictures', '3d-textured', '3d-mixed',
     'fx-none', 'fx-layer', 'fx-reader', 'fx-passes', 'scroll-glass', 'scroll-glass-pointer',
     'mount', 'script-layout', 'spans-plain', 'spans-md', 'md-stream', 'md-stream-text', 'md-stream-fade-between',
-    'note-letters', 'note-fence',
+    'note-letters', 'note-fence', 'animate',
 ))
 
 
