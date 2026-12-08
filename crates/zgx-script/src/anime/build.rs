@@ -190,7 +190,7 @@ impl Ctx {
         Ok(match v {
             mlua::Value::Nil => None,
             mlua::Value::String(s) => Some(Ease::parse(&s.to_string_lossy())?),
-            mlua::Value::Function(f) => Some(Ease::Script(f.clone())),
+            mlua::Value::Function(f) => Some(Ease::Script(Rc::new(f.clone()))),
             mlua::Value::UserData(ud) if ud.is::<EaseUd>() => {
                 Some(ud.borrow::<EaseUd>().map_err(err)?.0.clone())
             }

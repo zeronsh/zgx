@@ -7899,7 +7899,7 @@ fn resolve(source: &Owned, ty: Ty, scalar: Option<&Signal<f32>>, vm: &Vm) -> Opt
                 (Some(a), Some(b)) => {
                     let (a, b) = (lit(a, ty)?, lit(b, ty)?);
                     match ty {
-                        Ty::Color => mix_theme(&a, &b, t).or_else(|| lerp(&a, &b, t)),
+                        Ty::Color => mixed(&a, &b, t),
                         _ => lerp(&a, &b, t),
                     }
                 }
@@ -7934,6 +7934,10 @@ fn mix_theme(a: &Lit, b: &Lit, t: f32) -> Option<Lit> {
         (Lit::Color(a), Lit::Token(b)) => Lit::Mix(*b, Themed::Value(*a), 1. - t),
         _ => return None,
     })
+}
+/// `a` `t` of the way to `b`: numbers, pairs, colours, theme colours.
+pub(crate) fn mixed(a: &Lit, b: &Lit, t: f32) -> Option<Lit> {
+    mix_theme(a, b, t).or_else(|| lerp(a, b, t))
 }
 fn lerp(a: &Lit, b: &Lit, t: f32) -> Option<Lit> {
     let mix = |x: f32, y: f32| x + (y - x) * t;

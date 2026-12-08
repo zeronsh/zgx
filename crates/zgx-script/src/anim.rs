@@ -56,11 +56,29 @@ fn named(out: &Signal<f32>, anim: &Anim) {
 
 /// The animated scalar for `anim`, owned by the component in `cx`.
 pub(crate) fn drive(cx: &mut Context, anim: &Anim) -> Signal<f32> {
-    let frames = cx.frames();
-    let curve = anim.curve.clone();
-    let Some(source) = anim.source.clone() else {
+    let source = anim
+        .source
+        .clone()
+        .map(|source| -> Rc<dyn Fn() -> f32> { Rc::new(move || scalar(&source.get())) });
+    let out = drive_from(cx, anim.curve.clone(), source);
+    named(&out, anim);
+    out
+}
+
+/// The animated scalar for `curve` following `source` (read tracked; none
+/// for a loop), owned by the component in `cx`. With no frame clock (a
+/// headless interface) it lands on each value at once, and a loop rests.
+pub(crate) fn drive_from(
+    cx: &mut Context,
+    curve: Curve,
+    source: Option<Rc<dyn Fn() -> f32>>,
+) -> Signal<f32> {
+    let Some(frames) = cx.try_service::<zgx::frame::FrameClock>() else {
+        return followed(cx, source);
+    };
+    let frames = (*frames).clone();
+    let Some(source) = source else {
         let out = cx.state(0_f32);
-        named(&out, anim);
         let value = out.clone();
         let Curve::Loop {
             ms,
@@ -85,19 +103,18 @@ pub(crate) fn drive(cx: &mut Context, anim: &Anim) -> Signal<f32> {
                 } else {
                     cycles.fract()
                 };
-                value.set(ease.at(phase as f64, None) as f32);
+                value.set(ease.at_native(phase as f64) as f32);
             }
         });
         return out;
     };
-    let out = cx.state(source.with_untracked(scalar));
-    named(&out, anim);
+    let out = cx.state(cx.runtime().untracked(|| source()));
     let target = Rc::new(Cell::new(out.with_untracked(|v| *v)));
     let notify = Rc::new(Notify::default());
     let effect = {
         let (target, notify) = (target.clone(), notify.clone());
         cx.runtime().effect(move || {
-            let next = scalar(&source.get());
+            let next = source();
             if next != target.replace(next) {
                 notify.notify();
             }
@@ -135,7 +152,7 @@ pub(crate) fn drive(cx: &mut Context, anim: &Anim) -> Signal<f32> {
                         } else {
                             // In f64: `to - from` may pass f32's range.
                             let at = f64::from(from)
-                                + (f64::from(to) - f64::from(from)) * ease.at(t as f64, None);
+                                + (f64::from(to) - f64::from(from)) * ease.at_native(t as f64);
                             at as f32
                         });
                     }
@@ -186,5 +203,22 @@ pub(crate) fn drive(cx: &mut Context, anim: &Anim) -> Signal<f32> {
             }
         }
     });
+    out
+}
+
+/// `source` followed as it is, with nothing to ease it by.
+fn followed(cx: &mut Context, source: Option<Rc<dyn Fn() -> f32>>) -> Signal<f32> {
+    let Some(source) = source else {
+        return cx.state(0_f32);
+    };
+    let out = cx.state(cx.runtime().untracked(|| source()));
+    let value = out.clone();
+    let effect = cx.runtime().effect(move || {
+        let next = source();
+        if value.with_untracked(|v| *v) != next {
+            value.set(next);
+        }
+    });
+    cx.retain(effect);
     out
 }

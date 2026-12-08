@@ -484,4 +484,9 @@ foreign lib {
 	zgx_effect_context_value_at :: proc(ctx: rawptr, index, frame: uint) -> f32 ---
 	zgx_effect_context_block :: proc(ctx: rawptr, out: ^[3]u64) ---
 	zgx_wav_write :: proc(path: [^]u8, path_len: uint, samples: [^]f32, len: uint, channels, rate, encoding: u32, error: Raw_Text_Fn, data, user: rawptr) -> bool ---
+
+	// The anim area's (crates/zgx-c/src/anim.rs).
+	zgx_anim :: proc(raw: ^Raw_Anim, why: Raw_Text_Fn, data, user: rawptr) -> rawptr ---
+	zgx_spring_to :: proc(state: rawptr, target: f64, params: ^Raw_Spring_To, done: Raw_Callback, data, user: rawptr) -> rawptr ---
+	zgx_spring_stop :: proc(run: rawptr) -> f64 ---
 }

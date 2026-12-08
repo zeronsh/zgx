@@ -52,6 +52,15 @@ ui.canvas({ui.h(120), ui.w_full(), ui.draw(draw_chart, &prices)})
 ui.rich({"Read the ", ui.span({"guide", ui.href(url), ui.color(.Accent)}), "."})
 ```
 
+A style bound to a `ui.tween`, `ui.spring` or `ui.loop` animates as its
+state changes, stepped in Rust, never calling Odin a frame
+(`zgx/anim.odin`); `ui.spring_to` runs a number state to a target:
+
+```odin
+ui.column({ui.animated(.W, ui.tween(open, ms = 120, from = 40, to = 200)), ui.animated(.Opacity, ui.loop(ms = 800, from = 0.3, to = 1))})
+run := ui.spring_to(page, 3, {response = 300, bounce = 0.1}, landed)
+```
+
 ## Plugins: owners
 
 An app's elements carry what selectors match (`ui.id("save")`,

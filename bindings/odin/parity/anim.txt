@@ -75,7 +75,7 @@ anime.timeline                  missing
 anime.utils                     missing
 rust:zgx::compose::TextFade                   fade_in
 rust:zgx::compose::fade_now                   fade_now
-ui.loop                                       missing
-ui.spring                                     missing
-ui.spring_to                                  missing
-ui.tween                                      missing
+ui.loop                                       loop
+ui.spring                                     spring
+ui.spring_to                                  spring_to
+ui.tween                                      tween

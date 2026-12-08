@@ -3,7 +3,7 @@
 //! Elastic(amplitude, period) in `in`, `out`, `inOut` and `outIn` forms,
 //! plus `steps`, `cubicBezier`, piecewise `linear`, `irregular` and springs.
 //! v3 names (`easeInOutQuad`) and snake case (`in_out_quad`) also parse.
-use std::{f64::consts::PI, rc::Rc};
+use std::{any::Any, f64::consts::PI, rc::Rc};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Mode {
@@ -179,9 +179,35 @@ pub(crate) enum Ease {
     Piecewise(Rc<[(f64, f64)]>),
     Spring(Rc<Spring>),
     /// A script function: called every frame, so it costs a script call.
-    Script(mlua::Function),
+    Script(Rc<dyn ScriptEase>),
     /// Played backwards: a reversed or alternating iteration.
     Mirror(Rc<Ease>),
+}
+/// A script's ease function, reached through a vtable: dropping, comparing
+/// or running an [`Ease`] then names no VM code, and a host that makes no
+/// script ease (zgx-c) links no VM.
+pub(crate) trait ScriptEase: std::fmt::Debug {
+    /// Its value at `t`; `t` if it fails (reported).
+    fn call(&self, vm: &crate::Vm, t: f64) -> f64;
+    fn same(&self, other: &dyn ScriptEase) -> bool;
+    fn as_any(&self) -> &dyn Any;
+}
+impl ScriptEase for mlua::Function {
+    fn call(&self, vm: &crate::Vm, t: f64) -> f64 {
+        vm.call::<f64>(self, t).unwrap_or_else(|e| {
+            vm.report(e);
+            t
+        })
+    }
+    fn same(&self, other: &dyn ScriptEase) -> bool {
+        other
+            .as_any()
+            .downcast_ref::<mlua::Function>()
+            .is_some_and(|f| f == self)
+    }
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
 }
 impl PartialEq for Ease {
     fn eq(&self, other: &Self) -> bool {
@@ -201,7 +227,7 @@ impl PartialEq for Ease {
             (Ease::Bezier(a), Ease::Bezier(b)) => a == b,
             (Ease::Piecewise(a), Ease::Piecewise(b)) => a == b,
             (Ease::Spring(a), Ease::Spring(b)) => Rc::ptr_eq(a, b),
-            (Ease::Script(a), Ease::Script(b)) => a == b,
+            (Ease::Script(a), Ease::Script(b)) => a.same(&**b),
             (Ease::Mirror(a), Ease::Mirror(b)) => a == b,
             _ => false,
         }
@@ -213,7 +239,16 @@ impl Ease {
 
     pub fn at(&self, t: f64, vm: Option<&crate::Vm>) -> f64 {
         match self {
-            Ease::Linear => t,
+            Ease::Mirror(inner) => 1. - inner.at(1. - t, vm),
+            Ease::Script(f) => vm.map_or(t, |vm| f.call(vm, t)),
+            _ => self.at_native(t),
+        }
+    }
+    /// [`Ease::at`] with no VM, a script's ease as linear: it reaches no
+    /// `Vm`, so hosts without one (zgx-c) link none.
+    pub fn at_native(&self, t: f64) -> f64 {
+        match self {
+            Ease::Linear | Ease::Script(_) => t,
             Ease::Curve(mode, base) => base.apply(*mode, t),
             Ease::Steps { count, from_start } => {
                 let scaled = t.clamp(0., 1.) * count;
@@ -245,14 +280,7 @@ impl Ease {
                     spring.at(t * spring.settle)
                 }
             }
-            Ease::Mirror(inner) => 1. - inner.at(1. - t, vm),
-            Ease::Script(f) => match vm {
-                Some(vm) => vm.call::<f64>(f, t).unwrap_or_else(|e| {
-                    vm.report(e);
-                    t
-                }),
-                None => t,
-            },
+            Ease::Mirror(inner) => 1. - inner.at_native(1. - t),
         }
     }
     /// The duration a spring sets for tweens that do not give their own.
