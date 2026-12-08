@@ -6,7 +6,7 @@
 extern "C" {
 #endif
 
-/* Toasts, shown where the tree's ZGX_KIND_TOAST_HOST is: texts empty for
+/* Toasts, shown over the interface: texts empty for
  * none; kind 0 info, 1 success, 2 warning, 3 error; duration_ms below 0 for
  * its kind's default. */
 typedef struct zgx_toast_spec {

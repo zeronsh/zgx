@@ -44,10 +44,10 @@ overlays_open_and_close_by_their_state :: proc(t: ^testing.T) {
 undone: int
 
 @(test)
-a_toast_shows_at_the_host_until_dismissed_or_its_time :: proc(t: ^testing.T) {
+a_toast_shows_over_the_window_until_dismissed_or_its_time :: proc(t: ^testing.T) {
 	h := ui.headless()
 	defer ui.destroy(h)
-	ui.mount(h, ui.column({ui.text({"content"}), ui.toast_host()}))
+	ui.mount(h, ui.column({ui.text({"content"})}))
 	undone = 0
 	id := ui.toast({title = "Saved", body = "All changes", kind = .Success, action_label = "Undo", action = proc() {undone += 1}})
 	ui.wait(h, 0)

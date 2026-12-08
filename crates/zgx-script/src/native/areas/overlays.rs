@@ -32,7 +32,6 @@ pub(super) const AREA: Area = Area {
         ("SUBMENU", kind::SUBMENU),
         ("MENU_ITEM", kind::MENU_ITEM),
         ("LAYER", kind::LAYER),
-        ("TOAST_HOST", kind::TOAST_HOST),
     ],
     extras: &[
         ("OPEN", extra::OPEN),
@@ -74,9 +73,6 @@ pub mod kind {
     /// Over the window and non-modal (toasts): no focus, no backdrop; the
     /// pointer passes through but for what it holds.
     pub const LAYER: u16 = AT + 5;
-    /// Where the runtime's toasts ([`super::toast`]) show: the window's
-    /// corner, over the content. Nothing while none shows.
-    pub const TOAST_HOST: u16 = AT + 6;
 }
 /// This area's properties.
 pub mod extra {
@@ -254,9 +250,6 @@ pub(super) unsafe fn made<const COMPOSED: bool>(
     raw: &RawNode,
     own: &[RawProp],
 ) -> Option<Made> {
-    if raw.kind == kind::TOAST_HOST {
-        return toast_host();
-    }
     // SAFETY: the caller's.
     let r = unsafe { read(own) };
     // Every overlay opens and closes by its state: none, nothing made.
@@ -397,24 +390,25 @@ unsafe fn items(raw: &RawTree) -> Vec<View> {
     }
 }
 
-/// The toasts' host, while one shows: as a script's root holds it.
+/// `view` with the runtime's toasts ([`toast`]) shown over it, as a
+/// script's root holds them: the host (a portal on the window's layer,
+/// leaving an absolute 0×0 node behind) goes before it, in a box laid out
+/// as `view` alone (`View::contents`), so the app's layout is untouched.
+/// Nothing is built until a toast shows.
 #[cfg(feature = "components")]
-fn toast_host() -> Option<Made> {
-    let view = zgx::compose::component(|cx| {
+pub(super) fn with_toasts(view: View) -> View {
+    let host = zgx::compose::component(|cx| {
         let toaster = zgx_components::Toaster::of(&cx.runtime());
-        div().child_when(
+        div().contents().child_when(
             move || toaster.any().then_some(()),
             |_, _| zgx_components::toast_host(),
         )
     });
-    Some(Made {
-        view,
-        kids_made: false,
-    })
+    div().contents().child(host).child(view)
 }
 #[cfg(not(feature = "components"))]
-fn toast_host() -> Option<Made> {
-    None
+pub(super) fn with_toasts(view: View) -> View {
+    view
 }
 
 /// A toast as the C interface gives it (`ui.toast`): its title, body and
@@ -432,7 +426,7 @@ pub struct ToastSpec<'a> {
     pub action: Option<(Callback, *mut std::ffi::c_void, *mut std::ffi::c_void)>,
 }
 
-/// Shows a toast on `runtime`'s host; its id dismisses it.
+/// Shows a toast over the interface shown; its id dismisses it.
 ///
 /// # Safety
 /// `spec.action` may be called with its words while the toast shows.
