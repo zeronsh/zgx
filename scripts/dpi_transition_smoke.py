@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Exercise a native Wayland client across live Sway output scale 1 -> 2 -> 1."""
-from sway_host import wait_for_openbox, sway_config
+from sway_host import openbox_command, wait_for_openbox, sway_config
 import argparse
 import font_pitch
 import json
@@ -39,7 +39,7 @@ def main():
                     raise RuntimeError("owned Xvfb startup timed out")
                 env["DISPLAY"] = ":" + xvfb.stdout.readline().strip()
             with (args.output / "openbox.log").open("w") as log:
-                wm = subprocess.Popen(["openbox"], env=env, stdout=log, stderr=log)
+                wm = subprocess.Popen(openbox_command(args.output), env=env, stdout=log, stderr=log)
             wait_for_openbox(env, args.output, wm)
             with (args.output / "sway.log").open("w") as log:
                 compositor = subprocess.Popen(["sway", "--unsupported-gpu", "--config", str(config)], env=env, stdout=log, stderr=log)
