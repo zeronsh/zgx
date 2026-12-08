@@ -174,7 +174,7 @@ impl Drop for Unhost {
 
 /// `view` as an app's (or a headless interface's) whole interface: its
 /// tasks run this thread's timers, its platform serves the clipboard and
-/// the rest of `areas::platform`.
+/// the rest of `areas::platform`, and toasts show over it.
 #[doc(hidden)]
 pub fn hosted(view: View) -> View {
     component(move |cx| {
@@ -189,7 +189,7 @@ pub fn hosted(view: View) -> View {
         }
         let platform = cx.try_service::<zgx::platform::PlatformService>();
         PLATFORM.with(|p| *p.borrow_mut() = platform.map(|p| (*p).clone()));
-        view
+        super::overlays::with_toasts(view)
     })
 }
 

@@ -118,3 +118,52 @@ first :: proc(n: Node, args: []Arg) -> []Arg {
 	copy(all[1:], args)
 	return all
 }
+
+// Toasts: shown in the window's corner, over its content, from anywhere.
+//
+//	ui.toast({title = "Saved", kind = .Success, action_label = "Undo", action = undo})
+Toast_Kind :: enum u32 {
+	// Something happened (announced politely).
+	Info,
+	Success,
+	// Something needs attention.
+	Warning,
+	// Something failed: announced at once, and stays until dismissed.
+	Error,
+}
+Toast :: struct {
+	title, body:  string,
+	kind:         Toast_Kind,
+	// How long it stays, in milliseconds: 0, its kind's default (5 s, 7 for
+	// a warning, an error's until dismissed).
+	duration_ms:  f64,
+	// A button on it ("Undo", "Retry"): what it says and runs; the toast
+	// goes after.
+	action_label: string,
+	action:       proc(),
+}
+@(private)
+Raw_Toast :: struct {
+	title, body:  Raw_Str,
+	kind:         u32,
+	duration_ms:  f64,
+	action_label: Raw_Str,
+	action:       proc "c" (data, user: rawptr),
+	data, user:   rawptr,
+}
+
+// Shows a toast; its id dismisses it.
+toast :: proc(t: Toast) -> u64 {
+	raw := Raw_Toast {
+		title        = raw_str(t.title),
+		body         = raw_str(t.body),
+		kind         = u32(t.kind),
+		duration_ms  = t.duration_ms if t.duration_ms > 0 else -1,
+		action_label = raw_str(t.action_label),
+		action       = call_plain if t.action != nil else nil,
+		data         = rawptr(t.action),
+	}
+	return zgx_toast(current_runtime, &raw)
+}
+// Takes the toast `id` away, if it still shows.
+dismiss_toast :: proc(id: u64) {zgx_dismiss_toast(current_runtime, id)}

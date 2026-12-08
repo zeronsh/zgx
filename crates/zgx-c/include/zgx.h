@@ -73,6 +73,11 @@ typedef struct zgx_app zgx_app;
 typedef struct zgx_headless zgx_headless;
 
 typedef void (*zgx_callback)(void *data, void *user);
+/* Text by place and length (UTF-8). */
+typedef struct zgx_str {
+    const uint8_t *at;
+    size_t len;
+} zgx_str;
 /* Each function zgx calls takes the two words it was given with it (a
  * property's b and c; a computed value's data and user). */
 typedef void (*zgx_row)(void *data, void *user, uint64_t index, zgx_tree *out);
@@ -191,6 +196,8 @@ void zgx_headless_wait(zgx_headless *headless, double ms);
 bool zgx_headless_has_text(zgx_headless *headless, const uint8_t *text, size_t len);
 bool zgx_headless_click_text(zgx_headless *headless, const uint8_t *text, size_t len);
 bool zgx_headless_hover_text(zgx_headless *headless, const uint8_t *text, size_t len);
+/* Drags from the text `from` to the text `to` and lets go there. */
+bool zgx_headless_drag_text(zgx_headless *headless, const uint8_t *from, size_t from_len, const uint8_t *to, size_t to_len);
 bool zgx_headless_bounds(zgx_headless *headless, const uint8_t *text, size_t len, uint32_t up, float *out);
 /* Types into the focused input (else the first, clicked): "\n" is Enter. */
 bool zgx_headless_type(zgx_headless *headless, const uint8_t *text, size_t len);
