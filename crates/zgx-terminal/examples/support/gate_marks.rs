@@ -13,15 +13,28 @@ pub fn outside<T>(f: impl FnOnce() -> T) -> T {
     out
 }
 
+/// Whether this run is valgrind's, counted. Stopping and starting
+/// cachegrind's counting (`outside`) throws away every translation it has
+/// made, so each time the whole program is instrumented again (a quarter
+/// second): a bench checks itself each frame only when this is false, as
+/// in the gate's native run before it counts one (`warm` in
+/// scripts/perf/gate.py).
+#[allow(dead_code)] // terminal_bench checks nothing each frame
+pub fn counted() -> bool {
+    request(RUNNING_ON_VALGRIND) != 0
+}
+
 // cachegrind.h: VG_USERREQ_TOOL_BASE('C', 'G'), then the one after it.
 const START: usize = 0x4347_0000;
 const STOP: usize = 0x4347_0001;
+// valgrind.h's VG_USERREQ__RUNNING_ON_VALGRIND: 0 natively.
+const RUNNING_ON_VALGRIND: usize = 0x1001;
 
 #[cfg(all(
     target_os = "linux",
     any(target_arch = "x86_64", target_arch = "aarch64")
 ))]
-fn request(code: usize) {
+fn request(code: usize) -> usize {
     let args = [code, 0, 0, 0, 0, 0];
     let mut result = 0usize;
     // SAFETY: valgrind's client request sequence (valgrind.h): rotations
@@ -42,11 +55,13 @@ fn request(code: usize) {
             inout("x3") result, in("x4") args.as_ptr(), options(nostack),
         );
     }
-    let _ = result;
+    result
 }
 
 #[cfg(not(all(
     target_os = "linux",
     any(target_arch = "x86_64", target_arch = "aarch64")
 )))]
-fn request(_: usize) {}
+fn request(_: usize) -> usize {
+    0
+}

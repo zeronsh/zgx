@@ -171,6 +171,11 @@ fn main() {
     gpu.render(&ui.scene.borrow(), &report.damage)
         .expect("a frame");
     let steps = gate_marks::outside(|| steps(rounds));
+    // Counting the pictures each frame shows is the bench's check, not the
+    // engine's work: natively only (the gate's native run before its
+    // count), as under cachegrind it would stop and start the count each
+    // frame, which took 200 s a side (`gate_marks::counted`).
+    let check = !gate_marks::counted();
     let started = std::time::Instant::now();
     let mut drawn = 0;
     for step in &steps {
@@ -184,17 +189,17 @@ fn main() {
         }
         let scene = ui.scene.borrow();
         gpu.render(&scene, &report.damage).expect("a frame");
-        drawn += gate_marks::outside(|| {
-            scene
+        if check {
+            drawn += scene
                 .paint_items()
                 .filter(|item| matches!(item.kind, NodeKind::Image(_)))
-                .count()
-        });
+                .count();
+        }
     }
     // A cell measuring nothing would read as flat: every frame but a few
     // shows a picture.
     assert!(
-        drawn >= steps.len(),
+        !check || drawn >= steps.len(),
         "{drawn} pictures drawn in {} frames",
         steps.len()
     );
