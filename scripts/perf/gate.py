@@ -500,6 +500,14 @@ def touch(checkout):
             os.utime(file)
 
 
+def part_target(target, name, first):
+    """The target directory a part (`PARTS`) builds in: the `first` a run
+    builds in `target` itself (where inline_scopes.py finds its
+    dependencies), each other in one of its own inside it. A binary is the
+    same bytes from either (built in both, sha256 alike)."""
+    return target if name == first else target / f'part-{name}'
+
+
 def build(checkout, target, into, parts=PARTS):
     touch(checkout)
     scenes = [s for s in SCENES if part_of(s[1]) in parts and has_example(checkout, s[1], s[2])]
@@ -510,23 +518,48 @@ def build(checkout, target, into, parts=PARTS):
     # apart, the other benches link the wgpu they always did. zgx-terminal's
     # benches bring dev-dependencies of their own, that backend among them,
     # apart for the same reason.
+    # Each builds in a target directory of its own (`part_target`): cargo
+    # locks a target directory for one build at a time, and each part's
+    # build ends in a few long crates and links on a thread or two. With
+    # ZGX_GATE_BUILDS_AT_ONCE=1 (a runner of many threads) the parts build
+    # at once and those tails overlap; the binaries are the same bytes
+    # either way.
+    at_once = os.environ.get('ZGX_GATE_BUILDS_AT_ONCE') == '1'
+    first = next((name for name in PARTS if any(part_of(s[1]) == name for s in scenes)), None)
+    running, failed = [], []
+
+    def done(name, part, process, started):
+        if process.wait():
+            failed.append(name)
+        else:
+            print(f'built {name} ({len(part)} scenes) in {time.monotonic() - started:.0f} s', flush=True)
     for name in PARTS:
         part = [s for s in scenes if part_of(s[1]) == name]
         if not part:
             continue
-        started = time.monotonic()
         command = ['cargo', 'build', '--release', '--locked', '--quiet']
         for package in dict.fromkeys(s[1] for s in part):
             command += ['-p', package_in(checkout, package)]
             for example in dict.fromkeys(s[2] for s in part if s[1] == package):
                 command += ['--example', example]
-        subprocess.run(command, cwd=checkout, env=env, check=True)
-        print(f'built {name} ({len(part)} scenes) in {time.monotonic() - started:.0f} s', flush=True)
+        job = (name, part, subprocess.Popen(command, cwd=checkout,
+                                            env=dict(env, CARGO_TARGET_DIR=str(part_target(target, name, first)))),
+               time.monotonic())
+        if at_once:
+            running.append(job)
+        else:
+            done(*job)
+            if failed:
+                break
+    for job in running:
+        done(*job)
+    if failed:
+        raise subprocess.CalledProcessError(1, f'cargo build of {", ".join(failed)}')
     # One target directory serves both sides (their dependencies are
     # shared): keep this side's binaries before the other overwrites them.
     into.mkdir(parents=True, exist_ok=True)
-    for _, _, example, _ in scenes:
-        shutil.copy2(target / 'release' / 'examples' / example, into / example)
+    for _, package, example, _ in scenes:
+        shutil.copy2(part_target(target, part_of(package), first) / 'release' / 'examples' / example, into / example)
     made = stamp(checkout)
     if made:
         (into / 'built-from').write_text(made)
