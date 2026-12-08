@@ -1564,6 +1564,14 @@ fn queue_rests_at_trim(
 ) -> bool {
     lone.is_some_and(|rested| !acted_since(acted_at, Some(rested)))
 }
+/// Whether a window holds a GPU queue its rest gives back (`Rest::queue`):
+/// one that has one (`gives_back`, Metal's), unless it gave it back already
+/// with no frame since (`rested`, `Host::queue_rested`). A trim with nothing
+/// drawn since the queue went (kept rows let go of 30 s on) owes no rest for
+/// it: that was a wake 10 s later for nothing.
+fn queue_held(gives_back: bool, rested: Option<std::time::Instant>) -> bool {
+    gives_back && rested.is_none()
+}
 /// A window idle this long past that gives back a glyph atlas it grew: what
 /// it costs is a slow first frame, for someone who has been away a while.
 const ATLAS_TRIM_DELAY: std::time::Duration = std::time::Duration::from_secs(30);
@@ -7339,7 +7347,10 @@ impl Host {
                 self.rest = self.rest.after_trim(
                     std::time::Instant::now(),
                     self.renderer.as_ref().is_some_and(|r| r.atlas_grown()),
-                    self.renderer.is_some() && cfg!(target_os = "macos"),
+                    queue_held(
+                        self.renderer.is_some() && cfg!(target_os = "macos"),
+                        self.queue_rested,
+                    ),
                 );
                 // A lone wake gives the queue back now (`lone_wake`).
                 if queue_rests_at_trim(self.lone_wake.take(), self.context.ui.acted_at())
@@ -10808,6 +10819,39 @@ mod tests {
             done.after_trim(later, true, true).next(),
             Some(later + QUEUE_REST_DELAY)
         );
+    }
+
+    /// An idle window's trims wake it once each and then stop: a trim with
+    /// nothing drawn since its queue went back (kept rows let go of 30 s on)
+    /// owes no rest for a queue it no longer holds, so no wake 10 s later.
+    #[test]
+    fn a_trim_after_the_queue_went_owes_no_wake_for_it() {
+        use super::{ATLAS_TRIM_DELAY, QUEUE_REST_DELAY, Rest, queue_held};
+        use std::time::Duration;
+        let first = std::time::Instant::now();
+        let owed = Rest::none().after_trim(first, false, queue_held(true, None));
+        assert_eq!(owed.next(), Some(first + QUEUE_REST_DELAY));
+        // The queue went at 10 s, nothing drawn since: at 30 s kept rows go
+        // and the trim runs again, owing nothing.
+        let rested = first + QUEUE_REST_DELAY;
+        let gone = Rest {
+            queue: false,
+            ..owed
+        };
+        let later = first + Duration::from_secs(30);
+        let again = gone.after_trim(later, false, queue_held(true, Some(rested)));
+        assert_eq!(again.next(), None, "no wake for a queue given back");
+        // An atlas grown still goes when it was due.
+        let atlas = Rest {
+            atlas: true,
+            ..gone
+        }
+        .after_trim(later, true, queue_held(true, Some(rested)));
+        assert_eq!(atlas.next(), Some(first + ATLAS_TRIM_DELAY));
+        assert!(!atlas.queue);
+        // A frame since (`queue_rested` taken as it presents): owed again.
+        assert!(queue_held(true, None));
+        assert!(!queue_held(false, None), "no queue of Metal's to give back");
     }
 
     fn area(rects: &[Rect]) -> f32 {
