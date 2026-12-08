@@ -21959,13 +21959,17 @@ const REACH_LINES: [(&str, &str); 3] = [
             "   var corner=v.shape.x;\n   var right=v.point.x>v.fade.x+v.fade.z*0.5; var bottom=v.point.y>v.fade.y+v.fade.w*0.5;\n   var toward=centred(v.position.xy,v.fade); var side=vec2(0.); var limit=0.5;\n   if v.options.w>0.5 {\n     corner=select(select(v.border.x,v.border.y,right),select(v.border.w,v.border.z,right),bottom);\n     if v.shape.w<1.5 && zgx_reaches(v.border,v.fade.zw*0.5) {\n       let k=zgx_past_middle(v.border,v.fade.zw,v.point-v.fade.xy,zgx_from_middle(v.position.xy,v.fade));\n       toward=k.xy; corner=k.z; right=k.w>0.; bottom=abs(k.w)>1.5;\n       side=select(vec2(-1.),vec2(1.),vec2(right,bottom)); limit=1.;\n     }\n   }\n   let radius=clamp(corner,0.,min(v.fade.z,v.fade.w)*limit);\n   let q=toward-(v.fade.zw*0.5-vec2(radius));\n"
         ),
     ),
-    // A ring's inside, toward the outer edge's corner past the middle.
+    // A ring's inside, toward the outer edge's corner past the middle: its
+    // radius the outer's less the border, as CSS's padding edge, though it
+    // reaches past the inside box (a 50 px dome's 3 px border inside a box
+    // 44 tall: 47, about the outer's centre, where held to 44 the border
+    // thinned to under 2 px along the curve).
     (
         wgsl_text!(
             "     let inner_radius=clamp(radius-(across+down)*0.5,0.,min(box.z,box.w)*0.5);\n     let iq=centred(v.position.xy,box)-(box.zw*0.5-vec2(inner_radius));\n"
         ),
         wgsl_text!(
-            "     let inner_radius=clamp(radius-(across+down)*0.5,0.,min(box.z,box.w)*limit);\n     let iq=select(zgx_from_middle(v.position.xy,box)*side,centred(v.position.xy,box),side==vec2(0.))-(box.zw*0.5-vec2(inner_radius));\n"
+            "     let inner_radius=clamp(radius-(across+down)*0.5,0.,select(min(box.z,box.w)*0.5,radius,limit>0.75));\n     let iq=select(zgx_from_middle(v.position.xy,box)*side,centred(v.position.xy,box),side==vec2(0.))-(box.zw*0.5-vec2(inner_radius));\n"
         ),
     ),
 ];
