@@ -44,7 +44,7 @@ NodeProps.pointer_events           pointer_events
 NodeProps.visible_margin           missing
 NodeProps.window_drag              window_drag
 NodeProps.zoomable                 missing
-rust:View::at_caret                missing
+rust:View::at_caret                at_caret
 rust:View::capture_keys            capture_keys
 rust:View::drag_export             missing
 rust:View::drag_moves_window       missing
@@ -74,9 +74,9 @@ rust:View::on_paste                missing
 rust:View::on_start                missing
 rust:View::pointer_events          pointer_events
 rust:View::pointer_events_when     missing
-rust:View::shortcut                missing
+rust:View::shortcut                shortcut
 rust:View::takes_unfocused_keys    missing
-rust:View::trigger                 missing
+rust:View::trigger                 submenu
 rust:View::trigger_id              missing
 rust:View::window_drag             window_drag
 rust:zgx::compose::FocusHold       missing

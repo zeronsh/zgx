@@ -286,7 +286,7 @@ Recipe_Builder :: struct {
 }
 
 @(private)
-layer :: proc(r: ^Recipe_Builder, axis, option: u16, args: []Arg, matches: [4]u32 = {}) {
+recipe_layer :: proc(r: ^Recipe_Builder, axis, option: u16, args: []Arg, matches: [4]u32 = {}) {
 	start := u32(len(r.props))
 	b := builder()
 	for arg in args {
@@ -303,7 +303,7 @@ layer :: proc(r: ^Recipe_Builder, axis, option: u16, args: []Arg, matches: [4]u3
 @(private)
 options_of :: proc(r: ^Recipe_Builder, axis: u16, options: [$E][]Arg) {
 	for e in E {
-		layer(r, axis, u16(int(e) - int(min(E))), options[e])
+		recipe_layer(r, axis, u16(int(e) - int(min(E))), options[e])
 	}
 }
 
@@ -337,7 +337,7 @@ recipe :: proc($A: typeid, base: []Arg, options: [A][]Arg) -> Recipe(A) {
 		layers = make([dynamic]Raw_Layer, context.temp_allocator),
 		props  = make([dynamic]Raw_Prop, context.temp_allocator),
 	}
-	layer(&r, LAYER_BASE, 0, base)
+	recipe_layer(&r, LAYER_BASE, 0, base)
 	options_of(&r, 0, options)
 	return {made_recipe(&r, {u16(len(A)), 0, 0, 0})}
 }
@@ -348,7 +348,7 @@ recipe2 :: proc($A, $B: typeid, base: []Arg, a: [A][]Arg, b: [B][]Arg, compound:
 		layers = make([dynamic]Raw_Layer, context.temp_allocator),
 		props  = make([dynamic]Raw_Prop, context.temp_allocator),
 	}
-	layer(&r, LAYER_BASE, 0, base)
+	recipe_layer(&r, LAYER_BASE, 0, base)
 	options_of(&r, 0, a)
 	options_of(&r, 1, b)
 	waiting := builder().staged[:]

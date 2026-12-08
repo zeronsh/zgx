@@ -42,7 +42,7 @@ InputProps.value                     missing
 rust:View::atom_wash                 missing
 rust:View::atoms_when                missing
 rust:View::autocorrect               missing
-rust:View::autofocus                 missing
+rust:View::autofocus                 autofocus
 rust:View::caret_color               missing
 rust:View::caret_color_when          missing
 rust:View::caret_width               missing
