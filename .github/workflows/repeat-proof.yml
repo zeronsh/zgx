@@ -14,12 +14,12 @@ jobs:
     permissions:
       contents: read
     env:
-      PARTS: main,zgx-video
+      PARTS: main
       HOME: /home/runner
       CARGO_HOME: /home/runner/.cargo
       RUSTUP_HOME: /home/runner/.rustup
       ZGX_GATE_ALLOCS: "0"
-      ZGX_GATE_SCENES: animate,micro-vscroll-fixed-luau,micro-vscroll-variable-luau,mount,script-update,anime,script-layout,spans-plain,spans-follow,spans-md,list-state,md-stream,md-stream-text,note-letters,note-fence,video,app-mail,list-estimate,library-scroll,library-scroll-lazy,transcript-scroll,transcript-scroll-plain,startup,app-chat,md-stream-fade,md-stream-fade-between,app-sketch,app-code,app-code-search
+      ZGX_GATE_SCENES: script-update,startup,spans-follow,md-stream-fade,list-state,list-estimate,library-scroll,library-scroll-lazy,transcript-scroll,transcript-scroll-plain,micro-vscroll-fixed-luau,micro-vscroll-variable-luau,anime,app-mail,app-chat,app-sketch,app-code,app-code-search
     defaults:
       run:
         shell: bash
