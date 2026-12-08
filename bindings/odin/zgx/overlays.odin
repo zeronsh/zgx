@@ -86,6 +86,11 @@ arrow :: proc(size: f32) -> Prop {return area_num(in_overlays(EXTRA_ARROW), size
 match_anchor_width :: proc(on := true) -> Prop {return area_flag(in_overlays(EXTRA_MATCH_ANCHOR_WIDTH), on)}
 // At the text caret of the field it anchors to.
 at_caret :: proc(on := true) -> Prop {return area_flag(in_overlays(EXTRA_AT_CARET), on)}
+// A modal's, popover's, menu's or layer's panel is made the first time
+// it opens (and kept), as it is unless set false: `lazy(false)` makes it
+// as the overlay mounts, so what is inside is found (`has_text`, refs) and
+// in the accessibility tree before it opens (Rust's `View::lazy`).
+lazy :: proc(on := true) -> Prop {return area_flag(in_overlays(EXTRA_LAZY), on)}
 // A modal raised as a layer.
 in_layer :: proc(on := true) -> Prop {return area_flag(in_overlays(EXTRA_IN_LAYER), on)}
 // Called as it is dismissed (Escape, a click outside).
