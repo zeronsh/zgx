@@ -492,6 +492,21 @@ class AtOnceTests(unittest.TestCase):
         self.assertLessEqual(gate.AT_ONCE, {scene[0] for scene in gate.SCENES})
 
 
+class LeftOverTests(unittest.TestCase):
+    def test_a_stage_refuses_what_a_job_before_it_left(self):
+        """The binary cache or functions directory holding anything when the
+        gate begins is another job's (a wipe that failed): named, never
+        written into; empty or absent ones are a fresh start."""
+        with tempfile.TemporaryDirectory() as work:
+            work = pathlib.Path(work)
+            empty, full = work / 'empty', work / 'full'
+            empty.mkdir()
+            full.mkdir()
+            (full / 'style_bench').write_text('stale')
+            self.assertIsNone(gate.left_over([None, work / 'absent', empty]))
+            self.assertEqual(gate.left_over([empty, str(full)]), full)
+
+
 class PartsTests(unittest.TestCase):
     """`--parts`: a part builds with the very command a whole run gives it
     (the same binaries), and parts' results merge into one run's report."""

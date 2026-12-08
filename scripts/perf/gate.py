@@ -1219,6 +1219,18 @@ def merge(paths, threshold, markdown):
         sys.exit(verdict)
 
 
+def left_over(dirs):
+    """The first of `dirs` (paths, or None) that already holds something:
+    the binary cache before the head is built into it, the functions
+    directory before the counts. On a self-hosted runner whose wipe failed,
+    another job's binaries sat where this one's go (perf-xeon, Dec 7); a
+    run starts from nothing or doesn't start."""
+    for path in dirs:
+        if path and pathlib.Path(path).is_dir() and any(pathlib.Path(path).iterdir()):
+            return pathlib.Path(path)
+    return None
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('base', nargs='?')
@@ -1254,6 +1266,10 @@ def main():
                    capture_output=True)
     cache = os.environ.get('ZGX_GATE_BIN_CACHE')
     cache = pathlib.Path(cache) if cache else None
+    left = left_over(([cache] if args.stage != 'run' else []) + ([FUNCTIONS] if args.stage != 'head' else []))
+    if left:
+        sys.exit(f'INFRA: the gate found {left} written before it began: a job before this one left it (a wipe that '
+                 'failed), and what this run writes there could be mixed with it, so nothing is counted')
     # The base's from the cache, before the head's take its place there.
     cached = args.stage != 'head' and cache is not None and built(base, cache, parts)
     if cached:
