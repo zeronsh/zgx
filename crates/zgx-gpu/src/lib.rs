@@ -1855,7 +1855,7 @@ fn styled_glyphs<'a>(
         glyphs.reserve(run.glyphs.len());
         // Below 2x, the line's start on a whole pixel, and each glyph on one
         // counted from there: a line that only moves keeps its spacing.
-        let sharp = scale < SHARP_TEXT_BELOW;
+        let sharp = scale < SHARP_TEXT_BELOW && !cfg!(target_os = "macos");
         // Each line's baseline on a whole device pixel, where CSS puts it.
         let baseline = baselines.of(&run, &runs, scale);
         let line_start = match run.glyphs.first() {
