@@ -56,6 +56,13 @@ void zgx_drag_export_item(zgx_drag_export *out, uint32_t kind, zgx_str bytes);
  * their code); a kind or property of it built before is not made. */
 void zgx_area_events(void);
 
+/* A copy out of a selectable region (ZGX_EXTRA_ON_COPY): its handler is
+ * given the selection's text and HTML and `out`; it answers with
+ * zgx_copy_answer(out, ...) and returns true, or returns false for the
+ * selection's own text. */
+typedef bool (*zgx_copy_fn)(void *data, void *user, const uint8_t *text, size_t text_len, const uint8_t *html, size_t html_len, void *out);
+void zgx_copy_answer(void *out, zgx_str text, zgx_str html, bool has_html);
+
 #ifdef __cplusplus
 }
 #endif

@@ -29,3 +29,30 @@ pub unsafe extern "C" fn zgx_drag_export_item(out: *mut DragExport, kind: u32, b
 pub extern "C" fn zgx_area_events() {
     zgx_script::native::areas::events::enable();
 }
+
+/// What a copy out of a selectable region puts on the clipboard, written
+/// by its `ON_COPY` handler into the `out` it was given: `text`, and
+/// `html` beside it if `has_html`.
+///
+/// # Safety
+/// `out` is the one an `ON_COPY` handler was given, during its call; the
+/// texts are live for the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_copy_answer(
+    out: *mut std::ffi::c_void,
+    text: crate::platform::RawStr,
+    html: crate::platform::RawStr,
+    has_html: bool,
+) {
+    // SAFETY: the caller's.
+    let (text, html) = unsafe {
+        (
+            String::from_utf8_lossy(crate::bytes(text.at, text.len)),
+            String::from_utf8_lossy(crate::bytes(html.at, html.len)),
+        )
+    };
+    // SAFETY: the caller's.
+    unsafe {
+        zgx_script::native::areas::events::copy_answer(out, &text, has_html.then_some(&*html));
+    }
+}

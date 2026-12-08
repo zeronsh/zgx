@@ -50,6 +50,13 @@ Event_Kind :: enum u32 {
 	Navigate,
 	// It took the pointer's lock (`.On` held), or lost it.
 	Pointer_Lock,
+	// Clicked, `held` the keys held: `on_click_with`.
+	Click,
+	// A virtual list's end, or start, came within reach: `on_list_end`, `on_list_start`.
+	List_End,
+	List_Start,
+	// A virtual list rests at its end (`.On` held), or left it: `on_at_end`.
+	At_End,
 }
 
 // What is held, and what else is true of an event.
@@ -91,7 +98,74 @@ focusable :: proc(on := true) -> Prop {return area_flag(in_events(EXTRA_FOCUSABL
 // Pressing it moves focus to it (false: focus stays where it was).
 focus_on_press :: proc(on := true) -> Prop {return area_flag(in_events(EXTRA_FOCUS_ON_PRESS), on)}
 // Whether the pointer reaches it (false: it goes through to what is under).
-pointer_events :: proc(on := true) -> Prop {return area_flag(in_events(EXTRA_POINTER_EVENTS), on)}
+pointer_events :: proc {
+	pointer_events_bool,
+	pointer_events_state,
+}
+pointer_events_bool :: proc(on := true) -> Prop {return area_flag(in_events(EXTRA_POINTER_EVENTS), on)}
+// Followed: a boolean state.
+pointer_events_state :: proc(on: Bool) -> Prop {return {prop = in_events(EXTRA_POINTER_EVENTS), tag = TAG_STATE_BOOL, a = u64(uintptr(on))}}
+// With nothing focused, keys go to it and bubble from it, as a page's go to
+// its body: where an app's shortcuts listen (the last mounted takes them).
+unfocused_keys :: proc(on := true) -> Prop {return area_flag(in_events(EXTRA_UNFOCUSED_KEYS), on)}
+// Every key, press, release, move and wheel the window is given while it is
+// mounted, before it goes where it goes, and a key with nothing focused:
+// `e.kind` says which, `e.x`, `e.y` in the window's points. Its answer is
+// unread: it only hears.
+on_document_event :: proc {on_document_event_plain, on_document_event_data}
+on_document_event_plain :: proc(h: proc(e: Event) -> bool) -> Prop {return event_prop(in_events(EXTRA_ON_DOCUMENT_EVENT), h)}
+on_document_event_data :: proc(h: proc(e: Event, data: rawptr) -> bool, data: rawptr) -> Prop {return event_prop_data(in_events(EXTRA_ON_DOCUMENT_EVENT), h, data)}
+// Clicked, or pressed from the keyboard once focused, told the keys held
+// (`e.held`): a Command-click opening in full, a Shift-click a range.
+on_click_with :: proc {on_click_with_plain, on_click_with_data}
+on_click_with_plain :: proc(h: proc(e: Event) -> bool) -> Prop {return event_prop(in_events(EXTRA_ON_CLICK_WITH), h)}
+on_click_with_data :: proc(h: proc(e: Event, data: rawptr) -> bool, data: rawptr) -> Prop {return event_prop_data(in_events(EXTRA_ON_CLICK_WITH), h, data)}
+// A virtual list's end within `distance` points of its view's bottom (an
+// infinite scroll's next page): once each time, and again once its content
+// has grown; watched with no Odin run as it scrolls short of it.
+on_list_end :: proc {on_list_end_plain, on_list_end_data}
+on_list_end_plain :: proc(distance: f32, h: proc(e: Event) -> bool) -> Prop {return edge_prop(distance, event_prop(in_events(EXTRA_ON_LIST_END), h))}
+on_list_end_data :: proc(distance: f32, h: proc(e: Event, data: rawptr) -> bool, data: rawptr) -> Prop {
+	return edge_prop(distance, event_prop_data(in_events(EXTRA_ON_LIST_END), h, data))
+}
+// Its start within `distance` points of the top (a history's earlier page:
+// rows added above keep those in view where they are).
+on_list_start :: proc {on_list_start_plain, on_list_start_data}
+on_list_start_plain :: proc(distance: f32, h: proc(e: Event) -> bool) -> Prop {return edge_prop(distance, event_prop(in_events(EXTRA_ON_LIST_START), h))}
+on_list_start_data :: proc(distance: f32, h: proc(e: Event, data: rawptr) -> bool, data: rawptr) -> Prop {
+	return edge_prop(distance, event_prop_data(in_events(EXTRA_ON_LIST_START), h, data))
+}
+@(private)
+edge_prop :: proc(distance: f32, p: Prop) -> Prop {
+	q := p
+	q.word = transmute(u32)distance
+	return q
+}
+// Whether a virtual list rests at its end (`.On` held), once laid out and as
+// that changes: a "jump to the latest" button shows while it doesn't.
+on_at_end :: proc {on_at_end_plain, on_at_end_data}
+on_at_end_plain :: proc(h: proc(e: Event) -> bool) -> Prop {return event_prop(in_events(EXTRA_ON_AT_END), h)}
+on_at_end_data :: proc(h: proc(e: Event, data: rawptr) -> bool, data: rawptr) -> Prop {return event_prop_data(in_events(EXTRA_ON_AT_END), h, data)}
+// A virtual list's rows moved among with the arrow keys, Home, End and the
+// page keys (Luau's list `keyboard`).
+list_keys :: proc(on := true) -> Prop {return area_flag(in_events(EXTRA_LIST_NAVIGATION), on)}
+
+// A copy out of a selectable region (Command-C, the Edit menu, its context
+// menu): `f` gets the selection's text and HTML and answers with what goes
+// on the clipboard (`ok` false: the selection's own text).
+//
+//	ui.on_copy(proc(text, html: string) -> (string, string, bool) {return strings.to_upper(text), "", true})
+on_copy :: proc(f: proc(text, html: string) -> (out_text, out_html: string, ok: bool)) -> Prop {
+	return drag_prop(in_events(EXTRA_ON_COPY), rawptr(call_copy), rawptr(f))
+}
+@(private)
+call_copy :: proc "c" (data, _: rawptr, text: [^]u8, text_len: uint, html: [^]u8, html_len: uint, out: rawptr) -> bool {
+	context = handler_context
+	t, h, ok := (cast(proc(_, _: string) -> (string, string, bool))data)(string(text[:text_len]), string(html[:html_len]))
+	if !ok {return false}
+	zgx_copy_answer(out, raw_str(t), raw_str(h), len(h) > 0)
+	return true
+}
 // Dragging it drags the window (a title bar of the app's own).
 window_drag :: proc(on := true) -> Prop {return area_flag(in_events(EXTRA_WINDOW_DRAG), on)}
 

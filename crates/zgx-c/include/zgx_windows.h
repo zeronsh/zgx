@@ -151,6 +151,9 @@ typedef struct zgx_app_command {
 bool zgx_command_add(const zgx_app_command *command, zgx_callback run, void *data, void *user, zgx_free free);
 bool zgx_command_remove(const uint8_t *id, size_t len);
 bool zgx_command_run(const uint8_t *id, size_t len);
+/* The id of the command holding the shortcut `keys` now (its parts in any
+ * order), lent to `f`: a rebinding's conflict; false when none holds it. */
+bool zgx_shortcut_owner(const uint8_t *keys, size_t len, zgx_text_fn f, void *data, void *user);
 
 /* The app: its first window's options and its own. Events: kind 0 open
  * these URLs, 1 show a window again. Runs to 0; 1 couldn't start; 2 the
