@@ -391,6 +391,48 @@ class LinuxOnXeonTests(unittest.TestCase):
         self.assertTrue(linux_image.exists("abc", "secret", lambda r, timeout: io.BytesIO(b'{"token": "t"}')))
 
 
+class MainMovedOnTests(unittest.TestCase):
+    """A main run that main has moved past leaves to the later runs what they test too."""
+
+    CRATE = "crates/zgx/src/lib.rs"
+    DOCS = "docs/layout.md"
+
+    def test_a_job_a_later_push_selects_is_left_to_it_and_perf_stays(self):
+        jobs, why = plan.select([self.CRATE], "push")
+        ran = {job for job, on in jobs.items() if on}
+        left = plan.leave_to_later(jobs, why, [self.CRATE], "abcdef1234567")
+        self.assertTrue(left)
+        self.assertTrue(jobs["perf"], "this commit's own measurement")
+        for part in plan.PERF_PARTS:
+            self.assertEqual(jobs[part], True)
+        for job in left:
+            self.assertFalse(jobs[job])
+            self.assertIn("main moved on to abcdef123", why[job])
+        self.assertEqual(set(left) | {"perf", *plan.PERF_PARTS}, ran)
+
+    def test_nothing_is_left_to_a_later_push_that_does_not_select_it(self):
+        jobs, why = plan.select([self.CRATE], "push")
+        before = dict(jobs)
+        self.assertEqual(plan.leave_to_later(jobs, why, [self.DOCS], "abcdef1234567"), [])
+        self.assertEqual(jobs, before)
+
+    def test_later_pushes_stand_in_only_when_strictly_ahead_listed_and_run(self):
+        commit = lambda message: {"commit": {"message": message}}
+        files = [{"filename": self.CRATE, "status": "modified"}]
+        cases = [({"status": "ahead", "files": files, "commits": [commit("Faster layout")]}, [self.CRATE]),
+                 ({"status": "diverged", "files": files, "commits": []}, None),
+                 ({"status": "ahead", "files": files, "commits": [commit("Docs [skip ci]")]}, None),
+                 ({"status": "ahead", "files": [{"filename": "a"}] * 300, "commits": []}, None),
+                 ({"status": "ahead", "commits": []}, None)]
+        real = plan.api
+        try:
+            for answer, expected in cases:
+                plan.api = lambda path, answer=answer: answer
+                self.assertEqual(plan.later_pushes("o/r", "a", "b"), expected, answer.get("status"))
+        finally:
+            plan.api = real
+
+
 class VendoredTests(unittest.TestCase):
     def test_admit_is_zerons(self):
         """admit.py below its header is byte for byte the zeron commit its header names."""

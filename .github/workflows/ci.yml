@@ -10,6 +10,9 @@ name: Rust
 #           four. A change it can't list runs everything. perf runs on a pull
 #           request only when the change touches what its scenes run, or with
 #           the `ci:perf` label (add it, then re-run); on main with every run.
+#           A push to main that main has moved past by the time it plans
+#           leaves to the later pushes' runs each job they select too (they
+#           test its changes, on newer code); perf, its own measurement, stays.
 #           Each suite is several jobs run side by side (plan.SUITE_JOBS):
 #           linux-lint, -test, -wasm, -gpu, -probes and -odin; perf; macos
 #           and macos-metal; windows and windows-d3d11.

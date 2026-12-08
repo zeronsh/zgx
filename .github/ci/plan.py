@@ -540,6 +540,47 @@ def pull_request_files(repo: str, number: int, expected: int) -> list[str] | Non
     return paths_of(files) if len(files) >= expected else None
 
 
+# A push to main that main has moved past -------------------------------------------------------
+#
+# Under load a main run can wait an hour for runners while further pushes
+# land; each of them runs too, on a tree that holds this one's changes. So a
+# job a later push's run selects as well is left to it: it tests this commit's
+# changes there, on newer code. What only this commit's run does still runs:
+# perf, which measures this commit against its parent (a later run measures
+# against its own), and any job no later push selects. Its caches are
+# written by the later run (perf-base.yml keeps each commit's binaries apart).
+
+SKIP_MARKERS = ("[skip ci]", "[ci skip]", "[no ci]", "[skip actions]", "[actions skip]", "skip-checks: true")
+
+
+def later_pushes(repo: str, after: str, head: str) -> list[str] | None:
+    """The files main's commits after `after` (up to `head`) change, or None
+    when they can't stand in for it: not strictly ahead of it (a force push),
+    too many files to list, or a commit whose message skips CI (its run never
+    comes)."""
+    compare = api(f"/repos/{repo}/compare/{after}...{head}")
+    if compare.get("status") != "ahead" or compare.get("files") is None or len(compare["files"]) >= 300:
+        return None
+    for commit in compare.get("commits", []):
+        message = (commit.get("commit") or {}).get("message", "").lower()
+        if any(marker in message for marker in SKIP_MARKERS):
+            return None
+    return paths_of(compare["files"])
+
+
+def leave_to_later(jobs: dict[str, bool], why: dict[str, str], later: list[str], head: str) -> list[str]:
+    """Each job a later push selects too, off (perf and its parts stay: this
+    commit's own measurement). Returns the jobs left."""
+    selected, _ = select(later, "push")
+    left = []
+    for job, on in jobs.items():
+        if on and selected[job] and job != "perf" and job not in PERF_PARTS:
+            jobs[job] = False
+            why[job] = f"main moved on to {head[:9]}, whose run tests it"
+            left.append(job)
+    return left
+
+
 def compare_files(repo: str, base: str, head: str) -> list[str] | None:
     if not base or set(base) == {"0"}:
         return None  # a new branch: nothing to compare with
@@ -590,6 +631,15 @@ def main() -> int:
         paths = None
 
     jobs, why = select(paths, event, labels)
+    if event == "push" and payload.get("ref") == "refs/heads/main" and paths is not None:
+        try:
+            head = api(f"/repos/{repo}/branches/main")["commit"]["sha"]
+            after = payload.get("after", "")
+            later = later_pushes(repo, after, head) if head != after else None
+            if later is not None:
+                leave_to_later(jobs, why, later, head)
+        except (OSError, KeyError, ValueError) as error:
+            print(f"::warning::could not tell whether main moved on ({error}); running what this push needs")
     own = event != "pull_request" or payload["pull_request"]["head"]["repo"]["full_name"] == repo
     perf_on = jobs["perf"] and os.environ.get("ZGX_PERF_XEON") == "1"
     linux = any(jobs[job] for job in LINUX)
