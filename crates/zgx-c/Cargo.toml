@@ -13,9 +13,11 @@ publish = false
 crate-type = ["rlib", "cdylib", "staticlib"]
 
 [features]
-# What zgx-run has: terminals drawn by zgx on every platform, and web views
-# on Linux (WebKitGTK, opened at run time).
-default = ["terminal", "webkitgtk"]
+# What zgx-run has: terminals drawn by zgx on every platform, web views on
+# Linux (WebKitGTK, opened at run time), and HTTP requests.
+default = ["terminal", "webkitgtk", "fetch"]
+# HTTP requests (`zgx_fetch`, Odin's `ui.fetch`).
+fetch = ["dep:ureq"]
 # zgx-desktop's: `ui.terminal` drawn by zgx (a pseudoterminal and its
 # screen); `ghostty` draws them with Ghostty on macOS (builds it with Zig).
 terminal = ["zgx-desktop/terminal"]
@@ -52,11 +54,6 @@ zgx-gpu = { path = "../zgx-gpu", default-features = false }
 # `zgx_fetch`'s transport (zgx-run's, built as this crate's own): HTTP and
 # HTTPS, TLS by rustls with Mozilla's roots. `~3.5` as zgx-run's.
 ureq = { version = "~3.5", default-features = false, features = ["rustls", "gzip"], optional = true }
-
-[features]
-default = ["fetch"]
-# HTTP requests (`zgx_fetch`, Odin's `ui.fetch`).
-fetch = ["dep:ureq"]
 
 # An app on the main thread, offscreen (`ZGX_OFFSCREEN`, read once).
 [[test]]
