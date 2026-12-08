@@ -484,9 +484,10 @@ unsafe fn tree_view(raw: &RawTree, composed: Option<&'static Composed>) -> View 
     };
     match tree.nodes.len() {
         0 => div(),
-        // Built apart, so a tree without owners runs none of their checks.
+        // Built apart, so a tree without owners or animations runs none of
+        // their checks.
         // SAFETY: the caller's.
-        len if composed.is_some() => unsafe { made::<true>(&tree, len - 1) },
+        len if tree.hooked() => unsafe { made::<true>(&tree, len - 1) },
         // SAFETY: the caller's.
         len => unsafe { made::<false>(&tree, len - 1) },
     }
@@ -638,11 +639,20 @@ struct Tree<'a> {
     /// once a tree, not a node.
     animating: Option<&'static crate::native::areas::anim::anime::Animating>,
 }
+impl Tree<'_> {
+    /// Whether a hook makes its elements (owners' or anime's): built with
+    /// `made::<true>`, and without them with `made::<false>`, which checks
+    /// for neither.
+    pub(crate) fn hooked(&self) -> bool {
+        self.composed.is_some() || self.animating.is_some()
+    }
+}
 
 /// Node `at`'s view, with its children's: each an earlier node (a later one,
 /// or itself, is left out, so no tree is made without end; one given twice
-/// is made twice). `COMPOSED`: whether `tree.composed` is (its elements
-/// mount points), made apart so a tree without owners runs none of it.
+/// is made twice). `COMPOSED`: whether a hook makes its elements
+/// (`Tree::hooked`: owners' mount points, anime's elements), made apart so
+/// a tree without either runs none of it.
 unsafe fn made<const COMPOSED: bool>(tree: &Tree, at: usize) -> View {
     let (raw, props, kids) = (&tree.nodes[at], tree.props, tree.kids);
     let own = props
@@ -650,7 +660,7 @@ unsafe fn made<const COMPOSED: bool>(tree: &Tree, at: usize) -> View {
         .unwrap_or(&[]);
     // One selectors can name: a mount point; a text's passes through
     // native owners' filters (`mount_point`).
-    let filtering = match COMPOSED && raw.kind == kind::TEXT {
+    let filtering = match COMPOSED && raw.kind == kind::TEXT && tree.composed.is_some() {
         true => filtering(own),
         false => None,
     };
@@ -735,7 +745,8 @@ unsafe fn made<const COMPOSED: bool>(tree: &Tree, at: usize) -> View {
             view = view.child(unsafe { made::<COMPOSED>(tree, kid as usize) });
         }
     }
-    if raw.flags & flag::NAMED != 0
+    if COMPOSED
+        && raw.flags & flag::NAMED != 0
         && let Some(animating) = tree.animating
     {
         // SAFETY: the caller's.

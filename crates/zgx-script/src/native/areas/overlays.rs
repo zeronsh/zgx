@@ -399,9 +399,9 @@ pub(super) unsafe fn items(raw: &RawTree) -> Vec<View> {
     };
     let raw = &tree.nodes[root];
     // SAFETY: the caller's.
-    match tree.composed {
-        Some(_) => unsafe { kids::<true>(&tree, root, raw) },
-        None => unsafe { kids::<false>(&tree, root, raw) },
+    match tree.hooked() {
+        true => unsafe { kids::<true>(&tree, root, raw) },
+        false => unsafe { kids::<false>(&tree, root, raw) },
     }
 }
 
