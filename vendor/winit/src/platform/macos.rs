@@ -625,3 +625,9 @@ pub fn swipes_from_scrolls() -> bool {
 pub fn begin_navigation_swipe(window: &Window) {
     window.window.maybe_wait_on_main(|delegate| delegate.begin_navigation_swipe());
 }
+
+/// zgx patch: whether the main thread is currently inside AppKit's
+/// `-[NSApplication sendEvent:]`. Main thread only.
+pub fn in_send_event() -> bool {
+    crate::platform_impl::in_send_event()
+}

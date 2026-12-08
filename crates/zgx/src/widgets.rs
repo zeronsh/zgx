@@ -2456,13 +2456,19 @@ impl EditorHandle {
             return false;
         }
         let bounds = scene.bounds(self.node);
-        let next = (
-            Rect::new(0., 0., bounds.width, bounds.height),
-            scene.style(self.node),
-            scene.text_shaper_revision(),
-            scene.content_insets(self.node),
+        let style = scene.style(self.node);
+        let shaper = scene.text_shaper_revision();
+        let insets = scene.content_insets(self.node);
+        let changed = self.geometry.borrow().as_ref().is_none_or(
+            |(prev_rect, prev_style, prev_shaper, prev_insets)| {
+                resized(
+                    (prev_rect.width, prev_rect.height),
+                    (bounds.width, bounds.height),
+                ) || *prev_style != style
+                    || *prev_shaper != shaper
+                    || *prev_insets != insets
+            },
         );
-        let changed = self.geometry.borrow().as_ref() != Some(&next);
         drop(scene);
         if changed {
             self.preferred_x.set(None);
@@ -4819,7 +4825,13 @@ impl Ui {
             return;
         };
         let now = self.popup_infos();
-        if signal.with_untracked(|was| *was != now) {
+        if signal.with_untracked(|was| {
+            was.len() != now.len()
+                || was
+                    .iter()
+                    .zip(&now)
+                    .any(|(a, b)| a.role != b.role || moved(a.rect, b.rect))
+        }) {
             signal.set(now);
         }
     }
@@ -12198,7 +12210,7 @@ fn moved(told: Rect, now: Rect) -> bool {
 /// equals nothing), so one would keep layout from settling: layout
 /// doesn't make one.
 #[inline]
-fn same_length(told: f32, now: f32) -> bool {
+pub(crate) fn same_length(told: f32, now: f32) -> bool {
     (told - now).abs() < SIZE_NOISE || told == now
 }
 
@@ -13188,6 +13200,69 @@ mod bounds_observer_tests {
         assert!(readings.get() < 8, "{} readings", readings.get());
         assert!(!resized((f32::INFINITY, 40.), (f32::INFINITY, 40.)));
         assert!(resized((f32::INFINITY, 40.), (100., 40.)));
+    }
+
+    #[test]
+    fn editor_refresh_ignores_sub_noise_rounding_and_refreshes_on_real_resize() {
+        let mut ui = Ui::new(400., 200.);
+        let parent = ui.container(ui.root(), Layout::Row, fixed(200., 40.));
+        let value = ui.signal("hello".to_string());
+        let editor = ui.text_input(parent, "Field", value, 0., false);
+        ui.scene.borrow_mut().set_style(
+            editor.node,
+            Style {
+                flex_grow: 1.,
+                ..Default::default()
+            },
+        );
+        ui.try_prepare_frame().unwrap();
+        assert!(!editor.refresh_if_resized(false), "settled after frame");
+
+        // Sub-SIZE_NOISE rounding change on the parent width should not re-trigger editor layout.
+        ui.scene
+            .borrow_mut()
+            .set_style(parent, fixed(200. + 2e-5, 40.));
+        ui.scene.borrow_mut().prepare_layout();
+        assert!(
+            !editor.refresh_if_resized(false),
+            "sub-noise float delta must not trigger refresh"
+        );
+
+        // A real resize triggers refresh and settles on the next check.
+        ui.scene.borrow_mut().set_style(parent, fixed(260., 40.));
+        ui.scene.borrow_mut().prepare_layout();
+        assert!(editor.refresh_if_resized(false), "real resize refreshes");
+        assert!(!editor.refresh_if_resized(false), "settled after refresh");
+    }
+
+    #[test]
+    fn popup_observation_ignores_sub_noise_rect_rounding() {
+        let mut ui = Ui::new(400., 200.);
+        let popup = ui.container(ui.root(), Layout::Overlay, fixed(80., 30.));
+        let open = ui.signal(true);
+        ui.storage.popups.borrow_mut().push((popup, open));
+        let popups = ui.observe_popups();
+        let notifications = Rc::new(Cell::new(0));
+        let seen = notifications.clone();
+        ui.bind(ui.root(), move || {
+            popups.with(|_| seen.set(seen.get() + 1));
+        });
+        ui.try_prepare_frame().unwrap();
+        let baseline = notifications.get();
+
+        // Jitter below SIZE_NOISE does not notify popup observers.
+        ui.scene
+            .borrow_mut()
+            .set_transform(popup, Transform { x: 2e-5, y: 0. });
+        ui.try_prepare_frame().unwrap();
+        assert_eq!(notifications.get(), baseline);
+
+        // Real movement does notify popup observers.
+        ui.scene
+            .borrow_mut()
+            .set_transform(popup, Transform { x: 10., y: 0. });
+        ui.try_prepare_frame().unwrap();
+        assert_eq!(notifications.get(), baseline + 1);
     }
 
     /// A hook can hold a script's whole VM: it goes with its editor.

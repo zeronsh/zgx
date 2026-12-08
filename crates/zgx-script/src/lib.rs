@@ -2585,9 +2585,14 @@ impl ScriptHost {
             error_hooks: error_hooks.clone(),
             issues: issues.clone(),
             _issues: zgx::issues::on_issue_kind(runtime, move |kind, issue| {
-                let hooks: Vec<_> = error_hooks.borrow().clone();
-                for hook in hooks {
-                    hook(issue);
+                // Degradations (unsettled layout feedback, skipped frames,
+                // coarser layers) are engine diagnostics for `on_issue` and
+                // `issues()`, not script errors for `on_error`.
+                if kind != zgx::issues::IssueKind::Degraded {
+                    let hooks: Vec<_> = error_hooks.borrow().clone();
+                    for hook in hooks {
+                        hook(issue);
+                    }
                 }
                 let heard = issues.borrow_mut().hear(kind, issue);
                 for hook in heard {
@@ -2848,8 +2853,10 @@ impl ScriptHost {
         }
     }
     /// Calls `hook` with each issue the framework reports (`zgx::issues`),
-    /// with its kind: an error, or the renderer going on with less (a glyph
-    /// left out), which `on_error` hears too, untagged.
+    /// with its kind: an error (which `on_error` hears too, untagged), or the
+    /// engine going on with less (`IssueKind::Degraded`: a glyph left out, a
+    /// layout that didn't settle, a frame skipped), which reaches `on_issue`
+    /// and `issues()` alone.
     pub fn on_issue(&self, hook: impl Fn(zgx::issues::IssueKind, &str) + 'static) {
         self.0.issues.borrow_mut().hooks.push(Rc::new(hook));
     }

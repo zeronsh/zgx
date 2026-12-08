@@ -7,7 +7,7 @@ use objc2::rc::{Retained, WeakId};
 use objc2::runtime::{AnyObject, Sel};
 use objc2::{declare_class, msg_send_id, mutability, sel, ClassType, DeclaredClass};
 use objc2_app_kit::{
-    NSApplication, NSCursor, NSEvent, NSEventGestureAxis, NSEventPhase, NSResponder,
+    NSApplication, NSCursor, NSEvent, NSEventGestureAxis, NSEventPhase, NSEventType, NSResponder,
     NSTextInputClient, NSTrackingRectTag, NSView, NSViewFrameDidChangeNotification,
 };
 use objc2_foundation::{
@@ -684,9 +684,17 @@ declare_class!(
             let mtm = MainThreadMarker::from(self);
             trace_scope!("cancelOperation:");
 
-            let event = NSApplication::sharedApplication(mtm)
-                .currentEvent()
-                .expect("could not find current event");
+            // zgx patch: `cancelOperation:` can arrive without a current event
+            // or with a non-key current event (e.g. WebKit asynchronously
+            // replaying a saved command via `_web_superDoCommandBySelector:` ->
+            // `doCommandBySelector:`), where calling `isARepeat` / `keyCode` /
+            // `characters` throws `NSInternalInconsistencyException` and aborts.
+            let Some(event) = NSApplication::sharedApplication(mtm).currentEvent() else {
+                return;
+            };
+            if unsafe { event.r#type() } != NSEventType::KeyDown {
+                return;
+            }
 
             self.update_modifiers(&event, false);
             let event = create_key_event(&event, true, unsafe { event.isARepeat() });
@@ -1381,26 +1389,27 @@ fn replace_event(event: &NSEvent, option_as_alt: OptionAsAlt) -> Retained<NSEven
         && !ev_mods.super_key();
 
     if ignore_alt_characters {
-        let ns_chars = unsafe {
-            event.charactersIgnoringModifiers().expect("expected characters to be non-null")
-        };
-
-        unsafe {
-            NSEvent::keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(
-                event.r#type(),
-                event.locationInWindow(),
-                event.modifierFlags(),
-                event.timestamp(),
-                event.windowNumber(),
-                None,
-                &ns_chars,
-                &ns_chars,
-                event.isARepeat(),
-                event.keyCode(),
-            )
-            .unwrap()
+        if let Some(ns_chars) = unsafe { event.charactersIgnoringModifiers() } {
+            let event_type = unsafe { event.r#type() };
+            let is_repeat =
+                if event_type == NSEventType::KeyDown { unsafe { event.isARepeat() } } else { false };
+            if let Some(replaced) = unsafe {
+                NSEvent::keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(
+                    event_type,
+                    event.locationInWindow(),
+                    event.modifierFlags(),
+                    event.timestamp(),
+                    event.windowNumber(),
+                    None,
+                    &ns_chars,
+                    &ns_chars,
+                    is_repeat,
+                    event.keyCode(),
+                )
+            } {
+                return replaced;
+            }
         }
-    } else {
-        event.copy()
     }
+    event.copy()
 }
