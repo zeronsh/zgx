@@ -299,6 +299,10 @@ foreign lib {
 	zgx_area_containers :: proc() ---
 	zgx_scrollbar_style_new :: proc(style: ^Raw_Scrollbar_Style) -> rawptr ---
 	zgx_scrollbar_style_release :: proc(style: rawptr) ---
+	zgx_focus_hold_new :: proc() -> rawptr ---
+	zgx_focus_hold_take :: proc(hold: rawptr) ---
+	zgx_focus_hold_forget :: proc(hold: rawptr) ---
+	zgx_focus_hold_free :: proc(hold: rawptr) ---
 	zgx_area_events :: proc() ---
 	zgx_area_controls :: proc() ---
 	zgx_area_overlays :: proc() ---

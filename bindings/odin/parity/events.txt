@@ -79,6 +79,6 @@ rust:View::takes_unfocused_keys    missing
 rust:View::trigger                 submenu
 rust:View::trigger_id              missing
 rust:View::window_drag             window_drag
-rust:zgx::compose::FocusHold       missing
+rust:zgx::compose::FocusHold       Focus_Hold
 rust:zgx::compose::Keys            missing
 ui.shortcut_owner                  missing

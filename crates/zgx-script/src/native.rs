@@ -744,7 +744,10 @@ unsafe fn made<const COMPOSED: bool>(tree: &Tree, at: usize) -> View {
 #[cold]
 #[inline(never)]
 unsafe fn with_id(view: View, own: &[RawProp]) -> View {
-    match own.iter().find(|p| p.prop == extra::ID && p.tag == tag::STR) {
+    match own
+        .iter()
+        .find(|p| p.prop == extra::ID && p.tag == tag::STR)
+    {
         // SAFETY: the caller's.
         Some(p) => view.id(unsafe { str_of(p) }),
         None => view,

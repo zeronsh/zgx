@@ -61,7 +61,7 @@ rust:zgx::compose::ModalPlacement      modal_placement
 rust:zgx::compose::Placement           placement
 rust:zgx::compose::PlacementEdge       Edge
 rust:zgx::compose::PlacementSide       Placement_Side
-rust:zgx::compose::Side                missing
+rust:zgx::compose::Side                Placement_Side
 rust:zgx::compose::Tooltip             tooltip
 rust:zgx::compose::TooltipTiming       missing
 rust:zgx::compose::hoist               missing

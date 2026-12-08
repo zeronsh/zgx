@@ -112,3 +112,42 @@ pub unsafe extern "C" fn zgx_scrollbar_style_release(style: *const c_void) {
     // SAFETY: the caller's.
     drop(unsafe { Rc::from_raw(style.cast::<ScrollbarStyle>()) });
 }
+
+/// A focus hold, for the containers area's `SWITCH_KEEP_FOCUS`: a switch
+/// given it finds focus again where `zgx_focus_hold_take` took it, not as
+/// it switches. Freed with `zgx_focus_hold_free`; switches keep their own.
+#[unsafe(no_mangle)]
+pub extern "C" fn zgx_focus_hold_new() -> *const c_void {
+    Box::into_raw(Box::new(zgx::compose::FocusHold::default())).cast()
+}
+
+/// Takes where focus is in the branch its switch shows, for the next
+/// switch to find again; what moves focus meanwhile doesn't count.
+///
+/// # Safety
+/// `hold` is live.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_focus_hold_take(hold: *const c_void) {
+    // SAFETY: the caller's.
+    unsafe { &*hold.cast::<zgx::compose::FocusHold>() }.take();
+}
+
+/// Forgets what was taken: the next switch takes focus as it switches.
+///
+/// # Safety
+/// `hold` is live.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_focus_hold_forget(hold: *const c_void) {
+    // SAFETY: the caller's.
+    unsafe { &*hold.cast::<zgx::compose::FocusHold>() }.release();
+}
+
+/// Lets go of the caller's hold.
+///
+/// # Safety
+/// `hold` came from `zgx_focus_hold_new`, freed once.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_focus_hold_free(hold: *const c_void) {
+    // SAFETY: the caller's.
+    drop(unsafe { Box::from_raw(hold.cast_mut().cast::<zgx::compose::FocusHold>()) });
+}
