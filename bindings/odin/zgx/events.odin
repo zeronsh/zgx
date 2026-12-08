@@ -35,6 +35,8 @@ Event_Kind :: enum u32 {
 	File_Hover,
 	// A step back (`button` 0) or forward (1): `on_navigate`.
 	Navigate,
+	// It took the pointer's lock (`.On` held), or lost it.
+	Pointer_Lock,
 }
 
 // What is held, and what else is true of an event.
@@ -150,6 +152,67 @@ call_navigate_data :: proc "c" (data, user: rawptr, e: ^Raw_Event) -> bool {
 	context = handler_context
 	(cast(proc(_: bool, _: rawptr))data)(e.button == 1, user)
 	return true
+}
+// It took the pointer's lock (`ui.lock_pointer`: `locked`), then lost it:
+// let go, Escape, the window losing focus, it leaving, another locking it.
+on_pointer_lock :: proc {on_pointer_lock_plain, on_pointer_lock_data}
+on_pointer_lock_plain :: proc(f: proc(locked: bool)) -> Prop {
+	return drag_prop(EXTRA_ON_POINTER_LOCK, rawptr(call_locked), rawptr(f))
+}
+on_pointer_lock_data :: proc(f: proc(locked: bool, data: ^$T), data: ^T) -> Prop {
+	return drag_prop(EXTRA_ON_POINTER_LOCK, rawptr(call_locked_data), rawptr(f), data)
+}
+@(private)
+call_locked :: proc "c" (data, _: rawptr, e: ^Raw_Event) -> bool {
+	context = handler_context
+	(cast(proc(_: bool))data)(e.flags & u32(1 << uint(Held.On)) != 0)
+	return true
+}
+@(private)
+call_locked_data :: proc "c" (data, user: rawptr, e: ^Raw_Event) -> bool {
+	context = handler_context
+	(cast(proc(_: bool, _: rawptr))data)(e.flags & u32(1 << uint(Held.On)) != 0, user)
+	return true
+}
+// How a focus group's arrows move.
+Focus_Axis :: enum {
+	// Up and Down: a list box, a menu.
+	Vertical,
+	// Left and Right: a toolbar, tabs.
+	Horizontal,
+	// All four: a grid of choices.
+	Both,
+}
+// One Tab stop for the focusable things inside, as ARIA's composite
+// widgets are: Tab lands on the one last focused there (else the selected
+// one, else the first), and the arrows along `axis`, Home and End move
+// among them.
+focus_group :: proc(axis: Focus_Axis) -> Prop {return area_num(EXTRA_FOCUS_GROUP, f32(int(axis)))}
+// Its zoom, bound both ways to `zoom`: Control with the wheel over it steps
+// through the window's levels (Windows, Linux), a pinch over it changes it
+// (every platform), from 0.25 to 5. The innermost under the pointer takes
+// the gesture; elsewhere the window zooms.
+zoomable :: proc(zoom: Num) -> Prop {return {prop = EXTRA_ZOOMABLE, tag = TAG_STATE_NUM, a = u64(uintptr(zoom))}}
+// A paste into an input before it goes in, from a key, a menu or a middle
+// click: `text` the clipboard's (`has_text` false where it holds none, as
+// with an image), lent for the call. True takes it: nothing goes in (a
+// composer making a pasted picture an attachment).
+on_paste :: proc {on_paste_plain, on_paste_data}
+on_paste_plain :: proc(f: proc(text: string, has_text: bool) -> bool) -> Prop {
+	return drag_prop(EXTRA_ON_PASTE, rawptr(call_paste), rawptr(f))
+}
+on_paste_data :: proc(f: proc(text: string, has_text: bool, data: ^$T) -> bool, data: ^T) -> Prop {
+	return drag_prop(EXTRA_ON_PASTE, rawptr(call_paste_data), rawptr(f), data)
+}
+@(private)
+call_paste :: proc "c" (data, _: rawptr, text: [^]u8, n: uint, has_text: bool) -> bool {
+	context = handler_context
+	return (cast(proc(_: string, _: bool) -> bool)data)(string(text[:n]), has_text)
+}
+@(private)
+call_paste_data :: proc "c" (data, user: rawptr, text: [^]u8, n: uint, has_text: bool) -> bool {
+	context = handler_context
+	return (cast(proc(_: string, _: bool, _: rawptr) -> bool)data)(string(text[:n]), has_text, user)
 }
 // Its size changed (`e.width`, `e.height`), first as it is laid out; moving doesn't call it.
 on_resize :: proc {on_resize_plain, on_resize_data}

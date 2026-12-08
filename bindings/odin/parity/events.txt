@@ -8,7 +8,7 @@ NodeProps.drag_preview             drag_preview
 NodeProps.drag_preview_anchor      drag_preview_anchor
 NodeProps.drag_preview_offset      drag_preview_offset
 NodeProps.drop_when                drop_when
-NodeProps.focus_group              missing
+NodeProps.focus_group              focus_group
 NodeProps.focus_on_press           focus_on_press
 NodeProps.focusable                focusable
 NodeProps.hit                      missing
@@ -33,7 +33,7 @@ NodeProps.on_key_up                on_key_up
 NodeProps.on_mount                 on_mount
 NodeProps.on_navigate              on_navigate
 NodeProps.on_pinch                 on_pinch
-NodeProps.on_pointer_lock          missing
+NodeProps.on_pointer_lock          on_pointer_lock
 NodeProps.on_pointer_move          on_pointer_move
 NodeProps.on_press                 on_press
 NodeProps.on_release               on_release
@@ -43,7 +43,7 @@ NodeProps.on_wheel                 on_wheel
 NodeProps.pointer_events           pointer_events
 NodeProps.visible_margin           visible_margin
 NodeProps.window_drag              window_drag
-NodeProps.zoomable                 missing
+NodeProps.zoomable                 zoomable
 rust:View::at_caret                at_caret
 rust:View::capture_keys            capture_keys
 rust:View::drag_export             drag_export
@@ -51,7 +51,7 @@ rust:View::drag_moves_window       drag_moves_window
 rust:View::drag_preview            drag_preview
 rust:View::drag_preview_anchored   drag_preview_anchor
 rust:View::drag_preview_at_cursor  drag_preview_offset
-rust:View::focus_group             missing
+rust:View::focus_group             focus_group
 rust:View::focus_on_press          focus_on_press
 rust:View::focusable               focusable
 rust:View::keyboard_navigation     missing
@@ -70,7 +70,7 @@ rust:View::on_event                missing
 rust:View::on_files_drop           on_file_drop
 rust:View::on_mount                on_mount
 rust:View::on_navigate             on_navigate
-rust:View::on_paste                missing
+rust:View::on_paste                on_paste
 rust:View::on_start                missing
 rust:View::pointer_events          pointer_events
 rust:View::pointer_events_when     missing

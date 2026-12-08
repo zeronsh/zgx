@@ -759,6 +759,66 @@ pub unsafe extern "C" fn zgx_headless_hover_text(
     true
 }
 
+/// Presses and lets go the key named `name` ("Tab", "ArrowDown", "Escape",
+/// "Home", "PageUp", "F5", or a character), `held` its modifiers (shift 1,
+/// ctrl 2, alt 4, meta 8), where the focus is; lays out. False if the name
+/// is no key's.
+///
+/// # Safety
+/// As `zgx_headless_has_text`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_headless_key(
+    headless: *mut Headless,
+    name_at: *const u8,
+    len: usize,
+    held: u32,
+) -> bool {
+    use zgx::input::{InputEvent, Key, Modifiers};
+    // SAFETY: the caller's.
+    let (headless, Some(name)) = (unsafe { &mut *headless }, unsafe { text(name_at, len) }) else {
+        return false;
+    };
+    let key = match name {
+        "Tab" => Key::Tab,
+        "Enter" => Key::Enter,
+        "Space" | " " => Key::Space,
+        "Escape" => Key::Escape,
+        "Backspace" => Key::Backspace,
+        "Delete" => Key::Delete,
+        "ArrowLeft" => Key::ArrowLeft,
+        "ArrowRight" => Key::ArrowRight,
+        "ArrowUp" => Key::ArrowUp,
+        "ArrowDown" => Key::ArrowDown,
+        "Home" => Key::Home,
+        "End" => Key::End,
+        "PageUp" => Key::PageUp,
+        "PageDown" => Key::PageDown,
+        "Insert" => Key::Insert,
+        "ContextMenu" => Key::ContextMenu,
+        _ if let Some(n) = name.strip_prefix('F').and_then(|n| n.parse::<u8>().ok()) => {
+            Key::Function(n)
+        }
+        _ if name.chars().count() == 1 => Key::Character(name.to_owned()),
+        _ => return false,
+    };
+    let modifiers = Modifiers {
+        shift: held & 1 != 0,
+        control: held & 2 != 0,
+        alt: held & 4 != 0,
+        meta: held & 8 != 0,
+    };
+    let ui = &mut headless.ui;
+    ui.prepare_frame();
+    ui.dispatch(InputEvent::KeyDown {
+        key: key.clone(),
+        modifiers,
+        repeat: false,
+    });
+    ui.dispatch(InputEvent::KeyUp { key, modifiers });
+    headless.settle();
+    true
+}
+
 /// Steps back (or forward) over the middle of the text showing exactly
 /// `text`, as a trackpad's swipe between pages there does; lays out.
 /// Whether something took it.

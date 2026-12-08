@@ -196,6 +196,9 @@ void zgx_headless_wait(zgx_headless *headless, double ms);
 bool zgx_headless_has_text(zgx_headless *headless, const uint8_t *text, size_t len);
 bool zgx_headless_click_text(zgx_headless *headless, const uint8_t *text, size_t len);
 bool zgx_headless_hover_text(zgx_headless *headless, const uint8_t *text, size_t len);
+/* Presses and lets go the key named `name` ("Tab", "ArrowDown", "F5", a
+ * character), `held` shift 1, ctrl 2, alt 4, meta 8; false if no key's. */
+bool zgx_headless_key(zgx_headless *headless, const uint8_t *name, size_t len, uint32_t held);
 /* Steps back (or forward) over the text `text`, as a trackpad swipe between
  * pages there does; whether something took it. */
 bool zgx_headless_swipe_text(zgx_headless *headless, const uint8_t *text, size_t len, bool forward);

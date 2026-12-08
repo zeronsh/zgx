@@ -10,7 +10,8 @@ extern "C" {
  * live for the call. `kind` is ZGX_EVENT_*'s order in the Odin bindings'
  * events.odin (key, key up, press, release, pointer move, hover, focus,
  * blur, wheel, pinch, double click, aux click, resize, mount, visible, file hover,
- * navigate: `button` 0 back, 1 forward); `flags`
+ * navigate: `button` 0 back, 1 forward, pointer lock: `on` held while
+ * locked); `flags`
  * shift 1, ctrl 2, alt 4, meta 8, cmd 16, repeat 32, editing 64, on 128,
  * locked 256. */
 typedef struct zgx_event {
@@ -38,6 +39,9 @@ typedef bool (*zgx_drag_fn)(void *data, void *user, uint64_t *payload);
  * on_drag_spring (sprang open) and drag_moves_window. */
 typedef bool (*zgx_payload_fn)(void *data, void *user, uint64_t payload, const zgx_drag *at);
 /* Files dropped from another app: `count` paths, lent for the call. */
+/* A paste's handler (ZGX_EXTRA_ON_PASTE): the clipboard's text, lent for
+ * the call (`has_text` false where it holds none); true takes it. */
+typedef bool (*zgx_paste_fn)(void *data, void *user, const uint8_t *text, size_t len, bool has_text);
 typedef bool (*zgx_files_fn)(void *data, void *user, const zgx_str *paths, size_t count, const zgx_drag *at);
 /* What a drag carries to other apps as it leaves the window
  * (ZGX_EXTRA_DRAG_EXPORT), listed by zgx_drag_export_item into `out`. */
