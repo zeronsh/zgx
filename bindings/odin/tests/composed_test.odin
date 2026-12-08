@@ -1,4 +1,4 @@
-package zgx_tests
+package zgx_test
 
 import "core:testing"
 import ui "lib:zgx"
