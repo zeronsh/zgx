@@ -301,10 +301,12 @@ fn the_header_and_the_bindings_declare_every_function() {
     // Each area's own: its module, header and Odin file.
     for area in areas::AREAS {
         lib += &read(&format!("src/{}.rs", area.name));
-        // And its submodules' (`src/platform/fetch.rs`).
+        // And its submodules' (`src/embed/audio.rs`, `src/platform/fetch.rs`).
         if let Ok(dir) = std::fs::read_dir(dir.join("src").join(area.name)) {
-            for file in dir.flatten() {
-                lib += &std::fs::read_to_string(file.path()).expect("a submodule");
+            let mut files: Vec<_> = dir.filter_map(|e| Some(e.ok()?.path())).collect();
+            files.sort();
+            for file in files {
+                lib += &std::fs::read_to_string(&file).expect("an area's submodule");
             }
         }
         header_text += &read(&format!("include/zgx_{}.h", area.name));

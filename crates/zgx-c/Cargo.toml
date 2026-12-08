@@ -27,6 +27,15 @@ ghostty = ["zgx-desktop/ghostty"]
 webkitgtk = ["zgx-desktop/webkitgtk"]
 webview2 = ["zgx-desktop/webview2"]
 ladybird = ["zgx-desktop/ladybird"]
+# Sound on the system's output: the app's engine (zgx-desktop's `audio`),
+# made as first asked for. Off by default, as in zgx-run: without it an
+# app's sounds play nothing, and an offline or pulled engine still plays.
+audio = ["zgx-desktop/audio"]
+# Ogg Vorbis, MP3 and Ogg Opus sounds and music (zgx-audio's); WAV is
+# always there.
+audio-vorbis = ["zgx-audio/vorbis"]
+audio-mp3 = ["zgx-audio/mp3"]
+audio-opus = ["zgx-audio/opus"]
 
 [dependencies]
 zgx = { path = "../zgx", default-features = false }
@@ -35,6 +44,9 @@ zgx-script = { path = "../zgx-script", default-features = false, features = ["na
 zgx-components = { path = "../zgx-components" }
 # The window an app runs in.
 zgx-desktop = { path = "../zgx-desktop" }
+# Sound: sounds, voices, buses and effects (`src/embed/audio.rs`); the
+# system's output only with `audio`.
+zgx-audio = { path = "../zgx-audio" }
 # Terminal sessions of the app's own, with no view (`zgx_session_*`).
 zgx-terminal = { path = "../zgx-terminal" }
 # Text measured with no window (`zgx_headless_*`, for tests).
