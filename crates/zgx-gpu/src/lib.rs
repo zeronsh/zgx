@@ -1815,10 +1815,17 @@ fn glyphs_of<'a>(
     }
 }
 /// The scale below which text is drawn for a low-density screen: glyphs on
-/// whole device pixels (`styled_glyphs`) and their coverage firmed
-/// (`FIRM_COVERAGE`). At 2x and over, where a pixel is too small to see,
-/// glyphs keep their subpixel places and outlines' plain coverage.
+/// whole device pixels (`styled_glyphs`, but on macOS, `WHOLE_PIXEL_GLYPHS`)
+/// and their coverage firmed (`FIRM_COVERAGE`). At 2x and over, where a
+/// pixel is too small to see, glyphs keep their subpixel places and
+/// outlines' plain coverage.
 const SHARP_TEXT_BELOW: f32 = 2.;
+/// Whether glyphs below `SHARP_TEXT_BELOW` go on whole device pixels: not on
+/// macOS, whose own text keeps them within the pixel at 1x too (AppKit's
+/// text fields place them by thirds of a pixel, Chrome's by quarters; on
+/// whole pixels, a glyph half a pixel along drew up to 3 levels a pixel
+/// off Chrome's), as Windows' text does and Linux's under full hinting.
+const WHOLE_PIXEL_GLYPHS: bool = !cfg!(target_os = "macos");
 /// A glyph quad's `options.y` below `SHARP_TEXT_BELOW`: a mask whose coverage
 /// `draw.wgsl` firms by its colour (`firm`).
 const FIRM_GLYPH: f32 = 1.25;
@@ -1854,8 +1861,9 @@ fn styled_glyphs<'a>(
         // Most texts are one line: one allocation at its size.
         glyphs.reserve(run.glyphs.len());
         // Below 2x, the line's start on a whole pixel, and each glyph on one
-        // counted from there: a line that only moves keeps its spacing.
-        let sharp = scale < SHARP_TEXT_BELOW;
+        // counted from there: a line that only moves keeps its spacing (not
+        // on macOS: `WHOLE_PIXEL_GLYPHS`).
+        let sharp = WHOLE_PIXEL_GLYPHS && scale < SHARP_TEXT_BELOW;
         // Each line's baseline on a whole device pixel, where CSS puts it.
         let baseline = baselines.of(&run, &runs, scale);
         let line_start = match run.glyphs.first() {
