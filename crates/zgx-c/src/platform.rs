@@ -144,6 +144,15 @@ pub struct RawStr {
     pub at: *const u8,
     pub len: usize,
 }
+impl RawStr {
+    /// `text`, lent: live as long as it is.
+    pub(crate) fn of(text: &str) -> Self {
+        Self {
+            at: text.as_ptr(),
+            len: text.len(),
+        }
+    }
+}
 
 /// A file dialog's filter: its name, and its extensions (without the dot)
 /// split by commas.

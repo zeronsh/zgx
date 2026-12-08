@@ -257,4 +257,48 @@ foreign lib {
 	zgx_open_files :: proc(picker: ^Raw_Picker, done: Raw_Paths_Fn, data, user: rawptr) ---
 	zgx_save_file :: proc(picker: ^Raw_Picker, done: Raw_Paths_Fn, data, user: rawptr) ---
 	zgx_open_folder :: proc(picker: ^Raw_Picker, done: Raw_Paths_Fn, data, user: rawptr) ---
+
+	// The components area's (crates/zgx-c/src/components.rs).
+	zgx_days_in_month :: proc(year: i32, month: u8) -> u8 ---
+	zgx_is_leap_year :: proc(year: i32) -> bool ---
+	zgx_fuzzy_score :: proc(query: [^]u8, query_len: uint, candidate: [^]u8, candidate_len: uint, score: ^i32) -> bool ---
+	zgx_editor_step :: proc(r: rawptr, which: u32) -> bool ---
+	zgx_editor_scroll_to_line :: proc(r: rawptr, line: u64, align: u32) -> bool ---
+	zgx_editor_offset_at :: proc(r: rawptr, x, y: f32, out: ^u64) -> bool ---
+	zgx_editor_insert_atom :: proc(r: rawptr, label: [^]u8, label_len: uint, atom: ^Raw_Atom, key: Raw_Text_Fn, data, user: rawptr) -> bool ---
+	zgx_editor_atoms :: proc(r: rawptr, f: proc "c" (data, user: rawptr, atoms: [^]Raw_Atom, n: uint), data, user: rawptr) -> bool ---
+	// The windows area's (crates/zgx-c/src/windows.rs).
+	zgx_window_main :: proc() -> u64 ---
+	zgx_window_open_now :: proc(window: u64) -> bool ---
+	zgx_window_bool :: proc(window: u64, which: u32) -> rawptr ---
+	zgx_window_num :: proc(window: u64, which: u32) -> rawptr ---
+	zgx_window_rect :: proc(window: u64, which: u32, out: ^[4]f32) -> bool ---
+	zgx_window_transition :: proc(window: u64, duration: ^f64) -> u32 ---
+	zgx_window_popups :: proc(window: u64, out: [^]Popup, cap: uint) -> uint ---
+	zgx_window_info_get :: proc(window: u64, out: ^Raw_Window_Info) -> bool ---
+	zgx_window_last_error :: proc(window: u64, f: Raw_Text_Fn, data, user: rawptr) -> bool ---
+	zgx_window_displays :: proc(window: u64, f: proc "c" (data, user: rawptr, at: [^]Raw_Display, count: uint), data, user: rawptr) -> bool ---
+	zgx_window_hold_frames :: proc(window: u64, ms: f64) ---
+	zgx_window_set_flag :: proc(window: u64, which: u32, on: bool) ---
+	zgx_window_set_size :: proc(window: u64, which: u32, width, height: f64) ---
+	zgx_window_set_bounds :: proc(window: u64, x, y: i32, width, height: u32, placed: bool) ---
+	zgx_window_set_title :: proc(window: u64, at: [^]u8, len: uint) ---
+	zgx_window_set_glass :: proc(window: u64, glass: u32, plain: bool) ---
+	zgx_window_set_appearance :: proc(window: u64, appearance: u32) ---
+	zgx_window_set_frame_rate :: proc(window: u64, hz: f64) ---
+	zgx_window_do :: proc(window: u64, what: u32) ---
+	zgx_window_open :: proc(options: ^Raw_Window_Options, build: proc "c" (data, user: rawptr, window: u64) -> Raw_View, data, user: rawptr, free: Raw_Free) -> u64 ---
+	zgx_window_declare :: proc(open: rawptr, options: ^Raw_Window_Options, build: proc "c" (data, user: rawptr, window: u64) -> Raw_View, data, user: rawptr, free: Raw_Free) -> u64 ---
+	zgx_window_forget :: proc(declared: u64) ---
+	zgx_windows_follow :: proc(items: ^Raw_Item_Windows) -> u64 ---
+	zgx_on_menu_action :: proc(f: proc "c" (data, user: rawptr, at: [^]u8, len: uint), data, user: rawptr) ---
+	zgx_set_menus :: proc(menus: [^]Raw_Menu, len: uint, error: Raw_Text_Fn, data, user: rawptr) -> bool ---
+	zgx_set_menu_state :: proc(action: [^]u8, len: uint, enabled, checked: u32) -> bool ---
+	zgx_has_native_app_menu :: proc() -> bool ---
+	zgx_command_add :: proc(command: ^Raw_App_Command, run: proc "c" (data, user: rawptr), data, user: rawptr, free: proc "c" (data, user: rawptr)) -> bool ---
+	zgx_command_remove :: proc(id: [^]u8, len: uint) -> bool ---
+	zgx_command_run :: proc(id: [^]u8, len: uint) -> bool ---
+	zgx_app_run_with :: proc(options: ^Raw_App_Options, setup: Raw_Setup, data: rawptr) -> i32 ---
+	zgx_app_quit :: proc() ---
+	zgx_release_thread_heap :: proc() ---
 }

@@ -1071,13 +1071,7 @@ set_theme :: proc(name: string) -> bool {
 	return zgx_theme_set(current_runtime, raw_data(name), uint(len(name)))
 }
 
-// An app: a window, run until it closes.
-
-Window :: struct {
-	title:  string,
-	width:  f64,
-	height: f64,
-}
+// An app: a window (`windows.odin`'s `Window`), run until it closes.
 
 @(private, thread_local)
 current_app: Raw_App
@@ -1096,14 +1090,16 @@ setup :: proc "c" (data: rawptr, app: Raw_App) {
 	zgx_app_render(app, take(running.build()))
 }
 
-// Opens a window and runs until it closes, `build` making its interface
-// (once: what changes, changes through states). 0 when it ran.
-run :: proc(window: Window, build: proc() -> Node) -> int {
+// Opens a window and runs until the app quits (as its last window closes,
+// unless `app.keep_running`), `build` making its interface (once: what
+// changes, changes through states). 0 when it ran; 1 when it couldn't
+// start; `RUN_BAD_APPLICATION_ID`.
+run :: proc(window: Window, build: proc() -> Node, app: App_Options = {}) -> int {
 	assert(zgx_abi() == ABI, "zgx: the library and these bindings are of different versions")
 	handler_context = context
 	running := Running{build}
-	raw := Raw_Window{raw_data(window.title), uint(len(window.title)), window.width, window.height}
-	ran := int(zgx_app_run(&raw, setup, &running))
+	raw := raw_app(window, app)
+	ran := int(zgx_app_run_with(&raw, setup, &running))
 	release_builder()
 	return ran
 }

@@ -178,7 +178,7 @@ pub unsafe extern "C" fn zgx_ref_bounds(r: *const c_void, out: *mut f32) -> bool
 ///
 /// # Safety
 /// `r` is a live ref.
-unsafe fn first(r: *const c_void) -> Option<zgx::compose::NodeHandle> {
+pub(crate) unsafe fn first(r: *const c_void) -> Option<zgx::compose::NodeHandle> {
     // SAFETY: the caller's.
     unsafe { node_ref(r) }.peek()
 }
@@ -217,7 +217,7 @@ pub unsafe extern "C" fn zgx_ref_select_all(r: *const c_void) -> bool {
 }
 
 /// A place as `RowAlign`: 0 start, 1 center, 2 end, else nearest.
-fn row_align(align: u32) -> RowAlign {
+pub(crate) fn row_align(align: u32) -> RowAlign {
     match align {
         0 => RowAlign::Start,
         1 => RowAlign::Center,
