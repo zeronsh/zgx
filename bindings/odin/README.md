@@ -67,8 +67,9 @@ ui.contribute(tools, "#save", .Before, note_of, &mine, free_mine)
 ui.contribute(tools, "#card", .Wrap, proc(el: ui.Node) -> ui.Node {return ui.column({ui.text({"New"}), el})})
 ui.filter(tools, "#title", "text", proc(s: string) -> string {return "Draft"})
 ui.filter(tools, ".note", "hidden", proc(_: bool) -> bool {return true})
-ui.filter(tools, "#save", "w", proc(w: f64) -> f64 {return 120})           // a style's number (NaN: an Odin tree's own isn't read back)
-ui.filter(tools, "#save", "on_click", proc() -> bool {return confirmed})   // whether the element's handler runs
+ui.filter(tools, "#save", "w", proc(w: f64) -> f64 {return w + 40})        // a style's number, given the element's own
+ui.filter(tools, "#save", "on_click", proc() -> bool {return confirmed})   // whether the element's handler runs (any of the 17)
+ui.filter(tools, "#list", "order", proc(keys: string) -> string {return "b a"})  // children's ids (or places), in the order they go
 ui.retract(tools)                                          // all of it, at once
 ```
 
@@ -88,9 +89,12 @@ the element inside what its proc makes of `el`, the element: wraps stack by
 `priority`, the lowest innermost, and the element moves between them as
 they come and go, its state kept. What an owner adds is a target for other
 owners' (name its elements), never for its own. An Odin tree's elements
-take contributions, `hidden` filters, and a single-literal text's `text`
-filters, by one-part targets;
-the other props filter in script hosts. A contribution's `free` is called
+take every contribution and every filter a script's element does, from
+any owner (Luau's too): `text` (a single-literal text's), `label`,
+`hidden`, `disabled`, `tooltip`, `class` (what selectors then find),
+`order`, every style (each filter given the element's own value) and all
+17 handlers. `items` filters lists whose rows are values, which an Odin
+list (a count and a row proc) isn't. A contribution's `free` is called
 once, as its owner is taken back or the app ends. An owner made after a tree
 mounted applies to it if the tree names an element: give a list whose rows
 name theirs an id too.

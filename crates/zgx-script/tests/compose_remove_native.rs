@@ -5,7 +5,10 @@
 //! paint, and no work a frame beyond its flag. (A script's element is not
 //! built, and built fresh as the removal goes: `composition_targets`.)
 //! A script owner reaches a native tree's elements as a native owner does
-//! (`a_script_owner_adds_at_wraps_and_filters_a_native_trees_elements`).
+//! (`a_script_owner_adds_at_wraps_and_filters_a_native_trees_elements`),
+//! and every prop and handler a script's element takes is filtered at a
+//! native tree's element and a Rust point's, each style's filter given the
+//! element's own value (the last three tests).
 //!
 //! Its own binary: it needs the `native` feature, which the area binaries
 //! are built without.
@@ -13,6 +16,7 @@ use std::cell::Cell;
 use std::ffi::c_void;
 use std::rc::Rc;
 
+use zgx::compose::View;
 use zgx::input::{InputEvent, Key, Modifiers, PointerButton};
 use zgx::reactive::Signal;
 use zgx::scene::{NodeId, NodeKind, Rect};
@@ -501,7 +505,7 @@ fn a_wrapped_native_element_moves_into_its_wraps_and_back_as_it_was() {
 
     let card = composition.owner("card");
     composition
-        .wrap(card, "#gone", 0, |el| {
+        .contribute(card, "#gone", Placement::Wrap, 0, |el: View| {
             zgx::compose::column()
                 .child(zgx::compose::text("Card"))
                 .child(el)
@@ -510,7 +514,7 @@ fn a_wrapped_native_element_moves_into_its_wraps_and_back_as_it_was() {
     ui.prepare_frame();
     let outer = composition.owner("outer");
     composition
-        .wrap(outer, "#gone", 1, |el| {
+        .contribute(outer, "#gone", Placement::Wrap, 1, |el: View| {
             zgx::compose::column()
                 .child(zgx::compose::text("Outer"))
                 .child(el)
@@ -661,4 +665,544 @@ ui.filter { target = "#note", text = function(s) return s .. "!" end }"##,
         texts(&ui),
         ["Host", "Note!", "Spare", "A", "After A", "Inside", "B"]
     );
+}
+
+/// The flags a node's props need: `NAMED` for what selectors match, `AREA`
+/// for an area's.
+fn flagged(t: &mut Flat, kind: u16, props: Vec<RawProp>, kids: &[u32]) -> u32 {
+    let area = props.iter().any(|p| p.prop >= extra::AREA);
+    let at = t.add(kind, props, kids);
+    if area {
+        t.nodes[at as usize].flags |= flag::AREA;
+    }
+    at
+}
+fn color(name: &str, rgba: u32) -> RawProp {
+    let at = prop_names().position(|n| n == name).unwrap();
+    RawProp {
+        word: rgba,
+        ..prop(at as u16, tag::COLOR, 0, 0)
+    }
+}
+/// Each accessible node's label and description.
+fn described(ui: &Ui) -> Vec<(String, String)> {
+    ui.prepare_frame();
+    let mut adapter = AccessibilityTree::new();
+    let update = adapter.update(
+        &ui.scene.borrow(),
+        &ui.semantics.borrow(),
+        ui.input.focused(),
+        "Props",
+        1.,
+    );
+    update
+        .nodes
+        .iter()
+        .map(|(_, node)| {
+            (
+                node.label().unwrap_or_default().to_string(),
+                node.description().unwrap_or_default().to_string(),
+            )
+        })
+        .collect()
+}
+fn element_of(ui: &Ui, text: &str) -> NodeId {
+    ui.scene
+        .borrow()
+        .parent(find_text(ui, text).unwrap())
+        .unwrap()
+}
+fn script_owner(ui: &Ui, code: &'static str) -> zgx_script::ScriptHost {
+    let host = zgx_script::ScriptHost::inline(&ui.runtime, "app", "return ui.text { \"Host\" }");
+    host.set_scripts(vec![zgx_script::Script::code("owner.luau", code)]);
+    host.reload().unwrap();
+    host
+}
+
+/// Every prop a script's element takes, filtered at a native tree's
+/// elements: the label, whether it is disabled, its tooltip, its classes
+/// (what selectors then find), its children's order, and styles, each
+/// filter given the element's own value. Taken back, each is as it was.
+#[test]
+fn a_native_trees_elements_take_every_props_filters_given_their_own_values() {
+    use zgx_script::Value;
+    use zgx_script::native::areas::overlays;
+    let mut ui = Ui::new(400., 2000.);
+    let clicks = Clicks::default();
+    let mut t = Flat::default();
+    let size = || [num("w", 120.), num("h", 30.)];
+    let text =
+        |t: &mut Flat, s: &'static str| t.add(kind::TEXT, vec![str_prop(extra::TEXT, s)], &[]);
+    let save = text(&mut t, "Save");
+    let mut props = vec![str_prop(extra::ID, "lab"), str_prop(extra::LABEL, "Save")];
+    props.extend(size());
+    let lab = t.add(kind::BUTTON, props, &[save]);
+    let off = text(&mut t, "Off");
+    let mut props = vec![str_prop(extra::ID, "off"), clicked(&clicks.a)];
+    props.extend(size());
+    let off = t.add(kind::BUTTON, props, &[off]);
+    let tip = text(&mut t, "Tip");
+    let mut props = vec![
+        str_prop(extra::ID, "tip"),
+        str_prop(overlays::extra::TOOLTIP, "Hint"),
+    ];
+    props.extend(size());
+    let tip = flagged(&mut t, kind::BUTTON, props, &[tip]);
+    let classed = t.add(
+        kind::TEXT,
+        vec![
+            str_prop(extra::ID, "c"),
+            str_prop(extra::CLASS, "plain"),
+            str_prop(extra::TEXT, "Classed"),
+        ],
+        &[],
+    );
+    let kids: Vec<u32> = [("x", "X"), ("y", "Y"), ("z", "Z")]
+        .into_iter()
+        .map(|(id, s)| {
+            t.add(
+                kind::TEXT,
+                vec![str_prop(extra::ID, id), str_prop(extra::TEXT, s)],
+                &[],
+            )
+        })
+        .collect();
+    let list = t.add(kind::COLUMN, vec![str_prop(extra::ID, "list")], &kids);
+    let sized = text(&mut t, "Sized");
+    let sized = t.add(
+        kind::DIV,
+        vec![
+            str_prop(extra::ID, "sized"),
+            num("w", 120.),
+            num("h", 30.),
+            color("bg", 0xff00_00ff),
+        ],
+        &[sized],
+    );
+    t.add(
+        kind::COLUMN,
+        vec![num("gap", 10.), num("w", 300.)],
+        &[lab, off, tip, classed, list, sized],
+    );
+    let host = script_owner(
+        &ui,
+        r##"ui.filter { target = "#lab", label = function(s) return s .. " all" end }
+ui.filter { target = "#off", disabled = function(own) return not own end }
+ui.filter { target = "#tip", tooltip = function(s) return s .. "!" end }
+ui.filter { target = "#c", class = function(c) return c .. " picked" end }
+ui.filter { target = ".picked", text = "Picked" }
+ui.filter { target = "#list", order = function(ids) return { ids[3], ids[1], ids[2] } end }"##,
+    );
+    let composition = Composition::of(&ui.runtime);
+    let rust = composition.owner("rust");
+    let seen: Rc<std::cell::RefCell<Vec<Value>>> = Rc::default();
+    for (style, by) in [("w", 30.), ("h", 0.)] {
+        let seen = seen.clone();
+        composition
+            .filter(rust, "#sized", style, 0, move |own| {
+                seen.borrow_mut().push(own.clone());
+                match own {
+                    Value::Num(n) => Value::Num(n + by),
+                    other => other,
+                }
+            })
+            .unwrap();
+    }
+    let seen_bg = seen.clone();
+    composition
+        .filter(rust, "#sized", "bg", 0, move |own| {
+            seen_bg.borrow_mut().push(own);
+            Value::Str("#00ff00".into())
+        })
+        .unwrap();
+    // SAFETY: a whole tree, live through the call; the clicks' cells live
+    // as long as the view.
+    let tree = unsafe { zgx_script::native::build(&t.raw()) };
+    ui.mount(zgx::compose::column().child(host.view()).child(tree));
+    for _ in 0..3 {
+        ui.prepare_frame();
+    }
+    let sized_node = element_of(&ui, "Sized");
+    let made = (element_of(&ui, "Save"), element_of(&ui, "Off"), sized_node);
+
+    let described_now = described(&ui);
+    assert!(
+        described_now.iter().any(|(label, _)| label == "Save all"),
+        "the label through its filter: {described_now:?}"
+    );
+    assert!(
+        described_now
+            .iter()
+            .any(|(_, description)| description == "Hint!"),
+        "the tooltip through its filter: {described_now:?}"
+    );
+    let (x, y) = center(ui.scene.borrow().bounds(element_of(&ui, "Off")));
+    click(&mut ui, x, y);
+    assert_eq!(clicks.a.get(), 0, "disabled: given false, it said true");
+    assert_eq!(
+        texts(&ui),
+        [
+            "Host", "Save", "Off", "Tip", "Picked", "Z", "X", "Y", "Sized"
+        ]
+    );
+    assert_eq!(ui.scene.borrow().bounds(sized_node).width, 150.);
+    assert_eq!(ui.scene.borrow().bounds(sized_node).height, 30.);
+    assert_eq!(
+        *seen.borrow(),
+        [
+            Value::Num(120.),
+            Value::Num(30.),
+            Value::Str("#ff0000ff".into())
+        ],
+        "each style's filter is given the element's own"
+    );
+
+    host.set_scripts(Vec::new());
+    host.reload().unwrap();
+    composition.retract(rust).unwrap();
+    for _ in 0..3 {
+        ui.prepare_frame();
+    }
+    assert_eq!(
+        texts(&ui),
+        [
+            "Host", "Save", "Off", "Tip", "Classed", "X", "Y", "Z", "Sized"
+        ]
+    );
+    let described_now = described(&ui);
+    assert!(
+        !described_now.iter().any(|(label, _)| label == "Save all"),
+        "named by its text again"
+    );
+    assert!(described_now.iter().any(|(_, d)| d == "Hint"));
+    let (x, y) = center(ui.scene.borrow().bounds(element_of(&ui, "Off")));
+    click(&mut ui, x, y);
+    assert_eq!(clicks.a.get(), 1);
+    assert_eq!(ui.scene.borrow().bounds(sized_node).width, 120.);
+    assert_eq!(
+        (
+            element_of(&ui, "Save"),
+            element_of(&ui, "Off"),
+            element_of(&ui, "Sized")
+        ),
+        made,
+        "made once"
+    );
+}
+
+/// What a native tree's handler heard: each event's kind and flags.
+type Heard = std::cell::RefCell<Vec<(u32, u32)>>;
+unsafe extern "C" fn heard(
+    data: *mut c_void,
+    _: *mut c_void,
+    event: *const zgx_script::native::areas::events::RawEvent,
+) -> bool {
+    // SAFETY: the test's log, live as long as its view; the event the call's.
+    let (log, event) = unsafe { (&*data.cast::<Heard>(), &*event) };
+    log.borrow_mut().push((event.kind, event.flags));
+    false
+}
+
+/// Every handler a native tree's element has goes through the filters of
+/// its name: one taking the event's table and calling the handler (with
+/// it, or not), the element's own then hearing it once, or not at all.
+#[test]
+fn a_native_trees_handlers_go_through_the_filters_of_their_names() {
+    use zgx::input::Navigation;
+    use zgx_script::Value;
+    use zgx_script::native::areas::events::{self, event, held};
+    let mut ui = Ui::new(400., 400.);
+    let log: Rc<Heard> = Rc::default();
+    let mut t = Flat::default();
+    let on = |prop: u16| {
+        let f: events::EventFn = heard;
+        prop_fn(prop, f as usize as u64, Rc::as_ptr(&log) as u64)
+    };
+    let mut props = vec![
+        str_prop(extra::ID, "pad"),
+        num("w", 200.),
+        num("h", 200.),
+        RawProp {
+            word: 1,
+            ..prop(events::extra::FOCUSABLE, tag::BOOL, 0, 0)
+        },
+    ];
+    props.extend(
+        [
+            events::extra::ON_PRESS,
+            events::extra::ON_RELEASE,
+            events::extra::ON_DOUBLE_CLICK,
+            events::extra::ON_AUX_CLICK,
+            events::extra::ON_POINTER_MOVE,
+            events::extra::ON_HOVER,
+            events::extra::ON_KEY,
+            events::extra::ON_KEY_UP,
+            events::extra::ON_FOCUS,
+            events::extra::ON_BLUR,
+            events::extra::ON_WHEEL,
+            events::extra::ON_PINCH,
+            events::extra::ON_NAVIGATE,
+            events::extra::ON_POINTER_LOCK,
+        ]
+        .map(on),
+    );
+    let pad = flagged(&mut t, kind::DIV, props, &[]);
+    t.add(kind::COLUMN, vec![], &[pad]);
+    // A script's filter given the event's table: hovering in, not out.
+    let host = script_owner(
+        &ui,
+        r##"ui.filter { target = "#pad", on_hover = function(original, e) if e.hovered then original(e) end end }"##,
+    );
+    let composition = Composition::of(&ui.runtime);
+    let rust = composition.owner("rust");
+    let names: Rc<std::cell::RefCell<Vec<(&str, Value)>>> = Rc::default();
+    for name in [
+        "on_press",
+        "on_release",
+        "on_double_click",
+        "on_aux_click",
+        "on_pointer_move",
+        "on_key",
+        "on_key_up",
+        "on_focus",
+        "on_blur",
+        "on_wheel",
+        "on_pinch",
+        "on_navigate",
+        "on_pointer_lock",
+    ] {
+        let names = names.clone();
+        composition
+            .filter(rust, "#pad", name, 0, move |args| {
+                let first = match &args {
+                    Value::List(args) => args.first().cloned().unwrap_or_default(),
+                    _ => Value::Nil,
+                };
+                names.borrow_mut().push((name, first));
+                // A press stops here: its handler never hears it.
+                if name == "on_press" { Value::Nil } else { args }
+            })
+            .unwrap();
+    }
+    // SAFETY: a whole tree, live through the call; the log lives as long
+    // as the view.
+    let tree = unsafe { zgx_script::native::build(&t.raw()) };
+    ui.mount(zgx::compose::column().child(host.view()).child(tree));
+    for _ in 0..3 {
+        ui.prepare_frame();
+    }
+    let at = find_pad(&ui);
+    let (x, y) = center(ui.scene.borrow().bounds(at));
+    ui.dispatch(InputEvent::PointerMove { x, y });
+    ui.dispatch(InputEvent::PointerMove { x: x + 4., y });
+    let bounds = ui.scene.borrow().bounds(at);
+    zgx_script::driver::double_click_at(&mut ui, bounds);
+    for event in [
+        InputEvent::PointerDown {
+            x,
+            y,
+            button: PointerButton::Secondary,
+        },
+        InputEvent::PointerUp {
+            x,
+            y,
+            button: PointerButton::Secondary,
+        },
+    ] {
+        ui.dispatch(event);
+    }
+    ui.input.focus(&ui.scene, Some(at));
+    for event in [
+        InputEvent::KeyDown {
+            key: Key::Character("k".into()),
+            modifiers: Modifiers::default(),
+            repeat: false,
+        },
+        InputEvent::KeyUp {
+            key: Key::Character("k".into()),
+            modifiers: Modifiers::default(),
+        },
+        InputEvent::Scroll {
+            x,
+            y,
+            delta_x: 0.,
+            delta_y: 7.,
+        },
+        InputEvent::Pinch { x, y, delta: 0.5 },
+    ] {
+        ui.dispatch(event);
+    }
+    ui.prepare_frame();
+    assert!(ui.input.navigate(&ui.scene, x, y, Navigation::Back));
+    ui.input.focus(&ui.scene, None);
+    ui.dispatch(InputEvent::PointerMove { x: 300., y: 300. });
+    ui.prepare_frame();
+
+    let kinds: Vec<u32> = log.borrow().iter().map(|(kind, _)| *kind).collect();
+    assert!(
+        !kinds.contains(&event::PRESS),
+        "its filter stopped each press: {kinds:?}"
+    );
+    for kind in [
+        event::RELEASE,
+        event::DOUBLE_CLICK,
+        event::AUX_CLICK,
+        event::POINTER_MOVE,
+        event::KEY,
+        event::KEY_UP,
+        event::FOCUS,
+        event::BLUR,
+        event::WHEEL,
+        event::PINCH,
+        event::NAVIGATE,
+    ] {
+        assert!(kinds.contains(&kind), "{kind} heard: {kinds:?}");
+    }
+    let hovers: Vec<bool> = log
+        .borrow()
+        .iter()
+        .filter(|(kind, _)| *kind == event::HOVER)
+        .map(|(_, flags)| flags & held::ON != 0)
+        .collect();
+    assert_eq!(
+        hovers,
+        [true],
+        "the script's filter let in through, not out"
+    );
+    let names = names.borrow();
+    let heard_names: std::collections::BTreeSet<&str> = names.iter().map(|(n, _)| *n).collect();
+    assert_eq!(
+        heard_names.len(),
+        12,
+        "every handler's filter but pointer lock's (no lock taken): {heard_names:?}"
+    );
+    let key = names.iter().find(|(n, _)| *n == "on_key").unwrap();
+    assert_eq!(
+        key.1.field("key"),
+        Some(&Value::Str("Character(\"k\")".into()))
+    );
+    let wheel = names.iter().find(|(n, _)| *n == "on_wheel").unwrap();
+    assert_eq!(wheel.1.field("dy"), Some(&Value::Num(7.)));
+    let back = names.iter().find(|(n, _)| *n == "on_navigate").unwrap();
+    assert_eq!(back.1.field("direction"), Some(&Value::Str("back".into())));
+    drop(names);
+
+    // Taken back, each is heard as it was.
+    host.set_scripts(Vec::new());
+    host.reload().unwrap();
+    composition.retract(rust).unwrap();
+    ui.prepare_frame();
+    log.borrow_mut().clear();
+    ui.dispatch(InputEvent::PointerMove { x, y });
+    click(&mut ui, x, y);
+    ui.dispatch(InputEvent::PointerMove { x: 300., y: 300. });
+    ui.prepare_frame();
+    let kinds: Vec<u32> = log.borrow().iter().map(|(kind, _)| *kind).collect();
+    assert!(kinds.contains(&event::PRESS), "{kinds:?}");
+    assert_eq!(
+        kinds.iter().filter(|k| **k == event::HOVER).count(),
+        2,
+        "in and out: {kinds:?}"
+    );
+}
+fn prop_fn(p: u16, f: u64, data: u64) -> RawProp {
+    RawProp {
+        c: 0,
+        ..prop(p, tag::FN, f, data)
+    }
+}
+fn find_pad(ui: &Ui) -> NodeId {
+    let scene = ui.scene.borrow();
+    let mut stack = vec![scene.root()];
+    while let Some(at) = stack.pop() {
+        let b = scene.bounds(at);
+        if b.width == 200. && b.height == 200. {
+            return at;
+        }
+        stack.extend(scene.children(at).iter().copied());
+    }
+    panic!("no pad")
+}
+
+/// A Rust `point`'s element takes the same filters: its label, disabled,
+/// tooltip, a style given its own value, and its handlers past a click.
+#[test]
+fn a_rust_points_element_takes_every_props_filters() {
+    use zgx::compose::prelude::*;
+    use zgx_script::Value;
+    let mut ui = Ui::new(400., 400.);
+    let (clicks, keys) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(0)));
+    let host = script_owner(
+        &ui,
+        r##"ui.filter { target = "#rusty", label = "Rusty one", tooltip = function(s) return "(" .. s .. ")" end, on_key = function(original, e) original(e) original(e) end }
+ui.filter { target = "#idle", disabled = true }"##,
+    );
+    let composition = Composition::of(&ui.runtime);
+    let rust = composition.owner("rust");
+    let seen: Rc<std::cell::RefCell<Vec<Value>>> = Rc::default();
+    {
+        let seen = seen.clone();
+        composition
+            .filter(rust, "#rusty", "w", 0, move |own| {
+                seen.borrow_mut().push(own.clone());
+                match own {
+                    Value::Num(w) => Value::Num(w * 2.),
+                    other => other,
+                }
+            })
+            .unwrap();
+    }
+    let (c, k) = (clicks.clone(), keys.clone());
+    let rusty = zgx_script::point("#rusty", move || {
+        button()
+            .id("rusty")
+            .w(60.)
+            .h(24.)
+            .on_event(move |cx| {
+                if cx.phase != zgx::input::EventPhase::Capture
+                    && matches!(cx.event, InputEvent::KeyDown { .. })
+                {
+                    k.set(k.get() + 1);
+                }
+            })
+            .child(text("Rusty"))
+            .tooltip("Hint")
+    });
+    let idle = zgx_script::point("#idle", move || {
+        button()
+            .id("idle")
+            .w(60.)
+            .h(24.)
+            .on_click(move || c.set(c.get() + 1))
+            .child(text("Idle"))
+    });
+    ui.mount(
+        zgx::compose::column()
+            .child(host.view())
+            .child(rusty)
+            .child(idle),
+    );
+    for _ in 0..3 {
+        ui.prepare_frame();
+    }
+    let described_now = described(&ui);
+    assert!(
+        described_now
+            .iter()
+            .any(|(label, d)| label == "Rusty one" && d == "(Hint)"),
+        "{described_now:?}"
+    );
+    assert_eq!(*seen.borrow(), [Value::Num(60.)]);
+    let rusty_node = element_of(&ui, "Rusty");
+    assert_eq!(ui.scene.borrow().bounds(rusty_node).width, 120.);
+    ui.input.focus(&ui.scene, Some(rusty_node));
+    ui.dispatch(InputEvent::KeyDown {
+        key: Key::Character("k".into()),
+        modifiers: Modifiers::default(),
+        repeat: false,
+    });
+    assert_eq!(keys.get(), 1, "called twice by its filter, heard once");
+    let (x, y) = center(ui.scene.borrow().bounds(element_of(&ui, "Idle")));
+    click(&mut ui, x, y);
+    assert_eq!(clicks.get(), 0, "disabled");
 }

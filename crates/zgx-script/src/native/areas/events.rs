@@ -412,7 +412,43 @@ pub(super) unsafe fn apply(mut view: View, own: &[RawProp]) -> View {
 }
 
 fn get(handlers: &Handlers, which: u32) -> Option<Handler> {
-    handlers.0[which as usize]
+    match DENIED.get() & (1 << which) {
+        0 => handlers.0[which as usize],
+        _ => None,
+    }
+}
+
+thread_local! {
+    /// The handlers what filters them at an element stopped, by [`event`]
+    /// kind, while its listener runs (`gated`).
+    static DENIED: Cell<u32> = const { Cell::new(0) };
+}
+/// `run`, an element's listener, with the handlers of the kinds in `denied`
+/// (a mask of [`event`]s) not called: what composition's filters stopped
+/// at a native tree's element, one listener hearing all its handlers.
+pub(crate) fn gated(denied: u32, run: impl FnOnce()) {
+    let was = DENIED.replace(denied);
+    run();
+    DENIED.set(was);
+}
+/// The [`event`] kind of a handler named as scripts name it, of those the
+/// one listener calls.
+pub(crate) fn kind_of(name: &str) -> Option<u32> {
+    Some(match name {
+        "on_key" => event::KEY,
+        "on_key_up" => event::KEY_UP,
+        "on_press" => event::PRESS,
+        "on_release" => event::RELEASE,
+        "on_pointer_move" => event::POINTER_MOVE,
+        "on_hover" => event::HOVER,
+        "on_focus" => event::FOCUS,
+        "on_blur" => event::BLUR,
+        "on_wheel" => event::WHEEL,
+        "on_pinch" => event::PINCH,
+        "on_double_click" => event::DOUBLE_CLICK,
+        "on_aux_click" => event::AUX_CLICK,
+        _ => return None,
+    })
 }
 
 fn flags_of(m: Modifiers) -> u32 {

@@ -608,9 +608,13 @@ fn apply_native(composition: &Composition, owner: Owner, rule: &Rule, token: &Rc
         Act::Wrap(m) => {
             let label = view(m);
             composition
-                .wrap(owner, target, rule.priority, move |el| {
-                    column().child(label()).child(el)
-                })
+                .contribute(
+                    owner,
+                    target,
+                    Placement::Wrap,
+                    rule.priority,
+                    move |el: View| column().child(label()).child(el),
+                )
                 .unwrap()
         }
         Act::Text(label) => {
@@ -679,7 +683,9 @@ fn run(seed: u64, steps: usize) {
     composition
         .contribute(base, ".nothing", Placement::Prepend, 0, div)
         .unwrap();
-    composition.wrap(base, ".nothing", 0, |el| el).unwrap();
+    composition
+        .contribute(base, ".nothing", Placement::Wrap, 0, |el: View| el)
+        .unwrap();
     h.frames(2);
     let effects = h.ui.runtime.effect_count();
     let token = Rc::new(());

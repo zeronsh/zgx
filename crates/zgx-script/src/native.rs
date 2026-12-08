@@ -12,7 +12,7 @@
 use crate::{
     lower::{apply, apply_all, apply_in, is_corner, is_transform},
     node::{Lit, Prop},
-    points::{Filtering, Selectable, filtered, mount_point},
+    points::{Filtering, KidIds, Selectable, filtered, mount_point},
     variants::{Layer, Recipe, covers, over},
 };
 #[doc(hidden)]
@@ -723,10 +723,6 @@ unsafe fn made<const COMPOSED: bool>(tree: &Tree, at: usize) -> View {
             apply_in(view.styles_mut(), &lits);
         }
     }
-    if raw.flags & flag::AREA != 0 {
-        // SAFETY: the caller's.
-        view = unsafe { areas::apply(view, own, raw.kind) };
-    }
     let range = match kids_made {
         true => 0..0,
         false => raw.kids as usize..(raw.kids as usize).saturating_add(raw.kids_len as usize),
@@ -737,11 +733,52 @@ unsafe fn made<const COMPOSED: bool>(tree: &Tree, at: usize) -> View {
             view = view.child(unsafe { made::<COMPOSED>(tree, kid as usize) });
         }
     }
-    if COMPOSED && let Some(composed) = tree.composed {
+    // After its children: what an area puts around it (a tooltip) holds
+    // all of it.
+    if raw.flags & flag::AREA != 0 {
         // SAFETY: the caller's.
-        return unsafe { (composed.selectable)(view, raw, own, filtering) };
+        view = unsafe { areas::apply(view, own, raw.kind) };
+    }
+    if COMPOSED && let Some(composed) = tree.composed {
+        // Its children's ids, for what orders them.
+        let ids = match raw.flags & flag::NAMED != 0 {
+            true => {
+                let range = match kids_made {
+                    true => 0..0,
+                    false => {
+                        raw.kids as usize..(raw.kids as usize).saturating_add(raw.kids_len as usize)
+                    }
+                };
+                let kids = kids
+                    .get(range)
+                    .unwrap_or(&[])
+                    .iter()
+                    .filter(|&&kid| (kid as usize) < at);
+                // SAFETY: the caller's.
+                kids.map(|&kid| unsafe { id_of(tree, kid as usize) })
+                    .collect()
+            }
+            false => Vec::new(),
+        };
+        // SAFETY: the caller's.
+        return unsafe { (composed.selectable)(view, raw, own, filtering, ids) };
     }
     view
+}
+/// The id of a tree's node `at`, if it has one.
+///
+/// # Safety
+/// As [`build`]'s.
+unsafe fn id_of(tree: &Tree, at: usize) -> Option<String> {
+    let raw = tree.nodes.get(at)?;
+    let own = tree
+        .props
+        .get(raw.props as usize..(raw.props as usize).saturating_add(raw.props_len as usize))?;
+    let id = own
+        .iter()
+        .find(|p| p.prop == extra::ID && p.tag == tag::STR)?;
+    // SAFETY: the caller's.
+    Some(unsafe { str_of(id) }.to_owned())
 }
 
 /// What makes a native tree's named elements mount points: reached through
@@ -750,7 +787,7 @@ unsafe fn made<const COMPOSED: bool>(tree: &Tree, at: usize) -> View {
 /// (the script engine, which a registry's entries may hold functions of).
 pub(crate) struct Composed {
     text: unsafe fn(&[RawProp], &Filtering) -> View,
-    selectable: unsafe fn(View, &RawNode, &[RawProp], Option<Filtering>) -> View,
+    selectable: unsafe fn(View, &RawNode, &[RawProp], Option<Filtering>, KidIds) -> View,
 }
 static COMPOSED: Composed = Composed {
     text: filtered_text,
@@ -823,8 +860,12 @@ unsafe fn selectable(
     raw: &RawNode,
     own: &[RawProp],
     filtering: Option<Filtering>,
+    kids: KidIds,
 ) -> View {
-    let mut at = Selectable::default();
+    let mut at = Selectable {
+        kids,
+        ..Selectable::default()
+    };
     let mut named = false;
     for p in own.iter().filter(|p| p.tag == tag::STR) {
         // SAFETY: the caller's.
@@ -859,6 +900,10 @@ unsafe fn selectable(
             at.name = Some(unsafe { str_of(only) }.to_owned());
         }
     }
+    use areas::events::extra::{ON_AUX_CLICK, ON_KEY};
+    at.gated = own
+        .iter()
+        .any(|p| (ON_KEY..=ON_AUX_CLICK).contains(&p.prop) && p.tag == tag::FN);
     // What owners add as its first or last child goes in a container's.
     let inside = !matches!(raw.kind, kind::TEXT | kind::LIST | kind::INPUT);
     mount_point(view, Rc::new(at), filtering, inside)

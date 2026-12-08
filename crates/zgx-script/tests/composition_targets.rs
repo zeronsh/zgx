@@ -400,7 +400,9 @@ ui.contribute { target = "#save", after = ui.text { id = "scripted", "Scripted" 
 /// portable from then on (the interface builds again, once).
 fn wraps_built(h: &mut Harness, composition: &Composition) {
     let first = composition.owner("first wrap");
-    composition.wrap(first, "#title", 0, |el| el).unwrap();
+    composition
+        .contribute(first, "#title", Placement::Wrap, 0, |el: View| el)
+        .unwrap();
     h.frames(2);
 }
 
@@ -414,7 +416,7 @@ fn a_wrap_coming_and_going_keeps_the_element_and_its_state() {
     assert_eq!(count(&mut h, "counter=2"), 1);
     let card = composition.owner("card");
     composition
-        .wrap(card, "#counter", 0, |el| {
+        .contribute(card, "#counter", Placement::Wrap, 0, |el: View| {
             column().child(text("Card")).child(el)
         })
         .unwrap();
@@ -425,7 +427,7 @@ fn a_wrap_coming_and_going_keeps_the_element_and_its_state() {
     // Wraps stack by priority, the lowest innermost.
     let outer = composition.owner("outer");
     composition
-        .wrap(outer, "#counter", 1, |el| {
+        .contribute(outer, "#counter", Placement::Wrap, 1, |el: View| {
             column().child(text("Outer")).child(el)
         })
         .unwrap();
@@ -468,7 +470,7 @@ end }"##,
     let composition = h.host.composition();
     let outer = composition.owner("outer");
     composition
-        .wrap(outer, "#counter", 1, |el| {
+        .contribute(outer, "#counter", Placement::Wrap, 1, |el: View| {
             column().child(text("Outer")).child(el)
         })
         .unwrap();

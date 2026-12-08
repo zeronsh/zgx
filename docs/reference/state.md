@@ -744,6 +744,7 @@ ui.contribute { target = "#save", before = ui.button { label = "Preview" } }
 - Any style by its name (`w`, `bg`, `opacity`, `p`…), or several as `style = { … }`: given as a script writes it (a number, `"50%"`, `"auto"`, a colour's `"#rrggbbaa"`; nil where the element sets none), returned as any value of that style.
 - A handler (`on_click`, `on_press`, `on_release`, `on_aux_click`, `on_double_click`, `on_pointer_lock`, `on_navigate`, `on_file_drop`, `on_file_hover`, `on_hover`, `on_pointer_move`, `on_key`, `on_key_up`, `on_focus`, `on_blur`, `on_wheel`, `on_pinch`) is `function(original, ...)`: called as the element's would be, given it (`original(...)` calls it) and what it was called with. Only a handler the element has is filtered. Of several, the last by order is called first, its `original` the one before it.
 - Its state stays the app's. A filter that fails is reported as the script's error, and the value shows as it was (a handler's: the element's isn't called).
+- A native element (a C or Odin tree's, made once, or a Rust `point`) takes every one of these but `items` (its lists hold a count and a row function, no values): a style's filter is given the element's own value, a handler's the event's table (`x`, `y`, `dx`, `dy`, `key`, `button`, `hovered`, `direction`…), and taken back each is as it was, the element not made again.
 
 ```luau
 -- file: scripts/shout.luau

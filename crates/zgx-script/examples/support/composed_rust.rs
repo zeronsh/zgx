@@ -49,7 +49,7 @@ pub fn counter(composition: &Composition, count: Signal<i64>) -> Owner {
 pub fn guard(composition: &Composition, counting: Signal<bool>) -> Owner {
     let owner = composition.owner("guard");
     composition
-        .wrap(owner, "#main", 0, |el| {
+        .contribute(owner, "#main", Placement::Wrap, 0, |el: View| {
             column()
                 .p(8.)
                 .rounded(8.)

@@ -24,7 +24,7 @@ use crate::node::{Adds, FilterFn, Filtered, HookContribution, Piece, Place};
 /// built fresh; a native tree's or a [`crate::point`]'s, made once, is
 /// hidden as if it weren't there, with no room, accessible node, focus,
 /// hits, paint or work a frame, and taken back it shows again, its state
-/// kept).
+/// kept), or around it (`Wrap`: the builder is given the element).
 #[doc(hidden)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Placement {
@@ -34,6 +34,44 @@ pub enum Placement {
     Prepend,
     Append,
     Remove,
+    Wrap,
+}
+
+/// What [`Composition::contribute`] builds from: `|| View` for a view of
+/// its own (every place but `Wrap`), `|el: View| View` for what it makes
+/// of the element (`Wrap`). Given the other kind, nothing is added
+/// (`ComposeError::BadProp`).
+#[doc(hidden)]
+pub trait Builds<Kind> {
+    #[doc(hidden)]
+    fn into_adds(self, place: Placement) -> Option<Adding>;
+}
+/// What a builder adds at its place ([`Builds`]), opaque.
+#[doc(hidden)]
+pub struct Adding(Adds);
+#[doc(hidden)]
+pub enum Own {}
+#[doc(hidden)]
+pub enum Around {}
+impl<F: Fn() -> View + 'static> Builds<Own> for F {
+    fn into_adds(self, place: Placement) -> Option<Adding> {
+        let place = match place {
+            Placement::Before => Place::Before,
+            Placement::After => Place::After,
+            Placement::Replace => Place::Replace,
+            Placement::Prepend => Place::Prepend,
+            Placement::Append => Place::Append,
+            Placement::Remove => return Some(Adding(Adds::Remove)),
+            Placement::Wrap => return None,
+        };
+        Some(Adding(Adds::Node(place, Piece::Built(Rc::new(self)))))
+    }
+}
+impl<F: Fn(View) -> View + 'static> Builds<Around> for F {
+    fn into_adds(self, place: Placement) -> Option<Adding> {
+        (place == Placement::Wrap)
+            .then(|| Adding(Adds::Wrap(crate::node::WrapFn::Rust(Rc::new(self)))))
+    }
 }
 
 /// An owner native code made ([`Composition::owner`]): what it adds is
@@ -64,7 +102,9 @@ pub enum ComposeError {
     /// The target is no selector: why.
     BadTarget(String),
     /// What is filtered is not one of text, label, hidden, disabled,
-    /// tooltip, items, order, class, a style or a handler (`on_click`…).
+    /// tooltip, items, order, class, a style or a handler (`on_click`…);
+    /// or a contribution's builder is not its place's (`|el| View` for
+    /// `Wrap`, `|| View` for the others).
     BadProp(String),
 }
 impl std::fmt::Display for ComposeError {
@@ -74,8 +114,9 @@ impl std::fmt::Display for ComposeError {
             ComposeError::BadTarget(why) => write!(f, "the target is no selector: {why}"),
             ComposeError::BadProp(prop) => write!(
                 f,
-                "`{prop}` is not filtered; one of text, label, hidden, disabled, tooltip, items, \
-                 order, class, a style or a handler (`on_click`…)"
+                "`{prop}` is not taken: a filter takes text, label, hidden, disabled, tooltip, \
+                 items, order, class, a style or a handler (`on_click`…), and `Wrap` an \
+                 `|el| View`, the other places an `|| View`"
             ),
         }
     }
@@ -112,50 +153,26 @@ impl Composition {
     }
     /// `build`'s view `place`d at each element `target` names (a selector,
     /// `#id`, `hook:name`, `role:button "Save"`, `a >> b`), built each
-    /// time one mounts (never for `Placement::Remove`). Among other owners'
-    /// at one element it goes by `priority` (lower first), then by owner,
-    /// then as `owner` added. It applies at any owner's elements but its
-    /// own, and never inside what it built.
-    pub fn contribute(
+    /// time one mounts (never for `Placement::Remove`). For
+    /// `Placement::Wrap`, `build` is `|el: View| View`: the element, as
+    /// the layers beneath leave it, inside what it makes; wraps stack by
+    /// `priority`, the lowest innermost, and the element keeps its state
+    /// as they come and go. Among other owners' at one element it goes by
+    /// `priority` (lower first), then by owner, then as `owner` added. It
+    /// applies at any owner's elements but its own, and never inside what
+    /// it built.
+    pub fn contribute<Kind>(
         &self,
         owner: Owner,
         target: &str,
         place: Placement,
         priority: i32,
-        build: impl Fn() -> View + 'static,
+        build: impl Builds<Kind>,
     ) -> Result<(), ComposeError> {
-        let place = match place {
-            Placement::Before => Place::Before,
-            Placement::After => Place::After,
-            Placement::Replace => Place::Replace,
-            Placement::Prepend => Place::Prepend,
-            Placement::Append => Place::Append,
-            Placement::Remove => return self.add(owner, target, priority, Adds::Remove),
-        };
-        self.add(
-            owner,
-            target,
-            priority,
-            Adds::Node(place, Piece::Built(Rc::new(build))),
-        )
-    }
-    /// Each element `target` names inside what `wrap` makes of it, given
-    /// the element as the layers beneath leave it: wraps stack by
-    /// `priority` (owner, as added), the lowest innermost, and the element
-    /// keeps its state as wraps come and go.
-    pub fn wrap(
-        &self,
-        owner: Owner,
-        target: &str,
-        priority: i32,
-        wrap: impl Fn(View) -> View + 'static,
-    ) -> Result<(), ComposeError> {
-        self.add(
-            owner,
-            target,
-            priority,
-            Adds::Wrap(crate::node::WrapFn::Rust(Rc::new(wrap))),
-        )
+        let Adding(adds) = build
+            .into_adds(place)
+            .ok_or_else(|| ComposeError::BadProp(format!("{place:?}")))?;
+        self.add(owner, target, priority, adds)
     }
     /// The `prop` (text, label, hidden, disabled, tooltip, items, order,
     /// class, any style, or a handler) of each element `target` names

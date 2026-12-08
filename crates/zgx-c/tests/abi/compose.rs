@@ -587,8 +587,8 @@ fn owners_wrap_a_trees_element_and_stack_by_priority() {
 }
 
 unsafe extern "C" fn wider(_: *mut c_void, _: *mut c_void, w: f64) -> f64 {
-    // A native element's own style isn't read back: none, NaN.
-    if w.is_nan() { 120. } else { w + 1. }
+    // Given the element's own (NaN where it sets none).
+    if w.is_nan() { 0. } else { w * 2. }
 }
 unsafe extern "C" fn allowed(data: *mut c_void, _: *mut c_void) -> bool {
     // SAFETY: the test's flag, live through the test.
@@ -688,4 +688,85 @@ fn filters_set_a_trees_style_and_stop_or_pass_its_click() {
     assert_eq!(width(), 60.);
     // SAFETY: the handle this test made, released once.
     unsafe { zgx_state_int_release(count) };
+}
+
+/// The keys given back in reverse, with one not among them (left out).
+unsafe extern "C" fn reverse(
+    data: *mut c_void,
+    _: *mut c_void,
+    text: *const u8,
+    len: usize,
+    out: *mut TextOut,
+) {
+    // SAFETY: zgx's: `len` bytes of UTF-8; the test's log, live through it.
+    let (text, seen) = unsafe {
+        (
+            std::str::from_utf8(std::slice::from_raw_parts(text, len)).unwrap(),
+            &*(data as *const std::cell::RefCell<Vec<String>>),
+        )
+    };
+    seen.borrow_mut().push(text.to_owned());
+    let back: Vec<&str> = text.split(' ').rev().chain(["nowhere"]).collect();
+    let back = back.join(" ");
+    // SAFETY: the out the filter was given.
+    unsafe { zgx_text_out_set(out, back.as_ptr(), back.len()) }
+}
+
+#[test]
+fn a_text_filter_orders_a_trees_children_by_their_keys() {
+    let h = Headless::new();
+    let mut t = Tree::default();
+    let a = t.node(
+        kind::TEXT,
+        &[str_prop("Alpha"), id_prop(extra::ID, "a")],
+        &[],
+    );
+    let b = t.node(kind::TEXT, &[str_prop("Beta")], &[]);
+    let c = t.node(
+        kind::TEXT,
+        &[str_prop("Gamma"), id_prop(extra::ID, "c")],
+        &[],
+    );
+    t.node(kind::COLUMN, &[id_prop(extra::ID, "list")], &[a, b, c]);
+    h.mount(&t);
+    let o = owner(&h, "sorter");
+    let seen = std::cell::RefCell::new(Vec::<String>::new());
+    let (target, order) = ("#list", "order");
+    // SAFETY: live; the strings live for the call, `seen` through the test.
+    let r = unsafe {
+        zgx_filter_text(
+            h.runtime(),
+            o,
+            target.as_ptr(),
+            target.len(),
+            order.as_ptr(),
+            order.len(),
+            0,
+            reverse,
+            &seen as *const _ as *mut c_void,
+            std::ptr::null_mut(),
+            None,
+        )
+    };
+    assert_eq!(r, COMPOSE_OK);
+    let y = |s: &str| {
+        let mut r = [0f32; 4];
+        // SAFETY: live; four floats.
+        assert!(unsafe { zgx_headless_bounds(h.0, s.as_ptr(), s.len(), 0, r.as_mut_ptr()) });
+        r[1]
+    };
+    assert!(h.shows("Alpha"));
+    assert_eq!(
+        *seen.borrow(),
+        ["a 2 c"],
+        "each child's id, or its place from 1"
+    );
+    assert!(y("Gamma") < y("Beta") && y("Beta") < y("Alpha"), "reversed");
+    // SAFETY: live.
+    assert_eq!(unsafe { zgx_retract(h.runtime(), o) }, COMPOSE_OK);
+    assert!(h.shows("Alpha"));
+    assert!(
+        y("Alpha") < y("Beta") && y("Beta") < y("Gamma"),
+        "as it was"
+    );
 }

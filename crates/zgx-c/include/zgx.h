@@ -174,8 +174,8 @@ typedef zgx_view *(*zgx_build)(void *data, void *user);
 typedef void (*zgx_free)(void *data, void *user);
 typedef void (*zgx_filter_text_fn)(void *data, void *user, const uint8_t *text, size_t len, zgx_text_out *out);
 typedef bool (*zgx_filter_bool_fn)(void *data, void *user, bool value);
-/* A style's number as it is (NaN where it has none: a native tree's element's
- * own style isn't read back); returns what it becomes. */
+/* A style's number as it is, a native tree's element's read back (NaN where
+ * it has none); returns what it becomes. */
 typedef double (*zgx_filter_number_fn)(void *data, void *user, double value);
 /* Whether the element's handler runs, with what it was called with. */
 typedef bool (*zgx_filter_handler_fn)(void *data, void *user);
@@ -187,10 +187,13 @@ int32_t zgx_filter_text(const zgx_runtime *runtime, uint64_t owner, const uint8_
 	const uint8_t *prop, size_t prop_len, int32_t priority, zgx_filter_text_fn f, void *data, void *user, zgx_free free);
 int32_t zgx_filter_bool(const zgx_runtime *runtime, uint64_t owner, const uint8_t *target, size_t len,
 	const uint8_t *prop, size_t prop_len, int32_t priority, zgx_filter_bool_fn f, void *data, void *user, zgx_free free);
-/* Text filters take text, label, tooltip, class and styles written as text
- * (a colour's "#rrggbbaa", "50%"); number filters a style's number; handler
- * filters a handler (on_click…). A native tree's element takes text, hidden,
- * style and on_click filters; the rest apply in script hosts. */
+/* Text filters take text, label, tooltip, class, styles written as text
+ * (a colour's "#rrggbbaa", "50%") and order (the children's keys, each its
+ * id or else its place from 1, apart by spaces, given back in the order they
+ * go); bool filters hidden and disabled; number filters a style's number;
+ * handler filters any of the 17 handlers (on_click, on_press, on_key…).
+ * Every element takes them, a native tree's and a Rust point's too, a
+ * style's filter given the element's own value. */
 int32_t zgx_filter_number(const zgx_runtime *runtime, uint64_t owner, const uint8_t *target, size_t len,
 	const uint8_t *prop, size_t prop_len, int32_t priority, zgx_filter_number_fn f, void *data, void *user, zgx_free free);
 int32_t zgx_filter_handler(const zgx_runtime *runtime, uint64_t owner, const uint8_t *target, size_t len,
