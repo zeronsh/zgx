@@ -1050,13 +1050,16 @@ fn variable_list<K: Eq + std::hash::Hash + Clone + 'static, W: WatchKind>(
                             .as_ref()
                             .unwrap()
                             .with_untracked(|size| *size);
-                        if observed_width != width || width <= 0. || !observed_height.is_finite() {
+                        if !crate::widgets::same_length(observed_width, width)
+                            || width <= 0.
+                            || !observed_height.is_finite()
+                        {
                             pending_measurement = true;
                             continue;
                         }
                         let observed_height = observed_height.max(1.);
                         let previous = heights.index.borrow().row_height(index);
-                        if previous.is_some_and(|old| old != observed_height)
+                        if previous.is_some_and(|old| !crate::widgets::same_length(old, observed_height))
                             // Do not assign an old keyed row's observation to a
                             // newly reordered item at its former position.
                             && key(index) == *entry_key
@@ -1518,7 +1521,9 @@ fn variable_list<K: Eq + std::hash::Hash + Clone + 'static, W: WatchKind>(
                             .and_then(|entry| entry.measurement.as_ref())
                             .is_some_and(|m| {
                                 m.with_untracked(|(w, h)| {
-                                    *w == width && width > 0. && h.is_finite()
+                                    crate::widgets::same_length(*w, width)
+                                        && width > 0.
+                                        && h.is_finite()
                                 })
                             })
                     };
