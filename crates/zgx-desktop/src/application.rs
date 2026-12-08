@@ -2302,6 +2302,14 @@ struct Host {
     /// runs, paints wait for it so input between refreshes cannot present
     /// extra frames (which would queue drawables and block the UI thread).
     frame_arrived: bool,
+    /// The refresh metadata delivered with `frame_arrived`, used so scroll
+    /// resampling and coasting advance on the display's exact refresh clock
+    /// rather than jittery CPU wake-up times.
+    current_frame: Option<Frame>,
+    /// True while dispatching synthetic events from `wheel_tape` replay so
+    /// macOS does not read an unrelated hardware `NSEvent` timestamp.
+    #[cfg(target_os = "macos")]
+    replaying_tape: bool,
     /// The frame being drawn is the one a display refresh asked for (not
     /// input's, drawn at once): it may wait to be handed over (`align_wait`).
     #[cfg(target_os = "macos")]
@@ -2766,6 +2774,9 @@ impl Host {
             #[cfg(target_os = "macos")]
             late_sample: LateSample::default(),
             frame_arrived: false,
+            current_frame: None,
+            #[cfg(target_os = "macos")]
+            replaying_tape: false,
             #[cfg(target_os = "macos")]
             refresh_frame: false,
             trim_at: None,
@@ -3254,8 +3265,21 @@ impl Host {
         {
             self.recover_renderer();
         }
-        self.spend_spare_time()?;
-        match self.draw_frame() {
+        // When presenting into CAMetalLayer drawables, commit the current
+        // frame to the GPU first and run spare row-building after it in
+        // parallel with GPU execution: `draw_frame` does not block waiting for
+        // the GPU, so spare work never steals from the current refresh deadline.
+        #[cfg(target_os = "macos")]
+        let spare_after = self
+            .renderer
+            .as_ref()
+            .is_some_and(|renderer| renderer.wants_drawables() || renderer.drawables_showing());
+        #[cfg(not(target_os = "macos"))]
+        let spare_after = false;
+        if !spare_after {
+            self.spend_spare_time()?;
+        }
+        let result = match self.draw_frame() {
             Err(error)
                 if error
                     .downcast_ref::<zgx_gpu::GpuError>()
@@ -3287,7 +3311,11 @@ impl Host {
                 Ok(())
             }
             other => other,
+        };
+        if spare_after && result.is_ok() {
+            self.spend_spare_time()?;
         }
+        result
     }
     /// The first half of a refresh just delivered, on the rows about to come
     /// into view (`zgx::spare`): the frame then draws what that changed, its
@@ -3394,8 +3422,20 @@ impl Host {
             return Ok(());
         }
         // A large removal's effects are freed a chunk per frame (`Ui::reclaim`,
-        // as the frame is prepared): frames keep coming until they are.
-        if self.context.ui.reclaiming() {
+        // as the frame is prepared): frames keep coming until they are. While
+        // a display link or refresh timer is already pacing frames, let the
+        // next scheduled refresh reclaim the next chunk instead of injecting
+        // an unpaced `RedrawRequested` mid-refresh.
+        #[cfg(target_os = "macos")]
+        let paced_reclaim = self.link_paced || self.vsync_paced;
+        #[cfg(windows)]
+        let paced_reclaim = self
+            .display_link
+            .as_ref()
+            .is_some_and(|link| link.running());
+        #[cfg(not(any(target_os = "macos", windows)))]
+        let paced_reclaim = false;
+        if self.context.ui.reclaiming() && !paced_reclaim {
             window.request_redraw();
         }
         // The layout inspector's overlay and warnings follow layout (and
@@ -6191,8 +6231,16 @@ impl Host {
                     self.modifiers.shift && !self.modifiers.control,
                 );
                 #[cfg(target_os = "macos")]
+                let event_at = if self.replaying_tape {
+                    std::time::Instant::now()
+                } else {
+                    crate::coast::event_time()
+                };
+                #[cfg(not(target_os = "macos"))]
+                let event_at = std::time::Instant::now();
+                #[cfg(target_os = "macos")]
                 if self.trackpad == Trackpad::Fingers {
-                    self.coast.scrolled((dx, dy), crate::coast::event_time());
+                    self.coast.scrolled((dx, dy), event_at);
                 }
                 // Receipt, application and presentation share the log's host
                 // clock. This is host receipt, not the native event timestamp.
@@ -6273,9 +6321,11 @@ impl Host {
                     let now = std::time::Instant::now();
                     self.scroll.position = self.cursor;
                     match delta {
-                        MouseScrollDelta::PixelDelta(_) => self.scroll.push_precise(now, (dx, dy)),
+                        MouseScrollDelta::PixelDelta(_) => {
+                            self.scroll.push_precise(event_at, (dx, dy))
+                        }
                         MouseScrollDelta::LineDelta(x, y) if continuous_lines(x, y) => {
-                            self.scroll.push_precise(now, (dx, dy))
+                            self.scroll.push_precise(event_at, (dx, dy))
                         }
                         MouseScrollDelta::LineDelta(..) => self.scroll.push_wheel(now, (dx, dy)),
                     }
@@ -6555,10 +6605,11 @@ impl Host {
             self.popups.follow(window, &drag);
         }
     }
-    /// A device pixel, in the window's points: where scrolled content
-    /// rests crisp (`Touches::coast`, `Touches::wheel`).
+    /// A device pixel, in the window's zoomed points: where scrolled content
+    /// rests crisp (`Touches::coast`, `Touches::wheel`, `Coast::sample_step`).
+    /// `scale_factor` is already `display_scale * zoom` (`content_scale`).
     fn device_pixel(&self) -> f32 {
-        1. / (self.scale_factor as f32 * self.context.ui.zoom() as f32)
+        1. / self.scale_factor as f32
     }
     /// Its drag left the app's windows: carrying what other apps take
     /// (`View::drag_export`), it becomes the platform's.
@@ -7145,11 +7196,20 @@ impl Host {
             match due {
                 crate::wheel_tape::Due::Wheel(delta, phase) => {
                     self.cursor = at;
-                    self.window_event(WindowEvent::MouseWheel {
+                    #[cfg(target_os = "macos")]
+                    {
+                        self.replaying_tape = true;
+                    }
+                    let res = self.window_event(WindowEvent::MouseWheel {
                         device_id: winit::event::DeviceId::dummy(),
                         delta,
                         phase,
-                    })?;
+                    });
+                    #[cfg(target_os = "macos")]
+                    {
+                        self.replaying_tape = false;
+                    }
+                    res?;
                 }
                 // A scripted pointer: moved there, then pressed or released,
                 // as the platform reports a hand's.
@@ -7174,6 +7234,8 @@ impl Host {
                 }
             }
         }
+        let target_time = self.current_frame.map(|frame| frame.time);
+        let pixel_step = self.device_pixel();
         if self.scroll.pending() {
             // Each refresh applies the motion due by then; with no refreshes
             // coming (hidden, minimized), everything applies at once.
@@ -7186,8 +7248,12 @@ impl Host {
                 });
                 self.scroll.flush()
             } else if self.frame_arrived {
-                self.scroll
-                    .sample(std::time::Instant::now(), self.frame_interval)
+                self.scroll.sample_for(
+                    std::time::Instant::now(),
+                    target_time,
+                    self.frame_interval,
+                    pixel_step,
+                )
             } else {
                 None
             };
@@ -7231,10 +7297,12 @@ impl Host {
         #[cfg(target_os = "macos")]
         if self.coast.active() && (self.frame_arrived || !self.frames_presented()) {
             let shows = match self.frames_presented() {
-                true => std::time::Instant::now() + self.frame_interval,
+                true => {
+                    target_time.unwrap_or_else(|| std::time::Instant::now() + self.frame_interval)
+                }
                 false => self.coast.ends().unwrap_or_else(std::time::Instant::now),
             };
-            if let Some(((delta_x, delta_y), done)) = self.coast.sample(shows) {
+            if let Some(((delta_x, delta_y), done)) = self.coast.sample_step(shows, pixel_step) {
                 if delta_x != 0. || delta_y != 0. {
                     zgx_gpu::present_log::log(|| {
                         format!("scroll-applied source=coast dx={delta_x:.3} dy={delta_y:.3}")
@@ -7439,6 +7507,7 @@ impl Host {
                 self.refresh_frame = paced && self.frame_arrived;
             }
             self.frame_arrived = false;
+            self.current_frame = None;
             self.draw()?;
             #[cfg(target_os = "macos")]
             {
@@ -7513,6 +7582,7 @@ impl Host {
             return;
         }
         self.frame_arrived = true;
+        self.current_frame = Some(frame);
         // A native tick leaves the watchdog where it is (`arm_watchdog`).
         if !self.frame_watchdog {
             self.frame_deadline = None;
@@ -7528,6 +7598,8 @@ impl Host {
     /// pool would show.
     #[cfg(target_os = "macos")]
     fn rephased(&mut self, waited: std::time::Duration) {
+        self.scroll.on_rephase(self.frame_interval);
+        self.coast.on_rephase(self.frame_interval);
         self.rephases += 1;
         if cfg!(debug_assertions) || zgx::profile::enabled() {
             let gaps: Vec<String> = self
@@ -7697,25 +7769,27 @@ impl Host {
                 .frames
                 .demanded_rate(refresh)
                 .filter(|rate| !scrolling && !inputting && *rate < refresh - 0.5);
-            // Animating at the display's rate, the link paces every frame:
-            // locked to the display, frames reach the window server one a
-            // refresh, where a timer's wake-ups wander by milliseconds and
-            // leave some refreshes without a new frame. Otherwise (slower
-            // updates, scrolling) a timer paces them on the grid the link last
-            // reported, and the link (a thread spinning to each refresh) runs
-            // again only to resync.
-            let animating = wanted && rate.is_none() && !scrolling;
-            self.link_paced = animating;
+            // Animating at the display's rate, or scrolling into CAMetalLayer
+            // drawables, the link paces every frame: locked to the display (and
+            // in phase with the layer's drawable pool via `CADisplayLink`),
+            // frames reach the window server one a refresh with low latency and
+            // no timer wander. Slower updates and tile-path scrolls use the
+            // aligned timer instead.
+            let full_rate = wanted && rate.is_none();
             if let Some(renderer) = &mut self.renderer {
-                renderer.set_full_rate(wanted && rate.is_none());
+                renderer.set_full_rate(full_rate);
                 renderer.set_scrolling(scrolling);
             }
-            // Drawables are paced by the view's own link, tiles by the
-            // display's (see `frame_source::display_link`).
+            // Drawables are paced by the view's own link (`CADisplayLink`),
+            // tiles by the display's (`CVDisplayLink`, see
+            // `frame_source::display_link`). Check `wants_drawables()` too so
+            // the very first frame of a scroll starts on `CADisplayLink`.
             let drawables = self
                 .renderer
                 .as_ref()
-                .is_some_and(|renderer| renderer.drawables_showing());
+                .is_some_and(|renderer| renderer.drawables_showing() || renderer.wants_drawables());
+            let animating = full_rate && (!scrolling || drawables);
+            self.link_paced = animating;
             // A GPU view's plane keeps to the window's clock: on the view's
             // link, skipping a tick when its drawables waited, its frames
             // waited a refresh as often (M5 Max, window 36: p99 17.6 ms
@@ -7723,6 +7797,9 @@ impl Host {
             // paced as well, but the window server's GPU rose from 1.9% to
             // 8.0%, near a composited view's 9.1%.
             link.set_view_clock(drawables);
+            if wanted && drawables {
+                link.set_preferred_rate_with_max(refresh as f32, rate);
+            }
             // Once the link has reported the grid, the timer continues it:
             // a scroll starting after a pause, or the grid going stale, keeps
             // its frames on the timer while the link reports again (see

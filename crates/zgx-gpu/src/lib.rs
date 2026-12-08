@@ -3788,6 +3788,11 @@ struct LayerPresent {
     /// `SCROLL_DRAWABLES`, its full-rate frames draw into drawables.
     #[cfg(target_os = "macos")]
     scrolling: bool,
+    /// Brief holdover after a scroll ends so post-scroll full-rate animations
+    /// (such as scrollbar fades) stay on drawables instead of flipping to tiles
+    /// and allocating plain surfaces mid-fade.
+    #[cfg(target_os = "macos")]
+    scroll_until: Option<std::time::Instant>,
     /// Where this window is in the full-rate paths' trial (`PRESENT_AUTO`).
     #[cfg(target_os = "macos")]
     trial: Trial,
@@ -3924,7 +3929,10 @@ impl LayerPresent {
         // the main thread waited for that work (`finish_direct`), the next
         // frame's input unread meanwhile. Not during the trial, which
         // measures the paths as they are.
-        let scroll = self.scrolling
+        let scroll = (self.scrolling
+            || self
+                .scroll_until
+                .is_some_and(|until| std::time::Instant::now() < until))
             && *SCROLL_DRAWABLES
             && !matches!(self.trial, Trial::Tiles { .. } | Trial::Drawables { .. });
         (auto || self.drawables.unwrap_or(*PRESENT_DRAWABLE || scroll) && self.full_rate)
@@ -4044,16 +4052,14 @@ static DXGI_PRESENT: std::sync::LazyLock<bool> =
 static PRESENT_DRAWABLE: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
     zgx::env::var_os("ZGX_PRESENT_DRAWABLE").is_some_and(|v| v != "0" && v != "auto")
 });
-/// `ZGX_SCROLL_DRAWABLES=1`: a live scroll's full-rate frames draw into
-/// drawables, which Metal presents once their GPU work is done, so the main
-/// thread doesn't wait for that work (`LayerPresent::scrolling`). Off, they
-/// show as tiles, as at rest. Measured (M1 Max at 120 Hz, a heavy chat):
-/// drawables showed 84 of 86 refreshes, but 32 ms from a frame's start to
-/// its showing at the median (p99 45), about twice a tile's: opt in, until
-/// that is understood.
+/// `ZGX_SCROLL_DRAWABLES=0`: fall back to tiles during a live scroll.
+/// On by default: a live scroll's full-rate frames draw into `CAMetalLayer`
+/// drawables paced by the view's `CADisplayLink`, which Metal presents once
+/// their GPU work completes without blocking the main thread or losing frames
+/// to WindowServer tile races (`LayerPresent::scrolling`).
 #[cfg(target_os = "macos")]
 static SCROLL_DRAWABLES: std::sync::LazyLock<bool> =
-    std::sync::LazyLock::new(|| zgx::env::var_os("ZGX_SCROLL_DRAWABLES").is_some_and(|v| v != "0"));
+    std::sync::LazyLock::new(|| zgx::env::var_os("ZGX_SCROLL_DRAWABLES").is_none_or(|v| v != "0"));
 /// `ZGX_PRESENT_DRAWABLE=auto`: full-rate frames take whichever path costs
 /// less on this machine (`TrialRule`), tried once per machine (`verdicts`);
 /// slower frames stay tiles.
@@ -14453,7 +14459,7 @@ impl GpuRenderer {
             }
             carried.clear();
             let whole = |value: f32| {
-                let scaled = value * self.scale;
+                let scaled = f64::from(value) * f64::from(self.scale);
                 ((scaled - scaled.round()).abs() < 1e-3).then_some(scaled.round() as i32)
             };
             // The copy of `clip`'s pixels the move makes, if the move is whole.
@@ -17800,7 +17806,13 @@ impl GpuRenderer {
                 plane,
                 present.frame + 1,
                 present.buffers[index].1,
-                if plain { "plain" } else { "show" },
+                if present.buffers[index].0.drawable {
+                    "drawable"
+                } else if plain {
+                    "plain"
+                } else {
+                    "show"
+                },
                 present.full_rate,
             )
         });
@@ -18326,6 +18338,12 @@ impl GpuRenderer {
     pub fn set_scrolling(&mut self, #[allow(unused)] scrolling: bool) {
         #[cfg(target_os = "macos")]
         if let Some(present) = &mut self.layer_present {
+            const SCROLL_LINGER: std::time::Duration = std::time::Duration::from_millis(750);
+            if present.scrolling && !scrolling {
+                present.scroll_until = Some(std::time::Instant::now() + SCROLL_LINGER);
+            } else if scrolling {
+                present.scroll_until = None;
+            }
             present.scrolling = scrolling;
         }
     }
@@ -18919,18 +18937,28 @@ impl GpuRenderer {
         self.retain_views();
         // Idle: only the shown surface is needed; the next frame makes another.
         #[cfg(target_os = "macos")]
-        if let Some(present) = &mut self.layer_present
-            && present.current.is_none()
-            && let Some(shown) = present.shown
         {
-            let kept = present.buffers.swap_remove(shown);
-            present.buffers = vec![kept];
-            present.shown = Some(0);
-            if let Some(layer) = &mut present.layer {
-                layer.rest(&present.buffers[0].0);
-                layer.keep(std::iter::once(present.buffers[0].0.surface.id()));
-                // At rest on a tile, the drawables' pool goes too.
-                if !present.buffers[0].0.drawable {
+            self.finish_direct();
+            if let Some(present) = &mut self.layer_present
+                && present.current.is_none()
+                && let Some(shown) = present.shown
+            {
+                present.scroll_until = None;
+                let kept = present.buffers.swap_remove(shown);
+                present.buffers = vec![kept];
+                present.shown = Some(0);
+                if let Some(layer) = &mut present.layer {
+                    // At rest, hand any shown drawable surface back to a plain
+                    // tile and drop the drawable pool so idle windows hold one
+                    // surface.
+                    if present.buffers[0].0.drawable {
+                        present.buffers[0].0.tag_srgb();
+                        layer.show_plain(&present.buffers[0].0, self.background.3 == 255);
+                        present.buffers[0].0.drawable = false;
+                    } else {
+                        layer.rest(&present.buffers[0].0);
+                    }
+                    layer.keep(std::iter::once(present.buffers[0].0.surface.id()));
                     layer.release_drawables();
                 }
             }
@@ -19189,6 +19217,15 @@ impl GpuRenderer {
             .as_ref()
             .and_then(|present| present.layer.as_ref())
             .is_some_and(|layer| layer.drawables_shown())
+    }
+    /// Whether the next frame will present as a drawable (macOS): lets the host
+    /// switch to the view's `CADisplayLink` before the first scrollable frame
+    /// renders, instead of starting out of phase on `FrameTimer`.
+    #[cfg(target_os = "macos")]
+    pub fn wants_drawables(&self) -> bool {
+        self.layer_present
+            .as_ref()
+            .is_some_and(|present| present.drawable_frame())
     }
     /// Whether canvases' filled areas draw on the GPU here, or rasterize
     /// (Direct3D 12 compiling with FXC, which can't compile their shader).
@@ -22297,57 +22334,68 @@ fn scissor(r: Rect, scale: f32, width: u32, height: u32) -> Option<(u32, u32, u3
 }
 // Each activated filter contributes its complete clipped output and sampling
 // halo. Bounding merges may touch previously unrelated filters; rescan until
-// all such dependencies are included. Each filter activates at most once.
+// all such dependencies are included. Each filter activates at most once, and
+// every activated dependency stays inside a single contiguous region so a
+// backdrop read is never split across regions.
 fn blur_damage(damage: &[Rect], filters: &[(Rect, f32)], viewport: Rect, scale: f32) -> Vec<Rect> {
-    let mut regions = merge_damage(damage, viewport, scale);
+    if filters.is_empty() {
+        return merge_damage(damage, viewport, scale);
+    }
+    let mut regions = merge_damage_px(damage, viewport, scale);
+    let width = (viewport.width * scale).round() as u32;
+    let height = (viewport.height * scale).round() as u32;
     let mut dependencies: Vec<_> = filters
         .iter()
         .filter_map(|(output, _radius)| {
-            let width = (viewport.width * scale).round() as u32;
-            let height = (viewport.height * scale).round() as u32;
             let output = output.intersection(viewport)?;
             // A filter samples only its own visible pixels, so damage
             // anywhere in them re-blurs all of them, and nothing beyond.
             let (x, y, w, h) = scissor(output, scale, width, height)?;
-            let (left, top, right, bottom) = (x, y, x + w, y + h);
-            let dependency = Rect::new(
-                left as f32 / scale,
-                top as f32 / scale,
-                (right - left) as f32 / scale,
-                (bottom - top) as f32 / scale,
-            );
-            Some((dependency, false))
+            Some((
+                PxRect {
+                    x0: x as i32,
+                    y0: y as i32,
+                    x1: (x + w) as i32,
+                    y1: (y + h) as i32,
+                },
+                false,
+            ))
         })
         .collect();
-    // Each pass takes every dependency the regions meet (those it took
-    // among them, so one meeting another just taken joins too), then merges
-    // once: not once a dependency, which made a frame of many readers
-    // quadratic.
+    // Each pass unions every newly-touched dependency with all overlapping
+    // regions (never splitting a dependency) and merges nearby disjoint pairs,
+    // repeating until no further dependencies are touched.
     loop {
-        let before = regions.len();
+        let mut activated = false;
         for (dependency, processed) in &mut dependencies {
-            if !*processed && regions.iter().any(|region| region.intersects(*dependency)) {
-                regions.push(*dependency);
+            if !*processed
+                && regions
+                    .as_slice()
+                    .iter()
+                    .any(|region| region.intersects(*dependency))
+            {
                 *processed = true;
+                activated = true;
+                let mut merged = *dependency;
+                let mut i = 0;
+                while i < regions.len() {
+                    if regions.as_slice()[i].intersects(merged) {
+                        merged = merged.union(regions.swap_remove(i));
+                        i = 0;
+                    } else {
+                        i += 1;
+                    }
+                }
+                regions.push(merged);
             }
         }
-        if regions.len() == before {
+        if !activated {
             break;
         }
-        regions = merge_damage(&regions, viewport, scale);
+        merge_close_disjoint(&mut regions);
     }
-    regions
-}
-fn rounded_damage(rect: Rect, viewport: Rect, scale: f32) -> Option<Rect> {
-    let rect = rect.intersection(viewport)?;
-    let x = (rect.x * scale).floor() / scale;
-    let y = (rect.y * scale).floor() / scale;
-    Some(Rect::new(
-        x,
-        y,
-        ((rect.x + rect.width) * scale).ceil() / scale - x,
-        ((rect.y + rect.height) * scale).ceil() / scale - y,
-    ))
+    cap_damage_regions(&mut regions);
+    regions.to_rects(scale)
 }
 /// Push a panel quad. An opaque one with rounded corners or a border paints
 /// exactly its fill colour away from its edges (in `shade`: past the corner
@@ -22582,41 +22630,358 @@ fn cluster_damage(damage: &[Rect], viewport: Rect) -> Vec<Rect> {
     // A cell as large as the viewport always fits.
     found.expect("a grid fits")
 }
-fn merge_damage(damage: &[Rect], viewport: Rect, scale: f32) -> Vec<Rect> {
+#[derive(Clone, Copy)]
+struct PxRect {
+    x0: i32,
+    y0: i32,
+    x1: i32,
+    y1: i32,
+}
+impl PxRect {
+    fn from_rect(rect: Rect, viewport: Rect, scale: f32) -> Option<Self> {
+        let rect = rect.intersection(viewport)?;
+        let x0 = (rect.x * scale).floor() as i32;
+        let y0 = (rect.y * scale).floor() as i32;
+        let x1 = ((rect.x + rect.width) * scale).ceil() as i32;
+        let y1 = ((rect.y + rect.height) * scale).ceil() as i32;
+        (x1 > x0 && y1 > y0).then_some(Self { x0, y0, x1, y1 })
+    }
+    fn area(self) -> f32 {
+        (self.x1 - self.x0) as f32 * (self.y1 - self.y0) as f32
+    }
+    fn intersects(self, other: Self) -> bool {
+        self.x0 < other.x1 && other.x0 < self.x1 && self.y0 < other.y1 && other.y0 < self.y1
+    }
+    fn union(self, other: Self) -> Self {
+        Self {
+            x0: self.x0.min(other.x0),
+            y0: self.y0.min(other.y0),
+            x1: self.x1.max(other.x1),
+            y1: self.y1.max(other.y1),
+        }
+    }
+    /// Up to four non-overlapping pieces of `self` outside `cut`.
+    fn minus(self, cut: Self, out: &mut PxBuf) {
+        let cx0 = self.x0.max(cut.x0);
+        let cy0 = self.y0.max(cut.y0);
+        let cx1 = self.x1.min(cut.x1);
+        let cy1 = self.y1.min(cut.y1);
+        if cx0 >= cx1 || cy0 >= cy1 {
+            out.push(self);
+            return;
+        }
+        if self.y0 < cy0 {
+            out.push(Self {
+                x0: self.x0,
+                y0: self.y0,
+                x1: self.x1,
+                y1: cy0,
+            });
+        }
+        if cy1 < self.y1 {
+            out.push(Self {
+                x0: self.x0,
+                y0: cy1,
+                x1: self.x1,
+                y1: self.y1,
+            });
+        }
+        if self.x0 < cx0 {
+            out.push(Self {
+                x0: self.x0,
+                y0: cy0,
+                x1: cx0,
+                y1: cy1,
+            });
+        }
+        if cx1 < self.x1 {
+            out.push(Self {
+                x0: cx1,
+                y0: cy0,
+                x1: self.x1,
+                y1: cy1,
+            });
+        }
+    }
+    fn to_rect(self, scale: f32) -> Rect {
+        // Power-of-two scales (1x, 2x, 4x) divide exact integer pixel
+        // coordinates without rounding error in `f32`.
+        if scale == 1. || scale == 2. || scale == 4. {
+            let inv = 1. / scale;
+            return Rect::new(
+                self.x0 as f32 * inv,
+                self.y0 as f32 * inv,
+                (self.x1 - self.x0) as f32 * inv,
+                (self.y1 - self.y0) as f32 * inv,
+            );
+        }
+        let s = f64::from(scale);
+        let lower = |px: i32| {
+            let target = px as f32;
+            let mut v = (f64::from(px) / s) as f32;
+            if scale.is_finite() && scale > 0. {
+                while v * scale < target {
+                    v = v.next_up();
+                }
+            }
+            v
+        };
+        let upper = |start: f32, px: i32| {
+            let target = px as f32;
+            let mut end = (f64::from(px) / s) as f32;
+            if scale.is_finite() && scale > 0. {
+                while end * scale > target {
+                    end = end.next_down();
+                }
+            }
+            let mut len = end - start;
+            if scale.is_finite() && scale > 0. {
+                while len > 0. && (start + len) * scale > target {
+                    len = len.next_down();
+                }
+            }
+            len
+        };
+        let x = lower(self.x0);
+        let y = lower(self.y0);
+        Rect::new(x, y, upper(x, self.x1), upper(y, self.y1))
+    }
+}
+const INLINE_PX: usize = 40;
+#[allow(clippy::large_enum_variant)]
+enum PxBuf {
+    Inline {
+        buf: [PxRect; INLINE_PX],
+        len: usize,
+    },
+    Heap(Vec<PxRect>),
+}
+impl PxBuf {
+    fn new() -> Self {
+        Self::Inline {
+            buf: [PxRect {
+                x0: 0,
+                y0: 0,
+                x1: 0,
+                y1: 0,
+            }; INLINE_PX],
+            len: 0,
+        }
+    }
+    fn len(&self) -> usize {
+        match self {
+            Self::Inline { len, .. } => *len,
+            Self::Heap(v) => v.len(),
+        }
+    }
+    fn as_slice(&self) -> &[PxRect] {
+        match self {
+            Self::Inline { buf, len } => &buf[..*len],
+            Self::Heap(v) => v,
+        }
+    }
+    fn as_mut_slice(&mut self) -> &mut [PxRect] {
+        match self {
+            Self::Inline { buf, len } => &mut buf[..*len],
+            Self::Heap(v) => v,
+        }
+    }
+    fn push(&mut self, rect: PxRect) {
+        match self {
+            Self::Inline { buf, len } => {
+                if *len < INLINE_PX {
+                    buf[*len] = rect;
+                    *len += 1;
+                } else {
+                    let mut v = Vec::with_capacity(INLINE_PX * 2);
+                    v.extend_from_slice(&buf[..*len]);
+                    v.push(rect);
+                    *self = Self::Heap(v);
+                }
+            }
+            Self::Heap(v) => v.push(rect),
+        }
+    }
+    fn pop(&mut self) -> Option<PxRect> {
+        match self {
+            Self::Inline { buf, len } => {
+                if *len == 0 {
+                    None
+                } else {
+                    *len -= 1;
+                    Some(buf[*len])
+                }
+            }
+            Self::Heap(v) => v.pop(),
+        }
+    }
+    fn swap_remove(&mut self, index: usize) -> PxRect {
+        match self {
+            Self::Inline { buf, len } => {
+                let last = *len - 1;
+                let removed = buf[index];
+                buf[index] = buf[last];
+                *len = last;
+                removed
+            }
+            Self::Heap(v) => v.swap_remove(index),
+        }
+    }
+    fn to_rects(&self, scale: f32) -> Vec<Rect> {
+        let slice = self.as_slice();
+        let mut out = Vec::with_capacity(slice.len());
+        for r in slice {
+            out.push(r.to_rect(scale));
+        }
+        out
+    }
+}
+fn merge_close_disjoint(regions: &mut PxBuf) {
+    let worth_merging = |a: PxRect, b: PxRect| {
+        let (aa, ba) = (a.area(), b.area());
+        a.union(b).area() <= aa + ba + aa.min(ba) * 0.5 + NEAR_PIXELS
+    };
+    // Greedily merge pairs whose bounding box wastes little area and stays
+    // disjoint from every other region. Each merge shrinks `regions` by 1.
+    loop {
+        let mut merged = false;
+        let len = regions.len();
+        'outer: for i in 0..len {
+            for j in (i + 1)..len {
+                let slice = regions.as_slice();
+                let (a, b) = (slice[i], slice[j]);
+                if !worth_merging(a, b) {
+                    continue;
+                }
+                let u = a.union(b);
+                if slice
+                    .iter()
+                    .enumerate()
+                    .any(|(k, other)| k != i && k != j && u.intersects(*other))
+                {
+                    continue;
+                }
+                regions.as_mut_slice()[i] = u;
+                regions.swap_remove(j);
+                merged = true;
+                break 'outer;
+            }
+        }
+        if !merged {
+            break;
+        }
+    }
+}
+fn cap_damage_regions(regions: &mut PxBuf) {
+    // Enforce `MAX_REGIONS` by merging the pair that adds the fewest wasted
+    // pixels, absorbing any regions the resulting union overlaps.
+    while regions.len() > MAX_REGIONS {
+        let slice = regions.as_slice();
+        let mut best: Option<(f32, usize, usize)> = None;
+        for i in 0..slice.len() {
+            for j in (i + 1)..slice.len() {
+                let (a, b) = (slice[i], slice[j]);
+                let waste = a.union(b).area() - a.area() - b.area();
+                if best.is_none_or(|(w, ..)| waste < w) {
+                    best = Some((waste, i, j));
+                }
+            }
+        }
+        let Some((_, i, j)) = best else {
+            break;
+        };
+        let mut merged = slice[i].union(slice[j]);
+        regions.swap_remove(j);
+        regions.swap_remove(i);
+        let mut k = 0;
+        while k < regions.len() {
+            if regions.as_slice()[k].intersects(merged) {
+                merged = merged.union(regions.swap_remove(k));
+                k = 0;
+            } else {
+                k += 1;
+            }
+        }
+        regions.push(merged);
+    }
+}
+#[inline(never)]
+fn merge_damage_px(damage: &[Rect], viewport: Rect, scale: f32) -> PxBuf {
     // Each region redraws every batch it touches: nearby small ones (the
     // dots of a spinner) are fewer draws as one, for a few more pixels. The
     // pixels gained are bounded by the smaller region, so a large region
     // doesn't swallow every small one in reach, growing as it goes.
-    let area = |r: Rect| r.width * r.height * scale * scale;
-    let close = |a: Rect, b: Rect| {
-        let (a, b) = (area(a), area(b));
-        a + b + a.min(b) * 0.5 + NEAR_PIXELS
-    };
-    let close = |a: Rect, b: Rect| a.intersects(b) || area(a.union(b)) <= close(a, b);
-    let mut regions: Vec<Rect> = Vec::new();
+    //
+    // Intersecting perpendicular strips (e.g. a horizontal scroll-exposed band
+    // meeting a 1 px vertical edge sliver or vertical scrollbar thumb) are NOT
+    // blindly unioned into the bounding box of the whole viewport: instead the
+    // overlap is subtracted so regions remain strictly pixel-disjoint without
+    // turning a 0.08 MPx strip into a 5.9 MPx full-viewport repaint.
+    if damage.len() <= 1 {
+        let mut regions = PxBuf::new();
+        if let Some(rect) = damage
+            .first()
+            .and_then(|r| PxRect::from_rect(*r, viewport, scale))
+        {
+            regions.push(rect);
+        }
+        return regions;
+    }
     let rounded: Vec<Rect>;
-    let damage = if damage.len() > MAX_REGIONS {
+    let damage = if damage.len() > MAX_REGIONS * 4 {
         rounded = cluster_damage(damage, viewport);
         &rounded[..]
     } else {
         damage
     };
-    for r in damage {
-        let Some(mut r) = rounded_damage(*r, viewport, scale) else {
-            continue;
-        };
-        let mut i = 0;
-        while i < regions.len() {
-            if close(regions[i], r) {
-                r = r.union(regions.swap_remove(i));
-                i = 0;
-            } else {
-                i += 1;
+    // Phase 1: make all rects strictly pairwise disjoint without growing across
+    // empty space. Any overlapping rect is trimmed against existing regions so
+    // an L-shape (e.g. a full-width scroll strip meeting a 1 px vertical edge
+    // sliver or vertical scrollbar thumb) never blows up into the full viewport.
+    let mut pending = PxBuf::new();
+    for r in damage.iter().rev() {
+        if let Some(px) = PxRect::from_rect(*r, viewport, scale) {
+            pending.push(px);
+        }
+    }
+    let mut regions = PxBuf::new();
+    while let Some(mut r) = pending.pop() {
+        if let Some(existing) = regions.as_slice().iter().copied().find(|e| e.intersects(r)) {
+            if regions.len() < MAX_REGIONS * 2 && pending.len() < MAX_REGIONS * 4 {
+                // Strictly reduces remaining pixel area by >= 1 pixel while
+                // leaving `regions` unchanged, so Phase 1 cannot cycle.
+                r.minus(existing, &mut pending);
+                continue;
+            }
+            let mut i = 0;
+            while i < regions.len() {
+                if regions.as_slice()[i].intersects(r) {
+                    r = r.union(regions.swap_remove(i));
+                    i = 0;
+                } else {
+                    i += 1;
+                }
             }
         }
         regions.push(r);
     }
+    // Phase 2 & 3: merge nearby disjoint pairs and cap at `MAX_REGIONS`.
+    merge_close_disjoint(&mut regions);
+    cap_damage_regions(&mut regions);
     regions
+}
+#[inline(never)]
+fn merge_damage(damage: &[Rect], viewport: Rect, scale: f32) -> Vec<Rect> {
+    if damage.is_empty() {
+        return Vec::new();
+    }
+    if damage.len() == 1 {
+        return match damage[0].intersection(viewport) {
+            Some(r) if r.width > 0. && r.height > 0. => vec![r],
+            _ => Vec::new(),
+        };
+    }
+    merge_damage_px(damage, viewport, scale).to_rects(scale)
 }
 
 /// `plain_glyph_places`: each glyph's key and pen position, the
@@ -27714,6 +28079,83 @@ mod geometry_budget_and_surface_tests {
         assert!(
             gpu.frame_quads.capacity() >= 512,
             "normal-sized kept buffer should be reused"
+        );
+    }
+
+    #[test]
+    fn merge_damage_keeps_l_shaped_scroll_strip_and_edge_sliver_disjoint() {
+        let scale = 2.2_f32;
+        let viewport = Rect::new(0., 0., 1331., 1267.);
+        // Horizontal exposed scroll strip + full-height 1 px vertical edge
+        // slivers + scrollbar thumb: naively unioning intersecting rects turns
+        // ~0.08 MPx of real damage into the entire ~5.9 MPx transcript.
+        let input = [
+            Rect::new(288., 43., 1037., 14.5),
+            Rect::new(287.7, 43., 1. / scale, 1178.),
+            Rect::new(1324.6, 43., 1. / scale, 1178.),
+            Rect::new(1320., 800., 3., 240.),
+        ];
+        let out = super::merge_damage(&input, viewport, scale);
+        assert!(out.len() <= super::MAX_REGIONS, "regions={}", out.len());
+        let scissors: Vec<_> = out
+            .iter()
+            .filter_map(|r| super::scissor(*r, scale, 2928, 2788))
+            .collect();
+        for i in 0..scissors.len() {
+            let (ax, ay, aw, ah) = scissors[i];
+            for &(bx, by, bw, bh) in &scissors[(i + 1)..] {
+                assert!(
+                    ax + aw <= bx || bx + bw <= ax || ay + ah <= by || by + bh <= ay,
+                    "overlapping damage scissors: {:?} vs {:?}",
+                    scissors[i],
+                    (bx, by, bw, bh),
+                );
+            }
+        }
+        let total_px: u64 = scissors
+            .iter()
+            .map(|&(_, _, w, h)| u64::from(w) * u64::from(h))
+            .sum();
+        assert!(
+            total_px < 200_000,
+            "L-shaped scroll damage blew up to {total_px} px: {out:?}"
+        );
+    }
+
+    #[test]
+    fn merge_damage_handles_over_max_regions_without_viewport_collapse() {
+        let scale = 2.2_f32;
+        let viewport = Rect::new(0., 0., 1331., 1267.);
+        // 22 scroll-frame rects (exposed strip, 2 edge slivers, 4 rounded
+        // corners, scrollbar thumb, and 14 carried small badges/lines) exceeds
+        // MAX_REGIONS=16 and previously triggered cluster_damage's viewport
+        // collapse.
+        let mut input = vec![
+            Rect::new(288., 43., 1037., 14.5),
+            Rect::new(287.7, 43., 0.5, 1178.),
+            Rect::new(1324.6, 43., 0.5, 1178.),
+            Rect::new(288., 43., 14., 14.),
+            Rect::new(1311., 43., 14., 14.),
+            Rect::new(288., 1207., 14., 14.),
+            Rect::new(1311., 1207., 14., 14.),
+            Rect::new(1320., 800., 3., 240.),
+        ];
+        for i in 0..14 {
+            input.push(Rect::new(320. + i as f32 * 40., 45., 16., 12.));
+        }
+        let out = super::merge_damage(&input, viewport, scale);
+        assert!(out.len() <= super::MAX_REGIONS, "regions={}", out.len());
+        let scissors: Vec<_> = out
+            .iter()
+            .filter_map(|r| super::scissor(*r, scale, 2928, 2788))
+            .collect();
+        let total_px: u64 = scissors
+            .iter()
+            .map(|&(_, _, w, h)| u64::from(w) * u64::from(h))
+            .sum();
+        assert!(
+            total_px < 300_000,
+            "22-rect scroll frame collapsed to {total_px} px: {out:?}"
         );
     }
 }
