@@ -5481,6 +5481,7 @@ dependencies = [
 name = "zgx-c"
 version = "0.2.1"
 dependencies = [
+ "serde_json",
  "ureq",
  "zgx",
  "zgx-3d",
@@ -5491,6 +5492,7 @@ dependencies = [
  "zgx-gpu",
  "zgx-script",
  "zgx-terminal",
+ "zgx-video",
  "zgx-workload",
 ]
 
