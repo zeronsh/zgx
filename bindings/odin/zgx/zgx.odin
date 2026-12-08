@@ -1125,6 +1125,11 @@ has_text :: proc(h: Headless, s: string) -> bool {
 click :: proc(h: Headless, s: string) -> bool {
 	return zgx_headless_click_text(Raw_Headless(h), raw_data(s), uint(len(s)))
 }
+// Clicks it with mouse button `button`, numbered as `Event.button` (4 back,
+// 5 forward).
+click_button :: proc(h: Headless, s: string, button: int) -> bool {
+	return zgx_headless_click_button(Raw_Headless(h), raw_data(s), uint(len(s)), u32(button))
+}
 // Moves the pointer over the text showing exactly `s`.
 hover_over :: proc(h: Headless, s: string) -> bool {
 	return zgx_headless_hover_text(Raw_Headless(h), raw_data(s), uint(len(s)))

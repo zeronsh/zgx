@@ -195,6 +195,9 @@ void zgx_headless_frame(zgx_headless *headless);
 void zgx_headless_wait(zgx_headless *headless, double ms);
 bool zgx_headless_has_text(zgx_headless *headless, const uint8_t *text, size_t len);
 bool zgx_headless_click_text(zgx_headless *headless, const uint8_t *text, size_t len);
+/* Clicks it with mouse button `button`: 0 the primary, 1 the middle, 2 the
+ * secondary, 4 back, 5 forward. */
+bool zgx_headless_click_button(zgx_headless *headless, const uint8_t *text, size_t len, uint32_t button);
 bool zgx_headless_hover_text(zgx_headless *headless, const uint8_t *text, size_t len);
 /* Reports the system's display settings (zgx_prefers' bits) and the modifier
  * keys held (zgx_modifiers'), as a desktop host does. */
