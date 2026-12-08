@@ -92,8 +92,15 @@ fn forget(host: u64) {
 /// How a native tree's named elements become anime's (`native::made`).
 pub(crate) struct Animating {
     pub element: unsafe fn(View, &RawNode, &[RawProp]) -> View,
+    /// Whether an engine takes elements now: a tree built without one (the
+    /// next interface a thread shows, before it animates) is built again
+    /// as one is made.
+    pub engine: fn() -> bool,
 }
-static ANIMATING: Animating = Animating { element };
+static ANIMATING: Animating = Animating {
+    element,
+    engine: || SHOWN.with(|s| s.borrow().is_some()),
+};
 
 /// `view` as an element anime animates, if its node has an id or classes.
 ///
