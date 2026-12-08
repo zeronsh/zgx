@@ -239,4 +239,11 @@ foreign lib {
 	zgx_ref_scroll_to_row :: proc(ref: rawptr, index: u64, align: u32) -> bool ---
 	zgx_ref_lock_pointer :: proc(ref: rawptr) -> bool ---
 	zgx_ref_unlock_pointer :: proc(ref: rawptr) ---
+
+	// The platform area's (crates/zgx-c/src/platform.rs).
+	zgx_clipboard_read :: proc(f: Raw_Text_Fn, data, user: rawptr) -> bool ---
+	zgx_clipboard_write :: proc(at: [^]u8, len: uint) -> bool ---
+	zgx_open_url :: proc(at: [^]u8, len: uint) -> bool ---
+	zgx_badge :: proc(at: [^]u8, len: uint) -> bool ---
+	zgx_notify :: proc(title: [^]u8, title_len: uint, body: [^]u8, body_len: uint, tag: [^]u8, tag_len: uint, done: Raw_Notified, data, user: rawptr) ---
 }

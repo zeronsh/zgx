@@ -25,13 +25,13 @@ rust:zgx_desktop::PromptLevel        missing
 rust:zgx_desktop::PromptOptions      missing
 rust:zgx_desktop::PromptResponse     missing
 rust:zgx_desktop::file_dialog        missing
-rust:zgx_desktop::open_url           missing
-ui.badge                             missing
-ui.clipboard                         missing
+rust:zgx_desktop::open_url           open_url
+ui.badge                             badge
+ui.clipboard                         clipboard_read
 ui.controls                          missing
 ui.fetch                             missing
 ui.modifiers                         missing
-ui.notify                            missing
+ui.notify                            notify
 ui.on_open                           missing
 ui.open_files                        missing
 ui.open_folder                       missing
