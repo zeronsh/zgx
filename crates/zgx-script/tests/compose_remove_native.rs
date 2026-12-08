@@ -467,3 +467,85 @@ fn a_removed_native_element_is_what_an_absent_one_is_and_comes_back_as_it_was() 
     let tree = accessible(&ui);
     assert!(tree.iter().any(|(node, _)| within(&ui, *node)));
 }
+
+/// The editor inside `gone`'s subtree.
+fn editor_in(ui: &Ui, gone: NodeId) -> NodeId {
+    let scene = ui.scene.borrow();
+    let mut stack = vec![gone];
+    while let Some(at) = stack.pop() {
+        if ui.is_editor(at) {
+            return at;
+        }
+        stack.extend(scene.children(at).iter().copied());
+    }
+    panic!("no editor")
+}
+fn texts(ui: &Ui) -> Vec<String> {
+    laid_out(ui).into_iter().map(|(text, _)| text).collect()
+}
+
+#[test]
+fn a_wrapped_native_element_moves_into_its_wraps_and_back_as_it_was() {
+    let mut ui = Ui::new(400., 2000.);
+    let composition = Composition::of(&ui.runtime);
+    let top = ui.signal("Top".to_string());
+    let clicks = Clicks::default();
+    app(&mut ui, Some(2), &top, &clicks);
+    let inside = find_text(&ui, "Inside").unwrap();
+    let editor = editor_in(&ui, holding(&ui, inside, find_text(&ui, "Gone 0").unwrap()));
+    ui.input.focus(&ui.scene, Some(editor));
+    ui.dispatch(InputEvent::Text("kept".into()));
+    ui.prepare_frame();
+
+    let card = composition.owner("card");
+    composition
+        .wrap(card, "#gone", 0, |el| {
+            zgx::compose::column()
+                .child(zgx::compose::text("Card"))
+                .child(el)
+        })
+        .unwrap();
+    ui.prepare_frame();
+    let outer = composition.owner("outer");
+    composition
+        .wrap(outer, "#gone", 1, |el| {
+            zgx::compose::column()
+                .child(zgx::compose::text("Outer"))
+                .child(el)
+        })
+        .unwrap();
+    ui.prepare_frame();
+    assert_eq!(
+        texts(&ui),
+        [
+            "Top", "A", "Outer", "Card", "Inside", "kept", "Gone 0", "Gone 1", "B"
+        ]
+    );
+    // Moved, not made again: the same nodes, what was typed kept.
+    assert_eq!(find_text(&ui, "Inside"), Some(inside));
+    assert_eq!(ui.editor(editor).unwrap().value().get(), "kept");
+    let (x, y) = center(ui.scene.borrow().bounds(inside));
+    click(&mut ui, x, y);
+    assert_eq!(clicks.inside.get(), 1, "it takes clicks where it moved");
+
+    composition.retract(card).unwrap();
+    ui.prepare_frame();
+    assert_eq!(
+        texts(&ui),
+        [
+            "Top", "A", "Outer", "Inside", "kept", "Gone 0", "Gone 1", "B"
+        ]
+    );
+    composition.retract(outer).unwrap();
+    ui.prepare_frame();
+    assert_eq!(
+        texts(&ui),
+        ["Top", "A", "Inside", "kept", "Gone 0", "Gone 1", "B"]
+    );
+    assert_eq!(find_text(&ui, "Inside"), Some(inside));
+    assert_eq!(ui.editor(editor).unwrap().value().get(), "kept");
+    // Nothing parked or left behind: the wrappers' nodes went.
+    ui.prepare_frame();
+    assert_eq!(find_text(&ui, "Card"), None);
+    assert_eq!(find_text(&ui, "Outer"), None);
+}

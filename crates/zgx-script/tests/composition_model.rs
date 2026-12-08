@@ -165,8 +165,8 @@ struct El {
     kids: Vec<El>,
     /// Children may be added to it (a row, a column, a button).
     container: bool,
-    /// Made by native code (a `point`): only native owners' entries apply
-    /// there, and no text filter.
+    /// Made by native code (a `point`): every owner's entries apply there
+    /// but scripts' filters, and no text filter.
     native: bool,
     /// The counter it holds the state of, if it is one's button.
     counter: Option<&'static str>,
@@ -274,7 +274,10 @@ impl Model<'_> {
                 el.matches(&rule.target)
                     && origin != Some(&rule.who)
                     && !path.contains(n)
-                    && (!el.native || matches!(rule.who, Who::Native(_)))
+                    // A script's filters reach a native element in A3c.
+                    && (!el.native
+                        || matches!(rule.who, Who::Native(_))
+                        || !matches!(rule.act, Act::Text(_) | Act::Hidden))
                     && match &rule.act {
                         Act::Prepend(_) | Act::Append(_) => el.container,
                         // Its text, or its first child's if that is a text
