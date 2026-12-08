@@ -489,4 +489,55 @@ foreign lib {
 	zgx_anim :: proc(raw: ^Raw_Anim, why: Raw_Text_Fn, data, user: rawptr) -> rawptr ---
 	zgx_spring_to :: proc(state: rawptr, target: f64, params: ^Raw_Spring_To, done: Raw_Callback, data, user: rawptr) -> rawptr ---
 	zgx_spring_stop :: proc(run: rawptr) -> f64 ---
+
+	// 3D scenes (scene3d.odin): the library's `scene3d` feature.
+	zgx_scene_new :: proc() -> rawptr ---
+	zgx_scene_release :: proc(scene: rawptr) ---
+	zgx_scene_background :: proc(scene: rawptr, rgba: u32, on: bool) ---
+	zgx_scene_look :: proc(scene: rawptr, shadows: bool, tone_mapping: u32, exposure: f32, samples: u32) ---
+	zgx_scene_exposure :: proc(scene: rawptr, stops: f32) ---
+	zgx_scene_set_camera :: proc(scene: rawptr, camera: ^Camera3D) ---
+	zgx_scene_camera :: proc(scene: rawptr, out: ^Camera3D) ---
+	zgx_scene_add :: proc(scene: rawptr, shape: ^Raw_Shape, material: ^Raw_Material, parent: u64, transform: ^Raw_Transform) -> u64 ---
+	zgx_scene_add_triangles :: proc(scene: rawptr, triangles: ^Raw_Triangles, material: ^Raw_Material, parent: u64, transform: ^Raw_Transform, error: Raw_Text_Fn, data, user: rawptr) -> u64 ---
+	zgx_scene_remove :: proc(scene: rawptr, object: u64) ---
+	zgx_scene_set_transform :: proc(scene: rawptr, object: u64, transform: ^Raw_Transform) ---
+	zgx_scene_set_material :: proc(scene: rawptr, object: u64, material: ^Raw_Material) ---
+	zgx_scene_set_visible :: proc(scene: rawptr, object: u64, visible: bool) ---
+	zgx_scene_parent :: proc(scene: rawptr, object: u64) -> u64 ---
+	zgx_scene_set_parent :: proc(scene: rawptr, object, parent: u64) ---
+	zgx_scene_world_matrix :: proc(scene: rawptr, object: u64, out: ^matrix[4, 4]f32) -> bool ---
+	zgx_scene_set_skin :: proc(scene: rawptr, object: u64, joints: [^]Object3D, inverse_binds: [^]matrix[4, 4]f32, len: uint) -> bool ---
+	zgx_scene_set_double_sided :: proc(scene: rawptr, object: u64, on: bool) ---
+	zgx_scene_set_alpha_cutoff :: proc(scene: rawptr, object: u64, cutoff: f32) ---
+	zgx_scene_set_morph_weights :: proc(scene: rawptr, object: u64, weights: [^]f32, len: uint) ---
+	zgx_scene_set_transmission :: proc(scene: rawptr, object: u64, t: ^Transmission3D) ---
+	zgx_scene_set_clearcoat :: proc(scene: rawptr, object: u64, factor, roughness: f32) ---
+	zgx_scene_set_specular :: proc(scene: rawptr, object: u64, factor: f32, color: ^[3]f32, ior: f32) ---
+	zgx_texture_decode :: proc(at: [^]u8, len: uint, error: Raw_Text_Fn, data, user: rawptr) -> rawptr ---
+	zgx_texture_release :: proc(texture: rawptr) ---
+	zgx_texture_size :: proc(texture: rawptr, out: ^[2]u32) ---
+	zgx_scene_set_map :: proc(scene: rawptr, object: u64, map_: u32, texture: rawptr, placement: ^Placement3D) ---
+	zgx_scene_add_light :: proc(scene: rawptr, light: ^Raw_Light) -> u64 ---
+	zgx_scene_set_light :: proc(scene: rawptr, id: u64, light: ^Raw_Light) ---
+	zgx_scene_remove_light :: proc(scene: rawptr, id: u64) ---
+	zgx_scene_set_light_parent :: proc(scene: rawptr, light, parent: u64) ---
+	zgx_scene_set_spot :: proc(scene: rawptr, light: u64, direction: ^[3]f32, inner, outer: f32) ---
+	zgx_scene_pick :: proc(scene: rawptr, x, y, width, height: f32, out: ^Raw_Hit) -> bool ---
+	zgx_scene_update :: proc() ---
+	zgx_environment_studio :: proc() -> rawptr ---
+	zgx_environment_load :: proc(path: [^]u8, len: uint) -> rawptr ---
+	zgx_environment_ready :: proc(env: rawptr) -> bool ---
+	zgx_environment_error :: proc(env: rawptr, f: Raw_Text_Fn, data, user: rawptr) -> bool ---
+	zgx_environment_release :: proc(env: rawptr) ---
+	zgx_scene_set_environment :: proc(scene, env: rawptr, intensity, degrees: f32) ---
+	zgx_model_load :: proc(path: [^]u8, len: uint) -> rawptr ---
+	zgx_model_from_bytes :: proc(at: [^]u8, len: uint) -> rawptr ---
+	zgx_model_ready :: proc(model: rawptr) -> bool ---
+	zgx_model_error :: proc(model: rawptr, f: Raw_Text_Fn, data, user: rawptr) -> bool ---
+	zgx_model_release :: proc(model: rawptr) ---
+	zgx_model_clips :: proc(model: rawptr) -> i64 ---
+	zgx_model_clip :: proc(model: rawptr, index: uint, f: Raw_Text_Fn, data, user: rawptr) -> f32 ---
+	zgx_scene_add_model :: proc(scene, model: rawptr, parent: u64, transform: ^Raw_Transform, fit: f32) -> u64 ---
+	zgx_scene_model_clip :: proc(scene: rawptr, group: u64, name: [^]u8, len: uint, index: i64, seconds: f32) ---
 }

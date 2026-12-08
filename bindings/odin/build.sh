@@ -25,8 +25,9 @@ profile=${ZGX_C_PROFILE:-release}
 [ "$profile" = dev ] && built="$target/debug" || built="$target/$profile"
 
 # zgx-c's features: sound on the system's output, with Ogg Vorbis, MP3 and
-# Opus beside WAV. `ZGX_C_FEATURES=` (empty) builds the library without.
-features=${ZGX_C_FEATURES-audio,audio-vorbis,audio-mp3,audio-opus}
+# Opus beside WAV, and 3D scenes. `ZGX_C_FEATURES=` (empty) builds the
+# library without.
+features=${ZGX_C_FEATURES-audio,audio-vorbis,audio-mp3,audio-opus,scene3d}
 
 # The platform names opm and foreign.odin use.
 case "$(uname -s)" in

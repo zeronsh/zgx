@@ -17,6 +17,10 @@ use crate::{
 };
 #[doc(hidden)]
 pub mod areas;
+/// A mesh's own triangles, made as a script's are (zgx-c's scenes).
+#[cfg(feature = "scene3d")]
+#[doc(hidden)]
+pub use crate::scene3d::{Triangles, triangles};
 use std::{ffi::c_void, mem::ManuallyDrop, rc::Rc};
 use zgx::{
     compose::{View, prelude::*},
