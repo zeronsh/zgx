@@ -22,6 +22,8 @@ use zgx::{
 use zgx_script::native::Callback;
 
 pub mod audio;
+#[cfg(feature = "scene3d")]
+pub mod scene3d;
 
 /// How a session starts: its command line (empty: the login shell), where
 /// (empty: home; a leading `~` is home), what it adds to the environment

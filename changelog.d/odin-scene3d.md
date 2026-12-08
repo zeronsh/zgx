@@ -1,0 +1,4 @@
+---
+section: added
+---
+- **Odin: 3D scenes** (`bindings/odin`, zgx-c's `scene3d`): Luau's `ui.scene3d`, `ui.mesh`, `ui.light`, `ui.group` and `ui.model`, and a Rust app's `zgx_3d::World`, in Odin and C. `ui.scene()` holds meshes (the named shapes, or the app's own triangles with colours, coordinates, a skin and morph targets), groups, lights (directional, point, spot, hemisphere), glTF models and environments (the studio, or a `.hdr` file's), each added and changed by id; `ui.scene3d(s, …)` shows it, orbiting with `ui.orbit()`. Materials have transmission, a clear coat, specular, texture maps placed and wrapped, cut-outs and two sides; a model's clip plays round and round or is posed at a time, chosen by name before the model is read. A click or the pointer on a mesh reaches the nearest of it and its parents that has a handler. Models and environments are read off the main thread (`ui.scene_update` delivers them in a headless test). The prebuilt library has it.

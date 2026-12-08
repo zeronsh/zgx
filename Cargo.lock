@@ -5483,6 +5483,7 @@ version = "0.2.1"
 dependencies = [
  "ureq",
  "zgx",
+ "zgx-3d",
  "zgx-audio",
  "zgx-components",
  "zgx-desktop",

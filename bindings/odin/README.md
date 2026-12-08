@@ -106,6 +106,28 @@ music := ui.play_music("assets/dawn.ogg", {loop = true, fade_in = 2})
 ui.bus_gain(ui.bus("music"), volume)            // a Num state, followed: no proc per block
 ```
 
+## 3D
+
+`ui.scene()` is a world of meshes, groups, lights and glTF models, as Luau's
+`ui.scene3d` and a Rust app's `zgx_3d::World` (`zgx/scene3d.odin`,
+`docs/reference/3d.md`); `ui.scene3d(s, …)` shows it, orbiting with
+`ui.orbit()`. Objects are added and changed by id, a change drawn at the
+next frame, a still scene drawing nothing. What a Luau prop follows as a
+state an Odin app follows with an effect calling the setter. A click or the
+pointer on a mesh goes to the nearest of it and its parents that has a
+handler, as Luau's group hears its meshes'. Models and `.hdr` environments
+are read off the main thread. The prebuilt library has 3D built in (zgx-c's
+`scene3d`; it links the renderer); one built without it shows an empty box.
+
+```odin
+s := ui.scene()
+ui.light(s, {kind = .Hemisphere})
+ui.light(s, {direction = ui.Vec3{-0.5, -1, -0.4}, intensity = 3})
+cube := ui.mesh(s, {material = {color = ui.rgb(0x4f8cff), roughness = 0.3}, click = picked})
+ui.model(s, {model = ui.load_model("assets/fox.glb"), fit = 2, animation = "Run", position = {2, 0, 0}})
+ui.scene3d(s, {ui.grow(1), ui.orbit(), ui.auto_rotate(f32(10))})
+```
+
 ## The library
 
 The package links zgx's library (zgx-c, Rust built ahead of time) from the
