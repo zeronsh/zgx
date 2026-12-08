@@ -59,8 +59,16 @@ impl Buffer {
     fn line_around(&self, at: usize) -> Range<usize> {
         match self {
             Buffer::Flat(text) => {
-                let start = text[..at].rfind('\n').map_or(0, |i| i + 1);
-                let end = text[at..].find('\n').map_or(text.len(), |i| at + i);
+                let bytes = text.as_bytes();
+                let at = at.min(bytes.len());
+                let start = bytes[..at]
+                    .iter()
+                    .rposition(|&b| b == b'\n')
+                    .map_or(0, |i| i + 1);
+                let end = bytes[at..]
+                    .iter()
+                    .position(|&b| b == b'\n')
+                    .map_or(bytes.len(), |i| at + i);
                 start..end
             }
             Buffer::Long(text) => text.line_range(text.line_of(at)),
@@ -1280,7 +1288,10 @@ impl TextEditor {
     pub fn line_of(&self, at: usize) -> usize {
         match &self.text {
             TextValue::Long(text) => text.line_of(at),
-            TextValue::Flat(text) => text[..at.min(text.len())].matches('\n').count(),
+            TextValue::Flat(text) => text.as_bytes()[..at.min(text.len())]
+                .iter()
+                .filter(|&&b| b == b'\n')
+                .count(),
         }
     }
     /// Where line `line` (from 0) starts; past the last, the text's end.
@@ -2272,17 +2283,20 @@ impl TextEditor {
     /// Undone, the selection goes back there too, and typing goes on.
     pub fn substitute(&mut self, range: Range<usize>, text: &str) -> bool {
         let before = self.selection;
-        if !self.replace_range(range.clone(), text) {
+        let start = self.clamp(range.start);
+        let end = self.clamp(range.end.max(range.start));
+        let replaced = self.over_atoms(start..end);
+        if !self.replace_range(replaced.clone(), text) {
             return false;
         }
         let moved = |at: usize| match at {
-            at if at >= range.end => at + text.len() - range.len(),
-            at if at > range.start => range.start + text.len(),
+            at if at >= replaced.end => at - replaced.end + replaced.start + text.len(),
+            at if at > replaced.start => replaced.start + text.len(),
             at => at,
         };
         let after = Selection {
-            anchor: moved(before.anchor),
-            focus: moved(before.focus),
+            anchor: self.clamp(moved(before.anchor)),
+            focus: self.clamp(moved(before.focus)),
         };
         self.selection = after;
         if let Some(last) = self.undo.back_mut() {

@@ -1399,13 +1399,14 @@ impl<T: 'static> Signal<T> {
     where
         T: PartialEq,
     {
-        {
+        let prev = {
             let mut old = self.inner.value.borrow_mut();
             if *old == value {
                 return false;
             }
-            *old = value;
-        }
+            std::mem::replace(&mut *old, value)
+        };
+        drop(prev);
         self.inner
             .version
             .set(self.inner.version.get().wrapping_add(1));

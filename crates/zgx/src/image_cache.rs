@@ -33,7 +33,11 @@ type ResultImage = Result<Arc<ImageData>, ImageLoadError>;
 type LoadFuture = Pin<Box<dyn Future<Output = ResultImage>>>;
 enum Entry {
     Pending(Weak<Shared>),
-    Ready { image: Arc<ImageData>, used: u64 },
+    Ready {
+        image: Arc<ImageData>,
+        used: u64,
+        bytes: usize,
+    },
 }
 struct Cache {
     entries: HashMap<String, Entry>,
@@ -87,11 +91,8 @@ impl ImageCache {
         let mut cache = self.0.borrow_mut();
         cache.clock = cache.clock.wrapping_add(1);
         let clock = cache.clock;
-        cache
-            .entries
-            .retain(|_, entry| !matches!(entry,Entry::Pending(weak) if weak.strong_count()==0));
         match cache.entries.get_mut(&key) {
-            Some(Entry::Ready { image, used }) => {
+            Some(Entry::Ready { image, used, .. }) => {
                 *used = clock;
                 return ImageRequest::ready(Ok(image.clone()));
             }
@@ -101,6 +102,11 @@ impl ImageCache {
                 }
             }
             None => {}
+        }
+        if cache.entries.len() >= 256 {
+            cache.entries.retain(
+                |_, entry| !matches!(entry, Entry::Pending(weak) if weak.strong_count() == 0),
+            );
         }
         while cache.entries.len() >= 256 {
             if !evict(&mut cache) {
@@ -138,8 +144,8 @@ fn evict(cache: &mut Cache) -> bool {
     let Some(key) = key else {
         return false;
     };
-    if let Some(Entry::Ready { image, .. }) = cache.entries.remove(&key) {
-        cache.bytes -= image.bytes();
+    if let Some(Entry::Ready { bytes, .. }) = cache.entries.remove(&key) {
+        cache.bytes = cache.bytes.saturating_sub(bytes);
     }
     true
 }
@@ -247,12 +253,14 @@ impl Future for ImageRequest {
                             Entry::Ready {
                                 image: image.clone(),
                                 used,
+                                bytes,
                             },
                         );
                     }
                 }
             }
         }
+        self.shared.wake.0.lock().unwrap().remove(&self.id);
         self.shared.wake.wake_by_ref();
         Poll::Ready(result)
     }

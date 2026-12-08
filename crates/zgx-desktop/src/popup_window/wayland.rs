@@ -1041,6 +1041,10 @@ impl Popups {
                     for issue in popup.renderer.take_issues() {
                         crate::contain::queue_issue(issue);
                     }
+                    if !matches!(status, Some(Ok(zgx_gpu::PresentationStatus::Presented))) {
+                        // Retry on the next update if rendering/presenting failed or panicked.
+                        popup.revision = None;
+                    }
                     zgx_gpu::present_log::log(|| {
                         format!(
                             "popup draw {root:?} {status:?} in {} us",

@@ -947,7 +947,7 @@ impl Scene {
         // The tree holds the children it was last laid out with (`order`):
         // the same ones, none of its leaves has gone.
         if cache.order != ids {
-            let live: std::collections::HashSet<_> = ids.iter().copied().collect();
+            let live: rustc_hash::FxHashSet<_> = ids.iter().copied().collect();
             let removed: Vec<_> = cache
                 .nodes
                 .keys()
@@ -1091,11 +1091,15 @@ impl Scene {
             };
             let mut natural = (0_f32, 0_f32);
             for child in &ids {
-                let (absolute, margin) = {
-                    let style = &self.node(*child).style;
-                    (style.absolute, style.margin)
-                };
-                if absolute {
+                let child_node = self.node(*child);
+                let hidden = child_node
+                    .style
+                    .layout_options
+                    .as_deref()
+                    .and_then(|o| o.display)
+                    == Some(ViewDisplay::None);
+                let (absolute, margin) = (child_node.style.absolute, child_node.style.margin);
+                if absolute || hidden {
                     continue;
                 }
                 let size = self.measure(*child, natural_constraints);

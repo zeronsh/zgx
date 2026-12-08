@@ -7197,9 +7197,11 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
                     .map_err(|e| mlua::Error::runtime(format!("ui.shader: {e}")))?;
             }
             let shader = SHADERS.with(|shaders| {
-                shaders
-                    .borrow_mut()
-                    .entry(key.clone())
+                let mut map = shaders.borrow_mut();
+                if map.len() >= 256 && !map.contains_key(&key) {
+                    map.retain(|_, shader| Arc::strong_count(shader) > 1);
+                }
+                map.entry(key.clone())
                     .or_insert_with(|| {
                         // Compiled from now, off the frame, so the first
                         // frame drawing it need not wait for it.
@@ -7243,9 +7245,11 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
                     .map_err(|e| mlua::Error::runtime(format!("ui.layer_shader: {e}")))?;
             }
             let shader = LAYER_SHADERS.with(|shaders| {
-                shaders
-                    .borrow_mut()
-                    .entry(key.clone())
+                let mut map = shaders.borrow_mut();
+                if map.len() >= 256 && !map.contains_key(&key) {
+                    map.retain(|_, shader| Arc::strong_count(shader) > 1);
+                }
+                map.entry(key.clone())
                     .or_insert_with(|| {
                         // Compiled from now, off the frame, so the first frame
                         // drawing it (a one-shot's) finds it ready.
@@ -7461,6 +7465,13 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
         {
             return Err(mlua::Error::runtime("duration must be positive"));
         }
+        if let Curve::Spring { stiffness, damping } = curve
+            && !(stiffness.is_finite() && stiffness > 0. && damping.is_finite() && damping > 0.)
+        {
+            return Err(mlua::Error::runtime(
+                "stiffness and damping must be positive",
+            ));
+        }
         let from: Option<Value> = opts.get("from")?;
         let to: Option<Value> = opts.get("to")?;
         if from.is_some() != to.is_some() {
@@ -7537,10 +7548,18 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
                         delay_ms: 0.,
                     },
                 )?;
-                let velocity = Rc::new(std::cell::Cell::new(
-                    opts.get::<Option<f64>>("velocity")?.unwrap_or(0.),
-                ));
-                let most = opts.get::<Option<f64>>("most")?.unwrap_or(5000.) / 1000.;
+                let velocity_raw = opts.get::<Option<f64>>("velocity")?.unwrap_or(0.);
+                let velocity = Rc::new(std::cell::Cell::new(if velocity_raw.is_finite() {
+                    velocity_raw
+                } else {
+                    0.
+                }));
+                let most_raw = opts.get::<Option<f64>>("most")?.unwrap_or(5000.) / 1000.;
+                let most = if most_raw.is_finite() && most_raw >= 0. {
+                    most_raw
+                } else {
+                    5.
+                };
                 let done = opts.get::<Option<Function>>("done")?;
                 let stopped = Rc::new(std::cell::Cell::new(false));
                 let (running, stop) = (velocity.clone(), stopped.clone());
@@ -7554,18 +7573,25 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
                     velocity.get(),
                     state
                         .with_untracked(|value| value.as_f64())
+                        .filter(|v| v.is_finite())
                         .unwrap_or(target),
                 );
                 // Where the spring itself begins, if not at the state: the state stays
                 // where it is until the spring has passed it.
-                let from = opts.get::<Option<f64>>("from")?.unwrap_or(shown_from);
+                let from = opts
+                    .get::<Option<f64>>("from")?
+                    .filter(|v| v.is_finite())
+                    .unwrap_or(shown_from);
+                if !target.is_finite() || !from.is_finite() {
+                    return lua.create_function(|_, ()| Ok(0.0_f64));
+                }
                 let delay = f64::from(params.delay_ms) / 1000.;
                 // At rest within a thousandth of the way it goes (half a point at
                 // most): an opacity's 0 to 1 runs to the end, not to 0.5 of it.
                 let span = (from - target).abs().max(speed_from.abs() * 0.1);
                 let rest = (span * 1e-3).clamp(1e-6, 0.5);
                 env.engine.tick_with(Rc::new(move |dt_ms| {
-                    if stopped.get() {
+                    if stopped.get() || vm.upgrade().is_none() {
                         return false;
                     }
                     // By the clock from the call: a late frame lands where the curve is,
@@ -7942,7 +7968,7 @@ local presence = ...
 return function(open, build)
     local opened, was = 0, false
     return presence(function()
-        local now = open:get()
+        local now = if type(open) == "function" then open() else open:get()
         if now and not was then
             opened += 1
         end

@@ -186,18 +186,26 @@ fn wait(
         // None: Core Animation gave none in its time (the layer hidden
         // meanwhile); still wanted, it waits again. No longer wanted, the
         // drawable goes back to the pool.
-        if let Some(drawable) = drawable
-            && state.wanted
-        {
-            state.ready = Some(Sendable(drawable));
-            state.wanted = false;
-            drop(state);
-            shared.handed.fetch_add(1, Ordering::Relaxed);
-            if !shared.woken.swap(true, Ordering::AcqRel)
-                && let Some(wake) = wake
-            {
-                wake();
+        match drawable {
+            Some(drawable) if state.wanted => {
+                state.ready = Some(Sendable(drawable));
+                state.wanted = false;
+                drop(state);
+                shared.handed.fetch_add(1, Ordering::Relaxed);
+                if !shared.woken.swap(true, Ordering::AcqRel)
+                    && let Some(wake) = wake
+                {
+                    wake();
+                }
             }
+            None if state.wanted && !state.stop => {
+                // Avoid 100% CPU spin when Core Animation returns `None` immediately
+                // (e.g., hidden/occluded/zero-size layer).
+                let _ = shared
+                    .changed
+                    .wait_timeout(state, std::time::Duration::from_millis(8));
+            }
+            _ => {}
         }
     }
 }

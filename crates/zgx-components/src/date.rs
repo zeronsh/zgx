@@ -976,8 +976,13 @@ fn time_keys(
             Key::Backspace | Key::Delete => {
                 clock.typed.borrow_mut().clear();
                 match segment {
-                    Segment::Minute => clock.minute.set(None),
-                    _ => clock.hour.set(None),
+                    Segment::Minute => {
+                        clock.minute.set(None);
+                    }
+                    Segment::Hour => {
+                        clock.hour.set(None);
+                    }
+                    Segment::Meridiem => {}
                 };
             }
             Key::Character(s) if segment == Segment::Meridiem => {

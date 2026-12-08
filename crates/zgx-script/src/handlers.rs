@@ -38,14 +38,18 @@ local function async(f)
     end)
     return function(...)
         local task
+        local finished = false
         task = ui.task(function(...)
             local ok, err = pcall(f, ...)
-            running[task] = nil
+            finished = true
+            if task then
+                running[task] = nil
+            end
             if not ok then
                 error(err, 0)
             end
         end, ...)
-        if not task.cancelled then
+        if not finished and not task.cancelled then
             running[task] = true
         end
         return task

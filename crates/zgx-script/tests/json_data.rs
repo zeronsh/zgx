@@ -321,3 +321,16 @@ return ui.column {
         );
     }
 }
+
+#[test]
+fn ui_object_preserves_json_object_encoding_across_state_roundtrip() {
+    let mut h = Harness::inline(
+        r#"
+local obj = ui.state("obj", ui.object())
+return ui.text { id = "out", function() return ui.json.encode(obj:get()) end }
+"#,
+    );
+    h.settle();
+    assert_eq!(h.error(), None);
+    assert_eq!(h.text("out"), "{}");
+}

@@ -1004,8 +1004,8 @@ fn render_canvas(
             Some(Ok(Rendered::Appended(bytes, width, height))) => Ok(crate::Value::Map(
                 vec![
                     (Str::from("bytes"), crate::Value::Num(bytes as f64)),
-                    (Str::from("width"), crate::Value::Num(f64::from(width))),
                     (Str::from("height"), crate::Value::Num(f64::from(height))),
+                    (Str::from("width"), crate::Value::Num(f64::from(width))),
                 ]
                 .into(),
             )),

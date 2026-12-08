@@ -416,6 +416,8 @@ mod display_link {
             .grid
             .period
             .store(interval.as_nanos() as u64, Ordering::Release);
+        let mut first: Option<Arc<Subscriber>> = None;
+        let mut rest: Vec<Arc<Subscriber>> = Vec::new();
         for subscriber in &entry.subscribers {
             if !subscriber.active.load(Ordering::Acquire)
                 || subscriber.view_clock.load(Ordering::Acquire)
@@ -430,8 +432,19 @@ mod display_link {
                 }
             }
             if !subscriber.pending.swap(true, Ordering::AcqRel) {
-                (subscriber.deliver)(frame);
+                if first.is_none() {
+                    first = Some(Arc::clone(subscriber));
+                } else {
+                    rest.push(Arc::clone(subscriber));
+                }
             }
+        }
+        drop(guard);
+        if let Some(subscriber) = first {
+            (subscriber.deliver)(frame);
+        }
+        for subscriber in rest {
+            (subscriber.deliver)(frame);
         }
         0
     }
@@ -450,6 +463,11 @@ mod display_link {
                 .any(|s| s.active.load(Ordering::Acquire) && !s.view_clock.load(Ordering::Acquire));
             (wanted != entry.running).then(|| {
                 entry.running = wanted;
+                if !wanted {
+                    // Forget the last output time while stopped so restarting
+                    // after an idle gap does not record that gap as a period.
+                    entry.grid.refreshed.store(0, Ordering::Release);
+                }
                 (entry.link, wanted)
             })
         };
@@ -1022,18 +1040,19 @@ mod compositor_clock {
 
     /// Blocks until the compositor's next frame.
     fn wait_for_tick(timer: &Timer) {
-        if let Some(wait) = compositor_clock() {
-            // SAFETY: no handles to wait on besides the clock (a count of 0
-            // with a null array), for at most 100 ms.
-            unsafe { wait(0, std::ptr::null(), 100) };
-            return;
-        }
         let started = Instant::now();
-        // SAFETY: no arguments; blocks until the next composition.
-        let flushed = unsafe { DwmFlush() }.is_ok();
-        // With nothing to compose, DwmFlush can return at once: wait for the
-        // next refresh by the clock instead, rather than spin.
-        if !flushed || started.elapsed() < Duration::from_millis(1) {
+        let waited = if let Some(wait) = compositor_clock() {
+            // SAFETY: no handles to wait on besides the clock (a count of 0
+            // with a null array), for at most 100 ms. WAIT_OBJECT_0 (0) means
+            // the compositor clock signaled; WAIT_FAILED or an instant return
+            // (e.g. headless/RDP) falls back to the refresh timer so this
+            // THREAD_PRIORITY_HIGHEST thread never busy-spins.
+            unsafe { wait(0, std::ptr::null(), 100) == 0 }
+        } else {
+            // SAFETY: no arguments; blocks until the next composition.
+            unsafe { DwmFlush() }.is_ok()
+        };
+        if !waited || started.elapsed() < Duration::from_millis(1) {
             let wait = timing().map_or(DEFAULT_INTERVAL, |(vblank, period)| {
                 let (now, frequency) = qpc();
                 let ahead = period - (now - vblank).rem_euclid(period);
@@ -1059,6 +1078,7 @@ mod compositor_clock {
             }
             wait_for_tick(&timer);
             let Some((vblank, period)) = timing() else {
+                timer.sleep(DEFAULT_INTERVAL);
                 continue;
             };
             // The tick is a refresh starting, on the grid of refreshes from

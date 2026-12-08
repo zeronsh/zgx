@@ -2263,6 +2263,10 @@ struct Host {
     /// Frames are wanted and the aligned timer paces them.
     #[cfg(target_os = "macos")]
     vsync_paced: bool,
+    /// The display link is running to deliver frames (not merely 1 Hz grid
+    /// calibration while `!wanted && steady && stale`).
+    #[cfg(target_os = "macos")]
+    link_delivers: bool,
     /// The display link paces frames at the display's full rate.
     #[cfg(target_os = "macos")]
     link_paced: bool,
@@ -2753,6 +2757,8 @@ impl Host {
             vsync_synced: None,
             #[cfg(target_os = "macos")]
             vsync_paced: false,
+            #[cfg(target_os = "macos")]
+            link_delivers: false,
             #[cfg(target_os = "macos")]
             link_paced: false,
             #[cfg(target_os = "macos")]
@@ -5545,6 +5551,8 @@ impl Host {
         self.context.dialogs.attach(None);
         if let Some(window) = &self.window {
             self.popups.hide_all(window);
+            crate::window_chrome::forget_window(window);
+            crate::popup_window::forget_window(window);
             window.set_visible(false);
         }
         self.deactivate();
@@ -5561,6 +5569,8 @@ impl Host {
         {
             self.vsync_synced = None;
             self.vsync_paced = false;
+            self.link_delivers = false;
+            crate::coast::fingers_down(false);
         }
         #[cfg(any(target_os = "macos", windows))]
         {
@@ -5658,15 +5668,30 @@ impl Host {
         ) && let Some(window) = &self.window
         {
             let held = self.chrome_held();
-            self.context
-                .window_info
-                .refresh_holding(window, self.options.titlebar, held);
-            self.context
-                .ui
-                .set_popup_screens(self.popup_screens(window));
-            self.content_origin = crate::popup_window::content_origin(window);
+            let resized_only = matches!(event, WindowEvent::Resized(_));
+            if resized_only {
+                self.context.window_info.refresh_bounds_and_chrome(
+                    window,
+                    self.options.titlebar,
+                    held,
+                );
+            } else {
+                self.context
+                    .window_info
+                    .refresh_holding(window, self.options.titlebar, held);
+            }
+            let origin = crate::popup_window::content_origin(window);
+            let origin_changed = origin != self.content_origin;
+            self.content_origin = origin;
+            if !resized_only || origin_changed {
+                self.context
+                    .ui
+                    .set_popup_screens(self.popup_screens(window));
+            }
             let window = window.clone();
-            self.refresh_frame_interval(&window);
+            if !resized_only || origin_changed {
+                self.refresh_frame_interval(&window);
+            }
             let window = &window;
             // Winit's macOS is_maximized temporarily adds titled/resizable
             // styles to other windows. Querying it during resize creates another
@@ -5866,11 +5891,14 @@ impl Host {
                 if self.raster.is_some()
                     && !crate::raster_window::can_draw(self.options.is_transparent(), scale_factor)
                 {
-                    self.raster = None;
+                    let old_raster = self.raster.take();
                     self.recover_renderer();
-                    // Its popups in windows of their own again, where the
-                    // platform shows them so.
-                    if let Some(window) = self.window.clone() {
+                    if self.renderer.is_none() {
+                        // Keep the raster fallback alive if GPU recovery failed.
+                        self.raster = old_raster;
+                    } else if let Some(window) = self.window.clone() {
+                        // Its popups in windows of their own again, where the
+                        // platform shows them so.
                         self.context
                             .ui
                             .set_popup_screens(self.popup_screens(&window));
@@ -6342,6 +6370,8 @@ impl Host {
             }
             WindowEvent::Focused(false) => {
                 zgx_gpu::present_log::log(|| "window-focus false".into());
+                #[cfg(target_os = "macos")]
+                crate::coast::fingers_down(false);
                 // The pointer is the system's again, the lock heard ending.
                 self.context.ui.input.unlock_pointer(&self.context.ui.scene);
                 self.sync_pointer_lock();
@@ -7471,16 +7501,18 @@ impl Host {
         {
             use winit::platform::macos::MonitorHandleExtMacOS;
             let monitor = window.current_monitor();
-            self.display_key = format!(
-                "{}@{:.0}",
-                monitor.as_ref().map_or(0, |m| m.native_id()),
-                monitor
-                    .as_ref()
-                    .and_then(crate::window_info::refresh_rate_hz)
-                    .unwrap_or(0.)
-            );
-            if let Some(renderer) = &mut self.renderer {
-                renderer.set_display_key(&self.display_key);
+            let id = monitor.as_ref().map_or(0, |m| m.native_id());
+            let hz = monitor
+                .as_ref()
+                .and_then(crate::window_info::refresh_rate_hz)
+                .unwrap_or(0.)
+                .round() as u32;
+            let key = format!("{id}@{hz}");
+            if key != self.display_key {
+                self.display_key = key;
+                if let Some(renderer) = &mut self.renderer {
+                    renderer.set_display_key(&self.display_key);
+                }
             }
         }
     }
@@ -7738,6 +7770,7 @@ impl Host {
                 self.frame_deadline = None;
             }
             self.vsync_paced = timed;
+            self.link_delivers = wanted && !synced;
             // Steady frames of the app's own timing need the refresh grid
             // only: the link runs a refresh or so a second to report it.
             let stale = self
@@ -7889,8 +7922,11 @@ impl Drop for Host {
     fn drop(&mut self) {
         // Secure keyboard entry ends with the window that turned it on.
         #[cfg(target_os = "macos")]
-        if std::mem::take(&mut self.password) {
-            crate::native_ime::secure_input(false);
+        {
+            crate::coast::fingers_down(false);
+            if std::mem::take(&mut self.password) {
+                crate::native_ime::secure_input(false);
+            }
         }
         // A pointer it held goes back to the system: macOS's grab and its
         // hiding are the whole app's, not the window's.
@@ -7915,6 +7951,8 @@ impl Drop for Host {
         // raises `not_the_topmost_popup` if a parent unmaps with live children).
         if let Some(window) = &self.window {
             self.popups.hide_all(window);
+            crate::window_chrome::forget_window(window);
+            crate::popup_window::forget_window(window);
             window.set_visible(false);
         }
         self.pending.borrow_mut().clear();
@@ -9142,8 +9180,8 @@ impl WindowManager {
                     host.frame_interval = frame.interval;
                     host.context.ui.set_refresh_interval(frame.interval);
                     host.vsync_synced = Some(std::time::Instant::now());
-                    if host.vsync_paced {
-                        // The timer paces: the link only reported the grid.
+                    if host.vsync_paced || !host.link_delivers {
+                        // The timer paces or the link only ran to resync the grid.
                         host.link_reported();
                     } else {
                         // `about_to_wait` runs next in this same loop pass,

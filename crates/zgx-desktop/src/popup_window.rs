@@ -167,6 +167,15 @@ thread_local! {
     static ZOOMS: std::cell::RefCell<std::collections::HashMap<winit::window::WindowId, f64>> =
         Default::default();
 }
+/// Drop cached zoom / native-window tracking for a closed window.
+pub(crate) fn forget_window(window: &winit::window::Window) {
+    ZOOMS.with(|zooms| {
+        zooms.borrow_mut().remove(&window.id());
+    });
+    #[cfg(target_os = "linux")]
+    x11::forget_window(window);
+}
+
 /// Window `window`'s content is zoomed `zoom` (1: 100%).
 pub(crate) fn set_zoom(window: winit::window::WindowId, zoom: f64) {
     ZOOMS.with(|zooms| {
@@ -2310,6 +2319,11 @@ mod x11 {
         SCALE.with(|cell| cell.set(scale));
         Some((origin.x as f64 / scale, origin.y as f64 / scale))
     }
+    pub(crate) fn forget_window(window: &Window) {
+        if let Some(id) = xid(window) {
+            OWN.with(|own| own.borrow_mut().retain(|&x| x != id));
+        }
+    }
     pub(crate) fn window_number(window: &Window) -> Option<isize> {
         let id = xid(window)?;
         OWN.with(|own| {
@@ -2943,13 +2957,22 @@ mod x11 {
         popup.revision = None;
         popup.fault = None;
         popup.rect = None;
+        if let Some(renderer) = popup.renderer.as_mut() {
+            renderer.trim();
+        }
         TARGETS.with(|targets| targets.borrow_mut().remove(&popup.window.id()));
-        HIDDEN.with(|hidden| {
+        let dropped = HIDDEN.with(|hidden| {
             let mut hidden = hidden.borrow_mut();
             if hidden.len() < POOL {
                 hidden.push(popup);
+                None
+            } else {
+                Some(popup)
             }
         });
+        if let Some(popup) = dropped {
+            forget_window(&popup.window);
+        }
     }
     /// A popup's panel's corner radius, in points: its root's, or that of the
     /// box filling it that paints.

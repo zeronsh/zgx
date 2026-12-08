@@ -451,9 +451,17 @@ impl Element {
         }
         let element = self.clone();
         handle.on_event(move |event| {
-            let listeners = element.listeners.borrow().clone();
-            for listener in listeners {
+            let single = {
+                let borrow = element.listeners.borrow();
+                (borrow.len() == 1).then(|| borrow[0].clone())
+            };
+            if let Some(listener) = single {
                 listener(event);
+            } else {
+                let listeners = element.listeners.borrow().clone();
+                for listener in listeners {
+                    listener(event);
+                }
             }
         });
     }
@@ -704,6 +712,7 @@ impl Element {
                 Key::ClipTop | Key::ClipRight | Key::ClipBottom | Key::ClipLeft => {
                     cleared.clip.is_some()
                 }
+                Key::Shader(_) => cleared.shader.is_some(),
                 Key::Layer(_) => cleared.layer.is_some(),
                 Key::Field(_) => false,
                 _ => cleared.local.is_some(),

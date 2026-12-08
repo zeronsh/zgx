@@ -288,6 +288,10 @@ struct Kept {
     order_of: Option<(Rc<str>, bool)>,
     order_at: u64,
     spare_order: Option<(Rc<str>, bool, u64, Vec<u32>)>,
+    /// Reusable scratch buffers for `update` to avoid per-write allocations.
+    moved_bits: Vec<u64>,
+    placed_scratch: Vec<u32>,
+    merged_scratch: Vec<u32>,
 }
 
 /// The rows `set_key` writes to a list a sorted view reads, so the view
@@ -804,9 +808,11 @@ impl Kept {
     // whole sort (the same effect's other path) is compiled.
     #[inline(never)]
     fn update(&mut self, vm: &Vm, spec: &Spec, items: &List, changed: &[u32]) -> mlua::Result<()> {
-        let mut moved = vec![false; items.len()];
+        let words = items.len().div_ceil(64);
+        self.moved_bits.clear();
+        self.moved_bits.resize(words, 0);
         for &i in changed {
-            moved[i as usize] = true;
+            self.moved_bits[i as usize / 64] |= 1u64 << (i % 64);
         }
         // Appended items are judged as changed ones.
         self.keys.resize(items.len(), Key::Nil);
@@ -816,17 +822,20 @@ impl Kept {
             self.keys[i as usize] = key;
             self.kept[i as usize] = kept;
         }
-        self.order.retain(|i| !moved[*i as usize]);
-        let mut placed: Vec<u32> = changed
-            .iter()
-            .copied()
-            .filter(|i| self.kept[*i as usize])
-            .collect();
+        let moved_bits = &self.moved_bits;
+        self.order
+            .retain(|i| (moved_bits[*i as usize / 64] & (1u64 << (*i % 64))) == 0);
+        self.placed_scratch.clear();
+        self.placed_scratch
+            .extend(changed.iter().copied().filter(|i| self.kept[*i as usize]));
+        let mut placed = std::mem::take(&mut self.placed_scratch);
         placed.sort_unstable_by(|a, b| self.before(spec.descending, *a, *b));
         // Each placed one's place among the rest, found by halving (a few
         // hundred rows placed in 100,000 compare a few thousand times, not
         // 100,000), then the runs between them copied whole.
-        let mut merged = Vec::with_capacity(self.order.len() + placed.len());
+        let mut merged = std::mem::take(&mut self.merged_scratch);
+        merged.clear();
+        merged.reserve(self.order.len() + placed.len());
         let mut from = 0;
         self.placed_at.clear();
         for &item in &placed {
@@ -841,7 +850,8 @@ impl Kept {
             from = at;
         }
         merged.extend_from_slice(&self.order[from..]);
-        self.order = merged;
+        self.merged_scratch = std::mem::replace(&mut self.order, merged);
+        self.placed_scratch = placed;
         Ok(())
     }
 }
@@ -1136,6 +1146,8 @@ pub(crate) fn sorted(lua: &Lua, (list, spec): (mlua::Value, mlua::Value)) -> mlu
     let mut moving: Vec<Value> = Vec::new();
     // Where each item was in the view (`permute`), its room kept.
     let mut inverse: Vec<u32> = Vec::new();
+    // Reusable bitset of changed row indices for `write_back`.
+    let mut written_bits: Vec<u64> = Vec::new();
     let effect = env.runtime.effect_now(move || {
         let Some(vm) = vm.upgrade() else {
             return;
@@ -1230,12 +1242,20 @@ pub(crate) fn sorted(lua: &Lua, (list, spec): (mlua::Value, mlua::Value)) -> mlu
                         && list.len() == order.len()
                         && let Some(slots) = Slice::get_mut(list)
                     {
-                        let mut written = vec![0u64; items.len().div_ceil(64)];
+                        written_bits.clear();
+                        written_bits.resize(items.len().div_ceil(64), 0);
                         for &i in changed.iter().flatten() {
-                            written[i as usize / 64] |= 1 << (i % 64);
+                            written_bits[i as usize / 64] |= 1 << (i % 64);
                         }
-                        let any =
-                            write_back(slots, order, shown, &written, placed, &mut moving, &items);
+                        let any = write_back(
+                            slots,
+                            order,
+                            shown,
+                            &written_bits,
+                            placed,
+                            &mut moving,
+                            &items,
+                        );
                         shown.copy_from_slice(order);
                         return any;
                     }

@@ -1261,13 +1261,15 @@ fn resource(lua: &Lua, (load, opts): (Function, Option<Table>)) -> mlua::Result<
             }
             let mine = counter.get() + 1;
             counter.set(mine);
-            loading.set(Value::Bool(true));
-            if !matches!(status.with_untracked(Clone::clone), Value::Str(s) if &*s == "ready") {
-                status.set(Value::Str("loading".into()));
-            }
+            vm.runtime.batch(|| {
+                loading.set(Value::Bool(true));
+                if !matches!(status.with_untracked(Clone::clone), Value::Str(s) if &*s == "ready") {
+                    status.set(Value::Str("loading".into()));
+                }
+            });
             let (data, loading, error, status) =
                 (data.clone(), loading.clone(), error.clone(), status.clone());
-            let (counter, meter) = (counter.clone(), meter.clone());
+            let (counter, meter, runtime) = (counter.clone(), meter.clone(), vm.runtime.clone());
             let done = vm
                 .lua
                 .create_function(move |_, (ok, value): (bool, mlua::Value)| {
@@ -1291,16 +1293,18 @@ fn resource(lua: &Lua, (load, opts): (Function, Option<Table>)) -> mlua::Result<
                             other => format!("{other:?}"),
                         }))
                     };
-                    let (finished, failure) = match answer {
-                        Ok(value) => {
-                            data.set(value);
-                            ("ready", Value::Nil)
-                        }
-                        Err(e) => ("failed", Value::Str(error_text(&e).into())),
-                    };
-                    error.set(failure);
-                    status.set(Value::Str(finished.into()));
-                    loading.set(Value::Bool(false));
+                    runtime.batch(|| {
+                        let (finished, failure) = match answer {
+                            Ok(value) => {
+                                data.set(value);
+                                ("ready", Value::Nil)
+                            }
+                            Err(e) => ("failed", Value::Str(error_text(&e).into())),
+                        };
+                        error.set(failure);
+                        status.set(Value::Str(finished.into()));
+                        loading.set(Value::Bool(false));
+                    });
                     Ok(())
                 });
             let thread = done

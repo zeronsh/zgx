@@ -165,6 +165,9 @@ impl Assets {
             self.held.set(self.held.get() - old.bytes);
         }
         self.decoded.set(self.decoded.get() + 1);
+        if self.held.get() > 2 * self.budget.get() {
+            self.sweep(self.budget.get());
+        }
     }
     /// Forget `src`'s picture.
     fn forget(&self, src: &str) {
@@ -3221,7 +3224,7 @@ fn kind_view(
                     // Last pass's, in a map kept for its room.
                     let mut last = std::mem::take(&mut kept.last);
                     std::mem::swap(&mut last, &mut kept.items);
-                    for item in list.list() {
+                    for item in list.items() {
                         let id = crate::value::identity(item);
                         let commands = match last.remove(&id).filter(|_| id != 0) {
                             Some((_, commands)) => commands,
@@ -3587,7 +3590,7 @@ fn kind_view(
                         let mut rows = rows_in_keys.borrow_mut();
                         if let (Some(last), Some(key_fn)) = (&mut last_pass, &key_fn)
                             && let Some(identities) = last.same_keys(
-                                list.list(),
+                                list.items(),
                                 key_fn,
                                 &key_vm,
                                 &mut rows,
@@ -3642,9 +3645,9 @@ fn kind_view(
                         let mut seen: HashMap<String, usize> = HashMap::new();
                         let keys = key_fn
                             .as_ref()
-                            .map(|f| item_keys.of(list.list(), f, &key_vm));
+                            .map(|f| item_keys.of(list.items(), f, &key_vm));
                         let identities = list
-                            .list()
+                            .items()
                             .iter()
                             .enumerate()
                             .map(|(i, item)| {
@@ -3690,7 +3693,7 @@ fn kind_view(
                         rows.retain(|_, state| std::mem::take(&mut state.seen));
                         if let Some(keys) = keys {
                             last_pass = Some(LastPass {
-                                items: list.list().to_vec(),
+                                items: list.items().to_vec(),
                                 keys,
                                 identities: identities.clone(),
                             });
@@ -4600,11 +4603,16 @@ fn styled(
                 let sizes = mounted.observe_size();
                 let latest = Rc::new(std::cell::Cell::new(None::<bool>));
                 let told = Rc::new(std::cell::Cell::new(None::<bool>));
+                let alive = Rc::new(std::cell::Cell::new(true));
                 let pending: Rc<std::cell::RefCell<Option<crate::timers::Stop>>> = Rc::default();
                 let deliver = {
-                    let (latest, told, pending) = (latest.clone(), told.clone(), pending.clone());
+                    let (latest, told, alive, pending) =
+                        (latest.clone(), told.clone(), alive.clone(), pending.clone());
                     move || {
                         pending.borrow_mut().take();
+                        if !alive.get() {
+                            return;
+                        }
                         let Some(on) = latest.get() else { return };
                         if told.replace(Some(on)) == Some(on) {
                             return;
@@ -4619,6 +4627,7 @@ fn styled(
                     }
                 };
                 let deliver = Rc::new(deliver);
+                let pending_for_effect = pending.clone();
                 let effect = runtime.effect(move || {
                     let on = shown.get();
                     // Nothing to report before the first layout.
@@ -4627,7 +4636,7 @@ fn styled(
                         return;
                     }
                     latest.set(Some(on));
-                    if pending.borrow().is_some() {
+                    if pending_for_effect.borrow().is_some() {
                         return;
                     }
                     match timers.as_ref() {
@@ -4646,12 +4655,22 @@ fn styled(
                                 deliver();
                                 false
                             });
-                            *pending.borrow_mut() = Some(stop);
+                            *pending_for_effect.borrow_mut() = Some(stop);
                         }
                         None => deliver(),
                     }
                 });
-                mounted.retain(effect);
+                struct CancelOnUnmount(
+                    Rc<std::cell::Cell<bool>>,
+                    Rc<std::cell::RefCell<Option<crate::timers::Stop>>>,
+                );
+                impl Drop for CancelOnUnmount {
+                    fn drop(&mut self) {
+                        self.0.set(false);
+                        self.1.borrow_mut().take();
+                    }
+                }
+                mounted.retain((effect, CancelOnUnmount(alive, pending)));
             }
         });
     }
@@ -8472,7 +8491,7 @@ fn list_heights(
                 .map_err(|e| heights_vm.report_as(e, "the heights function of ui.list", f))
                 .unwrap_or_default(),
         };
-        let values = value.list().iter().map(|v| match v {
+        let values = value.items().iter().map(|v| match v {
             Value::Num(n) if n.is_finite() && *n > 0. => *n as f32,
             // No room, and not built (`heights` takes positive numbers).
             Value::Num(n) if *n == 0. => f32::MIN_POSITIVE,
@@ -8861,7 +8880,7 @@ fn asked_keys(
 /// asks them); `kept` then holds this pass's.
 fn item_keys(vm: &Vm, key: &mlua::Function, items: &Value, kept: &mut KeptKeys) -> Vec<ListKey> {
     const LOOP: &str = "zgx_item_keys";
-    let list = items.list();
+    let list = items.items();
     let mut keys: Vec<Option<ListKey>> = list
         .iter()
         .enumerate()
@@ -9023,8 +9042,7 @@ fn lower_item_list(
         move |index: usize| -> ListKey {
             if let Some(field) = &field {
                 return items.with(|l| {
-                    l.list()
-                        .get(index)
+                    l.item(index)
                         .map_or(ListKey::Index(index), |item| field_key(item, field, index))
                 });
             }

@@ -377,6 +377,8 @@ pub(crate) struct Fade {
     look: Look,
     /// Fading in (`Look::fade_in`): from what, since when.
     rise: Cell<Option<(f32, Instant)>>,
+    /// Reactive mirror of `rise.is_some()`, so appearance updates when a fade-in starts.
+    rising: Signal<bool>,
     /// When its view last scrolled (`Look::linger_from_scroll`).
     scrolled_at: Cell<Option<Instant>>,
 }
@@ -428,9 +430,11 @@ impl Fade {
         let alpha = self.alpha.with_untracked(|alpha| *alpha);
         if !self.look.fade_in || self.look.fade.is_zero() {
             self.rise.set(None);
+            self.rising.set(false);
             self.alpha.set(1.);
         } else if alpha < 1. && self.rise.get().is_none() {
             self.rise.set(Some((alpha, now)));
+            self.rising.set(true);
             self.next.set(Some(now));
         }
     }
@@ -454,6 +458,7 @@ impl Fade {
     fn hide(&self) {
         self.alpha.set(0.);
         self.rise.set(None);
+        self.rising.set(false);
         self.fade_at.set(None);
         self.next.set(None);
     }
@@ -519,10 +524,15 @@ pub(crate) fn advance_fades(ui: &Ui, now: Instant) -> bool {
         // Fading in (`Look::fade_in`): a step a refresh, then on to its
         // linger, if it lingers.
         if let Some((from, since)) = fade.rise.get() {
-            let done = now.saturating_duration_since(since).as_secs_f32() / look.fade.as_secs_f32();
+            let done = if look.fade.is_zero() {
+                1.
+            } else {
+                now.saturating_duration_since(since).as_secs_f32() / look.fade.as_secs_f32()
+            };
             if done >= 1. {
                 fade.alpha.set(1.);
                 fade.rise.set(None);
+                fade.rising.set(false);
                 fade.next.set(fade.fade_at.get().map(|at| at.max(now)));
             } else {
                 fade.alpha.set(from + (1. - from) * (look.fade_curve)(done));
@@ -534,7 +544,11 @@ pub(crate) fn advance_fades(ui: &Ui, now: Instant) -> bool {
         let Some(at) = fade.fade_at.get() else {
             continue;
         };
-        let done = now.saturating_duration_since(at).as_secs_f32() / look.fade.as_secs_f32();
+        let done = if look.fade.is_zero() {
+            1.
+        } else {
+            now.saturating_duration_since(at).as_secs_f32() / look.fade.as_secs_f32()
+        };
         if done >= 1. {
             fade.hide();
         } else {
@@ -618,10 +632,15 @@ fn step_widening(fade: &Fade, now: Instant, duration: Duration, interval: Durati
         fade.step.set(None);
         return false;
     };
-    if fade.step.get().is_some_and(|step| step > now) {
+    let slack = interval / 2;
+    if fade.step.get().is_some_and(|step| step > now + slack) {
         return false;
     }
-    let p = now.saturating_duration_since(since).as_secs_f32() / duration.as_secs_f32();
+    let p = if duration.is_zero() {
+        1.
+    } else {
+        now.saturating_duration_since(since).as_secs_f32() / duration.as_secs_f32()
+    };
     if p >= 1. {
         fade.widened.set(to);
         fade.moving.set(None);
@@ -747,6 +766,7 @@ pub(crate) fn mount(
         repeat: Default::default(),
         look,
         rise: Cell::new(None),
+        rising: ui.signal(false),
         scrolled_at: Cell::new(None),
     });
     let scene = ui.scene.clone();
@@ -1026,7 +1046,70 @@ pub(crate) fn mount(
         }
     });
     ui.retain(overlay, fade.clone());
+    #[derive(Clone, Copy, Default)]
+    struct ThumbLayout {
+        from: f32,
+        travel: f32,
+        limit: f32,
+        thumb_length: f32,
+        track_len: f32,
+        side: f32,
+        visible: bool,
+        rtl: bool,
+    }
+    let thumb_layout = Rc::new(Cell::new(ThumbLayout::default()));
+    let place_thumb = move |ui: &mut Ui, layout: ThumbLayout, raw_offset: f32| {
+        let value = raw_offset.clamp(0., layout.limit);
+        let position = if layout.limit > 0. {
+            layout.from + (value as f64 / layout.limit as f64 * layout.travel as f64) as f32
+        } else {
+            layout.from
+        };
+        let position = if layout.rtl && horizontal {
+            layout.track_len - layout.thumb_length - position
+        } else {
+            position
+        };
+        let start = position + look.inset;
+        ui.scene.borrow_mut().set_transform(
+            thumb,
+            if horizontal {
+                Transform {
+                    x: start,
+                    y: layout.side,
+                }
+            } else {
+                Transform {
+                    x: layout.side,
+                    y: start,
+                }
+            },
+        );
+        if layout.visible && look.accessible {
+            let mut semantic = SemanticNode::new(
+                Role::ScrollBar,
+                if horizontal {
+                    "Horizontal scrollbar"
+                } else {
+                    "Vertical scrollbar"
+                },
+            );
+            semantic.scroll_axis = Some(if horizontal {
+                ScrollAxis::Horizontal
+            } else {
+                ScrollAxis::Vertical
+            });
+            semantic.min = Some(0.);
+            semantic.max = Some(layout.limit as f64);
+            semantic.numeric_value = Some(value as f64);
+            ui.semantics.borrow_mut().set(track, semantic);
+        } else {
+            ui.semantics.borrow_mut().remove(track);
+        }
+    };
     let weak = ui.downgrade();
+    let layout_slot = thumb_layout.clone();
+    let layout_offset = offset.clone();
     ui.bind(overlay, move || {
         let Some(mut ui) = weak.upgrade() else {
             return;
@@ -1034,7 +1117,7 @@ pub(crate) fn mount(
         let overlay_mode = overlay_mode.get();
         let alpha = if overlay_mode { fade.alpha.get() } else { 1. };
         // Fading in from nothing, it is there from its first step.
-        let there = !overlay_mode || alpha > 0. || fade.rise.get().is_some();
+        let there = !overlay_mode || alpha > 0. || fade.rising.get();
         let (width, height) = size.get();
         let length = main((width, height));
         let total = extent.get();
@@ -1165,17 +1248,6 @@ pub(crate) fn mount(
             thumb_color
         };
         scene.set_kind(thumb, thumb_kind(faded(color, alpha), across, look.radius));
-        let value = offset.get().clamp(0., limit);
-        let position = if limit > 0. {
-            from + (value as f64 / limit as f64 * travel as f64) as f32
-        } else {
-            from
-        };
-        let position = if rtl && horizontal {
-            track_len - thumb_length - position
-        } else {
-            position
-        };
         // Its carets, shown as it widens, in the thumb's colour: the
         // decrease one at its start (right to left, a horizontal bar's at
         // its right), each pointing that way.
@@ -1235,36 +1307,28 @@ pub(crate) fn mount(
             Some(side) => thickness - side - across,
             None => (thickness - look.margin * 2. - across) / 2. + look.margin,
         };
-        let (start, side) = (position + look.inset, side.max(0.));
-        scene.set_transform(
-            thumb,
-            if horizontal {
-                Transform { x: start, y: side }
-            } else {
-                Transform { x: side, y: start }
-            },
-        );
         drop(scene);
-        if visible && look.accessible {
-            let mut semantic = SemanticNode::new(
-                Role::ScrollBar,
-                if horizontal {
-                    "Horizontal scrollbar"
-                } else {
-                    "Vertical scrollbar"
-                },
-            );
-            semantic.scroll_axis = Some(if horizontal {
-                ScrollAxis::Horizontal
-            } else {
-                ScrollAxis::Vertical
-            });
-            semantic.min = Some(0.);
-            semantic.max = Some(limit as f64);
-            semantic.numeric_value = Some(value as f64);
-            ui.semantics.borrow_mut().set(track, semantic);
-        } else {
-            ui.semantics.borrow_mut().remove(track);
-        }
+        let layout = ThumbLayout {
+            from,
+            travel,
+            limit,
+            thumb_length,
+            track_len,
+            side: side.max(0.),
+            visible,
+            rtl,
+        };
+        layout_slot.set(layout);
+        place_thumb(&mut ui, layout, layout_offset.with_untracked(|v| *v));
+    });
+    // Hot scroll binding: only repositions the thumb and updates semantic value,
+    // without rebuilding track/thumb/caret styles or kinds on every scroll pixel.
+    let weak = ui.downgrade();
+    ui.bind(overlay, move || {
+        let raw_offset = offset.get();
+        let Some(mut ui) = weak.upgrade() else {
+            return;
+        };
+        place_thumb(&mut ui, thumb_layout.get(), raw_offset);
     });
 }

@@ -293,3 +293,25 @@ fn toggling_a_branch_only_reads_the_children_being_opened() {
     ui.prepare_frame();
     assert!(reads.borrow().is_empty());
 }
+
+#[test]
+fn duplicate_tree_item_ids_do_not_panic() {
+    let mut ui = Ui::new(300., 300.);
+    let open = ui.signal(Vec::<String>::new());
+    let selected = ui.signal(None::<String>);
+    let _view = ui.mount(tree(
+        "Files",
+        |parent| match parent {
+            None => TreeChildren::Ready(vec![
+                TreeItem::leaf("dup", "First"),
+                TreeItem::leaf("dup", "Second"),
+            ]),
+            Some(_) => TreeChildren::Ready(Vec::new()),
+        },
+        open,
+        selected,
+        |_| {},
+    ));
+    ui.prepare_frame();
+    assert_eq!(labels(&ui).len(), 2);
+}

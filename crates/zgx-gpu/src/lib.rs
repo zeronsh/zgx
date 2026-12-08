@@ -3746,6 +3746,11 @@ struct LayerPresent {
     shown: Option<usize>,
     /// The surface the next frame draws into (the retained target).
     current: Option<usize>,
+    /// True once `render_direct` has already handed `current`'s drawable to
+    /// Metal via `presentDrawable`; a second `render` before `present` must
+    /// acquire a fresh drawable instead of drawing into the presented one.
+    #[cfg(target_os = "macos")]
+    presented_current: bool,
     /// Frames presented so far.
     frame: u64,
     /// Pixels each recent frame changed, oldest first.
@@ -4358,6 +4363,12 @@ struct Batch {
     pixels: f32,
     promoted: f32,
 }
+#[derive(Default)]
+struct EncodePassState {
+    shading: Option<Shading>,
+    scissor: Option<(u32, u32, u32, u32)>,
+    source: Option<TextureSource>,
+}
 /// Whether `draw`, scissored to `rect` (the region within its clip), can
 /// join a batch of its shading scissored to `batch`, under the batch's: a
 /// draw touches no pixel past its bounds (its quads' rasterized
@@ -4832,6 +4843,9 @@ struct GpuContextInner {
     /// Bind group layouts of the quad pipelines: texture and sampler, viewport.
     texture_layout: wgpu::BindGroupLayout,
     viewport_layout: wgpu::BindGroupLayout,
+    /// Shared linear clamp-to-edge sampler reused across images, layers, bands, and views
+    /// to avoid per-texture sampler creation (D3D12 caps devices at 2,048 samplers).
+    linear_sampler: wgpu::Sampler,
     /// Vertex and small uniform uploads are CPU-mapped instead of copied
     /// (memory the CPU and GPU share).
     mapped_uploads: bool,
@@ -4845,6 +4859,10 @@ struct GpuContextInner {
     warm_blur: warm::Warming<BlurPipelines>,
     #[cfg(target_os = "macos")]
     warm_metal: warm::Warming<Option<metal_frame::Parts>>,
+    /// Number of non-idle `GpuRenderer`s sharing this context's Metal queue;
+    /// `rest_queue()` only renews the shared queue when no sibling is active.
+    #[cfg(target_os = "macos")]
+    active_renderers: std::cell::Cell<usize>,
     /// Effective DX12 swapchain presentation mode after `with_env()` (Windows
     /// uses DirectComposition visuals by default unless overridden to HWND).
     dx12_presentation: wgpu::Dx12SwapchainKind,
@@ -5215,6 +5233,12 @@ impl GpuContext {
             inner: Rc::new({
                 let fonts = Rc::new(RefCell::new(fonts));
                 let text_cache = Rc::default();
+                let linear_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+                    label: Some("shared linear sampler"),
+                    mag_filter: wgpu::FilterMode::Linear,
+                    min_filter: wgpu::FilterMode::Linear,
+                    ..Default::default()
+                });
                 GpuContextInner {
                     text_default: default_text_services(&fonts, &text_cache),
                     shared,
@@ -5230,12 +5254,15 @@ impl GpuContext {
                     quads,
                     texture_layout,
                     viewport_layout,
+                    linear_sampler,
                     quad_layout,
                     mapped_uploads,
                     vertex_ring,
                     warm_blur: warm.blur,
                     #[cfg(target_os = "macos")]
                     warm_metal: warm.metal,
+                    #[cfg(target_os = "macos")]
+                    active_renderers: std::cell::Cell::new(0),
                     dx12_presentation,
                     #[cfg(d3d11)]
                     d3d11: d3d11.map(|made| Rc::new(made.0)),
@@ -5616,6 +5643,8 @@ pub struct GpuRenderer {
     item_ranges: Vec<(u32, u32, u32, u32, u32)>,
     /// A kept frame's clip regions, while it is patched (`PATCH`).
     patch_clips: Vec<Region>,
+    /// Reusable scratch buffer for `KeptBox` entries built during `splice`.
+    splice_boxed: Vec<Option<KeptBox>>,
     /// Each clip region's `Interior`, by index, as `render_flat` first
     /// draws in it.
     region_interiors: Vec<Option<Interior>>,
@@ -5898,12 +5927,21 @@ impl GpuRenderer {
             *read = read.expand(margin);
         }
         let reach = blur_damage(damage, filters, viewport, self.scale);
-        let items = scene.layer_items_within(None, Some(&reach));
+        let items = scene.layer_items_painted_within(None, Some(&reach));
         // Damage left, `render_flat` takes it this frame (with none, it
         // returns before it would).
         walk.grown = (blurs == 0 && !damage.is_empty()).then_some(reach);
         walk.frame = self.frame;
         items
+    }
+}
+#[cfg(target_os = "macos")]
+impl Drop for GpuRenderer {
+    fn drop(&mut self) {
+        if !self.idle {
+            let active = &self.context.inner.active_renderers;
+            active.set(active.get().saturating_sub(1));
+        }
     }
 }
 impl GpuRenderer {
@@ -6198,7 +6236,14 @@ impl GpuRenderer {
             } else {
                 translucent_alpha
             };
-            c.present_mode = wgpu::PresentMode::AutoVsync;
+            c.present_mode = if cfg!(target_os = "linux")
+                && caps.present_modes.contains(&wgpu::PresentMode::Fifo)
+            {
+                // Avoid AutoVsync picking FifoRelaxed, which tears on late frames on X11.
+                wgpu::PresentMode::Fifo
+            } else {
+                wgpu::PresentMode::AutoVsync
+            };
             // Windows: a present replaces one the compositor has not taken
             // yet (DXGI's flip model at sync interval 0 composes the newest,
             // without tearing), so input drawn between refreshes shows on
@@ -6348,6 +6393,11 @@ impl GpuRenderer {
         });
         // A scene laid out without `install_text` is measured by its text.
         Scene::set_default_text_services(Some(context.inner.text_default.clone()));
+        #[cfg(target_os = "macos")]
+        context
+            .inner
+            .active_renderers
+            .set(context.inner.active_renderers.get() + 1);
         Ok(Self {
             context: context.clone(),
             #[cfg(windows)]
@@ -6507,6 +6557,7 @@ impl GpuRenderer {
             unpatched_keeps: 0,
             item_ranges: Vec::new(),
             patch_clips: Vec::new(),
+            splice_boxed: Vec::new(),
             region_interiors: Vec::new(),
             box_quads: Vec::new(),
             kept_upload: None,
@@ -7394,7 +7445,7 @@ impl GpuRenderer {
                 Err(error) => eprintln!("zgx: {error}"),
             }
         }
-        let own_chain = cfg!(windows) && layered;
+        let own_chain = (cfg!(windows) || cfg!(target_os = "macos")) && layered;
         if !own_chain && let Some(c) = &mut self.config {
             c.width = width;
             c.height = height;
@@ -7442,7 +7493,7 @@ impl GpuRenderer {
         // drawable presented outside it lands a frame late, so the window
         // briefly shows stretched or empty content.
         #[cfg(target_os = "macos")]
-        {
+        if !own_chain {
             self.set_transaction_present(true);
             self.widen_drawables();
         }
@@ -7530,7 +7581,10 @@ impl GpuRenderer {
         #[cfg(target_os = "macos")]
         {
             self.loop_watch.set_damage(damage.len());
-            self.idle = false;
+            if std::mem::replace(&mut self.idle, false) {
+                let active = &self.context.inner.active_renderers;
+                active.set(active.get() + 1);
+            }
             if let Some(views) = &mut self.views {
                 views.owed = false;
             }
@@ -7939,7 +7993,7 @@ impl GpuRenderer {
                 merged.map(|_| vec![viewport]),
             ),
             Some(regions) => (
-                scene.layer_items_within(start, Some(&self.plane_world(regions))),
+                scene.layer_items_painted_within(start, Some(&self.plane_world(regions))),
                 merged,
             ),
             // Backdrop blur: the frame draws where its damage reaches
@@ -7961,12 +8015,12 @@ impl GpuRenderer {
                     false => {
                         let reach =
                             blur_damage(damage, &scene.backdrop_filters(), viewport, self.scale);
-                        (scene.layer_items_within(None, Some(&reach)), merged)
+                        (scene.layer_items_painted_within(None, Some(&reach)), merged)
                     }
                     true => (self.walk_over_readers(scene, damage, viewport), merged),
                 }
             }
-            None => (scene.layer_items(start), merged),
+            None => (scene.layer_items_painted_within(start, None), merged),
         };
         // Fades its walk passed draw their bands as one; a frame kept to
         // patch would draw them item by item.
@@ -8299,6 +8353,9 @@ impl GpuRenderer {
         self.bound_images_gone();
         let images = &self.images;
         self.image_drawn.retain(|id, _| images.contains_key(id));
+        if let Some(atlas) = &mut self.effects {
+            atlas.masks.retain(|id, _| images.contains_key(id));
+        }
     }
     /// Textures of `images_gone` past their bound, least recently drawn first.
     fn bound_images_gone(&mut self) {
@@ -8791,7 +8848,7 @@ impl GpuRenderer {
                         .collect::<Vec<Rect>>()
                 })
             });
-        let mut items = scene.layer_items(Some(id));
+        let mut items = scene.layer_items_painted_within(Some(id), None);
         let banding = self.band_capable() && scene.take_painted_fades();
         self.plane_filter(&mut items);
         // A layer nested in it drawn from another corner differs anywhere
@@ -9591,15 +9648,21 @@ impl GpuRenderer {
             // Copied into in parts and read straight after: uncompressed on
             // Apple GPUs, where a read could miss part of the copy.
             #[cfg(target_os = "macos")]
-            let texture = {
-                let texture =
-                    upload::uncompressed_texture(&self.device, size.0, size.1, "blend backdrop");
-                written(
-                    &self.device,
-                    &self.queue,
-                    &texture.create_view(&Default::default()),
-                );
-                texture
+            let texture = match upload::uncompressed_texture(
+                &self.device,
+                size.0,
+                size.1,
+                "blend backdrop",
+            ) {
+                Some(texture) => {
+                    written(
+                        &self.device,
+                        &self.queue,
+                        &texture.create_view(&Default::default()),
+                    );
+                    texture
+                }
+                None => texture(&self.device, size.0, size.1, "blend backdrop"),
             };
             #[cfg(not(target_os = "macos"))]
             let texture = texture(&self.device, size.0, size.1, "blend backdrop");
@@ -9687,13 +9750,7 @@ impl GpuRenderer {
                 },
                 wgpu::BindGroupEntry {
                     binding: 2,
-                    resource: wgpu::BindingResource::Sampler(&self.device.create_sampler(
-                        &wgpu::SamplerDescriptor {
-                            mag_filter: wgpu::FilterMode::Linear,
-                            min_filter: wgpu::FilterMode::Linear,
-                            ..Default::default()
-                        },
-                    )),
+                    resource: wgpu::BindingResource::Sampler(&self.context.inner.linear_sampler),
                 },
             ],
         })
@@ -10471,6 +10528,12 @@ impl GpuRenderer {
             inherited.append(&mut out);
         }
         let ids: Vec<NodeId> = walked.iter().map(|item| item.id).collect();
+        let mut splice_boxed = std::mem::take(&mut self.splice_boxed);
+        splice_boxed.clear();
+        splice_boxed.extend(walked.iter().map(|item| match item.kind {
+            NodeKind::Quad(_) | NodeKind::Panel { .. } => KeptBox::of(item, plain_box(item)),
+            _ => None,
+        }));
         self.patch_clips = std::mem::take(&mut kept.clips);
         let made =
             self.render_flat::<PATCH>(scene, walked, &[viewport], Some(vec![viewport]), true)?;
@@ -10490,11 +10553,13 @@ impl GpuRenderer {
             });
         if !keeps {
             self.item_ranges = ranges;
+            self.splice_boxed = splice_boxed;
             return Ok(None);
         }
         // Each splice's items, numbered where they were made.
         let mut ids = ids.into_iter();
         let mut inherited = inherited.into_iter();
+        let mut boxed = splice_boxed.drain(..);
         let mut made_items: Vec<Vec<KeptItem>> = Vec::with_capacity(splices.len());
         let mut at = 0;
         for &count in &counts {
@@ -10507,13 +10572,15 @@ impl GpuRenderer {
                     len,
                     room,
                     draws: first..end,
-                    boxed: None,
+                    boxed: boxed.next().expect("an item"),
                     end: 0,
                 })
                 .collect();
             made_items.push(new);
             at += count;
         }
+        drop(boxed);
+        self.splice_boxed = splice_boxed;
         // The nodes whose items were spliced over, and whether any splice
         // changed how many items there are: if none did, only the spliced
         // items are found again by node (`by_node`).
@@ -10539,32 +10606,67 @@ impl GpuRenderer {
                 (Some(a), Some(b)) => (a.draws.start, b.draws.end),
                 _ => (0, 0),
             };
-            kept.quads.splice(
-                quads_from as usize..quads_to as usize,
-                self.frame_quads[made_from as usize..made_to as usize]
-                    .iter()
-                    .copied(),
-            );
+            let old_quad_len = quads_to - quads_from;
+            let made_quad_len = made_to - made_from;
+            let quad_shift = if made_quad_len == old_quad_len {
+                kept.quads[quads_from as usize..quads_to as usize]
+                    .copy_from_slice(&self.frame_quads[made_from as usize..made_to as usize]);
+                0i64
+            } else if made_quad_len < old_quad_len
+                && let Some(last) = new.last_mut()
+                && (old_quad_len - made_quad_len).saturating_add(last.room.saturating_sub(last.len))
+                    <= 64
+            {
+                let spare = old_quad_len - made_quad_len;
+                let dst = quads_from as usize;
+                let len = made_quad_len as usize;
+                kept.quads[dst..dst + len]
+                    .copy_from_slice(&self.frame_quads[made_from as usize..made_to as usize]);
+                kept.quads[dst + len..quads_to as usize].fill(bytemuck::Zeroable::zeroed());
+                last.room += spare;
+                0i64
+            } else {
+                kept.quads.splice(
+                    quads_from as usize..quads_to as usize,
+                    self.frame_quads[made_from as usize..made_to as usize]
+                        .iter()
+                        .copied(),
+                );
+                made_quad_len as i64 - old_quad_len as i64
+            };
             let moved = |at: u32| at - made_from + quads_from;
-            kept.draws.splice(
-                draws_from as usize..draws_to as usize,
-                self.frame_draws[made_draws_from as usize..made_draws_to as usize]
-                    .iter()
-                    .map(|draw| Draw {
+            let old_draw_len = draws_to - draws_from;
+            let made_draw_len = made_draws_to - made_draws_from;
+            if made_draw_len == old_draw_len {
+                for (slot, draw) in kept.draws[draws_from as usize..draws_to as usize]
+                    .iter_mut()
+                    .zip(&self.frame_draws[made_draws_from as usize..made_draws_to as usize])
+                {
+                    *slot = Draw {
                         start: moved(draw.start),
                         end: moved(draw.end),
                         ..draw.clone()
-                    }),
-            );
-            let quad_shift = (made_to - made_from) as i64 - (quads_to - quads_from) as i64;
+                    };
+                }
+            } else {
+                kept.draws.splice(
+                    draws_from as usize..draws_to as usize,
+                    self.frame_draws[made_draws_from as usize..made_draws_to as usize]
+                        .iter()
+                        .map(|draw| Draw {
+                            start: moved(draw.start),
+                            end: moved(draw.end),
+                            ..draw.clone()
+                        }),
+                );
+            }
             // Written over: its own quads, or from them on when what
             // follows moves.
             match quad_shift {
                 0 => kept.upload.wrote(quads_from, quads_to),
                 _ => shifted_from = shifted_from.min(quads_from),
             }
-            let draw_shift =
-                (made_draws_to - made_draws_from) as i64 - (draws_to - draws_from) as i64;
+            let draw_shift = made_draw_len as i64 - old_draw_len as i64;
             let item_shift = new.len() as i64 - (end - first) as i64;
             let shift = |value: &mut u32, by: i64| *value = (*value as i64 + by) as u32;
             for item in &mut new {
@@ -10594,7 +10696,13 @@ impl GpuRenderer {
                     shift(&mut draw.end, quad_shift);
                 }
             }
-            kept.items.splice(first..end, new);
+            if item_shift == 0 {
+                for (slot, item) in kept.items[first..end].iter_mut().zip(new) {
+                    *slot = item;
+                }
+            } else {
+                kept.items.splice(first..end, new);
+            }
         }
         if shifted_from != u32::MAX {
             kept.upload.wrote(shifted_from, kept.quads.len() as u32);
@@ -13654,8 +13762,18 @@ impl GpuRenderer {
                             .current
                             .is_some_and(|index| present.buffers[index].0.drawable)
                 })
-                .and_then(|present| present.layer.as_mut())
-                .and_then(|layer| layer.take_drawable());
+                .and_then(|present| {
+                    let layer = present.layer.as_mut()?;
+                    // On the first frame transitioning from tiles to drawables,
+                    // leave the drawable pending for `present_drawable` so it
+                    // commits atomically with hiding the plain tiles.
+                    if !layer.drawables_shown() {
+                        return None;
+                    }
+                    let drawable = layer.take_drawable()?;
+                    present.presented_current = true;
+                    Some(drawable)
+                });
             pass.commit_presenting(
                 drawable
                     .as_deref()
@@ -14474,8 +14592,21 @@ impl GpuRenderer {
                     whole(clip.x + clip.width),
                     whole(clip.y + clip.height),
                 ) {
-                    (Some(x), Some(y), Some(right), Some(bottom)) => (x, y, right, bottom),
-                    _ => pixels_inward(clip, self.scale),
+                    (Some(x), Some(y), Some(right), Some(bottom)) => (
+                        x.clamp(0, self.width as i32),
+                        y.clamp(0, self.height as i32),
+                        right.clamp(0, self.width as i32),
+                        bottom.clamp(0, self.height as i32),
+                    ),
+                    _ => {
+                        let (x, y, right, bottom) = pixels_inward(clip, self.scale);
+                        (
+                            x.clamp(0, self.width as i32),
+                            y.clamp(0, self.height as i32),
+                            right.clamp(0, self.width as i32),
+                            bottom.clamp(0, self.height as i32),
+                        )
+                    }
                 };
                 // Destination: the clip minus the exposed strip; source: the
                 // same pixels before the move.
@@ -15152,10 +15283,10 @@ impl GpuRenderer {
         kept: Option<u32>,
         stats: &mut GpuStats,
     ) {
-        // The pipeline set on `pass`: the caller's, until a batch sets one.
-        let mut current = None;
+        // The pipeline, scissor, and texture source set on `pass`: skip redundant rebinds.
+        let mut state = EncodePassState::default();
         self.batches(region, draws, first, kept, |batch| {
-            self.encode_batch(pass, pipelines, &mut current, batch, stats)
+            self.encode_batch(pass, pipelines, &mut state, batch, stats)
         });
     }
     /// The draws within `region` from instance `first` on, as batches:
@@ -15243,11 +15374,11 @@ impl GpuRenderer {
                 // `SKIPPED_SPLIT` (past it, a draw call costs less), and only
                 // below those in paint order (past them lie texts moved
                 // there, painted elsewhere in order).
-                && (!KEPT
-                    || start == open.end
+                && (start == open.end
+                    || (!KEPT && start < open.end)
                     || start > open.end
                         && start - open.end < SKIPPED_SPLIT
-                        && draw.end <= ordered)
+                        && (!KEPT || draw.end <= ordered))
             {
                 // Another shading joins when what it promotes (quads drawn
                 // with a costlier shader than theirs) stays small.
@@ -15311,22 +15442,28 @@ impl GpuRenderer {
         &self,
         pass: &mut wgpu::RenderPass<'_>,
         pipelines: &dyn Fn(Shading) -> &'p wgpu::RenderPipeline,
-        current: &mut Option<Shading>,
+        state: &mut EncodePassState,
         batch: Batch,
         stats: &mut GpuStats,
     ) {
         let Some((x, y, w, h)) = scissor(batch.rect, self.scale, self.width, self.height) else {
             return;
         };
-        if *current != Some(batch.shading) {
+        if state.shading != Some(batch.shading) {
             pass.set_pipeline(pipelines(batch.shading));
-            *current = Some(batch.shading);
+            state.shading = Some(batch.shading);
             if !self.chains.is_empty() {
                 self.bind_inputs(pass, batch.shading);
             }
         }
-        pass.set_scissor_rect(x, y, w, h);
-        pass.set_bind_group(0, self.source_bind(batch.source), &[]);
+        if state.scissor != Some((x, y, w, h)) {
+            pass.set_scissor_rect(x, y, w, h);
+            state.scissor = Some((x, y, w, h));
+        }
+        if state.source != Some(batch.source) {
+            pass.set_bind_group(0, self.source_bind(batch.source), &[]);
+            state.source = Some(batch.source);
+        }
         pass.draw(0..4, batch.start..batch.end);
         stats.draw_calls += 1;
         stats.instances += (batch.end - batch.start) as usize;
@@ -16221,12 +16358,14 @@ impl GpuRenderer {
         }
         match self.upload_image_at(image, size) {
             Ok(()) => {}
-            // Its pixels decoding: drawn once they are, or as it was till then.
+            // Its pixels decoding: keep drawing an existing smaller texture stretched
+            // until the larger decode lands rather than flickering blank.
             Err(error) if error.0 == IMAGE_PENDING => {
-                if outgoing && let Some(drawn) = self.image_drawn.get_mut(&image.id()) {
+                let has_existing = outgoing || self.images.contains_key(&image.id());
+                if has_existing && let Some(drawn) = self.image_drawn.get_mut(&image.id()) {
                     *drawn = self.image_frame;
                 }
-                return Ok(outgoing);
+                return Ok(has_existing);
             }
             Err(error) if IMAGE_MISSES.contains(&error.0.as_str()) => {
                 self.warn(&format!("{}: not drawn", error.0));
@@ -16558,13 +16697,7 @@ impl GpuRenderer {
                 },
                 wgpu::BindGroupEntry {
                     binding: 2,
-                    resource: wgpu::BindingResource::Sampler(&self.device.create_sampler(
-                        &wgpu::SamplerDescriptor {
-                            mag_filter: wgpu::FilterMode::Linear,
-                            min_filter: wgpu::FilterMode::Linear,
-                            ..Default::default()
-                        },
-                    )),
+                    resource: wgpu::BindingResource::Sampler(&self.context.inner.linear_sampler),
                 },
             ],
         });
@@ -16652,8 +16785,13 @@ impl GpuRenderer {
         }
     }
     /// Before reusing atlas cells: the CPU writes them in place (macOS), so
-    /// every frame that sampled the old ones must have finished.
+    /// every frame that sampled the old ones (both wgpu and direct Metal) must
+    /// have finished.
     fn release_atlas_cells(&self) {
+        #[cfg(target_os = "macos")]
+        {
+            self.finish_direct();
+        }
         if cfg!(target_os = "macos") && self.mapped.is_some() {
             let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
         }
@@ -16665,8 +16803,8 @@ impl GpuRenderer {
     /// again. (Starting over, as it did, placed every text's quads again,
     /// three quarters of what a fill cost a mail window.) Whether that left
     /// it filling no more.
-    fn evict_glyphs(&mut self) -> bool {
-        self.free_glyphs();
+    fn evict_glyphs_with(&mut self, held: &FxHashSet<AtlasKey>) -> bool {
+        self.free_glyphs_with(held);
         !self.atlas_filling()
     }
     /// The atlas filling as a frame starts: grown, given back or started
@@ -16684,26 +16822,26 @@ impl GpuRenderer {
         // the rest leaves room, and nothing grows to stay grown.
         // Else the cells no text holds are given back where they lie,
         // and only where that leaves it filling does it start over.
+        let held = self.held_glyphs();
         let thrashing = self.frame.wrapping_sub(self.atlas_recycled_at) < ATLAS_THRASH_FRAMES;
         if thrashing
             && self.atlas_size < MAX_ATLAS
             && self.entries.len() < 8192
-            && (self.shelves.area() - self.unheld_area()) * 8
+            && (self.shelves.area() - self.unheld_area_with(&held)) * 8
                 > u64::from(self.atlas_size).pow(2) * 3
-            && !self.levels_replaced()
+            && !self.levels_replaced_with(&held)
         {
             let size = (self.atlas_size * 2).min(MAX_ATLAS);
             if !self.grow_atlas(size) {
                 self.reset_atlas(size);
             }
-        } else if !self.evict_glyphs() {
+        } else if !self.evict_glyphs_with(&held) {
             self.recycle_atlas();
         }
         self.atlas_recycled_at = self.frame;
     }
     /// The texels of the atlas's glyph cells no text the renderer holds.
-    fn unheld_area(&self) -> u64 {
-        let held = self.held_glyphs();
+    fn unheld_area_with(&self, held: &FxHashSet<AtlasKey>) -> u64 {
         self.entries
             .iter()
             .filter(|(key, _)| !held.contains(*key))
@@ -16716,7 +16854,7 @@ impl GpuRenderer {
     /// animating through the levels, its text the same): given back, they
     /// leave the room they took, as no new text would. Off macOS there are
     /// no levels.
-    fn levels_replaced(&self) -> bool {
+    fn levels_replaced_with(&self, held: &FxHashSet<AtlasKey>) -> bool {
         #[cfg(target_os = "macos")]
         {
             let level = |key: &AtlasKey| AtlasKey {
@@ -16728,7 +16866,6 @@ impl GpuRenderer {
                 ],
                 ..*key
             };
-            let held = self.held_glyphs();
             let held_unlevelled: FxHashSet<AtlasKey> = held.iter().map(level).collect();
             let (mut unheld, mut replaced) = (0_u64, 0_u64);
             for (key, entry) in &self.entries {
@@ -16745,7 +16882,10 @@ impl GpuRenderer {
             replaced * 2 >= unheld && unheld > 0
         }
         #[cfg(not(target_os = "macos"))]
-        false
+        {
+            let _ = held;
+            false
+        }
     }
     /// The glyphs of the text the renderer holds (`shapes`).
     fn held_glyphs(&self) -> FxHashSet<AtlasKey> {
@@ -16758,6 +16898,9 @@ impl GpuRenderer {
     /// `evict_glyphs`' giving back: whether any cell was.
     fn free_glyphs(&mut self) -> bool {
         let held = self.held_glyphs();
+        self.free_glyphs_with(&held)
+    }
+    fn free_glyphs_with(&mut self, held: &FxHashSet<AtlasKey>) -> bool {
         let mut freed = false;
         let shelves = &mut self.shelves;
         self.entries.retain(|key, entry| {
@@ -17549,7 +17692,15 @@ impl GpuRenderer {
             return Ok(());
         };
         if present.current.is_some() {
-            return Ok(());
+            if !present.presented_current {
+                return Ok(());
+            }
+            // The previous render already handed its drawable to Metal via
+            // `commit_presenting`, and another render arrived without an
+            // intervening `present()`: acquire a fresh drawable so we never
+            // overwrite one already scheduled for presentation.
+            present.current = None;
+            present.presented_current = false;
         }
         if present
             .buffers
@@ -17734,6 +17885,7 @@ impl GpuRenderer {
         if let Some(layer) = present.layer.as_mut() {
             layer.set_caret(present.caret);
         }
+        present.presented_current = false;
         let Some(index) = present.current.take() else {
             // Nothing drawn since: the shown frame stands (planes that moved
             // show in a transaction of their own).
@@ -18478,10 +18630,19 @@ impl GpuRenderer {
                 }
             })
             .collect();
-        // SAFETY: both images are in the layouts the transitions above left
-        // them in (submitted before this command buffer); the regions lie
-        // within both (clipped to the target, the image's size); the command
-        // buffer is the copy encoder's own, recording.
+        // SAFETY: wgpu-core transitions `frame.texture` to PRESENT_SRC_KHR at the
+        // end of `encoder` before `copy` executes in the same Queue::submit, so we
+        // explicitly barrier PRESENT_SRC_KHR -> TRANSFER_DST_OPTIMAL before the copy
+        // and TRANSFER_DST_OPTIMAL -> PRESENT_SRC_KHR after (avoiding Vulkan UB and
+        // RADV DCC / Intel CCS tile corruption).
+        let swap = vk::Image::from_raw(image);
+        let range = vk::ImageSubresourceRange {
+            aspect_mask: vk::ImageAspectFlags::COLOR,
+            base_mip_level: 0,
+            level_count: 1,
+            base_array_layer: 0,
+            layer_count: 1,
+        };
         let mut copy = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
@@ -18490,11 +18651,30 @@ impl GpuRenderer {
         unsafe {
             copy.as_hal_mut::<wgpu::hal::api::Vulkan, _, _>(|raw| {
                 if let Some(raw) = raw {
+                    let cmd = raw.raw_handle();
+                    let to_dst = vk::ImageMemoryBarrier::default()
+                        .image(swap)
+                        .subresource_range(range)
+                        .old_layout(vk::ImageLayout::PRESENT_SRC_KHR)
+                        .new_layout(vk::ImageLayout::TRANSFER_DST_OPTIMAL)
+                        .src_access_mask(
+                            vk::AccessFlags::MEMORY_READ | vk::AccessFlags::TRANSFER_WRITE,
+                        )
+                        .dst_access_mask(vk::AccessFlags::TRANSFER_WRITE);
+                    device.cmd_pipeline_barrier(
+                        cmd,
+                        vk::PipelineStageFlags::TRANSFER | vk::PipelineStageFlags::BOTTOM_OF_PIPE,
+                        vk::PipelineStageFlags::TRANSFER,
+                        vk::DependencyFlags::empty(),
+                        &[],
+                        &[],
+                        &[to_dst],
+                    );
                     device.cmd_copy_image(
-                        raw.raw_handle(),
+                        cmd,
                         source,
                         vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
-                        vk::Image::from_raw(image),
+                        swap,
                         vk::ImageLayout::TRANSFER_DST_OPTIMAL,
                         &regions,
                     );
@@ -18510,6 +18690,28 @@ impl GpuRenderer {
         });
         if *SWAP_CHECK {
             self.check_swap(encoder, &mut copy, image, source, &device);
+        }
+        unsafe {
+            copy.as_hal_mut::<wgpu::hal::api::Vulkan, _, _>(|raw| {
+                if let Some(raw) = raw {
+                    let to_present = vk::ImageMemoryBarrier::default()
+                        .image(swap)
+                        .subresource_range(range)
+                        .old_layout(vk::ImageLayout::TRANSFER_DST_OPTIMAL)
+                        .new_layout(vk::ImageLayout::PRESENT_SRC_KHR)
+                        .src_access_mask(vk::AccessFlags::TRANSFER_WRITE)
+                        .dst_access_mask(vk::AccessFlags::empty());
+                    device.cmd_pipeline_barrier(
+                        raw.raw_handle(),
+                        vk::PipelineStageFlags::TRANSFER,
+                        vk::PipelineStageFlags::BOTTOM_OF_PIPE,
+                        vk::DependencyFlags::empty(),
+                        &[],
+                        &[],
+                        &[to_present],
+                    );
+                }
+            });
         }
         Some(Some(copy.finish()))
     }
@@ -18983,7 +19185,10 @@ impl GpuRenderer {
         {
             self.narrow_drawables();
             self.release_drawables();
-            self.idle = true;
+            if !std::mem::replace(&mut self.idle, true) {
+                let active = &self.context.inner.active_renderers;
+                active.set(active.get().saturating_sub(1));
+            }
         }
     }
     /// Metal's queue let go of, for a window at rest a while (`rest_queue`'s
@@ -18993,7 +19198,17 @@ impl GpuRenderer {
     /// elsewhere.
     pub fn rest_queue(&mut self) {
         #[cfg(all(target_os = "macos", zgx_wgpu_hal_patched))]
-        self.renew_queue();
+        {
+            let others_active = self
+                .context
+                .inner
+                .active_renderers
+                .get()
+                .saturating_sub(usize::from(!self.idle));
+            if others_active == 0 {
+                self.renew_queue();
+            }
+        }
     }
     /// Metal's queue let go of, the driver's memory for it given back
     /// (`Queue::renew`), with all this renderer gave it finished and let go of
@@ -19061,13 +19276,14 @@ impl GpuRenderer {
     #[doc(hidden)]
     pub fn warm_up(&mut self) {
         #[cfg(target_os = "macos")]
-        if *WARM_AFTER_IDLE
-            && std::mem::take(&mut self.idle)
-            && let Some(Some(frame)) = self.metal_frame.get()
-        {
-            present_log::log(|| "warm".into());
-            frame.warm();
-            self.warms += 1;
+        if *WARM_AFTER_IDLE && std::mem::take(&mut self.idle) {
+            let active = &self.context.inner.active_renderers;
+            active.set(active.get() + 1);
+            if let Some(Some(frame)) = self.metal_frame.get() {
+                present_log::log(|| "warm".into());
+                frame.warm();
+                self.warms += 1;
+            }
         }
     }
     #[cfg(target_os = "macos")]

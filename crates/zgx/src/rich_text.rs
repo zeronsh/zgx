@@ -391,7 +391,9 @@ impl RichText {
         let mut rest = runs.iter_mut();
         let mut last = None;
         for b in &boxes {
-            let end = b.at + INLINE_BOX_TEXT.len();
+            let Some(end) = b.at.checked_add(INLINE_BOX_TEXT.len()) else {
+                return Err("an inline box must be at a run of its own");
+            };
             let run = rest.find(|run| run.range.start >= b.at);
             // At a replacement character run of its own; or at a run of other
             // text, which then shows as the box (an editor atom shown as a
@@ -399,7 +401,10 @@ impl RichText {
             let held = |run: &&mut TextRun| {
                 run.range.start == b.at
                     && (run.range.end == end && self.text.get(b.at..end) == Some(INLINE_BOX_TEXT)
-                        || !self.text[b.at..].starts_with(INLINE_BOX_CHAR))
+                        || self
+                            .text
+                            .get(b.at..)
+                            .is_some_and(|rest| !rest.starts_with(INLINE_BOX_CHAR)))
             };
             let (false, Some(run)) = (last.is_some_and(|last| b.at <= last), run.filter(held))
             else {
@@ -833,31 +838,36 @@ impl RichText {
         let text = self.text();
         let mut lines = String::with_capacity(text.len() + 16);
         let mut runs: Vec<TextRun> = Vec::with_capacity(self.runs().len() + 4);
+        let src_runs = self.runs();
+        let mut run_cursor = 0;
         let mut start = 0;
         for end in crate::text_layout::break_opportunities(text) {
             if start > 0 {
                 lines.push('\n');
                 match runs.last_mut() {
                     Some(run) => run.range.end = lines.len(),
-                    None => runs.extend(self.runs().first().cloned().map(|mut run| {
+                    None => runs.extend(src_runs.first().cloned().map(|mut run| {
                         run.range = 0..lines.len();
                         run
                     })),
                 }
             }
             let line = text[start..end].trim_end();
-            let (from, at) = (start, lines.len());
+            let (from, line_end, at) = (start, start + line.len(), lines.len());
             lines.push_str(line);
-            for run in self.runs() {
-                let (a, b) = (
-                    run.range.start.max(from),
-                    run.range.end.min(from + line.len()),
-                );
+            while run_cursor < src_runs.len() && src_runs[run_cursor].range.end <= from {
+                run_cursor += 1;
+            }
+            let mut idx = run_cursor;
+            while idx < src_runs.len() && src_runs[idx].range.start < line_end {
+                let run = &src_runs[idx];
+                let (a, b) = (run.range.start.max(from), run.range.end.min(line_end));
                 if a < b {
                     let mut part = run.clone();
                     part.range = at + (a - from)..at + (b - from);
                     runs.push(part);
                 }
+                idx += 1;
             }
             start = end;
         }

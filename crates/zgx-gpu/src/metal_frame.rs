@@ -560,6 +560,7 @@ impl MetalFrame {
             current: None,
             nearest: false,
             scissor: None,
+            bound_texture: None,
             vertices: {
                 use objc2::Message;
                 vertices.retain()
@@ -704,6 +705,9 @@ pub(crate) struct Frame {
     /// The scissor last set on `encoder`: setting it again costs the
     /// driver as much as a change (most batches share their region's).
     scissor: Option<(u32, u32, u32, u32)>,
+    /// Raw pointer address of the texture currently bound at slot 0, avoiding
+    /// redundant Metal ObjC FFI calls when consecutive batches share the atlas.
+    bound_texture: Option<usize>,
     vertices: Retained<ProtocolObject<dyn objc2_metal::MTLBuffer>>,
     viewport: [f32; 4],
     regions: Regions,
@@ -879,6 +883,7 @@ impl Frame {
             self.encoder = pass(&self.buffer, atlas[0], MTLLoadAction::Load);
         }
         self.current = None;
+        self.bound_texture = None;
     }
     /// `TIME_PASSES`: commit what the frame has encoded as `ran`, and go on
     /// in a command buffer of its own.
@@ -906,6 +911,7 @@ impl Frame {
         self.viewport = viewport;
         self.current = None;
         self.scissor = None;
+        self.bound_texture = None;
         self.quad_state();
     }
     /// Open the next pass into `target` after a batch's blur passes.
@@ -914,6 +920,7 @@ impl Frame {
         self.encoder = pass(&self.buffer, target, MTLLoadAction::Load);
         self.current = None;
         self.scissor = None;
+        self.bound_texture = None;
         self.quad_state();
     }
     /// Draw a batch of filters back over the target, mixed by dual-source
@@ -928,6 +935,7 @@ impl Frame {
         let blur = frame.blur().expect("checked by `blurs`");
         self.encoder.setRenderPipelineState(&blur.mix);
         self.current = None;
+        self.bound_texture = None;
         // SAFETY: A live texture for the blur's source slot.
         unsafe {
             self.encoder
@@ -981,6 +989,11 @@ impl Frame {
     /// The texture fragments sample: the atlas, or for catch-up copies the
     /// shown surface.
     pub(crate) fn texture(&mut self, texture: &ProtocolObject<dyn MTLTexture>) {
+        let addr = std::ptr::from_ref(texture) as usize;
+        if self.bound_texture == Some(addr) {
+            return;
+        }
+        self.bound_texture = Some(addr);
         // SAFETY: A live texture for slot 0, as both libraries bind it (the
         // copy's vertex stage reads its size).
         unsafe {

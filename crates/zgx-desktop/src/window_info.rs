@@ -280,6 +280,43 @@ impl WindowInfo {
         );
         self.bounds.set(WindowBounds::read(window));
         self.fullscreen.set(window.fullscreen().is_some());
+        self.refresh_chrome_only(window, titlebar, hold);
+        self.capabilities.set(WindowCapabilities {
+            global_position: !wayland,
+            placement: !wayland,
+            interactive_drag: true,
+            native_fullscreen: true,
+            blur_behind: blur_behind(wayland),
+            popup_blur_behind: popup_blur_behind(),
+            blur_pass: BLUR_TRANSFER.0,
+            blur_lift: BLUR_TRANSFER.1,
+        });
+        self.ready.set(true);
+    }
+    /// Lightweight refresh for live `Resized` ticks when monitor topology and
+    /// static platform capabilities have already been populated: updates only
+    /// bounds, fullscreen state, and title bar geometry without enumerating
+    /// every display on the host.
+    pub(crate) fn refresh_bounds_and_chrome(
+        &self,
+        window: &Window,
+        titlebar: crate::Titlebar,
+        hold: Option<Chrome>,
+    ) {
+        if !self.ready.with_untracked(|&r| r) {
+            self.refresh_holding(window, titlebar, hold);
+            return;
+        }
+        self.bounds.set(WindowBounds::read(window));
+        self.fullscreen.set(window.fullscreen().is_some());
+        self.refresh_chrome_only(window, titlebar, hold);
+    }
+    fn refresh_chrome_only(
+        &self,
+        window: &Window,
+        titlebar: crate::Titlebar,
+        hold: Option<Chrome>,
+    ) {
         let (area, controls) = crate::window_chrome::titlebar_area(window, titlebar);
         // In the content's points, its zoom's (a custom title bar's content
         // zooms; the buttons' own places, which `titlebar_area` gives, do not).
@@ -293,17 +330,6 @@ impl WindowInfo {
             (area.map(unzoom), controls.map(unzoom))
         };
         self.set_chrome(hold.unwrap_or((area, controls)));
-        self.capabilities.set(WindowCapabilities {
-            global_position: !wayland,
-            placement: !wayland,
-            interactive_drag: true,
-            native_fullscreen: true,
-            blur_behind: blur_behind(wayland),
-            popup_blur_behind: popup_blur_behind(),
-            blur_pass: BLUR_TRANSFER.0,
-            blur_lift: BLUR_TRANSFER.1,
-        });
-        self.ready.set(true);
     }
 }
 /// `WindowCapabilities::blur_behind`.

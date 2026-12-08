@@ -145,9 +145,11 @@ const FONTS: usize = 64;
 struct Owned(CFTypeRef);
 impl Drop for Owned {
     fn drop(&mut self) {
-        // SAFETY: made by a Create or Copy function (or retained), released
-        // once.
-        unsafe { CFRelease(self.0) }
+        if !self.0.is_null() {
+            // SAFETY: made by a Create or Copy function (or retained), released
+            // once.
+            unsafe { CFRelease(self.0) }
+        }
     }
 }
 
@@ -391,6 +393,12 @@ fn font_for(cache: &mut Cache, fonts: &mut FontSystem, key: CacheKey) -> Option<
     if !read {
         cache.fonts.retain(|slot, _| slot.0 != key.font_id);
         let read = descriptor(fonts, key.font_id);
+        if cache.faces.len() >= 256 && !cache.faces.contains_key(&key.font_id) {
+            cache.faces.retain(|_, (from, _)| from.strong_count() > 0);
+            if cache.faces.len() >= 256 {
+                cache.faces.clear();
+            }
+        }
         cache
             .faces
             .insert(key.font_id, (Arc::downgrade(&face), read));
@@ -468,8 +476,14 @@ fn draw(fonts: &mut FontSystem, key: CacheKey) -> Option<SwashImage> {
         let right = (rect.origin.x + rect.size.width + dx).ceil() as i32 + 1;
         let bottom = (rect.origin.y + dy).floor() as i32 - 1;
         let top = (rect.origin.y + rect.size.height + dy).ceil() as i32 + 1;
+        if right <= left || top <= bottom {
+            return None;
+        }
         let (width, height) = ((right - left) as u32, (top - bottom) as u32);
         let (w, h) = (width as usize, height as usize);
+        if w > 16384 || h > 16384 || w.checked_mul(h).is_none() {
+            return None;
+        }
         let data = CANVAS.with(|kept| {
             let mut kept = kept.borrow_mut();
             let mut own = None;

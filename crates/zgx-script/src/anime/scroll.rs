@@ -110,7 +110,14 @@ pub(crate) fn on_scroll(lua: &Lua, params: Option<Table>) -> mlua::Result<Scroll
     let sync = match params.get::<mlua::Value>("sync")? {
         mlua::Value::Nil | mlua::Value::Boolean(false) => Sync::Off,
         mlua::Value::Boolean(true) => Sync::Exact,
-        mlua::Value::Integer(n) => Sync::Smooth((n as f64).clamp(0., 1.)),
+        mlua::Value::Integer(n) => {
+            if n <= 0 {
+                Sync::Off
+            } else {
+                Sync::Smooth((n as f64).clamp(0., 1.))
+            }
+        }
+        mlua::Value::Number(n) if !n.is_finite() || n <= 0. => Sync::Off,
         mlua::Value::Number(n) if n >= 1. => Sync::Exact,
         mlua::Value::Number(n) => Sync::Smooth(n.clamp(0., 1.)),
         mlua::Value::String(s) => {
@@ -209,7 +216,12 @@ impl Observer {
                         let shown = this.shown.get();
                         // `k` of the gap per 60 Hz frame, at any frame rate.
                         let step = 1. - (1. - k).powf(dt / (1000. / 60.));
-                        let next = if (target - shown).abs() < 1e-4 {
+                        let next = if !target.is_finite()
+                            || !shown.is_finite()
+                            || !step.is_finite()
+                            || step <= 0.
+                            || (target - shown).abs() < 1e-4
+                        {
                             target
                         } else {
                             shown + (target - shown) * step
@@ -218,7 +230,7 @@ impl Observer {
                         let total = this.clip.total();
                         this.clip.seek(next * total);
                         this.call(SYNC);
-                        let moving = next != target;
+                        let moving = next.is_finite() && target.is_finite() && next != target;
                         if !moving {
                             this.smoothing.set(false);
                         }

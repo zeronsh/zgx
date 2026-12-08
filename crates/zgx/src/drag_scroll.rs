@@ -19,7 +19,7 @@ const STEP: f32 = 24.;
 /// A frame, which `STEP` is per: the speed is per time, so a faster display
 /// scrolls as far a second.
 const FRAME: Duration = Duration::from_millis(16);
-/// How often it ticks: a 120 Hz display's frame, so it moves each of them.
+/// How often it ticks: at most a 120 Hz display's frame, so it moves each of them.
 const TICK: Duration = Duration::from_millis(8);
 /// The most motion one tick makes up for after a stall.
 const STALL: Duration = Duration::from_millis(50);
@@ -148,7 +148,8 @@ pub(crate) fn next_step(ui: &Ui) -> Option<Instant> {
     }
     state.stuck = None;
     let now = crate::clock::now();
-    let next = now + TICK;
+    let tick = ui.refresh_interval().min(TICK);
+    let next = now + tick;
     state.ticks = Some((next, now));
     Some(next)
 }
@@ -160,7 +161,9 @@ pub(crate) fn advance(ui: &Ui, now: Instant) -> bool {
     let Some((next, last)) = ui.drag_scroll_state().borrow().ticks else {
         return false;
     };
-    if next > now {
+    let tick = ui.refresh_interval().min(TICK);
+    let slack = tick / 2;
+    if next > now + slack {
         return false;
     }
     let point = ui.input.drag_point();
@@ -195,7 +198,7 @@ pub(crate) fn advance(ui: &Ui, now: Instant) -> bool {
         };
         return false;
     }
-    ui.drag_scroll_state().borrow_mut().ticks = Some((now + TICK, now));
+    ui.drag_scroll_state().borrow_mut().ticks = Some((now + tick, now));
     // Laid out where it scrolled to, then over what is under it now.
     let _ = ui.try_prepare_frame();
     ui.input.drag_over_again(&ui.scene, point);

@@ -220,14 +220,16 @@ impl Scanned {
         self.fixed += part.height;
         for &index in &part.texts {
             let text = &rule.texts[index];
-            if let Some(Value::Str(s)) = row.field(&text.field) {
-                self.text(text, index, s);
+            match row.field(&text.field) {
+                Some(Value::Str(s)) => self.text(text, index, s),
+                Some(Value::Text(t)) => self.text(text, index, &t.to_cow()),
+                _ => {}
             }
         }
         if let Some((field, item)) = &part.each
-            && let Some(Value::List(list)) = row.field(field)
+            && let Some(list) = row.field(field)
         {
-            for entry in list.iter() {
+            for entry in list.items() {
                 self.add(rule, item, entry);
             }
         }
@@ -248,6 +250,8 @@ impl Scanned {
                 None | Some(Value::Nil) | Some(Value::Bool(false)) => false,
                 Some(Value::List(list)) => !list.is_empty(),
                 Some(Value::Str(s)) => !s.is_empty(),
+                Some(Value::Text(t)) => !t.is_empty(),
+                Some(v @ Value::Folded(_)) => !v.items().is_empty(),
                 Some(_) => true,
             };
             if holds {
@@ -328,8 +332,9 @@ pub(crate) struct Estimator {
     items: Rc<dyn Fn() -> Value>,
     heights: VariableHeights,
     width: Cell<f32>,
-    /// The list last seen, each row's scan by the row.
-    seen: Cell<usize>,
+    /// The list last seen (kept alive to prevent raw-address ABA reuse), and
+    /// each row's scan by the row.
+    seen: RefCell<Option<Value>>,
     scanned: RefCell<FxHashMap<usize, Rc<Scanned>>>,
     /// Folded rows opened for their scans, let go at the next idle: freed
     /// in a pass, a long list's first would cost a free a row.
@@ -355,7 +360,7 @@ impl Estimator {
             items,
             heights,
             width: Cell::new(0.),
-            seen: Cell::new(0),
+            seen: RefCell::new(None),
             scanned: RefCell::default(),
             spent,
             _trim: trim,
@@ -418,14 +423,20 @@ impl RowsWatch for Estimator {
         let widened = self.width.replace(width) != width;
         let items = (self.items)();
         let list = crate::value::identity(&items);
-        if !widened && self.seen.get() == list {
+        if !widened
+            && list != 0
+            && self
+                .seen
+                .borrow()
+                .as_ref()
+                .is_some_and(|prev| crate::value::identity(prev) == list)
+        {
             return;
         }
-        self.seen.set(list);
         // Rows the same as they were keep their scans; a new or changed one
         // is scanned, and only those get heights while the width stands: the
         // others hold what they were measured at.
-        let rows = items.list();
+        let rows = items.items();
         let mut scanned = self.scanned.borrow_mut();
         let mut next: FxHashMap<usize, Rc<Scanned>> = FxHashMap::default();
         next.reserve(rows.len());
@@ -436,9 +447,8 @@ impl RowsWatch for Estimator {
             .map(|t| t.size / t.column(width))
             .collect();
         let mut updates = Vec::new();
-        // A host's long list of folded rows (its first tells): a pass of
-        // its own. Any other, as it was.
-        if let Some(Value::Folded(_)) = rows.first() {
+        // A host's long list with any folded rows: a pass of its own.
+        if rows.iter().any(|r| matches!(r, Value::Folded(_))) {
             self.folded_rows(rows, widened, &per_em, &scanned, &mut next, &mut updates);
         } else {
             for (index, row) in rows.iter().enumerate() {
@@ -454,6 +464,7 @@ impl RowsWatch for Estimator {
         }
         *scanned = next;
         drop(scanned);
+        *self.seen.borrow_mut() = Some(items);
         // A mounted row's height is its own.
         let mounted: rustc_hash::FxHashSet<usize> = mounted.collect();
         updates.retain(|(index, _)| !mounted.contains(index));

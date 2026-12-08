@@ -491,7 +491,8 @@ fn step(ui: &Ui, view: &Rc<Elastic>, now: Instant) -> bool {
         view.snap();
         return true;
     }
-    if view.next.get().is_none_or(|next| next > now) {
+    let slack = ui.refresh_interval() / 2;
+    if view.next.get().is_none_or(|next| next > now + slack) {
         return false;
     }
     let Some((from, speed, since)) = view.spring.get() else {
@@ -505,7 +506,7 @@ fn step(ui: &Ui, view: &Rc<Elastic>, now: Instant) -> bool {
     // (`NSScrollView` ends it so: measured at 83-85 ms, 0.0086-0.0091 of the
     // speed at the edge, against 80 ms and 0.0091 here).
     let peak = AMPLITUDE * speed.abs() / REBOUND * (-1_f32).exp();
-    let past = from != 0. || t > 1. / REBOUND || peak < 0.5;
+    let past = from.abs() >= 0.5 || t > 1. / REBOUND || peak < 0.5;
     if shown.abs() < 0.5 && past {
         view.snap();
     } else {

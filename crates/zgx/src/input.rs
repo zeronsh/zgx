@@ -1837,6 +1837,16 @@ impl InputDispatcher {
             crate::shrink_sparse(&mut s.options);
         }
         s.layers.retain(|id| *id != node);
+        if !s.unfocused_keys.is_empty() {
+            s.unfocused_keys.retain(|id| *id != node);
+        }
+        if !s.triggers.is_empty() {
+            s.triggers
+                .retain(|(scope, trigger)| *scope != node && *trigger != node);
+        }
+        if !s.navigators.is_empty() {
+            s.navigators.retain(|id| *id != node);
+        }
         if s.clicks.0.is_some_and(|click| click.target == node) {
             s.clicks.0 = None;
         }

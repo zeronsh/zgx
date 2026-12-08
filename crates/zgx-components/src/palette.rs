@@ -111,6 +111,16 @@ pub fn command_palette(
         let query = cx.state(String::new());
         let highlight = runtime.signal(0usize);
         let offset = runtime.signal(0_f32);
+        // Opening starts from nothing typed (before `matches`, so opening does
+        // not score the previous query first and immediately re-score empty).
+        {
+            let (open, query) = (open.clone(), query.clone());
+            cx.retain(runtime.effect(move || {
+                if open.get() {
+                    query.set(String::new());
+                }
+            }));
+        }
         // What matches, best first.
         let matches = {
             let (query, commands, open) = (query.clone(), commands.clone(), open.clone());
@@ -124,13 +134,15 @@ pub fn command_palette(
                 let mut scored: Vec<(i32, PaletteCommand)> = commands()
                     .into_iter()
                     .filter_map(|c| {
-                        let haystack = match &c.detail {
-                            Some(d) => format!("{d}: {}", c.title),
-                            None => c.title.clone(),
-                        };
                         let title = fuzzy_score(&q, &c.title);
-                        let both = fuzzy_score(&q, &haystack);
-                        title.max(both).map(|s| (s, c))
+                        let score = match &c.detail {
+                            Some(d) => {
+                                let haystack = format!("{d}: {}", c.title);
+                                title.max(fuzzy_score(&q, &haystack))
+                            }
+                            None => title,
+                        };
+                        score.map(|s| (s, c))
                     })
                     .collect();
                 scored.sort_by_key(|s| std::cmp::Reverse(s.0));
@@ -145,15 +157,6 @@ pub fn command_palette(
                 matches.with(|_| ());
                 highlight.set(0);
                 offset.set(0.);
-            }));
-        }
-        // Opening starts from nothing typed.
-        {
-            let (open, query) = (open.clone(), query.clone());
-            cx.retain(runtime.effect(move || {
-                if open.get() {
-                    query.set(String::new());
-                }
             }));
         }
         let execute = {

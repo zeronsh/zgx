@@ -383,6 +383,7 @@ impl Grid {
         self.editing.set(None);
         let text = self.draft.with_untracked(Clone::clone);
         if keep
+            && at.row < (self.source.rows)()
             && let Some(edit) = &self.source.edit
             && text != (self.source.cell)(at.row, &at.column)
         {

@@ -279,10 +279,11 @@ fn identities(
     vm: &Vm,
 ) -> Vec<Rc<str>> {
     // Sized for the list: grown otherwise, rehashing as it goes.
+    let items = list.items();
     let mut seen: KeyMap<String, usize> =
-        KeyMap::with_capacity_and_hasher(list.list().len(), Keyed::default());
-    let keys = key.as_ref().map(|f| item_keys.of(list.list(), f, vm));
-    list.list()
+        KeyMap::with_capacity_and_hasher(items.len(), Keyed::default());
+    let keys = key.as_ref().map(|f| item_keys.of(items, f, vm));
+    items
         .iter()
         .enumerate()
         .map(|(i, item)| {

@@ -1454,6 +1454,8 @@ impl CpuTextRaster {
     /// `GpuContext::replace_font`.
     pub fn replace_font(&mut self, font: &FontData) {
         font.replace_in(&mut self.fonts);
+        self.glyphs.clear();
+        self.layouts.clear();
     }
     /// Rasterize `rich` laid out in `width` by `height`.
     pub fn rasterize_rich(
@@ -3817,45 +3819,70 @@ pub fn rich_decorations_in<'a>(
     rich: &zgx::rich_text::RichText,
     fonts: &mut FontSystem,
 ) -> Vec<RichDecoration> {
+    let all_runs = rich.runs();
+    let decorated: Vec<(usize, &zgx::rich_text::TextRun)> = all_runs
+        .iter()
+        .enumerate()
+        .filter(|(_, run)| {
+            run.background.is_some() || run.underline.is_some() || run.strikethrough.is_some()
+        })
+        .collect();
+    if decorated.is_empty() {
+        return Vec::new();
+    }
+    let last_run_index = all_runs.len() - 1;
+    let has_box_spans = rich.has_box_spans();
     let mut output = Vec::new();
+    let mut spans: Vec<(f32, f32)> = Vec::new();
+    let mut merged: Vec<(f32, f32)> = Vec::new();
     for line in runs {
+        if line.glyphs.is_empty() {
+            continue;
+        }
         let start = starts[line.line_i];
-        for (index, run) in rich.runs().iter().enumerate() {
-            if run.background.is_none() && run.underline.is_none() && run.strikethrough.is_none() {
+        let mut line_min = usize::MAX;
+        let mut line_max = 0usize;
+        for g in line.glyphs {
+            if g.metadata != usize::MAX {
+                let byte = start + g.start;
+                line_min = line_min.min(byte);
+                line_max = line_max.max(byte);
+            }
+        }
+        if line_min == usize::MAX {
+            continue;
+        }
+        // Binary search to the first decorated run that can overlap `line_min`.
+        let first = decorated
+            .partition_point(|&(index, run)| index != last_run_index && run.range.end <= line_min);
+        for &(index, run) in &decorated[first..] {
+            if run.range.start > line_max {
+                break;
+            }
+            let is_last = index == last_run_index;
+            let mut box_above = None;
+            spans.clear();
+            for g in line.glyphs {
+                if g.metadata == usize::MAX {
+                    continue;
+                }
+                let byte = start + g.start;
+                // Runs cover the text in order (`RichText::new`): as
+                // `run_at` has it, the last run also takes any
+                // position past the end.
+                if byte >= run.range.start && (byte < run.range.end || is_last) {
+                    if box_above.is_none() && has_box_spans && run.font.features.is_box_span() {
+                        box_above = Some(box_span_above(fonts, run, g));
+                    }
+                    spans.push((g.x, g.x + g.w));
+                }
+            }
+            if spans.is_empty() {
                 continue;
             }
-            let glyphs = line.glyphs.iter().filter(|g| {
-                g.metadata != usize::MAX && {
-                    let byte = start + g.start;
-                    byte >= run.range.start
-                        && (byte < run.range.end || index + 1 == rich.runs().len())
-                }
-            });
-            // A box of its own: how far its box reaches above the baseline,
-            // in its first glyph's font, as its line's box has it.
-            let box_above = if rich.has_box_spans() && run.font.features.is_box_span() {
-                glyphs.clone().next().map(|g| box_span_above(fonts, run, g))
-            } else {
-                None
-            };
-            let mut spans: Vec<_> = line
-                .glyphs
-                .iter()
-                .filter(|g| {
-                    g.metadata != usize::MAX && {
-                        let byte = start + g.start;
-                        // Runs cover the text in order (`RichText::new`): as
-                        // `run_at` has it, the last run also takes any
-                        // position past the end.
-                        byte >= run.range.start
-                            && (byte < run.range.end || index + 1 == rich.runs().len())
-                    }
-                })
-                .map(|g| (g.x, g.x + g.w))
-                .collect();
             spans.sort_by(|a, b| a.0.total_cmp(&b.0));
-            let mut merged: Vec<(f32, f32)> = Vec::new();
-            for (left, right) in spans {
+            merged.clear();
+            for &(left, right) in &spans {
                 if let Some(last) = merged.last_mut()
                     && left <= last.1 + 0.01
                 {
@@ -3864,7 +3891,7 @@ pub fn rich_decorations_in<'a>(
                     merged.push((left, right));
                 }
             }
-            for (left, right) in merged {
+            for &(left, right) in &merged {
                 if let Some(color) = run.background {
                     // A padded or rounded background hugs the text (CSS's
                     // content area, about 0.92 em above the baseline and
@@ -3891,16 +3918,16 @@ pub fn rich_decorations_in<'a>(
                         joined_wash(&mut output, rich, index, bounds, color, run.radius)
                     {
                         *joined = joined.union(bounds);
-                        continue;
+                    } else {
+                        output.push(RichDecoration {
+                            bounds,
+                            color,
+                            background: true,
+                            radius: run.radius,
+                            run: index,
+                            strike: false,
+                        });
                     }
-                    output.push(RichDecoration {
-                        bounds,
-                        color,
-                        background: true,
-                        radius: run.radius,
-                        run: index,
-                        strike: false,
-                    });
                 }
                 // Edge padding (`TextRun::padding` negative down: an atom's
                 // icon/inset room) is no text: its lines cover the text only.

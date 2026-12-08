@@ -218,23 +218,57 @@ fn work() {
     }
 }
 /// Wake the host at `due` (a zoom held still: its level is made then).
+/// Uses a min-heap + condvar so earlier deadlines are never blocked behind
+/// later ones and bursty zoom events coalesce instead of sleeping sequentially.
 fn wake_at(due: Instant) {
-    static TIMER: OnceLock<Mutex<std::sync::mpsc::Sender<Instant>>> = OnceLock::new();
-    let sender = TIMER.get_or_init(|| {
-        let (send, receive) = std::sync::mpsc::channel::<Instant>();
+    use std::cmp::Reverse;
+    use std::collections::BinaryHeap;
+    use std::sync::{Arc, Condvar};
+
+    type DeadlineQueue = (Mutex<BinaryHeap<Reverse<Instant>>>, Condvar);
+    static TIMER: OnceLock<Arc<DeadlineQueue>> = OnceLock::new();
+    let shared = TIMER.get_or_init(|| {
+        let shared = Arc::new((
+            Mutex::new(BinaryHeap::<Reverse<Instant>>::new()),
+            Condvar::new(),
+        ));
+        let worker = shared.clone();
         std::thread::Builder::new()
             .name("zgx canvas tiles timer".into())
             .spawn(move || {
-                for due in receive {
-                    let left = due.saturating_duration_since(Instant::now());
-                    std::thread::sleep(left);
-                    zgx::image::wake_waiting();
+                let (lock, cvar) = &*worker;
+                let mut heap = lock.lock().unwrap_or_else(|p| p.into_inner());
+                loop {
+                    let Some(&Reverse(next)) = heap.peek() else {
+                        heap = cvar.wait(heap).unwrap_or_else(|p| p.into_inner());
+                        continue;
+                    };
+                    let now = Instant::now();
+                    if now >= next {
+                        while heap.peek().is_some_and(|&Reverse(t)| t <= now) {
+                            heap.pop();
+                        }
+                        drop(heap);
+                        zgx::image::wake_waiting();
+                        heap = lock.lock().unwrap_or_else(|p| p.into_inner());
+                    } else {
+                        let wait = next.saturating_duration_since(now);
+                        (heap, _) = cvar
+                            .wait_timeout(heap, wait)
+                            .unwrap_or_else(|p| p.into_inner());
+                    }
                 }
             })
             .expect("a canvas timer thread");
-        Mutex::new(send)
+        shared
     });
-    let _ = sender.lock().unwrap_or_else(|p| p.into_inner()).send(due);
+    let (lock, cvar) = &**shared;
+    let mut heap = lock.lock().unwrap_or_else(|p| p.into_inner());
+    let notify = heap.peek().is_none_or(|&Reverse(head)| due < head);
+    heap.push(Reverse(due));
+    if notify {
+        cvar.notify_one();
+    }
 }
 fn div_floor(a: i32, b: i32) -> i32 {
     a.div_euclid(b)
@@ -736,8 +770,12 @@ impl CanvasCache {
                         .expect("more than one");
                     let level = p.levels.remove(at);
                     p.bytes -= level.tiles.len() * TILE_BYTES;
-                    self.retired
-                        .extend(level.tiles.values().map(|t| t.image.id()));
+                    for tile in level.tiles.values() {
+                        self.retired.push(tile.image.id());
+                        if let Some(before) = &tile.before {
+                            self.retired.push(before.id());
+                        }
+                    }
                 }
             } else if p.wake.is_none_or(|w| w != due) {
                 p.wake = Some(due);
@@ -1126,6 +1164,10 @@ impl CanvasCache {
                 if let Some(tile) = p.levels[at].tiles.remove(&cell) {
                     self.retired.push(tile.image.id());
                     p.textured.remove(&tile.image.id());
+                    if let Some(before) = &tile.before {
+                        self.retired.push(before.id());
+                        p.textured.remove(&before.id());
+                    }
                     p.bytes -= TILE_BYTES;
                 }
             }

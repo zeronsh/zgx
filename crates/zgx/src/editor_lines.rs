@@ -1154,6 +1154,40 @@ struct Shaping {
     revision: u64,
 }
 
+/// Zero-allocation lookup key for `(Box<str>, u32)` in `LineCache::colored`.
+#[derive(PartialEq, Eq, Hash)]
+struct ColoredKey(Box<str>, u32);
+
+trait ColoredLookup {
+    fn parts(&self) -> (&str, u32);
+}
+impl ColoredLookup for ColoredKey {
+    fn parts(&self) -> (&str, u32) {
+        (&self.0, self.1)
+    }
+}
+impl ColoredLookup for (&str, u32) {
+    fn parts(&self) -> (&str, u32) {
+        (self.0, self.1)
+    }
+}
+impl<'a> std::borrow::Borrow<dyn ColoredLookup + 'a> for ColoredKey {
+    fn borrow(&self) -> &(dyn ColoredLookup + 'a) {
+        self
+    }
+}
+impl PartialEq for dyn ColoredLookup + '_ {
+    fn eq(&self, other: &Self) -> bool {
+        self.parts() == other.parts()
+    }
+}
+impl Eq for dyn ColoredLookup + '_ {}
+impl std::hash::Hash for dyn ColoredLookup + '_ {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.parts().hash(state);
+    }
+}
+
 /// What an editor keeps across its long text's layouts (one an edit): the
 /// lines it shaped, by their text, and its last layout.
 #[derive(Default)]
@@ -1198,7 +1232,7 @@ pub(crate) struct LineCache {
     /// colours end there).
     tail: RefCell<Option<Tail>>,
     /// Highlighted lines, by their text and what the line before left.
-    colored: RefCell<HashMap<(Box<str>, u32), Colored>>,
+    colored: RefCell<HashMap<ColoredKey, Colored>>,
 }
 /// What few editors' lines have (`LineCache::rare`): their atoms' spans
 /// and their spans' looks.
@@ -1919,8 +1953,12 @@ impl LineCache {
     ) -> (Rc<LineSpans>, u32) {
         let tick = self.clock.get() + 1;
         self.clock.set(tick);
-        let key = (Box::<str>::from(text), before);
-        if let Some(hit) = self.colored.borrow_mut().get_mut(&key) {
+        let probe: (&str, u32) = (text, before);
+        if let Some(hit) = self
+            .colored
+            .borrow_mut()
+            .get_mut(&probe as &dyn ColoredLookup)
+        {
             hit.used = tick;
             return (hit.colors.clone(), hit.leaves);
         }
@@ -1960,7 +1998,7 @@ impl LineCache {
             colored.retain(|_, c| c.used > median);
         }
         colored.insert(
-            key,
+            ColoredKey(Box::<str>::from(text), before),
             Colored {
                 colors: colors.clone(),
                 leaves,
@@ -2768,10 +2806,11 @@ impl LinesLayout {
                 heights.borrow_mut().set(i, height);
                 // A line's room isn't its text's: kept only without.
                 if !self.room {
-                    self.cache
-                        .heights
-                        .borrow_mut()
-                        .insert((*text).into(), height);
+                    let mut cached = self.cache.heights.borrow_mut();
+                    if cached.len() >= SHAPED_LINES * 8 && !cached.contains_key(&*text) {
+                        cached.clear();
+                    }
+                    cached.insert((*text).into(), height);
                 }
             }
         }

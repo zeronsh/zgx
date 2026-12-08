@@ -19,7 +19,7 @@ use zgx::{
     reactive::{Runtime, Signal},
     scene::Color,
     semantics::{Live, Role},
-    style::{Styled, Styles},
+    style::Styled,
     theme::tok,
 };
 
@@ -316,7 +316,7 @@ fn toast_view(id: u64, toast: Toast, toaster: Rc<Toaster>, cx: &mut zgx::compose
                 .shrink_0()
                 .rounded(2.)
                 .bg(stripe)
-                .reactive_style(|| Styles::new().h_full())
+                .h_full()
                 .accessible_hidden(),
         )
         .child(words);
