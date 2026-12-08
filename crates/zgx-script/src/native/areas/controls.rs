@@ -157,7 +157,7 @@ unsafe fn state<T: 'static>(p: Option<RawProp>, want: u8) -> Option<Signal<T>> {
 
 /// A state of `B` kept equal to `a` both ways, as long as the context.
 #[cfg(feature = "components")]
-fn bridged<A, B>(
+pub(super) fn bridged<A, B>(
     cx: &mut zgx::compose::Context,
     a: Signal<A>,
     to: impl Fn(&A) -> B + 'static,

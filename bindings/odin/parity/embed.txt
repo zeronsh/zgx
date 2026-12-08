@@ -285,7 +285,7 @@ rust:zgx_video::render_still                        missing
 rust:zgx_video::script                              missing
 rust:zgx_video::stage                               missing
 rust:zgx_video::studio                              missing
-ui.command                                          missing
+ui.command                                          command
 ui.group                                            missing
 ui.light                                            missing
 ui.mesh                                             missing

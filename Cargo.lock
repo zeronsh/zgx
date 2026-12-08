@@ -5482,6 +5482,7 @@ name = "zgx-c"
 version = "0.2.1"
 dependencies = [
  "zgx",
+ "zgx-components",
  "zgx-desktop",
  "zgx-fingerprint",
  "zgx-gpu",
