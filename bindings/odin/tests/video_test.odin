@@ -137,7 +137,7 @@ a_view_on_a_film_shows_its_sequence_in_its_time :: proc(t: ^testing.T) {
 a_view_renders_to_numbered_pngs :: proc(t: ^testing.T) {
 	dir := scratch("frames")
 	defer {
-		for i in 0 ..< 6 {os.remove(fmt.tprintf("%s/%04d.png", dir, i))}
+		for i in 0 ..< 6 {os.remove(fmt.tprintf("%s/%05d.png", dir, i))}
 		os.remove(dir)
 	}
 	report, err := ui.render_view(Boxed, {output = dir, format = .PNG}, boxed, nil, proc(done, total: int) -> bool {
@@ -149,7 +149,7 @@ a_view_renders_to_numbered_pngs :: proc(t: ^testing.T) {
 	testing.expect_value(t, err, "")
 	testing.expect_value(t, report.frames, 6)
 	testing.expect(t, report.width == 40 && report.height == 20)
-	testing.expect(t, os.exists(fmt.tprintf("%s/%04d.png", dir, 5)))
+	testing.expect(t, os.exists(fmt.tprintf("%s/%05d.png", dir, 5)))
 }
 
 @(test)
@@ -268,7 +268,7 @@ a_scripts_compositions_are_listed_stilled_and_filmed :: proc(t: ^testing.T) {
 frames_encode_to_pngs :: proc(t: ^testing.T) {
 	dir := scratch("encoded")
 	defer {
-		for i in 0 ..< 2 {os.remove(fmt.tprintf("%s/%04d.png", dir, i))}
+		for i in 0 ..< 2 {os.remove(fmt.tprintf("%s/%05d.png", dir, i))}
 		os.remove(dir)
 	}
 	sink, err := ui.start_encode({format = .PNG, output = dir, width = 2, height = 2, fps = 10})
@@ -279,7 +279,7 @@ frames_encode_to_pngs :: proc(t: ^testing.T) {
 	testing.expect_value(t, ui.encode_frame(sink, frame[:]), "")
 	testing.expect_value(t, ui.encode_frame(sink, frame[:]), "")
 	testing.expect_value(t, ui.finish_encode(sink), "")
-	testing.expect(t, os.exists(fmt.tprintf("%s/%04d.png", dir, 1)))
+	testing.expect(t, os.exists(fmt.tprintf("%s/%05d.png", dir, 1)))
 	_, err = ui.start_encode({output = "out.bmp", width = 2, height = 2, fps = 10})
 	testing.expect(t, err != "")
 }

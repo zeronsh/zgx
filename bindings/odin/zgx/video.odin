@@ -42,7 +42,8 @@ Video_Format :: enum u32 {
 }
 // How to render a composition; a zero is its default.
 Video_Render_Options :: struct {
-	// Where it goes: a file, or for PNGs a directory or a path with `%04d`.
+	// Where it goes: a file, or for PNGs a directory (`00000.png` on) or a
+	// path with `%04d`.
 	output:       string,
 	// A script's composition (`render_video`, `render_still`,
 	// `script_film`): its script or the directory holding it, which one (the

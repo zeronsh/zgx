@@ -344,7 +344,10 @@ pub unsafe extern "C" fn zgx_video_render_view(
     user: *mut c_void,
     out: *mut RawReport,
 ) -> bool {
+    // Its stage's runtime, kept past the stage: the view's own hold on it
+    // goes as the stage tears down, which must not be the last.
     let kept = Kept::default();
+    let held = kept.clone();
     // SAFETY: the caller's.
     let (c, options) = (composition(unsafe { &*c }), unsafe {
         render_options(&*options)
@@ -353,10 +356,11 @@ pub unsafe extern "C" fn zgx_video_render_view(
         video::render_view(
             &c,
             &o,
-            move |clock| built(build, data, user, kept, clock),
+            move |clock| built(build, data, user, held, clock),
             heard(progress, data, user),
         )
     });
+    drop(kept);
     rendered(made, out, error, data, user)
 }
 
