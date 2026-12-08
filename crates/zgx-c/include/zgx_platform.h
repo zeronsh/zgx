@@ -22,10 +22,6 @@ void zgx_notify(const uint8_t *title, size_t title_len, const uint8_t *body, siz
 /* File dialogs: what one shows (empty texts for none; each filter's
  * extensions split by commas), and what the person picked (none if they
  * cancelled) or why it couldn't ask, lent for the call. */
-typedef struct zgx_str {
-    const uint8_t *at;
-    size_t len;
-} zgx_str;
 typedef struct zgx_filter {
     zgx_str name, extensions;
 } zgx_filter;
