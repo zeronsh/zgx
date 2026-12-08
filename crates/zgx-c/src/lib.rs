@@ -588,6 +588,8 @@ pub struct Headless {
     clock: Option<zgx::clock::VirtualClock>,
     /// Its window's number (`windows`): the thread's main one while it lives.
     window: windows::WindowId,
+    /// A refresh's length (`zgx_headless_frames`; 60 a second unless set).
+    interval: std::time::Duration,
 }
 impl Drop for Headless {
     fn drop(&mut self) {
@@ -661,6 +663,7 @@ pub extern "C" fn zgx_headless_new(width: f32, height: f32) -> *mut Headless {
         frame: 0,
         clock,
         window,
+        interval: std::time::Duration::from_secs_f64(1. / 60.),
     }))
 }
 
@@ -693,7 +696,7 @@ pub unsafe extern "C" fn zgx_headless_wait(headless: *mut Headless, ms: f64) {
     let by = std::time::Duration::from_secs_f64(ms.max(0.) / 1000.);
     let end = clock.elapsed() + by;
     // A display's: what waits for frames steps through the wait on them.
-    let interval = std::time::Duration::from_secs_f64(1. / 60.);
+    let interval = headless.interval;
     while clock.elapsed() < end {
         let to = match headless.frames.wants_frame() {
             true => (clock.elapsed() + interval).min(end),
@@ -717,6 +720,20 @@ pub unsafe extern "C" fn zgx_headless_wait(headless: *mut Headless, ms: f64) {
     }
     headless.clock = Some(clock);
     headless.settle();
+}
+
+/// Its display's refreshes a second, `hz` (0: 60, as by default): what
+/// waits for frames (an animation, a frame measure) is given one each
+/// refresh as `zgx_headless_wait` moves time on.
+///
+/// # Safety
+/// `headless` is live.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_headless_frames(headless: *mut Headless, hz: f64) {
+    // SAFETY: the caller's.
+    let headless = unsafe { &mut *headless };
+    let hz = if hz.is_finite() && hz > 0. { hz } else { 60. };
+    headless.interval = std::time::Duration::from_secs_f64(1. / hz);
 }
 
 /// Its runtime, for its states and theme.

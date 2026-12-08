@@ -235,3 +235,44 @@ a_refs_input_selects_and_replaces_in_characters_or_bytes :: proc(t: ^testing.T) 
 	// Headless: no host takes pictures.
 	testing.expect(t, ui.snapshot(editing_ref) == nil)
 }
+
+// What the frame measures told: this test's alone.
+measured_frames, measures_told: int
+measured_duration: Maybe(f64)
+
+@(test)
+a_frame_measure_tells_how_the_frames_came :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	ui.headless_frames(h, 60)
+	ui.mount(h, ui.column({ui.text({"frames"})}))
+	measured_frames, measures_told, measured_duration = 0, 0, nil
+	told :: proc(s: ui.Frame_Sample) {
+		measured_frames, measures_told, measured_duration = len(s.times), measures_told + 1, s.duration_ms
+	}
+	// Over 100 ms at 60 Hz: told once its window is covered, its second
+	// frame a refresh after the first.
+	ui.measure_frames(proc() {}, told, 100)
+	ui.wait(h, 50)
+	testing.expect_value(t, measures_told, 0)
+	ui.wait(h, 100)
+	testing.expect_value(t, measures_told, 1)
+	testing.expect(t, measured_frames >= 6 && measured_frames <= 8)
+	d, ok := measured_duration.?
+	testing.expect(t, ok && d >= 16 && d <= 34)
+	// A gesture's: told as it finishes, not before.
+	m := ui.begin_frames(told)
+	ui.wait(h, 200)
+	testing.expect_value(t, measures_told, 1)
+	ui.finish_frames(m)
+	ui.wait(h, 0)
+	testing.expect_value(t, measures_told, 2)
+	testing.expect(t, measured_frames >= 11)
+	// No interface's frames: told at once, with none.
+	plain := ui.headless()
+	defer ui.destroy(plain)
+	ui.mount(plain, ui.column({ui.text({"none"})}))
+	ui.measure_frames(proc() {}, told, 100)
+	testing.expect_value(t, measures_told, 3)
+	testing.expect_value(t, measured_frames, 0)
+}

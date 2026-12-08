@@ -1351,6 +1351,10 @@ semantics_of :: proc(raw: Raw_Semantics) -> (out: Semantics) {
 // Moves the headless interface's time on by `ms` milliseconds: each timer
 // due by then fires, in order, and what it changed is laid out.
 wait :: proc(h: Headless, ms: f64) {zgx_headless_wait(Raw_Headless(h), ms)}
+// The headless display's refreshes a second, `hz` (0: 60, as by default):
+// what waits for frames (an animation, a frame measure) is given one each
+// refresh `wait` passes.
+headless_frames :: proc(h: Headless, hz: f64) {zgx_headless_frames(Raw_Headless(h), hz)}
 // Types `s` into the focused input (else the first, clicked), each "\n"
 // pressing Enter.
 type_text :: proc(h: Headless, s: string) -> bool {

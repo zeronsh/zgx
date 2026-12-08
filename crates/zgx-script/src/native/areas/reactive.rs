@@ -175,7 +175,10 @@ struct Unhost(u64);
 impl Drop for Unhost {
     fn drop(&mut self) {
         if HOST.with(Cell::get) == self.0 {
-            TIMERS.with(|timers| timers.forget_tasks());
+            TIMERS.with(|timers| {
+                timers.forget_tasks();
+                timers.forget_frames();
+            });
             PLATFORM.with(|p| p.borrow_mut().take());
             FRAMES.with(|f| f.borrow_mut().take());
             RUNTIME.with(|r| r.borrow_mut().take());
@@ -202,11 +205,18 @@ pub fn hosted(view: View) -> View {
             let tasks = cx.tasks();
             TIMERS.with(|timers| timers.set_tasks(tasks));
         }
+        // A host without frames (a test's) has none to step a clip or a
+        // frame measure by.
+        let frames = cx
+            .try_service::<zgx::frame::FrameClock>()
+            .map(|f| (*f).clone());
+        match &frames {
+            Some(frames) => TIMERS.with(|timers| timers.set_frames(frames.clone())),
+            None => TIMERS.with(crate::timers::Timers::forget_frames),
+        }
+        FRAMES.with(|f| *f.borrow_mut() = frames);
         let platform = cx.try_service::<zgx::platform::PlatformService>();
         PLATFORM.with(|p| *p.borrow_mut() = platform.map(|p| (*p).clone()));
-        // A host without frames (a test's) has none to step a clip by.
-        let frames = cx.try_service::<zgx::frame::FrameClock>();
-        FRAMES.with(|f| *f.borrow_mut() = frames.map(|f| (*f).clone()));
         let tasks = cx
             .try_service::<zgx::compose::TaskRunner>()
             .map(|_| cx.tasks());
@@ -238,6 +248,125 @@ pub(crate) fn host() -> u64 {
 /// an area adds its own once.
 pub(crate) fn on_unhost(unhost: fn(u64)) {
     UNHOSTS.with(|u| u.borrow_mut().push(unhost));
+}
+
+/// What a frame measure came to (`zgx_frames_begin`), lent for the call:
+/// each frame's time from its start in ms; `duration_ms` to the second
+/// frame, `settled_ms` and `blocked_ms` by the web's rules (NaN for none:
+/// too few frames, or a window not covered); `capped` if it ran 30 s.
+#[repr(C)]
+pub struct RawFrames {
+    pub start_ms: f64,
+    pub times: *const f64,
+    pub count: usize,
+    pub long_frames: usize,
+    pub duration_ms: f64,
+    pub settled_ms: f64,
+    pub blocked_ms: f64,
+    pub capped: bool,
+}
+pub type FramesFn =
+    unsafe extern "C" fn(data: *mut c_void, user: *mut c_void, frames: *const RawFrames);
+
+/// A frame measure as it records (`ui.frames`'s, for native apps).
+#[doc(hidden)]
+pub struct FrameMeasure {
+    ended: Cell<bool>,
+    waker: RefCell<Option<std::task::Waker>>,
+}
+impl FrameMeasure {
+    /// Ends it now: what it has is told, on the interface's thread.
+    pub fn finish(&self) {
+        self.ended.set(true);
+        if let Some(waker) = self.waker.take() {
+            waker.wake();
+        }
+    }
+}
+
+/// Records the interface's frames from now, until `window_ms` (with two
+/// frames at least; 0 until [`FrameMeasure::finish`], 30 s at most), and
+/// tells `done` what they came to, once; with no interface shown, at once
+/// with no frames.
+///
+/// # Safety
+/// `done` may be called with `data` and `user` until it has been, once.
+#[doc(hidden)]
+pub unsafe fn frames_begin(
+    window_ms: f64,
+    done: FramesFn,
+    data: *mut c_void,
+    user: *mut c_void,
+) -> Rc<FrameMeasure> {
+    use std::{future::Future, pin::pin, task::Poll};
+    let measure = Rc::new(FrameMeasure {
+        ended: Cell::new(false),
+        waker: RefCell::default(),
+    });
+    let window = (window_ms.is_finite() && window_ms > 0.).then_some(window_ms);
+    let start_ms = zgx::clock::system_now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0., |d| d.as_secs_f64() * 1000.);
+    let tell = move |times: &[f64], capped: bool| {
+        let covered = match window {
+            Some(ms) => times.last().is_some_and(|at| *at >= ms),
+            None => true,
+        };
+        let m = crate::frames::measured(times, covered);
+        let raw = RawFrames {
+            start_ms,
+            times: times.as_ptr(),
+            count: times.len(),
+            long_frames: m.long_frames,
+            duration_ms: m.duration_ms.unwrap_or(f64::NAN),
+            settled_ms: m.settled_ms.unwrap_or(f64::NAN),
+            blocked_ms: m.blocked_ms.unwrap_or(f64::NAN),
+            capped,
+        };
+        // SAFETY: the caller's: once.
+        unsafe { done(data, user, &raw) };
+    };
+    let Some(frames) = TIMERS.with(crate::timers::Timers::frames) else {
+        tell(&[], false);
+        return measure;
+    };
+    let now = zgx::clock::now();
+    let start = frames.last().map_or(now, |last| last.time.max(now));
+    let recording = measure.clone();
+    spawn(async move {
+        let deadline = match window {
+            Some(ms) => Duration::from_secs_f64(ms / 1000.) + crate::frames::GRACE,
+            None => crate::frames::CAP,
+        };
+        let mut sleep = pin!(zgx::timer::sleep_until(start + deadline));
+        let (mut times, mut capped) = (Vec::new(), false);
+        loop {
+            let mut next = pin!(frames.next());
+            let frame = std::future::poll_fn(|cx| {
+                if recording.ended.get() {
+                    return Poll::Ready(None);
+                }
+                if let Poll::Ready(frame) = next.as_mut().poll(cx) {
+                    return Poll::Ready(Some(frame));
+                }
+                if sleep.as_mut().poll(cx).is_ready() {
+                    capped = window.is_none();
+                    return Poll::Ready(None);
+                }
+                *recording.waker.borrow_mut() = Some(cx.waker().clone());
+                Poll::Pending
+            })
+            .await;
+            let Some(frame) = frame else { break };
+            let at = frame.time.saturating_duration_since(start).as_secs_f64() * 1000.;
+            times.push(at);
+            if window.is_some_and(|ms| times.len() >= 2 && at >= ms) {
+                break;
+            }
+        }
+        tell(&times, capped);
+    });
+    measure
 }
 
 /// The platform of the interface shown, if it has one.

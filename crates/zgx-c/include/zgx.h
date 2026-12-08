@@ -214,6 +214,10 @@ void zgx_headless_frame(zgx_headless *headless);
 /* Moves its time on by `ms` milliseconds, each timer due by then firing in
  * order; lays out. */
 void zgx_headless_wait(zgx_headless *headless, double ms);
+/* Its display's refreshes a second, `hz` (0: 60, as by default): what
+ * waits for frames (an animation, a frame measure) is given one each
+ * refresh as zgx_headless_wait moves time on. */
+void zgx_headless_frames(zgx_headless *headless, double hz);
 bool zgx_headless_has_text(zgx_headless *headless, const uint8_t *text, size_t len);
 bool zgx_headless_click_text(zgx_headless *headless, const uint8_t *text, size_t len);
 /* Clicks it with mouse button `button`: 0 the primary, 1 the middle, 2 the

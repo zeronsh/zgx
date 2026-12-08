@@ -20,15 +20,15 @@ rust:zgx_desktop::FileDialogResult   open_files
 rust:zgx_desktop::FileDialogs        open_files
 rust:zgx_desktop::FileFilter         File_Filter
 rust:zgx_desktop::OpenUrlError       open_url
-rust:zgx_desktop::PromptButtons      missing
-rust:zgx_desktop::PromptLevel        missing
-rust:zgx_desktop::PromptOptions      missing
-rust:zgx_desktop::PromptResponse     missing
+rust:zgx_desktop::PromptButtons      Prompt_Buttons
+rust:zgx_desktop::PromptLevel        Prompt_Level
+rust:zgx_desktop::PromptOptions      Prompt_Options
+rust:zgx_desktop::PromptResponse     Prompt_Response
 rust:zgx_desktop::file_dialog        open_files
 rust:zgx_desktop::open_url           open_url
 ui.badge                             badge
 ui.clipboard                         clipboard_read
-ui.controls                          missing
+ui.controls                          luau-only: a script's own tests and guides drive the window it runs in; an Odin app's tests drive its interface through Headless (click, press_key, has_text, describe), its code its nodes through refs
 ui.fetch                             fetch
 ui.modifiers                         modifiers
 ui.notify                            notify
@@ -36,11 +36,11 @@ ui.on_open                           on_open
 ui.open_files                        open_files
 ui.open_folder                       open_folder
 ui.prefers                           prefers
-ui.press                             missing
+ui.press                             luau-only: a script's own tests and guides drive the window it runs in; an Odin app's tests drive its interface through Headless (click, press_key, has_text, describe), its code its nodes through refs
 ui.read_file                         odin-core: Odin reads the files a dialog picked with core:os (no script sandbox to pass)
 ui.remembered_folder                 kept_folder
 ui.save_file                         save_file
 ui.socket                            socket
-ui.text_of                           missing
+ui.text_of                           luau-only: a script's own tests and guides drive the window it runs in; an Odin app's tests drive its interface through Headless (click, press_key, has_text, describe), its code its nodes through refs
 ui.write_file                        odin-core: Odin writes where a save dialog said with core:os (no script sandbox to pass)
-ui.zip                               missing
+ui.zip                               odin-core: an Odin app writes files itself (core:os) and links the archive code it chooses; ui.zip streams a script's entries to a picked file on a thread, as its memory is capped
