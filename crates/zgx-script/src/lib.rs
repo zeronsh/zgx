@@ -2957,7 +2957,9 @@ impl ScriptHost {
             .map(|hook| &hook.stats);
         let slotted = lowering
             .slots
-            .values()
+            .as_deref()
+            .into_iter()
+            .flat_map(|slots| slots.values())
             .flatten()
             .filter(|(owner, _, _)| &**owner == script)
             .map(|(_, _, stats)| stats);
@@ -4714,7 +4716,7 @@ impl ScriptHost {
                 let hooks = (!index.is_empty())
                     .then(|| Rc::new(lower::Hooks::new(index, loaded._vms.last())));
                 let lowering = Rc::new(lower::Lowering {
-                    slots: Rc::new(slots),
+                    slots: lower::held_slots(slots),
                     hooks,
                     applied: None,
                     actions: low.actions.clone(),
@@ -5183,7 +5185,7 @@ impl ScriptHost {
             })
             .collect();
         let lowering = Rc::new(lower::Lowering {
-            slots: Rc::new(slots),
+            slots: lower::held_slots(slots),
             // None without scripts adding at the root's elements.
             hooks,
             applied: None,

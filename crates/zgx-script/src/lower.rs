@@ -1751,9 +1751,14 @@ fn filtered_items(
     })
 }
 
+/// `slots` as a lowering holds them (`Lowering::slots`).
+pub(crate) fn held_slots(slots: crate::node::Slots) -> Option<Rc<crate::node::Slots>> {
+    (!slots.is_empty()).then(|| Rc::new(slots))
+}
 pub(crate) struct Lowering {
-    /// What each slot shows: its contributions and who made them.
-    pub slots: Rc<crate::node::Slots>,
+    /// What each slot shows: its contributions and who made them. None
+    /// while no slot has any: a host loads without allocating for them.
+    pub slots: Option<Rc<crate::node::Slots>>,
     /// What scripts and native owners add at the app's elements, and at
     /// what they add.
     pub hooks: Option<Rc<Hooks>>,
@@ -4367,7 +4372,8 @@ fn kind_view(
             from,
         } => column().children(
             low.slots
-                .get(name)
+                .as_deref()
+                .and_then(|slots| slots.get(name))
                 .into_iter()
                 .flatten()
                 .filter(|(owner, _, _)| from.as_deref().is_none_or(|from| **owner == *from))
