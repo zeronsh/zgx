@@ -1348,13 +1348,15 @@ unsafe fn list_of(own: &[RawProp]) -> View {
         overscan,
         count,
         |index| index,
-        move |_, index, _| {
-            let mut out = RawTree::EMPTY;
-            // SAFETY: the caller's: a whole tree written, or none.
-            unsafe {
-                f(data, user, index as u64, &mut out);
-                build_row(&out)
-            }
+        move |_, index, cx| {
+            areas::reactive::given(cx, || {
+                let mut out = RawTree::EMPTY;
+                // SAFETY: the caller's: a whole tree written, or none.
+                unsafe {
+                    f(data, user, index as u64, &mut out);
+                    build_row(&out)
+                }
+            })
         },
     )
 }
@@ -1433,23 +1435,27 @@ impl Rows {
             // is boxed in across one of glibc's size classes, and every
             // later allocation with it (+0.09% in micro-vscroll-variable-c).
             if row_user.is_null() {
-                let plain = move |_, index: usize, _: &mut Context| {
-                    let mut out = RawTree::EMPTY;
-                    // SAFETY: the caller's: a whole tree written, or none.
-                    unsafe {
-                        f(row_data, std::ptr::null_mut(), index as u64, &mut out);
-                        build_row(&out)
-                    }
+                let plain = move |_, index: usize, cx: &mut Context| {
+                    areas::reactive::given(cx, || {
+                        let mut out = RawTree::EMPTY;
+                        // SAFETY: the caller's: a whole tree written, or none.
+                        unsafe {
+                            f(row_data, std::ptr::null_mut(), index as u64, &mut out);
+                            build_row(&out)
+                        }
+                    })
                 };
                 return by_place(heights, count, offset, overscan, plain);
             }
-            let plain = move |_, index: usize, _: &mut Context| {
-                let mut out = RawTree::EMPTY;
-                // SAFETY: the caller's: a whole tree written, or none.
-                unsafe {
-                    f(row_data, row_user, index as u64, &mut out);
-                    build_row(&out)
-                }
+            let plain = move |_, index: usize, cx: &mut Context| {
+                areas::reactive::given(cx, || {
+                    let mut out = RawTree::EMPTY;
+                    // SAFETY: the caller's: a whole tree written, or none.
+                    unsafe {
+                        f(row_data, row_user, index as u64, &mut out);
+                        build_row(&out)
+                    }
+                })
             };
             return by_place(heights, count, offset, overscan, plain);
         };
@@ -1482,12 +1488,13 @@ impl Rows {
             let mut out = RawTree::EMPTY;
             // SAFETY: the caller's: a whole tree written, or none; the
             // handle taken back once (the effect's keeps the state).
-            unsafe {
+            let view = areas::reactive::given(cx, || unsafe {
                 f(row_data, row_user, key, now as u64, raw.cast(), &mut out);
-                let view = build_row(&out);
-                drop(Signal::<i64>::from_raw(raw));
-                view
-            }
+                build_row(&out)
+            });
+            // SAFETY: the handle taken back once.
+            drop(unsafe { Signal::<i64>::from_raw(raw) });
+            view
         };
         if !measured {
             let at = known.clone();

@@ -66,8 +66,29 @@ pub mod extra {
 struct Provided(Vec<(Rc<str>, u64)>);
 
 thread_local! {
-    /// What the component building now was given (`use_context`).
+    /// What the component or row building now was given (`use_context`).
     static GIVEN: RefCell<Option<Rc<Provided>>> = const { RefCell::new(None) };
+    /// Whether a node has provided anything on this thread: until one has,
+    /// a row builds without looking up what it was given.
+    static PROVIDING: Cell<bool> = const { Cell::new(false) };
+}
+
+/// `build`'s result, built in `cx` (a row's or a component's): what the
+/// nodes above provided is given to the `use_context` calls it makes.
+#[inline(always)]
+pub fn given<R>(cx: &zgx::compose::Context, build: impl FnOnce() -> R) -> R {
+    if !PROVIDING.get() {
+        return build();
+    }
+    given_in(cx, build)
+}
+#[cold]
+#[inline(never)]
+fn given_in<R>(cx: &zgx::compose::Context, build: impl FnOnce() -> R) -> R {
+    let outer = GIVEN.with(|g| g.replace(cx.try_service::<Provided>()));
+    let made = build();
+    GIVEN.with(|g| g.replace(outer));
+    made
 }
 
 /// The value the nearest node above the component building now provided
@@ -106,16 +127,14 @@ pub(super) unsafe fn made<const COMPOSED: bool>(
         unsafe { std::mem::transmute::<usize, crate::native::RowFn>(p.a as usize) };
     let (f, data, user) = called(f, p);
     let view = component(move |cx| {
-        let given = cx.try_service::<Provided>();
-        let outer = GIVEN.with(|g| g.replace(given));
-        let mut out = crate::native::RawTree::EMPTY;
-        // SAFETY: the caller's: a whole tree written, or none.
-        let view = unsafe {
-            f(data, user, 0, &mut out);
-            crate::native::build_row(&out)
-        };
-        GIVEN.with(|g| g.replace(outer));
-        view
+        given_in(cx, || {
+            let mut out = crate::native::RawTree::EMPTY;
+            // SAFETY: the caller's: a whole tree written, or none.
+            unsafe {
+                f(data, user, 0, &mut out);
+                crate::native::build_row(&out)
+            }
+        })
     });
     // Its own children, if any, go in the tree it builds.
     Some(Made {
@@ -154,6 +173,7 @@ pub(super) unsafe fn apply(mut view: View, own: &[RawProp]) -> View {
                     ))
                 }
                 .into();
+                PROVIDING.set(true);
                 let (value, mut child) = (p.a, Some(view));
                 view = component(move |cx| {
                     let mut given = cx

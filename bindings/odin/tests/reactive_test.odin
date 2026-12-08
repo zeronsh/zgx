@@ -1,6 +1,7 @@
 // The reactive area: effects, batches, timers, cleanups and refs.
 package zgx_test
 
+import "core:fmt"
 import "core:testing"
 import ui "lib:zgx"
 
@@ -312,4 +313,41 @@ a_label_follows_its_state :: proc(t: ^testing.T) {
 	ui.wait(h, 0)
 	s, ok = ui.describe(h, "▶", 1)
 	testing.expect_value(t, s.name, "Pause")
+}
+
+// A row's text: its builder's name and the theme it was given.
+row_theme :: proc(builder: string) -> ui.Node {
+	v, ok := ui.use_context("theme")
+	if !ok {return ui.text({fmt.tprintf("%s: none", builder)})}
+	return ui.text({fmt.tprintf("%s: %s", builder, (cast(^Theme_Ctx)v).name)})
+}
+
+@(test)
+rows_read_what_the_nodes_above_their_builder_provided :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	theme := Theme_Ctx{"dark"}
+	words := ui.items_of(7)
+	tab, shown := ui.state(1), ui.state(true)
+	ui.mount(h, ui.column({
+		ui.provide("theme", &theme),
+		ui.each({count = 1, row = proc(r: ui.Row) -> ui.Node {return row_theme("each")}}),
+		ui.each({count = 1, key = proc(r: ui.Row) -> u64 {return 9}, row = proc(r: ui.Row) -> ui.Node {return row_theme("each keyed")}}),
+		ui.each({items = words, row = proc(r: ui.Row) -> ui.Node {return row_theme("each items")}}),
+		ui.list({count = 1, height = 20, row = proc(r: ui.Row) -> ui.Node {return row_theme("list")}}, {ui.h(40)}),
+		ui.list({count = 1, height = 20, measured = true, row = proc(r: ui.Row) -> ui.Node {return row_theme("list measured")}}, {ui.h(40)}),
+		ui.list({count = 1, height = 20, key = proc(r: ui.Row) -> u64 {return 4}, row = proc(r: ui.Row) -> ui.Node {return row_theme("list keyed")}}, {ui.h(40)}),
+		ui.switch_view(tab, proc(v: int) -> ui.Node {return row_theme(fmt.tprintf("switch %d", v))}),
+		ui.show(shown, proc() -> ui.Node {return row_theme("show")}, proc() -> ui.Node {return row_theme("hidden")}),
+	}))
+	ui.wait(h, 50)
+	for want in ([]string{"each: dark", "each keyed: dark", "each items: dark", "list: dark", "list measured: dark", "list keyed: dark", "switch 1: dark", "show: dark"}) {
+		testing.expectf(t, ui.has_text(h, want), "%q shown", want)
+	}
+	// Rows made again later are given it too.
+	ui.set(tab, 2)
+	ui.set(shown, false)
+	ui.wait(h, 50)
+	testing.expect(t, ui.has_text(h, "switch 2: dark"))
+	testing.expect(t, ui.has_text(h, "hidden: dark"))
 }
