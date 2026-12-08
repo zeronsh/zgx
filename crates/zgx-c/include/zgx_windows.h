@@ -8,27 +8,27 @@ extern "C" {
 
 /* A window by number: the app's own, one opened, or a headless interface's;
  * 0 none. Its record, and the states lent for it, live while it is open. */
-typedef uint64_t zgx_window;
-zgx_window zgx_window_main(void);
-bool zgx_window_open_now(zgx_window window);
+typedef uint64_t zgx_window_id;
+zgx_window_id zgx_window_main(void);
+bool zgx_window_open_now(zgx_window_id window);
 
 /* Its states, lent while it is open (null if it isn't). Booleans: 0 active,
  * 1 shown, 2 in full screen, 3 maximized (followed, read-only), 4 visible,
  * 5 zoomable (set: shows or hides it, turns its zoom keys on or off).
  * Numbers: 0 its zoom (set: zooms it), 1 its width, 2 its height (points). */
-const void *zgx_window_bool(zgx_window window, uint32_t which);
-const void *zgx_window_num(zgx_window window, uint32_t which);
+const void *zgx_window_bool(zgx_window_id window, uint32_t which);
+const void *zgx_window_num(zgx_window_id window, uint32_t which);
 /* Followed where read in a computed value or an effect. Rects (x, y, width,
  * height): 0 the title bar's free area, 1 its buttons (points), 2 its
  * client area (physical pixels; x and y NaN where unknown). */
-bool zgx_window_rect(zgx_window window, uint32_t which, float out[4]);
+bool zgx_window_rect(zgx_window_id window, uint32_t which, float out[4]);
 /* 0 none, 1 going into full screen, 2 coming out; its seconds. */
-uint32_t zgx_window_transition(zgx_window window, double *duration);
+uint32_t zgx_window_transition(zgx_window_id window, double *duration);
 typedef struct zgx_popup {
     float rect[4];
     uint32_t kind; /* 0 menu, 1 popover, 2 tooltip, 3 unsaid */
 } zgx_popup;
-size_t zgx_window_popups(zgx_window window, zgx_popup *out, size_t cap);
+size_t zgx_window_popups(zgx_window_id window, zgx_popup *out, size_t cap);
 typedef struct zgx_window_info {
     int32_t display; /* -1 unknown */
     double corner_radius;
@@ -36,8 +36,8 @@ typedef struct zgx_window_info {
     uint16_t blur_pass;
     uint8_t blur_lift;
 } zgx_window_info;
-bool zgx_window_info_get(zgx_window window, zgx_window_info *out);
-bool zgx_window_last_error(zgx_window window, zgx_text_fn f, void *data, void *user);
+bool zgx_window_info_get(zgx_window_id window, zgx_window_info *out);
+bool zgx_window_last_error(zgx_window_id window, zgx_text_fn f, void *data, void *user);
 typedef struct zgx_display {
     uint32_t index;
     zgx_str name;
@@ -47,23 +47,23 @@ typedef struct zgx_display {
     bool primary;
 } zgx_display;
 typedef void (*zgx_displays_fn)(void *data, void *user, const zgx_display *at, size_t count);
-bool zgx_window_displays(zgx_window window, zgx_displays_fn f, void *data, void *user);
+bool zgx_window_displays(zgx_window_id window, zgx_displays_fn f, void *data, void *user);
 /* `ms` 0 releases. */
-void zgx_window_hold_frames(zgx_window window, double ms);
+void zgx_window_hold_frames(zgx_window_id window, double ms);
 
 /* What it does. Flags: 0 full screen, 1 minimized, 2 maximized, 3 shown,
  * 4 frame and title bar, 5 shadow, 6 pointer passes through, 7 always on
  * top. Sizes: 0 its content's, 1 smallest, 2 largest (0 by 0: no limit).
  * Do: 0 focus, 1 native move, 2 close as its button does, 3 close at once,
  * 4 read its bounds again. Appearance: 0 the system's, 1 light, 2 dark. */
-void zgx_window_set_flag(zgx_window window, uint32_t which, bool on);
-void zgx_window_set_size(zgx_window window, uint32_t which, double width, double height);
-void zgx_window_set_bounds(zgx_window window, int32_t x, int32_t y, uint32_t width, uint32_t height, bool placed);
-void zgx_window_set_title(zgx_window window, const uint8_t *at, size_t len);
-void zgx_window_set_glass(zgx_window window, uint32_t glass, bool plain);
-void zgx_window_set_appearance(zgx_window window, uint32_t appearance);
-void zgx_window_set_frame_rate(zgx_window window, double hz);
-void zgx_window_do(zgx_window window, uint32_t what);
+void zgx_window_set_flag(zgx_window_id window, uint32_t which, bool on);
+void zgx_window_set_size(zgx_window_id window, uint32_t which, double width, double height);
+void zgx_window_set_bounds(zgx_window_id window, int32_t x, int32_t y, uint32_t width, uint32_t height, bool placed);
+void zgx_window_set_title(zgx_window_id window, const uint8_t *at, size_t len);
+void zgx_window_set_glass(zgx_window_id window, uint32_t glass, bool plain);
+void zgx_window_set_appearance(zgx_window_id window, uint32_t appearance);
+void zgx_window_set_frame_rate(zgx_window_id window, double hz);
+void zgx_window_do(zgx_window_id window, uint32_t what);
 
 /* A window's options: 0 or empty is the default. */
 enum {
@@ -97,15 +97,15 @@ typedef struct zgx_window_options {
 } zgx_window_options;
 
 /* A window's content, given its number: a view of zgx_view_build's. */
-typedef zgx_view *(*zgx_window_build)(void *data, void *user, zgx_window window);
-zgx_window zgx_window_open(const zgx_window_options *options, zgx_window_build build, void *data, void *user, zgx_free free);
+typedef zgx_view *(*zgx_window_build)(void *data, void *user, zgx_window_id window);
+zgx_window_id zgx_window_open(const zgx_window_options *options, zgx_window_build build, void *data, void *user, zgx_free free);
 /* Open while `open` (a boolean state) is; closing it sets `open` false. */
 uint64_t zgx_window_declare(const void *open, const zgx_window_options *options, zgx_window_build build, void *data,
                             void *user, zgx_free free);
 void zgx_window_forget(uint64_t declared);
 /* A window for each of `count` items, by key. */
 typedef void (*zgx_item_options)(void *data, void *user, uint64_t key, zgx_window_options *out);
-typedef zgx_view *(*zgx_item_build)(void *data, void *user, uint64_t key, zgx_window window);
+typedef zgx_view *(*zgx_item_build)(void *data, void *user, uint64_t key, zgx_window_id window);
 typedef void (*zgx_item_closed)(void *data, void *user, uint64_t key);
 typedef struct zgx_item_windows {
     const void *count;

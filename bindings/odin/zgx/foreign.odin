@@ -301,4 +301,52 @@ foreign lib {
 	zgx_app_run_with :: proc(options: ^Raw_App_Options, setup: Raw_Setup, data: rawptr) -> i32 ---
 	zgx_app_quit :: proc() ---
 	zgx_release_thread_heap :: proc() ---
+	// The embed area's (crates/zgx-c/src/embed.rs).
+	zgx_term_new :: proc(runtime: Raw_Runtime, options: ^Raw_Term_Options) -> rawptr ---
+	zgx_term_release :: proc(term: rawptr) ---
+	zgx_term_terminal :: proc(term: rawptr) -> rawptr ---
+	zgx_term_id :: proc(term: rawptr) -> u64 ---
+	zgx_term_on_event :: proc(term: rawptr, f: proc "c" (data, user: rawptr, e: ^Raw_Term_Event), data, user: rawptr, free: proc "c" (data, user: rawptr)) ---
+	zgx_term_on_clipboard_read :: proc(term: rawptr, f: proc "c" (data, user: rawptr, request: rawptr), data, user: rawptr, free: proc "c" (data, user: rawptr)) ---
+	zgx_term_clipboard_answer :: proc(request: rawptr, allow: bool) ---
+	zgx_term_text :: proc(term: rawptr, which: u32, f: Raw_Text_Fn, data, user: rawptr) ---
+	zgx_term_num :: proc(term: rawptr, which: u32) -> f64 ---
+	zgx_term_status :: proc(term: rawptr, f: proc "c" (data, user: rawptr, s: ^Raw_Program_Status), data, user: rawptr) -> bool ---
+	zgx_term_pointer :: proc(term: rawptr, out: ^[2]f32) -> bool ---
+	zgx_term_do :: proc(term: rawptr, what: u32) ---
+	zgx_term_send :: proc(term: rawptr, how: u32, text: [^]u8, len: uint) ---
+	zgx_term_needs_confirm :: proc(term: rawptr) -> bool ---
+	zgx_term_snapshot :: proc(term: rawptr, max_width: u32, f: proc "c" (data, user: rawptr, width, height: u32, rgba: [^]u8, n: uint), data, user: rawptr) -> bool ---
+	zgx_term_resolve_processes :: proc(f: proc "c" (data, user: rawptr, pid: u32, out: ^Raw_Foreground) -> bool, data, user: rawptr, free: proc "c" (data, user: rawptr)) ---
+	zgx_term_processes_pushed :: proc(pushed: bool) ---
+	zgx_term_processes_changed :: proc() ---
+	zgx_web_new :: proc(runtime: Raw_Runtime, options: ^Raw_Web_Options) -> rawptr ---
+	zgx_web_release :: proc(web: rawptr) ---
+	zgx_web_view :: proc(web: rawptr) -> rawptr ---
+	zgx_web_id :: proc(web: rawptr) -> u64 ---
+	zgx_web_on_event :: proc(web: rawptr, f: proc "c" (data, user: rawptr, e: ^Raw_Web_Event), data, user: rawptr, free: proc "c" (data, user: rawptr)) ---
+	zgx_web_text :: proc(web: rawptr, which: u32, f: Raw_Text_Fn, data, user: rawptr) -> bool ---
+	zgx_web_num :: proc(web: rawptr, which: u32) -> f64 ---
+	zgx_web_pointer :: proc(web: rawptr, out: ^[2]f32) -> bool ---
+	zgx_web_favicon :: proc(web: rawptr, f: proc "c" (data, user: rawptr, width, height: u32, rgba: [^]u8, n: uint), data, user: rawptr) -> bool ---
+	zgx_web_do :: proc(web: rawptr, what: u32) -> bool ---
+	zgx_web_send :: proc(web: rawptr, how: u32, text, base: Raw_Str) ---
+	zgx_web_zoom :: proc(web: rawptr, zoom: f64) ---
+	zgx_web_eval :: proc(web: rawptr, js: Raw_Str, f: proc "c" (data, user: rawptr, ok: bool, text: Raw_Str), data, user: rawptr, free: proc "c" (data, user: rawptr)) ---
+	zgx_web_clear_site_data :: proc(web: rawptr, url: Raw_Str, f: proc "c" (data, user: rawptr, ok: bool, text: Raw_Str), data, user: rawptr, free: proc "c" (data, user: rawptr)) ---
+	zgx_web_snapshot :: proc(web: rawptr, full_page: bool, f: proc "c" (data, user: rawptr, ok: bool, width, height: u32, rgba: [^]u8, n: uint), data, user: rawptr, free: proc "c" (data, user: rawptr)) ---
+	zgx_web_on_download :: proc(web: rawptr, f: proc "c" (data, user: rawptr, request: rawptr, url, name, mime: Raw_Str), data, user: rawptr, free: proc "c" (data, user: rawptr)) ---
+	zgx_web_download_save :: proc(request: rawptr, path: Raw_Str, f: proc "c" (data, user: rawptr, state: u32, received: u64, total: i64, error: Raw_Str), data, user: rawptr, free: proc "c" (data, user: rawptr)) ---
+	zgx_web_download_cancel :: proc(request: rawptr) ---
+	zgx_session_spawn :: proc(options: ^Raw_Session_Options, size: ^Grid_Size, wake: proc "c" (data, user: rawptr), data, user: rawptr, free: proc "c" (data, user: rawptr), error: Raw_Text_Fn, error_data: rawptr) -> rawptr ---
+	zgx_session_release :: proc(session: rawptr) ---
+	zgx_session_write :: proc(session: rawptr, bytes: [^]u8, len: uint) ---
+	zgx_session_resize :: proc(session: rawptr, size: ^Grid_Size) ---
+	zgx_session_size :: proc(session: rawptr, out: ^Grid_Size) ---
+	zgx_session_set_palette :: proc(session: rawptr, palette: ^Term_Palette) ---
+	zgx_session_events :: proc(session: rawptr, f: proc "c" (data, user: rawptr, e: ^Raw_Session_Event), data, user: rawptr) ---
+	zgx_session_answer_clipboard :: proc(session: rawptr, request: rawptr, allow: bool, text: Raw_Str) ---
+	zgx_session_num :: proc(session: rawptr, which: u32) -> f64 ---
+	zgx_session_screen :: proc(session: rawptr, f: Raw_Text_Fn, data, user: rawptr) ---
+	zgx_process_name :: proc(pid: u32, f: Raw_Text_Fn, data, user: rawptr) ---
 }

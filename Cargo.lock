@@ -5487,6 +5487,7 @@ dependencies = [
  "zgx-fingerprint",
  "zgx-gpu",
  "zgx-script",
+ "zgx-terminal",
  "zgx-workload",
 ]
 

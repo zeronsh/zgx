@@ -1,7 +1,7 @@
 //! The C functions of zgx's `windows` area (`zgx_script::native::areas::windows`):
 //! declared in `include/zgx_windows.h`, called from `bindings/odin/zgx/windows.odin`.
 //!
-//! Windows by number (`zgx_window`): the app's own (`zgx_window_main`), each
+//! Windows by number (`zgx_window_id`): the app's own (`zgx_window_main`), each
 //! one opened (`zgx_window_open`, a declared window as its state opens it,
 //! an item's), or a headless interface's stand-in. A window's record lives
 //! while it is open: its states (what Luau's `ui.window` and `win` give),
