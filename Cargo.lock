@@ -5483,6 +5483,7 @@ version = "0.2.1"
 dependencies = [
  "polling",
  "rustls",
+ "serde_json",
  "tungstenite",
  "ureq",
  "webpki-roots",
@@ -5495,6 +5496,7 @@ dependencies = [
  "zgx-gpu",
  "zgx-script",
  "zgx-terminal",
+ "zgx-video",
  "zgx-workload",
 ]
 

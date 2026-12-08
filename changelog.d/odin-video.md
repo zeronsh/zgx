@@ -1,0 +1,4 @@
+---
+section: added
+---
+- **Odin: video** (`bindings/odin`): zgx-video in Odin and C (zgx-c's `video` feature, on in the prebuilt library). `render_view` renders a composition built in Odin, its states in the stage's own runtime and its time a clock (`video_sequence`, `clock_frame`, `clock_map`, `clock_spring`, `video_interpolate`, `video_spring`, easings); `render_video`, `render_still` and `video_compositions` take a Luau script's compositions; `video_player` and `player_view` play them live in any app. Below them: stages and films a frame at a time (`video_stage`, `video_film`, `script_film`, with a script's tracks and placed sounds), an encoder (`start_encode`), sounds decoded, mixed and written (`decode_video_sound`, `mix_video_audio`, `write_wav`) and analysed for drawing (`video_bars`, `video_level`, `video_waveform`), and captions (`parse_captions`).
