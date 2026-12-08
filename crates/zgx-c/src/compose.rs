@@ -46,6 +46,9 @@ pub type FilterBoolFn =
 /// Where a text filter puts what the text becomes.
 pub struct TextOut(Option<String>);
 
+/// `zgx_contribute`'s place that wraps the element.
+const WRAP: u32 = 6;
+
 /// A caller's data, let go of (its `FreeFn`) once, as what holds it drops.
 struct Held {
     data: *mut c_void,
@@ -105,7 +108,11 @@ pub unsafe extern "C" fn zgx_owner_new(
 /// names (`#id`, `.class`, `hook:name`, `role:button "Save"`), among other
 /// owners' by `priority` (lower first); 5 removes the element (`build` is
 /// never called; in a tree another language built, made once, it is
-/// hidden, and shows again as the owner is taken back). Applies at once
+/// hidden, and shows again as the owner is taken back); 6 wraps it: what
+/// `build` makes holds the element where its tree has a `kind::ORIGINAL`
+/// node, and wraps stack by `priority`, the lowest innermost, the element
+/// moved between them as they come and go, its state kept (a null view
+/// leaves it unwrapped). Applies at once
 /// where it is mounted, at any owner's elements but this one's, and never
 /// inside what it built. `free`, if given, is called with `data` and
 /// `user` once, as the owner is taken back or the runtime ends. A code:
@@ -133,6 +140,25 @@ pub unsafe extern "C" fn zgx_contribute(
     let Some(target) = (unsafe { text(target, len) }) else {
         return COMPOSE_BAD_TARGET;
     };
+    if place == WRAP {
+        return guarded(|| {
+            code(composition(runtime).wrap(
+                zgx_script::Owner::from_raw(owner),
+                target,
+                priority,
+                move |element| {
+                    let held = &held;
+                    // SAFETY: the caller's: live until `free`.
+                    let wrapper = unsafe { build(held.data, held.user) };
+                    if wrapper.is_null() {
+                        return element;
+                    }
+                    // SAFETY: the caller's: `zgx_view_build`'s, taken once.
+                    zgx_script::native::around(element, unsafe { take_view(wrapper) })
+                },
+            ))
+        });
+    }
     let place = match place {
         0 => zgx_script::Placement::Before,
         1 => zgx_script::Placement::After,

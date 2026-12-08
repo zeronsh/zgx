@@ -64,6 +64,7 @@ plugins do (`docs/plugins.md`):
 tools := ui.owner("tools")
 ui.contribute(tools, "#save", .After, saved_note)         // or .Before, .Replace, .Prepend, .Append, .Remove
 ui.contribute(tools, "#save", .Before, note_of, &mine, free_mine)
+ui.contribute(tools, "#card", .Wrap, proc(el: ui.Node) -> ui.Node {return ui.column({ui.text({"New"}), el})})
 ui.filter(tools, "#title", "text", proc(s: string) -> string {return "Draft"})
 ui.filter(tools, ".note", "hidden", proc(_: bool) -> bool {return true})
 ui.retract(tools)                                          // all of it, at once
@@ -76,7 +77,10 @@ last child, its own children kept; `.Remove` hides the element as if it
 weren't there (no room in layout, accessible node, focus, tab stop, hits or
 paint, and none of it laid out a frame) and calls no `build`: an Odin
 tree's element is made once, so it shows again as the owner is taken
-back, its state kept, where a script's element starts again. What an owner adds is a target for other
+back, its state kept, where a script's element starts again. `.Wrap` puts
+the element inside what its proc makes of `el`, the element: wraps stack by
+`priority`, the lowest innermost, and the element moves between them as
+they come and go, its state kept. What an owner adds is a target for other
 owners' (name its elements), never for its own. An Odin tree's elements
 take contributions, `hidden` filters, and a single-literal text's `text`
 filters, by one-part targets;

@@ -157,13 +157,17 @@ void zgx_app_render(zgx_app *app, zgx_view *view);
  * weren't there (no room in layout, accessible node, focus, tab stop, hits
  * or paint, and none of it laid out or walked a frame). A native tree's
  * element is made once: as its owner is taken back it shows again, its
- * state kept, where a script's element is built fresh. */
+ * state kept, where a script's element is built fresh. ZGX_WRAP puts the
+ * element inside what build makes, at its node of kind 7 (ORIGINAL); wraps
+ * stack by priority, the lowest innermost, and the element moves between
+ * them as they come and go, its state kept. */
 #define ZGX_BEFORE 0
 #define ZGX_AFTER 1
 #define ZGX_REPLACE 2
 #define ZGX_PREPEND 3
 #define ZGX_APPEND 4
 #define ZGX_REMOVE 5
+#define ZGX_WRAP 6
 typedef struct zgx_text_out zgx_text_out;
 typedef zgx_view *(*zgx_build)(void *data, void *user);
 /* Called once, as what holds data and user is taken back or the runtime ends. */

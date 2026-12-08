@@ -135,6 +135,7 @@ fn generated() -> String {
         ("BUTTON", kind::BUTTON),
         ("LIST", kind::LIST),
         ("INPUT", kind::INPUT),
+        ("ORIGINAL", kind::ORIGINAL),
     ] {
         writeln!(w, "KIND_{name} :: u16({value})").unwrap();
     }

@@ -514,3 +514,74 @@ fn an_owners_tree_is_a_target_for_others_and_never_its_own() {
     assert_eq!(unsafe { zgx_retract(h.runtime(), lender) }, 0);
     assert!(!h.has("Lent") && !h.has("Added"), "gone with its target");
 }
+
+/// A column of the `&'static str` at `data` above the element it wraps
+/// (`kind::ORIGINAL`).
+unsafe extern "C" fn build_card(data: *mut c_void, _: *mut c_void) -> *mut View {
+    // SAFETY: a `&'static str` the test gave.
+    let s: &&'static str = unsafe { &*(data as *const &'static str) };
+    let mut t = Tree::default();
+    let title = t.node(kind::TEXT, &[str_prop(s)], &[]);
+    let original = t.node(kind::ORIGINAL, &[], &[]);
+    t.node(kind::COLUMN, &[], &[title, original]);
+    // SAFETY: a whole tree, live through the call.
+    unsafe { zgx_view_build(&t.raw()) }
+}
+unsafe extern "C" fn build_nothing(_: *mut c_void, _: *mut c_void) -> *mut View {
+    std::ptr::null_mut()
+}
+static CARD: &str = "Card";
+static OUTER: &str = "Outer";
+const WRAP: u32 = 6;
+
+#[test]
+fn owners_wrap_a_trees_element_and_stack_by_priority() {
+    let h = Headless::new();
+    page(&h);
+    let (card, outer, none) = (owner(&h, "card"), owner(&h, "outer"), owner(&h, "none"));
+    let mut freed = 0usize;
+    let wrap =
+        |o: u64, priority: i32, build: BuildFn, what: &'static &'static str, freed: &mut usize| {
+            // SAFETY: live; the data static, the count live through the test.
+            unsafe {
+                zgx_contribute(
+                    h.runtime(),
+                    o,
+                    "#title".as_ptr(),
+                    "#title".len(),
+                    WRAP,
+                    priority,
+                    build,
+                    data(what),
+                    freed as *mut usize as *mut c_void,
+                    Some(count_free),
+                )
+            }
+        };
+    // The outer first: order is by priority, not as added.
+    assert_eq!(wrap(outer, 1, build_card, &OUTER, &mut freed), 0);
+    assert_eq!(wrap(card, 0, build_card, &CARD, &mut freed), 0);
+    assert_eq!(wrap(none, 2, build_nothing, &CARD, &mut freed), 0);
+    let y = |s: &str| {
+        let mut r = [0f32; 4];
+        // SAFETY: live; four floats.
+        assert!(unsafe { zgx_headless_bounds(h.0, s.as_ptr(), s.len(), 0, r.as_mut_ptr()) });
+        r[1]
+    };
+    assert!(h.shows("Title") && h.shows("Card") && h.shows("Outer"));
+    assert!(
+        y("Outer") < y("Card") && y("Card") < y("Title") && y("Title") < y("A note"),
+        "the lowest priority innermost, the element in place"
+    );
+    // SAFETY: live.
+    assert_eq!(unsafe { zgx_retract(h.runtime(), card) }, 0);
+    assert!(!h.has("Card") && h.shows("Outer") && h.shows("Title"));
+    assert!(y("Outer") < y("Title"));
+    // SAFETY: live.
+    unsafe {
+        assert_eq!(zgx_retract(h.runtime(), outer), 0);
+        assert_eq!(zgx_retract(h.runtime(), none), 0);
+    }
+    assert!(!h.has("Outer") && h.shows("Title"), "unwrapped, as it was");
+    assert_eq!(freed, 3, "each wrap's data let go of once");
+}

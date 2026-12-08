@@ -339,6 +339,35 @@ an_owner_adds_first_and_last_children_and_removes_an_element :: proc(t: ^testing
 	testing.expect(t, note[2] > 0)
 }
 
+card :: proc(el: ui.Node) -> ui.Node {return ui.column({ui.text({"Card"}), el})}
+outer :: proc(el: ui.Node) -> ui.Node {return ui.column({ui.text({"Outer"}), el})}
+
+@(test)
+owners_wrap_an_element_and_stack_by_priority :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	ui.mount(h, ui.column({
+		ui.text({ui.id("title"), "Title"}),
+		ui.text({"Below"}),
+	}))
+	inner, out := ui.owner("card"), ui.owner("outer")
+	testing.expect_value(t, ui.contribute(out, "#title", .Wrap, outer, priority = 1), ui.Compose_Error.None)
+	testing.expect_value(t, ui.contribute(inner, "#title", .Wrap, card), ui.Compose_Error.None)
+	testing.expect_value(t, ui.contribute(inner, "#title", .After, card), ui.Compose_Error.Bad_Prop)
+	o, _ := ui.bounds(h, "Outer")
+	c, _ := ui.bounds(h, "Card")
+	title, _ := ui.bounds(h, "Title")
+	below, _ := ui.bounds(h, "Below")
+	testing.expect(t, o[1] < c[1] && c[1] < title[1] && title[1] < below[1])
+
+	testing.expect_value(t, ui.retract(inner), ui.Compose_Error.None)
+	testing.expect(t, !ui.has_text(h, "Card") && ui.has_text(h, "Outer"))
+	testing.expect_value(t, ui.retract(out), ui.Compose_Error.None)
+	testing.expect(t, !ui.has_text(h, "Outer"))
+	title, _ = ui.bounds(h, "Title")
+	testing.expect(t, title[2] > 0)
+}
+
 // Tests run on threads of their own: each its own list.
 on_submitted :: proc(into: ^[dynamic]string, text: string) {append(into, strings.clone(text))}
 
