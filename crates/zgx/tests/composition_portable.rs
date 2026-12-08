@@ -129,3 +129,54 @@ fn a_portable_not_mounted_again_goes_at_the_next_frame() {
     assert_eq!(dropped.get(), 2);
     assert_eq!(ui.runtime.effect_count(), baseline);
 }
+
+#[test]
+fn portables_inside_one_not_mounted_again_go_with_it_in_one_frame() {
+    let mut ui = Ui::new(400., 300.);
+    let on = ui.runtime.signal(false);
+    let dropped = Rc::new(Cell::new(0));
+    // Three deep, each with an effect and something dropped with it.
+    let nested = {
+        let dropped = dropped.clone();
+        move || {
+            let level = |key: &'static str, inner: View| {
+                let dropped = dropped.clone();
+                portable(
+                    key,
+                    component(move |cx| {
+                        cx.retain(Dropped(dropped.clone()));
+                        let n = cx.state(0);
+                        cx.retain(cx.runtime().effect(move || {
+                            n.get();
+                        }));
+                        column().child(inner)
+                    }),
+                )
+            };
+            level("outer", level("middle", level("inner", text("deep"))))
+        }
+    };
+    let _handle = ui.mount(switch(
+        {
+            let on = on.clone();
+            move || on.get()
+        },
+        move |on, _| match on {
+            true => nested(),
+            false => text("none"),
+        },
+    ));
+    ui.prepare_frame();
+    let without = ui.runtime.effect_count();
+    on.set(true);
+    ui.prepare_frame();
+    assert!(ui.runtime.effect_count() >= without + 3);
+    on.set(false);
+    ui.prepare_frame();
+    assert_eq!(dropped.get(), 3, "the three, as the next frame is prepared");
+    assert_eq!(
+        ui.runtime.effect_count(),
+        without,
+        "their effects with them"
+    );
+}

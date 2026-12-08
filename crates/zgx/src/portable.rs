@@ -79,6 +79,21 @@ impl Portables {
             self.any_parked.set(true);
         }
     }
+    /// The portables among `ids` (a parked subtree going whole) forgotten:
+    /// what is inside one goes with it, never parked in its turn.
+    pub(crate) fn forget_in(&self, ids: &[NodeId]) {
+        let mut state = self.state.borrow_mut();
+        for id in ids {
+            let Some(key) = state.roots.remove(id) else {
+                continue;
+            };
+            if state.keys.get(&key) == Some(id) {
+                state.keys.remove(&key);
+                state.parked.retain(|parked| *parked != key);
+                self.live.set(self.live.get() - 1);
+            }
+        }
+    }
     /// The roots parked, each forgotten: the caller removes them.
     pub(crate) fn take_parked(&self) -> Vec<NodeId> {
         self.any_parked.set(false);

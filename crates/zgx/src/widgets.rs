@@ -7346,13 +7346,25 @@ impl Ui {
         }
         parked.first() == Some(&node)
     }
-    /// Remove the portables still parked: their key was not mounted again.
+    /// Remove the portables still parked: their key was not mounted again,
+    /// nor any inside them (they go too, at once).
     #[cold]
     #[inline(never)]
     fn remove_parked(&self) {
         let root = self.scene.borrow().root();
         for parked in self.storage.portables.take_parked() {
             if self.scene.borrow().contains(parked) {
+                let inside = {
+                    let scene = self.scene.borrow();
+                    let mut ids = vec![parked];
+                    let mut i = 0;
+                    while i < ids.len() {
+                        ids.extend_from_slice(scene.children(ids[i]));
+                        i += 1;
+                    }
+                    ids
+                };
+                self.storage.portables.forget_in(&inside);
                 self.scene.borrow_mut().attach(parked, root);
                 let _held = self.runtime.hold_effects();
                 self.remove_as(parked, usize::MAX);
