@@ -373,9 +373,9 @@ fn a_size_must_be_given_and_over_zero() {
     }
 }
 
-/// What `code` (a script calling `ui.invoke("done", …)`) gave, and how long
-/// it took.
-fn done(code: &str) -> (Value, Duration) {
+/// That `code` (a script calling `ui.invoke("plain", …)`, then
+/// `ui.invoke("done", …)`) drew the same picture for both.
+fn drawn_as_nothing(code: &str) {
     let heard: Heard = Rc::default();
     let code = code.to_owned();
     let h = {
@@ -391,19 +391,21 @@ fn done(code: &str) -> (Value, Duration) {
             host
         })
     };
-    let began = Instant::now();
     let value = wait(&h, &heard, "done");
     let plain = wait(&h, &heard, "plain");
     assert_eq!(decode(&value), decode(&plain), "drawn as nothing");
-    (value, began.elapsed())
 }
 
 #[test]
-fn a_huge_text_or_blur_draws_nothing_quickly_instead_of_taking_the_memory() {
+fn a_huge_text_or_blur_draws_nothing_instead_of_taking_the_memory() {
     // A glyph's mask grows with its size squared, a blur's work with its
     // width: `size = 1e6`, or a blur no pixel shows, asked for gigabytes or
     // minutes. Each draws nothing now (as the GPU's text past its atlas),
-    // and the picture is the one without it.
+    // and the picture is the one without it. No clock: without its guard
+    // each fails outright in a test build, in milliseconds (a multiply
+    // overflows: zeno's mask size, `blur_coverage_by`'s texel step), while
+    // a bound on the time measured the runner (5.2 s against 5 s on a busy
+    // one, Dec 8; 2 ms alone).
     for draw in [
         r##"c:text("W", 0, 0, { size = 1e6, color = "#000000" })"##,
         r##"c:text("W", 0, 0, { size = 40, color = "#000000" })"##,
@@ -412,7 +414,7 @@ fn a_huge_text_or_blur_draws_nothing_quickly_instead_of_taking_the_memory() {
         // (A 40-point glyph at a scale of 1e3 is as big as one of 4e4.)
         let scale = if draw.contains("size = 40") { 1000 } else { 1 };
         let width = if scale == 1 { 40 } else { 1 };
-        let (_, took) = done(&format!(
+        drawn_as_nothing(&format!(
             r##"
 local options = {{ width = {width}, height = {width}, scale = {scale}, background = "#ffffff" }}
 ui.task(function()
@@ -422,7 +424,6 @@ end)
 return ui.div {{}}
 "##
         ));
-        assert!(took < Duration::from_secs(5), "{draw}: {took:?}");
     }
 }
 
