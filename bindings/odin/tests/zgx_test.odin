@@ -368,7 +368,6 @@ owners_wrap_an_element_and_stack_by_priority :: proc(t: ^testing.T) {
 	testing.expect(t, title[2] > 0)
 }
 
-add_one :: proc(n: ui.Int) {ui.add(n, 1)}
 wide :: proc(w: f64) -> f64 {return 120 if w != w else w} // NaN: an Odin tree's own isn't read back
 let_clicks_through: bool
 gate :: proc() -> bool {return let_clicks_through}
