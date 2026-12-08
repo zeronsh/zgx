@@ -166,6 +166,8 @@ Raw_Build :: #type proc "c" (data: rawptr, user: rawptr) -> Raw_View
 Raw_Free :: #type proc "c" (data: rawptr, user: rawptr)
 Raw_Filter_Text :: #type proc "c" (data: rawptr, user: rawptr, text: [^]u8, len: uint, out: Raw_Text_Out)
 Raw_Filter_Bool :: #type proc "c" (data: rawptr, user: rawptr, value: bool) -> bool
+Raw_Filter_Number :: #type proc "c" (data: rawptr, user: rawptr, value: f64) -> f64
+Raw_Filter_Handler :: #type proc "c" (data: rawptr, user: rawptr) -> bool
 Raw_Submit :: #type proc "c" (data: rawptr, user: rawptr, text: [^]u8, len: uint)
 
 @(default_calling_convention = "c")
@@ -215,6 +217,8 @@ foreign lib {
 	zgx_contribute :: proc(runtime: Raw_Runtime, owner: u64, target: [^]u8, len: uint, place: u32, priority: i32, build: Raw_Build, data, user: rawptr, free: Raw_Free) -> i32 ---
 	zgx_filter_text :: proc(runtime: Raw_Runtime, owner: u64, target: [^]u8, len: uint, prop: [^]u8, prop_len: uint, priority: i32, f: Raw_Filter_Text, data, user: rawptr, free: Raw_Free) -> i32 ---
 	zgx_filter_bool :: proc(runtime: Raw_Runtime, owner: u64, target: [^]u8, len: uint, prop: [^]u8, prop_len: uint, priority: i32, f: Raw_Filter_Bool, data, user: rawptr, free: Raw_Free) -> i32 ---
+	zgx_filter_number :: proc(runtime: Raw_Runtime, owner: u64, target: [^]u8, len: uint, prop: [^]u8, prop_len: uint, priority: i32, f: Raw_Filter_Number, data, user: rawptr, free: Raw_Free) -> i32 ---
+	zgx_filter_handler :: proc(runtime: Raw_Runtime, owner: u64, target: [^]u8, len: uint, prop: [^]u8, prop_len: uint, priority: i32, f: Raw_Filter_Handler, data, user: rawptr, free: Raw_Free) -> i32 ---
 	zgx_text_out_set :: proc(out: Raw_Text_Out, text: [^]u8, len: uint) ---
 	zgx_retract :: proc(runtime: Raw_Runtime, owner: u64) -> i32 ---
 

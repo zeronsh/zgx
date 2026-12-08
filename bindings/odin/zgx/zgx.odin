@@ -1004,10 +1004,22 @@ call_filter_bool :: proc "c" (data, _: rawptr, value: bool) -> bool {
 	context = handler_context
 	return (cast(proc(_: bool) -> bool)data)(value)
 }
+@(private)
+call_filter_number :: proc "c" (data, _: rawptr, value: f64) -> f64 {
+	context = handler_context
+	return (cast(proc(_: f64) -> f64)data)(value)
+}
+@(private)
+call_filter_handler :: proc "c" (data, _: rawptr) -> bool {
+	context = handler_context
+	return (cast(proc() -> bool)data)()
+}
 
-// Text prop `prop` ("text", "label" or "tooltip") of each element `target`
-// names, as `f` gives it, after the filters before it by `priority`. An
-// Odin tree's literal text takes "text"; the rest apply in script hosts.
+// Text prop `prop` ("text", "label", "tooltip", "class", or a style written
+// as text: a colour's "#rrggbbaa", "50%") of each element `target` names, as
+// `f` gives it, after the filters before it by `priority`; where it has none,
+// `f` is given "". An Odin tree's element takes "text" and styles; the rest
+// apply in script hosts.
 filter_text :: proc(o: Owner, target, prop: string, f: proc(text: string) -> string, priority := 0) -> Compose_Error {
 	return Compose_Error(
 		zgx_filter_text(
@@ -1026,9 +1038,32 @@ filter_bool :: proc(o: Owner, target, prop: string, f: proc(value: bool) -> bool
 		),
 	)
 }
+// A style's number `prop` ("w", "opacity", "p"…), as `f` gives it. An Odin
+// tree's element's own style isn't read back: `f` is given NaN there.
+filter_number :: proc(o: Owner, target, prop: string, f: proc(value: f64) -> f64, priority := 0) -> Compose_Error {
+	return Compose_Error(
+		zgx_filter_number(
+			current_runtime, u64(o), raw_data(target), uint(len(target)), raw_data(prop), uint(len(prop)),
+			i32(priority), call_filter_number, rawptr(f), nil, nil,
+		),
+	)
+}
+// Handler `prop` ("on_click"…): as it is called, the element's runs if `f`
+// says so. An Odin tree's element takes "on_click"; the rest apply in script
+// hosts.
+filter_handler :: proc(o: Owner, target, prop: string, f: proc() -> bool, priority := 0) -> Compose_Error {
+	return Compose_Error(
+		zgx_filter_handler(
+			current_runtime, u64(o), raw_data(target), uint(len(target)), raw_data(prop), uint(len(prop)),
+			i32(priority), call_filter_handler, rawptr(f), nil, nil,
+		),
+	)
+}
 filter :: proc {
 	filter_text,
 	filter_bool,
+	filter_number,
+	filter_handler,
 }
 
 // Takes back all `o` added, at once wherever it shows; `o` is stale after.

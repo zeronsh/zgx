@@ -585,3 +585,107 @@ fn owners_wrap_a_trees_element_and_stack_by_priority() {
     assert!(!h.has("Outer") && h.shows("Title"), "unwrapped, as it was");
     assert_eq!(freed, 3, "each wrap's data let go of once");
 }
+
+unsafe extern "C" fn wider(_: *mut c_void, _: *mut c_void, w: f64) -> f64 {
+    // A native element's own style isn't read back: none, NaN.
+    if w.is_nan() { 120. } else { w + 1. }
+}
+unsafe extern "C" fn allowed(data: *mut c_void, _: *mut c_void) -> bool {
+    // SAFETY: the test's flag, live through the test.
+    unsafe { &*(data as *const std::cell::Cell<bool>) }.get()
+}
+
+#[test]
+fn filters_set_a_trees_style_and_stop_or_pass_its_click() {
+    let h = Headless::new();
+    // SAFETY: the headless interface's runtime.
+    let count = unsafe { zgx_state_int_new(h.runtime(), 0) };
+    let mut t = Tree::default();
+    let label = t.node(kind::TEXT, &[str_prop("Go")], &[]);
+    let callback: Callback = add;
+    t.node(
+        kind::BUTTON,
+        &[
+            id_prop(extra::ID, "go"),
+            p(
+                extra::ON_CLICK,
+                tag::FN,
+                0,
+                callback as *const () as u64,
+                1,
+                count as u64,
+            ),
+            p(style("w"), tag::NUM, 0, 60f64.to_bits(), 0, 0),
+        ],
+        &[label],
+    );
+    h.mount(&t);
+    let o = owner(&h, "gatekeeper");
+    let pass = std::cell::Cell::new(false);
+    let (target, w, on_click) = ("#go", "w", "on_click");
+    // SAFETY: live; the strings live for the calls, `pass` through the test.
+    unsafe {
+        let r = zgx_filter_number(
+            h.runtime(),
+            o,
+            target.as_ptr(),
+            target.len(),
+            w.as_ptr(),
+            w.len(),
+            0,
+            wider,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            None,
+        );
+        assert_eq!(r, COMPOSE_OK);
+        let r = zgx_filter_handler(
+            h.runtime(),
+            o,
+            target.as_ptr(),
+            target.len(),
+            on_click.as_ptr(),
+            on_click.len(),
+            0,
+            allowed,
+            &pass as *const std::cell::Cell<bool> as *mut c_void,
+            std::ptr::null_mut(),
+            None,
+        );
+        assert_eq!(r, COMPOSE_OK);
+        // A handler filter takes handlers alone, a number filter numbers.
+        let r = zgx_filter_handler(
+            h.runtime(),
+            o,
+            target.as_ptr(),
+            target.len(),
+            w.as_ptr(),
+            w.len(),
+            0,
+            allowed,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            None,
+        );
+        assert_eq!(r, COMPOSE_BAD_PROP);
+    }
+    let width = || {
+        let mut r = [0f32; 4];
+        // SAFETY: live; four floats.
+        assert!(unsafe { zgx_headless_bounds(h.0, "Go".as_ptr(), 2, 1, r.as_mut_ptr()) });
+        r[2]
+    };
+    assert_eq!(width(), 120.);
+    assert!(h.click("Go"));
+    // SAFETY: live.
+    assert_eq!(unsafe { zgx_state_int_get(count) }, 0, "stopped");
+    pass.set(true);
+    assert!(h.click("Go"));
+    // SAFETY: live.
+    assert_eq!(unsafe { zgx_state_int_get(count) }, 1, "passed");
+    // SAFETY: live.
+    assert_eq!(unsafe { zgx_retract(h.runtime(), o) }, COMPOSE_OK);
+    assert_eq!(width(), 60.);
+    // SAFETY: the handle this test made, released once.
+    unsafe { zgx_state_int_release(count) };
+}
