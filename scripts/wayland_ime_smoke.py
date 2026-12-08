@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Exercise real text-input-v3 composition in an owned Sway/Fcitx5 session."""
-from sway_host import wait_for_openbox, sway_config
+from sway_host import openbox_command, wait_for_openbox, sway_config
 import argparse
 import json
 import os
@@ -62,7 +62,7 @@ def main():
             bus = launch('dbus', ['dbus-daemon','--config-file='+str(bus_config),'--nofork','--print-address=1'], stdout=subprocess.PIPE, text=True, start_new_session=True)
             if not select.select([bus.stdout], [], [], 10)[0]: raise RuntimeError('D-Bus timeout')
             env['DBUS_SESSION_BUS_ADDRESS'] = bus.stdout.readline().strip()
-            wm = launch('openbox', ['openbox'])
+            wm = launch('openbox', openbox_command(args.output))
             wait_for_openbox(env, args.output, wm)
             compositor = launch('sway', ['sway','--unsupported-gpu','--config',str(config)])
             deadline = time.monotonic()+10
