@@ -1370,6 +1370,36 @@ impl View {
         };
         self
     }
+    /// Styles `f` sets over the view's own and its `reactive_style`'s,
+    /// followed as what `f` reads changes (what filters a style at a point
+    /// composition reaches). Setting none leaves the view's as they are.
+    #[doc(hidden)]
+    pub fn more_style(mut self, mut f: impl FnMut(&mut Option<Styles>) + 'static) -> Self {
+        let mut own = self.reactive_style.take();
+        self.reactive_style = Some(Box::new(move |out: &mut Option<Styles>| {
+            if let Some(own) = &mut own {
+                own(out);
+            }
+            f(out);
+        }));
+        self
+    }
+    /// Its click handler, if it has one, called through `f`, given the
+    /// handler and the modifier keys held (what filters a click at a point
+    /// composition reaches). A view with none stays without.
+    #[doc(hidden)]
+    pub fn filter_click(
+        mut self,
+        f: impl Fn(&Rc<dyn Fn(crate::input::Modifiers)>, crate::input::Modifiers) + 'static,
+    ) -> Self {
+        if let Some(click) = self.click.take() {
+            let click = std::cell::RefCell::new(click);
+            let original: Rc<dyn Fn(crate::input::Modifiers)> =
+                Rc::new(move |modifiers| (click.borrow_mut())(modifiers));
+            self.click = Some(Box::new(move |modifiers| f(&original, modifiers)));
+        }
+        self
+    }
     /// Add `children` after the existing children, in order.
     pub fn children(mut self, children: impl IntoIterator<Item = View>) -> Self {
         let children = children.into_iter();

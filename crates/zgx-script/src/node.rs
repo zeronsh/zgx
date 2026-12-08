@@ -2593,11 +2593,10 @@ impl HookContribution {
         }
     }
 }
-/// What a script's `ui.filter` may pass through a function of its own: the
+/// What `ui.filter` passes through a function (or sets to a value): the
 /// element's text and name, whether it is hidden or disabled, its tooltip's
-/// text, the items a `ui.each` or a `ui.list` (`data`) shows and the order
-/// of its children. Nothing else of the element's: its
-/// handlers, styles and state stay the app's.
+/// text, the items a `ui.each` or a `ui.list` (`data`) shows, the order of
+/// its children, any of its styles, its classes, and its handlers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Filtered {
     Text,
@@ -2607,17 +2606,80 @@ pub(crate) enum Filtered {
     Tooltip,
     Items,
     Order,
+    /// A style (`bg`, `p`, `opacity`…), as the element's table writes it.
+    Style(Prop),
+    /// Its classes, as one string of names (`"card selected"`).
+    Class,
+    /// A handler (`on_click`, by its name in [`HANDLERS`]): a script's
+    /// function is given the element's (`original`) and what it is
+    /// called with; a host's is given those as a list, and what it returns
+    /// is what the element's is called with (nil: it isn't).
+    On(&'static str),
 }
+/// The handlers `ui.filter` passes through: those holding a `Handler`.
+pub(crate) const HANDLERS: [&str; 17] = [
+    "on_click",
+    "on_press",
+    "on_release",
+    "on_aux_click",
+    "on_double_click",
+    "on_pointer_lock",
+    "on_navigate",
+    "on_file_drop",
+    "on_file_hover",
+    "on_hover",
+    "on_pointer_move",
+    "on_key",
+    "on_key_up",
+    "on_focus",
+    "on_blur",
+    "on_wheel",
+    "on_pinch",
+];
 impl Filtered {
-    pub(crate) const ALL: [(&'static str, Filtered); 7] = [
-        ("text", Filtered::Text),
-        ("label", Filtered::Label),
-        ("hidden", Filtered::Hidden),
-        ("disabled", Filtered::Disabled),
-        ("tooltip", Filtered::Tooltip),
-        ("items", Filtered::Items),
-        ("order", Filtered::Order),
-    ];
+    /// The one `name` names, if it is filtered.
+    pub(crate) fn parse(name: &str) -> Option<Filtered> {
+        Some(match name {
+            "text" => Filtered::Text,
+            "label" => Filtered::Label,
+            "hidden" => Filtered::Hidden,
+            "disabled" => Filtered::Disabled,
+            "tooltip" => Filtered::Tooltip,
+            "items" => Filtered::Items,
+            "order" => Filtered::Order,
+            "class" => Filtered::Class,
+            name if name.starts_with("on_") => {
+                Filtered::On(HANDLERS.iter().copied().find(|on| *on == name)?)
+            }
+            name => Filtered::Style(Prop::parse(name)?),
+        })
+    }
+}
+/// `events`' handler named `name` (one of [`HANDLERS`]).
+pub(crate) fn handler_slot<'a>(
+    events: &'a mut Events,
+    name: &str,
+) -> Option<&'a mut Option<Handler>> {
+    Some(match name {
+        "on_click" => &mut events.click,
+        "on_press" => &mut events.press,
+        "on_release" => &mut events.release,
+        "on_aux_click" => &mut events.rare.get_or_insert_default().aux_click,
+        "on_double_click" => &mut events.rare.get_or_insert_default().double_click,
+        "on_pointer_lock" => &mut events.rare.get_or_insert_default().pointer_lock,
+        "on_navigate" => &mut events.rare.get_or_insert_default().navigate,
+        "on_file_drop" => &mut events.rare.get_or_insert_default().file_drop,
+        "on_file_hover" => &mut events.rare.get_or_insert_default().file_hover,
+        "on_hover" => &mut events.hover,
+        "on_pointer_move" => &mut events.pointer_move,
+        "on_key" => &mut events.key,
+        "on_key_up" => &mut events.key_up,
+        "on_focus" => &mut events.focus,
+        "on_blur" => &mut events.blur,
+        "on_wheel" => &mut events.wheel,
+        "on_pinch" => &mut events.pinch,
+        _ => return None,
+    })
 }
 /// Each slot's contributions, by slot, with who added each.
 pub(crate) type Slots =
@@ -3123,39 +3185,55 @@ fn hook_contribution(env: &Env, table: &Table, owner: Rc<str>) -> mlua::Result<H
         site: None,
     })
 }
-/// `ui.filter { target, text = fn, … }`: the target read, and the props it
-/// passes through functions (`Filtered`).
+/// `ui.filter { target, text = fn, bg = "#f00", style = { … }, on_click =
+/// fn, … }`: the target read, and what it passes through functions or sets
+/// (`Filtered`).
 fn hook_filter(env: &Env, table: &Table, owner: Rc<str>) -> mlua::Result<HookContribution> {
     let written: String = table
         .get::<Option<String>>("target")?
         .ok_or_else(|| mlua::Error::runtime("ui.filter: `target` names the element"))?;
     let target = crate::driver::Static::parse(&written).map_err(mlua::Error::runtime)?;
-    for pair in table.pairs::<String, mlua::Value>() {
-        let (key, _) = pair?;
-        if key != "target"
-            && key != "priority"
-            && !Filtered::ALL.iter().any(|(name, _)| *name == key)
-        {
-            return Err(mlua::Error::runtime(format!(
-                "ui.filter {{ target = \"{written}\" }}: `{key}` is not filtered; \
-                 one of text, label, hidden, disabled, tooltip, items or order"
-            )));
-        }
-    }
     let mut filters = Vec::new();
-    for (key, filtered) in Filtered::ALL {
-        match table.get::<mlua::Value>(key)? {
-            mlua::Value::Nil => {}
-            mlua::Value::Function(f) => filters.push((
-                filtered,
-                FilterFn::Lua(crate::script_only::ScriptOnly::new(f)),
-            )),
-            other => {
-                return Err(mlua::Error::runtime(format!(
-                    "ui.filter {{ target = \"{written}\" }}: `{key}` takes a function of its \
-                     value, not {}",
-                    other.type_name()
-                )));
+    for pair in table.pairs::<String, mlua::Value>() {
+        let (key, value) = pair?;
+        match key.as_str() {
+            "target" | "priority" => {}
+            "style" => {
+                let mlua::Value::Table(styles) = value else {
+                    return Err(mlua::Error::runtime(format!(
+                        "ui.filter {{ target = \"{written}\" }}: `style` is a table of styles \
+                         (style = {{ bg = \"$accent\", p = 8 }}), not {}",
+                        value.type_name()
+                    )));
+                };
+                for pair in styles.pairs::<String, mlua::Value>() {
+                    let (key, value) = pair?;
+                    let Some(prop) = Prop::parse(&key) else {
+                        return Err(mlua::Error::runtime(format!(
+                            "ui.filter {{ target = \"{written}\" }}: `style.{key}` is no style"
+                        )));
+                    };
+                    filters.push((Filtered::Style(prop), filter_fn(&written, &key, value)?));
+                }
+            }
+            name => {
+                let Some(filtered) = Filtered::parse(name) else {
+                    return Err(mlua::Error::runtime(format!(
+                        "ui.filter {{ target = \"{written}\" }}: `{name}` is not filtered; \
+                         text, label, hidden, disabled, tooltip, items, order, class, a style \
+                         (or style = {{ … }}) or a handler (on_click = function(original, …))"
+                    )));
+                };
+                if let Filtered::On(on) = filtered
+                    && !matches!(value, mlua::Value::Function(_))
+                {
+                    return Err(mlua::Error::runtime(format!(
+                        "ui.filter {{ target = \"{written}\" }}: `{on}` takes a function given \
+                         the element's handler and what it is called with, not {}",
+                        value.type_name()
+                    )));
+                }
+                filters.push((filtered, filter_fn(&written, name, value)?));
             }
         }
     }
@@ -3176,6 +3254,23 @@ fn hook_filter(env: &Env, table: &Table, owner: Rc<str>) -> mlua::Result<HookCon
         by: None,
         site: None,
     })
+}
+/// What a filter key's value does: a function passes the value through
+/// it; a state sets the value to what the state holds, followed; any other
+/// value sets it.
+fn filter_fn(written: &str, key: &str, value: mlua::Value) -> mlua::Result<FilterFn> {
+    if let mlua::Value::Function(f) = value {
+        return Ok(FilterFn::Lua(crate::script_only::ScriptOnly::new(f)));
+    }
+    if let Some(state) = state_of(&value) {
+        return Ok(FilterFn::Rust(Rc::new(move |_| state.get())));
+    }
+    let given = crate::value::convert(value, None).map_err(|error| {
+        mlua::Error::runtime(format!(
+            "ui.filter {{ target = \"{written}\" }}: `{key}` takes a function or a value: {error}"
+        ))
+    })?;
+    Ok(FilterFn::Rust(Rc::new(move |_| given.clone())))
 }
 /// A contribution's `priority`: where it goes among what other owners add
 /// at its target (lower first; 0 unless given), a whole number.

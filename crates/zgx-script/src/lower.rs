@@ -1456,6 +1456,40 @@ fn hooked_shown(node: &Rc<Node>, low: &Rc<Lowering>, hooks: &Hooks) -> View {
     let view = hooked_element(node, &at, low, hooks, None, true);
     element_of(view, node, low, hooks)
 }
+/// Owner `hook`'s handler filter `f`, in its VM, given the element's
+/// handler (`original`) and what it is called with (a mount point outside
+/// the scripts' trees: `registry::script_handler`).
+pub(crate) fn handled_by(
+    hook: &crate::node::HookContribution,
+    f: &crate::node::FilterFn,
+    original: crate::registry::Call,
+    args: Vec<Value>,
+) -> Value {
+    let (crate::node::FilterFn::Lua(f), Some(vm)) = (f, hook.vm.upgrade()) else {
+        return original(args);
+    };
+    let run = || -> mlua::Result<Value> {
+        let original = vm
+            .lua
+            .create_function(move |lua, given: mlua::MultiValue| {
+                let given = given
+                    .into_iter()
+                    .map(|arg| crate::value::convert(arg, None))
+                    .collect::<mlua::Result<Vec<Value>>>()?;
+                crate::value::to_lua(&original(given), lua, false)
+            })?;
+        let mut given = mlua::MultiValue::new();
+        given.push_back(mlua::Value::Function(original));
+        for arg in &args {
+            given.push_back(crate::value::to_lua(arg, &vm.lua, false)?);
+        }
+        crate::value::convert(vm.call::<mlua::Value>(f, given)?, None)
+    };
+    run().unwrap_or_else(|error| {
+        vm.report_as(error, "a handler filter", f);
+        Value::Nil
+    })
+}
 /// `value` through owner `hook`'s filter `f`, in its VM (a mount point
 /// outside the scripts' trees: `registry::script_filter`).
 pub(crate) fn passed_by(
@@ -1581,6 +1615,7 @@ fn filtered(
     };
     let mut copy = (**node).clone();
     let (mut items, mut order) = (Vec::new(), Vec::new());
+    let (mut styles, mut ons) = (Vec::new(), Vec::new());
     for &(hook, what, f) in filters {
         let filterer = &hook.vm;
         match what {
@@ -1660,6 +1695,35 @@ fn filtered(
                     order.push((filterer.clone(), f.clone()));
                 }
             }
+            Filtered::Style(prop) => styles.push((prop, filterer.clone(), f.clone())),
+            // Its classes, read once as it is built (as a tooltip is).
+            Filtered::Class => {
+                let now = copy
+                    .classes
+                    .iter()
+                    .map(|c| &**c)
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                copy.classes = match passed(filterer, f, Value::Str(now.into())) {
+                    Value::Str(classes) => classes.split_whitespace().map(Rc::from).collect(),
+                    _ => Rc::from([]),
+                };
+            }
+            Filtered::On(name) => ons.push((name, filterer.clone(), f.clone())),
+        }
+    }
+    filter_styles(&mut copy, styles, &app);
+    // Only a handler the element has: one without stays without (it would
+    // catch what goes to what holds it).
+    for (name, filterer, f) in ons {
+        let Some(events) = copy.events.as_mut() else {
+            continue;
+        };
+        if let Some(slot) = crate::node::handler_slot(events, name)
+            && slot.is_some()
+        {
+            let original = slot.take();
+            *slot = filtered_handler(original, filterer, f, &app, &low.actions);
         }
     }
     let shown = move |copy: Node, low: &Rc<Lowering>| match items.is_empty() {
@@ -1698,6 +1762,181 @@ fn filtered(
     )
     // A box of its own around the node, as it has always been.
     .not_contents()
+}
+/// `node`'s styles passed through what filters them (`styles`, in order,
+/// each style's chain from the element's value): each a computed source of
+/// the app's script, followed as any is.
+fn filter_styles(
+    node: &mut Node,
+    styles: Vec<(Prop, std::rc::Weak<Vm>, crate::node::FilterFn)>,
+    app: &Rc<Vm>,
+) {
+    let mut done: Vec<Prop> = Vec::new();
+    for &(prop, ..) in &styles {
+        if done.contains(&prop) {
+            continue;
+        }
+        done.push(prop);
+        let chain: Vec<(std::rc::Weak<Vm>, crate::node::FilterFn)> = styles
+            .iter()
+            .filter(|(of, ..)| *of == prop)
+            .map(|(_, filterer, f)| (filterer.clone(), f.clone()))
+            .collect();
+        let at = node.props.iter().position(|(of, _)| *of == prop);
+        let own = at.map(|at| resolve_owned(&node.props[at].1));
+        let (ty, vm) = (prop.ty(), Rc::downgrade(app));
+        let Some(f) = computed_fn(app, move || {
+            let now = match (&own, vm.upgrade()) {
+                (Some(own), Some(vm)) => resolve(own, ty, None, &vm)
+                    .map(|lit| lit_value(&lit))
+                    .unwrap_or(Value::Nil),
+                _ => Value::Nil,
+            };
+            chain
+                .iter()
+                .fold(now, |value, (filterer, f)| passed(filterer, f, value))
+        }) else {
+            continue;
+        };
+        match at {
+            Some(at) => node.props[at].1 = Source::Computed(f),
+            None => node.props.push((prop, Source::Computed(f))),
+        }
+    }
+}
+/// A style's value as a script writes it: a number, `"50%"`, `"auto"`, a
+/// colour's `"#rrggbbaa"`, a pair; nil for what has no plain form.
+fn lit_value(lit: &Lit) -> Value {
+    match lit {
+        Lit::Num(n) => Value::Num(f64::from(*n)),
+        Lit::Bool(b) => Value::Bool(*b),
+        Lit::Str(s) => Value::Str(s.clone()),
+        Lit::Color(c) => {
+            Value::Str(format!("#{:02x}{:02x}{:02x}{:02x}", c.0, c.1, c.2, c.3).into())
+        }
+        Lit::Pair(a, b) => Value::List(Slice::from(
+            [Value::Num(f64::from(*a)), Value::Num(f64::from(*b))].as_slice(),
+        )),
+        Lit::Len(zgx::layout::Length::Px(n)) => Value::Num(f64::from(*n)),
+        Lit::Len(zgx::layout::Length::Percent(f)) => Value::Str(format!("{}%", f * 100.).into()),
+        Lit::Len(zgx::layout::Length::Auto) => Value::Str("auto".into()),
+        _ => Value::Nil,
+    }
+}
+/// A handler passed through owner `filterer`'s filter `f`, the element's
+/// own (`original`) beneath it: a script's function is called with the
+/// element's (a function of its own VM) and what the handler is given; a
+/// host's is given those as a list, and what it returns is what the
+/// element's is called with (nil: it isn't).
+fn filtered_handler(
+    original: Option<Handler>,
+    filterer: std::rc::Weak<Vm>,
+    f: crate::node::FilterFn,
+    app: &Rc<Vm>,
+    actions: &Actions,
+) -> Option<Handler> {
+    let (weak, actions) = (Rc::downgrade(app), actions.clone());
+    // The element's handler, called with its own VM's values.
+    let call_raw: Rc<dyn Fn(mlua::MultiValue) -> Value> = Rc::new(move |args| {
+        let (Some(original), Some(app)) = (&original, weak.upgrade()) else {
+            return Value::Nil;
+        };
+        run(original, &app, &actions, args)
+            .and_then(|returned| crate::value::convert(returned, None).ok())
+            .unwrap_or(Value::Nil)
+    });
+    // The element's handler, called with values from any VM.
+    let weak = Rc::downgrade(app);
+    let call_original: Rc<dyn Fn(Vec<Value>) -> Value> = {
+        let call_raw = call_raw.clone();
+        Rc::new(move |args: Vec<Value>| {
+            let Some(app) = weak.upgrade() else {
+                return Value::Nil;
+            };
+            call_raw(
+                args.iter()
+                    .filter_map(|arg| crate::value::to_lua(arg, &app.lua, false).ok())
+                    .collect(),
+            )
+        })
+    };
+    // What a script's filter was last given, and the element's arguments it
+    // was made of: passed back as they were (a pointer move's event table,
+    // the same table), the element's are called with its own again, not
+    // made twice more across the VMs.
+    type Passing = std::cell::RefCell<Option<(Vec<mlua::Value>, mlua::MultiValue)>>;
+    let passing: Rc<Passing> = Rc::default();
+    // Seen from the filter's VM: a function of its own.
+    let original_fn = match &f {
+        crate::node::FilterFn::Lua(_) => {
+            let vm = filterer.upgrade()?;
+            let (call, call_raw, passing) =
+                (call_original.clone(), call_raw.clone(), passing.clone());
+            vm.lua
+                .create_function(move |lua, args: mlua::MultiValue| {
+                    let same = passing.borrow().as_ref().and_then(|(given, own)| {
+                        (args.len() == given.len() && args.iter().zip(given).all(|(a, b)| a == b))
+                            .then(|| own.clone())
+                    });
+                    let returned = match same {
+                        Some(own) => call_raw(own),
+                        None => call(
+                            args.into_iter()
+                                .map(|arg| crate::value::convert(arg, None))
+                                .collect::<mlua::Result<Vec<Value>>>()?,
+                        ),
+                    };
+                    crate::value::to_lua(&returned, lua, false)
+                })
+                .map_err(|error| vm.report(error))
+                .ok()
+        }
+        crate::node::FilterFn::Rust(_) => None,
+    };
+    let handler = app
+        .lua
+        .create_function(move |lua, args: mlua::MultiValue| {
+            let returned = match &f {
+                crate::node::FilterFn::Rust(f) => {
+                    let args = args
+                        .into_iter()
+                        .map(|arg| crate::value::convert(arg, None))
+                        .collect::<mlua::Result<Vec<Value>>>()?;
+                    match f(Value::List(Slice::from(args.as_slice()))) {
+                        Value::Nil => Value::Nil,
+                        Value::List(args) => call_original(args.to_vec()),
+                        one => call_original(vec![one]),
+                    }
+                }
+                crate::node::FilterFn::Lua(f) => match (filterer.upgrade(), &original_fn) {
+                    (Some(vm), Some(original_fn)) => {
+                        let mut given = Vec::with_capacity(args.len());
+                        for arg in &args {
+                            let value = crate::value::convert(arg.clone(), None)?;
+                            given.push(crate::value::to_lua(&value, &vm.lua, false)?);
+                        }
+                        let mut call = mlua::MultiValue::new();
+                        call.push_back(mlua::Value::Function(original_fn.clone()));
+                        call.extend(given.iter().cloned());
+                        let before = passing.replace(Some((given, args)));
+                        let returned = vm.call::<mlua::Value>(f, call);
+                        passing.replace(before);
+                        match returned {
+                            Ok(returned) => crate::value::convert(returned, None)?,
+                            Err(error) => {
+                                vm.report_as(error, "a handler filter", f);
+                                Value::Nil
+                            }
+                        }
+                    }
+                    _ => call_raw(args),
+                },
+            };
+            crate::value::to_lua(&returned, lua, false)
+        })
+        .map_err(|error| app.report(error))
+        .ok()?;
+    Some(Handler::Lua(handler))
 }
 /// The places of `ids` in the order `value` lists them: those it names
 /// first, the rest after them as they were (an order filter moves

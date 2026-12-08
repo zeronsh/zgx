@@ -543,6 +543,27 @@ thread_local! {
     /// point outside the scripts' trees, in its own VM: set as a host
     /// first loads, as `SCRIPT_PIECE` is.
     static SCRIPT_FILTER: Cell<Option<ScriptFilter>> = const { Cell::new(None) };
+    static SCRIPT_HANDLER: Cell<Option<ScriptHandler>> = const { Cell::new(None) };
+}
+/// What calls a handler: given what it is called with, what it returns.
+pub(crate) type Call = Rc<dyn Fn(Vec<crate::Value>) -> crate::Value>;
+/// `SCRIPT_HANDLER`'s function: script owner `hook`'s handler filter `f`
+/// called with the element's handler (`original`) and `args`.
+pub(crate) type ScriptHandler =
+    fn(&HookContribution, &crate::node::FilterFn, Call, Vec<crate::Value>) -> crate::Value;
+/// Script owner `hook`'s handler filter `f` called with the element's
+/// handler (`original`) and `args`, if a host has loaded (else the
+/// element's called).
+pub(crate) fn script_handler(
+    hook: &HookContribution,
+    f: &crate::node::FilterFn,
+    original: Call,
+    args: Vec<crate::Value>,
+) -> crate::Value {
+    match SCRIPT_HANDLER.with(Cell::get) {
+        Some(call) => call(hook, f, original, args),
+        None => original(args),
+    }
 }
 /// `SCRIPT_FILTER`'s function: `value` through script owner `hook`'s
 /// filter `f`, what it returns (or `value`, if it fails: reported).
@@ -607,6 +628,7 @@ pub(crate) fn link(host: &Rc<crate::Inner>) {
     TELL_HOSTS.with(|tell| tell.set(Some(tell_hosts)));
     SCRIPT_PIECE.with(|piece| piece.set(Some(crate::script_piece_at_point)));
     SCRIPT_FILTER.with(|filter| filter.set(Some(crate::lower::passed_by)));
+    SCRIPT_HANDLER.with(|handler| handler.set(Some(crate::lower::handled_by)));
     let first = FIRST_HOST.with(Cell::get);
     link.prev.set(std::ptr::null());
     link.next.set(first);

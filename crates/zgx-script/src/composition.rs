@@ -157,9 +157,13 @@ impl Composition {
             Adds::Wrap(crate::node::WrapFn::Rust(Rc::new(wrap))),
         )
     }
-    /// The `prop` (text, label, hidden, disabled, tooltip, items or
-    /// order) of each element `target` names passed through `f`, after the
-    /// filters before it (by `priority`, owner, as added).
+    /// The `prop` (text, label, hidden, disabled, tooltip, items, order,
+    /// class, any style, or a handler) of each element `target` names
+    /// passed through `f`, after the filters before it (by `priority`,
+    /// owner, as added). A style's value is as a script writes it (a
+    /// number, `"50%"`, `"#rrggbbaa"`); a handler's (`on_click`) is what it
+    /// is called with, as a list, and what `f` returns is what the
+    /// element's is called with (nil: it isn't).
     /// What `f` reads of the app's state (a signal, a script's state) runs
     /// it again as it changes, as a script's filter is.
     pub fn filter(
@@ -170,11 +174,8 @@ impl Composition {
         priority: i32,
         f: impl Fn(Value) -> Value + 'static,
     ) -> Result<(), ComposeError> {
-        let filtered = Filtered::ALL
-            .iter()
-            .find(|(name, _)| *name == prop)
-            .map(|(_, filtered)| *filtered)
-            .ok_or_else(|| ComposeError::BadProp(prop.to_owned()))?;
+        let filtered =
+            Filtered::parse(prop).ok_or_else(|| ComposeError::BadProp(prop.to_owned()))?;
         self.add(
             owner,
             target,

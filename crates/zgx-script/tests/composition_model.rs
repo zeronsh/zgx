@@ -101,6 +101,9 @@ enum Act {
     Text(String),
     /// `hidden` passed through: true.
     Hidden,
+    /// `on_click` passed through: a script's calls the element's twice, a
+    /// native owner's not at all.
+    Click,
 }
 /// An element a rule adds: a text `label` named `#label .class`.
 #[derive(Clone, Debug)]
@@ -158,6 +161,10 @@ impl Rule {
             Act::Hidden => format!(
                 "ui.filter {{ target = \"{target}\", priority = {priority}, \
                  hidden = function() return true end }}"
+            ),
+            Act::Click => format!(
+                "ui.filter {{ target = \"{target}\", priority = {priority}, \
+                 on_click = function(original) original() original() end }}"
             ),
         }
     }
@@ -256,6 +263,8 @@ struct Model<'a> {
 struct Expanded {
     texts: Vec<String>,
     counters: HashMap<&'static str, Vec<usize>>,
+    /// What a click on each counter adds, through the click filters at it.
+    clicks: HashMap<&'static str, u32>,
 }
 impl Model<'_> {
     fn expand(&self, app: &App) -> Expanded {
@@ -328,6 +337,15 @@ impl Model<'_> {
         // it again inside the component holding its state: kept.
         if let Some(counter) = el.counter {
             out.counters.insert(counter, above.to_vec());
+            let by = at
+                .iter()
+                .filter(|(_, rule)| matches!(rule.act, Act::Click))
+                .map(|(_, rule)| match rule.who {
+                    Who::Script(_) => 2,
+                    Who::Native(_) => 0,
+                })
+                .product();
+            out.clicks.insert(counter, by);
         }
         let in_place = at
             .iter()
@@ -345,7 +363,7 @@ impl Model<'_> {
             None => {
                 let mut above = above.to_vec();
                 above.extend(at.iter().filter_map(|(_, rule)| {
-                    matches!(rule.act, Act::Text(_) | Act::Hidden).then_some(rule.seq)
+                    matches!(rule.act, Act::Text(_) | Act::Hidden | Act::Click).then_some(rule.seq)
                 }));
                 let shows = shows && !at.iter().any(|(_, rule)| matches!(rule.act, Act::Hidden));
                 let filter = |text: &String| {
@@ -475,7 +493,7 @@ impl Case {
             class: self.rng.pick(&CLASSES),
         };
         let target = self.target();
-        let act = match self.rng.below(9) {
+        let act = match self.rng.below(10) {
             0 => Act::Before(made),
             1 => Act::After(made),
             2 => Act::Prepend(made),
@@ -484,6 +502,7 @@ impl Case {
             5 => Act::Remove,
             6 => Act::Text(made.label),
             7 => Act::Wrap(made),
+            8 => Act::Click,
             _ => Act::Hidden,
         };
         let priority = match self.rng.chance(20) {
@@ -611,6 +630,9 @@ fn apply_native(composition: &Composition, owner: Owner, rule: &Rule, token: &Rc
                 Value::Bool(true)
             })
             .unwrap(),
+        Act::Click => composition
+            .filter(owner, target, "on_click", rule.priority, |_| Value::Nil)
+            .unwrap(),
     }
 }
 
@@ -730,7 +752,8 @@ fn run(seed: u64, steps: usize) {
                 let label = format!("{counter}={}", case.app.counters.get(counter).unwrap_or(&0));
                 if was.texts.contains(&label) {
                     h.click(counter);
-                    *case.app.counters.entry(counter).or_default() += 1;
+                    *case.app.counters.entry(counter).or_default() +=
+                        was.clicks.get(counter).copied().unwrap_or(1);
                 }
             }
         }

@@ -70,6 +70,77 @@ pub(crate) fn filtered(
     value
 }
 
+/// A native element's styles and click handler through what filters them
+/// at it (`entries`), followed as they change. A style's first filter is
+/// given nil: a native element's own style isn't read back. A click's
+/// filters are called with no arguments (`on_click = function(original)`).
+fn native_filtered(element: View, entries: &Entries) -> View {
+    use crate::node::{Adds, FilterFn};
+    let styles_of = entries.clone();
+    let element = element.more_style(move |out| {
+        let mut values: Vec<(crate::node::Prop, crate::Value)> = Vec::new();
+        for hook in styles_of() {
+            let Adds::Filters(filters) = &hook.adds else {
+                continue;
+            };
+            for (what, f) in filters {
+                let Filtered::Style(prop) = *what else {
+                    continue;
+                };
+                let at = match values.iter().position(|(of, _)| *of == prop) {
+                    Some(at) => at,
+                    None => {
+                        values.push((prop, crate::Value::Nil));
+                        values.len() - 1
+                    }
+                };
+                let value = std::mem::replace(&mut values[at].1, crate::Value::Nil);
+                values[at].1 = match f {
+                    FilterFn::Rust(f) => f(value),
+                    FilterFn::Lua(_) => crate::registry::script_filter(&hook, f, value),
+                };
+            }
+        }
+        let lits: Vec<_> = values
+            .iter()
+            .filter_map(|(prop, value)| Some((*prop, crate::node::lit(value, prop.ty())?)))
+            .collect();
+        if !lits.is_empty() {
+            crate::lower::apply_in(out.get_or_insert_with(zgx::style::Styles::new), &lits);
+        }
+    });
+    let clicks_of = entries.clone();
+    element.filter_click(move |original, modifiers| {
+        let original = original.clone();
+        let mut call: crate::registry::Call = Rc::new(move |_| {
+            original(modifiers);
+            crate::Value::Nil
+        });
+        // Each wraps those before it: the last by order is called first.
+        for hook in clicks_of() {
+            let Adds::Filters(filters) = &hook.adds else {
+                continue;
+            };
+            for (what, f) in filters {
+                if *what != Filtered::On("on_click") {
+                    continue;
+                }
+                let (inner, hook, f) = (call.clone(), hook.clone(), f.clone());
+                call = Rc::new(move |args| match &f {
+                    FilterFn::Rust(f) => match f(crate::Value::List(args.as_slice().into())) {
+                        crate::Value::Nil => crate::Value::Nil,
+                        crate::Value::List(args) => inner(args.to_vec()),
+                        one => inner(vec![one]),
+                    },
+                    FilterFn::Lua(_) => {
+                        crate::registry::script_handler(&hook, &f, inner.clone(), args)
+                    }
+                });
+            }
+        }
+        call(Vec::new());
+    })
+}
 /// What native code builds for a contribution, while the registry holds
 /// what that code changes in it (`registry::Hold`), given the path it is
 /// built on (`applied`: its hook's, after those above): the mount points
@@ -124,6 +195,7 @@ pub(crate) fn mount_point(
         if let Some(filtering) = &filtering {
             *filtering.borrow_mut() = Some(entries.clone());
         }
+        let element = native_filtered(element, &entries);
         let placed = |place: Place| {
             let (keys_of, built_of, applied) = (entries.clone(), entries.clone(), applied.clone());
             zgx::compose::keyed(

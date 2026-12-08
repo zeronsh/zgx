@@ -533,3 +533,76 @@ end }"##,
         ["Before", "Row a", "Before", "Card", "Row e"]
     );
 }
+
+#[test]
+fn a_native_owner_filters_a_scripts_handler_and_style() {
+    let mut h = with(&[]);
+    let composition = h.host.composition();
+    let native = composition.owner("native");
+    // Called with what the element's is (nothing, for a click); nil: not.
+    composition
+        .filter(native, "#counter", "on_click", 0, |_| {
+            zgx_script::Value::Nil
+        })
+        .unwrap();
+    composition
+        .filter(native, "#save", "w", 0, |w| match w {
+            zgx_script::Value::Num(w) => zgx_script::Value::Num(w + 40.),
+            other => other,
+        })
+        .unwrap();
+    h.frames(1);
+    h.click("counter");
+    assert_eq!(count(&mut h, "counter=0"), 1, "its click filtered out");
+    let save = h.find("save").unwrap();
+    assert_eq!(h.ui.scene.borrow().bounds(save).width, 100.);
+    composition.retract(native).unwrap();
+    h.frames(1);
+    h.click("counter");
+    assert_eq!(count(&mut h, "counter=1"), 1, "its own again");
+    let save = h.find("save").unwrap();
+    assert_eq!(h.ui.scene.borrow().bounds(save).width, 60.);
+}
+
+#[test]
+fn script_and_native_owners_filter_a_points_style_and_click() {
+    let mut h = with(&[(
+        "twice.luau",
+        r##"ui.filter { target = "#rusty", on_click = function(original) original() original() end, w = 90 }"##,
+    )]);
+    let composition = h.host.composition();
+    let native = composition.owner("native");
+    let clicks = Rc::new(std::cell::Cell::new(0));
+    composition
+        .contribute(native, "#title", Placement::After, 0, {
+            let clicks = clicks.clone();
+            move || {
+                let clicks = clicks.clone();
+                point("#rusty", move || {
+                    button()
+                        .id("rusty")
+                        .w(60.)
+                        .h(24.)
+                        .on_click(move || clicks.set(clicks.get() + 1))
+                        .child(text("Rusty"))
+                })
+            }
+        })
+        .unwrap();
+    h.frames(2);
+    assert_eq!(h.error(), None);
+    h.click("rusty");
+    assert_eq!(clicks.get(), 2, "the script's filter calls it twice");
+    let rusty = h.find("rusty").unwrap();
+    assert_eq!(h.ui.scene.borrow().bounds(rusty).width, 90.);
+    // A native owner's filter, last by priority, outermost: none called.
+    let quiet = composition.owner("quiet");
+    composition
+        .filter(quiet, "#rusty", "on_click", 1, |_| zgx_script::Value::Nil)
+        .unwrap();
+    h.click("rusty");
+    assert_eq!(clicks.get(), 2);
+    composition.retract(quiet).unwrap();
+    h.click("rusty");
+    assert_eq!(clicks.get(), 4);
+}
