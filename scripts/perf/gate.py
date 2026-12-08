@@ -551,8 +551,13 @@ def build(checkout, target, into, parts=PARTS):
             done(*job)
             if failed:
                 break
-    for job in running:
-        done(*job)
+    # Each part's time as it ends, whichever ends first.
+    while running:
+        for job in [job for job in running if job[2].poll() is not None]:
+            running.remove(job)
+            done(*job)
+        if running:
+            time.sleep(1)
     if failed:
         raise subprocess.CalledProcessError(1, f'cargo build of {", ".join(failed)}')
     # One target directory serves both sides (their dependencies are
