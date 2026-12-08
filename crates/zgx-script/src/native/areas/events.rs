@@ -11,6 +11,8 @@ use super::{Area, Made, first_extra};
 mod drag;
 use crate::native::{RawNode, RawProp, Tree, tag};
 #[doc(hidden)]
+pub use drag::{DragExport, ExportFn};
+#[doc(hidden)]
 pub use drag::{DragFn, FilesFn, PayloadFn, RawDrag};
 use std::{
     cell::{Cell, OnceCell, RefCell},
@@ -65,6 +67,8 @@ pub(super) const AREA: Area = Area {
         ("ON_DRAG_SPRING", extra::ON_DRAG_SPRING),
         ("ON_FILE_DROP", extra::ON_FILE_DROP),
         ("ON_FILE_HOVER", extra::ON_FILE_HOVER),
+        ("DRAG_EXPORT", extra::DRAG_EXPORT),
+        ("ON_NAVIGATE", extra::ON_NAVIGATE),
     ],
 };
 
@@ -146,6 +150,13 @@ pub mod extra {
     pub const ON_FILE_DROP: u16 = AT + 33;
     /// Files from another app came over it (`ON` set) or left (an `EventFn`).
     pub const ON_FILE_HOVER: u16 = AT + 34;
+    /// What a drag from it carries to other apps as it leaves the window
+    /// (a `drag::ExportFn`).
+    pub const DRAG_EXPORT: u16 = AT + 35;
+    /// A step back or forward made over it (an `EventFn`, its `button` 0
+    /// back, 1 forward): on macOS a trackpad's swipe between pages, where
+    /// nothing under the fingers scrolls that way. The nearest takes it.
+    pub const ON_NAVIGATE: u16 = AT + 36;
 }
 
 /// Which event a [`RawEvent`] is.
@@ -166,6 +177,7 @@ pub mod event {
     pub const MOUNT: u32 = 13;
     pub const VISIBLE: u32 = 14;
     pub const FILE_HOVER: u32 = 15;
+    pub const NAVIGATE: u32 = 16;
 }
 /// A [`RawEvent`]'s `flags`: the keys held and what else is true of it.
 pub mod held {
@@ -195,7 +207,8 @@ pub struct RawEvent {
     pub flags: u32,
     /// A press's count (2 for a double click's second).
     pub clicks: u32,
-    /// An aux click's button: 1 the middle, 3 and up others.
+    /// An aux click's button: 1 the middle, 3 and up others; a
+    /// navigation's direction: 0 back, 1 forward.
     pub button: u32,
     /// Where, in the window's points, and in its own.
     pub x: f32,
@@ -289,6 +302,20 @@ pub(super) unsafe fn apply(mut view: View, own: &[RawProp]) -> View {
                     p.c as usize as *mut c_void,
                 ));
                 any = true;
+            }
+            extra::ON_NAVIGATE if p.tag == tag::FN && p.a != 0 => {
+                // SAFETY: a function of this type, the caller's.
+                let f: EventFn = unsafe { std::mem::transmute::<usize, EventFn>(p.a as usize) };
+                let (data, user) = (p.b as usize as *mut c_void, p.c as usize as *mut c_void);
+                view = view.on_navigate(move |navigation| {
+                    let e = RawEvent {
+                        kind: event::NAVIGATE,
+                        button: u32::from(navigation == zgx::input::Navigation::Forward),
+                        ..RawEvent::default()
+                    };
+                    // SAFETY: the caller's.
+                    unsafe { f(data, user, &e) };
+                });
             }
             extra::VISIBLE_MARGIN if p.tag == tag::NUM => {
                 handlers.1 = Some(f64::from_bits(p.a) as f32);

@@ -2,7 +2,7 @@
 # One line per item: its Odin proc, `missing`, or an exception with its reason
 # (crates/zgx-c/tests/odin_parity.rs).
 NodeProps.capture_keys             capture_keys
-NodeProps.drag_export              missing
+NodeProps.drag_export              drag_export
 NodeProps.drag_moves_window        drag_moves_window
 NodeProps.drag_preview             drag_preview
 NodeProps.drag_preview_anchor      drag_preview_anchor
@@ -31,7 +31,7 @@ NodeProps.on_hover                 on_hover
 NodeProps.on_key                   on_key
 NodeProps.on_key_up                on_key_up
 NodeProps.on_mount                 on_mount
-NodeProps.on_navigate              missing
+NodeProps.on_navigate              on_navigate
 NodeProps.on_pinch                 on_pinch
 NodeProps.on_pointer_lock          missing
 NodeProps.on_pointer_move          on_pointer_move
@@ -46,7 +46,7 @@ NodeProps.window_drag              window_drag
 NodeProps.zoomable                 missing
 rust:View::at_caret                at_caret
 rust:View::capture_keys            capture_keys
-rust:View::drag_export             missing
+rust:View::drag_export             drag_export
 rust:View::drag_moves_window       drag_moves_window
 rust:View::drag_preview            drag_preview
 rust:View::drag_preview_anchored   drag_preview_anchor
@@ -69,7 +69,7 @@ rust:View::on_end                  missing
 rust:View::on_event                missing
 rust:View::on_files_drop           on_file_drop
 rust:View::on_mount                on_mount
-rust:View::on_navigate             missing
+rust:View::on_navigate             on_navigate
 rust:View::on_paste                missing
 rust:View::on_start                missing
 rust:View::pointer_events          pointer_events

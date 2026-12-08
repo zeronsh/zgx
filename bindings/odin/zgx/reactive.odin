@@ -238,3 +238,75 @@ append_items :: proc(l: Items, words: ..u64) {
 	copy(all[len(now):], words)
 	replace_items(l, all)
 }
+
+// A state's value, not followed: a computed value or an effect reading it
+// isn't run again as it changes (Luau's `state:peek()`). For handlers, and
+// what an effect should read but not follow.
+peek_int :: proc(s: Int) -> int {return int(zgx_state_int_peek(rawptr(s)))}
+peek_num :: proc(s: Num) -> f64 {return zgx_state_num_peek(rawptr(s))}
+peek_bool :: proc(s: Bool) -> bool {return zgx_state_bool_peek(rawptr(s))}
+// Copied into the temporary allocator unless given one.
+peek_str :: proc(s: Str, allocator := context.temp_allocator) -> string {
+	n := zgx_state_str_peek(rawptr(s), nil, 0)
+	out := make([]u8, n, allocator)
+	zgx_state_str_peek(rawptr(s), raw_data(out), n)
+	return string(out)
+}
+peek :: proc {
+	peek_int,
+	peek_num,
+	peek_bool,
+	peek_str,
+}
+
+// Sets a state to what `f` makes of its value (read, not followed).
+update_int :: proc(s: Int, f: proc(v: int) -> int) {set_int(s, f(peek_int(s)))}
+update_num :: proc(s: Num, f: proc(v: f64) -> f64) {set_num(s, f(peek_num(s)))}
+update_bool :: proc(s: Bool, f: proc(v: bool) -> bool) {set_bool(s, f(peek_bool(s)))}
+update_str :: proc(s: Str, f: proc(v: string) -> string) {set_str(s, f(peek_str(s)))}
+update :: proc {
+	update_int,
+	update_num,
+	update_bool,
+	update_str,
+}
+
+// Bytes `from` to `to` (not included; past its end, cut short) of a text
+// state's text, only those copied: a draft's line at its caret, not the
+// whole draft. Followed as `get` is; made with `allocator`.
+sub :: proc(s: Str, from, to: int, allocator := context.temp_allocator) -> string {
+	from, to := uint(max(from, 0)), uint(max(to, 0))
+	room: [256]u8
+	n := zgx_state_str_sub(rawptr(s), from, to, &room[0], len(room))
+	out := make([]u8, n, allocator)
+	if n <= len(room) {
+		copy(out, room[:n])
+	} else {
+		zgx_state_str_sub(rawptr(s), from, to, raw_data(out), n)
+	}
+	return string(out)
+}
+
+// Where `query` is in a text state's text, searched where the text is
+// held (a long document isn't copied out): each match's bytes `[from, to)`,
+// not overlapping, at most `limit` (-1: all), ASCII letters' case folded
+// unless `match_case`; `more` whether there were more than `limit`.
+// Followed as `get` is; made with `allocator`.
+Match :: struct {
+	from, to: int,
+}
+find :: proc(s: Str, query: string, match_case := true, limit := -1, allocator := context.temp_allocator) -> (found: []Match, more: bool) {
+	cap := uint(limit) if limit >= 0 else max(uint)
+	room: [32][2]u64
+	n := int(zgx_state_str_find(rawptr(s), raw_data(query), uint(len(query)), match_case, cap, cast([^]u64)&room, len(room), &more))
+	words := room[:min(n, len(room))]
+	if n > len(room) {
+		all := make([][2]u64, n, context.temp_allocator)
+		zgx_state_str_find(rawptr(s), raw_data(query), uint(len(query)), match_case, cap, cast([^]u64)raw_data(all), uint(n), &more)
+		words = all
+	}
+	found = make([]Match, len(words), allocator)
+	for w, i in words {found[i] = {int(w[0]), int(w[1])}}
+	return
+}
+

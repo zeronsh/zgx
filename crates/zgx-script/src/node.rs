@@ -4055,7 +4055,7 @@ pub(crate) fn line_style(name: &str) -> mlua::Result<zgx::rich_text::LineStyle> 
     })
 }
 /// A `role` as ARIA names it.
-fn a11y_role(name: &str) -> Option<zgx::semantics::Role> {
+pub(crate) fn a11y_role(name: &str) -> Option<zgx::semantics::Role> {
     use zgx::semantics::Role;
     Some(match name {
         "group" => Role::Group,
