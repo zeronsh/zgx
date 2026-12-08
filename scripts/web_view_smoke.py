@@ -940,7 +940,7 @@ def composing(session, seconds=20):
         session.key("BackSpace")
 
 
-def compose(session, checks, typing):
+def compose(session, checks, typing, nudge=False):
     """Pinyin "nihao", then Space: 你好 composed in the page's field, as one
     composition: one compositionend, carrying 你好. zgx once emptied the
     preedit before committing, and WebKit ended the composition with no text
@@ -953,7 +953,12 @@ def compose(session, checks, typing):
     IBus and Fcitx5): Escape cancels it, one end with no data and the field
     as it was; the focus leaving the page has the input method commit what
     it showed (IBus its candidate, Fcitx5 the letters), one end with that
-    text after 你好. `typing` composes "ni" again."""
+    text after 你好. `typing` composes "ni" again. With `nudge` (IBus over
+    XIM), an end not heard 1.5 s after Escape gets one F24, a key libpinyin
+    ignores: ibus-x11 1.5.29 can hold its preedit update until its next XIM
+    event (IBus took the Escape, gave back only its release, and sent the
+    app no ClientMessage until another key, as `native_ime_smoke.py` found).
+    The nudge is recorded, and the end it lets go is checked as any other."""
     session.wait(lambda: any(m[0].get("composition") == "start" for m in session.messages()), "no composition started", 15)
     started = next(i for i, m in enumerate(session.messages()) if m[0].get("composition") == "start")
     session.key("space")
@@ -974,6 +979,12 @@ def compose(session, checks, typing):
         how()
         def ended():
             return [m[0] for m in session.messages()[before:] if m[0].get("composition") == "end"]
+        if nudge and cancel == "Escape":
+            try:
+                session.wait(ended, "", 1.5)
+            except AssertionError:
+                checks["nudged"] = checks.get("nudged", []) + [cancel]
+                session.key("F24")
         end = session.wait(ended, f"{cancel} never ended the composition", 15)[-1]
         time.sleep(1)
         ends = ended()
@@ -1363,7 +1374,7 @@ def x11(args, output, private):
             def typing():
                 composing(session)
                 session.type("i")
-            return compose(session, checks, typing)
+            return compose(session, checks, typing, nudge=True)
         def read(session, checks):
             return orca_checks(session, env, output, checks)
         if args.media:
