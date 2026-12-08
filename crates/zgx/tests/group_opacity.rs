@@ -220,3 +220,41 @@ fn removed_translucent_nodes_leave_no_walks_behind() {
     scene.flush();
     assert_eq!(scene.isolated_nodes().count(), 0);
 }
+
+#[test]
+fn invisible_is_no_layer_and_fading_in_groups() {
+    let (mut scene, group, _) = pair(40.);
+    scene.set_effects(group, faded(0.));
+    scene.flush();
+    assert!(!scene.is_layer(group), "it paints nothing");
+    scene.set_effects(group, faded(0.3));
+    scene.flush();
+    assert!(scene.is_layer(group));
+    scene.set_effects(group, faded(0.));
+    scene.flush();
+    assert!(!scene.is_layer(group));
+}
+
+#[test]
+fn a_deeper_move_into_overlap_groups() {
+    let mut scene = Scene::new(240., 130.);
+    let outer = scene.append(
+        scene.root(),
+        NodeKind::Container(Layout::Overlay),
+        placed(0., 0., 200.),
+    );
+    let inner = scene.append(
+        outer,
+        NodeKind::Container(Layout::Overlay),
+        placed(0., 0., 200.),
+    );
+    scene.append(inner, NodeKind::Rect(RED), placed(0., 0., 70.));
+    let b = scene.append(inner, NodeKind::Rect(BLUE), placed(100., 0., 70.));
+    scene.set_effects(outer, faded(0.5));
+    scene.flush();
+    assert!(!scene.is_layer(outer));
+    // Layout moves the grandchild onto its sibling.
+    scene.set_style(b, placed(40., 0., 70.));
+    scene.flush();
+    assert!(scene.is_layer(outer), "a change two levels down reaches it");
+}

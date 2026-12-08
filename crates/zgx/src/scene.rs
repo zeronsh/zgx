@@ -2481,7 +2481,8 @@ struct Sticky {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
 enum Isolation {
-    /// Opaque and not isolated: nothing to group.
+    /// Opaque (or at opacity 0, painting nothing) and not isolated:
+    /// nothing to group.
     None = 0,
     /// Translucent, nothing it paints overlapping when last looked at:
     /// each part takes its opacity. A change inside it queues it.
@@ -2490,7 +2491,7 @@ enum Isolation {
     /// `Scene::regroup` looks again as the next flush starts.
     Queued = 2,
     /// Translucent over overlapping content: a group, as `Isolated` is,
-    /// until it is opaque again.
+    /// until it is opaque (or invisible) again.
     Grouped = 3,
     /// Isolated by `Scene::set_isolated`.
     Isolated = 4,
@@ -2644,20 +2645,6 @@ impl Node {
             1. => matrix,
             zoom => matrix.then(zoom_about(bounds, zoom)),
         }
-    }
-    /// Counts `by` more changes inside it if it is a layer, has been one
-    /// (`promoted`) or is translucent: whether it was watched for overlap
-    /// (`Isolation::Watched`), now queued to be looked at again.
-    #[inline(always)]
-    fn mark_layer(&mut self, by: u64) -> bool {
-        if self.isolation != Isolation::None || self.promoted {
-            self.layer_revision = self.layer_revision.wrapping_add(by);
-            if self.isolation == Isolation::Watched {
-                self.isolation = Isolation::Queued;
-                return true;
-            }
-        }
-        false
     }
     /// Whether it composites through a content blur.
     fn filtered(&self) -> bool {
@@ -3743,9 +3730,12 @@ pub struct Scene {
     overflow_fades: Vec<(NodeId, [f32; 4])>,
     /// Nodes the platform paints (native views): their box is their ink.
     platform_nodes: Vec<NodeId>,
-    /// Nodes isolated, grouped or watched for overlap (`Isolation`): with
-    /// any, the invalidation walks mark their ancestors.
+    /// Nodes isolated or grouped (`Isolation`): layers, with any of which
+    /// the invalidation walks mark their ancestors.
     isolation_count: usize,
+    /// Translucent nodes watched for overlap or queued to be (`Isolation`):
+    /// with any, the invalidation walks that clear cached ink look for them.
+    watched: usize,
     /// Translucent nodes something inside changed under since they were
     /// looked at for overlap (`Isolation::Queued`): `regroup` looks again.
     regroup: Vec<NodeId>,
@@ -4159,6 +4149,7 @@ impl Scene {
             repaints_read: std::cell::Cell::new(false),
             repaints_unread: REPAINTS_UNREAD,
             isolation_count: 0,
+            watched: 0,
             regroup: Vec::new(),
             painted_fades: std::cell::Cell::new(false),
             transformed: 0,
@@ -9240,9 +9231,8 @@ impl Scene {
         self.views.forget(id);
         self.cursor_styles -= usize::from(node.cursor.is_some());
         self.relative_count -= usize::from(node.style.relative);
-        if node.isolation != Isolation::None {
-            self.isolation_count -= 1;
-        }
+        let isolation = node.isolation;
+        self.recount(isolation, Isolation::None);
         if node.special.any() {
             if node.contents() {
                 self.contents_styles.remove(&id);
@@ -11051,8 +11041,8 @@ impl Scene {
             }
         }
         self.node_mut(id).effects = effects;
-        if (old.opacity < 1.) != (effects.opacity < 1.) {
-            self.translucent_changed(id, effects.opacity < 1.);
+        if translucent(old.opacity) != translucent(effects.opacity) {
+            self.translucent_changed(id, translucent(effects.opacity));
         }
         self.damage_subtree_with(id, &mut context);
         self.invalidate(id, COMPOSITE);
@@ -11096,20 +11086,21 @@ impl Scene {
         self.filter_changing(id, &effects);
         self.move_context = None;
         let node = self.node_mut(id);
-        let was = node.effects.opacity < 1.;
+        let was = translucent(node.effects.opacity);
         node.transform = transform;
         node.effects = effects;
-        if was != (effects.opacity < 1.) {
-            self.translucent_changed(id, effects.opacity < 1.);
+        if was != translucent(effects.opacity) {
+            self.translucent_changed(id, !was);
         }
         self.geometry_revision = self.geometry_revision.wrapping_add(1);
         self.damage_subtree_with(id, &mut context);
         self.invalidate(id, COMPOSITE);
         self.keep_context(parent, context);
     }
-    /// `id` turned translucent (`translucent`) or opaque: translucent, it is
-    /// looked at for overlap as the next flush starts (`regroup`); opaque, a
-    /// group it made for its opacity goes, the same pixels without it.
+    /// `id` turned translucent (`translucent`) or opaque or invisible:
+    /// translucent, it is looked at for overlap as the next flush starts
+    /// (`regroup`); otherwise a group it made for its opacity goes, the
+    /// same pixels without it.
     #[cold]
     #[inline(never)]
     fn translucent_changed(&mut self, id: NodeId, translucent: bool) {
@@ -11117,29 +11108,24 @@ impl Scene {
         if id == self.root {
             return;
         }
-        let node = self.node_mut(id);
-        match (node.isolation, translucent) {
-            (Isolation::None, true) => {
-                node.isolation = Isolation::Queued;
-                self.isolation_count += 1;
-                self.regroup.push(id);
-            }
-            (Isolation::Watched | Isolation::Queued, false) => {
-                node.isolation = Isolation::None;
-                self.isolation_count -= 1;
-            }
-            (Isolation::Grouped, false) => {
-                node.isolation = Isolation::None;
-                self.isolation_count -= 1;
-                self.invalidate(id, PAINT);
-            }
+        let was = self.node(id).isolation;
+        let now = match (was, translucent) {
+            (Isolation::None, true) => Isolation::Queued,
+            (Isolation::Watched | Isolation::Queued | Isolation::Grouped, false) => Isolation::None,
+            _ => return,
+        };
+        self.node_mut(id).isolation = now;
+        self.recount(was, now);
+        match was {
+            Isolation::None => self.regroup.push(id),
+            Isolation::Grouped => self.invalidate(id, PAINT),
             _ => {}
         }
     }
     /// Looks again at each translucent node something inside changed under
     /// (`Isolation::Queued`), its layout done: a group where what it paints
     /// overlaps, each part taking its opacity where nothing does. A group
-    /// stays one until it is opaque again: either paints it right, and a
+    /// stays one until it is opaque (or invisible) again: either paints it right, and a
     /// layer coming and going as its parts move would repaint it each time.
     #[inline(never)]
     fn regroup(&mut self) {
@@ -11148,6 +11134,7 @@ impl Scene {
                 continue;
             }
             if self.overlaps_within(id) {
+                self.recount(Isolation::Queued, Isolation::Grouped);
                 self.damage_subtree(id);
                 self.node_mut(id).isolation = Isolation::Grouped;
                 self.invalidate(id, PAINT);
@@ -11202,6 +11189,60 @@ impl Scene {
         }
         false
     }
+    /// The invalidation walk's clearing of cached ink, from `start` up to the
+    /// first node already cleared, while translucent nodes are watched for
+    /// overlap (`Isolation::Watched`): each it reaches is queued to be
+    /// looked at again (`regroup`), but `skip`, a node whose own move or
+    /// fade changed nothing it holds. A watched node's subtree has its ink
+    /// worked out when it was looked at, so the first change under it
+    /// reaches it here; one after waits behind that one, queued already.
+    #[cold]
+    #[inline(never)]
+    fn clear_ink_watching(&mut self, start: Option<NodeId>, skip: Option<NodeId>) {
+        let mut current = start;
+        while let Some(id) = current {
+            let node = self.node(id);
+            let valid = node.bounds_valid.replace(0) & BOUNDS_VALID != 0;
+            current = node.parent;
+            if Some(id) != skip {
+                self.watch_reached(id);
+            }
+            if !valid {
+                break;
+            }
+        }
+    }
+    /// A change under `id` reached it: if watched for overlap, it is
+    /// queued to be looked at again as the next flush starts. Not while it
+    /// holds nothing (a translucent leaf, a caret): it has nothing to
+    /// overlap, and a child added is in its list when the walk comes.
+    #[inline(always)]
+    fn watch_reached(&mut self, id: NodeId) {
+        let node = self.tree_node(id);
+        if node.isolation == Isolation::Watched && !self.children_raw(node).is_empty() {
+            self.tree_node_mut(id).isolation = Isolation::Queued;
+            self.regroup.push(id);
+        }
+    }
+    /// Moves `id`'s count from the class of `from` to that of `to`: layers
+    /// (`isolation_count`) or watched (`watched`).
+    fn recount(&mut self, from: Isolation, to: Isolation) {
+        let class = |state: Isolation| match state {
+            Isolation::None => 0,
+            Isolation::Watched | Isolation::Queued => 1,
+            Isolation::Grouped | Isolation::Isolated => 2,
+        };
+        match class(from) {
+            1 => self.watched -= 1,
+            2 => self.isolation_count -= 1,
+            _ => {}
+        }
+        match class(to) {
+            1 => self.watched += 1,
+            2 => self.isolation_count += 1,
+            _ => {}
+        }
+    }
     /// Bookkeeping before a node's effects change, ahead of its old damage.
     // Keep bookkeeping in each entry even when its application body is shared,
     // so the public setter does not gain calls from the style specialization.
@@ -11250,21 +11291,27 @@ impl Scene {
             let mut current = Some(id);
             while let Some(ancestor) = current {
                 let node = self.node_mut(ancestor);
-                let watched = (ancestor != id || flags & (LAYOUT | PAINT | PAINTED) != 0)
-                    && node.mark_layer(1);
-                current = node.parent;
-                if watched {
-                    self.regroup.push(ancestor);
+                if (node.isolation.layer() || node.promoted)
+                    && (ancestor != id || flags & (LAYOUT | PAINT | PAINTED) != 0)
+                {
+                    node.layer_revision = node.layer_revision.wrapping_add(1);
                 }
+                current = node.parent;
             }
         }
-        let mut current = Some(id);
-        while let Some(ancestor) = current {
-            let node = self.node(ancestor);
-            if node.bounds_valid.replace(0) & BOUNDS_VALID == 0 {
-                break;
+        if self.watched > 0 {
+            // Its own move or fade leaves what it holds as it was.
+            let skip = (flags & (LAYOUT | PAINT | PAINTED) == 0).then_some(id);
+            self.clear_ink_watching(Some(id), skip);
+        } else {
+            let mut current = Some(id);
+            while let Some(ancestor) = current {
+                let node = self.node(ancestor);
+                if node.bounds_valid.replace(0) & BOUNDS_VALID == 0 {
+                    break;
+                }
+                current = node.parent;
             }
-            current = node.parent;
         }
         let node = self.node_mut(id);
         node.dirty |= flags;
@@ -11292,20 +11339,23 @@ impl Scene {
             let mut current = Some(id);
             while let Some(ancestor) = current {
                 let node = self.tree_node_mut(ancestor);
-                let watched = node.mark_layer(1);
-                current = node.parent;
-                if watched {
-                    self.regroup.push(ancestor);
+                if node.isolation.layer() || node.promoted {
+                    node.layer_revision = node.layer_revision.wrapping_add(1);
                 }
+                current = node.parent;
             }
         }
-        let mut current = Some(id);
-        while let Some(ancestor) = current {
-            let node = self.tree_node(ancestor);
-            if node.bounds_valid.replace(0) & BOUNDS_VALID == 0 {
-                break;
+        if self.watched > 0 {
+            self.clear_ink_watching(Some(id), None);
+        } else {
+            let mut current = Some(id);
+            while let Some(ancestor) = current {
+                let node = self.tree_node(ancestor);
+                if node.bounds_valid.replace(0) & BOUNDS_VALID == 0 {
+                    break;
+                }
+                current = node.parent;
             }
-            current = node.parent;
         }
         let node = self.tree_node_mut(id);
         node.dirty |= PAINTED;
@@ -11538,6 +11588,7 @@ impl Scene {
         stop: NodeId,
     ) {
         let layers = self.isolation_count + self.promoted_count > 0;
+        let watching = self.watched > 0;
         let mut current = id;
         let mut first = true;
         let mut marked = 0u64;
@@ -11576,17 +11627,19 @@ impl Scene {
                     false => node.reads.set(0),
                 }
             }
-            let mut watched = false;
             if layers {
                 marked = marked.wrapping_add(1);
-                watched = node.mark_layer(marked);
+                if node.isolation.layer() || node.promoted {
+                    node.layer_revision = node.layer_revision.wrapping_add(marked);
+                }
             }
             if !node.queued {
                 node.queued = true;
                 self.dirty.push(current);
             }
-            if watched {
-                self.regroup.push(current);
+            // A translucent node watched for overlap: looked at again.
+            if watching {
+                self.watch_reached(current);
             }
             if boundary {
                 if self.layout_roots.last() != Some(&current) {
@@ -11609,16 +11662,23 @@ impl Scene {
         if layers {
             while let Some(id) = parent {
                 let node = self.tree_node_mut(id);
-                let watched = node.mark_layer(marked);
-                if ink & BOUNDS_VALID != 0 {
+                if node.isolation.layer() || node.promoted {
+                    node.layer_revision = node.layer_revision.wrapping_add(marked);
+                }
+                let reached = ink & BOUNDS_VALID != 0;
+                if reached {
                     ink = node.bounds_valid.replace(0);
                 }
                 parent = node.parent;
-                if watched {
-                    self.regroup.push(id);
+                if reached && watching {
+                    self.watch_reached(id);
                 }
             }
         } else if ink & BOUNDS_VALID != 0 {
+            if watching {
+                self.clear_ink_watching(parent, None);
+                return;
+            }
             while let Some(id) = parent {
                 let node = self.tree_node(id);
                 if node.bounds_valid.replace(0) & BOUNDS_VALID == 0 {
@@ -17620,20 +17680,17 @@ impl Scene {
         let now = match isolated {
             true => Isolation::Isolated,
             // Translucent: looked at for overlap as the next flush starts.
-            false if self.node(id).effects.opacity < 1. => Isolation::Queued,
+            false if translucent(self.node(id).effects.opacity) => Isolation::Queued,
             false => Isolation::None,
         };
         // A group already, it stays one: nothing paints otherwise.
         if was.layer() && now == Isolation::Isolated {
             self.node_mut(id).isolation = now;
+            self.recount(was, now);
             return;
         }
         self.damage_subtree(id);
-        match (was, now) {
-            (Isolation::None, _) => self.isolation_count += 1,
-            (_, Isolation::None) => self.isolation_count -= 1,
-            _ => {}
-        }
+        self.recount(was, now);
         if now == Isolation::Queued {
             self.regroup.push(id);
         }
@@ -19419,6 +19476,12 @@ fn quantized(rect: Rect) -> Rect {
         (rect.x + rect.width).ceil() - rect.x.floor(),
         (rect.y + rect.height).ceil() - rect.y.floor(),
     )
+}
+/// Whether an opacity makes a group of what overlaps: one painting nothing
+/// or all of it needs none.
+#[inline(always)]
+fn translucent(opacity: f32) -> bool {
+    opacity > 0. && opacity < 1.
 }
 /// Whether any two of `inks` share area (touching edges share none).
 /// Sorted by their tops, each is compared with those starting above its
