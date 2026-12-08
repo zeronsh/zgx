@@ -296,8 +296,7 @@ pub struct FontSystem {
 
 /// zgx patch: a platform's fallback, what it gave each character at a
 /// weight and size (the face and the weight to instance it at, or none;
-/// asked once each, forgotten when the database can change: `db_mut`), and
-/// the faces it gave, which are tracked (`Font::new_at`).
+/// asked once each, forgotten when the database can change: `db_mut`).
 #[cfg(feature = "std")]
 pub(crate) struct Platform {
     fallback: Box<PlatformFallbackFn>,
@@ -309,7 +308,6 @@ pub(crate) struct Platform {
     /// has given (`FontFallbackIter::next_platform`).
     pub(crate) next: usize,
     faces: HashMap<(char, u16, u16), Option<(fontdb::ID, u16)>>,
-    tracked: BTreeSet<fontdb::ID>,
 }
 
 /// zgx patch: a face the platform's fallback picked (`set_platform_fallback`).
@@ -668,7 +666,6 @@ impl FontSystem {
                 standard,
                 next: 0,
                 faces: HashMap::default(),
-                tracked: BTreeSet::new(),
             })
         });
     }
@@ -729,12 +726,6 @@ impl FontSystem {
             Some((id, face.weight))
         });
         platform.faces.insert((c, weight, size), found);
-        if let Some((id, _)) = found {
-            if platform.tracked.insert(id) {
-                // Made untracked before (as another family's face): again.
-                self.font_cache.retain(|key, _| key.0 != id);
-            }
-        }
         self.platform = Some(platform);
         found
     }
@@ -821,14 +812,10 @@ impl FontSystem {
         optical: u16,
     ) -> Option<Arc<Font>> {
         #[cfg(feature = "std")]
-        let track = (self.platform.as_ref()).is_some_and(|platform| platform.tracked.contains(&id));
-        #[cfg(not(feature = "std"))]
-        let track = false;
-        #[cfg(feature = "std")]
         unsafe {
             self.db.make_shared_face_data(id);
         }
-        let font = match Font::new_at(&self.db, id, weight, optical, track) {
+        let font = match Font::new_at(&self.db, id, weight, optical) {
             Some(font) => Some(Arc::new(font)),
             None => {
                 log::warn!(

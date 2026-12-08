@@ -4343,6 +4343,34 @@ mod line_pitch_tests {
         }
     }
 
+    /// SF's run widths are Chrome's at every size: its tracking table
+    /// (`trak`) applies at the text's size, as HarfBuzz applies it where
+    /// Chrome shapes (0 at 12 px, -12/2048 em a glyph at 13, -46 at 20, +6
+    /// at 24). Untracked, only 12 px was Chrome's: 16 px was 6.25 px wider
+    /// over these 20 glyphs, 24 px 1.39 narrower. (Chrome's widths, the
+    /// parity harness's `line_height_system`, glyph 20's left edge less
+    /// glyph 0's.)
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn sf_advances_are_chromes_at_every_size() {
+        let mut fonts = crate::font_cache::system_fonts();
+        for (size, chrome) in [
+            (12., 121.25),
+            (13., 129.828_13),
+            (14., 138.453_13),
+            (16., 155.421_88),
+            (20., 187.1875),
+            (24., 219.265_63),
+        ] {
+            let run = ShapedText::new(&mut fonts, "System font at norma", size, None);
+            let width = run.size().0;
+            assert!(
+                (width - chrome).abs() < 0.05,
+                "SF at {size}: {width}, Chrome {chrome}"
+            );
+        }
+    }
+
     /// The system's interface face (SF) and Chrome's adjusted Helvetica, at
     /// Chrome's heights for `system-ui` and `Helvetica`.
     #[cfg(target_os = "macos")]
