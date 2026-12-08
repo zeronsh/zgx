@@ -20,3 +20,12 @@ jobs:
     container: ubuntu:24.04
     steps:
       - run: echo "xeon is up"
+  # The xeon-linux runners' heartbeat (plan.py's linux_runner): one of the
+  # instances takes it.
+  heartbeat-linux:
+    if: github.repository == 'zeronsh/zgx'
+    runs-on: xeon-linux
+    timeout-minutes: 5
+    container: ubuntu:24.04
+    steps:
+      - run: echo "xeon-linux is up"

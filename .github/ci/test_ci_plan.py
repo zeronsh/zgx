@@ -7,6 +7,7 @@ import re
 import subprocess
 import sys
 import unittest
+import urllib.error
 
 HERE = pathlib.Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
@@ -286,7 +287,13 @@ class SelectTests(unittest.TestCase):
                              r"(?:\.(\w+)|\['([\w-]+)'\])(?: \}\})?\n", block.group(1))
             self.assertIsNotNone(gate, job)
             self.assertEqual(gate.group(1) or gate.group(2), job)
-            runs_on = re.search(r"runs-on: (\S+)", block.group(1)).group(1)
+            runs_on = re.search(r"runs-on: (.+)\n", block.group(1)).group(1)
+            if job in plan.LINUX:
+                # xeon-linux or hosted, as the plan says (linux_runner), in its image or none.
+                self.assertEqual(runs_on, "${{ needs.plan.outputs.linux_runner }}", job)
+                self.assertIn("      image: ${{ needs.plan.outputs.linux_image }}\n", block.group(1), job)
+                self.assertIn("ZGX_CACHE_KIND: ${{ needs.plan.outputs.linux_cache }}\n", block.group(1), job)
+                continue
             self.assertIn({"linux": "ubuntu", "macos": "macos", "windows": "windows", "xeon": "xeon"}[runner], runs_on, job)
         needs = re.search(r"name: CI result\n\s+needs: \[(.*)\]", text).group(1)
         self.assertEqual(set(needs.replace(" ", "").split(",")), {"plan", "admit", *plan.JOBS})
@@ -307,6 +314,81 @@ class SelectTests(unittest.TestCase):
         for bad in ("failure", "cancelled", "abandoned", "", None, "neutral"):
             self.assertFalse(passes(["success", bad]), bad)
         self.assertFalse(passes([]))
+
+
+class LinuxOnXeonTests(unittest.TestCase):
+    """The Linux jobs on xeon-linux, or hosted (plan.py's linux_runner)."""
+
+    NOW = 1_000_000.0
+
+    def beat(self, started_ago=60, status="completed", queued_ago=None, name="heartbeat-linux"):
+        created = self.NOW - (queued_ago if queued_ago is not None else started_ago + 5)
+        return {"name": name, "status": status, "created": created,
+                "started": None if status == "queued" else self.NOW - started_ago}
+
+    def test_xeon_linux_only_when_enabled_ours_built_up_and_not_behind(self):
+        up = [self.beat()]
+        self.assertEqual(plan.linux_runner(True, True, True, up, self.NOW), (True, "xeon-linux"))
+        for args, why in [((False, True, True, up), "ZGX_LINUX_XEON"),
+                          ((True, False, True, up), "fork"),
+                          ((True, True, False, up), "isn't built"),
+                          ((True, True, None, up), "couldn't tell"),
+                          ((True, True, True, []), "heartbeat"),
+                          ((True, True, True, [self.beat(started_ago=46 * 60)]), "heartbeat"),
+                          ((True, True, True, up + [self.beat(status="queued", queued_ago=11 * 60, name="linux-test")]),
+                           "queued 11 min"),
+                          ((True, True, True, up + [self.beat(status="queued", queued_ago=60)] * plan.XEON_LINUX_BEHIND),
+                           "wait for xeon-linux")]:
+            on, reason = plan.linux_runner(*args, self.NOW)
+            self.assertFalse(on, why)
+            self.assertTrue(reason.startswith("hosted: "), reason)
+            self.assertIn(why, reason)
+        # A few waiting is what it is for: still xeon-linux.
+        few = up + [self.beat(status="queued", queued_ago=60)] * (plan.XEON_LINUX_BEHIND - 1)
+        self.assertTrue(plan.linux_runner(True, True, True, few, self.NOW)[0])
+
+    def test_linux_on_xeon_reserves_no_hosted_runner(self):
+        jobs = {job: job in plan.LINUX for job in plan.JOBS}
+        running = plan.jobs_to_run(*plan.suites_of(jobs))
+        self.assertEqual(plan.reservation(running)["linux"], 1 + len(plan.LINUX))
+        self.assertEqual(plan.reservation(plan.on_xeon_linux(running))["linux"], 1)  # `CI result` alone
+        self.assertEqual(plan.job_flags(plan.on_xeon_linux(running)), plan.job_flags(running))
+
+    def test_the_image_tag_names_its_inputs(self):
+        import linux_image
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            root = pathlib.Path(d)
+            for name in linux_image.INPUTS:
+                (root / name).parent.mkdir(parents=True, exist_ok=True)
+                (root / name).write_text(name)
+            first = linux_image.tag(root)
+            self.assertRegex(first, r"^[0-9a-f]{16}$")
+            self.assertEqual(linux_image.tag(root), first)
+            for name in linux_image.INPUTS:
+                (root / name).write_text(name + " changed")
+                self.assertNotEqual(linux_image.tag(root), first, name)
+                (root / name).write_text(name)
+        # Every input is in the image workflow's paths, so a change to one builds it.
+        workflow = (ROOT / ".github/workflows/linux-image.yml").read_text()
+        for name in linux_image.INPUTS:
+            self.assertTrue(name in workflow or name.startswith(".github/ci/linux-image/"), name)
+
+    def test_the_image_check_reads_ghcr_and_says_no_on_404(self):
+        import io
+        import linux_image
+        calls = []
+
+        def opener(request, timeout):
+            calls.append(request)
+            if "token" in request.full_url:
+                return io.BytesIO(b'{"token": "t"}')
+            raise urllib.error.HTTPError(request.full_url, 404, "no", {}, None)
+        self.assertFalse(linux_image.exists("abc", "secret", opener))
+        self.assertTrue(calls[0].full_url.startswith("https://ghcr.io/token"))
+        self.assertEqual(calls[1].get_method(), "HEAD")
+        self.assertTrue(calls[1].full_url.endswith("/manifests/abc"))
+        self.assertTrue(linux_image.exists("abc", "secret", lambda r, timeout: io.BytesIO(b'{"token": "t"}')))
 
 
 class VendoredTests(unittest.TestCase):

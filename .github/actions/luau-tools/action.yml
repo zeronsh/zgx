@@ -18,7 +18,7 @@ runs:
         path: |
           ~/.local/stylua-2.6.0
           ~/.local/luau-lsp-1.70.1
-        key: luau-tools-stylua-2.6.0-luau-lsp-1.70.1-linux-x86_64
+        key: ${{ env.ZGX_CACHE_KIND }}luau-tools-stylua-2.6.0-luau-lsp-1.70.1-linux-x86_64
     - shell: bash
       env:
         GH_TOKEN: ${{ inputs.token }}
