@@ -1429,6 +1429,8 @@ impl Application {
             native_menu: None,
             #[cfg(target_os = "macos")]
             menu_bar_due: Some(std::time::Instant::now() + MENU_BAR_LATEST),
+            #[cfg(target_os = "macos")]
+            menus_dirty: false,
             hosts: HashMap::from([(token, root)]),
             panics: Vec::new(),
             native: HashMap::new(),
@@ -7984,6 +7986,10 @@ struct WindowManager {
     /// (`install_menu_bar`).
     #[cfg(target_os = "macos")]
     menu_bar_due: Option<std::time::Instant>,
+    /// Menu updates deferred while AppKit is dispatching an event / key
+    /// equivalent (`app_menu::is_busy`), flushed once it unwinds.
+    #[cfg(target_os = "macos")]
+    menus_dirty: bool,
     hosts: HashMap<u64, Host>,
     /// When the last contained panics were (`contain`): many close together
     /// end the app.
@@ -8723,6 +8729,11 @@ impl Drop for WindowManager {
             request.handle.closed.store(true, Ordering::Release);
         }
         pending.clear();
+        #[cfg(target_os = "macos")]
+        {
+            self.native_menu = None;
+            crate::app_menu::drain_retired();
+        }
     }
 }
 impl WindowManager {
@@ -8745,6 +8756,7 @@ impl WindowManager {
             return;
         }
         self.menu_bar_due = None;
+        self.menus_dirty = false;
         // A bar AppKit can't make is said, never the app's end: then the
         // application and Window menus alone, every Mac app's.
         if let Err(error) =
@@ -9014,11 +9026,21 @@ impl WindowManager {
                 // A menu bar still to be made is made from them then.
                 // One AppKit can't make is said and the last good bar kept,
                 // never the app's end; the shortcuts below still follow.
+                // Defer mutating or replacing AppKit's NSMenu while AppKit is
+                // inside `sendEvent:` / `performKeyEquivalent:`, so we never
+                // free a menu item or title before `recordKeyboardShortcutEvent:`.
                 #[cfg(target_os = "macos")]
-                if self.menu_bar_due.is_none()
-                    && let Err(error) = crate::app_menu::show_menus(&mut self.native_menu, &menus)
-                {
-                    eprintln!("zgx: the menu bar: {error}; the last one stays");
+                if self.menu_bar_due.is_none() {
+                    if crate::app_menu::is_busy() {
+                        self.menus_dirty = true;
+                    } else {
+                        self.menus_dirty = false;
+                        if let Err(error) =
+                            crate::app_menu::show_menus(&mut self.native_menu, &menus)
+                        {
+                            eprintln!("zgx: the menu bar: {error}; the last one stays");
+                        }
+                    }
                 }
                 for host in self.hosts.values_mut() {
                     host.context.menu_model.set(menus.clone());
@@ -9343,6 +9365,17 @@ impl WindowManager {
         }
         #[cfg(target_os = "macos")]
         self.install_menu_bar();
+        #[cfg(target_os = "macos")]
+        if !crate::app_menu::is_busy() {
+            if self.menus_dirty && self.menu_bar_due.is_none() {
+                self.menus_dirty = false;
+                let menus = self.factory.menus();
+                if let Err(error) = crate::app_menu::show_menus(&mut self.native_menu, &menus) {
+                    eprintln!("zgx: the menu bar: {error}; the last one stays");
+                }
+            }
+            crate::app_menu::flush_deferred_retire();
+        }
         // macOS's Reduce motion, Increase contrast or Reduce transparency
         // changed: every window's themes follow at once.
         if crate::system_colors::display_options_changed() {
@@ -12051,6 +12084,8 @@ mod tests {
             native_menu: None,
             #[cfg(target_os = "macos")]
             menu_bar_due: None,
+            #[cfg(target_os = "macos")]
+            menus_dirty: false,
             hosts: HashMap::new(),
             panics: Vec::new(),
             native: HashMap::new(),

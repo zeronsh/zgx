@@ -19,8 +19,36 @@ type SendEvent = extern "C" fn(&NSApplication, Sel, &NSEvent);
 // constructible from `const` with this `objc2` version.
 static mut ORIGINAL: Cell<Option<SendEvent>> = Cell::new(None);
 
+// zgx patch: track re-entrancy inside `-[NSApplication sendEvent:]` so callers
+// (such as native menu updates) can defer mutating or tearing down AppKit
+// menus while `routeKeyEquivalent` / `-[NSMenu _performActionForItem:atIndex:fromEvent:]`
+// is still on the call stack.
+thread_local! {
+    static SEND_EVENT_DEPTH: Cell<usize> = const { Cell::new(0) };
+}
+
+struct SendEventGuard;
+
+impl SendEventGuard {
+    fn enter() -> Self {
+        let _ = SEND_EVENT_DEPTH.try_with(|depth| depth.set(depth.get().saturating_add(1)));
+        Self
+    }
+}
+
+impl Drop for SendEventGuard {
+    fn drop(&mut self) {
+        let _ = SEND_EVENT_DEPTH.try_with(|depth| depth.set(depth.get().saturating_sub(1)));
+    }
+}
+
+pub(crate) fn in_send_event() -> bool {
+    SEND_EVENT_DEPTH.try_with(|depth| depth.get() > 0).unwrap_or(false)
+}
+
 extern "C" fn send_event(app: &NSApplication, sel: Sel, event: &NSEvent) {
     let mtm = MainThreadMarker::from(app);
+    let _guard = SendEventGuard::enter();
 
     // Normally, holding Cmd + any key never sends us a `keyUp` event for that key.
     // Overriding `sendEvent:` fixes that. (https://stackoverflow.com/a/15294196)
