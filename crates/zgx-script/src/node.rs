@@ -2434,13 +2434,16 @@ pub(crate) struct Env {
     pub assets: Rc<crate::lower::Assets>,
     /// What a load writes to state that outlives it, while one runs.
     pub journal: Rc<crate::journal::Journal>,
-    /// Its host's number once its load is done: from then on what it adds
-    /// at the app's elements applies at once. None while it loads.
-    pub live: std::cell::Cell<Option<u64>>,
-    /// Its identity among the host's scripts (`Entry::identity`), given to
-    /// a script beside the root; the root's is its host's app's.
-    pub identity: RefCell<Option<Rc<str>>>,
+    /// Whether its load is done: from then on what it adds at the app's
+    /// elements applies at once (`added_live` finds its host). A flag in
+    /// what `root` leaves of its word: an app that never adds while it
+    /// shows holds nothing more for it.
+    pub live: std::cell::Cell<bool>,
 }
+/// A script beside the root's identity among its host's scripts
+/// (`Entry::identity`), what it adds while the app shows goes under: app
+/// data of its VM, set only for such a script (the root's is its app's).
+pub(crate) struct Identity(pub Rc<str>);
 /// What a script adds to a slot: the slot, who added it (`ui.slot`'s
 /// `from`) and the node.
 pub(crate) type Contribution = (String, Rc<str>, Rc<Node>);
@@ -5733,10 +5736,9 @@ pub(crate) fn install_composition(lua: &Lua, ui: &Table) -> mlua::Result<()> {
                 (mlua::Value::Table(table), None) => {
                     let mut hook = hook_contribution(&env, &table, owner)?;
                     hook.site = crate::call_site(lua);
-                    if let Some(host) = env.live.get() {
-                        let identity = env.identity.borrow().clone();
+                    if env.live.get() {
                         drop(env);
-                        return added_live(lua, host, identity, hook);
+                        return added_live(lua, hook);
                     }
                     env.hooks.borrow_mut().push(hook);
                     drop(env);
@@ -5758,10 +5760,9 @@ pub(crate) fn install_composition(lua: &Lua, ui: &Table) -> mlua::Result<()> {
             let env = env(lua)?;
             let mut hook = hook_filter(&env, &table, env.owner.clone())?;
             hook.site = crate::call_site(lua);
-            if let Some(host) = env.live.get() {
-                let identity = env.identity.borrow().clone();
+            if env.live.get() {
                 drop(env);
-                return added_live(lua, host, identity, hook);
+                return added_live(lua, hook);
             }
             env.hooks.borrow_mut().push(hook);
             drop(env);
@@ -5777,18 +5778,17 @@ pub(crate) fn install_composition(lua: &Lua, ui: &Table) -> mlua::Result<()> {
 /// rest.
 #[cold]
 #[inline(never)]
-fn added_live(
-    lua: &Lua,
-    host: u64,
-    identity: Option<Rc<str>>,
-    hook: HookContribution,
-) -> mlua::Result<()> {
-    let runtime = env(lua)?.runtime.clone();
+fn added_live(lua: &Lua, hook: HookContribution) -> mlua::Result<()> {
+    let (runtime, journal) = {
+        let env = env(lua)?;
+        (env.runtime.clone(), env.journal.clone())
+    };
     let registry = crate::registry::Registry::of(&runtime);
-    let identity = match identity {
-        Some(identity) => identity,
-        None => crate::root_identity(&registry, host)
-            .ok_or_else(|| mlua::Error::runtime("ui.contribute: the script's host has gone"))?,
+    let (host, root) = crate::live_host(&registry, &journal)
+        .ok_or_else(|| mlua::Error::runtime("ui.contribute: the script's host has gone"))?;
+    let identity = match lua.app_data_ref::<Identity>() {
+        Some(identity) => identity.0.clone(),
+        None => root,
     };
     registry.add_script(host, identity, hook);
     Ok(())

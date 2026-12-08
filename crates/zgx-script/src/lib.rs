@@ -1906,7 +1906,7 @@ fn require_module(state: &Require, lua: &Lua, name: String) -> mlua::Result<mlua
             } else {
                 &h.package_hits
             };
-            count.set(count.get() + 1);
+            count.set(count.get().saturating_add(1));
             entry
         });
     let compiled = match files {
@@ -2407,9 +2407,9 @@ struct Inner {
     /// What a load writes to state that outlives it, undone if it fails.
     journal: Rc<journal::Journal>,
     /// Packages' modules it compiled, and found compiled by another host
-    /// (`sources::package_compiled`).
-    package_compiles: Cell<u64>,
-    package_hits: Cell<u64>,
+    /// (`sources::package_compiled`): each saturates at `u32::MAX`.
+    package_compiles: Cell<u32>,
+    package_hits: Cell<u32>,
     /// The scripts' bytecode by what their files held, once the host
     /// hot-reloads: a reload compiles only what changed.
     sources: sources::Sources,
@@ -2451,7 +2451,7 @@ struct Inner {
     #[cfg(debug_assertions)]
     registrations: RefCell<Registrations>,
     /// The theme file error shown, if any (cleared when the file reads).
-    theme_error: RefCell<Option<String>>,
+    theme_error: RefCell<Option<Box<str>>>,
     /// Collects the VMs' garbage as the host goes idle (`zgx::idle`).
     idle: RefCell<Option<zgx::idle::IdleTrim>>,
     /// The scripts' `audio`: the host's engine, made at their first call.
@@ -2472,14 +2472,19 @@ impl Drop for Inner {
     }
 }
 
-/// The identity of host `host`'s root script, as its scripts' owners in
-/// `registry` name it (`Entry::identity`).
-pub(crate) fn root_identity(registry: &registry::Registry, host: u64) -> Option<Rc<str>> {
+/// The host on `registry`'s runtime a script's VM is of (its `Env`'s
+/// `journal`, the host's own), by its number, with its root script's
+/// identity as its scripts' owners in `registry` name it (`Entry::identity`).
+pub(crate) fn live_host(
+    registry: &registry::Registry,
+    journal: &Rc<journal::Journal>,
+) -> Option<(u64, Rc<str>)> {
     let inner = registry::hosts_of(registry)
         .into_iter()
-        .find(|inner| inner.id == host)?;
+        .find(|inner| Rc::ptr_eq(&inner.journal, journal))?;
+    let id = inner.id;
     let app = ScriptHost(inner).app();
-    Some(app.identity(app.dir().as_deref()).into())
+    Some((id, app.identity(app.dir().as_deref()).into()))
 }
 
 /// A wake-up for one waiting task: `notify` before or during the wait ends it.
@@ -4544,7 +4549,7 @@ impl ScriptHost {
                 let message = error.to_string();
                 eprintln!("{message}");
                 report(&self.0.error, message.clone());
-                *self.0.theme_error.borrow_mut() = Some(message);
+                *self.0.theme_error.borrow_mut() = Some(message.into_boxed_str());
                 true
             }
         }
@@ -4918,10 +4923,13 @@ impl ScriptHost {
         others
     }
     /// The packages' modules this host compiled, and those it found compiled
-    /// by another host (for tests).
+    /// by another host (for tests); each saturates at `u32::MAX`.
     #[doc(hidden)]
     pub fn package_compiles(&self) -> (u64, u64) {
-        (self.0.package_compiles.get(), self.0.package_hits.get())
+        (
+            self.0.package_compiles.get().into(),
+            self.0.package_hits.get().into(),
+        )
     }
     /// Whether `stamps`, read now, name the files of the last load and each
     /// whose time moved holds what that load read.
@@ -5067,9 +5075,8 @@ impl ScriptHost {
                 continue;
             }
             // What it adds while the app shows goes under its identity.
-            if let Some(env) = vm.lua.app_data_ref::<node::Env>() {
-                *env.identity.borrow_mut() = Some(identity.as_str().into());
-            }
+            vm.lua
+                .set_app_data(node::Identity(identity.as_str().into()));
             // Only what added something: a load with none allocates nothing
             // for the registry.
             if !contributions.is_empty() || !added.is_empty() {
@@ -5165,7 +5172,7 @@ impl ScriptHost {
         // From now on what the scripts add applies at once.
         for vm in &vms {
             if let Some(env) = vm.lua.app_data_ref::<node::Env>() {
-                env.live.set(Some(self.0.id));
+                env.live.set(true);
             }
         }
         // What scripts add beside the root's root element, which has no siblings:
@@ -5231,7 +5238,7 @@ impl ScriptHost {
         tracker.begin_kept(self.app_key(), &last, ran);
         // Loading again: what it adds is the load's until it is done.
         if let Some(env) = vm.lua.app_data_ref::<node::Env>() {
-            env.live.set(None);
+            env.live.set(false);
         }
         let (app, files) = (self.app(), self.files());
         let loaded = app.code(&files).and_then(|code| {
@@ -5485,8 +5492,7 @@ impl ScriptHost {
                 .filter(|_| memory > 0 && limits.count_state)
                 .map(|watch| meter::Meter::new(&lua, memory, watch)),
             assets: self.0.assets.clone(),
-            live: Cell::new(None),
-            identity: RefCell::new(None),
+            live: Cell::new(false),
         });
         // A script beside the root always loads again in full: nothing of it
         // recorded.
