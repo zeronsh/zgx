@@ -77,6 +77,8 @@ Scripts may also target an element by role and name, as the app writes them (`ro
 
 Targets match every owner's elements: the app's, and what other scripts and native code added (its ids, classes and hooks are targets as the app's are). Each element knows who made it (its origin), and two rules keep composition finite: a hook never applies at its own owner's elements, and never inside what it added itself. So each hook applies once at most along a path, a replacement matching its own target doesn't replace itself, and two scripts targeting each other's additions end. A node another script put in a slot is no target.
 
+**An app can be its regions alone.** `crates/zgx-script/examples/composed` is three empty, named regions (`#toolbar`, `#main`, `#status`); everything in them comes from owners: one script adds a title and a counter, another wraps the main region in a card, adds a switch, and filters the counter's button and title by their ids; the host's Rust owner adds a status line following the shared count and filters the count's text (`examples/support/composed_host.rs`; run it with `cargo run --release -p zgx-script --example composed`). Taken back, the regions are empty again. The same app in Odin is `bindings/odin/examples/composed`. Named regions replace `ui.slot`, which is deprecated: `ui.column { id = "sidebar" }` takes `ui.contribute { target = "#sidebar", append = node }`, and everything else owners do at an element.
+
 **Let modules be replaced where that makes sense.** A module the app requires as `@app/<path>` (from its own directory) can be replaced by any script. A relative `require("./x")` never can. The example requires its row as `@app/components/task_row` on purpose.
 
 ## What scripts do
@@ -90,7 +92,7 @@ Targets match every owner's elements: the app's, and what other scripts and nati
 | wrap it (unstable) | `ui.contribute { target, wrap = function(el) return ui.column { header, el } end }` |
 | pass a prop through a function, or set it | `ui.filter { target, text = fn, w = 120, … }` (text, label, hidden, disabled, tooltip, items, order, class, any style, a handler) |
 | replace an app module | `ui.override { module = "@app/…", with = "./file" }` |
-| add to a slot the app made | `ui.contribute(name, node)` |
+| add to a slot the app made (deprecated: append to a named element) | `ui.contribute(name, node)` |
 
 From the focus script:
 

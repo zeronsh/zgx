@@ -24280,7 +24280,9 @@ declare ui: {
 	-- nil shows nothing. The value is `any`, as `each`'s item is.
 	presence: (value: string | Readable<unknown> | (() -> unknown), build: (value: any) -> Node, opts: PresenceOptions?) -> Node,
 	-- Where scripts' contributions to `name` go: an extension point.
-	-- `context` reaches what is contributed to
+	-- Deprecated: a named element is one already (`ui.column { id =
+	-- "sidebar" }`, which `ui.contribute { target = "#sidebar", append =
+	-- node }` reaches). `context` reaches what is contributed to
 	-- it: a contributed component gets it as `props.slot` (one component,
 	-- an instance per slot: a panel per pane).
 	slot: (name: string, props: SlotProps?) -> Node,

@@ -72,6 +72,10 @@ ui.filter(tools, "#save", "on_click", proc() -> bool {return confirmed})   // wh
 ui.retract(tools)                                          // all of it, at once
 ```
 
+`examples/composed` is an app whose tree is three empty regions, filled,
+wrapped and filtered by two owners alone; its test is
+`tests/composed_test.odin`.
+
 Each returns a `Compose_Error`: `.Stale_Owner` once the owner is taken back,
 `.Bad_Target` for a target that is no selector, `.Bad_Prop` for a prop the
 filter doesn't take. `.Prepend` and `.Append` add a container's first and
