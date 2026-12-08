@@ -591,6 +591,12 @@ impl Drop for Headless {
     }
 }
 
+thread_local! {
+    /// Where a headless save dialog answers (`zgx_headless_save_into`).
+    static SAVE_INTO: std::cell::RefCell<Option<std::path::PathBuf>> =
+        const { std::cell::RefCell::new(None) };
+}
+
 /// A headless interface's platform: a clipboard, and links and badges
 /// taken (and dropped).
 #[derive(Default)]
@@ -619,9 +625,19 @@ impl zgx::platform::Platform for StandIn {
     }
     fn save_file(
         &self,
-        _: zgx::platform::FilePicker,
+        picker: zgx::platform::FilePicker,
     ) -> zgx::platform::Pending<Result<Option<std::path::PathBuf>, String>> {
-        Box::pin(async { Err("no file dialogs here (headless)".into()) })
+        // As if the person took the suggested name in the folder a test
+        // named (`zgx_headless_save_into`).
+        let answer = SAVE_INTO
+            .with_borrow(Clone::clone)
+            .map(|dir| dir.join(picker.file_name.unwrap_or_else(|| "untitled".into())));
+        Box::pin(async move {
+            match answer {
+                Some(path) => Ok(Some(path)),
+                None => Err("no file dialogs here (headless)".into()),
+            }
+        })
     }
 }
 
@@ -804,6 +820,41 @@ pub unsafe extern "C" fn zgx_headless_click_button(
     headless.ui.dispatch(InputEvent::PointerUp { x, y, button });
     headless.settle();
     true
+}
+
+/// From now on a save dialog (`zgx_save_file`) answers as if the person
+/// took its suggested name in folder `dir` ("": they find no dialog again).
+///
+/// # Safety
+/// `headless` is live; `dir` is live for the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_headless_save_into(_headless: *mut Headless, dir: platform::RawStr) {
+    // SAFETY: the caller's.
+    let dir = unsafe { text(dir.at, dir.len) }.filter(|d| !d.is_empty());
+    SAVE_INTO.set(dir.map(std::path::PathBuf::from));
+}
+
+/// A download as a page starts one (for `zgx_web_download_save` or
+/// `zgx_web_download_cancel`): once answered, `f` (with `data` and `user`)
+/// hears where it was saved, or "" if cancelled.
+///
+/// # Safety
+/// `f` may be called with `data` and `user` until the download is answered.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_headless_download(
+    f: platform::TextFn,
+    data: *mut c_void,
+    user: *mut c_void,
+) -> *mut c_void {
+    let deliver = move |to: Option<(std::path::PathBuf, zgx::web_view::DownloadStatusFn)>| {
+        let path = to.map_or(String::new(), |(path, mut status)| {
+            status(zgx::web_view::DownloadStatus::Finished);
+            path.to_string_lossy().into_owned()
+        });
+        // SAFETY: the caller's.
+        unsafe { f(data, user, path.as_ptr(), path.len()) };
+    };
+    Box::into_raw(Box::new(zgx::web_view::DownloadResponder::new(deliver))).cast()
 }
 
 /// Reports the system's display settings (`zgx_prefers`' bits) and the

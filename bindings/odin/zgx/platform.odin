@@ -15,6 +15,7 @@
 package zgx
 
 import "base:runtime"
+import "core:os"
 import "core:strings"
 
 @(private)
@@ -394,3 +395,93 @@ prefers :: proc() -> bit_set[Preference;u32] {return transmute(bit_set[Preferenc
 // an effect, followed.
 modifiers :: proc() -> bit_set[Held;u32] {return transmute(bit_set[Held;u32])zgx_modifiers(current_runtime)}
 
+// Folders kept past a run (Luau's `ui.open_folder { remember }`,
+// `ui.remembered_folder` and `folder:forget()`): the platform's grant to a
+// folder the person picked (a bookmark on macOS, which follows the folder
+// moved or renamed; its path elsewhere), kept in a file of the app's own
+// data, and on a later run the folder it names.
+//
+//	ui.open_folder({}, proc(path, err: string) {
+//		if path != "" {ui.keep_folder(path, library_grant)}
+//	})
+//	// a later run:
+//	if folder, ok := ui.kept_folder(library_grant); ok {defer delete(folder)}
+//
+// A sandboxed macOS app needs the `com.apple.security.files.bookmarks.app-scope`
+// entitlement to make one. Each needs the interface shown.
+
+// Keeps `folder`'s grant in `file`; whether the platform made one and it
+// was written.
+keep_folder :: proc(folder, file: string) -> bool {
+	grant := Read_Into{allocator = context.temp_allocator}
+	if !zgx_folder_grant(raw_str(folder), read_into, &grant, nil) {return false}
+	return os.write_entire_file(file, transmute([]u8)grant.text) == nil
+}
+
+@(private)
+Resolved_Into :: struct {
+	path:      string,
+	renewed:   []u8,
+	stale:     bool,
+	allocator: runtime.Allocator,
+}
+@(private)
+resolved_into :: proc "c" (data, _: rawptr, path, renewed: Raw_Str, has_renewed: bool) {
+	context = handler_context
+	into := cast(^Resolved_Into)data
+	into.path = strings.clone(string(path.at[:path.len]), into.allocator)
+	if has_renewed {
+		into.renewed = transmute([]u8)strings.clone(string(renewed.at[:renewed.len]), context.temp_allocator)
+		into.stale = true
+	}
+}
+
+// The folder whose grant `file` keeps, made with `allocator`, if it still
+// resolves (not ok: no file, the folder gone, or the grant refused); its
+// access begun until `release_folder`. A stale grant (the folder moved) is
+// renewed in `file`.
+kept_folder :: proc(file: string, allocator := context.allocator) -> (folder: string, ok: bool) {
+	grant, err := os.read_entire_file(file, context.temp_allocator)
+	if err != nil {return "", false}
+	into := Resolved_Into{allocator = allocator}
+	if !zgx_folder_resolve(raw_data(grant), uint(len(grant)), resolved_into, &into, nil) {return "", false}
+	if into.stale {_ = os.write_entire_file(file, into.renewed)}
+	return into.path, true
+}
+// Ends the access `kept_folder` began to `folder`.
+release_folder :: proc(folder: string) {zgx_folder_release(raw_str(folder))}
+// Keeps the grant in `file` no more (Luau's `folder:forget()`): a later
+// `kept_folder(file)` is not ok. This run's access stays.
+forget_folder :: proc(file: string) -> bool {return os.remove(file) == nil}
+
+@(private)
+Asking :: struct {
+	download: Download,
+	status:   proc(state: Download_State, received: u64, total: i64, error: string),
+	done:     proc(path: string),
+}
+@(private)
+call_ask_download :: proc "c" (data: rawptr, _: rawptr, paths: [^]Raw_Str, count: uint, error: [^]u8, error_len: uint) {
+	context = handler_context
+	a := cast(^Asking)data
+	path := string(paths[0].at[:paths[0].len]) if count > 0 else ""
+	if path != "" {save_download(a.download, path, a.status)} else {cancel_download(a.download)}
+	if a.done != nil {a.done(path)}
+	free(a)
+}
+// Asks the person where to save a download (Luau's `d:ask`): the save
+// dialog, suggesting its name unless `p` names another, then saves it
+// there, `status` (if given) hearing how it goes; cancelled with the
+// dialog. `done` hears the path ("" cancelled).
+ask_download :: proc(
+	d: Download,
+	p := Picker{},
+	status: proc(state: Download_State, received: u64, total: i64, error: string) = nil,
+	done: proc(path: string) = nil,
+) {
+	p := p
+	if p.file_name == "" {p.file_name = d.name}
+	a := new(Asking)
+	a^ = {d, status, done}
+	ask(p, zgx_save_file, call_ask_download, a)
+}

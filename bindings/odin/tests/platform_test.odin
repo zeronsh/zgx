@@ -2,6 +2,8 @@
 // headless interface's stand-in.
 package zgx_test
 
+import "core:os"
+import "core:strings"
 import "core:testing"
 import ui "lib:zgx"
 
@@ -126,4 +128,72 @@ the_systems_settings_and_held_keys_are_followed :: proc(t: ^testing.T) {
 	ui.report_system(h, {.Reduced_Motion, .Reduced_Transparency}, {})
 	ui.wait(h, 0)
 	testing.expect(t, seen.held == {})
+}
+
+@(test)
+a_folder_kept_is_found_on_a_later_run :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	ui.mount(h, ui.text({"x"}))
+	grant_file := "target/odin-test-folder-grant"
+	defer os.remove(grant_file)
+	// The stand-in's grant is the folder's path, as off macOS.
+	testing.expect(t, ui.keep_folder("bindings/odin/tests", grant_file))
+	folder, ok := ui.kept_folder(grant_file)
+	defer delete(folder)
+	testing.expect(t, ok)
+	testing.expect_value(t, folder, "bindings/odin/tests")
+	ui.release_folder(folder)
+	// Forgotten: none found, as with no grant kept at all.
+	testing.expect(t, ui.forget_folder(grant_file))
+	_, ok = ui.kept_folder(grant_file)
+	testing.expect(t, !ok)
+}
+
+@(private = "file")
+Saving :: struct {
+	saved:    [dynamic]string,
+	finished: int,
+	done:     [dynamic]string,
+}
+@(private = "file")
+saving: Saving
+
+@(test)
+a_download_asks_where_to_save_it :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	ui.mount(h, ui.text({"x"}))
+	saving = {}
+	defer {
+		for s in saving.saved {delete(s)}
+		for s in saving.done {delete(s)}
+		delete(saving.saved)
+		delete(saving.done)
+	}
+	saved :: proc(path: string) {append(&saving.saved, strings.clone(path))}
+	status :: proc(state: ui.Download_State, received: u64, total: i64, error: string) {
+		if state == .Finished {saving.finished += 1}
+	}
+	done :: proc(path: string) {append(&saving.done, strings.clone(path))}
+	// The person takes the name the dialog suggests: the download's.
+	ui.answer_saves_in(h, "target/downloads")
+	ui.ask_download(ui.test_download("https://example.com/r", "report.pdf", "application/pdf", saved), status = status, done = done)
+	ui.wait(h, 0)
+	// A name of the app's own instead; then the person cancels.
+	ui.ask_download(ui.test_download("https://example.com/r", "report.pdf", "application/pdf", saved), {file_name = "mine.pdf"}, done = done)
+	ui.wait(h, 0)
+	ui.answer_saves_in(h, "")
+	ui.ask_download(ui.test_download("https://example.com/r", "report.pdf", "application/pdf", saved), done = done)
+	ui.wait(h, 0)
+	testing.expect_value(t, len(saving.saved), 3)
+	testing.expect_value(t, len(saving.done), 3)
+	if len(saving.saved) == 3 && len(saving.done) == 3 {
+		testing.expect_value(t, saving.saved[0], "target/downloads/report.pdf")
+		testing.expect_value(t, saving.saved[1], "target/downloads/mine.pdf")
+		testing.expect_value(t, saving.saved[2], "")
+		testing.expect_value(t, saving.done[0], "target/downloads/report.pdf")
+		testing.expect_value(t, saving.done[2], "")
+	}
+	testing.expect_value(t, saving.finished, 1)
 }

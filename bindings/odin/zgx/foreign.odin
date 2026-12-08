@@ -238,6 +238,8 @@ foreign lib {
 	zgx_headless_bounds :: proc(headless: Raw_Headless, text: [^]u8, len: uint, up: u32, out: ^[4]f32) -> bool ---
 	zgx_headless_system :: proc(headless: Raw_Headless, prefers, held: u32) ---
 	zgx_headless_paste :: proc(headless: Raw_Headless) -> bool ---
+	zgx_headless_save_into :: proc(headless: Raw_Headless, dir: Raw_Str) ---
+	zgx_headless_download :: proc(f: Raw_Text_Fn, data, user: rawptr) -> rawptr ---
 	zgx_headless_key :: proc(headless: Raw_Headless, name: [^]u8, len: uint, held: u32) -> bool ---
 	zgx_headless_swipe_text :: proc(headless: Raw_Headless, text: [^]u8, len: uint, forward: bool) -> bool ---
 	zgx_headless_semantics :: proc(headless: Raw_Headless, text: [^]u8, len: uint, up: u32, out: ^Raw_Semantics) -> bool ---
@@ -315,6 +317,9 @@ foreign lib {
 	zgx_on_open :: proc(f: proc "c" (data, user: rawptr, files: [^]Raw_Str, file_count: uint, urls: [^]Raw_Str, url_count: uint), data, user: rawptr) -> u64 ---
 	zgx_on_open_release :: proc(id: u64) -> bool ---
 	zgx_open_urls :: proc(urls: [^]Raw_Str, count: uint) ---
+	zgx_folder_grant :: proc(path: Raw_Str, f: Raw_Text_Fn, data, user: rawptr) -> bool ---
+	zgx_folder_resolve :: proc(grant: [^]u8, len: uint, f: proc "c" (data, user: rawptr, path, renewed: Raw_Str, has_renewed: bool), data, user: rawptr) -> bool ---
+	zgx_folder_release :: proc(path: Raw_Str) ---
 
 	// The overlays area's (crates/zgx-c/src/overlays.rs).
 	zgx_toast :: proc(runtime: Raw_Runtime, toast: ^Raw_Toast) -> u64 ---

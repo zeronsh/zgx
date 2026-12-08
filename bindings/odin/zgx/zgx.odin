@@ -1143,6 +1143,20 @@ report_system :: proc(h: Headless, prefers: bit_set[Preference;u32] = {}, held: 
 // the first, clicked), as a person's paste does: its `on_paste` hears it
 // first. False if there is no input.
 paste :: proc(h: Headless) -> bool {return zgx_headless_paste(Raw_Headless(h))}
+// Save dialogs answer as if the person took the suggested name in folder
+// `dir` ("": none again, each saying there are no dialogs).
+answer_saves_in :: proc(h: Headless, dir: string) {zgx_headless_save_into(Raw_Headless(h), raw_str(dir))}
+@(private)
+call_saved :: proc "c" (data: rawptr, _: rawptr, at: [^]u8, len: uint) {
+	context = handler_context
+	(cast(proc(path: string))data)(string(at[:len]))
+}
+// A download as a page starts one (`url`, `name`, `mime`), for a test of
+// what answers it: `saved` hears where it was saved ("" cancelled), the
+// path lent for the call; one saved finishes at once.
+test_download :: proc(url, name, mime: string, saved: proc(path: string)) -> Download {
+	return {zgx_headless_download(call_saved, rawptr(saved), nil), url, name, mime}
+}
 // Presses and lets go the key named `name` ("Tab", "ArrowDown", "Escape",
 // "F5", a character) where the focus is, `held` (of Shift, Ctrl, Alt,
 // Meta) held; false if no key has that name.

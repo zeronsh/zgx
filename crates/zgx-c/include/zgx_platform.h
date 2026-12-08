@@ -96,6 +96,24 @@ bool zgx_on_open_release(uint64_t id);
  * files), as the system does: the files an app's command line names. */
 void zgx_open_urls(const zgx_str *urls, size_t count);
 
+/* Folders kept past a run (ui.open_folder's remember): the platform's
+ * grant to a folder the person picked (a bookmark on macOS; its path
+ * elsewhere), lent to `f` for the call, for the app to keep; false when it
+ * makes none. On a later run, the folder a kept grant names, lent to `f`
+ * with the grant to keep instead if it went stale, its access begun until
+ * zgx_folder_release; false when it no longer resolves. */
+typedef void (*zgx_resolved_fn)(void *data, void *user, zgx_str path, zgx_str renewed, bool has_renewed);
+bool zgx_folder_grant(zgx_str path, zgx_text_fn f, void *data, void *user);
+bool zgx_folder_resolve(const uint8_t *grant, size_t len, zgx_resolved_fn f, void *data, void *user);
+void zgx_folder_release(zgx_str path);
+
+/* Headless tests: save dialogs answer as if the person took the suggested
+ * name in folder `dir` ("": no dialog again). A download as a page starts
+ * one, for zgx_web_download_save or _cancel: `f` hears where it was saved,
+ * or "" if cancelled. */
+void zgx_headless_save_into(zgx_headless *headless, zgx_str dir);
+void *zgx_headless_download(zgx_text_fn f, void *data, void *user);
+
 #ifdef __cplusplus
 }
 #endif
