@@ -264,6 +264,12 @@ foreign lib {
 	zgx_list_at :: proc(list: rawptr, index: u64, out: ^u64) -> bool ---
 	zgx_list_read :: proc(list: rawptr, out: [^]u64, room: u64) -> u64 ---
 	zgx_list_index_of :: proc(list: rawptr, word: u64) -> i64 ---
+	zgx_ref_selection :: proc(r: rawptr, bytes: bool, out: ^[2]u64) -> bool ---
+	zgx_ref_set_selection :: proc(r: rawptr, anchor, focus: u64, bytes: bool) -> bool ---
+	zgx_ref_replace_selection :: proc(r: rawptr, text: [^]u8, len: uint) -> bool ---
+	zgx_ref_scroll_info :: proc(r: rawptr, out: ^[2]f32) -> bool ---
+	zgx_ref_text_metrics :: proc(r: rawptr, width: f32, out: ^Text_Metrics) -> bool ---
+	zgx_ref_snapshot :: proc(r: rawptr, max_width: u32) -> rawptr ---
 	zgx_state_int_peek :: proc(state: rawptr) -> i64 ---
 	zgx_state_num_peek :: proc(state: rawptr) -> f64 ---
 	zgx_state_bool_peek :: proc(state: rawptr) -> bool ---

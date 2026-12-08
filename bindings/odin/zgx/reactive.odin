@@ -182,6 +182,66 @@ scroll_to_row :: proc(r: Ref, index: int, align := Row_Align.Nearest) -> bool {
 lock_pointer :: proc(r: Ref) -> bool {return zgx_ref_lock_pointer(rawptr(r))}
 unlock_pointer :: proc(r: Ref) {zgx_ref_unlock_pointer(rawptr(r))}
 
+// An input's selection, `anchor` to `focus` (where the caret is), in
+// characters (Unicode code points from 0); not ok for other elements.
+selection :: proc(r: Ref) -> (anchor, focus: int, ok: bool) {
+	out: [2]u64
+	ok = zgx_ref_selection(rawptr(r), false, &out)
+	return int(out[0]), int(out[1]), ok
+}
+// The same in bytes from 0 (a search's match, as `strings.index` counts).
+selection_bytes :: proc(r: Ref) -> (anchor, focus: int, ok: bool) {
+	out: [2]u64
+	ok = zgx_ref_selection(rawptr(r), true, &out)
+	return int(out[0]), int(out[1]), ok
+}
+// Selects an input's text from `anchor` to `focus` in characters (`focus`
+// -1: a caret at `anchor`); false for other elements.
+set_selection :: proc(r: Ref, anchor: int, focus := -1) -> bool {
+	f := anchor if focus < 0 else focus
+	return zgx_ref_set_selection(rawptr(r), u64(max(anchor, 0)), u64(max(f, 0)), false)
+}
+// The same in bytes: the selection scrolls into view, focused or not.
+set_selection_bytes :: proc(r: Ref, anchor: int, focus := -1) -> bool {
+	f := anchor if focus < 0 else focus
+	return zgx_ref_set_selection(rawptr(r), u64(max(anchor, 0)), u64(max(f, 0)), true)
+}
+// Replaces an input's selection with `text` as typing it would (one step
+// of undo): a search's Replace, a snippet. False for other elements.
+replace_selection :: proc(r: Ref, text: string) -> bool {
+	return zgx_ref_replace_selection(rawptr(r), raw_data(text), uint(len(text)))
+}
+// How far a scroll view or list is scrolled along its axis and how far it
+// can go, in points; `at_start`, `at_end` within half a point of either.
+// Not ok for other elements.
+Scroll_Info :: struct {
+	offset, range:   f32,
+	at_start, at_end: bool,
+}
+scroll_info :: proc(r: Ref) -> (info: Scroll_Info, ok: bool) {
+	out: [2]f32
+	ok = zgx_ref_scroll_info(rawptr(r), &out)
+	return {out[0], out[1], out[0] <= 0.5, out[0] >= out[1] - 0.5}, ok
+}
+// An input's text measured as if laid out `width` points wide, whatever
+// its own size: its widest line, its width unwrapped, its height wrapped
+// and a line's, without borders or padding; `revision` its text's.
+Text_Metrics :: struct {
+	width, unwrapped_width, wrapped_height, line_height: f32,
+	revision:                                           u64,
+}
+text_metrics :: proc(r: Ref, width: f32) -> (m: Text_Metrics, ok: bool) {
+	ok = zgx_ref_text_metrics(rawptr(r), width, &m)
+	return
+}
+// A picture of the first element as the window last showed it, at most
+// `max_width` pixels wide (a pane's thumbnail: `ui.image({ui.src(b)})`);
+// release it with `release_bitmap`. Nil if it isn't laid out or the host
+// takes none.
+snapshot :: proc(r: Ref, max_width := 480) -> Bitmap {
+	return Bitmap(zgx_ref_snapshot(rawptr(r), u32(max(max_width, 1))))
+}
+
 // Items: a state holding words in order (the app's ids, indexes or
 // handles), changed in place, each change updating what follows it once.
 // `each({items = ids, row = item_row})` makes a row per word, keyed by it:

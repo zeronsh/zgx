@@ -49,6 +49,25 @@ bool zgx_list_set(const void *list, uint64_t index, uint64_t word);
 void zgx_list_move(const void *list, uint64_t from, uint64_t to);
 void zgx_list_replace(const void *list, const uint64_t *items, size_t count);
 
+/* A ref's first element beyond its box. An input's selection (anchor, focus)
+ * in characters, or bytes with `bytes`; set it (equal: a caret); replace it
+ * as typing would. False for other elements. */
+bool zgx_ref_selection(const void *r, bool bytes, uint64_t *out);
+bool zgx_ref_set_selection(const void *r, uint64_t anchor, uint64_t focus, bool bytes);
+bool zgx_ref_replace_selection(const void *r, const uint8_t *text, size_t len);
+/* A scroll view's or list's offset and range along its axis, in points. */
+bool zgx_ref_scroll_info(const void *r, float *out);
+/* An input's text measured at `width` points. */
+typedef struct zgx_text_metrics {
+    float width, unwrapped_width, wrapped_height, line_height;
+    uint64_t revision;
+} zgx_text_metrics;
+bool zgx_ref_text_metrics(const void *r, float width, zgx_text_metrics *out);
+/* A picture of it as the window last showed it, at most `max_width` pixels
+ * wide: a bitmap (zgx_bitmap_release), or null if not laid out or the host
+ * takes none. */
+const void *zgx_ref_snapshot(const void *r, uint32_t max_width);
+
 /* States read without being followed: a computed value or an effect reading
  * one isn't run again as it changes. */
 int64_t zgx_state_int_peek(const void *state);
