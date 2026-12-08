@@ -173,7 +173,7 @@ jobs:
     runs-on: xeon-linux
     container:
       image: ubuntu@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd
-      options: --cpus 8
+      options: --cpus 8 --shm-size 2g
     # Main's runs write the remote compile cache (its token is the
     # ci-cache-write environment's, which deploys from main alone); every
     # other run reads it (.github/actions/sccache).
@@ -181,13 +181,12 @@ jobs:
       name: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'ci-cache-write' || '' }}
       deployment: false
     timeout-minutes: 60
-    # SCRATCH: the hosted runner's paths, which the compile caches key on.
+    # SCRATCH: xeon's caches are its own (paths in hosted entries fit only the hosted layout).
     env:
-      HOME: /home/runner
+      CACHE_KIND: xeon-
     defaults:
       run:
         shell: bash
-        working-directory: /home/runner/work/zgx/zgx
     steps:
       # SCRATCH (never merged): what the CI image will hold, timed.
       - name: Container tools
@@ -195,19 +194,12 @@ jobs:
         working-directory: /
         run: |
           t0=$(date +%s)
-          mkdir -p /home/runner
           export DEBIAN_FRONTEND=noninteractive
           apt-get update -qq
           apt-get install -y -qq --no-install-recommends sudo git curl wget ca-certificates build-essential python3 python3-venv xz-utils zstd unzip jq file lsb-release gnupg vim less locales tzdata nodejs libglib2.0-bin gh dbus psmisc procps iproute2 xdg-utils fontconfig fonts-dejavu-core fonts-noto-color-emoji clang lld > /dev/null
           echo "::notice::container tools took $(( $(date +%s) - t0 )) s"
       - uses: actions/checkout@v4
-      # SCRATCH: where the hosted runner checks out (a path the caches and binaries embed).
-      - name: The checkout where the hosted runner has it
-        working-directory: /
-        run: |
-          git config --global --add safe.directory '*'
-          mkdir -p /home/runner/work/zgx /home/runner/work/_temp
-          cp -a "$GITHUB_WORKSPACE" /home/runner/work/zgx/
+      - run: git config --global --add safe.directory '*'
       - uses: ./.github/actions/linux-setup
         with:
           vulkan: "false"
@@ -216,10 +208,10 @@ jobs:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: /home/runner/work/zgx/zgx -> target
           shared-key: u26-lint
+          prefix-key: ${{ env.CACHE_KIND }}v0-rust
           cache-on-failure: true
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          save-if: true  # SCRATCH: a second run reads what the first saved
       # After rust-cache, whose key reads RUST* variables.
       - uses: ./.github/actions/sccache
         with:
@@ -303,7 +295,7 @@ jobs:
     runs-on: xeon-linux
     container:
       image: ubuntu@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd
-      options: --cpus 8
+      options: --cpus 8 --shm-size 2g
     # Main's runs write the remote compile cache (its token is the
     # ci-cache-write environment's, which deploys from main alone); every
     # other run reads it (.github/actions/sccache).
@@ -311,13 +303,12 @@ jobs:
       name: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'ci-cache-write' || '' }}
       deployment: false
     timeout-minutes: 60
-    # SCRATCH: the hosted runner's paths, which the compile caches key on.
+    # SCRATCH: xeon's caches are its own (paths in hosted entries fit only the hosted layout).
     env:
-      HOME: /home/runner
+      CACHE_KIND: xeon-
     defaults:
       run:
         shell: bash
-        working-directory: /home/runner/work/zgx/zgx
     steps:
       # SCRATCH (never merged): what the CI image will hold, timed.
       - name: Container tools
@@ -325,19 +316,12 @@ jobs:
         working-directory: /
         run: |
           t0=$(date +%s)
-          mkdir -p /home/runner
           export DEBIAN_FRONTEND=noninteractive
           apt-get update -qq
           apt-get install -y -qq --no-install-recommends sudo git curl wget ca-certificates build-essential python3 python3-venv xz-utils zstd unzip jq file lsb-release gnupg vim less locales tzdata nodejs libglib2.0-bin gh dbus psmisc procps iproute2 xdg-utils fontconfig fonts-dejavu-core fonts-noto-color-emoji clang lld > /dev/null
           echo "::notice::container tools took $(( $(date +%s) - t0 )) s"
       - uses: actions/checkout@v4
-      # SCRATCH: where the hosted runner checks out (a path the caches and binaries embed).
-      - name: The checkout where the hosted runner has it
-        working-directory: /
-        run: |
-          git config --global --add safe.directory '*'
-          mkdir -p /home/runner/work/zgx /home/runner/work/_temp
-          cp -a "$GITHUB_WORKSPACE" /home/runner/work/zgx/
+      - run: git config --global --add safe.directory '*'
       # This job saves the .debs and the Vulkan loader for the others.
       - uses: ./.github/actions/linux-setup
         with:
@@ -347,10 +331,10 @@ jobs:
       # linux-probes and linux-odin restore it too); this job saves it.
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: /home/runner/work/zgx/zgx -> target
           shared-key: u26-linux
+          prefix-key: ${{ env.CACHE_KIND }}v0-rust
           cache-on-failure: true
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          save-if: true  # SCRATCH: a second run reads what the first saved
       # After rust-cache, whose key reads RUST* variables.
       - uses: ./.github/actions/sccache
         with:
@@ -363,14 +347,6 @@ jobs:
           token: ${{ github.token }}
       # With 3D scenes (zgx-script's `scene3d`, off by default; the Windows
       # and macOS jobs test without it).
-      # SCRATCH: why cargo calls everything stale in the container.
-      - name: Why cargo rebuilds
-        continue-on-error: true
-        run: |
-          env | grep -E '^(CARGO|RUST|CC|CXX|CFLAGS|PKG_CONFIG|LD_|SCCACHE_(DIR|CACHE_SIZE|C_))' | sort
-          ls -la --time-style=full-iso target/debug/.fingerprint | head -5
-          ls target/debug/.fingerprint | grep -E '^adler2-' | head
-          CARGO_LOG=cargo::core::compiler::fingerprint=info cargo test -p zgx -p zgx-components -p zgx-desktop -p zgx-workload -p zgx-script --all-targets --features zgx-script/scene3d --locked --no-run 2>&1 | grep -E 'dirty|stale|fingerprint' | head -60
       - run: cargo test -p zgx -p zgx-components -p zgx-desktop -p zgx-workload -p zgx-script --all-targets --features zgx-script/scene3d --locked
       # Ladybird pages' client (the ladybird feature; no host here, so the
       # tests that drive one say they were skipped).
@@ -409,7 +385,7 @@ jobs:
           path: |
             ~/.local/nvim-0.11.4
             ~/.local/lazygit-0.44.1
-          key: terminal-programs-nvim-0.11.4-lazygit-0.44.1-linux-x86_64
+          key: ${{ env.CACHE_KIND }}terminal-programs-nvim-0.11.4-lazygit-0.44.1-linux-x86_64
       - name: Terminal programs
         env:
           GH_TOKEN: ${{ github.token }}
@@ -466,7 +442,7 @@ jobs:
     runs-on: xeon-linux
     container:
       image: ubuntu@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd
-      options: --cpus 8
+      options: --cpus 8 --shm-size 2g
     # Main's runs write the remote compile cache (its token is the
     # ci-cache-write environment's, which deploys from main alone); every
     # other run reads it (.github/actions/sccache).
@@ -474,13 +450,12 @@ jobs:
       name: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'ci-cache-write' || '' }}
       deployment: false
     timeout-minutes: 60
-    # SCRATCH: the hosted runner's paths, which the compile caches key on.
+    # SCRATCH: xeon's caches are its own (paths in hosted entries fit only the hosted layout).
     env:
-      HOME: /home/runner
+      CACHE_KIND: xeon-
     defaults:
       run:
         shell: bash
-        working-directory: /home/runner/work/zgx/zgx
     steps:
       # SCRATCH (never merged): what the CI image will hold, timed.
       - name: Container tools
@@ -488,7 +463,6 @@ jobs:
         working-directory: /
         run: |
           t0=$(date +%s)
-          mkdir -p /home/runner
           export DEBIAN_FRONTEND=noninteractive
           apt-get update -qq
           apt-get install -y -qq --no-install-recommends sudo git curl wget ca-certificates build-essential python3 python3-venv xz-utils zstd unzip jq file lsb-release gnupg vim less locales tzdata nodejs libglib2.0-bin gh dbus psmisc procps iproute2 xdg-utils fontconfig fonts-dejavu-core fonts-noto-color-emoji clang lld > /dev/null
@@ -510,13 +484,7 @@ jobs:
           google-chrome --version; chromedriver --version
           echo "::notice::Chrome took $(( $(date +%s) - t0 )) s"
       - uses: actions/checkout@v4
-      # SCRATCH: where the hosted runner checks out (a path the caches and binaries embed).
-      - name: The checkout where the hosted runner has it
-        working-directory: /
-        run: |
-          git config --global --add safe.directory '*'
-          mkdir -p /home/runner/work/zgx /home/runner/work/_temp
-          cp -a "$GITHUB_WORKSPACE" /home/runner/work/zgx/
+      - run: git config --global --add safe.directory '*'
       - uses: ./.github/actions/linux-setup
         with:
           vulkan: "false"
@@ -526,10 +494,10 @@ jobs:
           targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: /home/runner/work/zgx/zgx -> target
           shared-key: u26-wasm
+          prefix-key: ${{ env.CACHE_KIND }}v0-rust
           cache-on-failure: true
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          save-if: true  # SCRATCH: a second run reads what the first saved
       # After rust-cache, whose key reads RUST* variables.
       - uses: ./.github/actions/sccache
         with:
@@ -547,7 +515,7 @@ jobs:
       - uses: actions/cache@v4
         with:
           path: ~/.local/wasm-bindgen-${{ steps.wasm-bindgen.outputs.version }}
-          key: wasm-bindgen-cli-${{ steps.wasm-bindgen.outputs.version }}-${{ runner.os }}-${{ runner.arch }}
+          key: ${{ env.CACHE_KIND }}wasm-bindgen-cli-${{ steps.wasm-bindgen.outputs.version }}-${{ runner.os }}-${{ runner.arch }}
       - name: zgx-dom on wasm32
         env:
           WASM_BINDGEN: ${{ steps.wasm-bindgen.outputs.version }}
@@ -574,7 +542,7 @@ jobs:
       - uses: actions/cache@v4
         with:
           path: ~/.local/wasi-sdk-34.0
-          key: wasi-sdk-34.0-${{ runner.os }}-${{ runner.arch }}
+          key: ${{ env.CACHE_KIND }}wasi-sdk-34.0-${{ runner.os }}-${{ runner.arch }}
       - name: Luau on wasm32
         env:
           GH_TOKEN: ${{ github.token }}
@@ -617,7 +585,7 @@ jobs:
     runs-on: xeon-linux
     container:
       image: ubuntu@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd
-      options: --cpus 8
+      options: --cpus 8 --shm-size 2g
     # Main's runs write the remote compile cache (its token is the
     # ci-cache-write environment's, which deploys from main alone); every
     # other run reads it (.github/actions/sccache).
@@ -625,13 +593,13 @@ jobs:
       name: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'ci-cache-write' || '' }}
       deployment: false
     timeout-minutes: 60
+    # SCRATCH: xeon's caches are its own (paths in hosted entries fit only the hosted layout).
     env:
-      HOME: /home/runner
+      CACHE_KIND: xeon-
       XDG_RUNTIME_DIR: /tmp
     defaults:
       run:
         shell: bash
-        working-directory: /home/runner/work/zgx/zgx
     steps:
       # SCRATCH (never merged): what the CI image will hold, timed.
       - name: Container tools
@@ -639,26 +607,19 @@ jobs:
         working-directory: /
         run: |
           t0=$(date +%s)
-          mkdir -p /home/runner
           export DEBIAN_FRONTEND=noninteractive
           apt-get update -qq
           apt-get install -y -qq --no-install-recommends sudo git curl wget ca-certificates build-essential python3 python3-venv xz-utils zstd unzip jq file lsb-release gnupg vim less locales tzdata nodejs libglib2.0-bin gh dbus psmisc procps iproute2 xdg-utils fontconfig fonts-dejavu-core fonts-noto-color-emoji clang lld > /dev/null
           echo "::notice::container tools took $(( $(date +%s) - t0 )) s"
       - uses: actions/checkout@v4
-      # SCRATCH: where the hosted runner checks out (a path the caches and binaries embed).
-      - name: The checkout where the hosted runner has it
-        working-directory: /
-        run: |
-          git config --global --add safe.directory '*'
-          mkdir -p /home/runner/work/zgx /home/runner/work/_temp
-          cp -a "$GITHUB_WORKSPACE" /home/runner/work/zgx/
+      - run: git config --global --add safe.directory '*'
       - uses: ./.github/actions/linux-setup
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: /home/runner/work/zgx/zgx -> target
           shared-key: u26-linux
-          save-if: "false"
+          prefix-key: ${{ env.CACHE_KIND }}v0-rust
+          save-if: true  # SCRATCH
       # After rust-cache, whose key reads RUST* variables.
       - uses: ./.github/actions/sccache
         with:
@@ -721,7 +682,7 @@ jobs:
     runs-on: xeon-linux
     container:
       image: ubuntu@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd
-      options: --cpus 8
+      options: --cpus 8 --shm-size 2g
     # Main's runs write the remote compile cache (its token is the
     # ci-cache-write environment's, which deploys from main alone); every
     # other run reads it (.github/actions/sccache).
@@ -729,13 +690,12 @@ jobs:
       name: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'ci-cache-write' || '' }}
       deployment: false
     timeout-minutes: 60
-    # SCRATCH: the hosted runner's paths, which the compile caches key on.
+    # SCRATCH: xeon's caches are its own (paths in hosted entries fit only the hosted layout).
     env:
-      HOME: /home/runner
+      CACHE_KIND: xeon-
     defaults:
       run:
         shell: bash
-        working-directory: /home/runner/work/zgx/zgx
     steps:
       # SCRATCH (never merged): what the CI image will hold, timed.
       - name: Container tools
@@ -743,26 +703,19 @@ jobs:
         working-directory: /
         run: |
           t0=$(date +%s)
-          mkdir -p /home/runner
           export DEBIAN_FRONTEND=noninteractive
           apt-get update -qq
           apt-get install -y -qq --no-install-recommends sudo git curl wget ca-certificates build-essential python3 python3-venv xz-utils zstd unzip jq file lsb-release gnupg vim less locales tzdata nodejs libglib2.0-bin gh dbus psmisc procps iproute2 xdg-utils fontconfig fonts-dejavu-core fonts-noto-color-emoji clang lld > /dev/null
           echo "::notice::container tools took $(( $(date +%s) - t0 )) s"
       - uses: actions/checkout@v4
-      # SCRATCH: where the hosted runner checks out (a path the caches and binaries embed).
-      - name: The checkout where the hosted runner has it
-        working-directory: /
-        run: |
-          git config --global --add safe.directory '*'
-          mkdir -p /home/runner/work/zgx /home/runner/work/_temp
-          cp -a "$GITHUB_WORKSPACE" /home/runner/work/zgx/
+      - run: git config --global --add safe.directory '*'
       - uses: ./.github/actions/linux-setup
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: /home/runner/work/zgx/zgx -> target
           shared-key: u26-linux
-          save-if: "false"
+          prefix-key: ${{ env.CACHE_KIND }}v0-rust
+          save-if: true  # SCRATCH
       # After rust-cache, whose key reads RUST* variables.
       - uses: ./.github/actions/sccache
         with:
@@ -825,7 +778,7 @@ jobs:
     runs-on: xeon-linux
     container:
       image: ubuntu@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd
-      options: --cpus 8
+      options: --cpus 8 --shm-size 2g
     # Main's runs write the remote compile cache (its token is the
     # ci-cache-write environment's, which deploys from main alone); every
     # other run reads it (.github/actions/sccache).
@@ -833,13 +786,12 @@ jobs:
       name: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'ci-cache-write' || '' }}
       deployment: false
     timeout-minutes: 60
-    # SCRATCH: the hosted runner's paths, which the compile caches key on.
+    # SCRATCH: xeon's caches are its own (paths in hosted entries fit only the hosted layout).
     env:
-      HOME: /home/runner
+      CACHE_KIND: xeon-
     defaults:
       run:
         shell: bash
-        working-directory: /home/runner/work/zgx/zgx
     steps:
       # SCRATCH (never merged): what the CI image will hold, timed.
       - name: Container tools
@@ -847,26 +799,19 @@ jobs:
         working-directory: /
         run: |
           t0=$(date +%s)
-          mkdir -p /home/runner
           export DEBIAN_FRONTEND=noninteractive
           apt-get update -qq
           apt-get install -y -qq --no-install-recommends sudo git curl wget ca-certificates build-essential python3 python3-venv xz-utils zstd unzip jq file lsb-release gnupg vim less locales tzdata nodejs libglib2.0-bin gh dbus psmisc procps iproute2 xdg-utils fontconfig fonts-dejavu-core fonts-noto-color-emoji clang lld > /dev/null
           echo "::notice::container tools took $(( $(date +%s) - t0 )) s"
       - uses: actions/checkout@v4
-      # SCRATCH: where the hosted runner checks out (a path the caches and binaries embed).
-      - name: The checkout where the hosted runner has it
-        working-directory: /
-        run: |
-          git config --global --add safe.directory '*'
-          mkdir -p /home/runner/work/zgx /home/runner/work/_temp
-          cp -a "$GITHUB_WORKSPACE" /home/runner/work/zgx/
+      - run: git config --global --add safe.directory '*'
       - uses: ./.github/actions/linux-setup
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: /home/runner/work/zgx/zgx -> target
           shared-key: u26-linux
-          save-if: "false"
+          prefix-key: ${{ env.CACHE_KIND }}v0-rust
+          save-if: true  # SCRATCH
       # After rust-cache, whose key reads RUST* variables.
       - uses: ./.github/actions/sccache
         with:
@@ -876,7 +821,7 @@ jobs:
       - uses: actions/cache@v4
         with:
           path: ~/.local/odin-dev-2026-11a
-          key: odin-dev-2026-11a-linux-amd64
+          key: ${{ env.CACHE_KIND }}odin-dev-2026-11a-linux-amd64
       - name: Odin bindings
         env:
           GH_TOKEN: ${{ github.token }}
@@ -947,8 +892,8 @@ jobs:
         id: apt-cache
         with:
           path: ~/apt-archives
-          key: apt-perf-${{ runner.arch }}-${{ steps.apt-key.outputs.month }}
-          restore-keys: apt-perf-${{ runner.arch }}-
+          key: ${{ env.CACHE_KIND }}apt-perf-${{ runner.arch }}-${{ steps.apt-key.outputs.month }}
+          restore-keys: ${{ env.CACHE_KIND }}apt-perf-${{ runner.arch }}-
       # mesa-vulkan-drivers and libvulkan1: lavapipe, a software Vulkan, so
       # the gate's output check draws the 3D cells' frames and reads them back
       # (world_bench, ZGX_FINGERPRINT alone; its counted runs draw on wgpu's
@@ -961,7 +906,7 @@ jobs:
         continue-on-error: true  # the other build job's, saved first
         with:
           path: ~/apt-archives
-          key: ${{ steps.apt-cache.outputs.cache-primary-key }}
+          key: ${{ env.CACHE_KIND }}${{ steps.apt-cache.outputs.cache-primary-key }}
       # The gate's target directory sits in the workspace's, so this keeps
       # its release dependencies (not zgx's crates, rebuilt either side):
       # about a minute and a half of each build. One cache for both jobs and
@@ -970,6 +915,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: perf-gate-perf
+          prefix-key: ${{ env.CACHE_KIND }}v0-rust
           save-if: false
       # Each binary is counted warm (gate.py's `warm`): run once uncounted,
       # with a cache directory of its own, before its first count.
@@ -1036,7 +982,7 @@ jobs:
         if: steps.kept.outputs.key != ''
         with:
           path: ${{ runner.temp }}/gate-bin
-          key: ${{ steps.kept.outputs.key }}
+          key: ${{ env.CACHE_KIND }}${{ steps.kept.outputs.key }}
       - name: The kept binaries stand for the base's
         if: steps.kept.outputs.from != '' && steps.kept.outputs.from != steps.base.outputs.sha
         continue-on-error: true
@@ -1105,8 +1051,8 @@ jobs:
         id: apt-cache
         with:
           path: ~/apt-archives
-          key: apt-perf-${{ runner.arch }}-${{ steps.apt-key.outputs.month }}
-          restore-keys: apt-perf-${{ runner.arch }}-
+          key: ${{ env.CACHE_KIND }}apt-perf-${{ runner.arch }}-${{ steps.apt-key.outputs.month }}
+          restore-keys: ${{ env.CACHE_KIND }}apt-perf-${{ runner.arch }}-
       - name: Packages
         timeout-minutes: 10
         run: sh .github/apt-install.sh valgrind cmake pkg-config fonts-dejavu-core libdbus-1-dev libfontconfig1-dev libwayland-dev libxcb1-dev libxkbcommon-dev libxrandr-dev mesa-vulkan-drivers libvulkan1
@@ -1115,10 +1061,11 @@ jobs:
         continue-on-error: true  # the other build job's, saved first
         with:
           path: ~/apt-archives
-          key: ${{ steps.apt-cache.outputs.cache-primary-key }}
+          key: ${{ env.CACHE_KIND }}${{ steps.apt-cache.outputs.cache-primary-key }}
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: perf-gate-perf
+          prefix-key: ${{ env.CACHE_KIND }}v0-rust
           save-if: false
       - name: Base
         id: base
@@ -1146,7 +1093,7 @@ jobs:
         if: steps.kept.outputs.key != ''
         with:
           path: ${{ runner.temp }}/gate-bin
-          key: ${{ steps.kept.outputs.key }}
+          key: ${{ env.CACHE_KIND }}${{ steps.kept.outputs.key }}
       - name: The kept binaries stand for the base's
         if: steps.kept.outputs.from != '' && steps.kept.outputs.from != steps.base.outputs.sha
         continue-on-error: true
@@ -1296,8 +1243,9 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: macos
+          prefix-key: ${{ env.CACHE_KIND }}v0-rust
           cache-on-failure: true
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          save-if: true  # SCRATCH: a second run reads what the first saved
       # After rust-cache, whose key reads RUST* variables.
       - uses: ./.github/actions/sccache
         with:
@@ -1383,7 +1331,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: macos
-          save-if: "false"
+          prefix-key: ${{ env.CACHE_KIND }}v0-rust
+          save-if: true  # SCRATCH
       # After rust-cache, whose key reads RUST* variables.
       - uses: ./.github/actions/sccache
         with:
@@ -1470,8 +1419,9 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: windows
+          prefix-key: ${{ env.CACHE_KIND }}v0-rust
           cache-on-failure: true
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          save-if: true  # SCRATCH: a second run reads what the first saved
       # After rust-cache, whose key reads RUST* variables.
       - uses: ./.github/actions/sccache
         with:
@@ -1629,7 +1579,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: C:\ProgramData\chocolatey\lib\ffmpeg
-          key: ffmpeg-choco-${{ env.FFMPEG_VERSION }}-${{ runner.os }}
+          key: ${{ env.CACHE_KIND }}ffmpeg-choco-${{ env.FFMPEG_VERSION }}-${{ runner.os }}
       - name: Video
         if: ${{ !cancelled() && steps.video.outputs.run == 'true' }}
         shell: bash
@@ -1715,7 +1665,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: windows
-          save-if: "false"
+          prefix-key: ${{ env.CACHE_KIND }}v0-rust
+          save-if: true  # SCRATCH
       # After rust-cache, whose key reads RUST* variables.
       - uses: ./.github/actions/sccache
         with:

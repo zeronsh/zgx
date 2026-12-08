@@ -37,10 +37,10 @@ runs:
       id: apt-cache
       with:
         path: ~/apt-archives
-        key: apt-u26-${{ runner.arch }}-${{ steps.apt-key.outputs.month }}-${{ hashFiles('.github/linux-packages.txt') }}
+        key: ${{ env.CACHE_KIND }}apt-u26-${{ runner.arch }}-${{ steps.apt-key.outputs.month }}-${{ hashFiles('.github/linux-packages.txt') }}
         # A changed package list still starts from the last month's .debs
         # of the same image.
-        restore-keys: apt-u26-${{ runner.arch }}-
+        restore-keys: ${{ env.CACHE_KIND }}apt-u26-${{ runner.arch }}-
     # Three tries, off the Azure mirror when it stops resolving
     # (.github/apt-install.sh).
     - name: Linux packages
@@ -63,7 +63,7 @@ runs:
       if: inputs.vulkan == 'true'
       with:
         path: ~/zgx-vulkan-loader/build/loader
-        key: vulkan-loader-u26-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/build_vulkan_loader.sh') }}
+        key: ${{ env.CACHE_KIND }}vulkan-loader-u26-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/build_vulkan_loader.sh') }}
     - name: Build private patched Vulkan loader
       if: inputs.vulkan == 'true' && steps.vulkan-loader.outputs.cache-hit != 'true'
       shell: bash
