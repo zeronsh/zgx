@@ -257,4 +257,44 @@ foreign lib {
 	zgx_open_files :: proc(picker: ^Raw_Picker, done: Raw_Paths_Fn, data, user: rawptr) ---
 	zgx_save_file :: proc(picker: ^Raw_Picker, done: Raw_Paths_Fn, data, user: rawptr) ---
 	zgx_open_folder :: proc(picker: ^Raw_Picker, done: Raw_Paths_Fn, data, user: rawptr) ---
+
+	// The media area's (crates/zgx-c/src/media.rs).
+	zgx_bitmap_alpha :: proc(w, h: u32, alpha: Raw_Alpha, data, user: rawptr) -> rawptr ---
+	zgx_bitmap_rgba :: proc(w, h: u32, pixels: [^]u8, len: uint) -> rawptr ---
+	zgx_decode_image :: proc(bytes: [^]u8, len: uint, why: Raw_Text_Fn, data, user: rawptr) -> rawptr ---
+	zgx_bitmap_size :: proc(bitmap: rawptr, out: ^u32) ---
+	zgx_bitmap_release :: proc(bitmap: rawptr) ---
+	zgx_image_size :: proc(path: [^]u8, len: uint, out: ^f32, why: Raw_Text_Fn, data, user: rawptr) -> bool ---
+	zgx_shader_new :: proc(source: [^]u8, len: uint, fps: f32, layer: bool, why: Raw_Text_Fn, data, user: rawptr) -> rawptr ---
+	zgx_shader_release :: proc(shader: rawptr) ---
+	zgx_path_new :: proc() -> rawptr ---
+	zgx_path_release :: proc(path: rawptr) ---
+	zgx_path_move :: proc(path: rawptr, x, y: f32) ---
+	zgx_path_line :: proc(path: rawptr, x, y: f32) ---
+	zgx_path_quad :: proc(path: rawptr, cx, cy, x, y: f32) ---
+	zgx_path_cubic :: proc(path: rawptr, ax, ay, bx, by, x, y: f32) ---
+	zgx_path_arc :: proc(path: rawptr, cx, cy, r, start, sweep: f32) ---
+	zgx_path_rect :: proc(path: rawptr, x, y, w, h, r: f32) ---
+	zgx_path_ellipse :: proc(path: rawptr, x, y, w, h: f32) ---
+	zgx_path_close :: proc(path: rawptr) ---
+	zgx_brush_linear :: proc(x1, y1, x2, y2: f32, colors: [^]u32, n: uint) -> rawptr ---
+	zgx_brush_radial :: proc(cx, cy, r, ry: f32, colors: [^]u32, n: uint, transform: ^[6]f32) -> rawptr ---
+	zgx_brush_conic :: proc(cx, cy, angle: f32, colors: [^]u32, n: uint, transform: ^[6]f32) -> rawptr ---
+	zgx_brush_release :: proc(brush: rawptr) ---
+	zgx_canvas_rect :: proc(drawing: rawptr, x, y, w, h: f32, paint: ^Raw_Paint, radius: f32) ---
+	zgx_canvas_circle :: proc(drawing: rawptr, cx, cy, r: f32, paint: ^Raw_Paint) ---
+	zgx_canvas_line :: proc(drawing: rawptr, x1, y1, x2, y2: f32, paint: ^Raw_Paint, stroke: ^Raw_Stroke) ---
+	zgx_canvas_fill :: proc(drawing: rawptr, path: rawptr, paint: ^Raw_Paint, even_odd: bool) ---
+	zgx_canvas_stroke :: proc(drawing: rawptr, path: rawptr, paint: ^Raw_Paint, stroke: ^Raw_Stroke) ---
+	zgx_canvas_image :: proc(drawing: rawptr, bitmap: rawptr, path: [^]u8, len: uint, x, y, w, h: f32, fit: u32, radius, opacity: f32) ---
+	zgx_canvas_shadow :: proc(drawing: rawptr, path: rawptr, x, y, blur, spread: f32, paint: ^Raw_Paint) ---
+	zgx_canvas_clip :: proc(drawing: rawptr, path: rawptr) ---
+	zgx_canvas_restore :: proc(drawing: rawptr) ---
+	zgx_canvas_text :: proc(drawing: rawptr, text: [^]u8, len: uint, x, y: f32, style: ^Raw_Text_Style) ---
+	zgx_canvas_measure_text :: proc(text: [^]u8, len: uint, style: ^Raw_Text_Style, out: ^f32) ---
+	zgx_render_canvas :: proc(runtime: Raw_Runtime, render: ^Raw_Render, draw: Raw_Draw, done: Raw_Text_Fn, why: Raw_Text_Fn, data, user: rawptr) -> bool ---
+
+	// The text area's (crates/zgx-c/src/text.rs).
+	zgx_load_font :: proc(bytes: [^]u8, len: uint, family: Raw_Text_Fn, why: Raw_Text_Fn, data, user: rawptr) -> bool ---
+	zgx_fade_now :: proc() -> f64 ---
 }

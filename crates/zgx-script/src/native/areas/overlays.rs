@@ -369,7 +369,7 @@ pub(super) unsafe fn apply(mut view: View, own: &[RawProp]) -> View {
 ///
 /// # Safety
 /// As [`crate::native::build`]'s.
-unsafe fn items(raw: &RawTree) -> Vec<View> {
+pub(super) unsafe fn items(raw: &RawTree) -> Vec<View> {
     // SAFETY: the caller's.
     let tree = unsafe {
         Tree {
