@@ -18,9 +18,10 @@ PLATFORM :: PLATFORM_OS + "-" + PLATFORM_ARCH
 LIB_FILE :: "libzgx_c.dylib" when ZGX_SHARED && ODIN_OS == .Darwin else "zgx_c.dll.lib" when ZGX_SHARED && ODIN_OS == .Windows else "libzgx_c.so" when ZGX_SHARED else "zgx_c.lib" when ODIN_OS == .Windows else "libzgx_c.a"
 ZGX_LIB :: #config(ZGX_LIB, "foreign:zgx/" + PLATFORM + ("/shared/" when ZGX_SHARED else "/static/") + LIB_FILE)
 
-// Whether the static library links the C++ runtime: an unoptimized one
-// (`build.sh` with `ZGX_C_PROFILE=dev`, which marks it) links the script
-// engine's C++; a release's links none, so an app never names it.
+// Whether the static library links the C++ runtime, as `build.sh` marks
+// it: an unoptimized one (`ZGX_C_PROFILE=dev`) links the script engine's
+// C++, an optimized one only with video (zgx-c's `video` runs Luau
+// compositions); one that calls none never names it.
 ZGX_CXX :: #config(ZGX_CXX, #exists("foreign:zgx/" + PLATFORM + "/static/links-c++"))
 // Linked in its place when it isn't: a library already named.
 CXX_LIB :: "system:c++" when ZGX_CXX && ODIN_OS == .Darwin else "system:stdc++" when ZGX_CXX else "system:c"
@@ -548,4 +549,64 @@ foreign lib {
 	zgx_model_clip :: proc(model: rawptr, index: uint, f: Raw_Text_Fn, data, user: rawptr) -> f32 ---
 	zgx_scene_add_model :: proc(scene, model: rawptr, parent: u64, transform: ^Raw_Transform, fit: f32) -> u64 ---
 	zgx_scene_model_clip :: proc(scene: rawptr, group: u64, name: [^]u8, len: uint, index: i64, seconds: f32) ---
+	// Videos (crates/zgx-c/src/embed/video.rs, the `video` feature).
+	zgx_video_render :: proc(options: ^Raw_Render_Options, progress: proc "c" (data, user: rawptr, done, total: u64) -> bool, error: proc "c" (data, user: rawptr, at: [^]u8, len: uint), data, user: rawptr, out: ^Raw_Render_Report) -> bool ---
+	zgx_video_render_view :: proc(c: ^Raw_Video_Composition, options: ^Raw_Render_Options, build: proc "c" (data, user: rawptr, runtime: Raw_Runtime, clock: ^Raw_Video_Clock) -> Raw_View, progress: proc "c" (data, user: rawptr, done, total: u64) -> bool, error: proc "c" (data, user: rawptr, at: [^]u8, len: uint), data, user: rawptr, out: ^Raw_Render_Report) -> bool ---
+	zgx_video_render_still :: proc(options: ^Raw_Render_Options, frame: u64, max_width: u32, error: proc "c" (data, user: rawptr, at: [^]u8, len: uint), data, user: rawptr) -> rawptr ---
+	zgx_video_still_pixels :: proc(still: rawptr, size: ^[2]u32, len: ^uint) -> [^]u8 ---
+	zgx_video_still_write_png :: proc(still: rawptr, path: Raw_Str, error: proc "c" (data, user: rawptr, at: [^]u8, len: uint), data, user: rawptr) -> bool ---
+	zgx_video_still_release :: proc(still: rawptr) ---
+	zgx_video_compositions :: proc(script, selected, props: Raw_Str, each: proc "c" (data, user: rawptr, c: ^Raw_Composition_Info), error: proc "c" (data, user: rawptr, at: [^]u8, len: uint), data, user: rawptr) -> bool ---
+	zgx_video_stage_new :: proc(options: ^Raw_Video_Stage_Options, build: proc "c" (data, user: rawptr, runtime: Raw_Runtime) -> Raw_View, error: proc "c" (data, user: rawptr, at: [^]u8, len: uint), data, user: rawptr) -> rawptr ---
+	zgx_video_stage_frame :: proc(stage: rawptr) -> u64 ---
+	zgx_video_stage_time_of :: proc(stage: rawptr, frame: u64) -> f64 ---
+	zgx_video_stage_pixel_size :: proc(stage: rawptr, out: ^[2]u32) ---
+	zgx_video_stage_step :: proc(stage: rawptr, to: bool, frame: u64, error: proc "c" (data, user: rawptr, at: [^]u8, len: uint), data, user: rawptr) -> bool ---
+	zgx_video_stage_settle :: proc(stage: rawptr) ---
+	zgx_video_stage_draw :: proc(stage: rawptr, out: [^]u8, len: uint, error: proc "c" (data, user: rawptr, at: [^]u8, len: uint), data, user: rawptr) -> bool ---
+	zgx_video_stage_release :: proc(stage: rawptr) ---
+	zgx_video_ticks :: proc(fps, file_fps: f64, samples: u32, shutter: f64) -> Video_Ticks ---
+	zgx_video_film_new :: proc(c: ^Raw_Video_Composition, options: ^Raw_Render_Options, build: proc "c" (data, user: rawptr, runtime: Raw_Runtime, clock: ^Raw_Video_Clock) -> Raw_View, error: proc "c" (data, user: rawptr, at: [^]u8, len: uint), data, user: rawptr) -> rawptr ---
+	zgx_video_film_of_script :: proc(options: ^Raw_Render_Options, error: proc "c" (data, user: rawptr, at: [^]u8, len: uint), data, user: rawptr) -> rawptr ---
+	zgx_video_film_frames :: proc(film: rawptr, out: ^Video_Ticks, at: ^u64) -> u64 ---
+	zgx_video_film_stage :: proc(film: rawptr) -> rawptr ---
+	zgx_video_film_step_to :: proc(film: rawptr, frame: u64, composition: bool, error: proc "c" (data, user: rawptr, at: [^]u8, len: uint), data, user: rawptr) -> bool ---
+	zgx_video_film_skips_frames :: proc(film: rawptr) -> bool ---
+	zgx_video_film_draw :: proc(film: rawptr, frame: u64, hold_timeout: f64, out: [^]u8, len: uint, error: proc "c" (data, user: rawptr, at: [^]u8, len: uint), data, user: rawptr) -> bool ---
+	zgx_video_film_composition :: proc(film: rawptr, f: proc "c" (data, user: rawptr, c: ^Raw_Composition_Info), data, user: rawptr) -> bool ---
+	zgx_video_film_tracks :: proc(film: rawptr, f: proc "c" (data, user: rawptr, name: [^]u8, len: uint, from: u64, duration: i64), data, user: rawptr) ---
+	zgx_video_film_audio :: proc(film: rawptr, f: proc "c" (data, user: rawptr, clip: ^Raw_Audio_Clip), data, user: rawptr) ---
+	zgx_video_film_release :: proc(film: rawptr) ---
+	zgx_video_format_named :: proc(name: Raw_Str) -> u32 ---
+	zgx_video_format_of_path :: proc(path: Raw_Str) -> u32 ---
+	zgx_video_format_is :: proc(format, which: u32) -> bool ---
+	zgx_video_ffmpeg :: proc(f: proc "c" (data, user: rawptr, at: [^]u8, len: uint), data, user: rawptr) -> bool ---
+	zgx_video_sink_start :: proc(options: ^Raw_Encode_Options, error: proc "c" (data, user: rawptr, at: [^]u8, len: uint), data, user: rawptr) -> rawptr ---
+	zgx_video_sink_push :: proc(sink: rawptr, pixels: [^]u8, len: uint, error: proc "c" (data, user: rawptr, at: [^]u8, len: uint), data, user: rawptr) -> bool ---
+	zgx_video_sink_finish :: proc(sink: rawptr, error: proc "c" (data, user: rawptr, at: [^]u8, len: uint), data, user: rawptr) -> bool ---
+	zgx_video_sound_decode :: proc(path: Raw_Str, error: proc "c" (data, user: rawptr, at: [^]u8, len: uint), data, user: rawptr) -> rawptr ---
+	zgx_video_sound_new :: proc(samples: [^]f32, len: uint) -> rawptr ---
+	zgx_video_sound_samples :: proc(sound: rawptr, len: ^uint) -> [^]f32 ---
+	zgx_video_sound_release :: proc(sound: rawptr) ---
+	zgx_video_bars :: proc(sound: rawptr, seconds: f64, bars: rawptr, out: [^]f32) ---
+	zgx_video_level :: proc(sound: rawptr, seconds: f64, floor_db: f32) -> f32 ---
+	zgx_video_waveform :: proc(sound: rawptr, seconds, span: f64, out: [^]f32, count: uint) ---
+	zgx_video_mix :: proc(clips: [^]Raw_Audio_Clip, count: uint, fps: f64, frames: u64) -> rawptr ---
+	zgx_video_write_wav :: proc(path: Raw_Str, samples: [^]f32, len: uint, error: proc "c" (data, user: rawptr, at: [^]u8, len: uint), data, user: rawptr) -> bool ---
+	zgx_video_captions :: proc(text: Raw_Str, f: proc "c" (data, user: rawptr, start, end: f64, at: [^]u8, len: uint), data, user: rawptr) -> uint ---
+	zgx_video_ease :: proc(ease: u32, x: f64) -> f64 ---
+	zgx_video_interpolate :: proc(x: f64, input, output: [^]f64, count: uint, ease: u32, own: proc "c" (data: rawptr, x: f64) -> f64, data: rawptr, clamp: bool) -> f64 ---
+	zgx_video_spring :: proc(frame, fps: f64, spring: ^Raw_Video_Spring) -> f64 ---
+	zgx_video_player_new :: proc(runtime: Raw_Runtime, path: Raw_Str, scale: f32, error: proc "c" (data, user: rawptr, at: [^]u8, len: uint), data, user: rawptr) -> rawptr ---
+	zgx_video_player_name :: proc(p: rawptr, len: ^uint) -> [^]u8 ---
+	zgx_video_player_listen :: proc(p: rawptr, f: proc "c" (data, user: rawptr, event: ^Raw_Player_Event), data, user: rawptr) ---
+	zgx_video_player_open :: proc(p: rawptr, id, props: Raw_Str, frame: u64, error: proc "c" (data, user: rawptr, at: [^]u8, len: uint), data, user: rawptr) -> bool ---
+	zgx_video_player_seek :: proc(p: rawptr, frame: u64) ---
+	zgx_video_player_set :: proc(p: rawptr, which: u32, on: bool) ---
+	zgx_video_player_reload :: proc(p: rawptr) ---
+	zgx_video_player_frame :: proc(p: rawptr, playing: ^bool) -> u64 ---
+	zgx_video_player_error :: proc(p: rawptr, f: proc "c" (data, user: rawptr, at: [^]u8, len: uint), data, user: rawptr) -> bool ---
+	zgx_video_player_composition :: proc(p: rawptr, f: proc "c" (data, user: rawptr, c: ^Raw_Composition_Info), data, user: rawptr) -> bool ---
+	zgx_video_player_tracks :: proc(p: rawptr, f: proc "c" (data, user: rawptr, name: [^]u8, len: uint, from: u64, duration: i64), data, user: rawptr) ---
+	zgx_video_player_release :: proc(p: rawptr) ---
 }

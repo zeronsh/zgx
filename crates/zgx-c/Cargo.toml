@@ -40,6 +40,11 @@ audio-opus = ["zgx-audio/opus"]
 # models and environments drawn by zgx-3d. Off by default, as in zgx-script:
 # it links the 3D renderer. The prebuilt library has it.
 scene3d = ["dep:zgx-3d", "zgx-script/scene3d", "zgx-script/gltf"]
+# Videos (`zgx_video_*`, `src/embed/video.rs`): compositions rendered to
+# files, stills, stages, films, an encoder, sounds for drawing, captions,
+# and a player. Off by default: it links zgx-video. The prebuilt library
+# has it.
+video = ["dep:zgx-video", "dep:serde_json"]
 
 [dependencies]
 zgx = { path = "../zgx", default-features = false }
@@ -53,6 +58,9 @@ zgx-desktop = { path = "../zgx-desktop" }
 zgx-audio = { path = "../zgx-audio" }
 # 3D scenes (`src/embed/scene3d.rs`), with `scene3d`.
 zgx-3d = { path = "../zgx-3d", features = ["gltf"], optional = true }
+# Videos (`src/embed/video.rs`), with `video`; its props are JSON.
+zgx-video = { path = "../zgx-video", default-features = false, optional = true }
+serde_json = { version = "1", optional = true }
 # Terminal sessions of the app's own, with no view (`zgx_session_*`).
 zgx-terminal = { path = "../zgx-terminal" }
 # Text measured with no window (`zgx_headless_*`, for tests).

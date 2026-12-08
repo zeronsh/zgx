@@ -132,6 +132,33 @@ ui.model(s, {model = ui.load_model("assets/fox.glb"), fit = 2, animation = "Run"
 ui.scene3d(s, {ui.grow(1), ui.orbit(), ui.auto_rotate(f32(10))})
 ```
 
+## Video
+
+`ui.render_view` renders a composition built in Odin to a file, as Luau's
+compositions and a Rust app's `zgx_video::compose::render_view` do
+(`zgx/video.odin`, `docs/video.md`): the view is played on a virtual clock
+a frame at a time, as fast as the machine draws and the same way each time,
+and written as H.264, HEVC, ProRes 4444, VP9, AV1 (through ffmpeg, or macOS
+itself), numbered PNGs or a GIF. Its states live in the stage's own runtime,
+and its time is the clock's frame: `ui.video_sequence` shows its view only
+from a frame, its own clock starting then, and a computed value reads a
+clock with `ui.clock_frame`, `clock_map` or `clock_spring`. A Luau script's
+compositions render with `ui.render_video`, a still with `ui.render_still`,
+and play live in any app with `ui.video_player` and `ui.player_view`. Below
+them are stages, films, an encoder, sounds mixed and analysed for drawing,
+and captions. The prebuilt library has video built in (zgx-c's `video`).
+
+```odin
+Intro :: ui.Video_Composition{width = 1280, height = 720, fps = 30, duration = 90}
+report, err := ui.render_view(Intro, {output = "intro.mp4"}, proc(clock: ^ui.Video_Clock, _: rawptr) -> ui.Node {
+	return ui.column({ui.grow(1), ui.bg(ui.rgb(0x0d0a1f)),
+		ui.video_sequence(clock, 15, nil, proc(local: ^ui.Video_Clock, _: rawptr) -> ui.Node {
+			return ui.text({"Hello", ui.text_size(96)})
+		}),
+	})
+})
+```
+
 ## The library
 
 The package links zgx's library (zgx-c, Rust built ahead of time) from the
