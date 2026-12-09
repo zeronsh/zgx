@@ -34,6 +34,8 @@ struct El {
     /// For a scroll view: how far it is scrolled, and its styles over
     /// `scroll` (its view is made as it mounts, with its offset's signal).
     scroll: Option<(f32, Styler)>,
+    /// Scrolled across (`scroll_x`, `scrollLeft`) rather than down.
+    across: bool,
 }
 type Styler = Box<dyn FnOnce(View) -> View>;
 
@@ -45,6 +47,7 @@ fn col(view: View, style: &str) -> El {
         kids: Vec::new(),
         content: "",
         scroll: None,
+        across: false,
     }
 }
 /// A flex row.
@@ -55,6 +58,7 @@ fn row(view: View, style: &str) -> El {
         kids: Vec::new(),
         content: "",
         scroll: None,
+        across: false,
     }
 }
 /// A box filled with the `k`th shade.
@@ -95,10 +99,15 @@ impl El {
         let view = match self.scroll {
             None => self.view.id(id).children(kids),
             Some((offset, style)) => {
+                let (side, make): (_, fn(zgx::reactive::Signal<f32>) -> View) = if self.across {
+                    ("scrollLeft", scroll_x)
+                } else {
+                    ("scrollTop", scroll)
+                };
                 html.push_str(&format!(
-                    "<script>document.getElementById(\"{id}\").scrollTop={offset}</script>"
+                    "<script>document.getElementById(\"{id}\").{side}={offset}</script>"
                 ));
-                component(move |cx| style(scroll(cx.state(offset))).id(id).children(kids))
+                component(move |cx| style(make(cx.state(offset))).id(id).children(kids))
             }
         };
         (view, html)
@@ -607,6 +616,7 @@ fn label(value: &'static str, size: f32, line: f32, wrap: bool, view: View, styl
         kids: Vec::new(),
         content: value,
         scroll: None,
+        across: false,
     }
 }
 /// `extra`'s refinements on `base`: a label's flex and size settings.
@@ -831,6 +841,126 @@ fn scrolled() -> Scene {
                 "width:90px;height:120px;padding-bottom:10px;gap:3px",
                 rows(6, 25.).collect(),
             ),
+        ],
+    )
+}
+
+fn scrolled_more() -> Scene {
+    let chips = |n: usize, w: f32, style: &'static str, view: fn(View) -> View| {
+        (0..n).map(move |k| fill(k, view(div().w(w)), &format!("width:{w}px;{style}")))
+    };
+    let scroller = |offset: f32, (x, y): (f32, f32), across: bool, view: Styler, style: &str| {
+        let mut e = if across {
+            row(
+                div(),
+                &format!("overflow:auto;{style};background:{}", css(FRAME)),
+            )
+        } else {
+            col(
+                div(),
+                &format!("overflow:auto;{style};background:{}", css(FRAME)),
+            )
+        };
+        e.scroll = Some((
+            offset,
+            Box::new(move |v: View| view(v).bg(FRAME).absolute().left(x).top(y)),
+        ));
+        e.across = across;
+        e.style = format!("{};position:absolute;left:{x}px;top:{y}px", e.style);
+        e
+    };
+    layout_scene(
+        "geo_scroll_more",
+        (330., 230.),
+        vec![
+            // Across, scrolled to its end: the padding at the end scrolls in too.
+            scroller(
+                1000.,
+                (10., 10.),
+                true,
+                Box::new(|v| v.w(120.).h(40.).p(6.).gap(4.)),
+                "width:120px;height:40px;padding:6px;gap:4px",
+            )
+            .kids(chips(6, 30., "flex-shrink:0", |v| v.shrink_0())),
+            // Across, part way.
+            scroller(
+                33.5,
+                (140., 10.),
+                true,
+                Box::new(|v| v.w(120.).h(40.).px(5.).items_center()),
+                "width:120px;height:40px;padding:0 5px;align-items:center",
+            )
+            .kids(chips(5, 37.5, "height:20px;flex-shrink:0", |v| {
+                v.h(20.).shrink_0()
+            })),
+            // Scroll content keeps its extent along its axis (zgx's documented
+            // exception to shrinking; CSS: flex-shrink:0), and an item that
+            // grows fills a scroller its content doesn't.
+            scroller(
+                0.,
+                (10., 60.),
+                true,
+                Box::new(|v| v.w(120.).h(20.).gap(4.)),
+                "width:120px;height:20px;gap:4px",
+            )
+            .kids([
+                fill(0, div().w(30.).shrink_0(), "width:30px;flex-shrink:0"),
+                fill(1, div().grow().flex_basis(0.).shrink_0(), "flex:1 0 0px"),
+                fill(2, div().w(25.5).shrink_0(), "width:25.5px;flex-shrink:0"),
+            ]),
+            // Down, to its end: the last item's margin scrolls in.
+            scroller(
+                1000.,
+                (10., 90.),
+                false,
+                Box::new(|v| v.w(90.).h(120.).gap(3.)),
+                "width:90px;height:120px;gap:3px",
+            )
+            .kids((0..5).map(|k| {
+                if k == 4 {
+                    fill(
+                        k,
+                        div().h(25.).mb(12.).shrink_0(),
+                        "height:25px;margin-bottom:12px;flex-shrink:0",
+                    )
+                } else {
+                    fill(k, div().h(25.).shrink_0(), "height:25px;flex-shrink:0")
+                }
+            })),
+            // Down, holding a wrapping row.
+            scroller(
+                21.25,
+                (115., 90.),
+                false,
+                Box::new(|v| v.w(110.).h(120.).p(4.)),
+                "width:110px;height:120px;padding:4px",
+            )
+            .kid(
+                row(
+                    div().flex_wrap().gap(3.).shrink_0(),
+                    "flex-wrap:wrap;gap:3px;flex-shrink:0",
+                )
+                .kids(chips(9, 31., "height:30px", |v| v.h(30.))),
+            ),
+            // Down, a grid's rows scrolled.
+            {
+                let tracks = |s: &str| s.parse::<zgx::grid_tracks::GridTracks>().expect("tracks");
+                let mut e = scroller(
+                    17.,
+                    (235., 90.),
+                    false,
+                    Box::new(move |v| {
+                        v.w(85.)
+                            .h(120.)
+                            .grid()
+                            .grid_template_columns(tracks("1fr 1fr"))
+                            .gap(2.)
+                    }),
+                    "width:85px;height:120px;display:grid;grid-template-columns:1fr 1fr;gap:2px",
+                );
+                e.style = e.style.replace("display:flex;flex-direction:column;", "");
+                e.kids((0..10).map(|k| fill(k, div().h(23.), "height:23px")))
+            },
         ],
     )
 }
@@ -1529,5 +1659,6 @@ pub(super) fn scenes() -> Vec<Scene> {
         sized(),
         sizing_more(),
         margins_and_lines(),
+        scrolled_more(),
     ]
 }
