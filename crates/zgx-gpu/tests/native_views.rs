@@ -70,8 +70,16 @@ struct Window {
     shown: zgx::compose::ViewHandle,
 }
 impl Window {
-    /// A 64 by 64 window showing `view` whole, at scale 1.
+    /// A 64 by 64 window showing `view` whole, at scale 1; `None` with no
+    /// renderer a native painter could draw into.
     fn new(view: &GpuView) -> Option<Self> {
+        // Direct3D 11 (`ZGX_D3D11`) draws frames itself, wgpu on its no-op
+        // backend: no device for a painter, and a GPU view's image is left
+        // out of the frame (`d3d11_left_out`).
+        if cfg!(d3d11) && std::env::var_os("ZGX_D3D11").is_some_and(|value| value != "0") {
+            eprintln!("skipped: Direct3D 11 draws no native view (d3d11_left_out)");
+            return None;
+        }
         let gpu = GpuRenderer::new(64, 64).ok()?;
         let mut ui = Ui::new(64., 64.);
         let shown = ui.mount(
