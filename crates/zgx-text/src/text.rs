@@ -33,6 +33,34 @@ pub fn glyph_image(
     }
     swash.get_image_uncached(fonts, key)
 }
+/// `glyph_image` of each of `keys`, in `images` by index: Core Text's
+/// drawn on the system's threads at once (a page's first frame draws a
+/// thousand or more); one after another if one is too large for it.
+#[cfg(target_os = "macos")]
+#[doc(hidden)]
+pub fn glyph_images(
+    swash: &mut cosmic_text::SwashCache,
+    fonts: &mut FontSystem,
+    keys: &[cosmic_text::CacheKey],
+    images: &mut Vec<Option<cosmic_text::SwashImage>>,
+) {
+    let fits = |key: &cosmic_text::CacheKey| {
+        let size = f32::from_bits(key.font_size_bits);
+        !size.is_nan() && size <= MAX_GLYPH_SIZE
+    };
+    #[cfg(target_os = "macos")]
+    if keys.iter().all(fits) {
+        crate::core_text_glyphs::glyph_images(fonts, keys, images);
+        for (image, &key) in images.iter_mut().zip(keys) {
+            if image.is_none() {
+                *image = swash.get_image_uncached(fonts, key);
+            }
+        }
+        return;
+    }
+    images.clear();
+    images.extend(keys.iter().map(|&key| glyph_image(swash, fonts, key)));
+}
 /// How macOS's font smoothing thickens text of colour `color` (its alpha
 /// aside), for `smoothed`: 0 not at all (off macOS, and where the user
 /// turned smoothing off), else 1 to 5, its luminance in the four steps Core
