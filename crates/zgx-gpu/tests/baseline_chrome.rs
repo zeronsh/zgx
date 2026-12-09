@@ -37,7 +37,7 @@ fn glyphs_sit_on_chromes_baseline() {
             ..Default::default()
         };
         let (places, ..) = zgx_gpu::plain_glyph_places(
-            &mut fonts, &mut cache, &text, size, &font, 1_000., 100., scale,
+            &mut fonts, &mut cache, &text, size, &font, 1_000., 100., scale, 0.,
         )
         .expect("plain text");
         for (_, _, y) in places {
