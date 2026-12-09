@@ -221,6 +221,21 @@ fn weight_trait(font: CFTypeRef) -> Option<f64> {
     read_f64(unsafe { CFDictionaryGetValue(traits.0, kCTFontWeightTrait) })
 }
 
+/// Apple Color Emoji at `size`.
+fn emoji_font(size: f64) -> Option<Owned> {
+    let units: Vec<u16> = "AppleColorEmoji".encode_utf16().collect();
+    // SAFETY: a string of the name's units and a font made by it, each
+    // released once.
+    unsafe {
+        let name = Owned::new(CFStringCreateWithCharacters(
+            std::ptr::null(),
+            units.as_ptr(),
+            units.len() as isize,
+        ))?;
+        Owned::new(CTFontCreateWithName(name.0, size, std::ptr::null()))
+    }
+}
+
 /// The face of a run that lacks a character, in its font system's database
 /// (`cosmic_text::PlatformFallbackFn`).
 type Base<'a> = (&'a cosmic_text::fontdb::Database, cosmic_text::fontdb::ID);
@@ -272,8 +287,22 @@ fn fallback_font(c: char, weight: u16, size: f64, base: Option<Base>) -> Option<
         // per-script standard font first: `standard_families`).
         let substitute = Owned::new(CTFontCreateForString(base.0, text.0, range))?;
         let name = Owned::new(CTFontCopyPostScriptName(substitute.0))?;
-        if string(name.0).is_none_or(|name| name == "LastResort" || name == ".LastResort") {
+        let name = string(name.0);
+        if name
+            .as_deref()
+            .is_none_or(|name| name == "LastResort" || name == ".LastResort")
+        {
             return None;
+        }
+        // Emoji in Apple Color Emoji itself, as Blink draws them
+        // (`kColorEmojiFontMac`), not the interface face Core Text gives
+        // system-ui (`.AppleColorEmojiUI`, the collection's second): that
+        // face's bitmaps sit 1/8 em higher and further right, and are
+        // tracked wider.
+        if name.as_deref() == Some(".AppleColorEmojiUI")
+            && let Some(emoji) = emoji_font(size)
+        {
+            return Some((emoji, units));
         }
         // Its family again at Blink's weight, where it differs, if that face
         // holds the character.
