@@ -2,7 +2,7 @@
 //
 //	bindings/odin/build.sh
 //	odin test bindings/odin/tests -collection:lib=bindings/odin \
-//	  -collection:foreign=bindings/odin/foreign
+//	  -collection:foreign=bindings/odin/zgx/foreign
 package zgx_test
 
 import "core:fmt"

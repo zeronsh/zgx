@@ -1,0 +1,17 @@
+# zgx's Odin package, for opm (github.com/zeronsh/opm):
+#
+#   [dependencies]
+#   zgx = { git = "https://github.com/zeronsh/zgx", subdir = "bindings/odin/zgx", version = "v0.2.1" }
+#
+# and `import ui "libs:zgx"`. opm installs this platform's prebuilt library
+# from the release the version names into the `foreign` collection; a
+# checkout (`opm link zgx <zgx>/bindings/odin/zgx`) uses `foreign/` here,
+# which `bindings/odin/build.sh` fills. Its version is the workspace's
+# (zgx-c's tests check), whose release carries the archives.
+[package]
+name = "zgx"
+version = "0.2.1"
+
+[foreign.zgx]
+dev = "foreign"
+assets = { linux-amd64 = "zgx-foreign-linux-amd64.tar.gz", linux-arm64 = "zgx-foreign-linux-arm64.tar.gz", macos-arm64 = "zgx-foreign-macos-arm64.tar.gz", macos-amd64 = "zgx-foreign-macos-amd64.tar.gz", windows-amd64 = "zgx-foreign-windows-amd64.zip" }

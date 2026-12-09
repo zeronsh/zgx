@@ -695,6 +695,22 @@ jobs:
           "$dir/odin" build bindings/odin/examples/counter $collections -out:target/counter
           "$dir/odin" build bindings/odin/examples/counter $collections -define:ZGX_SHARED=true -out:target/counter-shared
           "$dir/odin" build bindings/odin/examples/messages $collections -out:target/messages
+      # zgx's Odin package as an app gets it: opm installs it by version, in
+      # a project outside this checkout, with the archive above as its
+      # release's (a stand-in for GitHub serves both), and counter is built
+      # and run against it (scripts/odin_package_check.sh).
+      - uses: actions/cache@v4
+        with:
+          path: ~/.local/odin-tools
+          key: odin-tools-${{ hashFiles('scripts/odin_tools.sh') }}-linux-amd64
+      - name: The Odin package, installed by opm
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          tools=$(scripts/odin_tools.sh "$HOME/.local/odin-tools")
+          ODIN=$(echo "$tools" | sed -n 1p) OPM=$(echo "$tools" | sed -n 2p) \
+            scripts/odin_package_check.sh target/odin-dist/zgx-foreign-linux-amd64.tar.gz
       # zgx-c's own tests (the ABI, composition), which the workspace's
       # test runs leave out.
       - name: zgx-c

@@ -381,3 +381,57 @@ fn odin_parity_counts() {
         println!("{file}: {have} in Odin, {missing} missing, {exceptions} exceptions");
     }
 }
+
+/// The Odin package opm installs (`bindings/odin/zgx/odin.toml`) is the
+/// workspace's version, whose release carries its library's archives
+/// (`tag = "v{version}"`), and names an archive for each platform the
+/// release builds one for (release.yml's `foreign` job), no more.
+#[test]
+fn the_odin_package_is_the_workspace_version_with_every_release_archive() {
+    let version = |text: &str, path: &str| -> String {
+        let line = (text.lines())
+            .find(|l| l.starts_with("version = \""))
+            .unwrap_or_else(|| panic!("{path}: no version"));
+        line["version = \"".len()..line.len() - 1].to_owned()
+    };
+    let package = read("bindings/odin/zgx/odin.toml");
+    assert_eq!(
+        version(&package, "bindings/odin/zgx/odin.toml"),
+        version(&read("Cargo.toml"), "Cargo.toml"),
+        "bindings/odin/zgx/odin.toml's version is the workspace's: a release's tag names both"
+    );
+    let assets = (package.lines())
+        .find(|l| l.starts_with("assets = {"))
+        .expect("bindings/odin/zgx/odin.toml: [foreign.zgx] assets");
+    let inside = assets["assets = {".len()..]
+        .trim_end()
+        .trim_end_matches('}');
+    let named: BTreeSet<String> = (inside.split(','))
+        .filter_map(|pair| pair.split_once('='))
+        .map(|(platform, file)| {
+            let (platform, file) = (platform.trim(), file.trim().trim_matches('"'));
+            let ext = if platform.starts_with("windows") {
+                "zip"
+            } else {
+                "tar.gz"
+            };
+            assert_eq!(
+                file,
+                format!("zgx-foreign-{platform}.{ext}"),
+                "{platform}'s archive"
+            );
+            platform.to_owned()
+        })
+        .collect();
+    let built: BTreeSet<String> = (read(".github/workflows/release.yml").lines())
+        .filter_map(|l| {
+            l.split_once("platform: ")
+                .map(|(_, p)| p.trim_end_matches(" }").trim())
+        })
+        .map(str::to_owned)
+        .collect();
+    assert_eq!(
+        named, built,
+        "the package's archives are those release.yml builds"
+    );
+}

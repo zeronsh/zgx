@@ -5,9 +5,9 @@
 # (`-define:ZGX_SHARED=true`, for development). A release archive holds the
 # same `zgx/<platform>/` folder (`--archive`), and opm fills it from one.
 #
-#   bindings/odin/build.sh [out]        # out defaults to bindings/odin/foreign
+#   bindings/odin/build.sh [out]        # out defaults to bindings/odin/zgx/foreign
 #   odin run bindings/odin/examples/counter \
-#     -collection:lib=bindings/odin -collection:foreign=bindings/odin/foreign
+#     -collection:lib=bindings/odin -collection:foreign=bindings/odin/zgx/foreign
 #
 #   ZGX_C_PROFILE=dist bindings/odin/build.sh --archive <out>
 #     # also writes <out>/zgx-foreign-<platform>.tar.gz (.zip on Windows),
@@ -16,7 +16,7 @@ set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 archive=
 [ "${1:-}" = --archive ] && { archive=1; shift; }
-out=${1:-"$here/foreign"}
+out=${1:-"$here/zgx/foreign"}
 root="$here/../.."
 target=${CARGO_TARGET_DIR:-"$root/target"}
 # `ZGX_C_PROFILE=dev` builds unoptimized, sharing a test build's crates;

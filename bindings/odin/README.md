@@ -230,21 +230,32 @@ installed or found at run time; `-define:ZGX_SHARED=true` links the shared one
 (found beside the app: macOS by `@rpath`, Linux by its SONAME, Windows beside
 the executable). `-define:ZGX_LIB=<file>` names the library file itself.
 
-opm fills the folder from a release. Without opm, any of these gives one, and
+opm fills the folder from a release: an app's `odin.toml` names the package
+by version, and `opm sync` installs this platform's archive of that
+release (`zgx/odin.toml` names them):
+
+```toml
+[dependencies]
+zgx = { git = "https://github.com/zeronsh/zgx", subdir = "bindings/odin/zgx", version = "v0.2.1" }
+```
+
+A checkout is used in its place with `opm link zgx <zgx>/bindings/odin/zgx`
+after `bindings/odin/build.sh`, which builds into `zgx/foreign`, the
+package's folder for one. Without opm, any of these gives one, and
 `-collection:foreign=<folder>` is all Odin needs:
 
 - A release's archive, `zgx-foreign-<platform>.tar.gz` (`.zip` on Windows),
   unpacked into the folder: it holds `zgx/<platform>/`, with zgx's licence and
   its dependencies' (`THIRD-PARTY.md`).
 - `bindings/odin/build.sh [folder]` from a checkout of zgx (it needs Rust),
-  into `bindings/odin/foreign` by default.
+  into `bindings/odin/zgx/foreign` by default.
 
 ```sh
 bindings/odin/build.sh
 odin run bindings/odin/examples/counter \
-  -collection:lib=bindings/odin -collection:foreign=bindings/odin/foreign
+  -collection:lib=bindings/odin -collection:foreign=bindings/odin/zgx/foreign
 odin test bindings/odin/tests \
-  -collection:lib=bindings/odin -collection:foreign=bindings/odin/foreign
+  -collection:lib=bindings/odin -collection:foreign=bindings/odin/zgx/foreign
 ```
 
 On Linux, linking needs libdbus-1's and ALSA's development packages

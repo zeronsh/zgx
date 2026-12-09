@@ -4,7 +4,7 @@
 //
 //	bindings/odin/build.sh
 //	odin run bindings/odin/examples/notes \
-//	  -collection:lib=bindings/odin -collection:foreign=bindings/odin/foreign
+//	  -collection:lib=bindings/odin -collection:foreign=bindings/odin/zgx/foreign
 package notes
 
 import "core:fmt"

@@ -6,7 +6,7 @@
 //
 //	bindings/odin/build.sh
 //	odin run bindings/odin/examples/composed \
-//	  -collection:lib=bindings/odin -collection:foreign=bindings/odin/foreign
+//	  -collection:lib=bindings/odin -collection:foreign=bindings/odin/zgx/foreign
 package composed
 
 import ui "lib:zgx"
