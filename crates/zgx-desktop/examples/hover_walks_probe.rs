@@ -104,16 +104,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 let walks = || ui.upgrade().map_or(0, |ui| ui.scene.borrow().hit_walks());
                 let (mut counted, mut walked, mut twice, mut most) = (0, 0, 0, 0);
                 let mut last = walks();
+                let mut seen = frames.last().map(|frame| frame.index);
                 let until = Instant::now() + Duration::from_secs(3);
                 while Instant::now() < until {
-                    frames.next().await;
+                    let frame = frames.next().await;
                     let now = walks();
                     let these = now - last;
                     last = now;
+                    // The refreshes since the last this task saw: on a
+                    // loaded machine it misses one, and the walks it counts
+                    // then are two frames'.
+                    let spanned = seen.map_or(1, |seen| frame.index.saturating_sub(seen).max(1));
+                    seen = Some(frame.index);
                     counted += 1;
                     walked += u64::from(these > 0);
-                    twice += u64::from(these > 1);
-                    most = most.max(these);
+                    twice += u64::from(these > spanned);
+                    most = most.max(these.div_ceil(spanned));
                 }
                 println!("WALKS frames={counted} walked={walked} twice={twice} most={most}");
                 window.close();
