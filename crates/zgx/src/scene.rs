@@ -3781,6 +3781,11 @@ pub struct Scene {
     /// the one its text is in. Kept out of the cold maps so that a text in
     /// a scene with none pays one test for it (`set_font`).
     languages: bool,
+    /// A font set is adjusted before it is kept (`set_font_adjusted`): a
+    /// node says a language (`languages`), or the pixel scale rounds a
+    /// normal line otherwise (`LineHeight::normal_at`). One test in
+    /// `set_font` for both, and only for a font that changed.
+    adjusts_fonts: bool,
     /// Two counts in one word, each a single test: below `SPECIAL_UNIT`,
     /// the nodes whose children's changes and styles need looking at
     /// (contents nodes, zoomed ones and parents painting raised children in
@@ -4150,6 +4155,7 @@ impl Scene {
             overfull: Vec::new(),
             relative_count: 0,
             languages: false,
+            adjusts_fonts: false,
             contents_count: 0,
             corner_boxes: 0,
             kinds_watched: false,
@@ -7802,8 +7808,7 @@ impl Scene {
                 TextAlign::Start => !node.rtl,
                 TextAlign::End => false,
                 _ => true,
-            }
-            && !self.scales_line(&font.line_height);
+            };
         if !kept {
             return self.set_font(id, font.clone());
         }
@@ -7811,17 +7816,14 @@ impl Scene {
         if node.font == *font && node.align_logical == logical {
             return;
         }
-        if self.languages {
-            return self.set_font_in_language(id, font.clone(), logical);
+        if self.adjusts_fonts {
+            return self.set_font_adjusted(id, font.clone(), logical);
         }
         self.store_font(id, font.clone(), logical);
     }
     /// Font changes affect shaping, layout, paint and retained layer contents.
     pub fn set_font(&mut self, id: NodeId, mut font: crate::text_layout::FontStyle) {
         font.weight = font.weight.clamp(1, 1000);
-        if self.scales_line(&font.line_height) {
-            self.scale_line(&mut font.line_height);
-        }
         // Text starts at the right of a line that runs right to left, and
         // ends at its left. `Start` stays for left to right (the shaper's
         // natural alignment); `End` is the right then.
@@ -7838,31 +7840,14 @@ impl Scene {
             return;
         }
         // The language its text is in, where it or what holds it says one
-        // (`language_features`): looked at only for a font that changed (a
-        // text that took one compares unequal until it has taken it again).
-        // Most text is in no scene that says a language.
-        if self.languages {
-            return self.set_font_in_language(id, font, logical);
+        // (`language_features`), and a normal line at the pixel scale
+        // (`LineHeight::normal_at`): looked at only for a font that changed
+        // (a text that took one compares unequal until it has taken it
+        // again). Most text is in a scene that says no language, at 1x.
+        if self.adjusts_fonts {
+            return self.set_font_adjusted(id, font, logical);
         }
         self.store_font(id, font, logical);
-    }
-    /// Whether a font of `line` line height is stored otherwise at this
-    /// scene's pixel scale: normal, and not yet normal at it
-    /// (`scale_line`). Never without a pixel scale.
-    #[inline]
-    fn scales_line(&self, line: &crate::text_layout::LineHeight) -> bool {
-        self.pixel_scale > 0.
-            && line.is_normal()
-            && *line != crate::text_layout::LineHeight::normal_at(self.pixel_scale)
-    }
-    /// A normal `line` made normal at the pixel scale, its font's metrics
-    /// rounding at the device's pixels as Chrome's do there
-    /// (`LineHeight::normal_at`): a 12 px line of Geist is 15.5 points at
-    /// 2x, not 16.
-    #[cold]
-    #[inline(never)]
-    fn scale_line(&self, line: &mut crate::text_layout::LineHeight) {
-        *line = crate::text_layout::LineHeight::normal_at(self.pixel_scale);
     }
     /// `font` is node `id`'s, aligned as `logical` says (`set_font`).
     #[inline(always)]
@@ -7878,17 +7863,26 @@ impl Scene {
         self.invalidate(id, PAINT);
         self.invalidate_layout(id);
     }
-    /// `set_font` in a scene where a node says a language: `font` given
-    /// the one its text is in (`language_features`) first.
+    /// `set_font` in a scene that adjusts fonts (`adjusts_fonts`): `font`
+    /// given the language its text is in (`language_features`), where a
+    /// node says one, and a normal line the pixel scale's
+    /// (`LineHeight::normal_at`): its font's metrics round at the device's
+    /// pixels, as Chrome's do there (12 px of Geist is 15.5 points at 2x,
+    /// not 16).
     #[cold]
     #[inline(never)]
-    fn set_font_in_language(
+    fn set_font_adjusted(
         &mut self,
         id: NodeId,
         mut font: crate::text_layout::FontStyle,
         logical: Option<crate::text_layout::TextAlign>,
     ) {
-        font.features = self.language_features(id, &font.features);
+        if font.line_height.is_normal() {
+            font.line_height = crate::text_layout::LineHeight::normal_at(self.pixel_scale);
+        }
+        if self.languages {
+            font.features = self.language_features(id, &font.features);
+        }
         if self.node(id).font == font && self.node(id).align_logical == logical {
             return;
         }
@@ -9795,6 +9789,7 @@ impl Scene {
         };
         maps.language_revision += 1;
         self.languages = !maps.languages.is_empty();
+        self.adjusts_fonts = self.languages || rounds_lines(self.pixel_scale);
         self.sync_cold(id);
         self.retake_languages(id);
     }
@@ -10310,6 +10305,7 @@ impl Scene {
             if maps.languages.remove(&id).is_some() {
                 maps.language_revision += 1;
                 self.languages = !maps.languages.is_empty();
+                self.adjusts_fonts = self.languages || rounds_lines(self.pixel_scale);
             }
             if maps.drop_shadows.remove(&id).is_some() {
                 self.filtered.set(self.filtered.get() - 1);
@@ -16817,6 +16813,7 @@ impl Scene {
             return;
         }
         self.pixel_scale = scale;
+        self.adjusts_fonts = self.languages || rounds_lines(scale);
         self.watch_kinds();
         // Which boxes lie off the new grid (`off_grid`), each node's.
         self.off_grid_count = 0;
@@ -16846,7 +16843,7 @@ impl Scene {
         for id in boxes {
             self.round_again(id);
         }
-        // Normal lines round at the new scale (`scale_line`): each node's
+        // Normal lines round at the new scale (`set_font_adjusted`): each node's
         // is stored so, and text lays out again (a box only holds its font
         // for what it holds, as `set_font_text_shaper` relays text alone).
         let scaled = crate::text_layout::LineHeight::normal_at(scale);
@@ -18738,6 +18735,11 @@ fn snap_clip(rect: Rect, scale: f32) -> Rect {
 /// rounds a box's painted edges (`LayoutUnit::Round`). The pixels painted
 /// are those whose centres lie in `rect`, a centre on its left or top edge
 /// left to the box before it. A box with any size keeps a pixel each way.
+/// Whether a normal line rounds otherwise at pixel scale `scale`
+/// (`LineHeight::normal_at`): at any but 1x, or none.
+fn rounds_lines(scale: f32) -> bool {
+    crate::text_layout::LineHeight::normal_at(scale) != crate::text_layout::LineHeight::NORMAL
+}
 fn snap_box(rect: Rect, scale: f32) -> Rect {
     // `floor` without a call: x86-64's baseline has no rounding
     // instruction. Truncation is `floor` for what's at or above zero;

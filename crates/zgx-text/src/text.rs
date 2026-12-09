@@ -180,15 +180,11 @@ fn normal_pitch(fonts: &mut FontSystem, font: &zgx::text_layout::FontStyle, size
         FontFamily::Serif => 2,
         FontFamily::Monospace => 3,
     };
-    // A device scale's top 21 bits above the weight's 10 (every scale a
-    // host sets, 1.25 or 1.75 too, is exact in them); none at 1x.
-    let scale = font
-        .line_height
-        .normal_scale()
-        .map_or(0, |s| s.to_bits() >> 11);
+    // A device scale's bits above the weight's 10 (`scale_bits`); none at
+    // 1x.
     let key = cosmic_text::PitchKey {
         words: u64::from(size.to_bits()) << 32
-            | u64::from(scale) << 11
+            | u64::from(font.line_height.scale_bits())
             | u64::from(font.weight) << 1
             | u64::from(font.italic),
         name,

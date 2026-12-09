@@ -76,6 +76,15 @@ impl LineHeight {
         (self.0 as i32 <= 0 && self != Self::NORMAL).then(|| -f32::from_bits(self.0))
     }
 
+    /// A normal line's scale (`normal_at`) as the top 21 bits of its own,
+    /// the bottom 11 clear: 0 for `NORMAL`. A cache key's part (every
+    /// scale a host sets, 1.25 or 1.75 too, is exact in them).
+    #[doc(hidden)]
+    #[inline]
+    pub fn scale_bits(self) -> u32 {
+        self.0 & !0x7ff
+    }
+
     /// The line height in logical pixels, or `None` for normal.
     pub fn pixels(self) -> Option<f32> {
         (self.0 as i32 > 0).then(|| f32::from_bits(self.0))
