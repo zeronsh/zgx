@@ -599,6 +599,29 @@ def linux_runner(enabled: bool, own: bool, image: bool | None, jobs: list[dict],
     return True, "xeon-linux"
 
 
+# Under a backlog the queue linux_runner reads is blind: it reads the last few
+# runs of ci.yml, and with dozens queued those are pushes not yet planned, so
+# xeon-linux looks idle to every run and its four runners would take the Linux
+# jobs of all of them (six a run, Dec 9: 57 runs queued). Then one run in
+# XEON_LINUX_SHARE takes xeon-linux, about what four runners clear beside the
+# hosted pool's twenty, and the rest stay hosted.
+XEON_BACKLOG_RUNS = 10  # runs of ci.yml queued at once: a backlog
+XEON_LINUX_SHARE = 4
+
+
+def backlog_share(queued: int | None, run: int) -> tuple[bool, str]:
+    """Whether run number `run` may take xeon-linux with `queued` runs of ci.yml queued (None: couldn't tell)."""
+    if queued is None:
+        return False, "hosted: couldn't count the runs queued"
+    if queued >= XEON_BACKLOG_RUNS and run % XEON_LINUX_SHARE:
+        return False, f"hosted: {queued} runs queued, and xeon-linux takes one run in {XEON_LINUX_SHARE} then"
+    return True, "xeon-linux"
+
+
+def queued_runs(repo: str) -> int:
+    return api(f"/repos/{repo}/actions/workflows/ci.yml/runs?status=queued&per_page=1")["total_count"]
+
+
 def epoch(timestamp: str | None) -> float | None:
     return calendar.timegm(time.strptime(timestamp, "%Y-%m-%dT%H:%M:%SZ")) if timestamp else None
 
@@ -859,6 +882,12 @@ def main() -> int:
             linux_xeon, reason = False, f"hosted: couldn't read xeon's jobs ({read_error})"
         else:
             linux_xeon, reason = linux_runner(linux_on, own, image, seen[XEON_LINUX_LABEL], time.time())
+        if linux_xeon:
+            try:
+                queued = queued_runs(repo)
+            except (OSError, KeyError, ValueError):
+                queued = None
+            linux_xeon, reason = backlog_share(queued, int(os.environ.get("GITHUB_RUN_NUMBER", "0")))
         for job in LINUX:
             if jobs[job]:
                 why[job] = f"{why[job]}; {reason}"

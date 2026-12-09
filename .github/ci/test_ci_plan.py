@@ -465,6 +465,17 @@ class LinuxOnXeonTests(unittest.TestCase):
         few = up + [self.beat(status="queued", queued_ago=60)] * (plan.XEON_LINUX_BEHIND - 1)
         self.assertTrue(plan.linux_runner(True, True, True, few, self.NOW)[0])
 
+    def test_under_a_backlog_one_run_in_a_share_takes_xeon_linux(self):
+        few = plan.XEON_BACKLOG_RUNS - 1
+        for run in range(plan.XEON_LINUX_SHARE * 2):
+            self.assertEqual(plan.backlog_share(few, run), (True, "xeon-linux"))
+        many = [plan.backlog_share(plan.XEON_BACKLOG_RUNS, run) for run in range(plan.XEON_LINUX_SHARE * 3)]
+        self.assertEqual(sum(on for on, _ in many), 3)
+        self.assertTrue(all(why.startswith("hosted: ") and "runs queued" in why for on, why in many if not on))
+        on, why = plan.backlog_share(None, 0)
+        self.assertFalse(on)
+        self.assertIn("couldn't count", why)
+
     def test_linux_on_xeon_reserves_no_hosted_runner(self):
         jobs = {job: job in plan.LINUX for job in plan.JOBS}
         running = plan.jobs_to_run(*plan.suites_of(jobs))
