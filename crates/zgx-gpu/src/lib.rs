@@ -22357,7 +22357,7 @@ pub(crate) fn image_effect_source() -> String {
 }
 /// draw.wgsl's lines working out a box's corner, and what they become for
 /// continuous corners: a second `shade` that way, not a copy to keep in step.
-const CONTINUOUS_LINES: [(&str, &str); 6] = [
+const CONTINUOUS_LINES: [(&str, &str); 5] = [
     (
         wgsl_text!("   let distance=reach+min(max(q.x,q.y),0.)-radius;\n"),
         wgsl_text!(
@@ -22386,13 +22386,6 @@ const CONTINUOUS_LINES: [(&str, &str); 6] = [
         ),
         wgsl_text!(
             "     let curved=continuous&&inner_radius>0.;\n     var inner=vec3f();\n     if curved {inner=corner_edge(box.zw*0.5-abs(centred(v.position.xy,box)),inner_radius,box.zw);}\n     var inside=select(length(max(iq,vec2f()))+min(max(iq.x,iq.y),0.)-inner_radius,inner.x,curved);\n     if across!=down&&!curved {\n       var radii=clamp(vec2(radius)-vec2(across,down),vec2f(),inner_cap);\n       radii=select(radii,vec2f(),vec2(min(radii.x,radii.y)<=0.));\n       let eq=iq-vec2(inner_radius)+radii;\n       inside=max(eq.x-radii.x,eq.y-radii.y);\n       if min(eq.x,eq.y)>0. {\n         if min(radii.x,radii.y)>0. {\n           let k0=length(eq/radii); let k1=length(eq/(radii*radii));\n           inside=k0*(k0-1.)/k1;\n         } else {inside=length(eq);}\n       }\n     }\n"
-        ),
-    ),
-    // `CALayer`'s ramp is a pixel across its gradient, however thin that is.
-    (
-        wgsl_text!("     let aa=max(slope.x+slope.y,min(0.5,1./viewport.z));\n"),
-        wgsl_text!(
-            "     let aa=select(max(slope.x+slope.y,min(0.5,1./viewport.z)),slope.x+slope.y,continuous);\n"
         ),
     ),
     (

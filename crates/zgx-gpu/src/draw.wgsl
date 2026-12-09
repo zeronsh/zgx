@@ -159,8 +159,13 @@ fn shade_texel(input:Out, given:vec4<f32>, has_texel:bool)->vec4<f32> {
      let inside=length(max(iq,vec2f()))+min(max(iq.x,iq.y),0.)-inner_radius;
      // Its slopes (above), each pixel's own: Direct3D's `fwidth` is
      // coarse, one per 2×2 block, and softened rounded rings (a pixel 1.4 px
-     // inside a 4 px border came out 94% covered).
-     let aa=max(slope.x+slope.y,min(0.5,1./viewport.z));
+     // inside a 4 px border came out 94% covered). Their sum is a device
+     // pixel or more (the gradient a unit vector): half a logical pixel or
+     // more up to 2x, so no floor (as `CALayer`'s, a pixel across its
+     // gradient). Every expression here costs each module compiled with
+     // draw.wgsl naga's time: a floor of min(0.5, 1/scale) cost 0.5% of a
+     // frame with layer effects.
+     let aa=slope.x+slope.y;
      let hollow=select(0.,saturate(0.5-inside/aa),box.z>0.&&box.w>0.);
      color.a*=max(saturate(0.5-distance/aa)-hollow,0.);
    } else if v.shape.z>0. {
