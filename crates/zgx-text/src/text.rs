@@ -617,6 +617,16 @@ pub fn set_buffer_text(
         let spans = fallback_spans(fonts, text, font, base.clone());
         buffer.set_rich_text(spans, &base, Shaping::Advanced, alignment(font));
     }
+    buffer.set_wrap(wrap(font));
+}
+/// How `font`'s lines wrap: between words, and a word too wide for any
+/// line between its graphemes, unless it keeps its words whole (CSS's
+/// `overflow-wrap: normal`, `FontStyle::keep_words`).
+pub(crate) fn wrap(font: &zgx::text_layout::FontStyle) -> cosmic_text::Wrap {
+    match font.keep_words {
+        true => cosmic_text::Wrap::Word,
+        false => cosmic_text::Wrap::WordOrGlyph,
+    }
 }
 /// A caret position in shaped text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2936,6 +2946,7 @@ fn rich_buffer_built<const BOX_SPANS: bool>(
         Shaping::Advanced,
         alignment(base.map_or(&default_font, |run| &run.font)),
     );
+    buffer.set_wrap(wrap(base.map_or(&default_font, |run| &run.font)));
     if boxes.is_some() {
         buffer.find_inline_boxes();
     }
