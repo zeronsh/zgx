@@ -1,12 +1,15 @@
 //! Glyphs drawn by DirectWrite (Windows), as Chrome draws them there, for
 //! every face but a colour one's (`Font::is_color`), a pixel font's and one
 //! DirectWrite can't read, whose glyphs are swash's (`text::glyph_image`).
-//! Asked as Skia's DirectWrite scaler asks (`SkScalerContext_DW`): greyscale
-//! coverage (`DWRITE_TEXTURE_ALIASED_1x1`) with DirectWrite's grid fitting
-//! on, as Chrome's medium hinting has it, symmetric or not as the face's
-//! `gasp` table says, at the cache key's size and subpixel offset. swash's
-//! coverage of the same outline differed from it by more than 2 levels in
-//! nine pixels of ten along a stem's edges. The glyph comes out as swash's
+//! Asked as Skia's DirectWrite scaler asks (`SkScalerContext_DW`) for
+//! greyscale text where Chrome turns LCD text off (`--disable-lcd-text`, a
+//! layer that can't take it): ClearType coverage (`DWRITE_TEXTURE_CLEARTYPE_3x1`)
+//! averaged over each pixel's three subpixels (`kGenA8FromLCD`), with
+//! DirectWrite's grid fitting on, as Chrome's medium hinting has it,
+//! symmetric or not as the face's `gasp` table says, at the cache key's size
+//! and subpixel offset. swash's coverage of the same outline differed from
+//! Chrome's by more than 2 levels in nine pixels of ten along a stem's
+//! edges, and DirectWrite's greyscale texture (some 40 levels) as much. The glyph comes out as swash's
 //! would: an alpha mask placed from the pen position, for the atlas to take
 //! like any other; Chrome's contrast is given it after
 //! (`text::chrome_contrast`), as Skia gives it DirectWrite's.
@@ -22,8 +25,8 @@ use windows::Win32::Graphics::DirectWrite::{
     DWRITE_FONT_SIMULATIONS_NONE, DWRITE_GLYPH_OFFSET, DWRITE_GLYPH_RUN,
     DWRITE_GRID_FIT_MODE_DISABLED, DWRITE_GRID_FIT_MODE_ENABLED, DWRITE_MATRIX,
     DWRITE_MEASURING_MODE_NATURAL, DWRITE_RENDERING_MODE, DWRITE_RENDERING_MODE_NATURAL,
-    DWRITE_RENDERING_MODE_NATURAL_SYMMETRIC, DWRITE_TEXT_ANTIALIAS_MODE_GRAYSCALE,
-    DWRITE_TEXTURE_ALIASED_1x1, DWriteCreateFactory, IDWriteFactory, IDWriteFactory2,
+    DWRITE_RENDERING_MODE_NATURAL_SYMMETRIC, DWRITE_TEXT_ANTIALIAS_MODE_CLEARTYPE,
+    DWRITE_TEXTURE_CLEARTYPE_3x1, DWriteCreateFactory, IDWriteFactory, IDWriteFactory2,
     IDWriteFactory6, IDWriteFontFace, IDWriteFontFace5, IDWriteFontFile, IDWriteFontResource,
     IDWriteInMemoryFontFileLoader,
 };
@@ -311,18 +314,35 @@ fn draw(cache: &mut Cache, fonts: &mut FontSystem, key: CacheKey) -> Option<Swas
     // SAFETY: the run's pointers are to locals alive through the calls; the
     // texture is as large as the bounds it is asked for.
     let drawn = unsafe {
-        let analysis = factory.analysis.CreateGlyphRunAnalysis(
-            &run,
-            Some(&transform),
-            rendering,
-            DWRITE_MEASURING_MODE_NATURAL,
-            grid,
-            DWRITE_TEXT_ANTIALIAS_MODE_GRAYSCALE,
-            0.,
-            0.,
-        );
+        // As Skia asks: through `IDWriteFactory2` only to turn grid
+        // fitting off, else the first factory's (DirectWrite 2's is poor at
+        // ClearType with grid fitting, Skia notes).
+        let analysis = match grid == DWRITE_GRID_FIT_MODE_DISABLED {
+            true => factory.analysis.CreateGlyphRunAnalysis(
+                &run,
+                Some(&transform),
+                rendering,
+                DWRITE_MEASURING_MODE_NATURAL,
+                grid,
+                DWRITE_TEXT_ANTIALIAS_MODE_CLEARTYPE,
+                0.,
+                0.,
+            ),
+            false => {
+                let base: &IDWriteFactory = &factory.factory;
+                base.CreateGlyphRunAnalysis(
+                    &run,
+                    1.,
+                    Some(&transform),
+                    rendering,
+                    DWRITE_MEASURING_MODE_NATURAL,
+                    0.,
+                    0.,
+                )
+            }
+        };
         analysis.and_then(|analysis| {
-            let bounds: RECT = analysis.GetAlphaTextureBounds(DWRITE_TEXTURE_ALIASED_1x1)?;
+            let bounds: RECT = analysis.GetAlphaTextureBounds(DWRITE_TEXTURE_CLEARTYPE_3x1)?;
             if bounds.left >= bounds.right || bounds.top >= bounds.bottom {
                 return Ok(None);
             }
@@ -330,8 +350,12 @@ fn draw(cache: &mut Cache, fonts: &mut FontSystem, key: CacheKey) -> Option<Swas
                 (bounds.right - bounds.left) as usize,
                 (bounds.bottom - bounds.top) as usize,
             );
-            let mut data = vec![0u8; w * h];
-            analysis.CreateAlphaTexture(DWRITE_TEXTURE_ALIASED_1x1, &bounds, &mut data)?;
+            let mut rgb = vec![0u8; w * h * 3];
+            analysis.CreateAlphaTexture(DWRITE_TEXTURE_CLEARTYPE_3x1, &bounds, &mut rgb)?;
+            // Each pixel's three subpixels' mean, as Skia's `RGBToA8`.
+            let data = (rgb.as_chunks::<3>().0.iter())
+                .map(|&[r, g, b]| ((u16::from(r) + u16::from(g) + u16::from(b)) / 3) as u8)
+                .collect();
             Ok(Some((bounds, w, h, data)))
         })
     };
