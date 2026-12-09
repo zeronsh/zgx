@@ -249,7 +249,7 @@ The script requires Xvfb, Openbox, xdotool, Weston, weston-screenshooter and Pyt
 
 ## Chrome parity
 
-`crates/zgx-gpu/examples/chrome_parity.rs` holds scenes drawn twice. zgx draws each one through its GPU renderer, offscreen on the machine's real GPU. Chrome draws hand-written HTML and CSS of the same scene, Geist embedded in both. The CSS is the reference. Each scene belongs to a category: shapes, corners, borders, gradients, shadows, blur, blending, text, layout, editing. Paint scenes place every box absolutely at a fixed size, so no layout difference reaches them. zgx draws them with the window's pixel scale set, as its desktop host does (`Scene::set_pixel_scale`), so boxes sit on whole device pixels, each edge rounded to its nearest pixel and a half pixel rounding right or down, as Blink snaps a box's painted rect. `scripts/parity/run.py` renders them at 1x and 2x, screenshots each page with Chrome's headless shell twice (GPU raster, the reference, and software raster), and prints two tables by scene and by category. The first compares zgx against Chrome. The second, the noise floor, compares Chrome's software raster against its GPU raster: a difference below the floor is Chrome's own. The table's columns:
+`crates/zgx-gpu/examples/chrome_parity.rs` holds scenes drawn twice. zgx draws each one through its GPU renderer, offscreen on the machine's real GPU. Chrome draws hand-written HTML and CSS of the same scene, Geist embedded in both. The CSS is the reference. Each scene belongs to a category: shapes, corners, borders, gradients, shadows, blur, blending, colors, svg, scrollbars, text, layout, editing. Paint scenes place every box absolutely at a fixed size, so no layout difference reaches them. zgx draws them with the window's pixel scale set, as its desktop host does (`Scene::set_pixel_scale`), so boxes sit on whole device pixels, each edge rounded to its nearest pixel and a half pixel rounding right or down, as Blink snaps a box's painted rect. `scripts/parity/run.py` renders them at 1x and 2x, screenshots each page with Chrome's headless shell twice (GPU raster, the reference, and software raster), and prints two tables by scene and by category. The first compares zgx against Chrome. The second, the noise floor, compares Chrome's software raster against its GPU raster: a difference below the floor is Chrome's own. The table's columns:
 
 - mean: the mean difference of an RGB channel, 0–255.
 - >2/255: the share of pixels with any channel more than 2 apart.
@@ -264,6 +264,12 @@ A third table compares geometry: where zgx's layout puts things against where Ch
 Each gives the largest offset, the mean offset, and how many are more than half a pixel off out of how many were measured. A line missing on one side counts as off without bound. `report.json` holds all three tables by scene and category for each scale.
 
 A scene can act on its views once they are mounted and laid out, before anything is drawn or measured (`Scene::after_mount`): in zgx, a function given the `Ui` and the views' handle, which finds them by id; in Chrome, a script at the end of the page's body. This is how a field is focused or its text selected. `field_caret` focuses a field with its caret after its text.
+
+Scrollbar scenes compare overlay scrollbars as they show once their view scrolls. macOS hides both zgx's and Chrome's at rest, so they show only after a scroll. In zgx, a wheel scroll shows them; in Chrome, a script sets each view's offset. Chrome's fade out once their view stops, so the page scrolls at 1.9 s of the run's 2 s of virtual time, while they show in full. Chrome runs without `--hide-scrollbars`; the page itself never scrolls. zgx draws these scenes in its light theme, as the pages are in Chrome's light colour scheme.
+
+Known differences, not yet matched:
+
+- On a dark ground, Chrome draws its overlay thumb light, choosing by the ground's lightness. zgx draws it in its theme's colour, whatever is under it. `scrollbars_on_dark` shows the difference.
 
 ```sh
 cargo build -p zgx-gpu --example chrome_parity

@@ -1835,16 +1835,17 @@ fn overlay_scrollbar_thumb_translates_and_clears_when_content_shrinks() {
     );
     let mut previous_extent = 0.;
     // The platform's thumb at rest, in a track at the content's edge (120):
-    // zgx's 6 across an 8 track and at least 24 long; GNOME's 8 across a 12
-    // track and at least 40; Windows' 6 across a 12 track and at least 30,
-    // between arrow buttons 12 long at each end. Each rounded, its ends 2 in.
-    // (track, across, least, arrows)
-    let (track, across, least, arrows) = if cfg!(target_os = "linux") {
-        (12, 8, 40, 0)
+    // zgx's 7 across an 11 track, 2 short of each end and at least 22 long
+    // (Chrome's on macOS), drawn whole; GNOME's 8 across a 12 track and at
+    // least 40; Windows' 6 across a 12 track and at least 30, between arrow
+    // buttons 12 long at each end. Each rounded; GNOME's and Windows' ends
+    // drawn 2 in. (track, across, least, arrows, ends, inset)
+    let (track, across, least, arrows, ends, inset) = if cfg!(target_os = "linux") {
+        (12, 8, 40, 0, 0, 2)
     } else if cfg!(windows) {
-        (12, 6, 30, 12)
+        (12, 6, 30, 12, 0, 2)
     } else {
-        (8, 6, 24, 0)
+        (11, 7, 22, 0, 2, 0)
     };
     let left = 120 - track + (track - across) / 2;
     for (position, height, shown) in [
@@ -1879,10 +1880,10 @@ fn overlay_scrollbar_thumb_translates_and_clears_when_content_shrinks() {
             .filter(|(_, row)| *row >= 8 + arrows && *row < 8 + 64 - arrows)
             .collect();
         if shown {
-            // Along the 64 the padding leaves (less its arrows), over the
-            // 336 it scrolls.
-            let along = 64 - 2 * arrows;
-            let y = 8 + arrows + ((along - least) as f32 * position / 336.) as usize;
+            // Along the 64 the padding leaves (less its arrows or ends),
+            // over the 336 it scrolls.
+            let along = 64 - 2 * (arrows + ends);
+            let y = 8 + arrows + ends + ((along - least) as f32 * position / 336.) as usize;
             assert!(
                 visible.contains(&(left + across / 2, y + least / 2)),
                 "thumb at {y}: {visible:?}"
@@ -1890,8 +1891,8 @@ fn overlay_scrollbar_thumb_translates_and_clears_when_content_shrinks() {
             assert!(
                 visible.iter().all(|(x, row)| *x >= left
                     && *x < left + across
-                    && *row >= y + 2
-                    && *row < y + least - 2),
+                    && *row >= y + inset
+                    && *row < y + least - inset),
                 "thumb at {y}: {visible:?}"
             );
         } else {

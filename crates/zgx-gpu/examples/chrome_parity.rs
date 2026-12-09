@@ -20,6 +20,8 @@
 //! from Chrome's layout; `run.py` compares the two.
 #[path = "chrome_parity/colors.rs"]
 mod colors;
+#[path = "chrome_parity/scrollbars.rs"]
+mod scrollbars;
 #[path = "chrome_parity/svg.rs"]
 mod svg;
 
@@ -1322,6 +1324,7 @@ fn scenes() -> Vec<Scene> {
     .chain(clips::scenes())
     .chain(text_breadth::scenes())
     .chain(colors::scenes())
+    .chain(scrollbars::scenes())
     .chain(svg::scenes())
     .collect()
 }
