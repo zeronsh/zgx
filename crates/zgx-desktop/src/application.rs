@@ -7438,6 +7438,8 @@ impl Host {
                 zgx::idle::trim(&self.context.ui.runtime);
                 if let Some(renderer) = &mut self.renderer {
                     renderer.trim();
+                    // Layers that don't show (scrolled away, clipped out).
+                    renderer.trim_layers(&self.context.ui.scene.borrow());
                 }
                 if let Some(raster) = &mut self.raster {
                     // Core Text's glyphs (`trim`), and the text services'
