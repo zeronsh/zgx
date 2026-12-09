@@ -574,12 +574,16 @@ pub unsafe extern "C" fn zgx_app_render(app: *mut App<'_>, view: *mut View) {
 
 /// An interface with no window: laid out, clicked and read as a test does.
 /// Its time is a virtual clock's, moved by [`zgx_headless_wait`] (timers,
-/// tooltips and animations wait on it); its platform a stand-in with a
-/// clipboard of its own, that opens no link and shows nothing.
+/// tooltips and animations wait on it, the last frame by frame at 60 Hz);
+/// its platform a stand-in with a clipboard of its own, that opens no link
+/// and shows nothing.
 pub struct Headless {
     ui: zgx::widgets::Ui,
     _text: zgx_gpu::TextServices,
     tasks: std::rc::Rc<std::cell::RefCell<zgx::task::LocalExecutor>>,
+    frames: zgx::frame::FrameClock,
+    /// Frames delivered.
+    frame: u64,
     /// None when the thread has one already (another headless interface's).
     clock: Option<zgx::clock::VirtualClock>,
     /// Its window's number (`windows`): the thread's main one while it lives.
@@ -653,6 +657,8 @@ pub extern "C" fn zgx_headless_new(width: f32, height: f32) -> *mut Headless {
         ui,
         _text: text,
         tasks: std::rc::Rc::default(),
+        frames: zgx::frame::FrameClock::new(),
+        frame: 0,
         clock,
         window,
     }))
@@ -685,7 +691,30 @@ pub unsafe extern "C" fn zgx_headless_wait(headless: *mut Headless, ms: f64) {
         return;
     };
     let by = std::time::Duration::from_secs_f64(ms.max(0.) / 1000.);
-    clock.advance(clock.elapsed() + by, || headless.settle());
+    let end = clock.elapsed() + by;
+    // A display's: what waits for frames steps through the wait on them.
+    let interval = std::time::Duration::from_secs_f64(1. / 60.);
+    while clock.elapsed() < end {
+        let to = match headless.frames.wants_frame() {
+            true => (clock.elapsed() + interval).min(end),
+            // Nothing does: on to the next timer, which may start something.
+            false => clock
+                .next_deadline()
+                .map_or(end, |due| (due - clock.start()).max(clock.elapsed()))
+                .min(end),
+        };
+        clock.advance(to, || headless.settle());
+        headless.settle();
+        if headless.frames.wants_frame() {
+            headless.frame += 1;
+            headless.frames.deliver(zgx::frame::Frame {
+                index: headless.frame,
+                time: clock.now(),
+                interval,
+            });
+            headless.settle();
+        }
+    }
     headless.clock = Some(clock);
     headless.settle();
 }
@@ -712,7 +741,10 @@ pub unsafe extern "C" fn zgx_headless_mount(headless: *mut Headless, view: *mut 
     let tasks = zgx::compose::TaskRunner::from_executor(headless.tasks.clone());
     headless.ui.mount(zgx::compose::provide(
         tasks,
-        zgx::compose::provide(platform, areas::reactive::hosted(view)),
+        zgx::compose::provide(
+            headless.frames.clone(),
+            zgx::compose::provide(platform, areas::reactive::hosted(view)),
+        ),
     ));
     headless.settle();
 }

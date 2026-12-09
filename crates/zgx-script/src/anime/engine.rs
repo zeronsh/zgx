@@ -6,6 +6,7 @@
 //! (`onUpdate`, `onRender`, function eases or modifiers).
 use super::{
     ease::Ease,
+    param::{ClipOwner, Func, Tbl},
     target::{Key, Target},
     value::V,
 };
@@ -38,7 +39,8 @@ use zgx::{frame::FrameClock, reactive::Runtime};
 pub(crate) enum Modifier {
     /// Round to this many decimals: no script call.
     Round(f64),
-    Script(mlua::Function),
+    /// A script's function or an app's: called every frame it writes.
+    Script(super::param::Func),
 }
 impl Modifier {
     fn apply(&self, v: V, vm: Option<&Vm>) -> V {
@@ -48,14 +50,7 @@ impl Modifier {
                 let scale = 10f64.powf(*decimals);
                 V::Num((n * scale).round() / scale)
             }
-            Modifier::Script(f) => match vm.map(|vm| (vm, vm.call::<f64>(f, n))) {
-                Some((_, Ok(m))) => V::Num(m),
-                Some((vm, Err(e))) => {
-                    vm.report(e);
-                    V::Num(n)
-                }
-                None => V::Num(n),
-            },
+            Modifier::Script(f) => V::Num(f.num(n, vm)),
         }
     }
 }
@@ -243,18 +238,18 @@ pub(crate) enum Event {
 
 #[derive(Default)]
 pub(crate) struct Callbacks {
-    pub begin: Option<mlua::Function>,
-    pub before_update: Option<mlua::Function>,
-    pub update: Option<mlua::Function>,
-    pub render: Option<mlua::Function>,
-    pub loop_: Option<mlua::Function>,
-    pub pause: Option<mlua::Function>,
-    pub complete: Option<mlua::Function>,
+    pub begin: Option<Func>,
+    pub before_update: Option<Func>,
+    pub update: Option<Func>,
+    pub render: Option<Func>,
+    pub loop_: Option<Func>,
+    pub pause: Option<Func>,
+    pub complete: Option<Func>,
     /// `then(fn)`: run once on completion.
-    pub then: Vec<mlua::Function>,
+    pub then: Vec<Func>,
 }
 impl Callbacks {
-    pub fn get(&self, event: Event) -> Option<&mlua::Function> {
+    pub fn get(&self, event: Event) -> Option<&Func> {
         match event {
             Event::Begin => self.begin.as_ref(),
             Event::BeforeUpdate => self.before_update.as_ref(),
@@ -269,7 +264,7 @@ impl Callbacks {
 
 /// Something a timeline does at a time: a `call`, or a child's callbacks.
 pub(crate) enum Mark {
-    Call(mlua::Function),
+    Call(Func),
     Child(Rc<Callbacks>, Event),
 }
 
@@ -299,8 +294,8 @@ struct State {
     /// Time banked toward the next frame when a frame rate is set.
     banked: f64,
     built: bool,
-    /// Built before a target was laid out: a percentage of its size read
-    /// zero, so the first frame builds again.
+    /// Built before a target was laid out: its size, or a percentage of
+    /// it, read zero, so the first frame builds again.
     provisional: bool,
     playing: bool,
     /// Has advanced at least once.
@@ -310,7 +305,7 @@ struct State {
 pub(crate) struct Clip {
     pub id: u64,
     engine: Weak<Engine>,
-    pub owner: Weak<Vm>,
+    pub owner: ClipOwner,
     pub timing: RefCell<Timing>,
     state: RefCell<State>,
     pub tracks: RefCell<Vec<Track>>,
@@ -325,7 +320,7 @@ pub(crate) struct Clip {
     pub label: RefCell<Option<String>>,
     /// A timeline's operations and child defaults, replayed when it builds.
     pub ops: RefCell<Vec<super::build::TlOp>>,
-    pub defaults: RefCell<Option<mlua::Table>>,
+    pub defaults: RefCell<Option<Tbl>>,
     pub is_timeline: Cell<bool>,
     /// What lives as long as the clip (a scroll observer's effect).
     pub keep: RefCell<Vec<Box<dyn std::any::Any>>>,
@@ -373,7 +368,7 @@ enum Baking {
 impl Clip {
     pub fn new(
         engine: &Rc<Engine>,
-        owner: Weak<Vm>,
+        owner: ClipOwner,
         timing: Timing,
         builder: Option<Builder>,
     ) -> Rc<Self> {
@@ -422,14 +417,13 @@ impl Clip {
         super::target::UNMEASURED.with(|u| u.set(false));
         if let Some(builder) = &builder
             && let Err(error) = builder(self)
-            && let Some(vm) = self.owner.upgrade()
         {
             // Built after the call returned: the line that made it says where.
             let error = match &*self.site.borrow() {
                 Some(site) => format!("{}: {error}", site.at),
                 None => error,
             };
-            vm.report(mlua::Error::runtime(error));
+            self.owner.report(error);
         }
         *self.builder.borrow_mut() = builder;
         self.state.borrow_mut().provisional =
@@ -461,6 +455,19 @@ impl Clip {
     }
     pub fn is_backwards(&self) -> bool {
         self.state.borrow().backwards
+    }
+    /// Where it is in its current iteration (ms; delay and loop delays
+    /// left out).
+    pub fn iteration_time(self: &Rc<Self>) -> f64 {
+        self.ensure_built();
+        let t = self.timing.borrow().clone();
+        let local = (self.time() - t.delay).max(0.);
+        let cycle = t.iteration + t.loop_delay;
+        if cycle > 0. && cycle.is_finite() {
+            (local - self.iteration() * cycle).min(t.iteration)
+        } else {
+            local
+        }
     }
     pub fn iteration(&self) -> f64 {
         self.state.borrow().iteration
@@ -542,7 +549,8 @@ impl Clip {
         if !(2..=MOST_BAKED).contains(&count) {
             return None;
         }
-        let vm = self.owner.upgrade();
+        let vm = self.owner.vm();
+        let vm = vm.as_deref().map(|v| v.vm());
         let tracks = self.tracks.borrow();
         let frames: Vec<(f32, f32)> = (0..count)
             .map(|frame| {
@@ -554,7 +562,7 @@ impl Clip {
                 }
                 let (mut opacity, mut time) = (element.opacity(), 0.);
                 for track in tracks.iter() {
-                    let Some(value) = track.at(t, vm.as_deref()).and_then(|v| v.num()) else {
+                    let Some(value) = track.at(t, vm).and_then(|v| v.num()) else {
                         continue;
                     };
                     match track.key {
@@ -783,8 +791,10 @@ impl Clip {
                 t = iteration_length - t;
             }
             if let Some(ease) = &timing.playback_ease {
-                t = ease.at(t / iteration_length, self.owner.upgrade().as_deref())
-                    * iteration_length;
+                t = ease.at(
+                    t / iteration_length,
+                    self.owner.vm().as_deref().map(|v| v.vm()),
+                ) * iteration_length;
             }
         }
         let previous_iteration =
@@ -792,7 +802,8 @@ impl Clip {
         if previous_iteration != iteration && !seeking {
             self.queue(Event::Loop);
         }
-        let vm = self.owner.upgrade();
+        let vm = self.owner.vm();
+        let vm = vm.as_deref().map(|v| v.vm());
         if self.deferring.get() {
             self.take_deferred(t, engine);
         }
@@ -809,7 +820,7 @@ impl Clip {
                 STILL_SKIPPED.with(|n| n.set(n.get() + 1));
                 continue;
             }
-            if let Some(value) = track.at(t, vm.as_deref()) {
+            if let Some(value) = track.at(t, vm) {
                 engine.write(track, value);
             }
         }
@@ -962,8 +973,14 @@ impl Clip {
     /// than its targets' own for a frame.
     pub fn prime(self: &Rc<Self>) {
         self.ensure_built();
+        // Built from a size not laid out yet: its first frame builds again
+        // and writes then.
+        if self.state.borrow().provisional {
+            return;
+        }
         let Some(engine) = self.engine() else { return };
-        let vm = self.owner.upgrade();
+        let vm = self.owner.vm();
+        let vm = vm.as_deref().map(|v| v.vm());
         engine.runtime.clone().batch(|| {
             for track in self.tracks.borrow().iter() {
                 if track.composition == Composition::Add {
@@ -976,7 +993,7 @@ impl Clip {
                 {
                     continue;
                 }
-                if let Some(value) = track.at(0., vm.as_deref()) {
+                if let Some(value) = track.at(0., vm) {
                     engine.write(track, value);
                 }
             }
@@ -1273,7 +1290,7 @@ pub(crate) struct Engine {
     dirty: RefCell<Vec<Rc<Element>>>,
     queue: RefCell<Vec<(Rc<Clip>, Event)>>,
     child_queue: RefCell<Vec<ChildEvent>>,
-    calls: RefCell<Vec<(mlua::Function, Rc<Clip>)>>,
+    calls: RefCell<Vec<(Func, Rc<Clip>)>>,
     /// Owners of state and table properties; elements keep their own.
     owners: RefCell<HashMap<(usize, Key), Owner>>,
     sites: RefCell<HashMap<String, Rc<Site>>>,
@@ -1297,7 +1314,7 @@ pub(crate) struct Engine {
     /// Clips kept without playing (scroll-linked), until their script goes.
     held: RefCell<Vec<Rc<Clip>>>,
     /// Scopes being added to (`createScope():add(fn)`), innermost last.
-    pub(crate) scopes: RefCell<Vec<(Option<mlua::Table>, Weak<super::api::Scope>)>>,
+    pub(crate) scopes: RefCell<Vec<(Option<super::param::Tbl>, Weak<super::api::Scope>)>>,
 }
 
 impl Engine {
@@ -1425,7 +1442,7 @@ impl Engine {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn tween(
         self: &Rc<Self>,
-        owner: Weak<Vm>,
+        owner: ClipOwner,
         writes: Vec<(Target, Key, V)>,
         duration: f64,
         ease: Ease,
@@ -1474,18 +1491,14 @@ impl Engine {
             .clips
             .borrow()
             .iter()
-            .filter(|c| c.owner.strong_count() == 0)
+            .filter(|c| !c.owner.alive())
             .cloned()
             .collect();
         for clip in orphans {
             clip.cancel();
         }
-        self.clips
-            .borrow_mut()
-            .retain(|c| c.owner.strong_count() > 0);
-        self.held
-            .borrow_mut()
-            .retain(|c| c.owner.strong_count() > 0);
+        self.clips.borrow_mut().retain(|c| c.owner.alive());
+        self.held.borrow_mut().retain(|c| c.owner.alive());
     }
     /// Ticks once per display frame while anything plays.
     pub async fn run(self: Rc<Self>, frames: FrameClock) {
@@ -1550,7 +1563,7 @@ impl Engine {
             self.clips
                 .borrow()
                 .iter()
-                .filter(|c| c.is_playing() && c.owner.strong_count() > 0)
+                .filter(|c| c.is_playing() && c.owner.alive())
                 .cloned(),
         );
         let dt = dt * self.speed.get();
@@ -1592,7 +1605,7 @@ impl Engine {
         *self.scratch.borrow_mut() = playing;
         self.clips
             .borrow_mut()
-            .retain(|c| c.is_playing() && c.owner.strong_count() > 0);
+            .retain(|c| c.is_playing() && c.owner.alive());
         self.drain();
     }
 
@@ -1905,36 +1918,30 @@ impl Engine {
             }
             for (clip, event) in queued {
                 let callbacks = clip.callbacks.borrow().clone();
-                let Some(vm) = clip.owner.upgrade() else {
+                if !clip.owner.alive() {
                     continue;
-                };
-                let handle = super::api::ClipUd(clip.clone());
+                }
                 if let Some(f) = callbacks.get(event) {
-                    let _ = vm.call::<()>(f, handle.clone()).map_err(|e| vm.report(e));
+                    f.clip(&clip);
                 }
                 if event == Event::Complete {
                     for f in &callbacks.then {
-                        let _ = vm.call::<()>(f, handle.clone()).map_err(|e| vm.report(e));
+                        f.clip(&clip);
                     }
                 }
             }
             for (callbacks, event, clip) in children {
-                let Some(vm) = clip.owner.upgrade() else {
+                if !clip.owner.alive() {
                     continue;
-                };
+                }
                 if let Some(f) = callbacks.get(event) {
-                    let _ = vm
-                        .call::<()>(f, super::api::ClipUd(clip.clone()))
-                        .map_err(|e| vm.report(e));
+                    f.clip(&clip);
                 }
             }
             for (f, clip) in calls {
-                let Some(vm) = clip.owner.upgrade() else {
-                    continue;
-                };
-                let _ = vm
-                    .call::<()>(&f, super::api::ClipUd(clip.clone()))
-                    .map_err(|e| vm.report(e));
+                if clip.owner.alive() {
+                    f.clip(&clip);
+                }
             }
         }
     }

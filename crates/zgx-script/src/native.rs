@@ -507,14 +507,16 @@ unsafe fn tree_view(raw: &RawTree, composed: Option<&'static Composed>) -> View 
             props: slice(raw.props, raw.props_len),
             kids: slice(raw.kids, raw.kids_len),
             composed,
+            animating: animating(),
             ids: ids(),
         }
     };
     match tree.nodes.len() {
         0 => div(),
-        // Built apart, so a tree without owners runs none of their checks.
+        // Built apart, so a tree without owners or animations runs none of
+        // their checks.
         // SAFETY: the caller's.
-        len if composed.is_some() => unsafe { made::<true>(&tree, len - 1) },
+        len if tree.hooked() => unsafe { made::<true>(&tree, len - 1) },
         // SAFETY: the caller's.
         len => unsafe { made::<false>(&tree, len - 1) },
     }
@@ -536,6 +538,16 @@ unsafe fn kept(raw: &RawTree) -> View {
     let copy = unsafe { Copied::of(raw) };
     // SAFETY: the caller's.
     let view = unsafe { tree_view(raw, None) };
+    keep(view, copy, (false, animates()))
+}
+
+/// `view`, built from `copy` with `built` (owners' mount points, anime's
+/// elements), built again in its place as its runtime gains what it was
+/// built without: an owner's registry, or an app's first animation.
+fn keep(view: View, copy: Copied, built: (bool, bool)) -> View {
+    if built == (true, true) {
+        return view;
+    }
     view.on_mount(move |handle| {
         let Some(mut ui) = handle.ui() else {
             return;
@@ -544,23 +556,26 @@ unsafe fn kept(raw: &RawTree) -> View {
         let node = handle.node();
         let mut copy = Some(copy);
         ui.bind(node, move || {
-            made.get();
-            let Some(mut ui) = handle.ui() else {
-                return;
-            };
-            // Bumped as its runtime's registry is made.
+            // Bumped as its runtime's registry is made, or anime's engine.
             if made.get() == 0 {
                 return;
             }
-            let Some(composed) = composed() else {
+            let Some(mut ui) = handle.ui() else {
                 return;
             };
+            let composed = composed();
+            let now = (composed.is_some(), animates());
+            let gained = now.0 && !built.0 || now.1 && !built.1;
+            if !gained {
+                return;
+            }
             let Some(copy) = copy.take() else {
                 return;
             };
             // SAFETY: the copy's texts, and the caller's states and
             // functions, live as long as the view.
-            let again = unsafe { tree_view(&copy.raw(), Some(composed)) };
+            let again = unsafe { tree_view(&copy.raw(), composed) };
+            let again = keep(again, copy, (now.0 || built.0, now.1 || built.1));
             let runtime = ui.runtime.clone();
             runtime.untracked(|| {
                 let mounted = ui.mount(again).node();
@@ -649,9 +664,20 @@ struct Tree<'a> {
     /// selectors can name is a mount point (`mount_point`), made through
     /// these.
     composed: Option<&'static Composed>,
+    /// What makes its named elements anime's, if the thread animates: read
+    /// once a tree, not a node.
+    animating: Option<&'static crate::native::areas::anim::anime::Animating>,
     /// Whether an element's `ID` becomes its `View::id` ([`ids_on`]), read
     /// once a tree.
     ids: bool,
+}
+impl Tree<'_> {
+    /// Whether a hook makes its elements (owners' or anime's): built with
+    /// `made::<true>`, and without them with `made::<false>`, which checks
+    /// for neither.
+    pub(crate) fn hooked(&self) -> bool {
+        self.composed.is_some() || self.animating.is_some()
+    }
 }
 
 thread_local! {
@@ -673,8 +699,9 @@ pub(crate) fn ids() -> bool {
 
 /// Node `at`'s view, with its children's: each an earlier node (a later one,
 /// or itself, is left out, so no tree is made without end; one given twice
-/// is made twice). `COMPOSED`: whether `tree.composed` is (its elements
-/// mount points), made apart so a tree without owners runs none of it.
+/// is made twice). `COMPOSED`: whether a hook makes its elements
+/// (`Tree::hooked`: owners' mount points, anime's elements), made apart so
+/// a tree without either runs none of it.
 unsafe fn made<const COMPOSED: bool>(tree: &Tree, at: usize) -> View {
     let (raw, props, kids) = (&tree.nodes[at], tree.props, tree.kids);
     let own = props
@@ -682,7 +709,7 @@ unsafe fn made<const COMPOSED: bool>(tree: &Tree, at: usize) -> View {
         .unwrap_or(&[]);
     // One selectors can name: a mount point; a text's passes through
     // native owners' filters (`mount_point`).
-    let filtering = match COMPOSED && raw.kind == kind::TEXT {
+    let filtering = match COMPOSED && raw.kind == kind::TEXT && tree.composed.is_some() {
         true => filtering(own),
         false => None,
     };
@@ -774,6 +801,14 @@ unsafe fn made<const COMPOSED: bool>(tree: &Tree, at: usize) -> View {
         // SAFETY: the caller's.
         view = unsafe { with_id(view, own) };
     }
+    // What animations find by its ID and classes.
+    if COMPOSED
+        && raw.flags & flag::NAMED != 0
+        && let Some(animating) = tree.animating
+    {
+        // SAFETY: the caller's.
+        view = unsafe { (animating.element)(view, raw, own) };
+    }
     if COMPOSED && let Some(composed) = tree.composed {
         // SAFETY: the caller's.
         return unsafe { (composed.selectable)(view, raw, own, filtering) };
@@ -814,6 +849,25 @@ thread_local! {
     static COMPOSING: std::cell::Cell<Option<&'static Composed>> =
         const { std::cell::Cell::new(None) };
 }
+thread_local! {
+    static ANIMATING: std::cell::Cell<Option<&'static crate::native::areas::anim::anime::Animating>> =
+        const { std::cell::Cell::new(None) };
+}
+/// Native trees built on this thread from now on make named elements
+/// anime's (`areas::anim::anime`): set by an app's first animation, so an
+/// app that never animates links none of it.
+pub(crate) fn animate_on(animating: &'static crate::native::areas::anim::anime::Animating) {
+    ANIMATING.with(|on| on.set(Some(animating)));
+}
+pub(crate) fn animating() -> Option<&'static crate::native::areas::anim::anime::Animating> {
+    ANIMATING.with(std::cell::Cell::get)
+}
+/// Whether trees built now make named elements an engine's: built
+/// without one, a tree is built again as it is made (`keep`).
+fn animates() -> bool {
+    animating().is_some_and(|a| (a.engine)())
+}
+
 /// Native trees built on this thread from now on, while it has a registry,
 /// make named elements mount points.
 pub(crate) fn compose_on() {
