@@ -31,7 +31,7 @@ binaries pull requests measure against come from perf-base.yml:
 gate_base.py.)
 
 perf counts on xeon, a self-hosted runner, while the repository variable
-ZGX_PERF_XEON is 1 and xeon is up and free (perf_runner): one job, perf-xeon,
+ZGX_PERF_XEON is 1 and xeon is up and not too busy (perf_runner): one job, perf-xeon,
 in place of the hosted perf-main and perf-rest. A run counts base and head on
 the one machine it gets, and the table names it.
 
@@ -371,14 +371,20 @@ def select(paths: list[str] | None, event: str, labels: set[str] = frozenset()) 
 # xeon is a self-hosted runner (zeronsh/zgx's alone; jobs in a fresh rootless
 # container, off the LAN). perf takes it when the repository variable
 # ZGX_PERF_XEON is 1, the code is this repository's own, and xeon is up and
-# free; otherwise the hosted runners, as before. GitHub has no fallback of its
+# not too busy; otherwise the hosted runners, as before. GitHub has no fallback of its
 # own: a job asking for a runner that is down waits a day. xeon.yml's
 # heartbeat, run on xeon every 15 minutes, says it is up without an
 # Administration token (listing runners needs one; reading jobs doesn't).
 
 XEON_LABEL = "xeon"
 XEON_ALIVE = 45 * 60  # a heartbeat started this recently: xeon is up
-XEON_LATE = 10 * 60  # a job queued on xeon this long: xeon is down, whatever the heartbeat said
+XEON_LATE = 10 * 60  # a job queued on xeon this long, none running: xeon is down, whatever the heartbeat said
+# perf jobs already waiting for xeon past which the next takes the hosted
+# runners. One waits out the job before it there (about 25 minutes); on the
+# hosted runners perf is two jobs of about 40 minutes, in a pool of 20 the
+# whole organization shares, and when it is busy (a burst of pushes) they
+# wait as long for it first, and hold back every other job after.
+XEON_PERF_WAITING = 2
 
 
 def perf_runner(enabled: bool, own: bool, jobs: list[dict], now: float) -> tuple[bool, str]:
@@ -390,14 +396,17 @@ def perf_runner(enabled: bool, own: bool, jobs: list[dict], now: float) -> tuple
         return False, "hosted: the ZGX_PERF_XEON variable isn't 1"
     if not own:
         return False, "hosted: a fork's pull request never runs on xeon"
+    # Queued behind a job running there is a queue, not xeon down.
+    running = any(j["status"] == "in_progress" for j in jobs)
     late = [j for j in jobs if j["status"] == "queued" and now - j["created"] > XEON_LATE]
-    if late:
+    if late and not running:
         return False, f"hosted: xeon left `{late[0]['name']}` queued {int((now - late[0]['created']) // 60)} min"
     started = [j["started"] for j in jobs if j["started"]]
     if not started or now - max(started) > XEON_ALIVE:
         return False, f"hosted: no job started on xeon in the last {XEON_ALIVE // 60} min (heartbeat)"
-    if any(j["status"] == "queued" and j["name"] == PERF_XEON for j in jobs):
-        return False, "hosted: xeon has a perf job waiting already"
+    waiting = sum(j["status"] == "queued" and j["name"] == PERF_XEON for j in jobs)
+    if waiting >= XEON_PERF_WAITING:
+        return False, f"hosted: xeon has {waiting} perf jobs waiting already"
     return True, "xeon"
 
 

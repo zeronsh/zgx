@@ -236,9 +236,9 @@ class SelectTests(unittest.TestCase):
             # Queued past ten minutes: down, though a heartbeat started since.
             (True, True, [beat, {"name": "perf-xeon", "status": "queued", "created": now - 700, "started": None}],
              "queued 11 min"),
-            # Busy: the next perf goes to the hosted runners rather than wait.
-            (True, True, [beat, {"name": "perf-xeon", "status": "queued", "created": now - 60, "started": None}],
-             "waiting"),
+            # Busy, two waiting already: the next perf goes to the hosted runners rather than wait.
+            (True, True, [beat, *[{"name": "perf-xeon", "status": "queued", "created": now - 60, "started": None}] * 2],
+             "2 perf jobs waiting"),
         ]:
             on, reason = plan.perf_runner(enabled, own, jobs, now)
             self.assertFalse(on, why)
@@ -246,6 +246,9 @@ class SelectTests(unittest.TestCase):
         # A perf job running there is xeon up, heartbeat or not.
         running = {"name": "perf-xeon", "status": "in_progress", "created": now - 900, "started": now - 880}
         self.assertTrue(plan.perf_runner(True, True, [running], now)[0])
+        # One waiting behind it, past ten minutes: a queue, xeon up; the next waits too.
+        waiting = {"name": "perf-xeon", "status": "queued", "created": now - 1200, "started": None}
+        self.assertEqual(plan.perf_runner(True, True, [beat, running, waiting], now), (True, "xeon"))
 
     def test_perf_with_every_main_run(self):
         jobs, _ = plan.select(["crates/zgx/tests/overlays.rs"], "push")
