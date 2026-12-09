@@ -19,6 +19,12 @@ goes to report.txt and report.json too.
 `--only` runs the scenes named, those of the categories named, and those
 whose names start with a name ending in `*`.
 
+`--dom DIR` also mounts each scene's zgx views as browser DOM with zgx-dom
+(`crates/zgx-dom/bench/build.sh parity DIR` builds them into DIR), shows
+them in the same Chrome, and prints two more tables per scale: zgx-dom
+against Chrome's own HTML, and zgx-dom against zgx's GPU drawing. An app
+is to look the same on the web as natively.
+
 Compare each OS's zgx with Chrome on the same OS. On Linux, Chrome hints
 fonts as fontconfig says (`fc-match -v sans-serif`), as a desktop Chrome
 does: the headless shell's own default, full hinting, puts every glyph on a
@@ -26,15 +32,19 @@ whole pixel, where Chrome on a desktop hinting slightly places them at
 fractions. See docs/validation.md.
 """
 import argparse
+import functools
 import html
+import http.server
 import json
 import os
 import pathlib
 import re
 import platform
+import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 # GPU raster as Chrome draws on screen there: ANGLE on Metal on macOS, on GL
@@ -183,6 +193,7 @@ def main():
     )
     parser.add_argument("--out", default=None, help="where the pictures go")
     parser.add_argument("--scales", default="1,2")
+    parser.add_argument("--dom", default=None, help="zgx-dom's parity build (bench/build.sh parity DIR)")
     parser.add_argument(
         "--only",
         default="",
@@ -202,6 +213,18 @@ def main():
         COMMON_FLAGS["Linux"].append(f"--font-render-hinting={hinting}")
         report.append(f"Chrome hints as fontconfig does here: {hinting}")
     results = {}
+    served = None
+    if args.dom:
+        # Module scripts and wasm load over HTTP, not file://.
+        shutil.copytree(args.dom, os.path.join(out, "dom"), dirs_exist_ok=True)
+        class Quiet(http.server.SimpleHTTPRequestHandler):
+            def log_message(self, *_):
+                pass
+
+        handler = functools.partial(Quiet, directory=out)
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        served = f"http://127.0.0.1:{server.server_address[1]}"
     for scale in args.scales.split(","):
         results[scale] = {}
         drawn = subprocess.run(
@@ -235,6 +258,35 @@ def main():
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.DEVNULL,
                 )
+        for name, _category, width, height in scenes if served else []:
+            with open(os.path.join(out, f"{name}.html")) as f:
+                page = f.read()
+            # The scene's own script (its after-mount step) once it is mounted.
+            body = re.search(r"<body>(.*)</body>", page, re.S).group(1)
+            after = "".join(re.findall(r"<script>(.*?)</script>", body, re.S))
+            mount = (
+                '<script type="module">import init, { mount_scene } from "./dom/parity.js";'
+                f' await init(); mount_scene("{name}"); {after}</script>'
+            )
+            page = page.replace(body, mount)
+            with open(os.path.join(out, f"{name}.dom.html"), "w") as f:
+                f.write(page)
+            subprocess.run(
+                [
+                    args.chrome,
+                    f"--screenshot={os.path.join(out, f'{name}@{scale}x.dom.png')}",
+                    f"--window-size={int(float(width))},{int(float(height))}",
+                    f"--force-device-scale-factor={scale}",
+                    "--virtual-time-budget=2000",
+                    f"--user-data-dir={profile}",
+                    *COMMON_FLAGS.get(platform.system(), []),
+                    *gpu,
+                    f"{served}/{name}.dom.html",
+                ],
+                check=True,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
         laid_out = []
         for name, category, width, height in scenes:
             with open(os.path.join(out, f"{name}@{scale}x.zgx.json")) as f:
@@ -250,18 +302,23 @@ def main():
             with open(os.path.join(out, f"{name}@{scale}x.chrome.json"), "w") as f:
                 json.dump(chrome, f)
             laid_out.append((name, category, offsets(zgx, chrome)))
-        tables = (("zgx against Chrome", "zgx"),)
+        pairs = [("zgx against Chrome", "pixels", "zgx", "chrome")]
         if not args.skip_noise:
-            tables += (("noise floor: Chrome software against GPU raster", "chrome-sw"),)
-        for title, a in tables:
+            pairs += [("noise floor: Chrome software against GPU raster", "noise floor", "chrome-sw", "chrome")]
+        if served:
+            pairs += [
+                ("zgx-dom against Chrome", "dom", "dom", "chrome"),
+                ("zgx-dom against zgx", "dom against zgx", "dom", "zgx"),
+            ]
+        for title, key, a, b in pairs:
             table = subprocess.run(
-                [args.bin, "diff", out, scale, a, "chrome"],
+                [args.bin, "diff", out, scale, a, b],
                 check=True,
                 capture_output=True,
                 text=True,
             ).stdout
             report.append(f"## {title}, {scale}x\n\n{table}")
-            results[scale]["pixels" if a == "zgx" else "noise floor"] = pixel_json(table)
+            results[scale][key] = pixel_json(table)
         table, data = geometry_table(laid_out)
         report.append(f"## geometry: zgx against Chrome, device pixels, {scale}x\n\n{table}")
         results[scale]["geometry"] = data
