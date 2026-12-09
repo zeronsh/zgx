@@ -5528,6 +5528,11 @@ pub struct GpuRenderer {
     width: u32,
     height: u32,
     scale: f32,
+    /// The scale text drawn now is laid out at: the window's, times the
+    /// zooms of the layers it is in (a zoom draws as the window's does),
+    /// not their transforms'. Drawn at it, `scale`, text lends its descent
+    /// a pixel where it does (`text::set_drawn_as_laid_out`).
+    lend_scale: f32,
     target: wgpu::Texture,
     view: wgpu::TextureView,
     /// Single-pass presentation alternates two retained targets: each frame
@@ -6485,6 +6490,7 @@ impl GpuRenderer {
             width,
             height,
             scale: initial_scale,
+            lend_scale: initial_scale,
             target,
             view,
             split_shading,
@@ -7349,6 +7355,7 @@ impl GpuRenderer {
         self.flush_pending();
         self.recycle_atlas();
         self.scale = scale;
+        self.lend_scale = scale;
         self.layers.clear();
         self.shapes.clear();
         // GPU views draw their next frames at the new scale.
@@ -8969,8 +8976,16 @@ impl GpuRenderer {
             let mut cache = self.layers.remove(&id).expect("kept above");
             cache.placement_mut().seen = seen;
             self.banding = banding;
-            let (texture, result) =
-                self.paint_layer(scene, items, bounds, cache.texture, scale, &damage, false);
+            let (texture, result) = self.paint_layer(
+                scene,
+                items,
+                bounds,
+                cache.texture,
+                scale,
+                zoom,
+                &damage,
+                false,
+            );
             self.layers.insert(
                 id,
                 LayerCache {
@@ -9089,7 +9104,7 @@ impl GpuRenderer {
         let coarser_glyphs = magnifying && factor > 1.;
         let outer = std::mem::replace(&mut self.layer_glyph_too_large, (0., coarser_glyphs));
         let (texture, result) =
-            self.paint_layer(scene, items, bounds, texture, scale, &whole, true);
+            self.paint_layer(scene, items, bounds, texture, scale, zoom, &whole, true);
         let (too_large, _) = std::mem::replace(&mut self.layer_glyph_too_large, outer);
         let result = result?;
         add_layer_stats(stats, &result);
@@ -9145,8 +9160,9 @@ impl GpuRenderer {
         }
         Ok(())
     }
-    /// Draw `items` into a layer's `texture` at `scale`, its content's
-    /// corner at `bounds`' (nested layers find theirs from it): where
+    /// Draw `items` into a layer's `texture` at `scale` (its content laid out
+    /// at `zoom` times the scale around it), its content's corner at
+    /// `bounds`' (nested layers find theirs from it): where
     /// `damage` says (in its own points from that corner), all of it
     /// when `fresh` (its slack too, so an earlier larger frame never bleeds
     /// into sampling at the content's edge).
@@ -9158,6 +9174,7 @@ impl GpuRenderer {
         bounds: Rect,
         texture: wgpu::Texture,
         scale: f32,
+        zoom: f32,
         damage: &[Rect],
         fresh: bool,
     ) -> (wgpu::Texture, Result<GpuStats, GpuError>) {
@@ -9176,6 +9193,10 @@ impl GpuRenderer {
         // Everything inside draws at the layer's raster scale: glyphs,
         // canvases and nested layers rasterize as finely as it shows.
         let device_scale = std::mem::replace(&mut self.scale, scale);
+        let lend_scale = self.lend_scale;
+        self.lend_scale *= zoom;
+        // Text in it lends only drawn at the scale it is laid out at.
+        let as_laid_out = text::set_drawn_as_laid_out(self.scale == self.lend_scale);
         #[cfg(target_os = "macos")]
         self.refuse_layered_loops(scene, &items);
         zgx::scene::translate_items(&mut items, -bounds.x, -bounds.y);
@@ -9193,6 +9214,9 @@ impl GpuRenderer {
         self.width = old_size.0;
         self.height = old_size.1;
         self.scale = device_scale;
+        self.lend_scale = lend_scale;
+        text::set_drawn_as_laid_out(as_laid_out);
+        self.canvases.set_device_scale(lend_scale);
         self.background = background;
         self.fresh = was_fresh;
         self.layer_incomplete = self.images_awaited;
@@ -10734,6 +10758,8 @@ impl GpuRenderer {
         merged: Option<Vec<Rect>>,
         record: bool,
     ) -> Result<GpuStats, GpuError> {
+        // Canvases' text is laid out at the scale this pass's is (`lend_scale`).
+        self.canvases.set_device_scale(self.lend_scale);
         // The effect slots this frame takes to draw: a frame that fails
         // (a layer's glyphs past the atlas) draws none of them, and they
         // draw again with the next, or they'd composite what their slots
@@ -16172,6 +16198,7 @@ impl GpuRenderer {
         }
         let fonts = self.context.inner.canvas_fonts.clone();
         self.canvases.set_fonts(&fonts);
+        self.canvases.set_device_scale(self.lend_scale);
         let wait = self.waits_for_shaders();
         let bounds = item.bounds;
         let before = self.canvases.rasterizations();

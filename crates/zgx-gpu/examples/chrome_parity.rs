@@ -892,8 +892,9 @@ fn geometry(
             },
         ) = (tree.text_lines(node), tree.kind(node))
         {
+            let mut fonts = fonts.borrow_mut();
             let laid = zgx_gpu::text::ShapedText::with_font(
-                &mut fonts.borrow_mut(),
+                &mut fonts,
                 text.to_string(),
                 *font_size,
                 Some(b.width),

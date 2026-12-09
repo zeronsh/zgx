@@ -377,6 +377,9 @@ struct TextRaster {
     boxes: HashMap<usize, (Weak<Canvas>, Boxes)>,
     /// Each drawing's parts' bounds (`part_bounds`), found once.
     parts: HashMap<usize, (Weak<Canvas>, PartBounds)>,
+    /// The scale its text is laid out at (`CanvasCache::set_device_scale`):
+    /// drawn at it, text lends its descent a pixel where the window's does.
+    device: f32,
 }
 /// What each of a drawing's parts (`Canvas::parts`) paints within, its
 /// text's reach too (x0, y0, x1, y1, in its points): `None` for nothing.
@@ -783,6 +786,7 @@ fn rasterize_region(
                 let at = Placed {
                     view,
                     scale,
+                    device: held.device,
                     origin: (ax, ay),
                     transform,
                 };
@@ -868,6 +872,9 @@ pub struct CanvasCache {
     rasterizations: u64,
     /// What canvases drawing their text into their raster draw it with.
     text: SharedText,
+    /// The scale `text` was last told its text is laid out at
+    /// (`set_device_scale`): told again only when it changes.
+    device: f32,
     /// Canvases drawn in tiles, once panned past their raster or zoomed
     /// (`get_tiles`), by node.
     pyramids: HashMap<NodeId, tiles::Pyramid>,
@@ -889,6 +896,17 @@ impl CanvasCache {
         let mut held = self.text.lock().unwrap_or_else(|p| p.into_inner());
         if !Arc::ptr_eq(&held.fonts.0, &fonts.0) {
             held.fonts = fonts.clone();
+        }
+    }
+    /// The scale text is laid out at here (the window's, times the zooms
+    /// of the layers it is in): text a raster draws at it (not magnified by
+    /// a transform or the canvas's view) is placed as the window's text
+    /// there (`text::Baselines`).
+    #[doc(hidden)]
+    pub fn set_device_scale(&mut self, scale: f32) {
+        if self.device != scale {
+            self.device = scale;
+            self.text.lock().unwrap_or_else(|p| p.into_inner()).device = scale;
         }
     }
     /// Forget the rasters of nodes that are gone or no longer draw one.
@@ -2215,9 +2233,11 @@ pub fn picture_up_to(
                 at: boxes[index],
                 transform: canvas.text_transform(index),
             };
+            // A picture at `scale` is as a window at it.
             let at = Placed {
                 view,
                 scale,
+                device: scale,
                 origin: (0, 0),
                 transform,
             };
@@ -2240,6 +2260,8 @@ struct Label<'a> {
 struct Placed {
     view: zgx::scene::CanvasView,
     scale: f32,
+    /// The scale text is laid out at (`TextRaster::device`).
+    device: f32,
     origin: (i32, i32),
     transform: sk::Transform,
 }
@@ -2312,6 +2334,7 @@ fn draw_label(
     let Placed {
         view,
         scale,
+        device,
         origin,
         transform,
     } = *at;
@@ -2325,6 +2348,7 @@ fn draw_label(
         size.1,
         &label.text.font,
         zoom,
+        zoom == device,
         label.text.color,
     );
     // An upright text wholly within its clip's box (inside its corners)
@@ -2523,7 +2547,8 @@ fn label_box(label: &CanvasText, text: &mut crate::text::CpuTextRaster) -> (f32,
 }
 /// `text` rasterized by `raster` at `scale` device pixels a point, each
 /// glyph placed as the GPU renderer places it (`styled_glyphs`: below 2x on
-/// whole pixels) and thickened as it does for `color` (macOS's font
+/// whole pixels; lending its descent a pixel only at the scale it is laid
+/// out at, `device`) and thickened as it does for `color` (macOS's font
 /// smoothing): its position and image in pixels.
 #[allow(clippy::too_many_arguments)]
 fn rasterize_scaled(
@@ -2534,12 +2559,15 @@ fn rasterize_scaled(
     height: f32,
     font: &zgx::text_layout::FontStyle,
     scale: f32,
+    device: bool,
     color: zgx::scene::Color,
 ) -> Vec<(i32, i32, Arc<cosmic_text::SwashImage>)> {
     // Laid out in points once, placed at this scale each time.
     let lines = raster.layout(text, size, width, height, font);
     let runs = crate::text::LaidRuns::new(&lines);
+    let was = crate::text::set_drawn_as_laid_out(device);
     let glyphs = crate::styled_glyphs(Vec::new(), runs, scale, |_, _| 0);
+    crate::text::set_drawn_as_laid_out(was);
     let smoothing = crate::text::smoothing(color);
     glyphs
         .into_iter()

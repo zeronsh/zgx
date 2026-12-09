@@ -54,7 +54,11 @@ pub struct Font {
     data: FontData,
     id: fontdb::ID,
     monospace_fallback: Option<FontMonospaceFallback>,
-    pub(crate) italic_or_oblique: bool,
+    /// zgx: its row of `STYLE_FLAGS`, the flags a glyph shaped in it takes:
+    /// 1 where it slants (italic or oblique), 2 where it is one of the
+    /// system's. A byte, as the bool it replaces: a font's allocation is as
+    /// large as before.
+    pub(crate) kind: u8,
     /// zgx: whether it has an optical size axis (`opsz`).
     optical: bool,
     /// zgx: whether its advances follow the size by a tracking table
@@ -67,6 +71,22 @@ pub struct Font {
     /// zgx: its ascent, descent and line gap in ems, as `line_metrics` gives.
     line_metrics: [f32; 3],
 }
+
+/// zgx: the flags a glyph takes from its font's `kind` (the row) in each
+/// style (`Style as usize`, the column): `FAKE_ITALIC` where the style
+/// slants and the face doesn't, `SYSTEM_FACE` where the face is the
+/// system's. One load a glyph, in place of a test of each.
+pub(crate) static STYLE_FLAGS: [[crate::CacheKeyFlags; 3]; 4] = {
+    use crate::CacheKeyFlags as F;
+    const SLANT: F = F::FAKE_ITALIC;
+    const SYSTEM: F = F::SYSTEM_FACE;
+    [
+        [F::empty(), SLANT, SLANT],
+        [F::empty(), F::empty(), F::empty()],
+        [SYSTEM, SYSTEM.union(SLANT), SYSTEM.union(SLANT)],
+        [SYSTEM, SYSTEM, SYSTEM],
+    ]
+};
 
 impl fmt::Debug for Font {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -362,7 +382,8 @@ impl Font {
             )
             .ok()?,
             data: FontData::new(Blob::new(data), info.index),
-            italic_or_oblique: info.style == Style::Italic || info.style == Style::Oblique,
+            kind: u8::from(info.style != Style::Normal)
+                | (u8::from(!matches!(info.source, fontdb::Source::Binary(_))) << 1),
         })
     }
 }
