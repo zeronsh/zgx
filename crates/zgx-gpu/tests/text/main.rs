@@ -9,6 +9,8 @@ mod color_glyphs;
 #[cfg(target_os = "macos")]
 #[path = "../core_text_glyphs.rs"]
 mod core_text_glyphs;
+#[path = "../decoration_lines.rs"]
+mod decoration_lines;
 #[path = "../editor_mark_turn.rs"]
 mod editor_mark_turn;
 #[path = "../editor_selection.rs"]
