@@ -1,0 +1,120 @@
+// Styles by value kind: numbers, lengths and flags (styles.txt).
+package zgx_test
+
+import "core:testing"
+import ui "lib:zgx"
+
+@(test)
+logical_spacing_and_letter_spacing_move_what_they_style :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	padded, margined, inset, spaced, tight := ui.ref(), ui.ref(), ui.ref(), ui.ref(), ui.ref()
+	defer for r in ([]ui.Ref{padded, margined, inset, spaced, tight}) {ui.release_ref(r)}
+	ui.mount(h, ui.column({
+		ui.w(400),
+		// Padding and margin at the start (left, left to right).
+		ui.row({ui.ps(30), ui.div({ui.ref(padded), ui.w(10), ui.h(10)})}),
+		ui.row({ui.div({ui.ref(margined), ui.ms(40), ui.w(10), ui.h(10)})}),
+		ui.div({ui.relative(), ui.h(20), ui.div({ui.ref(inset), ui.absolute(), ui.inset_start(50), ui.w(10), ui.h(10)})}),
+		ui.row({ui.text({ui.ref(spaced), ui.letter_spacing(4), "spacing"})}),
+		ui.row({ui.text({ui.ref(tight), "spacing"})}),
+	}))
+	ui.wait(h, 0)
+	b, ok := ui.bounds(padded)
+	testing.expect(t, ok && b[0] >= 29.5 && b[0] <= 30.5)
+	b, ok = ui.bounds(margined)
+	testing.expect(t, ok && b[0] >= 39.5 && b[0] <= 40.5)
+	b, ok = ui.bounds(inset)
+	testing.expect(t, ok && b[0] >= 49.5 && b[0] <= 50.5)
+	wide, _ := ui.bounds(spaced)
+	narrow, _ := ui.bounds(tight)
+	testing.expectf(t, wide[2] > narrow[2] + 20, "spaced %v, tight %v", wide, narrow)
+}
+
+@(test)
+paint_filter_and_transform_styles_build :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	r := ui.ref()
+	defer ui.release_ref(r)
+	ui.mount(h, ui.column({
+		ui.div({
+			ui.ref(r),
+			ui.w(40), ui.h(40),
+			ui.rounded_tl(4), ui.rounded_tr(.SM), ui.rounded_br(6), ui.rounded_bl(2),
+			ui.outline(1), ui.outline_offset(2), ui.border(1), ui.border_over(),
+			ui.brightness(1.1), ui.contrast(0.9), ui.saturate(1.2), ui.hue_rotate(30), ui.sepia(0.1),
+			ui.invert(0), ui.blur(2), ui.backdrop_blur(4), ui.tint(ui.rgb(0xff0000)),
+			ui.x(5), ui.y(5), ui.scale(1.1), ui.scale_x(1), ui.scale_y(1), ui.rotate(10),
+			ui.skew(1), ui.skew_x(1), ui.skew_y(1), ui.rotate_x(5), ui.rotate_y(5), ui.perspective(400),
+			ui.zoom(1), ui.zoom_fixed(), ui.clip_feather(2), ui.snap(), ui.fade_overflow(),
+			ui.sticky_top(0), ui.pe(4), ui.me(4), ui.inset_end(0),
+		}),
+		ui.row({ui.flex_wrap(), ui.wrap_reverse(), ui.text({"wrapped"})}),
+		ui.grid({ui.div({ui.col_start(2), ui.row_start(1), ui.col_span(2), ui.row_span(1), ui.text({"cell"})}), ui.div({ui.col_span_full(), ui.row_span_full()})}),
+		ui.text({ui.lines(1), ui.tabular(), ui.underline(), ui.underline_offset(2), "12 345 678"}),
+	}))
+	ui.wait(h, 0)
+	testing.expect(t, ui.has_text(h, "wrapped") && ui.has_text(h, "cell"))
+	// The ref's blur, the other of `blur`'s group, still lets focus go.
+	ui.blur(r)
+	b, ok := ui.bounds(r)
+	testing.expect(t, ok && b[2] > 0)
+}
+
+@(test)
+grid_tracks_areas_and_lines_place_cells :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	spanned, plain, named, lined, counted := ui.ref(), ui.ref(), ui.ref(), ui.ref(), ui.ref()
+	defer for r in ([]ui.Ref{spanned, plain, named, lined, counted}) {ui.release_ref(r)}
+	ui.mount(h, ui.column({
+		ui.w(400),
+		// Four 100-point columns: a cell spanning two is twice as wide.
+		ui.grid({ui.cols("100 100 100 100"), ui.div({ui.ref(spanned), ui.col_span(2), ui.h(10)}), ui.div({ui.ref(plain), ui.h(10)})}),
+		// Named areas: "side" is the right column.
+		ui.grid({ui.cols("1fr 1fr"), ui.areas("'main side'"), ui.div({ui.ref(named), ui.area("side"), ui.h(10)})}),
+		// Lines: from the third line.
+		ui.grid({ui.cols("100 100 100 100"), ui.div({ui.ref(lined), ui.grid_column("3 / 5"), ui.h(10)})}),
+		// A count of equal columns.
+		ui.grid({ui.cols(4), ui.flow("row"), ui.div({ui.ref(counted), ui.h(10)})}),
+	}))
+	ui.wait(h, 0)
+	s, _ := ui.bounds(spanned)
+	p, _ := ui.bounds(plain)
+	testing.expectf(t, s[2] >= 199 && p[2] >= 99 && p[2] <= 101 && p[0] >= s[0] + 199, "spanned %v, plain %v", s, p)
+	n, _ := ui.bounds(named)
+	testing.expectf(t, n[0] >= 199, "named %v", n)
+	l, _ := ui.bounds(lined)
+	testing.expectf(t, l[0] >= 199 && l[2] >= 199, "lined %v", l)
+	c, _ := ui.bounds(counted)
+	testing.expectf(t, c[2] >= 99 && c[2] <= 101, "counted %v", c)
+}
+
+@(test)
+text_styles_reach_layout_and_build :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	ltr, rtl, centred := ui.ref(), ui.ref(), ui.ref()
+	defer for r in ([]ui.Ref{ltr, rtl, centred}) {ui.release_ref(r)}
+	ui.mount(h, ui.column({
+		ui.w(400),
+		// Start padding: the left, or right to left the right.
+		ui.row({ui.w(400), ui.ps(30), ui.div({ui.ref(ltr), ui.w(10), ui.h(10)})}),
+		ui.row({ui.w(400), ui.dir("rtl"), ui.ps(30), ui.div({ui.ref(rtl), ui.w(10), ui.h(10)})}),
+		ui.text({ui.ref(centred), ui.w(400), ui.align("center"), "mid"}),
+		ui.div({
+			ui.w(20), ui.h(20), ui.cursor("pointer"), ui.blend("multiply"), ui.border(1), ui.border_style("dashed"),
+			ui.corner_curve("continuous"), ui.geometry("circle"), ui.bg_image("missing.png"), ui.bg_fit("cover"),
+			ui.fit("contain"), ui.image_rendering("pixelated"), ui.decode("async"),
+		}),
+		ui.div({ui.display("contents"), ui.text({"inside contents"})}),
+		ui.text({ui.font_features("tnum"), ui.lang("en"), "12 345"}),
+	}))
+	ui.wait(h, 0)
+	a, _ := ui.bounds(ltr)
+	b, _ := ui.bounds(rtl)
+	testing.expectf(t, a[0] >= 29 && a[0] <= 31, "ltr %v", a)
+	testing.expectf(t, b[0] >= 359 && b[0] <= 361, "rtl %v", b)
+	testing.expect(t, ui.has_text(h, "inside contents"))
+}
