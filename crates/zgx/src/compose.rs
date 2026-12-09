@@ -10695,6 +10695,13 @@ fn mount_scroll(
         content_style.height = (horizontal && !fitted).then_some(height);
         content_style.height_percent = fitted.then_some(1.);
         content_style.flex_shrink = 0.;
+        // Along the axis it scrolls, what it holds is at least as long as
+        // the view, as a CSS scroll container lays its content out in all
+        // of its box: what grows, an auto margin or `justify` fills a view
+        // its content doesn't. (Its viewport's size is the view's, so this
+        // never sizes the view.)
+        content_style.min_width = horizontal.then_some(width);
+        content_style.min_height = (!horizontal).then_some(height);
         scene.set_style(content, content_style);
         let rtl = rtl_of(&scene);
         // Fitting (resized, or its content shrank), it can't scroll and
