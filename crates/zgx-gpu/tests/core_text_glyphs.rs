@@ -152,6 +152,58 @@ fn texts_glyphs_are_core_texts() {
     );
 }
 
+/// Glyphs drawn together on the system's threads (`text::glyph_images`, a
+/// text's glyphs at its first miss) are each the glyph drawn alone: spaces
+/// (swash's), smoothed ones and one past the kept canvas among them.
+#[test]
+fn glyphs_drawn_together_are_each_drawn_alone() {
+    let mut db = fontdb::Database::new();
+    db.load_font_data(include_bytes!("fonts/GeistVariable-subset.ttf").to_vec());
+    let mut fonts = FontSystem::new_with_locale_and_db("en-US".into(), db);
+    let id = fonts.db().faces().next().expect("Geist").id;
+    let font = fonts.get_font(id, fontdb::Weight::NORMAL).expect("a font");
+    let charmap = font.as_swash().charmap();
+    let mut keys = Vec::new();
+    for (size, smoothing) in [(11., 0), (13., 3), (16., 5), (300., 1)] {
+        for x in [0., 0.25, 0.5] {
+            for c in "Retained views hold".chars() {
+                let flags = CacheKeyFlags::from_bits_retain(smoothing << 6);
+                let (key, _, _) = CacheKey::new(
+                    id,
+                    charmap.map(c),
+                    size,
+                    (x, 0.),
+                    fontdb::Weight::NORMAL,
+                    0,
+                    flags,
+                );
+                keys.push(key);
+            }
+        }
+    }
+    let mut swash = SwashCache::new();
+    let mut together = Vec::new();
+    zgx_gpu::text::glyph_images(&mut swash, &mut fonts, &keys, &mut together);
+    assert_eq!(together.len(), keys.len());
+    let at = |image: &Option<SwashImage>| {
+        image.as_ref().map(|i| {
+            let p = i.placement;
+            ((p.left, p.top, p.width, p.height), i.data.clone())
+        })
+    };
+    let mut drawn = 0;
+    for (key, image) in keys.iter().zip(&together) {
+        let alone = zgx_gpu::text::glyph_image(&mut swash, &mut fonts, *key);
+        assert_eq!(at(image), at(&alone), "{key:?}");
+        drawn += usize::from(image.as_ref().is_some_and(|i| !i.data.is_empty()));
+    }
+    assert!(
+        drawn * 10 > keys.len() * 8,
+        "{drawn} of {} drawn",
+        keys.len()
+    );
+}
+
 /// Font smoothing (`SMOOTHING` on its key, `text::smoothing` of its colour)
 /// thickens a glyph's strokes as macOS's own text: black text's, white
 /// text's more; 0 draws it as before. Unless the user turned smoothing off.

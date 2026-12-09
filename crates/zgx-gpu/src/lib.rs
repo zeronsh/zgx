@@ -371,6 +371,25 @@ const CATCH_UP_MAX: usize = 64;
 /// so a single huge clipped node cannot blow past `VERTEX_BUDGET`.
 const LARGE_TEXT_CULL: usize = 16_384;
 
+/// The glyphs after one in its text, drawn with it on a miss (macOS:
+/// `draw_ahead`); nothing elsewhere, where glyphs are drawn as met.
+#[cfg(target_os = "macos")]
+type Ahead<'a> = &'a [Glyph];
+#[cfg(not(target_os = "macos"))]
+type Ahead<'a> = ();
+#[cfg(target_os = "macos")]
+const NO_AHEAD: Ahead<'static> = &[];
+#[cfg(not(target_os = "macos"))]
+const NO_AHEAD: Ahead<'static> = ();
+/// The glyphs after `glyph` in `glyphs`, which holds it.
+#[cfg(target_os = "macos")]
+#[inline(always)]
+fn glyphs_after<'a>(glyphs: &'a [Glyph], glyph: &Glyph) -> &'a [Glyph] {
+    let at = (glyph as *const Glyph as usize - glyphs.as_ptr() as usize)
+        / std::mem::size_of::<Glyph>().max(1);
+    &glyphs[at + 1..]
+}
+
 fn kept_overgrown(total_quads: usize, wasted_quads: usize) -> bool {
     total_quads > KEPT_QUAD_LIMIT
         || (wasted_quads >= KEPT_WASTE_MIN && wasted_quads.saturating_mul(2) >= total_quads)
@@ -5548,6 +5567,13 @@ pub struct GpuRenderer {
     warned: Vec<String>,
     issues: Vec<String>,
     entries: FxHashMap<AtlasKey, Option<AtlasEntry>>,
+    /// A text's glyphs not yet in the atlas, drawn together at its first
+    /// miss (`draw_ahead`), for its loop to take; emptied after it.
+    #[cfg(target_os = "macos")]
+    drawn_ahead: FxHashMap<AtlasKey, Option<cosmic_text::SwashImage>>,
+    /// Whether this text's glyphs were drawn ahead already.
+    #[cfg(target_os = "macos")]
+    ahead_drawn: bool,
     /// The atlas's cells, taken and given back (`atlas_cell`, `evict_glyphs`).
     shelves: shelves::Shelves,
     /// This frame ran out of atlas at its largest and started it over:
@@ -6477,6 +6503,10 @@ impl GpuRenderer {
             warned: Vec::new(),
             issues: Vec::new(),
             entries: FxHashMap::default(),
+            #[cfg(target_os = "macos")]
+            drawn_ahead: FxHashMap::default(),
+            #[cfg(target_os = "macos")]
+            ahead_drawn: false,
             shelves: shelves::Shelves::new(1),
             atlas_spent: false,
             fonts: context.text_system(),
@@ -12391,8 +12421,16 @@ impl GpuRenderer {
                                 );
                                 shaped.quads.reserve(shaped.glyphs.len());
                                 shaped.colored = false;
+                                #[cfg(target_os = "macos")]
+                                self.end_ahead();
                                 for glyph in &shaped.glyphs {
-                                    if let Some(a) = self.glyph::<MODE>(glyph.key, &mut stats)? {
+                                    #[cfg(target_os = "macos")]
+                                    let ahead = glyphs_after(&shaped.glyphs, glyph);
+                                    #[cfg(not(target_os = "macos"))]
+                                    let ahead = ();
+                                    if let Some(a) =
+                                        self.glyph::<MODE>(glyph.key, ahead, &mut stats)?
+                                    {
                                         shaped.colored |= a.color;
                                         shaped.quads.push(TextQuad {
                                             rect: [
@@ -12419,6 +12457,8 @@ impl GpuRenderer {
                                         });
                                     }
                                 }
+                                #[cfg(target_os = "macos")]
+                                self.end_ahead();
                                 for decoration in
                                     shaped.decorations.iter().filter(|d| !d.background)
                                 {
@@ -17020,7 +17060,7 @@ impl GpuRenderer {
             }
             let entry = match self.entries.get_mut(&AtlasKey::from(glyph.key)) {
                 Some(entry) => *entry,
-                None => self.raster_glyph(glyph.key, stats)?,
+                None => self.raster_glyph(glyph.key, NO_AHEAD, stats)?,
             };
             if let Some(entry) = entry {
                 let color = shaped
@@ -17054,10 +17094,13 @@ impl GpuRenderer {
         self.visible_colored = colored;
         Ok(true)
     }
+    /// `key`'s atlas entry, rasterized on a miss with the glyphs `ahead` of
+    /// it in its text (`draw_ahead`).
     #[inline(always)]
     fn glyph<const MODE: u8>(
         &mut self,
         key: CacheKey,
+        ahead: Ahead<'_>,
         stats: &mut GpuStats,
     ) -> Result<Option<AtlasEntry>, GpuError> {
         // A resident entry passed the same check when it went in: a patch
@@ -17077,7 +17120,52 @@ impl GpuRenderer {
         {
             return Ok(*entry);
         }
-        self.raster_glyph(key, stats)
+        self.raster_glyph(key, ahead, stats)
+    }
+    /// `key`'s glyph and those `ahead` of it not in the atlas, drawn at once
+    /// into `drawn_ahead` (Core Text draws them on the system's threads: a
+    /// page's first frame draws a thousand glyphs or more, 2 µs each). Once
+    /// a text: its loop takes them and empties it (`end_ahead`).
+    #[cfg(target_os = "macos")]
+    #[cold]
+    #[inline(never)]
+    fn draw_ahead(&mut self, key: CacheKey, ahead: &[Glyph]) {
+        self.ahead_drawn = true;
+        let mut keys = vec![key];
+        let mut asked = FxHashSet::default();
+        asked.insert(AtlasKey::from(key));
+        for glyph in ahead {
+            let size = f32::from_bits(glyph.key.font_size_bits);
+            let atlas_key = AtlasKey::from(glyph.key);
+            if size.is_finite()
+                && size <= MAX_ATLAS as f32
+                && !self.entries.contains_key(&atlas_key)
+                && asked.insert(atlas_key)
+            {
+                keys.push(glyph.key);
+            }
+        }
+        // Fewer than a thread's share: one at a time, as they're met.
+        if keys.len() < 16 {
+            return;
+        }
+        let mut images = Vec::new();
+        text::glyph_images(
+            &mut self.swash,
+            &mut self.fonts.borrow_mut(),
+            &keys,
+            &mut images,
+        );
+        (self.drawn_ahead).extend(keys.iter().map(|&k| AtlasKey::from(k)).zip(images));
+    }
+    /// A text's glyphs drawn ahead let go, its loop done.
+    #[cfg(target_os = "macos")]
+    #[inline(always)]
+    fn end_ahead(&mut self) {
+        if self.ahead_drawn {
+            self.ahead_drawn = false;
+            self.drawn_ahead.clear();
+        }
     }
     /// A glyph of `size` pixels left out, too large for the atlas: an issue,
     /// unless its magnified layer draws again coarser (`prepare_layer`).
@@ -17097,14 +17185,31 @@ impl GpuRenderer {
     fn raster_glyph(
         &mut self,
         key: CacheKey,
+        ahead: Ahead<'_>,
         stats: &mut GpuStats,
     ) -> Result<Option<AtlasEntry>, GpuError> {
         if self.entries.len() >= 8192 {
             self.warn("more than 8192 glyphs in a frame: the rest aren't drawn");
             return Ok(None);
         }
-        let Some(image) = text::glyph_image(&mut self.swash, &mut self.fonts.borrow_mut(), key)
-        else {
+        // Core Text's glyphs, on the system's threads; swash's would be
+        // drawn one after another all the same.
+        #[cfg(target_os = "macos")]
+        if !self.ahead_drawn && !ahead.is_empty() {
+            self.draw_ahead(key, ahead);
+        }
+        #[cfg(target_os = "macos")]
+        let image = match self.drawn_ahead.remove(&AtlasKey::from(key)) {
+            Some(drawn) => drawn,
+            None => text::glyph_image(&mut self.swash, &mut self.fonts.borrow_mut(), key),
+        };
+        // Elsewhere one at a time, as they're met.
+        #[cfg(not(target_os = "macos"))]
+        let (image, ()) = (
+            text::glyph_image(&mut self.swash, &mut self.fonts.borrow_mut(), key),
+            ahead,
+        );
+        let Some(image) = image else {
             self.entries.insert(AtlasKey::from(key), None);
             return Ok(None);
         };
@@ -25031,12 +25136,12 @@ mod atlas_glyph_errors_tests {
         let fonts = gpu.fonts.clone();
         let _borrow = fonts.borrow_mut();
         assert!(
-            gpu.glyph::<PATCH>(key(7, 12.), &mut stats)
+            gpu.glyph::<PATCH>(key(7, 12.), NO_AHEAD, &mut stats)
                 .unwrap()
                 .is_none()
         );
         assert!(
-            gpu.glyph::<FRAME>(key(7, 12.), &mut stats)
+            gpu.glyph::<FRAME>(key(7, 12.), NO_AHEAD, &mut stats)
                 .unwrap()
                 .is_none()
         );
@@ -25077,9 +25182,9 @@ mod atlas_glyph_errors_tests {
             );
             for patch in [false, true] {
                 let result = if patch {
-                    gpu.glyph::<PATCH>(key(u16::MAX, size), &mut stats)
+                    gpu.glyph::<PATCH>(key(u16::MAX, size), NO_AHEAD, &mut stats)
                 } else {
-                    gpu.glyph::<FRAME>(key(u16::MAX, size), &mut stats)
+                    gpu.glyph::<FRAME>(key(u16::MAX, size), NO_AHEAD, &mut stats)
                 };
                 assert!(result.unwrap().is_none(), "the frame goes on without it");
                 assert_eq!(
@@ -25091,7 +25196,7 @@ mod atlas_glyph_errors_tests {
         // Every finite size up to the limit passes the check, negatives
         // included; the full table's error comes next.
         for size in [-1., -0., 0., 12., MAX_ATLAS as f32] {
-            let result = gpu.glyph::<PATCH>(key(u16::MAX, size), &mut stats);
+            let result = gpu.glyph::<PATCH>(key(u16::MAX, size), NO_AHEAD, &mut stats);
             assert!(result.unwrap().is_none(), "the frame goes on without it");
         }
         assert_eq!(
