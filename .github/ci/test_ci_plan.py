@@ -95,16 +95,44 @@ class RuleTests(unittest.TestCase):
 
     def test_scripts(self):
         self.check([
-            ("scripts/linux_smokes.py", ("linux-probes", "macos-metal")),
+            ("scripts/linux_smokes.py", ("linux-lint", "linux-probes")),
+            ("scripts/wayland_ime_smoke.py", ("linux-probes",)),
             ("scripts/component_host_smoke.py", ("linux-probes", "macos-metal")),
+            ("scripts/windows_webview_smoke.py", ("linux-probes", "windows")),
+            ("scripts/macos_accessibility_probe.py", MACOS),
+            ("scripts/macos_ax_tree.swift", MACOS),
             ("scripts/check_forks.py", ("linux-lint",)),
             ("scripts/test_semver_verdict.py", ("linux-lint",)),
             ("scripts/unpatched_check.sh", ("linux-lint", "macos")),
             ("scripts/perf/gate.py", ("linux-lint", "perf")),
             ("scripts/fetch_release.sh", LINUX),
-            ("scripts/something_new.py", LINUX + MACOS),
+            ("scripts/something_new.py", LINUX),
             ("stylua.toml", ("linux-lint",)),
         ])
+
+    def test_every_script_a_job_runs_is_its(self):
+        """A script ci.yml runs in a job, the scripts it runs (names), and all
+        they import, take that job: a change to one is tried where it runs."""
+        text = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+        for job, lines in plan.workflow_parts(text).items():
+            if job not in plan.JOBS or job in plan.PERF_PARTS + (plan.PERF_XEON, "perf"):
+                continue
+            code = "\n".join(line for line in lines.splitlines() if not line.lstrip().startswith("#"))
+            # (script, run): a script run follows what it names and imports; one imported, its imports.
+            todo = [(script, True) for script in re.findall(r"scripts/[\w./-]+\.(?:py|sh|swift)", code)]
+            seen = set()
+            while todo:
+                script, run = todo.pop()
+                if (script, run) in seen or not (ROOT / script).is_file():
+                    continue
+                seen.add((script, run))
+                self.assertIn(job, plan.jobs_for(script), f"{job} runs {script}")
+                source = (ROOT / script).read_text(errors="replace")
+                folder = str(pathlib.PurePosixPath(script).parent)
+                todo += [(f"{folder}/{m}.py", False) for m in re.findall(r"^\s*(?:from|import) (\w+)", source, re.M)]
+                if run:
+                    todo += [(s, True) for s in re.findall(r"scripts/[\w./-]+\.(?:py|sh|swift)", source)]
+                    todo += [(f"scripts/{m}", True) for m in re.findall(r"['\"/]([\w-]+\.(?:py|sh|swift))['\"]", source)]
 
     def test_odin_bindings(self):
         self.check([("bindings/odin/zgx.odin", ("linux-odin",)), ("bindings/odin/tests/a.odin", ("linux-odin",))])
@@ -505,6 +533,65 @@ class MainMovedOnTests(unittest.TestCase):
                 self.assertEqual(plan.later_pushes("o/r", "a", "b"), expected, answer.get("status"))
         finally:
             plan.api = real
+
+
+class WorkflowChangeTests(unittest.TestCase):
+    """A change to ci.yml or an action runs the jobs whose lines it changes."""
+
+    text = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+
+    def edit(self, job, old, new):
+        parts = plan.workflow_parts(self.text)
+        self.assertIn(old, parts[job], job)
+        start = self.text.index(parts[job])
+        return self.text[:start] + parts[job].replace(old, new, 1) + self.text[start + len(parts[job]):]
+
+    def test_its_parts_are_its_jobs(self):
+        parts = plan.workflow_parts(self.text)
+        # Every line is in one part.
+        self.assertEqual("".join(parts.values()), self.text.replace("\njobs:\n", "", 1))
+        self.assertTrue(set(plan.JOBS) <= set(parts), set(plan.JOBS) - set(parts))
+        self.assertEqual(set(parts) - set(plan.JOBS), {"", "plan", "admit", "result"})
+
+    def test_a_job_changed_runs_that_job(self):
+        self.assertEqual(plan.workflow_jobs(self.text, self.text), ())
+        self.assertEqual(plan.workflow_jobs(self.text, self.edit("macos-metal", "timeout-minutes: 60", "timeout-minutes: 61")),
+                         ("macos-metal",))
+        self.assertEqual(plan.workflow_jobs(self.text, self.edit("linux-test", "    needs:", "    # a note\n    needs:")),
+                         ("linux-test",))
+        # A perf part: perf, which runs its parts.
+        self.assertEqual(plan.workflow_jobs(self.text, self.edit("perf-main", "    needs:", "    # a note\n    needs:")),
+                         ("perf",))
+
+    def test_anything_else_changed_runs_everything(self):
+        for job in ("plan", "admit", "result"):
+            self.assertEqual(plan.workflow_jobs(self.text, self.edit(job, "    runs-on:", "    # a note\n    runs-on:")),
+                             plan.ALL, job)
+        header = self.text.replace("\njobs:\n", "\n# a note\njobs:\n", 1)
+        self.assertEqual(plan.workflow_jobs(self.text, header), plan.ALL)
+        added = self.text + "  newcomer:\n    runs-on: ubuntu-24.04\n"
+        self.assertEqual(plan.workflow_jobs(self.text, added), plan.ALL)
+        self.assertEqual(plan.workflow_jobs("not a workflow", self.text), plan.ALL)
+
+    def test_an_action_runs_the_jobs_using_it(self):
+        parts = plan.workflow_parts(self.text)
+        for action in sorted({m for t in parts.values()
+                              for m in re.findall(r"uses: \./\.github/actions/([\w-]+)", t)}):
+            got = plan.action_jobs(self.text, f".github/actions/{action}/action.yml")
+            users = {job for job, t in parts.items() if f"uses: ./.github/actions/{action}" in t}
+            if users - set(plan.JOBS):
+                self.assertEqual(got, plan.ALL, action)
+                continue
+            self.assertEqual(set(got), {"perf" if u in plan.PERF_PARTS + (plan.PERF_XEON,) else u for u in users}, action)
+        # The Linux jobs' setup: no macOS job.
+        self.assertFalse(set(plan.action_jobs(self.text, ".github/actions/linux-setup/action.yml")) & set(plan.MACOS))
+        self.assertEqual(plan.action_jobs(self.text, ".github/actions/nobody-uses-it/action.yml"), plan.ALL)
+
+    def test_select_reads_the_overrides(self):
+        jobs, why = plan.select([plan.WORKFLOW], "pull_request", overrides={plan.WORKFLOW: ("macos-metal",)})
+        self.assertEqual({job for job, on in jobs.items() if on}, {"macos-metal"})
+        jobs, _ = plan.select([plan.WORKFLOW], "pull_request")
+        self.assertTrue(all(jobs[job] for job in plan.ALL))
 
 
 class AdmittingTests(unittest.TestCase):

@@ -800,13 +800,15 @@ fn layer_texture_budget_rasterizes_coarser_and_recovers_after_removal() {
 fn image_count_budget_leaves_images_out_and_recovers_after_removal() {
     let _gpu_fixture = gpu_fixture();
     let mut gpu = GpuRenderer::new(8, 8).unwrap();
+    // A budget of 64 does what 16,384 does (the next test holds that many).
+    gpu.debug_set_max_images(64);
     let mut scene = Scene::new(8., 8.);
     let stack = scene.append(
         scene.root(),
         NodeKind::Container(Layout::Overlay),
         fixed(8., 8.),
     );
-    let images: Vec<_> = (0..16_385)
+    let images: Vec<_> = (0..65)
         .map(|_| {
             let image = zgx::image::ImageData::new(1, 1, vec![255, 0, 0, 255]).unwrap();
             scene.append(
@@ -7544,17 +7546,20 @@ fn large_photos_in_small_cards_hold_their_cards_pixels() {
     use zgx::image::ImageData;
     let _gpu_fixture = gpu_fixture();
     let (w, h) = (4000usize, 3000usize);
+    // Red `shade`, green across, blue down (each row of a blue made once:
+    // 12 million pixels one at a time took a second unoptimized).
     let photo = |shade: u8| {
-        let pixels: Vec<u8> = (0..w * h)
-            .flat_map(|p| {
-                [
-                    shade,
-                    ((p % w) * 255 / w) as u8,
-                    ((p / w) * 255 / h) as u8,
-                    255,
-                ]
-            })
-            .collect();
+        let mut rows: Vec<Option<Vec<u8>>> = vec![None; 256];
+        let mut pixels = Vec::with_capacity(w * h * 4);
+        for y in 0..h {
+            let blue = y * 255 / h;
+            let row = rows[blue].get_or_insert_with(|| {
+                (0..w)
+                    .flat_map(|x| [shade, (x * 255 / w) as u8, blue as u8, 255])
+                    .collect()
+            });
+            pixels.extend_from_slice(row);
+        }
         Arc::new(ImageData::new(w as u32, h as u32, pixels).unwrap())
     };
     let mut gpu = GpuRenderer::new(1400, 1000).unwrap();
