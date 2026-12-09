@@ -6,6 +6,8 @@ name: Chrome parity (Windows)
 # `chrome-parity-windows` artifact. Not a check: nothing fails on a gap.
 on:
   workflow_dispatch:
+  push:
+    branches: [windows-system-ui]
 permissions:
   contents: read
 env:
