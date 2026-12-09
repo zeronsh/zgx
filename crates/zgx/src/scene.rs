@@ -9674,10 +9674,6 @@ impl Scene {
     pub fn numeric_step(&self, id: NodeId) -> Option<f64> {
         self.cold.as_ref()?.steps.get(&id).copied()
     }
-    /// Whether any node says a language (`set_language`).
-    fn has_languages(&self) -> bool {
-        self.languages
-    }
     /// `features`, a text's of node `id`, with the language its text is in:
     /// their own where they say one (a span's `lang`), else the nearest of
     /// `id` and its ancestors' (`set_language`), marked inherited to be
@@ -9699,37 +9695,51 @@ impl Scene {
         });
         features.with_inherited_han(han)
     }
-    /// `rich`, paragraph `id`'s, its runs taking the language their text is
-    /// in (`language_features`), where any node says one. (Runs as a
-    /// paragraph builds them carry no inherited language: one a language
-    /// gave is taken away with it, `retake_languages`.)
+    /// `rich`, paragraph `id`'s, its runs' fonts adjusted as a text's are
+    /// (`set_font_adjusted`): taking the language their text is in
+    /// (`language_features`), where any node says one, and a normal line the
+    /// pixel scale's (`LineHeight::normal_at`). (Runs as a paragraph builds
+    /// them carry neither: what a language or a scale gave is taken away
+    /// with it, `retake_languages`, `set_pixel_scale`.)
     pub(crate) fn rich_with_languages(
         &self,
         id: NodeId,
         rich: std::sync::Arc<crate::rich_text::RichText>,
     ) -> std::sync::Arc<crate::rich_text::RichText> {
-        if !self.has_languages() {
+        if !self.adjusts_fonts {
             return rich;
         }
-        self.relayered(id, &rich).map_or(rich, std::sync::Arc::new)
+        self.relayered(id, &rich, self.languages)
+            .map_or(rich, std::sync::Arc::new)
     }
-    /// `rich` with its runs' languages taken again, if any changed.
+    /// `rich` with its runs' fonts adjusted again (`rich_with_languages`),
+    /// if any changed: their languages taken again where `languages` (in a
+    /// scene that says one, or after one changed: what it gave is taken
+    /// away).
     #[cold]
     #[inline(never)]
     fn relayered(
         &self,
         id: NodeId,
         rich: &crate::rich_text::RichText,
+        languages: bool,
     ) -> Option<crate::rich_text::RichText> {
+        let line = crate::text_layout::LineHeight::normal_at(self.pixel_scale);
         let mut changed = false;
         let runs: Vec<_> = rich
             .runs()
             .iter()
             .map(|run| {
-                let features = self.language_features(id, &run.font.features);
-                changed |= features != run.font.features;
                 let mut run = run.clone();
-                run.font.features = features;
+                if languages {
+                    let features = self.language_features(id, &run.font.features);
+                    changed |= features != run.font.features;
+                    run.font.features = features;
+                }
+                if run.font.line_height.is_normal() {
+                    changed |= run.font.line_height != line;
+                    run.font.line_height = line;
+                }
                 run
             })
             .collect();
@@ -9758,7 +9768,7 @@ impl Scene {
                     }
                 }
                 NodeKind::RichText { text } => {
-                    if let Some(rich) = self.relayered(node, text) {
+                    if let Some(rich) = self.relayered(node, text, true) {
                         self.set_kind(
                             node,
                             NodeKind::RichText {
@@ -16865,6 +16875,24 @@ impl Scene {
                 self.invalidate_layout(id);
             }
         }
+        // A paragraph's runs carry fonts of their own (`relayered`).
+        let paragraphs: Vec<NodeId> = self
+            .ids()
+            .filter(|id| matches!(self.node(*id).kind, NodeKind::RichText { .. }))
+            .collect();
+        for id in paragraphs {
+            let NodeKind::RichText { text } = &self.node(id).kind else {
+                continue;
+            };
+            if let Some(rich) = self.relayered(id, text, self.languages) {
+                self.set_kind(
+                    id,
+                    NodeKind::RichText {
+                        text: std::sync::Arc::new(rich),
+                    },
+                );
+            }
+        }
     }
     /// Box `id`'s border on device pixels at a new pixel scale, from the
     /// widths it was given: where they paint otherwise it paints again,
@@ -19923,7 +19951,9 @@ mod tests {
         .unwrap()
         .with_inline_boxes(vec![InlineBox::new(0)])
         .unwrap();
-        let relayered = scene.relayered(id, &rich).expect("its features changed");
+        let relayered = scene
+            .relayered(id, &rich, true)
+            .expect("its features changed");
         assert_eq!(relayered.inline_boxes().len(), 1);
         assert!(relayered.has_inline_boxes());
     }

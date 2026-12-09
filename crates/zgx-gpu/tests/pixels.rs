@@ -7865,8 +7865,9 @@ fn a_normal_line_at_a_device_scale_rounds_its_metrics_there() {
         include_bytes!("../../zgx-desktop/examples/support/fonts/GeistVariable.ttf");
     // The first device row of the blue box under a line of `size`, drawn
     // at `scale`; the scale given before the text mounts, or after its
-    // first frame.
-    let first_blue = |size: f32, scale: f32, before: bool| -> usize {
+    // first frame; the line a text's, or a rich paragraph's (whose runs
+    // hold fonts of their own).
+    let first_blue = |size: f32, scale: f32, before: bool, rich: bool| -> usize {
         let (w, h) = ((80. * scale) as u32, (60. * scale) as u32);
         let mut gpu = GpuRenderer::new(w, h).unwrap();
         gpu.set_scale_factor(scale);
@@ -7882,12 +7883,19 @@ fn a_normal_line_at_a_device_scale_rounds_its_metrics_there() {
             column()
                 .size(80., 60.)
                 .bg(rgb(0xffffff))
-                .child(
+                .child(if rich {
+                    rich_text()
+                        .child(text_span("Ag"))
+                        .font_family("Geist")
+                        .text_size(size)
+                        .text_color(rgb(0xffffff))
+                        .into()
+                } else {
                     text("Ag")
                         .font_family("Geist")
                         .text_size(size)
-                        .text_color(rgb(0xffffff)),
-                )
+                        .text_color(rgb(0xffffff))
+                })
                 .child(div().w(10.).h(10.).bg(rgb(0x2563eb))),
         );
         let draw = |ui: &mut Ui, gpu: &mut GpuRenderer| {
@@ -7909,14 +7917,20 @@ fn a_normal_line_at_a_device_scale_rounds_its_metrics_there() {
             })
             .expect("the blue box drawn")
     };
-    for before in [true, false] {
-        // Chrome's line boxes: 16 and 23 at 1x; 31, 47 and 73 at 2x.
-        assert_eq!(first_blue(12., 1., before), 16, "12 at 1x");
-        assert_eq!(first_blue(18., 1., before), 23, "18 at 1x");
-        assert_eq!(first_blue(12., 2., before), 31, "12 at 2x");
-        assert_eq!(first_blue(18., 2., before), 47, "18 at 2x");
-        assert_eq!(first_blue(28., 2., before), 73, "28 at 2x");
-        // 13 px rounds the same either way: 34.
-        assert_eq!(first_blue(13., 2., before), 34, "13 at 2x");
+    for rich in [false, true] {
+        for before in [true, false] {
+            let at = |size, scale| first_blue(size, scale, before, rich);
+            let case = format!("rich {rich}, scale before mount {before}");
+            // Chrome's line boxes: 16 and 23 at 1x; 31, 47, 67 and 73 at
+            // 2x (26 px of Geist was 68, its text a device pixel low).
+            assert_eq!(at(12., 1.), 16, "12 at 1x, {case}");
+            assert_eq!(at(18., 1.), 23, "18 at 1x, {case}");
+            assert_eq!(at(12., 2.), 31, "12 at 2x, {case}");
+            assert_eq!(at(18., 2.), 47, "18 at 2x, {case}");
+            assert_eq!(at(26., 2.), 67, "26 at 2x, {case}");
+            assert_eq!(at(28., 2.), 73, "28 at 2x, {case}");
+            // 13 px rounds the same either way: 34.
+            assert_eq!(at(13., 2.), 34, "13 at 2x, {case}");
+        }
     }
 }
