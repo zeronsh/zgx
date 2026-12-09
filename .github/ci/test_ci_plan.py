@@ -246,6 +246,9 @@ class SelectTests(unittest.TestCase):
         # A perf job running there is xeon up, heartbeat or not.
         running = {"name": "perf-xeon", "status": "in_progress", "created": now - 900, "started": now - 880}
         self.assertTrue(plan.perf_runner(True, True, [running], now)[0])
+        # Running past the heartbeat's 45 minutes, the heartbeat waiting behind it: up.
+        long = {**running, "created": now - 3600, "started": now - 3500}
+        self.assertTrue(plan.perf_runner(True, True, [long], now)[0])
         # One waiting behind it, past ten minutes: a queue, xeon up; the next waits too.
         waiting = {"name": "perf-xeon", "status": "queued", "created": now - 1200, "started": None}
         self.assertEqual(plan.perf_runner(True, True, [beat, running, waiting], now), (True, "xeon"))

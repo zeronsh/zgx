@@ -402,8 +402,9 @@ def perf_runner(enabled: bool, own: bool, jobs: list[dict], now: float) -> tuple
     late = [j for j in jobs if j["status"] == "queued" and now - j["created"] > XEON_LATE]
     if late and not running:
         return False, f"hosted: xeon left `{late[0]['name']}` queued {int((now - late[0]['created']) // 60)} min"
+    # A job running there is xeon up: the heartbeat waits behind it.
     started = [j["started"] for j in jobs if j["started"]]
-    if not started or now - max(started) > XEON_ALIVE:
+    if not running and (not started or now - max(started) > XEON_ALIVE):
         return False, f"hosted: no job started on xeon in the last {XEON_ALIVE // 60} min (heartbeat)"
     waiting = sum(j["status"] == "queued" and j["name"] == PERF_XEON for j in jobs)
     if waiting >= XEON_PERF_WAITING:
