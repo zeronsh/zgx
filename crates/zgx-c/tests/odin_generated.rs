@@ -208,15 +208,83 @@ const TAKES: &[(&str, &[&str])] = &[
     (
         "f32 Space Token Percent",
         &[
-            "w", "h", "min_w", "max_w", "min_h", "max_h", "p", "px", "py", "pt", "pr", "pb", "pl",
-            "m", "mx", "my", "mt", "mr", "mb", "ml", "gap", "gap_x", "gap_y", "top", "left",
-            "right", "bottom", "basis",
+            "w",
+            "h",
+            "min_w",
+            "max_w",
+            "min_h",
+            "max_h",
+            "p",
+            "px",
+            "py",
+            "pt",
+            "pr",
+            "pb",
+            "pl",
+            "m",
+            "mx",
+            "my",
+            "mt",
+            "mr",
+            "mb",
+            "ml",
+            "gap",
+            "gap_x",
+            "gap_y",
+            "top",
+            "left",
+            "right",
+            "bottom",
+            "basis",
+            "ps",
+            "pe",
+            "ms",
+            "me",
+            "inset_start",
+            "inset_end",
         ],
     ),
     (
         "f32 Token",
         &[
-            "grow", "shrink", "opacity", "border", "outline", "z", "aspect",
+            "grow",
+            "shrink",
+            "opacity",
+            "border",
+            "outline",
+            "z",
+            "aspect",
+            "letter_spacing",
+            "lines",
+            "outline_offset",
+            "brightness",
+            "contrast",
+            "saturate",
+            "hue_rotate",
+            "sepia",
+            "invert",
+            "blur",
+            "backdrop_blur",
+            "zoom",
+            "clip_feather",
+            "underline_offset",
+            "col_start",
+            "row_start",
+            "col_span",
+            "row_span",
+            "sticky_top",
+            "x",
+            "y",
+            "scale",
+            "scale_x",
+            "scale_y",
+            "rotate",
+            "skew",
+            "skew_x",
+            "skew_y",
+            "rotate_x",
+            "rotate_y",
+            "perspective",
         ],
     ),
     (
@@ -226,7 +294,16 @@ const TAKES: &[(&str, &[&str])] = &[
     ("f32 Font_Size Token", &["text_size"]),
     ("f32 Font_Weight Token", &["weight"]),
     ("f32 Line_Height Token", &["line_height"]),
-    ("f32 Radius Token", &["rounded"]),
+    (
+        "f32 Radius Token",
+        &[
+            "rounded",
+            "rounded_tl",
+            "rounded_tr",
+            "rounded_br",
+            "rounded_bl",
+        ],
+    ),
     ("Shadow_Token Token", &["shadow"]),
     ("Font_Token Token", &["font"]),
     (
@@ -257,13 +334,25 @@ const TAKES: &[(&str, &[&str])] = &[
             "truncate",
             "wrap",
             "grid",
+            "wrap_reverse",
+            "col_span_full",
+            "row_span_full",
+            "border_over",
+            "fade_overflow",
+            "snap",
+            "zoom_fixed",
+            "tabular",
+            "underline",
         ],
     ),
 ];
 
-/// Styles named as elements are: `ui.grid()` the style, `ui.grid({…})` the
-/// element (a proc group in the element's area's file).
-const ELEMENTS_TOO: &[&str] = &["grid"];
+/// Styles named as elements or other procs are: `ui.grid()` the style,
+/// `ui.grid({…})` the element; `ui.blur(4)` the style, `ui.blur(r)` a ref's
+/// focus let go. The other's file groups them under the name: the style's
+/// proc `{name}_style`, or its procs `{name}_style_{kind}` (a group holds
+/// no group).
+const ELEMENTS_TOO: &[&str] = &["grid", "blur"];
 
 fn styles() -> String {
     let mut out = String::new();
@@ -321,15 +410,14 @@ fn styles() -> String {
                     .unwrap();
                     continue;
                 }
-                let name = format!("{style}_{suffix}");
-                writeln!(
-                    w,
-                    "@(private = \"file\")\n{name} :: #force_inline proc{body}"
-                )
-                .unwrap();
+                let (name, private) = match ELEMENTS_TOO.contains(style) {
+                    true => (format!("{style}_style_{suffix}"), "@(private)"),
+                    false => (format!("{style}_{suffix}"), "@(private = \"file\")"),
+                };
+                writeln!(w, "{private}\n{name} :: #force_inline proc{body}").unwrap();
                 procs.push(name);
             }
-            if !procs.is_empty() {
+            if !procs.is_empty() && !ELEMENTS_TOO.contains(style) {
                 writeln!(w, "{style} :: proc {{{}}}\n", procs.join(", ")).unwrap();
             }
         }

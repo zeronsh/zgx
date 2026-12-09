@@ -155,7 +155,11 @@ focus :: proc {
 	focus_style,
 	focus_ref,
 }
-blur :: proc(r: Ref) {zgx_ref_blur(rawptr(r))}
+@(private)
+blur_ref :: proc(r: Ref) {zgx_ref_blur(rawptr(r))}
+// A ref's element lets focus go (`blur(r)`), or the style: its content
+// blurred by a radius in points (`blur(4)`).
+blur :: proc {blur_ref, blur_style_num, blur_style_token}
 // Selects all of its text (an input's, or selectable text's); whether it
 // holds text.
 select_all :: proc(r: Ref) -> bool {return zgx_ref_select_all(rawptr(r))}
