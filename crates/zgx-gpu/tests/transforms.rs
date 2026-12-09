@@ -515,6 +515,32 @@ fn a_magnified_layer_rasterizes_at_the_scale_it_shows() {
     );
 }
 
+/// Shrunk and still, a layer rasterizes at the scale it shows too, its
+/// texels on the window's pixels, as Chrome draws a scaled box: an 80
+/// point square at 0.75 covers 60 pixels whole, its edges hard, not a
+/// raster of the √2 step below (0.71) stretched over them, soft.
+#[test]
+fn a_shrunk_still_layer_rasterizes_at_the_scale_it_shows() {
+    let _gpu_fixture = gpu_fixture();
+    let mut gpu = GpuRenderer::new(SIZE, SIZE).unwrap();
+    let mut scene = scene();
+    let root = scene.root();
+    let card = scene.append(root, NodeKind::Container(Layout::Overlay), fixed(80., 80.));
+    scene.set_transform(card, Transform { x: 20., y: 20. });
+    rect(&mut scene, card, 0., 0., (80., 80.), RED);
+    scene.set_local_transform(card, scaled(0.75));
+    let (_, pixels) = render(&mut gpu, &mut scene);
+    // About its centre (60, 60): from 30 to 90 both ways.
+    let across: Vec<u8> = (27..93).map(|x| pixel(&pixels, x, 60)[3]).collect();
+    let down: Vec<u8> = (27..93).map(|y| pixel(&pixels, 60, y)[3]).collect();
+    for line in [&across, &down] {
+        let expected: Vec<u8> = (27..93)
+            .map(|at| if (30..90).contains(&at) { 255 } else { 0 })
+            .collect();
+        assert_eq!(*line, expected, "alpha from 27 to 92");
+    }
+}
+
 #[test]
 fn a_pushed_in_line_keeps_its_hard_edges() {
     let _gpu_fixture = gpu_fixture();
