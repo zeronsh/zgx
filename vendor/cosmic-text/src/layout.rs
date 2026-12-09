@@ -92,6 +92,11 @@ impl LayoutGlyph {
     pub fn physical(&self, offset: (f32, f32), scale: f32) -> PhysicalGlyph {
         let x_offset = self.font_size * self.x_offset;
         let y_offset = self.font_size * self.y_offset;
+        // zgx: synthetic bold's stroke follows the size before the scale.
+        let mut flags = self.cache_key_flags;
+        if flags.contains(CacheKeyFlags::FAKE_BOLD) {
+            flags = flags.with_fake_bold_level(self.font_size);
+        }
 
         let (cache_key, x, y) = CacheKey::new(
             self.font_id,
@@ -103,7 +108,7 @@ impl LayoutGlyph {
             ),
             self.font_weight,
             self.font_optical,
-            self.cache_key_flags,
+            flags,
         );
 
         PhysicalGlyph { cache_key, x, y }
