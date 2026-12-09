@@ -695,6 +695,7 @@ jobs:
           "$dir/odin" build bindings/odin/examples/counter $collections -out:target/counter
           "$dir/odin" build bindings/odin/examples/counter $collections -define:ZGX_SHARED=true -out:target/counter-shared
           "$dir/odin" build bindings/odin/examples/messages $collections -out:target/messages
+          "$dir/odin" build bindings/odin/examples/tasks $collections -out:target/tasks
       # zgx's Odin package as an app gets it: opm installs it by version, in
       # a project outside this checkout, with the archive above as its
       # release's (a stand-in for GitHub serves both), and counter is built
