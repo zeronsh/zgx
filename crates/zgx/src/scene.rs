@@ -3250,6 +3250,33 @@ fn contents_style(mut own: Style, lead: &Style) -> Style {
     };
     own
 }
+/// Whether a minimum of `style`'s along the main axis can hold it above
+/// its flex base size (`Scene::grow_from_bases`): one above 0 and above a
+/// size it sets. (A `min_w(0.)` beside `grow`, as most are, never does.)
+#[inline]
+fn holds_above_base(style: &Style, horizontal: bool) -> bool {
+    let options = style.layout_options.as_deref();
+    let (min, own, set) = if horizontal {
+        (
+            style.min_width,
+            style.width,
+            options.and_then(|o| o.min_width),
+        )
+    } else {
+        (
+            style.min_height,
+            style.height,
+            options.and_then(|o| o.min_height),
+        )
+    };
+    let above = |m: f32| m > 0.0 && own.is_none_or(|own| own < m);
+    min.is_some_and(above)
+        || match set {
+            Some(crate::layout::Length::Px(m)) => above(m),
+            Some(crate::layout::Length::Percent(p)) => p > 0.0,
+            _ => false,
+        }
+}
 /// An empty sized box's `size` floored at its padding and border
 /// (`Scene::measure_sized_box`).
 #[inline(never)]
@@ -9852,6 +9879,71 @@ impl Scene {
     }
     /// Text `id` shaped as it shows in a box `width` wide: at its wrap
     /// width, its lines where they are drawn (`text_wrap`).
+    /// `TextLayout::first_baseline` of text node `id` laid out `width` wide,
+    /// shaped once while its text, font and width stay: a row aligned by
+    /// baselines asks at each of its layouts.
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn text_first_baseline(
+        &mut self,
+        id: NodeId,
+        width: f32,
+        scale: f32,
+    ) -> Option<f32> {
+        let wrap = self.text_wrap(id, width);
+        let revision = self.text_shaper_revision;
+        let node = self.node(id);
+        if let Some(held) = self.asked.get().and_then(|a| a.first_baselines.get(&id))
+            && held.width == width
+            && held.scale == scale
+            && held.wrap == wrap
+            && held.revision == revision
+            && held.font == node.font
+            && match (&held.text, &node.kind) {
+                (
+                    BaselineText::Plain(held, size),
+                    NodeKind::Text {
+                        text, font_size, ..
+                    },
+                ) => Arc::ptr_eq(held, text) && size == font_size,
+                (BaselineText::Rich(held), NodeKind::RichText { text }) => Arc::ptr_eq(held, text),
+                _ => false,
+            }
+        {
+            return held.baseline;
+        }
+        let text = match &node.kind {
+            NodeKind::Text {
+                text, font_size, ..
+            } => BaselineText::Plain(text.clone(), *font_size),
+            NodeKind::RichText { text } => BaselineText::Rich(text.clone()),
+            _ => return None,
+        };
+        let font = node.font.clone();
+        let baseline = self.shape_node_text(id, width)?.first_baseline(scale);
+        if self.asked.get().is_none() {
+            let _ = self.asked.set(Box::default());
+        }
+        let held = &mut self.asked.get_mut().expect("made above").first_baselines;
+        // Removed nodes' entries go as it grows (ids are generational: a
+        // stale one never names another node).
+        if held.len() >= 1024 {
+            held.clear();
+        }
+        held.insert(
+            id,
+            FirstBaseline {
+                text,
+                font,
+                wrap,
+                revision,
+                scale,
+                width,
+                baseline,
+            },
+        );
+        baseline
+    }
     pub(crate) fn shape_node_text(
         &self,
         id: NodeId,
@@ -14208,7 +14300,7 @@ impl Scene {
         let mut freed = 0.;
         for (i, &id) in ids.iter().enumerate() {
             let node = self.node_mut(id);
-            if node.style.flex_grow <= 0.0 {
+            if node.style.flex_grow <= 0.0 || !holds_above_base(&node.style, horizontal) {
                 continue;
             }
             let saved_options = node.style.layout_options.clone();
@@ -14602,18 +14694,7 @@ impl Scene {
                             if frozen[i] {
                                 0.0
                             } else if remaining > 0.0 {
-                                floored |= s.flex_grow > 0.0
-                                    && if horizontal {
-                                        s.min_width.is_some()
-                                            || s.layout_options
-                                                .as_deref()
-                                                .is_some_and(|o| o.min_width.is_some())
-                                    } else {
-                                        s.min_height.is_some()
-                                            || s.layout_options
-                                                .as_deref()
-                                                .is_some_and(|o| o.min_height.is_some())
-                                    };
+                                floored |= s.flex_grow > 0.0 && holds_above_base(s, horizontal);
                                 s.flex_grow.max(0.0)
                             } else {
                                 s.flex_shrink.max(0.0) * bases[i]
@@ -15518,12 +15599,16 @@ impl Scene {
             dimension(explicit_w, style.min_width, style.max_width),
             dimension(explicit_h, style.min_height, style.max_height),
         );
-        // Never smaller than its padding and border, as `measure_uncached`.
-        if style.padding != 0.0
-            || style.padding_edges.is_some()
-            || matches!(node.kind, NodeKind::Panel { .. })
+        // Never smaller than its padding and border, as `measure_uncached`:
+        // a border or uneven padding apart (rare); an even padding here.
+        if style.padding_edges.is_some()
+            || matches!(&node.kind, NodeKind::Panel { quad, .. }
+                if quad.border_width != 0.0 || quad.decoration.is_some())
         {
             size = sized_box_floor(node, size);
+        } else if style.padding > 0.0 {
+            let both = style.padding + style.padding;
+            size = (size.0.max(both), size.1.max(both));
         }
         // As `measure_uncached` leaves it: no advanced layout, and the last
         // result's lists, when this pass replaces it, kept for this one.
@@ -18663,6 +18748,24 @@ struct AskedFor {
     /// What `paints_plainly` knows of the nodes that may paint otherwise,
     /// made at its first look.
     plain: std::cell::OnceCell<Box<std::cell::RefCell<PlainLook>>>,
+    /// Texts' first baselines, for rows aligned by them
+    /// (`Scene::text_first_baseline`).
+    first_baselines: NodeMap<FirstBaseline>,
+}
+/// A text's first baseline and what it was found from: its text (held, so
+/// the pointer compared is never another's), font, wrap, shaper and width.
+struct FirstBaseline {
+    text: BaselineText,
+    font: crate::text_layout::FontStyle,
+    wrap: (f32, f32),
+    revision: u32,
+    scale: f32,
+    width: f32,
+    baseline: Option<f32>,
+}
+enum BaselineText {
+    Plain(Arc<str>, f32),
+    Rich(Arc<crate::rich_text::RichText>),
 }
 #[derive(Default)]
 struct ResourceChanges {

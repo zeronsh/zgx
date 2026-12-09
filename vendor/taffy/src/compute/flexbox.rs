@@ -578,8 +578,11 @@ fn generate_anonymous_flex_items(
 
 /// zgx: a min or max size transfers through the aspect ratio only into an axis whose preferred
 /// size is auto (CSS Sizing 4 §5.2): `width: 30px; aspect-ratio: 1; max-height: 20px` stays 30 wide.
+#[inline(always)]
 fn transfer_limit(limit: Size<Option<f32>>, size: Size<Option<f32>>, aspect_ratio: Option<f32>) -> Size<Option<f32>> {
-    let transferred = limit.maybe_apply_aspect_ratio(aspect_ratio);
+    // Most items have no ratio: their limits as they are.
+    let Some(ratio) = aspect_ratio else { return limit };
+    let transferred = limit.maybe_apply_aspect_ratio(Some(ratio));
     Size {
         width: if size.width.is_some() { limit.width } else { transferred.width },
         height: if size.height.is_some() { limit.height } else { transferred.height },

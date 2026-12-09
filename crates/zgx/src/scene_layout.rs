@@ -423,11 +423,13 @@ fn style_with(
             // In a grid `stretch` is CSS's own: free width goes to the `auto`
             // tracks. Not an explicit grid made from an overlay, where it is
             // only the default `overlay()` sets, nor the leaf a child is in
-            // its parent's tree.
+            // its parent's tree, nor `grid_cols(n)`'s even shares, which
+            // have no `auto` track to stretch.
             Justify::Stretch
                 if !leaf
                     && layout != Layout::Overlay
-                    && options.display == Some(ViewDisplay::Grid) =>
+                    && options.display == Some(ViewDisplay::Grid)
+                    && options.columns.is_none() =>
             {
                 t::JustifyContent::Stretch
             }
@@ -641,7 +643,7 @@ impl Scene {
             } else {
                 1.
             };
-            return self.shape_node_text(id, size.0)?.first_baseline(scale);
+            return self.text_first_baseline(id, size.0, scale);
         }
         let (child, rect, constraints) = self
             .node(id)
