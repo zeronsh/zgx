@@ -74,8 +74,16 @@ fn editor(text: &str, styled: bool) -> (Ui, EditorHandle) {
     ui.prepare_frame();
     (ui, editor)
 }
+/// Where the caret at `at` is: its bar's middle (centred on its place).
 fn caret_x(ui: &Ui, editor: &EditorHandle, at: usize) -> f32 {
     editor.set_selection(at, at);
+    ui.prepare_frame();
+    let bar = ui.scene.borrow().bounds(editor.caret);
+    bar.x + bar.width / 2.
+}
+/// Where the first line starts: its caret's bar stands at it.
+fn line_start(ui: &Ui, editor: &EditorHandle) -> f32 {
+    editor.set_selection(0, 0);
     ui.prepare_frame();
     ui.scene.borrow().bounds(editor.caret).x
 }
@@ -120,8 +128,8 @@ fn a_weight_shapes_its_line_so_carets_and_hits_follow_it() {
     let text = "ab **cd** ef\nplain";
     let (plain_ui, plain) = editor(text, false);
     let (mut ui, styled) = editor(text, true);
-    let origin = caret_x(&ui, &styled, 0);
-    assert_eq!(caret_x(&plain_ui, &plain, 0), origin);
+    let origin = line_start(&ui, &styled);
+    assert_eq!(line_start(&plain_ui, &plain), origin);
     // Before `e`: `ab ` (3 cells of 6), `**cd**` bold (6 of 9), a space.
     assert_eq!(caret_x(&plain_ui, &plain, 10) - origin, 60.);
     assert_eq!(caret_x(&ui, &styled, 10) - origin, 78.);

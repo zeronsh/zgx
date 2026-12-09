@@ -3,6 +3,8 @@
 //! listed here.
 #[path = "../aat_caches_lazy.rs"]
 mod aat_caches_lazy;
+#[path = "../caret_place.rs"]
+mod caret_place;
 #[cfg(target_os = "macos")]
 #[path = "../cjk_cascade.rs"]
 mod cjk_cascade;
