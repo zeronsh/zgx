@@ -286,6 +286,20 @@ impl Clipboard {
             }
         }
     }
+
+    /// Read all offered paste formats (text, HTML, PNG) atomically from one
+    /// clipboard offer (`webkitgtk`'s bridged paste path).
+    #[cfg(all(target_os = "linux", feature = "webkitgtk"))]
+    pub(crate) fn get_paste(&mut self) -> crate::wayland_data::PasteSnapshot {
+        match &mut self.backend {
+            Backend::Wayland(clipboard) => clipboard.load_paste(),
+            Backend::Native(_) | Backend::Memory(_) => crate::wayland_data::PasteSnapshot {
+                text: self.get_text().ok(),
+                html: self.get_html().ok(),
+                png: None,
+            },
+        }
+    }
     /// The primary selection (X11, Wayland): the text last selected
     /// anywhere, which a middle click pastes.
     #[cfg(target_os = "linux")]

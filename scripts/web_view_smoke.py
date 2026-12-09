@@ -607,6 +607,10 @@ def page_checks(session, ime, transparent=False, unaccelerated=False):
     session.key("ctrl+c")
     copied = session.wait(lambda: session.clipboard() == "hello", "the page's copy never reached the clipboard")
     checks["copied"] = copied and "hello"
+    if session.wayland:
+        # The field still has its copied text selected.
+        session.key("BackSpace")
+        checks["context menu paste"] = context_menu_paste(session)
     session.clipboard("from elsewhere")
     time.sleep(.3)
     session.key("ctrl+a")
@@ -827,6 +831,24 @@ def cursor_checks(session):
     finally:
         x11.XCloseDisplay(display)
     return {label: c["name"] or f"{c['size'][0]}x{c['size'][1]} image" for label, c in found.items()}
+
+
+def context_menu_paste(session):
+    """Paste into the empty field before any keyboard paste has primed WebKit."""
+    text = "external menu paste"
+    session.clipboard(text)
+    session.wait(lambda: session.clipboard() == text, "wl-copy did not publish the test text")
+    before = len(session.lines("WEB_MENU "))
+    session.click(120, 80, 3)
+    menu = session.wait(lambda: session.lines("WEB_MENU ")[before:], "the field showed no context menu")[0].split("|")
+    if "Paste" not in menu:
+        raise AssertionError(f"the field's context menu: {menu}")
+    # Click the labelled row, including disabled items above it in the count.
+    # The Linux menu has six pixels of padding and 32-pixel rows.
+    session.click(150, 80 + 6 + 32 * menu.index("Paste") + 16)
+    session.wait(lambda: any(m.get("value") == text for m, _, _ in session.messages()),
+                 "context-menu Paste did not insert the external clipboard text")
+    return text
 
 
 def context_menu_checks(session):

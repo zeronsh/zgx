@@ -185,12 +185,18 @@ api! {
     fn atk_util_get_type() -> GType;
     fn g_type_check_instance_is_a(Ptr, GType) -> gboolean;
     fn gdk_error_trap_push();
+    fn gdk_selection_owner_get(Ptr) -> Ptr;
     fn gdk_event_new(c_int) -> Ptr;
     fn gdk_event_free(Ptr);
     fn gdk_event_set_device(Ptr, Ptr);
     fn gdk_event_set_source_device(Ptr, Ptr);
     fn gdk_display_get_default() -> Ptr;
     fn gdk_display_get_name(Ptr) -> *const c_char;
+    fn gtk_invisible_new() -> Ptr;
+    fn gtk_selection_add_targets(Ptr, Ptr, *const GtkTargetEntry, c_uint);
+    fn gtk_selection_owner_set(Ptr, Ptr, u32) -> gboolean;
+    fn gtk_selection_data_set(Ptr, Ptr, c_int, *const u8, c_int);
+    fn gtk_selection_data_set_text(Ptr, *const c_char, c_int) -> gboolean;
     fn gtk_clipboard_get_for_display(Ptr, Ptr) -> Ptr;
     fn gtk_clipboard_set_text(Ptr, *const c_char, c_int);
     fn gtk_clipboard_request_text(Ptr, unsafe extern "C" fn(Ptr, *const c_char, Ptr), Ptr);
@@ -413,6 +419,13 @@ pub struct GdkRectangle {
     pub y: c_int,
     pub width: c_int,
     pub height: c_int,
+}
+
+#[repr(C)]
+pub struct GtkTargetEntry {
+    pub target: *const c_char,
+    pub flags: c_uint,
+    pub info: c_uint,
 }
 
 // GDK 3's events (gdkevents.h), filled in what `gdk_event_new` allocates.
