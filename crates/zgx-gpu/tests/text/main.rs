@@ -13,6 +13,9 @@ mod core_text_glyphs;
 mod editor_mark_turn;
 #[path = "../editor_selection.rs"]
 mod editor_selection;
+#[cfg(target_os = "macos")]
+#[path = "../emoji_face.rs"]
+mod emoji_face;
 #[path = "../fallback_per_character.rs"]
 mod fallback_per_character;
 #[path = "../first_font.rs"]
