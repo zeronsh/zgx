@@ -947,13 +947,7 @@ unsafe fn sized_list_of(own: &[RawProp]) -> View {
                         _ => 1.,
                     }));
                 }));
-                variable_virtual_list(
-                    offset.clone(),
-                    rows.clone(),
-                    overscan,
-                    key_at.clone(),
-                    made.clone(),
-                )
+                variable_virtual_list(offset.clone(), rows.clone(), overscan, key_at.clone(), made)
             }
             // Measured, estimated until shown: at the list's width, again
             // for the rows not shown as it changes.
@@ -985,7 +979,7 @@ unsafe fn sized_list_of(own: &[RawProp]) -> View {
                     overscan,
                     keys,
                     estimated,
-                    made.clone(),
+                    made,
                 )
             }
             (None, None) => {
@@ -995,14 +989,7 @@ unsafe fn sized_list_of(own: &[RawProp]) -> View {
                     known.borrow().clone()
                 };
                 let none = |_: &[u64], _: usize| f32::NAN;
-                measured_rows(
-                    offset.clone(),
-                    rows.clone(),
-                    overscan,
-                    keys,
-                    none,
-                    made.clone(),
-                )
+                measured_rows(offset.clone(), rows.clone(), overscan, keys, none, made)
             }
         };
         // SAFETY: the caller's: what the properties hold lives as long as
