@@ -2560,7 +2560,7 @@ const COLD: u8 = 4;
 const KEPT_COLUMN: u8 = 8;
 /// `Scene::isolation_count`'s unit for a translucent node watched for
 /// overlap (`Isolation::Watched` or `Queued`).
-const WATCH_UNIT: usize = 1 << 32;
+const WATCH_UNIT: u64 = 1 << 32;
 /// `Scene::contents_count`'s unit for a node with any `special` bit.
 const SPECIAL_UNIT: u64 = 1 << 32;
 /// `Node::special`'s bits (`CONTENTS`, `ZOOMED`, `COLD`), as an enum rather than a
@@ -3781,7 +3781,7 @@ pub struct Scene {
     /// them (`WATCH_UNIT` each), translucent nodes watched for overlap or
     /// queued to be: with any, those walks look for them first. One count,
     /// which the walks test as they did: a scene with neither pays nothing.
-    isolation_count: usize,
+    isolation_count: u64,
     /// Translucent nodes holding nothing (`Isolation::Lone`): with any, a
     /// child appended looks at its parent (`child_added`).
     lone: usize,
@@ -7757,7 +7757,7 @@ impl Scene {
         let stands = flow_kept
             && held.measurement.is_some()
             && !held.special.any()
-            && (self.isolation_count + self.promoted_count) as u32 == 0;
+            && (self.isolation_count + self.promoted_count as u64) as u32 == 0;
         if !stands {
             self.invalidate_layout(parent);
         }
@@ -8551,7 +8551,7 @@ impl Scene {
             && node.bounds == Rect::default()
             && node.queued
             && node.dirty & (LAYOUT | PAINT) == LAYOUT | PAINT
-            && (self.isolation_count + self.promoted_count) as u32 == 0
+            && (self.isolation_count + self.promoted_count as u64) as u32 == 0
             && matches!(
                 (&node.kind, &kind),
                 (NodeKind::Text { .. }, NodeKind::Text { .. })
@@ -11381,20 +11381,23 @@ impl Scene {
     /// `own`: the node itself changed, not one it lays out (`CHANGED`).
     #[inline(always)]
     fn invalidate_with(&mut self, id: NodeId, flags: u8, keep_reads: bool, own: bool) {
-        let marks = self.isolation_count + self.promoted_count;
-        if marks >= WATCH_UNIT {
-            self.watch_changed(id, flags);
-        }
-        if marks as u32 != 0 {
-            let mut current = Some(id);
-            while let Some(ancestor) = current {
-                let node = self.node_mut(ancestor);
-                if (node.isolated || node.promoted)
-                    && (ancestor != id || flags & (LAYOUT | PAINT | PAINTED) != 0)
-                {
-                    node.layer_revision = node.layer_revision.wrapping_add(1);
+        // One test where nothing is a layer or watched, as main's.
+        let marks = self.isolation_count + self.promoted_count as u64;
+        if marks != 0 {
+            if marks >= WATCH_UNIT {
+                self.watch_changed(id, flags);
+            }
+            if marks as u32 != 0 {
+                let mut current = Some(id);
+                while let Some(ancestor) = current {
+                    let node = self.node_mut(ancestor);
+                    if (node.isolated || node.promoted)
+                        && (ancestor != id || flags & (LAYOUT | PAINT | PAINTED) != 0)
+                    {
+                        node.layer_revision = node.layer_revision.wrapping_add(1);
+                    }
+                    current = node.parent;
                 }
-                current = node.parent;
             }
         }
         let mut current = Some(id);
@@ -11427,18 +11430,21 @@ impl Scene {
     /// unchecked (`tree_node`). The same marks in the same order.
     #[inline(always)]
     fn invalidate_placed(&mut self, id: NodeId) {
-        let marks = self.isolation_count + self.promoted_count;
-        if marks >= WATCH_UNIT {
-            self.watch_changed(id, PAINTED);
-        }
-        if marks as u32 != 0 {
-            let mut current = Some(id);
-            while let Some(ancestor) = current {
-                let node = self.tree_node_mut(ancestor);
-                if node.isolated || node.promoted {
-                    node.layer_revision = node.layer_revision.wrapping_add(1);
+        // One test where nothing is a layer or watched, as main's.
+        let marks = self.isolation_count + self.promoted_count as u64;
+        if marks != 0 {
+            if marks >= WATCH_UNIT {
+                self.watch_changed(id, PAINTED);
+            }
+            if marks as u32 != 0 {
+                let mut current = Some(id);
+                while let Some(ancestor) = current {
+                    let node = self.tree_node_mut(ancestor);
+                    if node.isolated || node.promoted {
+                        node.layer_revision = node.layer_revision.wrapping_add(1);
+                    }
+                    current = node.parent;
                 }
-                current = node.parent;
             }
         }
         let mut current = Some(id);
@@ -11679,11 +11685,14 @@ impl Scene {
         own: bool,
         stop: NodeId,
     ) {
-        let marks = self.isolation_count + self.promoted_count;
-        if marks >= WATCH_UNIT {
-            self.watch_changed(id, LAYOUT);
-        }
-        let layers = marks as u32 != 0;
+        // One test where nothing is a layer or watched, as main's.
+        let marks = self.isolation_count + self.promoted_count as u64;
+        let layers = marks != 0 && {
+            if marks >= WATCH_UNIT {
+                self.watch_changed(id, LAYOUT);
+            }
+            marks as u32 != 0
+        };
         let mut current = id;
         let mut first = true;
         let mut marked = 0u64;
