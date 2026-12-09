@@ -22,6 +22,8 @@ mod first_font;
 mod flex_wrap_text;
 #[path = "../font_replace.rs"]
 mod font_replace;
+#[path = "../generic_first_family.rs"]
+mod generic_first_family;
 #[path = "../gradient_text.rs"]
 mod gradient_text;
 #[cfg(target_os = "macos")]
