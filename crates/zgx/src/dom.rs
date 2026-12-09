@@ -1650,7 +1650,7 @@ fn inline(
     theme: &crate::theme::ThemeScope,
     now: f64,
 ) -> Inline {
-    use crate::rich_text::{Decoration, LineStyle};
+    use crate::rich_text::{Decoration, LineStyle, LineThickness, UnderlinePosition};
     let link = span.action.is_some() || span.href.is_some();
     let extras = span.extras.take().map(|extras| *extras).unwrap_or_default();
     let styled_hover = extras.hover.is_some();
@@ -1698,11 +1698,21 @@ fn inline(
             LineStyle::Dashed => "dashed",
             LineStyle::Wavy => "wavy",
         };
-        let _ = write!(
-            css,
-            "text-decoration:{lines} {style};text-decoration-thickness:{}px;",
-            num(line.thickness())
-        );
+        let _ = write!(css, "text-decoration:{lines} {style};");
+        let _ = match line.thickness_kind() {
+            LineThickness::Length => write!(
+                css,
+                "text-decoration-thickness:{}px;",
+                num(line.thickness())
+            ),
+            LineThickness::Auto => write!(css, "text-decoration-thickness:auto;"),
+            LineThickness::FromFont => write!(css, "text-decoration-thickness:from-font;"),
+        };
+        match underline.map(|u| u.underline_position()) {
+            Some(UnderlinePosition::Under) => css.push_str("text-underline-position:under;"),
+            Some(UnderlinePosition::FromFont) => css.push_str("text-underline-position:from-font;"),
+            _ => {}
+        }
         if let Some(color) = color.or(line.color) {
             color_decl(css, "text-decoration-color", color);
         }

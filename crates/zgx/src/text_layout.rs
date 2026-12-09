@@ -586,8 +586,9 @@ pub fn line_reach(offset: f32, font_size: f32, thickness: f32) -> f32 {
 /// Whether a text line that can draw past its text's box has been made in
 /// this process: an underline set below it by an offset
 /// (`TextUnderline::new`, `Decoration::offset`), one thicker than a pixel
-/// or not solid (`Decoration::new`, `Decoration::line`), or an overline
-/// (`Decoration::lines`). Until one has, a flush looks for no text whose
+/// or not solid (`Decoration::new`, `Decoration::line`), placed or as
+/// thick as its font says (`Decoration::position`,
+/// `Decoration::thickness_from`), or an overline (`Decoration::lines`). Until one has, a flush looks for no text whose
 /// lines reach past its box (`Scene::damage_text_lines`): most never make
 /// one.
 static LINES_PAST_BOX: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);

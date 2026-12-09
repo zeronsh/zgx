@@ -4376,6 +4376,118 @@ fn underline_below(offset: Option<f32>, thick: f32, scale: f32) -> f32 {
 fn overline_top(baseline: f32, ascent: f32, thick: f32) -> f32 {
     baseline - round_px(ascent) - thick.floor()
 }
+/// What of `glyph`'s font places a decoration, in ems: its ascent, its
+/// `post` table's underline (its top below the baseline, its thickness),
+/// and how far its em box reaches below the baseline (Blink's
+/// `NormalizedTypoDescent`: OS/2's typographic ascender and descender in
+/// their ratio over the em, or its ascent and descent where those are unset).
+struct FontLines {
+    ascent: f32,
+    underline: Option<(f32, f32)>,
+    em_descent: f32,
+}
+#[cold]
+#[inline(never)]
+fn font_lines(fonts: &mut FontSystem, glyph: Option<&cosmic_text::LayoutGlyph>) -> FontLines {
+    let font = glyph.and_then(|g| fonts.get_font(g.font_id, g.font_weight));
+    let Some(font) = font else {
+        return FontLines {
+            ascent: 0.9,
+            underline: None,
+            em_descent: 0.2,
+        };
+    };
+    let m = font.metrics();
+    let upem = f32::from(m.units_per_em.max(1));
+    let swash = font.as_swash();
+    let (above, below) = typo_extents(swash.data, swash.offset)
+        .filter(|&(a, d)| a > 0. && a + d > 0.)
+        .unwrap_or((m.ascent, -m.descent));
+    FontLines {
+        ascent: m.ascent / upem,
+        underline: m.underline.map(|u| (-u.offset / upem, u.thickness / upem)),
+        em_descent: if above + below > 0. && above >= 0. {
+            below / (above + below)
+        } else {
+            0.2
+        },
+    }
+}
+/// OS/2's typographic ascender and descender (positive below the baseline),
+/// in font units, of the face whose table directory is at `offset` in
+/// `data`, as the table has them (Blink reads them raw, past any variation).
+fn typo_extents(data: &[u8], offset: u32) -> Option<(f32, f32)> {
+    let word = |at: usize| Some(u16::from_be_bytes(data.get(at..at + 2)?.try_into().ok()?));
+    let dir = offset as usize;
+    (0..usize::from(word(dir + 4)?)).find_map(|k| {
+        let record = dir + 12 + 16 * k;
+        if data.get(record..record + 4)? != b"OS/2" {
+            return None;
+        }
+        let table =
+            u32::from_be_bytes(data.get(record + 8..record + 12)?.try_into().ok()?) as usize;
+        let (above, below) = (word(table + 68)? as i16, word(table + 70)? as i16);
+        Some((f32::from(above), -f32::from(below)))
+    })
+}
+/// A decoration's thickness in device pixels as CSS's
+/// `text-decoration-thickness: auto` or `from-font` resolves it at `scale`
+/// (Blink's `TextDecorationThickness::Resolve`): a tenth of the font size,
+/// or the font's underline thickness where it has one; a pixel at least.
+#[cold]
+#[inline(never)]
+fn font_line_thickness(
+    kind: zgx::rich_text::LineThickness,
+    fonts: &mut FontSystem,
+    glyph: Option<&cosmic_text::LayoutGlyph>,
+    font_size: f32,
+    scale: f32,
+) -> f32 {
+    let from_font = match kind {
+        zgx::rich_text::LineThickness::FromFont => font_lines(fonts, glyph).underline,
+        _ => None,
+    };
+    match from_font {
+        Some((_, thickness)) if thickness > 0. => (thickness * font_size * scale).max(1.),
+        _ => line_thickness(None, font_size, scale),
+    }
+}
+/// Where an underline `thick` device pixels thick starts, in device pixels,
+/// for CSS's `text-underline-position: under` or `from-font`, `offset`
+/// points further down (`text-underline-offset`), below `baseline` (Blink's
+/// `ComputeUnderlineOffsetForUnder` at `BottomOfEmHeight`, and
+/// `ComputeUnderlineOffsetFromFont`), from its text's top, its ascent
+/// rounded above the baseline: under, the em box's bottom in whole pixels
+/// and a pixel's gap; from the font, its `post` underline's top, rounded, or
+/// as `auto` where the font has none.
+#[cold]
+#[inline(never)]
+fn font_underline_top(
+    position: zgx::rich_text::UnderlinePosition,
+    offset: Option<f32>,
+    fonts: &mut FontSystem,
+    glyph: Option<&cosmic_text::LayoutGlyph>,
+    baseline: f32,
+    (font_size, thick, scale): (f32, f32, f32),
+) -> f32 {
+    let lines = font_lines(fonts, glyph);
+    let em = font_size * scale;
+    // (Blink rounds a font's ascent: `AscentDescentWithHacks`.)
+    let ascent = round_px(lines.ascent * em);
+    let top = baseline - ascent;
+    let moved = offset.map_or(0., |points| points * scale);
+    // (`LayoutUnit`: a 64th of a pixel.)
+    let unit = |v: f32| (v * 64.).round() / 64.;
+    match (position, lines.underline) {
+        (zgx::rich_text::UnderlinePosition::Under, _) => {
+            let em_ascent = unit(em * (1. - lines.em_descent));
+            let em_descent = unit(em) - em_ascent;
+            top + (unit(ascent + em_descent) + unit(moved)).floor() + 1.
+        }
+        (_, Some((below, _))) => top + (ascent + below * em + moved).round(),
+        _ => baseline + underline_below(offset, thick, scale),
+    }
+}
 /// A line's box in points from `top` and `thick`, both in device pixels at
 /// `scale`, on whole rows as Blink fills it (`SnapYAxis`): its top on the
 /// nearest pixel, its thickness rounded down, a pixel at least.
@@ -4617,7 +4729,18 @@ pub fn rich_decorations_in<'a>(
                     if let Some(style) = decoration {
                         let baseline =
                             *drawn.get_or_insert_with(|| baselines.of(&line, &runs, scale));
-                        let thick = line_thickness(Some(style.thickness()), run.font_size, scale);
+                        let thick = match style.thickness_kind() {
+                            zgx::rich_text::LineThickness::Length => {
+                                line_thickness(Some(style.thickness()), run.font_size, scale)
+                            }
+                            kind => font_line_thickness(
+                                kind,
+                                fonts,
+                                glyphs.clone().next(),
+                                run.font_size,
+                                scale,
+                            ),
+                        };
                         // An underline below the baseline (Blink's
                         // `ComputeUnderlineOffsetAuto`); a line-through
                         // centred two thirds down the font's ascent, in whole
@@ -4641,7 +4764,19 @@ pub fn rich_decorations_in<'a>(
                                 baseline - round_px(ascent) / 3. - thick / 2.
                             }
                         } else {
-                            baseline + underline_below(style.offset_px(), thick, scale)
+                            match style.underline_position() {
+                                zgx::rich_text::UnderlinePosition::Auto => {
+                                    baseline + underline_below(style.offset_px(), thick, scale)
+                                }
+                                position => font_underline_top(
+                                    position,
+                                    style.offset_px(),
+                                    fonts,
+                                    glyphs.clone().next(),
+                                    baseline,
+                                    (run.font_size, thick, scale),
+                                ),
+                            }
                         };
                         output.push(RichDecoration {
                             bounds: line_rows(left, right - left, top, thick, scale),
