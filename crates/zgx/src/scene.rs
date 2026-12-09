@@ -11355,33 +11355,31 @@ impl Scene {
     /// the flush asks for inks again.
     #[inline(never)]
     fn rewatch(&mut self) {
-        let mut watched = std::mem::take(&mut self.watched);
-        let mut queue = std::mem::take(&mut self.regroup);
-        watched.retain(|&(id, own)| {
-            if !self.contains(id) || self.node(id).isolation() != Isolation::Watched {
-                return false;
+        let mut at = 0;
+        while let Some(&(id, own)) = self.watched.get(at) {
+            let watched = self.contains(id) && self.node(id).isolation() == Isolation::Watched;
+            if watched
+                && (self.node(id).bounds_valid.get() & INK_VALID != 0
+                    || !self.changed_under(id, own))
+            {
+                at += 1;
+                continue;
             }
-            let node = self.node(id);
-            if node.bounds_valid.get() & INK_VALID != 0 {
-                return true;
-            }
-            let changed = self
-                .children_raw(node)
-                .iter()
-                .any(|&child| self.tree_node(child).bounds_valid.get() & INK_VALID == 0)
-                || self.own_ink_apart(id) != own;
-            if changed {
-                queue.push(id);
-            }
-            !changed
-        });
-        for &id in &queue {
-            if self.contains(id) && self.node(id).isolation() == Isolation::Watched {
+            self.watched.swap_remove(at);
+            if watched {
                 self.node_mut(id).set_isolation(Isolation::Queued);
+                self.regroup.push(id);
             }
         }
-        self.watched = watched;
-        self.regroup = queue;
+    }
+    /// Whether watched `id`'s overlap may differ from when it was looked
+    /// at, its own ink then `own` (`rewatch`).
+    fn changed_under(&self, id: NodeId, own: Option<Rect>) -> bool {
+        let node = self.node(id);
+        self.children_raw(node)
+            .iter()
+            .any(|&child| self.tree_node(child).bounds_valid.get() & INK_VALID == 0)
+            || self.own_ink_apart(id) != own
     }
     /// Moves `id`'s count from `from` to `to`: isolated nodes are counted
     /// (`isolation_count`); watched and grouped ones have their lists.
@@ -11440,7 +11438,9 @@ impl Scene {
     /// clear.
     #[inline(never)]
     fn groups_settled(&mut self) {
-        self.regroup();
+        if !self.regroup.is_empty() {
+            self.regroup();
+        }
         for &(id, _) in &self.watched {
             if self.node(id).bounds_valid.get() & INK_VALID == 0 {
                 self.ink_alone(id);
