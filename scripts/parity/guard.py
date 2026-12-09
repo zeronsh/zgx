@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Chrome parity's regression guard: run.py's table against recorded baselines.
 
-    guard.py check BASELINE RUN_DIR [--diffs DIR]
+    guard.py check BASELINE RUN_DIR [--diffs DIR] [--report-only]
     guard.py bless BASELINE REPORT [REPORT...]
 
 `check` compares a run of scripts/parity/run.py (its RUN_DIR: report.json
@@ -12,7 +12,9 @@ scene the baseline doesn't know or one gone from the run. Worse needs a fix;
 better needs blessing, so the gain stays locked in. It prints each failing
 scene with its numbers (a Markdown table to $GITHUB_STEP_SUMMARY in CI) and,
 with --diffs, writes the scene's zgx and Chrome pictures and a picture of
-where they differ, for an artifact.
+where they differ, for an artifact. --report-only reports the same as
+warnings (CI's ZGX_PARITY_ENFORCE off): the exit status still says whether
+anything moved, for the job to upload the pictures, not to fail.
 
 `bless` writes BASELINE from one or more runs' report.json, made where CI
 runs them (Ubuntu 26.04, lavapipe, the Chrome headless shell of
@@ -87,7 +89,7 @@ def bless(baseline, reports):
     print(f"{baseline}: {count} scenes over {len(out['scales'])} scales, from {len(runs)} runs")
 
 
-def check(baseline, run_dir, diffs):
+def check(baseline, run_dir, diffs, report_only=False):
     base = load(baseline)["scales"]
     run = values(load(os.path.join(run_dir, "report.json")))
     failures = []
@@ -111,7 +113,7 @@ def check(baseline, run_dir, diffs):
         print(f"Chrome parity: every scene within its tolerance of {baseline}")
         return 0
     lines = [
-        "### Chrome parity moved",
+        "### Chrome parity moved" + (" (reported, not enforced)" if report_only else ""),
         "",
         "Scenes beyond their recorded tolerance (`scripts/parity/guard.py`). Worse: fix it. "
         "Better or deliberate: bless the baseline (`guard.py bless`, from this run's `parity-diff` "
@@ -122,7 +124,7 @@ def check(baseline, run_dir, diffs):
     ]
     for scene, scale, what, value, now, tolerance in failures:
         lines.append(f"| {scene} | {scale}x | {what} | {value} | {now} | {tolerance} |")
-        print(f"::error title=Chrome parity::{scene} at {scale}x: {what} (baseline {value}, now {now}, tolerance {tolerance})")
+        print(f"::{'warning' if report_only else 'error'} title=Chrome parity::{scene} at {scale}x: {what} (baseline {value}, now {now}, tolerance {tolerance})")
     text = "\n".join(lines)
     print(text)
     summary = os.environ.get("GITHUB_STEP_SUMMARY")
@@ -223,12 +225,13 @@ def main():
     c.add_argument("baseline")
     c.add_argument("run_dir")
     c.add_argument("--diffs", help="where to write the moved scenes' pictures")
+    c.add_argument("--report-only", action="store_true", help="warnings, not errors")
     b = sub.add_parser("bless", help="write the baseline from runs")
     b.add_argument("baseline")
     b.add_argument("reports", nargs="+", help="report.json files, or run directories")
     args = parser.parse_args()
     if args.command == "check":
-        return check(args.baseline, args.run_dir, args.diffs)
+        return check(args.baseline, args.run_dir, args.diffs, args.report_only)
     reports = [os.path.join(r, "report.json") if os.path.isdir(r) else r for r in args.reports]
     bless(args.baseline, reports)
     return 0

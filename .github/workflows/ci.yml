@@ -594,6 +594,10 @@ jobs:
       # xeon's cache keys are its own (plan.py's linux_cache).
       ZGX_CACHE_KIND: ${{ needs.plan.outputs.linux_cache }}
       XDG_RUNTIME_DIR: /tmp
+      # Whether a Chrome parity scene that moved fails the job ("true"), or
+      # is only reported: its summary and pictures, a warning each
+      # ("false", while the baseline waits for a wave of look changes).
+      ZGX_PARITY_ENFORCE: "false"
     steps:
       - uses: actions/checkout@v4
       # In the image, the checkout is the runner user's and git runs as root.
@@ -662,6 +666,7 @@ jobs:
       - name: Chrome parity
         id: parity
         if: ${{ !cancelled() && needs.plan.outputs.parity == 'true' }}
+        continue-on-error: ${{ env.ZGX_PARITY_ENFORCE != 'true' }}
         env:
           VERSION: ${{ steps.parity-chrome.outputs.version }}
         run: |
@@ -680,10 +685,11 @@ jobs:
           cargo build -p zgx-gpu --example chrome_parity --locked
           python3 scripts/parity/run.py --skip-noise --out "$RUNNER_TEMP/parity" \
             --chrome "$chrome/chrome-headless-shell-linux64/chrome-headless-shell" > /dev/null
+          report_only=$([ "$ZGX_PARITY_ENFORCE" = true ] || echo --report-only)
           python3 scripts/parity/guard.py check scripts/parity/baseline-linux.json "$RUNNER_TEMP/parity" \
-            --diffs "$RUNNER_TEMP/parity-diff"
+            --diffs "$RUNNER_TEMP/parity-diff" $report_only
       - name: Chrome parity's moved scenes
-        if: failure() && steps.parity.outcome == 'failure'
+        if: ${{ !cancelled() && steps.parity.outcome == 'failure' }}
         continue-on-error: true
         uses: actions/upload-artifact@v4
         with:

@@ -74,6 +74,16 @@ class GuardTests(unittest.TestCase):
         self.assertIn("| b | 1x | mean better | 0.5 | 0.1 |", out)
         self.assertNotIn("| c |", out)
 
+    def test_report_only_warns_and_still_says_what_moved(self):
+        self.bless(report({"a": 1.0}))
+        out = io.StringIO()
+        with redirect_stdout(out):
+            code = guard.check(self.baseline, self.run_dir(report({"a": 2.0}), "now"), None, report_only=True)
+        self.assertEqual(code, 1)
+        self.assertIn("::warning title=Chrome parity::a at 1x: mean worse", out.getvalue())
+        self.assertIn("(reported, not enforced)", out.getvalue())
+        self.assertNotIn("::error", out.getvalue())
+
     def test_geometry_that_moves_fails(self):
         self.bless(report({"a": 1.0}))
         code, out = self.check(report({"a": 1.0}, boxes=1.0))
