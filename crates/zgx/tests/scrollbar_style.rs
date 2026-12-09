@@ -531,3 +531,66 @@ fn zgx_s_own_thumb_is_chromes_on_macos() {
     wheel(&mut ui, 150.);
     assert!((thumb(&ui).0.height - 23.).abs() < 1e-3, "{:?}", thumb(&ui));
 }
+
+/// zgx's own thumb over its view's own ground is picked from that ground's
+/// lightness, as Chrome picks macOS's: white at half over a dark ground,
+/// black at half over a light one, whatever the theme; a thumb colour an
+/// app's theme sets is kept, as is the theme's on a drawn track.
+#[test]
+fn zgx_s_own_thumb_is_light_over_a_dark_ground() {
+    let shown = |ground: Option<Color>, over: Option<Color>, overlay: bool| {
+        let mut ui = Ui::new(400., 300.);
+        let offset = ui.signal(0.);
+        let view = scroll(offset)
+            .w(200.)
+            .h(100.)
+            .scrollbar_style(ScrollbarStyle {
+                platform: Some(false),
+                always_overlay: Some(overlay),
+                ..Default::default()
+            })
+            .child(div().h(400.));
+        let view = match ground {
+            Some(ground) => view.bg(ground),
+            None => view,
+        };
+        let view = match over {
+            Some(color) => {
+                theme_scope(ThemeOverride::new().with(tok::SCROLLBAR_THUMB, color), view)
+            }
+            None => view,
+        };
+        ui.mount(view);
+        ui.prepare_frame();
+        wheel(&mut ui, 150.);
+        thumb(&ui).1
+    };
+    let drawn = |ground, over| shown(ground, over, true);
+    let navy = Color(30, 58, 138, 255);
+    let theme = {
+        let ui = Ui::new(10., 10.);
+        ui.theme_scope().color(tok::SCROLLBAR_THUMB)
+    };
+    assert_eq!(drawn(Some(navy), None), Color(255, 255, 255, 128));
+    // Lightness a half exactly is dark, as Chrome has it.
+    assert_eq!(
+        drawn(Some(Color(128, 127, 127, 255)), None),
+        Color(255, 255, 255, 128)
+    );
+    assert_eq!(
+        drawn(Some(Color(129, 127, 127, 255)), None),
+        Color(0, 0, 0, 128)
+    );
+    assert_eq!(
+        drawn(Some(Color(255, 255, 255, 255)), None),
+        Color(0, 0, 0, 128)
+    );
+    // No ground of its own (or a transparent one): the theme's.
+    assert_eq!(drawn(None, None), theme);
+    assert_eq!(drawn(Some(Color(0, 0, 0, 0)), None), theme);
+    // An app's own thumb colour stays over any ground.
+    let own = Color(200, 30, 30, 200);
+    assert_eq!(drawn(Some(navy), Some(own)), own);
+    // Drawn on its track (scrollbars always shown), the theme's.
+    assert_eq!(shown(Some(navy), None, false), theme);
+}
