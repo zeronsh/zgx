@@ -69,24 +69,24 @@ fn scrollers(
     }
     let offsets: Vec<String> = scrollers.iter().map(|s| s.2.to_string()).collect();
     let script = format!(
-        "setTimeout(() => {{ const at = [{}]; document.querySelectorAll('body > div').forEach((s, i) => {{ s.scrollTop = at[i]; s.scrollLeft = at[i]; }}); }}, 1900);",
+        "setTimeout(() => {{ const at = [{}]; document.querySelectorAll('body > div[id], [data-id]').forEach((s, i) => {{ s.scrollTop = at[i]; s.scrollLeft = at[i]; }}); }}, 1900);",
         offsets.join(",")
     );
-    scene(
+    super::controls::light(scene(
         name,
         "scrollbars",
         (left(scrollers.len()), 140.),
         PAPER,
         items,
-    )
+    ))
     .after_mount(scrolled, Box::leak(script.into_boxed_str()))
 }
 
-/// Light theme, overlay scrollbars (as macOS shows them, and Chrome there:
-/// hidden until their view scrolls), then each of `scrollers` wheeled as
-/// far as it is scrolled, each its own gesture.
+/// Overlay scrollbars (as macOS shows them, and Chrome there: hidden until
+/// their view scrolls), then each of `scrollers` wheeled as far as it is
+/// scrolled, each its own gesture. (As DOM, the page's script scrolls
+/// them, each found by its id.)
 fn scrolled(ui: &mut zgx::widgets::Ui, scrollers: &[Scroller]) {
-    let _ = zgx::theme::Themes::of(&ui.runtime).set(zgx::theme::LIGHT);
     ui.set_overlay_scrollbars(true);
     ui.prepare_frame();
     for (i, &(across, _, by, _)) in scrollers.iter().enumerate() {

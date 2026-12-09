@@ -5661,6 +5661,7 @@ dependencies = [
  "web-sys",
  "web-time",
  "zgx",
+ "zgx-components",
  "zgx-script",
 ]
 
