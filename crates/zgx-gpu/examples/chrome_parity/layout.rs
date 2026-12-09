@@ -1,0 +1,851 @@
+//! Layout geometry: where boxes land. Flex (grow, shrink, basis, wrap, gaps,
+//! alignment, min and max), grid (tracks, `fr`, gaps, spans, auto rows),
+//! percentages and fractional sizes as each snaps to device pixels, padding
+//! and borders inside a border box, and absolute insets. Every box has an
+//! id, so the geometry table compares each edge of each; each is filled, so
+//! the pictures compare how its edges snap.
+//!
+//! zgx's boxes are border boxes and its `div` a flex column, so each element
+//! here is one in its CSS too (`box-sizing:border-box;display:flex`).
+use super::{Scene, css};
+use zgx::compose::prelude::*;
+use zgx::layout::Length;
+use zgx::scene::{Color, Insets};
+
+const GROUND: Color = Color(243, 244, 246, 255);
+const SHADES: [Color; 6] = [
+    Color(37, 99, 235, 255),
+    Color(220, 38, 38, 255),
+    Color(22, 163, 74, 255),
+    Color(217, 119, 6, 255),
+    Color(124, 58, 237, 255),
+    Color(8, 145, 178, 255),
+];
+const FRAME: Color = Color(209, 213, 219, 255);
+const LINE: Color = Color(75, 85, 99, 255);
+
+/// An element in both: its view, its CSS and its children.
+struct El {
+    view: View,
+    style: String,
+    kids: Vec<El>,
+    /// Its text, for a text.
+    content: &'static str,
+    /// For a scroll view: how far it is scrolled, and its styles over
+    /// `scroll` (its view is made as it mounts, with its offset's signal).
+    scroll: Option<(f32, Styler)>,
+}
+type Styler = Box<dyn FnOnce(View) -> View>;
+
+/// A flex column (zgx's `div`, a CSS `display:flex;flex-direction:column`).
+fn col(view: View, style: &str) -> El {
+    El {
+        view,
+        style: format!("display:flex;flex-direction:column;{style}"),
+        kids: Vec::new(),
+        content: "",
+        scroll: None,
+    }
+}
+/// A flex row.
+fn row(view: View, style: &str) -> El {
+    El {
+        view: view.flex_row(),
+        style: format!("display:flex;flex-direction:row;{style}"),
+        kids: Vec::new(),
+        content: "",
+        scroll: None,
+    }
+}
+/// A box filled with the `k`th shade.
+fn fill(k: usize, view: View, style: &str) -> El {
+    let c = SHADES[k % SHADES.len()];
+    col(view.bg(c), &format!("background:{};{style}", css(c)))
+}
+impl El {
+    fn kid(mut self, kid: El) -> Self {
+        self.kids.push(kid);
+        self
+    }
+    fn kids(mut self, kids: impl IntoIterator<Item = El>) -> Self {
+        self.kids.extend(kids);
+        self
+    }
+    /// Placed absolutely in the scene at (`x`, `y`).
+    fn at(mut self, x: f32, y: f32) -> Self {
+        self.view = self.view.absolute().left(x).top(y);
+        self.style = format!("{};position:absolute;left:{x}px;top:{y}px", self.style);
+        self
+    }
+    /// Its view, its HTML, and every id given in it, `prefix` and a number.
+    fn build(self, prefix: &str, ids: &mut Vec<String>) -> (View, String) {
+        let id = format!("{prefix}{}", ids.len());
+        ids.push(id.clone());
+        let mut html = format!(
+            "<div id=\"{id}\" style=\"box-sizing:border-box;{}\">{}",
+            self.style, self.content
+        );
+        let mut kids = Vec::new();
+        for kid in self.kids {
+            let (v, h) = kid.build(prefix, ids);
+            kids.push(v);
+            html.push_str(&h);
+        }
+        html.push_str("</div>");
+        let view = match self.scroll {
+            None => self.view.id(id).children(kids),
+            Some((offset, style)) => {
+                html.push_str(&format!(
+                    "<script>document.getElementById(\"{id}\").scrollTop={offset}</script>"
+                ));
+                component(move |cx| style(scroll(cx.state(offset))).id(id).children(kids))
+            }
+        };
+        (view, html)
+    }
+}
+
+/// A scene of elements each placed absolutely.
+fn layout_scene(name: &'static str, (width, height): (f32, f32), items: Vec<El>) -> Scene {
+    let mut view = div().w(width).h(height).bg(GROUND);
+    let mut html = String::new();
+    let mut ids = Vec::new();
+    for item in items {
+        let (v, h) = item.build("e", &mut ids);
+        view = view.child(v);
+        html.push_str(&h);
+    }
+    Scene {
+        name,
+        category: "layout",
+        width,
+        height,
+        ground: GROUND,
+        view,
+        html,
+        ids,
+    }
+}
+
+/// A frame for a row or grid: `w` wide, `h` tall (0: as tall as it holds).
+fn frame(view: View, style: &str, w: f32, h: f32) -> (View, String) {
+    let mut v = view.w(w).bg(FRAME);
+    let mut s = format!("width:{w}px;background:{};{style}", css(FRAME));
+    if h > 0. {
+        v = v.h(h);
+        s.push_str(&format!("height:{h}px;"));
+    }
+    (v, s)
+}
+fn frow(x: f32, y: f32, w: f32, h: f32, view: View, style: &str) -> El {
+    let (v, s) = frame(view, style, w, h);
+    row(v, &s).at(x, y)
+}
+
+fn flex_grow() -> Scene {
+    let w = 301.;
+    let h = 16.;
+    let grown = |k: usize, grow: f32, basis: f32| {
+        fill(
+            k,
+            div().flex_grow(grow).flex_basis(basis),
+            &format!("flex:{grow} 1 {basis}px"),
+        )
+    };
+    let sized = |k: usize, width: f32, grow: f32, shrink: f32| {
+        fill(
+            k,
+            div().w(width).flex_grow(grow).flex_shrink(shrink),
+            &format!("width:{width}px;flex-grow:{grow};flex-shrink:{shrink}"),
+        )
+    };
+    layout_scene(
+        "geo_flex_grow",
+        (321., 190.),
+        vec![
+            // Thirds of an odd width.
+            frow(10., 10., w, h, div(), "").kids((0..3).map(|k| grown(k, 1., 0.))),
+            // Grow by 1, 2, 3 from widths of their own.
+            frow(10., 32., w, h, div(), "").kids([
+                sized(0, 50., 1., 1.),
+                sized(1, 70., 2., 1.),
+                sized(2, 30., 3., 1.),
+            ]),
+            // Shrink, weighted by width.
+            frow(10., 54., w, h, div(), "").kids([
+                sized(0, 150., 0., 1.),
+                sized(1, 150., 0., 1.),
+                sized(2, 100., 0., 1.),
+            ]),
+            // Shrink 0, 1, 3.
+            frow(10., 76., w, h, div(), "").kids([
+                sized(3, 120., 0., 0.),
+                sized(4, 120., 0., 1.),
+                sized(5, 120., 0., 3.),
+            ]),
+            // Padding and a border round the items.
+            frow(
+                10.,
+                98.,
+                w,
+                24.,
+                div().px(7.5).py(3.).border(2.).border_color(LINE),
+                &format!("padding:3px 7.5px;border:2px solid {};", css(LINE)),
+            )
+            .kids((0..4).map(|k| grown(k, 1., 0.))),
+            // Max and min widths caught while growing.
+            frow(10., 128., w, h, div(), "").kids([
+                fill(
+                    0,
+                    div().flex_grow(1.).flex_basis(0.).max_w(40.),
+                    "flex:1 1 0px;max-width:40px",
+                ),
+                fill(
+                    1,
+                    div().flex_grow(1.).flex_basis(0.).min_w(150.),
+                    "flex:1 1 0px;min-width:150px",
+                ),
+                fill(2, div().flex_grow(1.).flex_basis(0.), "flex:1 1 0px"),
+                fill(3, div().flex_grow(1.).flex_basis(0.), "flex:1 1 0px"),
+            ]),
+            // A basis in percent and fractional widths.
+            frow(10., 150., w, h, div(), "").kids([
+                fill(
+                    0,
+                    div().flex_basis(Length::Percent(0.3333)).shrink_0(),
+                    "flex:0 0 33.33%",
+                ),
+                fill(1, div().w(40.25).shrink_0(), "width:40.25px;flex-shrink:0"),
+                fill(2, div().w(33.6).shrink_0(), "width:33.6px;flex-shrink:0"),
+                grown(3, 1., 0.),
+            ]),
+            // A column growing.
+            {
+                let (v, s) = frame(div(), "", 60., 0.);
+                col(v.h(170.), &format!("{s}height:170px;"))
+                    .at(250., 10.)
+                    .kids([
+                        fill(0, div().h(25.).shrink_0(), "height:25px;flex-shrink:0"),
+                        fill(1, div().flex_grow(1.).flex_basis(0.), "flex:1 1 0px"),
+                        fill(2, div().flex_grow(2.).flex_basis(0.), "flex:2 1 0px"),
+                    ])
+            },
+        ],
+    )
+}
+
+fn flex_align() -> Scene {
+    let w = 230.;
+    let three = |view: View, style: &str, y: f32| {
+        frow(10., y, w, 16., view, style)
+            .kids((0..3).map(|k| fill(k, div().w(37.).h(16.), "width:37px;height:16px")))
+    };
+    let tall = |view: View, style: &str, x: f32| {
+        frow(x, 120., 70., 50., view, style).kids([
+            fill(0, div().w(20.).h(13.), "width:20px;height:13px"),
+            fill(1, div().w(20.).h(27.5), "width:20px;height:27.5px"),
+            fill(2, div().w(20.), "width:20px"),
+        ])
+    };
+    layout_scene(
+        "geo_flex_align",
+        (250., 180.),
+        vec![
+            three(div().justify_center(), "justify-content:center;", 10.),
+            three(div().justify_end(), "justify-content:flex-end;", 28.),
+            three(
+                div().justify_between(),
+                "justify-content:space-between;",
+                46.,
+            ),
+            three(div().justify_around(), "justify-content:space-around;", 64.),
+            three(div().justify_evenly(), "justify-content:space-evenly;", 82.),
+            three(
+                div().gap(9.5).justify_center(),
+                "gap:9.5px;justify-content:center;",
+                100.,
+            ),
+            tall(div().items_start(), "align-items:flex-start;", 10.),
+            tall(div().items_center(), "align-items:center;", 90.),
+            tall(div().items_end(), "align-items:flex-end;", 170.),
+        ],
+    )
+}
+
+fn flex_wrap() -> Scene {
+    let chip = |k: usize, width: f32| {
+        fill(
+            k,
+            div().w(width).h(14.),
+            &format!("width:{width}px;height:14px"),
+        )
+    };
+    let widths = [55., 38.5, 71., 44., 60., 29., 83., 47.5];
+    layout_scene(
+        "geo_flex_wrap",
+        (260., 210.),
+        vec![
+            // Wrapping with gaps across and down.
+            frow(
+                10.,
+                10.,
+                241.,
+                0.,
+                div().flex_wrap().gap_x(7.).gap_y(5.),
+                "flex-wrap:wrap;column-gap:7px;row-gap:5px;",
+            )
+            .kids(widths.iter().enumerate().map(|(k, &w)| chip(k, w))),
+            // The same items growing to fill their lines.
+            frow(
+                10.,
+                70.,
+                241.,
+                0.,
+                div().flex_wrap().gap(6.),
+                "flex-wrap:wrap;gap:6px;",
+            )
+            .kids(widths.iter().enumerate().map(|(k, &w)| {
+                fill(
+                    k,
+                    div().w(w).h(14.).flex_grow(1.),
+                    &format!("width:{w}px;height:14px;flex-grow:1"),
+                )
+            })),
+            // Lines centred in a taller frame, items centred on each.
+            frow(
+                10.,
+                130.,
+                241.,
+                70.,
+                div()
+                    .flex_wrap()
+                    .gap(4.)
+                    .align_content(zgx::layout::ContentAlign::Center)
+                    .justify_center(),
+                "flex-wrap:wrap;gap:4px;align-content:center;justify-content:center;",
+            )
+            .kids(widths.iter().enumerate().map(|(k, &w)| chip(k, w))),
+        ],
+    )
+}
+
+fn grid_tracks() -> Scene {
+    let tracks = |s: &str| s.parse::<zgx::grid_tracks::GridTracks>().expect("tracks");
+    let cell = |k: usize, view: View, style: &str| fill(k, view, style);
+    let (g1, s1) = frame(
+        div()
+            .grid()
+            .grid_template_columns(tracks("60 1fr 2fr"))
+            .grid_template_rows(tracks("20 auto 1fr"))
+            .gap_x(6.5)
+            .gap_y(4.),
+        "display:grid;grid-template-columns:60px 1fr 2fr;grid-template-rows:20px auto 1fr;column-gap:6.5px;row-gap:4px;",
+        290.,
+        110.,
+    );
+    let (g2, s2) = frame(
+        div().grid().grid_cols(3).gap(5.),
+        "display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:5px;",
+        251.,
+        0.,
+    );
+    let (g3, s3) = frame(
+        div()
+            .grid()
+            .grid_template_columns(tracks("repeat(auto-fill, minmax(70, 1fr))"))
+            .gap(3.),
+        "display:grid;grid-template-columns:repeat(auto-fill,minmax(70px,1fr));gap:3px;",
+        251.,
+        0.,
+    );
+    layout_scene(
+        "geo_grid_tracks",
+        (310., 260.),
+        vec![
+            col(g1, &s1).at(10., 10.).kids([
+                cell(0, div().row_span(3), "grid-row:span 3"),
+                cell(1, div().col_span(2), "grid-column:span 2"),
+                cell(2, div().h(17.), "height:17px"),
+                cell(3, div(), ""),
+                cell(4, div().col_span(2), "grid-column:span 2"),
+            ]),
+            col(g2, &s2).at(10., 130.).kids((0..7).map(|k| {
+                let h = 12. + (k % 3) as f32 * 3.5;
+                cell(k, div().h(h), &format!("height:{h}px"))
+            })),
+            col(g3, &s3)
+                .at(10., 200.)
+                .kids((0..5).map(|k| cell(k, div().h(12.), "height:12px"))),
+        ],
+    )
+}
+
+fn percent_sizes() -> Scene {
+    let (outer, so) = frame(div().h(40.), "height:40px;", 257.5, 0.);
+    let (inner, si) = frame(
+        div().h(40.).p_percent(2.5),
+        "height:40px;padding:2.5%;",
+        200.3,
+        0.,
+    );
+    layout_scene(
+        "geo_percent_sizes",
+        (290., 170.),
+        vec![
+            // Percent widths of a fractional width, from a fractional left.
+            row(outer, &so).at(10.25, 10.).kids([
+                fill(
+                    0,
+                    div().w_percent(33.333).shrink_0(),
+                    "width:33.333%;flex-shrink:0",
+                ),
+                fill(
+                    1,
+                    div().w_percent(25.).h_percent(50.).shrink_0(),
+                    "width:25%;height:50%;flex-shrink:0",
+                ),
+                fill(
+                    2,
+                    div().w_percent(12.5).h_percent(75.).shrink_0(),
+                    "width:12.5%;height:75%;flex-shrink:0",
+                ),
+                fill(
+                    3,
+                    div().w_percent(17.).shrink_0(),
+                    "width:17%;flex-shrink:0",
+                ),
+            ]),
+            // Percent padding, from the width, on every side.
+            row(inner, &si).at(10.6, 60.).kids([
+                fill(
+                    0,
+                    div().w_percent(50.).shrink_0(),
+                    "width:50%;flex-shrink:0",
+                ),
+                fill(
+                    1,
+                    div().w_percent(30.).shrink_0(),
+                    "width:30%;flex-shrink:0",
+                ),
+            ]),
+            // Boxes at thirds and fifths of a pixel.
+            row(div(), "").at(10., 115.).kids(
+                [
+                    (13.33, 20.),
+                    (13.66, 20.2),
+                    (14.2, 19.8),
+                    (13.5, 20.5),
+                    (14.75, 20.25),
+                    (12.4, 21.6),
+                ]
+                .into_iter()
+                .enumerate()
+                .map(|(k, (w, h))| {
+                    fill(
+                        k,
+                        div().w(w).h(h).shrink_0().mr(3.3),
+                        &format!("width:{w}px;height:{h}px;flex-shrink:0;margin-right:3.3px"),
+                    )
+                }),
+            ),
+            fill(4, div().w(37.3).h(9.7), "width:37.3px;height:9.7px").at(150.4, 117.6),
+            fill(5, div().w(41.5).h(10.5), "width:41.5px;height:10.5px").at(200.5, 117.5),
+            fill(0, div().w(40.).h(10.), "width:40px;height:10px").at(150.25, 140.75),
+            fill(1, div().w(40.).h(10.), "width:40px;height:10px").at(200.75, 140.25),
+        ],
+    )
+}
+
+fn box_model() -> Scene {
+    let boxed = |x: f32, y: f32, border: [f32; 4], pad: f32| {
+        let [t, r, b, l] = border;
+        fill(
+            0,
+            div()
+                .w(120.)
+                .h(60.)
+                .p(pad)
+                .border_color(LINE)
+                .border_edges(Insets {
+                    top: t,
+                    right: r,
+                    bottom: b,
+                    left: l,
+                }),
+            &format!(
+                "width:120px;height:60px;padding:{pad}px;border-style:solid;border-color:{};border-width:{t}px {r}px {b}px {l}px",
+                css(LINE)
+            ),
+        )
+        .at(x, y)
+        .kid(fill(1, div().h(14.), "height:14px"))
+        .kid(fill(2, div().h(10.).mx(4.).mt(3.), "height:10px;margin:3px 4px 0"))
+    };
+    layout_scene(
+        "geo_box_model",
+        (290., 230.),
+        vec![
+            boxed(10., 10., [3.; 4], 6.),
+            boxed(150., 10., [1., 4., 8., 2.], 5.),
+            boxed(10., 80., [1.5; 4], 4.5),
+            boxed(150., 80., [0.5, 2.5, 1.25, 3.75], 3.),
+            boxed(10., 150., [0.; 4], 7.25),
+            // Nested borders and padding.
+            fill(
+                3,
+                div().w(120.).h(70.).p(3.).border(2.).border_color(LINE),
+                &format!(
+                    "width:120px;height:70px;padding:3px;border:2px solid {}",
+                    css(LINE)
+                ),
+            )
+            .at(150., 150.)
+            .kid(
+                fill(
+                    4,
+                    div().grow().p(2.5).border(1.5).border_color(LINE),
+                    &format!("flex-grow:1;padding:2.5px;border:1.5px solid {}", css(LINE)),
+                )
+                .kid(fill(5, div().grow(), "flex-grow:1")),
+            ),
+        ],
+    )
+}
+
+fn absolute_insets() -> Scene {
+    let container = |x: f32, y: f32| {
+        fill(
+            3,
+            div()
+                .relative()
+                .w(130.)
+                .h(90.)
+                .p(6.)
+                .border(3.)
+                .border_color(LINE),
+            &format!(
+                "position:relative;width:130px;height:90px;padding:6px;border:3px solid {}",
+                css(LINE)
+            ),
+        )
+        .at(x, y)
+    };
+    let abs = |k: usize, view: View, style: &str| {
+        fill(k, view.absolute(), &format!("position:absolute;{style}"))
+    };
+    layout_scene(
+        "geo_absolute",
+        (300., 120.),
+        vec![
+            container(10., 10.).kids([
+                abs(
+                    0,
+                    div().left(0.).top(0.).w(20.).h(15.),
+                    "left:0;top:0;width:20px;height:15px",
+                ),
+                abs(
+                    1,
+                    div().right(4.5).top(5.).w(25.).h(15.),
+                    "right:4.5px;top:5px;width:25px;height:15px",
+                ),
+                abs(
+                    2,
+                    div().left(10.).right(30.).bottom(0.).h(12.),
+                    "left:10px;right:30px;bottom:0;height:12px",
+                ),
+                abs(
+                    4,
+                    div().right(0.).bottom(20.).top(30.).w(14.),
+                    "right:0;bottom:20px;top:30px;width:14px",
+                ),
+            ]),
+            container(160., 10.).kids([
+                abs(
+                    0,
+                    div()
+                        .left(Length::Percent(0.25))
+                        .top(Length::Percent(0.1))
+                        .w(30.)
+                        .h(10.),
+                    "left:25%;top:10%;width:30px;height:10px",
+                ),
+                abs(
+                    1,
+                    div()
+                        .left(Length::Percent(0.1))
+                        .right(Length::Percent(0.33))
+                        .top(Length::Percent(0.5))
+                        .h(13.),
+                    "left:10%;right:33%;top:50%;height:13px",
+                ),
+                abs(
+                    2,
+                    div().w_percent(40.).h_percent(20.).right(0.).bottom(0.),
+                    "width:40%;height:20%;right:0;bottom:0",
+                ),
+            ]),
+        ],
+    )
+}
+
+/// Text in Geist at `size` on rows `line` apart (explicit: `normal` is
+/// another lane's), wrapping if `wrap`, as CSS's `white-space` says.
+fn label(value: &'static str, size: f32, line: f32, wrap: bool, view: View, style: &str) -> El {
+    let v = text(value)
+        .text_wrap(wrap)
+        .font_family("Geist")
+        .text_size(size)
+        .line_height(line)
+        .text_color(LINE);
+    El {
+        view: view_over(v, view),
+        style: format!(
+            "display:block;font:400 {size}px/{line}px Geist;color:{};{}{style}",
+            css(LINE),
+            if wrap { "" } else { "white-space:nowrap;" }
+        ),
+        kids: Vec::new(),
+        content: value,
+        scroll: None,
+    }
+}
+/// `extra`'s refinements on `base`: a label's flex and size settings.
+fn view_over(base: View, mut extra: View) -> View {
+    base.style(extra.styles_mut().clone())
+}
+
+fn text_flex() -> Scene {
+    let l =
+        |value: &'static str, view: View, style: &str| label(value, 13., 18., false, view, style);
+    let lw =
+        |value: &'static str, view: View, style: &str| label(value, 13., 18., true, view, style);
+    layout_scene(
+        "geo_text_flex",
+        (260., 300.),
+        vec![
+            // Labels spread across, centred down.
+            frow(
+                10.,
+                10.,
+                240.,
+                30.,
+                div().justify_between().items_center(),
+                "justify-content:space-between;align-items:center;",
+            )
+            .kids([
+                l("Inbox", div(), ""),
+                l("Sent mail", div(), ""),
+                l("Archive", div(), ""),
+            ]),
+            // An unbreakable label holds; the box beside it gives way.
+            frow(10., 46., 160., 0., div(), "").kids([
+                l("Unbreakable", div(), ""),
+                fill(0, div().w(150.).h(18.), "width:150px;height:18px"),
+            ]),
+            // A wrapping label grows into what a fixed box leaves.
+            frow(
+                10.,
+                70.,
+                200.,
+                0.,
+                div().items_start(),
+                "align-items:flex-start;",
+            )
+            .kids([
+                lw(
+                    "A longer sentence that wraps inside its item",
+                    div().flex_grow(1.),
+                    "flex-grow:1",
+                ),
+                fill(
+                    1,
+                    div().w(60.).h(20.).shrink_0(),
+                    "width:60px;height:20px;flex-shrink:0",
+                ),
+            ]),
+            // Baselines of three sizes lined up.
+            frow(
+                10.,
+                130.,
+                240.,
+                0.,
+                div().items_baseline().gap(6.),
+                "align-items:baseline;gap:6px;",
+            )
+            .kids([
+                label("Small", 11., 16., false, div(), ""),
+                label("Larger", 20., 26., false, div(), ""),
+                // A box's baseline is its first child's.
+                col(div().pt(7.), "padding-top:7px").kid(label("Body", 13., 18., false, div(), "")),
+            ]),
+            // Auto margins.
+            frow(10., 168., 240., 20., div(), "").kids([
+                fill(2, div().w(30.), "width:30px"),
+                fill(3, div().w(30.).ml_auto(), "width:30px;margin-left:auto"),
+                fill(4, div().w(30.).mx_auto(), "width:30px;margin:0 auto"),
+            ]),
+            // Labels growing from their own widths (flex: 1 1 auto).
+            frow(10., 194., 240., 0., div(), "").kids([
+                fill(5, div().flex_grow(1.), "flex-grow:1").kid(l("One", div(), "")),
+                fill(3, div().flex_grow(1.), "flex-grow:1").kid(l("Three more", div(), "")),
+                fill(2, div().flex_grow(2.), "flex-grow:2").kid(l("Two", div(), "")),
+            ]),
+            // A label sized by itself, absolutely.
+            col(
+                div().bg(FRAME).px(5.),
+                &format!("background:{};padding:0 5px", css(FRAME)),
+            )
+            .kid(l("Floating label", div(), ""))
+            .at(10., 222.),
+            // An aspect ratio gives the height.
+            fill(
+                0,
+                div().w(50.).aspect_ratio(1.5),
+                "width:50px;aspect-ratio:1.5",
+            )
+            .at(150., 222.),
+            fill(
+                1,
+                div().w(33.3).aspect_ratio(0.75),
+                "width:33.3px;aspect-ratio:0.75",
+            )
+            .at(210., 222.),
+            // A column of labels, the second wrapping at its width.
+            col(
+                div().w(120.).gap(2.5).bg(FRAME),
+                &format!("width:120px;gap:2.5px;background:{}", css(FRAME)),
+            )
+            .at(10., 246.)
+            .kids([l("Title", div(), ""), lw("Two words wrap here", div(), "")]),
+        ],
+    )
+}
+
+fn text_grid() -> Scene {
+    let tracks = |s: &str| s.parse::<zgx::grid_tracks::GridTracks>().expect("tracks");
+    let l = |value: &'static str| label(value, 13., 18., false, div(), "");
+    let (g1, s1) = frame(
+        div()
+            .grid()
+            .grid_template_columns(tracks("auto 1fr auto"))
+            .gap_x(8.)
+            .gap_y(3.),
+        "display:grid;grid-template-columns:auto 1fr auto;column-gap:8px;row-gap:3px;",
+        250.,
+        0.,
+    );
+    let (g2, s2) = frame(
+        div()
+            .grid()
+            .grid_template_columns(tracks("repeat(2, auto)"))
+            .justify_stretch()
+            .gap(4.),
+        "display:grid;grid-template-columns:repeat(2,auto);justify-content:stretch;gap:4px;",
+        250.,
+        0.,
+    );
+    let (g3, s3) = frame(
+        div().grid().grid_template_columns(tracks("90 1fr")).gap(4.),
+        "display:grid;grid-template-columns:90px 1fr;gap:4px;",
+        250.,
+        0.,
+    );
+    layout_scene(
+        "geo_text_grid",
+        (270., 230.),
+        vec![
+            col(g1, &s1).at(10., 10.).kids([
+                l("Name"),
+                fill(0, div().h(10.), "height:10px"),
+                l("12"),
+                l("Longer name"),
+                fill(1, div().h(10.), "height:10px"),
+                l("3,456"),
+            ]),
+            col(g2, &s2)
+                .at(10., 60.)
+                .kids([l("Key"), l("A value"), l("Another key"), l("V")]),
+            col(g3, &s3).at(10., 110.).kids([
+                l("Label"),
+                label(
+                    "A value long enough to wrap onto a second line",
+                    13.,
+                    18.,
+                    true,
+                    div(),
+                    "",
+                ),
+                l("Short"),
+                fill(2, div(), ""),
+            ]),
+        ],
+    )
+}
+
+fn scrolled() -> Scene {
+    let rows = |n: usize, h: f32| {
+        (0..n).map(move |k| {
+            fill(
+                k,
+                div().h(h).shrink_0(),
+                &format!("height:{h}px;flex-shrink:0"),
+            )
+        })
+    };
+    let scroller = |offset: f32, x: f32, view: Styler, style: &str, kids: Vec<El>| {
+        let mut e = col(
+            div(),
+            &format!("overflow:auto;{style};background:{}", css(FRAME)),
+        );
+        e.scroll = Some((
+            offset,
+            Box::new(move |v: View| view(v).bg(FRAME).absolute().left(x).top(10.)),
+        ));
+        e.style = format!("{};position:absolute;left:{x}px;top:10px", e.style);
+        e.kids = kids;
+        e
+    };
+    layout_scene(
+        "geo_scroll",
+        (330., 140.),
+        vec![
+            scroller(
+                45.,
+                10.,
+                Box::new(|v| v.w(90.).h(120.)),
+                "width:90px;height:120px",
+                rows(8, 30.).collect(),
+            ),
+            scroller(
+                37.,
+                115.,
+                Box::new(|v| v.w(90.).h(120.).p(6.).gap(4.)),
+                "width:90px;height:120px;padding:6px;gap:4px",
+                rows(8, 22.5).collect(),
+            ),
+            // Scrolled to its end, padding below.
+            scroller(
+                1000.,
+                220.,
+                Box::new(|v| v.w(90.).h(120.).pb(10.).gap(3.)),
+                "width:90px;height:120px;padding-bottom:10px;gap:3px",
+                rows(6, 25.).collect(),
+            ),
+        ],
+    )
+}
+
+pub(super) fn scenes() -> Vec<Scene> {
+    vec![
+        flex_grow(),
+        flex_align(),
+        flex_wrap(),
+        grid_tracks(),
+        percent_sizes(),
+        box_model(),
+        absolute_insets(),
+        text_flex(),
+        text_grid(),
+        scrolled(),
+    ]
+}
