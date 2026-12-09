@@ -452,3 +452,240 @@ line_marks :: proc(f: proc(index: int, line: string, state: u32, marks: ^[dynami
 // A text area's scroll groups (`Line_Inset.group`) get the scrollbar a
 // scroll view shows: across the bottom of the group that moved last.
 group_scrollbar :: proc(on := true) -> Prop {return editing_flag(in_editing(EXTRA_GROUP_SCROLLBAR), on)}
+
+// How atoms show beyond a wash: their text's colour and weight (0 the
+// text's), a line under them, an icon before their text, their text shown as
+// a picture instead (an equation), room inside their wash (`left`, `right`,
+// and above and below) and its corners.
+Atom_Style :: struct {
+	color:     Text_Color,
+	weight:    int,
+	underline: Maybe(Atom_Underline),
+	icon:      Maybe(Atom_Icon),
+	svg:       Maybe(Atom_Svg),
+	padding:   Maybe([3]f32),
+	radius:    Maybe(f32),
+}
+// A line under an atom's text: its colour (nil, the text's), `offset`
+// points below the baseline (nil, the font's place), the font's thickness.
+Atom_Underline :: struct {
+	color:  Text_Color,
+	offset: Maybe(f32),
+}
+// An icon in room before an atom's text, staying with its first word as it
+// wraps: an SVG file (or its markup, `code`), `size` points square (nil,
+// 12), `gap` points from the text (nil, 4), tinted (or in the text's colour,
+// `tint_current`), in a rounded well (`bg`, `radius`, `pad` points around
+// it).
+Atom_Icon :: struct {
+	src:               string,
+	code:              bool,
+	size, gap:         Maybe(f32),
+	tint:              Text_Color,
+	tint_current:      bool,
+	bg:                Text_Color,
+	radius, pad:       f32,
+}
+// An atom's text shown as a picture: an SVG file (or its markup, `code`),
+// `width` and `height` in EM of the text area's text, `descent` of it below
+// the baseline. Its text is kept for copy, search and screen readers.
+Atom_Svg :: struct {
+	src:                    string,
+	code:                   bool,
+	width, height, descent: f32,
+}
+
+@(private)
+NAN_BITS :: u64(0x7FF8000000000000)
+@(private)
+atom_style_props :: proc(s: Atom_Style, out: ^[dynamic]Raw_Prop) {
+	if s.color != nil {
+		tag, word := text_color_raw(s.color)
+		append(out, Raw_Prop{prop = in_editing(EXTRA_ATOM_COLOR), tag = tag, word = word})
+	}
+	if s.weight > 0 {
+		append(out, Raw_Prop{prop = in_editing(EXTRA_ATOM_WEIGHT), tag = TAG_NUM, a = transmute(u64)f64(s.weight)})
+	}
+	if u, ok := s.underline.?; ok {
+		tag, word := text_color_raw(u.color)
+		offset, placed := u.offset.?
+		a := placed ? transmute(u64)f64(offset) : NAN_BITS
+		append(out, Raw_Prop{prop = in_editing(EXTRA_ATOM_UNDERLINE), tag = TAG_NUM, slot = tag, word = word, a = a})
+	}
+	if i, ok := s.icon.?; ok {
+		tag, word := text_color_raw(i.tint)
+		if i.tint_current {tag = TAG_BOOL}
+		if i.code {tag |= 0x80}
+		p := Raw_Prop{prop = in_editing(EXTRA_ATOM_ICON), tag = TAG_STR, slot = tag, word = word}
+		p.a, p.b = u64(uintptr(raw_data(i.src))), u64(len(i.src))
+		p.c = pack(i.size.? or_else 12, i.gap.? or_else 4)
+		append(out, p)
+		if i.bg != nil || i.radius != 0 || i.pad != 0 {
+			bg_tag, bg := text_color_raw(i.bg)
+			append(out, Raw_Prop{prop = in_editing(EXTRA_ATOM_ICON_WELL), tag = bg_tag, word = bg, a = pack(i.radius, i.pad)})
+		}
+	}
+	if v, ok := s.svg.?; ok {
+		p := Raw_Prop{prop = in_editing(EXTRA_ATOM_SVG), tag = TAG_STR, slot = v.code ? 0x80 : 0, word = transmute(u32)v.descent}
+		p.a, p.b = u64(uintptr(raw_data(v.src))), u64(len(v.src))
+		p.c = pack(v.width, v.height)
+		append(out, p)
+	}
+	if room, ok := s.padding.?; ok {
+		append(out, Raw_Prop{prop = in_editing(EXTRA_ATOM_PADDING), tag = TAG_NUM, a = pack(room[0], room[1]), word = transmute(u32)room[2]})
+	}
+	if r, ok := s.radius.?; ok {
+		append(out, Raw_Prop{prop = in_editing(EXTRA_ATOM_RADIUS), tag = TAG_NUM, a = transmute(u64)f64(r)})
+	}
+}
+// How a text area's atoms show beyond a wash, as a mention does (an atom's
+// own `style` wins field by field).
+//
+//	ui.textarea({draft, ui.atoms(mentions), ui.atom_style({color = .Accent, weight = 600})})
+atom_style :: proc(s: Atom_Style) -> Group {
+	b := builder()
+	start := u32(len(b.staged))
+	atom_style_props(s, &b.staged)
+	return {start, u32(len(b.staged)) - start}
+}
+// The wash behind a text area's atoms that have none of their own.
+atom_wash :: proc(color: Text_Color) -> Prop {
+	tag, word := text_color_raw(color)
+	return {prop = in_editing(EXTRA_ATOM_WASH), tag = tag, word = word}
+}
+
+// An atom as the editing area gives and tells one: `Raw_Atom`'s fields
+// (components.odin), then its style's properties.
+@(private)
+Raw_Styled_Atom :: struct {
+	key:            Raw_Str,
+	from, to:       u64,
+	data, bg, name: Raw_Str,
+	style:          [^]Raw_Prop,
+	style_len:      uint,
+}
+@(private)
+Raw_Lost_Atom :: struct {
+	atom:  Raw_Styled_Atom,
+	label: Raw_Str,
+}
+// An atom told, its texts lent.
+@(private)
+atom_of_raw :: proc(r: Raw_Styled_Atom) -> Atom {
+	return {key = str_of(r.key), from = int(r.from), to = int(r.to), data = str_of(r.data), bg = str_of(r.bg), name = str_of(r.name)}
+}
+
+// Gives a text area's atoms: its text and its atoms now (lent for the
+// call) in, its atoms out.
+Atoms_Giver :: proc(text: string, now: []Atom, out: ^[dynamic]Atom, data: rawptr)
+@(private, thread_local)
+atoms_now, atoms_made: [dynamic]Atom
+@(private, thread_local)
+atoms_raw: [dynamic]Raw_Styled_Atom
+@(private, thread_local)
+atom_styles: [dynamic]Raw_Prop
+@(private, thread_local)
+atom_starts: [dynamic]int
+@(private)
+call_given_atoms :: proc "c" (data, user: rawptr, text: Raw_Str, now: [^]Raw_Styled_Atom, now_len: uint, at: ^[^]Raw_Styled_Atom, n: ^uint) {
+	context = handler_context
+	clear(&atoms_now)
+	for r in now[:now_len] {append(&atoms_now, atom_of_raw(r))}
+	clear(&atoms_made)
+	(cast(Atoms_Giver)data)(str_of(text), atoms_now[:], &atoms_made, user)
+	clear(&atoms_raw)
+	clear(&atom_styles)
+	// Where each one's style starts in `atom_styles`, placed once it has
+	// stopped growing.
+	clear(&atom_starts)
+	for a in atoms_made {
+		if a.from < 0 || a.to <= a.from {continue}
+		r := Raw_Styled_Atom{raw_str(a.key), u64(a.from), u64(a.to), raw_str(a.data), raw_str(a.bg), raw_str(a.name), nil, 0}
+		start := len(atom_styles)
+		if s, ok := a.style.?; ok {atom_style_props(s, &atom_styles)}
+		r.style_len = uint(len(atom_styles)) - uint(start)
+		append(&atom_starts, start)
+		append(&atoms_raw, r)
+	}
+	for &r, i in atoms_raw {
+		if r.style_len > 0 {r.style = raw_data(atom_styles[atom_starts[i]:])}
+	}
+	at^, n^ = raw_data(atoms_raw), uint(len(atoms_raw))
+}
+// A text area's atoms as `f` gives them (Luau's `atoms`, Rust's
+// `atoms_when`), asked again as the states it reads change: a draft's
+// mentions restored. `f` reads nothing of the text area's but its
+// arguments. Edits make and lose atoms past what it gave: hear them with
+// `ui.on_atoms` and keep what it reads up to date, as Luau's two-way state
+// is.
+//
+//	ui.textarea({draft, ui.atoms(proc(text: string, now: []ui.Atom, out: ^[dynamic]ui.Atom, _: rawptr) {
+//		for m in mentions {append(out, ui.Atom{key = m.key, from = m.from, to = m.to, name = m.full_name})}
+//	})})
+atoms :: proc(f: Atoms_Giver, data: rawptr = nil) -> Prop {
+	return {prop = in_editing(EXTRA_ATOMS), tag = TAG_FN, a = u64(uintptr(rawptr(call_given_atoms))), b = u64(uintptr(rawptr(f))), c = u64(uintptr(data))}
+}
+
+// An atom lost, with the text it had.
+Lost_Atom :: struct {
+	using atom: Atom,
+	label:      string,
+}
+// What happened to a text area's atoms: why (`"edit"`, `"undo"`, `"redo"` or
+// `"set"`), all of them as they are, those made and those lost, each lent
+// for the call.
+Atom_Change :: struct {
+	reason:       string,
+	atoms, added: []Atom,
+	removed:      []Lost_Atom,
+}
+@(private, thread_local)
+atoms_told, atoms_added: [dynamic]Atom
+@(private, thread_local)
+atoms_lost: [dynamic]Lost_Atom
+@(private)
+call_on_atoms :: proc "c" (data, user: rawptr, reason: Raw_Str, all: [^]Raw_Styled_Atom, all_len: uint, added: [^]Raw_Styled_Atom, added_len: uint, lost: [^]Raw_Lost_Atom, lost_len: uint) {
+	context = handler_context
+	clear(&atoms_told)
+	clear(&atoms_added)
+	clear(&atoms_lost)
+	for r in all[:all_len] {append(&atoms_told, atom_of_raw(r))}
+	for r in added[:added_len] {append(&atoms_added, atom_of_raw(r))}
+	for r in lost[:lost_len] {append(&atoms_lost, Lost_Atom{atom = atom_of_raw(r.atom), label = str_of(r.label)})}
+	change := Atom_Change{str_of(reason), atoms_told[:], atoms_added[:], atoms_lost[:]}
+	(cast(proc(_: Atom_Change, _: rawptr))data)(change, user)
+}
+// Tells `f` what happened to a text area's atoms whenever they are made,
+// lost or moved (an edit, an undo, `ui.atoms` giving new ones).
+on_atoms :: proc(f: proc(change: Atom_Change, data: rawptr), data: rawptr = nil) -> Prop {
+	return {prop = in_editing(EXTRA_ON_ATOMS), tag = TAG_FN, a = u64(uintptr(rawptr(call_on_atoms))), b = u64(uintptr(rawptr(f))), c = u64(uintptr(data))}
+}
+
+@(private)
+call_atom_press :: proc "c" (data, user: rawptr, atom: ^Raw_Styled_Atom, text: Raw_Str, x, y: f32) -> bool {
+	context = handler_context
+	return (cast(proc(_: Atom, _: string, _, _: f32, _: rawptr) -> bool)data)(atom_of_raw(atom^), str_of(text), x, y, user)
+}
+// Tells `f` of an atom pressed and let go in place (within 4 points, no
+// text dragged over), the text its range is in, and where in the window:
+// true takes the press, and the caret stays where it was, out of the chip.
+on_atom_press :: proc(f: proc(atom: Atom, text: string, x, y: f32, data: rawptr) -> bool, data: rawptr = nil) -> Prop {
+	return {prop = in_editing(EXTRA_ON_ATOM_PRESS), tag = TAG_FN, a = u64(uintptr(rawptr(call_atom_press))), b = u64(uintptr(rawptr(f))), c = u64(uintptr(data))}
+}
+
+@(private)
+call_atom_hover :: proc "c" (data, user: rawptr, atom: ^Raw_Styled_Atom, text: Raw_Str, area: ^[4]f32) {
+	context = handler_context
+	over: Maybe(Atom)
+	if atom != nil {over = atom_of_raw(atom^)}
+	box: Maybe([4]f32)
+	if area != nil {box = area^}
+	(cast(proc(_: Maybe(Atom), _: string, _: Maybe([4]f32), _: rawptr))data)(over, str_of(text), box, user)
+}
+// Tells `f` of the atom the pointer comes onto, the text its range is in,
+// and its box on the line under the pointer (`x`, `y`, width, height in the
+// window's points), and nil, nil as it leaves one; again when a scroll or a
+// new layout moves the one under it.
+on_atom_hover :: proc(f: proc(atom: Maybe(Atom), text: string, area: Maybe([4]f32), data: rawptr), data: rawptr = nil) -> Prop {
+	return {prop = in_editing(EXTRA_ON_ATOM_HOVER), tag = TAG_FN, a = u64(uintptr(rawptr(call_atom_hover))), b = u64(uintptr(rawptr(f))), c = u64(uintptr(data))}
+}

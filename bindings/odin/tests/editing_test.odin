@@ -314,3 +314,175 @@ a_text_areas_ranges_matches_washes_and_marks_are_drawn :: proc(t: ^testing.T) {
 	testing.expect_value(t, ui.stage_draw(s, pixels), "")
 	testing.expect_value(t, count_of(pixels, proc(p: [4]u8) -> bool {return p.r > 200 && p.g < 60 && p.b < 60}), 0)
 }
+
+@(private = "file")
+Chips :: struct {
+	shown:            ui.Int,
+	reasons:          [dynamic]string,
+	keys, added, lost: [dynamic]string,
+	labels:            [dynamic]string,
+	names:             [dynamic]string,
+	pressed, hovered:  string,
+	hover_width:      f32,
+	left:             bool,
+}
+@(private = "file")
+forget_chips :: proc(c: ^Chips) {
+	for s in c.reasons {delete(s)}
+	for s in c.labels {delete(s)}
+	for s in c.names {delete(s)}
+	for s in c.keys {delete(s)}
+	for s in c.added {delete(s)}
+	for s in c.lost {delete(s)}
+	delete(c.reasons)
+	delete(c.labels)
+	delete(c.names)
+	delete(c.keys)
+	delete(c.added)
+	delete(c.lost)
+	delete(c.pressed)
+	delete(c.hovered)
+}
+// "hi @ana and @bo": the first `shown` of its two mentions.
+@(private = "file")
+mentions :: proc(text: string, now: []ui.Atom, out: ^[dynamic]ui.Atom, data: rawptr) {
+	c := cast(^Chips)data
+	n := ui.get(c.shown)
+	if n >= 1 {append(out, ui.Atom{key = "ana", from = 3, to = 7, data = `{"id":7}`, name = "Ana Lee"})}
+	if n >= 2 {append(out, ui.Atom{key = "bo", from = 12, to = 15, bg = "#00ff00"})}
+}
+@(private = "file")
+heard_atoms :: proc(change: ui.Atom_Change, data: rawptr) {
+	c := cast(^Chips)data
+	append(&c.reasons, strings.clone(change.reason))
+	for s in c.keys {delete(s)}
+	for s in c.names {delete(s)}
+	clear(&c.keys)
+	clear(&c.names)
+	for a in change.atoms {
+		append(&c.keys, strings.clone(a.key))
+		append(&c.names, strings.clone(a.name))
+	}
+	for a in change.added {append(&c.added, strings.clone(a.key))}
+	for a in change.removed {
+		append(&c.lost, strings.clone(a.key))
+		append(&c.labels, strings.clone(a.label))
+	}
+}
+
+@(test)
+a_text_areas_atoms_follow_what_it_gives_and_tell_what_happens_to_them :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	c: Chips
+	defer forget_chips(&c)
+	c.shown = ui.state(1)
+	draft := ui.state("hi @ana and @bo")
+	r := ui.ref()
+	defer ui.release_ref(r)
+	ui.mount(h, ui.column({ui.textarea({draft, ui.ref(r), ui.atoms(mentions, &c), ui.on_atoms(heard_atoms, &c)})}))
+	testing.expect(t, len(c.reasons) > 0 && c.reasons[len(c.reasons) - 1] == "set", "given as it mounts")
+	testing.expect_value(t, len(c.keys), 1)
+	testing.expect(t, len(c.names) == 1 && c.names[0] == "Ana Lee", "its name told")
+	testing.expect(t, len(c.added) == 1 && c.added[0] == "ana")
+	// The state it reads changes: it gives again.
+	ui.set(c.shown, 2)
+	ui.wait(h, 0)
+	testing.expect_value(t, len(c.keys), 2)
+	testing.expect(t, len(c.added) == 2 && c.added[1] == "bo", "the second made")
+	// Its data kept with it, as `editor_atoms` reads it.
+	held, ok := ui.editor_atoms(r)
+	testing.expect(t, ok && len(held) == 2 && held[0].data == `{"id":7}` && held[1].bg == "#00ff00", "its data and wash kept")
+	// An edit through the last one loses it, with the text it had.
+	testing.expect(t, ui.focus(r))
+	testing.expect(t, ui.press_key(h, "End"))
+	testing.expect(t, ui.press_key(h, "Backspace"))
+	testing.expect(t, c.reasons[len(c.reasons) - 1] == "edit", "lost to an edit")
+	testing.expect(t, len(c.lost) == 1 && c.lost[0] == "bo", "the second lost")
+	testing.expect(t, len(c.labels) == 1 && c.labels[0] == "@bo", "with its text")
+	testing.expect(t, len(c.keys) == 1 && c.keys[0] == "ana", "the first kept")
+}
+
+@(private = "file")
+one_mention :: proc(text: string, now: []ui.Atom, out: ^[dynamic]ui.Atom, _: rawptr) {
+	append(out, ui.Atom{key = "a5", from = 0, to = len(text)})
+}
+@(private = "file")
+pressed_atom :: proc(atom: ui.Atom, text: string, x, y: f32, data: rawptr) -> bool {
+	c := cast(^Chips)data
+	delete(c.pressed)
+	c.pressed = strings.clone(atom.key)
+	return true
+}
+@(private = "file")
+hovered_atom :: proc(atom: Maybe(ui.Atom), text: string, area: Maybe([4]f32), data: rawptr) {
+	c := cast(^Chips)data
+	a, on := atom.?
+	if !on {c.left = true; return}
+	delete(c.hovered)
+	c.hovered = strings.clone(a.key)
+	if box, ok := area.?; ok {c.hover_width = box[2]}
+}
+
+@(test)
+an_atom_pressed_or_pointed_at_is_told :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	c: Chips
+	defer forget_chips(&c)
+	// Narrow, so the middle of its text is on the chip.
+	ui.mount(h, ui.column({ui.textarea({ui.state("@ana"), ui.w(44), ui.atoms(one_mention), ui.on_atom_press(pressed_atom, &c), ui.on_atom_hover(hovered_atom, &c)})}))
+	testing.expect(t, ui.hover_over(h, "@ana"), "its text shown")
+	testing.expect_value(t, c.hovered, "a5")
+	testing.expect(t, c.hover_width > 0, "with its box")
+	testing.expect(t, ui.click(h, "@ana"))
+	testing.expect_value(t, c.pressed, "a5")
+}
+
+@(private = "file")
+BLUE_SQUARE :: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><rect width="10" height="10" fill="#0000ff"/></svg>`
+// "x @ana @bo": the first washed as its text area says, the second its own
+// way, with an icon.
+@(private = "file")
+styled_mentions :: proc(text: string, now: []ui.Atom, out: ^[dynamic]ui.Atom, _: rawptr) {
+	append(out, ui.Atom{from = 2, to = 6})
+	append(out, ui.Atom{from = 7, to = 10, bg = "#00ff00", style = ui.Atom_Style{icon = ui.Atom_Icon{src = BLUE_SQUARE, code = true, size = 10}}})
+}
+@(private = "file")
+chips_view :: proc(_: ^ui.Video_Clock, _: rawptr) -> ui.Node {
+	return ui.column({
+		ui.w(240),
+		ui.h(60),
+		ui.bg(ui.rgb(0x000000)),
+		ui.textarea({
+			ui.state("x @ana @bo"),
+			ui.w(240),
+			ui.h(60),
+			ui.text_size(16),
+			ui.atoms(styled_mentions),
+			ui.atom_wash(ui.rgb(0xff0000)),
+			ui.atom_style({underline = ui.Atom_Underline{color = ui.rgb(0xffff00)}, padding = [3]f32{2, 2, 1}, radius = 3}),
+		}),
+	})
+}
+
+@(test)
+a_text_areas_atoms_are_washed_underlined_and_given_icons :: proc(t: ^testing.T) {
+	s, err := ui.video_stage({width = 240, height = 60, fps = 30, scale = 1, background = 0x000000ff}, chips_view)
+	testing.expect_value(t, err, "")
+	if s == nil {return}
+	defer ui.release_stage(s)
+	w, h := ui.stage_pixel_size(s)
+	pixels := make([]u8, w * h * 4)
+	defer delete(pixels)
+	ui.stage_settle(s)
+	testing.expect_value(t, ui.stage_draw(s, pixels), "")
+	red := count_of(pixels, proc(p: [4]u8) -> bool {return p.r > 200 && p.g < 60 && p.b < 60})
+	green := count_of(pixels, proc(p: [4]u8) -> bool {return p.g > 200 && p.r < 60 && p.b < 60})
+	blue := count_of(pixels, proc(p: [4]u8) -> bool {return p.b > 200 && p.r < 60 && p.g < 60})
+	yellow := count_of(pixels, proc(p: [4]u8) -> bool {return p.r > 200 && p.g > 200 && p.b < 60})
+	testing.expect(t, red > 20, "the text area's wash")
+	testing.expect(t, green > 20, "an atom's own wash")
+	testing.expect(t, blue > 40, "an atom's icon")
+	testing.expect(t, yellow > 10, "their underline")
+}

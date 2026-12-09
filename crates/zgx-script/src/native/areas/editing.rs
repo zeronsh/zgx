@@ -2,8 +2,9 @@
 //! `ui.input` and `ui.textarea` props, Rust's editor `View` methods): its
 //! caret and placeholder colours, password and read-only fields, spelling,
 //! what Tab inserts, a code editor's line numbers and current line, where
-//! its caret and first line are, and a controlled input's `on_change` and
-//! `on_commit`, as lower.rs makes a script's.
+//! its caret and first line are, a controlled input's `on_change` and
+//! `on_commit`, a code editor's highlighter, ranges and lines, and a text
+//! area's atoms (chips), as lower.rs makes a script's.
 //!
 //! None of it is a kind: an input (`native::kind::INPUT`) given one of
 //! these properties is made by this area around its editor
@@ -17,16 +18,20 @@ use crate::native::{
     Called, RawNode, RawProp, RawStr, SubmitFn, Tree, areas::controls::ChangedFn, called, held,
     str_of, tag, token,
 };
-use std::{cell::RefCell, ffi::c_void, rc::Rc};
+use std::{cell::RefCell, ffi::c_void, rc::Rc, sync::Arc};
 use zgx::{
     compose::{Context, View},
     input::{EventContext, EventPhase, InputEvent, Key},
     reactive::Signal,
     rich_text::LineStyle,
     scene::Color,
-    text_edit::{InputMode, TextEditor},
+    svg::SvgData,
+    text_edit::{Atom, AtomChange, InputMode, TextEditor},
     theme::{ThemeScope, TokenId, tok},
-    widgets::{EditorUnderline, LineInset, LineMark, SpanStyle},
+    widgets::{
+        AtomIcon, AtomStyle, AtomSvg, AtomUnderline, EditorUnderline, LineInset, LineMark,
+        SpanStyle,
+    },
 };
 
 /// This area's number.
@@ -76,6 +81,19 @@ pub(super) const AREA: Area = Area {
         ("LINE_INSETS", extra::LINE_INSETS),
         ("LINE_MARKS", extra::LINE_MARKS),
         ("GROUP_SCROLLBAR", extra::GROUP_SCROLLBAR),
+        ("ATOM_WASH", extra::ATOM_WASH),
+        ("ATOM_COLOR", extra::ATOM_COLOR),
+        ("ATOM_WEIGHT", extra::ATOM_WEIGHT),
+        ("ATOM_UNDERLINE", extra::ATOM_UNDERLINE),
+        ("ATOM_ICON", extra::ATOM_ICON),
+        ("ATOM_ICON_WELL", extra::ATOM_ICON_WELL),
+        ("ATOM_SVG", extra::ATOM_SVG),
+        ("ATOM_PADDING", extra::ATOM_PADDING),
+        ("ATOM_RADIUS", extra::ATOM_RADIUS),
+        ("ATOMS", extra::ATOMS),
+        ("ON_ATOMS", extra::ON_ATOMS),
+        ("ON_ATOM_PRESS", extra::ON_ATOM_PRESS),
+        ("ON_ATOM_HOVER", extra::ON_ATOM_HOVER),
     ],
 };
 
@@ -151,6 +169,44 @@ pub mod extra {
     /// Its lines' scroll groups get a scrollbar as a scroll view's
     /// (`tag::BOOL`).
     pub const GROUP_SCROLLBAR: u16 = AT + 28;
+    /// The wash behind a text area's atoms that have none of their own (a
+    /// colour, fixed or the theme's).
+    pub const ATOM_WASH: u16 = AT + 29;
+    /// How a text area's atoms show beyond a wash (`ATOM_COLOR` to
+    /// `ATOM_RADIUS`, an atom's own as a [`RawAtom`](super::RawAtom)'s `style`): their text's
+    /// colour (fixed or the theme's).
+    pub const ATOM_COLOR: u16 = AT + 30;
+    /// Their text's weight (`tag::NUM`).
+    pub const ATOM_WEIGHT: u16 = AT + 31;
+    /// A line under their text (`tag::NUM`: `a`, how far below the
+    /// baseline, NaN for the font's place; `slot` and `word` its colour's
+    /// tag and word, 0 the text's).
+    pub const ATOM_UNDERLINE: u16 = AT + 32;
+    /// An icon before their text (`tag::STR`: an SVG file, or its markup
+    /// with `slot`'s high bit; `c` its size and gap, two `f32`s; `slot`'s
+    /// low bits and `word` its tint, `tag::BOOL` the text's colour).
+    pub const ATOM_ICON: u16 = AT + 33;
+    /// A rounded well behind their icon (after `ATOM_ICON`): its colour as
+    /// `tag` and `word`, `a` its radius and padding, two `f32`s.
+    pub const ATOM_ICON_WELL: u16 = AT + 34;
+    /// Their text shown as a picture instead (`tag::STR` as `ATOM_ICON`'s;
+    /// `c` its width and height in EM, two `f32`s; `word` the `f32` of its
+    /// descent below the baseline).
+    pub const ATOM_SVG: u16 = AT + 35;
+    /// Room inside their wash (`tag::NUM`: `a` left and right, two `f32`s;
+    /// `word` the `f32` of the room above and below).
+    pub const ATOM_PADDING: u16 = AT + 36;
+    /// The corners of their wash (`tag::NUM`).
+    pub const ATOM_RADIUS: u16 = AT + 37;
+    /// A text area's atoms as the states it reads say (an [`AtomsFn`](super::AtomsFn)), run
+    /// again as they change.
+    pub const ATOMS: u16 = AT + 38;
+    /// Told what happened to a text area's atoms (an [`AtomsToldFn`](super::AtomsToldFn)).
+    pub const ON_ATOMS: u16 = AT + 39;
+    /// Told of an atom pressed and let go in place (an [`AtomPressFn`](super::AtomPressFn)).
+    pub const ON_ATOM_PRESS: u16 = AT + 40;
+    /// Told of the atom the pointer comes onto (an [`AtomHoverFn`](super::AtomHoverFn)).
+    pub const ON_ATOM_HOVER: u16 = AT + 41;
 }
 
 /// A styled range of a line (`HighlightFn`'s): its bytes `from..to`, a
@@ -265,6 +321,79 @@ pub type LineMarksFn = unsafe extern "C" fn(
     state: u32,
     marks: *mut *const RawLineMark,
     len: *mut usize,
+);
+
+/// A text area's atom, as an [`AtomsFn`] gives it and as one is told, as
+/// zgx-c's `RawAtom` is (`zgx_editor_atoms`): its key (given empty, a fresh
+/// one), its bytes `from..to` of the text, its data (JSON), its `bg` (a
+/// colour as a script names one, `"#3b82f6"`), the name a reader hears for
+/// it (empty: its text), each lent; and how it shows beyond its text area's
+/// atom style: `style_len` of this area's `ATOM_COLOR` to `ATOM_RADIUS`
+/// properties at `style`, lent (none as one is told).
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct RawAtom {
+    pub key: RawStr,
+    pub from: u64,
+    pub to: u64,
+    pub data: RawStr,
+    pub bg: RawStr,
+    pub name: RawStr,
+    pub style: *const RawProp,
+    pub style_len: usize,
+}
+/// An atom lost (an [`AtomsToldFn`]'s): as it was, and the text it had.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct RawLostAtom {
+    pub atom: RawAtom,
+    pub label: RawStr,
+}
+/// A text area's atoms, given its text and its atoms now (lent for the
+/// call), written to `atoms` and `len`, lent until the next call.
+pub type AtomsFn = unsafe extern "C" fn(
+    data: *mut c_void,
+    user: *mut c_void,
+    text: RawStr,
+    now: *const RawAtom,
+    now_len: usize,
+    atoms: *mut *const RawAtom,
+    len: *mut usize,
+);
+/// What happened to a text area's atoms: why (`"edit"`, `"undo"`,
+/// `"redo"` or `"set"`), all of them as they are, those made and those lost,
+/// each lent for the call.
+pub type AtomsToldFn = unsafe extern "C" fn(
+    data: *mut c_void,
+    user: *mut c_void,
+    reason: RawStr,
+    atoms: *const RawAtom,
+    atoms_len: usize,
+    added: *const RawAtom,
+    added_len: usize,
+    lost: *const RawLostAtom,
+    lost_len: usize,
+);
+/// An atom pressed and let go in place, the text its range is in, and
+/// where across and down the window, in points: true takes the press (the
+/// caret stays out of the chip).
+pub type AtomPressFn = unsafe extern "C" fn(
+    data: *mut c_void,
+    user: *mut c_void,
+    atom: *const RawAtom,
+    text: RawStr,
+    x: f32,
+    y: f32,
+) -> bool;
+/// The atom the pointer came onto (null as it leaves one), the text its
+/// range is in, and its box on the line under the pointer (`x`, `y`,
+/// width, height in the window's points; null with no atom).
+pub type AtomHoverFn = unsafe extern "C" fn(
+    data: *mut c_void,
+    user: *mut c_void,
+    atom: *const RawAtom,
+    text: RawStr,
+    area: *const [f32; 4],
 );
 
 /// A colour given as a tag and its word, in `theme`.
@@ -394,6 +523,12 @@ struct Options {
     line_insets: Option<Called<LineInsetFn>>,
     line_marks: Option<Called<LineMarksFn>>,
     group_scrollbar: bool,
+    atom_wash: Option<(u8, u32)>,
+    atom_look: Option<Look>,
+    atoms: Option<Called<AtomsFn>>,
+    told_atoms: Option<Called<AtomsToldFn>>,
+    atom_press: Option<Called<AtomPressFn>>,
+    atom_hover: Option<Called<AtomHoverFn>>,
 }
 
 /// A search's matches marked in a text area (`extra::FIND_*`).
@@ -521,6 +656,27 @@ unsafe fn editor(own: &[RawProp]) -> Option<Box<dyn super::Editor>> {
                 o.line_marks = Some(called(f, p));
             }
             extra::GROUP_SCROLLBAR => o.group_scrollbar = on(p),
+            extra::ATOM_WASH => o.atom_wash = Some((p.tag, p.word)),
+            extra::ATOMS if p.tag == tag::FN && p.a != 0 => {
+                // SAFETY: as above.
+                let f = unsafe { std::mem::transmute::<usize, AtomsFn>(p.a as usize) };
+                o.atoms = Some(called(f, p));
+            }
+            extra::ON_ATOMS if p.tag == tag::FN && p.a != 0 => {
+                // SAFETY: as above.
+                let f = unsafe { std::mem::transmute::<usize, AtomsToldFn>(p.a as usize) };
+                o.told_atoms = Some(called(f, p));
+            }
+            extra::ON_ATOM_PRESS if p.tag == tag::FN && p.a != 0 => {
+                // SAFETY: as above.
+                let f = unsafe { std::mem::transmute::<usize, AtomPressFn>(p.a as usize) };
+                o.atom_press = Some(called(f, p));
+            }
+            extra::ON_ATOM_HOVER if p.tag == tag::FN && p.a != 0 => {
+                // SAFETY: as above.
+                let f = unsafe { std::mem::transmute::<usize, AtomHoverFn>(p.a as usize) };
+                o.atom_hover = Some(called(f, p));
+            }
             super::controls::extra::ON_CHANGE if p.tag == tag::FN && p.a != 0 => {
                 // SAFETY: as above.
                 let f = unsafe { std::mem::transmute::<usize, ChangedFn>(p.a as usize) };
@@ -529,6 +685,8 @@ unsafe fn editor(own: &[RawProp]) -> Option<Box<dyn super::Editor>> {
             _ => {}
         }
     }
+    // SAFETY: the caller's.
+    o.atom_look = unsafe { Look::of(own) };
     Some(Box::new(o))
 }
 
@@ -780,7 +938,330 @@ fn code(mut view: View, o: &mut Options, text: &Signal<String>, theme: &Rc<Theme
     if o.group_scrollbar {
         view = view.group_scrollbar();
     }
+    atoms(view, o, theme)
+}
+
+/// A text area's atoms: their wash and look, what gives them, and what is
+/// told of them.
+fn atoms(mut view: View, o: &mut Options, theme: &Rc<ThemeScope>) -> View {
+    if let Some(color) = (o.atom_wash.take()).and_then(|(t, w)| shade_in(t, w, theme)) {
+        view = view.atom_wash(color);
+    }
+    if let Some(look) = o.atom_look.take() {
+        view = view.atom_style(look.style(theme));
+    }
+    if let Some((f, data, user)) = o.atoms.take() {
+        let theme = theme.clone();
+        view = view.atoms_when(move |editor| {
+            let text = editor.text().into_owned();
+            let now: Vec<Atom> = editor.atoms().to_vec();
+            let read: Vec<Told> = now.iter().map(Told::of).collect();
+            let raw: Vec<RawAtom> = read.iter().map(Told::raw).collect();
+            let (mut at, mut len) = (std::ptr::null(), 0);
+            let lent = (raw.as_ptr(), raw.len());
+            // SAFETY: the caller's: live as long as the view; its atoms
+            // lent until its next call.
+            unsafe {
+                f(
+                    data,
+                    user,
+                    RawStr::of(&text),
+                    lent.0,
+                    lent.1,
+                    &mut at,
+                    &mut len,
+                )
+            };
+            let given = unsafe { lent_slice(at, len) };
+            let mut atoms: Vec<Atom> = (given.iter())
+                .filter_map(|a| unsafe { atom_of(a, &text, &now, editor, &theme) })
+                .collect();
+            atoms.sort_by_key(|a| a.range.start);
+            atoms
+        });
+    }
+    if let Some((f, data, user)) = o.told_atoms.take() {
+        view = view.on_atoms(move |event| {
+            let read: Vec<Told> = event.atoms.iter().map(Told::of).collect();
+            let all: Vec<RawAtom> = read.iter().map(Told::raw).collect();
+            let (mut made, mut gone) = (Vec::new(), Vec::new());
+            for change in event.changes {
+                match change {
+                    AtomChange::Added(atom) => made.push(Told::of(atom)),
+                    AtomChange::Removed(atom, _, label) => gone.push((Told::of(atom), label)),
+                }
+            }
+            let added: Vec<RawAtom> = made.iter().map(Told::raw).collect();
+            let lost: Vec<RawLostAtom> = (gone.iter())
+                .map(|(atom, label)| RawLostAtom {
+                    atom: atom.raw(),
+                    label: RawStr::of(label),
+                })
+                .collect();
+            // SAFETY: as above.
+            unsafe {
+                f(
+                    data,
+                    user,
+                    RawStr::of(event.reason),
+                    all.as_ptr(),
+                    all.len(),
+                    added.as_ptr(),
+                    added.len(),
+                    lost.as_ptr(),
+                    lost.len(),
+                )
+            }
+        });
+    }
+    if let Some((f, data, user)) = o.atom_press.take() {
+        view = view.on_atom_press(move |press| {
+            let read = Told::of(press.atom);
+            let atom = read.raw();
+            // SAFETY: as above.
+            unsafe { f(data, user, &atom, RawStr::of(press.text), press.x, press.y) }
+        });
+    }
+    if let Some((f, data, user)) = o.atom_hover.take() {
+        view = view.on_atom_hover(move |hover| {
+            let read = hover.atom.map(Told::of);
+            let atom = read.as_ref().map(Told::raw);
+            let area = (hover.area).map(|r| [r.x, r.y, r.width, r.height]);
+            let atom_at = (atom.as_ref()).map_or(std::ptr::null(), |a| a as *const RawAtom);
+            let area_at = (area.as_ref()).map_or(std::ptr::null(), |a| a as *const [f32; 4]);
+            // SAFETY: as above.
+            unsafe { f(data, user, atom_at, RawStr::of(hover.text), area_at) }
+        });
+    }
     view
+}
+
+/// An atom as it is told: its key, data and `bg` read (as zgx-c's
+/// `zgx_editor_atoms` reads them), lent as [`RawAtom`]s while it lives.
+struct Told<'a> {
+    atom: &'a Atom,
+    key: String,
+    data: Option<&'a str>,
+    bg: Option<&'a str>,
+}
+impl<'a> Told<'a> {
+    fn of(atom: &'a Atom) -> Self {
+        let (key, data, bg) = super::components::atoms::read(atom);
+        Self {
+            atom,
+            key,
+            data,
+            bg,
+        }
+    }
+    fn raw(&self) -> RawAtom {
+        RawAtom {
+            key: RawStr::of(&self.key),
+            from: self.atom.range.start as u64,
+            to: self.atom.range.end as u64,
+            data: RawStr::of(self.data.unwrap_or("")),
+            bg: RawStr::of(self.bg.unwrap_or("")),
+            name: RawStr::of(self.atom.name.as_deref().unwrap_or("")),
+            style: std::ptr::null(),
+            style_len: 0,
+        }
+    }
+}
+
+/// An atom given over `text` as the editor takes it, as a script's list
+/// gives one (`crate::atoms::from_list`): one of `now` with its key, data,
+/// `bg` and name and no look kept as it is; else its key's id, or a new
+/// one. None for a range that is empty, past the text or within a
+/// character.
+///
+/// # Safety
+/// `a`'s texts and style lent, live while it is read.
+unsafe fn atom_of(
+    a: &RawAtom,
+    text: &str,
+    now: &[Atom],
+    editor: &mut TextEditor,
+    theme: &ThemeScope,
+) -> Option<Atom> {
+    let (from, to) = (usize::try_from(a.from).ok()?, usize::try_from(a.to).ok()?);
+    if to <= from || to > text.len() || !text.is_char_boundary(from) || !text.is_char_boundary(to) {
+        return None;
+    }
+    let some = |s: RawStr| {
+        // SAFETY: the caller's.
+        let bytes = unsafe { lent_slice(s.at, s.len) };
+        (!bytes.is_empty()).then(|| String::from_utf8_lossy(bytes).into_owned())
+    };
+    let (key, data, bg) = (some(a.key).unwrap_or_default(), some(a.data), some(a.bg));
+    let name: Option<Arc<str>> = some(a.name).map(Into::into);
+    // SAFETY: the caller's.
+    let look = unsafe { Look::of(lent_slice(a.style, a.style_len)) };
+    let keyed = |atom: &&Atom| {
+        !key.is_empty() && crate::atoms::script_atom(atom).is_some_and(|s| s.key == key)
+    };
+    let same = |old: &&Atom| {
+        old.name == name
+            && old.style.is_none()
+            && crate::atoms::script_atom(old).is_some_and(|s| s.data == data && s.bg == bg)
+    };
+    if look.is_none()
+        && let Some(old) = now.iter().filter(keyed).find(same)
+    {
+        return Some(Atom {
+            range: from..to,
+            ..old.clone()
+        });
+    }
+    let id = (now.iter().find(keyed)).map_or_else(|| editor.new_atom_id(), |old| old.id);
+    let wash = bg.as_deref().and_then(super::components::atoms::wash);
+    let (_, payload) = super::components::atoms::payload(&key, data, bg);
+    Some(Atom {
+        id,
+        range: from..to,
+        wash,
+        payload: Some(payload),
+        style: look.map(|look| Arc::new(look.style(theme))),
+        name,
+    })
+}
+
+/// A colour as a tag and its word (`tag::COLOR` or `TOKEN`, 0 none).
+type Paint = (u8, u32);
+
+/// How atoms show beyond a wash (`extra::ATOM_COLOR` to `ATOM_RADIUS`), its
+/// pictures loaded as it is read, its colours the theme's as it is used.
+#[derive(Default)]
+struct Look {
+    color: Option<Paint>,
+    weight: Option<u16>,
+    underline: Option<(Paint, f32)>,
+    icon: Option<Icon>,
+    svg: Option<(Arc<SvgData>, [f32; 3])>,
+    padding: Option<[f32; 3]>,
+    radius: Option<f32>,
+}
+/// An atom's icon: its picture, size and gap, its tint (`tag::BOOL`, the
+/// text's colour), and its well's colour, radius and padding.
+struct Icon {
+    svg: Arc<SvgData>,
+    size: f32,
+    gap: f32,
+    tint: Paint,
+    well: (Paint, f32, f32),
+}
+impl Look {
+    /// What `props` say, or none where they say nothing of it.
+    ///
+    /// # Safety
+    /// As [`crate::native::build`]'s.
+    unsafe fn of(props: &[RawProp]) -> Option<Self> {
+        let mut look = Self::default();
+        let mut any = false;
+        let number = |n: f32| if n.is_finite() { n.max(0.) } else { 0. };
+        for p in props {
+            let num = p.tag == tag::NUM;
+            match p.prop {
+                extra::ATOM_COLOR => look.color = Some((p.tag, p.word)),
+                extra::ATOM_WEIGHT if num => {
+                    look.weight = Some(f64::from_bits(p.a).clamp(1., 1000.) as u16)
+                }
+                extra::ATOM_UNDERLINE if num => {
+                    look.underline = Some(((p.slot, p.word), f64::from_bits(p.a) as f32))
+                }
+                // SAFETY (each): the caller's.
+                extra::ATOM_ICON if p.tag == tag::STR => {
+                    look.icon = unsafe { picture(p, "ui.atom_style icon") }.map(|svg| {
+                        let (size, gap) = super::media::pair(p.c);
+                        Icon {
+                            svg,
+                            size: number(size),
+                            gap: number(gap),
+                            tint: (p.slot & 0x7F, p.word),
+                            well: ((0, 0), 0., 0.),
+                        }
+                    })
+                }
+                extra::ATOM_ICON_WELL => {
+                    if let Some(icon) = &mut look.icon {
+                        let (radius, pad) = super::media::pair(p.a);
+                        icon.well = ((p.tag, p.word), number(radius), number(pad));
+                    }
+                }
+                extra::ATOM_SVG if p.tag == tag::STR => {
+                    look.svg = unsafe { picture(p, "ui.atom_style svg") }.map(|svg| {
+                        let (width, height) = super::media::pair(p.c);
+                        (svg, [width, height, f32::from_bits(p.word)])
+                    })
+                }
+                extra::ATOM_PADDING if num => {
+                    let (left, right) = super::media::pair(p.a);
+                    look.padding = Some([left, right, f32::from_bits(p.word)].map(number));
+                }
+                extra::ATOM_RADIUS if num => look.radius = Some(number(f64::from_bits(p.a) as f32)),
+                _ => continue,
+            }
+            any = true;
+        }
+        any.then_some(look)
+    }
+    /// As the editor takes it, in `theme`.
+    fn style(&self, theme: &ThemeScope) -> AtomStyle {
+        let paint = |(t, w): Paint| shade_in(t, w, theme);
+        let text = self.color.and_then(paint);
+        AtomStyle {
+            color: text,
+            weight: self.weight,
+            underline: self.underline.map(|(color, offset)| AtomUnderline {
+                color: paint(color),
+                offset: (!offset.is_nan()).then_some(offset),
+            }),
+            icon: self.icon.as_ref().map(|icon| {
+                let tint = match icon.tint {
+                    (tag::BOOL, _) => text,
+                    tint => paint(tint),
+                };
+                let (bg, radius, pad) = icon.well;
+                AtomIcon {
+                    svg: match tint {
+                        Some(tint) => Arc::new(icon.svg.tinted(tint)),
+                        None => icon.svg.clone(),
+                    },
+                    size: icon.size,
+                    gap: icon.gap,
+                    bg: paint(bg),
+                    radius,
+                    pad,
+                }
+            }),
+            svg: self
+                .svg
+                .as_ref()
+                .map(|(svg, [width, height, descent])| AtomSvg {
+                    svg: svg.clone(),
+                    width: *width,
+                    height: *height,
+                    descent: *descent,
+                }),
+            padding: self.padding,
+            radius: self.radius,
+        }
+    }
+}
+/// The SVG a `tag::STR` property names (its markup with `slot`'s high
+/// bit), loaded; none, said, if it can't be.
+///
+/// # Safety
+/// As [`crate::native::build`]'s.
+unsafe fn picture(p: &RawProp, what: &str) -> Option<Arc<SvgData>> {
+    // SAFETY: the caller's.
+    let src = unsafe { str_of(p) };
+    let src = match p.slot & 0x80 != 0 {
+        true => std::borrow::Cow::Owned(format!("code:{src}")),
+        false => std::borrow::Cow::Borrowed(src),
+    };
+    super::media::load_svg(&src)
+        .map_err(|why| eprintln!("{what}: {why}"))
+        .ok()
 }
 
 /// A span as the editor takes it: within `line`'s characters, styled.

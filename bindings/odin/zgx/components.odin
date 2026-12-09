@@ -326,13 +326,16 @@ editor_offset_at :: proc(r: Ref, x, y: f32) -> (offset: int, ok: bool) {
 	return int(at), ok
 }
 // An atom: a range of its text that edits as one unit (a mention, a chip),
-// named by `key`, carrying `data` (JSON) and shown over `bg`, `name` what a
-// reader hears for it. Its bytes `from..<to`.
+// named by `key`, carrying `data` (JSON) and shown over `bg` (`"#3b82f6"`),
+// `name` what a reader hears for it. Its bytes `from..<to`. `style` is how
+// it shows over its text area's `ui.atom_style`, field by field: given by
+// `ui.atoms` (editing.odin), never read back.
 Atom :: struct {
 	key:      string,
 	from, to: int,
 	data, bg: string,
 	name:     string,
+	style:    Maybe(Atom_Style),
 }
 @(private)
 Raw_Atom :: struct {
