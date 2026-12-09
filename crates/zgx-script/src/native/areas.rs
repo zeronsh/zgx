@@ -13,6 +13,7 @@ pub mod anim;
 pub mod components;
 pub mod containers;
 pub mod controls;
+pub mod editing;
 pub mod embed;
 pub mod events;
 pub mod media;
@@ -48,6 +49,7 @@ pub const AREAS: &[Area] = &[
     windows::AREA,
     components::AREA,
     embed::AREA,
+    editing::AREA,
 ];
 
 /// What an area made of a node: its view, its children to be added after
@@ -77,6 +79,27 @@ struct Entry {
     made: unsafe fn(&Tree, usize, &RawNode, &[RawProp]) -> Option<Made>,
     composed: unsafe fn(&Tree, usize, &RawNode, &[RawProp]) -> Option<Made>,
     apply: unsafe fn(View, &[RawProp], u16) -> View,
+    /// What an input's properties of this area make of it, read as its
+    /// node is (`editing`'s alone).
+    editor: unsafe fn(&[RawProp]) -> Option<Box<dyn Editor>>,
+}
+
+/// An input's own options past its value, label and placeholder (the
+/// `editing` area's): built around the editor its input makes, given the
+/// text it edits.
+pub(crate) trait Editor {
+    /// The input's view: `base` given the text it shows, the options on it.
+    fn build(
+        self: Box<Self>,
+        cx: &mut zgx::compose::Context,
+        value: zgx::reactive::Signal<String>,
+        base: Box<dyn FnOnce(zgx::reactive::Signal<String>) -> View>,
+    ) -> View;
+}
+
+/// An area's `editor`: it has none.
+unsafe fn no_editor(_: &[RawProp]) -> Option<Box<dyn Editor>> {
+    None
 }
 
 impl Entry {
@@ -91,7 +114,16 @@ impl Entry {
             made,
             composed,
             apply,
+            editor: no_editor,
         }
+    }
+    /// With what it makes of an input's properties.
+    const fn with_editor(
+        mut self,
+        editor: unsafe fn(&[RawProp]) -> Option<Box<dyn Editor>>,
+    ) -> Self {
+        self.editor = editor;
+        self
     }
 }
 
@@ -124,6 +156,27 @@ pub fn enable_all() {
     events::enable();
     controls::enable();
     overlays::enable();
+    editing::enable();
+}
+
+/// What an input's `editing` properties make of it: none when it has none.
+/// Its `on_change` (`controls::extra::ON_CHANGE`) is one: it makes the
+/// input controlled.
+///
+/// # Safety
+/// As [`super::build`]'s.
+#[cold]
+#[inline(never)]
+pub(super) unsafe fn editor(own: &[RawProp]) -> Option<Box<dyn Editor>> {
+    let own_range = first_extra(editing::AREA_NUMBER)..first_extra(editing::AREA_NUMBER + 1);
+    if !own
+        .iter()
+        .any(|p| own_range.contains(&p.prop) || p.prop == controls::extra::ON_CHANGE)
+    {
+        return None;
+    }
+    // SAFETY: the caller's.
+    unsafe { (enabled(editing::AREA_NUMBER)?.editor)(own) }
 }
 
 /// The view of a node whose kind is an area's (`None`: no area's).
@@ -143,7 +196,8 @@ pub(super) unsafe fn made<const COMPOSED: bool>(
         n @ (containers::AREA_NUMBER
         | events::AREA_NUMBER
         | controls::AREA_NUMBER
-        | overlays::AREA_NUMBER) => {
+        | overlays::AREA_NUMBER
+        | editing::AREA_NUMBER) => {
             let entry = enabled(n)?;
             let made = if COMPOSED { entry.composed } else { entry.made };
             unsafe { made(tree, at, raw, own) }
@@ -186,7 +240,8 @@ pub(super) unsafe fn apply(mut view: View, own: &[RawProp], kind: u16) -> View {
             n @ (containers::AREA_NUMBER
             | controls::AREA_NUMBER
             | events::AREA_NUMBER
-            | overlays::AREA_NUMBER) => match enabled(n) {
+            | overlays::AREA_NUMBER
+            | editing::AREA_NUMBER) => match enabled(n) {
                 Some(entry) => unsafe { (entry.apply)(view, own, kind) },
                 None => view,
             },

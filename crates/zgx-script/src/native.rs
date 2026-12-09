@@ -1292,7 +1292,9 @@ unsafe fn input_of(own: &[RawProp]) -> View {
     }
     let (mut value, mut label, mut multiline) = (None, String::new(), false);
     let (mut placeholder, mut submit) = (None, None);
-    let mut field_value = None;
+    let (mut field_value, mut contain) = (None, false);
+    // SAFETY: the caller's.
+    let editor = unsafe { areas::editor(own) };
     for p in own {
         match (p.prop, p.tag) {
             // SAFETY: the caller's.
@@ -1323,6 +1325,9 @@ unsafe fn input_of(own: &[RawProp]) -> View {
                 let f: SubmitFn = unsafe { std::mem::transmute::<usize, SubmitFn>(p.a as usize) };
                 submit = Some(called(f, p));
             }
+            // A scroll's `overscroll_contain`: a text area keeps its
+            // gesture as one does.
+            (areas::containers::extra::SCROLL_CONTAIN, tag::BOOL) => contain = p.word != 0,
             _ => {}
         }
     }
@@ -1340,11 +1345,18 @@ unsafe fn input_of(own: &[RawProp]) -> View {
                 unsafe { f(data, user, text.as_ptr(), text.len()) }
             });
         }
+        if contain {
+            view = view.overscroll_contain();
+        }
         view
     };
-    match value {
-        Some(value) => made(value),
-        None => component(move |cx| made(cx.state(String::new()))),
+    match (value, editor) {
+        (value, Some(editor)) => component(move |cx| {
+            let value = value.unwrap_or_else(|| cx.state(String::new()));
+            editor.build(cx, value, Box::new(made))
+        }),
+        (Some(value), None) => made(value),
+        (None, None) => component(move |cx| made(cx.state(String::new()))),
     }
 }
 

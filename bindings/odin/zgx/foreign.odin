@@ -318,6 +318,7 @@ foreign lib {
 	zgx_copy_answer :: proc(out: rawptr, text, html: Raw_Str, has_html: bool) ---
 	zgx_area_controls :: proc() ---
 	zgx_area_overlays :: proc() ---
+	zgx_area_editing :: proc() ---
 	zgx_ids_on :: proc() ---
 	zgx_tab_label :: proc(out: rawptr, label: Raw_Str, closable: bool) ---
 	zgx_select_option :: proc(out: rawptr, value, label: Raw_Str, disabled: bool) ---

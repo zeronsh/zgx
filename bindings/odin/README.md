@@ -23,6 +23,12 @@ app :: proc() -> ui.Node {
 clipboard and input methods its own), bound both ways to a text state, as
 Luau's are. `ui.on_submit` hears Enter in a one-line input, and ⌘Enter
 (Ctrl+Enter off macOS) in a textarea, whose plain Enter adds a line break.
+`editing.odin` has the rest of Luau's input props: `ui.secure`,
+`ui.read_only`, `ui.input_mode`, `ui.spellcheck`, caret and placeholder
+colours, a code editor's `ui.line_numbers`, `ui.tab_indent` and
+`ui.current_line`, `ui.on_caret`, `ui.on_top_line`, and `ui.on_commit`
+(Enter, or leaving it changed). `ui.on_change` makes an input controlled:
+its value is what it shows, and what is typed goes to the handler instead.
 `ui.post` runs a proc on the app's thread from any thread, in the order
 posted. Posts made before the app runs wait for it; once it has ended, a
 post only calls its `free`, which runs once either way. Nothing wakes

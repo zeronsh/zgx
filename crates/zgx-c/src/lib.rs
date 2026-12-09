@@ -33,6 +33,7 @@ pub mod anim;
 pub mod components;
 pub mod containers;
 pub mod controls;
+pub mod editing;
 pub mod embed;
 pub mod events;
 pub mod media;
