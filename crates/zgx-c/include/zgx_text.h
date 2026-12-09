@@ -49,6 +49,10 @@ bool zgx_locale_get(bool tracked, zgx_text_fn f, void *data, void *user);
 /* The locale messages show (followed), lent to `f`; false with no catalog. */
 bool zgx_locale_current(zgx_text_fn f, void *data, void *user);
 
+/* Makes markdown nodes (the text area's MARKDOWN kind) draw: call it
+ * before an app first builds one. An app that never does doesn't link the
+ * markdown parser. */
+void zgx_markdown_view_on(void);
 /* Markdown parsed into blocks as Luau's ui.markdown gives them, a JSON
  * array lent to `f`; `flags` 1 single newlines break lines, 2 repository
  * paths are files, 4 inline HTML's marks style text, 8 autolinks link. */

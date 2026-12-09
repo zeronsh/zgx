@@ -508,6 +508,7 @@ foreign lib {
 	zgx_locale_set :: proc(locale: [^]u8, len: uint) ---
 	zgx_locale_get :: proc(tracked: bool, f: Raw_Text_Fn, data, user: rawptr) -> bool ---
 	zgx_locale_current :: proc(f: Raw_Text_Fn, data, user: rawptr) -> bool ---
+	zgx_markdown_view_on :: proc() ---
 	zgx_markdown :: proc(text: [^]u8, len: uint, flags: u32, f: Raw_Text_Fn, data, user: rawptr) ---
 	zgx_markdown_parser_new :: proc(flags: u32) -> rawptr ---
 	zgx_markdown_parser_set :: proc(parser: rawptr, text: [^]u8, len: uint, f: Raw_Text_Fn, data, user: rawptr) ---
