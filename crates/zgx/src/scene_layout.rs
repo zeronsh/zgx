@@ -254,6 +254,46 @@ fn grid_lines(lines: &crate::grid_tracks::GridLines) -> t::Line<t::GridPlacement
         end: edge(&lines.end),
     }
 }
+/// A leaf's own width and height (and limits, `style`'s) no less than the
+/// padding and border of what it lays out as (`laid`, itself unless a
+/// `contents` box), as `measure_uncached` floors its box (CSS's
+/// border-box): taffy, given neither for a leaf, would place it at the
+/// smaller size.
+fn floor_leaf_size(mapped: &mut t::Style, style: &Style, laid: &Node) {
+    let pad = laid
+        .style
+        .padding_edges
+        .unwrap_or(Insets::all(laid.style.padding));
+    let border = match &laid.kind {
+        NodeKind::Panel { quad, .. } => quad.layout_border(),
+        _ => Insets::default(),
+    };
+    let across = pad.left.max(0.) + pad.right.max(0.) + border.left + border.right;
+    let down = pad.top.max(0.) + pad.bottom.max(0.) + border.top + border.bottom;
+    let floor = |size: Option<f32>, intrinsic: bool, floor: f32, to: &mut t::Dimension| {
+        if size.is_some_and(|size| !intrinsic && size < floor) {
+            *to = t::Dimension::length(floor);
+        }
+    };
+    if across > 0. {
+        floor(
+            style.width,
+            style.intrinsic_width,
+            across,
+            &mut mapped.size.width,
+        );
+        floor(style.max_width, false, across, &mut mapped.max_size.width);
+    }
+    if down > 0. {
+        floor(
+            style.height,
+            style.intrinsic_height,
+            down,
+            &mut mapped.size.height,
+        );
+        floor(style.max_height, false, down, &mut mapped.max_size.height);
+    }
+}
 fn style(style: &Style, layout: Layout, leaf: bool) -> t::Style {
     let options = style.layout_options.as_deref().copied().unwrap_or_default();
     style_with(style, options, layout, leaf)
@@ -974,6 +1014,7 @@ impl Scene {
                 let bases = cache.bases;
                 let map = |scene: &Self| {
                     let mut mapped = style(&scene.node(*child).style, Layout::Column, true);
+                    floor_leaf_size(&mut mapped, &scene.node(*child).style, scene.node(laid));
                     if scene.node(*child).style.layout_options.is_some() {
                         scene.map_size_calcs(*child, &mut mapped, bases);
                         scene.map_grid_place(*child, &mut mapped);
@@ -1468,6 +1509,7 @@ impl Scene {
         let was = cache.tree.style(*key).ok()?;
         // Its new style, mapped as its parent's layout maps it.
         let mut now = style(given, Layout::Column, true);
+        floor_leaf_size(&mut now, given, self.node(self.laid_out_as(id)));
         if given.layout_options.is_some() {
             self.map_size_calcs(id, &mut now, cache.bases);
             self.map_grid_place(id, &mut now);
