@@ -515,24 +515,27 @@ fn generate_anonymous_flex_items(
             let pb_sum = (padding + border).sum_axes();
             let box_sizing_adjustment =
                 if child_style.box_sizing() == BoxSizing::ContentBox { pb_sum } else { Size::ZERO };
+            let size = child_style.size().maybe_resolve(constants.node_inner_size, |val, basis| tree.calc(val, basis));
             FlexItem {
                 node: child,
                 order: index as u32,
-                size: child_style
-                    .size()
-                    .maybe_resolve(constants.node_inner_size, |val, basis| tree.calc(val, basis))
-                    .maybe_apply_aspect_ratio(aspect_ratio)
-                    .maybe_add(box_sizing_adjustment),
-                min_size: child_style
-                    .min_size()
-                    .maybe_resolve(constants.node_inner_size, |val, basis| tree.calc(val, basis))
-                    .maybe_apply_aspect_ratio(aspect_ratio)
-                    .maybe_add(box_sizing_adjustment),
-                max_size: child_style
-                    .max_size()
-                    .maybe_resolve(constants.node_inner_size, |val, basis| tree.calc(val, basis))
-                    .maybe_apply_aspect_ratio(aspect_ratio)
-                    .maybe_add(box_sizing_adjustment),
+                size: size.maybe_apply_aspect_ratio(aspect_ratio).maybe_add(box_sizing_adjustment),
+                min_size: transfer_limit(
+                    child_style
+                        .min_size()
+                        .maybe_resolve(constants.node_inner_size, |val, basis| tree.calc(val, basis)),
+                    size,
+                    aspect_ratio,
+                )
+                .maybe_add(box_sizing_adjustment),
+                max_size: transfer_limit(
+                    child_style
+                        .max_size()
+                        .maybe_resolve(constants.node_inner_size, |val, basis| tree.calc(val, basis)),
+                    size,
+                    aspect_ratio,
+                )
+                .maybe_add(box_sizing_adjustment),
 
                 inset: child_style
                     .inset()
@@ -571,6 +574,16 @@ fn generate_anonymous_flex_items(
             }
         })
         .collect()
+}
+
+/// zgx: a min or max size transfers through the aspect ratio only into an axis whose preferred
+/// size is auto (CSS Sizing 4 §5.2): `width: 30px; aspect-ratio: 1; max-height: 20px` stays 30 wide.
+fn transfer_limit(limit: Size<Option<f32>>, size: Size<Option<f32>>, aspect_ratio: Option<f32>) -> Size<Option<f32>> {
+    let transferred = limit.maybe_apply_aspect_ratio(aspect_ratio);
+    Size {
+        width: if size.width.is_some() { limit.width } else { transferred.width },
+        height: if size.height.is_some() { limit.height } else { transferred.height },
+    }
 }
 
 /// Determine the available main and cross space for the flex items.
@@ -698,6 +711,7 @@ fn determine_flex_base_size(
             .flex_basis()
             .maybe_resolve(container_width, |val, basis| tree.calc(val, basis))
             .maybe_add(box_sizing_adjustment);
+        let aspect_ratio = child_style.aspect_ratio();
 
         drop(child_style);
 
@@ -715,6 +729,18 @@ fn determine_flex_base_size(
             if let Some(flex_basis) = flex_basis.or(main_size) {
                 break 'flex_basis flex_basis;
             };
+
+            // zgx: ...and a stretched item's cross size is definite too: a single-line container's
+            // definite cross size (9.4 step 11), so the base size comes from it through the ratio.
+            if let (Some(ratio), Some(cross)) = (aspect_ratio, child_known_dimensions.cross(dir)) {
+                if child.align_self == AlignSelf::Stretch
+                    && child.size.cross(dir).is_none()
+                    && !constants.is_wrap
+                    && constants.node_inner_size.cross(dir).is_some()
+                {
+                    break 'flex_basis if dir.is_row() { cross * ratio } else { cross / ratio };
+                }
+            }
 
             // C. If the used flex basis is content or depends on its available space,
             //    and the flex container is being sized under a min-content or max-content
