@@ -8507,7 +8507,7 @@ impl GpuRenderer {
                 false => step_scale(step),
             };
             if cache.step == step && cache.factor == factor.to_bits() {
-                let root = scene.bounds(id);
+                let root = placing.item.bounds;
                 let serial = scene.flush_serial();
                 let seen = &cache.placement().seen;
                 let before = match seen.frame == serial {
@@ -8571,7 +8571,9 @@ impl GpuRenderer {
             "effect jobs left for another draw"
         );
         let revision = scene.layer_revision(id);
-        let root = scene.bounds(id);
+        // Its box as painted: on pixels where layout put it between them
+        // (`Scene::snap_kept_item`), and its texels with it.
+        let root = placing.item.bounds;
         let local = scene.local_transform(id);
         let zoom = scene.zoom(id);
         // Parked a while once it has none (`LAYER_PARK_FRAMES`).
@@ -8840,7 +8842,12 @@ impl GpuRenderer {
                 let (px, py) = grid.point(bounds.x, bounds.y);
                 (bounds.x - back(px, grid.a), bounds.y - back(py, grid.d))
             }
-            (false, None) => (bounds.x, bounds.y),
+            // Else counted from its box's corner too, which pixel snapping
+            // puts on a pixel: it composites on whole pixels, as Chrome's
+            // compositor puts a layer placed by a translation alone, rather
+            // than its texels half a pixel off them, each edge smeared over
+            // two. What translates it moves it whole, as one picture.
+            (false, None) => (on_grid(bounds.x, root.x, 0.), on_grid(bounds.y, root.y, 0.)),
         };
         let (width, height) = match (x, y) == (bounds.x, bounds.y) {
             true => (bounds.width, bounds.height),
