@@ -98,6 +98,22 @@ pub struct Decoration {
     thick: LineThickness,
     /// Where an underline sits (`position`).
     position: UnderlinePosition,
+    /// Where it leaves out glyphs' ink (`skip_ink`).
+    skip: SkipInk,
+}
+/// Where an underline or overline leaves out the glyphs' ink it would cross,
+/// as CSS's `text-decoration-skip-ink` says (`Decoration::skip_ink`).
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SkipInk {
+    /// CSS's `auto`, Chrome's default: wherever a glyph's ink crosses it,
+    /// but for CJK glyphs, whose strokes would leave it in pieces.
+    #[default]
+    Auto,
+    /// CSS's `none`: never; it runs through the glyphs.
+    None,
+    /// CSS's `all`: wherever any glyph's ink crosses it, CJK too.
+    All,
 }
 /// How a decoration's thickness is found, as CSS's
 /// `text-decoration-thickness` says (`Decoration::thickness_from`).
@@ -153,6 +169,7 @@ impl Decoration {
             lines: 0,
             thick: LineThickness::Length,
             position: UnderlinePosition::Auto,
+            skip: SkipInk::Auto,
         }
     }
     /// Drawn as `line`.
@@ -265,6 +282,18 @@ impl Decoration {
     #[doc(hidden)]
     pub fn underline_position(self) -> UnderlinePosition {
         self.position
+    }
+    /// As a run's `underline`, leaving out glyphs' ink as `skip` says
+    /// (CSS's `text-decoration-skip-ink`).
+    #[doc(hidden)]
+    pub fn skip_ink(mut self, skip: SkipInk) -> Self {
+        self.skip = skip;
+        self
+    }
+    /// Where it leaves out glyphs' ink (`skip_ink`).
+    #[doc(hidden)]
+    pub fn skip_ink_mode(self) -> SkipInk {
+        self.skip
     }
     /// What says where and how it is drawn: all of it but its colour.
     fn geometry(self) -> Self {

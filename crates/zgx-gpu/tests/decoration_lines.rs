@@ -7,7 +7,9 @@
 //! line-through three tenths above, at fractions of a pixel, each drawn as
 //! two rows at part strength.
 use std::sync::Arc;
-use zgx::rich_text::{Decoration, LineStyle, LineThickness, RichText, TextRun, UnderlinePosition};
+use zgx::rich_text::{
+    Decoration, LineStyle, LineThickness, RichText, SkipInk, TextRun, UnderlinePosition,
+};
 use zgx::scene::{Color, NodeKind, Scene, Style};
 use zgx::text_layout::{FontFamily, FontStyle, LineHeight, TextUnderline};
 use zgx_gpu::{GpuRenderer, text::FontData};
@@ -575,4 +577,132 @@ fn an_underline_skips_the_ink_of_descenders() {
         row, chrome,
         "o: no line where Chrome draws it; x: one where it cuts"
     );
+}
+
+/// `text-decoration-skip-ink: none` cuts nothing and `all` cuts CJK glyphs
+/// too, which `auto` leaves alone (`Decoration::skip_ink`): the line under
+/// Geist's descenders, and one set into ZgxKana's boxes (every glyph a box
+/// on the baseline 0.8 em tall).
+#[test]
+fn skip_ink_none_and_all_say_what_is_cut() {
+    let gpu = GpuRenderer::new(16, 16).expect("a GPU adapter");
+    FontData::new(GEIST.to_vec())
+        .unwrap()
+        .replace_in(&mut gpu.text_system().borrow_mut());
+    FontData::new(include_bytes!("fonts/ZgxKana.ttf").to_vec())
+        .unwrap()
+        .replace_in(&mut gpu.text_system().borrow_mut());
+    let (fonts, cache) = (gpu.text_system(), gpu.text_cache());
+    let (mut fonts, mut cache) = (fonts.borrow_mut(), cache.borrow_mut());
+    // Text, family, an offset into the glyphs, the mode, and how many
+    // pieces the line is left in.
+    for (text, family, offset, skip, cut) in [
+        ("Typography", "Geist", None, SkipInk::Auto, true),
+        ("Typography", "Geist", None, SkipInk::None, false),
+        ("今日は駅で", "ZgxKana", Some(-4.), SkipInk::Auto, false),
+        ("今日は駅で", "ZgxKana", Some(-4.), SkipInk::All, true),
+        ("今日は駅で", "ZgxKana", Some(-4.), SkipInk::None, false),
+    ] {
+        let mut line = Decoration::new(1.).skip_ink(skip);
+        if let Some(offset) = offset {
+            line = line.offset(offset);
+        }
+        let rich = RichText::new(
+            text,
+            vec![TextRun {
+                range: 0..text.len(),
+                font: FontStyle {
+                    family: FontFamily::Named(family.into()),
+                    ..Default::default()
+                },
+                font_size: 16.,
+                underline: Some(line),
+                ..Default::default()
+            }],
+        )
+        .unwrap();
+        let (_, decorations, _) =
+            zgx_gpu::rich_glyph_places(&mut fonts, &mut cache, &rich, 1_000., 100., 1.);
+        assert!(!decorations.is_empty(), "{text} {skip:?}: a line");
+        assert_eq!(
+            decorations.len() > 1,
+            cut,
+            "{text} {skip:?}: cut, in {} pieces",
+            decorations.len()
+        );
+    }
+}
+
+/// A dotted, dashed, wavy or double underline is cut where descenders
+/// cross it, as Chrome cuts each (`ClipDecorationLine` clips them all), and
+/// what is left of it is where it was: its pattern laid along the whole
+/// line, not again from each cut. Each column it keeps lit is as lit as with
+/// `skip-ink: none`.
+#[test]
+fn a_cut_dotted_or_wavy_line_keeps_its_pattern() {
+    for (style, thickness) in [
+        (LineStyle::Wavy, 1.),
+        (LineStyle::Dotted, 2.),
+        (LineStyle::Dashed, 1.),
+        (LineStyle::Double, 1.),
+    ] {
+        let draw = |skip: SkipInk| {
+            let mut gpu = GpuRenderer::new(240, 40).unwrap();
+            FontData::new(GEIST.to_vec())
+                .unwrap()
+                .replace_in(&mut gpu.text_system().borrow_mut());
+            let mut scene = Scene::new(240., 40.);
+            gpu.install_text(&mut scene);
+            let text = "Typography, jumping";
+            let rich = RichText::new(
+                text,
+                vec![TextRun {
+                    range: 0..text.len(),
+                    font: geist(None),
+                    font_size: 16.,
+                    // The glyphs drawn clear: the line's pixels alone.
+                    color: Color(255, 255, 255, 0),
+                    underline: Some(
+                        Decoration::new(thickness)
+                            .line(style)
+                            .skip_ink(skip)
+                            .color(Color(255, 255, 255, 255)),
+                    ),
+                    ..Default::default()
+                }],
+            )
+            .unwrap();
+            scene.append(
+                scene.root(),
+                NodeKind::RichText {
+                    text: Arc::new(rich),
+                },
+                Style {
+                    width: Some(240.),
+                    ..Default::default()
+                },
+            );
+            let d = scene.flush().damage;
+            gpu.render(&scene, &d).unwrap();
+            gpu.readback().unwrap()
+        };
+        let (whole, cut) = (draw(SkipInk::None), draw(SkipInk::Auto));
+        // The line's rows, below the glyphs' baseline (row 16) and above
+        // the descenders' ends, which the line leaves out.
+        let (mut kept, mut left_out) = (0, 0);
+        for y in 17..24 {
+            for x in 0..240 {
+                let (w, c) = (whole[(y * 240 + x) * 4 + 3], cut[(y * 240 + x) * 4 + 3]);
+                match c {
+                    0 if w > 0 => left_out += 1,
+                    _ => {
+                        assert_eq!(c, w, "{style:?} at ({x}, {y}): as uncut");
+                        kept += usize::from(c > 0);
+                    }
+                }
+            }
+        }
+        assert!(left_out > 20, "{style:?}: cut, {left_out} pixels left out");
+        assert!(kept > left_out, "{style:?}: {kept} pixels kept");
+    }
 }

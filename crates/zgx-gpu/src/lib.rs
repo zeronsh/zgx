@@ -17983,6 +17983,55 @@ impl GpuRenderer {
             out.push(rich_decoration_quad(d));
             return Ok(());
         }
+        // A piece of a line cut for glyphs' ink (`text::skip_ink`): its
+        // pattern laid along the whole line, of which it keeps its stretch.
+        let first = out.len();
+        if let Some([x, width]) = d.uncut {
+            self.line_pattern(
+                &text::RichDecoration {
+                    bounds: Rect {
+                        x,
+                        width,
+                        ..d.bounds
+                    },
+                    uncut: None,
+                    ..*d
+                },
+                style,
+                out,
+                stats,
+            )?;
+            let (from, to) = (d.bounds.x, d.bounds.x + d.bounds.width);
+            let kept: Vec<TextQuad> = out
+                .drain(first..)
+                .filter_map(|mut q| {
+                    let [x, _, w, _] = q.rect;
+                    let (left, right) = (x.max(from), (x + w).min(to));
+                    if right <= left || w <= 0. {
+                        return None;
+                    }
+                    let (cut, share) = ((left - x) / w, (right - left) / w);
+                    q.uv[0] += q.uv[2] * cut;
+                    q.uv[2] *= share;
+                    q.rect[0] = left;
+                    q.rect[2] = right - left;
+                    Some(q)
+                })
+                .collect();
+            out.extend(kept);
+            return Ok(());
+        }
+        self.line_pattern(d, style, out, stats)
+    }
+    /// `line_quads` of a dotted, dashed, double or wavy line, whole.
+    fn line_pattern(
+        &mut self,
+        d: &text::RichDecoration,
+        style: zgx::rich_text::LineStyle,
+        out: &mut Vec<TextQuad>,
+        stats: &mut GpuStats,
+    ) -> Result<(), GpuError> {
+        use zgx::rich_text::LineStyle;
         // In device pixels, as Blink strokes it (`DrawLineAsStroke`,
         // `PaintWavyTextDecoration`): its rows and thickness whole already
         // (`text::rich_decorations`), its ends on whole pixels.

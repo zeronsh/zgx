@@ -1650,7 +1650,7 @@ fn inline(
     theme: &crate::theme::ThemeScope,
     now: f64,
 ) -> Inline {
-    use crate::rich_text::{Decoration, LineStyle, LineThickness, UnderlinePosition};
+    use crate::rich_text::{Decoration, LineStyle, LineThickness, SkipInk, UnderlinePosition};
     let link = span.action.is_some() || span.href.is_some();
     let extras = span.extras.take().map(|extras| *extras).unwrap_or_default();
     let styled_hover = extras.hover.is_some();
@@ -1708,6 +1708,11 @@ fn inline(
             LineThickness::Auto => write!(css, "text-decoration-thickness:auto;"),
             LineThickness::FromFont => write!(css, "text-decoration-thickness:from-font;"),
         };
+        match underline.map(|u| u.skip_ink_mode()) {
+            Some(SkipInk::None) => css.push_str("text-decoration-skip-ink:none;"),
+            Some(SkipInk::All) => css.push_str("text-decoration-skip-ink:all;"),
+            _ => {}
+        }
         match underline.map(|u| u.underline_position()) {
             Some(UnderlinePosition::Under) => css.push_str("text-underline-position:under;"),
             Some(UnderlinePosition::FromFont) => css.push_str("text-underline-position:from-font;"),
