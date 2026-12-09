@@ -1676,11 +1676,19 @@ fn inline(
                     underline: Option<Decoration>,
                     strike: Option<Decoration>,
                     color: Option<Color>| {
-        let lines = match (underline.is_some(), strike.is_some()) {
-            (true, true) => "underline line-through",
-            (true, false) => "underline",
-            (false, true) => "line-through",
-            (false, false) => return,
+        // A run's `underline` may draw over its text too, or instead
+        // (`Decoration::lines`).
+        let under = underline.is_some_and(|u| u.has_underline());
+        let over = underline.is_some_and(|u| u.has_overline());
+        let lines = match (under, over, strike.is_some()) {
+            (false, false, false) => return,
+            (true, false, false) => "underline",
+            (true, false, true) => "underline line-through",
+            (false, false, true) => "line-through",
+            (true, true, false) => "underline overline",
+            (true, true, true) => "underline overline line-through",
+            (false, true, false) => "overline",
+            (false, true, true) => "overline line-through",
         };
         let line = underline.or(strike).expect("one of them");
         let style = match line.line_style() {

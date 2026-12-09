@@ -17338,9 +17338,9 @@ impl Scene {
             node.dirty = 0;
             node.queued = false;
         }
-        // Underlines that draw below their text's box draw past its ink too:
-        // where they were and are, and all of it where it changed. Only a
-        // process that made one asks.
+        // Underlines that draw below their text's box, and overlines, draw
+        // past its ink too: where they were and are, and all of it where it
+        // changed. Only a process that made one asks.
         if crate::text_layout::lines_past_box() {
             self.damage_text_lines(&dirty);
         }
@@ -23267,6 +23267,68 @@ mod tests {
             label,
             NodeKind::RichText {
                 text: rich("hello", LineStyle::Solid),
+            },
+        );
+        let report = scene.flush();
+        assert!(reaches(&report.damage), "where it was: {:?}", report.damage);
+        assert_eq!(scene.line_reach(label), 0.);
+    }
+    /// An overline draws above its text's box, so its text repaints there.
+    #[test]
+    fn an_overline_repaints_above_its_text() {
+        use crate::rich_text::{Decoration, RichText, TextRun};
+        let mut scene = Scene::new(300., 100.);
+        scene.set_font_text_measurer(|text, _, _, _| (text.chars().count() as f32 * 4., 10.));
+        let rich = |text: &str, over: bool| {
+            let line = Decoration::new(1.).lines(!over, over);
+            RichText::new(
+                text,
+                vec![TextRun {
+                    range: 0..text.len(),
+                    font_size: 16.,
+                    underline: Some(line),
+                    ..Default::default()
+                }],
+            )
+            .unwrap()
+            .into()
+        };
+        let label = scene.append(
+            scene.root(),
+            NodeKind::RichText {
+                text: rich("hello", true),
+            },
+            Style {
+                width: Some(200.),
+                height: Some(20.),
+                ..Style::default()
+            },
+        );
+        scene.set_style(
+            scene.root(),
+            Style {
+                padding: 30.,
+                ..Style::default()
+            },
+        );
+        scene.flush();
+        let top = scene.bounds(label).y;
+        assert!(scene.texts_past_box());
+        assert!(scene.line_reach(label) > 1., "{}", scene.line_reach(label));
+        let reaches = |damage: &[Rect]| damage.iter().any(|d| d.y < top - 1.);
+        scene.set_kind(
+            label,
+            NodeKind::RichText {
+                text: rich("hello there", true),
+            },
+        );
+        let report = scene.flush();
+        assert!(reaches(&report.damage), "{:?} above {top}", report.damage);
+        // An underline at `auto` instead: past its box no more.
+        scene.set_kind(
+            label,
+            NodeKind::RichText {
+                text: rich("hello", false),
             },
         );
         let report = scene.flush();

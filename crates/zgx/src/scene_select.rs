@@ -949,16 +949,17 @@ impl Scene {
         }
         self.cold.get_or_insert_default().shadows_shown = now;
     }
-    /// Whether any text paints past its box: shadows, or underlines that
-    /// draw below it (`line_reach`). Renderers look no further if not.
+    /// Whether any text paints past its box: shadows, or underlines and
+    /// overlines that draw past it (`line_reach`). Renderers look no further
+    /// if not.
     #[doc(hidden)]
     #[inline(always)]
     pub fn texts_past_box(&self) -> bool {
         self.past_box
     }
-    /// How far below its box text node `id`'s underlines can draw
-    /// (`TextUnderline::reach`, `RichText::line_reach`), as CSS's draw past
-    /// it: 0 with none, and for text laid out otherwise (a line clamp,
+    /// How far below and above its box text node `id`'s underlines and
+    /// overlines can draw (`TextUnderline::reach`, `RichText::line_reach`),
+    /// as CSS's draw past it: 0 with none, and for text laid out otherwise (a line clamp,
     /// an ellipsis), which clips what overflows. As the last flush found.
     #[doc(hidden)]
     pub fn line_reach(&self, id: NodeId) -> f32 {
@@ -985,7 +986,8 @@ impl Scene {
             _ => 0.,
         }
     }
-    /// Texts whose underlines draw below their box (`line_reach`), found
+    /// Texts whose underlines or overlines draw past their box
+    /// (`line_reach`), found
     /// among those that changed (`dirty`), repainted where they showed and
     /// show, box and lines, and all of it where they changed: their lines
     /// draw past their box and their glyphs' ink (`text_ink`), which is all
@@ -1028,7 +1030,8 @@ impl Scene {
             }
             let bounds = self.world_bounds(text);
             let reaching = Rect {
-                height: bounds.height + reach,
+                y: bounds.y - reach,
+                height: bounds.height + 2. * reach,
                 ..bounds
             };
             now.insert(text, self.window_rect(text, reaching));

@@ -576,7 +576,8 @@ impl TextUnderline {
 /// the baseline and `thickness` thick can draw: its offset, then its gap,
 /// its thickness, a wave's swing or a double line's second line, and a
 /// pixel's rounding. CSS draws it past the box, so its text's clip and
-/// damage reach this far lower (`Scene::line_reach`).
+/// damage reach this far lower (`Scene::line_reach`), and as far higher
+/// where it is an overline, which reaches less above the text's ascent.
 #[doc(hidden)]
 pub fn line_reach(offset: f32, font_size: f32, thickness: f32) -> f32 {
     let thick = thickness.max(font_size / 10.).max(1.);
@@ -584,10 +585,11 @@ pub fn line_reach(offset: f32, font_size: f32, thickness: f32) -> f32 {
 }
 /// Whether a text line that can draw past its text's box has been made in
 /// this process: an underline set below it by an offset
-/// (`TextUnderline::new`, `Decoration::offset`), or one thicker than a
-/// pixel or not solid (`Decoration::new`, `Decoration::line`). Until one
-/// has, a flush looks for no text whose lines reach past its box
-/// (`Scene::damage_text_lines`): most never make one.
+/// (`TextUnderline::new`, `Decoration::offset`), one thicker than a pixel
+/// or not solid (`Decoration::new`, `Decoration::line`), or an overline
+/// (`Decoration::lines`). Until one has, a flush looks for no text whose
+/// lines reach past its box (`Scene::damage_text_lines`): most never make
+/// one.
 static LINES_PAST_BOX: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// `LINES_PAST_BOX`: one made.
 #[cold]
