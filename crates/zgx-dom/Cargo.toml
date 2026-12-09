@@ -55,7 +55,10 @@ web-sys = { version = "0.3.104", features = ["Document", "DomRect", "Element", "
 name = "dom"
 path = "tests/dom/main.rs"
 
-# Standalone: page-global CSP / deleted prototype / caught trap, or extra features.
+# Standalone: page-global CSP / deleted prototype / caught trap / MENU_HOST, or extra features.
+[[test]]
+name = "menus"
+
 [[test]]
 name = "panics"
 

@@ -55,9 +55,6 @@ mod focus;
 #[path = "../lists.rs"]
 mod lists;
 #[cfg(target_arch = "wasm32")]
-#[path = "../menus.rs"]
-mod menus;
-#[cfg(target_arch = "wasm32")]
 #[path = "../overlays.rs"]
 mod overlays;
 #[cfg(target_arch = "wasm32")]

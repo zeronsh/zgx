@@ -14,7 +14,7 @@ use zgx::{
 };
 
 fn host() -> web_sys::Element {
-    super::new_host(true)
+    super::new_host(false)
 }
 
 fn document() -> web_sys::Document {
