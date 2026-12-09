@@ -72,6 +72,10 @@ SUITE_JOBS = {
 }
 # Job -> the runner it takes.
 JOBS = {job: runner for jobs in SUITE_JOBS.values() for job, runner in jobs}
+# A planned job run as steps of another of ci.yml's jobs, on its runner: the
+# plan selects each as before, and the job runs the steps of those selected.
+# macOS's runners are few and zeron's too: one a run, not two.
+FOLDED = {"macos-metal": "macos"}
 
 # perf's builds count their scenes side by side, and `perf` merges their
 # tables into one verdict: the planner selects `perf`, and its parts follow.
@@ -455,6 +459,7 @@ def workflow_jobs(old: str, new: str) -> tuple[str, ...]:
         if part not in JOBS:
             return ALL
         jobs.add("perf" if part in PERF_PARTS + (PERF_XEON,) else part)
+        jobs.update(job for job, host in FOLDED.items() if host == part)
     return tuple(job for job in ALL if job in jobs)
 
 
@@ -471,7 +476,8 @@ def action_jobs(workflow: str, path: str) -> tuple[str, ...]:
     if not users or any(part not in JOBS for part in users):
         return ALL
     return tuple(job for job in ALL
-                 if job in users or (job == "perf" and users & set(PERF_PARTS + (PERF_XEON,))))
+                 if job in users or FOLDED.get(job) in users
+                 or (job == "perf" and users & set(PERF_PARTS + (PERF_XEON,))))
 
 
 def select(paths: list[str] | None, event: str, labels: set[str] = frozenset(),
@@ -658,10 +664,10 @@ def admitting(jobs: dict[str, bool], setting: str | None) -> bool:
 
 def reservation(running: dict[str, list[tuple[str, str]]], event: str = "", ref: str = "") -> dict[str, int]:
     counts = {"linux": 1, "windows": 0, "macos": 0}  # 1: the `CI result` job
-    for jobs in running.values():
-        for _, runner in jobs:
-            if runner in counts:  # not xeon: no hosted runner
-                counts[runner] += 1
+    # A runner a job of ci.yml: those folded into another, one with it.
+    for job, runner in {(FOLDED.get(job, job), runner) for jobs in running.values() for job, runner in jobs}:
+        if runner in counts:  # not xeon: no hosted runner
+            counts[runner] += 1
     return counts
 
 
