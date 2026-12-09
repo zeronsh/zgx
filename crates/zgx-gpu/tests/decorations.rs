@@ -559,13 +559,22 @@ fn an_outer_shadow_paints_only_outside_its_box() {
 /// from a corner tile and drawn within a level of what
 /// `decoration::shadow_tiled` reads there, at 1x and 2x; past the corners,
 /// each side's blurred edge. The box's distance alone (main's erfc) put
-/// several levels more shadow round a corner.
+/// several levels more shadow round a corner. A box too small for its
+/// corners' tile (a circle with a wide blur, as `chrome_parity`'s
+/// `shadows_large`, and a small box with corners of its own) is its sides
+/// blurred less its corners' notches, read from their tiles: the distance
+/// there drew up to 9 levels too dark beside the circle.
 #[test]
 fn a_big_box_shadow_is_its_rounded_box_blurred() {
-    use zgx_gpu::decoration::{shadow_tile, shadow_tile_side, shadow_tiled};
+    use zgx_gpu::decoration::{shadow_tile, shadow_tile_side, shadow_tile_small, shadow_tiled};
     let (w, h) = (260usize, 190usize);
-    let sigma = 8.;
-    for corners in [[16.; 4], [24., 4., 16., 0.]] {
+    let big = Rect::new(50., 40., 160., 110.);
+    for (core, sigma, corners) in [
+        (big, 8., [16.; 4]),
+        (big, 8., [24., 4., 16., 0.]),
+        (Rect::new(89., 54., 82., 82.), 20., [41.; 4]),
+        (Rect::new(100., 75., 60., 40.), 12., [4., 20., 0., 8.]),
+    ] {
         for scale in [1usize, 2] {
             let mut scene = Scene::new(w as f32, h as f32);
             scene.set_kind(
@@ -578,7 +587,6 @@ fn a_big_box_shadow_is_its_rounded_box_blurred() {
                     },
                 },
             );
-            let core = Rect::new(50., 40., 160., 110.);
             let node = scene.append(
                 scene.root(),
                 NodeKind::Panel {
@@ -622,7 +630,9 @@ fn a_big_box_shadow_is_its_rounded_box_blurred() {
             gpu.render(&scene, &report.damage).unwrap();
             let data = gpu.readback().unwrap();
             let side = shadow_tile_side(corners, sigma, core.width, core.height).expect("a tile");
-            let tile = shadow_tile(corners, sigma, side);
+            let small = shadow_tile_small(corners, sigma, core.width, core.height);
+            assert_eq!(small, core != big);
+            let tile = shadow_tile(corners, sigma, side, small);
             let mut worst_erfc = 0f32;
             // Device pixels round each corner and along each side, outside
             // the box.
@@ -657,15 +667,16 @@ fn a_big_box_shadow_is_its_rounded_box_blurred() {
                         "{corners:?} at {scale}x, ({x}, {y}): {got} for {want}"
                     );
                     // The distance alone's cover, as main had it.
-                    let corner = corners[match (at.0 > 130., at.1 > 95.) {
+                    let middle = (core.x + core.width * 0.5, core.y + core.height * 0.5);
+                    let corner = corners[match (at.0 > middle.0, at.1 > middle.1) {
                         (false, false) => 0,
                         (true, false) => 1,
                         (true, true) => 2,
                         (false, true) => 3,
                     }];
                     let q = (
-                        (at.0 - 130.).abs() - (80. - corner),
-                        (at.1 - 95.).abs() - (55. - corner),
+                        (at.0 - middle.0).abs() - (core.width * 0.5 - corner),
+                        (at.1 - middle.1).abs() - (core.height * 0.5 - corner),
                     );
                     let d = q.0.max(0.).hypot(q.1.max(0.)) + q.0.max(q.1).min(0.) - corner;
                     let erfc = 255. * (1. - zgx_gpu::decoration::shadow_coverage(d, sigma));

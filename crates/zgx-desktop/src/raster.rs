@@ -59,12 +59,14 @@ pub struct Raster {
     /// What the last frame changed: what it repainted and the views whose
     /// pixels it moved (`changed`).
     changed: Vec<Rect>,
-    /// Shadows' corner tiles (`decoration::shadow_tile`), by their corners
-    /// and sigma: made once, read for each pixel, as the GPU renderer's. At
-    /// most `SHADOW_TILES` (a blur animated frame by frame makes one a
-    /// frame), and none at rest.
-    shadow_tiles: HashMap<([u32; 4], u32), (u32, Vec<u16>)>,
+    /// Shadows' corner tiles (`decoration::shadow_tile`): made once, read
+    /// for each pixel, as the GPU renderer's. At most `SHADOW_TILES` (a blur
+    /// animated frame by frame makes one a frame), and none at rest.
+    shadow_tiles: HashMap<ShadowTileKey, (u32, Vec<u16>)>,
 }
+/// A shadow tile's corners and sigma, by their bits, and whether it holds
+/// its corners' notches (`decoration::shadow_tile_small`).
+type ShadowTileKey = ([u32; 4], u32, bool);
 /// The most shadow tiles a raster keeps: 16 of at most 128 × 128 × 2 bytes,
 /// half a megabyte. One more starts them over.
 const SHADOW_TILES: usize = 16;
@@ -1084,11 +1086,12 @@ impl Raster {
                     .then(|| d::shadow_tile_side(tiled, sigma, core.width, core.height))
                     .flatten();
                 // (Taken out while its pixels are drawn, and put back.)
-                let key = (tiled.map(f32::to_bits), sigma.to_bits());
+                let small = d::shadow_tile_small(tiled, sigma, core.width, core.height);
+                let key = (tiled.map(f32::to_bits), sigma.to_bits(), small);
                 let tile = side.map(|side| {
                     self.shadow_tiles
                         .remove(&key)
-                        .unwrap_or_else(|| (side, d::shadow_tile(tiled, sigma, side)))
+                        .unwrap_or_else(|| (side, d::shadow_tile(tiled, sigma, side, small)))
                 });
                 let (x0, y0, x1, y1) = self.region(visible);
                 for y in y0..y1 {

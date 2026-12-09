@@ -386,17 +386,14 @@ pub fn outline_canvas(
 /// closer from four sigmas outside the corner's sides to its radius and
 /// four sigmas in (bilinear between them within a third of a level), or
 /// none, where the shadow is drawn by its distance's blur
-/// (`shadow_coverage`) instead: for a corner too round for its blur, and a
-/// box `width` by `height` too small for its tile to hold the shadow,
-/// where a farther side's blur or another corner reaches a point a tile is
-/// read for (within half the box of the corner).
+/// (`shadow_coverage`) instead: for a corner too round for its blur, or a
+/// box `width` by `height` of nothing.
 #[doc(hidden)]
 pub fn shadow_tile_side(corners: [f32; 4], sigma: f32, width: f32, height: f32) -> Option<u32> {
     let radius = corners.into_iter().fold(0., f32::max);
     // (Written so a NaN fits nothing.)
-    let least = 2. * (radius + 3. * sigma).max(4. * sigma);
-    let fits = width >= least && height >= least;
-    if sigma.is_nan() || sigma <= 0. || !radius.is_finite() || !fits {
+    let sized = width > 0. && height > 0.;
+    if sigma.is_nan() || sigma <= 0. || !radius.is_finite() || !sized {
         return None;
     }
     let spacings = 6. * (radius + 8. * sigma) / sigma;
@@ -415,41 +412,285 @@ pub fn shadow_tile_side(corners: [f32; 4], sigma: f32, width: f32, height: f32) 
 /// the corners and the blur alone, not the box: computed once (erf to
 /// 1.5e-7), read for every pixel of every box with those corners near
 /// enough to them. Symmetric, so half of each is worked out, and a corner
-/// like one before it copies it.
+/// like one before it copies it. For a box too small for that
+/// (`shadow_tile_small`), `notches`: each texel holds the corner's notch
+/// blurred alone, which `shadow_tiled` takes from its sides' blur.
 #[doc(hidden)]
-pub fn shadow_tile(corners: [f32; 4], sigma: f32, side: u32) -> Vec<u16> {
+pub fn shadow_tile(corners: [f32; 4], sigma: f32, side: u32, notches: bool) -> Vec<u16> {
     let n = side as usize;
-    let wide = 2 * n;
-    let mut tile = vec![0u16; wide * wide];
     let across = std::f32::consts::FRAC_1_SQRT_2 / sigma;
-    let mut done: Vec<(f32, usize)> = Vec::new();
-    for (k, &radius) in corners.iter().enumerate() {
-        let origin = [(0, 0), (n, 0), (n, n), (0, n)][k];
-        let at = |i: usize, j: usize| (origin.1 + j) * wide + origin.0 + i;
-        if let Some(&(_, from)) = done.iter().find(|(r, _)| *r == radius) {
-            let source = [(0, 0), (n, 0), (n, n), (0, n)][from];
-            for j in 0..n {
-                let row = (source.1 + j) * wide + source.0;
-                tile.copy_within(row..row + n, at(0, j));
-            }
-            continue;
+    // Each distinct radius's quadrant, the half at and below its diagonal
+    // (row by row, `i <= j`): the other half mirrors it.
+    let mut halves: Vec<(f32, Vec<u16>)> = Vec::new();
+    let quadrant: [usize; 4] = corners.map(|radius| {
+        if let Some(k) = halves.iter().position(|(r, _)| *r == radius) {
+            return k;
         }
         let step = (radius + 8. * sigma) / (n - 1) as f32;
         let erf: Vec<f32> = (0..n)
             .map(|i| fine_erf((i as f32 * step - 4. * sigma) * across))
             .collect();
+        let xs = (0..n).map(|i| i as f32 * step - 4. * sigma).collect();
+        let mut notched = Notches::new(radius, sigma, xs, erf.clone());
+        let mut half = Vec::with_capacity(n * (n + 1) / 2);
         for j in 0..n {
-            let dy = j as f32 * step - 4. * sigma;
-            for i in 0..=j {
-                let dx = i as f32 * step - 4. * sigma;
-                let blurred =
-                    0.25 * (1. + erf[i]) * (1. + erf[j]) - notch(dx, dy, radius, erf[i], sigma);
-                let value = (blurred.clamp(0., 1.) * 65535.).round() as u16;
-                tile[at(i, j)] = value;
-                tile[at(j, i)] = value;
+            notched.row(j as f32 * step - 4. * sigma);
+            half.extend((0..=j).map(|i| {
+                let notch = notched.at(i);
+                let blurred = match notches {
+                    true => notch,
+                    false => 0.25 * (1. + erf[i]) * (1. + erf[j]) - notch,
+                };
+                // (Rounded: within 0 to 1, a half added and cut off.)
+                (blurred.clamp(0., 1.) * 65535. + 0.5) as u16
+            }));
+        }
+        halves.push((radius, half));
+        halves.len() - 1
+    });
+    let texel = |half: &[u16], i: usize, j: usize| match i <= j {
+        true => half[j * (j + 1) / 2 + i],
+        false => half[i * (i + 1) / 2 + j],
+    };
+    // Rows top to bottom: corners 0 and 1, then 3 and 2.
+    let mut tile = Vec::with_capacity(4 * n * n);
+    for (left, right) in [(0, 1), (3, 2)] {
+        let (left, right) = (&halves[quadrant[left]].1, &halves[quadrant[right]].1);
+        for j in 0..n {
+            tile.extend((0..n).map(|i| texel(left, i, j)));
+            tile.extend((0..n).map(|i| texel(right, i, j)));
+        }
+    }
+    tile
+}
+
+/// A corner's notches blurred (`notch`) on a tile's grid: the notch's rows
+/// taken once for the corner, at even steps of u = √y (as `notch` takes
+/// them, as finely), each row's blur across worked out once for each column
+/// (`erf` of its far end, where it isn't spent), and the Gaussian down once
+/// for each row of texels (`row`), over the rows within three sigmas of it.
+struct Notches {
+    radius: f32,
+    sigma: f32,
+    /// Each notch row's depth y and width w.
+    rows: Vec<(f32, f32)>,
+    /// u's step.
+    du: f32,
+    /// Each column's distance into the box from the corner's side, and its
+    /// erf (the blur of that side across).
+    xs: Vec<f32>,
+    erf: Vec<f32>,
+    /// Each column's erf at each row's far end: `columns` by `rows.len()`.
+    ends: Vec<f32>,
+    /// The current texel row's: its first notch row and their weights.
+    first: usize,
+    weights: Vec<f32>,
+}
+impl Notches {
+    fn new(radius: f32, sigma: f32, xs: Vec<f32>, erf: Vec<f32>) -> Notches {
+        let across = std::f32::consts::FRAC_1_SQRT_2 / sigma;
+        let count = match radius > 0. {
+            true => ((3. * radius.sqrt() * (2. * radius).sqrt() / sigma).ceil() as usize).max(4),
+            false => 0,
+        };
+        let du = radius.max(0.).sqrt() / count.max(1) as f32;
+        let rows: Vec<(f32, f32)> = (0..count)
+            .map(|k| {
+                let u = du * (k as f32 + 0.5);
+                let y = u * u;
+                (y, radius - u * (2. * radius - y).max(0.).sqrt())
+            })
+            .collect();
+        let mut ends = Vec::with_capacity(xs.len() * count);
+        for &dx in &xs {
+            // (A column no notch reaches is never read: `at`.)
+            if dx > radius + 3. * sigma || dx < -3. * sigma {
+                ends.extend(std::iter::repeat_n(0., count));
+                continue;
+            }
+            ends.extend(rows.iter().map(|&(_, w)| {
+                // Spent past 5.5 sigmas either way: erf is ±1 there to
+                // single precision.
+                let x = (dx - w) * across;
+                match x.abs() > 3.9 {
+                    true => x.signum(),
+                    false => fine_erf(x),
+                }
+            }));
+        }
+        Notches {
+            radius,
+            sigma,
+            rows,
+            du,
+            xs,
+            erf,
+            ends,
+            first: 0,
+            weights: Vec::new(),
+        }
+    }
+    /// The texel row `dy` into the box: the Gaussian down at each notch row
+    /// within three sigmas of it.
+    fn row(&mut self, dy: f32) {
+        let (low, high) = (
+            (dy - 3. * self.sigma).max(0.),
+            (dy + 3. * self.sigma).min(self.radius),
+        );
+        self.weights.clear();
+        if high <= low || self.rows.is_empty() {
+            return;
+        }
+        let last = self.rows.len();
+        self.first = ((low.sqrt() / self.du) as usize).min(last);
+        let end = ((high.sqrt() / self.du).ceil() as usize).min(last);
+        // ½(erf − erf) times the Gaussian down, over σ√(2π), times dy = 2u du.
+        // The rows at the window's ends count for their part inside it, as
+        // `notch`'s window ends exactly three sigmas away (where the
+        // Gaussian still weighs a hundredth).
+        let scale = 0.5 / (self.sigma * 2.506_628_3);
+        let (sigma, du) = (self.sigma, self.du);
+        let (from, to) = (low.sqrt(), high.sqrt());
+        self.weights.extend((self.first..end).map(|k| {
+            let a = (du * k as f32).max(from);
+            let b = (du * (k + 1) as f32).min(to);
+            let u = 0.5 * (a + b);
+            let t = (dy - u * u) / sigma;
+            (-0.5 * t * t).exp() * 2. * u * (b - a).max(0.) * scale
+        }));
+    }
+    /// The notch blurred at column `i`, in the row last given to `row`.
+    #[inline(always)]
+    fn at(&self, i: usize) -> f32 {
+        let dx = self.xs[i];
+        if self.weights.is_empty() || dx > self.radius + 3. * self.sigma || dx < -3. * self.sigma {
+            return 0.;
+        }
+        let side = self.erf[i];
+        let ends = &self.ends[i * self.rows.len() + self.first..];
+        (self.weights.iter().zip(ends))
+            .map(|(weight, end)| weight * (side - end))
+            .sum()
+    }
+}
+
+/// Whether a shadow's box `width` by `height` is too small for one corner's
+/// tile to hold its blur alone: a farther side's blur or another corner
+/// reaches a point the tile is read for (within half the box of the
+/// corner). Its cover is then every side's blur and every corner's tile
+/// together (`shadow_tiled`).
+#[doc(hidden)]
+pub fn shadow_tile_small(corners: [f32; 4], sigma: f32, width: f32, height: f32) -> bool {
+    let radius = corners.into_iter().fold(0., f32::max);
+    let least = 2. * (radius + 3. * sigma).max(4. * sigma);
+    !(width >= least && height >= least)
+}
+
+/// The box a small shadow's tile (`shadow_tile_whole`) is worked out for:
+/// a side as long as a corner's tile wants (`shadow_tile_small`'s least)
+/// has its far end out of reach, as a large box's corner tile has. Boxes
+/// of one height and any width (a row of buttons, chips) then share a
+/// tile, not one each: a list of them would want new tiles frame after
+/// frame, past what a frame may build.
+#[doc(hidden)]
+pub fn shadow_tile_extent(corners: [f32; 4], sigma: f32, width: f32, height: f32) -> (f32, f32) {
+    let radius = corners.into_iter().fold(0., f32::max);
+    let least = 2. * (radius + 3. * sigma).max(4. * sigma);
+    // Past every column and row a tile holds by more than erf's reach
+    // (3.9 of `across`: 5.6 sigmas), its far side's notches none.
+    let far = 2. * (radius + 8. * sigma);
+    let extent = |s: f32| if s >= least { far } else { s };
+    (extent(width), extent(height))
+}
+
+/// A shadow's corner tile for a box `width` by `height` too small for
+/// `shadow_tile`'s (`shadow_tile_small`): laid out and read as that one is,
+/// each corner's texels the whole box's cover there, as `shadow_tiled`
+/// works it out: every side's blur, less every rounded corner's notch,
+/// worked out on these texels from that corner's own sides (`Notches`: no
+/// tile of notches read between). A corner reads it no farther than halfway across the box (and
+/// a texel past, bilinear), so only those texels are worked out; past its
+/// span (its radius and four sigmas) the read clamps, where the near side's
+/// blur and notch are spent and the far side is no nearer, so draw.wgsl's
+/// read draws it as it is. Four equal corners mirror one another: one is
+/// worked out.
+#[doc(hidden)]
+pub fn shadow_tile_whole(
+    corners: [f32; 4],
+    sigma: f32,
+    side: u32,
+    width: f32,
+    height: f32,
+) -> Vec<u16> {
+    let n = side as usize;
+    let equal = corners.iter().all(|r| *r == corners[0]);
+    let across = std::f32::consts::FRAC_1_SQRT_2 / sigma;
+    // Each corner's texels that are read, `columns` by `rows` of them.
+    let quadrant = |k: usize| -> (usize, Vec<u16>) {
+        let radius = corners[k];
+        let step = (radius + 8. * sigma) / (n - 1) as f32;
+        let reach = |half: f32| (((half + 4. * sigma) / step).ceil() as usize + 2).min(n);
+        let (columns, rows) = (reach(width * 0.5), reach(height * 0.5));
+        // Into the box from corner `k`'s two sides, at each column and row.
+        let xs: Vec<f32> = (0..columns).map(|i| i as f32 * step - 4. * sigma).collect();
+        let ys: Vec<f32> = (0..rows).map(|j| j as f32 * step - 4. * sigma).collect();
+        // Each column's blur across, both sides; each row's down.
+        let both = |at: &[f32], extent: f32| -> Vec<f32> {
+            (at.iter())
+                .map(|d| fine_erf(d * across) + fine_erf((extent - d) * across))
+                .collect()
+        };
+        let (sides_x, sides_y) = (both(&xs, width), both(&ys, height));
+        // Each rounded corner's notch, from its own sides: a corner on
+        // `k`'s left or right side the same as `k`'s, else across the box.
+        let left = |c: usize| c == 0 || c == 3;
+        let top = |c: usize| c <= 1;
+        let mut notches: Vec<(Notches, bool)> = (0..4)
+            .filter(|&c| corners[c] > 0.)
+            .map(|c| {
+                let near_x = left(c) == left(k);
+                let xs: Vec<f32> = match near_x {
+                    true => xs.clone(),
+                    false => xs.iter().map(|x| width - x).collect(),
+                };
+                let erf = xs.iter().map(|x| fine_erf(x * across)).collect();
+                (Notches::new(corners[c], sigma, xs, erf), top(c) == top(k))
+            })
+            .collect();
+        let mut texels = Vec::with_capacity(columns * rows);
+        for (j, &dy) in ys.iter().enumerate() {
+            for (notch, near_y) in &mut notches {
+                notch.row(if *near_y { dy } else { height - dy });
+            }
+            let side_y = sides_y[j];
+            texels.extend(sides_x.iter().enumerate().map(|(i, side_x)| {
+                let mut cover = 0.25 * side_x * side_y;
+                for (notch, _) in &notches {
+                    cover -= notch.at(i);
+                }
+                // (Rounded: within 0 to 1, a half added and cut off.)
+                (cover.clamp(0., 1.) * 65535. + 0.5) as u16
+            }));
+        }
+        (columns, texels)
+    };
+    // Four equal corners mirror one another: one is worked out.
+    let quadrants: Vec<(usize, Vec<u16>)> = match equal {
+        true => vec![quadrant(0)],
+        false => (0..4).map(&quadrant).collect(),
+    };
+    let of = |k: usize| &quadrants[if equal { 0 } else { k }];
+    // Rows top to bottom: corners 0 and 1, then 3 and 2. Texels past those
+    // read are never read: 0.
+    let mut tile = Vec::with_capacity(4 * n * n);
+    for (left, right) in [(0, 1), (3, 2)] {
+        for j in 0..n {
+            for &(columns, ref texels) in [of(left), of(right)] {
+                let row = texels.get(j * columns..(j + 1) * columns).unwrap_or(&[]);
+                tile.extend_from_slice(row);
+                tile.extend(std::iter::repeat_n(0, n - row.len()));
             }
         }
-        done.push((radius, k));
     }
     tile
 }
@@ -458,7 +699,9 @@ pub fn shadow_tile(corners: [f32; 4], sigma: f32, side: u32) -> Vec<u16> {
 /// `sigma`, as Chrome's is, read (bilinear) from the tile of the corner
 /// whose quarter of the box it is in (`shadow_tile`, `side` its corners'
 /// side), clamped to the tile's edge past it. `corners` as the tile was
-/// made for. `draw.wgsl`'s quad shader reads the same.
+/// made for. `draw.wgsl`'s quad shader reads the same. A box too small for
+/// that (`shadow_tile_small`) is its edges blurred, each way both sides,
+/// less each corner's notch blurred, read from its tile of notches.
 #[doc(hidden)]
 pub fn shadow_tiled(
     tile: &[u16],
@@ -470,18 +713,46 @@ pub fn shadow_tiled(
 ) -> f32 {
     let half = (core.width * 0.5, core.height * 0.5);
     let p = (at.0 - (core.x + half.0), at.1 - (core.y + half.1));
+    if shadow_tile_small(corners, sigma, core.width, core.height) {
+        let across = std::f32::consts::FRAC_1_SQRT_2 / sigma;
+        // Into the box from its left, top, right and bottom sides.
+        let into = [half.0 + p.0, half.1 + p.1, half.0 - p.0, half.1 - p.1];
+        let e = into.map(|d| fine_erf(d * across));
+        let mut cover = 0.25 * (e[0] + e[2]) * (e[1] + e[3]);
+        for (k, radius) in corners.into_iter().enumerate() {
+            let (x, y) = (
+                if k == 1 || k == 2 { 2 } else { 0 },
+                if k >= 2 { 3 } else { 1 },
+            );
+            cover -= tile_texel(tile, side, k, radius, sigma, (into[x], into[y]));
+        }
+        return cover;
+    }
     let k = match (p.0 > 0., p.1 > 0.) {
         (false, false) => 0,
         (true, false) => 1,
         (true, true) => 2,
         (false, true) => 3,
     };
+    tile_texel(
+        tile,
+        side,
+        k,
+        corners[k],
+        sigma,
+        (half.0 - p.0.abs(), half.1 - p.1.abs()),
+    )
+}
+
+/// Corner `k`'s tile (of radius `radius`) read bilinear at `into`, into the
+/// box from the corner's two sides, clamped to the tile.
+fn tile_texel(tile: &[u16], side: u32, k: usize, radius: f32, sigma: f32, into: (f32, f32)) -> f32 {
     let n = side as usize;
     let last = (n - 1) as f32;
-    // Into the box from the nearer sides, from four sigmas outside them.
-    let span = corners[k] + 8. * sigma;
-    let u = ((half.0 - p.0.abs() + 4. * sigma) / span).clamp(0., 1.) * last;
-    let v = ((half.1 - p.1.abs() + 4. * sigma) / span).clamp(0., 1.) * last;
+    // From four sigmas outside the corner's sides.
+    let span = radius + 8. * sigma;
+    let u = ((into.0 + 4. * sigma) / span).clamp(0., 1.) * last;
+    let v = ((into.1 + 4. * sigma) / span).clamp(0., 1.) * last;
     let (i, j) = ((u as usize).min(n - 2), (v as usize).min(n - 2));
     let (fu, fv) = (u - i as f32, v - j as f32);
     let origin = [(0, 0), (n, 0), (n, n), (0, n)][k];
@@ -529,17 +800,18 @@ pub fn shadow_coverage(distance: f32, sigma: f32) -> f32 {
 /// blurred across exactly by erf at its two ends, weighted by the Gaussian
 /// down. Rows are taken at even steps of u = √y (y down the notch), where
 /// the notch's width r − u·√(2r − u²) is smooth (it rises steeply in y at
-/// its top); three to each sigma of u·√(2r) (at most 24) keep well within
-/// a level of the whole integral.
+/// its top): twelve to each sigma of u·√(2r), four times `Notches`', for
+/// its test to hold it to.
+#[cfg(test)]
 fn notch(dx: f32, dy: f32, radius: f32, side: f32, sigma: f32) -> f32 {
     let (low, high) = ((dy - 3. * sigma).max(0.), (dy + 3. * sigma).min(radius));
     if radius <= 0. || high <= low || dx > radius + 3. * sigma || dx < -3. * sigma {
         return 0.;
     }
     let (first, last) = (low.sqrt(), high.sqrt());
-    let rows = (3. * (last - first) * (2. * radius).sqrt() / sigma)
+    let rows = (12. * (last - first) * (2. * radius).sqrt() / sigma)
         .ceil()
-        .clamp(1., 24.);
+        .max(1.);
     let step = (last - first) / rows;
     let across = std::f32::consts::FRAC_1_SQRT_2 / sigma;
     let mut total = 0.;
@@ -576,7 +848,7 @@ pub fn shadow_corners(style: &QuadStyle, width: f32, height: f32, spread: f32) -
 
 #[cfg(test)]
 mod shadow_tests {
-    use super::shadow_coverage;
+    use super::{Notches, fine_erf, notch, shadow_coverage};
     use zgx::scene::Rect;
     #[test]
     fn shadow_coverage_is_a_blurred_edge() {
@@ -636,36 +908,90 @@ mod shadow_tests {
         total as f32
     }
 
+    /// A tile's notches, worked out a row at a time (`Notches`), are each
+    /// the notch worked out alone (`notch`).
+    #[test]
+    fn a_tiles_notches_are_each_worked_out_alone() {
+        // `Notches` (a tile's rows of notch at once) against `notch` (one
+        // point's, four times as fine): within a fifth of a level (of 255)
+        // everywhere. (They differ where the Gaussian is cut off, three
+        // sigmas away: `notch` exactly there, `Notches` at a row's middle.
+        // A tile against the exact blur: `a_shadow_read_from_...`.)
+        for (radius, sigma) in [(4., 2.), (12., 4.), (41., 20.), (60., 3.), (2., 10.)] {
+            let n = 64;
+            let step = (radius + 8. * sigma) / (n - 1) as f32;
+            let across = std::f32::consts::FRAC_1_SQRT_2 / sigma;
+            let erf: Vec<f32> = (0..n)
+                .map(|i| fine_erf((i as f32 * step - 4. * sigma) * across))
+                .collect();
+            let xs = (0..n).map(|i| i as f32 * step - 4. * sigma).collect();
+            let mut notches = Notches::new(radius, sigma, xs, erf.clone());
+            let mut worst = 0f32;
+            for j in 0..n {
+                let dy = j as f32 * step - 4. * sigma;
+                notches.row(dy);
+                for (i, &side) in erf.iter().enumerate() {
+                    let dx = i as f32 * step - 4. * sigma;
+                    let alone = notch(dx, dy, radius, side, sigma);
+                    worst = worst.max((notches.at(i) - alone).abs());
+                }
+            }
+            assert!(
+                worst * 255. < 0.2,
+                "r {radius} σ {sigma}: {:.3} of a level",
+                worst * 255.
+            );
+        }
+    }
+
     /// A box's shadow read from its corners' tile is its rounded box
     /// blurred, within 0.4 of a level: around each corner (rounded, square
     /// and each its own), along its sides and across the box, in boxes
     /// large and as small as hold a tile, where a farther side's blur and
-    /// the other corners come nearest.
+    /// the other corners come nearest; and in boxes smaller, read from all
+    /// four corners' tiles: a circle as wide as four sigmas, a box narrow
+    /// and tall, one smaller than its blur.
     #[test]
     fn a_shadow_read_from_its_corner_tile_is_its_box_blurred() {
-        use super::{shadow_tile, shadow_tile_corners, shadow_tile_side, shadow_tiled};
-        for (corners, sigma, smallest) in [
-            ([12.; 4], 8., false),
-            ([0.; 4], 6., false),
-            ([4., 30., 12., 20.], 10., false),
-            ([8.; 4], 2., false),
-            ([16., 0., 16., 0.], 3., false),
-            ([12.; 4], 15., true),
-            ([35.; 4], 20., true),
-            ([40.; 4], 6., true),
-            ([6., 0., 10., 2.], 9., true),
+        use super::{
+            shadow_tile, shadow_tile_corners, shadow_tile_side, shadow_tile_small, shadow_tiled,
+        };
+        enum Size {
+            Large,
+            Least,
+            Small(f32, f32),
+        }
+        for (corners, sigma, size) in [
+            ([12.; 4], 8., Size::Large),
+            ([0.; 4], 6., Size::Large),
+            ([4., 30., 12., 20.], 10., Size::Large),
+            ([8.; 4], 2., Size::Large),
+            ([16., 0., 16., 0.], 3., Size::Large),
+            ([12.; 4], 15., Size::Least),
+            ([35.; 4], 20., Size::Least),
+            ([40.; 4], 6., Size::Least),
+            ([6., 0., 10., 2.], 9., Size::Least),
+            ([41.; 4], 20., Size::Small(82., 82.)),
+            ([12.; 4], 15., Size::Small(80., 90.)),
+            ([6., 0., 10., 2.], 9., Size::Small(30., 200.)),
+            ([4., 20., 0., 8.], 12., Size::Small(60., 40.)),
+            ([0.; 4], 6., Size::Small(170., 12.)),
+            ([0.; 4], 10., Size::Small(12., 6.)),
         ] {
             let radius = corners.into_iter().fold(0., f32::max);
             let reach = radius + 6. * sigma;
             let least = 2. * (radius + 3. * sigma).max(4. * sigma);
-            let (w, h) = match smallest {
-                true => (least, least + 7.),
-                false => (2. * reach + 40., 2. * reach + 10.),
+            let (w, h) = match size {
+                Size::Least => (least, least + 7.),
+                Size::Large => (2. * reach + 40., 2. * reach + 10.),
+                Size::Small(w, h) => (w, h),
             };
             let core = Rect::new(0., 0., w, h);
             let corners = shadow_tile_corners(corners, w, h);
+            let small = matches!(size, Size::Small(..));
+            assert_eq!(shadow_tile_small(corners, sigma, w, h), small, "{w}x{h}");
             let side = shadow_tile_side(corners, sigma, w, h).expect("a tile");
-            let tile = shadow_tile(corners, sigma, side);
+            let tile = shadow_tile(corners, sigma, side, small);
             let check = |at: (f32, f32)| {
                 let got = shadow_tiled(&tile, side, at, core, corners, sigma);
                 let want = exact(at, core, corners, sigma);
@@ -697,11 +1023,9 @@ mod shadow_tests {
                 }
             }
         }
-        // A box too small for its blur, or a corner too round for it: no
-        // tile.
-        assert_eq!(shadow_tile_side([12.; 4], 15., 80., 90.), None);
-        assert_eq!(shadow_tile_side([0.; 4], 15., 119., 300.), None);
+        // A corner too round for its blur, or no box: no tile.
         assert_eq!(shadow_tile_side([60.; 4], 2., 400., 400.), None);
+        assert_eq!(shadow_tile_side([12.; 4], 8., 0., 400.), None);
         assert_eq!(shadow_tile_side([12.; 4], f32::NAN, 400., 400.), None);
         assert_eq!(shadow_tile_side([12.; 4], 8., f32::NAN, 400.), None);
     }
