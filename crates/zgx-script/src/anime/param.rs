@@ -141,7 +141,9 @@ pub(crate) enum P {
     Modifier(Modifier),
     /// A value along a motion path (`svg.createMotionPath`).
     Path(Rc<super::svg::Sampler>, super::svg::Axis),
-    /// `autoplay = onScroll(…)`: what links it to the scroll.
+    /// `autoplay = onScroll(…)`: what links it to the scroll (an app's
+    /// animation; a script's links from its own table).
+    #[cfg_attr(not(feature = "native"), allow(dead_code))]
     Scroll(Rc<super::scroll::ScrollParams>),
     /// A script's value of another kind (a colour, a state's): what it
     /// converts to.
