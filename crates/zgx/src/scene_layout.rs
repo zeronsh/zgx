@@ -567,6 +567,35 @@ fn leaf_constraints(
         force_height: known.height,
     }
 }
+/// Taffy's measure of `compute_retained`'s leaves: one closure type for
+/// both its ways (with baselines or without), so taffy's layout is built
+/// once for zgx. Built twice, its helpers each had two callers and went out
+/// of line, costing every layout. The scene is reached through `scene`, as
+/// the baseline function (`compute_retained_baselines`) also reaches it.
+fn leaf_measure(
+    scene: *mut Scene,
+    bases: (Option<f32>, Option<f32>),
+) -> impl FnMut(
+    t::Size<Option<f32>>,
+    t::Size<t::AvailableSpace>,
+    t::NodeId,
+    Option<&mut NodeId>,
+    &t::Style,
+) -> t::Size<f32> {
+    move |known, space, _, context, _| {
+        let Some(child) = context.copied() else {
+            return t::Size::ZERO;
+        };
+        // SAFETY: `scene` is the `&mut Scene` `compute_retained` was given,
+        // unused by it while taffy runs; taffy calls this and the baseline
+        // function one at a time, so no other reference to it is live.
+        let size = unsafe { &mut *scene }.measure(child, leaf_constraints(known, space, bases));
+        t::Size {
+            width: size.0,
+            height: size.1,
+        }
+    }
+}
 impl Scene {
     /// Lay `cache`'s tree out within `space`, each child (of `ids`, keyed
     /// `keys`) measured through `Scene::measure` with percentages against
@@ -584,21 +613,13 @@ impl Scene {
         }
         self.rebase(cache, ids, keys, bases);
         let root = cache.root;
+        let scene: *mut Scene = self;
         if cache.baselines {
-            return self.compute_retained_baselines(cache, space, bases);
+            return Self::compute_retained_baselines(scene, cache, space, bases);
         }
         cache
             .tree
-            .compute_layout_with_measure(root, space, |known, space, _, context, _| {
-                let Some(child) = context.copied() else {
-                    return t::Size::ZERO;
-                };
-                let size = self.measure(child, leaf_constraints(known, space, bases));
-                t::Size {
-                    width: size.0,
-                    height: size.1,
-                }
-            })
+            .compute_layout_with_measure(root, space, leaf_measure(scene, bases))
             .expect("retained tree is structurally valid");
     }
     /// `compute_retained` for a container that aligns children by their
@@ -607,28 +628,17 @@ impl Scene {
     #[cold]
     #[inline(never)]
     fn compute_retained_baselines(
-        &mut self,
+        scene: *mut Scene,
         cache: &mut AdvancedLayoutCache,
         space: t::Size<t::AvailableSpace>,
         bases: (Option<f32>, Option<f32>),
     ) {
-        let scene = std::cell::RefCell::new(self);
         cache
             .tree
             .compute_layout_with_measure_and_baselines(
                 cache.root,
                 space,
-                |known, space, _, context, _| {
-                    let Some(child) = context.copied() else {
-                        return t::Size::ZERO;
-                    };
-                    let constraints = leaf_constraints(known, space, bases);
-                    let size = scene.borrow_mut().measure(child, constraints);
-                    t::Size {
-                        width: size.0,
-                        height: size.1,
-                    }
-                },
+                leaf_measure(scene, bases),
                 &mut |_, size, context| {
                     let child = context.copied()?;
                     let known = t::Size {
@@ -636,7 +646,9 @@ impl Scene {
                         height: Some(size.height),
                     };
                     let constraints = leaf_constraints(known, space, bases);
-                    scene.borrow_mut().first_baseline(child, constraints)
+                    // SAFETY: as `leaf_measure`'s: taffy calls this between
+                    // measures, never during one.
+                    unsafe { &mut *scene }.first_baseline(child, constraints)
                 },
             )
             .expect("retained tree is structurally valid");
