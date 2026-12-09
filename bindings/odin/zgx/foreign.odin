@@ -88,6 +88,12 @@ when ZGX_SHARED {
 		"system:comctl32.lib",
 		"system:propsys.lib",
 		"system:windowsapp.lib",
+		// The static C and C++ runtime the library is built on, as Odin's
+		// own `libcmt`: named, as Odin's linker loads no library an object
+		// asks for. An archive's members load only where called.
+		"system:libucrt.lib",
+		"system:libvcruntime.lib",
+		"system:libcpmt.lib",
 	}
 } else {
 	// Sections no one reaches are dropped, as on macOS.

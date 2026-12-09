@@ -45,8 +45,14 @@ platform="$os-$arch"
 # On Linux the C++ runtime the script engine needs is linked in, the
 # compiler's own libstdc++.a (vendor/mlua-sys's `ZGX_STATIC_CXX`): a
 # prebuilt library needs no libstdc++.so where it runs, and an app links no
-# C++ runtime for it. macOS has libc++ in the system; Windows uses MSVC's.
+# C++ runtime for it. macOS has libc++ in the system; Windows uses MSVC's,
+# static (below).
 [ "$os" = linux ] && export ZGX_STATIC_CXX=1
+# On Windows it is built on the static C runtime (`/MT`, the C and C++ it
+# compiles too), as Odin links every app (`/defaultlib:libcmt`): a library on
+# the DLL runtime (`/MD`) asks for `msvcrt.lib`, which Odin's linker
+# (radlink) never loads, and its `__imp_` calls go unresolved.
+[ "$os" = windows ] && export RUSTFLAGS="${RUSTFLAGS:-} -C target-feature=+crt-static"
 # The oldest macOS Rust targets, so what links it needn't be newer.
 [ "$os" = macos ] && export MACOSX_DEPLOYMENT_TARGET=${MACOSX_DEPLOYMENT_TARGET:-11.0}
 # One kind of library per build: a crate built as several kinds at once gets

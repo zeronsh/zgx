@@ -102,10 +102,14 @@ each: `linux-amd64`, `linux-arm64`, `macos-arm64`, `macos-amd64` and
 - **The C++ runtime.** Luau, zgx's script engine, is C++. On Linux the
   library holds its C++ runtime (the compiler's `libstdc++.a`), so an app
   links none and needs no `libstdc++.so` where it runs. On macOS (the
-  system's libc++) and Windows (MSVC's), an optimized library names it only
-  when it needs it, with video, which plays Luau compositions: the library
-  marks this (`static/links-c++`) and the package links `system:c++`
-  (`stdc++` elsewhere) from the mark. A development build always does.
+  system's libc++) an optimized library names it only when it needs it,
+  with video, which plays Luau compositions: the library marks this
+  (`static/links-c++`) and the package links `system:c++` from the mark. A
+  development build always does. On Windows the library is built on MSVC's
+  static runtime (`/MT`), the one Odin links every app with (`libcmt`), and
+  the package names its C and C++ parts (`libucrt`, `libvcruntime`,
+  `libcpmt`), since Odin's linker loads no library an object asks for: a
+  DLL-runtime build (`/MD`) would leave its `__imp_` calls unresolved.
 - **Only what an app calls.** On macOS the app is linked with
   `-dead_strip`: it keeps the zgx it calls, not the whole archive. Release
   archives build with one codegen unit and whole-program LTO.
