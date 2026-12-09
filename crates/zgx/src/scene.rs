@@ -6877,9 +6877,12 @@ impl Scene {
             let given = self.style(id);
             self.restyle(id, given, true);
         }
-        if turned && let Some(logical) = self.node(id).align_logical {
+        // Its text's base level and logical alignment follow it.
+        if turned && (self.node(id).font.rtl != rtl || self.node(id).align_logical.is_some()) {
             let mut font = self.node(id).font.clone();
-            font.align = logical;
+            if let Some(logical) = self.node(id).align_logical {
+                font.align = logical;
+            }
             self.set_font(id, font);
         }
         self.damage_subtree(id);
@@ -7966,6 +7969,7 @@ impl Scene {
         use crate::text_layout::TextAlign;
         let node = self.node(id);
         let kept = (1..=1000).contains(&font.weight)
+            && font.rtl == node.rtl
             && match font.align {
                 TextAlign::Start => !node.rtl,
                 TextAlign::End => false,
@@ -7992,6 +7996,9 @@ impl Scene {
         use crate::text_layout::TextAlign;
         let logical = matches!(font.align, TextAlign::Start | TextAlign::End).then_some(font.align);
         let rtl = self.node(id).rtl;
+        // And its paragraphs' base level is right to left (CSS's
+        // `direction`), so a line beginning in English ends at its left.
+        font.rtl = rtl;
         font.align = match font.align {
             TextAlign::Start if rtl => TextAlign::Right,
             TextAlign::End if rtl => TextAlign::Left,
