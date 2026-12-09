@@ -3349,10 +3349,12 @@ fn stale() -> ! {
 }
 /// Whether a text's stated size is the one shaping measured
 /// (`Scene::state_text_size`): its height exactly, its width to within a
-/// 256th of a point, what summing a grid's cell advances in EM leaves.
+/// 256th of a point, what summing a grid's cell advances in EM leaves, and
+/// a 64th more: both are rounded up to one (`text_layout::layout_width`),
+/// and that much apart they may round to neighbouring 64ths.
 #[cfg(debug_assertions)]
 fn stated_size_agrees(stated: (f32, f32), measured: (f32, f32)) -> bool {
-    (stated.0 - measured.0).abs() <= 1. / 256. && stated.1 == measured.1
+    (stated.0 - measured.0).abs() <= 1. / 64. + 1. / 256. && stated.1 == measured.1
 }
 /// A context's bits, to compare a kept one with one worked out again.
 #[cfg(test)]
@@ -9686,6 +9688,8 @@ impl Scene {
     /// would, and checks the two agree where a renderer's shaping measures
     /// (a headless approximation is not what a renderer draws).
     pub(crate) fn state_text_size(&self, id: NodeId, size: (f32, f32)) {
+        // Its width as layout measures text (`text_layout::layout_width`).
+        let size = (crate::text_layout::layout_width(size.0, None), size.1);
         #[cfg(debug_assertions)]
         if let NodeKind::Text {
             text, font_size, ..
