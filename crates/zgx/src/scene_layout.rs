@@ -1406,7 +1406,8 @@ impl Scene {
                     percent_width: Some(inner_width),
                     percent_height: Some(inner_height),
                     force_width: Some(child_layout.size.width),
-                    force_height: Some(child_layout.size.height),
+                    force_height: Some(child_layout.size.height)
+                        .filter(|_| !self.content_height_absolute(child)),
                 };
                 if self
                     .node(child)
@@ -1435,6 +1436,23 @@ impl Scene {
         self.store_measurement(id, constraints, size, positions);
         self.node_mut(id).advanced_layout = Some(cache);
         size
+    }
+    /// Whether `id` is placed absolutely with the height of what it holds:
+    /// none of its own, from an aspect ratio, or between a top and a bottom
+    /// inset. That height,
+    /// which taffy gives back as its size, is no definite height (CSS): a
+    /// percentage height in it is its content's, as Chrome lays it out, so
+    /// it is not forced on it.
+    #[inline]
+    fn content_height_absolute(&self, id: NodeId) -> bool {
+        let style = &self.node(id).style;
+        style.absolute
+            && style.height.is_none()
+            && style.height_percent.is_none()
+            && style.layout_options.as_deref().is_none_or(|o| {
+                o.aspect_ratio.is_none() && (o.inset.top.is_none() || o.inset.bottom.is_none())
+            })
+            && self.size_calcs(id).is_none_or(|c| c.height.is_none())
     }
     /// `ids` with each laid out in its place (`set_display_contents`)
     /// replaced by its children, theirs too, in document order.
