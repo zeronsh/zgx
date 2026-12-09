@@ -32,7 +32,9 @@ if [ "$in_place" -eq 1 ]; then
         cp "$backup/Cargo.lock" Cargo.lock
         rm -rf "$backup"
     }
-    trap cleanup EXIT INT TERM
+    trap cleanup EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
 else
     copy="$target/unpatched"
     rm -rf "$copy"

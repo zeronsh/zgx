@@ -38,8 +38,7 @@ fn moved_x(host: &web_sys::Element, id: &str) -> f64 {
 #[wasm_bindgen_test]
 fn a_snapping_views_translation_rests_on_a_device_pixel() {
     let document = document();
-    let host = document.create_element("div").unwrap();
-    document.body().unwrap().append_child(&host).unwrap();
+    let host = super::new_host(true);
     let runtime = Runtime::new();
     let x = runtime.signal(7.3_f32);
     let read = x.clone();

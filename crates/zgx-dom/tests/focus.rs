@@ -12,10 +12,7 @@ use zgx::{
 };
 
 fn host() -> web_sys::Element {
-    let document = web_sys::window().unwrap().document().unwrap();
-    let host = document.create_element("div").unwrap();
-    document.body().unwrap().append_child(&host).unwrap();
-    host
+    super::new_host(false)
 }
 
 fn active() -> Option<web_sys::Element> {

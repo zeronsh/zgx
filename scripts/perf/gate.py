@@ -1117,10 +1117,11 @@ def by_function(rows, scenes, base, budget=None, clock=time.monotonic, found=Non
         try:
             sides = (('base', WORK / 'gate-bin-base' / example, base),
                      ('head', WORK / 'gate-bin-head' / example, ROOT))
+            sc = name if (JOBS > 1 and name in AT_ONCE) else None
             if JOBS > 1:
                 with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
                     futs = [pool.submit(count, binary, env, checkout, out=str(into / f'{name}.{side}.cg'),
-                                        fair=name in FAIR) for side, binary, checkout in sides]
+                                        fair=name in FAIR, scene=sc) for side, binary, checkout in sides]
                     for fut in futs:
                         fut.result()
             else:

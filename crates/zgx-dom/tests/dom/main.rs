@@ -5,6 +5,31 @@
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_browser);
 
+/// Create a test host `<div>` in `document.body`. When `clear` is true, removes
+/// any hosts left behind by earlier tests in this shared page and resets page
+/// scroll so viewport-relative assertions (popovers, `elementFromPoint`) see a
+/// clean viewport.
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn new_host(clear: bool) -> web_sys::Element {
+    let window = web_sys::window().unwrap();
+    let document = window.document().unwrap();
+    if clear {
+        let stale = document.query_selector_all("[data-zgx-test-host]").unwrap();
+        for i in 0..stale.length() {
+            if let Some(node) = stale.get(i)
+                && let Some(parent) = node.parent_node()
+            {
+                let _ = parent.remove_child(&node);
+            }
+        }
+        window.scroll_to_with_x_and_y(0., 0.);
+    }
+    let host = document.create_element("div").unwrap();
+    host.set_attribute("data-zgx-test-host", "").unwrap();
+    document.body().unwrap().append_child(&host).unwrap();
+    host
+}
+
 #[cfg(target_arch = "wasm32")]
 #[path = "../atoms.rs"]
 mod atoms;
