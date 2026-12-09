@@ -1,5 +1,5 @@
 # The `text` area (bindings/odin/zgx/text.odin).
-# One line per item: its Odin proc, `missing`, or an exception with its reason
+# One line per item: its Odin proc, or an exception with its reason
 # (crates/zgx-c/tests/odin_parity.rs).
 Locale.get                             locale_get
 Locale.peek                            locale_peek

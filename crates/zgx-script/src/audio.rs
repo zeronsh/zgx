@@ -540,7 +540,7 @@ impl AudioHost {
                     } else {
                         cycles.fract()
                     };
-                    let value = ease.at(phase as f64, None) as f32;
+                    let value = ease.at(phase as f64, crate::anime::param::Vms::None) as f32;
                     set(map(&anim, value), frame.interval.as_secs_f64());
                 }
             });
@@ -593,7 +593,8 @@ impl AudioHost {
                                 to
                             } else {
                                 let at = f64::from(from)
-                                    + (f64::from(to) - f64::from(from)) * ease.at(t as f64, None);
+                                    + (f64::from(to) - f64::from(from))
+                                        * ease.at(t as f64, crate::anime::param::Vms::None);
                                 at as f32
                             }
                         }

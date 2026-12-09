@@ -447,17 +447,17 @@ modifiers :: proc() -> bit_set[Held;u32] {return transmute(bit_set[Held;u32])zgx
 // data, and on a later run the folder it names.
 //
 //	ui.open_folder({}, proc(path, err: string) {
-//		if path != "" {ui.keep_folder(path, library_grant)}
+//		if path != "" {ui.remember_folder(path, library_grant)}
 //	})
 //	// a later run:
-//	if folder, ok := ui.kept_folder(library_grant); ok {defer delete(folder)}
+//	if folder, ok := ui.remembered_folder(library_grant); ok {defer delete(folder)}
 //
 // A sandboxed macOS app needs the `com.apple.security.files.bookmarks.app-scope`
 // entitlement to make one. Each needs the interface shown.
 
 // Keeps `folder`'s grant in `file`; whether the platform made one and it
 // was written.
-keep_folder :: proc(folder, file: string) -> bool {
+remember_folder :: proc(folder, file: string) -> bool {
 	grant := Read_Into{allocator = context.temp_allocator}
 	if !zgx_folder_grant(raw_str(folder), read_into, &grant, nil) {return false}
 	return os.write_entire_file(file, transmute([]u8)grant.text) == nil
@@ -485,7 +485,7 @@ resolved_into :: proc "c" (data, _: rawptr, path, renewed: Raw_Str, has_renewed:
 // resolves (not ok: no file, the folder gone, or the grant refused); its
 // access begun until `release_folder`. A stale grant (the folder moved) is
 // renewed in `file`.
-kept_folder :: proc(file: string, allocator := context.allocator) -> (folder: string, ok: bool) {
+remembered_folder :: proc(file: string, allocator := context.allocator) -> (folder: string, ok: bool) {
 	grant, err := os.read_entire_file(file, context.temp_allocator)
 	if err != nil {return "", false}
 	into := Resolved_Into{allocator = allocator}
@@ -493,10 +493,10 @@ kept_folder :: proc(file: string, allocator := context.allocator) -> (folder: st
 	if into.stale {_ = os.write_entire_file(file, into.renewed)}
 	return into.path, true
 }
-// Ends the access `kept_folder` began to `folder`.
+// Ends the access `remembered_folder` began to `folder`.
 release_folder :: proc(folder: string) {zgx_folder_release(raw_str(folder))}
 // Keeps the grant in `file` no more (Luau's `folder:forget()`): a later
-// `kept_folder(file)` is not ok. This run's access stays.
+// `remembered_folder(file)` is not ok. This run's access stays.
 forget_folder :: proc(file: string) -> bool {return os.remove(file) == nil}
 
 @(private)

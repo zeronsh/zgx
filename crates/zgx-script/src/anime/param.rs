@@ -61,9 +61,14 @@ impl Func {
     /// Out of line: a frame's eases and modifiers only call it for a
     /// function's.
     #[inline(never)]
-    pub fn num(&self, n: f64, vm: Option<&Vm>) -> f64 {
+    pub fn num(&self, n: f64, vm: Vms<'_>) -> f64 {
         match self {
-            Func::Script(f) => vm.map_or(n, |vm| f.num(n, vm)),
+            Func::Script(f) => match vm {
+                Vms::Vm(vm) => f.num(n, vm),
+                // Its owner's script, found only now a function of one runs.
+                Vms::Owner(owner) => owner.vm().map_or(n, |vm| f.num(n, vm.vm())),
+                Vms::None => n,
+            },
             Func::App(f) => match &**f {
                 AppFn::Num(f) => f(n),
                 _ => n,
@@ -80,6 +85,21 @@ impl Func {
                 }
             }
         }
+    }
+}
+
+/// The script a function of one runs in, where a number goes through it:
+/// none, one at hand, or an animation's owner's, found only if a script's
+/// function runs (a frame's eases and modifiers seldom are one).
+#[derive(Clone, Copy)]
+pub(crate) enum Vms<'a> {
+    None,
+    Vm(&'a Vm),
+    Owner(&'a ClipOwner),
+}
+impl<'a> From<Option<&'a Vm>> for Vms<'a> {
+    fn from(vm: Option<&'a Vm>) -> Self {
+        vm.map_or(Vms::None, Vms::Vm)
     }
 }
 

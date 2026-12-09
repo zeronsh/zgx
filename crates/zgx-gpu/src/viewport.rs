@@ -128,8 +128,10 @@ struct Painter {
     viewport: Box<dyn Viewport>,
     last_batch: Option<(std::rc::Weak<RefCell<ViewBatch>>, u64)>,
     device: Option<std::rc::Weak<crate::GpuContextInner>>,
-    /// A painter that retires (`Viewport::retires`): the device it last
-    /// drew with, until it retires.
+    /// `Viewport::retires`, read once as it is made: a frame asks no more.
+    retires: bool,
+    /// A painter that retires: the device it last drew with, until it
+    /// retires.
     bound: Option<Bound>,
 }
 /// The device a retiring painter last drew with: held, so it lives until
@@ -198,12 +200,13 @@ impl Drop for Owner {
 
 /// A GPU view drawn by `painter`: show it with `zgx::compose::gpu_view`.
 pub fn view(painter: impl Viewport) -> zgx::gpu_view::GpuView {
-    zgx::gpu_view::GpuView::new(Rc::new(RefCell::new(Painter {
+    zgx::gpu_view::GpuView::new(RefCell::new(Painter {
+        retires: painter.retires(),
         viewport: Box::new(painter),
         last_batch: None,
         device: None,
         bound: None,
-    })))
+    }))
 }
 
 /// A texture for a painter to sample, holding `levels`: RGBA8 pixels, rows
@@ -681,9 +684,9 @@ impl GpuRenderer {
         let Some(painter) = zgx::gpu_view::painter(key.0) else {
             return Ok(());
         };
-        let shared = painter
-            .downcast_ref::<Rc<RefCell<Painter>>>()
-            .ok_or_else(|| GpuError("a GPU view's painter isn't a viewport::Viewport".into()))?;
+        // The view's own `Rc`, typed: a retiring painter is listed by it.
+        let shared = Rc::downcast::<RefCell<Painter>>(painter)
+            .map_err(|_| GpuError("a GPU view's painter isn't a viewport::Viewport".into()))?;
         let mut painter = shared.borrow_mut();
         let painter = &mut *painter;
         // A second window on this device may draw the painter before the
@@ -706,13 +709,13 @@ impl GpuRenderer {
             painter.device = Some(Rc::downgrade(context));
         }
         let (device, queue) = self.view_device();
-        if painter.viewport.retires() {
+        if painter.retires {
             let key = self.view_device_key();
             if painter.bound.as_ref().is_some_and(|bound| bound.key != key) {
                 painter.retire();
             }
             if painter.bound.is_none() {
-                let weak = Rc::downgrade(shared);
+                let weak = Rc::downgrade(&shared);
                 RETIRING.with(|retiring| {
                     let mut retiring = retiring.borrow_mut();
                     if !retiring.iter().any(|listed| listed.ptr_eq(&weak)) {

@@ -1,5 +1,5 @@
 # The `reactive` area (bindings/odin/zgx/reactive.odin).
-# One line per item: its Odin proc, `missing`, or an exception with its reason
+# One line per item: its Odin proc, or an exception with its reason
 # (crates/zgx-c/tests/odin_parity.rs).
 Element.blur                      blur
 Element.focus                     focus
@@ -43,13 +43,14 @@ State.find                        find
 State.get                         get
 State.index_of                    index_of
 State.insert                      insert_at
+# State.len: `len` is Odin's builtin (a proc of that name would shadow it), so `count_items`, as State.count.
 State.len                         count_items
 State.patch                       luau-only: Odin's states each hold one value (Int, Num, Bool, Str, Items), never a table of fields to merge into; an app's struct of states sets each
 State.peek                        peek
 State.push                        push
 State.remove                      remove_at
 State.set                         set
-State.set_key                     set_at
+State.set_key                     set_key
 State.sub                         sub
 State.toggle                      toggle
 State.update                      update

@@ -1,5 +1,5 @@
 # The `events` area (bindings/odin/zgx/events.odin).
-# One line per item: its Odin proc, `missing`, or an exception with its reason
+# One line per item: its Odin proc, or an exception with its reason
 # (crates/zgx-c/tests/odin_parity.rs).
 NodeProps.capture_keys             capture_keys
 NodeProps.drag_export              drag_export

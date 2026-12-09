@@ -1,5 +1,5 @@
 # The `media` area (bindings/odin/zgx/media.odin).
-# One line per item: its Odin proc, `missing`, or an exception with its reason
+# One line per item: its Odin proc, or an exception with its reason
 # (crates/zgx-c/tests/odin_parity.rs).
 Bitmap.h                                      bitmap_size
 Bitmap.w                                      bitmap_size

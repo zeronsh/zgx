@@ -835,6 +835,34 @@ fn merge_accessibility(
         }
     }
 }
+
+/// `Rare::merge_into`'s part for a view composition targets (rare: out of
+/// line, so `refine` stays as it was for every other view).
+#[cold]
+#[inline(never)]
+// Boxed as `Rare` holds it: a pointer passed, nothing moved in `refine`.
+#[allow(clippy::boxed_local)]
+fn merge_targets(outer: Box<Targets>, inner: &mut Rare) {
+    let own = inner.targets.get_or_insert_default();
+    if !outer.classes.is_empty() {
+        if !own.classes.is_empty() {
+            own.classes.push(' ');
+        }
+        own.classes.push_str(&outer.classes);
+    }
+    if outer.hook.is_some() {
+        own.hook = outer.hook;
+    }
+    if outer.id.is_some() {
+        own.id = outer.id;
+    }
+    if outer.role.is_some() {
+        own.role = outer.role;
+    }
+    if outer.label.is_some() {
+        own.label = outer.label;
+    }
+}
 impl Rare {
     /// Its text area's atoms' options, taken for the DOM, which shows them
     /// itself (`ElementKind::Editor`): none where none is set.
@@ -860,25 +888,7 @@ impl Rare {
     /// `View::refine`'s part: what an outer view sets over its inner one.
     fn merge_into(self, inner: &mut Rare) {
         if let Some(outer) = self.targets {
-            let own = inner.targets.get_or_insert_default();
-            if !outer.classes.is_empty() {
-                if !own.classes.is_empty() {
-                    own.classes.push(' ');
-                }
-                own.classes.push_str(&outer.classes);
-            }
-            if outer.hook.is_some() {
-                own.hook = outer.hook;
-            }
-            if outer.id.is_some() {
-                own.id = outer.id;
-            }
-            if outer.role.is_some() {
-                own.role = outer.role;
-            }
-            if outer.label.is_some() {
-                own.label = outer.label;
-            }
+            merge_targets(outer, inner);
         }
         if self.trigger_id.is_some() {
             inner.trigger_id = self.trigger_id;

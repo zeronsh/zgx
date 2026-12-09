@@ -138,15 +138,15 @@ a_folder_kept_is_found_on_a_later_run :: proc(t: ^testing.T) {
 	grant_file := "target/odin-test-folder-grant"
 	defer os.remove(grant_file)
 	// The stand-in's grant is the folder's path, as off macOS.
-	testing.expect(t, ui.keep_folder("bindings/odin/tests", grant_file))
-	folder, ok := ui.kept_folder(grant_file)
+	testing.expect(t, ui.remember_folder("bindings/odin/tests", grant_file))
+	folder, ok := ui.remembered_folder(grant_file)
 	defer delete(folder)
 	testing.expect(t, ok)
 	testing.expect_value(t, folder, "bindings/odin/tests")
 	ui.release_folder(folder)
 	// Forgotten: none found, as with no grant kept at all.
 	testing.expect(t, ui.forget_folder(grant_file))
-	_, ok = ui.kept_folder(grant_file)
+	_, ok = ui.remembered_folder(grant_file)
 	testing.expect(t, !ok)
 }
 

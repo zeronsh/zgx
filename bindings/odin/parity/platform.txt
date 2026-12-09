@@ -1,5 +1,5 @@
 # The `platform` area (bindings/odin/zgx/platform.odin).
-# One line per item: its Odin proc, `missing`, or an exception with its reason
+# One line per item: its Odin proc, or an exception with its reason
 # (crates/zgx-c/tests/odin_parity.rs).
 Download.ask                         ask_download
 Download.cancel                      cancel_download
@@ -38,7 +38,7 @@ ui.open_folder                       open_folder
 ui.prefers                           prefers
 ui.press                             luau-only: a script's own tests and guides drive the window it runs in; zgx's Rust API has no such driver for apps, and Odin's tests drive theirs through Headless (click, press_key, has_text, describe)
 ui.read_file                         odin-core: Odin reads the files a dialog picked with core:os (no script sandbox to pass)
-ui.remembered_folder                 kept_folder
+ui.remembered_folder                 remembered_folder
 ui.save_file                         save_file
 ui.socket                            socket
 ui.text_of                           luau-only: a script's own tests and guides drive the window it runs in; zgx's Rust API has no such driver for apps, and Odin's tests drive theirs through Headless (click, press_key, has_text, describe)

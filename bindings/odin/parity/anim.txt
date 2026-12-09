@@ -1,5 +1,5 @@
 # The `anim` area (bindings/odin/zgx/anim.odin).
-# One line per item: its Odin proc, `missing`, or an exception with its reason
+# One line per item: its Odin proc, or an exception with its reason
 # (crates/zgx-c/tests/odin_parity.rs).
 Animation.add                   timeline_add
 Animation.alternate             animation_alternate
@@ -65,14 +65,14 @@ anime.createSpring              create_spring
 anime.createTimeline            timeline
 anime.createTimer               timer
 anime.eases                     ease
-anime.engine                    anime_pause
+anime.engine                    engine_pause
 anime.onScroll                  on_scroll
 anime.spring                    spring_ease
 anime.stagger                   stagger
 anime.svg                       motion_path
 anime.text                      text_split
 anime.timeline                  timeline
-anime.utils                     anime_get
+anime.utils                     utils_get
 rust:zgx::compose::TextFade                   fade_in
 rust:zgx::compose::fade_now                   fade_now
 ui.loop                                       loop

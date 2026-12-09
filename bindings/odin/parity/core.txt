@@ -1,5 +1,5 @@
 # Odin's core: the elements, state, styles by recipe, themes and composition it started with.
-# One line per item: its Odin proc, `missing`, or an exception with its reason
+# One line per item: its Odin proc, or an exception with its reason
 # (crates/zgx-c/tests/odin_parity.rs).
 JsonData.__iter                           luau-only: ui.json's data, for Lua tables; Odin has core:encoding/json.
 JsonData.__len                            luau-only: ui.json's data, for Lua tables; Odin has core:encoding/json.
@@ -102,4 +102,4 @@ ui.text                                   text
 ui.theme                                  set_theme
 ui.toggle                                 toggle
 ui.tokens                                 token
-ui.variants                               recipe
+ui.variants                               variants

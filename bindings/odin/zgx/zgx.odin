@@ -422,7 +422,7 @@ button_variant :: proc(v: Button_Variant) -> Group {
 //
 //	Tone :: enum { Primary, Ghost }
 //	Size :: enum { Small, Medium }
-//	button_style := ui.recipe2(Tone, Size,
+//	button_style := ui.variants2(Tone, Size,
 //		base = {ui.px(12), ui.rounded(.MD)},
 //		a = {.Primary = {ui.bg(.Accent), ui.hover({ui.bg(.Accent_Hover)})},
 //		     .Ghost = {ui.hover({ui.bg(.Surface_Raised)})}},
@@ -498,7 +498,7 @@ mask :: proc(set: bit_set[$E]) -> u32 {
 }
 
 // A recipe of one axis, `A`'s members its options.
-recipe :: proc($A: typeid, base: []Arg, options: [A][]Arg) -> Recipe(A) {
+variants :: proc($A: typeid, base: []Arg, options: [A][]Arg) -> Recipe(A) {
 	r := Recipe_Builder {
 		layers = make([dynamic]Raw_Layer, context.temp_allocator),
 		props  = make([dynamic]Raw_Prop, context.temp_allocator),
@@ -509,7 +509,7 @@ recipe :: proc($A: typeid, base: []Arg, options: [A][]Arg) -> Recipe(A) {
 }
 
 // A recipe of two axes, and the rules where both decide.
-recipe2 :: proc($A, $B: typeid, base: []Arg, a: [A][]Arg, b: [B][]Arg, compound: []Compound = nil) -> Recipe2(A, B) {
+variants2 :: proc($A, $B: typeid, base: []Arg, a: [A][]Arg, b: [B][]Arg, compound: []Compound = nil) -> Recipe2(A, B) {
 	r := Recipe_Builder {
 		layers = make([dynamic]Raw_Layer, context.temp_allocator),
 		props  = make([dynamic]Raw_Prop, context.temp_allocator),
