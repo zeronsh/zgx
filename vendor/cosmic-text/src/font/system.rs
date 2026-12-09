@@ -370,6 +370,13 @@ struct FirstFallback {
 }
 
 impl FontSystem {
+    /// zgx patch: how many shape plans shaping has made, for a test that
+    /// they're kept (`NUM_SHAPE_PLANS`).
+    #[doc(hidden)]
+    pub fn shape_plans_made(&self) -> usize {
+        self.shape_buffer.plans_made
+    }
+
     /// zgx patch: gives back the scratch of shaping, for an app at rest.
     pub fn rest(&mut self) {
         self.shape_buffer.rest();

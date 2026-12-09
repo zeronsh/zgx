@@ -82,7 +82,14 @@ impl Shaping {
     }
 }
 
-const NUM_SHAPE_PLANS: usize = 6;
+/// zgx: 32, not 6. A feed in several scripts and faces (startup's
+/// 1,000 chat messages: Latin, CJK, Cyrillic, Devanagari, bold, code) uses
+/// about 94 plans; 6 slots dropped the plans its next words wanted, and
+/// it built 600 (14.5M instructions, 7% of its start). At 32 it builds
+/// 121, at 64 103: 32 keeps 95% of the saving for half the plans held. A
+/// cache fills only as plans are made, so a text in one or two faces holds
+/// what it held.
+const NUM_SHAPE_PLANS: usize = 32;
 
 /// A set of buffers containing allocations for shaped text.
 #[derive(Default)]
@@ -90,6 +97,9 @@ pub struct ShapeBuffer {
     /// Cache for harfrust shape plans. Stores up to [`NUM_SHAPE_PLANS`] plans at once. Inserting a new one past that
     /// will remove the one that was least recently added (not least recently used).
     shape_plan_cache: VecDeque<(fontdb::ID, harfrust::ShapePlan)>,
+
+    /// zgx: the shape plans made, for a test that they're kept.
+    pub(crate) plans_made: usize,
 
     /// Buffer for holding unicode text.
     harfrust_buffer: Option<harfrust::UnicodeBuffer>,
@@ -274,6 +284,7 @@ fn shape_fallback(
     {
         Some((_font_id, plan)) => plan,
         None => {
+            scratch.plans_made += 1;
             let plan = harfrust::ShapePlan::new(
                 font.shaper(),
                 buffer.direction(),
