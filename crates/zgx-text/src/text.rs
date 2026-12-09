@@ -4655,22 +4655,8 @@ mod hinted_outline_tests {
     }
 }
 
-/// A text's width as Blink lays it out: its shaped width up to the next
-/// 64th of a pixel (`LayoutUnit::FromFloatCeil`, as `ShapeResult::
-/// SnappedWidth` gives it), so the boxes after it (a row of chips) start
-/// where Chrome's do and their text lands in the same quarter of a pixel.
-/// Unwrapped text's alone, `room` none: a wrapping text's size holds over
-/// widths worked out from its lines' exact widths (`TextCache::
-/// measure_plain_reach`). Worked out once a text, as the caches keep it.
-/// (Not `f32::ceil`: a call into libm on x86-64's baseline.)
-pub(crate) fn layout_width(width: f32, room: Option<f32>) -> f32 {
-    let units = width * 64.;
-    if room.is_some() || units.is_nan() || units.abs() >= 16_777_216. {
-        return width;
-    }
-    let whole = units as i32 as f32;
-    (whole + (units > whole) as i32 as f32) * (1. / 64.)
-}
+/// A text's width as Blink lays it out (`zgx::text_layout::layout_width`).
+pub(crate) use zgx::text_layout::layout_width;
 
 /// A clamped or ellipsized text's width (`layout_width`): measured at each
 /// width of its own, never held over a range, so within its room it is
