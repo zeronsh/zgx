@@ -11531,18 +11531,27 @@ fn apply_accessibility(ui: &mut Ui, root: NodeId, accessibility: Accessibility, 
         if !label_optional {
             tree.borrow_mut().update(root, |node| node.named = true);
         }
-        let assistive = assistive.clone();
+        let (assistive, weak) = (assistive.clone(), ui.downgrade());
         ui.bind(root, move || {
             if !assistive.get() {
                 return;
             }
             let label = label();
+            // Saying nothing (`label_optional`), it is named as one without
+            // a label is: by its content, if that names it (a button's
+            // text), not by an empty name over it.
+            let unnamed = label_optional && label.is_empty();
             tree.borrow_mut().update(root, |node| {
                 if label_optional {
-                    node.named = !label.is_empty();
+                    node.named = !unnamed;
                 }
-                node.label = label;
+                if !unnamed {
+                    node.label = label;
+                }
             });
+            if unnamed && let Some(ui) = weak.upgrade() {
+                unnamed_label(&ui, root);
+            }
         });
     }
     if let Some(mut level) = level_when {
@@ -11736,6 +11745,18 @@ fn named_by_content(semantics: &crate::semantics::Semantics, id: NodeId) -> bool
 fn name_from_content(ui: &Ui, scene: &crate::scene::Scene, id: NodeId) {
     if named_by_content(&ui.semantics.borrow(), id) {
         name_content(ui, scene, id);
+    }
+}
+/// `id`'s label as a label saying nothing leaves it (`label_optional`):
+/// from its content where that names it, else none.
+#[cold]
+#[inline(never)]
+fn unnamed_label(ui: &Ui, id: NodeId) {
+    let scene = ui.scene.borrow();
+    if named_by_content(&ui.semantics.borrow(), id) {
+        name_content(ui, &scene, id);
+    } else {
+        ui.semantics.borrow_mut().set_label(id, "");
     }
 }
 /// `id`'s label from its text, its content naming it.
@@ -12544,6 +12565,31 @@ mod button_label_tests {
             ui.semantics.borrow().get(button).unwrap().label,
             "Save deep"
         );
+    }
+
+    /// A label that says nothing (a filter passing none on) leaves a
+    /// button named by its content, as one without a label is; one that
+    /// says something names it, and saying nothing again names it by its
+    /// content again.
+    #[test]
+    fn a_label_saying_nothing_leaves_a_button_named_by_its_content() {
+        let mut ui = Ui::new(200., 100.);
+        let said = ui.signal(None::<String>);
+        let read = said.clone();
+        let handle = ui.mount(
+            button()
+                .id("b")
+                .untargeted()
+                .child(text("Save"))
+                .filter_label(move |own| read.get().or(own)),
+        );
+        let button = handle.find("b").unwrap();
+        let label = |ui: &Ui| ui.semantics.borrow().get(button).unwrap().label.clone();
+        assert_eq!(label(&ui), "Save");
+        said.set(Some("Store".into()));
+        assert_eq!(label(&ui), "Store");
+        said.set(None);
+        assert_eq!(label(&ui), "Save");
     }
 }
 #[cfg(test)]
