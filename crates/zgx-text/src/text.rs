@@ -6,7 +6,9 @@ use cosmic_text::{Attrs, Buffer, Family, FontSystem, Metrics, Shaping};
 /// says, exactly as CoreGraphics thickens macOS's own text (its outline
 /// dilated by `(0.0058 + 0.01 * level) * size` pixels, at most 0.3, read
 /// from CoreGraphics); Core Text's only for a face whose shapes swash can't
-/// draw (macOS 26's PingFang, `hvgl` only). Asked only on a glyph cache
+/// draw (macOS 26's PingFang, `hvgl` only). On Windows a mask's coverage
+/// takes Chrome's text contrast for `SMOOTHING`'s level (`chrome_contrast`).
+/// Asked only on a glyph cache
 /// miss. None past `MAX_GLYPH_SIZE` pixels: its mask grows with the size
 /// squared, so a script's `size = 1e6` (or a canvas zoomed far in) would
 /// ask for more memory than there is.
@@ -31,7 +33,66 @@ pub fn glyph_image(
     if let Some(image) = crate::core_text_glyphs::glyph_image(fonts, key) {
         return Some(image);
     }
-    swash.get_image_uncached(fonts, key)
+    let image = swash.get_image_uncached(fonts, key);
+    #[cfg(target_os = "windows")]
+    let image = image.map(|mut image| {
+        let level = ((key.flags & cosmic_text::CacheKeyFlags::SMOOTHING).bits() >> 6) as u8;
+        if level > 0 && image.content == cosmic_text::SwashContent::Mask {
+            for a in &mut image.data {
+                *a = chrome_contrast(*a, level);
+            }
+        }
+        image
+    });
+    image
+}
+/// A glyph mask's coverage `a` as Chrome draws text on Windows, for
+/// `text::smoothing`'s `level` (1 to 4): Skia's text contrast for the
+/// text's luminance class (`level + 3`, of 0 to 7) against its opposite
+/// ground, sRGB gamma and contrast 0.5 (`SkMaskGamma`'s preblend table,
+/// Skia's defaults: Chrome sets neither on Windows), never below `a`
+/// (where Skia's table falls under it, Chrome's text measured `a`). White
+/// text's half-covered pixel is 188 (level 4). Level 0, dark text's, is
+/// `a`.
+#[doc(hidden)]
+pub fn chrome_contrast(a: u8, level: u8) -> u8 {
+    static TABLES: std::sync::OnceLock<[[u8; 256]; 4]> = std::sync::OnceLock::new();
+    if level == 0 {
+        return a;
+    }
+    let tables = TABLES.get_or_init(|| {
+        let to_linear = |c: f32| {
+            if c <= 0.04045 {
+                c / 12.92
+            } else {
+                ((c + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        let from_linear = |l: f32| {
+            if l <= 0.0031308 {
+                l * 12.92
+            } else {
+                1.055 * l.powf(1. / 2.4) - 0.055
+            }
+        };
+        let mut tables = [[0_u8; 256]; 4];
+        for (i, table) in tables.iter_mut().enumerate() {
+            // The class's luminance, and the ground it is drawn against.
+            let src = (i + 4) as f32 / 7.;
+            let dst = 1. - src;
+            let (lin_src, lin_dst) = (to_linear(src), to_linear(dst));
+            let contrast = 0.5 * lin_dst;
+            for (a, out) in table.iter_mut().enumerate() {
+                let raw = a as f32 / 255.;
+                let srca = raw + (1. - raw) * contrast * raw;
+                let lin_out = lin_src * srca + (1. - srca) * lin_dst;
+                let t = (from_linear(lin_out) - dst) / (src - dst);
+                *out = (t.clamp(0., 1.) * 255.).round().max(a as f32) as u8;
+            }
+        }
+        tables
+    });
+    tables[usize::from(level.min(4) - 1)][usize::from(a)]
 }
 /// `glyph_image` of each of `keys`, in `images` by index: Core Text's
 /// drawn on the system's threads at once (a page's first frame draws a
@@ -62,10 +123,14 @@ pub fn glyph_images(
     images.extend(keys.iter().map(|&key| glyph_image(swash, fonts, key)));
 }
 /// How macOS's font smoothing thickens text of colour `color` (its alpha
-/// aside), for `smoothed`: 0 not at all (off macOS, and where the user
+/// aside), for `smoothed`: 0 not at all (on Linux, and where the user
 /// turned smoothing off), else 1 to 5, its luminance in the four steps Core
 /// Graphics takes, plus one. macOS thickens all text, light text most: a
 /// line of Geist at 2x gains 17% coverage in black and 30% in white.
+///
+/// On Windows, the contrast Chrome gives text of `color` (`chrome_contrast`):
+/// Skia's luminance class of it, 0 to 7, less 3 (classes 0 to 3, dark text,
+/// keep their coverage); white text's half-covered pixel draws at 188.
 #[doc(hidden)]
 pub fn smoothing(color: zgx::scene::Color) -> u8 {
     #[cfg(target_os = "macos")]
@@ -84,8 +149,19 @@ pub fn smoothing(color: zgx::scene::Color) -> u8 {
             0.2126 * linear(color.0) + 0.7152 * linear(color.1) + 0.0722 * linear(color.2);
         return 1 + (4. * luminance + 0.5).floor().clamp(0., 4.) as u8;
     }
-    let _ = color;
-    0
+    // As Skia buckets it (`SkScalerContext`'s `computeLuminance`, 3 bits).
+    #[cfg(target_os = "windows")]
+    let level = {
+        let luminance =
+            (u32::from(color.0) * 54 + u32::from(color.1) * 183 + u32::from(color.2) * 19) >> 8;
+        ((luminance >> 5) as u8).saturating_sub(3)
+    };
+    #[cfg(not(target_os = "windows"))]
+    let level = {
+        let _ = color;
+        0
+    };
+    level
 }
 /// What `set_font_smoothing` was last given: 0 the system's, 1 on, 2 off.
 static FONT_SMOOTHING: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);

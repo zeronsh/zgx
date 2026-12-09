@@ -1856,31 +1856,40 @@ fn glyphs_of<'a>(
     }
 }
 /// The scale below which text is drawn for a low-density screen: glyphs on
-/// whole device pixels (`styled_glyphs`, but on macOS, `WHOLE_PIXEL_GLYPHS`)
-/// and their coverage firmed (`FIRM_COVERAGE`). At 2x and over, where a
+/// whole device pixels (`styled_glyphs`, on Linux: `WHOLE_PIXEL_GLYPHS`)
+/// and their coverage firmed (`FIRMS_GLYPHS`). At 2x and over, where a
 /// pixel is too small to see, glyphs keep their subpixel places and
 /// outlines' plain coverage.
 const SHARP_TEXT_BELOW: f32 = 2.;
-/// Whether glyphs below `SHARP_TEXT_BELOW` go on whole device pixels: not on
-/// macOS, whose own text keeps them within the pixel at 1x too (AppKit's
-/// text fields place them by thirds of a pixel, Chrome's by quarters; on
-/// whole pixels, a glyph half a pixel along drew up to 3 levels a pixel
-/// off Chrome's), as Windows' text does and Linux's under full hinting.
-const WHOLE_PIXEL_GLYPHS: bool = !cfg!(target_os = "macos");
+/// Whether glyphs below `SHARP_TEXT_BELOW` go on whole device pixels, as
+/// Linux's text does under full hinting: not on macOS, whose own text keeps
+/// them within the pixel at 1x too (AppKit's text fields place them by
+/// thirds of a pixel, Chrome's by quarters; on whole pixels, a glyph half a
+/// pixel along drew up to 3 levels a pixel off Chrome's), nor on Windows,
+/// where Chrome asks DirectWrite for subpixel places at every scale (a
+/// Geist 'p' on a whole pixel put its stem in one column at 222, where
+/// Chrome's spans two at 146 and 108).
+const WHOLE_PIXEL_GLYPHS: bool = !cfg!(any(target_os = "macos", target_os = "windows"));
 /// A glyph quad's `options.y` below `SHARP_TEXT_BELOW`: a mask whose coverage
 /// `draw.wgsl` firms by its colour (`firm`).
 const FIRM_GLYPH: f32 = 1.25;
 /// Whether a mask glyph's coverage is firmed at `scale` (`FIRM_GLYPH`):
-/// below `SHARP_TEXT_BELOW` on Windows alone (`FIRMS_GLYPHS`). The GPU's
+/// below `SHARP_TEXT_BELOW` where `FIRMS_GLYPHS` says. The GPU's
 /// quads (`glyph_texture`) and the software raster (`glyph_coverage`) both
 /// ask.
 fn firms_glyphs(scale: f32) -> bool {
     FIRMS_GLYPHS && scale < SHARP_TEXT_BELOW
 }
 /// Whether masks are firmed at all: not on macOS, whose font smoothing has
-/// thickened the glyph already (`text::smoothing`), nor on Linux, where
-/// Chrome draws a glyph's plain greyscale coverage at every scale.
-const FIRMS_GLYPHS: bool = !cfg!(any(target_os = "macos", target_os = "linux"));
+/// thickened the glyph already (`text::smoothing`), nor on Windows, whose
+/// masks take Chrome's text contrast as they are drawn (`text::smoothing`
+/// again), nor on Linux, where Chrome draws a glyph's plain greyscale
+/// coverage at every scale.
+const FIRMS_GLYPHS: bool = !cfg!(any(
+    target_os = "macos",
+    target_os = "linux",
+    target_os = "windows"
+));
 /// A glyph's `options.y`: straight alpha, firmed where `firms_glyphs` says
 /// if a mask (a colour glyph's own colours stay as they are).
 fn glyph_texture(color: bool, scale: f32) -> f32 {
@@ -1902,8 +1911,8 @@ fn styled_glyphs<'a>(
         // Most texts are one line: one allocation at its size.
         glyphs.reserve(run.glyphs.len());
         // Below 2x, the line's start on a whole pixel, and each glyph on one
-        // counted from there: a line that only moves keeps its spacing (not
-        // on macOS: `WHOLE_PIXEL_GLYPHS`).
+        // counted from there: a line that only moves keeps its spacing (on
+        // Linux: `WHOLE_PIXEL_GLYPHS`).
         let sharp = WHOLE_PIXEL_GLYPHS && scale < SHARP_TEXT_BELOW;
         // Each line's baseline on a whole device pixel, where CSS puts it.
         let baseline = baselines.of(&run, &runs, scale);
@@ -1913,7 +1922,7 @@ fn styled_glyphs<'a>(
         };
         for glyph in run.glyphs {
             // Below 2x, each glyph on the nearest whole device pixel (its
-            // subpixel bin zero), as Windows' own text is: a stem a quarter
+            // subpixel bin zero), as fully hinted Linux text is: a stem a quarter
             // pixel off lands on two columns at part strength, which reads
             // as blur on a ~96 dpi screen. Its line keeps its layout.
             let p = if sharp {
@@ -2275,14 +2284,15 @@ struct Shaped {
     quads: Vec<TextQuad>,
     /// Whether `quads` hold colour glyphs (`COLOR_GLYPH`).
     colored: bool,
-    /// How much its glyphs' keys are thickened (`text::smoothing`, macOS):
+    /// How much its glyphs' keys are thickened (`text::smoothing`, macOS
+    /// and Windows):
     /// its colour's level, `PER_RUN` for rich text's (each glyph its run's),
     /// none until keyed for its colours (`smooth_glyphs`).
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
     smoothing: Option<u8>,
     /// The colour plain text's `smoothing` was taken from: the same again,
     /// and its level isn't worked out again each frame.
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
     smoothed_for: Option<zgx::scene::Color>,
     atlas_epoch: u64,
     last_used: u64,
@@ -2304,12 +2314,13 @@ impl Shaped {
 }
 /// `Shaped::smoothing` of rich text: each glyph's key thickened by its
 /// run's colour.
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 const PER_RUN: u8 = u8::MAX;
-/// Key `shaped`'s glyphs for macOS's font smoothing (`text::smoothing`) by
+/// Key `shaped`'s glyphs for macOS's font smoothing or Windows' text
+/// contrast (`text::smoothing`) by
 /// its colour, `color`, or each rich run's, unless they are already: its
 /// quads then hold other glyphs, placed again from the new ones.
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 fn smooth_glyphs(shaped: &mut Shaped, color: zgx::scene::Color) {
     if shaped.rich.is_none() && shaped.smoothing.is_some() && shaped.smoothed_for == Some(color) {
         return;
@@ -12015,7 +12026,7 @@ impl GpuRenderer {
                                     decoration.color = decoration.color_in(new);
                                 }
                                 shaped.rich = Some(new.clone());
-                                #[cfg(target_os = "macos")]
+                                #[cfg(any(target_os = "macos", target_os = "windows"))]
                                 {
                                     shaped.smoothing = None;
                                 }
@@ -12068,7 +12079,7 @@ impl GpuRenderer {
                             // (A twin's quads come with whether they hold colour glyphs,
                             // and its glyphs with how they are thickened.)
                             let mut twin_colored = false;
-                            #[cfg(target_os = "macos")]
+                            #[cfg(any(target_os = "macos", target_os = "windows"))]
                             let mut twin_smoothing = (None, None);
                             let twin = content
                                 .and_then(|content| self.shaped_like.get(&content))
@@ -12085,7 +12096,7 @@ impl GpuRenderer {
                                 })
                                 .map(|twin| {
                                     spare_glyphs.extend_from_slice(&twin.glyphs);
-                                    #[cfg(target_os = "macos")]
+                                    #[cfg(any(target_os = "macos", target_os = "windows"))]
                                     {
                                         twin_smoothing = (twin.smoothing, twin.smoothed_for);
                                     }
@@ -12211,9 +12222,9 @@ impl GpuRenderer {
                                 glyphs,
                                 quads: spare_quads,
                                 colored: twin_colored,
-                                #[cfg(target_os = "macos")]
+                                #[cfg(any(target_os = "macos", target_os = "windows"))]
                                 smoothing: twin_smoothing.0,
-                                #[cfg(target_os = "macos")]
+                                #[cfg(any(target_os = "macos", target_os = "windows"))]
                                 smoothed_for: twin_smoothing.1,
                                 atlas_epoch: epoch.unwrap_or(0),
                                 last_used: self.frame,
@@ -12229,9 +12240,10 @@ impl GpuRenderer {
                             }
                         }
                         // On macOS, its glyphs thickened as its colour has macOS's
-                        // own text thickened: a new colour, new glyphs. Compiled
-                        // only there, so elsewhere this function is as it was.
-                        #[cfg(target_os = "macos")]
+                        // own text thickened, on Windows given Chrome's contrast
+                        // for it: a new colour, new glyphs. Compiled only there,
+                        // so on Linux this function is as it was.
+                        #[cfg(any(target_os = "macos", target_os = "windows"))]
                         {
                             let held = match fresh.as_mut() {
                                 Some(shaped) => Some(shaped),
@@ -16889,13 +16901,12 @@ impl GpuRenderer {
             .map(|e| u64::from(e.width + 2) * u64::from(e.height + 2))
             .sum()
     }
-    /// macOS: whether most of the atlas's glyphs no text holds are those of
-    /// glyphs it does hold at another font smoothing level (a colour
+    /// macOS and Windows: whether most of the atlas's glyphs no text holds
+    /// are those of glyphs it does hold at another smoothing level (a colour
     /// animating through the levels, its text the same): given back, they
-    /// leave the room they took, as no new text would. Off macOS there are
-    /// no levels.
+    /// leave the room they took, as no new text would. Linux has no levels.
     fn levels_replaced(&self) -> bool {
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
         {
             let level = |key: &AtlasKey| AtlasKey {
                 words: [
@@ -16922,7 +16933,7 @@ impl GpuRenderer {
             }
             replaced * 2 >= unheld && unheld > 0
         }
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
         false
     }
     /// The glyphs of the text the renderer holds (`shapes`).
