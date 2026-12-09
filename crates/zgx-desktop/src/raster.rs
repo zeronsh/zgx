@@ -59,7 +59,17 @@ pub struct Raster {
     /// What the last frame changed: what it repainted and the views whose
     /// pixels it moved (`changed`).
     changed: Vec<Rect>,
+    /// Shadows' corner tiles (`decoration::shadow_tile`): made once, read
+    /// for each pixel, as the GPU renderer's. At most `SHADOW_TILES` (a blur
+    /// animated frame by frame makes one a frame), and none at rest.
+    shadow_tiles: HashMap<ShadowTileKey, (u32, Vec<u16>)>,
 }
+/// A shadow tile's corners and sigma, by their bits, and whether it holds
+/// its corners' notches (`decoration::shadow_tile_small`).
+type ShadowTileKey = ([u32; 4], u32, bool);
+/// The most shadow tiles a raster keeps: 16 of at most 128 × 128 × 2 bytes,
+/// half a megabyte. One more starts them over.
+const SHADOW_TILES: usize = 16;
 /// The bundled font plain text falls back to (text a raster draws without
 /// its scene's text services, `share_text`), parsed the first time one
 /// draws with it, once for every raster in the process. Parsed, it holds
@@ -126,6 +136,7 @@ impl Raster {
             layers_drawn: 0,
             shared_text: None,
             changed: Vec::new(),
+            shadow_tiles: HashMap::new(),
         }
     }
     /// Lay out and draw plain text with `fonts` and `cache`, the ones its
@@ -191,6 +202,7 @@ impl Raster {
     #[doc(hidden)]
     pub fn rest(&mut self) {
         self.canvases.retain_nodes(|_| false);
+        self.shadow_tiles = HashMap::new();
         self.svgs.rest();
         let Some(shared) = &self.shared_text else {
             return;
@@ -633,6 +645,7 @@ impl Raster {
             layers_drawn: 0,
             shared_text: self.shared_text.clone(),
             changed: Vec::new(),
+            shadow_tiles: HashMap::new(),
         };
         #[cfg(test)]
         {
@@ -1061,33 +1074,46 @@ impl Raster {
                 core.height,
             );
             if let Some(visible) = intersect(core.expand(shadow.blur_radius.max(0.) * 3.), clip) {
+                use zgx_gpu::decoration as d;
+                let sigma = shadow.blur_radius.max(0.);
+                let corners =
+                    d::shadow_corners(&style, core.width, core.height, shadow.spread.max(0.));
+                let own = d::shadow_corners(&style, bounds.width, bounds.height, 0.);
+                // Read from its corners' tile where it can have one, as the
+                // GPU's; elsewhere its distance's blur.
+                let tiled = d::shadow_tile_corners(corners, core.width, core.height);
+                let side = (sigma > 0.001)
+                    .then(|| d::shadow_tile_side(tiled, sigma, core.width, core.height))
+                    .flatten();
+                // (Taken out while its pixels are drawn, and put back.)
+                let small = d::shadow_tile_small(tiled, sigma, core.width, core.height);
+                let key = (tiled.map(f32::to_bits), sigma.to_bits(), small);
+                let tile = side.map(|side| {
+                    self.shadow_tiles
+                        .remove(&key)
+                        .unwrap_or_else(|| (side, d::shadow_tile(tiled, sigma, side, small)))
+                });
                 let (x0, y0, x1, y1) = self.region(visible);
                 for y in y0..y1 {
                     for x in x0..x1 {
-                        let d = rounded_distance(x as f32 + 0.5, y as f32 + 0.5, core, {
-                            let corners = zgx_gpu::decoration::shadow_corners(
-                                &style,
-                                core.width,
-                                core.height,
-                                shadow.spread.max(0.),
-                            );
-                            let right = x as f32 + 0.5 > core.x + core.width * 0.5;
-                            let bottom = y as f32 + 0.5 > core.y + core.height * 0.5;
-                            corners[match (right, bottom) {
-                                (false, false) => 0,
-                                (true, false) => 1,
-                                (true, true) => 2,
-                                (false, true) => 3,
-                            }]
-                        });
-                        // Only outside the box, as CSS paints outer shadows.
                         let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
-                        let own = zgx_gpu::decoration::shadow_corners(
-                            &style,
-                            bounds.width,
-                            bounds.height,
-                            0.,
-                        );
+                        let cover = match &tile {
+                            Some((side, tile)) => {
+                                d::shadow_tiled(tile, *side, (px, py), core, tiled, sigma)
+                            }
+                            None => {
+                                let right = px > core.x + core.width * 0.5;
+                                let bottom = py > core.y + core.height * 0.5;
+                                let corner = corners[match (right, bottom) {
+                                    (false, false) => 0,
+                                    (true, false) => 1,
+                                    (true, true) => 2,
+                                    (false, true) => 3,
+                                }];
+                                d::shadow_coverage(rounded_distance(px, py, core, corner), sigma)
+                            }
+                        };
+                        // Only outside the box, as CSS paints outer shadows.
                         let right = px > bounds.x + bounds.width * 0.5;
                         let bottom = py > bounds.y + bounds.height * 0.5;
                         let corner = own[match (right, bottom) {
@@ -1098,15 +1124,19 @@ impl Raster {
                         }];
                         let covered =
                             (0.5 - rounded_distance(px, py, bounds, corner)).clamp(0., 1.);
-                        let alpha =
-                            zgx_gpu::decoration::shadow_coverage(d, shadow.blur_radius.max(0.))
-                                * (1. - covered);
+                        let alpha = cover * (1. - covered);
                         blend(
                             &mut self.pixels[y * self.width + x],
                             shadow.color,
                             alpha * effects.opacity,
                         );
                     }
+                }
+                if let Some(tile) = tile {
+                    if self.shadow_tiles.len() >= SHADOW_TILES {
+                        self.shadow_tiles.clear();
+                    }
+                    self.shadow_tiles.insert(key, tile);
                 }
             }
         }
@@ -2816,6 +2846,48 @@ mod extended_tests {
         let d = scene.flush().damage;
         raster.render(&scene, &d);
         assert_eq!(raster.pixels[0], 0xff00ff);
+    }
+    /// A blur animated frame by frame makes a corner tile a frame: the
+    /// raster keeps `SHADOW_TILES` at most, and none at rest.
+    #[test]
+    fn shadow_tiles_are_bounded_and_go_at_rest() {
+        let mut raster = Raster::new(320, 240);
+        let mut scene = Scene::new(320., 240.);
+        scene.set_kind(scene.root(), NodeKind::Container(Layout::Overlay));
+        let card = |blur: f32| {
+            NodeKind::Quad(QuadStyle {
+                fill: Color(255, 255, 255, 255),
+                radius: 12.,
+                shadow: Some(BoxShadow {
+                    color: Color(0, 0, 0, 90),
+                    offset: Transform { x: 0., y: 4. },
+                    blur_radius: blur,
+                    spread: 0.,
+                }),
+                ..Default::default()
+            })
+        };
+        let quad = scene.append(
+            scene.root(),
+            card(16.),
+            Style {
+                width: Some(200.),
+                height: Some(140.),
+                ..Default::default()
+            },
+        );
+        scene.set_transform(quad, Transform { x: 60., y: 50. });
+        let mut most = 0;
+        for frame in 0..40 {
+            scene.set_kind(quad, card(8. + frame as f32 * 0.1));
+            let d = scene.flush().damage;
+            raster.render(&scene, &d);
+            most = most.max(raster.shadow_tiles.len());
+        }
+        assert_eq!(most, SHADOW_TILES, "tiles made and bounded");
+        raster.rest();
+        assert!(raster.shadow_tiles.is_empty());
+        assert_eq!(raster.shadow_tiles.capacity(), 0);
     }
 }
 

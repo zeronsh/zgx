@@ -172,6 +172,8 @@ mod text_props;
 mod theme;
 #[path = "../transcript_over_composer.rs"]
 mod transcript_over_composer;
+#[path = "../typing_cost.rs"]
+mod typing_cost;
 #[path = "../ui.rs"]
 mod ui;
 #[path = "../ui_controls.rs"]

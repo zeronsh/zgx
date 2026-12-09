@@ -4,7 +4,6 @@
 //! `.CJK Symbols Fallback SC`'s Medium for kana at 450), with Core Text's
 //! advances, tracking included: measured against Core Text here, at test
 //! time, so a macOS that moves them moves both.
-#![cfg(target_os = "macos")]
 use cosmic_text::{Attrs, AttrsList, BufferLine, Family, FontSystem, LineEnding, Shaping, Weight};
 
 /// Each glyph of `text` shaped as zgx shapes text (sans-serif, at the

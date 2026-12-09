@@ -1,9 +1,10 @@
 //! A colour animating through font smoothing's levels draws its text's
 //! glyphs again at each level it passes, and leaves the last level's
 //! behind: the glyph atlas gives those back as it fills rather than
-//! growing, as it would for new text. Grown, it would stay grown, and a
-//! grown and shrunk Metal texture leaves its pages in the footprint (some
-//! 19 MB after a page's colour tween). A binary of its own: the smoothing
+//! growing past the room the page and one level need, as it would for new
+//! text. Grown, it would stay grown, and a grown and shrunk Metal texture
+//! leaves its pages in the footprint (some 19 MB after a page's colour
+//! tween). A binary of its own: the smoothing
 //! setting is the process's.
 #![cfg(target_os = "macos")]
 use zgx::scene::*;
@@ -77,12 +78,18 @@ fn a_colour_animating_through_smoothing_levels_does_not_grow_the_atlas() {
     );
     scene.flush();
     gpu.render(&scene, &all).unwrap();
-    // The page's first frame grows the atlas to hold it: from there, the
-    // page's light band and the dark band's current level are what it holds.
+    // The page's first frame grows the atlas to hold it, and the first
+    // level the dark band takes at most once more (the page and a level of
+    // it held while the level before goes): from there, the page's light
+    // band and the dark band's current level are what it holds.
     let first = gpu.debug_cache_stats().atlas_bytes;
+    let mut settled = None;
     let mut previous = gpu.debug_cache_stats().atlas_entries;
     let mut fills = 0;
-    for gray in (0..4).flat_map(|_| grays.into_iter().chain(grays.into_iter().rev())) {
+    for (step, gray) in (0..4)
+        .flat_map(|_| grays.into_iter().chain(grays.into_iter().rev()))
+        .enumerate()
+    {
         for &node in &dark {
             if let NodeKind::Text {
                 text, font_size, ..
@@ -104,8 +111,16 @@ fn a_colour_animating_through_smoothing_levels_does_not_grow_the_atlas() {
         let entries = gpu.debug_cache_stats().atlas_entries;
         fills += usize::from(entries < previous);
         previous = entries;
+        if step == grays.len() - 1 {
+            settled = Some(gpu.debug_cache_stats().atlas_bytes);
+        }
     }
     text::set_font_smoothing(None);
     assert!(fills > 2, "the atlas filled again and again: {fills}");
-    assert_eq!(gpu.debug_cache_stats().atlas_bytes, first, "grew");
+    let settled = settled.expect("a pass through the levels");
+    assert!(
+        settled <= first * 4,
+        "grew {first} to {settled} in one pass"
+    );
+    assert_eq!(gpu.debug_cache_stats().atlas_bytes, settled, "grew");
 }

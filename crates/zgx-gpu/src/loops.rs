@@ -364,12 +364,23 @@ impl GpuRenderer {
             }
         }
         let scale = self.scale;
+        let scrolling = self
+            .layer_present
+            .as_ref()
+            .is_some_and(|present| present.scrolling);
         let mut placed = Vec::new();
         items.retain(|item| {
             let Some((_, loop_)) = baked.iter().find(|(node, _)| *node == item.id) else {
                 return true;
             };
             if plays && loop_shows(scene, item, scale) {
+                // While scrolling, don't stall a refresh baking a fresh sprite
+                // sheet on the main thread (up to 12 ms for 100+ cells): draw
+                // the live frame until scrolling rests, unless a sheet is
+                // already cached for this node.
+                if scrolling && !self.loop_sheets.iter().any(|sheet| sheet.node == item.id) {
+                    return true;
+                }
                 placed.push((item.clone(), loop_.clone()));
                 return false;
             }

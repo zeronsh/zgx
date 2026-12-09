@@ -190,9 +190,15 @@ impl std::hash::Hash for MonitorHandle {
 pub fn available_monitors() -> VecDeque<MonitorHandle> {
     if let Ok(displays) = CGDisplay::active_displays() {
         let mut monitors = VecDeque::with_capacity(displays.len());
-        for display in displays {
-            // Display ID just fetched from `CGGetActiveDisplayList`, should be fine to unwrap.
-            monitors.push_back(MonitorHandle::new(display).expect("invalid display ID"));
+        for display_id in displays {
+            // zgx patch: a display disconnecting, waking, or changing topology can
+            // invalidate its ID between `CGGetActiveDisplayList` and
+            // `CGDisplayCreateUUIDFromDisplayID`.
+            if let Some(monitor) = MonitorHandle::new(display_id) {
+                monitors.push_back(monitor);
+            } else {
+                warn!(display_id, "active display list contained invalid display ID");
+            }
         }
         monitors
     } else {
@@ -200,9 +206,15 @@ pub fn available_monitors() -> VecDeque<MonitorHandle> {
     }
 }
 
-pub fn primary_monitor() -> MonitorHandle {
-    // Display ID just fetched from `CGMainDisplayID`, should be fine to unwrap.
-    MonitorHandle::new(CGDisplay::main().id).expect("invalid display ID")
+pub fn primary_monitor() -> Option<MonitorHandle> {
+    // zgx patch: `CGMainDisplayID` can race with display disconnect / wake /
+    // topology changes and yield an ID whose UUID lookup fails.
+    let display_id = CGDisplay::main().id;
+    let monitor = MonitorHandle::new(display_id);
+    if monitor.is_none() {
+        warn!(display_id, "main display had invalid display ID");
+    }
+    monitor
 }
 
 impl fmt::Debug for MonitorHandle {
@@ -259,11 +271,13 @@ impl MonitorHandle {
 
     pub fn refresh_rate_millihertz(&self) -> Option<u32> {
         unsafe {
-            let current_display_mode =
-                NativeDisplayMode(CGDisplayCopyDisplayMode(self.display_id()) as _);
-            let refresh_rate = ffi::CGDisplayModeGetRefreshRate(current_display_mode.0);
-            if refresh_rate > 0.0 {
-                return Some((refresh_rate * 1000.0).round() as u32);
+            let mode = CGDisplayCopyDisplayMode(self.display_id()) as ffi::CGDisplayModeRef;
+            if !mode.is_null() {
+                let current_display_mode = NativeDisplayMode(mode);
+                let refresh_rate = ffi::CGDisplayModeGetRefreshRate(current_display_mode.0);
+                if refresh_rate > 0.0 {
+                    return Some((refresh_rate * 1000.0).round() as u32);
+                }
             }
 
             let mut display_link = std::ptr::null_mut();
@@ -352,7 +366,10 @@ impl MonitorHandle {
     pub(crate) fn ns_screen(&self, mtm: MainThreadMarker) -> Option<Retained<NSScreen>> {
         let uuid = self.uuid();
         NSScreen::screens(mtm).into_iter().find(|screen| {
-            let other_native_id = get_display_id(screen);
+            let Some(other_native_id) = get_display_id(screen) else {
+                warn!("comparing against screen without display ID");
+                return false;
+            };
             if let Some(other) = MonitorHandle::new(other_native_id) {
                 uuid == other.uuid()
             } else {
@@ -365,7 +382,7 @@ impl MonitorHandle {
     }
 }
 
-pub(crate) fn get_display_id(screen: &NSScreen) -> u32 {
+pub(crate) fn get_display_id(screen: &NSScreen) -> Option<u32> {
     let key = ns_string!("NSScreenNumber");
 
     objc2::rc::autoreleasepool(|_| {
@@ -376,14 +393,12 @@ pub(crate) fn get_display_id(screen: &NSScreen) -> u32 {
         // SAFETY: The value from @"NSScreenNumber" in deviceDescription is guaranteed
         // to be an NSNumber. See documentation for `deviceDescription` for details:
         // <https://developer.apple.com/documentation/appkit/nsscreen/1388360-devicedescription?language=objc>
-        let obj = device_description
-            .get(key)
-            .expect("failed getting screen display id from device description");
+        let obj = device_description.get(key)?;
         let obj: *const AnyObject = obj;
         let obj: *const NSNumber = obj.cast();
         let obj: &NSNumber = unsafe { &*obj };
 
-        obj.as_u32()
+        Some(obj.as_u32())
     })
 }
 

@@ -1,5 +1,6 @@
 """Readiness for the owned nested Sway X11 output used by Linux probes."""
 import re
+import shlex
 import subprocess
 import time
 
@@ -30,8 +31,25 @@ def wait_for_sway_host(env, output, process, timeout=10):
         time.sleep(.05)
 
 
+def openbox_command(output):
+    """Openbox, telling `wait_for_openbox` when it is running: it runs its
+    `--startup` command once it listens for events and has managed the
+    windows already there."""
+    marker = (output / 'openbox-running').resolve()
+    marker.unlink(missing_ok=True)
+    return ['openbox', '--startup', 'touch ' + shlex.quote(str(marker))]
+
+
 def wait_for_openbox(env, output, process, timeout=10):
-    """Require EWMH/UTF8 title atoms before wlroots interns existing atoms."""
+    """Require EWMH/UTF8 title atoms before wlroots interns existing atoms,
+    and Openbox running (`openbox_command`): it sets those atoms early in its
+    startup, and a window mapped before it listens for events could stay
+    unmapped. Openbox's startup read the MapRequest into its own event queue
+    (obt/xqueue.c), and its main loop asks only Xlib whether an event is
+    pending (`platform_smoke.keep_awake`): Sway's host window stayed
+    1024x768 and unmapped (Sway host window missing), until any other event
+    woke Openbox."""
+    running = output / 'openbox-running'
     deadline = time.monotonic() + timeout
     while True:
         try:
@@ -51,10 +69,13 @@ def wait_for_openbox(env, output, process, timeout=10):
         status = process.poll()
         if status is not None:
             raise RuntimeError(f'Openbox exited with {status}; inspect openbox.log')
-        if (detail and detail.returncode == 0
-                and re.search(r'_NET_WM_NAME\(UTF8_STRING\) = "Openbox"', detail.stdout)):
+        titled = (detail and detail.returncode == 0
+                  and re.search(r'_NET_WM_NAME\(UTF8_STRING\) = "Openbox"', detail.stdout))
+        if titled and running.exists():
             return
         if time.monotonic() >= deadline:
+            if titled:
+                raise RuntimeError('Openbox never ran its startup command (started with openbox_command?); inspect openbox.log')
             raise RuntimeError('Openbox EWMH title properties unavailable; inspect openbox-readiness.log')
         time.sleep(.05)
 

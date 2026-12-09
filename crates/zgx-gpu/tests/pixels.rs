@@ -1,14 +1,38 @@
 use zgx::scene::*;
 use zgx_gpu::GpuRenderer;
-// These tests create independent devices on the same adapter. Keep their resource
-// lifetimes separate rather than multiplying driver threads/caches by the test
-// runner's CPU count. Tests that exercise shared devices still create multiple
-// renderers within one fixture.
-fn gpu_fixture() -> std::sync::MutexGuard<'static, ()> {
-    static DEVICE_TEST: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    DEVICE_TEST
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
+// These tests create independent devices on the same adapter. Bound concurrent
+// device lifetimes to at most 4 (rather than serializing to 1 or multiplying
+// driver threads/caches by a 32-core host).
+struct GpuFixture;
+
+impl Drop for GpuFixture {
+    fn drop(&mut self) {
+        let (lock, cvar) = gpu_slots();
+        *lock.lock().unwrap_or_else(|p| p.into_inner()) += 1;
+        cvar.notify_one();
+    }
+}
+
+fn gpu_slots() -> &'static (std::sync::Mutex<usize>, std::sync::Condvar) {
+    static SLOTS: std::sync::OnceLock<(std::sync::Mutex<usize>, std::sync::Condvar)> =
+        std::sync::OnceLock::new();
+    SLOTS.get_or_init(|| {
+        let limit = std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(2)
+            .clamp(1, 4);
+        (std::sync::Mutex::new(limit), std::sync::Condvar::new())
+    })
+}
+
+fn gpu_fixture() -> GpuFixture {
+    let (lock, cvar) = gpu_slots();
+    let mut free = lock.lock().unwrap_or_else(|p| p.into_inner());
+    while *free == 0 {
+        free = cvar.wait(free).unwrap_or_else(|p| p.into_inner());
+    }
+    *free -= 1;
+    GpuFixture
 }
 fn fixed(w: f32, h: f32) -> Style {
     Style {

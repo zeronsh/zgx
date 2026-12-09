@@ -4,7 +4,6 @@
 //! skrifa's autohinter on faces with no instructions such as SF), they were
 //! 0.13 apart on average. At 1x CoreGraphics autohints whole pixel sizes
 //! from 7 to 18 its own way: the renderer keeps swash's hinting there.
-#![cfg(target_os = "macos")]
 use cosmic_text::{CacheKeyFlags, SwashImage};
 use std::sync::Arc;
 use zgx::text_layout::FontStyle;

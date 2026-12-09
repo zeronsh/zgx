@@ -1,0 +1,43 @@
+name: Perf CI image
+
+# Prebuilt Ubuntu 24.04 image for ci.yml's perf-xeon job (valgrind, packages,
+# rustup stable at /home/runner/.rustup, sccache 0.19.0). Weekly schedule keeps
+# stable rustc aligned with hosted ubuntu-24.04 runners. Make the GHCR package
+# public before enabling perf-xeon's use of this image via repository variable:
+#   ZGX_PERF_IMAGE=ghcr.io/zeronsh/zgx-ci-perf:u24
+on:
+  push:
+    branches: [main]
+    paths:
+      - .github/ci/perf-image/**
+      - .github/workflows/perf-image.yml
+  schedule:
+    - cron: "17 4 * * 1"
+  workflow_dispatch:
+
+concurrency:
+  group: perf-image
+  cancel-in-progress: false
+
+permissions: {}
+
+jobs:
+  build:
+    if: github.repository == 'zeronsh/zgx' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: .github/ci/perf-image
+      - name: Build and push perf CI image
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          image="ghcr.io/zeronsh/zgx-ci-perf:u24"
+          docker build -f .github/ci/perf-image/Dockerfile -t "$image" .github/ci/perf-image
+          echo "$GITHUB_TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          docker push "$image"

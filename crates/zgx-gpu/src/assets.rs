@@ -120,42 +120,168 @@ fn png_scaled(bytes: &[u8], size: (u32, u32)) -> Result<(u32, u32, Arc<[u8]>), S
     }
     let channels = reader.output_color_type().0.samples();
     let mut out = vec![0u8; out_w * out_h * 4];
+    let k = k as usize;
+    let width_usize = width as usize;
+    if k == 1 {
+        let mut y = 0usize;
+        while let Some(row) = reader.next_row().map_err(|e| e.to_string())? {
+            let data = row.data();
+            let dst = &mut out[y * out_w * 4..(y + 1) * out_w * 4];
+            match channels {
+                1 => {
+                    let mut x = 0usize;
+                    while x < width_usize {
+                        let v = data[x];
+                        let d = x * 4;
+                        dst[d] = v;
+                        dst[d + 1] = v;
+                        dst[d + 2] = v;
+                        dst[d + 3] = 255;
+                        x += 1;
+                    }
+                }
+                2 => {
+                    let mut x = 0usize;
+                    while x < width_usize {
+                        let a = data[x * 2 + 1];
+                        if a != 0 {
+                            let v = data[x * 2];
+                            let d = x * 4;
+                            dst[d] = v;
+                            dst[d + 1] = v;
+                            dst[d + 2] = v;
+                            dst[d + 3] = a;
+                        }
+                        x += 1;
+                    }
+                }
+                3 => {
+                    let mut x = 0usize;
+                    while x < width_usize {
+                        let s = x * 3;
+                        let d = x * 4;
+                        dst[d] = data[s];
+                        dst[d + 1] = data[s + 1];
+                        dst[d + 2] = data[s + 2];
+                        dst[d + 3] = 255;
+                        x += 1;
+                    }
+                }
+                _ => {
+                    dst.copy_from_slice(&data[..width_usize * 4]);
+                    let mut d = 0usize;
+                    while d < width_usize * 4 {
+                        if dst[d + 3] == 0 {
+                            dst[d] = 0;
+                            dst[d + 1] = 0;
+                            dst[d + 2] = 0;
+                        }
+                        d += 4;
+                    }
+                }
+            }
+            y += 1;
+        }
+        return Ok((out_w as u32, out_h as u32, out.into()));
+    }
     // Alpha-weighted colour sums and alpha sums of the block row in progress.
     let mut sums = vec![[0u64; 4]; out_w];
-    let k = k as usize;
     let mut rows_in_block = 0u64;
     let mut block_row = 0usize;
     let mut flush = |sums: &mut [[u64; 4]], rows: u64, block_row: usize| {
-        for (ox, sum) in sums.iter_mut().enumerate() {
-            let columns = (k.min(width as usize - ox * k)) as u64;
+        let mut ox = 0usize;
+        while ox < out_w {
+            let sum = &mut sums[ox];
+            let columns = (k.min(width_usize - ox * k)) as u64;
             let n = rows * columns;
             let at = (block_row * out_w + ox) * 4;
-            if let Some(half) = (sum[3] > 0).then_some(sum[3] / 2) {
-                for c in 0..3 {
-                    out[at + c] = ((sum[c] + half) / sum[3]) as u8;
-                }
+            if sum[3] > 0 {
+                let half = sum[3] / 2;
+                out[at] = ((sum[0] + half) / sum[3]) as u8;
+                out[at + 1] = ((sum[1] + half) / sum[3]) as u8;
+                out[at + 2] = ((sum[2] + half) / sum[3]) as u8;
                 out[at + 3] = ((sum[3] + n / 2) / n) as u8;
             }
             *sum = [0; 4];
+            ox += 1;
         }
     };
     let mut y = 0usize;
     while let Some(row) = reader.next_row().map_err(|e| e.to_string())? {
         let data = row.data();
-        for x in 0..width as usize {
-            let p = &data[x * channels..(x + 1) * channels];
-            let (rgb, a) = match channels {
-                1 => ([p[0]; 3], 255),
-                2 => ([p[0]; 3], p[1]),
-                3 => ([p[0], p[1], p[2]], 255),
-                _ => ([p[0], p[1], p[2]], p[3]),
-            };
-            let sum = &mut sums[x / k];
-            let a = u64::from(a);
-            for c in 0..3 {
-                sum[c] += u64::from(rgb[c]) * a;
+        let mut ox = 0usize;
+        let mut rem = k;
+        match channels {
+            1 => {
+                let mut x = 0usize;
+                while x < width_usize {
+                    let v = data[x] as u64 * 255;
+                    let sum = &mut sums[ox];
+                    sum[0] += v;
+                    sum[1] += v;
+                    sum[2] += v;
+                    sum[3] += 255;
+                    rem -= 1;
+                    if rem == 0 {
+                        ox += 1;
+                        rem = k;
+                    }
+                    x += 1;
+                }
             }
-            sum[3] += a;
+            2 => {
+                let mut x = 0usize;
+                while x < width_usize {
+                    let a = data[x * 2 + 1] as u64;
+                    let v = data[x * 2] as u64 * a;
+                    let sum = &mut sums[ox];
+                    sum[0] += v;
+                    sum[1] += v;
+                    sum[2] += v;
+                    sum[3] += a;
+                    rem -= 1;
+                    if rem == 0 {
+                        ox += 1;
+                        rem = k;
+                    }
+                    x += 1;
+                }
+            }
+            3 => {
+                let mut x = 0usize;
+                while x < width_usize {
+                    let s = x * 3;
+                    let sum = &mut sums[ox];
+                    sum[0] += data[s] as u64 * 255;
+                    sum[1] += data[s + 1] as u64 * 255;
+                    sum[2] += data[s + 2] as u64 * 255;
+                    sum[3] += 255;
+                    rem -= 1;
+                    if rem == 0 {
+                        ox += 1;
+                        rem = k;
+                    }
+                    x += 1;
+                }
+            }
+            _ => {
+                let mut x = 0usize;
+                while x < width_usize {
+                    let s = x * 4;
+                    let a = data[s + 3] as u64;
+                    let sum = &mut sums[ox];
+                    sum[0] += data[s] as u64 * a;
+                    sum[1] += data[s + 1] as u64 * a;
+                    sum[2] += data[s + 2] as u64 * a;
+                    sum[3] += a;
+                    rem -= 1;
+                    if rem == 0 {
+                        ox += 1;
+                        rem = k;
+                    }
+                    x += 1;
+                }
+            }
         }
         y += 1;
         rows_in_block += 1;

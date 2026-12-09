@@ -6326,9 +6326,10 @@ fn a_text_takes_a_shadow() {
     assert!(shadows(&mut h, "one").is_empty(), "taken away");
 }
 
-/// The framework's issues reach a script host by kind: `on_issue` with it,
-/// `on_error` as before (the message alone), and `issues` (what `zgx
-/// inspect errors` lists) keeps the last of them.
+/// The framework's issues reach a script host by kind: `on_issue` hears both
+/// errors and degradations, `on_error` hears errors only (never double-reporting
+/// `IssueKind::Degraded` diagnostics), and `issues` (what `zgx inspect errors`
+/// lists) keeps the last of them.
 #[test]
 fn a_host_hears_issues_by_kind() {
     use zgx::issues::IssueKind;
@@ -6349,7 +6350,11 @@ fn a_host_hears_issues_by_kind() {
             (IssueKind::Error, "a script failed".to_string()),
         ]
     );
-    assert_eq!(errors.borrow().len(), 2, "on_error hears both");
+    assert_eq!(
+        *errors.borrow(),
+        ["a script failed".to_string()],
+        "on_error hears errors only, not degradations"
+    );
     assert_eq!(h.host.issues().len(), 2);
 }
 

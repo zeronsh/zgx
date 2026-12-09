@@ -58,7 +58,9 @@ pull request looks for its base's once its own are, minutes after a merge
 to main rather than at once.
 """
 import argparse
+import concurrent.futures
 import hashlib
+import itertools
 import json
 import os
 import pathlib
@@ -67,6 +69,7 @@ import shutil
 import statistics
 import subprocess
 import sys
+import threading
 import time
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
@@ -518,33 +521,73 @@ def touch(checkout):
             os.utime(file)
 
 
+def part_target(target, name, first):
+    """The target directory a part (`PARTS`) builds in: the `first` a run
+    builds in `target` itself (where inline_scopes.py finds its
+    dependencies), each other in one of its own inside it. A binary is the
+    same bytes from either (built in both, sha256 alike)."""
+    return target if name == first else target / f'part-{name}'
+
+
+SKIP_IDENTICAL = os.environ.get('ZGX_GATE_SKIP_IDENTICAL', '1') != '0'
+
+
 def build(checkout, target, into, parts=PARTS):
     touch(checkout)
     scenes = [s for s in SCENES if part_of(s[1]) in parts and has_example(checkout, s[1], s[2])]
-    env = dict(os.environ, CARGO_TARGET_DIR=str(target), CARGO_INCREMENTAL='0',
-               CARGO_PROFILE_RELEASE_DEBUG='0')
+    env = dict(os.environ, CARGO_INCREMENTAL='0', CARGO_PROFILE_RELEASE_DEBUG='0')
     # Cargo turns a feature on for everything one build selects, and
     # zgx-3d's and zgx-video's benches take wgpu's no-op backend: each built
     # apart, the other benches link the wgpu they always did. zgx-terminal's
     # benches bring dev-dependencies of their own, that backend among them,
     # apart for the same reason.
+    # Each builds in a target directory of its own (`part_target`): cargo
+    # locks a target directory for one build at a time, and each part's
+    # build ends in a few long crates and links on a thread or two. With
+    # ZGX_GATE_BUILDS_AT_ONCE=1 (a runner of many threads) the parts build
+    # at once and those tails overlap; the binaries are the same bytes
+    # either way.
+    at_once = os.environ.get('ZGX_GATE_BUILDS_AT_ONCE') == '1'
+    first = next((name for name in PARTS if any(part_of(s[1]) == name for s in scenes)), None)
+    running, failed = [], []
+
+    def done(name, part, process, started):
+        if process.wait():
+            failed.append(name)
+        else:
+            print(f'built {name} ({len(part)} scenes) in {time.monotonic() - started:.0f} s', flush=True)
     for name in PARTS:
         part = [s for s in scenes if part_of(s[1]) == name]
         if not part:
             continue
-        started = time.monotonic()
         command = ['cargo', 'build', '--release', '--locked', '--quiet']
         for package in dict.fromkeys(s[1] for s in part):
             command += ['-p', package_in(checkout, package)]
             for example in dict.fromkeys(s[2] for s in part if s[1] == package):
                 command += ['--example', example]
-        subprocess.run(command, cwd=checkout, env=env, check=True)
-        print(f'built {name} ({len(part)} scenes) in {time.monotonic() - started:.0f} s', flush=True)
+        job = (name, part, subprocess.Popen(command, cwd=checkout,
+                                            env=dict(env, CARGO_TARGET_DIR=str(part_target(target, name, first)))),
+               time.monotonic())
+        if at_once:
+            running.append(job)
+        else:
+            done(*job)
+            if failed:
+                break
+    # Each part's time as it ends, whichever ends first.
+    while running:
+        for job in [job for job in running if job[2].poll() is not None]:
+            running.remove(job)
+            done(*job)
+        if running:
+            time.sleep(1)
+    if failed:
+        raise subprocess.CalledProcessError(1, f'cargo build of {", ".join(failed)}')
     # One target directory serves both sides (their dependencies are
     # shared): keep this side's binaries before the other overwrites them.
     into.mkdir(parents=True, exist_ok=True)
-    for _, _, example, _ in scenes:
-        shutil.copy2(target / 'release' / 'examples' / example, into / example)
+    for _, package, example, _ in scenes:
+        shutil.copy2(part_target(target, part_of(package), first) / 'release' / 'examples' / example, into / example)
     made = stamp(checkout)
     if made:
         (into / 'built-from').write_text(made)
@@ -557,6 +600,66 @@ class Infra(Exception):
 # The sides' app scripts, copied once a run (see `scripts_of`), and the
 # preloaded library, built once (`same_run`).
 COPIED = set()
+_LOCK = threading.Lock()
+_WARM_LOCKS = {}
+_SEQ = itertools.count(1)
+_HASHES = {}
+
+
+def _file_sha256(path):
+    key = ('file', str(path))
+    with _LOCK:
+        cached = _HASHES.get(key)
+    if cached is not None:
+        return cached
+    h = hashlib.sha256()
+    with pathlib.Path(path).open('rb') as f:
+        for chunk in iter(lambda: f.read(1 << 20), b''):
+            h.update(chunk)
+    digest = h.hexdigest()
+    with _LOCK:
+        _HASHES[key] = digest
+    return digest
+
+
+def _tree_sha256(directory):
+    directory = pathlib.Path(directory)
+    key = ('tree', str(directory))
+    with _LOCK:
+        cached = _HASHES.get(key)
+    if cached is not None:
+        return cached
+    h = hashlib.sha256()
+    if directory.is_dir():
+        for path in sorted(p for p in directory.rglob('*') if p.is_file()):
+            rel = path.relative_to(directory).as_posix().encode()
+            h.update(rel + b'\0')
+            h.update(_file_sha256(path).encode() + b'\n')
+    digest = h.hexdigest()
+    with _LOCK:
+        _HASHES[key] = digest
+    return digest
+
+
+def identical_work(name, package, env, base_binary, head_binary, base_checkout):
+    """Whether `base_binary` and `head_binary` (and any external scripts the
+    scene loads at runtime) are byte-for-byte identical: mathematically 0.00%
+    instruction delta under fixed `same_run.so` + `setarch -R`."""
+    if not SKIP_IDENTICAL or base_checkout is None:
+        return False
+    if not (base_binary.is_file() and head_binary.is_file()):
+        return False
+    if _file_sha256(base_binary) != _file_sha256(head_binary):
+        return False
+    if scripted(name, package) or 'APP' in env:
+        if _tree_sha256(scripts_of(base_checkout)) != _tree_sha256(scripts_of(ROOT)):
+            return False
+    if package == 'zgx-video':
+        base_ex = pathlib.Path(base_checkout) / 'crates' / package_in(base_checkout, 'zgx-video') / 'examples'
+        head_ex = ROOT / 'crates' / 'zgx-video' / 'examples'
+        if _tree_sha256(base_ex) != _tree_sha256(head_ex):
+            return False
+    return True
 
 
 def scripts_of(checkout):
@@ -568,27 +671,32 @@ def scripts_of(checkout):
     collector moving with it (#588: app-mail +0.2% with no code changed)."""
     side = 'head' if pathlib.Path(checkout).resolve() == ROOT.resolve() else 'base'
     to = WORK / f'scripts-{side}'
-    if to not in COPIED:
-        shutil.rmtree(to, ignore_errors=True)
-        shutil.copytree(checkout / 'crates' / package_in(checkout, 'zgx-script') / 'examples', to)
-        COPIED.add(to)
+    with _LOCK:
+        if to not in COPIED:
+            shutil.rmtree(to, ignore_errors=True)
+            shutil.copytree(checkout / 'crates' / package_in(checkout, 'zgx-script') / 'examples', to)
+            COPIED.add(to)
     return to
 
 
-def cache_of(binary):
+def cache_of(binary, scene=None):
     """`binary`'s own cache directory (its `XDG_CACHE_HOME`): a cache written
     at a first run (the system fonts', #1307) is each binary's, so the base
     and the head never read or overwrite each other's files, and one scene's
     binary never warms another's. The sides' directories are as long as each
-    other (gate-bin-base, gate-bin-head), as a path's length moves a count."""
-    return WORK / 'caches' / binary.parent.name / binary.name
+    other (gate-bin-base, gate-bin-head), as a path's length moves a count.
+    When `scene` is given for parallel runs of the same binary, each scene gets
+    its own copy of the warmed cache under a suffix identical on both sides."""
+    leaf = f'{binary.name}.{scene}' if scene else binary.name
+    return WORK / 'caches' / binary.parent.name / leaf
 
 
-# The binaries run once already this gate run (`warm`).
+# The binaries and scene caches prepared already this gate run (`warm`, `_scene_cache`).
 WARM = set()
+WARM_SCENES = set()
 
 
-def environment(binary, env, checkout, placement=None):
+def environment(binary, env, checkout, placement=None, cache_dir=None):
     # A side's app scripts are its own: a binary cached from main was built
     # in the checkout a pull request runs in, where it would find the
     # head's (a script using what the base lacks would fail there).
@@ -598,13 +706,23 @@ def environment(binary, env, checkout, placement=None):
     # One environment, addresses not randomized, the clock and seeds fixed
     # (`same_run`): run again, the same binary counts the same.
     fixed = {k: os.environ[k] for k in ('PATH', 'HOME', 'ZGX_REAL_CLOCK') if k in os.environ}
-    fixed.update(LD_PRELOAD=str(same_run()), ZGX_SAME_RUN_REPORT='1', XDG_CACHE_HOME=str(cache_of(binary)))
+    fixed.update(LD_PRELOAD=str(same_run()), ZGX_SAME_RUN_REPORT='1',
+                 XDG_CACHE_HOME=str(cache_dir or cache_of(binary)))
     # A scene's own glibc tunables (script-update's) hold under every placement.
     tunables = ':'.join(t for t in (env.get('GLIBC_TUNABLES'), placement) if t)
     if tunables:
         fixed['GLIBC_TUNABLES'] = tunables
     env = {k: v for k, v in env.items() if k != 'GLIBC_TUNABLES'}
     return {**fixed, **renamed_env({'ZGX_GATE': '1', 'ZGX_ASSISTIVE': '0', **scripts, **env})}
+
+
+def _warm_lock(key):
+    with _LOCK:
+        lock = _WARM_LOCKS.get(key)
+        if lock is None:
+            lock = threading.Lock()
+            _WARM_LOCKS[key] = lock
+        return lock
 
 
 def warm(binary, env, checkout):
@@ -614,18 +732,39 @@ def warm(binary, env, checkout):
     on heavy-both, the first scene) and every later scene read it warm.
     Each side starts from an empty cache of its own (`cache_of`). How long a
     cold launch takes is the startup scene's to measure, not a cell's."""
-    if binary in WARM:
-        return
-    cache = cache_of(binary)
-    shutil.rmtree(cache, ignore_errors=True)
-    cache.mkdir(parents=True)
-    result = subprocess.run([str(binary)], env=environment(binary, env, checkout), capture_output=True, text=True)
-    if result.returncode:
-        raise Infra(f'{binary.name}: its warm-up run failed\n{result.stdout[-1500:]}{result.stderr[-3000:]}')
-    WARM.add(binary)
+    with _warm_lock(binary):
+        if binary in WARM:
+            return
+        cache = cache_of(binary)
+        shutil.rmtree(cache, ignore_errors=True)
+        cache.mkdir(parents=True)
+        result = subprocess.run([str(binary)], env=environment(binary, env, checkout), capture_output=True, text=True)
+        if result.returncode:
+            raise Infra(f'{binary.name}: its warm-up run failed\n{result.stdout[-1500:]}{result.stderr[-3000:]}')
+        WARM.add(binary)
 
 
-def count(binary, env, checkout=None, placement=None, out='/dev/null', fair=False, shift=None):
+def _scene_cache(binary, env, checkout, scene):
+    """Ensure `binary` is warmed and return an isolated copy of its cache dir
+    for `scene` (identical path length on base and head), refreshed once per
+    gate invocation so repeated local runs never read stale cache files."""
+    warm(binary, env, checkout)
+    if not scene:
+        return None
+    dst = cache_of(binary, scene)
+    with _warm_lock(('scene-cache', dst)):
+        if dst not in WARM_SCENES:
+            shutil.rmtree(dst, ignore_errors=True)
+            src = cache_of(binary)
+            if src.exists():
+                shutil.copytree(src, dst)
+            else:
+                dst.mkdir(parents=True, exist_ok=True)
+            WARM_SCENES.add(dst)
+    return dst
+
+
+def count(binary, env, checkout=None, placement=None, out='/dev/null', fair=False, shift=None, scene=None):
     """The run's instructions (and cachegrind's file of them by function in
     `out`), the binary warmed first (`warm`). A run that fails is the gate's
     failure, not the change's: under cachegrind a script's time budget
@@ -633,10 +772,13 @@ def count(binary, env, checkout=None, placement=None, out='/dev/null', fair=Fals
     look like a result. `fair`: valgrind hands its lock to threads in the
     order they asked (`--fair-sched=yes`, the scenes in `FAIR`). `shift`:
     with a block of so many bytes kept from before it starts (`heap_shift`)."""
-    warm(binary, env, checkout)
+    cache_dir = _scene_cache(binary, env, checkout, scene) if scene else None
+    if cache_dir is None:
+        warm(binary, env, checkout)
     command = ['valgrind', '--tool=cachegrind', '--cache-sim=no', *(['--fair-sched=yes'] if fair else []),
                f'--cachegrind-out-file={out}', str(binary)]
-    environ = environment(binary, env, checkout, placement)
+    environ = (environment(binary, env, checkout, placement, cache_dir=cache_dir)
+               if cache_dir is not None else environment(binary, env, checkout, placement))
     if shift is not None:
         environ['LD_PRELOAD'] = f'{heap_shift()} {environ["LD_PRELOAD"]}'
         environ['ZGX_GATE_SHIFT'] = f'{shift:04d}'
@@ -689,12 +831,17 @@ def compared(name, package, env, base, head):
 JOBS = int(os.environ.get('ZGX_GATE_JOBS', '1'))
 # The scenes counted at once with others: those that counted the same in
 # three serial runs and three runs four at a time, each cell and every
-# function (Dec 7, CI's ubuntu-24.04). Every other scene is counted alone,
-# after them, so a new scene stays serial until shown to count the same.
-# Not here: the Luau scenes whose counts moved with what else ran (mount
-# 35k instructions, note-fence 8k; the threaded FAIR scenes), and those
-# whose counts already move from one serial run to the next (list-estimate,
-# library-scroll, transcript-scroll, video, ...).
+# function (Dec 7, CI's ubuntu-24.04), and the ten after them (mount to
+# animate) that counted the same on xeon, base and head, alone, then 16
+# at once with every other scene, then alone, in two runs of main
+# (47926376341, 47931571648; animate in the second, with getrusage on the
+# stepped clock), and the fifteen after them (micro-vscroll-fixed-luau to
+# md-stream-fade), whose counts moved with zgx's timer thread or the
+# script watchdog until #2616 and counted the same in the same way on main
+# after its merge (47974098681). Every other scene is counted alone, after
+# them, so a new scene stays serial until shown to count the same. Not
+# here: those whose counts move with Luau's string table (app-sketch,
+# app-code, app-code-search) or with malloc's placement (video).
 AT_ONCE = frozenset((
     'heavy-both', 'heavy-stream', 'heavy-scroll', 'heavy-stream-at', 'lab-stream', 'lab-scroll', 'micro-state',
     'micro-vscroll-fixed', 'micro-vscroll-variable', 'editor-scroll', 'micro-state-luau', 'marks-rust', 'style',
@@ -703,47 +850,253 @@ AT_ONCE = frozenset((
     'micro-state-c', 'micro-vscroll-fixed-c', 'micro-vscroll-variable-c', 'terminal', 'terminal-reader',
     'terminal-slow', 'terminal-search', 'terminal-search-open', 'terminal-pictures', '3d-textured', '3d-mixed',
     'fx-none', 'fx-layer', 'fx-reader', 'fx-passes', 'scroll-glass', 'scroll-glass-pointer',
+    'mount', 'script-layout', 'spans-plain', 'spans-md', 'md-stream', 'md-stream-text', 'md-stream-fade-between',
+    'note-letters', 'note-fence', 'animate',
+    'micro-vscroll-fixed-luau', 'micro-vscroll-variable-luau', 'script-update', 'anime', 'spans-follow',
+    'list-state', 'app-mail', 'list-estimate', 'library-scroll', 'library-scroll-lazy', 'transcript-scroll',
+    'transcript-scroll-plain', 'startup', 'app-chat', 'md-stream-fade',
 ))
+
+
+# Approximate cost weights for Longest-Processing-Time-first (LPT) scheduling
+# so the slowest cachegrind runs start at t=0 and never sit in the tail.
+SCENE_WEIGHT = {
+    'heavy-both': 100, 'heavy-stream-at': 95, 'heavy-stream': 90, 'heavy-scroll': 85,
+    'terminal-search': 85, 'terminal-search-open': 80, 'terminal-pictures': 78,
+    'transcript-scroll': 75, 'transcript-scroll-plain': 72,
+    'terminal-reader': 70, 'terminal': 68, 'terminal-slow': 65,
+    'library-scroll': 62, 'library-scroll-lazy': 60,
+    'md-stream-text': 58, 'md-stream': 56, 'md-stream-fade': 54, 'md-stream-fade-between': 52,
+    'scroll-glass-pointer': 50, 'scroll-glass': 48, '3d-mixed': 46, '3d-textured': 44,
+    'app-dashboard-sort': 42, 'app-dashboard': 40, 'app-mail': 38, 'app-chat': 36,
+    'animate': 35, 'startup': 34, 'lab-stream': 32, 'lab-scroll': 30,
+    'fx-passes': 28, 'fx-reader': 26, 'fx-layer': 24, 'fx-none': 22,
+}
 
 
 def counted_at_once(scenes, base, jobs, compare=None):
     """`compared` for each of `scenes` ((name, package, example, env)),
-    `jobs` at once: {name: its result, or the Infra it raised}. The scenes
-    of one binary are counted one after another in the table's order, as a
-    serial run counts them (its runs share a cache directory, `cache_of`);
-    those not in `AT_ONCE` alone, after the rest. Allocations and fingerprints
-    stay the serial loop's, as they write WORK's files. `compare` is for
-    tests."""
-    import concurrent.futures
-    import threading
-    compare = compare or (lambda name, package, example, env: compared(
-        name, package, env, (WORK / 'gate-bin-base' / example, base)
-        if (WORK / 'gate-bin-base' / example).exists() and runs_scene(base, env, package, example) else None,
-        (WORK / 'gate-bin-head' / example, ROOT)))
+    `jobs` at once: {name: its result, or the Infra it raised}.
+
+    Every scene in `AT_ONCE` runs concurrently (with its own copy of its
+    binary's pre-warmed cache directory so scenes sharing a binary never race,
+    and equal base/head cache path lengths), in LPT order (slowest first), with
+    both `base` and `head` dispatched independently into the worker pool.
+    Identical base/head binaries (and scripts) short-circuit mathematically at
+    0.00%. Scenes not in `AT_ONCE` still run alone, serially, after the rest.
+    `compare` is for tests."""
     # What the counts' runs build or copy once, made before any two ask.
     same_run()
     scripts_of(base)
     scripts_of(ROOT)
-    groups = {}
-    for scene in scenes:
-        if scene[0] in AT_ONCE:
-            groups.setdefault(scene[2], []).append(scene)
+    parallel_scenes = [s for s in scenes if s[0] in AT_ONCE]
+    serial_scenes = [s for s in scenes if s[0] not in AT_ONCE]
+    # LPT order so the heaviest scenes start immediately.
+    parallel_scenes.sort(key=lambda s: -SCENE_WEIGHT.get(s[0], 10))
     results = {}
     lock = threading.Lock()
 
-    def run(group):
-        for name, package, example, env in group:
+    if compare is not None:
+        def run_custom(scene):
+            name, package, example, env = scene
             try:
                 found = compare(name, package, example, env)
             except Infra as error:
                 found = error
             with lock:
                 results[name] = found
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=jobs) as pool:
+            for future in [pool.submit(run_custom, s) for s in parallel_scenes]:
+                future.result()
+        for scene in serial_scenes:
+            run_custom(scene)
+        return results
+
+    # Resolve base availability up front. For byte-for-byte identical AT_ONCE
+    # binaries (and scripts), head is still counted once to verify cachegrind
+    # and same_run.so while skipping the redundant base count.
+    plan = {}
+    to_warm = {}
+    for name, package, example, env in parallel_scenes:
+        head_bin = WORK / 'gate-bin-head' / example
+        base_bin = WORK / 'gate-bin-base' / example
+        runs = base_bin.exists() and runs_scene(base, env, package, example)
+        same = runs and identical_work(name, package, env, base_bin, head_bin, base)
+        plan[name] = (package, example, env, (base_bin, base) if runs else None, (head_bin, ROOT), same)
+        to_warm.setdefault(head_bin, (env, ROOT))
+        if runs and not same:
+            to_warm.setdefault(base_bin, (env, base))
+
+    # Pre-warm every unique (side, example) binary in parallel once so cache
+    # initialization never blocks or races counted workers.
+    if to_warm:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=min(jobs, len(to_warm))) as pool:
+            warm_futs = {b: pool.submit(warm, b, env, co) for b, (env, co) in to_warm.items()}
+            warm_errors = {}
+            for b, fut in warm_futs.items():
+                try:
+                    fut.result()
+                except Infra as error:
+                    warm_errors[b] = error
+        if warm_errors:
+            for name, (_, _, _, base_side, head_side, same) in list(plan.items()):
+                err = warm_errors.get(head_side[0]) or (warm_errors.get(base_side[0]) if base_side and not same else None)
+                if err is not None:
+                    results[name] = err
+                    del plan[name]
+
+    # Dispatch BOTH base and head counts independently across `jobs` workers in
+    # LPT order, and dispatch placement recounts into the same pool as needed.
     with concurrent.futures.ThreadPoolExecutor(max_workers=jobs) as pool:
-        for future in [pool.submit(run, group) for group in groups.values()]:
-            future.result()
-    run([scene for scene in scenes if scene[0] not in AT_ONCE])
+        pending = {}
+        for name, package, example, env in parallel_scenes:
+            if name not in plan:
+                continue
+            _, _, _, base_side, head_side, same = plan[name]
+            fair = name in FAIR
+            h_fut = pool.submit(count, head_side[0], env, head_side[1], fair=fair, scene=name)
+            b_fut = (pool.submit(count, base_side[0], env, base_side[1], fair=fair, scene=name)
+                     if base_side is not None and not same else None)
+            pending[name] = (h_fut, b_fut)
+
+        recounts = {}
+        first_pass = {}
+        for name in list(pending):
+            h_fut, b_fut = pending[name]
+            package, _, env, base_side, head_side, same = plan[name]
+            try:
+                after = h_fut.result()
+                if base_side is None:
+                    results[name] = (None, after, None, [])
+                    continue
+                if same:
+                    with lock:
+                        CHANGES[name] = 0
+                    results[name] = (after, after, 0.0, [0.0])
+                    continue
+                before = b_fut.result()
+            except Infra as error:
+                results[name] = error
+                continue
+            delta0 = (after - before) / before * 100
+            diff0 = after - before
+            first_pass[name] = (before, after, delta0, diff0)
+            if scripted(name, package) and abs(delta0) > RECOUNT:
+                fair = name in FAIR
+                recounts[name] = [
+                    (
+                        pool.submit(count, base_side[0], env, base_side[1], placement, fair=fair, scene=f'{name}.p{i}'),
+                        pool.submit(count, head_side[0], env, head_side[1], placement, fair=fair, scene=f'{name}.p{i}'),
+                    )
+                    for i, placement in enumerate(PLACEMENTS)
+                ]
+            else:
+                with lock:
+                    CHANGES[name] = diff0
+                results[name] = (before, after, delta0, [delta0])
+
+        for name, pairs in recounts.items():
+            before, after, delta0, diff0 = first_pass[name]
+            deltas = [delta0]
+            differences = [diff0]
+            try:
+                for b_fut, h_fut in pairs:
+                    placed = b_fut.result()
+                    moved = h_fut.result() - placed
+                    deltas.append(moved / placed * 100)
+                    differences.append(moved)
+            except Infra as error:
+                results[name] = error
+                continue
+            median = statistics.median(deltas)
+            with lock:
+                CHANGES[name] = differences[deltas.index(median)]
+            results[name] = (before, after, median, deltas)
+
+    # Non-AT_ONCE scenes stay strictly serial and two-sided after the parallel pool drains.
+    for name, package, example, env in serial_scenes:
+        head_bin = WORK / 'gate-bin-head' / example
+        base_bin = WORK / 'gate-bin-base' / example
+        runs = base_bin.exists() and runs_scene(base, env, package, example)
+        try:
+            results[name] = compared(name, package, env, (base_bin, base) if runs else None, (head_bin, ROOT))
+        except Infra as error:
+            results[name] = error
     return results
+
+
+def native_at_once(scenes, base, jobs, runs_map, identical_map):
+    """Run `allocations` and `fingerprint` native runs in parallel across `jobs`
+    workers (skipping duplicate base runs for byte-for-byte identical binaries),
+    returning `(allocated_map, allocs_time, printed_map, print_time)`."""
+    allocated, printed = {}, {}
+    allocs_time = print_time = 0.0
+    if not (ALLOCS or FINGERPRINT):
+        return allocated, allocs_time, printed, print_time
+    same_run()
+    if ALLOCS:
+        count_allocs()
+    scripts_of(base)
+    scripts_of(ROOT)
+    workers = max(1, jobs)
+
+    if ALLOCS:
+        t0 = time.monotonic()
+        def run_alloc(scene):
+            name, _, example, env = scene
+            head_bin = WORK / 'gate-bin-head' / example
+            base_bin = WORK / 'gate-bin-base' / example
+            runs = runs_map[name]
+            sc = name if workers > 1 else None
+            after = allocations(head_bin, env, ROOT, scene=sc)
+            if not runs:
+                before = None
+            elif identical_map.get(name):
+                before = {'failed': True} if after is None else dict(after)
+            else:
+                before = allocations(base_bin, env, base, scene=sc) or {'failed': True}
+            return name, (name, env, before, after)
+
+        if workers == 1:
+            for scene in scenes:
+                k, v = run_alloc(scene)
+                allocated[k] = v
+        else:
+            with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+                for k, v in pool.map(run_alloc, scenes):
+                    allocated[k] = v
+        allocs_time = time.monotonic() - t0
+
+    if FINGERPRINT:
+        t0 = time.monotonic()
+        def run_fp(scene):
+            name, _, example, env = scene
+            head_bin = WORK / 'gate-bin-head' / example
+            base_bin = WORK / 'gate-bin-base' / example
+            runs = runs_map[name]
+            sc = name if workers > 1 else None
+            after = fingerprint(head_bin, env, ROOT, scene=sc)
+            if not runs:
+                before = None
+            elif identical_map.get(name):
+                before = 'failed' if after is None else list(after)
+            else:
+                before = fingerprint(base_bin, env, base, scene=sc)
+                before = 'failed' if before is None else before
+            return name, (name, before, after)
+
+        if workers == 1:
+            for scene in scenes:
+                k, v = run_fp(scene)
+                printed[k] = v
+        else:
+            with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+                for k, v in pool.map(run_fp, scenes):
+                    printed[k] = v
+        print_time = time.monotonic() - t0
+
+    return allocated, allocs_time, printed, print_time
 
 
 def worth_explaining(rows, floor=None, spread=None, most=None):
@@ -780,9 +1133,18 @@ def by_function(rows, scenes, base, budget=None, clock=time.monotonic, found=Non
             break
         _, package, example, env = scenes[name]
         try:
-            for side, binary, checkout in (('base', WORK / 'gate-bin-base' / example, base),
-                                           ('head', WORK / 'gate-bin-head' / example, ROOT)):
-                count(binary, env, checkout, out=str(into / f'{name}.{side}.cg'), fair=name in FAIR)
+            sides = (('base', WORK / 'gate-bin-base' / example, base),
+                     ('head', WORK / 'gate-bin-head' / example, ROOT))
+            sc = name if (JOBS > 1 and name in AT_ONCE) else None
+            if JOBS > 1:
+                with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+                    futs = [pool.submit(count, binary, env, checkout, out=str(into / f'{name}.{side}.cg'),
+                                        fair=name in FAIR, scene=sc) for side, binary, checkout in sides]
+                    for fut in futs:
+                        fut.result()
+            else:
+                for side, binary, checkout in sides:
+                    count(binary, env, checkout, out=str(into / f'{name}.{side}.cg'), fair=name in FAIR)
             report, groups, total = cgdiff.diff(into / f'{name}.base.cg', into / f'{name}.head.cg')
         except (Infra, OSError, ValueError) as error:
             print(f'=== {name}: no functions ({error})', flush=True)
@@ -818,12 +1180,13 @@ def layout_of(deltas):
 def preload(name):
     """`name`.c built for preloading, once a run."""
     built = WORK / f'{name}.so'
-    if built not in COPIED:
-        WORK.mkdir(parents=True, exist_ok=True)
-        source = pathlib.Path(__file__).with_name(f'{name}.c')
-        subprocess.run(['cc', '-O2', '-fno-builtin', '-fno-tree-loop-distribute-patterns', '-shared', '-fPIC', '-o',
-                        str(built), str(source)], check=True)
-        COPIED.add(built)
+    with _LOCK:
+        if built not in COPIED:
+            WORK.mkdir(parents=True, exist_ok=True)
+            source = pathlib.Path(__file__).with_name(f'{name}.c')
+            subprocess.run(['cc', '-O2', '-fno-builtin', '-fno-tree-loop-distribute-patterns', '-shared', '-fPIC', '-o',
+                            str(built), str(source)], check=True)
+            COPIED.add(built)
     return built
 
 
@@ -832,25 +1195,31 @@ def heap_shift():
     return preload('heap_shift')
 
 
-def library_calls(binary, env, checkout):
+def library_calls(binary, env, checkout, scene=None):
     """What `binary` asks of the C library in the scene `env` describes
     (`count_calls.c`): each function's calls and bytes, `{'memcpy': (calls,
     bytes), ...}`, from a native run as `allocations` is, or None when it
     failed."""
-    warm(binary, env, checkout)
-    out = WORK / 'calls.txt'
+    cache_dir = _scene_cache(binary, env, checkout, scene) if scene else None
+    if cache_dir is None:
+        warm(binary, env, checkout)
+    out = WORK / f'calls-{next(_SEQ)}.txt'
     out.unlink(missing_ok=True)
-    environ = environment(binary, env, checkout)
+    environ = (environment(binary, env, checkout, cache_dir=cache_dir)
+               if cache_dir is not None else environment(binary, env, checkout))
     environ['LD_PRELOAD'] = f'{environ["LD_PRELOAD"]} {preload("count_calls")}'
     environ['ZGX_CALLS_OUT'] = str(out)
-    result = subprocess.run([str(binary)], env=environ, capture_output=True, text=True)
-    if result.returncode or not out.exists():
-        return None
-    found = {}
-    for line in out.read_text().splitlines():
-        name, calls, size = line.split()
-        found[name] = (int(calls), int(size))
-    return found
+    try:
+        result = subprocess.run([str(binary)], env=environ, capture_output=True, text=True)
+        if result.returncode or not out.exists():
+            return None
+        found = {}
+        for line in out.read_text().splitlines():
+            name, calls, size = line.split()
+            found[name] = (int(calls), int(size))
+        return found
+    finally:
+        out.unlink(missing_ok=True)
 
 
 def differing(before, after):
@@ -925,7 +1294,14 @@ def layout_rows(rows, found, scenes, base, clock=time.monotonic, counted=None, a
         binary = WORK / 'gate-bin-base' / example
         try:
             fair = name in FAIR
-            base_counts = [counted(binary, env, base, fair=fair, shift=shift) for shift in SHIFTS]
+            if JOBS > 1 and counted is count:
+                heap_shift()
+                with concurrent.futures.ThreadPoolExecutor(max_workers=min(JOBS, len(SHIFTS))) as pool:
+                    futs = [pool.submit(counted, binary, env, base, fair=fair, shift=shift,
+                                        scene=f'{name}-s{shift}') for shift in SHIFTS]
+                    base_counts = [fut.result() for fut in futs]
+            else:
+                base_counts = [counted(binary, env, base, fair=fair, shift=shift) for shift in SHIFTS]
         except Infra as error:
             lines.append((name, delta, f'no range: {str(error).splitlines()[0]}'))
             continue
@@ -936,8 +1312,15 @@ def layout_rows(rows, found, scenes, base, clock=time.monotonic, counted=None, a
         rise = changes.get(name, after - before)
         reach = min(high - low, LAYOUT_CEILING / 100 * before)
         spread = reach / before * 100
-        sides = [asked(WORK / side / example, env, checkout) for side, checkout in
-                 (('gate-bin-base', base), ('gate-bin-head', ROOT))]
+        if JOBS > 1 and asked is library_calls:
+            preload('count_calls')
+            with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+                futs = [pool.submit(asked, WORK / side / example, env, checkout, scene=name)
+                        for side, checkout in (('gate-bin-base', base), ('gate-bin-head', ROOT))]
+                sides = [fut.result() for fut in futs]
+        else:
+            sides = [asked(WORK / side / example, env, checkout) for side, checkout in
+                     (('gate-bin-base', base), ('gate-bin-head', ROOT))]
         if None in sides:
             lines.append((name, delta, 'no counts of what it asks of the C library'))
             continue
@@ -992,22 +1375,24 @@ def same_run():
     one binary count differently from run to run (Luau's collector and
     script calls pacing themselves by the clock, std's hash seeds)."""
     built = WORK / 'same_run.so'
-    if built not in COPIED:
-        WORK.mkdir(parents=True, exist_ok=True)
-        source = pathlib.Path(__file__).with_name('same_run.c')
-        subprocess.run(['cc', '-O2', '-shared', '-fPIC', '-o', str(built), str(source)], check=True)
-        COPIED.add(built)
+    with _LOCK:
+        if built not in COPIED:
+            WORK.mkdir(parents=True, exist_ok=True)
+            source = pathlib.Path(__file__).with_name('same_run.c')
+            subprocess.run(['cc', '-O2', '-shared', '-fPIC', '-o', str(built), str(source)], check=True)
+            COPIED.add(built)
     return built
 
 
 def count_allocs():
     """`count_allocs.c` built for preloading, once a run (`allocations`)."""
     built = WORK / 'count_allocs.so'
-    if built not in COPIED:
-        WORK.mkdir(parents=True, exist_ok=True)
-        source = pathlib.Path(__file__).with_name('count_allocs.c')
-        subprocess.run(['cc', '-O2', '-shared', '-fPIC', '-o', str(built), str(source)], check=True)
-        COPIED.add(built)
+    with _LOCK:
+        if built not in COPIED:
+            WORK.mkdir(parents=True, exist_ok=True)
+            source = pathlib.Path(__file__).with_name('count_allocs.c')
+            subprocess.run(['cc', '-O2', '-shared', '-fPIC', '-o', str(built), str(source)], check=True)
+            COPIED.add(built)
     return built
 
 
@@ -1022,7 +1407,7 @@ ALLOCS_FLOOR = 1000
 UNITS = ('TICKS', 'FRAMES', 'OPS')
 
 
-def allocations(binary, env, checkout):
+def allocations(binary, env, checkout, scene=None):
     """What `binary` allocates in the scene `env` describes, counted by
     `count_allocs.so`: a native run (no valgrind) in the environment the
     counted runs have (`environment`), the counter preloaded after
@@ -1032,17 +1417,23 @@ def allocations(binary, env, checkout):
     gate nothing, so a failure here is reported, not raised."""
     # Warm, as a count is (`warm`): a cache written at a first launch (the
     # font cache's, 8,973 allocations) is not the scene's.
-    warm(binary, env, checkout)
-    out = WORK / 'allocs.txt'
+    cache_dir = _scene_cache(binary, env, checkout, scene) if scene else None
+    if cache_dir is None:
+        warm(binary, env, checkout)
+    out = WORK / f'allocs-{next(_SEQ)}.txt'
     out.unlink(missing_ok=True)
-    environ = environment(binary, env, checkout)
+    environ = (environment(binary, env, checkout, cache_dir=cache_dir)
+               if cache_dir is not None else environment(binary, env, checkout))
     environ['LD_PRELOAD'] = f'{environ["LD_PRELOAD"]} {count_allocs()}'
     environ['ZGX_ALLOC_COUNT_OUT'] = str(out)
-    result = subprocess.run([str(binary)], env=environ, capture_output=True, text=True)
-    if result.returncode or not out.exists():
-        return None
-    fields = ('allocations', 'reallocations', 'frees', 'bytes', 'peak')
-    return dict(zip(fields, map(int, out.read_text().split())))
+    try:
+        result = subprocess.run([str(binary)], env=environ, capture_output=True, text=True)
+        if result.returncode or not out.exists():
+            return None
+        fields = ('allocations', 'reallocations', 'frees', 'bytes', 'peak')
+        return dict(zip(fields, map(int, out.read_text().split())))
+    finally:
+        out.unlink(missing_ok=True)
 
 
 def unit_of(env):
@@ -1066,24 +1457,30 @@ UNPRINTED = {
 READ_BACK = {'3d-textured', '3d-mixed'}
 
 
-def fingerprint(binary, env, checkout):
+def fingerprint(binary, env, checkout, scene=None):
     """What `binary` draws in the scene `env` describes, as the bench's
     flushes hash it (`scripts/perf/fingerprint`, `ZGX_FINGERPRINT`): a native
     run of its own, as `allocations` is but without the counter (the hashing
     allocates). A list of (paint, damage) hashes, a flush each (damage `-`
     where the bench's flush is a harness's), [] for a bench that gives none,
     or None when the run failed."""
-    warm(binary, env, checkout)
-    out = WORK / 'fingerprint.txt'
+    cache_dir = _scene_cache(binary, env, checkout, scene) if scene else None
+    if cache_dir is None:
+        warm(binary, env, checkout)
+    out = WORK / f'fingerprint-{next(_SEQ)}.txt'
     out.unlink(missing_ok=True)
-    environ = environment(binary, env, checkout)
+    environ = (environment(binary, env, checkout, cache_dir=cache_dir)
+               if cache_dir is not None else environment(binary, env, checkout))
     environ['ZGX_FINGERPRINT'] = str(out)
-    result = subprocess.run([str(binary)], env=environ, capture_output=True, text=True)
-    if result.returncode:
-        return None
-    if not out.exists():
-        return []
-    return [tuple(line.split()) for line in out.read_text().splitlines() if line.strip()]
+    try:
+        result = subprocess.run([str(binary)], env=environ, capture_output=True, text=True)
+        if result.returncode:
+            return None
+        if not out.exists():
+            return []
+        return [tuple(line.split()) for line in out.read_text().splitlines() if line.strip()]
+    finally:
+        out.unlink(missing_ok=True)
 
 
 def output_of(name, before, after):
@@ -1151,9 +1548,17 @@ def allocation_lines(rows):
     return lines
 
 
-def table_lines(rows, failed, threshold, sha):
+# What the counts were made on (ZGX_GATE_MACHINE: CI's `xeon` or `hosted`).
+# A count is exact on one machine and moves with the CPU (core count, caches:
+# up to 27% on one scene between CI's two), so only a change measured on one
+# machine means anything: the table names it.
+MACHINE = os.environ.get('ZGX_GATE_MACHINE', '')
+
+
+def table_lines(rows, failed, threshold, sha, machine=MACHINE):
     """The instruction table, a row a scene of `rows`."""
-    table = [f'**Instruction counts** (cachegrind, exact) against `{sha}`; the gate fails above '
+    on = f' on **{machine}**, base and head alike (compare changes, not counts, across machines)' if machine else ''
+    table = [f'**Instruction counts** (cachegrind, exact) against `{sha}`{on}; the gate fails above '
              f'+{threshold:g}%.', '', '| scene | base | head | change |', '| --- | ---: | ---: | ---: |']
     for name, before, after, delta, deltas in rows:
         flag = ' ⚠️' if name in failed else ''
@@ -1202,9 +1607,12 @@ def merge(paths, threshold, markdown):
     shas = {r['base'] for r in results}
     if len(shas) != 1:
         sys.exit(f'GATE INFRA FAILURE (not a performance result): the parts measured against {sorted(shas)}')
+    machines = {r.get('machine', '') for r in results}
+    if len(machines) != 1:
+        sys.exit(f'GATE INFRA FAILURE (not a performance result): the parts counted on {sorted(machines)}')
     parts = [part for part in PARTS if any(part in r['parts'] for r in results)]
     order = {scene[0]: at for at, scene in enumerate(SCENES)}
-    whole = {'base': shas.pop()}
+    whole = {'base': shas.pop(), 'machine': machines.pop()}
     for key in ('rows', 'printed', 'allocated', 'told'):
         whole[key] = sorted((item for r in results for item in r[key]), key=lambda item: order.get(item[0], 0))
     whole['explained'] = [row for r in results for row in r['explained']]
@@ -1216,7 +1624,7 @@ def merge(paths, threshold, markdown):
         verdict += f' (of the builds {", ".join(parts)} alone)'
     print(verdict, flush=True)
     if markdown:
-        text = table_lines(whole['rows'], whole['failed'], threshold, whole['base'])
+        text = table_lines(whole['rows'], whole['failed'], threshold, whole['base'], whole['machine'])
         for lines in sections(whole):
             text += [''] + lines
         for lines in explanations(whole):
@@ -1224,6 +1632,18 @@ def merge(paths, threshold, markdown):
         pathlib.Path(markdown).write_text('\n'.join(text) + '\n')
     if whole['failed']:
         sys.exit(verdict)
+
+
+def left_over(dirs):
+    """The first of `dirs` (paths, or None) that already holds something:
+    the binary cache before the head is built into it, the functions
+    directory before the counts. On a self-hosted runner whose wipe failed,
+    another job's binaries sat where this one's go (perf-xeon, Dec 7); a
+    run starts from nothing or doesn't start."""
+    for path in dirs:
+        if path and pathlib.Path(path).is_dir() and any(pathlib.Path(path).iterdir()):
+            return pathlib.Path(path)
+    return None
 
 
 def main():
@@ -1261,6 +1681,10 @@ def main():
                    capture_output=True)
     cache = os.environ.get('ZGX_GATE_BIN_CACHE')
     cache = pathlib.Path(cache) if cache else None
+    left = left_over(([cache] if args.stage != 'run' else []) + ([FUNCTIONS] if args.stage != 'head' else []))
+    if left:
+        sys.exit(f'INFRA: the gate found {left} written before it began: a job before this one left it (a wipe that '
+                 'failed), and what this run writes there could be mixed with it, so nothing is counted')
     # The base's from the cache, before the head's take its place there.
     cached = args.stage != 'head' and cache is not None and built(base, cache, parts)
     if cached:
@@ -1280,7 +1704,7 @@ def main():
         build(base, target, WORK / 'gate-bin-base', parts)
     sha = subprocess.run(['git', 'rev-parse', '--short', args.base], cwd=ROOT, capture_output=True,
                          text=True).stdout.strip()
-    result = {'base': sha, 'parts': list(parts), 'rows': [], 'failed': [], 'printed': [], 'print_time': 0.0,
+    result = {'base': sha, 'machine': MACHINE, 'parts': list(parts), 'rows': [], 'failed': [], 'printed': [], 'print_time': 0.0,
               'allocated': [], 'allocs_time': 0.0, 'explained': [], 'told': [], 'layout_time': None}
 
     def keep():
@@ -1289,18 +1713,33 @@ def main():
 
     rows, failed = result['rows'], result['failed']
     ours = [scene for scene in SCENES if part_of(scene[1]) in parts]
+    runs_map = {}
+    identical_map = {}
+    for name, package, example, env in ours:
+        base_binary = WORK / 'gate-bin-base' / example
+        head_binary = WORK / 'gate-bin-head' / example
+        runs = base_binary.exists() and runs_scene(base, env, package, example)
+        runs_map[name] = runs
+        identical_map[name] = runs and identical_work(name, package, env, base_binary, head_binary, base)
     at_once = counted_at_once(ours, base, JOBS) if JOBS > 1 else {}
     if JOBS > 1:
         print(f'counted {JOBS} scenes at once', flush=True)
+    allocated_map, allocs_time, printed_map, print_time = native_at_once(ours, base, JOBS, runs_map, identical_map)
+    result['allocs_time'] = allocs_time
+    result['print_time'] = print_time
     for name, package, example, env in ours:
         base_binary = WORK / 'gate-bin-base' / example
         head_binary = WORK / 'gate-bin-head' / example
         try:
-            runs = base_binary.exists() and runs_scene(base, env, package, example)
+            runs = runs_map[name]
             if name in at_once:
                 if isinstance(at_once[name], Infra):
                     raise at_once[name]
                 before, after, delta, deltas = at_once[name]
+            elif name in AT_ONCE and identical_map[name]:
+                after = count(head_binary, env, ROOT, fair=name in FAIR)
+                CHANGES[name] = 0
+                before, delta, deltas = after, 0.0, [0.0]
             else:
                 before, after, delta, deltas = compared(name, package, env, (base_binary, base) if runs else None,
                                                         (head_binary, ROOT))
@@ -1312,20 +1751,14 @@ def main():
         if delta is not None and delta > args.threshold:
             failed.append(name)
         rows.append((name, before, after, delta, deltas))
-        if ALLOCS:
-            started = time.monotonic()
-            allocated_before = (allocations(base_binary, env, base) or {'failed': True}) if runs else None
-            result['allocated'].append((name, env, allocated_before, allocations(head_binary, env, ROOT)))
-            result['allocs_time'] += time.monotonic() - started
-        if FINGERPRINT:
-            started = time.monotonic()
-            printed_before = None
-            if runs:
-                printed_before = fingerprint(base_binary, env, base)
-                printed_before = 'failed' if printed_before is None else printed_before
-            result['printed'].append((name, printed_before, fingerprint(head_binary, env, ROOT)))
-            result['print_time'] += time.monotonic() - started
-        shown = f'{before / 1e6:10.1f} M {after / 1e6:10.1f} M {delta:+7.2f}%' if before else f'{"new":>12} {after / 1e6:10.1f} M'
+        if name in allocated_map:
+            result['allocated'].append(allocated_map[name])
+        if name in printed_map:
+            result['printed'].append(printed_map[name])
+        if before:
+            shown = f'{before / 1e6:10.1f} M {after / 1e6:10.1f} M {delta:+7.2f}%'
+        else:
+            shown = f'{"new":>12} {after / 1e6:10.1f} M'
         if len(deltas) > 1:
             shown += f'  median of {", ".join(f"{d:+.3f}%" for d in deltas)}{layout_of(deltas)}'
         print(f'{name:14} {shown}', flush=True)

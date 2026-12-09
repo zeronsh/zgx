@@ -5686,7 +5686,7 @@ dependencies = [
 
 [[package]]
 name = "zgx-harfrust"
-version = "0.5.4"
+version = "0.5.5"
 dependencies = [
  "bitflags 2.13.2",
  "bytemuck",
@@ -5819,7 +5819,7 @@ dependencies = [
 
 [[package]]
 name = "zgx-taffy"
-version = "0.9.2"
+version = "0.9.3"
 dependencies = [
  "arrayvec",
  "grid",

@@ -9,6 +9,7 @@ rust-version.workspace = true
 description = "The desktop host for zgx: windows, menus, dialogs, clipboard, IME and accessibility on macOS, Windows and Linux."
 keywords = ["gui", "desktop", "winit", "accessibility", "ime"]
 categories = ["gui"]
+autotests = false
 
 [features]
 # Image formats (see zgx-gpu): all by default.
@@ -197,10 +198,39 @@ harness = false
 name = "window_position"
 harness = false
 
+# On the main thread, where AppKit's loop runs: one turn per deadline.
+[[test]]
+name = "wake_once"
+harness = false
+
 # On the main thread: exercises AccessKit's KVO-safe NSView subclass teardown.
 [[test]]
 name = "macos_kvo_teardown"
 harness = false
+
+# Area binary (see AGENTS.md): one link for desktop integration tests.
+[[test]]
+name = "desktop"
+path = "tests/desktop/main.rs"
+
+# Standalone: counting global allocator, winit single event loop, process-wide font.
+[[test]]
+name = "accessibility_allocations"
+
+[[test]]
+name = "early_context"
+
+[[test]]
+name = "loop_exit"
+
+[[test]]
+name = "opaque_swap_chain"
+
+[[test]]
+name = "proxy_wake"
+
+[[test]]
+name = "raster_font"
 
 [dev-dependencies]
 # The perf gate's output check, called by the gate benches each frame.

@@ -5,7 +5,6 @@
 //! placed alike within a tenth of a pixel; at 13 px, where Core Text draws
 //! its own way (as macOS's own text does), placed within half a pixel and
 //! as heavy within 12%.
-#![cfg(target_os = "macos")]
 use cosmic_text::{CacheKey, CacheKeyFlags, FontSystem, SwashCache, SwashImage, fontdb};
 
 const DEJAVU: &[u8] = include_bytes!("../../../comparisons/fonts/DejaVuSans.ttf");
@@ -99,6 +98,109 @@ fn core_texts_glyphs_match_swashs() {
             }
         }
     }
+}
+
+/// Text's glyphs (`text::glyph_image`) are Core Text's on macOS, as AppKit
+/// and Chrome draw them: at small sizes Core Graphics covers a stem's ends
+/// otherwise than swash (a 12 px line of Geist had 5% less ink than both),
+/// and most of these glyphs differ from swash's.
+#[test]
+fn texts_glyphs_are_core_texts() {
+    let mut db = fontdb::Database::new();
+    db.load_font_data(include_bytes!("fonts/GeistVariable-subset.ttf").to_vec());
+    let mut fonts = FontSystem::new_with_locale_and_db("en-US".into(), db);
+    let id = fonts.db().faces().next().expect("Geist").id;
+    let font = fonts.get_font(id, fontdb::Weight::NORMAL).expect("a font");
+    let charmap = font.as_swash().charmap();
+    let mut swash = SwashCache::new();
+    let (mut glyphs, mut unlike_swash) = (0, 0);
+    for size in [11., 12., 13., 14.] {
+        for x in [0., 0.5] {
+            for c in "Retained views hold".chars().filter(|c| *c != ' ') {
+                let (key, _, _) = CacheKey::new(
+                    id,
+                    charmap.map(c),
+                    size,
+                    (x, 0.),
+                    fontdb::Weight::NORMAL,
+                    0,
+                    CacheKeyFlags::empty(),
+                );
+                let what = format!("{c:?} at {size} px, x + {x}");
+                let ours = zgx_gpu::text::glyph_image(&mut swash, &mut fonts, key).expect("drawn");
+                let theirs = zgx_gpu::core_text_glyph(&mut fonts, key).expect("Core Text draws it");
+                let at = |p: cosmic_text::Placement| (p.left, p.top, p.width, p.height);
+                assert_eq!(
+                    (at(ours.placement), &ours.data),
+                    (at(theirs.placement), &theirs.data),
+                    "{what}"
+                );
+                let swashs = swash
+                    .get_image_uncached(&mut fonts, key)
+                    .expect("swash draws it");
+                glyphs += 1;
+                unlike_swash += usize::from(
+                    (at(swashs.placement), &swashs.data) != (at(ours.placement), &ours.data),
+                );
+            }
+        }
+    }
+    assert!(
+        unlike_swash * 2 > glyphs,
+        "{unlike_swash} of {glyphs} unlike swash's"
+    );
+}
+
+/// Glyphs drawn together on the system's threads (`text::glyph_images`, a
+/// text's glyphs at its first miss) are each the glyph drawn alone: spaces
+/// (swash's), smoothed ones and one past the kept canvas among them.
+#[test]
+fn glyphs_drawn_together_are_each_drawn_alone() {
+    let mut db = fontdb::Database::new();
+    db.load_font_data(include_bytes!("fonts/GeistVariable-subset.ttf").to_vec());
+    let mut fonts = FontSystem::new_with_locale_and_db("en-US".into(), db);
+    let id = fonts.db().faces().next().expect("Geist").id;
+    let font = fonts.get_font(id, fontdb::Weight::NORMAL).expect("a font");
+    let charmap = font.as_swash().charmap();
+    let mut keys = Vec::new();
+    for (size, smoothing) in [(11., 0), (13., 3), (16., 5), (300., 1)] {
+        for x in [0., 0.25, 0.5] {
+            for c in "Retained views hold".chars() {
+                let flags = CacheKeyFlags::from_bits_retain(smoothing << 6);
+                let (key, _, _) = CacheKey::new(
+                    id,
+                    charmap.map(c),
+                    size,
+                    (x, 0.),
+                    fontdb::Weight::NORMAL,
+                    0,
+                    flags,
+                );
+                keys.push(key);
+            }
+        }
+    }
+    let mut swash = SwashCache::new();
+    let mut together = Vec::new();
+    zgx_gpu::text::glyph_images(&mut swash, &mut fonts, &keys, &mut together);
+    assert_eq!(together.len(), keys.len());
+    let at = |image: &Option<SwashImage>| {
+        image.as_ref().map(|i| {
+            let p = i.placement;
+            ((p.left, p.top, p.width, p.height), i.data.clone())
+        })
+    };
+    let mut drawn = 0;
+    for (key, image) in keys.iter().zip(&together) {
+        let alone = zgx_gpu::text::glyph_image(&mut swash, &mut fonts, *key);
+        assert_eq!(at(image), at(&alone), "{key:?}");
+        drawn += usize::from(image.as_ref().is_some_and(|i| !i.data.is_empty()));
+    }
+    assert!(
+        drawn * 10 > keys.len() * 8,
+        "{drawn} of {} drawn",
+        keys.len()
+    );
 }
 
 /// Font smoothing (`SMOOTHING` on its key, `text::smoothing` of its colour)

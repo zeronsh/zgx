@@ -20,18 +20,46 @@ pub fn glyph_image(
     if size.is_nan() || size > MAX_GLYPH_SIZE {
         return None;
     }
-    // swash's, thickened by `SMOOTHING` as CoreGraphics would (zgx's swash
-    // fork, `Render::dilate_box`); Core Text's only for a face whose shapes
-    // swash can't draw (macOS 26's PingFang, `hvgl` only).
-    let image = swash.get_image_uncached(fonts, key);
+    // On macOS, Core Text's, as macOS and Chrome draw it: swash's outlines
+    // cover the same area, but Core Graphics' coverage differs at small
+    // sizes (a stem's top row whole where swash's is half), so a line of
+    // Geist at 12px had 5% less ink than Chrome's and AppKit's, which match.
+    // Elsewhere, and for a colour face or one Core Text can't read, swash's,
+    // thickened by `SMOOTHING` as CoreGraphics would (zgx's swash fork,
+    // `Render::dilate_box`).
     #[cfg(target_os = "macos")]
-    if image
-        .as_ref()
-        .is_none_or(|image| image.placement.width == 0 || image.placement.height == 0)
-    {
-        return crate::core_text_glyphs::glyph_image(fonts, key).or(image);
+    if let Some(image) = crate::core_text_glyphs::glyph_image(fonts, key) {
+        return Some(image);
     }
-    image
+    swash.get_image_uncached(fonts, key)
+}
+/// `glyph_image` of each of `keys`, in `images` by index: Core Text's
+/// drawn on the system's threads at once (a page's first frame draws a
+/// thousand or more); one after another if one is too large for it.
+#[cfg(target_os = "macos")]
+#[doc(hidden)]
+pub fn glyph_images(
+    swash: &mut cosmic_text::SwashCache,
+    fonts: &mut FontSystem,
+    keys: &[cosmic_text::CacheKey],
+    images: &mut Vec<Option<cosmic_text::SwashImage>>,
+) {
+    let fits = |key: &cosmic_text::CacheKey| {
+        let size = f32::from_bits(key.font_size_bits);
+        !size.is_nan() && size <= MAX_GLYPH_SIZE
+    };
+    #[cfg(target_os = "macos")]
+    if keys.iter().all(fits) {
+        crate::core_text_glyphs::glyph_images(fonts, keys, images);
+        for (image, &key) in images.iter_mut().zip(keys) {
+            if image.is_none() {
+                *image = swash.get_image_uncached(fonts, key);
+            }
+        }
+        return;
+    }
+    images.clear();
+    images.extend(keys.iter().map(|&key| glyph_image(swash, fonts, key)));
 }
 /// How macOS's font smoothing thickens text of colour `color` (its alpha
 /// aside), for `smoothed`: 0 not at all (off macOS, and where the user
@@ -4340,6 +4368,34 @@ mod line_pitch_tests {
         for copy in [style.clone(), named("Geist"), style] {
             assert_eq!(line_pitch(&mut fonts, &copy, 13.), 17.);
             assert_eq!(line_pitch(&mut fonts, &copy, 20.), 26.);
+        }
+    }
+
+    /// SF's run widths are Chrome's at every size: its tracking table
+    /// (`trak`) applies at the text's size, as HarfBuzz applies it where
+    /// Chrome shapes (0 at 12 px, -12/2048 em a glyph at 13, -46 at 20, +6
+    /// at 24). Untracked, only 12 px was Chrome's: 16 px was 6.25 px wider
+    /// over these 20 glyphs, 24 px 1.39 narrower. (Chrome's widths, the
+    /// parity harness's `line_height_system`, glyph 20's left edge less
+    /// glyph 0's.)
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn sf_advances_are_chromes_at_every_size() {
+        let mut fonts = crate::font_cache::system_fonts();
+        for (size, chrome) in [
+            (12., 121.25),
+            (13., 129.828_13),
+            (14., 138.453_13),
+            (16., 155.421_88),
+            (20., 187.1875),
+            (24., 219.265_63),
+        ] {
+            let run = ShapedText::new(&mut fonts, "System font at norma", size, None);
+            let width = run.size().0;
+            assert!(
+                (width - chrome).abs() < 0.05,
+                "SF at {size}: {width}, Chrome {chrome}"
+            );
         }
     }
 

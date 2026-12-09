@@ -28,7 +28,9 @@ def main():
                 if not select.select([xvfb.stdout], [], [], 30)[0]:
                     raise RuntimeError("owned Xvfb startup timed out")
                 display = ":" + xvfb.stdout.readline().strip()
-            env = dict(os.environ, DISPLAY=display, WINIT_X11_SCALE_FACTOR="1", ZGX_SECONDS="30", XDG_RUNTIME_DIR=runtime, XDG_CONFIG_HOME=runtime + "/config", XDG_CACHE_HOME=runtime + "/cache", GSETTINGS_BACKEND="memory", DBUS_SESSION_BUS_ADDRESS="unix:path=/nonexistent")
+            # The app's own timer only ends a stuck run: a loaded runner
+            # (software Vulkan, a 24 point blur) has taken over 30 s to reach the last check.
+            env = dict(os.environ, DISPLAY=display, WINIT_X11_SCALE_FACTOR="1", ZGX_SECONDS="300", XDG_RUNTIME_DIR=runtime, XDG_CONFIG_HOME=runtime + "/config", XDG_CACHE_HOME=runtime + "/cache", GSETTINGS_BACKEND="memory", DBUS_SESSION_BUS_ADDRESS="unix:path=/nonexistent")
             for key in ("WAYLAND_DISPLAY", "SWAYSOCK", "I3SOCK", "AT_SPI_BUS_ADDRESS"):
                 env.pop(key, None)
             with (args.output / "openbox.log").open("w") as log:
@@ -66,6 +68,9 @@ def main():
                     deadline = time.monotonic() + 5
                     time.sleep(.25)
                     while True:
+                        # Gone, it reports nothing more: its last report
+                        # would read as the app ignoring the input.
+                        assert app.poll() is None, "effects app exited: " + output.read_text()
                         matches = re.findall(r'EFFECTS opacity=([\d.]+) blur=([\d.]+) fade=([\d.]+) animate=(true|false) x=([\d.]+)', output.read_text())
                         if not matches:
                             # The window can show before the first report.

@@ -65,6 +65,15 @@ codegen-units = 1
 lto = "thin"
 codegen-units = 1
 
+# Browser tests of Luau and audio on wasm32: a debug Luau VM is too slow for a
+# browser, while release's ThinLTO and codegen-units = 1 cost 6+ minutes in CI
+# with no test benefit.
+[profile.wasm-test]
+inherits = "release"
+opt-level = 2
+lto = false
+codegen-units = 16
+
 # Text shaping (and the shaper under it), layout, the Luau bindings and the
 # terminal's screen model are forks published as zgx's own crates
 # (zgx-cosmic-text, zgx-harfrust, zgx-taffy, zgx-mlua, zgx-alacritty-terminal),

@@ -9,6 +9,7 @@ rust-version.workspace = true
 description = "The GPU renderer for zgx scenes, on wgpu: Metal, Direct3D 12 and Vulkan, repainting only what changed."
 keywords = ["gui", "renderer", "wgpu", "gpu", "text"]
 categories = ["gui", "rendering"]
+autotests = false
 
 # Image formats, each on by default. An app that never shows one can leave
 # it out (`default-features = false`) and save its decoder in the binary: a
@@ -119,7 +120,7 @@ objc2-quartz-core = { version = "0.3.2", default-features = false, features = ["
 # Tests encode JPEGs, and check ours against `image`'s decode of them.
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "webp"] }
 # Shaping with and without its kept advances (tests/variable_advances.rs).
-harfrust = { package = "zgx-harfrust", version = "0.5.4", path = "../../vendor/harfrust" }
+harfrust = { package = "zgx-harfrust", version = "0.5.5", path = "../../vendor/harfrust" }
 # wgpu's own counts of what it holds (textures, samplers, bind groups), for
 # tests that what a frame no longer shows is given back.
 wgpu = { version = "29.0.4", default-features = false, features = ["counters"] }
@@ -200,3 +201,85 @@ required-features = ["d3d11"]
 name = "d3d11_present"
 harness = false
 required-features = ["d3d11"]
+
+# Area binaries (see AGENTS.md): one link per area instead of ~100 links.
+[[test]]
+name = "rendering"
+path = "tests/rendering/main.rs"
+
+[[test]]
+name = "layers"
+path = "tests/layers/main.rs"
+
+[[test]]
+name = "text"
+path = "tests/text/main.rs"
+
+[[test]]
+name = "platform"
+path = "tests/platform/main.rs"
+
+# Standalone binaries: process-global state (font smoothing, heap/footprint,
+# decoded image release/wake hooks, cold shader cache, device loss / WARP
+# handover, env var mutation) or large self-throttled suites.
+[[test]]
+name = "app_shaders_d3d12"
+
+[[test]]
+name = "atlas_footprint"
+
+[[test]]
+name = "canvas"
+
+[[test]]
+name = "d3d12_validation"
+
+[[test]]
+name = "device_loss"
+
+[[test]]
+name = "font_smoothing"
+
+[[test]]
+name = "image_fit_budget"
+
+[[test]]
+name = "image_textures"
+
+[[test]]
+name = "metal_libraries_built"
+
+[[test]]
+name = "native_surfaces"
+
+[[test]]
+name = "pixels"
+
+[[test]]
+name = "renderers_on_threads"
+
+[[test]]
+name = "scroll_copy_over"
+
+[[test]]
+name = "shader_cache"
+
+[[test]]
+name = "shader_passes"
+
+[[test]]
+name = "shared_device_loss"
+
+[[test]]
+name = "shared_device_rest"
+
+# GPU views painted natively: a device made and retired per test, in a
+# process of its own as the other device tests.
+[[test]]
+name = "native_views"
+
+[[test]]
+name = "smoothing_atlas"
+
+[[test]]
+name = "warp_handover"

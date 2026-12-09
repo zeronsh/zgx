@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Replace a model during real text-input-v3 composition and verify recovery."""
-from sway_host import wait_for_openbox, sway_config
+from sway_host import openbox_command, wait_for_openbox, sway_config
 import argparse
 import json
 import os
@@ -54,7 +54,7 @@ def main():
             bus = launch('dbus', ['dbus-daemon','--config-file='+str(bus_config),'--nofork','--print-address=1'], stdout=subprocess.PIPE, text=True, start_new_session=True)
             if not select.select([bus.stdout], [], [], 10)[0]: raise RuntimeError('D-Bus timeout')
             env['DBUS_SESSION_BUS_ADDRESS'] = bus.stdout.readline().strip()
-            wm = launch('openbox', ['openbox'])
+            wm = launch('openbox', openbox_command(args.output))
             wait_for_openbox(env, args.output, wm)
             compositor = launch('sway', ['sway','--unsupported-gpu','--config',str(config)])
             deadline = time.monotonic()+10
@@ -125,8 +125,20 @@ def main():
                 # The fixture logs its initial model before its Wayland window
                 # maps. Wait for compositor focus before directing host input.
                 deadline=time.monotonic()+8
-                while not re.search(r'wl_keyboard[#@]\d+\.enter\(', (args.output/'protocol.log').read_text()):
+                while not (entered:=re.search(r'wl_keyboard[#@]\d+\.enter\(\d+, (wl_surface[#@]\d+)', (args.output/'protocol.log').read_text())):
                     if time.monotonic()>deadline: raise RuntimeError('Native editor window did not receive keyboard focus')
+                    time.sleep(.05)
+                # Sway gives the window the keyboard as it maps it, before
+                # the window is on its output: the fullscreen transaction
+                # waits for the app's first frame at the new size. A click in
+                # that gap lands on the bare workspace, which Sway focuses
+                # (seatop_default.c, "clicking an empty workspace"), and the
+                # keyboard never comes back: a loaded runner's slower frame
+                # failed both probes so. Click once the window's surface is on
+                # the output.
+                deadline=time.monotonic()+8
+                while not re.search(re.escape(entered.group(1))+r'\.enter\(wl_output', (args.output/'protocol.log').read_text()):
+                    if time.monotonic()>deadline: raise RuntimeError('Native editor window never reached its output')
                     time.sleep(.05)
                 click(100,76)
                 key('End')

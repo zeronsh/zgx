@@ -10,6 +10,7 @@ description = "zgx views as browser DOM (WebAssembly): fine-grained signals boun
 keywords = ["gui", "ui", "wasm", "dom", "reactive"]
 categories = ["gui", "wasm", "web-programming"]
 publish = false
+autotests = false
 
 [lib]
 crate-type = ["cdylib", "rlib"]
@@ -48,6 +49,24 @@ zgx = { path = "../zgx", default-features = false, features = ["dom", "trace"] }
 wasm-bindgen-test = "=0.3.77"
 wasm-bindgen-futures = "0.4.77"
 web-sys = { version = "0.3.104", features = ["Document", "DomRect", "Element", "Event", "EventInit", "HtmlButtonElement", "HtmlElement", "HtmlInputElement", "HtmlCollection", "KeyboardEvent", "KeyboardEventInit", "MouseEvent", "MouseEventInit", "Node", "NodeList", "PointerEvent", "PointerEventInit", "Window", "CssStyleDeclaration", "FocusEvent", "CanvasRenderingContext2d", "HtmlCanvasElement", "ImageData", "ClipboardEvent", "ClipboardEventInit", "DataTransfer", "DragEvent", "DragEventInit", "InputEvent", "InputEventInit", "CompositionEvent", "CompositionEventInit", "Selection", "Range", "StaticRange", "StaticRangeInit", "Text"] }
+
+# Area binary (see AGENTS.md): one wasm link and headless browser launch.
+[[test]]
+name = "dom"
+path = "tests/dom/main.rs"
+
+# Standalone: page-global CSP / deleted prototype / caught trap / MENU_HOST, or extra features.
+[[test]]
+name = "menus"
+
+[[test]]
+name = "panics"
+
+[[test]]
+name = "sheets"
+
+[[test]]
+name = "sheets_fallback"
 
 # The table benchmark (`bench/`): a page's module, built for wasm32.
 [[test]]

@@ -553,7 +553,7 @@ impl ActiveEventLoop {
 
     pub fn primary_monitor(&self) -> Option<MonitorHandle> {
         let monitor = monitor::primary_monitor();
-        Some(monitor)
+        (monitor.hmonitor() != 0).then_some(monitor)
     }
 
     #[cfg(feature = "rwh_05")]

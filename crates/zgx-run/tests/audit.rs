@@ -14,7 +14,7 @@ fn example(name: &str) -> PathBuf {
 
 #[test]
 fn the_examples_audit_clean_through_what_they_open() {
-    for name in [
+    let names = [
         "catalog",
         "dashboard",
         "mail",
@@ -26,14 +26,19 @@ fn the_examples_audit_clean_through_what_they_open() {
         "popups",
         "selectable",
         "composer_states",
-    ] {
+    ];
+    let mut catalog = None;
+    for name in names {
         let audit = audit_app(&example(name)).unwrap_or_else(|e| panic!("{name}: {e}"));
         assert!(audit.findings.is_empty(), "{name}: {}", audit.to_json());
         assert!(audit.errors.is_empty(), "{name}: {}", audit.to_json());
+        if name == "catalog" {
+            catalog = Some(audit);
+        }
     }
     // The catalogue's commands, its buttons pressed (its menu, popover,
     // dialog, toasts) and more are each a state of their own.
-    let catalog = audit_app(&example("catalog")).unwrap();
+    let catalog = catalog.expect("catalog audited");
     for state in [
         "start",
         "command:palette",

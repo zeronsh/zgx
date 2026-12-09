@@ -7,6 +7,7 @@ import re
 import subprocess
 import sys
 import unittest
+import urllib.error
 
 HERE = pathlib.Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
@@ -49,7 +50,9 @@ class RuleTests(unittest.TestCase):
             ("crates/zgx-gpu/README.md", NONE), ("vendor/winit/ZGX_PATCH.md", NONE),
             ("scripts/perf/README.md", NONE), (".github/workflows/release.yml", NONE),
             (".github/workflows/site.yml", NONE), (".github/workflows/ci-caches.yml", NONE),
-            (".github/workflows/perf-base.yml", NONE), (".github/ci/cache-worker/worker.js", NONE),
+            (".github/workflows/perf-base.yml", NONE), (".github/workflows/perf-image.yml", NONE),
+            (".github/workflows/xeon.yml", NONE),
+            (".github/ci/cache-worker/worker.js", NONE),
             ("comparisons/gpui/src/main.rs", NONE), ("fuzz/fuzz_targets/parse.rs", NONE),
         ])
 
@@ -133,6 +136,68 @@ class RuleTests(unittest.TestCase):
         self.assertIn("perf", plan.jobs_for("crates/zgx-desktop/examples/heavy_headless.rs"))
         self.assertNotIn("linux-wasm", plan.jobs_for("crates/zgx-desktop/src/lib.rs"))
 
+    def test_disabled_optional_dependencies_do_not_trigger_unrelated_jobs(self):
+        # Optional crates that a job does not enable via features should not
+        # trigger that job (e.g. zgx-audio does not trigger macos-metal/linux-gpu;
+        # zgx-c depends on it, so linux-odin and perf's micro_c_bench do).
+        for job in ("linux-gpu", "macos-metal"):
+            self.assertNotIn(job, plan.jobs_for("crates/zgx-audio/src/lib.rs"), job)
+        for job in ("linux-wasm", "linux-odin", "macos-metal"):
+            self.assertNotIn(job, plan.jobs_for("crates/zgx-3d/src/lib.rs"), job)
+        # zgx-c's terminal embed depends on zgx-terminal: linux-odin runs.
+        for job in ("linux-gpu", "macos-metal"):
+            self.assertNotIn(job, plan.jobs_for("crates/zgx-terminal/src/lib.rs"), job)
+        for job in ("linux-gpu", "linux-probes", "linux-odin", "macos-metal", "perf"):
+            self.assertNotIn(job, plan.jobs_for("crates/zgx-ghostty-sys/src/lib.rs"), job)
+
+    def test_every_example_with_tests_is_listed_in_ci(self):
+        """Replacing `--all-targets` with explicit `--example` flags in linux-test
+        and macos must never silently skip an example that contains `#[test]`."""
+        try:
+            listed = subprocess.run(["cargo", "metadata", "--format-version", "1", "--no-deps", "--offline"],
+                                    cwd=ROOT, capture_output=True, text=True, timeout=120)
+        except (OSError, subprocess.TimeoutExpired):
+            self.skipTest("no cargo")
+        if listed.returncode != 0:
+            self.skipTest("no full checkout")
+        meta = json.loads(listed.stdout)
+        ci = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+        # Map every non-feature-gated example in the packages tested by linux-test/macos.
+        tested_pkgs = {"zgx", "zgx-components", "zgx-desktop", "zgx-workload", "zgx-script"}
+        examples_with_tests: set[str] = set()
+        for pkg in meta["packages"]:
+            if pkg["name"] not in tested_pkgs:
+                continue
+            pkg_dir = pathlib.Path(pkg["manifest_path"]).parent
+            ex_dir = pkg_dir / "examples"
+            if not ex_dir.is_dir():
+                continue
+            # Collect files containing #[test] inside examples/.
+            test_files = [p for p in ex_dir.rglob("*.rs") if "#[test]" in p.read_text(encoding="utf-8", errors="replace")]
+            if not test_files:
+                continue
+            for target in pkg["targets"]:
+                if "example" not in target["kind"] or target.get("required-features"):
+                    continue
+                src = pathlib.Path(target["src_path"])
+                src_text = src.read_text(encoding="utf-8", errors="replace")
+                # Either the example itself contains #[test], or it includes a file that does.
+                if src in test_files:
+                    examples_with_tests.add(target["name"])
+                    continue
+                for tf in test_files:
+                    rel = tf.relative_to(src.parent).as_posix() if tf.is_relative_to(src.parent) else ""
+                    if rel and rel in src_text:
+                        examples_with_tests.add(target["name"])
+                    elif tf.parent == src.parent / target["name"]:
+                        examples_with_tests.add(target["name"])
+        for job in ("linux-test", "macos"):
+            block = re.search(rf"^  {re.escape(job)}:\n((?:    .*\n|\s*\n)*)", ci, re.M)
+            self.assertIsNotNone(block, job)
+            for ex in sorted(examples_with_tests):
+                self.assertIn(f"--example {ex}", block.group(1),
+                              f"example `{ex}` contains #[test] but is not listed in `{job}` in ci.yml")
+
     def test_core_and_ci_run_everything(self):
         self.check([
             ("vendor/taffy/src/lib.rs", ALL), ("vendor/wgpu-hal/src/vulkan/device.rs", ALL),
@@ -203,8 +268,13 @@ class SelectTests(unittest.TestCase):
 
     def test_core_change(self):
         jobs, _ = plan.select(["crates/zgx/src/layout.rs", "docs/layout.md"], "pull_request")
-        self.assertTrue(all(jobs.values()))
+        self.assertTrue(all(on for job, on in jobs.items() if job != plan.PERF_XEON))
         self.assertEqual(self.reserve(jobs), {"linux": 10, "windows": 2, "macos": 2})
+        # On xeon, perf's parts are one job there: two hosted runners fewer.
+        plan.use_xeon(jobs, {"perf": "`x`"}, "xeon")
+        self.assertTrue(jobs[plan.PERF_XEON])
+        self.assertFalse(any(jobs[part] for part in plan.PERF_PARTS))
+        self.assertEqual(self.reserve(jobs), {"linux": 8, "windows": 2, "macos": 2})
 
     def test_perf_on_pull_requests_only_for_what_it_measures_or_the_label(self):
         tests_only = ["crates/zgx/tests/overlays.rs"]
@@ -216,6 +286,35 @@ class SelectTests(unittest.TestCase):
             self.assertIn("ci:perf", why[job])
         jobs, _ = plan.select(["crates/zgx-desktop/src/x11_startup.rs"], "pull_request")
         self.assertFalse(jobs["perf"])  # linked, but no headless scene runs it
+
+    def test_perf_takes_xeon_only_when_up_free_and_ours(self):
+        now = 10_000_000.0
+        beat = {"name": "heartbeat", "status": "completed", "created": now - 600, "started": now - 590}
+        self.assertEqual(plan.perf_runner(True, True, [beat], now), (True, "xeon"))
+        for enabled, own, jobs, why in [
+            (False, True, [beat], "ZGX_PERF_XEON"),
+            (True, False, [beat], "fork"),
+            (True, True, [], "heartbeat"),
+            (True, True, [{**beat, "created": now - 3600, "started": now - 3590}], "heartbeat"),
+            # Queued past ten minutes: down, though a heartbeat started since.
+            (True, True, [beat, {"name": "perf-xeon", "status": "queued", "created": now - 700, "started": None}],
+             "queued 11 min"),
+            # Busy, two waiting already: the next perf goes to the hosted runners rather than wait.
+            (True, True, [beat, *[{"name": "perf-xeon", "status": "queued", "created": now - 60, "started": None}] * 2],
+             "2 perf jobs waiting"),
+        ]:
+            on, reason = plan.perf_runner(enabled, own, jobs, now)
+            self.assertFalse(on, why)
+            self.assertIn(why, reason)
+        # A perf job running there is xeon up, heartbeat or not.
+        running = {"name": "perf-xeon", "status": "in_progress", "created": now - 900, "started": now - 880}
+        self.assertTrue(plan.perf_runner(True, True, [running], now)[0])
+        # Running past the heartbeat's 45 minutes, the heartbeat waiting behind it: up.
+        long = {**running, "created": now - 3600, "started": now - 3500}
+        self.assertTrue(plan.perf_runner(True, True, [long], now)[0])
+        # One waiting behind it, past ten minutes: a queue, xeon up; the next waits too.
+        waiting = {"name": "perf-xeon", "status": "queued", "created": now - 1200, "started": None}
+        self.assertEqual(plan.perf_runner(True, True, [beat, running, waiting], now), (True, "xeon"))
 
     def test_perf_with_every_main_run(self):
         jobs, _ = plan.select(["crates/zgx/tests/overlays.rs"], "push")
@@ -241,22 +340,35 @@ class SelectTests(unittest.TestCase):
         self.assertIn("cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}\n", block)
 
     def test_workflow_jobs_match(self):
-        """ci.yml's jobs are plan.JOBS, each gated on the plan and admission, all in the result's needs."""
+        """ci.yml's jobs are plan.JOBS, each gated on the plan and admission (perf-xeon on the plan
+        alone: xeon is no runner of the shared pool), all in the result's needs."""
         text = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
-        workflow = set(re.findall(r"^  ([\w-]+):\n    needs: \[plan, admit[\],]", text, re.M))
+        workflow = set(re.findall(r"^  ([\w-]+):\n(?:    #.*\n)*    needs: \[plan[\],]", text, re.M))
         self.assertEqual(workflow, set(plan.JOBS))
         for job, runner in plan.JOBS.items():
             block = re.search(rf"^  {re.escape(job)}:\n((?:    .*\n|\s*\n)*)", text, re.M)
             self.assertIsNotNone(block, job)
             # perf merges its parts' counts: created once they end (admit.py's LATE_JOBS).
-            needs = "needs: [plan, admit, perf-main, perf-rest]" if job == "perf" else "needs: [plan, admit]"
+            needs = {"perf": "needs: [plan, admit, perf-main, perf-rest, perf-xeon]",
+                     plan.PERF_XEON: "needs: [plan]\n"}.get(job, "needs: [plan, admit]")
             self.assertIn(needs, block.group(1), job)
-            gate = re.search(r"if: (?:\$\{\{ !cancelled\(\) && )?fromJSON\(needs\.plan\.outputs\.jobs\)"
+            # After the admit job's success or its skip (admission off), never its failure.
+            admitted = ("${{ !cancelled() && needs.plan.result == 'success' && "
+                        "contains(fromJSON('[\"success\", \"skipped\"]'), needs.admit.result)\n      && ")
+            if job not in ("perf", plan.PERF_XEON):
+                self.assertIn(f"    if: {admitted}fromJSON(needs.plan.outputs.jobs)", block.group(1), job)
+            gate = re.search(r"if: (?:\$\{\{ !cancelled\(\) && .*\n?.*?)?fromJSON\(needs\.plan\.outputs\.jobs\)"
                              r"(?:\.(\w+)|\['([\w-]+)'\])(?: \}\})?\n", block.group(1))
             self.assertIsNotNone(gate, job)
             self.assertEqual(gate.group(1) or gate.group(2), job)
-            runs_on = re.search(r"runs-on: (\S+)", block.group(1)).group(1)
-            self.assertIn({"linux": "ubuntu", "macos": "macos", "windows": "windows"}[runner], runs_on, job)
+            runs_on = re.search(r"runs-on: (.+)\n", block.group(1)).group(1)
+            if job in plan.LINUX:
+                # xeon-linux or hosted, as the plan says (linux_runner), in its image or none.
+                self.assertEqual(runs_on, "${{ needs.plan.outputs.linux_runner }}", job)
+                self.assertIn("      image: ${{ needs.plan.outputs.linux_image }}\n", block.group(1), job)
+                self.assertIn("ZGX_CACHE_KIND: ${{ needs.plan.outputs.linux_cache }}\n", block.group(1), job)
+                continue
+            self.assertIn({"linux": "ubuntu", "macos": "macos", "windows": "windows", "xeon": "xeon"}[runner], runs_on, job)
         needs = re.search(r"name: CI result\n\s+needs: \[(.*)\]", text).group(1)
         self.assertEqual(set(needs.replace(" ", "").split(",")), {"plan", "admit", *plan.JOBS})
 
@@ -276,6 +388,134 @@ class SelectTests(unittest.TestCase):
         for bad in ("failure", "cancelled", "abandoned", "", None, "neutral"):
             self.assertFalse(passes(["success", bad]), bad)
         self.assertFalse(passes([]))
+
+
+class LinuxOnXeonTests(unittest.TestCase):
+    """The Linux jobs on xeon-linux, or hosted (plan.py's linux_runner)."""
+
+    NOW = 1_000_000.0
+
+    def beat(self, started_ago=60, status="completed", queued_ago=None, name="heartbeat-linux"):
+        created = self.NOW - (queued_ago if queued_ago is not None else started_ago + 5)
+        return {"name": name, "status": status, "created": created,
+                "started": None if status == "queued" else self.NOW - started_ago}
+
+    def test_xeon_linux_only_when_enabled_ours_built_up_and_not_behind(self):
+        up = [self.beat()]
+        self.assertEqual(plan.linux_runner(True, True, True, up, self.NOW), (True, "xeon-linux"))
+        for args, why in [((False, True, True, up), "ZGX_LINUX_XEON"),
+                          ((True, False, True, up), "fork"),
+                          ((True, True, False, up), "isn't built"),
+                          ((True, True, None, up), "couldn't tell"),
+                          ((True, True, True, []), "heartbeat"),
+                          ((True, True, True, [self.beat(started_ago=46 * 60)]), "heartbeat"),
+                          ((True, True, True, up + [self.beat(status="queued", queued_ago=11 * 60, name="linux-test")]),
+                           "queued 11 min"),
+                          ((True, True, True, up + [self.beat(status="queued", queued_ago=60)] * plan.XEON_LINUX_BEHIND),
+                           "wait for xeon-linux")]:
+            on, reason = plan.linux_runner(*args, self.NOW)
+            self.assertFalse(on, why)
+            self.assertTrue(reason.startswith("hosted: "), reason)
+            self.assertIn(why, reason)
+        # A few waiting is what it is for: still xeon-linux.
+        few = up + [self.beat(status="queued", queued_ago=60)] * (plan.XEON_LINUX_BEHIND - 1)
+        self.assertTrue(plan.linux_runner(True, True, True, few, self.NOW)[0])
+
+    def test_linux_on_xeon_reserves_no_hosted_runner(self):
+        jobs = {job: job in plan.LINUX for job in plan.JOBS}
+        running = plan.jobs_to_run(*plan.suites_of(jobs))
+        self.assertEqual(plan.reservation(running)["linux"], 1 + len(plan.LINUX))
+        self.assertEqual(plan.reservation(plan.on_xeon_linux(running))["linux"], 1)  # `CI result` alone
+        self.assertEqual(plan.job_flags(plan.on_xeon_linux(running)), plan.job_flags(running))
+
+    def test_the_image_tag_names_its_inputs(self):
+        import linux_image
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            root = pathlib.Path(d)
+            for name in linux_image.INPUTS:
+                (root / name).parent.mkdir(parents=True, exist_ok=True)
+                (root / name).write_text(name)
+            first = linux_image.tag(root)
+            self.assertRegex(first, r"^[0-9a-f]{16}$")
+            self.assertEqual(linux_image.tag(root), first)
+            for name in linux_image.INPUTS:
+                (root / name).write_text(name + " changed")
+                self.assertNotEqual(linux_image.tag(root), first, name)
+                (root / name).write_text(name)
+        # Every input is in the image workflow's paths, so a change to one builds it.
+        workflow = (ROOT / ".github/workflows/linux-image.yml").read_text()
+        for name in linux_image.INPUTS:
+            self.assertTrue(name in workflow or name.startswith(".github/ci/linux-image/"), name)
+
+    def test_the_image_check_reads_ghcr_and_says_no_on_404(self):
+        import io
+        import linux_image
+        calls = []
+
+        def opener(request, timeout):
+            calls.append(request)
+            if "token" in request.full_url:
+                return io.BytesIO(b'{"token": "t"}')
+            raise urllib.error.HTTPError(request.full_url, 404, "no", {}, None)
+        self.assertFalse(linux_image.exists("abc", "secret", opener))
+        self.assertTrue(calls[0].full_url.startswith("https://ghcr.io/token"))
+        self.assertEqual(calls[1].get_method(), "HEAD")
+        self.assertTrue(calls[1].full_url.endswith("/manifests/abc"))
+        self.assertTrue(linux_image.exists("abc", "secret", lambda r, timeout: io.BytesIO(b'{"token": "t"}')))
+
+
+class MainMovedOnTests(unittest.TestCase):
+    """A main run that main has moved past leaves to the later runs what they test too."""
+
+    CRATE = "crates/zgx/src/lib.rs"
+    DOCS = "docs/layout.md"
+
+    def test_a_job_a_later_push_selects_is_left_to_it_and_perf_stays(self):
+        jobs, why = plan.select([self.CRATE], "push")
+        ran = {job for job, on in jobs.items() if on}
+        left = plan.leave_to_later(jobs, why, [self.CRATE], "abcdef1234567")
+        self.assertTrue(left)
+        self.assertTrue(jobs["perf"], "this commit's own measurement")
+        for part in plan.PERF_PARTS:
+            self.assertEqual(jobs[part], True)
+        for job in left:
+            self.assertFalse(jobs[job])
+            self.assertIn("main moved on to abcdef123", why[job])
+        self.assertEqual(set(left) | {"perf", *plan.PERF_PARTS}, ran)
+
+    def test_nothing_is_left_to_a_later_push_that_does_not_select_it(self):
+        jobs, why = plan.select([self.CRATE], "push")
+        before = dict(jobs)
+        self.assertEqual(plan.leave_to_later(jobs, why, [self.DOCS], "abcdef1234567"), [])
+        self.assertEqual(jobs, before)
+
+    def test_later_pushes_stand_in_only_when_strictly_ahead_listed_and_run(self):
+        commit = lambda message: {"commit": {"message": message}}
+        files = [{"filename": self.CRATE, "status": "modified"}]
+        cases = [({"status": "ahead", "files": files, "commits": [commit("Faster layout")]}, [self.CRATE]),
+                 ({"status": "diverged", "files": files, "commits": []}, None),
+                 ({"status": "ahead", "files": files, "commits": [commit("Docs [skip ci]")]}, None),
+                 ({"status": "ahead", "files": [{"filename": "a"}] * 300, "commits": []}, None),
+                 ({"status": "ahead", "commits": []}, None)]
+        real = plan.api
+        try:
+            for answer, expected in cases:
+                plan.api = lambda path, answer=answer: answer
+                self.assertEqual(plan.later_pushes("o/r", "a", "b"), expected, answer.get("status"))
+        finally:
+            plan.api = real
+
+
+class AdmittingTests(unittest.TestCase):
+    def test_the_admit_job_runs_only_with_admission_on(self):
+        """Off (as admit.py reads CI_ADMISSION), or with no job to run, there is no admit job."""
+        some, none = {"linux-test": True, "macos": False}, {"linux-test": False}
+        for setting in (None, "", "on", "ON"):
+            self.assertTrue(plan.admitting(some, setting), setting)
+            self.assertFalse(plan.admitting(none, setting), setting)
+        for setting in ("off", "Off", "false", "0"):
+            self.assertFalse(plan.admitting(some, setting), setting)
 
 
 class VendoredTests(unittest.TestCase):

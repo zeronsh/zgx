@@ -232,6 +232,8 @@ fn words(
         .left(x)
         .top(y)
         .w(w)
+        // CSS wraps a block's text at its width; zgx wraps only when asked.
+        .text_wrap(true)
         .font_family("Geist")
         .font_weight(weight)
         .text_size(size)
@@ -495,6 +497,34 @@ fn scenes() -> Vec<Scene> {
                     70.,
                     35.,
                     (0., 0., 40., 6.),
+                    Color(0, 0, 0, 90),
+                ),
+            ],
+        ),
+        // Cards and a dialog: boxes large beside their blur, whose rounded
+        // corners' shadows come from the corner tiles.
+        scene(
+            "shadows_cards",
+            "shadows",
+            (480., 240.),
+            Color(243, 244, 246, 255),
+            vec![
+                shadowed(
+                    30.,
+                    30.,
+                    200.,
+                    120.,
+                    12.,
+                    (0., 8., 24., 0.),
+                    Color(0, 0, 0, 60),
+                ),
+                shadowed(
+                    280.,
+                    30.,
+                    160.,
+                    170.,
+                    24.,
+                    (0., 4., 16., -2.),
                     Color(0, 0, 0, 90),
                 ),
             ],
@@ -1082,6 +1112,10 @@ fn diff(dir: &std::path::Path, scale: &str, a: &str, b: &str) {
 }
 
 fn main() {
+    // macOS thickens text by its colour as AppKit draws it (font smoothing,
+    // `text::smoothing`), and keeps that weight on purpose: Chrome draws
+    // without it. The harness compares the rest, unsmoothed on both sides.
+    zgx_gpu::text::set_font_smoothing(Some(false));
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args
         .iter()

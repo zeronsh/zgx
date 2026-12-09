@@ -47,10 +47,22 @@ caches as they were.
    its context up each time it is laid out, and in zgx's trees nearly
    every node is a leaf with one: the hashing was 0.6% of a dragged split's
    instructions.
+6. In `src/tree/cache.rs`, `Cache::get` only reuses a cached entry with
+   `entry.known_dimensions == None` for `known_dimensions == Some(cached)`
+   on an axis when the entry was measured under `AvailableSpace::MaxContent`.
+   Upstream reused `MinContent` and `Definite` entries too, so a wrapping
+   cell probed at `MinContent` (width 0, one word per line) whose min-content
+   width or `min_w` then became its column or flex width returned that
+   one-word-per-line height as its row height.
 
-Drop the fork when a taffy release keeps the gaps and keys children's
-results by their parent's layout mode and passes known sizes to a leaf's
-layout and measures an automatic minimum only (the zgx tests are
+Drop the fork when a taffy release keeps the gaps, keys children's
+results by their parent's layout mode, passes known sizes to a leaf's
+layout, measures an automatic minimum only, and does not reuse
+constrained-axis cache entries for pinned dimensions (the zgx tests are
 `crates/zgx/tests/layout_gaps.rs`, `layout_history.rs`,
-`viewports_within.rs` and `scene.rs`'s
+`viewports_within.rs`, `grid_tracks.rs`'s
+`a_min_content_grid_track_sizes_its_row_to_the_wrapped_height`,
+`layout_automatic_minimum.rs`'s
+`taffy_laid_out_rows_size_a_squeezed_wrapping_text_to_its_wrapped_height`,
+and `scene.rs`'s
 `a_flex_item_naming_its_minimum_is_not_laid_out_at_min_content`).

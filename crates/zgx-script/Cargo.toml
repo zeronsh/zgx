@@ -267,6 +267,11 @@ name = "print_whole_lines"
 path = "tests/print_whole_lines.rs"
 
 [[test]]
+# Its own process: it checks no thread of zgx's timers was ever made.
+name = "test_app_timers"
+path = "tests/test_app_timers.rs"
+
+[[test]]
 # Its own process: it counts with `ZGX_PROFILE` (`zgx::profile::take`).
 name = "md_chunk_flat"
 path = "tests/md_chunk_flat.rs"

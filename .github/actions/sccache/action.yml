@@ -34,36 +34,44 @@ runs:
           exit 0
         fi
         version=v0.19.0
-        case "$RUNNER_OS" in
-          Linux) asset=sccache-$version-x86_64-unknown-linux-musl.tar.gz
-                 sum=aa73c7270c997894038c0d8f0d297865f57569e1687883322bc431713d4bb9dd ;;
-          macOS) asset=sccache-$version-aarch64-apple-darwin.tar.gz
-                 sum=a35a0b7d622618774bc1bb8102d72562dfb21e619f88b153b370d7f89bc286af ;;
-          Windows) asset=sccache-$version-x86_64-pc-windows-msvc.tar.gz
-                 sum=130e4f8eb672e76590e9993c2ab890c4763b88238577bb11d8062158c7698353 ;;
-        esac
-        dir="$RUNNER_TEMP/sccache"
-        mkdir -p "$dir"
-        if ! curl -fsSL --retry 3 --retry-all-errors -o "$dir/$asset" \
-            "https://github.com/mozilla/sccache/releases/download/$version/$asset"; then
-          echo "::warning::could not download sccache: building without the remote cache"
-          exit 0
+        preinstalled=""
+        if command -v sccache > /dev/null 2>&1 && sccache --version 2>/dev/null | grep -Fq "${version#v}"; then
+          preinstalled=$(command -v sccache)
         fi
-        # From stdin: given a Windows path, sha256sum escapes the name and
-        # starts its line with a backslash.
-        if command -v sha256sum > /dev/null; then got=$(sha256sum < "$dir/$asset" | cut -d' ' -f1)
-        else got=$(shasum -a 256 < "$dir/$asset" | cut -d' ' -f1); fi
-        if [ "$got" != "$sum" ]; then
-          echo "::error::sccache's download has sha256 $got, not $sum"
-          exit 1
+        if [ -n "$preinstalled" ]; then
+          exe="$preinstalled"
+        else
+          case "$RUNNER_OS" in
+            Linux) asset=sccache-$version-x86_64-unknown-linux-musl.tar.gz
+                   sum=aa73c7270c997894038c0d8f0d297865f57569e1687883322bc431713d4bb9dd ;;
+            macOS) asset=sccache-$version-aarch64-apple-darwin.tar.gz
+                   sum=a35a0b7d622618774bc1bb8102d72562dfb21e619f88b153b370d7f89bc286af ;;
+            Windows) asset=sccache-$version-x86_64-pc-windows-msvc.tar.gz
+                   sum=130e4f8eb672e76590e9993c2ab890c4763b88238577bb11d8062158c7698353 ;;
+          esac
+          dir="$RUNNER_TEMP/sccache"
+          mkdir -p "$dir"
+          if ! curl -fsSL --retry 3 --retry-all-errors -o "$dir/$asset" \
+              "https://github.com/mozilla/sccache/releases/download/$version/$asset"; then
+            echo "::warning::could not download sccache: building without the remote cache"
+            exit 0
+          fi
+          # From stdin: given a Windows path, sha256sum escapes the name and
+          # starts its line with a backslash.
+          if command -v sha256sum > /dev/null; then got=$(sha256sum < "$dir/$asset" | cut -d' ' -f1)
+          else got=$(shasum -a 256 < "$dir/$asset" | cut -d' ' -f1); fi
+          if [ "$got" != "$sum" ]; then
+            echo "::error::sccache's download has sha256 $got, not $sum"
+            exit 1
+          fi
+          # In its directory, by a relative name: GNU tar reads `D:\...` (a
+          # Windows runner's path) as another host's file.
+          if ! (cd "$dir" && tar xzf "$asset" --strip-components=1); then
+            echo "::warning::could not unpack sccache: building without the remote cache"
+            exit 0
+          fi
+          exe="$dir/sccache"; [ "$RUNNER_OS" = Windows ] && exe="$dir/sccache.exe"
         fi
-        # In its directory, by a relative name: GNU tar reads `D:\...` (a
-        # Windows runner's path) as another host's file.
-        if ! (cd "$dir" && tar xzf "$asset" --strip-components=1); then
-          echo "::warning::could not unpack sccache: building without the remote cache"
-          exit 0
-        fi
-        exe="$dir/sccache"; [ "$RUNNER_OS" = Windows ] && exe="$dir/sccache.exe"
         export SCCACHE_WEBDAV_ENDPOINT="$ENDPOINT" SCCACHE_WEBDAV_TOKEN="$TOKEN" SCCACHE_WEBDAV_KEY_PREFIX="$PREFIX"
         # The server lives as long as the job (its default is 10 idle minutes).
         export SCCACHE_IDLE_TIMEOUT=0 SCCACHE_ERROR_LOG="$RUNNER_TEMP/sccache.log" SCCACHE_LOG=warn

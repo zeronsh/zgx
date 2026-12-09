@@ -30,6 +30,11 @@ it, then re-run). On main it runs with every run that tests anything. (The
 binaries pull requests measure against come from perf-base.yml:
 gate_base.py.)
 
+perf counts on xeon, a self-hosted runner, while the repository variable
+ZGX_PERF_XEON is 1 and xeon is up and not too busy (perf_runner): one job, perf-xeon,
+in place of the hosted perf-main and perf-rest. A run counts base and head on
+the one machine it gets, and the table names it.
+
 Outputs, to $GITHUB_OUTPUT:
 
   jobs         JSON object, each of ci.yml's jobs (SUITE_JOBS) -> true/false
@@ -37,16 +42,23 @@ Outputs, to $GITHUB_OUTPUT:
                runner for the `CI result` job. The admit job carries it in its
                name, where every run in the queue (zgx's and zeron's) reads it.
   pr           the pull request's number (pull requests only), for the admit job name
-  any          "true" when some job runs
+  admit        "true" when some job runs and admission is on (CI_ADMISSION):
+               else the admit job is skipped, its runner's queue with it
 """
 
 from __future__ import annotations
 
+import calendar
 import json
 import os
 import re
 import sys
+import time
+import urllib.error
 import urllib.request
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import linux_image  # noqa: E402
 
 # Suite -> its jobs in ci.yml and the runner each takes (its runs-on), in the
 # shape zeron's plan.py has, which test_ci_admit.py reads. A suite's jobs run
@@ -54,7 +66,7 @@ import urllib.request
 SUITE_JOBS = {
     "linux": [("linux-lint", "linux"), ("linux-test", "linux"), ("linux-wasm", "linux"),
               ("linux-gpu", "linux"), ("linux-probes", "linux"), ("linux-odin", "linux")],
-    "perf": [("perf-main", "linux"), ("perf-rest", "linux"), ("perf", "linux")],
+    "perf": [("perf-main", "linux"), ("perf-rest", "linux"), ("perf-xeon", "xeon"), ("perf", "linux")],
     "macos": [("macos", "macos"), ("macos-metal", "macos")],
     "windows": [("windows", "windows"), ("windows-d3d11", "windows")],
 }
@@ -64,7 +76,9 @@ JOBS = {job: runner for jobs in SUITE_JOBS.values() for job, runner in jobs}
 # perf's builds count their scenes side by side, and `perf` merges their
 # tables into one verdict: the planner selects `perf`, and its parts follow.
 PERF_PARTS = ("perf-main", "perf-rest")
-ALL = tuple(job for job in JOBS if job not in PERF_PARTS)
+# Or, on xeon (a self-hosted runner, 32 threads: perf_runner), all of it in one job.
+PERF_XEON = "perf-xeon"
+ALL = tuple(job for job in JOBS if job not in PERF_PARTS + (PERF_XEON,))
 LINUX = tuple(job for job, _ in SUITE_JOBS["linux"])
 MACOS = tuple(job for job, _ in SUITE_JOBS["macos"])
 WINDOWS = tuple(job for job, _ in SUITE_JOBS["windows"])
@@ -127,21 +141,33 @@ LINUX_ONLY = [
     "crates/zgx-script/src/file_events_linux.rs",
 ]
 
-# The jobs that build only part of the workspace -> the packages whose
-# targets they build: ("dev", package) its tests and examples too (its
-# dev-dependencies with it), ("lib", package) the package alone. With what
-# those depend on, what each job compiles (`crate_jobs`).
+# The jobs that build only part of the workspace -> the packages and exact
+# Cargo features they build: ("dev", package, features) builds tests/examples
+# too (its dev-dependencies with it), ("lib", package, features) builds the
+# package alone. `"all"` enables every feature of that package (`--all-features`).
+# With feature-resolved transitive dependencies, `crate_jobs` computes the
+# exact set of packages each job actually compiles (never walking disabled
+# optional dependencies).
 PART_JOBS = {
-    "linux-wasm": [("dev", "zgx-dom"), ("dev", "zgx-audio")],
-    "linux-gpu": [("dev", "zgx-gpu"), ("dev", "zgx-3d"), ("dev", "zgx-video")],
-    "linux-probes": [("dev", "zgx-desktop"), ("lib", "zgx-run")],
-    "linux-odin": [("lib", "zgx-c")],
-    "macos-metal": [("dev", "zgx-gpu"), ("dev", "zgx-desktop")],
-    "windows-d3d11": [("dev", "zgx-gpu")],
+    "linux-wasm": [
+        ("dev", "zgx-dom", ("audio-effects", "audio-vorbis", "audio-mp3", "audio-opus", "audio-streams")),
+        ("dev", "zgx-audio", ("vorbis", "mp3", "opus", "hrtf")),
+    ],
+    "linux-gpu": [("dev", "zgx-gpu", ()), ("dev", "zgx-3d", ("gltf",)), ("dev", "zgx-video", ())],
+    "linux-probes": [
+        ("dev", "zgx-desktop", ("terminal", "webkitgtk")),
+        ("lib", "zgx-run", ()),
+        ("lib", "zgx-script", ("all",)),
+    ],
+    "linux-odin": [("lib", "zgx-c", ())],
+    "macos-metal": [("dev", "zgx-gpu", ()), ("dev", "zgx-desktop", ())],
+    "windows-d3d11": [("dev", "zgx-gpu", ("d3d11",))],
     # Its scenes are these packages' examples; the inlining check reads
     # zgx-fx, which zgx-gpu inlines from.
-    "perf": [("dev", "zgx-desktop"), ("dev", "zgx-script"), ("dev", "zgx-c"), ("dev", "zgx"),
-             ("dev", "zgx-terminal"), ("dev", "zgx-3d"), ("dev", "zgx-video"), ("lib", "zgx-fx")],
+    "perf": [
+        ("dev", "zgx-desktop", ()), ("dev", "zgx-script", ()), ("dev", "zgx-c", ()), ("dev", "zgx", ()),
+        ("dev", "zgx-terminal", ()), ("dev", "zgx-3d", ()), ("dev", "zgx-video", ()), ("lib", "zgx-fx", ()),
+    ],
 }
 
 # A workspace package's directory -> the jobs that compile it: the WORKSPACE
@@ -152,27 +178,25 @@ CRATE_JOBS = {
     "comparisons/demo": WORKSPACE,
     "comparisons/workload": WORKSPACE + ("linux-gpu", "linux-probes", "perf", "macos-metal"),
     "crates/zgx": ALL,
-    "crates/zgx-3d": WORKSPACE + ("linux-wasm", "linux-gpu", "linux-probes", "linux-odin", "perf", "macos-metal"),
-    "crates/zgx-audio": WORKSPACE + ("linux-wasm", "linux-gpu", "linux-probes", "linux-odin", "perf", "macos-metal"),
+    "crates/zgx-3d": WORKSPACE + ("linux-gpu", "linux-probes", "perf"),
+    "crates/zgx-audio": WORKSPACE + ("linux-wasm", "linux-probes", "linux-odin", "perf"),
     "crates/zgx-c": WORKSPACE + ("linux-odin", "perf"),
-    "crates/zgx-components": WORKSPACE + ("linux-wasm", "linux-gpu", "linux-probes", "linux-odin", "perf",
-                                          "macos-metal"),
+    "crates/zgx-components": WORKSPACE + ("linux-gpu", "linux-probes", "linux-odin", "perf", "macos-metal"),
     "crates/zgx-desktop": WORKSPACE + ("linux-gpu", "linux-probes", "linux-odin", "perf", "macos-metal"),
     "crates/zgx-dom": WORKSPACE + ("linux-wasm",),
     "crates/zgx-fx": WORKSPACE + ("linux-gpu", "linux-odin", "perf", "macos-metal", "windows-d3d11"),
-    "crates/zgx-ghostty-sys": WORKSPACE + ("linux-gpu", "linux-probes", "linux-odin", "perf", "macos-metal"),
+    "crates/zgx-ghostty-sys": WORKSPACE,
     "crates/zgx-gpu": ALL,
     "crates/zgx-ladybird-sys": WORKSPACE,
     "crates/zgx-module": WORKSPACE + ("linux-wasm", "linux-gpu", "linux-probes", "linux-odin", "perf", "macos-metal"),
     "crates/zgx-module/fixture": WORKSPACE + ("perf",),
     "crates/zgx-module/fixture-typed": WORKSPACE + ("perf",),
-    "crates/zgx-module/macros": WORKSPACE + ("linux-wasm", "linux-gpu", "linux-probes", "linux-odin", "perf",
-                                             "macos-metal"),
-    "crates/zgx-run": WORKSPACE + ("linux-gpu", "linux-probes", "linux-odin", "perf", "macos-metal"),
+    "crates/zgx-module/macros": WORKSPACE + ("perf",),
+    "crates/zgx-run": WORKSPACE + ("linux-gpu", "linux-probes", "perf", "macos-metal"),
     "crates/zgx-script": WORKSPACE + ("linux-wasm", "linux-gpu", "linux-probes", "linux-odin", "perf", "macos-metal"),
-    "crates/zgx-terminal": WORKSPACE + ("linux-gpu", "linux-probes", "linux-odin", "perf", "macos-metal"),
+    "crates/zgx-terminal": WORKSPACE + ("linux-probes", "linux-odin", "perf"),
     "crates/zgx-text": ALL,
-    "crates/zgx-video": WORKSPACE + ("linux-gpu", "linux-odin", "perf"),
+    "crates/zgx-video": WORKSPACE + ("linux-gpu", "perf"),
     "scripts/perf/fingerprint": WORKSPACE + ("linux-gpu", "linux-probes", "perf", "macos-metal"),
 }
 # A package's tests -> the jobs that run them, beside the WORKSPACE jobs
@@ -203,6 +227,9 @@ RULES: list[tuple[tuple[str, ...], list[str]]] = [
         ".github/workflows/site.yml", ".github/workflows/changelog.yml", ".github/workflows/release.yml",
         ".github/workflows/d3d12-debug-layer.yml", ".github/workflows/ci-caches.yml",
         ".github/workflows/perf-base.yml",
+        ".github/workflows/perf-image.yml",
+        ".github/workflows/xeon.yml",
+        ".github/workflows/ci-rerun.yml",
         "docs/results/**", "docs/platform-validation/**", "docs/performance/**", "scripts/**/*.md",
         # Comparisons outside the workspace and the fuzz crate: no job builds them.
         "comparisons/gpui/**", "comparisons/gpui-fast/**", "comparisons/gpui-fast-micro/**",
@@ -250,28 +277,87 @@ SCRIPT_RULES: list[tuple[tuple[str, ...], list[str]]] = [
 
 def crate_jobs(metadata: dict, root: str) -> dict[str, tuple[str, ...]]:
     """CRATE_JOBS as `cargo metadata --no-deps` (`metadata`, of the workspace at
-    `root`) has it."""
+    `root`) has it, following only enabled dependencies and features."""
     packages = {p["name"]: p for p in metadata["packages"]}
 
-    def closure(names):
-        seen, stack = set(), list(names)
-        while stack:
-            name = stack.pop()
-            if name not in seen:
-                seen.add(name)
-                stack += [d["name"] for d in packages[name]["dependencies"]
-                          if d["name"] in packages and d.get("kind") in (None, "build")]
-        return seen
+    def enabled_closure(roots):
+        visited: set[str] = set()
+        enabled: dict[str, set[str]] = {}
+        pending_weak: dict[str, set[str]] = {}
+        queue: list[tuple[str, str | None, bool]] = []
 
-    reach = {}
-    for job, roots in PART_JOBS.items():
-        names = set()
-        for how, name in roots:
-            names |= closure([name])
-            if how == "dev":
-                names |= closure([d["name"] for d in packages[name]["dependencies"]
-                                  if d["name"] in packages and d.get("kind") == "dev"])
-        reach[job] = names
+        def enable_feature(pkg_name: str, feat: str) -> None:
+            feats = enabled.setdefault(pkg_name, set())
+            if feat in packages[pkg_name]["features"] and feat not in feats:
+                feats.add(feat)
+                queue.append((pkg_name, feat, False))
+
+        def add_pkg(name: str, default_feats: bool = True, extra: tuple[str, ...] = (), dev: bool = False) -> None:
+            if name not in packages:
+                return
+            newly_visited = name not in visited
+            if newly_visited:
+                visited.add(name)
+                enabled.setdefault(name, set())
+                queue.append((name, None, False))
+                for weak_feat in pending_weak.pop(name, ()):
+                    enable_feature(name, weak_feat)
+            if default_feats:
+                enable_feature(name, "default")
+            if "all" in extra:
+                for f in packages[name]["features"]:
+                    enable_feature(name, f)
+            else:
+                for f in extra:
+                    enable_feature(name, f)
+            if dev:
+                queue.append((name, "__DEV__", True))
+
+        for how, name, extra in roots:
+            add_pkg(name, True, extra, dev=(how == "dev"))
+
+        while queue:
+            pkg_name, feat, is_dev = queue.pop()
+            pkg = packages[pkg_name]
+            if is_dev:
+                for d in pkg["dependencies"]:
+                    if d.get("kind") == "dev" and not d.get("optional"):
+                        add_pkg(d["name"], d.get("uses_default_features", True), tuple(d.get("features", ())))
+                continue
+            if feat is None:
+                for d in pkg["dependencies"]:
+                    if d.get("kind") in (None, "build") and not d.get("optional"):
+                        add_pkg(d["name"], d.get("uses_default_features", True), tuple(d.get("features", ())))
+                continue
+            for item in pkg["features"].get(feat, ()):
+                if item.startswith("dep:"):
+                    dep_key = item[4:]
+                    for d in pkg["dependencies"]:
+                        if (d.get("rename") or d["name"]) == dep_key and d.get("kind") in (None, "build"):
+                            add_pkg(d["name"], d.get("uses_default_features", True), tuple(d.get("features", ())))
+                elif "/" in item:
+                    dep_key, sub_feat = item.split("/", 1)
+                    weak = dep_key.endswith("?")
+                    dep_key = dep_key.rstrip("?")
+                    for d in pkg["dependencies"]:
+                        if (d.get("rename") or d["name"]) == dep_key and d.get("kind") in (None, "build"):
+                            if weak and d.get("optional") and d["name"] not in visited:
+                                pending_weak.setdefault(d["name"], set()).add(sub_feat)
+                            else:
+                                add_pkg(
+                                    d["name"],
+                                    d.get("uses_default_features", True),
+                                    tuple(d.get("features", ())) + (sub_feat,),
+                                )
+                else:
+                    if item in pkg["features"]:
+                        enable_feature(pkg_name, item)
+                    for d in pkg["dependencies"]:
+                        if (d.get("rename") or d["name"]) == item and d.get("kind") in (None, "build") and d.get("optional"):
+                            add_pkg(d["name"], d.get("uses_default_features", True), tuple(d.get("features", ())))
+        return visited
+
+    reach = {job: enabled_closure(roots) for job, roots in PART_JOBS.items()}
     out = {}
     for name, package in packages.items():
         directory = os.path.relpath(os.path.dirname(package["manifest_path"]), root).replace(os.sep, "/")
@@ -349,7 +435,124 @@ def select(paths: list[str] | None, event: str, labels: set[str] = frozenset()) 
         jobs[part] = jobs["perf"]
         if jobs[part]:
             why[part] = why["perf"]
+    jobs[PERF_XEON] = False
     return jobs, why
+
+
+# xeon --------------------------------------------------------------------------------------------
+#
+# xeon is a self-hosted runner (zeronsh/zgx's alone; jobs in a fresh rootless
+# container, off the LAN). perf takes it when the repository variable
+# ZGX_PERF_XEON is 1, the code is this repository's own, and xeon is up and
+# not too busy; otherwise the hosted runners, as before. GitHub has no fallback of its
+# own: a job asking for a runner that is down waits a day. xeon.yml's
+# heartbeat, run on xeon every 15 minutes, says it is up without an
+# Administration token (listing runners needs one; reading jobs doesn't).
+
+XEON_LABEL = "xeon"
+XEON_ALIVE = 45 * 60  # a heartbeat started this recently: xeon is up
+XEON_LATE = 10 * 60  # a job queued on xeon this long, none running: xeon is down, whatever the heartbeat said
+# perf jobs already waiting for xeon past which the next takes the hosted
+# runners. One waits out the job before it there (about 25 minutes); on the
+# hosted runners perf is two jobs of about 40 minutes, in a pool of 20 the
+# whole organization shares, and when it is busy (a burst of pushes) they
+# wait as long for it first, and hold back every other job after.
+XEON_PERF_WAITING = 2
+
+
+def perf_runner(enabled: bool, own: bool, jobs: list[dict], now: float) -> tuple[bool, str]:
+    """Whether perf runs on xeon, and why (or why not).
+
+    `jobs`: recent jobs that asked for xeon (`xeon_jobs`), with `name`,
+    `status`, `created` and `started` (epoch seconds, None when not)."""
+    if not enabled:
+        return False, "hosted: the ZGX_PERF_XEON variable isn't 1"
+    if not own:
+        return False, "hosted: a fork's pull request never runs on xeon"
+    # Queued behind a job running there is a queue, not xeon down.
+    running = any(j["status"] == "in_progress" for j in jobs)
+    late = [j for j in jobs if j["status"] == "queued" and now - j["created"] > XEON_LATE]
+    if late and not running:
+        return False, f"hosted: xeon left `{late[0]['name']}` queued {int((now - late[0]['created']) // 60)} min"
+    # A job running there is xeon up: the heartbeat waits behind it.
+    started = [j["started"] for j in jobs if j["started"]]
+    if not running and (not started or now - max(started) > XEON_ALIVE):
+        return False, f"hosted: no job started on xeon in the last {XEON_ALIVE // 60} min (heartbeat)"
+    waiting = sum(j["status"] == "queued" and j["name"] == PERF_XEON for j in jobs)
+    if waiting >= XEON_PERF_WAITING:
+        return False, f"hosted: xeon has {waiting} perf jobs waiting already"
+    return True, "xeon"
+
+
+def use_xeon(jobs: dict[str, bool], why: dict[str, str], reason: str) -> None:
+    """perf's parts become one job on xeon."""
+    if not jobs["perf"]:
+        return
+    for part in PERF_PARTS:
+        jobs[part] = False
+        why.pop(part, None)
+    jobs[PERF_XEON], why[PERF_XEON] = True, f"{why['perf']}; {reason}"
+
+
+# The Linux jobs take the xeon-linux runners (four instances on xeon, each a
+# job at a time, in the CI image: .github/ci/linux-image) when the variable
+# ZGX_LINUX_XEON is 1, the code is this repository's own, the image of this
+# tree's tag is built (main builds it: linux-image.yml), and the runners are
+# up and not already behind; otherwise the hosted runners, as before. There
+# they wait for nothing in GitHub's queue, at a share of xeon that yields to
+# perf and to Wing (systemd weights): slower a job, but never queued an hour.
+XEON_LINUX_LABEL = "xeon-linux"
+XEON_LINUX_BEHIND = 6  # Linux jobs already waiting for xeon-linux: past this, hosted
+
+
+def linux_runner(enabled: bool, own: bool, image: bool | None, jobs: list[dict], now: float) -> tuple[bool, str]:
+    """Whether the Linux jobs run on xeon-linux, and why (or why not).
+
+    `image`: whether ghcr has the CI image of this tree's tag (None: couldn't
+    tell). `jobs`: recent jobs that asked for xeon-linux, as perf_runner's."""
+    if not enabled:
+        return False, "hosted: the ZGX_LINUX_XEON variable isn't 1"
+    if not own:
+        return False, "hosted: a fork's pull request never runs on xeon"
+    if image is None:
+        return False, "hosted: couldn't tell whether the CI image of this tree is built"
+    if not image:
+        return False, "hosted: the CI image of this tree isn't built (main builds it: linux-image.yml)"
+    late = [j for j in jobs if j["status"] == "queued" and now - j["created"] > XEON_LATE]
+    if late:
+        return False, f"hosted: xeon-linux left `{late[0]['name']}` queued {int((now - late[0]['created']) // 60)} min"
+    started = [j["started"] for j in jobs if j["started"]]
+    if not started or now - max(started) > XEON_ALIVE:
+        return False, f"hosted: no job started on xeon-linux in the last {XEON_ALIVE // 60} min (heartbeat)"
+    waiting = sum(1 for j in jobs if j["status"] == "queued")
+    if waiting >= XEON_LINUX_BEHIND:
+        return False, f"hosted: {waiting} jobs wait for xeon-linux already"
+    return True, "xeon-linux"
+
+
+def epoch(timestamp: str | None) -> float | None:
+    return calendar.timegm(time.strptime(timestamp, "%Y-%m-%dT%H:%M:%SZ")) if timestamp else None
+
+
+def xeon_jobs(repo: str, labels: tuple[str, ...] = (XEON_LABEL,)) -> dict[str, list[dict]]:
+    """Jobs that asked for each of `labels` in the last few runs of ci.yml and xeon.yml."""
+    found: dict[str, list[dict]] = {label: [] for label in labels}
+    for workflow, runs in (("ci.yml", 10), ("xeon.yml", 3)):
+        try:
+            listed = api(f"/repos/{repo}/actions/workflows/{workflow}/runs?per_page={runs}")["workflow_runs"]
+        except urllib.error.HTTPError as error:
+            if error.code != 404:
+                raise
+            continue  # not on the default branch yet (a pull request adding it): none of its runs
+        for run in listed:
+            for job in api(f"/repos/{repo}/actions/runs/{run['id']}/jobs?per_page=100")["jobs"]:
+                # A skipped job never reached xeon: no sign it is up.
+                for label in labels:
+                    if label in (job.get("labels") or []) and job.get("conclusion") != "skipped":
+                        found[label].append({"name": job["name"], "status": job["status"],
+                                             "created": epoch(job.get("created_at")),
+                                             "started": epoch(job.get("started_at"))})
+    return found
 
 
 def suites_of(jobs: dict[str, bool]) -> tuple[dict[str, bool], dict[str, list[str]]]:
@@ -371,11 +574,31 @@ def job_flags(running: dict[str, list[tuple[str, str]]]) -> dict[str, bool]:
     return {job: job in chosen for job in JOBS}
 
 
+# The hosted runner the Linux jobs take off xeon (ci.yml's runs-on before xeon).
+HOSTED_LINUX = "ubuntu-26.04"
+
+
+def on_xeon_linux(running: dict[str, list[tuple[str, str]]]) -> dict[str, list[tuple[str, str]]]:
+    """The Linux jobs on xeon-linux: none of them takes a hosted runner."""
+    return {suite: [(job, XEON_LINUX_LABEL if job in LINUX else runner) for job, runner in jobs]
+            for suite, jobs in running.items()}
+
+
+def admitting(jobs: dict[str, bool], setting: str | None) -> bool:
+    """Whether the admit job runs: some job does, and admission is on.
+
+    Off (CI_ADMISSION, as admit.py reads it), it would only start the run, a
+    hosted runner's queue (up to 42 minutes, Dec 8) on every run's path for
+    nothing: skipped, the jobs start once the plan ends."""
+    return any(jobs.values()) and (setting or "on").lower() not in ("off", "false", "0")
+
+
 def reservation(running: dict[str, list[tuple[str, str]]], event: str = "", ref: str = "") -> dict[str, int]:
     counts = {"linux": 1, "windows": 0, "macos": 0}  # 1: the `CI result` job
     for jobs in running.values():
         for _, runner in jobs:
-            counts[runner] += 1
+            if runner in counts:  # not xeon: no hosted runner
+                counts[runner] += 1
     return counts
 
 
@@ -407,6 +630,47 @@ def pull_request_files(repo: str, number: int, expected: int) -> list[str] | Non
         page += 1
     # The API lists at most 3000 files: run everything rather than guess.
     return paths_of(files) if len(files) >= expected else None
+
+
+# A push to main that main has moved past -------------------------------------------------------
+#
+# Under load a main run can wait an hour for runners while further pushes
+# land; each of them runs too, on a tree that holds this one's changes. So a
+# job a later push's run selects as well is left to it: it tests this commit's
+# changes there, on newer code. What only this commit's run does still runs:
+# perf, which measures this commit against its parent (a later run measures
+# against its own), and any job no later push selects. Its caches are
+# written by the later run (perf-base.yml keeps each commit's binaries apart).
+
+SKIP_MARKERS = ("[skip ci]", "[ci skip]", "[no ci]", "[skip actions]", "[actions skip]", "skip-checks: true")
+
+
+def later_pushes(repo: str, after: str, head: str) -> list[str] | None:
+    """The files main's commits after `after` (up to `head`) change, or None
+    when they can't stand in for it: not strictly ahead of it (a force push),
+    too many files to list, or a commit whose message skips CI (its run never
+    comes)."""
+    compare = api(f"/repos/{repo}/compare/{after}...{head}")
+    if compare.get("status") != "ahead" or compare.get("files") is None or len(compare["files"]) >= 300:
+        return None
+    for commit in compare.get("commits", []):
+        message = (commit.get("commit") or {}).get("message", "").lower()
+        if any(marker in message for marker in SKIP_MARKERS):
+            return None
+    return paths_of(compare["files"])
+
+
+def leave_to_later(jobs: dict[str, bool], why: dict[str, str], later: list[str], head: str) -> list[str]:
+    """Each job a later push selects too, off (perf and its parts stay: this
+    commit's own measurement). Returns the jobs left."""
+    selected, _ = select(later, "push")
+    left = []
+    for job, on in jobs.items():
+        if on and selected[job] and job != "perf" and job not in PERF_PARTS:
+            jobs[job] = False
+            why[job] = f"main moved on to {head[:9]}, whose run tests it"
+            left.append(job)
+    return left
 
 
 def compare_files(repo: str, base: str, head: str) -> list[str] | None:
@@ -459,13 +723,67 @@ def main() -> int:
         paths = None
 
     jobs, why = select(paths, event, labels)
+    if event == "push" and payload.get("ref") == "refs/heads/main" and paths is not None:
+        try:
+            head = api(f"/repos/{repo}/branches/main")["commit"]["sha"]
+            after = payload.get("after", "")
+            later = later_pushes(repo, after, head) if head != after else None
+            if later is not None:
+                leave_to_later(jobs, why, later, head)
+        except (OSError, KeyError, ValueError) as error:
+            print(f"::warning::could not tell whether main moved on ({error}); running what this push needs")
+    own = event != "pull_request" or payload["pull_request"]["head"]["repo"]["full_name"] == repo
+    perf_on = jobs["perf"] and os.environ.get("ZGX_PERF_XEON") == "1"
+    linux = any(jobs[job] for job in LINUX)
+    linux_on = linux and os.environ.get("ZGX_LINUX_XEON") == "1"
+    seen: dict[str, list[dict]] = {XEON_LABEL: [], XEON_LINUX_LABEL: []}
+    read_error = None
+    if own and (perf_on or linux_on):
+        try:
+            seen = xeon_jobs(repo, (XEON_LABEL, XEON_LINUX_LABEL))
+        except (OSError, KeyError, ValueError) as error:
+            read_error = error
+    if jobs["perf"]:
+        if read_error is not None:
+            on, reason = False, f"hosted: couldn't read xeon's jobs ({read_error})"
+        else:
+            on, reason = perf_runner(os.environ.get("ZGX_PERF_XEON") == "1", own, seen[XEON_LABEL], time.time())
+        if on:
+            use_xeon(jobs, why, reason)
+        else:
+            why["perf"] = f"{why['perf']}; {reason}"
+    image_ref = ""
+    linux_xeon = False
+    if linux:
+        image = None
+        if linux_on and own and read_error is None:
+            try:
+                image_ref = linux_image.ref()
+                image = linux_image.exists(linux_image.tag(), os.environ["GITHUB_TOKEN"])
+            except (OSError, KeyError, ValueError):
+                image = None
+        if read_error is not None and linux_on and own:
+            linux_xeon, reason = False, f"hosted: couldn't read xeon's jobs ({read_error})"
+        else:
+            linux_xeon, reason = linux_runner(linux_on, own, image, seen[XEON_LINUX_LABEL], time.time())
+        for job in LINUX:
+            if jobs[job]:
+                why[job] = f"{why[job]}; {reason}"
     running = jobs_to_run(*suites_of(jobs))
+    if linux_xeon:
+        running = on_xeon_linux(running)
     counts = reservation(running)
     out = {
         "jobs": json.dumps(job_flags(running), separators=(",", ":")),
         "reservation": format_reservation(counts),
+        # The Linux jobs' runner, image ('' on a hosted runner: no container)
+        # and cache keys' prefix (xeon's caches are its own: actions/cache
+        # keeps paths relative to the workspace, which a container moves).
+        "linux_runner": XEON_LINUX_LABEL if linux_xeon else HOSTED_LINUX,
+        "linux_image": image_ref if linux_xeon else "",
+        "linux_cache": "xeon-" if linux_xeon else "",
         "pr": str(payload["pull_request"]["number"]) if event == "pull_request" else "",
-        "any": "true" if any(jobs.values()) else "false",
+        "admit": "true" if admitting(jobs, os.environ.get("CI_ADMISSION")) else "false",
     }
     with open(os.environ["GITHUB_OUTPUT"], "a") as f:
         for key, value in out.items():

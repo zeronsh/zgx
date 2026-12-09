@@ -1210,10 +1210,168 @@ pub(crate) fn offer_key(event: &objc2_app_kit::NSEvent) -> bool {
     let Some(mtm) = objc2::MainThreadMarker::new() else {
         return false;
     };
-    event.r#type() == objc2_app_kit::NSEventType::KeyDown
-        && objc2_app_kit::NSApplication::sharedApplication(mtm)
-            .mainMenu()
-            .is_some_and(|menu| menu.performKeyEquivalent(event))
+    if event.r#type() != objc2_app_kit::NSEventType::KeyDown {
+        return false;
+    }
+    let Some(menu) = objc2_app_kit::NSApplication::sharedApplication(mtm).mainMenu() else {
+        return false;
+    };
+    let _guard = MenuKeyEquivalentGuard::enter();
+    menu.performKeyEquivalent(event)
+}
+
+/// Pure state machine for retiring replaced native menus on the next idle
+/// main-queue turn without spinning while a menu/event dispatch is on the stack.
+#[cfg(any(target_os = "macos", test))]
+struct RetireQueue<T> {
+    items: Vec<T>,
+    scheduled: bool,
+    deferred: bool,
+}
+
+#[cfg(any(target_os = "macos", test))]
+impl<T> RetireQueue<T> {
+    const fn new() -> Self {
+        Self {
+            items: Vec::new(),
+            scheduled: false,
+            deferred: false,
+        }
+    }
+    /// Enqueue a replaced menu; returns `true` when the caller should schedule
+    /// a single asynchronous drain.
+    fn push(&mut self, item: T) -> bool {
+        self.items.push(item);
+        if self.scheduled {
+            false
+        } else {
+            self.scheduled = true;
+            self.deferred = false;
+            true
+        }
+    }
+    /// Called when the scheduled async drain fires. If AppKit is still busy
+    /// dispatching an event/shortcut, leaves items queued and marks `deferred`
+    /// without re-scheduling (no spin); otherwise returns all queued items to
+    /// drop outside any borrow.
+    fn run_scheduled(&mut self, busy: bool) -> Option<Vec<T>> {
+        self.scheduled = false;
+        if self.items.is_empty() {
+            self.deferred = false;
+            return None;
+        }
+        if busy {
+            self.deferred = true;
+            None
+        } else {
+            self.deferred = false;
+            Some(std::mem::take(&mut self.items))
+        }
+    }
+    /// Called once AppKit is no longer busy; returns `true` if a deferred drain
+    /// should now be scheduled.
+    fn reschedule_if_deferred(&mut self) -> bool {
+        if self.deferred && !self.scheduled && !self.items.is_empty() {
+            self.deferred = false;
+            self.scheduled = true;
+            true
+        } else {
+            self.deferred = false;
+            false
+        }
+    }
+    /// Immediately take all retired items (used on shutdown).
+    fn drain_all(&mut self) -> Vec<T> {
+        self.deferred = false;
+        std::mem::take(&mut self.items)
+    }
+}
+
+#[cfg(target_os = "macos")]
+thread_local! {
+    static MENU_EQUIVALENT_DEPTH: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static RETIRED_MENUS: std::cell::RefCell<RetireQueue<NativeMenu>> =
+        const { std::cell::RefCell::new(RetireQueue::new()) };
+}
+
+#[cfg(target_os = "macos")]
+struct MenuKeyEquivalentGuard;
+
+#[cfg(target_os = "macos")]
+impl MenuKeyEquivalentGuard {
+    fn enter() -> Self {
+        let _ = MENU_EQUIVALENT_DEPTH.try_with(|depth| depth.set(depth.get().saturating_add(1)));
+        Self
+    }
+}
+
+#[cfg(target_os = "macos")]
+impl Drop for MenuKeyEquivalentGuard {
+    fn drop(&mut self) {
+        let _ = MENU_EQUIVALENT_DEPTH.try_with(|depth| depth.set(depth.get().saturating_sub(1)));
+    }
+}
+
+/// Whether AppKit is currently inside `-[NSApplication sendEvent:]` or
+/// `-[NSMenu performKeyEquivalent:]`, where mutating or tearing down the main
+/// menu can free objects still referenced by AppKit's shortcut dispatch
+/// (`-[NSMenu _performActionForItem:atIndex:fromEvent:]` ->
+/// `recordKeyboardShortcutEvent:`).
+#[cfg(target_os = "macos")]
+pub(crate) fn is_busy() -> bool {
+    let in_offer = MENU_EQUIVALENT_DEPTH
+        .try_with(|depth| depth.get() > 0)
+        .unwrap_or(false);
+    #[cfg(zgx_winit_patched)]
+    let in_send = winit::platform::macos::in_send_event();
+    #[cfg(not(zgx_winit_patched))]
+    let in_send = false;
+    in_offer || in_send
+}
+
+#[cfg(target_os = "macos")]
+fn schedule_retired_drain() {
+    dispatch2::DispatchQueue::main().exec_async(|| {
+        let to_drop = RETIRED_MENUS
+            .try_with(|queue| queue.borrow_mut().run_scheduled(is_busy()))
+            .ok()
+            .flatten();
+        drop(to_drop);
+    });
+}
+
+#[cfg(target_os = "macos")]
+fn retire_menu(menu: NativeMenu) {
+    let schedule = RETIRED_MENUS
+        .try_with(|queue| queue.borrow_mut().push(menu))
+        .unwrap_or(false);
+    if schedule {
+        schedule_retired_drain();
+    }
+}
+
+/// Schedule draining any retired menus whose async drop fired while AppKit was
+/// busy dispatching an event.
+#[cfg(target_os = "macos")]
+pub(crate) fn flush_deferred_retire() {
+    if is_busy() {
+        return;
+    }
+    let schedule = RETIRED_MENUS
+        .try_with(|queue| queue.borrow_mut().reschedule_if_deferred())
+        .unwrap_or(false);
+    if schedule {
+        schedule_retired_drain();
+    }
+}
+
+/// Drop all retired menus immediately (called on application shutdown).
+#[cfg(target_os = "macos")]
+pub(crate) fn drain_retired() {
+    let to_drop = RETIRED_MENUS
+        .try_with(|queue| queue.borrow_mut().drain_all())
+        .ok();
+    drop(to_drop);
 }
 /// Test hook: ⌘`key` pressed before the menu bar is made, as the host
 /// handles one (`WindowManager::window_event_turn`): `menus` are made the
@@ -1257,10 +1415,13 @@ pub(crate) fn show_menus(
         return Ok(true);
     }
     let replacement = NativeMenu::new(menus)?;
-    // The old menu removes itself from NSApp as it drops: install after.
-    *current = None;
+    // Install the replacement atomically before retiring the old menu so
+    // NSApp.mainMenu is never temporarily nil and AppKit cannot dereference
+    // a freed NSMenu/NSMenuItem while unwinding a key-equivalent dispatch.
     replacement.install();
-    *current = Some(replacement);
+    if let Some(old) = current.replace(replacement) {
+        retire_menu(old);
+    }
     Ok(false)
 }
 /// What `debug_menu_change` saw.
@@ -1326,6 +1487,7 @@ pub fn debug_menu_change(
         }
     }
     drop(current);
+    drain_retired();
     Ok(MenuChange {
         in_place,
         kept,
@@ -1628,7 +1790,20 @@ mod edit_keys {
 #[cfg(target_os = "macos")]
 impl Drop for NativeMenu {
     fn drop(&mut self) {
-        self.menu.remove_for_nsapp();
+        use muda::ContextMenu;
+        // Only remove from NSApp if this menu is still the installed main menu;
+        // a replaced menu's deferred drop must not clear the replacement.
+        if let Some(mtm) = objc2::MainThreadMarker::new() {
+            let app = objc2_app_kit::NSApplication::sharedApplication(mtm);
+            if app.mainMenu().is_some_and(|current| {
+                std::ptr::eq(
+                    objc2::rc::Retained::as_ptr(&current).cast::<std::ffi::c_void>(),
+                    self.menu.ns_menu().cast_const(),
+                )
+            }) {
+                self.menu.remove_for_nsapp();
+            }
+        }
     }
 }
 
@@ -2178,5 +2353,29 @@ mod live_model_test {
         )]);
         ui.prepare_frame();
         view.unmount();
+    }
+
+    #[test]
+    fn retire_queue_defers_while_busy_without_spinning_and_drains_when_idle() {
+        let mut queue = RetireQueue::new();
+        // First push requests a single async drain; second coalesces into it.
+        assert!(queue.push(1));
+        assert!(!queue.push(2));
+        // If the async drain fires while AppKit is inside sendEvent:/performKeyEquivalent:,
+        // it keeps items alive and marks deferred without re-scheduling.
+        assert_eq!(queue.run_scheduled(true), None);
+        assert!(queue.deferred);
+        assert!(!queue.scheduled);
+        // Once idle, a single drain is rescheduled and drops both retired menus.
+        assert!(queue.reschedule_if_deferred());
+        assert!(!queue.reschedule_if_deferred(), "already scheduled");
+        assert_eq!(queue.run_scheduled(false), Some(vec![1, 2]));
+        assert!(!queue.deferred);
+        assert!(!queue.scheduled);
+        assert!(!queue.reschedule_if_deferred(), "nothing pending");
+        // Shutdown drains immediately regardless of scheduling state.
+        assert!(queue.push(3));
+        assert_eq!(queue.drain_all(), vec![3]);
+        assert_eq!(queue.run_scheduled(false), None);
     }
 }

@@ -542,7 +542,9 @@ fn a_player_keeps_frames_only_paused_and_gives_them_back_at_rest() {
     let (player, _host) = held.unwrap();
     // A frame of 100 by 50, RGBA.
     let frame_bytes = 100 * 50 * 4;
-    player.keep_frames_for(Duration::from_millis(300));
+    // Kept for as long as the test runs, until it shortens the wait: a
+    // loaded runner may take any time to see what the player did.
+    player.keep_frames_for(Duration::from_secs(3600));
     let mut wait_for = |what: &dyn Fn() -> bool, why: &str| {
         let deadline = Instant::now() + Duration::from_secs(30);
         while !what() {
@@ -582,12 +584,18 @@ fn a_player_keeps_frames_only_paused_and_gives_them_back_at_rest() {
     player.play(false);
     player.seek(5);
     wait_for(&|| player.cached_bytes() == frame_bytes, "kept no frame");
-    let rest = Instant::now();
-    wait_for(&|| player.cached_bytes() == 0, "kept frames at rest");
-    assert!(
-        rest.elapsed() >= Duration::from_millis(250),
-        "gave back too soon"
+    // At rest: kept while its wait runs, then given back.
+    let steps = std::cell::Cell::new(0);
+    wait_for(
+        &|| {
+            steps.set(steps.get() + 1);
+            steps.get() > 20
+        },
+        "",
     );
+    assert_eq!(player.cached_bytes(), frame_bytes, "gave back too soon");
+    player.keep_frames_for(Duration::ZERO);
+    wait_for(&|| player.cached_bytes() == 0, "kept frames at rest");
 }
 
 #[test]

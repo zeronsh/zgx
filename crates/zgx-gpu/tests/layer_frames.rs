@@ -999,8 +999,17 @@ fn switches_between_tiles_and_drawables_match_drawing_whole() {
         );
         assert!(drawables_show(&window.host), "no drawables after the trim");
     }
-    // A trim while drawables show.
+    // A trim while drawables show hands the shown frame back to a plain tile
+    // and drops the drawable pool so idle windows hold one surface.
     window.gpu.trim();
+    assert!(
+        !drawables_show(&window.host)
+            && !layer_classes(&window.host)
+                .iter()
+                .any(|c| c == "CAMetalLayer"),
+        "a trim on drawables left the drawable pool alive ({:?})",
+        layer_classes(&window.host),
+    );
     for frame in 0..2 {
         check(
             &mut window,

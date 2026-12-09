@@ -106,6 +106,33 @@ impl Cache {
         }
     }
 
+    /// Whether one axis of a cached entry satisfies a query on that axis.
+    ///
+    /// zgx: when an entry had no known size on an axis and was measured under
+    /// `MinContent` or a `Definite` available space, its content (after
+    /// margins) may have wrapped against a bound tighter than `cached`.
+    /// Reusing that entry when a caller later pins `known = Some(cached)`
+    /// returns the cross-axis size from that tighter wrap (such as a table
+    /// cell's one-word-per-line min-content height as its row height). Only an
+    /// unconstrained `MaxContent` measurement could not have wrapped tighter
+    /// than its own measured size.
+    #[inline]
+    fn axis_matches(
+        known: Option<f32>,
+        entry_known: Option<f32>,
+        available: AvailableSpace,
+        entry_available: AvailableSpace,
+        cached: f32,
+    ) -> bool {
+        if known == entry_known {
+            known.is_some() || entry_available.is_roughly_equal(available)
+        } else {
+            entry_known.is_none()
+                && known == Some(cached)
+                && entry_available == AvailableSpace::MaxContent
+        }
+    }
+
     /// Try to retrieve a cached result from the cache
     #[inline]
     pub fn get(
@@ -119,29 +146,38 @@ impl Cache {
                 .final_layout_entry
                 .filter(|entry| {
                     let cached_size = entry.content.size;
-                    (known_dimensions.width == entry.known_dimensions.width
-                        || known_dimensions.width == Some(cached_size.width))
-                        && (known_dimensions.height == entry.known_dimensions.height
-                            || known_dimensions.height == Some(cached_size.height))
-                        && (known_dimensions.width.is_some()
-                            || entry.available_space.width.is_roughly_equal(available_space.width))
-                        && (known_dimensions.height.is_some()
-                            || entry.available_space.height.is_roughly_equal(available_space.height))
+                    Self::axis_matches(
+                        known_dimensions.width,
+                        entry.known_dimensions.width,
+                        available_space.width,
+                        entry.available_space.width,
+                        cached_size.width,
+                    ) && Self::axis_matches(
+                        known_dimensions.height,
+                        entry.known_dimensions.height,
+                        available_space.height,
+                        entry.available_space.height,
+                        cached_size.height,
+                    )
                 })
                 .map(|e| e.content),
             RunMode::ComputeSize => {
                 for entry in self.measure_entries.iter().flatten() {
                     let cached_size = entry.content;
 
-                    if (known_dimensions.width == entry.known_dimensions.width
-                        || known_dimensions.width == Some(cached_size.width))
-                        && (known_dimensions.height == entry.known_dimensions.height
-                            || known_dimensions.height == Some(cached_size.height))
-                        && (known_dimensions.width.is_some()
-                            || entry.available_space.width.is_roughly_equal(available_space.width))
-                        && (known_dimensions.height.is_some()
-                            || entry.available_space.height.is_roughly_equal(available_space.height))
-                    {
+                    if Self::axis_matches(
+                        known_dimensions.width,
+                        entry.known_dimensions.width,
+                        available_space.width,
+                        entry.available_space.width,
+                        cached_size.width,
+                    ) && Self::axis_matches(
+                        known_dimensions.height,
+                        entry.known_dimensions.height,
+                        available_space.height,
+                        entry.available_space.height,
+                        cached_size.height,
+                    ) {
                         return Some(LayoutOutput::from_outer_size(cached_size));
                     }
                 }

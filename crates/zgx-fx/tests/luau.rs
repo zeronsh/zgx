@@ -128,14 +128,13 @@ fn the_gallerys_trail_and_bloom_draw_light_from_their_boxes() {
     // Its passes compiled before the frames that read them, as a window's
     // are by the time anyone looks.
     gpu.debug_wait_for_shaders();
-    let mut pixels = Vec::new();
+    let whole = zgx::scene::Rect::new(0., 0., w as f32, h as f32);
     for _ in 0..40 {
         app.frames(1);
         let scene = app.ui.scene.borrow();
-        let whole = zgx::scene::Rect::new(0., 0., w as f32, h as f32);
         gpu.render(&scene, &[whole]).unwrap();
-        pixels = gpu.readback().unwrap();
     }
+    let pixels = gpu.readback().unwrap();
     if let Ok(out) = std::env::var("ZGX_PASSES_OUT") {
         image::save_buffer(&out, &pixels, w, h, image::ExtendedColorType::Rgba8).unwrap();
     }

@@ -27,6 +27,7 @@ pub(crate) use self::event_loop::{
 };
 pub(crate) use self::monitor::{MonitorHandle, VideoModeHandle};
 pub(crate) use self::window::WindowId;
+pub(crate) use self::app::in_send_event;
 pub(crate) use self::view::{set_navigation_swipes, set_selection_services};
 
 type TerminateGate = std::rc::Rc<dyn Fn() -> crate::platform::macos::Terminate>;

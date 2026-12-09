@@ -4,11 +4,15 @@
 //! the GPU's clock noise. For comparing a change to the quad shader's
 //! shadows before and after, as `gpu_frame_time` does for a dense frame.
 //!
-//! Prints the median, p10 and p90 of a frame in microseconds: the Metal
-//! command buffer's GPU time, so macOS only (it stops elsewhere).
+//! Prints the median, p10 and p90 of a frame in microseconds: on macOS the
+//! Metal command buffer's GPU time. With `WGPU=1` (and on other systems,
+//! whatever backend wgpu takes there), drawn through wgpu instead and timed
+//! by the clock round a frame and its readback, which waits for the GPU:
+//! the readback's copy is in every frame's time alike. With `SMALL=1`,
+//! shadows too small for one corner's tile instead: 60 buttons (sigma 6,
+//! corners 6) and 20 round avatars (sigma 10).
 //!
 //! Run: LAYERS=10 cargo run --release -p zgx-gpu --example shadow_frame_time [scale] [frames]
-#[cfg(target_os = "macos")]
 mod frame {
     use zgx::compose::prelude::*;
     use zgx::scene::{BoxShadow, Color, Rect, Transform};
@@ -27,7 +31,43 @@ mod frame {
         }
     }
 
+    fn small() -> View {
+        let buttons = (0..60).map(|i| {
+            div()
+                .absolute()
+                .left(30. + (i % 6) as f32 * 205.)
+                .top(30. + (i / 6) as f32 * 60.)
+                .w(160.)
+                .h(30.)
+                .bg(Color(255, 255, 255, 255))
+                .rounded(6.)
+                .shadow(shadow(6., 3., 60))
+        });
+        let avatars = (0..20).map(|i| {
+            div()
+                .absolute()
+                .left(40. + (i % 10) as f32 * 120.)
+                .top(640. + (i / 10) as f32 * 80.)
+                .w(48.)
+                .h(48.)
+                .bg(Color(255, 255, 255, 255))
+                .rounded(24.)
+                .shadow(shadow(10., 4., 70))
+        });
+        div()
+            .absolute()
+            .left(0.)
+            .top(0.)
+            .w(W)
+            .h(H)
+            .children(buttons)
+            .children(avatars)
+    }
+
     fn scene() -> View {
+        if std::env::var_os("SMALL").is_some_and(|v| v != "0") {
+            return small();
+        }
         let dialogs = (0..4).map(|i| {
             div()
                 .absolute()
@@ -82,14 +122,33 @@ mod frame {
         ui.prepare_frame();
         let damage = ui.scene.borrow_mut().flush().damage;
         gpu.render(&ui.scene.borrow(), &damage).unwrap();
+        let wall =
+            cfg!(not(target_os = "macos")) || std::env::var_os("WGPU").is_some_and(|v| v != "0");
+        #[cfg(target_os = "macos")]
+        gpu.set_direct_metal(!wall);
+        gpu.render(&ui.scene.borrow(), &[Rect::new(0., 0., W, H)])
+            .unwrap();
         gpu.readback().unwrap();
-        assert!(gpu.debug_metal_frames() > 0, "drawn with Metal");
-        gpu.debug_time_passes(true);
+        #[cfg(target_os = "macos")]
+        if !wall {
+            assert!(gpu.debug_metal_frames() > 0, "drawn with Metal");
+            gpu.debug_time_passes(true);
+        }
         let whole = [Rect::new(0., 0., W, H)];
         let mut times = Vec::with_capacity(frames);
         for frame in 0..frames + 30 {
+            let start = std::time::Instant::now();
             gpu.render(&ui.scene.borrow(), &whole).unwrap();
-            let us: f64 = gpu.debug_take_pass_times().iter().map(|(_, us)| us).sum();
+            let us = if wall {
+                gpu.readback().unwrap();
+                start.elapsed().as_secs_f64() * 1e6
+            } else {
+                #[cfg(target_os = "macos")]
+                let us: f64 = gpu.debug_take_pass_times().iter().map(|(_, us)| us).sum();
+                #[cfg(not(target_os = "macos"))]
+                let us = 0.;
+                us
+            };
             if frame >= 30 {
                 times.push(us);
             }
@@ -97,7 +156,8 @@ mod frame {
         times.sort_by(f64::total_cmp);
         let at = |q: f64| times[((times.len() - 1) as f64 * q) as usize];
         println!(
-            "{scale}x: median {:.1} us, p10 {:.1}, p90 {:.1} ({} frames, {w}x{h})",
+            "{scale}x{}: median {:.1} us, p10 {:.1}, p90 {:.1} ({} frames, {w}x{h})",
+            if wall { " (wgpu, clock)" } else { "" },
             at(0.5),
             at(0.1),
             at(0.9),
@@ -106,11 +166,6 @@ mod frame {
     }
 }
 
-#[cfg(target_os = "macos")]
 fn main() {
     frame::main();
-}
-#[cfg(not(target_os = "macos"))]
-fn main() {
-    eprintln!("shadow_frame_time reads Metal's GPU time: macOS only");
 }

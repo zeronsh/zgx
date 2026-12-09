@@ -1,13 +1,18 @@
-//! Glyphs drawn by Core Text (macOS) for the faces only Core Text can read
-//! (Apple's `hvgl`, as macOS 26's PingFang keeps them: zgx-cosmic-text's
-//! `Font::needs_platform_outlines`); every other face's are swash's,
-//! thickened as CoreGraphics does (`text::glyph_image`). The glyph comes out
+//! Glyphs drawn by Core Text (macOS), as macOS and Chrome draw them, for
+//! every face but a colour one's (`Font::is_color`) and one Core Text can't
+//! read, whose glyphs are swash's (`text::glyph_image`). Core Text also reads
+//! the faces swash can't (Apple's `hvgl`, as macOS 26's PingFang keeps them). The glyph comes out
 //! as swash's would: an alpha mask at the cache key's size and subpixel
 //! offset, placed from the pen position, for the atlas to take like any
 //! other. Its strokes are thickened as macOS's font smoothing thickens them
 //! for the text's colour (`CacheKeyFlags::SMOOTHING`, `text::smoothing`).
 use cosmic_text::{CacheKey, CacheKeyFlags, FontSystem, Placement, SwashContent, SwashImage};
-use std::{cell::RefCell, collections::HashMap, ffi::c_void};
+use rustc_hash::FxHashMap;
+use std::{
+    cell::RefCell,
+    ffi::c_void,
+    sync::{Arc, Weak},
+};
 
 type CFTypeRef = *const c_void;
 
@@ -98,6 +103,18 @@ unsafe extern "C" {
         context: CFTypeRef,
     );
 }
+// libdispatch, in libSystem.
+unsafe extern "C" {
+    /// `work(context, i)` for each `i` below `iterations`, across the
+    /// system's threads (a null queue: as many as suit), returning when all
+    /// have.
+    fn dispatch_apply_f(
+        iterations: usize,
+        queue: *const c_void,
+        context: *mut c_void,
+        work: extern "C" fn(*mut c_void, usize),
+    );
+}
 #[link(name = "CoreGraphics", kind = "framework")]
 unsafe extern "C" {
     fn CGBitmapContextCreate(
@@ -148,11 +165,18 @@ impl Drop for Owned {
 
 #[derive(Default)]
 struct Cache {
-    /// Each face's descriptor (none: Core Text can't read it).
-    faces: HashMap<cosmic_text::fontdb::ID, Option<Owned>>,
+    /// Each face's descriptor (none: Core Text can't read it), with the font
+    /// it was read from: an id is one database's, and another's (a second
+    /// window's, a replaced face's) can be the same.
+    faces: FxHashMap<cosmic_text::fontdb::ID, (Weak<cosmic_text::Font>, Option<Owned>)>,
     /// Fonts made from them, by face, size, slant, weight and optical size.
-    fonts: HashMap<(cosmic_text::fontdb::ID, u32, bool, u16, u16), Owned>,
+    fonts: FxHashMap<FontSlot, Owned>,
+    /// The last font asked for and the face it was read from: a run's glyphs
+    /// ask for one font after another, so each asks no map.
+    last: Option<(FontSlot, Weak<cosmic_text::Font>, CFTypeRef)>,
 }
+/// A Core Text font's face, size, slant, weight and optical size.
+type FontSlot = (cosmic_text::fontdb::ID, u32, bool, u16, u16);
 thread_local! {
     static CACHE: RefCell<Cache> = RefCell::new(Cache::default());
     /// The bitmap glyphs are drawn into, kept: made, set up and released
@@ -210,7 +234,10 @@ impl Canvas {
 /// a page of CJK text read through at three sizes). The faces' descriptors
 /// stay: letting them go gave nothing back.
 pub(crate) fn rest() {
-    CACHE.with_borrow_mut(|cache| cache.fonts.clear());
+    CACHE.with_borrow_mut(|cache| {
+        cache.fonts.clear();
+        cache.last = None;
+    });
     CANVAS.with_borrow_mut(|canvas| *canvas = None);
 }
 /// The largest canvas kept between glyphs, a side in pixels: a glyph past
@@ -224,13 +251,12 @@ pub(crate) fn glyph_image(fonts: &mut FontSystem, key: CacheKey) -> Option<Swash
     if key.flags.contains(CacheKeyFlags::INLINE_BOX) {
         return None;
     }
-    let font = fonts.get_font(key.font_id, key.font_weight)?;
-    // Only the faces swash can't draw: asked of every glyph swash draws
-    // nothing for (a space), Core Text for the rest drew nothing more.
-    if !font.needs_platform_outlines() {
+    // A colour face's glyphs are swash's: Core Text's here are coverage alone.
+    let face = fonts.get_font(key.font_id, key.font_weight)?;
+    if face.is_color() {
         return None;
     }
-    draw(fonts, key)
+    draw(fonts, &face, key)
 }
 
 /// Whether macOS thickens text as its font smoothing does: unless the user
@@ -272,7 +298,8 @@ pub(crate) fn font_smoothing_allowed() -> bool {
 /// against swash's.
 #[doc(hidden)]
 pub fn core_text_glyph(fonts: &mut FontSystem, key: CacheKey) -> Option<SwashImage> {
-    draw(fonts, key)
+    let face = fonts.get_font(key.font_id, key.font_weight)?;
+    draw(fonts, &face, key)
 }
 
 /// The descriptor of face `id`, found by its PostScript name: the system's
@@ -305,8 +332,10 @@ fn descriptor(fonts: &mut FontSystem, id: cosmic_text::fontdb::ID) -> Option<Own
         // Core Text gives another font for a name it doesn't know: kept only
         // if its name is the face's. Not for the system's hidden faces
         // (`.SFNS-Regular`): asked for by name, Core Text gives Times and
-        // logs that it did; their file has them.
-        if !name.starts_with('.') {
+        // logs that it did; their file has them. Nor for a face read from
+        // bytes (an app's own): not the system's, and asking for a name it
+        // doesn't know took Core Text 2 ms a face.
+        if !name.starts_with('.') && path.is_some() {
             let by_name = Owned(CTFontDescriptorCreateWithNameAndSize(cf_name.0, 0.));
             if !by_name.0.is_null() && named(by_name.0, &name) {
                 return Some(Owned(CFRetain(by_name.0)));
@@ -369,9 +398,15 @@ unsafe fn named(descriptor: CFTypeRef, name: &str) -> bool {
     }
 }
 
-/// The Core Text font for `key`: its face at its size, slanted as swash
-/// slants a synthetic italic (14 degrees).
-fn font_for(cache: &mut Cache, fonts: &mut FontSystem, key: CacheKey) -> Option<CFTypeRef> {
+/// The Core Text font for `key`, of `face` (its font, as `fonts` gives it
+/// for the key's weight): its face at its size, slanted as swash slants a
+/// synthetic italic (14 degrees).
+fn font_for(
+    cache: &mut Cache,
+    fonts: &mut FontSystem,
+    face: &Arc<cosmic_text::Font>,
+    key: CacheKey,
+) -> Option<CFTypeRef> {
     let italic = key.flags.contains(CacheKeyFlags::FAKE_ITALIC);
     let slot = (
         key.font_id,
@@ -380,14 +415,28 @@ fn font_for(cache: &mut Cache, fonts: &mut FontSystem, key: CacheKey) -> Option<
         key.font_weight.0,
         key.font_optical,
     );
+    if let Some((last, from, font)) = &cache.last
+        && *last == slot
+        && Weak::as_ptr(from) == Arc::as_ptr(face)
+    {
+        return Some(*font);
+    }
+    let normal = fonts.get_font(key.font_id, cosmic_text::fontdb::Weight::NORMAL)?;
+    let read = (cache.faces.get(&key.font_id))
+        .is_some_and(|(from, _)| Weak::as_ptr(from) == Arc::as_ptr(&normal));
+    if !read {
+        cache.fonts.retain(|slot, _| slot.0 != key.font_id);
+        cache.last = None;
+        let read = descriptor(fonts, key.font_id);
+        cache
+            .faces
+            .insert(key.font_id, (Arc::downgrade(&normal), read));
+    }
     if let Some(font) = cache.fonts.get(&slot) {
+        cache.last = Some((slot, Arc::downgrade(face), font.0));
         return Some(font.0);
     }
-    let descriptor = cache
-        .faces
-        .entry(key.font_id)
-        .or_insert_with(|| descriptor(fonts, key.font_id))
-        .as_ref()?;
+    let descriptor = cache.faces[&key.font_id].1.as_ref()?;
     let skew = CGAffineTransform {
         a: 1.,
         b: 0.,
@@ -432,91 +481,201 @@ fn font_for(cache: &mut Cache, fonts: &mut FontSystem, key: CacheKey) -> Option<
         cache.fonts.clear();
     }
     cache.fonts.insert(slot, Owned(font));
+    cache.last = Some((slot, Arc::downgrade(face), font));
     Some(font)
 }
 
-fn draw(fonts: &mut FontSystem, key: CacheKey) -> Option<SwashImage> {
-    CACHE.with(|cache| {
-        let mut cache = cache.borrow_mut();
-        let font = font_for(&mut cache, fonts, key)?;
-        let glyph = key.glyph_id;
-        let (dx, dy) = match key.flags.contains(CacheKeyFlags::PIXEL_FONT) {
-            true => (key.x_bin.as_float().round(), key.y_bin.as_float().round()),
-            false => (key.x_bin.as_float(), key.y_bin.as_float()),
+fn draw(
+    fonts: &mut FontSystem,
+    face: &Arc<cosmic_text::Font>,
+    key: CacheKey,
+) -> Option<SwashImage> {
+    let font = CACHE.with_borrow_mut(|cache| font_for(cache, fonts, face, key))?;
+    CANVAS.with_borrow_mut(|kept| draw_on(font, key, kept))
+}
+
+/// The glyphs of `keys` that Core Text draws, in `drawn` by index (none
+/// where swash's are wanted, as `glyph_image` says), drawn on the system's
+/// threads: the fonts are found here, and Core Text's fonts may be drawn
+/// with from any thread. Each thread draws a run of them on a canvas of its
+/// own, let go after. A page's first frame draws its glyphs in a few
+/// threads' time (2 µs a glyph in Core Text, a thousand or more of them).
+pub(crate) fn glyph_images(
+    fonts: &mut FontSystem,
+    keys: &[CacheKey],
+    drawn: &mut Vec<Option<SwashImage>>,
+) {
+    let found: Vec<Option<CFTypeRef>> = CACHE.with_borrow_mut(|cache| {
+        (keys.iter())
+            .map(|&key| {
+                if key.flags.contains(CacheKeyFlags::INLINE_BOX) {
+                    return None;
+                }
+                let face = fonts.get_font(key.font_id, key.font_weight)?;
+                if face.is_color() {
+                    return None;
+                }
+                font_for(cache, fonts, &face, key)
+            })
+            .collect()
+    });
+    drawn.clear();
+    drawn.resize_with(keys.len(), || None);
+    /// Glyphs a thread draws at least: fewer aren't worth its wake.
+    const RUN: usize = 16;
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
+    let runs = keys.len().div_ceil(RUN).min(threads).max(1);
+    let job = Job {
+        found: found.as_ptr(),
+        keys: keys.as_ptr(),
+        drawn: drawn.as_mut_ptr(),
+        len: keys.len(),
+        run: keys.len().div_ceil(runs),
+    };
+    if runs == 1 {
+        CANVAS.with_borrow_mut(|kept| job.draw(0, kept));
+        return;
+    }
+    // SAFETY: `job` outlives the call, which returns once every run is
+    // drawn; each run writes its own indices of `drawn`. The fonts are
+    // the cache's, kept: nothing here or on the other threads lets one go.
+    unsafe {
+        dispatch_apply_f(
+            runs,
+            std::ptr::null(),
+            (&raw const job).cast_mut().cast(),
+            draw_run,
+        )
+    };
+}
+/// A batch of glyphs to draw across threads (`glyph_images`).
+struct Job {
+    found: *const Option<CFTypeRef>,
+    keys: *const CacheKey,
+    drawn: *mut Option<SwashImage>,
+    len: usize,
+    /// Glyphs a run draws.
+    run: usize,
+}
+impl Job {
+    /// Run `index`'s glyphs, on `kept`.
+    fn draw(&self, index: usize, kept: &mut Option<Canvas>) {
+        let start = index * self.run;
+        for i in start..(start + self.run).min(self.len) {
+            // SAFETY: `i` is below `len`, and this run's alone.
+            unsafe {
+                if let Some(font) = *self.found.add(i) {
+                    *self.drawn.add(i) = draw_on(font, *self.keys.add(i), kept);
+                }
+            }
+        }
+    }
+}
+/// A run of a `Job`, on one of the system's threads (or this one).
+extern "C" fn draw_run(job: *mut c_void, index: usize) {
+    // SAFETY: `glyph_images` passes its `Job`, alive until every run ends.
+    let job = unsafe { &*job.cast::<Job>().cast_const() };
+    let mut kept = None;
+    // An unwind can't leave a C call: a run that panics draws nothing more.
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| job.draw(index, &mut kept)));
+}
+
+/// `key`'s glyph in `font`, drawn on `kept` (grown to fit it, or a canvas of
+/// its own past `KEPT_CANVAS`).
+fn draw_on(font: CFTypeRef, key: CacheKey, kept: &mut Option<Canvas>) -> Option<SwashImage> {
+    let glyph = key.glyph_id;
+    let (dx, dy) = match key.flags.contains(CacheKeyFlags::PIXEL_FONT) {
+        true => (key.x_bin.as_float().round(), key.y_bin.as_float().round()),
+        false => (key.x_bin.as_float(), key.y_bin.as_float()),
+    };
+    let (dx, dy) = (f64::from(dx), f64::from(dy));
+    let mut rect = CGRect::default();
+    // SAFETY: one glyph, one rect.
+    unsafe { CTFontGetBoundingRectsForGlyphs(font, HORIZONTAL, &glyph, &mut rect, 1) };
+    if rect.size.width <= 0. || rect.size.height <= 0. {
+        return None;
+    }
+    // Whole pixels round its box (y up), a pixel of room each side for
+    // antialiasing, as swash's outlines have.
+    let left = (rect.origin.x + dx).floor() as i32 - 1;
+    let right = (rect.origin.x + rect.size.width + dx).ceil() as i32 + 1;
+    let bottom = (rect.origin.y + dy).floor() as i32 - 1;
+    let top = (rect.origin.y + rect.size.height + dy).ceil() as i32 + 1;
+    let (width, height) = ((right - left) as u32, (top - bottom) as u32);
+    let (w, h) = (width as usize, height as usize);
+    let data = {
+        let mut own = None;
+        let canvas = if w > KEPT_CANVAS || h > KEPT_CANVAS {
+            own.insert(Canvas::at_least(w, h)?)
+        } else {
+            if kept.as_ref().is_none_or(|c| c.width < w || c.height < h) {
+                let (was_w, was_h) = kept.as_ref().map_or((0, 0), |c| (c.width, c.height));
+                *kept = None;
+                *kept = Some(Canvas::at_least(w.max(was_w), h.max(was_h))?);
+            }
+            kept.as_mut()?
         };
-        let (dx, dy) = (f64::from(dx), f64::from(dy));
-        let mut rect = CGRect::default();
-        // SAFETY: one glyph, one rect.
-        unsafe { CTFontGetBoundingRectsForGlyphs(font, HORIZONTAL, &glyph, &mut rect, 1) };
-        if rect.size.width <= 0. || rect.size.height <= 0. {
+        let context = canvas.context.0;
+        // SAFETY: the context lives in the canvas, its pixels beside it;
+        // what it draws stays in the corner cleared for it.
+        unsafe {
+            let corner = CGRect {
+                origin: CGPoint::default(),
+                size: CGSize {
+                    width: f64::from(width),
+                    height: f64::from(height),
+                },
+            };
+            CGContextClearRect(context, corner);
+            // Font smoothing thickens strokes, the more the lighter the
+            // fill, as macOS's own text is thickened by its colour's (four
+            // steps, plus one: `text::smoothing`; 0 not smoothed). An
+            // alpha-only context keeps only the coverage, so the fill
+            // colour says how much.
+            let smoothing = (key.flags & CacheKeyFlags::SMOOTHING).bits() >> 6;
+            CGContextSetShouldSmoothFonts(context, smoothing > 0);
+            let level = smoothing.saturating_sub(1).min(4);
+            CGContextSetGrayFillColor(context, f64::from(level) * 0.25, 1.);
+            // The pen where its offset puts it, from the box's corner.
+            let at = CGPoint {
+                x: dx - f64::from(left),
+                y: dy - f64::from(bottom),
+            };
+            CTFontDrawGlyphs(font, &glyph, &at, 1, context);
+        }
+        // Its rows, top first: the corner's are the canvas's last `h`,
+        // cut to its ink (the room left for antialiasing and smoothing
+        // took a third more of the atlas than swash's glyphs).
+        let row = |y: usize| {
+            let start = (canvas.height - h + y) * canvas.width;
+            &canvas.pixels[start..start + w]
+        };
+        let (mut x0, mut x1, mut y0, mut y1) = (w, 0, h, 0);
+        for y in 0..h {
+            if let Some(first) = row(y).iter().position(|&a| a != 0) {
+                let last = row(y).iter().rposition(|&a| a != 0).unwrap_or(first);
+                (x0, x1) = (x0.min(first), x1.max(last + 1));
+                (y0, y1) = (y0.min(y), y + 1);
+            }
+        }
+        if y1 == 0 {
             return None;
         }
-        // Whole pixels round its box (y up), a pixel of room each side for
-        // antialiasing, as swash's outlines have.
-        let left = (rect.origin.x + dx).floor() as i32 - 1;
-        let right = (rect.origin.x + rect.size.width + dx).ceil() as i32 + 1;
-        let bottom = (rect.origin.y + dy).floor() as i32 - 1;
-        let top = (rect.origin.y + rect.size.height + dy).ceil() as i32 + 1;
-        let (width, height) = ((right - left) as u32, (top - bottom) as u32);
-        let (w, h) = (width as usize, height as usize);
-        let data = CANVAS.with(|kept| {
-            let mut kept = kept.borrow_mut();
-            let mut own = None;
-            let canvas = if w > KEPT_CANVAS || h > KEPT_CANVAS {
-                own.insert(Canvas::at_least(w, h)?)
-            } else {
-                if kept.as_ref().is_none_or(|c| c.width < w || c.height < h) {
-                    let (was_w, was_h) = kept.as_ref().map_or((0, 0), |c| (c.width, c.height));
-                    *kept = None;
-                    *kept = Some(Canvas::at_least(w.max(was_w), h.max(was_h))?);
-                }
-                kept.as_mut()?
-            };
-            let context = canvas.context.0;
-            // SAFETY: the context lives in the canvas, its pixels beside it;
-            // what it draws stays in the corner cleared for it.
-            unsafe {
-                let corner = CGRect {
-                    origin: CGPoint::default(),
-                    size: CGSize {
-                        width: f64::from(width),
-                        height: f64::from(height),
-                    },
-                };
-                CGContextClearRect(context, corner);
-                // Font smoothing thickens strokes, the more the lighter the
-                // fill, as macOS's own text is thickened by its colour's (four
-                // steps, plus one: `text::smoothing`; 0 not smoothed). An
-                // alpha-only context keeps only the coverage, so the fill
-                // colour says how much.
-                let smoothing = (key.flags & CacheKeyFlags::SMOOTHING).bits() >> 6;
-                CGContextSetShouldSmoothFonts(context, smoothing > 0);
-                let level = smoothing.saturating_sub(1).min(4);
-                CGContextSetGrayFillColor(context, f64::from(level) * 0.25, 1.);
-                // The pen where its offset puts it, from the box's corner.
-                let at = CGPoint {
-                    x: dx - f64::from(left),
-                    y: dy - f64::from(bottom),
-                };
-                CTFontDrawGlyphs(font, &glyph, &at, 1, context);
-            }
-            // Its rows, top first: the corner's are the canvas's last `h`.
-            let mut data = Vec::with_capacity(w * h);
-            for row in canvas.height - h..canvas.height {
-                let start = row * canvas.width;
-                data.extend_from_slice(&canvas.pixels[start..start + w]);
-            }
-            Some(data)
-        })?;
-        let mut image = SwashImage::new();
-        image.content = SwashContent::Mask;
-        image.placement = Placement {
-            left,
-            top,
-            width,
-            height,
-        };
-        image.data = data;
-        Some(image)
-    })
+        let mut data = Vec::with_capacity((x1 - x0) * (y1 - y0));
+        for y in y0..y1 {
+            data.extend_from_slice(&row(y)[x0..x1]);
+        }
+        Some((data, x0, y0, x1 - x0, y1 - y0))
+    }?;
+    let (data, x0, y0, w, h) = data;
+    let mut image = SwashImage::new();
+    image.content = SwashContent::Mask;
+    image.placement = Placement {
+        left: left + x0 as i32,
+        top: top - y0 as i32,
+        width: w as u32,
+        height: h as u32,
+    };
+    image.data = data;
+    Some(image)
 }
