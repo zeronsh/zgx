@@ -590,11 +590,19 @@ fn emoji_presentation_missing(line: &str, glyphs: &[ShapeGlyph], missing: &mut V
 /// (Unicode's Emoji_Presentation): ⌚, ✅, 😀, a flag's regional indicators,
 /// a skin tone. Chrome draws these in the emoji font even where the font
 /// asked for has a glyph of its own, as DejaVu Sans has for 😀 in black.
+/// The spans the table's ranges lie in are looked at first, inline: box
+/// drawing, blocks, shapes and braille (a terminal's) lie between them.
+#[inline]
 fn emoji_presentation(c: char) -> bool {
-    let c = c as u32;
-    if c < 0x231A || (c > 0x2B55 && c < 0x1F004) {
-        return false;
-    }
+    matches!(
+        c as u32,
+        0x231A..=0x23F3 | 0x25FD..=0x27BF | 0x2B1B..=0x2B55 | 0x1F004..=0x1FAFA
+    ) && emoji_presentation_listed(c as u32)
+}
+
+#[cold]
+#[inline(never)]
+fn emoji_presentation_listed(c: u32) -> bool {
     EMOJI_PRESENTATION
         .binary_search_by(|&(start, end)| {
             if end < c {
