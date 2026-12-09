@@ -97,11 +97,19 @@ def main():
             offset = float(offset_text)
             if int(number) != sample["stage"] or int(count_text) != sample["count"] or (tall == "true") != (sample["height"] == 240) or (expected_offset is None and not 0 < offset <=176) or (expected_offset is not None and offset != expected_offset):
                 raise AssertionError(output)
-            if any(tuple(p) != (32,48,64) for p in sample["padding_pixels"]):
-                raise AssertionError(f"padding was painted over: {sample}")
+            # What the view shows `v` below its top: its padding scrolls
+            # with its rows (CSS's scrollport is its padding box), 8 above
+            # the first and below the last.
+            def shown(v):
+                row = (v + offset - 8) // 40
+                return (224,64+int(row)*16,64) if 0 <= row < sample["count"] else (32,48,64)
+            left, right, top, bottom = (tuple(p) for p in sample["padding_pixels"])
+            if left != (32,48,64) or right != (32,48,64):
+                raise AssertionError(f"side padding was painted over: {sample}")
+            if top != shown(1) or bottom != shown(sample["height"] - 2):
+                raise AssertionError(f"padding doesn't scroll with the rows: {sample}")
             for y, pixel in enumerate(sample.pop("content_pixels")):
-                row = int((y + offset) // 40)
-                expected = (224,64+row*16,64) if row < sample["count"] else (32,48,64)
+                expected = shown(y + 8)
                 if tuple(pixel) != expected:
                     raise AssertionError(f"stage {number} content y={y}: {pixel}, expected {expected}")
             sample["offset"] = offset
@@ -109,7 +117,7 @@ def main():
         required = ["SCROLL offset=96.000 count=8 tall=true snapshots=5", 'role: ScrollView', 'height: 240.0']
         if any(item not in output for item in required):
             raise AssertionError(output)
-        result = {"platform": "X11/Xvfb", "scale": 1, "result": "pass", "checks": ["native wheel scroll", "content clip and padding", "external offset clamp", "shrink child count", "viewport resize clamp", "scroll semantics", "automatic close"], "pixel_samples": samples, "limitations": "Software rendering; does not validate macOS or hardware GPUs."}
+        result = {"platform": "X11/Xvfb", "scale": 1, "result": "pass", "checks": ["native wheel scroll", "content clip and scrolling padding", "external offset clamp", "shrink child count", "viewport resize clamp", "scroll semantics", "automatic close"], "pixel_samples": samples, "limitations": "Software rendering; does not validate macOS or hardware GPUs."}
         (args.output / "result.json").write_text(json.dumps(result, indent=2) + "\n")
         print("PASS: " + ", ".join(result["checks"]))
     finally:
