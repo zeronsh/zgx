@@ -3277,23 +3277,6 @@ fn holds_above_base(style: &Style, horizontal: bool) -> bool {
             _ => false,
         }
 }
-/// An empty sized box's `size` floored at its padding and border
-/// (`Scene::measure_sized_box`).
-#[inline(never)]
-fn sized_box_floor(node: &Node, size: (f32, f32)) -> (f32, f32) {
-    let style = &node.style;
-    let padding = style.padding_edges.unwrap_or(Insets::all(style.padding));
-    let border = match &node.kind {
-        NodeKind::Panel { quad, .. } => quad.layout_border(),
-        _ => Insets::default(),
-    };
-    (
-        size.0
-            .max(padding.left.max(0.0) + padding.right.max(0.0) + border.left + border.right),
-        size.1
-            .max(padding.top.max(0.0) + padding.bottom.max(0.0) + border.top + border.bottom),
-    )
-}
 /// `value`, or `floor` where it is less: one instruction (`maxss`), where
 /// `f32::max`'s care for NaN takes several, on paths every box takes.
 #[inline(always)]
@@ -15609,21 +15592,10 @@ impl Scene {
             .or(style.height)
             .or_else(|| percentage(style.height_percent, constraints.percent_height))?;
         // Each clamped to its limits once: a second clamp would not move it.
-        let mut size = (
+        let size = (
             dimension(explicit_w, style.min_width, style.max_width),
             dimension(explicit_h, style.min_height, style.max_height),
         );
-        // Never smaller than its padding and border, as `measure_uncached`:
-        // a border or uneven padding apart (rare); an even padding here.
-        if style.padding_edges.is_some()
-            || matches!(&node.kind, NodeKind::Panel { quad, .. }
-                if quad.border_width != 0.0 || quad.decoration.is_some())
-        {
-            size = sized_box_floor(node, size);
-        } else if style.padding > 0.0 {
-            let both = style.padding + style.padding;
-            size = (at_least(size.0, both), at_least(size.1, both));
-        }
         // As `measure_uncached` leaves it: no advanced layout, and the last
         // result's lists, when this pass replaces it, kept for this one.
         let pass = self.layout_pass;
