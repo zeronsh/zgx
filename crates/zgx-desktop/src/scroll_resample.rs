@@ -155,6 +155,22 @@ impl ScrollResampler {
             self.notched = false;
         }
         let last = self.last_input.replace(now);
+        // Two scroll events arriving within 1 ms (e.g. drained from the OS
+        // queue in one burst after a busy frame) belong to the same instant:
+        // fold them into the latest sample instead of creating a near-vertical
+        // slope step or corrupting the smoothed event interval.
+        if let Some(last) = last
+            && now.duration_since(last) < Duration::from_millis(1)
+            && self.points.len() >= 2
+        {
+            self.received.0 += delta.0;
+            self.received.1 += delta.1;
+            if let Some(back) = self.points.back_mut() {
+                back.0 = now;
+                back.1 = self.received;
+            }
+            return;
+        }
         match last {
             Some(last) if now.duration_since(last) < STALL => {
                 let gap = now.duration_since(last).max(Duration::from_micros(500));
@@ -351,9 +367,10 @@ impl ScrollResampler {
         };
         self.sample_delay = Some(delay);
         let horizon = sample_clock.checked_sub(delay).unwrap_or(sample_clock);
+        let half = (delay / 2).min(refresh_interval / 2);
         let target = match self.points.back() {
             Some((last, total)) if now.duration_since(*last) >= STALL => *total,
-            Some(_) => self.position_at(horizon),
+            Some((last, _)) => self.smoothed_position_at(horizon, *last, half),
             None => self.received,
         };
         // Never step back: a late sample must not undo motion already shown.
@@ -363,8 +380,9 @@ impl ScrollResampler {
         );
         let mut delta = (continuous.0 - self.applied.0, continuous.1 - self.applied.1);
         self.applied = continuous;
-        // Keep one point at or before the sample time for interpolation.
-        while self.points.len() > 1 && self.points[1].0 <= horizon {
+        // Keep enough history behind `horizon` for symmetric smoothing.
+        let keep_from = horizon.checked_sub(half).unwrap_or(horizon);
+        while self.points.len() > 1 && self.points[1].0 <= keep_from {
             self.points.pop_front();
         }
         if self.whole_notches && self.wheel != (0., 0.) {
@@ -437,6 +455,31 @@ impl ScrollResampler {
     /// The margin chosen by the last refresh, for opt-in presentation logs.
     pub fn sampling_delay(&self) -> Duration {
         self.sample_delay.unwrap_or_else(|| self.delay())
+    }
+    /// Cumulative position at `time`, symmetrically averaged over
+    /// `[time - h, time + h]` so event arrival timestamp jitter does not turn
+    /// steady scrolling into sawtooth velocity spikes. Zero phase lag and exact
+    /// on constant-velocity streams.
+    fn smoothed_position_at(&self, time: Instant, last: Instant, half: Duration) -> (f32, f32) {
+        let Some(&(first, _)) = self.points.front() else {
+            return self.received;
+        };
+        if self.points.len() < 3 || half.is_zero() || time <= first || time >= last {
+            return self.position_at(time);
+        }
+        let h = half
+            .min(time.saturating_duration_since(first))
+            .min(last.saturating_duration_since(time));
+        if h.is_zero() {
+            return self.position_at(time);
+        }
+        let lo = self.position_at(time - h);
+        let mid = self.position_at(time);
+        let hi = self.position_at(time + h);
+        (
+            (lo.0 + 2. * mid.0 + hi.0) * 0.25,
+            (lo.1 + 2. * mid.1 + hi.1) * 0.25,
+        )
     }
     /// Cumulative position at `time`, linear between the events around it.
     fn position_at(&self, time: Instant) -> (f32, f32) {
@@ -1129,6 +1172,50 @@ mod tests {
         assert!(
             after <= prev * 1.25,
             "rephase caused double-step jump: prev={prev:.2}, after={after:.2}"
+        );
+    }
+
+    #[test]
+    fn burst_and_jittery_arrivals_avoid_velocity_spikes() {
+        let start = Instant::now();
+        let frame = Duration::from_micros(8333);
+        let mut resampler = ScrollResampler::default();
+        let mut received = 0.;
+        let mut applied = 0.;
+        let mut steps = Vec::new();
+        for index in 0..120_u32 {
+            // Simulate a 3 ms late arrival followed by a short 5 ms gap, plus a
+            // coalesced burst pair 20 us apart every 20th tick.
+            let t = match index % 6 {
+                2 => start + frame * index + Duration::from_micros(3000),
+                _ => start + frame * index,
+            };
+            if index > 0 && index % 20 == 0 {
+                resampler.push_precise(t, (0., 7.));
+                resampler.push_precise(t + Duration::from_micros(20), (0., 7.));
+            } else {
+                resampler.push_precise(t, (0., 14.));
+            }
+            received += 14.;
+            let target = start + frame * (index + 1);
+            let now = start + frame * index + Duration::from_millis(3);
+            let step = resampler
+                .sample_for(now, Some(target), frame, 0.5)
+                .unwrap_or_default()
+                .1;
+            applied += step;
+            if index >= 25 {
+                steps.push(step);
+            }
+        }
+        applied += resampler.flush().unwrap_or_default().1;
+        assert!((received - applied).abs() < 0.001);
+        let mean = steps.iter().sum::<f32>() / steps.len() as f32;
+        let min = steps.iter().copied().fold(f32::INFINITY, f32::min);
+        let max = steps.iter().copied().fold(0.0_f32, f32::max);
+        assert!(
+            min > mean * 0.72 && max < mean * 1.28,
+            "burst/jitter sawtooth: mean={mean:.2} min={min:.2} max={max:.2}"
         );
     }
 }
