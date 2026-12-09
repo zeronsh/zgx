@@ -8,7 +8,8 @@
  * An area's kinds and properties (0xF000 + area * 0x100 on) work once the
  * app enables the area: zgx_area_containers, zgx_area_events,
  * zgx_area_controls, zgx_area_overlays and zgx_area_editing (the others
- * always work), so a statically linked app links only the areas it uses. */
+ * always work), so a statically linked app links only the areas it uses;
+ * markdown nodes draw once it calls zgx_markdown_view_on (zgx_text.h). */
 #ifndef ZGX_H
 #define ZGX_H
 

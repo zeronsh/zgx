@@ -275,11 +275,18 @@ pub(super) unsafe fn made<const COMPOSED: bool>(
     own: &[RawProp],
 ) -> Option<Made> {
     match raw.kind {
-        // SAFETY: the caller's.
-        kind::MARKDOWN => Some(Made {
-            view: unsafe { markdown_of(own) },
-            kids_made: true,
-        }),
+        kind::MARKDOWN => {
+            let markdown = MARKDOWN.get();
+            debug_assert!(
+                markdown.is_some(),
+                "zgx markdown drawn before it was enabled (zgx-c's zgx_markdown_view_on)"
+            );
+            Some(Made {
+                // SAFETY: the caller's.
+                view: unsafe { (markdown?)(own) },
+                kids_made: true,
+            })
+        }
         // SAFETY: the caller's.
         kind::RICH => Some(Made {
             view: unsafe { rich_of(tree, at, raw) },
@@ -296,6 +303,21 @@ pub(super) unsafe fn made<const COMPOSED: bool>(
         }
         _ => None,
     }
+}
+
+/// What draws markdown (`markdown_of`), once an app has asked for it
+/// (`enable_markdown`): the parser and its tables (pulldown-cmark's HTML
+/// entities, thousands of pointers relocated as a process starts) are
+/// linked only into an app that draws markdown, as an area is.
+static MARKDOWN: std::sync::OnceLock<unsafe fn(&[RawProp]) -> View> = std::sync::OnceLock::new();
+
+/// Makes markdown nodes (`kind::MARKDOWN`) draw: called before an app
+/// first builds one (zgx-c's `zgx_markdown_view_on`; the Odin bindings'
+/// `markdown_view` does). An app that never calls it doesn't link the
+/// markdown parser.
+#[doc(hidden)]
+pub fn enable_markdown() {
+    let _ = MARKDOWN.set(markdown_of);
 }
 
 /// Markdown drawn as `ui.markdown_view` draws it: its text the node's

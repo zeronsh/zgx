@@ -157,6 +157,7 @@ pub fn enable_all() {
     controls::enable();
     overlays::enable();
     editing::enable();
+    text::enable_markdown();
 }
 
 /// What an input's `editing` properties make of it: none when it has none.

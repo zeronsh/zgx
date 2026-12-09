@@ -487,6 +487,15 @@ unsafe fn lend_blocks(
     unsafe { f(data, user, json.as_ptr(), json.len()) };
 }
 
+/// Makes markdown nodes draw (`zgx_script::native::areas::text`'s
+/// `MARKDOWN`): called before an app first builds one (the Odin bindings'
+/// `markdown_view` does). An app that never calls it doesn't link the
+/// markdown parser, nor relocate its tables as it starts.
+#[unsafe(no_mangle)]
+pub extern "C" fn zgx_markdown_view_on() {
+    zgx_script::native::areas::text::enable_markdown();
+}
+
 /// Markdown `text` parsed into blocks as Luau's `ui.markdown` gives them
 /// (`docs/reference/text.md`): a JSON array of them lent to `f` (with
 /// `data` and `user`) for the call. `flags`: 1 single newlines break lines,

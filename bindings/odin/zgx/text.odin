@@ -41,6 +41,9 @@ span :: proc(args: []Arg) -> Node {
 	return n
 }
 
+@(private)
+markdown_on: bool
+
 // Markdown drawn: paragraphs and headings of styled runs, lists, quotes,
 // rules, tables and code blocks with their language and a Copy button, in
 // the theme's colours and sizes, selectable as prose is (`ui.selectable(false)`
@@ -50,6 +53,12 @@ span :: proc(args: []Arg) -> Node {
 //
 //	ui.markdown_view({reply, ui.w(520), ui.text_size(15), ui.autolinks()})
 markdown_view :: proc(args: []Arg) -> Node {
+	// The first enables markdown, so an app that draws none doesn't link
+	// its parser (zgx_markdown_view_on).
+	if !markdown_on {
+		markdown_on = true
+		zgx_markdown_view_on()
+	}
 	// Written as a text is (its words its own), then markdown.
 	n := node(KIND_TEXT, args)
 	builder().nodes[n].kind = KIND_MARKDOWN
