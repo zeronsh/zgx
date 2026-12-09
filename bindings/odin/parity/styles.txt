@@ -40,7 +40,7 @@ style.dir               dir
 style.direction         direction
 style.display           display
 style.dither            dither
-style.drop_shadow       missing
+style.drop_shadow       drop_shadow
 style.fade              fade
 style.fade_overflow     fade_overflow
 style.fade_sides        fade_sides
@@ -54,7 +54,7 @@ style.gap               gap
 style.gap_x             gap_x
 style.gap_y             gap_y
 style.geometry          geometry
-style.gradient          missing
+style.gradient          gradient
 style.grid              grid
 style.grid_column       grid_column
 style.grid_row          grid_row
@@ -65,7 +65,7 @@ style.hidden            hidden
 style.hue_rotate        hue_rotate
 style.image_rendering   image_rendering
 style.inset_end         inset_end
-style.inset_shadow      missing
+style.inset_shadow      inset_shadow
 style.inset_start       inset_start
 style.invert            invert
 style.invisible         invisible

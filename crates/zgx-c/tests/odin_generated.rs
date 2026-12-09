@@ -156,6 +156,9 @@ fn generated() -> String {
         ("STATE_STR", tag::STATE_STR),
         ("PAIR", tag::PAIR),
         ("CORNERS", tag::CORNERS),
+        ("GRADIENT", tag::GRADIENT),
+        ("RADIAL", tag::RADIAL),
+        ("SHADOWS", tag::SHADOWS),
     ] {
         writeln!(w, "TAG_{name} :: u8({value})").unwrap();
     }
@@ -306,7 +309,10 @@ const TAKES: &[(&str, &[&str])] = &[
             "rounded_bl",
         ],
     ),
-    ("Shadow_Token Token", &["shadow"]),
+    ("Shadow_Token Token shadows", &["shadow"]),
+    // Shadows as CSS's, and a gradient's angle and stops.
+    ("shadows", &["inset_shadow", "drop_shadow"]),
+    ("gradient", &["gradient"]),
     ("Font_Token Token", &["font"]),
     // A grid's columns: a count, or tracks ("1fr 2fr", "repeat(3, 1fr)").
     ("f32 string", &["cols"]),
@@ -437,6 +443,18 @@ fn styles() -> String {
                         "sides",
                         format!(
                             "(top, right, bottom, left: f32) -> Prop {{return four_prop(.{id}, top, right, bottom, left)}}"
+                        ),
+                    ),
+                    "shadows" => (
+                        "shadows",
+                        format!(
+                            "(shadows: ..Shadow) -> Prop {{return shadows_prop(.{id}, shadows)}}"
+                        ),
+                    ),
+                    "gradient" => (
+                        "gradient",
+                        format!(
+                            "(angle: f32, stops: ..Gradient_Stop) -> Prop {{return gradient_prop(.{id}, angle, stops)}}"
                         ),
                     ),
                     "string" => (
