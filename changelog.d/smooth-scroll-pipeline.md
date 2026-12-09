@@ -1,0 +1,4 @@
+---
+section: fixed
+---
+- **High-refresh scrolling stays locked to the display's refresh rate without drawable stalls, rephase loops, fractional-zoom copy fallbacks, or velocity sawtooth** (zgx-gpu, zgx-desktop): direct-Metal drawable frames now release upload-ring slots and record GPU timing asynchronously via completion handlers instead of blocking the CPU between frames, backdrop-blur scratch passes use `MTLLoadAction::DontCare`, macOS drops stale display-link ticks whose refresh started before an overrunning drawable finished presenting, `PhaseWatch` backs off exponentially until 32 consecutive fast frames confirm recovery, `uniform_across` repaints thin border slivers under fractional zoom instead of abandoning `scroll_copy`, and `ScrollResampler` coalesces burst arrivals with zero-phase symmetric smoothing.

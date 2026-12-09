@@ -411,6 +411,24 @@ impl MappedRing {
     pub(crate) fn last_metal(&self) -> &objc2::runtime::ProtocolObject<dyn objc2_metal::MTLBuffer> {
         &self.slots[self.last].metal
     }
+    /// Whether writing `len` bytes can proceed without waiting for an in-flight
+    /// direct-Metal submission (either a ready slot fits or the ring can grow).
+    #[cfg(target_os = "macos")]
+    pub(crate) fn has_ready(&self, len: u64) -> bool {
+        self.slots.len() < RING || self.ready(len).is_some()
+    }
+    /// Take the readiness flags of every slot written for the direct-Metal
+    /// submission about to commit, so its completion handler releases them
+    /// asynchronously once the GPU finishes reading them.
+    #[cfg(target_os = "macos")]
+    pub(crate) fn take_remap(&mut self) -> Vec<Arc<AtomicBool>> {
+        let mut written = Vec::new();
+        for slot in self.slots.iter_mut().filter(|slot| slot.remap) {
+            slot.remap = false;
+            written.push(slot.mapped.clone());
+        }
+        written
+    }
     /// The GPU has finished every frame written so far (one encoded with
     /// Metal directly, waited for): their buffers are writable again.
     #[cfg(target_os = "macos")]

@@ -126,7 +126,9 @@ class RuleTests(unittest.TestCase):
                 if (script, run) in seen or not (ROOT / script).is_file():
                     continue
                 seen.add((script, run))
-                self.assertIn(job, plan.jobs_for(script), f"{job} runs {script}")
+                # A job's lines hold the steps of those folded into it too.
+                ran_by = {job, *(f for f, host in plan.FOLDED.items() if host == job)}
+                self.assertTrue(ran_by & set(plan.jobs_for(script)), f"{job} runs {script}")
                 source = (ROOT / script).read_text(errors="replace")
                 folder = str(pathlib.PurePosixPath(script).parent)
                 todo += [(f"{folder}/{m}.py", False) for m in re.findall(r"^\s*(?:from|import) (\w+)", source, re.M)]
@@ -297,12 +299,13 @@ class SelectTests(unittest.TestCase):
     def test_core_change(self):
         jobs, _ = plan.select(["crates/zgx/src/layout.rs", "docs/layout.md"], "pull_request")
         self.assertTrue(all(on for job, on in jobs.items() if job != plan.PERF_XEON))
-        self.assertEqual(self.reserve(jobs), {"linux": 10, "windows": 2, "macos": 2})
+        # macos-metal runs in macos's job: one macOS runner (plan.FOLDED).
+        self.assertEqual(self.reserve(jobs), {"linux": 10, "windows": 2, "macos": 1})
         # On xeon, perf's parts are one job there: two hosted runners fewer.
         plan.use_xeon(jobs, {"perf": "`x`"}, "xeon")
         self.assertTrue(jobs[plan.PERF_XEON])
         self.assertFalse(any(jobs[part] for part in plan.PERF_PARTS))
-        self.assertEqual(self.reserve(jobs), {"linux": 8, "windows": 2, "macos": 2})
+        self.assertEqual(self.reserve(jobs), {"linux": 8, "windows": 2, "macos": 1})
 
     def test_perf_on_pull_requests_only_for_what_it_measures_or_the_label(self):
         tests_only = ["crates/zgx/tests/overlays.rs"]
@@ -368,12 +371,16 @@ class SelectTests(unittest.TestCase):
         self.assertIn("cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}\n", block)
 
     def test_workflow_jobs_match(self):
-        """ci.yml's jobs are plan.JOBS, each gated on the plan and admission (perf-xeon on the plan
-        alone: xeon is no runner of the shared pool), all in the result's needs."""
+        """ci.yml's jobs are plan.JOBS but those folded into another (plan.FOLDED), each gated on
+        the plan and admission (perf-xeon on the plan alone: xeon is no runner of the shared
+        pool), all in the result's needs; a job with others folded in runs for any of them, and
+        each one's steps only when it is selected."""
         text = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
         workflow = set(re.findall(r"^  ([\w-]+):\n(?:    #.*\n)*    needs: \[plan[\],]", text, re.M))
-        self.assertEqual(workflow, set(plan.JOBS))
+        self.assertEqual(workflow, set(plan.JOBS) - set(plan.FOLDED))
         for job, runner in plan.JOBS.items():
+            if job in plan.FOLDED:
+                continue
             block = re.search(rf"^  {re.escape(job)}:\n((?:    .*\n|\s*\n)*)", text, re.M)
             self.assertIsNotNone(block, job)
             # perf merges its parts' counts: created once they end (admit.py's LATE_JOBS).
@@ -384,11 +391,22 @@ class SelectTests(unittest.TestCase):
             admitted = ("${{ !cancelled() && needs.plan.result == 'success' && "
                         "contains(fromJSON('[\"success\", \"skipped\"]'), needs.admit.result)\n      && ")
             if job not in ("perf", plan.PERF_XEON):
-                self.assertIn(f"    if: {admitted}fromJSON(needs.plan.outputs.jobs)", block.group(1), job)
-            gate = re.search(r"if: (?:\$\{\{ !cancelled\(\) && .*\n?.*?)?fromJSON\(needs\.plan\.outputs\.jobs\)"
-                             r"(?:\.(\w+)|\['([\w-]+)'\])(?: \}\})?\n", block.group(1))
-            self.assertIsNotNone(gate, job)
-            self.assertEqual(gate.group(1) or gate.group(2), job)
+                self.assertIn(f"    if: {admitted}", block.group(1), job)
+            folded = [f for f, host in plan.FOLDED.items() if host == job]
+            if folded:
+                flags = " || ".join(f"fromJSON(needs.plan.outputs.jobs){plan_key}"
+                                    for plan_key in [f".{job}" if "-" not in job else f"['{job}']"]
+                                    + [f"['{f}']" if "-" in f else f".{f}" for f in folded])
+                self.assertIn(f"&& ({flags}) }}}}\n", block.group(1), job)
+                # Each one's steps on its own flag.
+                for name in [job, *folded]:
+                    self.assertIn(f"fromJSON(needs.plan.outputs.jobs){'.' + name if '-' not in name else repr([name])[1:-1].join('[]')}",
+                                  block.group(1), name)
+            else:
+                gate = re.search(r"if: (?:\$\{\{ !cancelled\(\) && .*\n?.*?)?fromJSON\(needs\.plan\.outputs\.jobs\)"
+                                 r"(?:\.(\w+)|\['([\w-]+)'\])(?: \}\})?\n", block.group(1))
+                self.assertIsNotNone(gate, job)
+                self.assertEqual(gate.group(1) or gate.group(2), job)
             runs_on = re.search(r"runs-on: (.+)\n", block.group(1)).group(1)
             if job in plan.LINUX:
                 # xeon-linux or hosted, as the plan says (linux_runner), in its image or none.
@@ -398,7 +416,7 @@ class SelectTests(unittest.TestCase):
                 continue
             self.assertIn({"linux": "ubuntu", "macos": "macos", "windows": "windows", "xeon": "xeon"}[runner], runs_on, job)
         needs = re.search(r"name: CI result\n\s+needs: \[(.*)\]", text).group(1)
-        self.assertEqual(set(needs.replace(" ", "").split(",")), {"plan", "admit", *plan.JOBS})
+        self.assertEqual(set(needs.replace(" ", "").split(",")), {"plan", "admit", *plan.JOBS} - set(plan.FOLDED))
 
     def test_result_passes_only_success_and_skipped(self):
         """`CI result` fails on anything but success or skipped: a result GitHub
@@ -550,13 +568,16 @@ class WorkflowChangeTests(unittest.TestCase):
         parts = plan.workflow_parts(self.text)
         # Every line is in one part.
         self.assertEqual("".join(parts.values()), self.text.replace("\njobs:\n", "", 1))
-        self.assertTrue(set(plan.JOBS) <= set(parts), set(plan.JOBS) - set(parts))
+        self.assertTrue(set(plan.JOBS) - set(plan.FOLDED) <= set(parts), set(plan.JOBS) - set(parts))
         self.assertEqual(set(parts) - set(plan.JOBS), {"", "plan", "admit", "result"})
 
     def test_a_job_changed_runs_that_job(self):
         self.assertEqual(plan.workflow_jobs(self.text, self.text), ())
-        self.assertEqual(plan.workflow_jobs(self.text, self.edit("macos-metal", "timeout-minutes: 60", "timeout-minutes: 61")),
-                         ("macos-metal",))
+        # A job others are folded into: those too, whose steps its lines hold.
+        self.assertEqual(plan.workflow_jobs(self.text, self.edit("macos", "    needs:", "    # a note\n    needs:")),
+                         ("macos", "macos-metal"))
+        self.assertEqual(plan.workflow_jobs(self.text, self.edit("windows", "    needs:", "    # a note\n    needs:")),
+                         ("windows",))
         self.assertEqual(plan.workflow_jobs(self.text, self.edit("linux-test", "    needs:", "    # a note\n    needs:")),
                          ("linux-test",))
         # A perf part: perf, which runs its parts.
@@ -582,7 +603,9 @@ class WorkflowChangeTests(unittest.TestCase):
             if users - set(plan.JOBS):
                 self.assertEqual(got, plan.ALL, action)
                 continue
-            self.assertEqual(set(got), {"perf" if u in plan.PERF_PARTS + (plan.PERF_XEON,) else u for u in users}, action)
+            want = {"perf" if u in plan.PERF_PARTS + (plan.PERF_XEON,) else u for u in users}
+            want |= {f for f, host in plan.FOLDED.items() if host in users}
+            self.assertEqual(set(got), want, action)
         # The Linux jobs' setup: no macOS job.
         self.assertFalse(set(plan.action_jobs(self.text, ".github/actions/linux-setup/action.yml")) & set(plan.MACOS))
         self.assertEqual(plan.action_jobs(self.text, ".github/actions/nobody-uses-it/action.yml"), plan.ALL)

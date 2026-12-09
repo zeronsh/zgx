@@ -7612,6 +7612,25 @@ impl Host {
         if let Some(link) = &self.display_link {
             link.consumed();
         }
+        // If a previous drawable frame overran into this refresh (e.g. a
+        // blocking `nextDrawable()` wait finished past this tick's refresh
+        // start), drop the stale tick instead of presenting a second frame
+        // immediately after and locking the 3-drawable pool full.
+        #[cfg(target_os = "macos")]
+        if self
+            .renderer
+            .as_ref()
+            .is_some_and(|renderer| renderer.drawables_showing())
+            && stale_drawable_tick(
+                self.display_link
+                    .as_ref()
+                    .and_then(|link| link.last_fired_at()),
+                self.presented_at,
+            )
+        {
+            zgx_gpu::present_log::log(|| "stale-tick dropped".into());
+            return;
+        }
         // Drawables a refresh behind (`zgx_gpu::GpuRenderer::take_rephase`):
         // on the view's link, this refresh draws nothing, the pool gets a
         // drawable back, and frames show a refresh sooner from the next.
@@ -10720,6 +10739,17 @@ fn watchdog_moved_on(
         .filter(|due| *due > now)
 }
 
+/// Whether a display-link tick started at or before the previous drawable
+/// frame finished presenting (meaning the previous frame overran past this
+/// refresh's start and this tick is stale).
+#[cfg(any(target_os = "macos", test))]
+fn stale_drawable_tick(
+    fired_at: Option<std::time::Instant>,
+    presented_at: Option<std::time::Instant>,
+) -> bool {
+    matches!((fired_at, presented_at), (Some(fired), Some(presented)) if fired <= presented)
+}
+
 #[cfg(test)]
 mod tests {
     use zgx::scene::Rect;
@@ -13282,5 +13312,17 @@ mod tests {
     fn window_handles_can_close_from_worker_threads() {
         fn assert_send_sync<T: Send + Sync>() {}
         assert_send_sync::<WindowHandle>();
+    }
+
+    #[test]
+    fn stale_drawable_tick_drops_only_overrun_refreshes() {
+        let now = std::time::Instant::now();
+        let earlier = now - std::time::Duration::from_millis(1);
+        let later = now + std::time::Duration::from_millis(4);
+        assert!(stale_drawable_tick(Some(earlier), Some(now)));
+        assert!(stale_drawable_tick(Some(now), Some(now)));
+        assert!(!stale_drawable_tick(Some(later), Some(now)));
+        assert!(!stale_drawable_tick(None, Some(now)));
+        assert!(!stale_drawable_tick(Some(earlier), None));
     }
 }
