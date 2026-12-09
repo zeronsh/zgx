@@ -1,7 +1,9 @@
-//! Text below 2x goes on whole device pixels: a glyph repeated along a
-//! line lands on the same pixel phase each time, so it is one image in the
-//! atlas. At 2x it keeps its quarter-pixel places, one image per place, and
-//! on macOS at 1x too, as AppKit's and Chrome's text there.
+//! Text below 2x goes on whole device pixels on Windows, as Windows' own
+//! text does: a glyph repeated along a line lands on the same pixel phase
+//! each time, so it is one image in the atlas. At 2x it keeps its
+//! quarter-pixel places, one image per place, and on macOS and Linux at 1x
+//! too, as Chrome's text there (on Linux, hinting slightly as fontconfig
+//! says by default).
 use zgx::scene::*;
 use zgx_gpu::{GpuRenderer, text::FontData};
 
@@ -41,7 +43,7 @@ fn uploads(text: &str, scale: f32) -> usize {
     gpu.render(&scene, &damage).unwrap().glyph_uploads
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(windows)]
 #[test]
 fn a_glyph_repeated_along_a_line_is_one_image_below_2x() {
     let line = "l".repeat(24);
@@ -56,7 +58,7 @@ fn a_glyph_repeated_along_a_line_is_one_image_below_2x() {
 /// A centred line whose box grows, so only its start moves, keeps its spacing
 /// below 2x: each column of its ink the same, frame after frame, not a letter
 /// a pixel nearer its neighbour as the line's start passes each half pixel.
-#[cfg(not(target_os = "macos"))]
+#[cfg(windows)]
 #[test]
 fn a_line_that_only_moves_keeps_its_spacing_below_2x() {
     use zgx::text_layout::{FontStyle, TextAlign};
@@ -104,13 +106,14 @@ fn a_line_that_only_moves_keeps_its_spacing_below_2x() {
     assert!(lines.iter().all(|line| *line == lines[0]));
 }
 
-/// On macOS a glyph keeps its quarter-pixel place at 1x, as Chrome's does
-/// there (AppKit's, by thirds): a centred `o` whose box grows half a pixel
-/// at a time moves its ink a quarter pixel at a time, drawn from its own
-/// image at each place. On whole pixels, two places in four drew alike.
-#[cfg(target_os = "macos")]
+/// On macOS and Linux a glyph keeps its quarter-pixel place at 1x, as
+/// Chrome's does there (AppKit's, by thirds; on Linux, under fontconfig's
+/// default slight hinting): a centred `o` whose box grows half a pixel at a
+/// time moves its ink a quarter pixel at a time, drawn from its own image
+/// at each place. On whole pixels, two places in four drew alike.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 #[test]
-fn a_glyph_keeps_its_quarter_pixel_place_at_1x_on_macos() {
+fn a_glyph_keeps_its_quarter_pixel_place_at_1x() {
     use zgx::text_layout::{FontStyle, TextAlign};
     let line = "l".repeat(24);
     assert!(
