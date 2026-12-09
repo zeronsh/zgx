@@ -35,8 +35,52 @@ fn a_word_wider_than_its_line_runs_out_of_it_whole() {
             assert_eq!(last, first, "the word whole on its first line");
             assert!(places[word - 1].1 > 120., "the word runs out of its box");
             assert!(after > first, "the words after it on the next line");
+            // Measured as wide as the word, so a change repaints all of it
+            // (the scene's ink of a text is its lines as measured).
+            let (width, _) = cache.measure_plain(&mut fonts, &text, 13., &font, Some(120.));
+            assert!(width > 250., "measured {width} wide, as wide as the word");
         } else {
             assert!(last > first, "by default the word breaks inside");
         }
     }
+}
+
+/// The word drawn past its box's right edge, as Chrome draws it: zgx cut
+/// it at the box, its own clip.
+#[test]
+fn a_kept_word_draws_past_its_box() {
+    use zgx::compose::prelude::*;
+    use zgx::scene::Color;
+    use zgx::widgets::Ui;
+    const SCALE: f32 = 2.;
+    let (w, h) = (300., 40.);
+    let (dw, dh) = ((w * SCALE) as u32, (h * SCALE) as u32);
+    let mut gpu = GpuRenderer::new(dw, dh).expect("a GPU adapter");
+    gpu.set_scale_factor(SCALE);
+    let mut ui = Ui::new(w, h);
+    ui.scene.borrow_mut().set_pixel_scale(SCALE);
+    gpu.install_text(&mut ui.scene.borrow_mut());
+    let _handle = ui.mount(
+        div().w(w).h(h).bg(Color(255, 255, 255, 255)).child(
+            text("Supercalifragilisticexpialidocious")
+                .absolute()
+                .left(4.)
+                .top(4.)
+                .w(60.)
+                .text_wrap(true)
+                .keep_words(true)
+                .text_size(16.)
+                .text_color(Color(0, 0, 0, 255)),
+        ),
+    );
+    ui.prepare_frame();
+    let damage = ui.scene.borrow_mut().flush().damage;
+    gpu.render(&ui.scene.borrow(), &damage).unwrap();
+    let pixels = gpu.readback().unwrap();
+    let ink = |x: u32, y: u32| pixels[((y * dw + x) * 4) as usize] < 128;
+    // Columns with ink from 8 px past the box's right edge (64 px).
+    let past = ((72. * SCALE) as u32..dw)
+        .filter(|&x| (0..dh).any(|y| ink(x, y)))
+        .count();
+    assert!(past > 100, "{past} device columns of ink past the box");
 }
