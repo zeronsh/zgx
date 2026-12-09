@@ -2391,6 +2391,7 @@ impl TextCache {
                 cosmic_text::Shaping::Advanced,
             );
             line.set_align(crate::text::alignment(font));
+            line.set_rtl(font.rtl);
             buffer.lines.push(line);
         }
         let metrics = buffer.metrics();
@@ -2414,6 +2415,7 @@ impl TextCache {
                                     && old.ending() == new.ending()
                                     && old.attrs_list() == new.attrs_list()
                                     && old.align() == new.align()
+                                    && old.rtl() == new.rtl()
                             })
                             .count();
                         (shared > 0).then_some((shared, hash))
