@@ -750,6 +750,61 @@ thread_local! {
 pub fn set_targeting(targeting: Option<Targeting>) {
     TARGETING.with(|t| t.set(targeting));
 }
+/// A debug build's note of named views mounted on a runtime while its
+/// thread composed nothing (no targeting): they are no mount points, and
+/// its first composition says so once (`composes`).
+#[cfg(debug_assertions)]
+#[derive(Default)]
+struct NamedEarly {
+    named: Cell<bool>,
+    told: Cell<bool>,
+}
+/// A named view mounting on `runtime` (a debug build): noted if its
+/// thread composes nothing yet.
+#[cfg(debug_assertions)]
+#[cold]
+#[inline(never)]
+fn named_mounting(runtime: &Runtime) {
+    if TARGETING.with(Cell::get).is_none() {
+        runtime.extension(|_| NamedEarly::default()).named.set(true);
+    }
+}
+/// `runtime` composes from now on (its first registry, zgx-script's): in a
+/// debug build, if views named (`View::id`, `class`, `hook`, `label`)
+/// mounted on it before, it says once that selectors don't find them, and
+/// that its composition is made before they mount. A release build does
+/// nothing.
+#[doc(hidden)]
+pub fn composes(runtime: &Runtime) {
+    #[cfg(debug_assertions)]
+    if let Some(early) = runtime.existing_extension::<NamedEarly>()
+        && early.named.get()
+        && !early.told.replace(true)
+    {
+        eprintln!(
+            "zgx: views named by id, class, hook or label mounted before this runtime's \
+             first composition, and its selectors don't find them: make the composition \
+             (`Composition::of(runtime)` or `host.composition()`) before mounting them"
+        );
+    }
+    #[cfg(not(debug_assertions))]
+    let _ = runtime;
+}
+/// Whether `runtime` said its first composition came after named views
+/// mounted (`composes`): a debug build's, for tests; never in a release
+/// build.
+#[doc(hidden)]
+pub fn told_late(runtime: &Runtime) -> bool {
+    #[cfg(debug_assertions)]
+    return runtime
+        .existing_extension::<NamedEarly>()
+        .is_some_and(|early| early.told.get());
+    #[cfg(not(debug_assertions))]
+    {
+        let _ = runtime;
+        false
+    }
+}
 /// A view given an id, classes or a hook, as the thread's targeting makes
 /// it, once.
 #[cold]
@@ -6845,6 +6900,8 @@ pub(crate) fn mount(
         return crate::on_segment(|| mount(ui, parent, view, environment));
     }
     if view.bits.targeted() {
+        #[cfg(debug_assertions)]
+        named_mounting(&ui.runtime);
         view = targeted(view);
     }
     // Extract closures while retaining the root refinements on their wrapper.

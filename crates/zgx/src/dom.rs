@@ -1132,6 +1132,8 @@ pub fn element(mut view: View, parent: &Scope) -> Element {
         // Given an id, classes or a hook: as the thread's composition
         // makes it, as a mount does (`set_targeting`).
         if view.bits.targeted() {
+            #[cfg(debug_assertions)]
+            super::named_mounting(runtime);
             view = super::targeted(view);
         }
         let kind = std::mem::replace(&mut view.kind, Kind::Container(Layout::Column));

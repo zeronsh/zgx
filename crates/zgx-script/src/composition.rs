@@ -232,6 +232,13 @@ impl Composition {
     /// `runtime`'s composition, made now if no owner made it: what it
     /// adds applies at every host on the runtime that has loaded or loads,
     /// as a host's own ([`crate::ScriptHost::composition`]) does.
+    ///
+    /// Make it before mounting the Rust views it should find: a view named
+    /// by `id`, `class`, `hook` or `label` is a mount point only if it
+    /// mounts after the thread has a composition, and one mounted before
+    /// stays plain (a script's interface and a native tree build again as
+    /// it comes; a Rust view doesn't). A debug build says so, once per
+    /// runtime, when its first composition comes after named views mounted.
     pub fn of(runtime: &zgx::reactive::Runtime) -> Self {
         Composition {
             registry: Registry::of(runtime),

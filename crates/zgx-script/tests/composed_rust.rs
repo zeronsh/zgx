@@ -70,3 +70,36 @@ fn a_rust_app_of_contributions_alone_shows_its_owners_parts() {
     ui.prepare_frame();
     assert_eq!(texts(&ui), Vec::<String>::new());
 }
+
+/// A view named before the runtime's first composition isn't a mount
+/// point: a debug build says so as the composition comes, once.
+#[test]
+fn a_composition_after_named_views_mounted_says_so_once() {
+    use zgx::compose::prelude::*;
+    let mut ui = Ui::new(100., 100.);
+    let _handle = ui.mount(div().id("x"));
+    ui.prepare_frame();
+    assert!(!zgx::compose::told_late(&ui.runtime));
+    let composition = Composition::of(&ui.runtime);
+    assert_eq!(zgx::compose::told_late(&ui.runtime), cfg!(debug_assertions));
+    // Its owners and more of its views say nothing more.
+    let _owner = composition.owner("late");
+    let _more = ui.mount(div().id("y"));
+    ui.prepare_frame();
+    assert_eq!(zgx::compose::told_late(&ui.runtime), cfg!(debug_assertions));
+}
+
+/// Made first, the composition says nothing as named views mount, and
+/// neither does a view naming nothing mounted before it.
+#[test]
+fn a_composition_before_named_views_says_nothing() {
+    use zgx::compose::prelude::*;
+    let mut ui = Ui::new(100., 100.);
+    let _plain = ui.mount(div().child(text("plain")));
+    ui.prepare_frame();
+    let composition = Composition::of(&ui.runtime);
+    let _owner = composition.owner("first");
+    let _handle = ui.mount(div().id("x").class("card"));
+    ui.prepare_frame();
+    assert!(!zgx::compose::told_late(&ui.runtime));
+}

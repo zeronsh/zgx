@@ -134,6 +134,8 @@ impl Registry {
         crate::native::compose_on();
         // Rust views named from now on are mount points (`View::id`…).
         zgx::compose::set_targeting(Some(crate::points::targeted));
+        // Views named before don't become so: a debug build says so.
+        zgx::compose::composes(runtime);
         // Native trees and points built before it follow this
         // (`made_signal`).
         if let Some(made) = runtime.existing_extension::<Made>() {
