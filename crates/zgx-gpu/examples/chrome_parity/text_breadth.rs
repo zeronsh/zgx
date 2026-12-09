@@ -65,6 +65,9 @@ struct Block {
     lang: Option<&'static str>,
     /// Tabs and spaces kept (`white-space: pre-wrap`).
     pre: bool,
+    /// Words kept whole (`overflow-wrap: normal`, CSS's default): zgx's
+    /// own breaks a word too wide for any line.
+    keep_words: bool,
     opacity: Option<f32>,
     /// Families tried, in order, for what the face lacks, before the
     /// platform's own fallback.
@@ -135,6 +138,10 @@ fn set(x: f32, y: f32, w: f32, value: &str, face: Face, block: Block) -> (View, 
     }
     if block.pre {
         style.push_str(";white-space:pre-wrap");
+    }
+    if block.keep_words {
+        v = v.keep_words(true);
+        style.push_str(";overflow-wrap:normal");
     }
     if let Some(opacity) = block.opacity {
         v = v.opacity(opacity);
@@ -286,6 +293,9 @@ pub(super) fn scenes() -> Vec<Scene> {
                 ),
             ],
         ),
+        // Known, accepted at 2x: Chrome lays text out at the device's size
+        // and takes PingFang's Display cut there (narrower advances); zgx
+        // lays text out at one size for every scale, as at 1x.
         scene(
             "text_cjk",
             "text",
@@ -349,6 +359,9 @@ pub(super) fn scenes() -> Vec<Scene> {
                 ),
             ],
         ),
+        // Known, accepted at 1x: Apple Color Emoji's advance follows the
+        // device size in Chrome (its bitmap strikes); zgx lays out at one
+        // size for every scale, as Chrome's at 2x.
         scene(
             "text_emoji",
             "text",
@@ -380,6 +393,9 @@ pub(super) fn scenes() -> Vec<Scene> {
             scene("text_emoji_sizes", "text", (x + 10., 84.), PAPER, items)
         },
         // Scripts Geist lacks, taken from the system's fallback in order.
+        // Known, accepted: Chrome takes Core Text's cascade for a web font,
+        // Times New Roman for Greek, Hebrew and Arabic (Helvetica for
+        // Georgian); zgx takes the system font's faces, sans beside a sans.
         scene(
             "text_scripts_mixed",
             "text",
@@ -608,29 +624,37 @@ pub(super) fn scenes() -> Vec<Scene> {
             ],
         ),
         // CSS breaks no word by default: a word wider than its box runs out
-        // of it.
-        scene(
-            "text_long_words",
-            "text",
-            (420., 120.),
-            PAPER,
-            vec![
-                plain(
-                    10.,
-                    8.,
-                    120.,
-                    "Pneumonoultramicroscopicsilicovolcanoconiosis is long",
-                    geist(13., 400),
-                ),
-                plain(
-                    10.,
-                    60.,
-                    120.,
-                    "See https://example.com/a/very/long/path/without/any/spaces now",
-                    system(13., 400),
-                ),
-            ],
-        ),
+        // of it. zgx breaks it unless asked to keep it whole.
+        {
+            let whole = Block {
+                keep_words: true,
+                ..Block::default()
+            };
+            scene(
+                "text_long_words",
+                "text",
+                (420., 120.),
+                PAPER,
+                vec![
+                    set(
+                        10.,
+                        8.,
+                        120.,
+                        "Pneumonoultramicroscopicsilicovolcanoconiosis is long",
+                        geist(13., 400),
+                        whole,
+                    ),
+                    set(
+                        10.,
+                        60.,
+                        120.,
+                        "See https://example.com/a/very/long/path/without/any/spaces now",
+                        system(13., 400),
+                        whole,
+                    ),
+                ],
+            )
+        },
         scene(
             "text_on_colors",
             "text",
