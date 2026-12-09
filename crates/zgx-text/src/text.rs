@@ -4795,6 +4795,180 @@ pub fn rich_decorations_in<'a>(
     output
 }
 
+/// CSS's `text-decoration-skip-ink: auto`, Chrome's default: each solid
+/// underline in `decorations` (made from `runs` at `scale`) cut where a
+/// glyph's ink crosses it, as Blink's `ClipDecorationLine` cuts it. Each
+/// glyph's outline is measured where it crosses the line's rows less half a
+/// pixel at the top and the bottom (`Font::GetTextIntercepts`), and the line
+/// left out from there out by its thickness (at most 13 pixels) either
+/// side, its ends on whole device pixels. CJK glyphs are left alone, as
+/// Chrome leaves them; dotted, dashed and wavy lines too (not yet cut). Out
+/// of line: only an underlined text's layout comes here.
+#[cold]
+#[inline(never)]
+pub fn skip_ink<'a>(
+    decorations: &mut Vec<RichDecoration>,
+    mut runs: impl StrutRuns<'a>,
+    rich: Option<&zgx::rich_text::RichText>,
+    (fonts, swash): (&mut FontSystem, &mut cosmic_text::SwashCache),
+    scale: f32,
+) {
+    use zgx::rich_text::LineStyle;
+    let cut = |d: &RichDecoration| {
+        !d.background && !d.strike && rich.is_none_or(|rich| d.line_style(rich) == LineStyle::Solid)
+    };
+    if !decorations.iter().any(cut) {
+        return;
+    }
+    // Each line's ink, as (left, right) in device pixels, for the
+    // underlines on it: their rows (top, bottom) less half a pixel each.
+    let mut gaps: Vec<Vec<(f32, f32)>> = vec![Vec::new(); decorations.len()];
+    let mut baselines = Baselines::default();
+    while let Some(run) = runs.next() {
+        let baseline = baselines.of(&run, &runs, scale);
+        let below = baseline + run.line_height * scale;
+        for (d, gaps) in decorations.iter().zip(&mut gaps) {
+            let (top, thick) = (d.bounds.y * scale, d.bounds.height * scale);
+            if !cut(d) || top < baseline - 0.5 || top > below {
+                continue;
+            }
+            // Its thickness before its rows were whole, as Blink measures
+            // and pads by it: a plain text's `auto`, a tenth of its size (a
+            // rich run's is whole already).
+            let thickness = match (rich, run.glyphs.first()) {
+                (None, Some(glyph)) => line_thickness(None, glyph.font_size, scale),
+                _ => thick,
+            };
+            let (upper, lower) = (top + 0.5 - baseline, top + thickness - 0.5 - baseline);
+            let dilation = thickness.min(13.);
+            for glyph in run.glyphs {
+                let cjk = run.text.get(glyph.start..glyph.end).is_some_and(|text| {
+                    text.chars().any(|c| {
+                        matches!(c as u32,
+                            0x1100..=0x11FF | 0x2E80..=0xA4CF | 0xAC00..=0xD7AF
+                            | 0xF900..=0xFAFF | 0xFE30..=0xFE4F | 0xFF00..=0xFFEF
+                            | 0x20000..=0x3FFFF)
+                    })
+                });
+                if cjk {
+                    continue;
+                }
+                let key = glyph.physical((0., 0.), scale).cache_key;
+                // Not kept: nothing trims the cache's outlines, and a text is
+                // laid out again rarely.
+                let Some(outline) = swash.get_outline_commands_uncached(fonts, key) else {
+                    continue;
+                };
+                if let Some((left, right)) = ink_across(&outline, upper, lower) {
+                    let x = (glyph.x + glyph.font_size * glyph.x_offset) * scale;
+                    gaps.push((x + left - dilation, x + right + dilation));
+                }
+            }
+        }
+    }
+    let mut cut_lines = Vec::with_capacity(decorations.len());
+    for (d, mut gaps) in decorations.drain(..).zip(gaps) {
+        if gaps.is_empty() {
+            cut_lines.push(d);
+            continue;
+        }
+        gaps.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let (mut from, end) = (d.bounds.x * scale, (d.bounds.x + d.bounds.width) * scale);
+        let mut piece = |from: f32, to: f32| {
+            if to > from {
+                cut_lines.push(RichDecoration {
+                    bounds: Rect {
+                        x: from / scale,
+                        width: (to - from) / scale,
+                        ..d.bounds
+                    },
+                    ..d
+                });
+            }
+        };
+        // Each cut on the nearest whole device pixel: a plain text's quads
+        // take its one colour, so a pixel left partly covered can't be.
+        for (left, right) in gaps {
+            piece(from, left.round().min(end));
+            from = from.max(right.round());
+        }
+        piece(from, end);
+    }
+    *decorations = cut_lines;
+}
+/// How far left and right `outline` (y up, from its glyph's origin) reaches
+/// between `upper` and `lower` below its baseline (y down): where its edges
+/// cross the two and its points between them; `None` where it misses them.
+fn ink_across(outline: &[cosmic_text::Command], upper: f32, lower: f32) -> Option<(f32, f32)> {
+    use cosmic_text::Command;
+    let (mut left, mut right) = (f32::INFINITY, f32::NEG_INFINITY);
+    let mut reach = |(x0, y0): (f32, f32), (x1, y1): (f32, f32)| {
+        // Down, below the baseline, as the line's rows are.
+        let (y0, y1) = (-y0, -y1);
+        let (low, high) = (y0.min(y1), y0.max(y1));
+        if high < upper || low > lower {
+            return;
+        }
+        let at = |y: f32| match y1 == y0 {
+            true => (x0, x1),
+            false => {
+                let x = x0 + (x1 - x0) * ((y - y0) / (y1 - y0)).clamp(0., 1.);
+                (x, x)
+            }
+        };
+        let (a, b) = at(upper.max(low));
+        let (c, e) = at(lower.min(high));
+        left = left.min(a).min(b).min(c).min(e);
+        right = right.max(a).max(b).max(c).max(e);
+    };
+    let (mut start, mut at) = ((0., 0.), (0., 0.));
+    for command in outline {
+        match *command {
+            Command::MoveTo(p) => {
+                (start, at) = ((p.x, p.y), (p.x, p.y));
+            }
+            Command::LineTo(p) => {
+                reach(at, (p.x, p.y));
+                at = (p.x, p.y);
+            }
+            Command::QuadTo(c, p) => {
+                let mut last = at;
+                for k in 1..=8 {
+                    let t = k as f32 / 8.;
+                    let u = 1. - t;
+                    let next = (
+                        u * u * at.0 + 2. * u * t * c.x + t * t * p.x,
+                        u * u * at.1 + 2. * u * t * c.y + t * t * p.y,
+                    );
+                    reach(last, next);
+                    last = next;
+                }
+                at = (p.x, p.y);
+            }
+            Command::CurveTo(c1, c2, p) => {
+                let mut last = at;
+                for k in 1..=12 {
+                    let t = k as f32 / 12.;
+                    let u = 1. - t;
+                    let (a, b, c, e) = (u * u * u, 3. * u * u * t, 3. * u * t * t, t * t * t);
+                    let next = (
+                        a * at.0 + b * c1.x + c * c2.x + e * p.x,
+                        a * at.1 + b * c1.y + c * c2.y + e * p.y,
+                    );
+                    reach(last, next);
+                    last = next;
+                }
+                at = (p.x, p.y);
+            }
+            Command::Close => {
+                reach(at, start);
+                at = start;
+            }
+        }
+    }
+    (left <= right).then_some((left, right))
+}
+
 #[cfg(test)]
 mod monospace_fallback_tests {
     use super::*;

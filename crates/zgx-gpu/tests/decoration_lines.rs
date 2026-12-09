@@ -518,3 +518,61 @@ fn underline_thickness_and_position_modes_sit_where_chrome_draws_them() {
         );
     }
 }
+
+/// An underline leaves out where descenders cross it, as Chrome's does
+/// (`text-decoration-skip-ink: auto`, its default), each glyph's ink there
+/// and its thickness either side: Chrome's own row under `Typography,
+/// jumping quickly` in Geist 16 at 1x. It ran through them.
+#[test]
+fn an_underline_skips_the_ink_of_descenders() {
+    let mut gpu = GpuRenderer::new(340, 40).unwrap();
+    // In place of an installed Geist, whose outlines may differ.
+    FontData::new(GEIST.to_vec())
+        .unwrap()
+        .replace_in(&mut gpu.text_system().borrow_mut());
+    let mut scene = Scene::new(340., 40.);
+    gpu.install_text(&mut scene);
+    let node = scene.append(
+        scene.root(),
+        NodeKind::Text {
+            text: "Typography, jumping quickly".into(),
+            font_size: 16.,
+            color: Color(255, 255, 255, 255),
+        },
+        Style {
+            width: Some(320.),
+            ..Default::default()
+        },
+    );
+    scene.set_transform(node, zgx::scene::Transform { x: 10., y: 10. });
+    scene.set_font(
+        node,
+        FontStyle {
+            underline: Some(TextUnderline::new(None)),
+            ..geist(None)
+        },
+    );
+    scene.flush();
+    gpu.render(&scene, &[zgx::scene::Rect::new(0., 0., 340., 40.)])
+        .unwrap();
+    let pixels = gpu.readback().unwrap();
+    // Chrome's row: `#` the line, `.` nothing (a cut, past a glyph), `?`
+    // a glyph's own edge, left out.
+    let chrome = "########.??#?.##.??.###############.?#??#?..##############.??..\
+                  #############..???....?..##.?#?..######################.??.####\
+                  ###############.?#??#?..#########.?#?.##########################";
+    let row: String = (10..200)
+        .zip(chrome.chars())
+        .map(|(x, want)| match (want, pixels[(27 * 340 + x) * 4 + 3]) {
+            ('#', a) if a < 192 => 'o',
+            // (A line's pixel is whole; a glyph's edge, here white on
+            // nothing, can read heavier than Chrome's ink on paper.)
+            ('.', a) if a > 224 => 'x',
+            _ => want,
+        })
+        .collect();
+    assert_eq!(
+        row, chrome,
+        "o: no line where Chrome draws it; x: one where it cuts"
+    );
+}

@@ -11923,9 +11923,18 @@ impl GpuRenderer {
                 self.fine,
                 Some(color),
             );
-            let underlines = item.font.underline.map_or_else(Vec::new, |line| {
+            let mut underlines = item.font.underline.map_or_else(Vec::new, |line| {
                 text::plain_underlines(laid.runs(Some(bounds.height)), font_size, line, self.scale)
             });
+            if !underlines.is_empty() {
+                text::skip_ink(
+                    &mut underlines,
+                    laid.runs(Some(bounds.height)),
+                    None,
+                    (&mut fonts, &mut self.swash),
+                    self.scale,
+                );
+            }
             Err((glyphs, underlines, Some(laid.key()), None))
         } else if let Some(rich) = prepared {
             let mut cache = self.text_cache.borrow_mut();
@@ -11940,13 +11949,22 @@ impl GpuRenderer {
                 self.fine,
                 Some(color),
             );
-            let decorations = text::rich_decorations_in(
+            let mut decorations = text::rich_decorations_in(
                 laid.runs(Some(bounds.height)),
                 &starts,
                 rich,
                 &mut fonts,
                 self.scale,
             );
+            if !decorations.is_empty() {
+                text::skip_ink(
+                    &mut decorations,
+                    laid.runs(Some(bounds.height)),
+                    Some(rich),
+                    (&mut fonts, &mut self.swash),
+                    self.scale,
+                );
+            }
             Err((glyphs, decorations, Some(laid.key()), None))
         } else if let Some(rich) = rich {
             Ok(text::rich_buffer(
@@ -11977,26 +11995,38 @@ impl GpuRenderer {
         };
         let (glyphs, decorations, prepared, epoch) = match b {
             Err(made) => made,
-            Ok(b) => (
-                glyphs_of::<CURVES>(
-                    std::mem::take(&mut spare_glyphs),
-                    b.layout_runs(),
-                    &text::line_starts(&b),
-                    rich.as_deref(),
-                    self.scale,
-                    self.fine,
-                    Some(color),
-                ),
-                match (rich, item.font.underline) {
+            Ok(b) => {
+                let mut decorations = match (rich, item.font.underline) {
                     (Some(rich), _) => text::rich_decorations(&b, rich, &mut fonts, self.scale),
                     (None, Some(line)) => {
                         text::plain_underlines(b.layout_runs(), font_size, line, self.scale)
                     }
                     (None, None) => Vec::new(),
-                },
-                None,
-                None,
-            ),
+                };
+                if !decorations.is_empty() {
+                    text::skip_ink(
+                        &mut decorations,
+                        b.layout_runs(),
+                        rich.as_deref(),
+                        (&mut fonts, &mut self.swash),
+                        self.scale,
+                    );
+                }
+                (
+                    glyphs_of::<CURVES>(
+                        std::mem::take(&mut spare_glyphs),
+                        b.layout_runs(),
+                        &text::line_starts(&b),
+                        rich.as_deref(),
+                        self.scale,
+                        self.fine,
+                        Some(color),
+                    ),
+                    decorations,
+                    None,
+                    None,
+                )
+            }
         };
         let shaped = Shaped {
             decorations,
@@ -24768,10 +24798,17 @@ pub fn plain_glyph_places(
         (0, 0)
     });
     let underlines = font.underline.map_or_else(Vec::new, |line| {
-        text::plain_underlines(laid.runs(Some(height)), font_size, line, scale)
-            .into_iter()
-            .map(|d| d.bounds)
-            .collect()
+        let mut lines = text::plain_underlines(laid.runs(Some(height)), font_size, line, scale);
+        // Cut where the GPU cuts them (`text::skip_ink`).
+        let swash = &mut SwashCache::new();
+        text::skip_ink(
+            &mut lines,
+            laid.runs(Some(height)),
+            None,
+            (fonts, swash),
+            scale,
+        );
+        lines.into_iter().map(|d| d.bounds).collect()
     });
     Some((
         glyphs.into_iter().map(|g| (g.key, g.x, g.y)).collect(),
@@ -24822,8 +24859,13 @@ pub fn rich_glyph_places(
             1.,
             None,
         );
-        let decorations =
+        let mut decorations =
             text::rich_decorations_in(laid.runs(Some(height)), &starts, rich, fonts, scale);
+        if !decorations.is_empty() {
+            let swash = &mut SwashCache::new();
+            let runs = laid.runs(Some(height));
+            text::skip_ink(&mut decorations, runs, Some(rich), (fonts, swash), scale);
+        }
         return (places(glyphs), decorations, Some(laid.key()));
     }
     let buffer = text::rich_buffer(fonts, rich, Some(wrap), Some(height));
@@ -24836,7 +24878,12 @@ pub fn rich_glyph_places(
         1.,
         None,
     );
-    let decorations = text::rich_decorations(&buffer, rich, fonts, scale);
+    let mut decorations = text::rich_decorations(&buffer, rich, fonts, scale);
+    if !decorations.is_empty() {
+        let swash = &mut SwashCache::new();
+        let runs = buffer.layout_runs();
+        text::skip_ink(&mut decorations, runs, Some(rich), (fonts, swash), scale);
+    }
     (places(glyphs), decorations, None)
 }
 /// After a frame that laid text out from `fonts` and `cache` without a
