@@ -292,3 +292,67 @@ fn a_group_whose_children_all_go_holds_nothing_and_takes_one_again() {
     scene.flush();
     assert!(scene.is_layer(group));
 }
+
+#[test]
+fn many_fades_in_one_frame_each_settle() {
+    let mut scene = Scene::new(800., 800.);
+    scene.set_kind(scene.root(), NodeKind::Container(Layout::Overlay));
+    // More than a flush notes one by one: each settles all the same.
+    let groups: Vec<NodeId> = (0..40)
+        .map(|at| {
+            let group = scene.append(
+                scene.root(),
+                NodeKind::Container(Layout::Overlay),
+                placed((at % 8) as f32 * 100., (at / 8) as f32 * 100., 90.),
+            );
+            scene.append(group, NodeKind::Rect(RED), placed(0., 0., 50.));
+            scene.append(group, NodeKind::Rect(BLUE), placed(30., 30., 50.));
+            group
+        })
+        .collect();
+    scene.flush();
+    for &group in &groups {
+        scene.set_effects(group, faded(0.5));
+    }
+    scene.flush();
+    assert!(groups.iter().all(|&group| scene.is_layer(group)));
+    // Every other one opaque again; one there and back in the frame.
+    for &group in groups.iter().step_by(2) {
+        scene.set_effects(group, faded(1.));
+    }
+    scene.set_effects(groups[1], faded(1.));
+    scene.set_effects(groups[1], faded(0.6));
+    scene.flush();
+    for (at, &group) in groups.iter().enumerate() {
+        assert_eq!(scene.is_layer(group), at % 2 == 1, "group {at}");
+    }
+}
+
+#[test]
+fn a_fade_there_and_back_in_one_frame_is_as_it_ends() {
+    let (mut scene, group, _) = pair(40.);
+    scene.set_effects(group, faded(0.5));
+    scene.set_effects(group, faded(1.));
+    scene.flush();
+    assert!(!scene.is_layer(group));
+    scene.set_effects(group, faded(0.));
+    scene.set_effects(group, faded(0.7));
+    scene.flush();
+    assert!(scene.is_layer(group));
+}
+
+#[test]
+fn a_box_growing_under_what_it_holds_groups() {
+    let mut scene = Scene::new(300., 100.);
+    scene.set_kind(scene.root(), NodeKind::Container(Layout::Overlay));
+    let card = scene.append(scene.root(), filled(RED), placed(0., 0., 80.));
+    // Beside its box, not over it: nothing overlaps.
+    scene.append(card, NodeKind::Rect(BLUE), placed(100., 10., 20.));
+    scene.set_effects(card, faded(0.5));
+    scene.flush();
+    assert!(!scene.is_layer(card));
+    // Its own box grows under the child, which stays where it is.
+    scene.set_style(card, placed(0., 0., 150.));
+    scene.flush();
+    assert!(scene.is_layer(card), "its fill under its child now");
+}

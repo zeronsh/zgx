@@ -2070,6 +2070,9 @@ const QUEUED: u8 = 32;
 const GROUPED: u8 = 64;
 /// Translucent and holding nothing (`Isolation::Lone`).
 const LONE: u8 = 128;
+/// `Scene::ended`'s room: the nodes whose opacity came to or left an end
+/// in one frame, as many as a flush looks at one by one.
+const ENDED: usize = 16;
 /// Whether `new` differs from `old` in colour alone (`PAINT_ONLY`): a rect's
 /// colour, a text's colour, a box's fill or border colour (with no
 /// decoration, whose rasters are kept apart).
@@ -2558,9 +2561,6 @@ const COLD: u8 = 4;
 /// `ColdMaps::column_memos`: `measure_special` looks there before it lays
 /// out whole (`Scene::column_end`).
 const KEPT_COLUMN: u8 = 8;
-/// `Scene::isolation_count`'s unit for a translucent node watched for
-/// overlap (`Isolation::Watched` or `Queued`).
-const WATCH_UNIT: u64 = 1 << 32;
 /// `Scene::contents_count`'s unit for a node with any `special` bit.
 const SPECIAL_UNIT: u64 = 1 << 32;
 /// `Node::special`'s bits (`CONTENTS`, `ZOOMED`, `COLD`), as an enum rather than a
@@ -3776,18 +3776,24 @@ pub struct Scene {
     overflow_fades: Vec<(NodeId, [f32; 4])>,
     /// Nodes the platform paints (native views): their box is their ink.
     platform_nodes: Vec<NodeId>,
-    /// Nodes isolated or grouped (`Isolation`), in its low 32 bits: layers,
-    /// with any of which the invalidation walks mark their ancestors. Above
-    /// them (`WATCH_UNIT` each), translucent nodes watched for overlap or
-    /// queued to be: with any, those walks look for them first. One count,
-    /// which the walks test as they did: a scene with neither pays nothing.
-    isolation_count: u64,
+    /// Nodes isolated or grouped (`Isolation`): layers, with any of which
+    /// the invalidation walks mark their ancestors.
+    isolation_count: usize,
     /// Translucent nodes holding nothing (`Isolation::Lone`): with any, a
     /// child appended looks at its parent (`child_added`).
     lone: usize,
     /// Translucent nodes something inside changed under since they were
     /// looked at for overlap (`Isolation::Queued`): `regroup` looks again.
     regroup: Vec<NodeId>,
+    /// Translucent nodes nothing they paint overlapped when looked at
+    /// (`Isolation::Watched`), with their own ink then: `rewatch` looks
+    /// at each as a flush starts for a change under it.
+    watched: Vec<(NodeId, Option<Rect>)>,
+    /// The first `ENDED` nodes whose opacity came to or left an end, 0 or
+    /// 1, since the last flush (by `ended_count`, past which that flush
+    /// looks at every changed node): `settle_opacities`.
+    ended: [NodeId; ENDED],
+    ended_count: usize,
     /// A paint walk since the last `take_painted_fades` passed a node that
     /// fades its edges (set where the walk works its mask out anyway).
     painted_fades: std::cell::Cell<bool>,
@@ -4200,6 +4206,12 @@ impl Scene {
             isolation_count: 0,
             lone: 0,
             regroup: Vec::new(),
+            watched: Vec::new(),
+            ended: [NodeId {
+                index: 0,
+                generation: 0,
+            }; ENDED],
+            ended_count: 0,
             painted_fades: std::cell::Cell::new(false),
             transformed: 0,
             filtered: std::cell::Cell::new(0),
@@ -7757,7 +7769,7 @@ impl Scene {
         let stands = flow_kept
             && held.measurement.is_some()
             && !held.special.any()
-            && (self.isolation_count + self.promoted_count as u64) as u32 == 0;
+            && self.isolation_count + self.promoted_count == 0;
         if !stands {
             self.invalidate_layout(parent);
         }
@@ -8551,7 +8563,7 @@ impl Scene {
             && node.bounds == Rect::default()
             && node.queued
             && node.dirty & (LAYOUT | PAINT) == LAYOUT | PAINT
-            && (self.isolation_count + self.promoted_count as u64) as u32 == 0
+            && self.isolation_count + self.promoted_count == 0
             && matches!(
                 (&node.kind, &kind),
                 (NodeKind::Text { .. }, NodeKind::Text { .. })
@@ -9286,7 +9298,7 @@ impl Scene {
         self.views.forget(id);
         self.cursor_styles -= usize::from(node.cursor.is_some());
         self.relative_count -= usize::from(node.style.relative);
-        if node.isolated || node.boxed & (LONE | WATCHED | QUEUED) != 0 {
+        if node.isolated || node.boxed & LONE != 0 {
             self.recount(node.isolation(), Isolation::None);
         }
         if node.special.any() {
@@ -11062,8 +11074,9 @@ impl Scene {
             return;
         }
         // Shown or hidden, translucent or not: only where either is at an end.
-        if at_an_end(self.node(id).effects.opacity) | at_an_end(effects.opacity) {
-            self.opacity_at_an_end(id, effects.opacity);
+        let old = self.node(id).effects.opacity;
+        if at_an_end(old) | at_an_end(effects.opacity) {
+            self.opacity_at_an_end(id, old, effects.opacity);
         }
         let old_blur = self.node(id).effects.blur_radius > 0.0;
         if !old_blur && effects.blur_radius > 0.0 {
@@ -11147,23 +11160,52 @@ impl Scene {
         self.invalidate(id, COMPOSITE);
         self.keep_context(parent, context);
     }
-    /// `id`'s opacity is to be `opacity`, it or its old one at an end, 0 or
-    /// 1 (`at_an_end`): shown or hidden, its geometry changes; translucent
-    /// or no longer, it is looked at for overlap, or ungrouped.
-    #[cold]
-    #[inline(never)]
-    fn opacity_at_an_end(&mut self, id: NodeId, opacity: f32) {
-        let old = self.node(id).effects.opacity;
+    /// `id`'s opacity is to be `opacity` from `old`, either at an end, 0
+    /// or 1 (`at_an_end`): shown or hidden, its geometry changes;
+    /// translucent or no longer, it is noted for the next flush to look at
+    /// (`settle_opacities`). Stores alone: a call here, however rare, cost
+    /// every write around it reloads and spills.
+    #[inline(always)]
+    fn opacity_at_an_end(&mut self, id: NodeId, old: f32, opacity: f32) {
         if (old <= 0.) != (opacity <= 0.) {
             self.geometry_revision = self.geometry_revision.wrapping_add(1);
         }
         if translucent(old) != translucent(opacity) {
-            self.translucent_changed(id, translucent(opacity));
+            self.ended[self.ended_count % ENDED] = id;
+            self.ended_count += 1;
         }
     }
-    /// `id` turned translucent (`translucent`) or opaque or invisible:
-    /// translucent, it is looked at for overlap as the next flush starts
-    /// (`regroup`); otherwise a group it made for its opacity goes, the
+    /// As a flush starts, each node whose opacity came to or left an end
+    /// since the last (`opacity_at_an_end`) is translucent or not as its
+    /// opacity is now (`translucent_changed`). Past `ENDED` of them, every
+    /// changed node is looked at: each such write changed it.
+    #[inline(never)]
+    fn settle_opacities(&mut self) {
+        let count = std::mem::take(&mut self.ended_count);
+        if count <= ENDED {
+            let ended = self.ended;
+            for &id in &ended[..count] {
+                self.settle_opacity(id);
+            }
+            return;
+        }
+        let dirty = std::mem::take(&mut self.dirty);
+        for &id in &dirty {
+            self.settle_opacity(id);
+        }
+        // Those it ungrouped were invalidated meanwhile.
+        let added = std::mem::replace(&mut self.dirty, dirty);
+        self.dirty.extend(added);
+    }
+    fn settle_opacity(&mut self, id: NodeId) {
+        if self.contains(id) {
+            let translucent = translucent(self.node(id).effects.opacity);
+            self.translucent_changed(id, translucent);
+        }
+    }
+    /// `id` is translucent (`translucent`) or opaque or invisible, as a
+    /// flush starts: turned translucent, it is looked at for overlap
+    /// (`regroup`); no longer, a group it made for its opacity goes, the
     /// same pixels without it.
     #[cold]
     #[inline(never)]
@@ -11225,6 +11267,8 @@ impl Scene {
                 self.invalidate(id, PAINT);
             } else {
                 self.node_mut(id).set_isolation(Isolation::Watched);
+                let own = self.own_ink(id);
+                self.watched.push((id, own));
             }
         }
     }
@@ -11274,65 +11318,52 @@ impl Scene {
         }
         false
     }
-    /// Ahead of an invalidation walk clearing cached ink from `id` up to the
-    /// first node already cleared, while translucent nodes are watched for
-    /// overlap (`Isolation::Watched`): each such node it will reach is
-    /// queued to be looked at again (`regroup`), but `id` itself where its
-    /// own move or fade (`flags` touching nothing it holds) changed only
-    /// where it is. A watched node's subtree has its ink worked out when it
-    /// was looked at, so the first change under it reaches it; one after
-    /// waits behind that one, queued already. Out of line: scenes with
-    /// nothing watched pay the count's test alone.
-    #[cold]
+    /// As a flush starts, its layout done, each translucent node nothing
+    /// it painted overlapped (`Isolation::Watched`) is looked at again
+    /// (`regroup`) where something under it changed: a child's cached ink
+    /// cleared, as an invalidation walk clears it up from any change below
+    /// (the look worked each out), or its own ink other than it was. Its
+    /// own fade or move clears its own alone: no look. Before anything in
+    /// the flush asks for inks again.
     #[inline(never)]
-    fn watch_changed(&mut self, id: NodeId, flags: u8) {
-        let skip = (flags & (LAYOUT | PAINT | PAINTED) == 0).then_some(id);
-        let mut current = Some(id);
-        while let Some(at) = current {
-            let node = self.node(at);
-            let valid = node.bounds_valid.get() & BOUNDS_VALID != 0;
-            current = node.parent;
-            if Some(at) != skip {
-                self.watch_reached(at);
+    fn rewatch(&mut self) {
+        let mut watched = std::mem::take(&mut self.watched);
+        let mut queue = std::mem::take(&mut self.regroup);
+        watched.retain(|&(id, own)| {
+            if !self.contains(id) || self.node(id).isolation() != Isolation::Watched {
+                return false;
             }
-            if !valid {
-                break;
+            let node = self.node(id);
+            let changed = self
+                .children_raw(node)
+                .iter()
+                .any(|&child| self.tree_node(child).bounds_valid.get() & INK_VALID == 0)
+                || self.own_ink(id) != own;
+            if changed {
+                queue.push(id);
+            }
+            !changed
+        });
+        for &id in &queue {
+            if self.contains(id) && self.node(id).isolation() == Isolation::Watched {
+                self.node_mut(id).set_isolation(Isolation::Queued);
             }
         }
-    }
-    /// A change under `id` reached it: if watched for overlap, it is
-    /// queued to be looked at again as the next flush starts. Not while it
-    /// holds nothing (its children removed): it has nothing to overlap, and
-    /// a child added is in its list when the walk comes.
-    #[inline(always)]
-    fn watch_reached(&mut self, id: NodeId) {
-        let node = self.tree_node(id);
-        if node.boxed & WATCHED != 0 && !self.children_raw(node).is_empty() {
-            self.tree_node_mut(id).set_isolation(Isolation::Queued);
-            self.regroup.push(id);
-        }
+        self.watched = watched;
+        self.regroup = queue;
     }
     /// Moves `id`'s count from the class of `from` to that of `to`: layers
-    /// (`isolation_count`'s low bits), watched (its `WATCH_UNIT`s) or lone
-    /// (`lone`).
+    /// (`isolation_count`) or lone (`lone`); watched nodes have their list.
     #[inline(never)]
     fn recount(&mut self, from: Isolation, to: Isolation) {
-        let class = |state: Isolation| match state {
-            Isolation::None => 0,
-            Isolation::Watched | Isolation::Queued => 1,
-            Isolation::Grouped | Isolation::Isolated => 2,
-            Isolation::Lone => 3,
-        };
-        match class(from) {
-            1 => self.isolation_count -= WATCH_UNIT,
-            2 => self.isolation_count -= 1,
-            3 => self.lone -= 1,
+        match from {
+            Isolation::Grouped | Isolation::Isolated => self.isolation_count -= 1,
+            Isolation::Lone => self.lone -= 1,
             _ => {}
         }
-        match class(to) {
-            1 => self.isolation_count += WATCH_UNIT,
-            2 => self.isolation_count += 1,
-            3 => self.lone += 1,
+        match to {
+            Isolation::Grouped | Isolation::Isolated => self.isolation_count += 1,
+            Isolation::Lone => self.lone += 1,
             _ => {}
         }
     }
@@ -11342,8 +11373,9 @@ impl Scene {
     #[inline(always)]
     fn effects_changing(&mut self, id: NodeId, effects: &Effects) {
         // Shown or hidden, translucent or not: only where either is at an end.
-        if at_an_end(self.node(id).effects.opacity) | at_an_end(effects.opacity) {
-            self.opacity_at_an_end(id, effects.opacity);
+        let old = self.node(id).effects.opacity;
+        if at_an_end(old) | at_an_end(effects.opacity) {
+            self.opacity_at_an_end(id, old, effects.opacity);
         }
         let old_blur = self.node(id).effects.blur_radius > 0.0;
         if !old_blur && effects.blur_radius > 0.0 {
@@ -11381,23 +11413,16 @@ impl Scene {
     /// `own`: the node itself changed, not one it lays out (`CHANGED`).
     #[inline(always)]
     fn invalidate_with(&mut self, id: NodeId, flags: u8, keep_reads: bool, own: bool) {
-        // One test where nothing is a layer or watched, as main's.
-        let marks = self.isolation_count + self.promoted_count as u64;
-        if marks != 0 {
-            if marks >= WATCH_UNIT {
-                self.watch_changed(id, flags);
-            }
-            if marks as u32 != 0 {
-                let mut current = Some(id);
-                while let Some(ancestor) = current {
-                    let node = self.node_mut(ancestor);
-                    if (node.isolated || node.promoted)
-                        && (ancestor != id || flags & (LAYOUT | PAINT | PAINTED) != 0)
-                    {
-                        node.layer_revision = node.layer_revision.wrapping_add(1);
-                    }
-                    current = node.parent;
+        if self.isolation_count + self.promoted_count > 0 {
+            let mut current = Some(id);
+            while let Some(ancestor) = current {
+                let node = self.node_mut(ancestor);
+                if (node.isolated || node.promoted)
+                    && (ancestor != id || flags & (LAYOUT | PAINT | PAINTED) != 0)
+                {
+                    node.layer_revision = node.layer_revision.wrapping_add(1);
                 }
+                current = node.parent;
             }
         }
         let mut current = Some(id);
@@ -11430,21 +11455,14 @@ impl Scene {
     /// unchecked (`tree_node`). The same marks in the same order.
     #[inline(always)]
     fn invalidate_placed(&mut self, id: NodeId) {
-        // One test where nothing is a layer or watched, as main's.
-        let marks = self.isolation_count + self.promoted_count as u64;
-        if marks != 0 {
-            if marks >= WATCH_UNIT {
-                self.watch_changed(id, PAINTED);
-            }
-            if marks as u32 != 0 {
-                let mut current = Some(id);
-                while let Some(ancestor) = current {
-                    let node = self.tree_node_mut(ancestor);
-                    if node.isolated || node.promoted {
-                        node.layer_revision = node.layer_revision.wrapping_add(1);
-                    }
-                    current = node.parent;
+        if self.isolation_count + self.promoted_count > 0 {
+            let mut current = Some(id);
+            while let Some(ancestor) = current {
+                let node = self.tree_node_mut(ancestor);
+                if node.isolated || node.promoted {
+                    node.layer_revision = node.layer_revision.wrapping_add(1);
                 }
+                current = node.parent;
             }
         }
         let mut current = Some(id);
@@ -11685,14 +11703,7 @@ impl Scene {
         own: bool,
         stop: NodeId,
     ) {
-        // One test where nothing is a layer or watched, as main's.
-        let marks = self.isolation_count + self.promoted_count as u64;
-        let layers = marks != 0 && {
-            if marks >= WATCH_UNIT {
-                self.watch_changed(id, LAYOUT);
-            }
-            marks as u32 != 0
-        };
+        let layers = self.isolation_count + self.promoted_count > 0;
         let mut current = id;
         let mut first = true;
         let mut marked = 0u64;
@@ -16790,6 +16801,13 @@ impl Scene {
             .is_some_and(|cold| !cold.mask_gradients.is_empty() || !cold.text_gradients.is_empty())
         {
             self.place_mask_gradients();
+        }
+        // Opacity and overlap, ahead of anything asking for inks.
+        if self.ended_count != 0 {
+            self.settle_opacities();
+        }
+        if !self.watched.is_empty() {
+            self.rewatch();
         }
         // (Drop shadows and layer shaders both count in `filtered`.)
         if self.filtered.get() != 0 {
