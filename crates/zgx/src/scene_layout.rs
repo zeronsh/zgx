@@ -261,12 +261,8 @@ fn grid_lines(lines: &crate::grid_tracks::GridLines) -> t::Line<t::GridPlacement
 /// smaller size.
 #[inline]
 fn floor_leaf_size(mapped: &mut t::Style, style: &Style, laid: &Node) {
-    // Most leaves (icons, texts) have nothing to floor a length at.
-    if laid.style.padding != 0.
-        || laid.style.padding_edges.is_some()
-        || matches!(&laid.kind, NodeKind::Panel { quad, .. }
-            if quad.border_width != 0. || quad.decoration.is_some())
-    {
+    // Most leaves (icons, texts) have no padding to floor a length at.
+    if laid.style.padding != 0. || laid.style.padding_edges.is_some() {
         floor_leaf_size_at(mapped, style, laid);
     }
 }
