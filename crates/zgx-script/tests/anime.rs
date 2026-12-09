@@ -2090,3 +2090,32 @@ fn a_size_read_before_layout_is_the_size_given() {
     let width = h.ui.scene.borrow().bounds(node).width;
     close(width, 120., "half way from 40");
 }
+
+/// A script's ease, modifier and playback ease each run in its script, which
+/// a frame finds only as one of them runs: x eases by t², is doubled, and
+/// the whole clip plays through a script's ease of its own.
+#[test]
+fn script_eases_and_modifiers_run_each_frame() {
+    let mut h = Harness::inline(&script(
+        r##"anime.animate("#box", {
+            x = 100, duration = 1000,
+            ease = function(t) return t * t end,
+            modifier = function(v) return v * 2 end,
+        })
+        anime.animate("#log", {
+            x = 100, duration = 1000, ease = "linear",
+            playbackEase = function(t) return t * t end,
+        })"##,
+    ));
+    h.frame();
+    h.run_ms(500.);
+    close(
+        h.x("box"),
+        2. * 100. * 0.25,
+        "eased by t² and doubled at 500 ms",
+    );
+    close(h.x("log"), 100. * 0.25, "played through t² at 500 ms");
+    h.run_ms(550.);
+    close(h.x("box"), 200., "doubled at the end");
+    close(h.x("log"), 100., "at the end");
+}

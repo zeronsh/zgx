@@ -110,7 +110,7 @@ impl Stagger {
             && max > 0.
         {
             for v in &mut values {
-                *v = ease.at(*v / max, None) * max;
+                *v = ease.at(*v / max, super::param::Vms::None) * max;
             }
         }
         if self.reversed {

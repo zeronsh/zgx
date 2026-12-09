@@ -166,7 +166,7 @@ impl Ctx {
                 };
                 let mut out = stagger.resolve(i, n, custom);
                 if let Some(m) = &stagger.modifier {
-                    out = m.num(out, self.vm());
+                    out = m.num(out, self.vm().into());
                 }
                 Ok(match &stagger.unit {
                     Some(unit) => P::Str(Rc::from(format!("{}{unit}", value::format_number(out)))),
@@ -1015,7 +1015,7 @@ pub(crate) fn build_timeline(
                             && t.key == *key
                             && t.segs.first().is_some_and(|s| s.start <= time)
                     })?;
-                    track.at(time, ctx.vm())
+                    track.at(time, ctx.vm().into())
                 };
                 let compiled = compile(ctx, &targets, &params_ref, &current)?;
                 let mut timing = timing(ctx, &params_ref)?;
