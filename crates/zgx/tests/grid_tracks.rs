@@ -158,6 +158,34 @@ fn auto_fit_collapses_the_tracks_it_leaves_empty() {
 }
 
 #[test]
+fn gutters_beside_the_tracks_auto_fit_collapses_go_with_them() {
+    // 230 fits four 50s with gaps of 3. Three cells leave the last empty:
+    // its gutter goes too, and the three share 230 less two gaps.
+    let mut ui = Ui::new(800., 400.);
+    let view = ui.mount(cells("repeat(auto-fit, minmax(50, 1fr))", 230., 3).gap(3.));
+    ui.prepare_frame();
+    for (cell, x) in [("c0", 0.), ("c1", 77.67), ("c2", 155.33)] {
+        near(bounds(&ui, &view, cell).x, x);
+        near(bounds(&ui, &view, cell).width, 74.67);
+    }
+    // Placed in the first and third, the second and fourth are empty: one
+    // gap is left, between the two.
+    let view = ui.mount(
+        div()
+            .grid()
+            .w(230.)
+            .gap(3.)
+            .grid_template_columns(tracks("repeat(auto-fit, minmax(50, 1fr))"))
+            .child(div().id("a").h(20.).col_start(1))
+            .child(div().id("b").h(20.).col_start(3)),
+    );
+    ui.prepare_frame();
+    near(bounds(&ui, &view, "a").width, 113.5);
+    near(bounds(&ui, &view, "b").x, 116.5);
+    near(bounds(&ui, &view, "b").width, 113.5);
+}
+
+#[test]
 fn rows_take_track_lists_too() {
     let mut ui = Ui::new(800., 400.);
     let view = ui.mount(
