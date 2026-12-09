@@ -311,8 +311,10 @@ const TAKES: &[(&str, &[&str])] = &[
     ),
     ("Shadow_Token Token shadows", &["shadow"]),
     // Shadows as CSS's, and a gradient's angle and stops.
-    ("shadows", &["inset_shadow", "drop_shadow"]),
-    ("gradient", &["gradient"]),
+    ("shadows", &["inset_shadow", "drop_shadow", "text_shadow"]),
+    ("gradient", &["gradient", "mask_gradient", "text_gradient"]),
+    // A radial gradient's centre, radius and stops.
+    ("radial", &["radial", "mask_radial", "text_radial"]),
     ("Font_Token Token", &["font"]),
     // A grid's columns: a count, or tracks ("1fr 2fr", "repeat(3, 1fr)").
     ("f32 string", &["cols", "rows"]),
@@ -407,10 +409,11 @@ const TAKES: &[(&str, &[&str])] = &[
 /// Styles named as elements or other procs are: `ui.grid()` the style,
 /// `ui.grid({…})` the element; `ui.blur(4)` the style, `ui.blur(r)` a ref's
 /// focus let go; `ui.size(40, 24)` the style, `ui.size(width)` a split's
-/// state. The other's file groups them under the name: the style's proc
+/// state; `ui.radial({…})` the style, `ui.radial(cx, cy, r, colors)` a
+/// canvas's brush. The other's file groups them under the name: the style's proc
 /// `{name}_style`, or its procs `{name}_style_{kind}` (a group holds no
 /// group).
-const ELEMENTS_TOO: &[&str] = &["grid", "blur", "size"];
+const ELEMENTS_TOO: &[&str] = &["grid", "blur", "size", "radial"];
 
 fn styles() -> String {
     let mut out = String::new();
@@ -472,6 +475,10 @@ fn styles() -> String {
                         format!(
                             "(shadows: ..Shadow) -> Prop {{return shadows_prop(.{id}, shadows)}}"
                         ),
+                    ),
+                    "radial" => (
+                        "radial",
+                        format!("(r: Radial_Gradient) -> Prop {{return radial_prop(.{id}, r)}}"),
                     ),
                     "gradient" => (
                         "gradient",

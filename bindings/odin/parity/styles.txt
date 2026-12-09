@@ -79,8 +79,8 @@ style.letter_spacing    letter_spacing
 style.line_height       line_height
 style.lines             lines
 style.m                 m
-style.mask_gradient     missing
-style.mask_radial       missing
+style.mask_gradient     mask_gradient
+style.mask_radial       mask_radial
 style.max_h             max_h
 style.max_w             max_w
 style.mb                mb
@@ -114,7 +114,7 @@ style.ps                ps
 style.pt                pt
 style.px                px
 style.py                py
-style.radial            missing
+style.radial            radial
 style.relative          relative
 style.right             right
 style.rotate            rotate
@@ -145,9 +145,9 @@ style.slice             slice
 style.snap              snap
 style.sticky_top        sticky_top
 style.tabular           tabular
-style.text_gradient     missing
-style.text_radial       missing
-style.text_shadow       missing
+style.text_gradient     text_gradient
+style.text_radial       text_radial
+style.text_shadow       text_shadow
 style.text_size         text_size
 style.tint              tint
 style.top               top

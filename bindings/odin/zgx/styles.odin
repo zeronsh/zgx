@@ -676,7 +676,20 @@ inset_shadow :: #force_inline proc(shadows: ..Shadow) -> Prop {return shadows_pr
 
 drop_shadow :: #force_inline proc(shadows: ..Shadow) -> Prop {return shadows_prop(.Drop_Shadow, shadows)}
 
+text_shadow :: #force_inline proc(shadows: ..Shadow) -> Prop {return shadows_prop(.Text_Shadow, shadows)}
+
 gradient :: #force_inline proc(angle: f32, stops: ..Gradient_Stop) -> Prop {return gradient_prop(.Gradient, angle, stops)}
+
+mask_gradient :: #force_inline proc(angle: f32, stops: ..Gradient_Stop) -> Prop {return gradient_prop(.Mask_Gradient, angle, stops)}
+
+text_gradient :: #force_inline proc(angle: f32, stops: ..Gradient_Stop) -> Prop {return gradient_prop(.Text_Gradient, angle, stops)}
+
+@(private)
+radial_style :: #force_inline proc(r: Radial_Gradient) -> Prop {return radial_prop(.Radial, r)}
+
+mask_radial :: #force_inline proc(r: Radial_Gradient) -> Prop {return radial_prop(.Mask_Radial, r)}
+
+text_radial :: #force_inline proc(r: Radial_Gradient) -> Prop {return radial_prop(.Text_Radial, r)}
 
 @(private = "file")
 font_scale :: #force_inline proc(t: Font_Token) -> Prop {return token_prop(.Font, u32(t))}
