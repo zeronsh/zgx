@@ -267,7 +267,23 @@ fn grid_lines(lines: &crate::grid_tracks::GridLines) -> t::Line<t::GridPlacement
 /// `contents` box), as `measure_uncached` floors its box (CSS's
 /// border-box): taffy, given neither for a leaf, would place it at the
 /// smaller size.
+#[inline]
 fn floor_leaf_size(mapped: &mut t::Style, style: &Style, laid: &Node) {
+    // Most leaves have no length to floor, or nothing to floor it at.
+    let sized = style.width.is_some()
+        || style.height.is_some()
+        || style.max_width.is_some()
+        || style.max_height.is_some();
+    let padded = laid.style.padding != 0.
+        || laid.style.padding_edges.is_some()
+        || matches!(&laid.kind, NodeKind::Panel { quad, .. }
+            if quad.border_width != 0. || quad.decoration.is_some());
+    if sized && padded {
+        floor_leaf_size_at(mapped, style, laid);
+    }
+}
+#[inline(never)]
+fn floor_leaf_size_at(mapped: &mut t::Style, style: &Style, laid: &Node) {
     let pad = laid
         .style
         .padding_edges

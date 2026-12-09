@@ -3294,6 +3294,12 @@ fn sized_box_floor(node: &Node, size: (f32, f32)) -> (f32, f32) {
             .max(padding.top.max(0.0) + padding.bottom.max(0.0) + border.top + border.bottom),
     )
 }
+/// `value`, or `floor` where it is less: one instruction (`maxss`), where
+/// `f32::max`'s care for NaN takes several, on paths every box takes.
+#[inline(always)]
+fn at_least(value: f32, floor: f32) -> f32 {
+    if value < floor { floor } else { value }
+}
 fn dimension(value: f32, min: Option<f32>, max: Option<f32>) -> f32 {
     value
         .max(0.0)
@@ -14843,18 +14849,22 @@ impl Scene {
                 };
                 let inner = |(natural_w, natural_h): (f32, f32)| {
                     (
-                        (dimension(
-                            explicit_w.unwrap_or(natural_w + horizontal_padding),
-                            style.min_width,
-                            style.max_width,
-                        ) - horizontal_padding)
-                            .max(0.0),
-                        (dimension(
-                            explicit_h.unwrap_or(natural_h + vertical_padding),
-                            style.min_height,
-                            style.max_height,
-                        ) - vertical_padding)
-                            .max(0.0),
+                        at_least(
+                            dimension(
+                                explicit_w.unwrap_or(natural_w + horizontal_padding),
+                                style.min_width,
+                                style.max_width,
+                            ) - horizontal_padding,
+                            0.0,
+                        ),
+                        at_least(
+                            dimension(
+                                explicit_h.unwrap_or(natural_h + vertical_padding),
+                                style.min_height,
+                                style.max_height,
+                            ) - vertical_padding,
+                            0.0,
+                        ),
                     )
                 };
                 // Stretched along an axis the container sizes to its widest
@@ -14986,18 +14996,22 @@ impl Scene {
         };
         // Never narrower than its padding and border (border-box: its
         // content box is at least empty), as CSS's.
-        width = dimension(
-            explicit_w.unwrap_or(width + horizontal_padding),
-            style.min_width,
-            style.max_width,
-        )
-        .max(horizontal_padding);
-        height = dimension(
-            explicit_h.unwrap_or(height + vertical_padding),
-            style.min_height,
-            style.max_height,
-        )
-        .max(vertical_padding);
+        width = at_least(
+            dimension(
+                explicit_w.unwrap_or(width + horizontal_padding),
+                style.min_width,
+                style.max_width,
+            ),
+            horizontal_padding,
+        );
+        height = at_least(
+            dimension(
+                explicit_h.unwrap_or(height + vertical_padding),
+                style.min_height,
+                style.max_height,
+            ),
+            vertical_padding,
+        );
         self.store_measurement(id, constraints, (width, height), children);
         (width, height)
     }
@@ -15608,7 +15622,7 @@ impl Scene {
             size = sized_box_floor(node, size);
         } else if style.padding > 0.0 {
             let both = style.padding + style.padding;
-            size = (size.0.max(both), size.1.max(both));
+            size = (at_least(size.0, both), at_least(size.1, both));
         }
         // As `measure_uncached` leaves it: no advanced layout, and the last
         // result's lists, when this pass replaces it, kept for this one.
