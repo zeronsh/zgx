@@ -8658,19 +8658,21 @@ impl Ui {
                     crate::scene::device_pixel((cx - caret_width / 2.).max(0.), s.pixel_scale())
                 }
             };
-            // On whole device pixels where it lies, as Blink's caret rect is
-            // (placed by its translation, which paint adds unsnapped).
-            let placed = s.translation_on_pixels(
-                caret,
-                Transform {
-                    x: if draw_wrap.get() {
-                        left.min((inner_width - caret_width).max(0.))
-                    } else {
-                        left - scroll.0
-                    },
-                    y: cy - scroll.1,
+            let at = Transform {
+                x: if draw_wrap.get() {
+                    left.min((inner_width - caret_width).max(0.))
+                } else {
+                    left - scroll.0
                 },
-            );
+                y: cy - scroll.1,
+            };
+            // On whole device pixels where it lies, as Blink's caret rect is
+            // (placed by its translation, which paint adds unsnapped). Only
+            // a focused field shows one (`caret_shown`): focus draws again.
+            let placed = match *focus.borrow() {
+                true => s.translation_on_pixels(caret, at),
+                false => at,
+            };
             s.set_transform(caret, placed);
             let mut effects = s.effects(caret);
             // Read-only text shows a selection but no caret, and a selection
