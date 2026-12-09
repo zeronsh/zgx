@@ -22390,8 +22390,10 @@ const CONTINUOUS_LINES: [(&str, &str); 6] = [
     ),
     // `CALayer`'s ramp is a pixel across its gradient, however thin that is.
     (
-        wgsl_text!("     let aa=max(slope.x+slope.y,0.5);\n"),
-        wgsl_text!("     let aa=select(max(slope.x+slope.y,0.5),slope.x+slope.y,continuous);\n"),
+        wgsl_text!("     let aa=max(slope.x+slope.y,min(0.5,1./viewport.z));\n"),
+        wgsl_text!(
+            "     let aa=select(max(slope.x+slope.y,min(0.5,1./viewport.z)),slope.x+slope.y,continuous);\n"
+        ),
     ),
     (
         wgsl_text!("     let hollow=select(0.,saturate(0.5-inside/aa),box.z>0.&&box.w>0.);\n"),
@@ -22400,8 +22402,10 @@ const CONTINUOUS_LINES: [(&str, &str); 6] = [
         ),
     ),
     (
-        wgsl_text!("let aa=max(select(dx+dy,max(dx,dy),radius<=0.),0.5);"),
-        wgsl_text!("let aa=select(max(select(dx+dy,max(dx,dy),radius<=0.),0.5),dx+dy,continuous);"),
+        wgsl_text!("let aa=max(select(dx+dy,max(dx,dy),radius<=0.),min(0.5,1./viewport.z));"),
+        wgsl_text!(
+            "let aa=select(max(select(dx+dy,max(dx,dy),radius<=0.),min(0.5,1./viewport.z)),dx+dy,continuous);"
+        ),
     ),
 ];
 /// draw.wgsl's lines working out a box's corners, and what they become for

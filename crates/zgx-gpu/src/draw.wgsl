@@ -139,7 +139,11 @@ fn shade_texel(input:Out, given:vec4<f32>, has_texel:bool)->vec4<f32> {
    // fine derivatives estimate, the same at every pixel (they difference
    // with the neighbour in the pixel's 2×2 block, so a corner moved by an
    // odd number of pixels shaded otherwise, and a scroll's copy of it
-   // differed from it drawn where it went).
+   // differed from it drawn where it went). A ramp (`aa`, below) spans
+   // them, at least half a logical pixel up to 2x and one device pixel
+   // past it, as Skia's coverage: half a logical pixel on a 3x screen, or
+   // in a layer magnified past 2x, spread an edge on whole pixels over a
+   // pixel and a half.
    let gradient=select(select(vec2(0.,1.),vec2(1.,0.),q.x>q.y),outside/max(reach,1e-20),reach>0.);
    let slope=gradient/viewport.z;
    if v.shape.y<0. {
@@ -156,7 +160,7 @@ fn shade_texel(input:Out, given:vec4<f32>, has_texel:bool)->vec4<f32> {
      // Its slopes (above), each pixel's own: Direct3D's `fwidth` is
      // coarse, one per 2×2 block, and softened rounded rings (a pixel 1.4 px
      // inside a 4 px border came out 94% covered).
-     let aa=max(slope.x+slope.y,0.5);
+     let aa=max(slope.x+slope.y,min(0.5,1./viewport.z));
      let hollow=select(0.,saturate(0.5-inside/aa),box.z>0.&&box.w>0.);
      color.a*=max(saturate(0.5-distance/aa)-hollow,0.);
    } else if v.shape.z>0. {
@@ -176,7 +180,7 @@ fn shade_texel(input:Out, given:vec4<f32>, has_texel:bool)->vec4<f32> {
    // `fwidth` (the slopes' sum) adds both axes' there when the pixel's 2×2
    // block reaches outside (a corner at an odd pixel), and shaded 3/4 what
    // the basic shader draws whole, so a box's pixels hung on its batch.
-   else {let dx=slope.x;let dy=slope.y;let aa=max(select(dx+dy,max(dx,dy),radius<=0.),0.5);let outer=saturate(0.5-distance/aa);let inner=saturate(0.5-(distance+v.shape.y)/aa);let ba=v.border.a*(outer-inner);let fa=color.a*(outer-ba);let alpha=ba+fa;let rgb=select(vec3f(),(v.border.rgb*ba+color.rgb*fa)/max(alpha,0.00001),alpha>0.);color=vec4(rgb,alpha);}
+   else {let dx=slope.x;let dy=slope.y;let aa=max(select(dx+dy,max(dx,dy),radius<=0.),min(0.5,1./viewport.z));let outer=saturate(0.5-distance/aa);let inner=saturate(0.5-(distance+v.shape.y)/aa);let ba=v.border.a*(outer-inner);let fa=color.a*(outer-ba);let alpha=ba+fa;let rgb=select(vec3f(),(v.border.rgb*ba+color.rgb*fa)/max(alpha,0.00001),alpha>0.);color=vec4(rgb,alpha);}
    }
  }
 
