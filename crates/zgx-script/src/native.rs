@@ -744,11 +744,11 @@ struct Tree<'a> {
     ids: bool,
 }
 impl Tree<'_> {
-    /// Whether a hook makes its elements (owners' or anime's): built with
-    /// `made::<true>`, and without them with `made::<false>`, which checks
-    /// for neither.
+    /// Whether a hook makes its elements (owners', anime's, or ids an app
+    /// reads): built with `made::<true>`, and without any with
+    /// `made::<false>`, which checks for none.
     pub(crate) fn hooked(&self) -> bool {
-        self.composed.is_some() || self.animating.is_some()
+        self.composed.is_some() || self.animating.is_some() || self.ids
     }
 }
 
@@ -772,8 +772,8 @@ pub(crate) fn ids() -> bool {
 /// Node `at`'s view, with its children's: each an earlier node (a later one,
 /// or itself, is left out, so no tree is made without end; one given twice
 /// is made twice). `COMPOSED`: whether a hook makes its elements
-/// (`Tree::hooked`: owners' mount points, anime's elements), made apart so
-/// a tree without either runs none of it.
+/// (`Tree::hooked`: owners' mount points, anime's elements, ids an app
+/// reads), made apart so a tree without any runs none of it.
 unsafe fn made<const COMPOSED: bool>(tree: &Tree, at: usize) -> View {
     let (raw, props, kids) = (&tree.nodes[at], tree.props, tree.kids);
     let own = props
@@ -869,7 +869,7 @@ unsafe fn made<const COMPOSED: bool>(tree: &Tree, at: usize) -> View {
         view = unsafe { areas::apply(view, own, raw.kind) };
     }
     // What `View::id` finds (a menu's `open_over` item), as a script's `id`.
-    if raw.flags & flag::NAMED != 0 && tree.ids {
+    if COMPOSED && raw.flags & flag::NAMED != 0 && tree.ids {
         // SAFETY: the caller's.
         view = unsafe { with_id(view, own) };
     }
