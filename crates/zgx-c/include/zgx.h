@@ -7,8 +7,8 @@
  * several lines, a submit), text states, and zgx_post from any thread.
  * An area's kinds and properties (0xF000 + area * 0x100 on) work once the
  * app enables the area: zgx_area_containers, zgx_area_events,
- * zgx_area_controls and zgx_area_overlays (the others always work), so a
- * statically linked app links only the areas it uses. */
+ * zgx_area_controls, zgx_area_overlays and zgx_area_editing (the others
+ * always work), so a statically linked app links only the areas it uses. */
 #ifndef ZGX_H
 #define ZGX_H
 
@@ -272,5 +272,6 @@ void zgx_headless_free(zgx_headless *headless);
 #include "zgx_windows.h"
 #include "zgx_components.h"
 #include "zgx_embed.h"
+#include "zgx_editing.h"
 
 #endif

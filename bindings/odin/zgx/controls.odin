@@ -278,7 +278,7 @@ option_label :: proc(label: string, disabled := false) -> Prop {
 
 // Controlled, as React's controls are: a change the person makes (a
 // checkbox's, a slider's, a radio button's, a segmented control's, a
-// stepper's or a select's) goes to `f` instead of the control's value,
+// stepper's, a select's or an input's) goes to `f` instead of the control's value,
 // which it shows again until the app changes it. Its value is then
 // usually a computed one: an optimistic switch showing the loaded record.
 //
@@ -335,17 +335,23 @@ on_change_num_data :: proc(f: proc(v: f64, data: ^$T), data: ^T) -> Prop {
 		(cast(proc(_: f64, _: rawptr))data)(n, user)
 	}, rawptr(f), data)
 }
+// On an input, text: what is typed (`editing.odin`'s controlled input, so
+// it enables that area too).
 on_change_text :: proc(f: proc(s: string)) -> Prop {
-	return changed(proc "c" (data, _: rawptr, _: f64, s: Raw_Str) {
+	p := changed(proc "c" (data, _: rawptr, _: f64, s: Raw_Str) {
 		context = handler_context
 		(cast(proc(_: string))data)(str_of(s))
 	}, rawptr(f), nil)
+	p.prop = in_editing(p.prop)
+	return p
 }
 on_change_text_data :: proc(f: proc(s: string, data: ^$T), data: ^T) -> Prop {
-	return changed(proc "c" (data, user: rawptr, _: f64, s: Raw_Str) {
+	p := changed(proc "c" (data, user: rawptr, _: f64, s: Raw_Str) {
 		context = handler_context
 		(cast(proc(_: string, _: rawptr))data)(str_of(s), user)
 	}, rawptr(f), data)
+	p.prop = in_editing(p.prop)
+	return p
 }
 
 // A form's field, as the form keeps it (`ui.form`'s: it lives as long as

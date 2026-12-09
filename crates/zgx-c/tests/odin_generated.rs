@@ -418,7 +418,7 @@ fn the_odin_bindings_enable_an_area_before_its_numbers() {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../bindings/odin/zgx");
     let mut bare = Vec::new();
     for a in areas::AREAS {
-        if !["containers", "events", "controls", "overlays"].contains(&a.name) {
+        if !["containers", "events", "controls", "overlays", "editing"].contains(&a.name) {
             continue;
         }
         let names: Vec<String> = (a.kinds.iter().map(|(n, _)| format!("KIND_{n}")))
