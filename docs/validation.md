@@ -269,7 +269,7 @@ Scrollbar scenes compare overlay scrollbars as they show once their view scrolls
 
 Over a scroller's own background, Chrome picks the thumb from that colour's HSL lightness: white at half when the lightness is at most a half, otherwise black at half. zgx's own thumb does the same unless an app's theme sets the thumb's colour. `scrollbars_on_dark` checks it.
 
-Known differences, kept on purpose: Chrome draws default checkboxes, radios and range inputs in its own design, not the platform's. zgx draws them from its theme. Its checkbox and radio are 16 px with room for a focus ring, while Chrome's are 13 px. Its slider is a square thumb on a filled panel, while Chrome's is a round thumb on a pill track. `controls_toggles` and `controls_range` show the difference. Fields and buttons have no look of their own in either, so `controls_fields` and `controls_buttons` style both alike and match.
+Known differences, kept on purpose: Chrome draws default checkboxes, radios and range inputs in its own design, not the platform's. zgx draws them from its theme. Its checkbox and radio are 16 px with room for a focus ring, while Chrome's are 13 px. Its slider is a square thumb on a filled panel, while Chrome's is a round thumb on a pill track. zgx-components' select is a control-height filled field with its chevron at the end, while Chrome's is a compact bordered box. `controls_toggles`, `controls_range` and `controls_select` show the difference. Fields and buttons have no look of their own in either, so `controls_fields` and `controls_buttons` style both alike and match.
 
 ```sh
 cargo build -p zgx-gpu --example chrome_parity
