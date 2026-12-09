@@ -84,19 +84,22 @@ fn offset(value: Length) -> t::LengthPercentageAuto {
         Length::Percent(v) => t::LengthPercentageAuto::percent(finite(v)),
     }
 }
+// `start` and `end` are flexbox's `flex-start` and `flex-end`, the line's own
+// ends, which a reversed direction or `wrap-reverse` swaps; in a grid both are
+// `start` and `end`.
 fn align(value: Align) -> t::AlignItems {
     match value {
-        Align::Start => t::AlignItems::Start,
+        Align::Start => t::AlignItems::FlexStart,
         Align::Baseline => t::AlignItems::Baseline,
         Align::Center => t::AlignItems::Center,
-        Align::End => t::AlignItems::End,
+        Align::End => t::AlignItems::FlexEnd,
         Align::Stretch => t::AlignItems::Stretch,
     }
 }
 fn content(value: ContentAlign) -> t::AlignContent {
     match value {
-        ContentAlign::Start => t::AlignContent::Start,
-        ContentAlign::End => t::AlignContent::End,
+        ContentAlign::Start => t::AlignContent::FlexStart,
+        ContentAlign::End => t::AlignContent::FlexEnd,
         ContentAlign::Center => t::AlignContent::Center,
         ContentAlign::Stretch => t::AlignContent::Stretch,
         ContentAlign::SpaceBetween => t::AlignContent::SpaceBetween,
@@ -384,8 +387,8 @@ fn style_with(
                 t::JustifyContent::Stretch
             }
             // As CSS's `justify-content: stretch` acts in flexbox.
-            Justify::Start | Justify::Stretch => t::JustifyContent::Start,
-            Justify::End => t::JustifyContent::End,
+            Justify::Start | Justify::Stretch => t::JustifyContent::FlexStart,
+            Justify::End => t::JustifyContent::FlexEnd,
             Justify::Center => t::JustifyContent::Center,
             Justify::SpaceBetween => t::JustifyContent::SpaceBetween,
             Justify::SpaceAround => t::JustifyContent::SpaceAround,
