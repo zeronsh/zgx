@@ -111,6 +111,39 @@ fn styles_become_shared_classes_and_css() {
 }
 
 #[wasm_bindgen_test]
+fn word_spacing_is_css_word_spacing() {
+    use zgx::text_layout::FontFeatures;
+    let runtime = Runtime::new();
+    let host = host();
+    let _mounted = zgx_dom::mount(
+        &runtime,
+        &host,
+        column()
+            .font_features(FontFeatures::default().with_word_spacing(6.))
+            .child(text("spread words").text_color(Color(0, 0, 255, 255)))
+            .child(text("set apart").font_features(FontFeatures::new([(*b"liga", 0)]))),
+    );
+    let view = first(&host);
+    let spacing = |el: &web_sys::Element| {
+        web_sys::window()
+            .unwrap()
+            .get_computed_style(el)
+            .unwrap()
+            .unwrap()
+            .get_property_value("word-spacing")
+            .unwrap()
+    };
+    assert_eq!(spacing(&view), "6px");
+    assert_eq!(
+        spacing(&view.children().item(0).unwrap()),
+        "6px",
+        "inherited"
+    );
+    // Features set replace those inherited, word spacing with them.
+    assert_eq!(spacing(&view.children().item(1).unwrap()), "0px");
+}
+
+#[wasm_bindgen_test]
 fn clicks_reach_handlers_through_the_root() {
     let runtime = Runtime::new();
     let count = runtime.signal(0);

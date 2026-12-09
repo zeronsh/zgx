@@ -189,6 +189,21 @@ impl FontFeatures {
     /// have it, as `HYPHENS`.
     pub const HAN: FeatureTag = FeatureTag::new(b"_han");
 
+    /// zgx: the tag for word spacing (CSS's `word-spacing`): its value a
+    /// float's bits, EM added after each space and no-break space
+    /// (`shape::space_words`). No font can have it, as `HYPHENS`.
+    pub const WORD_SPACING: FeatureTag = FeatureTag::new(b"_wsp");
+
+    /// zgx: the word spacing these say (`WORD_SPACING`), in EM, if any.
+    #[cold]
+    #[inline(never)]
+    pub fn word_spacing(&self) -> Option<f32> {
+        (self.features.iter())
+            .find(|feature| feature.tag == Self::WORD_SPACING)
+            .map(|feature| f32::from_bits(feature.value))
+            .filter(|spacing| spacing.is_finite() && *spacing != 0.0)
+    }
+
     pub const fn new() -> Self {
         Self {
             features: Vec::new(),
@@ -857,6 +872,15 @@ impl AttrsList {
     pub fn has_padding(&self) -> bool {
         self.defaults.padding_opt.is_some()
             || self.spans.iter().any(|(_, attrs)| attrs.padding_opt.is_some())
+    }
+
+    /// zgx: whether any span says word spacing (`FontFeatures::WORD_SPACING`):
+    /// its tags read only where a span has features.
+    pub fn has_word_spacing(&self) -> bool {
+        let says = |attrs: &AttrsOwned| {
+            !attrs.font_features.features.is_empty() && attrs.font_features.word_spacing().is_some()
+        };
+        says(&self.defaults) || self.spans.iter().any(|(_, attrs)| says(attrs))
     }
 
     /// zgx: the defaults, borrowed (`defaults` copies them out).
