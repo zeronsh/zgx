@@ -23188,20 +23188,20 @@ export type HookContribution = {
 	before: Node?,
 	after: Node?,
 	replace: Node?,
-	-- Unstable. The element's first child, its own children kept.
+	-- The element's first child, its own children kept.
 	prepend: Node?,
-	-- Unstable. The element's last child, its own children kept.
+	-- The element's last child, its own children kept.
 	append: Node?,
-	-- Unstable. `true`: the element isn't built at all; as the removal
+	-- `true`: the element isn't built at all; as the removal
 	-- goes (the script reloads without it), it is built fresh.
 	remove: boolean?,
-	-- Unstable. The element inside what this makes of it: given `el`, a
+	-- The element inside what this makes of it: given `el`, a
 	-- node standing for the element, it returns a node holding `el`. Run
 	-- once, as a component is; wraps stack by `priority`, the lowest
 	-- innermost, and the element keeps its state as they come and go (the
 	-- first owner wrapping builds the interface again, once).
 	wrap: ((el: Node) -> Node)?,
-	-- Unstable. Where it goes among what other owners add at its target:
+	-- Where it goes among what other owners add at its target:
 	-- lower first (default 0), then by script, then as each added. A whole
 	-- number.
 	priority: number?,
@@ -23249,7 +23249,7 @@ export type HookFilter = {
 	on_pinch: HandlerFilter?,
 	-- A style by its name (`bg`, `p`, `opacity`…), as `style`'s.
 	[string]: any,
-	-- Unstable. Where the filter goes among other owners' at its target
+	-- Where the filter goes among other owners' at its target
 	-- (as `ui.contribute`'s `priority`).
 	priority: number?,
 }
