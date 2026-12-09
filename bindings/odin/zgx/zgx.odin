@@ -234,7 +234,13 @@ id :: proc(name: string) -> Prop {return Prop(string_prop(EXTRA_ID, name))}
 class :: proc(name: string) -> Prop {return Prop(string_prop(EXTRA_CLASS, name))}
 hook :: proc(name: string) -> Prop {return Prop(string_prop(EXTRA_HOOK, name))}
 role :: proc(name: string) -> Prop {return Prop(string_prop(EXTRA_ROLE, name))}
-label :: proc(name: string) -> Prop {return Prop(string_prop(EXTRA_LABEL, name))}
+label :: proc {
+	label_text,
+	label_state,
+}
+label_text :: proc(name: string) -> Prop {return Prop(string_prop(EXTRA_LABEL, name))}
+// Followed: what assistive technology names it changes with the state.
+label_state :: proc(name: Str) -> Prop {return {prop = EXTRA_LABEL_FOLLOWED, tag = TAG_STATE_STR, a = u64(uintptr(name))}}
 
 // Interaction styles: what an element's styles become while the pointer
 // is over it, while it is pressed, focused or disabled.
@@ -1259,7 +1265,8 @@ test_download :: proc(url, name, mime: string, saved: proc(path: string)) -> Dow
 }
 // Presses and lets go the key named `name` ("Tab", "ArrowDown", "Escape",
 // "F5", a character) where the focus is, `held` (of Shift, Ctrl, Alt,
-// Meta) held; false if no key has that name.
+// Meta, and Cmd: Meta on macOS, Ctrl elsewhere) held; false if no key
+// has that name.
 press_key :: proc(h: Headless, name: string, held: bit_set[Held;u32] = {}) -> bool {
 	return zgx_headless_key(Raw_Headless(h), raw_data(name), uint(len(name)), transmute(u32)held)
 }
@@ -1350,6 +1357,10 @@ semantics_of :: proc(raw: Raw_Semantics) -> (out: Semantics) {
 // Moves the headless interface's time on by `ms` milliseconds: each timer
 // due by then fires, in order, and what it changed is laid out.
 wait :: proc(h: Headless, ms: f64) {zgx_headless_wait(Raw_Headless(h), ms)}
+// The headless display's refreshes a second, `hz` (0: 60, as by default):
+// what waits for frames (an animation, a frame measure) is given one each
+// refresh `wait` passes.
+headless_frames :: proc(h: Headless, hz: f64) {zgx_headless_frames(Raw_Headless(h), hz)}
 // Types `s` into the focused input (else the first, clicked), each "\n"
 // pressing Enter.
 type_text :: proc(h: Headless, s: string) -> bool {

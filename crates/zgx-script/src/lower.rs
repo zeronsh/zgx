@@ -10364,25 +10364,7 @@ fn hit_at_target(
                     Some((*prop, goal))
                 })
                 .collect();
-            let (translate, local) = literal_transform(&goals);
-            let gone = goals.iter().any(|(prop, lit)| {
-                *prop == Prop::Opacity && matches!(lit, Lit::Num(o) if *o <= 0.)
-            });
-            let (x, y) = translate.unwrap_or_default();
-            let inset = [Prop::Left, Prop::Top].map(|side| {
-                goals
-                    .iter()
-                    .find_map(|(prop, lit)| match (*prop == side, lit) {
-                        (true, Lit::Num(v) | Lit::Len(zgx::layout::Length::Px(v))) => Some(*v),
-                        _ => None,
-                    })
-            });
-            let goal = zgx::scene::HitTarget {
-                translation: zgx::scene::Transform { x, y },
-                local,
-                gone,
-                inset,
-            };
+            let goal = hit_goal(&goals);
             // An element's `anime` goals go over its style's (`Element::sync_hit`).
             if let Some(element) = &element {
                 element.set_style_hit(goal);
@@ -10393,6 +10375,29 @@ fn hit_at_target(
         });
         handle.retain(effect);
     })
+}
+/// Where a node takes hits with its styles at `goals` (`hit = "target"`):
+/// its translation and transform there, gone at no opacity, its insets.
+pub(crate) fn hit_goal(goals: &[(Prop, Lit)]) -> zgx::scene::HitTarget {
+    let (translate, local) = literal_transform(goals);
+    let gone = goals
+        .iter()
+        .any(|(prop, lit)| *prop == Prop::Opacity && matches!(lit, Lit::Num(o) if *o <= 0.));
+    let (x, y) = translate.unwrap_or_default();
+    let inset = [Prop::Left, Prop::Top].map(|side| {
+        goals
+            .iter()
+            .find_map(|(prop, lit)| match (*prop == side, lit) {
+                (true, Lit::Num(v) | Lit::Len(zgx::layout::Length::Px(v))) => Some(*v),
+                _ => None,
+            })
+    });
+    zgx::scene::HitTarget {
+        translation: zgx::scene::Transform { x, y },
+        local,
+        gone,
+        inset,
+    }
 }
 fn literal_transform(
     lits: &[(Prop, Lit)],

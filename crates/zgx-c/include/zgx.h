@@ -217,6 +217,10 @@ void zgx_headless_frame(zgx_headless *headless);
 /* Moves its time on by `ms` milliseconds, each timer due by then firing in
  * order; lays out. */
 void zgx_headless_wait(zgx_headless *headless, double ms);
+/* Its display's refreshes a second, `hz` (0: 60, as by default): what
+ * waits for frames (an animation, a frame measure) is given one each
+ * refresh as zgx_headless_wait moves time on. */
+void zgx_headless_frames(zgx_headless *headless, double hz);
 bool zgx_headless_has_text(zgx_headless *headless, const uint8_t *text, size_t len);
 bool zgx_headless_click_text(zgx_headless *headless, const uint8_t *text, size_t len);
 /* Clicks it with mouse button `button`: 0 the primary, 1 the middle, 2 the
@@ -230,7 +234,8 @@ void zgx_headless_system(zgx_headless *headless, uint32_t prefers, uint32_t held
  * the first, clicked), its on_paste first; false if there is no input. */
 bool zgx_headless_paste(zgx_headless *headless);
 /* Presses and lets go the key named `name` ("Tab", "ArrowDown", "F5", a
- * character), `held` shift 1, ctrl 2, alt 4, meta 8; false if no key's. */
+ * character), `held` shift 1, ctrl 2, alt 4, meta 8, 16 the platform's
+ * shortcut key (meta on macOS, ctrl elsewhere); false if no key's. */
 bool zgx_headless_key(zgx_headless *headless, const uint8_t *name, size_t len, uint32_t held);
 /* Steps back (or forward) over the text `text`, as a trackpad swipe between
  * pages there does; whether something took it. */

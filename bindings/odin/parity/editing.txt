@@ -51,7 +51,7 @@ rust:View::current_line              missing
 rust:View::decorations               missing
 rust:View::highlighter               missing
 rust:View::input_mode                missing
-rust:View::keymap                    missing
+rust:View::keymap                    keymap
 rust:View::line_numbers              missing
 rust:View::on_atom_hover             missing
 rust:View::on_atom_press             missing

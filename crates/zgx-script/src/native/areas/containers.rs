@@ -356,17 +356,20 @@ fn row_fn(p: &RawProp) -> Option<Called<RowFn>> {
         called(f, p)
     })
 }
-/// The view a row function makes for `index`.
+/// The view a row function makes for `index`, in `cx` (given what the
+/// nodes above it provided).
 ///
 /// # Safety
 /// The caller's: `f` writes a whole tree, or none.
-unsafe fn row_view((f, data, user): Called<RowFn>, index: u64) -> View {
-    let mut out = RawTree::EMPTY;
-    // SAFETY: the caller's.
-    unsafe {
-        f(data, user, index, &mut out);
-        build_row(&out)
-    }
+unsafe fn row_view(cx: &Context, (f, data, user): Called<RowFn>, index: u64) -> View {
+    super::reactive::given(cx, || {
+        let mut out = RawTree::EMPTY;
+        // SAFETY: the caller's.
+        unsafe {
+            f(data, user, index, &mut out);
+            build_row(&out)
+        }
+    })
 }
 
 /// # Safety
@@ -519,9 +522,9 @@ unsafe fn show_of(own: &[RawProp]) -> View {
     switch_or_none(
         move || when.get(),
         // SAFETY: the caller's: the functions live as long as the view.
-        move |shown, _| match (shown, then, otherwise) {
-            (true, Some(f), _) => Some(unsafe { row_view(f, 1) }),
-            (false, _, Some(f)) => Some(unsafe { row_view(f, 0) }),
+        move |shown, cx| match (shown, then, otherwise) {
+            (true, Some(f), _) => Some(unsafe { row_view(cx, f, 1) }),
+            (false, _, Some(f)) => Some(unsafe { row_view(cx, f, 0) }),
             _ => None,
         },
     )
@@ -553,7 +556,7 @@ unsafe fn switch_of(own: &[RawProp]) -> View {
     };
     let select = move || value.get();
     // SAFETY: the caller's: the function lives as long as the view.
-    let build = move |v: i64, _: &mut Context| unsafe { row_view(case, v as u64) };
+    let build = move |v: i64, cx: &mut Context| unsafe { row_view(cx, case, v as u64) };
     match keep {
         Some(hold) => switch_keeping_focus_held(hold, select, build),
         None => switch(select, build),
@@ -614,7 +617,7 @@ unsafe fn each_of(own: &[RawProp]) -> View {
         (_, _, Some(row)) => keyed(
             move || (0..count() as u64).collect::<Vec<_>>(),
             // SAFETY: the caller's: the function lives as long as the view.
-            move |index, _| unsafe { row_view(row, index) },
+            move |index, cx| unsafe { row_view(cx, row, index) },
         ),
         _ => div().hidden(),
     }
@@ -646,12 +649,13 @@ unsafe fn each_keyed(
         let mut out = RawTree::EMPTY;
         // SAFETY: the caller's: a whole tree written, or none; the handle
         // taken back once (the map keeps the state).
-        unsafe {
+        let view = super::reactive::given(cx, || unsafe {
             f(row_data, row_user, key, index as u64, raw.cast(), &mut out);
-            let view = build_row(&out);
-            drop(Signal::<i64>::from_raw(raw));
-            view
-        }
+            build_row(&out)
+        });
+        // SAFETY: the handle taken back once.
+        drop(unsafe { Signal::<i64>::from_raw(raw) });
+        view
     };
     keyed_grown(
         move || {

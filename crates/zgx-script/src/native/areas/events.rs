@@ -93,6 +93,10 @@ pub(super) const AREA: Area = Area {
         ("ZOOMABLE", extra::ZOOMABLE),
         ("ON_PASTE", extra::ON_PASTE),
         ("ON_DOCUMENT_EVENT", extra::ON_DOCUMENT_EVENT),
+        ("ON_EVENT", extra::ON_EVENT),
+        ("KEYMAP", extra::KEYMAP),
+        ("KEY_CONTEXT", extra::KEY_CONTEXT),
+        ("ON_ACTION", extra::ON_ACTION),
         ("UNFOCUSED_KEYS", extra::UNFOCUSED_KEYS),
         ("ON_CLICK_WITH", extra::ON_CLICK_WITH),
         ("ON_LIST_END", extra::ON_LIST_END),
@@ -228,7 +232,44 @@ pub mod extra {
     /// answering with `copy_answer`, or nothing for the selection's own
     /// text.
     pub const ON_COPY: u16 = AT + 48;
+    /// Every key, press, release, move and wheel coming to it or bubbling
+    /// up through it (an `EventFn`): answering true stops it there.
+    pub const ON_EVENT: u16 = AT + 49;
+    /// Key bindings it adds (`View::keymap`): `a` points at `b`
+    /// [`RawKeyBinding`](super::RawKeyBinding)s, live for the build.
+    pub const KEYMAP: u16 = AT + 50;
+    /// A flag set on its key context (`Keymap::context`): a string, what
+    /// a binding's `when` names.
+    pub const KEY_CONTEXT: u16 = AT + 51;
+    /// An action a keymap bound, coming to it or bubbling up through it
+    /// (an [`ActionFn`](super::ActionFn)): answering true handles it there.
+    pub const ON_ACTION: u16 = AT + 52;
 }
+
+/// A key binding as a node gives it (`extra::KEYMAP`): its strokes
+/// (`"cmd+k cmd+s"`: one to four, apart by spaces; for a physical key,
+/// its modifiers alone), the app's action number, where it applies (a
+/// context expression, empty: everywhere), the physical key it binds
+/// instead (`"Numpad1"`, empty: none), and whether pages and terminals
+/// never get it first.
+#[doc(hidden)]
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct RawKeyBinding {
+    pub keys: crate::native::RawStr,
+    pub when: crate::native::RawStr,
+    pub code: crate::native::RawStr,
+    pub action: u64,
+    pub reserved: bool,
+}
+/// Told an action a keymap bound (its number); true handles it: it goes no
+/// further and its key does nothing else.
+#[doc(hidden)]
+pub type ActionFn = unsafe extern "C" fn(data: *mut c_void, user: *mut c_void, action: u64) -> bool;
+
+/// The typed action of a binding a node gave: the app's own number.
+#[derive(Clone, Copy, Debug)]
+struct Bound(u64);
 
 /// Which event a [`RawEvent`] is.
 pub mod event {
@@ -489,6 +530,7 @@ pub(super) unsafe fn apply(mut view: View, own: &[RawProp]) -> View {
             extra::UNFOCUSED_KEYS if flag => view = view.takes_unfocused_keys(),
             extra::LIST_NAVIGATION => view = view.keyboard_navigation(flag),
             extra::ON_DOCUMENT_EVENT
+            | extra::ON_EVENT
             | extra::ON_CLICK_WITH
             | extra::ON_LIST_END
             | extra::ON_LIST_START
@@ -500,6 +542,30 @@ pub(super) unsafe fn apply(mut view: View, own: &[RawProp]) -> View {
                 let h = Handler(f, p.b as usize as *mut c_void, p.c as usize as *mut c_void);
                 // SAFETY: the handler's data, the caller's.
                 view = unsafe { told(view, p.prop, h, f32::from_bits(p.word)) };
+            }
+            extra::KEYMAP if p.a != 0 => {
+                // SAFETY: the caller's: `b` bindings, live for the build.
+                let raw = unsafe {
+                    std::slice::from_raw_parts(p.a as usize as *const RawKeyBinding, p.b as usize)
+                };
+                view = view.keymap(keymap(raw));
+            }
+            extra::KEY_CONTEXT if p.tag == tag::STR => {
+                // SAFETY: the caller's: the bytes, live for the call.
+                let name = unsafe { crate::native::str_of(p) };
+                view = view.keymap(zgx::actions::Keymap::new().context(name));
+            }
+            extra::ON_ACTION if p.tag == tag::FN && p.a != 0 => {
+                // SAFETY: a function of this type, the caller's.
+                let f: ActionFn = unsafe { std::mem::transmute::<usize, ActionFn>(p.a as usize) };
+                let (data, user) = (p.b as usize as *mut c_void, p.c as usize as *mut c_void);
+                view = view.on_action(move |action: &Bound, cx| {
+                    // SAFETY: the caller's.
+                    if unsafe { f(data, user, action.0) } {
+                        cx.prevent_default();
+                        cx.stop_propagation();
+                    }
+                });
             }
             extra::ON_COPY if p.tag == tag::FN && p.a != 0 => {
                 // SAFETY: a function of this type, the caller's.
@@ -543,6 +609,118 @@ pub(super) unsafe fn apply(mut view: View, own: &[RawProp]) -> View {
     view
 }
 
+/// The keymap of `raw`'s bindings; one whose keys or context don't parse
+/// is left out. A letter binds in either case, as the app menu's do.
+#[cold]
+#[inline(never)]
+fn keymap(raw: &[RawKeyBinding]) -> zgx::actions::Keymap {
+    use zgx::actions::{Action, ContextPredicate, KeyBinding, Keymap};
+    let mut map = Keymap::new();
+    for b in raw {
+        // SAFETY: the caller's: the bytes, live for the call.
+        let (keys, when, code) = unsafe { (b.keys.text(), b.when.text(), b.code.text()) };
+        let when = match when.trim() {
+            "" => None,
+            when => match ContextPredicate::parse(when) {
+                Ok(when) => Some(when),
+                Err(_) => continue,
+            },
+        };
+        let action = Bound(b.action);
+        let mut bindings = Vec::new();
+        if code.is_empty() {
+            let Some(lower) = strokes(keys) else {
+                continue;
+            };
+            let mut upper = lower.clone();
+            for stroke in &mut upper {
+                if let Key::Character(c) = &mut stroke.key {
+                    *c = c.to_uppercase();
+                }
+            }
+            if upper != lower {
+                bindings.extend(KeyBinding::new(upper, Action::new(action)).ok());
+            }
+            bindings.extend(KeyBinding::new(lower, Action::new(action)).ok());
+        } else {
+            let Some(held) = modifiers(keys.split('+').filter(|m| !m.trim().is_empty())) else {
+                continue;
+            };
+            bindings.push(KeyBinding::code(code, held, Action::new(action)));
+        }
+        for mut binding in bindings {
+            if let Some(when) = &when {
+                binding = binding.when_predicate(when.clone());
+            }
+            if b.reserved {
+                binding = binding.reserved();
+            }
+            map = map.bind(binding);
+        }
+    }
+    map
+}
+
+/// `keys`' strokes (`"cmd+k cmd+s"`), a letter's lowercase.
+fn strokes(keys: &str) -> Option<Vec<zgx::actions::Keystroke>> {
+    keys.split_whitespace().map(stroke).collect()
+}
+/// One stroke: modifiers then the key, apart by `+` (`"cmd+shift+z"`,
+/// `"ctrl++"`, `"f5"`, `"escape"`).
+fn stroke(text: &str) -> Option<zgx::actions::Keystroke> {
+    let (held, key) = match text.strip_suffix("++") {
+        Some(held) => (held, "+"),
+        None if text == "+" => ("", "+"),
+        None => text.rsplit_once('+').unwrap_or(("", text)),
+    };
+    let held = modifiers(held.split('+').filter(|m| !m.is_empty()))?;
+    let lower = key.to_lowercase();
+    let key = match lower.as_str() {
+        "tab" => Key::Tab,
+        "enter" | "return" => Key::Enter,
+        "space" => Key::Space,
+        "escape" | "esc" => Key::Escape,
+        "backspace" => Key::Backspace,
+        "delete" | "del" => Key::Delete,
+        "left" | "arrowleft" => Key::ArrowLeft,
+        "right" | "arrowright" => Key::ArrowRight,
+        "up" | "arrowup" => Key::ArrowUp,
+        "down" | "arrowdown" => Key::ArrowDown,
+        "home" => Key::Home,
+        "end" => Key::End,
+        "pageup" => Key::PageUp,
+        "pagedown" => Key::PageDown,
+        "insert" => Key::Insert,
+        "menu" | "contextmenu" => Key::ContextMenu,
+        f if f.len() > 1
+            && f.starts_with('f')
+            && f[1..].parse::<u8>().is_ok_and(|n| (1..=35).contains(&n)) =>
+        {
+            Key::Function(f[1..].parse().ok()?)
+        }
+        c if c.chars().count() == 1 => Key::Character(lower),
+        _ => return None,
+    };
+    Some(zgx::actions::Keystroke::new(key, held))
+}
+/// The modifiers `names` name: `cmd` the platform's shortcut key (Command
+/// on macOS, Control elsewhere), `ctrl`, `alt` (`option`), `shift`,
+/// `meta` (`super`, `win`).
+fn modifiers<'a>(names: impl Iterator<Item = &'a str>) -> Option<Modifiers> {
+    let mut held = Modifiers::default();
+    for name in names {
+        match name.trim().to_lowercase().as_str() {
+            "cmd" | "command" if cfg!(target_os = "macos") => held.meta = true,
+            "cmd" | "command" | "ctrl" | "control" => held.control = true,
+            "alt" | "option" | "opt" => held.alt = true,
+            "shift" => held.shift = true,
+            "meta" | "super" | "win" => held.meta = true,
+            _ => return None,
+        }
+    }
+    Some(held)
+}
+
 /// `view` telling `h` of a document's events, a click with its keys, or a
 /// virtual list's edges (`distance` points off), as `prop` says.
 ///
@@ -568,60 +746,79 @@ unsafe fn told(view: View, prop: u16, h: Handler, distance: f32) -> View {
         extra::ON_AT_END => {
             view.on_at_end(move |at| simple(event::AT_END, if at { held::ON } else { 0 }))
         }
-        _ => view.on_document_event(move |event| {
-            let (kind, x, y, dx, dy, flags, key) = match event {
-                InputEvent::KeyDown {
-                    key,
-                    modifiers,
-                    repeat,
-                    ..
-                } => (
-                    event::KEY,
-                    0.,
-                    0.,
-                    0.,
-                    0.,
-                    flags_of(*modifiers) | if *repeat { held::REPEAT } else { 0 },
-                    Some(key_name(key)),
-                ),
-                InputEvent::KeyUp { key, modifiers, .. } => (
-                    event::KEY_UP,
-                    0.,
-                    0.,
-                    0.,
-                    0.,
-                    flags_of(*modifiers),
-                    Some(key_name(key)),
-                ),
-                InputEvent::PointerDown { x, y, .. } => (event::PRESS, *x, *y, 0., 0., 0, None),
-                InputEvent::PointerUp { x, y, .. } => (event::RELEASE, *x, *y, 0., 0., 0, None),
-                InputEvent::PointerMove { x, y } => (event::POINTER_MOVE, *x, *y, 0., 0., 0, None),
-                InputEvent::Scroll {
-                    x,
-                    y,
-                    delta_x,
-                    delta_y,
-                } => (event::WHEEL, *x, *y, *delta_x, *delta_y, 0, None),
-                _ => return,
-            };
-            let key = key.unwrap_or_default();
-            let e = RawEvent {
-                kind,
-                flags,
-                x,
-                y,
-                local_x: x,
-                local_y: y,
-                dx,
-                dy,
-                key: key.as_ptr(),
-                key_len: key.len(),
-                ..RawEvent::default()
-            };
+        extra::ON_EVENT => view.on_event(move |cx| {
+            if cx.phase == zgx::input::EventPhase::Capture {
+                return;
+            }
             // SAFETY: the caller's.
-            unsafe { h.call(&e) };
+            if unsafe { told_event(&h, &cx.event) } {
+                cx.stop_propagation();
+            }
+        }),
+        _ => view.on_document_event(move |event| {
+            // SAFETY: the caller's.
+            unsafe { told_event(&h, event) };
         }),
     }
+}
+
+/// Tells `h` a key, press, release, move or wheel `event` as a script's
+/// handler hears it (others not at all); its answer, false for those.
+///
+/// # Safety
+/// `h`'s function and data are live.
+unsafe fn told_event(h: &Handler, event: &InputEvent) -> bool {
+    let (kind, x, y, dx, dy, flags, key) = match event {
+        InputEvent::KeyDown {
+            key,
+            modifiers,
+            repeat,
+            ..
+        } => (
+            event::KEY,
+            0.,
+            0.,
+            0.,
+            0.,
+            flags_of(*modifiers) | if *repeat { held::REPEAT } else { 0 },
+            Some(key_name(key)),
+        ),
+        InputEvent::KeyUp { key, modifiers, .. } => (
+            event::KEY_UP,
+            0.,
+            0.,
+            0.,
+            0.,
+            flags_of(*modifiers),
+            Some(key_name(key)),
+        ),
+        InputEvent::PointerDown { x, y, .. } => (event::PRESS, *x, *y, 0., 0., 0, None),
+        InputEvent::PointerUp { x, y, .. } => (event::RELEASE, *x, *y, 0., 0., 0, None),
+        InputEvent::PointerMove { x, y } => (event::POINTER_MOVE, *x, *y, 0., 0., 0, None),
+        InputEvent::Scroll {
+            x,
+            y,
+            delta_x,
+            delta_y,
+        } => (event::WHEEL, *x, *y, *delta_x, *delta_y, 0, None),
+        _ => return false,
+    };
+    let key = key.unwrap_or_default();
+    let e = RawEvent {
+        kind,
+        flags,
+        x,
+        y,
+        local_x: x,
+        local_y: y,
+        dx,
+        dy,
+        key: key.as_ptr(),
+        key_len: key.len(),
+        ..RawEvent::default()
+    };
+    // SAFETY: the caller's.
+    unsafe { h.call(&e) }
 }
 
 fn get(handlers: &Handlers, which: u32) -> Option<Handler> {

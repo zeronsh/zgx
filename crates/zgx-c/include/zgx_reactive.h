@@ -83,6 +83,33 @@ size_t zgx_state_str_sub(const void *state, size_t from, size_t to, uint8_t *out
  * were more than `limit`. Followed as zgx_state_str_get is. */
 size_t zgx_state_str_find(const void *state, const uint8_t *query, size_t len, bool match_case, size_t limit, uint64_t *out, size_t cap, bool *more);
 
+/* How smoothly the interface's frames came (ui.frames), lent for the call:
+ * each frame's time from the start in ms; duration_ms to the second frame,
+ * settled_ms and blocked_ms (gaps over 50 ms) by the web's rules, NaN for
+ * none; capped if it ran 30 s. */
+typedef struct zgx_frames {
+    double start_ms;
+    const double *times;
+    size_t count, long_frames;
+    double duration_ms, settled_ms, blocked_ms;
+    bool capped;
+} zgx_frames;
+typedef void (*zgx_frames_fn)(void *data, void *user, const zgx_frames *frames);
+typedef struct zgx_frame_measure zgx_frame_measure;
+/* Records frames from now: until `window_ms` has passed with two frames at
+ * least (0: until zgx_frames_finish, 30 s at most), then tells `done` once;
+ * with no interface shown, at once with none. zgx_frames_finish ends it now
+ * and lets go; zgx_frames_free lets go, leaving it to its window. */
+const zgx_frame_measure *zgx_frames_begin(double window_ms, zgx_frames_fn done, void *data, void *user);
+void zgx_frames_finish(const zgx_frame_measure *measure);
+void zgx_frames_free(const zgx_frame_measure *measure);
+
+/* Context: a node's PROVIDE gives its subtree a value (`a`) under a name
+ * (`b` its bytes, `c` their length); a COMPONENT node's BUILD_FN writes its
+ * tree as it mounts, and there zgx_use_context reads the value the nearest
+ * node above provided under `name` (false when none did). */
+bool zgx_use_context(const uint8_t *name, size_t len, uint64_t *out);
+
 #ifdef __cplusplus
 }
 #endif

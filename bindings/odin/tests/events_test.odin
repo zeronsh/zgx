@@ -434,3 +434,159 @@ a_shortcut_names_the_command_holding_it :: proc(t: ^testing.T) {
 	_, held := ui.shortcut_owner("cmd+e")
 	testing.expect(t, !held)
 }
+
+// Clicks the sliding buttons took: this test's alone.
+slid_shown, slid_target: int
+
+@(test)
+an_element_sliding_away_takes_hits_where_it_is_going :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	away := ui.state(0.0)
+	slid_shown, slid_target = 0, 0
+	ui.mount(h, ui.column({
+		ui.button({ui.animated(.X, ui.tween(away, ms = 5000)), ui.on_click(proc() {slid_shown += 1}), "Shown"}),
+		ui.button({ui.animated(.X, ui.tween(away, ms = 5000)), ui.hit_target(), ui.on_click(proc() {slid_target += 1}), "Target"}),
+	}))
+	// At rest both are where they show.
+	testing.expect(t, ui.click(h, "Shown"))
+	testing.expect(t, ui.click(h, "Target"))
+	testing.expect_value(t, slid_shown, 1)
+	testing.expect_value(t, slid_target, 1)
+	// Sent 600 points away over 5 s, a moment in: each still shows where it
+	// was; the one hit at its target no longer takes a click there.
+	ui.set(away, 600)
+	ui.wait(h, 16)
+	ui.click(h, "Shown")
+	ui.click(h, "Target")
+	testing.expect_value(t, slid_shown, 2)
+	testing.expect_value(t, slid_target, 1)
+}
+
+Bubbled :: struct {
+	inner, outer: int,
+	stop:         bool,
+}
+
+@(test)
+an_event_bubbles_up_until_a_listener_stops_it :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	b := Bubbled{}
+	field := ui.ref()
+	defer ui.release_ref(field)
+	ui.mount(h, ui.column({
+		ui.on_event(proc(e: ui.Event, data: rawptr) -> bool {
+				if e.kind == .Key {(cast(^Bubbled)data).outer += 1}
+				return false
+			}, &b),
+		ui.column({
+			ui.on_event(proc(e: ui.Event, data: rawptr) -> bool {
+					b := cast(^Bubbled)data
+					if e.kind != .Key {return false}
+					b.inner += 1
+					return b.stop
+				}, &b),
+			ui.button({ui.ref(field), "Inside"}),
+		}),
+	}))
+	testing.expect(t, ui.focus(field))
+	ui.wait(h, 0)
+	testing.expect(t, ui.press_key(h, "x"))
+	testing.expect_value(t, b.inner, 1)
+	testing.expect_value(t, b.outer, 1)
+	// Stopped by the nearer: the outer doesn't hear it.
+	b.stop = true
+	testing.expect(t, ui.press_key(h, "x"))
+	testing.expect_value(t, b.inner, 2)
+	testing.expect_value(t, b.outer, 1)
+}
+
+// The actions heard, in order: this test's alone.
+Acted :: struct {
+	actions: [dynamic]u64,
+}
+Act_Global :: 1
+Act_Erase :: 2
+Act_Chord :: 3
+Act_Save :: 4
+
+@(test)
+a_keymap_sends_actions_to_on_action_nearest_context_first :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	heard: Acted
+	defer delete(heard.actions)
+	draft := ui.state("hello")
+	editor, outside := ui.ref(), ui.ref()
+	defer ui.release_ref(editor)
+	defer ui.release_ref(outside)
+	ui.mount(h, ui.column({
+		ui.keymap({
+			{keys = "f5", action = Act_Global},
+			{keys = "backspace", action = Act_Erase, scope = "editor"},
+			{keys = "cmd+k cmd+s", action = Act_Chord},
+			{keys = "cmd+s", action = Act_Save},
+		}),
+		ui.on_action(proc(action: u64, data: rawptr) -> bool {
+			append(&(cast(^Acted)data).actions, action)
+			return true
+		}, &heard),
+		ui.input({draft, ui.ref(editor), ui.label("Text"), ui.key_context("editor")}),
+		ui.button({ui.ref(outside), "Outside"}),
+	}))
+	// In the editor: its context's Backspace is the app's, handled, so the
+	// text keeps its last letter.
+	testing.expect(t, ui.focus(editor))
+	ui.press_key(h, "Backspace")
+	testing.expect_value(t, ui.get(draft), "hello")
+	ui.press_key(h, "F5")
+	ui.press_key(h, "s", {.Cmd})
+	ui.press_key(h, "S", {.Cmd, .Shift})
+	// Two strokes.
+	ui.press_key(h, "k", {.Cmd})
+	ui.press_key(h, "s", {.Cmd})
+	// Outside the editor its Backspace binds nothing.
+	testing.expect(t, ui.focus(outside))
+	ui.press_key(h, "Backspace")
+	testing.expect_value(t, len(heard.actions), 4)
+	if len(heard.actions) == 4 {
+		testing.expect_value(t, heard.actions[0], Act_Erase)
+		testing.expect_value(t, heard.actions[1], Act_Global)
+		testing.expect_value(t, heard.actions[2], Act_Save)
+		testing.expect_value(t, heard.actions[3], Act_Chord)
+	}
+}
+
+@(test)
+an_action_left_unhandled_bubbles_to_the_element_above :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	inner, outer: Acted
+	defer delete(inner.actions)
+	defer delete(outer.actions)
+	button := ui.ref()
+	defer ui.release_ref(button)
+	ui.mount(h, ui.column({
+		ui.on_action(proc(action: u64, data: rawptr) -> bool {
+			append(&(cast(^Acted)data).actions, action)
+			return true
+		}, &outer),
+		ui.button({
+			ui.ref(button),
+			ui.keymap({{keys = "f1", action = 7}, {keys = "f2", action = 8}}),
+			ui.on_action(proc(action: u64, data: rawptr) -> bool {
+				append(&(cast(^Acted)data).actions, action)
+				// Handles 7 alone: 8 goes on up.
+				return action == 7
+			}, &inner),
+			"Go",
+		}),
+	}))
+	testing.expect(t, ui.focus(button))
+	ui.press_key(h, "F1")
+	ui.press_key(h, "F2")
+	testing.expect_value(t, len(inner.actions), 2)
+	testing.expect_value(t, len(outer.actions), 1)
+	if len(outer.actions) == 1 {testing.expect_value(t, outer.actions[0], 8)}
+}

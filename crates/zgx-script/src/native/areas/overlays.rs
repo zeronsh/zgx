@@ -83,6 +83,7 @@ pub(super) const AREA: Area = Area {
         ("CONTEXT_MENU_SPAN", extra::CONTEXT_MENU_SPAN),
         ("HOIST_FILLS", extra::HOIST_FILLS),
         ("HOIST_SHOWN", extra::HOIST_SHOWN),
+        ("LAZY", extra::LAZY),
     ],
 };
 
@@ -183,6 +184,9 @@ pub mod extra {
     /// Whether at least half of a hoist's content shows: a boolean state it
     /// writes.
     pub const HOIST_SHOWN: u16 = AT + 26;
+    /// A modal's, popover's, menu's or layer's panel is made the first
+    /// time it opens (a boolean; it is unless set false, `View::lazy`).
+    pub const LAZY: u16 = AT + 27;
 }
 
 /// A context menu's items (`CONTEXT_MENU_SPAN`) for a press at `x`, `y`
@@ -223,6 +227,13 @@ struct Read {
     open_over: Option<Box<dyn Fn() -> String>>,
     trigger_id: Option<String>,
     build: Option<crate::native::Called<RowFn>>,
+    /// Its panel made as it mounts, not as it first opens.
+    eager: bool,
+}
+
+/// `view` made as it first opens (`View::lazy`), unless its node said not.
+fn lazy(view: View, r: &Read) -> View {
+    if r.eager { view } else { view.lazy() }
 }
 
 /// A placement as `extra::PLACEMENT` gives it: `word` its side and
@@ -296,6 +307,7 @@ unsafe fn read(own: &[RawProp]) -> Read {
             extra::ARROW if p.tag == tag::NUM => r.arrow = Some(f64::from_bits(p.a) as f32),
             extra::MATCH_ANCHOR_WIDTH => r.match_anchor = on,
             extra::AT_CARET => r.at_caret = on,
+            extra::LAZY => r.eager = !on,
             extra::ON_CLOSE if p.tag == tag::FN && p.a != 0 => {
                 // SAFETY: a function of this type, the caller's.
                 let f: Callback = unsafe { std::mem::transmute::<usize, Callback>(p.a as usize) };
@@ -369,7 +381,7 @@ pub(super) unsafe fn made<const COMPOSED: bool>(
     let open = || shown.clone();
     let (view, kids_made) = match raw.kind {
         kind::MODAL => {
-            let mut view = common(modal(r.label.clone(), open()).lazy(), &r);
+            let mut view = common(lazy(modal(r.label.clone(), open()), &r), &r);
             if r.in_layer {
                 view = view.layer();
             }
@@ -386,12 +398,11 @@ pub(super) unsafe fn made<const COMPOSED: bool>(
             // SAFETY: the caller's.
             let mut views = unsafe { kids::<COMPOSED>(tree, at, raw) }.into_iter();
             let anchor = views.next().unwrap_or_else(div);
-            let mut view = match raw.kind {
+            let view = match raw.kind {
                 kind::MENU => menu(r.label.clone(), open(), anchor),
                 _ => popover(r.label.clone(), open(), anchor),
-            }
-            .lazy();
-            view = common(view, &r);
+            };
+            let mut view = common(lazy(view, &r), &r);
             if let Some(size) = r.arrow {
                 view = view.arrow(size);
             }
@@ -447,7 +458,7 @@ pub(super) unsafe fn made<const COMPOSED: bool>(
             (item, false)
         }
         kind::LAYER => (
-            common(modal(r.label.clone(), open()).layer().lazy(), &r),
+            common(lazy(modal(r.label.clone(), open()).layer(), &r), &r),
             false,
         ),
         _ => return None,

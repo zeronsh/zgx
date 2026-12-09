@@ -115,6 +115,72 @@ unfocused_keys :: proc(on := true) -> Prop {return area_flag(in_events(EXTRA_UNF
 on_document_event :: proc {on_document_event_plain, on_document_event_data}
 on_document_event_plain :: proc(h: proc(e: Event) -> bool) -> Prop {return event_prop(in_events(EXTRA_ON_DOCUMENT_EVENT), h)}
 on_document_event_data :: proc(h: proc(e: Event, data: rawptr) -> bool, data: rawptr) -> Prop {return event_prop_data(in_events(EXTRA_ON_DOCUMENT_EVENT), h, data)}
+// Every key, press, release, move and wheel coming to it or bubbling up
+// through it from what it holds, `e.kind` saying which: answering true
+// stops it there (an ancestor's doesn't hear it).
+on_event :: proc {on_event_plain, on_event_data}
+on_event_plain :: proc(h: proc(e: Event) -> bool) -> Prop {return event_prop(in_events(EXTRA_ON_EVENT), h)}
+on_event_data :: proc(h: proc(e: Event, data: rawptr) -> bool, data: rawptr) -> Prop {return event_prop_data(in_events(EXTRA_ON_EVENT), h, data)}
+
+// Key bindings, as a Rust app's keymap (`View::keymap`): a key pressed
+// where focus is in this element (or anywhere, for the root's) sends its
+// action, a number of the app's, to `on_action` on the focused element
+// and up through those above it. The nearest element's bindings win, and
+// a binding's `scope` (a context expression: `"editor"`, `"editor &&
+// !readonly"`) limits it to where an element above the focus set that
+// context (`key_context`).
+//
+//	Save :: 1
+//	ui.column({ui.keymap({{keys = "cmd+s", action = Save}}), ui.on_action(save), ...})
+Key_Binding :: struct {
+	// One to four strokes apart by spaces ("cmd+k cmd+s", "shift+f5",
+	// "escape"); `cmd` is Command on macOS, Control elsewhere. With
+	// `code`, the modifiers alone ("ctrl").
+	keys:     string,
+	action:   u64,
+	scope:    string,
+	// A physical key bound in place of `keys`' key ("Numpad1"), whatever
+	// the layout makes of it.
+	code:     string,
+	// Pages and terminals never get it first.
+	reserved: bool,
+}
+@(private)
+Raw_Key_Binding :: struct {
+	keys, scope, code: Raw_Str,
+	action:            u64,
+	reserved:          bool,
+}
+// Bindings that don't parse are left out.
+keymap :: proc(bindings: []Key_Binding) -> Prop {
+	raw := make([]Raw_Key_Binding, len(bindings), context.temp_allocator)
+	for b, i in bindings {
+		raw[i] = {raw_str(b.keys), raw_str(b.scope), raw_str(b.code), b.action, b.reserved}
+	}
+	return {prop = in_events(EXTRA_KEYMAP), a = u64(uintptr(raw_data(raw))), b = u64(len(raw))}
+}
+// A context flag set on this element, what a binding's `scope` names.
+key_context :: proc(name: string) -> Prop {return Prop(string_prop(in_events(EXTRA_KEY_CONTEXT), name))}
+// An action a keymap sent, coming to this element or bubbling up through
+// it; true handles it: it goes no further and its key does nothing else
+// (an editor's Backspace).
+on_action :: proc {on_action_plain, on_action_data}
+on_action_plain :: proc(h: proc(action: u64) -> bool) -> Prop {
+	return {prop = in_events(EXTRA_ON_ACTION), tag = TAG_FN, a = u64(uintptr(rawptr(call_action))), b = u64(uintptr(rawptr(h)))}
+}
+on_action_data :: proc(h: proc(action: u64, data: rawptr) -> bool, data: rawptr) -> Prop {
+	return {prop = in_events(EXTRA_ON_ACTION), tag = TAG_FN, a = u64(uintptr(rawptr(call_action_data))), b = u64(uintptr(rawptr(h))), c = u64(uintptr(data))}
+}
+@(private)
+call_action :: proc "c" (data, _: rawptr, action: u64) -> bool {
+	context = handler_context
+	return (cast(proc(action: u64) -> bool)data)(action)
+}
+@(private)
+call_action_data :: proc "c" (data, user: rawptr, action: u64) -> bool {
+	context = handler_context
+	return (cast(proc(action: u64, data: rawptr) -> bool)data)(action, user)
+}
 // Clicked, or pressed from the keyboard once focused, told the keys held
 // (`e.held`): a Command-click opening in full, a Shift-click a range.
 on_click_with :: proc {on_click_with_plain, on_click_with_data}
@@ -166,6 +232,11 @@ call_copy :: proc "c" (data, _: rawptr, text: [^]u8, text_len: uint, html: [^]u8
 	zgx_copy_answer(out, raw_str(t), raw_str(h), len(h) > 0)
 	return true
 }
+// While its animated styles (`animated` with a tween or spring) move it,
+// it and what it holds take clicks and hover where they're going, not
+// where they show (Luau's `hit = "target"`): a list's row sliding away
+// can't be clicked on its way out. A loop has no goal: it hits as shown.
+hit_target :: proc(on := true) -> Prop {return {prop = EXTRA_HIT, tag = TAG_BOOL, word = u32(on)}}
 // Dragging it drags the window (a title bar of the app's own).
 window_drag :: proc(on := true) -> Prop {return area_flag(in_events(EXTRA_WINDOW_DRAG), on)}
 
