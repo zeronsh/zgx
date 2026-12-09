@@ -17493,7 +17493,8 @@ impl GpuRenderer {
         self.write_texels(&atlas, (x, y, cell_width, cell_height), &mut rgba);
         Ok((x + 1, y + 1))
     }
-    /// A shadow's corner tile (`decoration::shadow_tile`) in the atlas, made
+    /// A shadow's corner tile (`decoration::shadow_tile`, or for a box too
+    /// small for one `shadow_tile_whole`, the box's own) in the atlas, made
     /// the first time, for a box `size`: as draw.wgsl's shadow reads it, its
     /// side in texels less one for `shape.y`, and its top left texel's
     /// centre, negated (nothing reads a negative there), for `options.xy`;
@@ -17510,10 +17511,15 @@ impl GpuRenderer {
         let Some(side) = decoration::shadow_tile_side(corners, sigma, size.0, size.1) else {
             return (0., [0.; 2]);
         };
+        // A box too small for a corner's tile has one of its own size
+        // (`shadow_tile_extent`).
+        let small = decoration::shadow_tile_small(corners, sigma, size.0, size.1)
+            .then(|| decoration::shadow_tile_extent(corners, sigma, size.0, size.1));
         let key = {
             use std::hash::{Hash, Hasher};
             let mut hash = rustc_hash::FxHasher::default();
-            (corners.map(f32::to_bits), sigma.to_bits()).hash(&mut hash);
+            let small = small.map(|(width, height)| [width.to_bits(), height.to_bits()]);
+            (corners.map(f32::to_bits), sigma.to_bits(), small).hash(&mut hash);
             SHADOW_CELL | (hash.finish() >> 2)
         };
         let (x, y) = match self.image_cells.get(&key) {
@@ -17537,20 +17543,35 @@ impl GpuRenderer {
                     return (0., [0.; 2]);
                 }
                 self.shadow_tile_credit = (self.frame, credit - texels);
-                let tile = decoration::shadow_tile(corners, sigma, side);
-                let wide = 2 * side;
-                let Ok(cell) = self.atlas_cell_even(wide, wide, |rgba, stride, (left, top)| {
-                    for (row, values) in tile.chunks_exact(wide as usize).enumerate() {
-                        let start = ((top + row) * stride + left) * 4;
-                        for (texel, value) in
-                            rgba[start..].as_chunks_mut::<4>().0.iter_mut().zip(values)
-                        {
-                            // High byte in alpha, low in green: the same
-                            // lanes in RGBA and BGRA, and bilinear in both.
-                            *texel = [0, *value as u8, 0, (*value >> 8) as u8];
-                        }
+                let tile = match small {
+                    None => decoration::shadow_tile(corners, sigma, side, false),
+                    Some((width, height)) => {
+                        decoration::shadow_tile_whole(corners, sigma, side, width, height)
                     }
-                }) else {
+                };
+                let wide = 2 * side;
+                let cell = self.atlas_cell_even(wide, wide, |rgba, (stride, rows), (left, top)| {
+                    let wide = wide as usize;
+                    for row in 0..rows {
+                        let Some(values) = row
+                            .checked_sub(top)
+                            .and_then(|r| tile.get(r * wide..(r + 1) * wide))
+                        else {
+                            rgba.extend(std::iter::repeat_n(0, stride * 4));
+                            continue;
+                        };
+                        rgba.extend(std::iter::repeat_n(0, left * 4));
+                        // High byte in alpha, low in green: the same lanes
+                        // in RGBA and BGRA, and bilinear in both.
+                        rgba.extend(
+                            values
+                                .iter()
+                                .flat_map(|v| [0, *v as u8, 0, (*v >> 8) as u8]),
+                        );
+                        rgba.extend(std::iter::repeat_n(0, (stride - left - wide) * 4));
+                    }
+                });
+                let Ok(cell) = cell else {
                     return (0., [0.; 2]);
                 };
                 self.image_cells.insert(key, (cell.0, cell.1, wide, wide));
@@ -17562,13 +17583,15 @@ impl GpuRenderer {
         ((side - 1) as f32, [-(x as f32 + 0.5), -(y as f32 + 0.5)])
     }
     /// A cell of the atlas as `atlas_cell` takes one, its texels from an
-    /// even column and row: `fill` writes them from its offset there, in
-    /// rows of its stride (texels).
+    /// even column and row: `fill` pushes the cell's texels, its `rows` of
+    /// `stride` each (the gutter's nothing), with its own from their offset
+    /// there. (Pushed, not written over: a shadow's tile, its largest, was
+    /// zeroed first and then written all over.)
     fn atlas_cell_even(
         &mut self,
         width: u32,
         height: u32,
-        fill: impl FnOnce(&mut [u8], usize, (usize, usize)),
+        fill: impl FnOnce(&mut Vec<u8>, (usize, usize), (usize, usize)),
     ) -> Result<(u32, u32), GpuError> {
         if self.atlas_size == 1 {
             self.reset_atlas(INITIAL_ATLAS);
@@ -17581,12 +17604,15 @@ impl GpuRenderer {
         };
         // A texel of gutter or two before, at least one after.
         let (left, top) = ((x + 2) & !1, (y + 2) & !1);
-        let mut rgba = vec![0; (cell_width * cell_height * 4) as usize];
+        let bytes = (cell_width * cell_height * 4) as usize;
+        let mut rgba = Vec::with_capacity(bytes);
         fill(
             &mut rgba,
-            cell_width as usize,
+            (cell_width as usize, cell_height as usize),
             ((left - x) as usize, (top - y) as usize),
         );
+        // (Short only by a fill's mistake: nothing, not a texel of the past.)
+        rgba.resize(bytes, 0);
         let atlas = self.atlas.clone();
         self.write_texels(&atlas, (x, y, cell_width, cell_height), &mut rgba);
         Ok((left, top))

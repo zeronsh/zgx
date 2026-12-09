@@ -8,7 +8,9 @@
 //! Metal command buffer's GPU time. With `WGPU=1` (and on other systems,
 //! whatever backend wgpu takes there), drawn through wgpu instead and timed
 //! by the clock round a frame and its readback, which waits for the GPU:
-//! the readback's copy is in every frame's time alike.
+//! the readback's copy is in every frame's time alike. With `SMALL=1`,
+//! shadows too small for one corner's tile instead: 60 buttons (sigma 6,
+//! corners 6) and 20 round avatars (sigma 10).
 //!
 //! Run: LAYERS=10 cargo run --release -p zgx-gpu --example shadow_frame_time [scale] [frames]
 mod frame {
@@ -29,7 +31,43 @@ mod frame {
         }
     }
 
+    fn small() -> View {
+        let buttons = (0..60).map(|i| {
+            div()
+                .absolute()
+                .left(30. + (i % 6) as f32 * 205.)
+                .top(30. + (i / 6) as f32 * 60.)
+                .w(160.)
+                .h(30.)
+                .bg(Color(255, 255, 255, 255))
+                .rounded(6.)
+                .shadow(shadow(6., 3., 60))
+        });
+        let avatars = (0..20).map(|i| {
+            div()
+                .absolute()
+                .left(40. + (i % 10) as f32 * 120.)
+                .top(640. + (i / 10) as f32 * 80.)
+                .w(48.)
+                .h(48.)
+                .bg(Color(255, 255, 255, 255))
+                .rounded(24.)
+                .shadow(shadow(10., 4., 70))
+        });
+        div()
+            .absolute()
+            .left(0.)
+            .top(0.)
+            .w(W)
+            .h(H)
+            .children(buttons)
+            .children(avatars)
+    }
+
     fn scene() -> View {
+        if std::env::var_os("SMALL").is_some_and(|v| v != "0") {
+            return small();
+        }
         let dialogs = (0..4).map(|i| {
             div()
                 .absolute()
@@ -84,7 +122,8 @@ mod frame {
         ui.prepare_frame();
         let damage = ui.scene.borrow_mut().flush().damage;
         gpu.render(&ui.scene.borrow(), &damage).unwrap();
-        let wall = cfg!(not(target_os = "macos")) || std::env::var_os("WGPU").is_some();
+        let wall =
+            cfg!(not(target_os = "macos")) || std::env::var_os("WGPU").is_some_and(|v| v != "0");
         #[cfg(target_os = "macos")]
         gpu.set_direct_metal(!wall);
         gpu.render(&ui.scene.borrow(), &[Rect::new(0., 0., W, H)])

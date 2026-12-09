@@ -9,6 +9,10 @@ use zgx::scene::*;
 use zgx_gpu::GpuRenderer;
 
 fn shadowed(blur: f32) -> NodeKind {
+    rounded_shadowed(blur, 16.)
+}
+
+fn rounded_shadowed(blur: f32, radius: f32) -> NodeKind {
     NodeKind::Panel {
         layout: Layout::Overlay,
         quad: QuadStyle {
@@ -21,10 +25,10 @@ fn shadowed(blur: f32) -> NodeKind {
             }),
             decoration: Some(Arc::new(Decoration {
                 corners: Some(Corners {
-                    top_left: 16.,
-                    top_right: 16.,
-                    bottom_right: 16.,
-                    bottom_left: 16.,
+                    top_left: radius,
+                    top_right: radius,
+                    bottom_right: radius,
+                    bottom_left: radius,
                 }),
                 ..Default::default()
             })),
@@ -128,4 +132,36 @@ fn shadow_tiles_never_grow_the_atlas() {
     scene.rest();
     gpu.trim_atlas();
     assert!(!gpu.atlas_grown());
+}
+
+#[test]
+fn buttons_of_one_height_share_a_shadow_tile_whatever_their_width() {
+    let mut scene = Scene::new(900., 700.);
+    let mut gpu = GpuRenderer::new(900, 700).expect("a GPU adapter");
+    scene.set_kind(scene.root(), NodeKind::Container(Layout::Overlay));
+    // Boxes 20 high, rounded 4, too short for a corner's tile beside a
+    // sigma of 8 (64 wanted: four sigmas, twice): each wants a tile of the
+    // whole box. Twelve widths, all long enough for a corner's tile, take
+    // one; a box narrower than that, one of its own.
+    fn button(scene: &mut Scene, width: f32, i: usize) {
+        let node = scene.append(
+            scene.root(),
+            rounded_shadowed(8., 4.),
+            Style {
+                width: Some(width),
+                height: Some(20.),
+                ..Default::default()
+            },
+        );
+        let (x, y) = ((i % 3) as f32 * 290. + 20., (i / 3) as f32 * 60. + 20.);
+        scene.set_transform(node, Transform { x, y });
+    }
+    for i in 0..12 {
+        button(&mut scene, 70. + i as f32 * 17.5, i);
+    }
+    draw(&mut scene, &mut gpu);
+    assert_eq!(gpu.debug_shadow_tiles().0, 1, "one tile for every width");
+    button(&mut scene, 24., 12);
+    draw(&mut scene, &mut gpu);
+    assert_eq!(gpu.debug_shadow_tiles().0, 2, "a narrow box's own");
 }
