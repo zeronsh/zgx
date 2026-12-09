@@ -682,6 +682,20 @@ cols_num :: #force_inline proc(v: f32) -> Prop {return num(.Cols, v)}
 cols_text :: #force_inline proc(v: string) -> Prop {return text_prop(.Cols, v)}
 cols :: proc {cols_num, cols_text}
 
+border_dash :: #force_inline proc(a, b: f32) -> Prop {return two_prop(.Border_Dash, a, b)}
+
+fade :: #force_inline proc(a, b: f32) -> Prop {return two_prop(.Fade, a, b)}
+
+fade_x :: #force_inline proc(a, b: f32) -> Prop {return two_prop(.Fade_X, a, b)}
+
+corners :: #force_inline proc(tl, tr, br, bl: f32) -> Prop {return four_prop(.Corners, tl, tr, br, bl)}
+
+border_sides :: #force_inline proc(top, right, bottom, left: f32) -> Prop {return four_prop(.Border_Sides, top, right, bottom, left)}
+
+clip_inset :: #force_inline proc(top, right, bottom, left: f32) -> Prop {return four_prop(.Clip_Inset, top, right, bottom, left)}
+
+fade_sides :: #force_inline proc(top, right, bottom, left: f32) -> Prop {return four_prop(.Fade_Sides, top, right, bottom, left)}
+
 align :: #force_inline proc(v: string) -> Prop {return text_prop(.Align, v)}
 
 area :: #force_inline proc(v: string) -> Prop {return text_prop(.Area, v)}
