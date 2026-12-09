@@ -1556,6 +1556,13 @@ jobs:
     environment:
       name: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'ci-cache-write' || '' }}
       deployment: false
+    # The renderer's tests draw and read back thousands of frames: built at
+    # opt-level 1 (debug assertions and overflow checks on, as before; the
+    # dependencies are at 3 already), and run side by side, they took 51 s on
+    # an M5 Max for 224 s unoptimized and one at a time, scroll_copy_over
+    # and image_fit_budget 10 and 3 s for 45 and 56.
+    env:
+      CARGO_PROFILE_DEV_OPT_LEVEL: 1
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4

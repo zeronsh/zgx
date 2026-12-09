@@ -106,7 +106,7 @@ def main():
                         if key in allowed or isinstance(item, (dict, list))}
             return value
         results['displays'] = display_summary(display_data)
-        run('metal-rendering-tests', ['cargo', 'test', '-p', 'zgx-gpu', '--locked', '--', '--test-threads=1'], 1800)
+        run('metal-rendering-tests', ['cargo', 'test', '-p', 'zgx-gpu', '--locked'], 1800)
         run('accessibility-projection-tests', ['cargo', 'test', '-p', 'zgx-desktop', '--lib', 'accessibility::', '--locked'])
         # What VoiceOver reads of the components and charts, from live windows.
         run('accessibility-tree', [sys.executable, str(root / 'scripts/macos_accessibility_probe.py'),
