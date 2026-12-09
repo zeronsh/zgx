@@ -1028,17 +1028,24 @@ fn plain_to_drawable_transitions_present_transactionally_without_stale_contents(
         "steady-state direct drawable frame should restore async presentation"
     );
 
-    // 3) drawable -> plain: hides CAMetalLayer and clears stale contents.
+    let queue_before_hide: Option<Retained<AnyObject>> =
+        unsafe { msg_send![&*metal_layer, contents] };
+
+    // 3) drawable -> plain: hides CAMetalLayer while keeping its CAImageQueue
+    // (`contents`) intact so later async `presentDrawable:` calls still reach
+    // the screen.
     window.gpu.set_full_rate(false);
     render_only(&mut window, live);
     assert!(!window.gpu.frame_presents_itself());
     present_and_check(&mut window, live, "drawable -> plain");
     live += 1;
     assert!(!drawables_show(&window.host), "drawables layer must hide");
-    let stale: Option<Retained<AnyObject>> = unsafe { msg_send![&*metal_layer, contents] };
-    assert!(
-        stale.is_none(),
-        "hiding the drawable layer must clear its last frame contents"
+    let queue_after_hide: Option<Retained<AnyObject>> =
+        unsafe { msg_send![&*metal_layer, contents] };
+    assert_eq!(
+        queue_after_hide.is_some(),
+        queue_before_hide.is_some(),
+        "hiding the drawable layer must not detach CAMetalLayer's contents/CAImageQueue"
     );
 
     // 4) Re-entering plain -> drawable on reused CAMetalLayer (direct Metal).

@@ -1552,10 +1552,13 @@ impl Layer {
         {
             drawables.shown = false;
             drawables.layer.setHidden(true);
-            // Drop the last presented drawable's contents so unhiding later
-            // can never flash an older frame, matching `hide_plane`.
-            // SAFETY: `contents` is an id property; nil clears it.
-            unsafe { drawables.layer.setContents(None) };
+            // Do NOT clear `drawables.layer.setContents(None)` here: unlike
+            // always-transactional planes, a `CAMetalLayer` that presents
+            // asynchronously keeps its internal `CAImageQueue` in `contents`.
+            // Clearing `contents` detaches that queue and breaks subsequent
+            // `presentDrawable:` calls. Instead, `plain -> drawable` prevents
+            // flashing an old frame by presenting the new drawable in the same
+            // `CATransaction` that unhides the layer (`present_drawable`).
         }
     }
     /// Drop the drawable layer and its pool (at rest, showing a tile).
