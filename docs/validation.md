@@ -269,6 +269,10 @@ Scrollbar scenes compare overlay scrollbars as they show once their view scrolls
 
 Over a scroller's own background, Chrome picks the thumb from that colour's HSL lightness: white at half when the lightness is at most a half, otherwise black at half. zgx's own thumb does the same unless an app's theme sets the thumb's colour. `scrollbars_on_dark` checks it.
 
+On Linux, Chrome draws its classic scrollbar, always shown, 15 px across, with arrows on a grey track. zgx draws GNOME's overlay indicator, as GNOME's own apps do. `scrollbars_overlay` and `scrollbars_on_dark` show the difference there (2.55 and 21.06 at 1x), and it is kept on purpose.
+
+SVG edges differ from Chrome's by a step of coverage, on Linux 0.59 and 0.49 at 1x in `svg_icons` and `svg_shapes`; on macOS that is within Chrome's own noise. zgx rasterizes SVG with resvg and tiny-skia, whose anti-aliasing samples four sub-scanlines a pixel, so an edge's slightest coverage is lost. Chrome's Skia computes coverage analytically and keeps it. Matching it would take an analytic rasterizer.
+
 Known differences, kept on purpose: Chrome draws default checkboxes, radios and range inputs in its own design, not the platform's. zgx draws them from its theme. Its checkbox and radio are 16 px with room for a focus ring, while Chrome's are 13 px. Its slider is a square thumb on a filled panel, while Chrome's is a round thumb on a pill track. zgx-components' select is a control-height filled field with its chevron at the end, while Chrome's is a compact bordered box. `controls_toggles`, `controls_range` and `controls_select` show the difference. Fields and buttons have no look of their own in either, so `controls_fields` and `controls_buttons` style both alike and match.
 
 ```sh
