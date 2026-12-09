@@ -45,7 +45,7 @@ pub fn glyph_image(
     #[cfg(target_os = "windows")]
     let image = image.map(|mut image| {
         let level = ((key.flags & cosmic_text::CacheKeyFlags::SMOOTHING).bits() >> 6) as u8;
-        if level > 0 && image.content == cosmic_text::SwashContent::Mask {
+        if image.content == cosmic_text::SwashContent::Mask {
             for a in &mut image.data {
                 *a = chrome_contrast(*a, level);
             }
@@ -55,19 +55,16 @@ pub fn glyph_image(
     image
 }
 /// A glyph mask's coverage `a` as Chrome draws text on Windows, for
-/// `text::smoothing`'s `level` (1 to 4): Skia's text contrast for the
-/// text's luminance class (`level + 3`, of 0 to 7) against its opposite
-/// ground, sRGB gamma and contrast 0.5 (`SkMaskGamma`'s preblend table,
-/// Skia's defaults: Chrome sets neither on Windows), never below `a`
-/// (where Skia's table falls under it, Chrome's text measured `a`). White
-/// text's half-covered pixel is 188 (level 4). Level 0, dark text's, is
-/// `a`.
+/// `text::smoothing`'s `level`, the text's luminance class (0, black, to 7,
+/// white): Skia's preblend table for the class against its opposite ground
+/// (`SkMaskGamma`), sRGB gamma and contrast 1. Measured from Chrome's text
+/// over DirectWrite's own coverage: black text's mid coverage drawn lighter
+/// (a half-covered pixel 0.46), its nearly whole coverage firmer, and white
+/// text's coverage sRGB-encoded (a half-covered pixel 188), as the table
+/// says to a level; with contrast 0.5 dark text was 2 to 9 levels off.
 #[doc(hidden)]
 pub fn chrome_contrast(a: u8, level: u8) -> u8 {
-    static TABLES: std::sync::OnceLock<[[u8; 256]; 4]> = std::sync::OnceLock::new();
-    if level == 0 {
-        return a;
-    }
+    static TABLES: std::sync::OnceLock<[[u8; 256]; 8]> = std::sync::OnceLock::new();
     let tables = TABLES.get_or_init(|| {
         let to_linear = |c: f32| {
             if c <= 0.04045 {
@@ -83,24 +80,24 @@ pub fn chrome_contrast(a: u8, level: u8) -> u8 {
                 1.055 * l.powf(1. / 2.4) - 0.055
             }
         };
-        let mut tables = [[0_u8; 256]; 4];
+        let mut tables = [[0_u8; 256]; 8];
         for (i, table) in tables.iter_mut().enumerate() {
             // The class's luminance, and the ground it is drawn against.
-            let src = (i + 4) as f32 / 7.;
+            let src = i as f32 / 7.;
             let dst = 1. - src;
             let (lin_src, lin_dst) = (to_linear(src), to_linear(dst));
-            let contrast = 0.5 * lin_dst;
+            let contrast = lin_dst;
             for (a, out) in table.iter_mut().enumerate() {
                 let raw = a as f32 / 255.;
                 let srca = raw + (1. - raw) * contrast * raw;
                 let lin_out = lin_src * srca + (1. - srca) * lin_dst;
                 let t = (from_linear(lin_out) - dst) / (src - dst);
-                *out = (t.clamp(0., 1.) * 255.).round().max(a as f32) as u8;
+                *out = (t.clamp(0., 1.) * 255.).round() as u8;
             }
         }
         tables
     });
-    tables[usize::from(level.min(4) - 1)][usize::from(a)]
+    tables[usize::from(level.min(7))][usize::from(a)]
 }
 /// `glyph_image` of each of `keys`, in `images` by index: Core Text's
 /// drawn on the system's threads at once (a page's first frame draws a
@@ -137,8 +134,8 @@ pub fn glyph_images(
 /// line of Geist at 2x gains 17% coverage in black and 30% in white.
 ///
 /// On Windows, the contrast Chrome gives text of `color` (`chrome_contrast`):
-/// Skia's luminance class of it, 0 to 7, less 3 (classes 0 to 3, dark text,
-/// keep their coverage); white text's half-covered pixel draws at 188.
+/// Skia's luminance class of it, 0 (black, as glyphs not keyed by a colour
+/// are drawn) to 7 (white, whose half-covered pixel draws at 188).
 #[doc(hidden)]
 pub fn smoothing(color: zgx::scene::Color) -> u8 {
     #[cfg(target_os = "macos")]
@@ -162,7 +159,7 @@ pub fn smoothing(color: zgx::scene::Color) -> u8 {
     let level = {
         let luminance =
             (u32::from(color.0) * 54 + u32::from(color.1) * 183 + u32::from(color.2) * 19) >> 8;
-        ((luminance >> 5) as u8).saturating_sub(3)
+        (luminance >> 5) as u8
     };
     #[cfg(not(target_os = "windows"))]
     let level = {
@@ -215,7 +212,7 @@ pub fn smoothed(key: cosmic_text::CacheKey, smoothing: u8) -> cosmic_text::Cache
     use cosmic_text::CacheKeyFlags;
     let mut key = key;
     key.flags = (key.flags - CacheKeyFlags::SMOOTHING)
-        | CacheKeyFlags::from_bits_retain(u32::from(smoothing.min(5)) << 6);
+        | CacheKeyFlags::from_bits_retain(u32::from(smoothing.min(7)) << 6);
     key
 }
 /// `key` for its glyph drawn at `scale` device pixels a point on macOS:

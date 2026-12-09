@@ -2,7 +2,7 @@
 //! draws Windows text: unhinted, it matches swash's of the same outline at
 //! the subpixel offsets text uses (placed alike within a tenth of a pixel,
 //! as heavy within 5%), and text's glyphs (`text::glyph_image`) are
-//! DirectWrite's, given Chrome's contrast for light text.
+//! DirectWrite's, given Chrome's contrast for their colour.
 use cosmic_text::{CacheKey, CacheKeyFlags, FontSystem, SwashCache, SwashImage, fontdb};
 
 const DEJAVU: &[u8] = include_bytes!("../../../comparisons/fonts/DejaVuSans.ttf");
@@ -87,7 +87,7 @@ fn direct_writes_glyphs_match_swashs_unhinted() {
 }
 
 /// Text's glyphs are DirectWrite's, hinted as Chrome asks (its grid fitting
-/// on): dark text's exactly, light text's raised by Chrome's contrast; a
+/// on), given Chrome's contrast for their colour, black's and white's; a
 /// glyph a quarter pixel along has its ink a quarter pixel along.
 #[test]
 fn texts_glyphs_are_direct_writes() {
@@ -99,6 +99,7 @@ fn texts_glyphs_are_direct_writes() {
     let charmap = font.as_swash().charmap();
     let mut swash = SwashCache::new();
     let white = zgx_gpu::text::smoothing(zgx::scene::Color(255, 255, 255, 255));
+    let black = zgx_gpu::text::smoothing(zgx::scene::Color(0, 0, 0, 255));
     for size in [12., 13., 26.] {
         for c in "Retained views hold".chars().filter(|c| *c != ' ') {
             let key = |x: f32| {
@@ -114,21 +115,21 @@ fn texts_glyphs_are_direct_writes() {
                 .0
             };
             let what = format!("{c:?} at {size} px");
-            let ours = zgx_gpu::text::glyph_image(&mut swash, &mut fonts, key(0.)).expect("drawn");
             let theirs =
                 zgx_gpu::direct_write_glyph(&mut fonts, key(0.)).expect("DirectWrite draws it");
             let at = |p: cosmic_text::Placement| (p.left, p.top, p.width, p.height);
-            assert_eq!(
-                (at(ours.placement), &ours.data),
-                (at(theirs.placement), &theirs.data),
-                "{what}"
-            );
-            let light = zgx_gpu::text::smoothed(key(0.), white);
-            let light = zgx_gpu::text::glyph_image(&mut swash, &mut fonts, light).expect("drawn");
-            let raised: Vec<u8> = (theirs.data.iter())
-                .map(|&a| zgx_gpu::text::chrome_contrast(a, white))
-                .collect();
-            assert_eq!(light.data, raised, "{what} in white");
+            for level in [black, white] {
+                let ours = zgx_gpu::text::smoothed(key(0.), level);
+                let ours = zgx_gpu::text::glyph_image(&mut swash, &mut fonts, ours).expect("drawn");
+                let contrasted: Vec<u8> = (theirs.data.iter())
+                    .map(|&a| zgx_gpu::text::chrome_contrast(a, level))
+                    .collect();
+                assert_eq!(
+                    (at(ours.placement), &ours.data),
+                    (at(theirs.placement), &contrasted),
+                    "{what} at level {level}"
+                );
+            }
             let along = zgx_gpu::direct_write_glyph(&mut fonts, key(0.25)).expect("drawn");
             let (_, _, shift) = compare(&theirs, &along);
             assert!(

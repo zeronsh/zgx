@@ -216,9 +216,9 @@ fn ink(scale: f32, ground: Color, text: Color) -> f32 {
         .map(|px| (px[0] as f32 - ground.0 as f32) / span)
         .sum()
 }
-/// On Windows light text takes Chrome's text contrast at every scale, as
-/// Skia gives it there: white on black gains weight, black on white keeps
-/// its own coverage. On macOS, Core Text thickens light text at every
+/// On Windows text takes Chrome's text contrast at every scale, as Skia
+/// gives it there: white on black gains weight, black on white loses a
+/// little. On macOS, Core Text thickens light text at every
 /// scale, as macOS's own font smoothing does
 /// (`light_text_is_thickened_on_macos`); on Linux neither is changed
 /// (`text_keeps_its_own_coverage_on_linux`).
@@ -234,37 +234,45 @@ fn light_text_takes_chromes_contrast_on_windows() {
             "{light} on black, {dark} on white at {scale}x"
         );
     }
-    // Skia's luminance classes, less the four dark ones.
-    assert_eq!(smoothing(white), 4);
-    assert_eq!(smoothing(Color(156, 163, 175, 255)), 2);
-    assert_eq!(smoothing(Color(156, 156, 156, 255)), 1);
-    assert_eq!(smoothing(Color(120, 120, 120, 255)), 0);
+    // Skia's luminance classes.
+    assert_eq!(smoothing(white), 7);
+    assert_eq!(smoothing(Color(156, 163, 175, 255)), 5);
+    assert_eq!(smoothing(Color(156, 156, 156, 255)), 4);
+    assert_eq!(smoothing(Color(120, 120, 120, 255)), 3);
+    assert_eq!(smoothing(Color(24, 24, 27, 255)), 0);
     assert_eq!(smoothing(black), 0);
 }
 
 /// Chrome's text contrast on Windows (`chrome_contrast`), as its text was
-/// measured there: white text's coverage is sRGB-encoded (a half-covered
-/// pixel 188, a twentieth 64), the lightest grey class's raised less, none
-/// ever lowered, and dark text's (level 0) left as it is. Worked out on
-/// every platform, though only Windows draws with it.
+/// measured there over DirectWrite's coverage: white text's is sRGB-encoded
+/// (a half-covered pixel 188, a twentieth 64), grey (156, 163, 175)'s raised
+/// less, and near-black (24, 24, 27)'s lowered in the middle (a stem's edge
+/// at 52 of 230 drawn at 46) and raised near whole (218 at 222). Worked out
+/// on every platform, though only Windows draws with it.
 #[test]
 fn chromes_text_contrast_follows_skias_table() {
     use zgx_gpu::text::chrome_contrast;
-    assert_eq!(chrome_contrast(128, 4), 188);
-    assert_eq!(chrome_contrast(13, 4), 64);
-    // Grey (156, 163, 175)'s class: Chrome drew its half-covered pixels at
-    // 0.64 of the way from the ground.
-    let grey = chrome_contrast(128, 2);
-    assert!((155..=168).contains(&grey), "{grey}");
-    for level in 0..=4 {
+    assert_eq!(chrome_contrast(128, 7), 188);
+    assert_eq!(chrome_contrast(13, 7), 64);
+    let grey = chrome_contrast(128, 5);
+    assert!((158..=168).contains(&grey), "{grey}");
+    // In coverage of 255: 52 of 230 is 58, 218 of 230 is 242.
+    let (edge, whole) = (chrome_contrast(58, 0), chrome_contrast(242, 0));
+    assert!((50..=53).contains(&edge), "{edge}");
+    assert!((245..=247).contains(&whole), "{whole}");
+    for level in 0..=7 {
         assert_eq!(chrome_contrast(0, level), 0);
         assert_eq!(chrome_contrast(255, level), 255);
-        for a in 0..=255 {
-            assert!(chrome_contrast(a, level) >= a, "{a} at {level}");
+        for a in 1..=255 {
+            assert!(
+                chrome_contrast(a, level) >= chrome_contrast(a - 1, level),
+                "{a} at {level}"
+            );
         }
     }
+    // Light classes only raise coverage.
     for a in 0..=255 {
-        assert_eq!(chrome_contrast(a, 0), a);
+        assert!(chrome_contrast(a, 7) >= a, "{a}");
     }
 }
 
