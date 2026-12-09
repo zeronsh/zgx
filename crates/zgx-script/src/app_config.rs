@@ -289,9 +289,9 @@ fn action_capability(name: &str) -> Capability {
 
 /// Top-level `limits`: `memory_mb`, `load_ms`, and `call_ms`, each a number.
 fn read_limits(path: &str, limits: &Value) -> Result<Limits, String> {
-    let limits = limits.as_object().ok_or_else(|| {
-        format!("`{path}` is not an object of memory_mb, load_ms, call_ms")
-    })?;
+    let limits = limits
+        .as_object()
+        .ok_or_else(|| format!("`{path}` is not an object of memory_mb, load_ms, call_ms"))?;
     let mut out = Limits::default();
     for (key, value) in limits {
         let number = value
