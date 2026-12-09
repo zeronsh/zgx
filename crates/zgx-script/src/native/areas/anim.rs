@@ -20,6 +20,7 @@ use zgx::{
 
 #[doc(hidden)]
 pub mod anime;
+pub(crate) mod layout;
 
 /// This area's number.
 pub const AREA_NUMBER: u16 = 9;
@@ -28,7 +29,16 @@ pub(super) const AREA: Area = Area {
     name: "anim",
     number: AREA_NUMBER,
     kinds: &[],
-    extras: &[("ANIM", extra::ANIM), ("HIT", extra::HIT)],
+    extras: &[
+        ("ANIM", extra::ANIM),
+        ("HIT", extra::HIT),
+        ("LAYOUT", extra::LAYOUT),
+        ("LAYOUT_DURATION", extra::LAYOUT_DURATION),
+        ("LAYOUT_EASE", extra::LAYOUT_EASE),
+        ("LAYOUT_ENTER", extra::LAYOUT_ENTER),
+        ("LAYOUT_CLIP", extra::LAYOUT_CLIP),
+        ("LAYOUT_ID", extra::LAYOUT_ID),
+    ],
 };
 
 /// This area's kinds.
@@ -46,6 +56,21 @@ pub mod extra {
     /// (a boolean in `word`; Luau's `hit = "target"`): a loop has no goal,
     /// so hits where it shows.
     pub const HIT: u16 = AT + 1;
+    /// Layout changes animate (Luau's `layout`): its size's (`word` 1 its
+    /// height, 2 its width, 3 both) or its moves (4, `"position"`).
+    pub const LAYOUT: u16 = AT + 0x40;
+    /// How long they take, in ms (a number): a spring's own settling time
+    /// without.
+    pub const LAYOUT_DURATION: u16 = AT + 0x41;
+    /// Their ease, by name (`"outQuint"`, `"spring(1, 80, 10, 0)"`).
+    pub const LAYOUT_EASE: u16 = AT + 0x42;
+    /// Its size grows from nothing as it first shows (a boolean).
+    pub const LAYOUT_ENTER: u16 = AT + 0x43;
+    /// Its content is clipped to its easing size (a boolean).
+    pub const LAYOUT_CLIP: u16 = AT + 0x44;
+    /// An element showing as another with the same id goes away moves and
+    /// scales from where that one showed (a shared element: a text).
+    pub const LAYOUT_ID: u16 = AT + 0x45;
 }
 
 /// A binding's curve and what its 0 to 1 maps to: with neither `from` nor
@@ -187,6 +212,10 @@ type Source = Rc<dyn Fn() -> f32>;
 /// # Safety
 /// As [`crate::native::build`]'s.
 pub(super) unsafe fn apply(mut view: View, own: &[RawProp]) -> View {
+    if own.iter().any(|p| layout::is_layout(p.prop)) {
+        // SAFETY: the caller's.
+        view = unsafe { layout::apply(view, own) };
+    }
     let mut bound: Vec<(Prop, Rc<Spec>, Option<Source>)> = Vec::new();
     for p in own.iter().filter(|p| p.prop == extra::ANIM && p.b != 0) {
         let Some(prop) = Prop::ALL.get(p.word as usize) else {

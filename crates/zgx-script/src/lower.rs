@@ -5223,7 +5223,8 @@ fn styled(
                 element.attach(mounted.clone());
             }
             if let Some((layout_id, timing, depth)) = track {
-                crate::motion::track(&element, &mounted, layout_id, timing, depth, &vm);
+                let mover = crate::motion::Mover::Script(Rc::downgrade(&vm));
+                crate::motion::track(&element, &mounted, layout_id, timing, depth, mover);
             }
             for r in &refs {
                 r.attach(&element, &mounted);
@@ -5439,7 +5440,8 @@ fn styled(
             view = hit_at_target(view, node, vm, low, element.clone());
         }
         if node.sizes_layout() {
-            view = layout_box(view, layout, vm, low);
+            let mover = crate::motion::Mover::Script(Rc::downgrade(vm));
+            view = layout_box(view, layout, mover, &low.runtime, Some(&low.elements));
         }
     }
     view
@@ -5821,16 +5823,21 @@ fn boxes_inside(outer: &LiveBox) -> Vec<Rc<LiveBox>> {
 /// for frame rather than easing after it again, which left the space lagging
 /// the content (what followed the box overlapping its foot, its clip cutting
 /// it). A box inside it mounting or going is its own change, eased as ever.
-fn layout_box(inner: View, layout: &LayoutAnim, vm: &Rc<Vm>, low: &Rc<Lowering>) -> View {
-    let slack = Element::new(&low.runtime, None, Rc::new([]), "layout");
+/// `inner` in a box whose size eases to its content's (`layout =
+/// "height"`, `"width"` or `"size"`), its moves `mover`'s: a script's or
+/// (native) an app's.
+pub(crate) fn layout_box(
+    inner: View,
+    layout: &LayoutAnim,
+    mover: crate::motion::Mover,
+    runtime: &zgx::reactive::Runtime,
+    elements: Option<&Rc<crate::element::Elements>>,
+) -> View {
+    let slack = Element::new(runtime, None, Rc::new([]), "layout");
     let (enter, grow_h, grow_w, clip) = (layout.enter, layout.height, layout.width, layout.clip);
-    let (layout, target, vm2) = (layout.clone(), slack.clone(), Rc::downgrade(vm));
-    let engine = vm
-        .lua
-        .app_data_ref::<crate::node::Env>()
-        .map(|env| env.engine.clone());
+    let (layout, target) = (layout.clone(), slack.clone());
     let inner = inner.on_mount(move |handle| {
-        let (Some(sizes), Some(engine)) = (handle.observe_size(), engine) else {
+        let (Some(sizes), Some((engine, owner))) = (handle.observe_size(), mover.engine()) else {
             return;
         };
         let last: Rc<std::cell::Cell<Option<(f32, f32)>>> = Default::default();
@@ -5957,13 +5964,7 @@ fn layout_box(inner: View, layout: &LayoutAnim, vm: &Rc<Vm>, low: &Rc<Lowering>)
             }
             engine.set_now(from);
             let (ease, duration) = layout_ease(&layout);
-            engine.tween(
-                crate::anime::param::ClipOwner::Script(vm2.clone()),
-                to,
-                duration,
-                ease,
-                Default::default(),
-            );
+            engine.tween(owner.clone(), to, duration, ease, Default::default());
         });
         handle.retain(effect);
     });
@@ -5979,7 +5980,14 @@ fn layout_box(inner: View, layout: &LayoutAnim, vm: &Rc<Vm>, low: &Rc<Lowering>)
     if clip {
         space = space.clip_inset(0., closed(grow_w), closed(grow_h), 0.);
     }
-    element_view(space, slack, low, |_| {})
+    let style_element = slack.clone();
+    let elements = elements.cloned();
+    space
+        .reactive_style(move || with_animated(&style_element, Vec::new()))
+        .on_mount(move |handle| match elements {
+            Some(elements) => elements.register(&slack, handle),
+            None => slack.attach(handle),
+        })
 }
 
 /// Properties set together: a dynamic one carries the literal rest along.
