@@ -63,6 +63,21 @@ void zgx_area_events(void);
 typedef bool (*zgx_copy_fn)(void *data, void *user, const uint8_t *text, size_t text_len, const uint8_t *html, size_t html_len, void *out);
 void zgx_copy_answer(void *out, zgx_str text, zgx_str html, bool has_html);
 
+/* A key binding (ZGX_EXTRA_KEYMAP: `a` points at `b` of them, live for
+ * the build): its strokes ("cmd+k cmd+s": one to four, apart by spaces;
+ * for a physical key, its modifiers alone), where it applies (a context
+ * expression, empty: everywhere), the physical key it binds instead
+ * ("Numpad1", empty: none), the app's action number, and whether pages
+ * and terminals never get it first. */
+typedef struct zgx_key_binding {
+    zgx_str keys, when, code;
+    uint64_t action;
+    bool reserved;
+} zgx_key_binding;
+/* Told an action a keymap bound (ZGX_EXTRA_ON_ACTION); true handles it:
+ * it goes no further and its key does nothing else. */
+typedef bool (*zgx_action_fn)(void *data, void *user, uint64_t action);
+
 #ifdef __cplusplus
 }
 #endif

@@ -1,6 +1,7 @@
 // The reactive area: effects, batches, timers, cleanups and refs.
 package zgx_test
 
+import "core:fmt"
 import "core:testing"
 import ui "lib:zgx"
 
@@ -234,4 +235,119 @@ a_refs_input_selects_and_replaces_in_characters_or_bytes :: proc(t: ^testing.T) 
 	testing.expect(t, !ok)
 	// Headless: no host takes pictures.
 	testing.expect(t, ui.snapshot(editing_ref) == nil)
+}
+
+// What the frame measures told: this test's alone.
+measured_frames, measures_told: int
+measured_duration: Maybe(f64)
+
+@(test)
+a_frame_measure_tells_how_the_frames_came :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	ui.headless_frames(h, 60)
+	ui.mount(h, ui.column({ui.text({"frames"})}))
+	measured_frames, measures_told, measured_duration = 0, 0, nil
+	told :: proc(s: ui.Frame_Sample) {
+		measured_frames, measures_told, measured_duration = len(s.times), measures_told + 1, s.duration_ms
+	}
+	// Over 100 ms at 60 Hz: told once its window is covered, its second
+	// frame a refresh after the first.
+	ui.measure_frames(proc() {}, told, 100)
+	ui.wait(h, 50)
+	testing.expect_value(t, measures_told, 0)
+	ui.wait(h, 100)
+	testing.expect_value(t, measures_told, 1)
+	testing.expect(t, measured_frames >= 6 && measured_frames <= 8)
+	d, ok := measured_duration.?
+	testing.expect(t, ok && d >= 16 && d <= 34)
+	// A gesture's: told as it finishes, not before.
+	m := ui.begin_frames(told)
+	ui.wait(h, 200)
+	testing.expect_value(t, measures_told, 1)
+	ui.finish_frames(m)
+	ui.wait(h, 0)
+	testing.expect_value(t, measures_told, 2)
+	testing.expect(t, measured_frames >= 11)
+}
+
+// What the components read: this test's alone.
+Theme_Ctx :: struct {
+	name: string,
+}
+
+@(test)
+a_component_reads_what_the_nearest_node_above_provided :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	outer, inner := Theme_Ctx{"outer"}, Theme_Ctx{"inner"}
+	read :: proc(_: rawptr) -> ui.Node {
+		v, ok := ui.use_context("theme")
+		if !ok {return ui.text({"no theme"})}
+		return ui.text({(cast(^Theme_Ctx)v).name})
+	}
+	ui.mount(h, ui.column({
+		ui.provide("theme", &outer),
+		ui.component(read),
+		ui.column({ui.provide("theme", &inner), ui.component(read)}),
+	}))
+	testing.expect(t, ui.has_text(h, "outer"))
+	testing.expect(t, ui.has_text(h, "inner"))
+	// Outside any provider: none.
+	other := ui.headless()
+	defer ui.destroy(other)
+	ui.mount(other, ui.column({ui.component(read)}))
+	testing.expect(t, ui.has_text(other, "no theme"))
+}
+
+@(test)
+a_label_follows_its_state :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	name := ui.state("Play")
+	ui.mount(h, ui.column({ui.button({ui.label(name), "▶"})}))
+	s, ok := ui.describe(h, "▶", 1)
+	testing.expect(t, ok)
+	testing.expect_value(t, s.name, "Play")
+	ui.set(name, "Pause")
+	ui.wait(h, 0)
+	s, ok = ui.describe(h, "▶", 1)
+	testing.expect_value(t, s.name, "Pause")
+}
+
+// A row's text: its builder's name and the theme it was given.
+row_theme :: proc(builder: string) -> ui.Node {
+	v, ok := ui.use_context("theme")
+	if !ok {return ui.text({fmt.tprintf("%s: none", builder)})}
+	return ui.text({fmt.tprintf("%s: %s", builder, (cast(^Theme_Ctx)v).name)})
+}
+
+@(test)
+rows_read_what_the_nodes_above_their_builder_provided :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	theme := Theme_Ctx{"dark"}
+	words := ui.items_of(7)
+	tab, shown := ui.state(1), ui.state(true)
+	ui.mount(h, ui.column({
+		ui.provide("theme", &theme),
+		ui.each({count = 1, row = proc(r: ui.Row) -> ui.Node {return row_theme("each")}}),
+		ui.each({count = 1, key = proc(r: ui.Row) -> u64 {return 9}, row = proc(r: ui.Row) -> ui.Node {return row_theme("each keyed")}}),
+		ui.each({items = words, row = proc(r: ui.Row) -> ui.Node {return row_theme("each items")}}),
+		ui.list({count = 1, height = 20, row = proc(r: ui.Row) -> ui.Node {return row_theme("list")}}, {ui.h(40)}),
+		ui.list({count = 1, height = 20, measured = true, row = proc(r: ui.Row) -> ui.Node {return row_theme("list measured")}}, {ui.h(40)}),
+		ui.list({count = 1, height = 20, key = proc(r: ui.Row) -> u64 {return 4}, row = proc(r: ui.Row) -> ui.Node {return row_theme("list keyed")}}, {ui.h(40)}),
+		ui.switch_view(tab, proc(v: int) -> ui.Node {return row_theme(fmt.tprintf("switch %d", v))}),
+		ui.show(shown, proc() -> ui.Node {return row_theme("show")}, proc() -> ui.Node {return row_theme("hidden")}),
+	}))
+	ui.wait(h, 50)
+	for want in ([]string{"each: dark", "each keyed: dark", "each items: dark", "list: dark", "list measured: dark", "list keyed: dark", "switch 1: dark", "show: dark"}) {
+		testing.expectf(t, ui.has_text(h, want), "%q shown", want)
+	}
+	// Rows made again later are given it too.
+	ui.set(tab, 2)
+	ui.set(shown, false)
+	ui.wait(h, 50)
+	testing.expect(t, ui.has_text(h, "switch 2: dark"))
+	testing.expect(t, ui.has_text(h, "hidden: dark"))
 }

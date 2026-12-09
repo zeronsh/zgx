@@ -1,7 +1,10 @@
 //! Posting costs an idle app nothing: over an idle interval, nobody
 //! posting, an app run through `zgx_app_run` (posting built in, one post
-//! made and run first) wakes its main run loop no more often than the same
-//! interface run by zgx-desktop alone, and neither draws a frame. macOS,
+//! made and run first) draws no frame and does not poll: its main run loop
+//! wakes less than once a second, where any poll (a frame's, a timer's)
+//! would wake it at its rate. The same interface run by zgx-desktop alone
+//! is measured beside it and printed, not compared: wakes the system makes
+//! (more under load) are no work of posting's, and come in either. macOS,
 //! offscreen; elsewhere it passes without running. Each arm is a process
 //! of its own (this one, run again): an app runs on the main thread, one a
 //! process, and `ZGX_OFFSCREEN` is read once.
@@ -243,8 +246,10 @@ mod mac {
             "an idle window draws nothing"
         );
         assert!(
-            wakes <= plain_wakes,
-            "posting woke an idle app: {wakes} wakes, {plain_wakes} without it"
+            wakes < IDLE.as_secs(),
+            "an idle app that posts polls: {wakes} wakes in {:.0} s ({plain_wakes} without \
+             posting)",
+            IDLE.as_secs_f64()
         );
     }
 }

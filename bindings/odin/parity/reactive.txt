@@ -24,8 +24,8 @@ Element.unlock_pointer            unlock_pointer
 Element.width                     ref_bounds
 Element.x                         ref_bounds
 Element.y                         ref_bounds
-FrameMeasure.finish               missing
-NodeProps.provide                 missing
+FrameMeasure.finish               finish_frames
+NodeProps.provide                 provide
 NodeProps.ref                     ref
 Ref.count                         count
 Ref.element                       luau-only: Odin acts on a ref's first mounted element through the ref itself (focus(r), bounds(r)): no element handle to get
@@ -67,42 +67,42 @@ UiError.status                    luau-only: a script's errors are values with s
 UiError.sub                       luau-only: a script's errors are values with string methods; Odin's failures are strings beside what failed (fetch's Response.error, status and body; a dialog's or a notification's why), read with core:strings
 UiError.upper                     luau-only: a script's errors are values with string methods; Odin's failures are strings beside what failed (fetch's Response.error, status and body; a dialog's or a notification's why), read with core:strings
 UiError.value                     luau-only: a script's errors are values with string methods; Odin's failures are strings beside what failed (fetch's Response.error, status and body; a dialog's or a notification's why), read with core:strings
-rust:zgx::compose::Context        missing
-rust:zgx::compose::Followed       missing
-rust:zgx::compose::FollowedLabel  missing
-rust:zgx::compose::LocalFuture    missing
+rust:zgx::compose::Context        component
+rust:zgx::compose::Followed       label
+rust:zgx::compose::FollowedLabel  label
+rust:zgx::compose::LocalFuture    odin-core: Odin runs work off the interface's thread with core:thread and comes back with post (or answers by callback: fetch's done, after); its handlers are plain procs, never futures or coroutines
 rust:zgx::compose::NodeHandle     ref
-rust:zgx::compose::TaskRunner     missing
-rust:zgx::compose::TaskToken      missing
-rust:zgx::compose::Tasks          missing
-rust:zgx::compose::ViewHandle     missing
-rust:zgx::compose::component      missing
-rust:zgx::compose::provide        missing
-rust:zgx::compose::provide_with   missing
-rust:zgx_desktop::ScopedTask      missing
-rust:zgx_desktop::TaskSpawner     missing
-ui.action                         missing
-ui.actions                        missing
+rust:zgx::compose::TaskRunner     odin-core: Odin runs work off the interface's thread with core:thread and comes back with post (or answers by callback: fetch's done, after); its handlers are plain procs, never futures or coroutines
+rust:zgx::compose::TaskToken      odin-core: Odin runs work off the interface's thread with core:thread and comes back with post (or answers by callback: fetch's done, after); its handlers are plain procs, never futures or coroutines
+rust:zgx::compose::Tasks          odin-core: Odin runs work off the interface's thread with core:thread and comes back with post (or answers by callback: fetch's done, after); its handlers are plain procs, never futures or coroutines
+rust:zgx::compose::ViewHandle     ref
+rust:zgx::compose::component      component
+rust:zgx::compose::provide        provide
+rust:zgx::compose::provide_with   provide
+rust:zgx_desktop::ScopedTask      odin-core: Odin runs work off the interface's thread with core:thread and comes back with post (or answers by callback: fetch's done, after); its handlers are plain procs, never futures or coroutines
+rust:zgx_desktop::TaskSpawner     odin-core: Odin runs work off the interface's thread with core:thread and comes back with post (or answers by callback: fetch's done, after); its handlers are plain procs, never futures or coroutines
+ui.action                         luau-only: a bridge between a script and its host or other scripts; an Odin app is the host, holding its states and procs itself, and hosts no scripts
+ui.actions                        luau-only: a bridge between a script and its host or other scripts; an Odin app is the host, holding its states and procs itself, and hosts no scripts
 ui.after                          after
-ui.async                          missing
+ui.async                          odin-core: Odin runs work off the interface's thread with core:thread and comes back with post (or answers by callback: fetch's done, after); its handlers are plain procs, never futures or coroutines
 ui.batch                          batch
-ui.debounced                      missing
+ui.debounced                      luau-only: zgx's Rust API has no debounced state either; it keeps a script's timer restarts out of the VM, where an Odin app restarts an after from an effect in compiled code
 ui.effect                         effect
 ui.every                          every
-ui.frames                         missing
-ui.invoke                         missing
+ui.frames                         measure_frames
+ui.invoke                         luau-only: a bridge between a script and its host or other scripts; an Odin app is the host, holding its states and procs itself, and hosts no scripts
 ui.now                            now
 ui.on_cleanup                     on_cleanup
 ui.on_mount                       on_mount
-ui.optimistic                     missing
-ui.paged                          missing
-ui.persist                        missing
+ui.optimistic                     odin-core: Odin runs work off the interface's thread with core:thread and comes back with post (or answers by callback: fetch's done, after); its handlers are plain procs, never futures or coroutines
+ui.paged                          odin-core: Odin runs work off the interface's thread with core:thread and comes back with post (or answers by callback: fetch's done, after); its handlers are plain procs, never futures or coroutines
+ui.persist                        luau-only: zgx's Rust API has no persisted state either; it keeps a script's values in its host's storage, where an Odin app reads and writes its own files (core:os, core:encoding/json)
 ui.ref                            ref
-ui.resource                       missing
-ui.shared                         missing
-ui.sleep                          missing
-ui.sorted                         missing
-ui.task                           missing
-ui.try                            missing
-ui.use_context                    missing
-ui.use_state                      missing
+ui.resource                       odin-core: Odin runs work off the interface's thread with core:thread and comes back with post (or answers by callback: fetch's done, after); its handlers are plain procs, never futures or coroutines
+ui.shared                         luau-only: a bridge between a script and its host or other scripts; an Odin app is the host, holding its states and procs itself, and hosts no scripts
+ui.sleep                          luau-only: suspends a script's coroutine (a task); Rust awaits zgx's timer in a task, Odin waits with after, a proc run once later
+ui.sorted                         luau-only: zgx's Rust API has no sorted state either; it moves a script's sorting into Rust for speed, where an Odin app sorts in compiled code (core:slice) and places items with insert_at
+ui.task                           odin-core: Odin runs work off the interface's thread with core:thread and comes back with post (or answers by callback: fetch's done, after); its handlers are plain procs, never futures or coroutines
+ui.try                            luau-only: catches an error a script raised; Rust and Odin return failures as values beside the result, so there is nothing to catch
+ui.use_context                    use_context
+ui.use_state                      state

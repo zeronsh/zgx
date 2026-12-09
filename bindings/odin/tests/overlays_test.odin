@@ -304,3 +304,28 @@ a_menu_made_after_its_window_mounted_finds_its_chosen_item :: proc(t: ^testing.T
 	// before ids were on.
 	testing.expect(t, abs(item[1] - trigger[1]) < 12)
 }
+
+// Each panel's builds: this test's alone.
+panel_builds: [2]int
+
+@(test)
+an_overlay_made_eager_builds_its_panel_as_it_mounts :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	panel_builds = {}
+	lazy_open, eager_open := ui.state(false), ui.state(false)
+	built :: proc(data: rawptr) -> ui.Node {
+		panel_builds[uintptr(data)] += 1
+		return ui.text({"panel"})
+	}
+	ui.mount(h, ui.column({
+		ui.popover(lazy_open, ui.text({"lazy anchor"}), {ui.label("Lazy"), ui.component(built, rawptr(uintptr(0)))}),
+		ui.popover(eager_open, ui.text({"eager anchor"}), {ui.label("Eager"), ui.lazy(false), ui.component(built, rawptr(uintptr(1)))}),
+	}))
+	ui.wait(h, 0)
+	// Closed: the eager panel is made, the lazy one not yet.
+	testing.expect_value(t, panel_builds, [2]int{0, 1})
+	ui.set(lazy_open, true)
+	ui.wait(h, 0)
+	testing.expect_value(t, panel_builds, [2]int{1, 1})
+}

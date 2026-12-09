@@ -269,3 +269,20 @@ a_socket_sends_hears_and_opens_again :: proc(t: ^testing.T) {
 	testing.expect_value(t, ui.Socket_Status(ui.get(s.status)), ui.Socket_Status.Open)
 	testing.expect_value(t, heard.opened, 3)
 }
+
+// How the headless prompt answered: this test's alone.
+prompt_answer: ui.Prompt_Response
+prompt_why_len: int
+
+@(test)
+a_prompt_with_no_native_window_says_it_could_not_show :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	ui.mount(h, ui.column({ui.text({"app"})}))
+	prompt_answer, prompt_why_len = .Ok, 0
+	ui.prompt({title = "Discard changes?", buttons = .Yes_No, level = .Warning}, proc(r: ui.Prompt_Response, why: string) {
+		prompt_answer, prompt_why_len = r, len(why)
+	})
+	testing.expect_value(t, prompt_answer, ui.Prompt_Response.Failed)
+	testing.expect(t, prompt_why_len > 0)
+}

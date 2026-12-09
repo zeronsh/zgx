@@ -188,6 +188,51 @@ open_folder :: proc(p: Picker, done: proc(path: string, err: string)) {
 	ask(p, zgx_open_folder, call_path, rawptr(done))
 }
 
+// How serious a prompt is: its icon.
+Prompt_Level :: enum u32 {
+	Info,
+	Warning,
+	Error,
+}
+// Which buttons a prompt offers.
+Prompt_Buttons :: enum u32 {
+	Ok,
+	Ok_Cancel,
+	Yes_No,
+	Yes_No_Cancel,
+}
+// The button a prompt was answered with: `Custom` one the platform labelled
+// otherwise (`text` its label); `Failed` it couldn't show (`text` why).
+Prompt_Response :: enum u32 {
+	Ok,
+	Cancel,
+	Yes,
+	No,
+	Custom,
+	Failed,
+}
+// A native prompt's heading, message, level and buttons.
+Prompt_Options :: struct {
+	title, description: string,
+	level:              Prompt_Level,
+	buttons:            Prompt_Buttons,
+}
+// Shows a native prompt over `window` (0: the main one): `done` hears the
+// button it was answered with, once, `text` lent for the call. A window
+// off screen answers `.Cancel`; a headless one `.Failed`.
+//
+//	ui.prompt({title = "Discard changes?", buttons = .Yes_No, level = .Warning}, proc(r: ui.Prompt_Response, _: string) {
+//		if r == .Yes {discard()}
+//	})
+prompt :: proc(o: Prompt_Options, done: proc(answer: Prompt_Response, text: string), window: Window_Id = 0) {
+	zgx_prompt(win_of(window), raw_str(o.title), raw_str(o.description), u32(o.level), u32(o.buttons), call_prompt, rawptr(done), nil)
+}
+@(private)
+call_prompt :: proc "c" (data, _: rawptr, answer: u32, at: [^]u8, len: uint) {
+	context = handler_context
+	(cast(proc(_: Prompt_Response, _: string))data)(Prompt_Response(answer), string(at[:len]))
+}
+
 // HTTP requests (Luau's `ui.fetch`), over HTTP and HTTPS: each on a thread
 // of its own, the window waking only as its answer arrives. `done` hears
 // the answer once, on the interface's thread, what it shows lent for the

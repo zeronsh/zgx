@@ -2,3 +2,4 @@
 // `ZGX_BLESS=1 cargo test -p zgx-c --test odin_generated` writes it. Don't edit.
 package zgx
 EXTRA_ANIM :: u16(0xf900)
+EXTRA_HIT :: u16(0xf901)

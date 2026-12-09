@@ -286,3 +286,58 @@ a_button_variant_is_its_look_under_its_own_styles :: proc(t: ^testing.T) {
 		testing.expectf(t, ui.has_text(h, s), "%s shows", s)
 	}
 }
+
+@(private = "file")
+page_of :: proc(v: int) -> ui.Node {return ui.text({v == 1 ? "page one" : v == 2 ? "page two" : "page three"})}
+
+@(test)
+presence_keeps_what_leaves_until_its_exit_ends :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	page := ui.state(1)
+	ui.mount(h, ui.column({ui.presence({
+			value = page,
+			content = page_of,
+			enter = {{"opacity", ui.Tween{from = 0, to = 1}}},
+			exit = {{"opacity", ui.Tween{from = 1, to = 0}}},
+			opts = {duration = 200, ease = "linear"},
+		})}))
+	testing.expect(t, ui.has_text(h, "page one"))
+	// The new enters while the last plays its exit over it.
+	ui.set(page, 2)
+	ui.wait(h, 50)
+	testing.expect(t, ui.has_text(h, "page two"))
+	testing.expect(t, ui.has_text(h, "page one"))
+	// Its exit ended: gone.
+	ui.wait(h, 300)
+	testing.expect(t, !ui.has_text(h, "page one"))
+	testing.expect(t, ui.has_text(h, "page two"))
+}
+
+@(test)
+presence_waits_for_what_leaves_before_the_next_enters :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	page := ui.state(1)
+	ui.mount(h, ui.column({ui.presence({
+			value = page,
+			content = page_of,
+			exit = {{"opacity", ui.Tween{from = 1, to = 0}}},
+			opts = {duration = 200, ease = "linear"},
+			wait = true,
+		})}))
+	ui.set(page, 2)
+	ui.wait(h, 50)
+	testing.expect(t, ui.has_text(h, "page one"))
+	testing.expect(t, !ui.has_text(h, "page two"))
+	ui.wait(h, 300)
+	testing.expect(t, !ui.has_text(h, "page one"))
+	testing.expect(t, ui.has_text(h, "page two"))
+	// Changed twice while one leaves: the last value waits, and shows.
+	ui.set(page, 3)
+	ui.wait(h, 20)
+	ui.set(page, 1)
+	ui.wait(h, 400)
+	testing.expect(t, ui.has_text(h, "page one"))
+	testing.expect(t, !ui.has_text(h, "page three"))
+}

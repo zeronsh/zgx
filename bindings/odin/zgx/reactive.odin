@@ -98,6 +98,87 @@ running :: proc(t: Timer) -> bool {return zgx_timer_running(rawptr(t))}
 // Stops a timer and lets go of it.
 stop :: proc(t: Timer) {zgx_timer_stop(rawptr(t))}
 
+// Context, as React's: `value` given to this node's subtree under `name`,
+// read by `use_context` in the builds of the components below it, the
+// nearest winning. A theme, a session, a store: what every level would
+// otherwise pass on. `name` lives until the tree is built.
+provide :: proc(name: string, value: rawptr) -> Prop {
+	return {prop = EXTRA_PROVIDE, tag = TAG_NUM, a = u64(uintptr(value)), b = u64(uintptr(raw_data(name))), c = u64(len(name))}
+}
+// In a component's build: what the nearest node above provided under
+// `name`; not ok when none did.
+use_context :: proc(name: string) -> (value: rawptr, ok: bool) {
+	v: u64
+	ok = zgx_use_context(raw_data(name), uint(len(name)), &v)
+	return rawptr(uintptr(v)), ok
+}
+// A component: `build` makes its tree as it mounts (given `data`), where
+// `use_context` reads what is provided above it.
+component :: proc(build: proc(data: rawptr) -> Node, data: rawptr = nil) -> Node {
+	own := [1]Raw_Prop{{prop = EXTRA_BUILD_FN, tag = TAG_FN, a = u64(uintptr(rawptr(call_component))), b = u64(uintptr(rawptr(build))), c = u64(uintptr(data))}}
+	return node(KIND_COMPONENT, nil, own[:])
+}
+@(private)
+call_component :: proc "c" (data, user: rawptr, _: u64, out: ^Raw_Tree) {
+	context = handler_context
+	component_build = cast(proc(data: rawptr) -> Node)data
+	row_tree(proc(r: Row) -> Node {return component_build(r.data)}, {data = user}, out)
+}
+@(private, thread_local)
+component_build: proc(data: rawptr) -> Node
+
+// How smoothly the interface's frames came after an action, or over a
+// gesture (`measure_frames`, `begin_frames`): each frame's time from the
+// start in ms (lent for the call); `duration_ms` to the second frame;
+// `settled_ms` the later of that and the end of the last gap over 50 ms;
+// `blocked_ms` the sum of those gaps (each nil when too few frames came,
+// or a window hidden before it was covered); `capped` if it ran 30 s.
+Frame_Sample :: struct {
+	start_ms:                            f64,
+	times:                               []f64,
+	long_frames:                         int,
+	duration_ms, settled_ms, blocked_ms: Maybe(f64),
+	capped:                              bool,
+}
+@(private)
+Raw_Frames :: struct {
+	start_ms:                            f64,
+	times:                               [^]f64,
+	count, long_frames:                  uint,
+	duration_ms, settled_ms, blocked_ms: f64,
+	capped:                              bool,
+}
+// A gesture's measure, until `finish_frames`.
+Frame_Measure :: distinct rawptr
+@(private)
+call_frames :: proc "c" (data, _: rawptr, raw: ^Raw_Frames) {
+	context = handler_context
+	maybe :: proc(v: f64) -> Maybe(f64) {return nil if v != v else v}
+	(cast(proc(_: Frame_Sample))data)({
+		raw.start_ms,
+		raw.times[:raw.count],
+		int(raw.long_frames),
+		maybe(raw.duration_ms),
+		maybe(raw.settled_ms),
+		maybe(raw.blocked_ms),
+		raw.capped,
+	})
+}
+// Runs `action`, then records the frames for `window_ms` (two at least)
+// and tells `done` how they came, as the web's rAF measures a switch.
+// Nothing runs while no measure does.
+measure_frames :: proc(action: proc(), done: proc(s: Frame_Sample), window_ms := 1000.0) {
+	m := zgx_frames_begin(window_ms, call_frames, rawptr(done), nil)
+	action()
+	zgx_frames_free(m)
+}
+// Records frames until `finish_frames` (a drag, a resize), 30 s at most;
+// `done` then hears how they came.
+begin_frames :: proc(done: proc(s: Frame_Sample)) -> Frame_Measure {
+	return Frame_Measure(zgx_frames_begin(0, call_frames, rawptr(done), nil))
+}
+finish_frames :: proc(m: Frame_Measure) {zgx_frames_finish(rawptr(m))}
+
 // The time, in milliseconds since 1970 (a headless interface's own clock's).
 // Not followed: a computed reading it isn't run again as it passes.
 now :: proc() -> f64 {return zgx_now()}
