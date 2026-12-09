@@ -275,3 +275,46 @@ fn text_keeps_its_own_coverage_on_linux() {
         );
     }
 }
+
+/// On Linux, a glyph's flat top lands on a whole row at 1x: a cap height or
+/// x-height that falls within a pixel is moved to its edge, so the bar
+/// atop an `E` or a `z` is one firm row, not a faint one over a firm one.
+/// So Chrome hints there under fontconfig's default slight hinting
+/// (FreeType's light autohinter). Unhinted, Geist's capitals at 13 px
+/// topped out at a quarter of a pixel's ink. (Stems stay where they fall
+/// across: a bar, not a stem's top, is whole pixels wide.)
+#[cfg(target_os = "linux")]
+#[test]
+fn a_flat_top_lands_on_a_whole_row_on_linux() {
+    use std::sync::Arc;
+    let gpu = GpuRenderer::new(16, 16).expect("a GPU adapter");
+    let (fonts, cache) = (gpu.text_system(), gpu.text_cache());
+    let (mut fonts, mut cache) = (fonts.borrow_mut(), cache.borrow_mut());
+    FontData::new(GEIST.to_vec()).unwrap().install(&mut fonts);
+    let font = zgx::text_layout::FontStyle {
+        family: "Geist".into(),
+        ..Default::default()
+    };
+    let mut swash = cosmic_text::SwashCache::new();
+    let mut faint = Vec::new();
+    for size in [12f32, 13., 14., 15., 16.] {
+        let text: Arc<str> = "ETZz".into();
+        let (places, ..) = zgx_gpu::plain_glyph_places(
+            &mut fonts, &mut cache, &text, size, &font, 10_000., 100., 1.,
+        )
+        .expect("plain text");
+        assert_eq!(places.len(), 4);
+        for ((key, ..), letter) in places.into_iter().zip(text.chars()) {
+            let image = zgx_gpu::glyph_image(&mut swash, &mut fonts, key).expect("an image");
+            let width = image.placement.width as usize;
+            let top = image.data[..width].iter().max().copied().unwrap_or(0);
+            if top < 230 {
+                faint.push((size, letter, top));
+            }
+        }
+    }
+    assert!(
+        faint.is_empty(),
+        "faint tops (size, letter, ink): {faint:?}"
+    );
+}

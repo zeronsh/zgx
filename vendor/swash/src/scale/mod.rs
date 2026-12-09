@@ -454,6 +454,7 @@ impl<'a> ScalerBuilder<'a> {
             (true, Some(outlines)) => {
                 let key = hinting_cache::HintingKey {
                     id: self.id,
+                    font: self.font,
                     outlines,
                     size: skrifa_size,
                     coords: self.coords,
