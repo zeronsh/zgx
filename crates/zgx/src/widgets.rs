@@ -8667,10 +8667,13 @@ impl Ui {
                 },
             );
             let mut effects = s.effects(caret);
-            // Read-only text shows a selection but no caret.
+            // Read-only text shows a selection but no caret, and a selection
+            // shows no caret beside it, as AppKit's (`shouldDrawInsertionPoint`),
+            // GTK's and Chrome's don't: Windows' edit controls keep theirs.
             // Untracked: a window's activity changing shows or hides the
             // caret itself (`caret_blink::window_active_changed`), no draw.
             let caret_shown = *focus.borrow()
+                && (cfg!(windows) || selection.range().is_empty())
                 && !caret_clipped
                 && draw_window
                     .upgrade()
