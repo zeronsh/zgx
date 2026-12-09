@@ -1214,6 +1214,50 @@ fn first_baseline_in(mut runs: LayoutRunIter<'_>, scale: f32) -> Option<f32> {
     let first = runs.next()?;
     Some(crate::text::Baselines::default().of(&first, &runs, scale) / scale)
 }
+/// The first baseline of plain `text` from its face's metrics alone, where
+/// every one of its glyphs is its face's (no fallback): its first line then
+/// takes that face's ascent and descent, as cosmic-text lays it out
+/// (`max_ascent` over its glyphs, centred in the line's height), and its
+/// strut is the same. No shaping: a text measured some other way (cut
+/// short, `TextCache::handles` refusing its options) is not shaped again
+/// for its baseline. None where a glyph may be another face's, the first
+/// line is empty, or the text is masked: those are laid out.
+#[cold]
+#[inline(never)]
+fn first_baseline_of_face(
+    fonts: &mut FontSystem,
+    text: &str,
+    font_size: f32,
+    font: &FontStyle,
+    scale: f32,
+) -> Option<f32> {
+    let first = text
+        .split(['\n', '\r', '\u{2028}', '\u{2029}', '\u{1e}'])
+        .next()?;
+    if font.masked || first.trim().is_empty() {
+        return None;
+    }
+    let size = font_size.max(1.);
+    let face = fonts.primary_font(&crate::text::attrs(font, size))?;
+    // A truncated line ends in an ellipsis: its face's too.
+    let charmap = face.as_swash().charmap();
+    if first
+        .chars()
+        .chain(['\u{2026}'])
+        .any(|c| charmap.map(c) == 0)
+    {
+        return None;
+    }
+    let metrics = face.metrics();
+    let units = metrics.units_per_em as f32;
+    // As cosmic-text's glyphs and lines (`shape` and `LayoutRunIter`).
+    let ascent = size * (metrics.ascent / units);
+    let descent = size * (-metrics.descent / units);
+    let line_height = crate::text::line_pitch(fonts, font, size);
+    let line_y = 0. + (line_height - (ascent + descent)) / 2.0 + ascent;
+    let strut = [ascent, descent, line_height];
+    Some(crate::text::Baselines::default().of_first(line_y, line_height, strut, scale) / scale)
+}
 /// Lines of a prepared text laid out at one width.
 pub struct Laid<'a> {
     lines: &'a [BufferLine],
@@ -1653,6 +1697,9 @@ impl TextCache {
         width: Option<f32>,
         scale: f32,
     ) -> Option<f32> {
+        if let Some(baseline) = first_baseline_of_face(fonts, text, font_size, font, scale) {
+            return Some(baseline);
+        }
         first_baseline_in(
             self.layout_plain(fonts, text, font_size, font, width)
                 .runs(None),
@@ -2618,6 +2665,70 @@ mod tests {
         RichText::new(text, runs).unwrap()
     }
 
+    /// A text its face holds every glyph of has its first baseline from
+    /// that face's metrics, as shaping and laying it out gives, at every
+    /// scale: unshaped, and with nothing in the cache for it (a text cut
+    /// short is measured outside it).
+    #[test]
+    fn a_first_baseline_from_its_faces_metrics_is_the_laid_out_ones() {
+        use zgx::text_layout::{FontFamily, LineHeight, TextLayout};
+        let mut fonts = FontSystem::new();
+        crate::text::FontData::new(
+            &include_bytes!("../../zgx-desktop/examples/support/fonts/GeistVariable.ttf")[..],
+        )
+        .unwrap()
+        .install(&mut fonts);
+        let styles = [
+            FontStyle::default(),
+            FontStyle {
+                weight: 600,
+                ..Default::default()
+            },
+            FontStyle {
+                family: FontFamily::Named("Geist".into()),
+                ..Default::default()
+            },
+            FontStyle {
+                family: FontFamily::Named("Geist".into()),
+                weight: 700,
+                line_height: LineHeight::px(22.),
+                ..Default::default()
+            },
+        ];
+        for text in ["Chloé", "Fatima", "20d ago", "Léa Ingrid", "x"] {
+            let text: Arc<str> = text.into();
+            for font in &styles {
+                for size in [11., 13., 15., 16.5, 20.] {
+                    for scale in [1., 1.25, 1.5, 2., 3.] {
+                        let laid =
+                            ShapedText::with_font(&mut fonts, text.clone(), size, None, font)
+                                .first_baseline(scale);
+                        let found = first_baseline_of_face(&mut fonts, &text, size, font, scale);
+                        assert_eq!(found, laid, "{text:?} at {size} in {font:?} at {scale}x");
+                        let mut cache = TextCache::default();
+                        let asked = cache.first_baseline_plain(
+                            &mut fonts,
+                            &text,
+                            size,
+                            font,
+                            Some(200.),
+                            scale,
+                        );
+                        assert_eq!(asked, laid);
+                        assert_eq!(cache.shaped, 0, "{text:?} shaped for its baseline");
+                    }
+                }
+            }
+        }
+        // A glyph from another face, or an empty first line: laid out.
+        for text in ["émoji 👩‍💻", "\nsecond", "今日は"] {
+            assert_eq!(
+                first_baseline_of_face(&mut fonts, text, 14., &FontStyle::default(), 1.),
+                None,
+                "{text:?}"
+            );
+        }
+    }
     /// A text's first baseline found from its prepared lines is the one
     /// shaping it whole gives (`TextLayout::first_baseline`), plain and
     /// rich, at sizes, widths and scales; found after it was measured, it

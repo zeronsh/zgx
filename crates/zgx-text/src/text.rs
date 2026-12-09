@@ -1331,6 +1331,16 @@ impl Baselines {
         }
         round_px((run.line_y - self.kept.less) * scale + self.kept.above)
     }
+    /// `of` for a text's first line, `line_height` tall, its baseline
+    /// `line_y` below its top, its strut `strut` (`StrutRuns::strut`): as
+    /// a run of those would give, for a line known without laying it out.
+    pub fn of_first(&mut self, line_y: f32, line_height: f32, strut: [f32; 3], scale: f32) -> f32 {
+        let kept = self.kept;
+        if line_height != kept.height || line_y != kept.offset || scale != kept.scale {
+            self.place(line_height, line_y, strut, scale);
+        }
+        round_px((line_y - self.kept.less) * scale + self.kept.above)
+    }
     #[cold]
     #[inline(never)]
     fn place(&mut self, height: f32, offset: f32, strut: [f32; 3], scale: f32) {
