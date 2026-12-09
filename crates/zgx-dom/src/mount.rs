@@ -621,7 +621,8 @@ fn mount_placed(view: View, scope: &Scope, block: &mut Block) -> (u32, bool) {
     // Bare text: one text node, as in a template.
     if bare(&el) {
         match &mut el.kind {
-            ElementKind::Text(text) => {
+            // Empty, it still takes a line, as zgx's does (`.zt:empty`).
+            ElementKind::Text(text) if !text.is_empty() => {
                 return ops::with(|ops| {
                     let id = block.node(ops);
                     ops.op_str(ops::TEXT, id, text);
@@ -658,10 +659,14 @@ fn mount_placed(view: View, scope: &Scope, block: &mut Block) -> (u32, bool) {
         ElementKind::Editor {
             multiline: true, ..
         } => (Tag::TextArea, "z ze"),
-        ElementKind::Editor { .. } | ElementKind::Slider { .. } => (Tag::Input, "z ze"),
-        ElementKind::Checkbox { .. } => (Tag::Label, "z"),
-        ElementKind::Progress { .. } => (Tag::Progress, "z"),
+        ElementKind::Editor { .. } => (Tag::Input, "z ze"),
+        // zgx's slider, box and bar, drawn by the base sheet's `zg`, `zk`
+        // and `zq` over the browser's controls.
+        ElementKind::Slider { .. } => (Tag::Input, "z zg"),
+        ElementKind::Checkbox { .. } => (Tag::Label, "z zk"),
+        ElementKind::Progress { .. } => (Tag::Progress, "z zq"),
         ElementKind::Image { .. } => (Tag::Canvas, "z"),
+        ElementKind::Svg { .. } => (Tag::Div, "z"),
         ElementKind::Unsupported(_) => (Tag::Div, "z zu"),
         ElementKind::Overlay(overlay) if overlay.kind == OverlayKind::Dialog => {
             (Tag::Dialog, "z zd")
@@ -803,7 +808,10 @@ fn mount_placed(view: View, scope: &Scope, block: &mut Block) -> (u32, bool) {
         holds_absolute |= absolute;
         ops::with(|ops| ops.op(&[ops::APPEND, id, child]));
     }
-    if holds_absolute {
+    // A box laid out as its children (`display: contents`) has no box to
+    // position them against: what holds it does.
+    let passes = el.contents && holds_absolute;
+    if holds_absolute && !passes {
         // Its absolute children position against it, as in zgx (CSS's
         // would go past it to a positioned ancestor).
         ops::with(|ops| {
@@ -839,7 +847,7 @@ fn mount_placed(view: View, scope: &Scope, block: &mut Block) -> (u32, bool) {
             f(__dom::node_handle(id, hooks.clone()));
         }
     }
-    (root.unwrap_or(id), absolute)
+    (root.unwrap_or(id), absolute || passes)
 }
 
 /// A mounted node's measurements, for `NodeHandle`'s observers: a
@@ -1097,7 +1105,7 @@ fn mount_kind(
             });
         }
         ElementKind::Checkbox {
-            label,
+            label: _,
             value,
             mixed,
         } => {
@@ -1106,15 +1114,10 @@ fn mount_kind(
                 ops.op(&[ops::CREATE, input, Tag::Input as u32]);
                 ops.op_str(ops::ATTR, input, "type");
                 ops.str("checkbox");
+                // Over the label, unseen: zgx's box (a child) shows it, and
+                // the input keeps the focus, the keys and what assistive
+                // technology hears.
                 ops.op(&[ops::APPEND, id, input]);
-                let text = block.node(ops);
-                ops.op_str(ops::TEXT, text, &label);
-                ops.op(&[ops::APPEND, id, text]);
-                ops.op_str(
-                    ops::STYLE,
-                    id,
-                    "flex-direction:row;align-items:center;gap:6px;",
-                );
                 input
             });
             let write = value.clone();
@@ -1202,6 +1205,24 @@ fn mount_kind(
                     ops.op(&[ops::IMAGE, id, w, h, ptr, len]);
                     ops.keep.push(image.clone());
                 });
+            });
+        }
+        ElementKind::Svg { label, mut source } => {
+            // Its picture on an element of its own: the view's own style
+            // (a reactive one included) stays the view's.
+            let picture = ops::with(|ops| {
+                ops.op_str(ops::ATTR, id, "role");
+                ops.str("img");
+                ops.op_str(ops::ATTR, id, "aria-label");
+                ops.str(&label);
+                let picture = block.node(ops);
+                ops.op(&[ops::CREATE, picture, Tag::Div as u32]);
+                ops.op(&[ops::APPEND, id, picture]);
+                picture
+            });
+            block.effect(id, runtime, move || {
+                let css = __dom::svg_css(&source());
+                ops::with(|ops| ops.op_str(ops::STYLE, picture, &css));
             });
         }
         ElementKind::Region(region) => mount_region(region, id, scope, block),

@@ -18,6 +18,12 @@ let scrollFrame = 0;
 // Set by a click's handler (`PREVENT`): the click's default is prevented.
 let prevented = false;
 
+// How far along its range a range input is, 0 to 1, as `--zv`: zgx's
+// slider draws its fill to there (`.zg`).
+function rangeFill(node) {
+  const span = node.max - node.min;
+  node.style.setProperty("--zv", span > 0 ? (node.valueAsNumber - node.min) / span : 0);
+}
 const TAGS = ["div", "span", "button", "input", "textarea", "progress", "label", "img", "canvas", "dialog", "a"];
 
 // One device pixel in CSS pixels, for a translation that rests on whole
@@ -290,7 +296,10 @@ function onInput(event) {
   const node = event.target;
   const handler = node.$$i;
   if (handler === undefined) return;
-  if (node.type === "range") dispatch(handler, 2, +node.value, undefined);
+  if (node.type === "range") {
+    rangeFill(node);
+    dispatch(handler, 2, +node.value, undefined);
+  }
   else if (node.type !== "checkbox") dispatch(handler, 1, 0, node.value);
 }
 
@@ -393,6 +402,8 @@ export function zgx_apply(memory, opsPtr, opsLen, strPtr, strLen) {
         node.style.cssText = str();
         // An overlay's place, kept under its styles.
         if (node.$$o) node.style.cssText += node.$$o.pos;
+        // A range's fill, kept under its styles (`rangeFill`).
+        if (node.type === "range") rangeFill(node);
         break;
       }
       case 6: { // ATTR id name value
@@ -491,7 +502,10 @@ export function zgx_apply(memory, opsPtr, opsLen, strPtr, strLen) {
         const prop = ops[i++];
         const bits = ops[i++];
         const value = new Float32Array(new Uint32Array([bits]).buffer)[0];
-        if (prop === 0) node.value = value;
+        if (prop === 0) {
+          node.value = value;
+          if (node.type === "range") rangeFill(node);
+        }
         else if (prop === 1) {
           if (Math.abs(node.scrollTop - value) >= 1) node.scrollTop = value;
         } else if (prop === 2) {

@@ -3,11 +3,12 @@
 //! (and WAI-ARIA's select-only combobox). Closed, typing chooses the next
 //! option starting with what was typed, Up and Down and Enter and Space
 //! open it; open, it is a menu (arrows, typeahead, Enter, Escape).
-use std::{
-    cell::RefCell,
-    rc::Rc,
-    time::{Duration, Instant},
-};
+use std::{cell::RefCell, rc::Rc, time::Duration};
+// The browser's clock on the web, where std's panics.
+#[cfg(not(target_arch = "wasm32"))]
+use std::time::Instant;
+#[cfg(target_arch = "wasm32")]
+use web_time::Instant;
 use zgx::{
     compose::{View, button, column, component, keyed, menu, menu_item, text, text_signal},
     input::{EventPhase, InputEvent, Key},

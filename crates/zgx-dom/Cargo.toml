@@ -47,6 +47,8 @@ wasm-bindgen-futures = { version = "0.4.77", optional = true }
 # Tracing on in tests: its clock is the browser's (`zgx::time`).
 zgx = { path = "../zgx", default-features = false, features = ["dom", "trace"] }
 wasm-bindgen-test = "=0.3.77"
+# A select on the web (tests/native_look.rs).
+zgx-components = { path = "../zgx-components" }
 wasm-bindgen-futures = "0.4.77"
 web-sys = { version = "0.3.104", features = ["Document", "DomRect", "Element", "Event", "EventInit", "HtmlButtonElement", "HtmlElement", "HtmlInputElement", "HtmlCollection", "KeyboardEvent", "KeyboardEventInit", "MouseEvent", "MouseEventInit", "Node", "NodeList", "PointerEvent", "PointerEventInit", "Window", "CssStyleDeclaration", "FocusEvent", "CanvasRenderingContext2d", "HtmlCanvasElement", "ImageData", "ClipboardEvent", "ClipboardEventInit", "DataTransfer", "DragEvent", "DragEventInit", "InputEvent", "InputEventInit", "CompositionEvent", "CompositionEventInit", "Selection", "Range", "StaticRange", "StaticRangeInit", "Text"] }
 

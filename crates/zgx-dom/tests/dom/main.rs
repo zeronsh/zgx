@@ -55,6 +55,9 @@ mod focus;
 #[path = "../lists.rs"]
 mod lists;
 #[cfg(target_arch = "wasm32")]
+#[path = "../native_look.rs"]
+mod native_look;
+#[cfg(target_arch = "wasm32")]
 #[path = "../overlays.rs"]
 mod overlays;
 #[cfg(target_arch = "wasm32")]

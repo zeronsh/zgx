@@ -1,0 +1,11 @@
+---
+section: fixed
+---
+- On the web (zgx-dom), a view looks as it does natively. Controls take zgx's look where the view sets none: a button's fill, padding, corners, hover and pressed; a field's outline; a checkbox draws zgx's box over the browser's unseen input, which keeps the keys and accessibility; a slider shows zgx's rail, fill and thumb; a progress bar shows zgx's bar and sweep. Each control shows zgx's focus ring instead of the browser's highlight outline. Other fixes:
+  - An `svg` view shows its picture, tinted where it has a tint (it was an unsupported placeholder).
+  - A linear gradient runs at its angle (it was turned a quarter).
+  - A border drawn over the content (`border_over`) takes no room.
+  - Text in a `theme_scope` takes that theme's colour and size.
+  - Absolute children inside a box laid out as its child place against what holds it.
+  - Empty text takes a line.
+  - A select and a tree's typeahead no longer panic on the browser's clock.

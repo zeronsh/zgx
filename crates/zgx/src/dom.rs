@@ -55,19 +55,8 @@ impl Scope {
     /// The document's text colour, size and family from the theme, as CSS
     /// (subscribing the running effect to their tokens).
     pub fn root_css(&self) -> String {
-        use crate::theme::tok;
-        let theme = &self.environment.theme;
-        let color = crate::compose_style::resolve_color_in(
-            crate::theme::Themed::Token(tok::TEXT_PRIMARY.into()),
-            Some(theme),
-        );
-        let size = crate::compose_style::resolve_size_in(
-            crate::theme::Themed::Token(tok::FONT_SIZE_MD.into()),
-            Some(theme),
-        );
         let mut css = String::new();
-        color_decl(&mut css, "color", color);
-        let _ = write!(css, "font-size:{}px;", num(size));
+        theme_css(&self.environment.theme, &mut css);
         css.push_str(
             "font-family:system-ui,-apple-system,'Segoe UI',sans-serif;white-space:pre;line-height:normal;",
         );
@@ -549,6 +538,9 @@ pub struct Look {
     active: Option<Box<Styles>>,
     focus: Option<Box<Styles>>,
     disabled: Option<Box<Styles>>,
+    /// Its base draws a border over the content (a field's outline,
+    /// `widget_defaults`): a colour its styles give is that border's.
+    over: bool,
 }
 impl Look {
     /// No styles at all.
@@ -562,6 +554,7 @@ impl Look {
             active: None,
             focus: None,
             disabled: None,
+            over: false,
         }
     }
     /// Whether it positions out of flow (`absolute`), against its parent
@@ -581,15 +574,28 @@ impl Look {
     /// Its own declarations.
     pub fn css(&self) -> String {
         let mut css = self.base.to_owned();
-        styles_css_on(&self.own, self.text, self.snap, &mut css);
+        if self.over && self.own.rare().border_over.is_none() {
+            let own = self.own.clone().border_over(true);
+            styles_css_on(&own, self.text, self.snap, &mut css);
+        } else {
+            styles_css_on(&self.own, self.text, self.snap, &mut css);
+        }
         css
     }
     /// Its hover, pressed, focus and disabled declarations.
     pub fn variants_css(&self) -> [Option<String>; 4] {
+        // A state recolouring a border drawn over the content recolours
+        // that border (its outline here).
+        let over = self.own.rare().border_over.unwrap_or(self.over);
         let css = |styles: &Option<Box<Styles>>| {
             styles.as_ref().map(|styles| {
                 let mut css = String::new();
-                styles_css_on(styles, self.text, self.snap, &mut css);
+                if over && styles.rare().border_over.is_none() {
+                    let styles = (**styles).clone().border_over(true);
+                    styles_css_on(&styles, self.text, self.snap, &mut css);
+                } else {
+                    styles_css_on(styles, self.text, self.snap, &mut css);
+                }
                 css
             })
         };
@@ -601,6 +607,15 @@ impl Look {
         ]
     }
 }
+
+/// What draws a checkbox's box (`compose_checkbox::indicator`), handed to
+/// the DOM by `checkbox` so that only apps with a checkbox link it.
+pub(crate) type Indicator = fn(
+    Signal<bool>,
+    Option<Signal<bool>>,
+    std::rc::Rc<crate::theme::ThemeScope>,
+    Option<std::rc::Rc<super::TaskRunner>>,
+) -> View;
 
 /// What gives a DOM text area's atoms, from its model (`View::atoms_when`).
 #[doc(hidden)]
@@ -661,6 +676,12 @@ pub enum ElementKind {
     Image {
         label: String,
         source: Box<dyn FnMut() -> std::sync::Arc<crate::image::ImageData>>,
+    },
+    /// An SVG (`svg`): its picture drawn by the browser from its document,
+    /// fitted as zgx fits it (`svg_css`).
+    Svg {
+        label: String,
+        source: Box<dyn FnMut() -> std::sync::Arc<crate::svg::SvgData>>,
     },
     Region(Region),
     /// A modal, popover, menu, submenu or tooltip: the element is its panel.
@@ -1138,13 +1159,36 @@ pub fn element(mut view: View, parent: &Scope) -> Element {
                 view = view.refine(inner);
             }
             Kind::Provider(provide, child) => {
-                let scope = scope.get_or_insert_with(|| parent.clone());
-                scope.environment.services = scope.environment.services.child();
-                let mut cx = scope.context();
+                let own = scope.get_or_insert_with(|| parent.clone());
+                own.environment.services = own.environment.services.child();
+                let mut cx = own.context();
+                let theme = own.environment.theme.clone();
                 runtime.untracked(|| provide(&mut cx));
-                scope.environment = cx.environment.clone();
+                own.environment = cx.environment.clone();
                 resources.extend(finish(cx));
                 view = view.refine(*child);
+                let inner = own.environment.theme.clone();
+                if !std::rc::Rc::ptr_eq(&theme, &inner) {
+                    // A theme of its own (`theme_scope`): its text, and
+                    // its controls' looks, in the theme's colours and
+                    // sizes, as zgx resolves tokens in the scope they are
+                    // in. CSS inherits them from a box that lays out as its
+                    // child.
+                    let wrapper = super::div().contents().child(view);
+                    let mut el = primitive(
+                        wrapper,
+                        ElementKind::Box(Layout::Column),
+                        parent,
+                        scope,
+                        resources,
+                    );
+                    el.dynamic_css = Some(Box::new(move || {
+                        let mut css = String::new();
+                        theme_css(&inner, &mut css);
+                        css
+                    }));
+                    return el;
+                }
             }
             Kind::Slot(Slot { build, services }) => {
                 let scope = scope.get_or_insert_with(|| parent.clone());
@@ -1166,6 +1210,8 @@ pub fn element(mut view: View, parent: &Scope) -> Element {
                 );
             }
             kind => {
+                let environment = &scope.as_ref().unwrap_or(parent).environment;
+                let defaults = widget_defaults(&mut view, &kind, environment);
                 let kind = match kind {
                     Kind::Container(layout) => ElementKind::Box(layout),
                     Kind::Text(text) => ElementKind::Text(text),
@@ -1250,14 +1296,19 @@ pub fn element(mut view: View, parent: &Scope) -> Element {
                         ElementKind::Rich(inlines(compute, theme))
                     }
                     Kind::Canvas(draw) => ElementKind::Canvas(draw),
-                    Kind::Svg { .. } => ElementKind::Unsupported("svg"),
+                    Kind::Svg { label, source } => ElementKind::Svg { label, source },
                     #[cfg(target_os = "macos")]
                     Kind::NativeSurface { .. } => ElementKind::Unsupported("native surface"),
                     Kind::Component(_) | Kind::Provider(..) | Kind::Slot(_) | Kind::Confined(_) => {
                         unreachable!()
                     }
                 };
-                return primitive(view, kind, parent, scope, resources);
+                let mut el = primitive(view, kind, parent, scope, resources);
+                if let Some((base, over)) = defaults {
+                    el.look.base = base;
+                    el.look.over = over;
+                }
+                return el;
             }
         }
     }
@@ -1268,6 +1319,133 @@ pub fn element(mut view: View, parent: &Scope) -> Element {
 pub(crate) fn hover(mut view: View, delay: std::time::Duration, interactive: bool) -> View {
     view.rare_mut().portal.get_or_insert_default().dom_hover = Some((delay, interactive));
     view
+}
+
+/// A control's look where the view says nothing of its own, as zgx's
+/// `open_element` gives it, so a control looks the same on the web: a
+/// button's fill, padding and states, a field's outline, a slider's and a
+/// progress bar's box, and the focus ring each shows. A checkbox draws
+/// zgx's box and its label beside it.
+///
+/// The look is its class's first declarations (what it returns, before the
+/// view's own, which win), theme colours and sizes as the variables the
+/// theme sets where it starts (`theme_css`): a shared class, never a
+/// style of each element's own following the theme. With it, whether that
+/// look's border is drawn over the content (`Look::over`).
+fn widget_defaults(
+    view: &mut View,
+    kind: &Kind,
+    environment: &super::Environment,
+) -> Option<(&'static str, bool)> {
+    use super::{dim_when_disabled, focus_ring, widget_style};
+    // zgx's `WidgetStyles` (button, slider, progress, editor, editor_line).
+    const BUTTON: &str = "flex-direction:row;padding:8px 12px;gap:6px;align-items:center;\
+background-color:var(--zgx-button-bg);border-radius:var(--zgx-radius-md);";
+    const SLIDER: &str = "width:240px;height:var(--zgx-control-height);padding:6px 8px;\
+background-color:var(--zgx-input-bg);border-radius:var(--zgx-radius-md);";
+    const PROGRESS: &str = "width:240px;height:8px;background-color:var(--zgx-input-bg);";
+    const FIELD: &str = "width:240px;background-color:var(--zgx-input-bg);\
+border-radius:var(--zgx-radius-md);outline:1px solid var(--zgx-border);outline-offset:-1px;";
+    const FIELD_LINE: &str = "width:240px;background-color:var(--zgx-input-bg);\
+border-radius:var(--zgx-radius-md);outline:1px solid var(--zgx-border);outline-offset:-1px;\
+height:var(--zgx-control-height);";
+    // A border the app gives takes room, as zgx's does, in the default
+    // colour unless it gives one.
+    const FIELD_BORDERED: &str = "width:240px;background-color:var(--zgx-input-bg);\
+border-radius:var(--zgx-radius-md);border-color:var(--zgx-border);";
+    const FIELD_LINE_BORDERED: &str = "width:240px;background-color:var(--zgx-input-bg);\
+border-radius:var(--zgx-radius-md);border-color:var(--zgx-border);\
+height:var(--zgx-control-height);";
+    let (base, over, bordered) = match kind {
+        Kind::Button => {
+            if view.variants.hover.is_none() {
+                view.variants.defaults[0] = Some(|| widget_style(|w| &w.button_hover));
+            }
+            if view.variants.active.is_none() {
+                view.variants.defaults[1] = Some(|| widget_style(|w| &w.button_pressed));
+            }
+            (Some(BUTTON), false, None)
+        }
+        Kind::Checkbox {
+            label,
+            value,
+            mixed,
+        } => {
+            if view.variants.hover.is_none() {
+                view.variants.defaults[0] = Some(|| widget_style(|w| &w.button_hover));
+            }
+            if let Some(indicator) = view
+                .rare
+                .as_deref_mut()
+                .and_then(|r| r.dom_indicator.take())
+            {
+                view.children.push(indicator(
+                    value.clone(),
+                    mixed.clone(),
+                    environment.theme.clone(),
+                    environment.services.get::<super::TaskRunner>(),
+                ));
+            }
+            view.children.push(super::text(label.clone()));
+            let mut styles = Styles::new().gap(6.).items_center().px(4.).py(4.);
+            styles.merge(&view.styles);
+            view.styles = styles;
+            (None, false, None)
+        }
+        Kind::Progress { .. } => (Some(PROGRESS), false, None),
+        Kind::Slider { .. } => (Some(SLIDER), false, None),
+        Kind::Editor { multiline, .. } => {
+            let own_border =
+                view.styles.border_width.is_some() && view.styles.rare().border_over.is_none();
+            let base = match (multiline, own_border) {
+                (true, false) => FIELD,
+                (false, false) => FIELD_LINE,
+                (true, true) => FIELD_BORDERED,
+                (false, true) => FIELD_LINE_BORDERED,
+            };
+            // A field always has a border: its focus recolours it.
+            (Some(base), !own_border, Some(true))
+        }
+        _ => return None,
+    };
+    dim_when_disabled(view);
+    if view.variants.focus.is_none() && !matches!(kind, Kind::Progress { .. }) {
+        view.variants.defaults[2] = Some(match bordered {
+            Some(true) => || widget_style(|w| &w.focus_recolor),
+            _ => focus_ring(&view.styles),
+        });
+    }
+    base.map(|base| (base, over))
+}
+
+/// The theme's text colour and size, and the colours and sizes controls'
+/// looks read (`widget_defaults`), as CSS where a theme starts: the
+/// document's root, or a `theme_scope`'s box (read tracked).
+fn theme_css(theme: &crate::theme::ThemeScope, css: &mut String) {
+    use crate::theme::{Themed, tok};
+    let color = |token: crate::theme::ColorToken| {
+        crate::compose_style::resolve_color_in(Themed::Token(token.into()), Some(theme))
+    };
+    let size = |token: crate::theme::NumberToken| {
+        crate::compose_style::resolve_size_in(Themed::Token(token.into()), Some(theme))
+    };
+    color_decl(css, "color", color(tok::TEXT_PRIMARY));
+    let _ = write!(css, "font-size:{}px;", num(size(tok::FONT_SIZE_MD)));
+    for (name, token) in [
+        ("--zgx-button-bg", tok::BUTTON_BG),
+        ("--zgx-input-bg", tok::INPUT_BG),
+        ("--zgx-border", tok::BORDER),
+        ("--zgx-hover", tok::HOVER),
+        ("--zgx-accent", tok::ACCENT),
+    ] {
+        color_decl(css, name, color(token));
+    }
+    for (name, token) in [
+        ("--zgx-radius-md", tok::RADIUS_MD),
+        ("--zgx-control-height", tok::CONTROL_HEIGHT),
+    ] {
+        let _ = write!(css, "{name}:{}px;", num(size(token)));
+    }
 }
 
 /// A menu item: a button that closes its menu (and the menus it opened
@@ -1818,6 +1996,45 @@ pub fn context_menu_view(entries: Vec<View>, open: Signal<bool>) -> View {
         .children(entries)
 }
 
+/// The CSS of the element drawing `svg` across its view's box, as zgx draws
+/// it: the document fitted whole and centred (`contain`, an SVG's default
+/// `preserveAspectRatio`), in its tint (or the text's colour) as a mask
+/// where it has one, through its transform about the box's centre.
+pub fn svg_css(svg: &crate::svg::SvgData) -> String {
+    let url = svg_url(svg.bytes());
+    let mut css = String::from("flex:none;width:100%;height:100%;pointer-events:none;");
+    let tint = match svg.tint() {
+        Some(tint) => Some(color_value(tint)),
+        None if svg.follows_text_color() => Some("currentColor".into()),
+        None => None,
+    };
+    match tint {
+        Some(tint) => {
+            let _ = write!(
+                css,
+                "background-color:{tint};-webkit-mask:{url} center/contain no-repeat;mask:{url} center/contain no-repeat;"
+            );
+        }
+        None => {
+            let _ = write!(css, "background:{url} center/contain no-repeat;");
+        }
+    }
+    let t = svg.transform();
+    if t != crate::affine::Affine::IDENTITY {
+        let _ = write!(
+            css,
+            "transform:matrix({},{},{},{},{},{});",
+            num(t.a),
+            num(t.b),
+            num(t.c),
+            num(t.d),
+            num(t.tx),
+            num(t.ty)
+        );
+    }
+    css
+}
+
 /// An SVG's bytes as a CSS `url()` of a data URL.
 fn svg_url(bytes: &[u8]) -> String {
     let mut url = String::with_capacity(bytes.len() + 32);
@@ -2028,6 +2245,7 @@ fn primitive(
         active: variant(variants.active, da),
         focus: variant(variants.focus, df),
         disabled: variant(variants.disabled, None),
+        over: false,
     };
     Element {
         kind,
@@ -2368,7 +2586,24 @@ pub fn styles_css_on(styles: &Styles, text: bool, snap: bool, css: &mut String) 
             _ => "dashed",
         })
         .unwrap_or("solid");
+    // A border over the content (`border_over`) takes no room: an outline
+    // inset by its width, drawn over the content as zgx draws it, and
+    // round the corners as the border is. Edges of their own, or an
+    // outline of the view's, keep a CSS border.
+    let over = styles.rare().border_over == Some(true)
+        && !matches!(s.border_edges, Some(Some(_)))
+        && !matches!(styles.rare().outline, Some(Some(_)));
     match s.border_edges {
+        _ if over => {
+            if let Some(width) = border_width {
+                let _ = write!(
+                    css,
+                    "outline:{}px {border_style};outline-offset:-{}px;",
+                    num(width),
+                    num(width)
+                );
+            }
+        }
         Some(Some(insets)) => {
             let _ = write!(
                 css,
@@ -2386,7 +2621,15 @@ pub fn styles_css_on(styles: &Styles, text: bool, snap: bool, css: &mut String) 
         }
     }
     if let Some(color) = s.border_color {
-        color_decl(css, "border-color", color);
+        color_decl(
+            css,
+            if over {
+                "outline-color"
+            } else {
+                "border-color"
+            },
+            color,
+        );
     }
     if let Some(opacity) = s.opacity.get() {
         let _ = write!(css, "opacity:{};", num(opacity));
@@ -2816,10 +3059,12 @@ fn background_css(css: &mut String, background: &crate::decoration::Background) 
                 .iter()
                 .map(|stop| format!("{} {}%", color_value(stop.color), num(stop.offset * 100.)))
                 .collect();
+            // zgx's angle is radians clockwise from left to right; CSS's,
+            // degrees clockwise from bottom to top.
             let _ = write!(
                 css,
                 "background-image:linear-gradient({}deg,{});",
-                num(*angle),
+                num(angle.to_degrees() + 90.),
                 stops.join(",")
             );
         }

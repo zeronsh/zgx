@@ -23,11 +23,29 @@ pub(crate) const BASE_CSS: &str = "\
 .zv{position:absolute;left:0;right:0;}\
 .zl{display:block;overflow:hidden auto;height:240px;}\
 .zb{font:inherit;color:inherit;background:none;text-align:inherit;cursor:default;margin:0;padding:0;border:0 solid transparent;}\
-.zb:focus-visible,.ze:focus-visible{outline:2px solid Highlight;outline-offset:-2px;}\
+:where(.zb:focus-visible){outline:none;}\
 .ze{font:inherit;color:inherit;background:transparent;outline:none;white-space:pre-wrap;margin:0;padding:0;border:0 solid transparent;}\
 .zc{display:contents;}\
+.zk{flex-direction:row;position:relative;}\
+.zk>input{position:absolute;inset:0;width:100%;height:100%;margin:0;opacity:0;cursor:inherit;}\
+.zg{appearance:none;font:inherit;color:inherit;margin:0;border:0 solid transparent;cursor:default;}\
+.zg::-webkit-slider-container,.zg::-webkit-slider-runnable-track{color:inherit;}\
+.zg::-webkit-slider-runnable-track{height:100%;background:linear-gradient(to right,var(--zgx-accent) calc(var(--zv,0) * 100%),var(--zgx-hover) 0) 5px 50%/calc(100% - 10px) min(100%,4px) no-repeat;}\
+.zg:dir(rtl)::-webkit-slider-runnable-track{background-image:linear-gradient(to left,var(--zgx-accent) calc(var(--zv,0) * 100%),var(--zgx-hover) 0);}\
+.zg::-webkit-slider-thumb{appearance:none;color:inherit;width:10px;height:min(100%,20px);background:currentColor;border:0;border-radius:0;}\
+.zg::-moz-range-track{height:min(100%,4px);background:var(--zgx-hover);}\
+.zg::-moz-range-progress{height:min(100%,4px);background:var(--zgx-accent);}\
+.zg::-moz-range-thumb{width:10px;height:min(100%,20px);background:currentColor;border:0;border-radius:0;}\
+.zq{appearance:none;border:0 solid transparent;color:inherit;}\
+.zq::-webkit-progress-bar{background:transparent;}\
+.zq::-webkit-progress-value{background:currentColor;}\
+.zq::-moz-progress-bar{background:currentColor;}\
+.zq:indeterminate{background-image:linear-gradient(currentColor,currentColor);background-size:30% 100%;background-repeat:no-repeat;animation:zq 1.4s cubic-bezier(.333,0,.667,1) infinite;}\
+.zq:indeterminate::-moz-progress-bar{background:none;}\
+@keyframes zq{from{background-position-x:-42.857%;}to{background-position-x:142.857%;}}\
 .ze[data-placeholder]:empty::before{content:attr(data-placeholder);color:GrayText;pointer-events:none;}\
 .zt{display:block;box-sizing:border-box;}\
+.zt:empty::before{content:\"\\200b\";}\
 .zs0{user-select:none;}.zs1{user-select:text;}\
 .zu{align-items:center;justify-content:center;border:1px dashed currentColor;opacity:.6;min-height:24px;}\
 .zd,.zp{color:inherit;background:none;border:0 solid transparent;padding:0;max-width:calc(100vw - 8px);max-height:calc(100vh - 8px);}\
@@ -54,6 +72,9 @@ fn folded(base: &'static str) -> (&'static str, &'static str) {
         "z ze" => (Z, "ze "),
         "z zu" => (Z, "zu "),
         "z zc" => (Z, "zc "),
+        "z zk" => (ZK, "zk "),
+        "z zg" => (Z, "zg "),
+        "z zq" => (Z, "zq "),
         "z zd" => (Z, "zd "),
         "z zp" => (Z, "zp "),
         "z zo" => (Z, "zo "),
@@ -62,6 +83,7 @@ fn folded(base: &'static str) -> (&'static str, &'static str) {
 }
 const Z: &str = "display:flex;flex-direction:column;box-sizing:border-box;";
 const ZT: &str = "display:block;box-sizing:border-box;";
+const ZK: &str = "display:flex;flex-direction:row;box-sizing:border-box;";
 
 /// How many looks are compared before the CSS text is: a view's rows
 /// repeat a few.
@@ -168,7 +190,11 @@ pub(crate) fn class(ops: &mut Ops, base: &'static str, look: Look) -> u32 {
                     rule(format!(".c{class}:hover"), css);
                 }
                 if let Some(css) = focus {
-                    rule(format!(".c{class}:focus-visible"), css);
+                    // A checkbox's focus is its input's, inside it.
+                    match base {
+                        "z zk" => rule(format!(".c{class}:has(>input:focus-visible)"), css),
+                        _ => rule(format!(".c{class}:focus-visible"), css),
+                    }
                 }
                 if let Some(css) = active {
                     rule(format!(".c{class}:active"), css);
