@@ -13723,8 +13723,11 @@ impl GpuRenderer {
             }
             let _span = zgx::profile::span(zgx::profile::Phase::Submit);
             // Into a drawable: presented by this command buffer, once done;
-            // not when a GPU view's plane moves with this frame, both then
-            // presenting in its transaction (`present_layer`).
+            // not when a GPU view's plane moves with this frame or when the
+            // drawable layer is hidden and about to replace plain tiles
+            // (`plain -> drawable`), both then presenting transactionally in
+            // `present_layer` so the layer never unhides over a stale or
+            // unrendered drawable.
             let planes_moved = self
                 .views
                 .as_ref()
@@ -13739,6 +13742,7 @@ impl GpuRenderer {
                             .is_some_and(|index| present.buffers[index].0.drawable)
                 })
                 .and_then(|present| present.layer.as_mut())
+                .filter(|layer| layer.drawables_shown())
                 .and_then(|layer| layer.take_drawable());
             pass.commit_presenting(
                 drawable
@@ -17821,8 +17825,17 @@ impl GpuRenderer {
         let Some(present) = self.layer_present.as_mut() else {
             return Ok(());
         };
-        if present.current.is_some() {
-            return Ok(());
+        if let Some(current) = present.current {
+            let already_presented = present.buffers[current].0.drawable
+                && !present
+                    .layer
+                    .as_ref()
+                    .is_some_and(|layer| layer.has_pending_drawable());
+            if !already_presented {
+                return Ok(());
+            }
+            present.presented(current);
+            present.current = None;
         }
         if present
             .buffers
@@ -18016,17 +18029,29 @@ impl GpuRenderer {
             }
             return Ok(PresentationStatus::Presented);
         };
-        // A drawable's frame encoded directly presented as it committed.
-        let presented = present.buffers[index].0.drawable && self.metal_inflight.borrow().is_some();
+        let wgpu_pending = self.pending.get_mut().is_some();
+        let pending_drawable = present.buffers[index].0.drawable
+            && present
+                .layer
+                .as_ref()
+                .is_some_and(|layer| layer.has_pending_drawable());
+        // A drawable's frame encoded directly presented as it committed,
+        // unless left pending for transactional presentation (`plain -> drawable`
+        // or a moving GPU view plane).
+        let presented = !wgpu_pending
+            && present.buffers[index].0.drawable
+            && !pending_drawable
+            && self.metal_inflight.borrow().is_some();
         // The window server reads the surface from its next composite: the
         // frame must be complete by then.
         // (A drawable's direct frame is not waited for: it presents itself.)
-        if presented || self.finish_direct() {
+        if presented || (!wgpu_pending && self.finish_direct()) {
             // wgpu still frees what was dropped once its own work is done.
             if present.frame.is_multiple_of(64) {
                 let _ = self.device.poll(wgpu::PollType::Poll);
             }
         } else {
+            self.finish_direct();
             let encoder = self
                 .pending
                 .get_mut()
@@ -18621,11 +18646,17 @@ impl GpuRenderer {
     pub fn frame_presents_itself(&self) -> bool {
         #[cfg(target_os = "macos")]
         {
-            self.layer_present.as_ref().is_some_and(|present| {
-                present
-                    .current
-                    .is_some_and(|index| present.buffers[index].0.drawable)
-            }) && self.metal_inflight.borrow().is_some()
+            self.pending.borrow().is_none()
+                && self.layer_present.as_ref().is_some_and(|present| {
+                    present
+                        .current
+                        .is_some_and(|index| present.buffers[index].0.drawable)
+                        && !present
+                            .layer
+                            .as_ref()
+                            .is_some_and(|layer| layer.has_pending_drawable())
+                })
+                && self.metal_inflight.borrow().is_some()
         }
         #[cfg(not(target_os = "macos"))]
         false
