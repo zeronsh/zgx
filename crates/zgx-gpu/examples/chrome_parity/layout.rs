@@ -1361,6 +1361,157 @@ fn sizing_more() -> Scene {
     )
 }
 
+fn margins_and_lines() -> Scene {
+    let chip = |k: usize, w: f32| fill(k, div().w(w).h(14.), &format!("width:{w}px;height:14px"));
+    let bare = |k: usize, w: f32| fill(k, div().w(w), &format!("width:{w}px"));
+    let widths = [55., 38.5, 71., 44., 60., 29.];
+    layout_scene(
+        "geo_margins_and_lines",
+        (300., 360.),
+        vec![
+            // An auto margin pushes the last item to the end.
+            frow(10., 10., 200., 14., div(), "").kids([
+                chip(0, 30.),
+                chip(1, 40.),
+                fill(
+                    2,
+                    div().w(25.).h(14.).ml_auto(),
+                    "width:25px;height:14px;margin-left:auto",
+                ),
+            ]),
+            // Auto margins on both sides of the middle item centre it in the room left.
+            frow(10., 30., 200., 14., div(), "").kids([
+                chip(0, 30.),
+                fill(
+                    1,
+                    div().w(40.).h(14.).mx_auto(),
+                    "width:40px;height:14px;margin:0 auto",
+                ),
+                chip(2, 55.),
+            ]),
+            // A negative margin pulls an item over the one before.
+            frow(10., 50., 200., 14., div(), "").kids([
+                chip(0, 50.),
+                fill(
+                    1,
+                    div().w(40.).h(14.).ml(-12.5),
+                    "width:40px;height:14px;margin-left:-12.5px",
+                ),
+                fill(
+                    2,
+                    div().w(30.).h(14.).ml(7.25),
+                    "width:30px;height:14px;margin-left:7.25px",
+                ),
+            ]),
+            // A column's auto top margin sends an item to the bottom.
+            {
+                let (v, s) = frame(div(), "", 60., 0.);
+                col(v.h(100.), &format!("{s}height:100px;"))
+                    .at(230., 10.)
+                    .kids([
+                        fill(0, div().h(20.), "height:20px"),
+                        fill(1, div().h(15.).mt_auto(), "height:15px;margin-top:auto"),
+                        fill(2, div().h(10.).mb(5.), "height:10px;margin-bottom:5px"),
+                    ])
+            },
+            // Wrapping lines in a taller frame stretch to fill it (align-content
+            // normal), items without a height stretching to their line.
+            frow(
+                10.,
+                75.,
+                200.,
+                80.,
+                div().flex_wrap().gap(4.),
+                "flex-wrap:wrap;gap:4px;",
+            )
+            .kids(
+                widths.iter().enumerate().map(
+                    |(k, &w)| {
+                        if k % 2 == 0 { chip(k, w) } else { bare(k, w) }
+                    },
+                ),
+            ),
+            // Space between the lines.
+            frow(
+                10.,
+                165.,
+                200.,
+                80.,
+                div()
+                    .flex_wrap()
+                    .gap_x(4.)
+                    .align_content(zgx::layout::ContentAlign::SpaceBetween),
+                "flex-wrap:wrap;column-gap:4px;align-content:space-between;",
+            )
+            .kids(widths.iter().enumerate().map(|(k, &w)| chip(k, w))),
+            // Percentages of a flex item sized by growing; a percentage cap.
+            frow(10., 255., 280., 20., div(), "").kids([
+                fill(0, div().grow().flex_basis(0.), "flex:1 1 0px").kid(fill(
+                    1,
+                    div().w_percent(50.).h(10.),
+                    "width:50%;height:10px",
+                )),
+                fill(
+                    2,
+                    div().grow().max_w_percent(30.),
+                    "flex-grow:1;max-width:30%",
+                ),
+                fill(3, div().w(40.).shrink_0(), "width:40px;flex-shrink:0"),
+            ]),
+            // Percentage heights in a column of a set height.
+            {
+                let (v, s) = frame(div(), "", 60., 0.);
+                col(v.h(100.), &format!("{s}height:100px;"))
+                    .at(230., 120.)
+                    .kids([
+                        fill(
+                            0,
+                            div().h_percent(30.).shrink_0(),
+                            "height:30%;flex-shrink:0",
+                        ),
+                        fill(
+                            1,
+                            div().h(4.).min_h_percent(20.),
+                            "height:4px;min-height:20%",
+                        ),
+                        fill(
+                            2,
+                            div().grow().max_h_percent(25.),
+                            "flex-grow:1;max-height:25%",
+                        ),
+                    ])
+            },
+            // Align-self against the line's alignment.
+            frow(
+                10.,
+                285.,
+                200.,
+                40.,
+                div().items_center(),
+                "align-items:center;",
+            )
+            .kids([
+                chip(0, 30.),
+                fill(
+                    1,
+                    div().w(30.).h(14.).align_self(Align::End),
+                    "width:30px;height:14px;align-self:flex-end",
+                ),
+                fill(
+                    2,
+                    div().w(30.).align_self(Align::Stretch),
+                    "width:30px;align-self:stretch",
+                ),
+                fill(
+                    3,
+                    div().w(30.).h(9.5).align_self(Align::Start),
+                    "width:30px;height:9.5px;align-self:flex-start",
+                ),
+            ]),
+        ],
+    )
+}
+
 pub(super) fn scenes() -> Vec<Scene> {
     vec![
         flex_grow(),
@@ -1377,5 +1528,6 @@ pub(super) fn scenes() -> Vec<Scene> {
         grid_more(),
         sized(),
         sizing_more(),
+        margins_and_lines(),
     ]
 }
