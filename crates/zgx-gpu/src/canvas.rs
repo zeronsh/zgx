@@ -2333,6 +2333,14 @@ fn draw_label(
         true => 1.,
         false => crate::SUPERSAMPLED,
     };
+    let upright = label.transform == zgx::affine::Affine::IDENTITY;
+    // An upright text's glyphs placed as the GPU renderer places them: on
+    // macOS a quarter of a pixel along by their place within it
+    // (`text_origin`). A turned one's, finer, as laid out.
+    let (left, phase) = match upright {
+        true => crate::text_origin((view.x + x * view.scale) * scale),
+        false => (0., 0),
+    };
     let glyphs = rasterize_scaled(
         text,
         &label.text.text,
@@ -2343,6 +2351,7 @@ fn draw_label(
         zoom * fine,
         fine,
         label.text.color,
+        phase,
     );
     // An upright text wholly within its clip's box (inside its corners)
     // needs no mask; one wholly past it, no drawing.
@@ -2397,8 +2406,8 @@ fn draw_label(
         }
         Some(mask)
     });
-    if label.transform == zgx::affine::Affine::IDENTITY {
-        let left = whole((view.x + x * view.scale) * scale) - origin.0;
+    if upright {
+        let left = whole(left) - origin.0;
         let top = whole((view.y + y * view.scale) * scale) - origin.1;
         blend_glyphs(
             pixmap,
@@ -2580,7 +2589,8 @@ fn label_box(label: &CanvasText, text: &mut crate::text::CpuTextRaster) -> (f32,
 }
 /// `text` rasterized by `raster` at `scale` device pixels a point, each
 /// glyph placed as the GPU renderer places it (`styled_glyphs`: below 2x on
-/// whole pixels) and thickened as it does for `color` (macOS's font
+/// whole pixels), `phase` quarters of a pixel past its origin's whole one
+/// (`text_origin`), and thickened as it does for `color` (macOS's font
 /// smoothing): its position and image in pixels.
 #[allow(clippy::too_many_arguments)]
 fn rasterize_scaled(
@@ -2593,6 +2603,7 @@ fn rasterize_scaled(
     scale: f32,
     fine: f32,
     color: zgx::scene::Color,
+    phase: u8,
 ) -> Vec<(i32, i32, Arc<cosmic_text::SwashImage>)> {
     // Laid out in points once, placed at this scale each time.
     let lines = raster.layout(text, size, width, height, font);
@@ -2602,8 +2613,9 @@ fn rasterize_scaled(
     glyphs
         .into_iter()
         .filter_map(|glyph| {
-            let key = crate::text::smoothed(glyph.key, smoothing);
-            Some((glyph.x as i32, glyph.y as i32, raster.glyph(key)?))
+            let (key, x) = crate::phase_glyph(glyph.key, glyph.x, phase);
+            let key = crate::text::smoothed(key, smoothing);
+            Some((x as i32, glyph.y as i32, raster.glyph(key)?))
         })
         .collect()
 }
