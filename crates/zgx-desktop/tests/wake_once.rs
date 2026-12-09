@@ -4,7 +4,9 @@
 //! second wake: every timed wake of an idle window ran the loop twice. Its
 //! timer now fires only when set (vendor/winit's observer.rs), so polling
 //! sets it each turn: this checks both, with no window (an accessory app,
-//! nothing on the screen or in the Dock).
+//! nothing on the screen or in the Dock). It measures once the system
+//! leaves the loop quiet: a CI Mac woke it every ~10 ms for 10 s after
+//! launch, none of it the timer's.
 fn main() {
     #[cfg(target_os = "macos")]
     {
@@ -20,20 +22,47 @@ fn main() {
         const DEADLINES: usize = 8;
         /// Turns polled after them.
         const POLLED: usize = 200;
+        /// How long the system leaves the loop alone before it measures,
+        /// and how long it waits for that.
+        const QUIET: Duration = Duration::from_millis(300);
+        const SETTLE_AT_MOST: Duration = Duration::from_secs(15);
+        const APART: Duration = Duration::from_millis(40);
         #[derive(Default)]
         struct Waking {
-            /// The first deadline, once launched and settled.
+            /// Launched, and the system's wakes while it settles.
+            launched: Option<Instant>,
+            settling: usize,
+            /// The deadlines' start, once the loop was left quiet.
             from: Option<Instant>,
             deadlines: usize,
             /// Turns since the first deadline, the deadlines' own included.
             turns: usize,
             polled: Option<(usize, Instant)>,
-            causes: Vec<&'static str>,
+            /// Each turn's cause and when, in ms from `from`.
+            causes: Vec<(&'static str, u128)>,
             done: Option<Result<String, String>>,
         }
         impl ApplicationHandler for Waking {
             fn new_events(&mut self, event_loop: &ActiveEventLoop, cause: StartCause) {
-                let Some(from) = self.from else { return };
+                let Some(launched) = self.launched else {
+                    return;
+                };
+                let Some(from) = self.from else {
+                    // Settling: a deadline reached is `QUIET` with no wake.
+                    match cause {
+                        StartCause::ResumeTimeReached { .. } => self.from = Some(Instant::now()),
+                        _ if launched.elapsed() > SETTLE_AT_MOST => {
+                            self.done = Some(Ok(format!(
+                                "not measured: the system woke it {} times in {SETTLE_AT_MOST:?}, \
+                                 never {QUIET:?} apart",
+                                self.settling
+                            )));
+                            event_loop.exit();
+                        }
+                        _ => self.settling += 1,
+                    }
+                    return;
+                };
                 if let Some((turns, since)) = &mut self.polled {
                     *turns += 1;
                     if *turns == POLLED {
@@ -47,34 +76,39 @@ fn main() {
                     }
                     return;
                 }
-                if Instant::now() < from {
-                    return;
-                }
                 self.turns += 1;
-                self.causes.push(match cause {
-                    StartCause::ResumeTimeReached { .. } => {
-                        self.deadlines += 1;
-                        "deadline"
-                    }
-                    StartCause::WaitCancelled { .. } => "woken",
-                    StartCause::Poll => "poll",
-                    StartCause::Init => "init",
-                });
+                let at = from.elapsed().as_millis();
+                self.causes.push((
+                    match cause {
+                        StartCause::ResumeTimeReached { .. } => {
+                            self.deadlines += 1;
+                            "deadline"
+                        }
+                        StartCause::WaitCancelled { .. } => "woken",
+                        StartCause::Poll => "poll",
+                        StartCause::Init => "init",
+                    },
+                    at,
+                ));
             }
-            fn resumed(&mut self, event_loop: &ActiveEventLoop) {
-                // Launching settles first: its own wakes are not counted.
-                let from = Instant::now() + Duration::from_millis(500);
-                self.from = Some(from);
-                event_loop.set_control_flow(ControlFlow::WaitUntil(from));
+            fn resumed(&mut self, _: &ActiveEventLoop) {
+                self.launched = Some(Instant::now());
             }
             fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
-                if self.done.is_some() || self.from.is_none_or(|from| Instant::now() < from) {
+                if self.done.is_some() || self.launched.is_none() {
                     return;
                 }
+                let Some(from) = self.from else {
+                    // Launching settles first: its own wakes are not counted.
+                    let quiet = Instant::now() + QUIET;
+                    event_loop.set_control_flow(ControlFlow::WaitUntil(quiet));
+                    return;
+                };
                 if self.polled.is_some() {
                     event_loop.set_control_flow(ControlFlow::Poll);
                 } else if self.deadlines < DEADLINES {
-                    let next = Instant::now() + Duration::from_millis(40);
+                    // Each at its own time, not moved by a stray wake.
+                    let next = from + APART * (self.deadlines as u32 + 1);
                     event_loop.set_control_flow(ControlFlow::WaitUntil(next));
                 } else {
                     // One turn more than the deadlines at most: a stray
@@ -82,7 +116,7 @@ fn main() {
                     // may not.
                     if self.turns > DEADLINES + 1 {
                         self.done = Some(Err(format!(
-                            "{DEADLINES} deadlines ran {} turns: {:?}",
+                            "{DEADLINES} deadlines ran {} turns (cause, ms): {:?}",
                             self.turns, self.causes
                         )));
                         event_loop.exit();
@@ -102,15 +136,19 @@ fn main() {
         let mut waking = Waking::default();
         // Not for ever, should polling stop waking the loop.
         std::thread::spawn(|| {
-            std::thread::sleep(Duration::from_secs(20));
-            eprintln!("wake_once: no end after 20 s (polling stopped?)");
+            std::thread::sleep(Duration::from_secs(30));
+            eprintln!("wake_once: no end after 30 s (polling stopped?)");
             std::process::exit(1);
         });
         event_loop.run_app(&mut waking).expect("the loop runs");
         match waking.done {
+            Some(Ok(not_measured)) if waking.from.is_none() => {
+                println!("wake_once: {not_measured}")
+            }
             Some(Ok(polled)) => println!(
-                "wake_once: {DEADLINES} deadlines in {} turns; {polled}",
-                waking.turns
+                "wake_once: settled past {} wakes of the system's; {DEADLINES} deadlines in {} \
+                 turns; {polled}",
+                waking.settling, waking.turns
             ),
             Some(Err(failure)) => panic!("{failure}"),
             None => panic!("the loop ended before the deadlines ran"),
