@@ -813,6 +813,7 @@ if (location.hash == "#geometry") addEventListener("load", () => document.fonts.
     const t = e.childNodes.length == 1 && e.firstChild.nodeType == 3 ? e.firstChild : null;
     if (t) {
       const s = t.data, tops = [];
+      let bottom = -Infinity;
       g.glyphs = {};
       for (let i = 0; i < s.length; i++) {
         const range = document.createRange();
@@ -823,7 +824,10 @@ if (location.hash == "#geometry") addEventListener("load", () => document.fonts.
         g.glyphs[i] = q.left * px;
         // A space where a line breaks may report the next line's top.
         if (/\s/.test(s[i])) continue;
-        if (!tops.length || Math.abs(q.top - tops[tops.length - 1]) > 1) tops.push(q.top);
+        // A character below the last one starts a line; on one line, a
+        // fallback font's taller box (an emoji's, CJK's) overlaps it.
+        if (q.top >= bottom - 1) tops.push(q.top);
+        bottom = q.bottom;
       }
       // A character's box is its font's ascent above the baseline, which an
       // empty inline-block at the start sits on.
@@ -906,10 +910,18 @@ fn geometry(
                 .collect();
             let mut glyphs = Vec::new();
             for line in &lines {
-                // The scenes' text is ASCII: a byte is a character is a
-                // grapheme, each of whose left edges `carets` holds.
-                for (k, at) in line.range.clone().enumerate() {
-                    glyphs.push(format!("\"{at}\":{}", line.carets[k] * scale));
+                // Each grapheme's left edge, by where it starts in the text
+                // as the page counts (UTF-16 code units). `carets` holds its
+                // edges in logical order: right to left, its start is its
+                // right.
+                use unicode_segmentation::UnicodeSegmentation;
+                let start = line.range.start;
+                for (k, (at, _)) in text[line.range.clone()].grapheme_indices(true).enumerate() {
+                    let (Some(&a), Some(&b)) = (line.carets.get(k), line.carets.get(k + 1)) else {
+                        break;
+                    };
+                    let index = text[..start + at].encode_utf16().count();
+                    glyphs.push(format!("\"{index}\":{}", a.min(b) * scale));
                 }
             }
             if !g.is_empty() {
