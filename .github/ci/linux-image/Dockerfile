@@ -44,5 +44,18 @@ RUN bash /tmp/build_vulkan_loader.sh /tmp/vulkan-loader \
  && rm -rf /tmp/vulkan-loader /tmp/build_vulkan_loader.sh
 ENV ZGX_CI_IMAGE=1 ZGX_VULKAN_LOADER=/opt/zgx-vulkan-loader
 
+# rustup, pinned, with no toolchain (each job's dtolnay/rust-toolchain
+# installs it). Here, the job's own install never runs: as root with the
+# runner's HOME (/github/home, not root's /root) it printed "$HOME differs
+# from euid-obtained home directory" in every job. RUSTUP_HOME alone would
+# not have quieted it: the installer checks HOME, not where it installs.
+ENV RUSTUP_HOME=/opt/rustup PATH=/opt/cargo/bin:$PATH
+RUN curl -fsSLo /tmp/rustup-init https://static.rust-lang.org/rustup/archive/1.29.3/x86_64-unknown-linux-gnu/rustup-init \
+ && echo "b1c8cb14e30889e7e2999e6b69e62d9e9b9ffc0f4df8180564d306d9680e6c55  /tmp/rustup-init" | sha256sum -c - \
+ && chmod +x /tmp/rustup-init \
+ && CARGO_HOME=/opt/cargo /tmp/rustup-init -y -q --no-modify-path --default-toolchain none --profile minimal \
+ && rm /tmp/rustup-init \
+ && test -x /opt/cargo/bin/rustup && rustup --help > /dev/null
+
 LABEL org.opencontainers.image.source=https://github.com/zeronsh/zgx \
       org.opencontainers.image.description="zgx CI: the Linux jobs' tools on xeon"
