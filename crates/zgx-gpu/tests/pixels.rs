@@ -8019,3 +8019,83 @@ fn translucent_overlap_composites_as_a_group_and_apart_takes_no_layer() {
 fn at_of(p: &[u8], x: usize, y: usize) -> &[u8] {
     &p[(y * 120 + x) * 4..(y * 120 + x) * 4 + 4]
 }
+/// A field's line is its text's at the device scale (Chrome's rounding of a
+/// normal line there): its caret as tall, and the line centred from it.
+/// Given after the field draws, a new scale places it again.
+#[test]
+fn a_fields_line_is_its_texts_at_a_device_scale() {
+    let _gpu_fixture = gpu_fixture();
+    use zgx::{compose::prelude::*, widgets::Ui};
+    const GEIST: &[u8] =
+        include_bytes!("../../zgx-desktop/examples/support/fonts/GeistVariable.ttf");
+    // The caret's top and height, in device pixels, and the text's height.
+    let caret = |scale: f32, before: bool| -> (f32, f32, f32) {
+        let mut gpu = GpuRenderer::new((240. * scale) as u32, (56. * scale) as u32).unwrap();
+        gpu.set_scale_factor(scale);
+        zgx_gpu::text::FontData::new(GEIST)
+            .unwrap()
+            .install(&mut gpu.text_system().borrow_mut());
+        let mut ui = Ui::new(240., 56.);
+        if before {
+            ui.scene.borrow_mut().set_pixel_scale(scale);
+        }
+        gpu.install_text(&mut ui.scene.borrow_mut());
+        let handle = ui.mount(
+            column().size(240., 56.).child(
+                component(|cx| text_input("Name", cx.state("Retained views".to_string())))
+                    .absolute()
+                    .left(10.)
+                    .top(10.)
+                    .w(220.)
+                    .h(36.)
+                    .px(8.)
+                    .border(1.)
+                    .font_family("Geist")
+                    .text_size(16.)
+                    .id("field"),
+            ),
+        );
+        ui.prepare_frame();
+        let field = handle.find("field").expect("the field");
+        ui.input.focus(&ui.scene, Some(field));
+        if let Some(editor) = ui.focused_editor() {
+            editor.editor.borrow_mut().set_selection(14, 14);
+            editor.refresh();
+        }
+        ui.prepare_frame();
+        if !before {
+            ui.scene.borrow_mut().set_pixel_scale(scale);
+            ui.prepare_frame();
+        }
+        let editor = ui.focused_editor().expect("the field focused");
+        let s = ui.scene.borrow();
+        // Its text: the one text node in the field.
+        fn text_in(s: &Scene, id: NodeId) -> Option<NodeId> {
+            if matches!(s.kind(id), NodeKind::Text { .. }) {
+                return Some(id);
+            }
+            s.children(id).iter().find_map(|&child| text_in(s, child))
+        }
+        let text = text_in(&s, editor.node).expect("the field's text");
+        let (caret, text) = (s.bounds(editor.caret), s.bounds(text));
+        (caret.y * scale, caret.height * scale, text.height * scale)
+    };
+    // Chrome's lines of 16 px Geist: 21 device pixels at 1x, 26 at 1.25x,
+    // 31 at 1.5x, 36 at 1.75x and 41 at 2x (the field's was 21 points at
+    // each), centred in the field's 34 points from 11 down.
+    for before in [true, false] {
+        for (scale, top, height) in [
+            (1., 17.5, 21.),
+            (1.25, 22., 26.),
+            (1.5, 26.5, 31.),
+            (1.75, 31., 36.),
+            (2., 35.5, 41.),
+        ] {
+            let (at, tall, text) = caret(scale, before);
+            let case = format!("{scale}x, scale before mount {before}");
+            assert!((at - top).abs() < 1e-3, "caret top {at}, {case}");
+            assert!((tall - height).abs() < 1e-3, "caret height {tall}, {case}");
+            assert!((text - height).abs() < 1e-3, "text height {text}, {case}");
+        }
+    }
+}
