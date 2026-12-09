@@ -2772,10 +2772,15 @@ fn raster_step(magnification: f32, current: Option<i32>) -> i32 {
     step.clamp(*RASTER_STEPS.start(), *RASTER_STEPS.end())
 }
 /// How much finer than it shows a layer rasterizes for its local
-/// transform: twice, turned off the right angles or skewed, its composite
-/// then averaging four samples a pixel (`supersampled`), so its edges and
-/// text antialias over a pixel as Chrome's, rasterized turned, do; once
-/// otherwise.
+/// transform: twice, turned off the right angles or skewed along both
+/// axes, its composite then averaging four samples a pixel
+/// (`supersampled`), so its edges and text antialias over a pixel as
+/// Chrome's, rasterized turned, do; once otherwise. Skewed along one axis
+/// (and turned by quarters), its rows (or columns) are the pixel grid's,
+/// each moved along it, which its own raster sampled bilinear draws as
+/// Chrome does, its rows where they are unskewed (a canvas label sheared
+/// across by half its height kept its ink's top row in Chrome on Linux;
+/// twice as fine it lost it).
 #[inline(always)]
 fn tilted(local: &zgx::scene::LocalTransform) -> f32 {
     match local.rotate == 0. && local.skew == (0., 0.) {
@@ -2788,7 +2793,7 @@ fn tilted(local: &zgx::scene::LocalTransform) -> f32 {
 fn tilted_factor(local: &zgx::scene::LocalTransform) -> f32 {
     let quarter = (local.rotate / std::f32::consts::FRAC_PI_2).rem_euclid(1.);
     let square = quarter.min(1. - quarter) < 1e-4;
-    match square && local.skew == (0., 0.) {
+    match square && (local.skew.0 == 0. || local.skew.1 == 0.) {
         true => 1.,
         false => SUPERSAMPLED,
     }
@@ -24059,6 +24064,45 @@ mod raster_step_tests {
                     );
                 }
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tilted_tests {
+    use super::{SUPERSAMPLED, tilted};
+    use std::f32::consts::FRAC_PI_2;
+    use zgx::scene::LocalTransform;
+    /// Turned off the right angles or skewed both ways, a layer rasterizes
+    /// finer; skewed along one axis, alone or turned by quarters, its rows
+    /// (or columns) stay the grid's and it rasterizes at its scale, as a
+    /// canvas label sheared across does (`canvas_text_transform`).
+    #[test]
+    fn a_layer_skewed_along_one_axis_rasterizes_at_its_scale() {
+        let local = |rotate: f32, skew: (f32, f32)| LocalTransform {
+            rotate,
+            skew,
+            ..LocalTransform::IDENTITY
+        };
+        let shear = 0.5_f32.atan();
+        for (rotate, skew) in [
+            (0., (shear, 0.)),
+            (0., (0., shear)),
+            (FRAC_PI_2, (shear, 0.)),
+            (-FRAC_PI_2, (0., shear)),
+        ] {
+            assert_eq!(tilted(&local(rotate, skew)), 1., "{rotate} {skew:?}");
+        }
+        for (rotate, skew) in [
+            (0., (shear, shear)),
+            (30_f32.to_radians(), (0., 0.)),
+            (30_f32.to_radians(), (shear, 0.)),
+        ] {
+            assert_eq!(
+                tilted(&local(rotate, skew)),
+                SUPERSAMPLED,
+                "{rotate} {skew:?}"
+            );
         }
     }
 }
