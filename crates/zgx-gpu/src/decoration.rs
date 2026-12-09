@@ -170,26 +170,71 @@ pub(crate) fn canvas_on(
     };
     let outer = shape(Rect::new(0., 0., width, height), radius);
     let mut canvas = Canvas::new();
+    // `None` once the background is drawn: a gradient repeated in tiles.
     let background = match &detail.background {
-        None => Brush::Solid(style.fill),
-        Some(Background::Brush(brush)) => brush.clone(),
+        None => Some(Brush::Solid(style.fill)),
+        Some(Background::Brush(brush)) => Some(brush.clone()),
         Some(Background::Linear { angle, stops }) => {
             if !angle.is_finite() {
                 return Err(GpuError("nonfinite gradient angle".into()));
             }
+            // CSS lays a gradient over the padding box (`background-origin`)
+            // and repeats it under the border (`background-clip` is the
+            // border box): a tile the padding box's size, each one placed
+            // where the repeat puts it, all cut to the box's corners.
+            let room = style.layout_border();
+            let (left, top) = (room.left.min(width), room.top.min(height));
+            let (inner_w, inner_h) = (
+                (width - left - room.right).max(0.),
+                (height - top - room.bottom).max(0.),
+            );
             let (sin, cos) = angle.sin_cos();
-            let half = (width * cos.abs() + height * sin.abs()) * 0.5;
-            Brush::linear(
-                Point::new(width * 0.5 - cos * half, height * 0.5 - sin * half),
-                Point::new(width * 0.5 + cos * half, height * 0.5 + sin * half),
-                stops.clone(),
-            )
-            .map_err(|e| GpuError(e.into()))?
+            let gradient = |(x, y, w, h): (f32, f32, f32, f32)| {
+                let half = (w * cos.abs() + h * sin.abs()) * 0.5;
+                Brush::linear(
+                    Point::new(x + w * 0.5 - cos * half, y + h * 0.5 - sin * half),
+                    Point::new(x + w * 0.5 + cos * half, y + h * 0.5 + sin * half),
+                    stops.clone(),
+                )
+                .map_err(|e| GpuError(e.into()))
+            };
+            let bordered = left > 0. || top > 0. || inner_w < width || inner_h < height;
+            // The tiles a range of steps of `size` from `start` covers; a
+            // tile a sliver wide repeats past counting, stretched instead.
+            let across = |start: f32, size: f32, extent: f32| {
+                let steps =
+                    ((-start / size).floor() as i32)..((extent - start) / size).ceil() as i32;
+                (size >= 1. && steps.len() <= 8).then_some(steps)
+            };
+            let tiles = across(left, inner_w, width).zip(across(top, inner_h, height));
+            if let (true, Some((columns, rows))) = (bordered, tiles) {
+                canvas.clip(outer.clone(), FillRule::Winding);
+                for row in rows {
+                    for column in columns.clone() {
+                        let tile = (
+                            left + column as f32 * inner_w,
+                            top + row as f32 * inner_h,
+                            inner_w,
+                            inner_h,
+                        );
+                        canvas.fill(
+                            Path::rectangle(Rect::new(tile.0, tile.1, tile.2, tile.3)),
+                            gradient(tile)?,
+                        );
+                    }
+                }
+                canvas.restore();
+                None
+            } else {
+                Some(gradient((0., 0., width, height))?)
+            }
         }
         // Drawn over the fill by the renderer, not rasterized.
-        Some(Background::Image { .. } | Background::Shader(_)) => Brush::Solid(style.fill),
+        Some(Background::Image { .. } | Background::Shader(_)) => Some(Brush::Solid(style.fill)),
     };
-    canvas.fill(outer.clone(), background);
+    if let Some(background) = background {
+        canvas.fill(outer.clone(), background);
+    }
     let borders = detail
         .border_widths
         .unwrap_or(Insets::all(style.border_width));
