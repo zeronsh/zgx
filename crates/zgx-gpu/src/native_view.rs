@@ -236,8 +236,12 @@ unsafe fn handles(device: &wgpu::Device, queue: &wgpu::Queue) -> Option<NativeFr
         frame.backend = backend::METAL;
         frame.device = Retained::as_ptr(hal.raw_device()).cast_mut().cast();
         let queue = unsafe { queue.as_hal::<wgpu::hal::api::Metal>() }?;
-        // The queue's own count holds it past this one.
-        frame.queue = Retained::as_ptr(&queue.as_raw()).cast_mut().cast();
+        // The queue's own count holds it past this one. The repository's
+        // wgpu-hal gives a `Retained`, crates.io's a reference: either is
+        // the queue's protocol object.
+        let raw = queue.as_raw();
+        let raw: &objc2::runtime::ProtocolObject<dyn objc2_metal::MTLCommandQueue> = &raw;
+        frame.queue = std::ptr::from_ref(raw).cast_mut().cast();
         return Some(frame);
     }
     #[cfg(not(any(windows, target_vendor = "apple")))]
