@@ -108,7 +108,9 @@ fn a_line_that_only_moves_keeps_its_spacing_below_2x() {
 /// Chrome's does there (AppKit's, by thirds; Chrome asks DirectWrite for
 /// subpixel places): a centred `o` whose box grows half a pixel at a time
 /// moves its ink a quarter pixel at a time, drawn from its own image at each
-/// place. On whole pixels, two places in four drew alike.
+/// place. On whole pixels, two places in four drew alike. DirectWrite's
+/// ClearType takes an offset down to a sixth of a pixel, as it does
+/// Chrome's: on Windows the quarters land at 0, 1/6, 1/2 and 2/3.
 #[cfg(any(target_os = "macos", windows))]
 #[test]
 fn a_glyph_keeps_its_quarter_pixel_place_at_1x_on_macos_and_windows() {
@@ -161,11 +163,18 @@ fn a_glyph_keeps_its_quarter_pixel_place_at_1x_on_macos_and_windows() {
         }
         centres.push(sum / ink);
     }
+    let place = |step: usize| {
+        let quarter = step as f32 * 0.25;
+        match cfg!(windows) {
+            true => (quarter * 6.).floor() / 6.,
+            false => quarter,
+        }
+    };
     for (step, pair) in centres.windows(2).enumerate() {
-        let moved = pair[1] - pair[0];
+        let (moved, want) = (pair[1] - pair[0], place(step + 1) - place(step));
         assert!(
-            (moved - 0.25).abs() < 0.06,
-            "step {step} to {}: ink moved {moved} ({centres:?})",
+            (moved - want).abs() < 0.06,
+            "step {step} to {}: ink moved {moved}, not {want} ({centres:?})",
             step + 1
         );
     }
