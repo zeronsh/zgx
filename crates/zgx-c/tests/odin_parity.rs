@@ -238,6 +238,18 @@ fn rust() -> BTreeSet<String> {
 }
 
 /// Every style: `style.<name>` (zgx-script's property table).
+/// How Luau gives a property's value, beyond the property: `type.Reactive`
+/// (a literal, a state, or a function of states, followed), while
+/// `zgx.d.luau.in` exports it.
+fn value_types() -> BTreeSet<String> {
+    let src = read("crates/zgx-script/types/zgx.d.luau.in");
+    ["Reactive"]
+        .into_iter()
+        .filter(|name| src.contains(&format!("export type {name}<")))
+        .map(|name| format!("type.{name}"))
+        .collect()
+}
+
 fn styles() -> BTreeSet<String> {
     zgx_c::prop_names().map(|n| format!("style.{n}")).collect()
 }
@@ -327,6 +339,7 @@ fn odin_has_everything_or_says_why_not() {
     let odin = odin_names();
     let mut items = luau();
     items.extend(styles());
+    items.extend(value_types());
     items.extend(rust());
 
     let mut unlisted = Vec::new();

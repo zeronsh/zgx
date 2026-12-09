@@ -91,9 +91,10 @@ pub mod kind {
 }
 /// A node's `flags`.
 pub mod flag {
-    /// It has interaction styles (a property whose `slot` isn't `OWN`) or a
-    /// recipe's (`extra::VARIANT`): its styles take a path of their own. A
-    /// node without it applies every style as its own and skips variants.
+    /// It has interaction styles (a property whose `slot` isn't `OWN`), a
+    /// recipe's (`extra::VARIANT`) or followed ones (a style given a state,
+    /// `extra::FOLLOW`): its styles take a path of their own. A node without
+    /// it applies every style as its own, of a literal, and skips variants.
     pub const STYLED: u16 = 1;
     /// It has what selectors match (`extra::ID` to `extra::LABEL`): a tree
     /// holding one, built while the thread has no owner, is kept to build
@@ -231,6 +232,12 @@ pub mod extra {
     /// Enter in a one-line input, ⌘Enter (Ctrl+Enter elsewhere) in one of
     /// several lines. An input's `LABEL` is also its accessible name.
     pub const ON_SUBMIT: u16 = 0xF015;
+    /// A style that follows the states it reads (a [`super::StyleFn`]): it
+    /// writes the style's property and value, as a literal one is given,
+    /// asked again as they change. Its node is styled apart
+    /// ([`super::flag::STYLED`]), as one given a style's state (`tag::STATE_*`
+    /// on a style) is.
+    pub const FOLLOW: u16 = 0xF016;
     /// The first area's first property: area `n`'s are `0xF000 + n * 0x100..`
     /// (`areas`).
     pub const AREA: u16 = 0xF100;
@@ -317,6 +324,10 @@ impl RawStr {
 /// An input's submit: its text, UTF-8, `len` long, live for the call.
 pub type SubmitFn =
     unsafe extern "C" fn(data: *mut c_void, user: *mut c_void, text: *const u8, len: usize);
+/// A followed style ([`extra::FOLLOW`]): writes a style's property and its
+/// value to `out` as a literal one is given (its text lent until it is
+/// asked again), or leaves `out.prop` past the styles for none.
+pub type StyleFn = unsafe extern "C" fn(data: *mut c_void, user: *mut c_void, out: *mut RawProp);
 
 /// One layer of a recipe: its base (`axis` [`BASE`]), an axis's option, or
 /// a compound rule ([`COMPOUND`]) applying where each axis's option is in
@@ -1072,6 +1083,7 @@ enum Pick {
 #[inline(never)]
 unsafe fn styled(mut view: View, own: &[RawProp]) -> View {
     let mut lits: Vec<(Prop, Lit)> = Vec::new();
+    let mut followed: Vec<Followed> = Vec::new();
     let mut slots: [Vec<(Prop, Lit)>; 4] = Default::default();
     let mut menu: Vec<(Prop, Lit)> = Vec::new();
     let mut recipe: Option<Rc<Recipe>> = None;
@@ -1094,9 +1106,22 @@ unsafe fn styled(mut view: View, own: &[RawProp]) -> View {
                 tag::STATE_INT => picks.push((p.word as usize, Pick::State(unsafe { held(p.a) }))),
                 _ => {}
             },
+            extra::FOLLOW if p.tag == tag::FN && p.a != 0 => {
+                // SAFETY: a function of this type, the caller's.
+                let f = unsafe { std::mem::transmute::<usize, StyleFn>(p.a as usize) };
+                followed.push(Followed::Given(called(f, p)));
+            }
             0xF000.. => {}
             prop => {
-                if let (Some(prop), Some(lit)) = (Prop::ALL.get(prop as usize), lit(p)) {
+                let Some(prop) = Prop::ALL.get(prop as usize) else {
+                    continue;
+                };
+                // SAFETY: the caller's.
+                if p.slot == slot::OWN
+                    && let Some(state) = unsafe { Followed::of(*prop, p) }
+                {
+                    followed.push(state);
+                } else if let Some(lit) = lit(p) {
                     match p.slot {
                         slot::OWN => lits.push((*prop, lit)),
                         s @ slot::HOVER..=slot::DISABLED => {
@@ -1112,9 +1137,10 @@ unsafe fn styled(mut view: View, own: &[RawProp]) -> View {
     if !menu.is_empty() {
         view = view.context_menu_style(apply_all(zgx::style::Styles::new(), &menu));
     }
+    let following = (!followed.is_empty()).then(|| Following::new(followed, &lits));
     let Some(recipe) = recipe else {
         apply_in(view.styles_mut(), &lits);
-        return interactions(view, slots);
+        return following_in(interactions(view, slots), following);
     };
     let axes = recipe.axes_len();
     let key = move |picks: &[(usize, Pick)]| -> Box<[u16]> {
@@ -1142,7 +1168,7 @@ unsafe fn styled(mut view: View, own: &[RawProp]) -> View {
             over(&mut merged, &slots[slot]);
             merged
         });
-        return interactions(view, slots);
+        return following_in(interactions(view, slots), following);
     }
     // Chosen by states: restyled in place as they change.
     apply_in(view.styles_mut(), &lits);
@@ -1157,6 +1183,9 @@ unsafe fn styled(mut view: View, own: &[RawProp]) -> View {
             .cloned()
             .collect();
         over(&mut merged, &own_lits);
+        if let Some(following) = &following {
+            over(&mut merged, &following.now());
+        }
         apply_all(zgx::style::Styles::new(), &merged)
     });
     let mut last: Option<Box<[u16]>> = None;
@@ -1173,6 +1202,113 @@ unsafe fn styled(mut view: View, own: &[RawProp]) -> View {
             (!lits.is_empty()).then(|| apply_all(zgx::style::Styles::new(), &lits))
         }))
     })
+}
+
+/// A style that follows a state: its property's value read as it changes
+/// (a number, a colour as `0xRRGGBBAA` or below 0 for none, a switch, a
+/// text), or a [`StyleFn`]'s property and value.
+enum Followed {
+    Num(Prop, Signal<f64>),
+    F32(Prop, Signal<f32>),
+    Int(Prop, Signal<i64>),
+    Bool(Prop, Signal<bool>),
+    Str(Prop, Signal<String>),
+    Given(Called<StyleFn>),
+}
+impl Followed {
+    /// `p`, a style `prop`'s, if it gives a state.
+    ///
+    /// # Safety
+    /// As [`made`]'s.
+    unsafe fn of(prop: Prop, p: &RawProp) -> Option<Self> {
+        if p.a == 0 {
+            return None;
+        }
+        // SAFETY (each): the caller's.
+        Some(match p.tag {
+            tag::STATE_NUM => Self::Num(prop, unsafe { held(p.a) }),
+            tag::STATE_F32 => Self::F32(prop, unsafe { held(p.a) }),
+            tag::STATE_INT => Self::Int(prop, unsafe { held(p.a) }),
+            tag::STATE_BOOL => Self::Bool(prop, unsafe { held(p.a) }),
+            tag::STATE_STR => Self::Str(prop, unsafe { held(p.a) }),
+            _ => return None,
+        })
+    }
+    /// Its property and value now, followed (none: unset).
+    fn now(&self) -> Option<(Prop, Lit)> {
+        Some(match self {
+            Self::Num(prop, s) => (*prop, Lit::Num(s.get() as f32)),
+            Self::F32(prop, s) => (*prop, Lit::Num(s.get())),
+            Self::Int(prop, s) => {
+                let n = s.get();
+                match prop.ty() {
+                    crate::node::Ty::Color if n < 0 => return None,
+                    crate::node::Ty::Color => {
+                        let [r, g, b, a] = (n as u32).to_be_bytes();
+                        (*prop, Lit::Color(Color(r, g, b, a)))
+                    }
+                    _ => (*prop, Lit::Num(n as f32)),
+                }
+            }
+            Self::Bool(prop, s) => (*prop, Lit::Bool(s.get())),
+            Self::Str(prop, s) => (*prop, s.with(|text| Lit::Str(text.as_str().into()))),
+            Self::Given((f, data, user)) => {
+                let mut out = RawProp {
+                    prop: u16::MAX,
+                    tag: 0,
+                    slot: 0,
+                    word: 0,
+                    a: 0,
+                    b: 0,
+                    c: 0,
+                };
+                // SAFETY: the caller's: live as long as the view; its text
+                // lent until it is asked again, read here.
+                unsafe { (*f)(*data, *user, &mut out) };
+                (*Prop::ALL.get(usize::from(out.prop))?, lit(&out)?)
+            }
+        })
+    }
+}
+/// A node's followed styles, and the literal ones they set together with
+/// (a transform's parts, corners: each set whole).
+struct Following {
+    fixed: Vec<(Prop, Lit)>,
+    followed: Vec<Followed>,
+}
+impl Following {
+    fn new(followed: Vec<Followed>, lits: &[(Prop, Lit)]) -> Rc<Self> {
+        let whole = |prop: Prop| is_transform(prop) || is_corner(prop);
+        let joined = followed.iter().any(|f| match f {
+            Followed::Num(p, _)
+            | Followed::F32(p, _)
+            | Followed::Int(p, _)
+            | Followed::Bool(p, _)
+            | Followed::Str(p, _) => whole(*p),
+            Followed::Given(_) => true,
+        });
+        let fixed = match joined {
+            true => lits.iter().filter(|(p, _)| whole(*p)).cloned().collect(),
+            false => Vec::new(),
+        };
+        Rc::new(Self { fixed, followed })
+    }
+    /// Its styles now, read as they change.
+    fn now(&self) -> Vec<(Prop, Lit)> {
+        let mut lits = self.fixed.clone();
+        let now: Vec<(Prop, Lit)> = self.followed.iter().filter_map(Followed::now).collect();
+        over(&mut lits, &now);
+        lits
+    }
+}
+/// `view` restyled in place as its followed styles' states change.
+fn following_in(view: View, following: Option<Rc<Following>>) -> View {
+    match following {
+        Some(following) => {
+            view.reactive_style(move || apply_all(zgx::style::Styles::new(), &following.now()))
+        }
+        None => view,
+    }
 }
 
 /// The hover, press, focus and disabled styles, each where it sets any.
