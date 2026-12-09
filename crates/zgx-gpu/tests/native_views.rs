@@ -442,7 +442,11 @@ mod platform {
     unsafe fn device(frame: &NativeFrame) -> ash::Device {
         let entry = ash::StaticFn {
             // SAFETY: the frame's `vkGetInstanceProcAddr`.
-            get_instance_proc_addr: unsafe { std::mem::transmute(frame.get_instance_proc_addr) },
+            get_instance_proc_addr: unsafe {
+                std::mem::transmute::<*const std::ffi::c_void, vk::PFN_vkGetInstanceProcAddr>(
+                    frame.get_instance_proc_addr,
+                )
+            },
         };
         unsafe {
             let instance =
