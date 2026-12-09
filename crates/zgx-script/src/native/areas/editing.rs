@@ -22,9 +22,11 @@ use zgx::{
     compose::{Context, View},
     input::{EventContext, EventPhase, InputEvent, Key},
     reactive::Signal,
+    rich_text::LineStyle,
     scene::Color,
     text_edit::{InputMode, TextEditor},
     theme::{ThemeScope, TokenId, tok},
+    widgets::{EditorUnderline, LineInset, LineMark, SpanStyle},
 };
 
 /// This area's number.
@@ -62,6 +64,18 @@ pub(super) const AREA: Area = Area {
         ("ON_COMMIT", extra::ON_COMMIT),
         ("ON_CARET", extra::ON_CARET),
         ("ON_TOP_LINE", extra::ON_TOP_LINE),
+        ("HIGHLIGHT", extra::HIGHLIGHT),
+        ("DECORATIONS", extra::DECORATIONS),
+        ("UNDERLINES", extra::UNDERLINES),
+        ("FIND_QUERY", extra::FIND_QUERY),
+        ("FIND_CASE", extra::FIND_CASE),
+        ("FIND_CURRENT", extra::FIND_CURRENT),
+        ("FIND_LIMIT", extra::FIND_LIMIT),
+        ("FIND_COLOR", extra::FIND_COLOR),
+        ("FIND_CURRENT_COLOR", extra::FIND_CURRENT_COLOR),
+        ("LINE_INSETS", extra::LINE_INSETS),
+        ("LINE_MARKS", extra::LINE_MARKS),
+        ("GROUP_SCROLLBAR", extra::GROUP_SCROLLBAR),
     ],
 };
 
@@ -106,6 +120,175 @@ pub mod extra {
     pub const ON_CARET: u16 = AT + 15;
     /// Told its first line in view as it changes (a [`TopLineFn`](super::TopLineFn)).
     pub const ON_TOP_LINE: u16 = AT + 16;
+    /// Styles a text area's lines, as a code editor colours its syntax (a
+    /// [`HighlightFn`](super::HighlightFn)): asked for the lines in view, and again only for
+    /// those that change, so it reads nothing but its arguments.
+    pub const HIGHLIGHT: u16 = AT + 17;
+    /// Ranges of a text area's text marked with a colour behind them (a
+    /// [`RangesFn`](super::RangesFn)), run again as the states it reads change.
+    pub const DECORATIONS: u16 = AT + 18;
+    /// Ranges of a text area's text underlined (a [`RangesFn`](super::RangesFn), each
+    /// range's `style` its line's), run again as the states it reads
+    /// change.
+    pub const UNDERLINES: u16 = AT + 19;
+    /// A search's matches in its text marked (`tag::STATE_STR`, the query
+    /// followed): the props `FIND_*` after it say how.
+    pub const FIND_QUERY: u16 = AT + 20;
+    /// Its case matched (`tag::BOOL`, or a boolean state; on unless given).
+    pub const FIND_CASE: u16 = AT + 21;
+    /// Which match is the current one, from 1 (`tag::STATE_INT`; 0 none).
+    pub const FIND_CURRENT: u16 = AT + 22;
+    /// At most this many marked (`tag::NUM`).
+    pub const FIND_LIMIT: u16 = AT + 23;
+    /// The matches' colour (the theme's selection's unless given).
+    pub const FIND_COLOR: u16 = AT + 24;
+    /// The current match's colour (the theme's warning's unless given).
+    pub const FIND_CURRENT_COLOR: u16 = AT + 25;
+    /// Room around each line of a text area (a [`LineInsetFn`](super::LineInsetFn)).
+    pub const LINE_INSETS: u16 = AT + 26;
+    /// Shapes beside each line of a text area (a [`LineMarksFn`](super::LineMarksFn)).
+    pub const LINE_MARKS: u16 = AT + 27;
+    /// Its lines' scroll groups get a scrollbar as a scroll view's
+    /// (`tag::BOOL`).
+    pub const GROUP_SCROLLBAR: u16 = AT + 28;
+}
+
+/// A styled range of a line (`HighlightFn`'s): its bytes `from..to`, a
+/// colour and a wash (each a tag, `tag::COLOR` or `TOKEN`, 0 for none, and
+/// its word), a weight (0 the text's), a size and a line pitch (0 the
+/// text's), and `flags`: 1 italic, 2 struck, 4 underlined, 8 monospaced.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct RawSpan {
+    pub from: u32,
+    pub to: u32,
+    pub color: u32,
+    pub bg: u32,
+    pub size: f32,
+    pub line_height: f32,
+    pub weight: u16,
+    pub color_tag: u8,
+    pub bg_tag: u8,
+    pub flags: u8,
+    pub _pad: [u8; 3],
+}
+/// A text area's line styled: its text, lent for the call, and what the
+/// line before it left (0 before the first). Its spans are written to
+/// `spans` and `len`, lent until the next call; it returns what it leaves
+/// the next line.
+pub type HighlightFn = unsafe extern "C" fn(
+    data: *mut c_void,
+    user: *mut c_void,
+    line: RawStr,
+    state: u32,
+    spans: *mut *const RawSpan,
+    len: *mut usize,
+) -> u32;
+/// A range of a text area's text (`RangesFn`'s): its bytes `from..to`, its
+/// colour (`color_tag` `tag::COLOR` or `TOKEN`, 0 the default) and, for an
+/// underline, how it is drawn (`style`: 0 wavy, else a
+/// `rich_text::LineStyle`'s place plus 1).
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct RawRange {
+    pub from: u64,
+    pub to: u64,
+    pub color: u32,
+    pub color_tag: u8,
+    pub style: u8,
+    pub _pad: [u8; 2],
+}
+/// A text area's ranges, written to `ranges` and `len`, lent until the
+/// next call.
+pub type RangesFn = unsafe extern "C" fn(
+    data: *mut c_void,
+    user: *mut c_void,
+    ranges: *mut *const RawRange,
+    len: *mut usize,
+);
+/// A line's room (`LineInsetFn`'s): points before, above and below it; its
+/// scroll group (below 0, none); hidden, or never wrapped.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct RawLineInset {
+    pub left: f32,
+    pub above: f32,
+    pub below: f32,
+    pub group: i64,
+    pub hidden: bool,
+    pub nowrap: bool,
+}
+/// A line's room, given its index, its text (lent for the call) and what
+/// the line before it left its highlighter, written to `out`.
+pub type LineInsetFn = unsafe extern "C" fn(
+    data: *mut c_void,
+    user: *mut c_void,
+    index: u64,
+    line: RawStr,
+    state: u32,
+    out: *mut RawLineInset,
+);
+/// A shape beside a line (`LineMarksFn`'s), as `widgets::LineMark`: its box
+/// (`w` or `h` infinite to the area's edge, the line's bottom), corner
+/// radius, border width and label size; its fill, border and label colours
+/// (each a tag, `tag::COLOR` or `TOKEN`, 0 for none, and its word); `flags`
+/// 1 from the right edge, 2 a monospaced label, 4 tabular figures, 8 over
+/// the text, 16 pinned as its group scrolls; its label, lent.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct RawLineMark {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+    pub bottom: f32,
+    pub radius: f32,
+    pub border_width: f32,
+    pub label_size: f32,
+    pub fill: u32,
+    pub border_color: u32,
+    pub label_color: u32,
+    pub fill_tag: u8,
+    pub border_tag: u8,
+    pub label_tag: u8,
+    pub flags: u8,
+    pub label: RawStr,
+}
+/// A line's marks, given its index, its text and what the line before it
+/// left its highlighter, written to `marks` and `len`, lent until the next
+/// call.
+pub type LineMarksFn = unsafe extern "C" fn(
+    data: *mut c_void,
+    user: *mut c_void,
+    index: u64,
+    line: RawStr,
+    state: u32,
+    marks: *mut *const RawLineMark,
+    len: *mut usize,
+);
+
+/// A colour given as a tag and its word, in `theme`.
+fn shade_in(tag: u8, word: u32, theme: &ThemeScope) -> Option<Color> {
+    match tag {
+        tag::COLOR => {
+            let [r, g, b, a] = word.to_be_bytes();
+            Some(Color(r, g, b, a))
+        }
+        tag::TOKEN => theme.get(token(word)?).color(),
+        _ => None,
+    }
+}
+/// What a function lent: `len` items at `at`.
+///
+/// # Safety
+/// `at` is null or `len` items, live while the slice is.
+unsafe fn lent_slice<'a, T>(at: *const T, len: usize) -> &'a [T] {
+    if at.is_null() || len == 0 {
+        &[]
+    } else {
+        // SAFETY: the caller's.
+        unsafe { std::slice::from_raw_parts(at, len) }
+    }
 }
 
 /// Where a text area's caret is: its line and column (characters), from 1;
@@ -204,6 +387,23 @@ struct Options {
     commit: Option<Called<SubmitFn>>,
     caret: Option<Called<CaretFn>>,
     top_line: Option<Called<TopLineFn>>,
+    highlight: Option<Called<HighlightFn>>,
+    decorations: Option<Called<RangesFn>>,
+    underlines: Option<Called<RangesFn>>,
+    find: Option<Box<Find>>,
+    line_insets: Option<Called<LineInsetFn>>,
+    line_marks: Option<Called<LineMarksFn>>,
+    group_scrollbar: bool,
+}
+
+/// A search's matches marked in a text area (`extra::FIND_*`).
+struct Find {
+    query: Signal<String>,
+    case: Option<Flag>,
+    current: Option<Signal<i64>>,
+    limit: usize,
+    color: Option<Shade>,
+    current_color: Option<Shade>,
 }
 
 /// What an input's properties of this area make of it.
@@ -258,6 +458,69 @@ unsafe fn editor(own: &[RawProp]) -> Option<Box<dyn super::Editor>> {
                 let f = unsafe { std::mem::transmute::<usize, TopLineFn>(p.a as usize) };
                 o.top_line = Some(called(f, p));
             }
+            extra::HIGHLIGHT if p.tag == tag::FN && p.a != 0 => {
+                // SAFETY: as above.
+                let f = unsafe { std::mem::transmute::<usize, HighlightFn>(p.a as usize) };
+                o.highlight = Some(called(f, p));
+            }
+            extra::DECORATIONS | extra::UNDERLINES if p.tag == tag::FN && p.a != 0 => {
+                // SAFETY: as above.
+                let f = unsafe { std::mem::transmute::<usize, RangesFn>(p.a as usize) };
+                match p.prop {
+                    extra::DECORATIONS => o.decorations = Some(called(f, p)),
+                    _ => o.underlines = Some(called(f, p)),
+                }
+            }
+            extra::FIND_QUERY if p.tag == tag::STATE_STR && p.a != 0 => {
+                o.find = Some(Box::new(Find {
+                    query: unsafe { held(p.a) },
+                    case: None,
+                    current: None,
+                    limit: usize::MAX,
+                    color: None,
+                    current_color: None,
+                }));
+            }
+            extra::FIND_CASE => {
+                if let Some(find) = &mut o.find {
+                    find.case = unsafe { Flag::of(p) };
+                }
+            }
+            extra::FIND_CURRENT if p.tag == tag::STATE_INT && p.a != 0 => {
+                if let Some(find) = &mut o.find {
+                    find.current = Some(unsafe { held(p.a) });
+                }
+            }
+            extra::FIND_LIMIT if p.tag == tag::NUM => {
+                if let Some(find) = &mut o.find {
+                    let limit = f64::from_bits(p.a);
+                    find.limit = if limit >= 0. {
+                        limit as usize
+                    } else {
+                        usize::MAX
+                    };
+                }
+            }
+            extra::FIND_COLOR | extra::FIND_CURRENT_COLOR => {
+                if let Some(find) = &mut o.find {
+                    let shade = unsafe { Shade::of(p) };
+                    match p.prop {
+                        extra::FIND_COLOR => find.color = shade,
+                        _ => find.current_color = shade,
+                    }
+                }
+            }
+            extra::LINE_INSETS if p.tag == tag::FN && p.a != 0 => {
+                // SAFETY: as above.
+                let f = unsafe { std::mem::transmute::<usize, LineInsetFn>(p.a as usize) };
+                o.line_insets = Some(called(f, p));
+            }
+            extra::LINE_MARKS if p.tag == tag::FN && p.a != 0 => {
+                // SAFETY: as above.
+                let f = unsafe { std::mem::transmute::<usize, LineMarksFn>(p.a as usize) };
+                o.line_marks = Some(called(f, p));
+            }
+            extra::GROUP_SCROLLBAR => o.group_scrollbar = on(p),
             super::controls::extra::ON_CHANGE if p.tag == tag::FN && p.a != 0 => {
                 // SAFETY: as above.
                 let f = unsafe { std::mem::transmute::<usize, ChangedFn>(p.a as usize) };
@@ -290,6 +553,7 @@ impl super::Editor for Options {
         };
         let mut view = base(text.clone());
         let theme = cx.theme();
+        view = code(view, &mut self, &text, &theme);
         if let Some(shade) = self.placeholder_color {
             let theme = theme.clone();
             view = view.placeholder_color_when(move || {
@@ -371,6 +635,219 @@ impl super::Editor for Options {
         }
         view
     }
+}
+
+/// A code editor's options: its highlighter, ranges, a search's matches
+/// and its lines' room and marks.
+fn code(mut view: View, o: &mut Options, text: &Signal<String>, theme: &Rc<ThemeScope>) -> View {
+    if let Some((f, data, user)) = o.highlight.take() {
+        let theme = theme.clone();
+        view = view.span_highlighter(move |line, state| {
+            let (mut at, mut len) = (std::ptr::null(), 0);
+            // SAFETY: the caller's: live as long as the view; its spans
+            // lent until its next call.
+            let next = unsafe { f(data, user, RawStr::of(line), state, &mut at, &mut len) };
+            let spans = unsafe { lent_slice(at, len) };
+            let out = spans
+                .iter()
+                .filter_map(|s| span_of(s, line, &theme))
+                .collect();
+            (out, next)
+        });
+    }
+    let ranges = |(f, data, user): Called<RangesFn>| {
+        move || {
+            let (mut at, mut len) = (std::ptr::null(), 0);
+            // SAFETY: as above.
+            unsafe { f(data, user, &mut at, &mut len) };
+            unsafe { lent_slice(at, len) }.to_vec()
+        }
+    };
+    let given = o.decorations.take().map(ranges).map(|given| {
+        let theme = theme.clone();
+        move || {
+            let fallback = theme.color(tok::SELECTION);
+            let list = given();
+            list.iter()
+                .filter(|r| r.to >= r.from)
+                .map(|r| {
+                    let color = shade_in(r.color_tag, r.color, &theme).unwrap_or(fallback);
+                    (r.from as usize..r.to as usize, color)
+                })
+                .collect::<Vec<_>>()
+        }
+    });
+    let found = o.find.take().map(|find| {
+        let (text, theme) = (text.clone(), theme.clone());
+        move || {
+            let query = find.query.get();
+            if query.is_empty() {
+                return Vec::new();
+            }
+            let case = match &find.case {
+                Some(Flag::Fixed(on)) => *on,
+                Some(Flag::State(s)) => s.get(),
+                None => true,
+            };
+            let current = find.current.as_ref().map_or(0, |c| c.get().max(0) as usize);
+            let marked = (find.color.as_ref())
+                .and_then(|c| c.get(&theme))
+                .unwrap_or_else(|| theme.color(tok::SELECTION));
+            let strong = (find.current_color.as_ref())
+                .and_then(|c| c.get(&theme))
+                .unwrap_or_else(|| theme.color(tok::WARNING));
+            let (found, _) = text.with(|text| {
+                crate::value::find_all(&[text.as_bytes()], query.as_bytes(), case, find.limit)
+            });
+            (found.into_iter().enumerate())
+                .map(|(i, (from, to))| (from..to, if i + 1 == current { strong } else { marked }))
+                .collect()
+        }
+    });
+    match (given, found) {
+        (Some(given), Some(found)) => {
+            view = view.decorations(move || {
+                let mut all = given();
+                all.extend(found());
+                all
+            });
+        }
+        (Some(given), None) => view = view.decorations(given),
+        (None, Some(found)) => view = view.decorations(found),
+        (None, None) => {}
+    }
+    if let Some(lines) = o.underlines.take().map(ranges) {
+        let theme = theme.clone();
+        view = view.underlines(move || {
+            let danger = theme.color(tok::DANGER);
+            (lines().iter().filter(|r| r.to >= r.from))
+                .map(|r| EditorUnderline {
+                    range: r.from as usize..r.to as usize,
+                    color: shade_in(r.color_tag, r.color, &theme).unwrap_or(danger),
+                    line: match r.style {
+                        1 => LineStyle::Solid,
+                        2 => LineStyle::Double,
+                        3 => LineStyle::Dotted,
+                        4 => LineStyle::Dashed,
+                        _ => LineStyle::Wavy,
+                    },
+                })
+                .collect()
+        });
+    }
+    if let Some((f, data, user)) = o.line_insets.take() {
+        view = view.line_insets(move |index, line, state| {
+            let mut out = RawLineInset {
+                group: -1,
+                ..RawLineInset::default()
+            };
+            // SAFETY: as above.
+            unsafe { f(data, user, index as u64, RawStr::of(line), state, &mut out) };
+            if out.hidden {
+                return LineInset::hidden();
+            }
+            let room = |n: f32| if n.is_finite() { n.max(0.) } else { 0. };
+            let mut inset = LineInset::new(room(out.left), room(out.above), room(out.below));
+            if out.group >= 0 {
+                inset = inset.in_group(out.group.min(i64::from(u32::MAX)) as u32);
+            }
+            if out.nowrap {
+                inset = inset.unwrapped();
+            }
+            inset
+        });
+    }
+    if let Some((f, data, user)) = o.line_marks.take() {
+        let theme = theme.clone();
+        view = view.line_marks(move |index, line, state| {
+            let (mut at, mut len) = (std::ptr::null(), 0);
+            // SAFETY: as above.
+            unsafe {
+                f(
+                    data,
+                    user,
+                    index as u64,
+                    RawStr::of(line),
+                    state,
+                    &mut at,
+                    &mut len,
+                )
+            };
+            let marks = unsafe { lent_slice(at, len) };
+            marks.iter().map(|m| mark_of(m, &theme)).collect()
+        });
+    }
+    if o.group_scrollbar {
+        view = view.group_scrollbar();
+    }
+    view
+}
+
+/// A span as the editor takes it: within `line`'s characters, styled.
+fn span_of(
+    s: &RawSpan,
+    line: &str,
+    theme: &ThemeScope,
+) -> Option<(std::ops::Range<usize>, SpanStyle)> {
+    let (mut start, mut end) = (
+        (s.from as usize).min(line.len()),
+        (s.to as usize).min(line.len()),
+    );
+    if end <= start {
+        return None;
+    }
+    while !line.is_char_boundary(start) {
+        start -= 1;
+    }
+    while !line.is_char_boundary(end) {
+        end += 1;
+    }
+    let mut style = SpanStyle::default();
+    style.color = shade_in(s.color_tag, s.color, theme);
+    style.background = shade_in(s.bg_tag, s.bg, theme);
+    style.weight = (s.weight != 0).then(|| s.weight.clamp(1, 1000));
+    style.italic = s.flags & 1 != 0;
+    style.strike = s.flags & 2 != 0;
+    style.underline = s.flags & 4 != 0;
+    if s.flags & 8 != 0 {
+        style = style.mono();
+    }
+    if s.size > 0. {
+        style = style.size(s.size.clamp(1., 512.));
+    }
+    if s.line_height > 0. {
+        style = style.line_height(s.line_height.clamp(1., 1024.));
+    }
+    Some((start..end, style))
+}
+
+/// A line mark as the editor takes it.
+fn mark_of(m: &RawLineMark, theme: &ThemeScope) -> LineMark {
+    let clear = Color(0, 0, 0, 0);
+    let length = |n: f32| if n.is_nan() { 0. } else { n.max(0.) };
+    let number = |n: f32| if n.is_nan() { 0. } else { n };
+    let fill = shade_in(m.fill_tag, m.fill, theme).unwrap_or(clear);
+    let mut made = LineMark::new(number(m.x), number(m.y), length(m.w), length(m.h), fill);
+    made.bottom = number(m.bottom);
+    made.radius = length(m.radius);
+    made.border_color = shade_in(m.border_tag, m.border_color, theme).unwrap_or(clear);
+    made.border_width = length(m.border_width);
+    made.from_right = m.flags & 1 != 0;
+    made = made.mono(m.flags & 2 != 0).tabular(m.flags & 4 != 0);
+    made.over_text = m.flags & 8 != 0;
+    made.pinned = m.flags & 16 != 0;
+    if m.label.len > 0 {
+        // SAFETY: the caller's: lent with the mark.
+        let label = unsafe { std::slice::from_raw_parts(m.label.at, m.label.len) };
+        let color = shade_in(m.label_tag, m.label_color, theme).unwrap_or(Color(0, 0, 0, 255));
+        let size = if m.label_size > 0. {
+            m.label_size.clamp(1., 512.)
+        } else {
+            13.
+        };
+        made.label = Some((String::from_utf8_lossy(label).into(), color, size));
+    }
+    made
 }
 
 /// Tells `f` of `text`.

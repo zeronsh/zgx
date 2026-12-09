@@ -29,6 +29,12 @@ colours, a code editor's `ui.line_numbers`, `ui.tab_indent` and
 `ui.current_line`, `ui.on_caret`, `ui.on_top_line`, and `ui.on_commit`
 (Enter, or leaving it changed). `ui.on_change` makes an input controlled:
 its value is what it shows, and what is typed goes to the handler instead.
+A text area takes a code editor's looks too: `ui.highlight` (a proc
+styling each line, carrying a state from line to line), `ui.decorations`
+and `ui.underlines` (ranges washed or underlined), `ui.find_matches`
+(a query state's matches marked, the current one apart), and
+`ui.line_insets`, `ui.line_marks` and `ui.group_scrollbar` (room, gutter
+shapes and scroll groups for lines, as a notebook's cells have).
 `ui.post` runs a proc on the app's thread from any thread, in the order
 posted. Posts made before the app runs wait for it; once it has ended, a
 post only calls its `free`, which runs once either way. Nothing wakes

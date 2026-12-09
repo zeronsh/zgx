@@ -195,3 +195,122 @@ a_text_area_tells_where_its_caret_and_first_line_are :: proc(t: ^testing.T) {
 	testing.expect(t, ui.type_text(h, "\n3\n4\n5\n6\n7\n8\n9\n10"))
 	testing.expect(t, heard.top_line > 1, "its first line in view moved on")
 }
+
+@(private = "file")
+Lines :: struct {
+	heard:  [dynamic]string,
+	states: [dynamic]u32,
+}
+@(private = "file")
+each_line :: proc(line: string, state: u32, spans: ^[dynamic]ui.Span, data: rawptr) -> u32 {
+	l := cast(^Lines)data
+	append(&l.heard, strings.clone(line))
+	append(&l.states, state)
+	append(spans, ui.Span{to = len(line), color = .Accent, weight = 600})
+	return state + 1
+}
+
+@(test)
+a_highlighter_hears_each_line_and_what_the_one_before_left :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	lines: Lines
+	defer {for s in lines.heard {delete(s)}; delete(lines.heard); delete(lines.states)}
+	code := ui.state("one\ntwo")
+	ui.mount(h, ui.column({ui.textarea({code, ui.highlight(each_line, &lines)})}))
+	found := false
+	for line, i in lines.heard {
+		if line == "two" {found = true; testing.expect_value(t, lines.states[i], 1)}
+	}
+	testing.expect(t, found, "the second line asked, with what the first left")
+}
+
+// A text area's ranges, a search's matches, washes and marks, drawn by a
+// video stage (no window): its pixels say what shows where.
+@(private = "file")
+Code :: struct {
+	query:         ui.Str,
+	insets, marks: int,
+}
+@(private = "file")
+code: Code
+@(private = "file")
+green_word :: proc(out: ^[dynamic]ui.Decoration, _: rawptr) {append(out, ui.Decoration{0, 4, ui.rgb(0x00ff00)})}
+@(private = "file")
+magenta_wave :: proc(out: ^[dynamic]ui.Underline, _: rawptr) {append(out, ui.Underline{from = 5, to = 9, color = ui.rgb(0xff00ff), style = .Solid})}
+@(private = "file")
+yellow_wash :: proc(line: string, state: u32, spans: ^[dynamic]ui.Span, _: rawptr) -> u32 {
+	append(spans, ui.Span{from = 10, to = min(14, len(line)), bg = ui.rgb(0xffff00)})
+	return 0
+}
+@(private = "file")
+roomy :: proc(index: int, line: string, state: u32, _: rawptr) -> ui.Line_Inset {
+	code.insets += 1
+	return {left = 12, above = 2, group = 1}
+}
+@(private = "file")
+blue_rule :: proc(index: int, line: string, state: u32, marks: ^[dynamic]ui.Line_Mark, _: rawptr) {
+	code.marks += 1
+	// In the gutter left of its scroll group, held there as the group scrolls.
+	append(marks, ui.Line_Mark{x = 0, y = 0, w = 6, h = 12, fill = ui.rgb(0x0000ff), pinned = true})
+}
+@(private = "file")
+code_view :: proc(_: ^ui.Video_Clock, _: rawptr) -> ui.Node {
+	code.query = ui.state("here")
+	return ui.column({
+		ui.w(240),
+		ui.h(80),
+		ui.bg(ui.rgb(0x000000)),
+		ui.textarea({
+			ui.state("find me here and more"),
+			ui.w(240),
+			ui.h(80),
+			ui.text_size(16),
+			ui.find_matches(code.query, color = ui.rgb(0xff0000)),
+			ui.decorations(green_word),
+			ui.underlines(magenta_wave),
+			ui.highlight(yellow_wash),
+			ui.line_insets(roomy),
+			ui.line_marks(blue_rule),
+			ui.group_scrollbar(),
+		}),
+	})
+}
+@(private = "file")
+count_of :: proc(pixels: []u8, like: proc(p: [4]u8) -> bool) -> (n: int) {
+	for i := 0; i + 3 < len(pixels); i += 4 {
+		if like({pixels[i], pixels[i + 1], pixels[i + 2], pixels[i + 3]}) {n += 1}
+	}
+	return
+}
+
+@(test)
+a_text_areas_ranges_matches_washes_and_marks_are_drawn :: proc(t: ^testing.T) {
+	code = {}
+	s, err := ui.video_stage({width = 240, height = 80, fps = 30, scale = 1, background = 0x000000ff}, code_view)
+	testing.expect_value(t, err, "")
+	if s == nil {return}
+	defer ui.release_stage(s)
+	w, h := ui.stage_pixel_size(s)
+	pixels := make([]u8, w * h * 4)
+	defer delete(pixels)
+	ui.stage_settle(s)
+	testing.expect_value(t, ui.stage_draw(s, pixels), "")
+	red := count_of(pixels, proc(p: [4]u8) -> bool {return p.r > 200 && p.g < 60 && p.b < 60})
+	green := count_of(pixels, proc(p: [4]u8) -> bool {return p.g > 200 && p.r < 60 && p.b < 60})
+	blue := count_of(pixels, proc(p: [4]u8) -> bool {return p.b > 200 && p.r < 60 && p.g < 60})
+	yellow := count_of(pixels, proc(p: [4]u8) -> bool {return p.r > 200 && p.g > 200 && p.b < 60})
+	magenta := count_of(pixels, proc(p: [4]u8) -> bool {return p.r > 200 && p.b > 200 && p.g < 60})
+	testing.expect(t, red > 20, "a match marked")
+	testing.expect(t, green > 20, "a range marked")
+	testing.expect(t, code.marks > 0, "its lines' marks asked")
+	testing.expect(t, blue > 20, "a line's mark drawn")
+	testing.expect(t, yellow > 20, "a span's wash drawn")
+	testing.expect(t, magenta > 4, "a range underlined")
+	testing.expect(t, code.insets > 0, "its lines' room asked")
+	// No query, no match.
+	ui.set(code.query, "")
+	ui.stage_settle(s)
+	testing.expect_value(t, ui.stage_draw(s, pixels), "")
+	testing.expect_value(t, count_of(pixels, proc(p: [4]u8) -> bool {return p.r > 200 && p.g < 60 && p.b < 60}), 0)
+}
