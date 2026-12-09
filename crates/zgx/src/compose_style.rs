@@ -1986,6 +1986,10 @@ fn apply_resolved(
                 corners = detail.corners.is_some() | sides;
                 quad.decoration = (detail != crate::decoration::Decoration::default())
                     .then(|| std::sync::Arc::new(detail));
+                // A gradient inside a border, as CSS lays it.
+                if let Some(laid) = crate::decoration::css_layers(&quad) {
+                    quad.decoration = Some(laid);
+                }
             }
             if quad == QuadStyle::default() {
                 NodeKind::Container(if layout_target {
