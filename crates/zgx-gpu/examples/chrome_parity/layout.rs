@@ -1642,6 +1642,103 @@ fn margins_and_lines() -> Scene {
     )
 }
 
+fn grid_sizing() -> Scene {
+    let tracks = |s: &str| s.parse::<zgx::grid_tracks::GridTracks>().expect("tracks");
+    let grid = |list: &str, gap: f32, w: f32, extra: &str| {
+        frame(
+            div().grid().grid_template_columns(tracks(list)).gap(gap),
+            &format!(
+                "display:grid;grid-template-columns:{};gap:{gap}px;{extra}",
+                list.replace(", ", ",")
+                    .split(' ')
+                    .map(|t| if t.parse::<f32>().is_ok() {
+                        format!("{t}px")
+                    } else {
+                        t.to_string()
+                    })
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            ),
+            w,
+            0.,
+        )
+    };
+    let cell = |k: usize, h: f32| fill(k, div().h(h), &format!("height:{h}px"));
+    let chip = |k: usize, w: f32, h: f32| {
+        fill(
+            k,
+            div().w(w).h(h).shrink_0(),
+            &format!("width:{w}px;height:{h}px;flex-shrink:0"),
+        )
+    };
+    let (g1, s1) = grid("25% 1fr 30%", 5., 233., "");
+    let (g2, s2) = grid("1fr 1fr 1fr", 4., 200., "");
+    let (g3, s3) = grid("80 80", 6., 200., "");
+    let (g4, s4) = grid("1fr 2fr", 3., 150., "");
+    layout_scene(
+        "geo_grid_sizing",
+        (300., 250.),
+        vec![
+            // Percentage tracks beside a share, with gaps.
+            col(g1, &s1).at(10., 10.).kids((0..3).map(|k| cell(k, 12.))),
+            // A share floored by what its item holds (1fr is minmax(auto, 1fr)).
+            col(g2, &s2).at(10., 32.).kids([
+                fill(0, div().h(12.), "height:12px").kid(chip(1, 110., 12.)),
+                cell(2, 12.),
+                cell(3, 12.),
+            ]),
+            // Auto margins and alignment inside a cell's area; percent padding
+            // of the area (zgx takes it of the grid's width: a known gap).
+            col(g3, &s3).at(10., 56.).kids([
+                fill(
+                    0,
+                    div().w(30.).h(12.).mx_auto(),
+                    "width:30px;height:12px;margin:0 auto",
+                ),
+                fill(
+                    1,
+                    div().w(30.).h(12.).ml_auto(),
+                    "width:30px;height:12px;margin-left:auto",
+                ),
+                fill(2, div().h(12.).px_percent(10.), "height:12px;padding:0 10%").kid(fill(
+                    3,
+                    div().h(12.),
+                    "height:12px",
+                )),
+                fill(
+                    4,
+                    div().w(25.5).h(12.).align_self(Align::End).mt(3.),
+                    "width:25.5px;height:12px;align-self:end;margin-top:3px",
+                ),
+            ]),
+            // A grid in an item that grows: its shares are of the grown width.
+            frow(10., 110., 280., 0., div(), "").kids([chip(0, 60., 20.), {
+                let (v, st) = frame(
+                    div()
+                        .grid()
+                        .grid_template_columns(tracks("1fr 2fr"))
+                        .gap(3.),
+                    "display:grid;grid-template-columns:1fr 2fr;gap:3px;",
+                    0.,
+                    0.,
+                );
+                col(
+                    v.w_auto().grow().flex_basis(0.),
+                    &format!("{};flex:1 1 0px", st.replace("width:0px;", "")),
+                )
+                .kids((0..4).map(|k| cell(k + 1, 10.)))
+            }]),
+            // Rows spanned by a tall item; the rows' heights from their cells.
+            col(g4, &s4).at(10., 150.).kids([
+                fill(0, div().h(60.).row_span(2), "height:60px;grid-row:span 2"),
+                cell(1, 14.),
+                cell(2, 20.),
+                cell(3, 9.5),
+            ]),
+        ],
+    )
+}
+
 pub(super) fn scenes() -> Vec<Scene> {
     vec![
         flex_grow(),
@@ -1660,5 +1757,6 @@ pub(super) fn scenes() -> Vec<Scene> {
         sizing_more(),
         margins_and_lines(),
         scrolled_more(),
+        grid_sizing(),
     ]
 }
