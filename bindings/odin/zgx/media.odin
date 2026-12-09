@@ -348,9 +348,16 @@ path_close :: proc(p: Path) {zgx_path_close(rawptr(p))}
 linear :: proc(x1, y1, x2, y2: f32, colors: []Rgba) -> Brush {
 	return Brush(zgx_brush_linear(x1, y1, x2, y2, cast([^]u32)raw_data(colors), uint(len(colors))))
 }
-// Out from (`cx`, `cy`) to radius `r` (`ry` down, for an ellipse), the last
-// colour past it; `transform` maps it after.
-radial :: proc(cx, cy, r: f32, colors: []Rgba, ry: f32 = -1, transform: Maybe([6]f32) = nil) -> Brush {
+// `ui.radial(cx, cy, r, colors)`: a brush out from (`cx`, `cy`) to radius
+// `r` (`ry` down, for an ellipse), the last colour past it; `transform`
+// maps it after. `ui.radial(ui.Radial_Gradient{…})`: the style, a box's
+// radial gradient.
+radial :: proc {
+	radial_brush,
+	radial_style,
+}
+@(private)
+radial_brush :: proc(cx, cy, r: f32, colors: []Rgba, ry: f32 = -1, transform: Maybe([6]f32) = nil) -> Brush {
 	m, has := transform.?
 	return Brush(zgx_brush_radial(cx, cy, r, ry if ry >= 0 else r, cast([^]u32)raw_data(colors), uint(len(colors)), &m if has else nil))
 }

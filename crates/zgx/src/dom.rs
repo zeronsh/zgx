@@ -1129,6 +1129,13 @@ pub fn element(mut view: View, parent: &Scope) -> Element {
     let mut resources = Resources::new();
     let runtime = &parent.runtime;
     loop {
+        // Given an id, classes or a hook: as the thread's composition
+        // makes it, as a mount does (`set_targeting`).
+        if view.bits.targeted() {
+            #[cfg(debug_assertions)]
+            super::named_mounting(runtime);
+            view = super::targeted(view);
+        }
         let kind = std::mem::replace(&mut view.kind, Kind::Container(Layout::Column));
         match kind {
             Kind::Component(build) | Kind::Tooltip(build) => {
@@ -1863,6 +1870,8 @@ fn primitive(
     let mut bound_attrs: Vec<BoundAttr> = Vec::new();
     let mut conditional = Vec::new();
     if let Some(id) = view.id.take() {
+        // The DOM's own `id` too, as the app wrote it.
+        attrs.push(("id", id.clone()));
         attrs.push(("data-id", id));
     }
     match view.focusable {
@@ -1876,6 +1885,7 @@ fn primitive(
         let Rare {
             accessible_label,
             accessibility,
+            targets,
             dom_conditional,
             selectable,
             keymap: map,
@@ -1891,6 +1901,10 @@ fn primitive(
         }
         if let Some(label) = accessible_label {
             attrs.push(("aria-label", label));
+        }
+        // Its classes (`View::class`), the DOM's own `class` beside zgx's.
+        if let Some(targets) = targets.filter(|t| !t.classes.is_empty()) {
+            attrs.push(("class", targets.classes));
         }
         match selectable {
             Some(true) => attrs.push(("data-selectable", "1".into())),
@@ -2050,7 +2064,7 @@ fn primitive(
         on_mount: std::mem::take(&mut view.mounted),
         scope: own_scope,
         resources,
-        contents: view.contents != super::Contents::Own,
+        contents: view.bits.contents() != super::Contents::Own,
         dropped,
         listeners,
         keymap,

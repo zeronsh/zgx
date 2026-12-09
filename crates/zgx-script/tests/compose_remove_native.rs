@@ -7,7 +7,7 @@
 //! A script owner reaches a native tree's elements as a native owner does
 //! (`a_script_owner_adds_at_wraps_and_filters_a_native_trees_elements`),
 //! and every prop and handler a script's element takes is filtered at a
-//! native tree's element and a Rust point's, each style's filter given the
+//! native tree's element and a Rust view's, each style's filter given the
 //! element's own value (the last three tests).
 //!
 //! Its own binary: it needs the `native` feature, which the area binaries
@@ -324,15 +324,15 @@ fn a_removed_native_element_is_what_an_absent_one_is_and_comes_back_as_it_was() 
     assert_ne!(laid_out(&ui), laid_out(&absent));
 
     let owner = composition.owner("remover");
-    composition
-        .contribute(owner, "#gone", Placement::Remove, 0, || {
+    owner
+        .contribute("#gone", Placement::Remove, 0, || {
             unreachable!("a removal builds nothing")
         })
         .unwrap();
     ui.prepare_frame();
     let big_owner = big_composition.owner("remover");
-    big_composition
-        .contribute(big_owner, "#gone", Placement::Remove, 0, || {
+    big_owner
+        .contribute("#gone", Placement::Remove, 0, || {
             unreachable!("a removal builds nothing")
         })
         .unwrap();
@@ -453,7 +453,7 @@ fn a_removed_native_element_is_what_an_absent_one_is_and_comes_back_as_it_was() 
 
     // Taken back: it shows again as it was, its state kept (a native tree's
     // element is made once). A script's starts again (`composition_targets`).
-    composition.retract(owner).unwrap();
+    owner.retract();
     ui.prepare_frame();
     assert_eq!(find_text(&ui, "Inside"), Some(inside));
     assert_eq!(ui.editor(editor).unwrap().value().get(), "kept");
@@ -504,17 +504,16 @@ fn a_wrapped_native_element_moves_into_its_wraps_and_back_as_it_was() {
     ui.prepare_frame();
 
     let card = composition.owner("card");
-    composition
-        .contribute(card, "#gone", Placement::Wrap, 0, |el: View| {
-            zgx::compose::column()
-                .child(zgx::compose::text("Card"))
-                .child(el)
-        })
-        .unwrap();
+    card.contribute("#gone", Placement::Wrap, 0, |el: View| {
+        zgx::compose::column()
+            .child(zgx::compose::text("Card"))
+            .child(el)
+    })
+    .unwrap();
     ui.prepare_frame();
     let outer = composition.owner("outer");
-    composition
-        .contribute(outer, "#gone", Placement::Wrap, 1, |el: View| {
+    outer
+        .contribute("#gone", Placement::Wrap, 1, |el: View| {
             zgx::compose::column()
                 .child(zgx::compose::text("Outer"))
                 .child(el)
@@ -534,7 +533,7 @@ fn a_wrapped_native_element_moves_into_its_wraps_and_back_as_it_was() {
     click(&mut ui, x, y);
     assert_eq!(clicks.inside.get(), 1, "it takes clicks where it moved");
 
-    composition.retract(card).unwrap();
+    card.retract();
     ui.prepare_frame();
     assert_eq!(
         texts(&ui),
@@ -542,7 +541,7 @@ fn a_wrapped_native_element_moves_into_its_wraps_and_back_as_it_was() {
             "Top", "A", "Outer", "Inside", "kept", "Gone 0", "Gone 1", "B"
         ]
     );
-    composition.retract(outer).unwrap();
+    outer.retract();
     ui.prepare_frame();
     assert_eq!(
         texts(&ui),
@@ -801,23 +800,21 @@ ui.filter { target = "#list", order = function(ids) return { ids[3], ids[1], ids
     let seen: Rc<std::cell::RefCell<Vec<Value>>> = Rc::default();
     for (style, by) in [("w", 30.), ("h", 0.)] {
         let seen = seen.clone();
-        composition
-            .filter(rust, "#sized", style, 0, move |own| {
-                seen.borrow_mut().push(own.clone());
-                match own {
-                    Value::Num(n) => Value::Num(n + by),
-                    other => other,
-                }
-            })
-            .unwrap();
-    }
-    let seen_bg = seen.clone();
-    composition
-        .filter(rust, "#sized", "bg", 0, move |own| {
-            seen_bg.borrow_mut().push(own);
-            Value::Str("#00ff00".into())
+        rust.filter("#sized", style, 0, move |own| {
+            seen.borrow_mut().push(own.clone());
+            match own {
+                Value::Num(n) => Value::Num(n + by),
+                other => other,
+            }
         })
         .unwrap();
+    }
+    let seen_bg = seen.clone();
+    rust.filter("#sized", "bg", 0, move |own| {
+        seen_bg.borrow_mut().push(own);
+        Value::Str("#00ff00".into())
+    })
+    .unwrap();
     // SAFETY: a whole tree, live through the call; the clicks' cells live
     // as long as the view.
     let tree = unsafe { zgx_script::native::build(&t.raw()) };
@@ -862,7 +859,7 @@ ui.filter { target = "#list", order = function(ids) return { ids[3], ids[1], ids
 
     host.set_scripts(Vec::new());
     host.reload().unwrap();
-    composition.retract(rust).unwrap();
+    rust.retract();
     for _ in 0..3 {
         ui.prepare_frame();
     }
@@ -978,17 +975,16 @@ fn a_native_trees_handlers_go_through_the_filters_of_their_names() {
         "on_pointer_lock",
     ] {
         let names = names.clone();
-        composition
-            .filter(rust, "#pad", name, 0, move |args| {
-                let first = match &args {
-                    Value::List(args) => args.first().cloned().unwrap_or_default(),
-                    _ => Value::Nil,
-                };
-                names.borrow_mut().push((name, first));
-                // A press stops here: its handler never hears it.
-                if name == "on_press" { Value::Nil } else { args }
-            })
-            .unwrap();
+        rust.filter("#pad", name, 0, move |args| {
+            let first = match &args {
+                Value::List(args) => args.first().cloned().unwrap_or_default(),
+                _ => Value::Nil,
+            };
+            names.borrow_mut().push((name, first));
+            // A press stops here: its handler never hears it.
+            if name == "on_press" { Value::Nil } else { args }
+        })
+        .unwrap();
     }
     // SAFETY: a whole tree, live through the call; the log lives as long
     // as the view.
@@ -1096,7 +1092,7 @@ fn a_native_trees_handlers_go_through_the_filters_of_their_names() {
     // Taken back, each is heard as it was.
     host.set_scripts(Vec::new());
     host.reload().unwrap();
-    composition.retract(rust).unwrap();
+    rust.retract();
     ui.prepare_frame();
     log.borrow_mut().clear();
     ui.dispatch(InputEvent::PointerMove { x, y });
@@ -1130,10 +1126,10 @@ fn find_pad(ui: &Ui) -> NodeId {
     panic!("no pad")
 }
 
-/// A Rust `point`'s element takes the same filters: its label, disabled,
+/// A Rust view named by `id` takes the same filters: its label, disabled,
 /// tooltip, a style given its own value, and its handlers past a click.
 #[test]
-fn a_rust_points_element_takes_every_props_filters() {
+fn a_rust_views_element_takes_every_props_filters() {
     use zgx::compose::prelude::*;
     use zgx_script::Value;
     let mut ui = Ui::new(400., 400.);
@@ -1148,18 +1144,17 @@ ui.filter { target = "#idle", disabled = true }"##,
     let seen: Rc<std::cell::RefCell<Vec<Value>>> = Rc::default();
     {
         let seen = seen.clone();
-        composition
-            .filter(rust, "#rusty", "w", 0, move |own| {
-                seen.borrow_mut().push(own.clone());
-                match own {
-                    Value::Num(w) => Value::Num(w * 2.),
-                    other => other,
-                }
-            })
-            .unwrap();
+        rust.filter("#rusty", "w", 0, move |own| {
+            seen.borrow_mut().push(own.clone());
+            match own {
+                Value::Num(w) => Value::Num(w * 2.),
+                other => other,
+            }
+        })
+        .unwrap();
     }
     let (c, k) = (clicks.clone(), keys.clone());
-    let rusty = zgx_script::point("#rusty", move || {
+    let rusty = {
         button()
             .id("rusty")
             .w(60.)
@@ -1173,15 +1168,13 @@ ui.filter { target = "#idle", disabled = true }"##,
             })
             .child(text("Rusty"))
             .tooltip("Hint")
-    });
-    let idle = zgx_script::point("#idle", move || {
-        button()
-            .id("idle")
-            .w(60.)
-            .h(24.)
-            .on_click(move || c.set(c.get() + 1))
-            .child(text("Idle"))
-    });
+    };
+    let idle = button()
+        .id("idle")
+        .w(60.)
+        .h(24.)
+        .on_click(move || c.set(c.get() + 1))
+        .child(text("Idle"));
     ui.mount(
         zgx::compose::column()
             .child(host.view())

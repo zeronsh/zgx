@@ -136,3 +136,424 @@ pub unsafe extern "C" fn zgx_load_font(
 pub extern "C" fn zgx_fade_now() -> f64 {
     zgx::compose::fade_now()
 }
+
+/// `n` formatted as Luau's `ui.number` formats it, lent to `f` (with `data`
+/// and `user`) for the call: `decimals` digits after the point (negative:
+/// none for whole numbers, else 2); `flags` 1 a percent (`n` a fraction:
+/// 0.05 is 5%), 2 compact (1.2K, 3.4M), 4 no thousands separators; `sign` 0
+/// as the number has it, 1 always, 2 but on zero, 3 never; `currency` a
+/// symbol before the number, after its sign (none if empty).
+///
+/// # Safety
+/// `currency` is `currency_len` bytes, live for the call; `f` is called
+/// with `data` and `user` during it.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_number(
+    n: f64,
+    decimals: i32,
+    flags: u32,
+    sign: u32,
+    currency: *const u8,
+    currency_len: usize,
+    f: crate::platform::TextFn,
+    data: *mut std::ffi::c_void,
+    user: *mut std::ffi::c_void,
+) {
+    // SAFETY: the caller's.
+    let currency = unsafe { crate::text(currency, currency_len) }.filter(|c| !c.is_empty());
+    let sign = ["auto", "always", "except_zero", "never"]
+        .get(sign as usize)
+        .copied();
+    let text = zgx_script::native::format_number(
+        n,
+        usize::try_from(decimals).ok(),
+        flags & 1 != 0,
+        flags & 2 != 0,
+        sign,
+        flags & 4 == 0,
+        currency,
+    );
+    // SAFETY: the caller's.
+    unsafe { f(data, user, text.as_ptr(), text.len()) };
+}
+
+/// Keys (`"cmd+shift+s"`) as this platform's menus show them (⇧⌘S on
+/// macOS, Ctrl+Shift+S elsewhere), lent to `f` (with `data` and `user`)
+/// for the call: Luau's `ui.shortcut_text`.
+///
+/// # Safety
+/// `keys` is `len` bytes, live for the call; `f` is called with `data` and
+/// `user` during it.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_shortcut_text(
+    keys: *const u8,
+    len: usize,
+    f: crate::platform::TextFn,
+    data: *mut std::ffi::c_void,
+    user: *mut std::ffi::c_void,
+) {
+    // SAFETY: the caller's.
+    let text = zgx_script::native::shortcut_text(unsafe { crate::text(keys, len) }.unwrap_or(""));
+    // SAFETY: the caller's.
+    unsafe { f(data, user, text.as_ptr(), text.len()) };
+}
+
+// Localized messages (`zgx::i18n`), as Luau's `ui.i18n`, `ui.t` and
+// `ui.locale` give them: one catalog a thread, as one a script host.
+
+thread_local! {
+    /// The catalog `zgx_i18n_load` loaded.
+    static I18N: RefCell<Option<zgx::i18n::I18n>> = const { RefCell::new(None) };
+}
+fn i18n() -> Option<zgx::i18n::I18n> {
+    I18N.with_borrow(Clone::clone)
+}
+
+/// Loads the locale files in `dir` (`en.json`, `pt-BR.json`: each named by
+/// its locale, ICU MessageFormat messages, nested keys dotted), their keys
+/// written in `source` (`"en"` if empty), as the thread's catalog: messages
+/// made from now on (`zgx_t`) read it. A message that doesn't parse, a key
+/// no locale has, an argument not given and a locale asked for that the
+/// app lacks are told once each on stderr. False, `why` told, if `dir`
+/// can't be read.
+///
+/// # Safety
+/// `runtime` is live; `dir` and `source` are as long as they say, live for
+/// the call; `why` is called with `data` and `user` during it.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_i18n_load(
+    runtime: *const zgx::reactive::Runtime,
+    dir: *const u8,
+    dir_len: usize,
+    source: *const u8,
+    source_len: usize,
+    why: Option<crate::platform::TextFn>,
+    data: *mut std::ffi::c_void,
+    user: *mut std::ffi::c_void,
+) -> bool {
+    // SAFETY: the caller's (each).
+    let (runtime, dir) = unsafe { (&*runtime, crate::text(dir, dir_len).unwrap_or("")) };
+    let source = unsafe { crate::text(source, source_len) }.filter(|s| !s.is_empty());
+    match zgx::i18n::I18n::load_dir(runtime, dir, source.unwrap_or("en")) {
+        Ok(i18n) => {
+            i18n.on_issue(|issue| {
+                eprintln!(
+                    "zgx: {:?} in {} {}: {}",
+                    issue.kind, issue.locale, issue.key, issue.detail
+                )
+            });
+            I18N.set(Some(i18n));
+            true
+        }
+        Err(e) => {
+            // SAFETY: the caller's.
+            unsafe { crate::media::told(why, data, user, &format!("ui.i18n: {dir}: {e}")) };
+            false
+        }
+    }
+}
+
+/// A message's argument (`zgx_t`): its name, and a number (`tag::NUM`, `a`
+/// its `f64`'s bits), text (`tag::STR`, `a` its bytes, `b` how many) or a
+/// state read as it formats (`tag::STATE_INT`, `STATE_NUM`, `STATE_STR`,
+/// `a` its handle).
+#[repr(C)]
+pub struct RawMessageArg {
+    pub name: crate::platform::RawStr,
+    pub tag: u8,
+    pub a: u64,
+    pub b: u64,
+}
+
+/// The text of message `key` (Luau's `ui.t(key, args)`): a text state, as
+/// a computed value is one (shown, read and released as they are), kept
+/// current as its locale, its locale file and the states its arguments
+/// read change, and only then. With no catalog loaded it shows its key,
+/// and says so on stderr. It lives until `zgx_computed_release`, or its
+/// runtime ends.
+///
+/// # Safety
+/// `runtime` is live; `key` and `args` (`len` of them, with their texts
+/// and states) are live for the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_t(
+    runtime: *const zgx::reactive::Runtime,
+    key: *const u8,
+    key_len: usize,
+    args: *const RawMessageArg,
+    len: usize,
+) -> *const std::ffi::c_void {
+    use zgx::i18n::ArgValue;
+    use zgx_script::native::{lent, tag};
+    // SAFETY: the caller's (each).
+    let (runtime, key) = unsafe { (&*runtime, crate::text(key, key_len).unwrap_or("")) };
+    let args = if len == 0 || args.is_null() {
+        &[][..]
+    } else {
+        // SAFETY: the caller's.
+        unsafe { std::slice::from_raw_parts(args, len) }
+    };
+    let out = runtime.signal(String::new());
+    let set = out.clone();
+    let show: Box<dyn FnMut()> = match i18n() {
+        Some(i18n) => {
+            let mut message = i18n.t(key);
+            for arg in args {
+                // SAFETY: the caller's.
+                let name = unsafe { crate::text(arg.name.at, arg.name.len) }.unwrap_or("");
+                message = match arg.tag {
+                    tag::NUM => message.arg(name, f64::from_bits(arg.a)),
+                    // SAFETY (each): the caller's: its text, or a live state.
+                    tag::STR => message.arg(
+                        name,
+                        unsafe { crate::text(arg.a as *const u8, arg.b as usize) }.unwrap_or(""),
+                    ),
+                    tag::STATE_INT => {
+                        let s = (*unsafe { lent::<i64>(arg.a as *const _) }).clone();
+                        message.arg_with(name, move || ArgValue::Number(s.get() as f64))
+                    }
+                    tag::STATE_NUM => {
+                        let s = (*unsafe { lent::<f64>(arg.a as *const _) }).clone();
+                        message.arg_with(name, move || ArgValue::Number(s.get()))
+                    }
+                    tag::STATE_STR => {
+                        let s = (*unsafe { lent::<String>(arg.a as *const _) }).clone();
+                        message
+                            .arg_with(name, move || ArgValue::Text(s.with(|t| t.as_str().into())))
+                    }
+                    _ => message,
+                };
+            }
+            Box::new(move || {
+                set.set(message.get());
+            })
+        }
+        None => {
+            eprintln!("zgx: message {key:?} before a catalog (ui.i18n): it shows its key");
+            let key = key.to_string();
+            Box::new(move || {
+                set.set(key.clone());
+            })
+        }
+    };
+    // Its text is there as soon as it is made, as a computed value's.
+    let effect = runtime.effect_now(show);
+    let handle = out.into_raw();
+    crate::computing(
+        handle as usize,
+        crate::Computing {
+            runtime: runtime.downgrade(),
+            effect,
+            release: Box::new(move || {
+                // SAFETY: the caller's handle, given back once.
+                drop(unsafe { zgx::reactive::Signal::<String>::from_raw(handle) });
+            }),
+            key: Some(key.into()),
+        },
+    );
+    handle.cast()
+}
+
+/// The key of message `state` (`zgx_t`), lent to `f` (with `data` and
+/// `user`) for the call; false, and `f` not called, if `state` is no
+/// message's.
+///
+/// # Safety
+/// `f` is called with `data` and `user` during the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_message_key(
+    state: *const std::ffi::c_void,
+    f: crate::platform::TextFn,
+    data: *mut std::ffi::c_void,
+    user: *mut std::ffi::c_void,
+) -> bool {
+    let at = state as usize;
+    let key = crate::COMPUTING.with_borrow(|all| {
+        all.iter()
+            .find(|(a, _)| *a == at)
+            .and_then(|(_, c)| c.key.clone())
+    });
+    let Some(key) = key else {
+        return false;
+    };
+    // SAFETY: the caller's.
+    unsafe { f(data, user, key.as_ptr(), key.len()) };
+    true
+}
+
+/// Asks for `locale` (`"ar"`, `"pt-BR"`): messages show it, or the nearest
+/// the app has (its parents, then the source); null follows the system's
+/// preferred languages again. Nothing without a catalog.
+///
+/// # Safety
+/// `locale` is null or `len` bytes, live for the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_locale_set(locale: *const u8, len: usize) {
+    // SAFETY: the caller's.
+    let locale = (!locale.is_null())
+        .then(|| unsafe { crate::text(locale, len) })
+        .flatten();
+    if let Some(i18n) = i18n() {
+        i18n.set_locale(locale);
+    }
+}
+
+/// The locale asked for, lent to `f` (with `data` and `user`) for the call,
+/// followed where `tracked` (an effect or computed reading it runs again as
+/// it changes); false, `f` not called, when none was (the system's are
+/// followed) or no catalog is loaded.
+///
+/// # Safety
+/// `f` is called with `data` and `user` during the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_locale_get(
+    tracked: bool,
+    f: crate::platform::TextFn,
+    data: *mut std::ffi::c_void,
+    user: *mut std::ffi::c_void,
+) -> bool {
+    let Some(i18n) = i18n() else {
+        return false;
+    };
+    let requested = i18n.requested();
+    let locale = if tracked {
+        requested.get()
+    } else {
+        requested.with_untracked(Clone::clone)
+    };
+    let Some(locale) = locale else {
+        return false;
+    };
+    // SAFETY: the caller's.
+    unsafe { f(data, user, locale.as_ptr(), locale.len()) };
+    true
+}
+
+/// The locale messages show (followed): the one asked for, or preferred,
+/// as the app has it, lent to `f` (with `data` and `user`) for the call;
+/// false, `f` not called, with no catalog loaded.
+///
+/// # Safety
+/// `f` is called with `data` and `user` during the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_locale_current(
+    f: crate::platform::TextFn,
+    data: *mut std::ffi::c_void,
+    user: *mut std::ffi::c_void,
+) -> bool {
+    let Some(i18n) = i18n() else {
+        return false;
+    };
+    let locale = i18n.current();
+    // SAFETY: the caller's.
+    unsafe { f(data, user, locale.as_ptr(), locale.len()) };
+    true
+}
+
+// Markdown parsed into blocks (Luau's `ui.markdown`), for an app drawing
+// them its own way.
+
+/// Options from `flags`: 1 single newlines break lines, 2 repository paths
+/// are files, 4 inline HTML's marks style their text, 8 autolink literals
+/// are links.
+fn markdown_options(flags: u32) -> zgx_script::markdown::Options {
+    zgx_script::markdown::Options {
+        breaks: flags & 1 != 0,
+        paths: flags & 2 != 0,
+        html_marks: flags & 4 != 0,
+        autolinks: flags & 8 != 0,
+        code: None,
+    }
+}
+/// `blocks` as a JSON array, lent to `f` for the call.
+///
+/// # Safety
+/// `f` is called with `data` and `user` during the call.
+unsafe fn lend_blocks(
+    blocks: &[zgx_script::Value],
+    f: crate::platform::TextFn,
+    data: *mut std::ffi::c_void,
+    user: *mut std::ffi::c_void,
+) {
+    let mut json = String::from("[");
+    for (i, block) in blocks.iter().enumerate() {
+        if i > 0 {
+            json.push(',');
+        }
+        json.push_str(&block.to_json());
+    }
+    json.push(']');
+    // SAFETY: the caller's.
+    unsafe { f(data, user, json.as_ptr(), json.len()) };
+}
+
+/// Markdown `text` parsed into blocks as Luau's `ui.markdown` gives them
+/// (`docs/reference/text.md`): a JSON array of them lent to `f` (with
+/// `data` and `user`) for the call. `flags`: 1 single newlines break lines,
+/// 2 repository paths are files, 4 inline HTML's marks style their text,
+/// 8 autolink literals are links.
+///
+/// # Safety
+/// `text` is `len` bytes, live for the call; `f` is called with `data` and
+/// `user` during it.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_markdown(
+    text: *const u8,
+    len: usize,
+    flags: u32,
+    f: crate::platform::TextFn,
+    data: *mut std::ffi::c_void,
+    user: *mut std::ffi::c_void,
+) {
+    // SAFETY: the caller's.
+    let text = unsafe { crate::text(text, len) }.unwrap_or("");
+    let blocks = zgx_script::markdown::parse(text, &markdown_options(flags));
+    // SAFETY: the caller's.
+    unsafe { lend_blocks(&blocks, f, data, user) };
+}
+
+/// A parser for markdown that grows (a reply streaming in), `flags` as
+/// `zgx_markdown`'s: each text it is given parses only what an append can
+/// have changed. Freed by `zgx_markdown_parser_free`.
+#[unsafe(no_mangle)]
+pub extern "C" fn zgx_markdown_parser_new(flags: u32) -> *mut zgx_script::markdown::Incremental {
+    Box::into_raw(Box::new(zgx_script::markdown::Incremental::new(
+        markdown_options(flags),
+    )))
+}
+
+/// Gives `parser` the text so far and lends its blocks to `f` (with `data`
+/// and `user`) as `zgx_markdown` does. A marker left open at the end
+/// (`**bold`, a link's address half there) shows closed until its closer
+/// comes, so the text doesn't restyle when it does.
+///
+/// # Safety
+/// `parser` came from `zgx_markdown_parser_new`, not freed; `text` is `len`
+/// bytes, live for the call; `f` is called with `data` and `user` during it.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_markdown_parser_set(
+    parser: *mut zgx_script::markdown::Incremental,
+    text: *const u8,
+    len: usize,
+    f: crate::platform::TextFn,
+    data: *mut std::ffi::c_void,
+    user: *mut std::ffi::c_void,
+) {
+    // SAFETY: the caller's (each).
+    let (parser, text) = unsafe { (&mut *parser, crate::text(text, len).unwrap_or("")) };
+    parser.set_text(text);
+    // SAFETY: the caller's.
+    unsafe { lend_blocks(&parser.blocks(), f, data, user) };
+}
+
+/// Frees `parser`.
+///
+/// # Safety
+/// `parser` came from `zgx_markdown_parser_new`, freed once.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_markdown_parser_free(parser: *mut zgx_script::markdown::Incremental) {
+    if !parser.is_null() {
+        // SAFETY: the caller's.
+        drop(unsafe { Box::from_raw(parser) });
+    }
+}

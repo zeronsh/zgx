@@ -32,7 +32,11 @@ pub const AREA_NUMBER: u16 = 8;
 pub(super) const AREA: Area = Area {
     name: "text",
     number: AREA_NUMBER,
-    kinds: &[("RICH", kind::RICH), ("SPAN", kind::SPAN)],
+    kinds: &[
+        ("RICH", kind::RICH),
+        ("SPAN", kind::SPAN),
+        ("MARKDOWN", kind::MARKDOWN),
+    ],
     extras: &[
         ("STRIKE", extra::STRIKE),
         ("UNDERLINE_STYLE", extra::UNDERLINE_STYLE),
@@ -50,6 +54,12 @@ pub(super) const AREA: Area = Area {
         ("SELECTED_TEXT_COLOR", extra::SELECTED_TEXT_COLOR),
         ("SELECTION_RADIUS", extra::SELECTION_RADIUS),
         ("ROW_TEXT", extra::ROW_TEXT),
+        ("MARKDOWN_BREAKS", extra::MARKDOWN_BREAKS),
+        ("MARKDOWN_PATHS", extra::MARKDOWN_PATHS),
+        ("MARKDOWN_HTML_MARKS", extra::MARKDOWN_HTML_MARKS),
+        ("MARKDOWN_AUTOLINKS", extra::MARKDOWN_AUTOLINKS),
+        ("MARKDOWN_COPY", extra::MARKDOWN_COPY),
+        ("ON_SELECTION_COPY", extra::ON_SELECTION_COPY),
     ],
 };
 
@@ -61,6 +71,9 @@ pub mod kind {
     pub const RICH: u16 = AT;
     /// A styled run of a paragraph: its `native::extra::TEXT` parts.
     pub const SPAN: u16 = AT + 1;
+    /// Markdown drawn (`ui.markdown_view`): its `native::extra::TEXT`
+    /// parts the markdown, a column's styles its own.
+    pub const MARKDOWN: u16 = AT + 2;
 }
 /// This area's properties.
 pub mod extra {
@@ -106,6 +119,140 @@ pub mod extra {
     pub const SELECTION_RADIUS: u16 = AT + 14;
     /// A virtual list's row text for copying (a [`super::RowTextFn`]).
     pub const ROW_TEXT: u16 = AT + 15;
+    /// Markdown's single newlines break lines (`tag::BOOL`).
+    pub const MARKDOWN_BREAKS: u16 = AT + 16;
+    /// Markdown's repository paths (`src/main.rs:12`) are files.
+    pub const MARKDOWN_PATHS: u16 = AT + 17;
+    /// Markdown's inline HTML marks (`b`, `em`, `code`, `a href`, `br`…)
+    /// style their text.
+    pub const MARKDOWN_HTML_MARKS: u16 = AT + 18;
+    /// Markdown's autolink literals (`https://…`, `www.…`, emails) link.
+    pub const MARKDOWN_AUTOLINKS: u16 = AT + 19;
+    /// Markdown's code blocks have a Copy button (`tag::BOOL`, true unless
+    /// given).
+    pub const MARKDOWN_COPY: u16 = AT + 20;
+    /// A copy out of a selectable region, heard whole (a
+    /// [`super::SelectionCopyFn`]): its text and HTML, the ids its text
+    /// nodes are in and the list rows it spans.
+    pub const ON_SELECTION_COPY: u16 = AT + 21;
+}
+
+/// A copy out of a selectable region, as `ON_SELECTION_COPY` hears it, lent
+/// for the call: its plain text and HTML as they would go on the clipboard;
+/// for each text node it spans, in order, the id of the element it is in
+/// (its own, or the nearest around it inside the region; empty for none);
+/// and for each virtual list it spans, its id (empty for none) and its
+/// first and last rows (from 0), mounted or not.
+#[repr(C)]
+pub struct RawSelectionCopy {
+    pub text: crate::native::RawStr,
+    pub html: crate::native::RawStr,
+    pub leaves: *const crate::native::RawStr,
+    pub leaves_len: usize,
+    pub rows: *const RawSelectedRows,
+    pub rows_len: usize,
+}
+/// A virtual list's rows a copy spans (`RawSelectionCopy::rows`).
+#[repr(C)]
+pub struct RawSelectedRows {
+    pub list: crate::native::RawStr,
+    pub first: u64,
+    pub last: u64,
+}
+/// A copy's handler (`ON_SELECTION_COPY`): it writes what goes on the
+/// clipboard into `out` with `events::copy_answer` and returns true, or
+/// returns false for the selection's own text and HTML.
+pub type SelectionCopyFn = unsafe extern "C" fn(
+    data: *mut c_void,
+    user: *mut c_void,
+    request: *const RawSelectionCopy,
+    out: *mut c_void,
+) -> bool;
+
+thread_local! {
+    /// The trees the host mounted (`mounted`): where a copy finds the
+    /// ids its text is in.
+    static MOUNTED: std::cell::RefCell<Vec<zgx::compose::ViewHandle>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+/// Keeps `handle`, a tree the host (zgx-c) mounted, for a copy to find the
+/// ids its text is in; lets go of those no longer mounted.
+#[doc(hidden)]
+pub fn mounted(handle: zgx::compose::ViewHandle) {
+    MOUNTED.with_borrow_mut(|all| {
+        all.retain(zgx::compose::ViewHandle::is_mounted);
+        all.push(handle);
+    });
+}
+/// The id of the element `leaf` is in: its own, else the nearest with one
+/// around it inside `region` (its own counting where `with_region`).
+fn leaf_id(
+    ids: &rustc_hash::FxHashMap<zgx::scene::NodeId, String>,
+    request: &zgx::widgets::SelectionCopyRequest,
+    leaf: zgx::scene::NodeId,
+    with_region: bool,
+) -> Option<String> {
+    let scene = request.ui.scene.borrow();
+    let mut node = Some(leaf);
+    while let Some(at) = node {
+        if at == request.region && !with_region {
+            break;
+        }
+        if let Some(id) = ids.get(&at) {
+            return Some(id.clone());
+        }
+        if at == request.region {
+            break;
+        }
+        node = scene.parent(at);
+    }
+    None
+}
+/// `ON_SELECTION_COPY`'s view: the request read and lent whole.
+#[cold]
+#[inline(never)]
+fn selection_copy(view: View, f: SelectionCopyFn, data: *mut c_void, user: *mut c_void) -> View {
+    use crate::native::RawStr;
+    let lend = |s: &str| RawStr {
+        at: s.as_ptr(),
+        len: s.len(),
+    };
+    view.on_selection_copy(move |request| {
+        // Every mounted element with an id, by its node: read once a copy.
+        let ids: rustc_hash::FxHashMap<_, _> =
+            MOUNTED.with_borrow(|all| all.iter().flat_map(|h| h.ids()).collect());
+        let leaves: Vec<Option<String>> = (request.leaves.iter())
+            .map(|leaf| leaf_id(&ids, request, *leaf, false))
+            .collect();
+        let lists: Vec<Option<String>> = (request.rows.iter())
+            .map(|span| leaf_id(&ids, request, span.list, true))
+            .collect();
+        let raw_leaves: Vec<RawStr> = leaves
+            .iter()
+            .map(|id| lend(id.as_deref().unwrap_or("")))
+            .collect();
+        let raw_rows: Vec<RawSelectedRows> = (request.rows.iter().zip(&lists))
+            .map(|(span, list)| RawSelectedRows {
+                list: lend(list.as_deref().unwrap_or("")),
+                first: span.first as u64,
+                last: span.last as u64,
+            })
+            .collect();
+        let raw = RawSelectionCopy {
+            text: lend(request.text),
+            html: lend(request.html),
+            leaves: raw_leaves.as_ptr(),
+            leaves_len: raw_leaves.len(),
+            rows: raw_rows.as_ptr(),
+            rows_len: raw_rows.len(),
+        };
+        let mut answer: Option<zgx::widgets::ClipboardContent> = None;
+        let out = (&raw mut answer).cast::<c_void>();
+        // SAFETY: the caller's: `f` takes `data` and `user`; what it is lent
+        // lives through the call.
+        let answered = unsafe { f(data, user, &raw, out) };
+        answer.filter(|_| answered)
+    })
 }
 
 /// A list's row `index`'s plain text: its bytes, `len` long, lent until
@@ -125,9 +272,14 @@ pub(super) unsafe fn made<const COMPOSED: bool>(
     tree: &Tree,
     at: usize,
     raw: &RawNode,
-    _own: &[RawProp],
+    own: &[RawProp],
 ) -> Option<Made> {
     match raw.kind {
+        // SAFETY: the caller's.
+        kind::MARKDOWN => Some(Made {
+            view: unsafe { markdown_of(own) },
+            kids_made: true,
+        }),
         // SAFETY: the caller's.
         kind::RICH => Some(Made {
             view: unsafe { rich_of(tree, at, raw) },
@@ -144,6 +296,35 @@ pub(super) unsafe fn made<const COMPOSED: bool>(
         }
         _ => None,
     }
+}
+
+/// Markdown drawn as `ui.markdown_view` draws it: its text the node's
+/// parts (followed), its options its flags; selectable, as prose is,
+/// unless it says otherwise (`apply`).
+///
+/// # Safety
+/// As [`crate::native::build`]'s.
+unsafe fn markdown_of(own: &[RawProp]) -> View {
+    use crate::markdown::view::{Source, ViewOptions, view};
+    // SAFETY: the caller's.
+    let run = unsafe { Run::of(own) };
+    let flag = |prop: u16, default: bool| {
+        own.iter()
+            .rev()
+            .find(|p| p.prop == prop)
+            .map_or(default, on)
+    };
+    let options = ViewOptions {
+        parse: crate::markdown::Options {
+            breaks: flag(extra::MARKDOWN_BREAKS, false),
+            paths: flag(extra::MARKDOWN_PATHS, false),
+            html_marks: flag(extra::MARKDOWN_HTML_MARKS, false),
+            autolinks: flag(extra::MARKDOWN_AUTOLINKS, false),
+            code: None,
+        },
+        copy: flag(extra::MARKDOWN_COPY, true),
+    };
+    view(move || Source::Made(run.text()), options).selectable(true)
 }
 
 /// A node's own properties.
@@ -576,6 +757,13 @@ pub(super) unsafe fn apply(mut view: View, own: &[RawProp], kind: u16) -> View {
     for p in own {
         match p.prop {
             extra::SELECTABLE => view = view.selectable(on(p)),
+            extra::ON_SELECTION_COPY if p.tag == tag::FN && p.a != 0 => {
+                // SAFETY: a function of this type, the caller's.
+                let f: SelectionCopyFn =
+                    unsafe { std::mem::transmute::<usize, SelectionCopyFn>(p.a as usize) };
+                let (data, user) = (p.b as usize as *mut c_void, p.c as usize as *mut c_void);
+                view = selection_copy(view, f, data, user);
+            }
             extra::SELECTION_RADIUS => {
                 if let Some(r) = number(p) {
                     view = view.selection_radius(r);

@@ -307,8 +307,15 @@ call_theme :: proc "c" (data, _: rawptr) -> rawptr {
 //	width := ui.scroll(240)
 //	ui.split({ui.size(width), ui.split_min(160), sidebar(), content()})
 split :: proc(args: []Arg) -> Node {return node(in_containers(KIND_SPLIT), args)}
-// The sized pane's size, both ways.
-size :: proc(s: Scroll) -> Prop {return {prop = in_containers(EXTRA_SPLIT_SIZE), tag = TAG_STATE_F32, a = u64(uintptr(s))}}
+// `ui.size(width)`: the sized pane's size, both ways; `ui.size(40, 24)`
+// (or `ui.size(40)`, both) the style, a box's width and height at once.
+size :: proc {
+	split_size,
+	size_style_num,
+	size_style_pair,
+}
+@(private)
+split_size :: proc(s: Scroll) -> Prop {return {prop = in_containers(EXTRA_SPLIT_SIZE), tag = TAG_STATE_F32, a = u64(uintptr(s))}}
 // One pane over the other (a divider across).
 vertical :: proc(on := true) -> Prop {return area_flag(in_containers(EXTRA_SPLIT_VERTICAL), on)}
 // The size is the second pane's (an inspector at the right).

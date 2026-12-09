@@ -834,7 +834,28 @@ rounded_bl :: proc {rounded_bl_num, rounded_bl_scale, rounded_bl_token, rounded_
 shadow_scale :: #force_inline proc(t: Shadow_Token) -> Prop {return token_prop(.Shadow, u32(t))}
 @(private = "file")
 shadow_token :: #force_inline proc(t: Token) -> Prop {return token_prop(.Shadow, t.id)}
-shadow :: proc {shadow_scale, shadow_token}
+@(private = "file")
+shadow_shadows :: #force_inline proc(shadows: ..Shadow) -> Prop {return shadows_prop(.Shadow, shadows)}
+shadow :: proc {shadow_scale, shadow_token, shadow_shadows}
+
+inset_shadow :: #force_inline proc(shadows: ..Shadow) -> Prop {return shadows_prop(.Inset_Shadow, shadows)}
+
+drop_shadow :: #force_inline proc(shadows: ..Shadow) -> Prop {return shadows_prop(.Drop_Shadow, shadows)}
+
+text_shadow :: #force_inline proc(shadows: ..Shadow) -> Prop {return shadows_prop(.Text_Shadow, shadows)}
+
+gradient :: #force_inline proc(angle: f32, stops: ..Gradient_Stop) -> Prop {return gradient_prop(.Gradient, angle, stops)}
+
+mask_gradient :: #force_inline proc(angle: f32, stops: ..Gradient_Stop) -> Prop {return gradient_prop(.Mask_Gradient, angle, stops)}
+
+text_gradient :: #force_inline proc(angle: f32, stops: ..Gradient_Stop) -> Prop {return gradient_prop(.Text_Gradient, angle, stops)}
+
+@(private)
+radial_style :: #force_inline proc(r: Radial_Gradient) -> Prop {return radial_prop(.Radial, r)}
+
+mask_radial :: #force_inline proc(r: Radial_Gradient) -> Prop {return radial_prop(.Mask_Radial, r)}
+
+text_radial :: #force_inline proc(r: Radial_Gradient) -> Prop {return radial_prop(.Text_Radial, r)}
 
 @(private = "file")
 font_scale :: #force_inline proc(t: Font_Token) -> Prop {return token_prop(.Font, u32(t))}
@@ -850,12 +871,30 @@ cols_text :: #force_inline proc(v: string) -> Prop {return text_prop(.Cols, v)}
 cols_followed :: #force_inline proc(s: Num) -> Group {return followed(.Cols, TAG_STATE_NUM, rawptr(s))}
 cols :: proc {cols_num, cols_text, cols_followed}
 
+@(private = "file")
+rows_num :: #force_inline proc(v: f32) -> Prop {return num(.Rows, v)}
+@(private = "file")
+rows_text :: #force_inline proc(v: string) -> Prop {return text_prop(.Rows, v)}
+@(private = "file")
+rows_followed :: #force_inline proc(s: Num) -> Group {return followed(.Rows, TAG_STATE_NUM, rawptr(s))}
+rows :: proc {rows_num, rows_text, rows_followed}
+
 border_dash :: #force_inline proc(a, b: f32) -> Prop {return two_prop(.Border_Dash, a, b)}
 
 fade :: #force_inline proc(a, b: f32) -> Prop {return two_prop(.Fade, a, b)}
 
 fade_x :: #force_inline proc(a, b: f32) -> Prop {return two_prop(.Fade_X, a, b)}
 
+object_position :: #force_inline proc(a, b: f32) -> Prop {return two_prop(.Object_Position, a, b)}
+
+origin :: #force_inline proc(a, b: f32) -> Prop {return two_prop(.Origin, a, b)}
+
+outline_dash :: #force_inline proc(a, b: f32) -> Prop {return two_prop(.Outline_Dash, a, b)}
+
+@(private)
+size_style_num :: #force_inline proc(v: f32) -> Prop {return two_prop(.Size, v, v)}
+@(private)
+size_style_pair :: #force_inline proc(a, b: f32) -> Prop {return two_prop(.Size, a, b)}
 corners :: #force_inline proc(tl, tr, br, bl: f32) -> Prop {return four_prop(.Corners, tl, tr, br, bl)}
 
 border_sides :: #force_inline proc(top, right, bottom, left: f32) -> Prop {return four_prop(.Border_Sides, top, right, bottom, left)}
@@ -863,6 +902,8 @@ border_sides :: #force_inline proc(top, right, bottom, left: f32) -> Prop {retur
 clip_inset :: #force_inline proc(top, right, bottom, left: f32) -> Prop {return four_prop(.Clip_Inset, top, right, bottom, left)}
 
 fade_sides :: #force_inline proc(top, right, bottom, left: f32) -> Prop {return four_prop(.Fade_Sides, top, right, bottom, left)}
+
+slice :: #force_inline proc(top, right, bottom, left: f32) -> Prop {return four_prop(.Slice, top, right, bottom, left)}
 
 @(private = "file")
 align_text :: #force_inline proc(v: string) -> Prop {return text_prop(.Align, v)}
@@ -977,6 +1018,12 @@ image_rendering_text :: #force_inline proc(v: string) -> Prop {return text_prop(
 @(private = "file")
 image_rendering_followed :: #force_inline proc(s: Str) -> Group {return followed(.Image_Rendering, TAG_STATE_STR, rawptr(s))}
 image_rendering :: proc {image_rendering_text, image_rendering_followed}
+
+@(private = "file")
+outline_style_text :: #force_inline proc(v: string) -> Prop {return text_prop(.Outline_Style, v)}
+@(private = "file")
+outline_style_followed :: #force_inline proc(s: Str) -> Group {return followed(.Outline_Style, TAG_STATE_STR, rawptr(s))}
+outline_style :: proc {outline_style_text, outline_style_followed}
 
 items :: #force_inline proc(v: Word) -> Prop {return word_prop(.Items, v)}
 

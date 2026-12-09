@@ -2575,7 +2575,7 @@ pub(crate) fn is_shortcut_keys(text: &str) -> bool {
 /// Keys (`cmd+shift+s`) as a menu shows them: ⇧⌘S on macOS, Ctrl+Shift+S
 /// elsewhere, `cmd` being Command on macOS and Control elsewhere. A lone
 /// modifier (`cmd`) shows as itself: ⌘, or Ctrl.
-pub(crate) fn shortcut_label(keys: &str) -> String {
+pub fn shortcut_label(keys: &str) -> String {
     let mac = cfg!(target_os = "macos");
     let mut parts: Vec<&str> = keys.split('+').collect();
     let key = match parts.pop() {
@@ -5337,7 +5337,7 @@ fn styled(
         });
     }
     if let Some(id) = &node.id {
-        view = view.id(id.to_string());
+        view = view.id(id.to_string()).untargeted();
     }
     if let Some(label) = &node.label {
         view = view.accessible_label(label.to_string());

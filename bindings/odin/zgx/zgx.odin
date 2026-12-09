@@ -282,6 +282,57 @@ text_prop :: #force_inline proc(s: Style, v: string) -> Prop {
 	return {prop = u16(s), tag = TAG_STR, a = u64(uintptr(raw_data(v))), b = u64(len(v))}
 }
 
+// A gradient's stop: where along it (0 to 1), and its colour.
+Gradient_Stop :: struct {
+	offset: f32,
+	color:  Rgba,
+}
+// A shadow as CSS gives one: its offset, blur and spread in points.
+Shadow :: struct {
+	x, y, blur, spread: f32,
+	color:              Rgba,
+}
+// A radial gradient: its centre in fractions of the box, its radius (1
+// reaches the farthest corner), and two or three stops, centre to edge.
+Radial_Gradient :: struct {
+	cx, cy, radius: f32,
+	stops:          []Gradient_Stop,
+}
+// A linear gradient at a CSS angle (0 up, 90 right, clockwise); its stops
+// are copied to the temp allocator, live until the tree is mounted.
+@(private)
+gradient_prop :: proc(s: Style, angle: f32, stops: []Gradient_Stop) -> Prop {
+	copied := make([]Gradient_Stop, len(stops), context.temp_allocator)
+	copy(copied, stops)
+	return {
+		prop = u16(s),
+		tag = TAG_GRADIENT,
+		word = transmute(u32)angle,
+		a = u64(uintptr(raw_data(copied))),
+		b = u64(len(copied)),
+	}
+}
+@(private)
+radial_prop :: proc(s: Style, r: Radial_Gradient) -> Prop {
+	copied := make([]Gradient_Stop, len(r.stops), context.temp_allocator)
+	copy(copied, r.stops)
+	shape := new([3]f32, context.temp_allocator)
+	shape^ = {r.cx, r.cy, r.radius}
+	return {
+		prop = u16(s),
+		tag = TAG_RADIAL,
+		a = u64(uintptr(raw_data(copied))),
+		b = u64(len(copied)),
+		c = u64(uintptr(shape)),
+	}
+}
+@(private)
+shadows_prop :: proc(s: Style, shadows: []Shadow) -> Prop {
+	copied := make([]Shadow, len(shadows), context.temp_allocator)
+	copy(copied, shadows)
+	return {prop = u16(s), tag = TAG_SHADOWS, a = u64(uintptr(raw_data(copied))), b = u64(len(copied))}
+}
+
 // Selectors, for what targets elements: carried with the element.
 id :: proc(name: string) -> Prop {return Prop(string_prop(EXTRA_ID, name))}
 class :: proc(name: string) -> Prop {return Prop(string_prop(EXTRA_CLASS, name))}

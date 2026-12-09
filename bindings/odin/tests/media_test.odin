@@ -8,11 +8,16 @@ import "core:path/filepath"
 import "core:testing"
 import ui "lib:zgx"
 
-// A 30 by 20 chart: a gradient, a stroked path, a shadowed circle, text.
+// A 30 by 20 chart: gradients, a stroked path, a shadowed circle, text.
 chart :: proc(c: ui.Canvas, w, h: f32) {
 	g := ui.linear(0, 0, w, 0, {ui.rgb(0x3b82f6), ui.rgb(0xef4444)})
 	defer ui.release_brush(g)
 	ui.canvas_rect(c, 0, 0, w, h, g, 4)
+	// `radial` is a group (the brush, and the style of the name): named
+	// arguments still reach the brush.
+	glow := ui.radial(w / 2, h / 2, w / 2, {ui.rgba(0xffffff66), ui.rgba(0xffffff00)}, ry = h / 2)
+	defer ui.release_brush(glow)
+	ui.canvas_rect(c, 0, 0, w, h, glow, 4)
 	line := ui.path()
 	defer ui.release_path(line)
 	ui.path_move(line, 2, h - 2)

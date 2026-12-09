@@ -958,7 +958,8 @@ fn setup(
         cx.on_closed(move || drop(follow));
     }
     let view = build(id);
-    cx.render(hosted(view));
+    let handle = cx.render(hosted(view));
+    zgx_script::native::areas::text::mounted(handle);
 }
 
 /// Opens a window with `options`, made as the event loop next turns: its

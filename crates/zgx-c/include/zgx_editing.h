@@ -11,7 +11,7 @@ extern "C" {
  * input controlled). An app that never calls it doesn't link the area. */
 void zgx_area_editing(void);
 
-/* A long text state (tag 17, its handle in a: an input's value): a
+/* A long text state (tag 20, its handle in a: an input's value): a
  * document an editor holds once with its binding, past 64 KiB in chunks an
  * edit's new value shares where it didn't touch them. As a text state's
  * calls: UTF-8 in and out, copied; get copies as much as fits in `cap` and
