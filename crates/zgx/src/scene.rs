@@ -7800,7 +7800,8 @@ impl Scene {
                 TextAlign::Start => !node.rtl,
                 TextAlign::End => false,
                 _ => true,
-            };
+            }
+            && !self.scales_line(&font.line_height);
         if !kept {
             return self.set_font(id, font.clone());
         }
@@ -7816,6 +7817,9 @@ impl Scene {
     /// Font changes affect shaping, layout, paint and retained layer contents.
     pub fn set_font(&mut self, id: NodeId, mut font: crate::text_layout::FontStyle) {
         font.weight = font.weight.clamp(1, 1000);
+        if self.scales_line(&font.line_height) {
+            self.scale_line(&mut font.line_height);
+        }
         // Text starts at the right of a line that runs right to left, and
         // ends at its left. `Start` stays for left to right (the shaper's
         // natural alignment); `End` is the right then.
@@ -7839,6 +7843,24 @@ impl Scene {
             return self.set_font_in_language(id, font, logical);
         }
         self.store_font(id, font, logical);
+    }
+    /// Whether a font of `line` line height is stored otherwise at this
+    /// scene's pixel scale: normal, and not yet normal at it
+    /// (`scale_line`). Never without a pixel scale.
+    #[inline]
+    fn scales_line(&self, line: &crate::text_layout::LineHeight) -> bool {
+        self.pixel_scale > 0.
+            && line.is_normal()
+            && *line != crate::text_layout::LineHeight::normal_at(self.pixel_scale)
+    }
+    /// A normal `line` made normal at the pixel scale, its font's metrics
+    /// rounding at the device's pixels as Chrome's do there
+    /// (`LineHeight::normal_at`): a 12 px line of Geist is 15.5 points at
+    /// 2x, not 16.
+    #[cold]
+    #[inline(never)]
+    fn scale_line(&self, line: &mut crate::text_layout::LineHeight) {
+        *line = crate::text_layout::LineHeight::normal_at(self.pixel_scale);
     }
     /// `font` is node `id`'s, aligned as `logical` says (`set_font`).
     #[inline(always)]
@@ -8368,7 +8390,7 @@ impl Scene {
     ) -> Box<dyn crate::text_layout::TextLayout> {
         if let Some(shaper) = &self.font_shaper {
             shaper.shape(text, size, width, font)
-        } else if font.line_height != crate::text_layout::LineHeight::NORMAL
+        } else if !font.line_height.is_normal()
             || font.letter_spacing != crate::text_layout::LetterSpacing::ZERO
             || !matches!(
                 font.align,
@@ -8396,7 +8418,7 @@ impl Scene {
             // aligned (its rows moved as the font says) at its own line height.
             Some(shaper)
                 if font.letter_spacing != crate::text_layout::LetterSpacing::ZERO
-                    || font.line_height == crate::text_layout::LineHeight::NORMAL =>
+                    || font.line_height.is_normal() =>
             {
                 Box::new(crate::text_layout::FallbackTextLayout::spaced(
                     shaper, text, size, width, font,
@@ -8420,7 +8442,7 @@ impl Scene {
         let font = font.clone();
         if let Some(shaper) = self.font_shaper.clone() {
             std::rc::Rc::new(move |text, width| shaper.shape(text, size, width, &font))
-        } else if font.line_height != crate::text_layout::LineHeight::NORMAL
+        } else if !font.line_height.is_normal()
             || font.letter_spacing != crate::text_layout::LetterSpacing::ZERO
         {
             match self.text_shaper.clone() {
@@ -8466,7 +8488,7 @@ impl Scene {
     ) -> (f32, f32) {
         if let Some(shaper) = &self.font_shaper {
             shaper.shape(text, size, width, font).size()
-        } else if font.line_height != crate::text_layout::LineHeight::NORMAL
+        } else if !font.line_height.is_normal()
             || font.letter_spacing != crate::text_layout::LetterSpacing::ZERO
         {
             self.measure_text_with_metrics(text, size, width, font)
@@ -16818,6 +16840,28 @@ impl Scene {
         }
         for id in boxes {
             self.round_again(id);
+        }
+        // Normal lines round at the new scale (`scale_line`): each node's
+        // is stored so, and text lays out again (a box only holds its font
+        // for what it holds, as `set_font_text_shaper` relays text alone).
+        let scaled = crate::text_layout::LineHeight::normal_at(scale);
+        let lines: Vec<NodeId> = self
+            .ids()
+            .filter(|id| {
+                let line = self.node(*id).font.line_height;
+                line.is_normal() && line != scaled
+            })
+            .collect();
+        for id in lines {
+            let text = matches!(self.node(id).kind, NodeKind::Text { .. });
+            if text {
+                self.damage_subtree(id);
+            }
+            self.node_mut(id).font.line_height = scaled;
+            if text {
+                self.invalidate(id, PAINT);
+                self.invalidate_layout(id);
+            }
         }
     }
     /// Box `id`'s border on device pixels at a new pixel scale, from the
