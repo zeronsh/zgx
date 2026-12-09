@@ -3252,6 +3252,33 @@ fn contents_style(mut own: Style, lead: &Style) -> Style {
     };
     own
 }
+/// Whether a minimum of `style`'s along the main axis can hold it above
+/// its flex base size (`Scene::grow_from_bases`): one above 0 and above a
+/// size it sets. (A `min_w(0.)` beside `grow`, as most are, never does.)
+#[inline]
+fn holds_above_base(style: &Style, horizontal: bool) -> bool {
+    let options = style.layout_options.as_deref();
+    let (min, own, set) = if horizontal {
+        (
+            style.min_width,
+            style.width,
+            options.and_then(|o| o.min_width),
+        )
+    } else {
+        (
+            style.min_height,
+            style.height,
+            options.and_then(|o| o.min_height),
+        )
+    };
+    let above = |m: f32| m > 0.0 && own.is_none_or(|own| own < m);
+    min.is_some_and(above)
+        || match set {
+            Some(crate::layout::Length::Px(m)) => above(m),
+            Some(crate::layout::Length::Percent(p)) => p > 0.0,
+            _ => false,
+        }
+}
 fn dimension(value: f32, min: Option<f32>, max: Option<f32>) -> f32 {
     value
         .max(0.0)
@@ -14196,7 +14223,7 @@ impl Scene {
         let mut freed = 0.;
         for (i, &id) in ids.iter().enumerate() {
             let node = self.node_mut(id);
-            if node.style.flex_grow <= 0.0 {
+            if node.style.flex_grow <= 0.0 || !holds_above_base(&node.style, horizontal) {
                 continue;
             }
             let saved_options = node.style.layout_options.clone();
@@ -14590,18 +14617,7 @@ impl Scene {
                             if frozen[i] {
                                 0.0
                             } else if remaining > 0.0 {
-                                floored |= s.flex_grow > 0.0
-                                    && if horizontal {
-                                        s.min_width.is_some()
-                                            || s.layout_options
-                                                .as_deref()
-                                                .is_some_and(|o| o.min_width.is_some())
-                                    } else {
-                                        s.min_height.is_some()
-                                            || s.layout_options
-                                                .as_deref()
-                                                .is_some_and(|o| o.min_height.is_some())
-                                    };
+                                floored |= s.flex_grow > 0.0 && holds_above_base(s, horizontal);
                                 s.flex_grow.max(0.0)
                             } else {
                                 s.flex_shrink.max(0.0) * bases[i]
