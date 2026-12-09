@@ -1878,7 +1878,7 @@ fn styled_glyphs<'a>(
     faces: &cosmic_text::fontdb::Database,
     mut style: impl FnMut(usize, &cosmic_text::LayoutGlyph) -> usize,
 ) -> Vec<Glyph> {
-    let mut baselines = text::Baselines::in_faces(faces);
+    let mut baselines = text::Baselines::in_faces(faces, scale);
     while let Some(run) = runs.next() {
         // Most texts are one line: one allocation at its size.
         glyphs.reserve(run.glyphs.len());

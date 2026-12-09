@@ -790,7 +790,10 @@ impl ShapedText {
     /// those of `fonts`, which it was shaped in.
     #[doc(hidden)]
     pub fn drawn_baselines(&self, fonts: &FontSystem, scale: f32) -> Vec<f32> {
-        let (mut runs, mut at) = (self.buffer.layout_runs(), Baselines::in_faces(fonts.db()));
+        let (mut runs, mut at) = (
+            self.buffer.layout_runs(),
+            Baselines::in_faces(fonts.db(), scale),
+        );
         let mut out = Vec::new();
         while let Some(run) = runs.next() {
             out.push(at.of(&run, &runs, scale));
@@ -1286,15 +1289,19 @@ impl<'a> StrutRuns<'a> for LaidRuns<'a> {
 /// descent rounds down, as Blink's `FontMetrics` moves it there: where a
 /// font's render style has subpixel positioning, which fontconfig's fonts
 /// do above 1x and a page's own (`@font-face`) never do. Its baseline is a
-/// device pixel higher; its line is as tall. Such lines are placed apart
-/// (`Placed::scale` negative), only from `faces` (none: no face is a
-/// system one), and at 1x nothing more is asked.
+/// device pixel higher; its line is as tall. As a CSS block's strut is
+/// its first font's, a text lends or not by its first line's face
+/// (`in_faces`), and its placements are kept apart from those of texts
+/// that don't (`Placed::scale` negated). At 1x, elsewhere, or with no
+/// faces given, nothing is asked.
 #[doc(hidden)]
 pub struct Baselines<'f> {
     kept: Placed,
+    /// Its text's faces, until its first line is placed and asks of its
+    /// own whether it is a system one (`lends`).
     faces: Option<&'f cosmic_text::fontdb::Database>,
-    /// The face last asked about, and whether it is a system one.
-    asked: Option<(cosmic_text::fontdb::ID, bool)>,
+    /// Whether its lines' ascent lends their descent a pixel.
+    lends: bool,
 }
 /// What `Baselines` last worked out, for lines of `height` with the baseline
 /// `offset` below their top at `scale` (negated for a system face's lines
@@ -1325,18 +1332,23 @@ impl Default for Baselines<'_> {
         Self {
             kept: PLACED.with(|placed| placed[0].get()),
             faces: None,
-            asked: None,
+            lends: false,
         }
     }
 }
 impl<'f> Baselines<'f> {
-    /// Baselines of lines whose glyphs' faces are in `faces`, which says
-    /// which are the system's.
-    pub fn in_faces(faces: &'f cosmic_text::fontdb::Database) -> Self {
-        Self {
-            faces: Some(faces),
-            ..Self::default()
+    /// Baselines of a text drawn at `scale` whose glyphs' faces are in
+    /// `faces`, which says which are the system's. Only on Linux above
+    /// 1x does its first line ask (`Baselines`).
+    #[inline]
+    pub fn in_faces(faces: &'f cosmic_text::fontdb::Database, scale: f32) -> Self {
+        let mut baselines = Self::default();
+        if LENDS_DESCENT && scale > 1. {
+            // Its first line placed afresh, to ask its face.
+            baselines.kept.height = f32::NAN;
+            baselines.faces = Some(faces);
         }
+        baselines
     }
     /// `run`'s baseline at `scale`, `runs` the iterator it came from.
     #[inline]
@@ -1363,26 +1375,29 @@ impl<'f> Baselines<'f> {
         scale: f32,
     ) {
         let height = run.line_height;
-        // A system face's lines above 1x are kept by their scale negated,
-        // which `of` never matches: each asks here.
-        let key = match LENDS_DESCENT && scale > 1. && self.system(run) {
-            true => -scale,
+        // The last placed was checked by `of`, unless this is a first line
+        // asking its face or a lending text's (kept apart, its scale
+        // negated).
+        let mut from = 1;
+        if let Some(faces) = self.faces.take() {
+            self.lends = system_face(faces, run);
+            from = 0;
+        }
+        let key = match self.lends {
+            true => {
+                from = 0;
+                -scale
+            }
             false => scale,
         };
         PLACED.with(|placed| {
-            // One placed before (not the last unless lent: `of` checked
-            // it), swapped with the last.
-            let from = usize::from(key == scale);
-            for (i, kept) in placed.iter().enumerate().skip(from) {
+            // One placed before, swapped with the last.
+            for kept in &placed[from..] {
                 let p = kept.get();
                 if p.height == height && p.offset == offset && p.scale == key {
-                    if i == 0 {
-                        self.kept = p;
-                        return;
-                    }
                     kept.set(placed[0].get());
                     placed[0].set(p);
-                    self.kept = p;
+                    self.kept = Placed { scale, ..p };
                     return;
                 }
             }
@@ -1390,29 +1405,15 @@ impl<'f> Baselines<'f> {
             for i in (1..KEPT).rev() {
                 placed[i].set(placed[i - 1].get());
             }
-            placed[0].set(self.kept);
+            placed[0].set(Placed {
+                scale: key,
+                ..self.kept
+            });
         });
     }
-    /// Whether `run`'s face (its first glyph's) is a system one: loaded
-    /// from a file, not data the app gave.
-    fn system(&mut self, run: &cosmic_text::LayoutRun<'_>) -> bool {
-        let (Some(faces), Some(glyph)) = (self.faces, run.glyphs.first()) else {
-            return false;
-        };
-        match self.asked {
-            Some((id, system)) if id == glyph.font_id => system,
-            _ => {
-                let system = faces.face(glyph.font_id).is_some_and(|face| {
-                    !matches!(face.source, cosmic_text::fontdb::Source::Binary(_))
-                });
-                self.asked = Some((glyph.font_id, system));
-                system
-            }
-        }
-    }
     /// The placement for lines of `height`, their baseline `offset` below
-    /// their top, at `scale`, from their strut, kept by `key` (`scale`, or
-    /// negated where the ascent lends the descent a pixel).
+    /// their top, at `scale`, from their strut, the ascent lending the
+    /// descent a pixel where `key` (the scale it is kept by) is negated.
     #[inline(always)]
     fn work_out(
         &mut self,
@@ -1443,11 +1444,20 @@ impl<'f> Baselines<'f> {
         self.kept = Placed {
             height,
             offset,
-            scale: key,
+            scale,
             less,
             above,
         };
     }
+}
+/// Whether `run`'s face (its first glyph's) is a system one: loaded from a
+/// file, not data the app gave (`FontData::install`).
+fn system_face(faces: &cosmic_text::fontdb::Database, run: &cosmic_text::LayoutRun<'_>) -> bool {
+    run.glyphs.first().is_some_and(|glyph| {
+        faces
+            .face(glyph.font_id)
+            .is_some_and(|face| !matches!(face.source, cosmic_text::fontdb::Source::Binary(_)))
+    })
 }
 /// `x.round()` for a pixel coordinate (under 2^23), without the libm call
 /// x86-64's baseline makes of it: exact, halves away from zero.
@@ -1540,6 +1550,11 @@ pub type RichRaster = (
     Vec<RichDecoration>,
 );
 impl CpuTextRaster {
+    /// The faces its text is laid out in.
+    #[doc(hidden)]
+    pub fn faces(&self) -> &cosmic_text::fontdb::Database {
+        self.fonts.db()
+    }
     /// Make `font` available to the text it rasterizes.
     pub fn register_font(&mut self, font: &FontData) {
         font.install(&mut self.fonts);
@@ -4452,7 +4467,7 @@ mod line_pitch_tests {
             (12., None, 2., 24., lends),
             (24., Some(30.), 2., 47., lends),
             (13., Some(20.), 2., 29., false),
-            (14., Some(20.), 1., 14., false),
+            (14., Some(20.), 1., 15., false),
         ];
         for round in 0..2 {
             for &(size, line, scale, baseline, higher) in &cases {
