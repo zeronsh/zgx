@@ -3783,6 +3783,9 @@ pub struct Scene {
     /// looks at every changed node): `settle_opacities`.
     ended: [NodeId; ENDED],
     ended_count: usize,
+    /// Any of `ended`, `regroup`, `watched` or `grouped` holds something:
+    /// the flush's one test for all of them (`groups_changed`).
+    grouping: bool,
     /// A paint walk since the last `take_painted_fades` passed a node that
     /// fades its edges (set where the walk works its mask out anyway).
     painted_fades: std::cell::Cell<bool>,
@@ -4201,6 +4204,7 @@ impl Scene {
                 generation: 0,
             }; ENDED],
             ended_count: 0,
+            grouping: false,
             painted_fades: std::cell::Cell::new(false),
             transformed: 0,
             filtered: std::cell::Cell::new(0),
@@ -11174,6 +11178,7 @@ impl Scene {
         if translucent(old) != translucent(opacity) && !never_held(self.node(id)) {
             self.ended[self.ended_count % ENDED] = id;
             self.ended_count += 1;
+            self.grouping = true;
         }
     }
     /// As a flush starts, each node whose opacity came to or left an end
@@ -11241,6 +11246,7 @@ impl Scene {
         if parent != self.root && self.node(parent).isolation() == Isolation::None {
             self.node_mut(parent).set_isolation(Isolation::Queued);
             self.regroup.push(parent);
+            self.grouping = true;
         }
     }
     /// Looks again at each translucent node something inside changed under
@@ -11266,7 +11272,7 @@ impl Scene {
                 self.mark_layers_above(id);
             } else {
                 self.node_mut(id).set_isolation(Isolation::Watched);
-                let own = self.own_ink(id);
+                let own = self.own_ink_apart(id);
                 self.watched.push((id, own));
             }
         }
@@ -11304,9 +11310,9 @@ impl Scene {
                 NodeKind::Quad(quad) | NodeKind::Panel { quad, .. } if quad.paints_nothing() => {
                     None
                 }
-                NodeKind::Quad(_) | NodeKind::Panel { .. } => self.own_ink(at),
+                NodeKind::Quad(_) | NodeKind::Panel { .. } => self.own_ink_apart(at),
                 _ => self
-                    .own_ink(at)
+                    .own_ink_apart(at)
                     .and_then(|ink| clipped_bounds(Some(ink), node.bounds, &node.style)),
             };
             inks.extend(own);
@@ -11349,7 +11355,7 @@ impl Scene {
                 .children_raw(node)
                 .iter()
                 .any(|&child| self.tree_node(child).bounds_valid.get() & INK_VALID == 0)
-                || self.own_ink(id) != own;
+                || self.own_ink_apart(id) != own;
             if changed {
                 queue.push(id);
             }
@@ -11377,9 +11383,10 @@ impl Scene {
     /// As a flush starts, after `rewatch`: each group's layer changes
     /// (`layer_revision`) where what it paints did, its own paint or place
     /// (its marks), or anything under it, which clears a child's cached ink
-    /// as for `rewatch`. Then those inks are worked out again, for the next
-    /// change to clear. A group isn't counted in `isolation_count`, so an
-    /// app whose only layers are groups keeps main's walks, marking none.
+    /// as for `rewatch` (`groups_settled` works them out again, for the
+    /// next change to clear). A group isn't counted in `isolation_count`,
+    /// so an app whose only layers are groups keeps main's walks, marking
+    /// none.
     #[inline(never)]
     fn mark_groups(&mut self) {
         let mut grouped = std::mem::take(&mut self.grouped);
@@ -11394,13 +11401,43 @@ impl Scene {
             if changed {
                 let node = self.node_mut(id);
                 node.layer_revision = node.layer_revision.wrapping_add(1);
-                let node = self.node(id);
-                for &child in self.children_raw(node) {
+            }
+        }
+        self.grouped = grouped;
+    }
+    /// What changed noted (`opacity_at_an_end`, `child_added`, `rewatch`,
+    /// `mark_groups`), as a flush starts, its layout done: before anything
+    /// asks for inks, which would hide what cleared them.
+    #[inline(never)]
+    fn groups_changed(&mut self) {
+        if self.ended_count != 0 {
+            self.settle_opacities();
+        }
+        if !self.watched.is_empty() {
+            self.rewatch();
+        }
+        if !self.grouped.is_empty() {
+            self.mark_groups();
+        }
+    }
+    /// After `groups_changed` and the drop shadows' inks: what's queued is
+    /// looked at (`regroup`), and each group's children's inks worked out
+    /// for the next change under it to clear.
+    #[inline(never)]
+    fn groups_settled(&mut self) {
+        self.regroup();
+        for &id in &self.grouped {
+            let node = self.node(id);
+            for &child in self.children_raw(node) {
+                if self.tree_node(child).bounds_valid.get() & INK_VALID == 0 {
                     self.ink_alone(child);
                 }
             }
         }
-        self.grouped = grouped;
+        self.grouping = self.ended_count != 0
+            || !self.regroup.is_empty()
+            || !self.watched.is_empty()
+            || !self.grouped.is_empty();
     }
     /// Bookkeeping before a node's effects change, ahead of its old damage.
     // Keep bookkeeping in each entry even when its application body is shared,
@@ -13562,9 +13599,19 @@ impl Scene {
             && !self.platform_nodes.contains(&id)
     }
     /// Pixels this node itself can touch, matching what damage covers.
-    /// Inlined: `ink`, which every paint walk asks, keeps it as one.
-    #[inline(always)]
     fn own_ink(&self, id: NodeId) -> Option<Rect> {
+        self.own_ink_with::<true>(id)
+    }
+    /// `own_ink` for overlap (`overlaps_within`, `rewatch`): out of line,
+    /// and a text's selection highlights left out, so `ink` keeps
+    /// `own_ink` and all it calls inlined as its own.
+    #[inline(never)]
+    fn own_ink_apart(&self, id: NodeId) -> Option<Rect> {
+        self.own_ink_with::<false>(id)
+    }
+    /// `own_ink`, a text's selection highlights with it or not
+    /// (`HIGHLIGHTS`).
+    fn own_ink_with<const HIGHLIGHTS: bool>(&self, id: NodeId) -> Option<Rect> {
         let node = self.node(id);
         let blur = node.effects.blur_radius;
         if matches!(node.kind, NodeKind::Container(_))
@@ -13578,9 +13625,10 @@ impl Scene {
             NodeKind::Quad(quad) | NodeKind::Panel { quad, .. } => quad.paint_bounds(bounds),
             NodeKind::Image(image) => image.paint_bounds(bounds),
             NodeKind::Svg(svg) => svg.paint_bounds(bounds),
-            NodeKind::Text { .. } | NodeKind::RichText { .. } => {
+            NodeKind::Text { .. } | NodeKind::RichText { .. } if HIGHLIGHTS => {
                 self.highlight_ink(id, bounds, self.text_ink(id, bounds))
             }
+            NodeKind::Text { .. } | NodeKind::RichText { .. } => self.text_ink(id, bounds),
             _ => bounds,
         })
     }
@@ -16837,22 +16885,18 @@ impl Scene {
         {
             self.place_mask_gradients();
         }
-        // Opacity and overlap, ahead of anything asking for inks.
-        if self.ended_count != 0 {
-            self.settle_opacities();
-        }
-        if !self.watched.is_empty() {
-            self.rewatch();
-        }
-        if !self.grouped.is_empty() {
-            self.mark_groups();
+        // Opacity and overlap: what changed, ahead of anything asking for
+        // inks; then, those worked out, what to group.
+        let grouping = self.grouping;
+        if grouping {
+            self.groups_changed();
         }
         // (Drop shadows and layer shaders both count in `filtered`.)
         if self.filtered.get() != 0 {
             self.ink_drop_shadows();
         }
-        if !self.regroup.is_empty() {
-            self.regroup();
+        if grouping {
+            self.groups_settled();
         }
         let _span = crate::profile::span(crate::profile::Phase::Damage);
         report.layout_nodes = std::mem::take(&mut self.pending_layout_nodes);
@@ -17854,6 +17898,7 @@ impl Scene {
         self.recount(was, now);
         if now == Isolation::Queued {
             self.regroup.push(id);
+            self.grouping = true;
         }
         self.node_mut(id).set_isolation(now);
         self.invalidate(id, PAINT);
