@@ -4147,6 +4147,17 @@ pub struct ScrollMove {
     /// over the frame rendered from the previous flush.
     pub serial: u64,
 }
+/// A paragraph `text` set in a box running right to left or not (`rtl`):
+/// its runs' paragraphs take the box's base level, as CSS's `direction`
+/// gives a block's. Out of line: only a paragraph in a box that turned, or
+/// new to one running right to left, takes it.
+#[cold]
+#[inline(never)]
+fn directed(text: &Arc<crate::rich_text::RichText>, rtl: bool) -> NodeKind {
+    NodeKind::RichText {
+        text: Arc::new(text.with_rtl(rtl)),
+    }
+}
 impl Scene {
     /// A scene with only its root, a `width` by `height` viewport.
     pub fn new(width: f32, height: f32) -> Self {
@@ -6899,6 +6910,15 @@ impl Scene {
             }
             self.set_font(id, font);
         }
+        // And a paragraph's runs: its own kind, which would compare equal,
+        // given its new base level here.
+        if turned
+            && let NodeKind::RichText { text } = &self.node(id).kind
+            && text.rtl() != rtl
+        {
+            let kind = directed(text, rtl);
+            self.set_node_kind(id, kind);
+        }
         self.damage_subtree(id);
         self.invalidate_layout(id);
         self.node_mut(id).arrange_dirty = true;
@@ -8856,6 +8876,15 @@ impl Scene {
     fn set_node_kind(&mut self, id: NodeId, kind: NodeKind) {
         if self.node(id).kind == kind {
             return;
+        }
+        // A paragraph takes its box's base level, once a node has run right
+        // to left: set again as one (`kind` itself is never written, so a
+        // caller hands its own over).
+        if self.font_work & FONT_RTL != 0
+            && let NodeKind::RichText { text } = &kind
+            && text.rtl() != self.node(id).rtl
+        {
+            return self.set_node_kind(id, directed(text, self.node(id).rtl));
         }
         // Renderer caches are keyed by node and kind; only a different kind or
         // a replaced texture-backed resource can leave one stale. Text and
@@ -12098,6 +12127,10 @@ impl Scene {
         if node.measurement.is_none() || !old.metrics_differ(new) {
             return self.set_kind(id, kind);
         }
+        // Its box's base level, as `set_node_kind` gives it.
+        if self.font_work & FONT_RTL != 0 && new.rtl() != node.rtl {
+            return self.set_leaf_kind(id, directed(new, node.rtl));
+        }
         self.damage_subtree(id);
         let node = self.node_mut(id);
         node.kind = kind;
@@ -14079,6 +14112,7 @@ impl Scene {
             }
             NodeKind::RichText { text } => {
                 if text.options() != Default::default()
+                    || (self.font_work & FONT_RTL != 0 && text.rtl())
                     || rtl(text.text(), &node.bounds_valid)
                     || !self.rich_measurer.is_native()
                 {
@@ -23066,6 +23100,47 @@ mod tests {
         scene.flush();
         assert!(!scene.font(label).features.rtl(), "turned back");
         assert_eq!(scene.font(label).features.han(), 1, "still in Japanese");
+    }
+    #[test]
+    fn a_paragraphs_base_level_follows_its_box_through_kind_changes() {
+        use crate::rich_text::{RichText, TextRun};
+        let paragraph = |text: &str| NodeKind::RichText {
+            text: Arc::new(
+                RichText::new(
+                    text,
+                    vec![TextRun {
+                        range: 0..text.len(),
+                        font_size: 14.,
+                        ..Default::default()
+                    }],
+                )
+                .unwrap(),
+            ),
+        };
+        let rtl = |scene: &Scene, id: NodeId| match &scene.node(id).kind {
+            NodeKind::RichText { text } => text.rtl(),
+            _ => panic!("a paragraph"),
+        };
+        let mut scene = Scene::new(300., 100.);
+        let id = scene.append(scene.root(), paragraph("H."), Style::default());
+        let other = scene.append(scene.root(), paragraph("H."), Style::default());
+        scene.flush();
+        assert!(!rtl(&scene, id));
+        scene.set_direction(id, Some(Direction::Rtl));
+        scene.flush();
+        assert!(rtl(&scene, id), "turned right to left");
+        // Given again, or anew, without its base level: it takes its box's.
+        scene.set_kind(id, paragraph("H."));
+        assert!(rtl(&scene, id));
+        scene.set_kind(id, paragraph("Hello."));
+        scene.set_kind(other, paragraph("Hello."));
+        scene.flush();
+        assert!(rtl(&scene, id) && !rtl(&scene, other));
+        scene.set_leaf_kind(id, paragraph("Hello, world."));
+        assert!(rtl(&scene, id), "changed in place");
+        scene.set_direction(id, Some(Direction::Ltr));
+        scene.flush();
+        assert!(!rtl(&scene, id), "turned back");
     }
     #[test]
     fn flex_distribution_respects_limits_and_resizes() {
