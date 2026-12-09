@@ -14,10 +14,38 @@ use std::{
     os::fd::{AsFd, OwnedFd},
     os::unix::net::UnixStream,
     path::PathBuf,
-    sync::{Arc, Mutex, mpsc},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering},
+        mpsc,
+    },
     thread,
     time::{Duration, Instant},
 };
+
+const OWN_COPY_MIME_PREFIX: &str = "application/x-zgx-copy-";
+
+fn own_copy_mime(publish_id: u64) -> String {
+    format!("{OWN_COPY_MIME_PREFIX}{}-{publish_id}", std::process::id())
+}
+
+fn parse_own_copy_mime(mime_type: &str) -> Option<u64> {
+    let rest = mime_type.strip_prefix(OWN_COPY_MIME_PREFIX)?;
+    let (pid, id) = rest.split_once('-')?;
+    (pid.parse::<u32>().ok() == Some(std::process::id()))
+        .then(|| id.parse::<u64>().ok())
+        .flatten()
+}
+
+/// Incremented whenever the Wayland clipboard is replaced by an external
+/// client, another zgx widget, or cancelled by the compositor, so bridged
+/// WebKitGTK pages know their cached copy state is stale.
+static EXTERNAL_CLIPBOARD_GEN: AtomicU64 = AtomicU64::new(0);
+
+#[cfg(feature = "webkitgtk")]
+pub(crate) fn external_clipboard_generation() -> u64 {
+    EXTERNAL_CLIPBOARD_GEN.load(Ordering::Acquire)
+}
 use wayland_client::{
     Connection, Dispatch, Proxy, QueueHandle, WEnum,
     protocol::{
@@ -96,6 +124,9 @@ enum Command {
         custom: Option<Arc<[u8]>>,
         /// An encoded PNG (the clipboard only), offered as `image/png`.
         png: Option<Arc<[u8]>>,
+        /// For a bridged WebView publish, the `EXTERNAL_CLIPBOARD_GEN` expected
+        /// when the copy was read; ignored if an external/native change won first.
+        webview_expected_gen: Option<u64>,
         reply: mpsc::Sender<Result<(), String>>,
     },
     Load {
@@ -105,6 +136,9 @@ enum Command {
     /// Publish a PNG as the clipboard, offered as `image/png` alone.
     StoreImage {
         png: Arc<[u8]>,
+        /// For a bridged WebView publish, the `EXTERNAL_CLIPBOARD_GEN` expected
+        /// when the copy was read; ignored if an external/native change won first.
+        webview_expected_gen: Option<u64>,
         reply: mpsc::Sender<Result<(), String>>,
     },
     /// The clipboard's `image/png`.
@@ -122,6 +156,12 @@ enum Command {
     /// The clipboard's `chromium/x-web-custom-data`: a web page's types.
     LoadCustom {
         reply: mpsc::Sender<Result<Loaded, String>>,
+    },
+    /// All paste formats (text, HTML, PNG) from the same clipboard offer,
+    /// paired with the `EXTERNAL_CLIPBOARD_GEN` observed in the same turn.
+    #[cfg(feature = "webkitgtk")]
+    LoadPaste {
+        reply: mpsc::Sender<(Result<LoadedPaste, String>, u64)>,
     },
     /// Raise `window` with an activation token; held here until done, so
     /// its surface lives as long.
@@ -178,6 +218,22 @@ pub(crate) fn answer_text(accepted: bool) {
 /// The selection owner writes into the stream; `bool` asks for CRLF
 /// normalization.
 struct Loaded(UnixStream, bool);
+/// Text, HTML, and PNG streams opened against a single clipboard offer.
+#[cfg(feature = "webkitgtk")]
+struct LoadedPaste {
+    text: Option<Loaded>,
+    html: Option<Loaded>,
+    png: Option<Loaded>,
+}
+/// Snapshot of pasteable formats read from one clipboard offer.
+#[cfg(feature = "webkitgtk")]
+#[derive(Default)]
+pub(crate) struct PasteSnapshot {
+    pub text: Option<String>,
+    pub html: Option<String>,
+    pub png: Option<Vec<u8>>,
+    pub external_gen: Option<u64>,
+}
 pub(crate) struct NativeData {
     commands: calloop::channel::Sender<Command>,
     worker: Option<thread::JoinHandle<()>>,
@@ -191,12 +247,23 @@ impl WaylandClipboard {
     /// Publish `text`; fails before the seat has delivered any input, as a
     /// selection needs an input serial.
     pub fn store(&self, primary: bool, text: String) -> Result<(), String> {
-        self.publish(primary, text, None, None, None)
+        self.publish(primary, text, None, None, None, None)
     }
     /// Publish the clipboard as plain text and as HTML: rich editors and
     /// browsers paste the HTML, everything else the text.
     pub fn store_rich(&self, text: String, html: String) -> Result<(), String> {
-        self.publish(false, text, Some(html), None, None)
+        self.publish(false, text, Some(html), None, None, None)
+    }
+    /// Publish a bridged WebView's plain text (and optional HTML) to the
+    /// clipboard, skipping if `expected_gen` was superseded before writing.
+    #[cfg(feature = "webkitgtk")]
+    pub fn store_webview(
+        &self,
+        text: String,
+        html: Option<String>,
+        expected_gen: u64,
+    ) -> Result<(), String> {
+        self.publish(false, text, html, None, None, Some(expected_gen))
     }
     /// Publish the clipboard as plain text, as HTML where given, and with
     /// Chromium's web custom data `custom` (a page's types) beside them.
@@ -206,7 +273,7 @@ impl WaylandClipboard {
         html: Option<String>,
         custom: Vec<u8>,
     ) -> Result<(), String> {
-        self.publish(false, text, html, Some(custom.into()), None)
+        self.publish(false, text, html, Some(custom.into()), None, None)
     }
     /// Publish the clipboard as plain text, as HTML where given, with
     /// Chromium's web custom data `custom` where given and the PNG `png`
@@ -218,7 +285,7 @@ impl WaylandClipboard {
         custom: Option<Vec<u8>>,
         png: Option<Arc<[u8]>>,
     ) -> Result<(), String> {
-        self.publish(false, text, html, custom.map(Into::into), png)
+        self.publish(false, text, html, custom.map(Into::into), png, None)
     }
     fn publish(
         &self,
@@ -227,6 +294,7 @@ impl WaylandClipboard {
         html: Option<String>,
         custom: Option<Arc<[u8]>>,
         png: Option<Arc<[u8]>>,
+        webview_expected_gen: Option<u64>,
     ) -> Result<(), String> {
         let (reply, answer) = mpsc::channel();
         self.0
@@ -236,6 +304,7 @@ impl WaylandClipboard {
                 html,
                 custom,
                 png,
+                webview_expected_gen,
                 reply,
             })
             .map_err(|_| "Wayland data worker stopped".to_string())?;
@@ -259,10 +328,20 @@ impl WaylandClipboard {
     /// Publish `png`, an encoded image, as the clipboard; fails as `store`
     /// does before any input.
     pub fn store_image(&self, png: Vec<u8>) -> Result<(), String> {
+        self.publish_image(png, None)
+    }
+    /// Publish a bridged WebView's PNG image to the clipboard, skipping if
+    /// `expected_gen` was superseded before writing.
+    #[cfg(feature = "webkitgtk")]
+    pub fn store_webview_image(&self, png: Vec<u8>, expected_gen: u64) -> Result<(), String> {
+        self.publish_image(png, Some(expected_gen))
+    }
+    fn publish_image(&self, png: Vec<u8>, webview_expected_gen: Option<u64>) -> Result<(), String> {
         let (reply, answer) = mpsc::channel();
         self.0
             .send(Command::StoreImage {
                 png: png.into(),
+                webview_expected_gen,
                 reply,
             })
             .map_err(|_| "Wayland data worker stopped".to_string())?;
@@ -303,6 +382,54 @@ impl WaylandClipboard {
             .map_err(|_| "Wayland data worker stopped".to_string())?;
         Ok(uri_list(&String::from_utf8_lossy(&read_loaded(answer)?.0)))
     }
+    /// Read all offered paste formats (text, HTML, PNG) from the same
+    /// Wayland clipboard offer.
+    #[cfg(feature = "webkitgtk")]
+    pub fn load_paste(&self) -> PasteSnapshot {
+        let started = Instant::now();
+        let (reply, answer) = mpsc::channel();
+        if self.0.send(Command::LoadPaste { reply }).is_err() {
+            return PasteSnapshot::default();
+        }
+        let Ok((loaded, external_gen)) = answer.recv_timeout(LOAD_TIMEOUT) else {
+            return PasteSnapshot::default();
+        };
+        let Ok(loaded) = loaded else {
+            return PasteSnapshot {
+                external_gen: Some(external_gen),
+                ..PasteSnapshot::default()
+            };
+        };
+        let LoadedPaste { text, html, png } = loaded;
+        thread::scope(|scope| {
+            let text = text.map(|stream| {
+                scope.spawn(move || {
+                    let (bytes, normalize) = read_stream(stream, started).ok()?;
+                    let text = String::from_utf8_lossy(&bytes);
+                    Some(if normalize {
+                        text.replace("\r\n", "\n")
+                    } else {
+                        text.into_owned()
+                    })
+                })
+            });
+            let html = html.map(|stream| {
+                scope.spawn(move || {
+                    let (bytes, _) = read_stream(stream, started).ok()?;
+                    Some(html_text(&bytes))
+                })
+            });
+            let png = png.map(|stream| {
+                scope.spawn(move || read_stream(stream, started).ok().map(|(bytes, _)| bytes))
+            });
+            PasteSnapshot {
+                text: text.and_then(|handle| handle.join().ok().flatten()),
+                html: html.and_then(|handle| handle.join().ok().flatten()),
+                png: png.and_then(|handle| handle.join().ok().flatten()),
+                external_gen: Some(external_gen),
+            }
+        })
+    }
 }
 /// The files in a `text/uri-list`: a `file:` URI a line, `#` lines comments.
 fn uri_list(text: &str) -> Vec<std::path::PathBuf> {
@@ -320,6 +447,9 @@ fn read_loaded(answer: mpsc::Receiver<Result<Loaded, String>>) -> Result<(Vec<u8
     let loaded = answer
         .recv_timeout(LOAD_TIMEOUT)
         .map_err(|_| "Wayland data worker did not answer".to_string())??;
+    read_stream(loaded, started)
+}
+fn read_stream(loaded: Loaded, started: Instant) -> Result<(Vec<u8>, bool), String> {
     let Loaded(mut stream, normalize) = loaded;
     let mut bytes = Vec::new();
     let mut buffer = [0u8; 65536];
@@ -387,6 +517,9 @@ impl NativeData {
                     primary_offers: HashMap::new(),
                     primary_selection: None,
                     source: None,
+                    next_publish_id: 0,
+                    cancelled_source: false,
+                    source_superseded: false,
                     primary_source: None,
                     serial: None,
                     press: None,
@@ -418,15 +551,27 @@ impl NativeData {
                                 html,
                                 custom,
                                 png,
+                                webview_expected_gen,
                                 reply,
                             } => {
-                                let _ = reply.send(state.store(primary, text, html, custom, png));
+                                let _ = reply.send(state.store(
+                                    primary,
+                                    text,
+                                    html,
+                                    custom,
+                                    png,
+                                    webview_expected_gen,
+                                ));
                             }
                             Command::Load { primary, reply } => {
                                 let _ = reply.send(state.load(primary));
                             }
-                            Command::StoreImage { png, reply } => {
-                                let _ = reply.send(state.store_image(png));
+                            Command::StoreImage {
+                                png,
+                                webview_expected_gen,
+                                reply,
+                            } => {
+                                let _ = reply.send(state.store_image(png, webview_expected_gen));
                             }
                             Command::LoadImage { reply } => {
                                 let _ = reply.send(state.load_image());
@@ -439,6 +584,11 @@ impl NativeData {
                             }
                             Command::LoadCustom { reply } => {
                                 let _ = reply.send(state.load_custom());
+                            }
+                            #[cfg(feature = "webkitgtk")]
+                            Command::LoadPaste { reply } => {
+                                let external_gen = external_clipboard_generation();
+                                let _ = reply.send((state.load_paste(), external_gen));
                             }
                             Command::Activate { token, window } => state.activate(&token, &window),
                             Command::Drag {
@@ -539,6 +689,9 @@ struct Offer {
     html: bool,
     /// Whether it offers Chromium's web custom data.
     custom: bool,
+    /// Monotonic publish ID carried by this process's own clipboard offers
+    /// (both bridged WebView publishes and native zgx writes).
+    own_copy: Option<u64>,
     /// The compositor's action for it, as last said. Hyprland says it once,
     /// as it makes the offer: before the enter that names it.
     action: Option<DndAction>,
@@ -688,7 +841,14 @@ struct State {
     primary_offers: HashMap<u32, (PrimaryOffer, Option<usize>)>,
     primary_selection: Option<(PrimaryOffer, Option<usize>)>,
     /// What this process published, until another client replaces it.
-    source: Option<(wl_data_source::WlDataSource, Published)>,
+    source: Option<(wl_data_source::WlDataSource, Published, u64)>,
+    next_publish_id: u64,
+    /// True after an active confirmed `source` was cancelled and its paired
+    /// replacement `Event::Selection` has not yet been processed.
+    cancelled_source: bool,
+    /// True after an external `Event::Selection` superseded `source` before its
+    /// paired `Event::Cancelled` arrived.
+    source_superseded: bool,
     primary_source: Option<(PrimarySource, Arc<str>)>,
     /// The latest input serial and the seat it came from.
     serial: Option<(u32, u32)>,
@@ -925,6 +1085,7 @@ impl State {
         html: Option<String>,
         custom: Option<Arc<[u8]>>,
         png: Option<Arc<[u8]>>,
+        webview_expected_gen: Option<u64>,
     ) -> Result<(), String> {
         let (seat, serial) = self.serial.ok_or("no input has reached this client yet")?;
         let seat = self
@@ -946,6 +1107,11 @@ impl State {
                 previous.destroy();
             }
         } else {
+            if let Some(expected_gen) = webview_expected_gen
+                && EXTERNAL_CLIPBOARD_GEN.load(Ordering::Acquire) != expected_gen
+            {
+                return Ok(());
+            }
             let (Some(manager), Some(device)) = (&self.manager, &seat.device) else {
                 return Err("the compositor has no data device".into());
             };
@@ -960,15 +1126,31 @@ impl State {
             {
                 source.offer((*kind).into());
             }
+            self.next_publish_id += 1;
+            let publish_id = self.next_publish_id;
+            source.offer(own_copy_mime(publish_id));
             device.set_selection(Some(&source), serial);
             let published = Published::Text(text, html.map(Into::into), custom, png);
-            if let Some((previous, _)) = self.source.replace((source, published)) {
+            if let Some((previous, ..)) = self.source.replace((source, published, publish_id)) {
                 previous.destroy();
+            }
+            self.source_superseded = false;
+            if webview_expected_gen.is_none() {
+                EXTERNAL_CLIPBOARD_GEN.fetch_add(1, Ordering::Release);
             }
         }
         Ok(())
     }
-    fn store_image(&mut self, png: Arc<[u8]>) -> Result<(), String> {
+    fn store_image(
+        &mut self,
+        png: Arc<[u8]>,
+        webview_expected_gen: Option<u64>,
+    ) -> Result<(), String> {
+        if let Some(expected_gen) = webview_expected_gen
+            && EXTERNAL_CLIPBOARD_GEN.load(Ordering::Acquire) != expected_gen
+        {
+            return Ok(());
+        }
         let (seat, serial) = self.serial.ok_or("no input has reached this client yet")?;
         let seat = self
             .seats
@@ -980,9 +1162,19 @@ impl State {
         };
         let source = manager.create_data_source(&self.qh, ());
         source.offer("image/png".into());
+        self.next_publish_id += 1;
+        let publish_id = self.next_publish_id;
+        source.offer(own_copy_mime(publish_id));
         device.set_selection(Some(&source), serial);
-        if let Some((previous, _)) = self.source.replace((source, Published::Png(png))) {
+        if let Some((previous, ..)) = self
+            .source
+            .replace((source, Published::Png(png), publish_id))
+        {
             previous.destroy();
+        }
+        self.source_superseded = false;
+        if webview_expected_gen.is_none() {
+            EXTERNAL_CLIPBOARD_GEN.fetch_add(1, Ordering::Release);
         }
         Ok(())
     }
@@ -1027,6 +1219,35 @@ impl State {
             .receive(crate::clipboard::web_custom::FORMAT.into(), write.as_fd());
         drop(write);
         Ok(Loaded(read, false))
+    }
+    #[cfg(feature = "webkitgtk")]
+    fn load_paste(&mut self) -> Result<LoadedPaste, String> {
+        let offer = self.selection.as_ref().ok_or("the clipboard is empty")?;
+        let text = if let Some(kind) = offer.text {
+            let (read, write) = UnixStream::pair().map_err(|e| e.to_string())?;
+            offer.proxy.receive(TEXT_TYPES[kind].into(), write.as_fd());
+            drop(write);
+            Some(Loaded(read, TEXT_TYPES[kind].starts_with("text/")))
+        } else {
+            None
+        };
+        let html = if offer.html {
+            let (read, write) = UnixStream::pair().map_err(|e| e.to_string())?;
+            offer.proxy.receive("text/html".into(), write.as_fd());
+            drop(write);
+            Some(Loaded(read, false))
+        } else {
+            None
+        };
+        let png = if offer.png {
+            let (read, write) = UnixStream::pair().map_err(|e| e.to_string())?;
+            offer.proxy.receive("image/png".into(), write.as_fd());
+            drop(write);
+            Some(Loaded(read, false))
+        } else {
+            None
+        };
+        Ok(LoadedPaste { text, html, png })
     }
     fn load(&mut self, primary: bool) -> Result<Loaded, String> {
         // Even this process's own selection goes through the compositor: its
@@ -1492,7 +1713,10 @@ impl Dispatch<wl_data_source::WlDataSource, ()> for State {
                 }
             }
             wl_data_source::Event::Send { mime_type, fd } => {
-                if let Some((current, published)) = &state.source
+                if mime_type.starts_with(OWN_COPY_MIME_PREFIX) {
+                    return;
+                }
+                if let Some((current, published, _)) = &state.source
                     && current == source
                 {
                     match published {
@@ -1516,12 +1740,20 @@ impl Dispatch<wl_data_source::WlDataSource, ()> for State {
                 }
             }
             wl_data_source::Event::Cancelled => {
-                if state
+                if let Some((_, _, publish_id)) = state
                     .source
-                    .as_ref()
-                    .is_some_and(|(current, ..)| current == source)
+                    .take_if(|(current, ..)| current == source)
                 {
-                    state.source = None;
+                    if std::mem::take(&mut state.source_superseded) {
+                        state.cancelled_source = false;
+                    } else {
+                        state.cancelled_source = state
+                            .selection
+                            .as_ref()
+                            .and_then(|offer| offer.own_copy)
+                            == Some(publish_id);
+                        EXTERNAL_CLIPBOARD_GEN.fetch_add(1, Ordering::Release);
+                    }
                 }
                 source.destroy();
             }
@@ -1676,6 +1908,9 @@ impl Dispatch<wl_data_offer::WlDataOffer, ()> for State {
                     saved.png |= mime_type == "image/png";
                     saved.html |= mime_type == "text/html";
                     saved.custom |= mime_type == crate::clipboard::web_custom::FORMAT;
+                    if let Some(id) = parse_own_copy_mime(&mime_type) {
+                        saved.own_copy = Some(id);
+                    }
                     saved.text = preferred(saved.text, &mime_type);
                 }
             }
@@ -1720,6 +1955,7 @@ impl Dispatch<wl_data_device::WlDataDevice, ()> for State {
                         png: false,
                         html: false,
                         custom: false,
+                        own_copy: None,
                         action: None,
                     },
                 );
@@ -1943,8 +2179,29 @@ impl Dispatch<wl_data_device::WlDataDevice, ()> for State {
             }
             wl_data_device::Event::Selection { id } => {
                 let offer = id.and_then(|id| state.offers.remove(&id.id().protocol_id()));
+                let own_copy = offer.as_ref().and_then(|offer| offer.own_copy);
+                let replacing_cancelled = std::mem::take(&mut state.cancelled_source);
+                let previous_own_copy = state.selection.as_ref().and_then(|offer| offer.own_copy);
                 if let Some(previous) = std::mem::replace(&mut state.selection, offer) {
                     previous.proxy.destroy();
+                }
+                if let Some(publish_id) = own_copy {
+                    if state
+                        .source
+                        .as_ref()
+                        .is_some_and(|(_, _, current_id)| *current_id == publish_id)
+                    {
+                        state.source_superseded = false;
+                    }
+                } else if !replacing_cancelled {
+                    if state
+                        .source
+                        .as_ref()
+                        .is_some_and(|(_, _, current_id)| previous_own_copy == Some(*current_id))
+                    {
+                        state.source_superseded = true;
+                    }
+                    EXTERNAL_CLIPBOARD_GEN.fetch_add(1, Ordering::Release);
                 }
             }
             _ => {}

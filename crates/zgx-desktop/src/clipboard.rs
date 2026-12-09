@@ -275,15 +275,50 @@ impl Clipboard {
         }
     }
 
-    /// Put a PNG on the clipboard (Wayland's data worker; a web page's
-    /// copied image, `webkitgtk`'s bridge).
+    /// Put a bridged WebView's text (and optional HTML) on the clipboard,
+    /// skipping the write if `expected_gen` was superseded before reaching
+    /// Wayland.
     #[cfg(all(target_os = "linux", feature = "webkitgtk"))]
-    pub(crate) fn set_png(&mut self, png: Vec<u8>) -> Result<()> {
+    pub(crate) fn set_webview_text(
+        &mut self,
+        text: String,
+        html: Option<String>,
+        expected_gen: u64,
+    ) -> Result<()> {
         match &mut self.backend {
-            Backend::Wayland(clipboard) => Ok(clipboard.store_image(png)?),
+            Backend::Wayland(clipboard) => Ok(clipboard.store_webview(text, html, expected_gen)?),
+            Backend::Native(_) | Backend::Memory(_) => match html {
+                Some(html) => self.set_rich_text(text, html),
+                None => self.set_text(text),
+            },
+        }
+    }
+
+    /// Put a PNG on the clipboard (Wayland's data worker; a web page's
+    /// copied image, `webkitgtk`'s bridge), skipping the write if
+    /// `expected_gen` was superseded before reaching Wayland.
+    #[cfg(all(target_os = "linux", feature = "webkitgtk"))]
+    pub(crate) fn set_png(&mut self, png: Vec<u8>, expected_gen: u64) -> Result<()> {
+        match &mut self.backend {
+            Backend::Wayland(clipboard) => Ok(clipboard.store_webview_image(png, expected_gen)?),
             Backend::Native(_) | Backend::Memory(_) => {
                 Err("the system's clipboard takes images itself".into())
             }
+        }
+    }
+
+    /// Read all offered paste formats (text, HTML, PNG) atomically from one
+    /// clipboard offer (`webkitgtk`'s bridged paste path).
+    #[cfg(all(target_os = "linux", feature = "webkitgtk"))]
+    pub(crate) fn get_paste(&mut self) -> crate::wayland_data::PasteSnapshot {
+        match &mut self.backend {
+            Backend::Wayland(clipboard) => clipboard.load_paste(),
+            Backend::Native(_) | Backend::Memory(_) => crate::wayland_data::PasteSnapshot {
+                text: self.get_text().ok(),
+                html: self.get_html().ok(),
+                png: None,
+                external_gen: None,
+            },
         }
     }
     /// The primary selection (X11, Wayland): the text last selected

@@ -210,13 +210,15 @@ class Session:
             self.origin = origin
         return lambda x, y: image.getpixel((self.origin[0] + x, self.origin[1] + y))
 
-    def clipboard(self, text=None):
+    def clipboard(self, text=None, *, primary=False):
         """Another client's view of the clipboard: read it, or copy `text`."""
         if self.wayland:
             command = ["wl-copy"] if text is not None else ["wl-paste", "--no-newline"]
+            if primary:
+                command.append("--primary")
             env = self.wayland
         else:
-            command = ["xclip", "-selection", "clipboard"] + (["-i"] if text is not None else ["-o"])
+            command = ["xclip", "-selection", "primary" if primary else "clipboard"] + (["-i"] if text is not None else ["-o"])
             env = self.env
         found = subprocess.run(command, env=env, input=text, capture_output=text is None, text=True, timeout=5)
         return found.stdout if text is None else None
@@ -607,6 +609,10 @@ def page_checks(session, ime, transparent=False, unaccelerated=False):
     session.key("ctrl+c")
     copied = session.wait(lambda: session.clipboard() == "hello", "the page's copy never reached the clipboard")
     checks["copied"] = copied and "hello"
+    if session.wayland:
+        # The field still has its copied text selected.
+        session.key("BackSpace")
+        checks["context menu paste"] = context_menu_paste(session)
     session.clipboard("from elsewhere")
     time.sleep(.3)
     session.key("ctrl+a")
@@ -614,6 +620,7 @@ def page_checks(session, ime, transparent=False, unaccelerated=False):
     session.wait(lambda: any(m[0].get("value") == "from elsewhere" for m in session.messages()), "the clipboard never pasted into the page")
     checks["pasted"] = "from elsewhere"
     if session.wayland:
+        checks["drag selection"] = primary_selection(session)
         checks["rich clipboard"] = rich_clipboard_checks(session)
     # The select's popup, a zgx menu: Down to Beta, Return chooses it.
     session.click(500, 75)
@@ -756,6 +763,37 @@ def page_checks(session, ime, transparent=False, unaccelerated=False):
     return checks
 
 
+def primary_selection(session):
+    """Drag the heading and read both selections from another Wayland client."""
+    session.clipboard("before selecting")
+    left, right, middle = session.wait(
+        lambda: next((m["dragRange"] for m, _, _ in session.messages() if "dragRange" in m), None),
+        "the page never reported its heading range")
+    x = session.origin[0] + PAGE[0]
+    y = session.origin[1] + PAGE[1] + round(middle)
+    session.xdo("mousemove", x + round(left), y)
+    session.xdo("mousedown", 1)
+    try:
+        for step in range(1, 25):
+            session.xdo("mousemove", x + round(left + (right - left) * step / 24), y)
+            time.sleep(.025)
+        time.sleep(.3)
+    finally:
+        session.xdo("mouseup", 1)
+    session.wait(lambda: any(m.get("selected") == "robe head" for m, _, _ in session.messages()),
+                 "the DOM selection did not survive mouseup")
+    session.wait(lambda: session.clipboard(primary=True) == "robe head",
+                 "the dragged heading never reached PRIMARY")
+    if session.clipboard() != "before selecting":
+        raise AssertionError("selecting the heading changed CLIPBOARD")
+    session.key("ctrl+c")
+    session.wait(lambda: session.clipboard() == "robe head", "copy lost the dragged heading")
+    session.clipboard("before copying again")
+    session.key("ctrl+c")
+    session.wait(lambda: session.clipboard() == "robe head", "a second copy lost the same selection")
+    return "robe head"
+
+
 def rich_clipboard_checks(session):
     """Wayland, where GTK's clipboard reaches nothing: the page's copy of a
     selection reaches other apps as HTML too, and an image the page copies
@@ -827,6 +865,24 @@ def cursor_checks(session):
     finally:
         x11.XCloseDisplay(display)
     return {label: c["name"] or f"{c['size'][0]}x{c['size'][1]} image" for label, c in found.items()}
+
+
+def context_menu_paste(session):
+    """Paste into the empty field before any keyboard paste has primed WebKit."""
+    text = "external menu paste"
+    session.clipboard(text)
+    session.wait(lambda: session.clipboard() == text, "wl-copy did not publish the test text")
+    before = len(session.lines("WEB_MENU "))
+    session.click(120, 80, 3)
+    menu = session.wait(lambda: session.lines("WEB_MENU ")[before:], "the field showed no context menu")[0].split("|")
+    if "Paste" not in menu:
+        raise AssertionError(f"the field's context menu: {menu}")
+    # Click the labelled row, including disabled items above it in the count.
+    # The Linux menu has six pixels of padding and 32-pixel rows.
+    session.click(150, 80 + 6 + 32 * menu.index("Paste") + 16)
+    session.wait(lambda: any(m.get("value") == text for m, _, _ in session.messages()),
+                 "context-menu Paste did not insert the external clipboard text")
+    return text
 
 
 def context_menu_checks(session):
