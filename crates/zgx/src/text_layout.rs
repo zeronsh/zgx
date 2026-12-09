@@ -2356,7 +2356,46 @@ pub(crate) fn breaks_line(grapheme: &str) -> bool {
         .is_some_and(|byte| ends_line(*byte))
 }
 /// Where `text`'s lines may break (UAX #14), as byte offsets: after each
-/// opportunity, and its end.
+/// opportunity, and its end. Between two printable ASCII characters, only
+/// where Chrome's table of them breaks too (`ascii_breaks`).
 pub fn break_opportunities(text: &str) -> impl Iterator<Item = usize> + '_ {
-    unicode_linebreak::linebreaks(text).map(|(end, _)| end)
+    unicode_linebreak::linebreaks(text)
+        .map(|(end, _)| end)
+        .filter(|&end| !ascii_keeps(text, end))
+}
+/// Whether a line may break between `before` and `after`, both printable
+/// ASCII, as Blink's table of them says (`FillAscii`, read by
+/// `LazyLineBreakIterator`'s fast path): cosmic-text's `ascii_breaks`,
+/// which zgx-text checks this against.
+#[doc(hidden)]
+pub fn ascii_breaks(before: u8, after: u8) -> bool {
+    if matches!(
+        before,
+        b'$' | b'\'' | b'(' | b'/' | b'0'..=b'9' | b'<' | b'@' | b'A'..=b'Z' | b'['
+            | b'^'..=b'`' | b'a'..=b'z' | b'{' | 0x7F
+    ) || matches!(
+        after,
+        b'!' | b')' | b',' | b'.' | b'/' | b':' | b';' | b'?' | b']' | b'}'
+    ) {
+        return false;
+    }
+    match before {
+        b'-' => !matches!(after, b'$' | b'0'..=b'9'),
+        b'?' => !matches!(after, b'"' | b'\''),
+        _ => matches!(after, b'(' | b'<' | b'[' | b'{'),
+    }
+}
+/// Whether Chrome keeps `text` whole at byte `at`, where UAX #14 may break:
+/// between two printable ASCII characters `ascii_breaks` doesn't break.
+#[inline]
+fn ascii_keeps(text: &str, at: usize) -> bool {
+    let bytes = text.as_bytes();
+    match (at.checked_sub(1).and_then(|i| bytes.get(i)), bytes.get(at)) {
+        (Some(&before), Some(&after)) => {
+            (b'!'..=0x7F).contains(&before)
+                && (b'!'..=0x7F).contains(&after)
+                && !ascii_breaks(before, after)
+        }
+        _ => false,
+    }
 }

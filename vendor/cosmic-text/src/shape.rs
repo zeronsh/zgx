@@ -1859,11 +1859,56 @@ pub fn plain_line(line: &str) -> bool {
     !line.is_empty() && (ascii || classify(bytes) == 0)
 }
 
+/// zgx: whether a line may break between `before` and `after`, both
+/// printable ASCII, as Blink's table of them says (`FillAscii`, read by
+/// `LazyLineBreakIterator`'s fast path): after '-' and '?', and before an
+/// opening bracket after punctuation, but never after '/', '.' or ':'
+/// as in a URL, nor after a letter or digit. UAX #14 breaks more: after
+/// a URL's '/', and after '!', '|', '}' or ')' before a letter.
+#[inline]
+pub fn ascii_breaks(before: u8, after: u8) -> bool {
+    if matches!(
+        before,
+        b'$' | b'\'' | b'(' | b'/' | b'0'..=b'9' | b'<' | b'@' | b'A'..=b'Z' | b'['
+            | b'^'..=b'`' | b'a'..=b'z' | b'{' | 0x7F
+    ) || matches!(
+        after,
+        b'!' | b')' | b',' | b'.' | b'/' | b':' | b';' | b'?' | b']' | b'}'
+    ) {
+        return false;
+    }
+    match before {
+        b'-' => !matches!(after, b'$' | b'0'..=b'9'),
+        b'?' => !matches!(after, b'"' | b'\''),
+        _ => matches!(after, b'(' | b'<' | b'[' | b'{'),
+    }
+}
+
+/// zgx: whether Blink keeps `text` whole at byte `at`, a break opportunity
+/// UAX #14 finds: between two printable ASCII characters its table
+/// (`ascii_breaks`) doesn't break.
+#[inline]
+pub fn ascii_keeps(text: &str, at: usize) -> bool {
+    let bytes = text.as_bytes();
+    match (at.checked_sub(1).and_then(|i| bytes.get(i)), bytes.get(at)) {
+        (Some(&before), Some(&after)) => {
+            (b'!'..=0x7F).contains(&before)
+                && (b'!'..=0x7F).contains(&after)
+                && !ascii_breaks(before, after)
+        }
+        _ => false,
+    }
+}
+
 /// zgx patch: `plain_words` for a line `plain_line` accepted: its words,
 /// or false at a break between two ASCII punctuation marks.
 pub fn line_words(line: &str, mut word: impl FnMut(Range<usize>, bool)) -> bool {
     let mut start_word = 0;
     for (end_lb, _) in unicode_linebreak::linebreaks(line) {
+        // zgx: no break where Chrome's has none.
+        if ascii_keeps(line, end_lb) {
+            continue;
+        }
         if end_lb > 0 && end_lb < line.len() {
             let before = line[..end_lb].chars().next_back();
             let after = line[end_lb..].chars().next();
@@ -2000,6 +2045,10 @@ impl ShapeSpan {
                     words.push(word);
                     start_word = at;
                 }
+            }
+            // zgx: no break where Chrome's has none (`ascii_keeps`).
+            if ascii_keeps(span, end_lb) {
+                continue;
             }
             // Check if this break opportunity splits a likely ligature (e.g. "|>" or "!=")
             if end_lb > 0 && end_lb < span.len() {
