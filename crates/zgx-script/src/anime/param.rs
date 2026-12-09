@@ -28,9 +28,12 @@ pub(crate) enum AppFn {
     Clip(Box<ClipFn>),
     /// A value per target: the target, its index and how many there are.
     Target(Box<TargetFn>),
+    /// A draggable's callback: the draggable it is about.
+    Drag(Box<DragFn>),
 }
 type ClipFn = dyn Fn(&Rc<Clip>);
 type TargetFn = dyn Fn(&Target, usize, usize) -> P;
+type DragFn = dyn Fn(&Rc<super::draggable::Draggable>);
 impl std::fmt::Debug for Func {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
@@ -138,8 +141,8 @@ pub(crate) enum P {
     Modifier(Modifier),
     /// A value along a motion path (`svg.createMotionPath`).
     Path(Rc<super::svg::Sampler>, super::svg::Axis),
-    /// `autoplay = onScroll(…)`.
-    Scroll,
+    /// `autoplay = onScroll(…)`: what links it to the scroll.
+    Scroll(Rc<super::scroll::ScrollParams>),
     /// A script's value of another kind (a colour, a state's): what it
     /// converts to.
     Other(ScriptValue),
@@ -156,7 +159,7 @@ impl P {
             P::Str(_) => "string",
             P::Table(_) => "table",
             P::Func(_) => "function",
-            P::Ease(_) | P::Stagger(_) | P::Modifier(_) | P::Path(..) | P::Scroll => "userdata",
+            P::Ease(_) | P::Stagger(_) | P::Modifier(_) | P::Path(..) | P::Scroll(_) => "userdata",
             P::Other(v) => v.type_name(),
         }
     }
@@ -180,8 +183,8 @@ impl P {
                     P::Modifier(m.0.clone())
                 } else if let Ok(p) = ud.borrow::<PathValueUd>() {
                     P::Path(p.0.clone(), p.1)
-                } else if ud.is::<super::scroll::ScrollUd>() {
-                    P::Scroll
+                } else if let Ok(s) = ud.borrow::<super::scroll::ScrollUd>() {
+                    P::Scroll(s.0.clone())
                 } else {
                     P::Other(super::script::value(mlua::Value::UserData(ud)))
                 }

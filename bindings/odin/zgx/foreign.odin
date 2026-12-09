@@ -548,6 +548,12 @@ foreign lib {
 	zgx_anime_get :: proc(targets: [^]u8, len: uint, property: [^]u8, prop_len: uint, num: ^f64, text: Raw_Text_Fn, data, user: rawptr) -> u32 ---
 	zgx_anime_remove :: proc(targets: [^]u8, len: uint) -> bool ---
 	zgx_anime_clean :: proc(targets: [^]u8, len: uint, animation: rawptr, props: [^][^]u8, lens: [^]uint, count: uint) -> bool ---
+	zgx_anime_draggable :: proc(target: [^]u8, len: uint, params: rawptr, why: Raw_Text_Fn, data, user: rawptr) -> rawptr ---
+	zgx_draggable_do :: proc(draggable: rawptr, op: u32, arg: f64) -> f64 ---
+	zgx_draggable_release :: proc(draggable: rawptr) ---
+	zgx_motion_path_new :: proc(d: [^]u8, len: uint, why: Raw_Text_Fn, data, user: rawptr) -> rawptr ---
+	zgx_motion_path_length :: proc(path: rawptr) -> f64 ---
+	zgx_motion_path_release :: proc(path: rawptr) ---
 	// Sound (crates/zgx-c/src/embed/audio.rs).
 	zgx_audio_offline :: proc(runtime: Raw_Runtime, config: ^Audio_Config) -> bool ---
 	zgx_audio_render :: proc(out: [^]f32, len: uint) -> bool ---
