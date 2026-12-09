@@ -77,24 +77,29 @@ a_list_keeps_its_scroll_padding_clear_as_focus_moves :: proc(t: ^testing.T) {
 	}
 }
 
+// Its own: tests run on threads at once, and containers_test's switch
+// test counts `presses`.
+@(thread_local)
+disabled_presses: int
+
 @(test)
 an_element_is_disabled_now_or_as_a_state_says :: proc(t: ^testing.T) {
 	h := ui.headless()
 	defer ui.destroy(h)
-	presses = 0
-	press :: proc() {presses += 1}
+	disabled_presses = 0
+	press :: proc() {disabled_presses += 1}
 	ui.mount(h, ui.column({ui.button({ui.disabled(true), ui.on_click(press), "Off"}), ui.button({ui.on_click(press), "On"})}))
 	testing.expect(t, ui.click(h, "Off"))
 	testing.expect(t, ui.click(h, "On"))
-	testing.expect_value(t, presses, 1)
+	testing.expect_value(t, disabled_presses, 1)
 	busy := ui.state(true)
 	ui.mount(h, ui.button({ui.disabled(busy), ui.disabled({ui.opacity(0.5)}), ui.on_click(press), "Save"}))
 	testing.expect(t, ui.click(h, "Save"))
-	testing.expect_value(t, presses, 1)
+	testing.expect_value(t, disabled_presses, 1)
 	ui.set(busy, false)
 	ui.wait(h, 0)
 	testing.expect(t, ui.click(h, "Save"))
-	testing.expect_value(t, presses, 2)
+	testing.expect_value(t, disabled_presses, 2)
 }
 
 // Luau's `literal`: Odin's text never was a template.
