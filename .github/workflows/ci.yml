@@ -227,6 +227,16 @@ jobs:
       # In the image, the checkout is the runner user's and git runs as root.
       - if: needs.plan.outputs.linux_image != ''
         run: git config --global --add safe.directory '*'
+      # On xeon-linux, main's last target dir and cargo registry for this job,
+      # copied in by the runner's job-start hook (zgx-xeon-cache on xeon; only
+      # a push to main's job writes them back): xeon's copies in the Actions
+      # cache were evicted (10 GB for the repository), and every job rebuilt
+      # every dependency.
+      - if: needs.plan.outputs.linux_image != ''
+        run: |
+          if [ -d /__w/_xeon_cache/target ] && [ ! -e target ]; then mv /__w/_xeon_cache/target target; fi
+          if [ -d /__w/_xeon_cache/registry ] && [ ! -e ~/.cargo/registry ]; then mkdir -p ~/.cargo && mv /__w/_xeon_cache/registry ~/.cargo/registry; fi
+          du -sh target ~/.cargo/registry 2>/dev/null || echo "no warm cache for ${{ github.job }}"
       - uses: ./.github/actions/linux-setup
         with:
           vulkan: "false"
@@ -343,6 +353,16 @@ jobs:
       # In the image, the checkout is the runner user's and git runs as root.
       - if: needs.plan.outputs.linux_image != ''
         run: git config --global --add safe.directory '*'
+      # On xeon-linux, main's last target dir and cargo registry for this job,
+      # copied in by the runner's job-start hook (zgx-xeon-cache on xeon; only
+      # a push to main's job writes them back): xeon's copies in the Actions
+      # cache were evicted (10 GB for the repository), and every job rebuilt
+      # every dependency.
+      - if: needs.plan.outputs.linux_image != ''
+        run: |
+          if [ -d /__w/_xeon_cache/target ] && [ ! -e target ]; then mv /__w/_xeon_cache/target target; fi
+          if [ -d /__w/_xeon_cache/registry ] && [ ! -e ~/.cargo/registry ]; then mkdir -p ~/.cargo && mv /__w/_xeon_cache/registry ~/.cargo/registry; fi
+          du -sh target ~/.cargo/registry 2>/dev/null || echo "no warm cache for ${{ github.job }}"
       # This job saves the .debs and the Vulkan loader for the others.
       - uses: ./.github/actions/linux-setup
         with:
@@ -487,6 +507,16 @@ jobs:
       # In the image, the checkout is the runner user's and git runs as root.
       - if: needs.plan.outputs.linux_image != ''
         run: git config --global --add safe.directory '*'
+      # On xeon-linux, main's last target dir and cargo registry for this job,
+      # copied in by the runner's job-start hook (zgx-xeon-cache on xeon; only
+      # a push to main's job writes them back): xeon's copies in the Actions
+      # cache were evicted (10 GB for the repository), and every job rebuilt
+      # every dependency.
+      - if: needs.plan.outputs.linux_image != ''
+        run: |
+          if [ -d /__w/_xeon_cache/target ] && [ ! -e target ]; then mv /__w/_xeon_cache/target target; fi
+          if [ -d /__w/_xeon_cache/registry ] && [ ! -e ~/.cargo/registry ]; then mkdir -p ~/.cargo && mv /__w/_xeon_cache/registry ~/.cargo/registry; fi
+          du -sh target ~/.cargo/registry 2>/dev/null || echo "no warm cache for ${{ github.job }}"
       - uses: ./.github/actions/linux-setup
         with:
           vulkan: "false"
@@ -608,6 +638,16 @@ jobs:
       # In the image, the checkout is the runner user's and git runs as root.
       - if: needs.plan.outputs.linux_image != ''
         run: git config --global --add safe.directory '*'
+      # On xeon-linux, main's last target dir and cargo registry for this job,
+      # copied in by the runner's job-start hook (zgx-xeon-cache on xeon; only
+      # a push to main's job writes them back): xeon's copies in the Actions
+      # cache were evicted (10 GB for the repository), and every job rebuilt
+      # every dependency.
+      - if: needs.plan.outputs.linux_image != ''
+        run: |
+          if [ -d /__w/_xeon_cache/target ] && [ ! -e target ]; then mv /__w/_xeon_cache/target target; fi
+          if [ -d /__w/_xeon_cache/registry ] && [ ! -e ~/.cargo/registry ]; then mkdir -p ~/.cargo && mv /__w/_xeon_cache/registry ~/.cargo/registry; fi
+          du -sh target ~/.cargo/registry 2>/dev/null || echo "no warm cache for ${{ github.job }}"
       - uses: ./.github/actions/linux-setup
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
@@ -699,6 +739,16 @@ jobs:
       # In the image, the checkout is the runner user's and git runs as root.
       - if: needs.plan.outputs.linux_image != ''
         run: git config --global --add safe.directory '*'
+      # On xeon-linux, main's last target dir and cargo registry for this job,
+      # copied in by the runner's job-start hook (zgx-xeon-cache on xeon; only
+      # a push to main's job writes them back): xeon's copies in the Actions
+      # cache were evicted (10 GB for the repository), and every job rebuilt
+      # every dependency.
+      - if: needs.plan.outputs.linux_image != ''
+        run: |
+          if [ -d /__w/_xeon_cache/target ] && [ ! -e target ]; then mv /__w/_xeon_cache/target target; fi
+          if [ -d /__w/_xeon_cache/registry ] && [ ! -e ~/.cargo/registry ]; then mkdir -p ~/.cargo && mv /__w/_xeon_cache/registry ~/.cargo/registry; fi
+          du -sh target ~/.cargo/registry 2>/dev/null || echo "no warm cache for ${{ github.job }}"
       - uses: ./.github/actions/linux-setup
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
@@ -789,6 +839,16 @@ jobs:
       # In the image, the checkout is the runner user's and git runs as root.
       - if: needs.plan.outputs.linux_image != ''
         run: git config --global --add safe.directory '*'
+      # On xeon-linux, main's last target dir and cargo registry for this job,
+      # copied in by the runner's job-start hook (zgx-xeon-cache on xeon; only
+      # a push to main's job writes them back): xeon's copies in the Actions
+      # cache were evicted (10 GB for the repository), and every job rebuilt
+      # every dependency.
+      - if: needs.plan.outputs.linux_image != ''
+        run: |
+          if [ -d /__w/_xeon_cache/target ] && [ ! -e target ]; then mv /__w/_xeon_cache/target target; fi
+          if [ -d /__w/_xeon_cache/registry ] && [ ! -e ~/.cargo/registry ]; then mkdir -p ~/.cargo && mv /__w/_xeon_cache/registry ~/.cargo/registry; fi
+          du -sh target ~/.cargo/registry 2>/dev/null || echo "no warm cache for ${{ github.job }}"
       - uses: ./.github/actions/linux-setup
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
