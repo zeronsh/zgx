@@ -1079,6 +1079,14 @@ impl Raster {
                 let corners =
                     d::shadow_corners(&style, core.width, core.height, shadow.spread.max(0.));
                 let own = d::shadow_corners(&style, bounds.width, bounds.height, 0.);
+                // Cut away inside its box, inset under an opaque fill.
+                let inset = d::shadow_hole_inset(&style, effects.opacity);
+                let hole = Rect::new(
+                    bounds.x + inset,
+                    bounds.y + inset,
+                    (bounds.width - 2. * inset).max(0.),
+                    (bounds.height - 2. * inset).max(0.),
+                );
                 // Read from its corners' tile where it can have one, as the
                 // GPU's; elsewhere its distance's blur.
                 let tiled = d::shadow_tile_corners(corners, core.width, core.height);
@@ -1122,8 +1130,8 @@ impl Raster {
                             (true, true) => 2,
                             (false, true) => 3,
                         }];
-                        let covered =
-                            (0.5 - rounded_distance(px, py, bounds, corner)).clamp(0., 1.);
+                        let corner = (corner - inset).max(0.);
+                        let covered = (0.5 - rounded_distance(px, py, hole, corner)).clamp(0., 1.);
                         let alpha = cover * (1. - covered);
                         blend(
                             &mut self.pixels[y * self.width + x],
@@ -2888,6 +2896,91 @@ mod extended_tests {
         raster.rest();
         assert!(raster.shadow_tiles.is_empty());
         assert_eq!(raster.shadow_tiles.capacity(), 0);
+    }
+    /// An opaque box's shadow is cut away a pixel inside it, as the GPU's
+    /// and Chrome's (`decoration::shadow_hole_inset`): round a rounded
+    /// corner its antialiased edge lies over the whole shadow.
+    #[test]
+    fn an_opaque_box_edge_lies_over_its_whole_shadow() {
+        use zgx_gpu::decoration as d;
+        let core = Rect::new(50., 40., 100., 80.);
+        let (sigma, radius) = (10., 20.);
+        let draw = |fill: Color, shadow: Option<BoxShadow>| {
+            let mut raster = Raster::new(200, 160);
+            let mut scene = Scene::new(200., 160.);
+            scene.set_kind(scene.root(), NodeKind::Container(Layout::Overlay));
+            let page = QuadStyle {
+                fill: Color(255, 255, 255, 255),
+                ..Default::default()
+            };
+            scene.append(
+                scene.root(),
+                NodeKind::Quad(page),
+                Style {
+                    width: Some(200.),
+                    height: Some(160.),
+                    ..Default::default()
+                },
+            );
+            let quad = scene.append(
+                scene.root(),
+                NodeKind::Quad(QuadStyle {
+                    fill,
+                    radius,
+                    shadow,
+                    ..Default::default()
+                }),
+                Style {
+                    width: Some(core.width),
+                    height: Some(core.height),
+                    ..Default::default()
+                },
+            );
+            scene.set_transform(
+                quad,
+                Transform {
+                    x: core.x,
+                    y: core.y,
+                },
+            );
+            let damage = scene.flush().damage;
+            raster.render(&scene, &damage);
+            raster.pixels
+        };
+        let shadow = BoxShadow {
+            color: Color(0, 0, 0, 255),
+            offset: Transform { x: 0., y: 0. },
+            blur_radius: sigma,
+            spread: 0.,
+        };
+        let shadowed = draw(Color(255, 255, 255, 255), Some(shadow));
+        // The box's own cover at each pixel: it drawn black, alone.
+        let black = draw(Color(0, 0, 0, 255), None);
+        let corners = [radius; 4];
+        let side = d::shadow_tile_side(corners, sigma, core.width, core.height).expect("a tile");
+        let small = d::shadow_tile_small(corners, sigma, core.width, core.height);
+        let tile = d::shadow_tile(corners, sigma, side, small);
+        let mut checked = 0;
+        for y in 40..60 {
+            for x in 50..70 {
+                let red = |pixels: &[u32]| ((pixels[y * 200 + x] >> 16) & 255) as f32;
+                let cover = 1. - red(&black) / 255.;
+                if !(0.25..=0.75).contains(&cover) {
+                    continue;
+                }
+                let at = (x as f32 + 0.5, y as f32 + 0.5);
+                let shadow = d::shadow_tiled(&tile, side, at, core, corners, sigma);
+                let want = 255. * (1. - (1. - cover) * shadow);
+                let got = red(&shadowed);
+                assert!(
+                    (got - want).abs() <= 1.5,
+                    "({x}, {y}): {got}, Chrome's {want:.1} (cut at the edge {:.1})",
+                    255. * (1. - (1. - cover).powi(2) * shadow)
+                );
+                checked += 1;
+            }
+        }
+        assert!(checked >= 4, "{checked} pixels");
     }
 }
 
