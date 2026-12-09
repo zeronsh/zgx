@@ -668,11 +668,16 @@ impl LineCache {
             font: font.clone(),
             revision,
         };
+        // Shaped anew (a new width, size or font), its lines are, but what
+        // each leaves the next is its text's alone: kept, through an edit as
+        // an edit keeps it, so the next draw asks the highlighter for the
+        // lines it shows rather than for every line above them again.
+        let mut reshaped = None;
         if self.shaping.borrow().as_ref() != Some(&shaping) {
             self.shaped.borrow_mut().clear();
             self.styled.borrow_mut().clear();
             self.heights.borrow_mut().clear();
-            *self.last.borrow_mut() = None;
+            reshaped = self.last.borrow_mut().take();
             self.last_revision.set(None);
             *self.shaping.borrow_mut() = Some(shaping);
         }
@@ -700,7 +705,15 @@ impl LineCache {
             }
             None => {
                 let layout = LinesLayout::new(text, wrap, shape(), self.clone());
-                self.edited(None, &layout);
+                match &reshaped {
+                    Some(old) if old.text == layout.text => {}
+                    Some(old) => {
+                        let prefix = old.text.common_prefix(&layout.text);
+                        let suffix = old.text.common_suffix(&layout.text, prefix);
+                        self.edited(Some((old, prefix, suffix)), &layout);
+                    }
+                    None => self.edited(None, &layout),
+                }
                 layout
             }
         });

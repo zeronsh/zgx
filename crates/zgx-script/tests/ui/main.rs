@@ -150,6 +150,8 @@ mod text_fade;
 mod text_props;
 #[path = "../theme.rs"]
 mod theme;
+#[path = "../typing_cost.rs"]
+mod typing_cost;
 #[path = "../ui.rs"]
 mod ui;
 #[path = "../ui_map.rs"]
