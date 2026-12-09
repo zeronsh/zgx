@@ -160,7 +160,9 @@ use zgx::scene::Rect;
 /// How far apart `font`'s lines are at `size`: its line height, or for
 /// `normal` what Chrome gives CSS's, from the first face its family has
 /// (its ascent, descent and line gap, `Font::line_metrics`, each rounded to
-/// a whole pixel, then summed).
+/// a whole pixel, then summed). Normal at a device scale
+/// (`LineHeight::normal_at`) rounds each to a whole device pixel, as Chrome
+/// does at that scale: in points, a multiple of a device pixel.
 pub fn line_pitch(fonts: &mut FontSystem, font: &zgx::text_layout::FontStyle, size: f32) -> f32 {
     match font.line_height.pixels() {
         Some(pixels) => pixels,
@@ -178,8 +180,15 @@ fn normal_pitch(fonts: &mut FontSystem, font: &zgx::text_layout::FontStyle, size
         FontFamily::Serif => 2,
         FontFamily::Monospace => 3,
     };
+    // A device scale's top 21 bits above the weight's 10 (every scale a
+    // host sets, 1.25 or 1.75 too, is exact in them); none at 1x.
+    let scale = font
+        .line_height
+        .normal_scale()
+        .map_or(0, |s| s.to_bits() >> 11);
     let key = cosmic_text::PitchKey {
         words: u64::from(size.to_bits()) << 32
+            | u64::from(scale) << 11
             | u64::from(font.weight) << 1
             | u64::from(font.italic),
         name,
@@ -205,6 +214,7 @@ fn new_pitch(
     let adjusted = |family: &str| {
         cfg!(target_os = "macos") && matches!(family, "Times" | "Helvetica" | "Courier")
     };
+    let scale = font.line_height.normal_scale().unwrap_or(1.);
     fonts.primary_line_pitch(
         key,
         || cosmic_text::PitchAsk {
@@ -217,23 +227,27 @@ fn new_pitch(
         },
         adjusted,
         |found| match found {
-            Some((metrics, adjusted)) => skia_pitch(metrics, adjusted, clamped),
+            Some((metrics, adjusted)) => skia_pitch(metrics, adjusted, clamped, scale),
             None => font.line_height.resolve(size),
         },
     )
 }
 
 /// A face's pitch at `size` from its ascent, descent and line gap in ems,
-/// each rounded to a whole pixel as Skia rounds them (half up), the ascent
-/// grown by `adjusted`'s 15% (`normal_pitch`). Worked out once a face and
-/// size (`FontSystem::primary_line_pitch`).
-fn skia_pitch([ascent, descent, gap]: [f32; 3], adjusted: bool, size: f32) -> f32 {
-    let round = |ems: f32| (ems * size + 0.5).floor();
+/// each rounded to a whole device pixel at `scale` as Skia rounds them
+/// (half up), the ascent grown by `adjusted`'s 15% (`normal_pitch`), in
+/// points. Chrome lays out at the device's scale, so its fonts' metrics
+/// round there: 12 px of Geist is 31 device pixels at 2x, twice 15.5, not
+/// 16. Worked out once a face, size and scale
+/// (`FontSystem::primary_line_pitch`).
+fn skia_pitch([ascent, descent, gap]: [f32; 3], adjusted: bool, size: f32, scale: f32) -> f32 {
+    let device = size * scale;
+    let round = |ems: f32| (ems * device + 0.5).floor();
     let (mut ascent, descent) = (round(ascent), round(descent));
     if adjusted {
         ascent += ((ascent + descent) * 0.15 + 0.5).floor();
     }
-    ascent + descent + round(gap)
+    (ascent + descent + round(gap)) / scale
 }
 
 /// The width text wraps at: the box's, and a thousandth of a point more.
@@ -4280,6 +4294,23 @@ mod line_pitch_tests {
                 "Geist at {size}"
             );
         }
+        // At 2x each metric rounds to a whole device pixel, as Chrome's do
+        // laying out at the device's scale: 12 px is 12.06 + 3.54 device
+        // pixels doubled, 24 + 7 = 31, half 15.5 points; 1x's 16 doubled
+        // would be 32. Chrome's own at 2x: 31, 34, 47 and 73.
+        let at_2x = FontStyle {
+            line_height: LineHeight::normal_at(2.),
+            ..geist.clone()
+        };
+        for (size, pitch) in [(12., 15.5), (13., 17.), (18., 23.5), (28., 36.5)] {
+            assert_eq!(
+                line_pitch(&mut fonts, &at_2x, size),
+                pitch,
+                "Geist at {size}, 2x"
+            );
+        }
+        // Not kept as 1x's, nor 1x's as it.
+        assert_eq!(line_pitch(&mut fonts, &geist, 12.), 16.);
         let set = FontStyle {
             line_height: LineHeight::px(30.),
             ..geist
@@ -4415,6 +4446,26 @@ mod line_pitch_tests {
             (28., 33.),
         ] {
             assert_eq!(line_pitch(&mut fonts, &system, size), pitch, "SF at {size}");
+        }
+        // At 2x, Chrome's `system-ui` heights: 28, 30, 33, 38, 47 and 56
+        // device pixels, each metric rounded there.
+        let at_2x = FontStyle {
+            line_height: LineHeight::normal_at(2.),
+            ..FontStyle::default()
+        };
+        for (size, pitch) in [
+            (12., 14.),
+            (13., 15.),
+            (14., 16.5),
+            (16., 19.),
+            (20., 23.5),
+            (24., 28.),
+        ] {
+            assert_eq!(
+                line_pitch(&mut fonts, &at_2x, size),
+                pitch,
+                "SF at {size}, 2x"
+            );
         }
         let helvetica = FontStyle {
             family: FontFamily::Named("Helvetica".into()),
