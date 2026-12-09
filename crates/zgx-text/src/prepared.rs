@@ -1208,6 +1208,12 @@ enum Need {
     Detached,
 }
 
+/// The first of `runs`' baselines at `scale`, where the renderer draws it
+/// (`Baselines`), in points.
+fn first_baseline_in(mut runs: LayoutRunIter<'_>, scale: f32) -> Option<f32> {
+    let first = runs.next()?;
+    Some(crate::text::Baselines::default().of(&first, &runs, scale) / scale)
+}
 /// Lines of a prepared text laid out at one width.
 pub struct Laid<'a> {
     lines: &'a [BufferLine],
@@ -1633,6 +1639,36 @@ impl TextCache {
     ) -> Laid<'_> {
         let hash = self.plain_entry(fonts, text, font_size, font, Need::Layout);
         self.laid_out(fonts, hash, width)
+    }
+    /// Where plain text laid out at `width` has its first line's baseline,
+    /// below its top, as it is drawn at `scale` device pixels a point: from
+    /// the lines `layout_plain` gives the renderer, which measuring shaped
+    /// already and drawing reuses. `None`: it has no line.
+    pub fn first_baseline_plain(
+        &mut self,
+        fonts: &mut FontSystem,
+        text: &Arc<str>,
+        font_size: f32,
+        font: &FontStyle,
+        width: Option<f32>,
+        scale: f32,
+    ) -> Option<f32> {
+        first_baseline_in(
+            self.layout_plain(fonts, text, font_size, font, width)
+                .runs(None),
+            scale,
+        )
+    }
+    /// `first_baseline_plain` for `rich` (only for texts `handles` accepts),
+    /// from the lines `layout` gives the renderer.
+    pub fn first_baseline(
+        &mut self,
+        fonts: &mut FontSystem,
+        rich: &RichText,
+        width: Option<f32>,
+        scale: f32,
+    ) -> Option<f32> {
+        first_baseline_in(self.layout(fonts, rich, width).runs(None), scale)
     }
     /// The entry for plain text. Found, as most lookups are (a layout
     /// measures a text at a few widths, each frame draws it again), it costs
@@ -2580,6 +2616,56 @@ mod tests {
             })
             .collect();
         RichText::new(text, runs).unwrap()
+    }
+
+    /// A text's first baseline found from its prepared lines is the one
+    /// shaping it whole gives (`TextLayout::first_baseline`), plain and
+    /// rich, at sizes, widths and scales; found after it was measured, it
+    /// shapes nothing again (a row aligned by baselines asks at layout).
+    #[test]
+    fn a_first_baseline_from_prepared_lines_is_the_shaped_ones_and_shapes_nothing() {
+        use zgx::text_layout::TextLayout;
+        let mut fonts = FontSystem::new();
+        let bold = FontStyle {
+            weight: 700,
+            ..Default::default()
+        };
+        let texts = [
+            "Ava",
+            "12m ago",
+            "émoji 👩‍💻 and 今日は words that wrap over lines",
+        ];
+        for text in texts {
+            let text: Arc<str> = text.into();
+            for (size, font) in [(15., &bold), (13., &FontStyle::default())] {
+                for width in [None, Some(60.)] {
+                    for scale in [1., 2.] {
+                        let mut cache = TextCache::default();
+                        cache.measure_plain(&mut fonts, &text, size, font, width);
+                        let shaped = cache.shaped;
+                        let found =
+                            cache.first_baseline_plain(&mut fonts, &text, size, font, width, scale);
+                        assert_eq!(cache.shaped, shaped, "{text:?} shaped again");
+                        let expected =
+                            ShapedText::with_font(&mut fonts, text.clone(), size, width, font)
+                                .first_baseline(scale);
+                        assert!(expected.is_some());
+                        assert_eq!(found, expected, "{text:?} {size} at {width:?}, {scale}x");
+                        let rich = rich(&text, &[(text.len(), font.clone(), size)]);
+                        cache.measure(&mut fonts, &rich, width);
+                        let shaped = cache.shaped;
+                        let found = cache.first_baseline(&mut fonts, &rich, width, scale);
+                        assert_eq!(cache.shaped, shaped, "{text:?} rich shaped again");
+                        let expected =
+                            ShapedText::with_runs(&mut fonts, &rich, width).first_baseline(scale);
+                        assert_eq!(
+                            found, expected,
+                            "{text:?} rich {size} at {width:?}, {scale}x"
+                        );
+                    }
+                }
+            }
+        }
     }
 
     /// A paragraph's ranges found from its prepared lines (`selection`) are

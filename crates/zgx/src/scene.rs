@@ -8061,6 +8061,19 @@ impl Scene {
             self.invalidate_layout(id);
         }
     }
+    /// Install where a text's first baseline is found, for rows aligned by
+    /// baselines (`items_baseline`): from the lines the host draws it from,
+    /// which measuring shaped already. `None` from it: a text it doesn't
+    /// lay out itself, which the scene shapes to find its baseline.
+    #[doc(hidden)]
+    pub fn set_text_baseline_finder(
+        &mut self,
+        find: impl Fn(BaselineOf<'_>, Option<f32>, f32) -> Option<Option<f32>> + 'static,
+    ) {
+        let _ = self.asked.get_or_init(Box::default);
+        self.asked.get_mut().expect("made above").baseline_finder = Some(Box::new(find));
+        self.text_shaper_revision = self.text_shaper_revision.wrapping_add(1);
+    }
     /// Install plain text's min-content measurement: the size the font
     /// measurer gives `min_content_lines(text)` unwrapped (a line at every
     /// opportunity to break one), worked out without that copy.
@@ -9876,7 +9889,30 @@ impl Scene {
             _ => return None,
         };
         let font = node.font.clone();
-        let baseline = self.shape_node_text(id, width)?.first_baseline(scale);
+        // From the lines the host draws (and measuring shaped), where it
+        // keeps them; shaped here for a text it doesn't.
+        let found = self
+            .asked
+            .get()
+            .and_then(|asked| asked.baseline_finder.as_deref())
+            .and_then(|find| {
+                let of = match &self.node(id).kind {
+                    NodeKind::Text {
+                        text, font_size, ..
+                    } => BaselineOf::Plain {
+                        text,
+                        font_size: *font_size,
+                        font: self.font(id),
+                    },
+                    NodeKind::RichText { text } => BaselineOf::Rich(text),
+                    _ => return None,
+                };
+                find(of, Some(wrap.0), scale)
+            });
+        let baseline = match found {
+            Some(baseline) => baseline,
+            None => self.shape_node_text(id, width)?.first_baseline(scale),
+        };
         if self.asked.get().is_none() {
             let _ = self.asked.set(Box::default());
         }
@@ -18605,7 +18641,25 @@ struct AskedFor {
     /// Texts' first baselines, for rows aligned by them
     /// (`Scene::text_first_baseline`).
     first_baselines: NodeMap<FirstBaseline>,
+    /// Where a host finds a text's first baseline
+    /// (`Scene::set_text_baseline_finder`).
+    baseline_finder: Option<Box<BaselineFinder>>,
 }
+/// A text whose first baseline a host finds
+/// (`Scene::set_text_baseline_finder`).
+#[doc(hidden)]
+pub enum BaselineOf<'a> {
+    Plain {
+        text: &'a Arc<str>,
+        font_size: f32,
+        font: &'a crate::text_layout::FontStyle,
+    },
+    Rich(&'a Arc<crate::rich_text::RichText>),
+}
+/// A text's first baseline below its top, laid out at a width and drawn at
+/// a scale, as its host draws it; `None` for a text it doesn't lay out
+/// itself (shaped by the scene then), `Some(None)` for one without a line.
+type BaselineFinder = dyn Fn(BaselineOf<'_>, Option<f32>, f32) -> Option<Option<f32>>;
 /// A text's first baseline and what it was found from: its text (held, so
 /// the pointer compared is never another's), font, wrap, shaper and width.
 struct FirstBaseline {
