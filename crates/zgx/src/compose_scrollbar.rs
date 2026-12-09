@@ -84,6 +84,11 @@ struct Look {
     /// the track's `ends` (Chrome's macOS overlay scrollbar), rather than
     /// the share of the track left between them.
     view_share: bool,
+    /// Whether, as an overlay over its view's own background, its thumb is
+    /// picked from that ground's lightness as macOS and Chrome pick theirs:
+    /// light over a dark ground, dark over a light one (unless an app's
+    /// theme sets the thumb's colour).
+    ground: bool,
 }
 /// What every look shares unless it says otherwise.
 const PLAIN: Look = Look {
@@ -114,11 +119,13 @@ const PLAIN: Look = Look {
     always_overlay: false,
     accessible: true,
     view_share: false,
+    ground: false,
 };
 /// zgx's, as Chrome draws macOS's overlay scrollbar: a thumb 7 across
 /// (9 under the pointer), 2 from the view's edge in an 11 track, running
 /// 2 short of each end, as long as the view's share of it less those, at
-/// least 22.
+/// least 22; light over a dark ground of its view's, dark over a light
+/// one.
 const BUILT_IN: Look = Look {
     thumb: 7.,
     thumb_wide: 9.,
@@ -130,6 +137,7 @@ const BUILT_IN: Look = Look {
     ends: 2.,
     side: Some(2.),
     view_share: true,
+    ground: true,
     linger: Duration::from_millis(1000),
     fade: Duration::from_millis(200),
     widen: None,
@@ -663,6 +671,25 @@ fn step_widening(fade: &Fade, now: Instant, duration: Duration, interval: Durati
     true
 }
 
+/// The thumb (at rest, then emphasised) over a view whose own background
+/// is `kind`'s fill, as Chrome picks macOS's overlay thumb: light (white
+/// at half) where the fill's HSL lightness is at most a half, otherwise
+/// dark (black at half), each 65% emphasised; `None` where the view has no
+/// ground of its own (a fill not fully transparent).
+fn ground_thumb(kind: &NodeKind) -> Option<[Color; 2]> {
+    let fill = match kind {
+        NodeKind::Rect(fill) => *fill,
+        NodeKind::Quad(quad) | NodeKind::Panel { quad, .. } => quad.fill,
+        _ => return None,
+    };
+    let Color(r, g, b, a) = fill;
+    if a == 0 {
+        return None;
+    }
+    let lightness = u16::from(r.max(g).max(b)) + u16::from(r.min(g).min(b));
+    let knob = if lightness <= 255 { 255 } else { 0 };
+    Some([Color(knob, knob, knob, 128), Color(knob, knob, knob, 166)])
+}
 /// A rounded thumb of `color`, `thickness` across.
 fn thumb_kind(color: Color, thickness: f32, radius: f32) -> NodeKind {
     NodeKind::Quad(QuadStyle {
@@ -1186,8 +1213,16 @@ pub(crate) fn mount(
             NodeKind::Rect(faded(theme.color(tok::SCROLLBAR_TRACK), track_alpha)),
         );
         let thumb_color = theme.color(tok::SCROLLBAR_THUMB);
+        // An overlay over its view's own ground (no track under it), light
+        // or dark by that ground, where the app's theme leaves the thumb's
+        // colour to zgx's.
+        let ground = match (look.ground && overlay_mode).then(|| ground_thumb(scene.kind(owner))) {
+            Some(Some(on)) if theme.is_built_in(tok::SCROLLBAR_THUMB) => Some(on),
+            _ => None,
+        };
+        let thumb_color = ground.map_or(thumb_color, |[rest, _]| rest);
         let color = if focused.get() || (active && look.active_token) {
-            theme.color(tok::SCROLLBAR_THUMB_ACTIVE)
+            ground.map_or_else(|| theme.color(tok::SCROLLBAR_THUMB_ACTIVE), |[_, on]| on)
         } else if active && look.brighten != 1. {
             // Brighter: the colour's alpha raised (`Look::brighten`).
             let Color(r, g, b, a) = thumb_color;
