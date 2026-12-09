@@ -3338,6 +3338,26 @@ fn cull_glyphs(
     }
     (viewport, Some(kept.unwrap_or_default()))
 }
+/// The clip of a text's glyphs that its own clip cuts (`cull_glyphs`), its
+/// own being its box over the clip it inherits: where they all lie within
+/// its box, the clip it inherits cuts them alike, and the texts beside it
+/// under that clip draw as one (an editor's lines running past its edge,
+/// each of which its own clip, a row apart from the next, kept apart).
+#[cold]
+#[inline(never)]
+fn inherited_clip(
+    (clip, drawn): (Rect, Option<Rect>),
+    quads: &[Quad],
+    (bounds, inherited): (Rect, Option<Rect>),
+    viewport: Rect,
+    scale: f32,
+) -> (Rect, Option<Rect>) {
+    let glyphs = drawn.unwrap_or_else(|| quad_bounds(quads));
+    match inherited.unwrap_or(viewport).intersection(viewport) {
+        Some(wide) if rect_inside(glyphs, snap_out(bounds, scale)) => (wide, drawn),
+        _ => (clip, drawn),
+    }
+}
 /// Close the open item range (`render_flat`'s `item_ranges`): its quads'
 /// count, its room (`pad`: a text's spare quads, added empty, capped so spare
 /// padding never pushes a frame past `KEPT_QUAD_LIMIT`) and where its draws
@@ -12928,14 +12948,26 @@ impl GpuRenderer {
                 });
                 let (draw_clip, culled_bounds) = match item.effects.blur_radius <= 0. {
                     true if filled_runs.is_some() || canvas_tiled => (clip, None),
-                    true if glyphs_alone => cull_glyphs(
-                        &mut quads,
-                        start as usize,
-                        clip,
-                        viewport,
-                        self.scale,
-                        self.cull_glyphs,
-                    ),
+                    true if glyphs_alone => {
+                        let culled = cull_glyphs(
+                            &mut quads,
+                            start as usize,
+                            clip,
+                            viewport,
+                            self.scale,
+                            self.cull_glyphs,
+                        );
+                        match culled.0 == viewport {
+                            true => culled,
+                            false => inherited_clip(
+                                culled,
+                                &quads[start as usize..],
+                                (item.bounds, item.clip),
+                                viewport,
+                                self.scale,
+                            ),
+                        }
+                    }
                     true => cull_on_cpu(
                         &mut quads,
                         start as usize,
