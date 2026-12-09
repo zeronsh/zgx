@@ -409,6 +409,61 @@ fn dotted_and_dashed_outlines_ring_the_box() {
     assert!(pixels[(14 * 140 + 10) * 4] < 25, "nothing past the outline");
 }
 
+/// A square outline dashed or dotted lays out as Chrome's (a box's outline
+/// is a border of its own there): each side from corner to corner, a dash
+/// or dot in each corner, the gap evened out along each side, and dots 2
+/// wide a whole dot at each end. These rows are Chrome's own, at 1x: the
+/// dashes ran on round the box, cut wherever the pattern fell.
+#[test]
+fn square_dashed_and_dotted_outlines_lay_out_as_chromes() {
+    let draw = |outline_style: BorderStyle| {
+        let mut scene = Scene::new(100., 70.);
+        scene.set_kind(scene.root(), NodeKind::Container(Layout::Overlay));
+        let node = scene.append(
+            scene.root(),
+            NodeKind::Quad(QuadStyle {
+                fill: Color(40, 40, 40, 255),
+                outline: Some(Outline {
+                    width: 2.,
+                    color: Color(255, 255, 255, 255),
+                    offset: 2.,
+                }),
+                ..Default::default()
+            }),
+            Style {
+                width: Some(70.),
+                height: Some(40.),
+                ..Default::default()
+            },
+        );
+        scene.set_transform(node, Transform { x: 15., y: 15. });
+        scene.set_outline_style(node, outline_style);
+        let mut gpu = GpuRenderer::new(100, 70).unwrap();
+        let report = scene.flush();
+        gpu.render(&scene, &report.damage).unwrap();
+        let pixels = gpu.readback().unwrap();
+        let lit = |x: usize, y: usize| match pixels[(y * 100 + x) * 4] > 128 {
+            true => '#',
+            false => '.',
+        };
+        // Its outer edge: 2 + 2 out from the box, at 11.
+        let top: String = (11..89).map(|x| lit(x, 11)).collect();
+        let left: String = (11..59).map(|y| lit(11, y)).collect();
+        (top, left)
+    };
+    let (top, left) = draw(BorderStyle::Dashed {
+        length: 6.,
+        gap: 4.,
+    });
+    assert_eq!(
+        top,
+        "######....######.....#####.....######....######.....#####.....######....######"
+    );
+    assert_eq!(left, "######.....#####.....######.....#####.....######");
+    let (top, _) = draw(BorderStyle::DOTTED);
+    assert_eq!(top, "##..".repeat(19) + "##");
+}
+
 /// A shown outline made dotted, dashed or solid again, with nothing else
 /// changed, repaints where it is: the frame drawn from the scene's damage is
 /// the one drawn whole.

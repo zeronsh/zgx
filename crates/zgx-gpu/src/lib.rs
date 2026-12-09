@@ -15957,14 +15957,14 @@ impl GpuRenderer {
         stats: &mut GpuStats,
     ) -> Result<(u64, Quad), GpuError> {
         let outer = outline.outer(bounds);
-        let canvas = Arc::new(decoration::outline_canvas(
+        let scale = self.scale;
+        let canvas = Arc::new(decoration::outline_canvas_at(
             style,
             outline,
             outline_style,
-            bounds.width,
-            bounds.height,
+            (bounds.width, bounds.height),
+            scale,
         )?);
-        let scale = self.scale;
         let rasters = self.outlines.get_or_insert_default();
         let mut found = rasters
             .cache
@@ -16967,7 +16967,9 @@ impl GpuRenderer {
                 };
                 let atlas = self.atlas_size as f32;
                 let half = side as f32 / 2.;
-                for (centre, ..) in line_dashes(true, thick, end - start).take(LINE_PIECES) {
+                for (centre, ..) in
+                    decoration::line_dashes(true, thick, end - start).take(LINE_PIECES)
+                {
                     out.push(TextQuad {
                         rect: [
                             (start + centre - half) / s,
@@ -16991,7 +16993,8 @@ impl GpuRenderer {
                 // fills a rect: whole pixels solid, a partly covered pixel at
                 // either end at the share it covers.
                 for (x, width, _) in
-                    line_dashes(style == LineStyle::Dotted, thick, end - start).take(LINE_PIECES)
+                    decoration::line_dashes(style == LineStyle::Dotted, thick, end - start)
+                        .take(LINE_PIECES)
                 {
                     let (from, to) = (start + x, start + x + width);
                     let (inner, outer) = (from.ceil(), to.floor());
@@ -20702,63 +20705,6 @@ const LINE_PIECES: usize = 4096;
 /// bit and the wave's thickness in sixteenths of a pixel (with `1 << 40`, a
 /// dotted line's round dot that thick).
 const WAVE_CELL: u64 = 1 << 63;
-/// The dots or dashes of a dotted or dashed text line `thick` device pixels
-/// thick and `length` long, as Blink strokes it (`DashEffectFromStrokeStyle`):
-/// each one's start (a round dot's centre), length and whether it is a
-/// round dot, from the line's start. Dashes are three thicknesses long and
-/// two apart (two and one from 3 pixels thick), their gap evened out to end
-/// the line on a dash (`SelectBestDashGap`); dots as long and as far apart
-/// as the line is thick, square up to 3 pixels, and round past that, evened
-/// out. A line too short for two is one.
-fn line_dashes(dotted: bool, thick: f32, length: f32) -> impl Iterator<Item = (f32, f32, bool)> {
-    let (dash, gap, round) = if dotted && thick > 3. {
-        // Round dots, their ends drawn in from the line's.
-        let gap = best_dash_gap(length, thick, thick) + thick - 0.01;
-        (0., gap, true)
-    } else {
-        // Square dots as far apart as they are long, or dashes, whose gap
-        // alone is evened out.
-        let (on, off) = match (dotted, thick >= 3.) {
-            (true, _) => (1., 1.),
-            (false, true) => (2., 1.),
-            (false, false) => (3., 2.),
-        };
-        let (dash, gap) = (on * thick, off * thick);
-        if length <= 2. * dash {
-            (length, length, false)
-        } else if length <= 2. * dash + gap {
-            let scaled = length / (2. * dash + gap);
-            (dash * scaled, gap * scaled, false)
-        } else if dotted {
-            (dash, gap, false)
-        } else {
-            (dash, best_dash_gap(length, dash, gap), false)
-        }
-    };
-    let (first, last) = if round {
-        (thick / 2., length - thick / 2.)
-    } else {
-        (0., length)
-    };
-    (0..)
-        .map(move |k| first + k as f32 * (dash + gap))
-        .take_while(move |&x| if round { x <= last + 0.01 } else { x < last })
-        .map(move |x| (x, if round { 0. } else { dash.min(last - x) }, round))
-}
-/// The gap between dashes `dash` long along an open line `length` long that
-/// comes closest to `gap` with a whole number of dashes ending on one
-/// (Blink's `SelectBestDashGap`).
-fn best_dash_gap(length: f32, dash: f32, gap: f32) -> f32 {
-    let fewer = ((length + gap) / (dash + gap)).floor();
-    let more = fewer + 1.;
-    let fewer_gap = (length - fewer * dash) / (fewer - 1.);
-    let more_gap = (length - more * dash) / (more - 1.);
-    if more_gap <= 0. || (fewer_gap - gap).abs() < (more_gap - gap).abs() {
-        fewer_gap
-    } else {
-        more_gap
-    }
-}
 /// Points along one period of Blink's wave (`WavyCenterlinePath`), `period`
 /// long and down `reach` and up again at its control points: from its middle
 /// down, then up, back to its middle.
