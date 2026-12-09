@@ -24,6 +24,7 @@ import "core:fmt"
 import "core:math"
 import "base:runtime"
 import "core:strings"
+import "core:unicode/utf8"
 
 // What a bound style's 0 and 1 map to.
 Anim_Value :: union {
@@ -501,8 +502,9 @@ Round :: distinct int
 // Rounds to `decimals` (anime's `utils.round(decimals)`), in Rust.
 round :: proc(decimals: int) -> Modifier {return Round(decimals)}
 // An ease by its name and parameters, as anime's `eases.<name>(...)`
-// makes: `ui.ease("outElastic", 1, 0.5)` is `"outElastic(1,0.5)"`, in the
-// temporary allocator. Any `ease` takes the name itself too.
+// makes: `ui.ease("outElastic", 1, 0.5)` is `"outElastic(1,0.5)"` (each
+// number as it reads back exactly), in the temporary allocator. Any `ease`
+// takes the name itself too.
 ease :: proc(name: string, params: ..f64) -> string {
 	if len(params) == 0 {return name}
 	b := strings.builder_make(context.temp_allocator)
@@ -510,10 +512,164 @@ ease :: proc(name: string, params: ..f64) -> string {
 	strings.write_byte(&b, '(')
 	for p, i in params {
 		if i > 0 {strings.write_byte(&b, ',')}
-		strings.write_f64(&b, p, 'g')
+		strings.write_float(&b, p, 'g', -1, 64)
 	}
 	strings.write_byte(&b, ')')
 	return strings.to_string(b)
+}
+
+// Springs as eases (anime's createSpring and spring): a `spring(…)` ease,
+// in the temporary allocator, for any `ease`. What it eases without a
+// duration of its own lasts as long as the spring takes to settle.
+//
+//	ui.animate("#card", {{"x", 240}}, {ease = ui.spring_ease(bounce = 0.4, duration = 500)})
+create_spring :: proc(mass: f64 = 1, stiffness: f64 = 100, damping: f64 = 10, velocity: f64 = 0) -> string {
+	return ease("spring", mass, stiffness, damping, velocity)
+}
+// A spring by how much it bounces (-1 to 1, 0 not at all) and about how
+// long it takes, in ms (anime's `spring`).
+spring_ease :: proc(bounce: f64 = 0.5, duration: f64 = 628) -> string {
+	p: [4]f64
+	zgx_anime_spring(bounce, duration, &p[0])
+	return ease("spring", ..p[:])
+}
+
+// Animatables (anime's createAnimatable): properties of what `targets`
+// names, each animated to a new value as the app asks, a frame at a time
+// in Rust: for following the pointer and similar. Each property has its
+// own duration and ease, or the animatable's.
+//
+//	follow := ui.create_animatable("#dot", {{name = "x", duration = 400}, {name = "y"}}, ease = "out(3)")
+//	ui.animatable_to(follow, "x", pointer_x)
+//	ui.release_animatable(follow)
+Animatable :: distinct rawptr
+Animatable_Prop :: struct {
+	name:     string,
+	// Nil: the animatable's.
+	duration: Maybe(f64),
+	ease:     string,
+	modifier: Modifier,
+}
+@(require_results)
+create_animatable :: proc(
+	targets: string,
+	props: []Animatable_Prop,
+	duration: f64 = -1,
+	ease := "",
+	modifier: Modifier = nil,
+	composition := "",
+) -> Animatable {
+	t := zgx_anime_table_new()
+	for p in props {
+		own := zgx_anime_table_new()
+		if d, ok := p.duration.?; ok {anime_put(own, "duration", {tag = ANIME_NUM, num = d})}
+		if p.ease != "" {anime_put(own, "ease", anime_text(p.ease))}
+		if p.modifier != nil {anime_put(own, "modifier", anime_modifier(p.modifier))}
+		anime_put(t, p.name, {tag = ANIME_TABLE, ptr = own})
+	}
+	if duration >= 0 {anime_put(t, "duration", {tag = ANIME_NUM, num = duration})}
+	if ease != "" {anime_put(t, "ease", anime_text(ease))}
+	if modifier != nil {anime_put(t, "modifier", anime_modifier(modifier))}
+	if composition != "" {anime_put(t, "composition", anime_text(composition))}
+	return Animatable(zgx_anime_animatable(raw_data(targets), uint(len(targets)), t, say_why, nil, nil))
+}
+// Animates `a`'s property `name` to `value`, in `duration` ms and by
+// `ease` where given (its own otherwise): false for a property it hasn't.
+animatable_to :: proc(a: Animatable, name: string, value: Anime_Scalar, duration: f64 = -1, ease := "") -> bool {
+	v := anime_scalar(value)
+	return zgx_animatable_to(
+		rawptr(a), raw_data(name), uint(len(name)), &v,
+		duration if duration >= 0 else math.nan_f64(),
+		raw_data(ease) if ease != "" else nil, uint(len(ease)),
+		say_why, nil, nil,
+	)
+}
+// `a`'s property `name` now, of its first target (as `ui.anime_get`).
+animatable_get :: proc(a: Animatable, name: string, allocator := context.allocator) -> Anime_Scalar {
+	into := Anime_Got{ctx = context}
+	into.ctx.allocator = allocator
+	num: f64
+	switch zgx_animatable_get(rawptr(a), raw_data(name), uint(len(name)), &num, anime_got, &into, nil) {
+	case ANIME_NUM:
+		return num
+	case ANIME_TEXT:
+		return into.text
+	}
+	return nil
+}
+// Stops what `a` plays where it is.
+animatable_cancel :: proc(a: Animatable) {zgx_animatable_stop(rawptr(a), false)}
+// Stops what `a` plays, what it animated as it was before.
+animatable_revert :: proc(a: Animatable) {zgx_animatable_stop(rawptr(a), true)}
+// Lets go of `a`'s handle: what it plays plays on.
+release_animatable :: proc(a: Animatable) {zgx_animatable_release(rawptr(a))}
+
+// Scopes (anime's createScope): the animations made in `scope_add` take
+// the scope's `defaults` (where they give none of their own) and revert
+// together.
+//
+//	s := ui.create_scope(ui.Animate{duration = 300, ease = "out(2)"})
+//	ui.scope_add(s, proc(s: ui.Scope) {ui.release_animation(ui.animate(".card", {{"y", 0}}))})
+//	ui.scope_revert(s)
+Scope :: distinct rawptr
+@(require_results)
+create_scope :: proc(defaults: Maybe(Animate) = nil) -> Scope {
+	d, ok := defaults.?
+	return Scope(zgx_anime_scope(anime_params(nil, d) if ok else nil))
+}
+// Calls `f` with `s`, the animations it makes `s`'s: false before an
+// interface shows.
+scope_add :: proc(s: Scope, f: proc(s: Scope)) -> bool {
+	called :: proc "c" (scope, data, _: rawptr) {
+		context = handler_context
+		(cast(proc(s: Scope))data)(Scope(scope))
+	}
+	return zgx_scope_add(rawptr(s), called, rawptr(f), nil)
+}
+// Reverts every animation `s` holds.
+scope_revert :: proc(s: Scope) {zgx_scope_revert(rawptr(s))}
+// Lets go of `s`'s handle: its animations play on.
+release_scope :: proc(s: Scope) {zgx_scope_release(rawptr(s))}
+
+// Text in pieces to animate one by one (anime's `text.split`): a row of
+// texts, one per character or (`words`) per word, each of class
+// `class_name` ("char" or "word" unless given) for `ui.animate` to find;
+// `style` is each piece's, `props` the row's. A space between words is a
+// piece of no class.
+//
+//	ui.text_split("Hello", class_name = "letter")
+//	ui.animate(".letter", {{"y", -8}}, {delay = ui.stagger(40)})
+text_split :: proc(s: string, words := false, class_name := "", style: []Arg = nil, props: []Arg = nil) -> Node {
+	name := class_name if class_name != "" else ("word" if words else "char")
+	row_args := make([dynamic]Arg, context.temp_allocator)
+	append(&row_args, flex_wrap(), items(.Baseline))
+	for p in props {append(&row_args, p)}
+	piece :: proc(row_args: ^[dynamic]Arg, s, name: string, style: []Arg) {
+		args := make([dynamic]Arg, context.temp_allocator)
+		append(&args, s)
+		if s != " " {append(&args, class(name))}
+		for a in style {append(&args, a)}
+		append(row_args, text(args[:]))
+	}
+	if !words {
+		for r, i in s {
+			piece(&row_args, s[i:i + utf8.rune_size(r)], name, style)
+		}
+		return row(row_args[:])
+	}
+	space :: proc(c: u8) -> bool {return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\v' || c == '\f'}
+	i := 0
+	for i < len(s) {
+		start := i
+		for i < len(s) && space(s[i]) {i += 1}
+		if i == len(s) {break}
+		spaced := i > start
+		word := i
+		for i < len(s) && !space(s[i]) {i += 1}
+		if spaced {piece(&row_args, " ", name, style)}
+		piece(&row_args, s[word:i], name, style)
+	}
+	return row(row_args[:])
 }
 
 // Timelines and timers (anime's createTimeline and createTimer): a
@@ -603,23 +759,26 @@ anime_resume :: proc() {zgx_anime_engine(9, 0)}
 // anime's `utils` an app's elements need (the arithmetic, `lerp`, `clamp`,
 // `remap` and the rest, is core:math's).
 
+@(private)
+Anime_Got :: struct {
+	ctx:  runtime.Context,
+	text: string,
+}
+@(private)
+anime_got :: proc "c" (data, _: rawptr, at: [^]u8, n: uint) {
+	into := (^Anime_Got)(data)
+	context = into.ctx
+	into.text = strings.clone(string(at[:n]))
+}
+
 // `property` of the first element `targets` names, as anime reads it: a
 // number (angles in degrees) or a text (a colour, a value with a unit, in
 // `allocator`); nil for none.
 anime_get :: proc(targets, property: string, allocator := context.allocator) -> Anime_Scalar {
-	Into :: struct {
-		ctx:  runtime.Context,
-		text: string,
-	}
-	got :: proc "c" (data, _: rawptr, at: [^]u8, n: uint) {
-		into := (^Into)(data)
-		context = into.ctx
-		into.text = strings.clone(string(at[:n]))
-	}
-	into := Into{ctx = context}
+	into := Anime_Got{ctx = context}
 	into.ctx.allocator = allocator
 	num: f64
-	switch zgx_anime_get(raw_data(targets), uint(len(targets)), raw_data(property), uint(len(property)), &num, got, &into, nil) {
+	switch zgx_anime_get(raw_data(targets), uint(len(targets)), raw_data(property), uint(len(property)), &num, anime_got, &into, nil) {
 	case ANIME_NUM:
 		return num
 	case ANIME_TEXT:

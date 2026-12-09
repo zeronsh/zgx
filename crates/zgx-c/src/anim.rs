@@ -79,8 +79,10 @@ pub unsafe extern "C" fn zgx_spring_stop(run: *const SpringRun) -> f64 {
 // anime: `zgx_animate` and its animations (`areas::anim::anime`).
 
 use zgx_script::native::areas::anim::anime::{
-    ClipFn, Got, RawValue, animate_raw, animation_do, animation_release, animation_then,
-    clean_animation, engine_do, label_at, set_raw, table_free, table_new, table_put,
+    ClipFn, Got, RawValue, ScopeFn, animatable_get, animatable_raw, animatable_release,
+    animatable_stop, animatable_to_raw, animate_raw, animation_do, animation_release,
+    animation_then, clean_animation, engine_do, label_at, scope_add_raw, scope_raw, scope_release,
+    scope_revert_raw, set_raw, spring_perceived, table_free, table_new, table_put,
     timeline_add_raw, timeline_call_raw, timeline_label_raw, timeline_raw, timeline_remove_raw,
     timeline_sync_raw, timer_raw,
 };
@@ -215,6 +217,168 @@ pub unsafe extern "C" fn zgx_animation_then(
 pub unsafe extern "C" fn zgx_animation_release(animation: *const c_void) {
     // SAFETY: the caller's.
     unsafe { animation_release(animation) }
+}
+
+/// An animatable (`anime.createAnimatable`) of what `targets` names: each
+/// property `params` (taken) names (a table of its own parameters, or a
+/// number, its duration) animated to a value by `zgx_animatable_to`;
+/// `duration`, `ease`, `modifier` and `composition` are every property's.
+/// Its handle, the caller's until `zgx_animatable_release`; null, and
+/// `why` told, for a parameter that isn't one.
+///
+/// # Safety
+/// As `zgx_animate`'s.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_anime_animatable(
+    targets: *const u8,
+    len: usize,
+    params: *mut c_void,
+    why: Option<TextFn>,
+    data: *mut c_void,
+    user: *mut c_void,
+) -> *const c_void {
+    // SAFETY: the caller's.
+    let targets = unsafe { crate::text(targets, len) }.unwrap_or("");
+    // SAFETY: the caller's.
+    let result = unsafe { animatable_raw(targets, params) };
+    // SAFETY: the caller's.
+    unsafe { made(result, "ui.create_animatable", why, data, user) }
+}
+
+/// Animates `animatable`'s property `name` (`len` bytes) to `value`, in
+/// `duration` ms and by `ease` (`ease_len` bytes) where given (NaN, null:
+/// its own). False, and `why` told, for a property it doesn't animate.
+///
+/// # Safety
+/// `animatable` is live; `name`, `value` and `ease` (null or `ease_len`
+/// bytes) are live for the call; `why` may be called with `data` and
+/// `user` during the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_animatable_to(
+    animatable: *const c_void,
+    name: *const u8,
+    len: usize,
+    value: *const RawValue,
+    duration: f64,
+    ease: *const u8,
+    ease_len: usize,
+    why: Option<TextFn>,
+    data: *mut c_void,
+    user: *mut c_void,
+) -> bool {
+    // SAFETY: the caller's.
+    let (name, ease) = unsafe {
+        (
+            crate::text(name, len).unwrap_or(""),
+            (!ease.is_null()).then(|| crate::text(ease, ease_len).unwrap_or("")),
+        )
+    };
+    let duration = (!duration.is_nan()).then_some(duration);
+    // SAFETY: the caller's.
+    let result = unsafe { animatable_to_raw(animatable, name, &*value, duration, ease) };
+    // SAFETY: the caller's.
+    unsafe { done(result, "ui.animatable_to", why, data, user) }
+}
+
+/// `animatable`'s property `name` now, as `zgx_anime_get` reads it.
+///
+/// # Safety
+/// `animatable` is live; otherwise as `zgx_anime_get`'s.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_animatable_get(
+    animatable: *const c_void,
+    name: *const u8,
+    len: usize,
+    num: *mut f64,
+    text: Option<TextFn>,
+    data: *mut c_void,
+    user: *mut c_void,
+) -> u32 {
+    // SAFETY: the caller's.
+    let name = unsafe { crate::text(name, len) }.unwrap_or("");
+    // SAFETY: the caller's.
+    unsafe { got(animatable_get(animatable, name), num, text, data, user) }
+}
+
+/// Stops what `animatable` plays where it is, or (`revert`) as it was
+/// before.
+///
+/// # Safety
+/// `animatable` is live.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_animatable_stop(animatable: *const c_void, revert: bool) {
+    // SAFETY: the caller's.
+    unsafe { animatable_stop(animatable, revert) }
+}
+
+/// Lets go of `animatable`'s handle: what it plays plays on.
+///
+/// # Safety
+/// `animatable` came from `zgx_anime_animatable`, once.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_animatable_release(animatable: *const c_void) {
+    // SAFETY: the caller's.
+    unsafe { animatable_release(animatable) }
+}
+
+/// A scope (`anime.createScope`): the animations made in `zgx_scope_add`
+/// take `defaults` (taken; null for none) and revert together. Its handle,
+/// the caller's until `zgx_scope_release`.
+///
+/// # Safety
+/// `defaults` is null or from `zgx_anime_table_new`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_anime_scope(defaults: *mut c_void) -> *const c_void {
+    // SAFETY: the caller's.
+    unsafe { scope_raw(defaults) }
+}
+
+/// Calls `f` with `scope`, the animations it makes the scope's. False
+/// where nothing shows yet.
+///
+/// # Safety
+/// `scope` is live; `f` may be called with `data` and `user` during the
+/// call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_scope_add(
+    scope: *const c_void,
+    f: ScopeFn,
+    data: *mut c_void,
+    user: *mut c_void,
+) -> bool {
+    // SAFETY: the caller's.
+    unsafe { scope_add_raw(scope, f, data, user) }.is_ok()
+}
+
+/// Reverts every animation `scope` holds.
+///
+/// # Safety
+/// `scope` is live.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_scope_revert(scope: *const c_void) {
+    // SAFETY: the caller's.
+    unsafe { scope_revert_raw(scope) }
+}
+
+/// Lets go of `scope`'s handle: its animations play on.
+///
+/// # Safety
+/// `scope` came from `zgx_anime_scope`, once.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_scope_release(scope: *const c_void) {
+    // SAFETY: the caller's.
+    unsafe { scope_release(scope) }
+}
+
+/// Writes to `out` the mass, stiffness, damping and velocity of anime's
+/// `spring({ bounce, duration })` (`duration` ms): a `spring(…)` ease's.
+///
+/// # Safety
+/// `out` is 4 writable doubles.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_anime_spring(bounce: f64, duration: f64, out: *mut f64) {
+    // SAFETY: the caller's.
+    unsafe { std::ptr::copy_nonoverlapping(spring_perceived(bounce, duration).as_ptr(), out, 4) };
 }
 
 /// What fails, told `why` (with `data` and `user`) under `what`: false.
@@ -429,7 +593,7 @@ pub unsafe extern "C" fn zgx_anime_get(
     data: *mut c_void,
     user: *mut c_void,
 ) -> u32 {
-    use zgx_script::native::areas::anim::anime::{get, value};
+    use zgx_script::native::areas::anim::anime::get;
     // SAFETY: the caller's.
     let (targets, property) = unsafe {
         (
@@ -437,7 +601,22 @@ pub unsafe extern "C" fn zgx_anime_get(
             crate::text(property, prop_len).unwrap_or(""),
         )
     };
-    match get(targets, property) {
+    // SAFETY: the caller's.
+    unsafe { got(get(targets, property), num, text, data, user) }
+}
+/// What `read` read: a number written to `num`, a text told `text`.
+///
+/// # Safety
+/// As `zgx_anime_get`'s.
+unsafe fn got(
+    read: Result<Option<Got>, String>,
+    num: *mut f64,
+    text: Option<TextFn>,
+    data: *mut c_void,
+    user: *mut c_void,
+) -> u32 {
+    use zgx_script::native::areas::anim::anime::value;
+    match read {
         Ok(Some(Got::Num(n))) => {
             // SAFETY: the caller's.
             unsafe { *num = n };

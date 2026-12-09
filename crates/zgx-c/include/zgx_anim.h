@@ -94,6 +94,37 @@ double zgx_animation_do(const zgx_animation *animation, uint32_t op, double arg)
 void zgx_animation_then(const zgx_animation *animation, zgx_anime_clip_fn f, void *data, void *user);
 void zgx_animation_release(const zgx_animation *animation);
 
+/* An animatable (anime.createAnimatable) of what `targets` names: each
+ * property `params` (taken) names (a table of its own parameters, or a
+ * number, its duration) animated to a value by zgx_animatable_to;
+ * duration, ease, modifier and composition are every property's. The
+ * caller's until zgx_animatable_release; null, `why` told, for a parameter
+ * that isn't one. */
+typedef struct zgx_animatable zgx_animatable;
+const zgx_animatable *zgx_anime_animatable(const uint8_t *targets, size_t len, zgx_anime_table *params, zgx_text_fn why, void *data, void *user);
+/* To `value`, in `duration` ms and by `ease` where given (NaN, null: its own). */
+bool zgx_animatable_to(const zgx_animatable *animatable, const uint8_t *name, size_t len, const zgx_anime_value *value, double duration, const uint8_t *ease, size_t ease_len, zgx_text_fn why, void *data, void *user);
+/* As zgx_anime_get, of its first target. */
+uint32_t zgx_animatable_get(const zgx_animatable *animatable, const uint8_t *name, size_t len, double *num, zgx_text_fn text, void *data, void *user);
+/* Stops what it plays where it is, or (`revert`) as it was before. */
+void zgx_animatable_stop(const zgx_animatable *animatable, bool revert);
+void zgx_animatable_release(const zgx_animatable *animatable);
+
+/* A scope (anime.createScope): the animations made in zgx_scope_add take
+ * `defaults` (taken, or null) and revert together. The caller's until
+ * zgx_scope_release. */
+typedef struct zgx_scope zgx_scope;
+typedef void (*zgx_scope_fn)(const zgx_scope *scope, void *data, void *user);
+const zgx_scope *zgx_anime_scope(zgx_anime_table *defaults);
+/* Calls `f`; false where nothing shows yet. */
+bool zgx_scope_add(const zgx_scope *scope, zgx_scope_fn f, void *data, void *user);
+void zgx_scope_revert(const zgx_scope *scope);
+void zgx_scope_release(const zgx_scope *scope);
+
+/* anime.spring({ bounce, duration }) (duration ms): writes the mass,
+ * stiffness, damping and velocity of the "spring(m,k,c,v)" ease it is. */
+void zgx_anime_spring(double bounce, double duration, double out[4]);
+
 /* Timelines and timers (anime.createTimeline, createTimer): `params` taken,
  * or null. A timeline plays what is added to it at `at` (null: after what it
  * has; a number, "+=100", "<", "label"...). Null targets add a timer of

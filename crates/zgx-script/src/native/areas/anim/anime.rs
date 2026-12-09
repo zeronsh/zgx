@@ -10,6 +10,7 @@
 //! (`native::kept`).
 use crate::anime::{
     Engine,
+    api::Scope,
     build::{self, Ctx, Params},
     engine::{Builder, Clip},
     param::{AppFn, AppHost, AppTable, ClipOwner, Func, P, Targets, Tbl},
@@ -148,6 +149,7 @@ unsafe fn element(view: View, raw: &RawNode, own: &[RawProp]) -> View {
 /// `selectors` as it first plays (elements mount after the call).
 pub(crate) fn animate(selectors: &str, params: Tbl) -> Result<Rc<Clip>, String> {
     let (engine, owner) = engine()?;
+    let (params, scope) = scoped(&engine, params);
     let ctx = Ctx {
         script: None,
         engine: engine.clone(),
@@ -188,7 +190,143 @@ pub(crate) fn animate(selectors: &str, params: Tbl) -> Result<Rc<Clip>, String> 
         clip.start();
         clip.prime();
     }
+    if let Some(scope) = scope {
+        scope.clips.borrow_mut().push(clip.clone());
+    }
     Ok(clip)
+}
+
+/// `params` given the defaults of the scope being added to (`scope_add`)
+/// where it has none of its own, and that scope, to hold the animation.
+fn scoped(engine: &Engine, params: Tbl) -> (Tbl, Option<Rc<Scope>>) {
+    let scopes = engine.scopes.borrow();
+    let Some((defaults, scope)) = scopes.last() else {
+        return (params, None);
+    };
+    let params = match (defaults, &params) {
+        (Some(Tbl::App(defaults)), Tbl::App(own)) => {
+            let mut keys = own.keys.clone();
+            let missing = defaults
+                .keys
+                .iter()
+                .filter(|(k, _)| !own.keys.iter().any(|(o, _)| o == k));
+            keys.extend(missing.cloned());
+            Tbl::App(Rc::new(AppTable {
+                seq: own.seq.clone(),
+                keys,
+            }))
+        }
+        _ => params,
+    };
+    (params, scope.upgrade())
+}
+
+/// `createAnimatable(targets, params)` for an app: each property it names
+/// animated to a value as the app asks ([`Animatable::to`]), for following
+/// the pointer and similar.
+pub(crate) struct Animatable {
+    selectors: Rc<str>,
+    /// Each property's own parameters (a bare number its duration).
+    props: Vec<(Rc<str>, Tbl)>,
+    /// Those every property takes: `duration`, `ease`, `modifier`,
+    /// `composition`.
+    defaults: Vec<(Rc<str>, P)>,
+    playing: RefCell<Vec<Rc<Clip>>>,
+}
+pub(crate) fn animatable(selectors: &str, params: Tbl) -> Result<Rc<Animatable>, String> {
+    let (mut defaults, mut props) = (Vec::new(), Vec::new());
+    for (key, v) in params.named(&[])? {
+        match (&*key, v) {
+            ("duration" | "ease" | "modifier" | "composition", v) => defaults.push((key, v)),
+            (_, P::Table(config)) => props.push((key, config)),
+            (_, v) => props.push((
+                key,
+                Tbl::App(Rc::new(AppTable {
+                    seq: Vec::new(),
+                    keys: vec![(Rc::from("duration"), v)],
+                })),
+            )),
+        }
+    }
+    Ok(Rc::new(Animatable {
+        selectors: Rc::from(selectors),
+        props,
+        defaults,
+        playing: RefCell::default(),
+    }))
+}
+impl Animatable {
+    /// Animates property `name` to `value`, in `duration` and by `ease`
+    /// where given (nil: its own).
+    pub(crate) fn to(&self, name: &str, value: P, duration: P, ease: P) -> Result<(), String> {
+        let (_, config) = self
+            .props
+            .iter()
+            .find(|(n, _)| &**n == name)
+            .ok_or_else(|| format!("`{name}` is not one of the animatable's properties"))?;
+        let mut keys = self.defaults.clone();
+        let mut put = |key: Rc<str>, v: P| match keys.iter_mut().find(|(k, _)| *k == key) {
+            Some((_, was)) => *was = v,
+            None => keys.push((key, v)),
+        };
+        for (key, v) in config.named(&[])? {
+            put(key, v);
+        }
+        if !duration.is_nil() {
+            put(Rc::from("duration"), duration);
+        }
+        if !ease.is_nil() {
+            put(Rc::from("ease"), ease);
+        }
+        put(Rc::from(name), value);
+        let clip = animate(
+            &self.selectors,
+            Tbl::App(Rc::new(AppTable {
+                seq: Vec::new(),
+                keys,
+            })),
+        )?;
+        let mut playing = self.playing.borrow_mut();
+        playing.retain(|c| c.is_playing());
+        playing.push(clip);
+        Ok(())
+    }
+    /// Property `name` of its first target now.
+    pub(crate) fn get(&self, name: &str) -> Result<Option<Got>, String> {
+        get(&self.selectors, name)
+    }
+    /// Stops what it plays where it is, or (`revert`) as it was before.
+    pub(crate) fn stop(&self, revert: bool) {
+        let playing = std::mem::take(&mut *self.playing.borrow_mut());
+        for clip in playing {
+            if revert { clip.revert() } else { clip.cancel() }
+        }
+    }
+}
+
+/// `createScope({ defaults })` for an app: the animations made in
+/// [`scope_add`] take `defaults` and are reverted together.
+pub(crate) fn scope(defaults: Option<Tbl>) -> Rc<Scope> {
+    Rc::new(Scope {
+        defaults,
+        clips: RefCell::default(),
+    })
+}
+/// `scope:add(f)`: calls `f`, the animations it makes `scope`'s.
+pub(crate) fn scope_add(scope: &Rc<Scope>, f: impl FnOnce()) -> Result<(), String> {
+    let (engine, _) = engine()?;
+    let entry = (scope.defaults.clone(), Rc::downgrade(scope));
+    engine.scopes.borrow_mut().push(entry);
+    f();
+    engine.scopes.borrow_mut().pop();
+    Ok(())
+}
+/// `scope:revert()`: what its animations set as it was before.
+pub(crate) fn scope_revert(scope: &Scope) {
+    let clips = std::mem::take(&mut *scope.clips.borrow_mut());
+    for clip in clips {
+        clip.revert();
+    }
 }
 
 /// `utils.set(targets, props)` for an app: `props` applied now.
@@ -549,6 +687,120 @@ pub unsafe fn animation_then(
 pub unsafe fn animation_release(animation: *const c_void) {
     // SAFETY: the caller's.
     drop(unsafe { Rc::from_raw(animation.cast::<Clip>()) });
+}
+
+/// `createAnimatable(targets, params)` (`params` taken): its handle, the
+/// caller's until [`animatable_release`].
+///
+/// # Safety
+/// `params` came from [`table_new`] (taken).
+#[doc(hidden)]
+pub unsafe fn animatable_raw(targets: &str, params: *mut c_void) -> Result<*const c_void, String> {
+    // SAFETY: the caller's.
+    let a = animatable(targets, unsafe { taken(params) })?;
+    Ok(Rc::into_raw(a).cast())
+}
+/// An animatable's property `name` to `value` (in `duration` ms, by
+/// `ease`, where given).
+///
+/// # Safety
+/// `a` is a live handle; `value` as [`table_put`]'s.
+#[doc(hidden)]
+pub unsafe fn animatable_to_raw(
+    a: *const c_void,
+    name: &str,
+    value: &RawValue,
+    duration: Option<f64>,
+    ease: Option<&str>,
+) -> Result<(), String> {
+    // SAFETY: the caller's.
+    let (a, value) = unsafe { (&*a.cast::<Animatable>(), param(value)) };
+    let duration = duration.map_or(P::Nil, P::Num);
+    let ease = ease.map_or(P::Nil, |e| P::Str(Rc::from(e)));
+    a.to(name, value, duration, ease)
+}
+/// An animatable's property `name` now (its first target's).
+///
+/// # Safety
+/// `a` is a live handle.
+#[doc(hidden)]
+pub unsafe fn animatable_get(a: *const c_void, name: &str) -> Result<Option<Got>, String> {
+    // SAFETY: the caller's.
+    unsafe { &*a.cast::<Animatable>() }.get(name)
+}
+/// Stops what an animatable plays where it is, or (`revert`) as before.
+///
+/// # Safety
+/// `a` is a live handle.
+#[doc(hidden)]
+pub unsafe fn animatable_stop(a: *const c_void, revert: bool) {
+    // SAFETY: the caller's.
+    unsafe { &*a.cast::<Animatable>() }.stop(revert)
+}
+/// Lets go of an animatable's handle (what it plays plays on).
+///
+/// # Safety
+/// `a` came from [`animatable_raw`], once.
+#[doc(hidden)]
+pub unsafe fn animatable_release(a: *const c_void) {
+    // SAFETY: the caller's.
+    drop(unsafe { Rc::from_raw(a.cast::<Animatable>()) });
+}
+
+/// A scope's callback: the scope (lent for the call).
+pub type ScopeFn = unsafe extern "C" fn(scope: *const c_void, data: *mut c_void, user: *mut c_void);
+/// `createScope({ defaults })` (`defaults` null, or a table taken): its
+/// handle, the caller's until [`scope_release`].
+///
+/// # Safety
+/// As [`taken`]'s.
+#[doc(hidden)]
+pub unsafe fn scope_raw(defaults: *mut c_void) -> *const c_void {
+    // SAFETY: the caller's.
+    let defaults = (!defaults.is_null()).then(|| unsafe { taken(defaults) });
+    Rc::into_raw(scope(defaults)).cast()
+}
+/// `scope:add(f)`: calls `f` with the scope, the animations it makes the
+/// scope's.
+///
+/// # Safety
+/// `scope` is a live handle; `f` may be called with `data` and `user`
+/// during the call.
+#[doc(hidden)]
+pub unsafe fn scope_add_raw(
+    scope: *const c_void,
+    f: ScopeFn,
+    data: *mut c_void,
+    user: *mut c_void,
+) -> Result<(), String> {
+    // SAFETY: the caller's.
+    let held = std::mem::ManuallyDrop::new(unsafe { Rc::from_raw(scope.cast::<Scope>()) });
+    // SAFETY: the caller's.
+    scope_add(&held, || unsafe { f(scope, data, user) })
+}
+/// `scope:revert()`.
+///
+/// # Safety
+/// `scope` is a live handle.
+#[doc(hidden)]
+pub unsafe fn scope_revert_raw(scope: *const c_void) {
+    // SAFETY: the caller's.
+    scope_revert(unsafe { &*scope.cast::<Scope>() })
+}
+/// Lets go of a scope's handle (its animations play on).
+///
+/// # Safety
+/// `scope` came from [`scope_raw`], once.
+#[doc(hidden)]
+pub unsafe fn scope_release(scope: *const c_void) {
+    // SAFETY: the caller's.
+    drop(unsafe { Rc::from_raw(scope.cast::<Scope>()) });
+}
+/// The mass, stiffness, damping and velocity of anime's `spring({ bounce,
+/// duration })` (`duration` ms), for a `spring(…)` ease.
+#[doc(hidden)]
+pub fn spring_perceived(bounce: f64, duration: f64) -> [f64; 4] {
+    crate::anime::ease::Spring::perceived(bounce, duration / 1000.)
 }
 
 /// The context an app's animation builds in.
