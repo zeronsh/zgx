@@ -1985,3 +1985,62 @@ fn layers_staying_put_over_a_scrolling_list() {
         None,
     );
 }
+
+/// A sibling bordered card under a scrolling list at fractional zoom (e.g. 110%
+/// on a 2x display -> 2.2x): when rounding places the scroll clip slightly into
+/// the card's 1 px border, `uniform_across` repaints the thin border sliver
+/// instead of abandoning the whole scroll copy.
+#[test]
+fn bordered_card_under_fractional_zoom_copies_with_exact_pixels() {
+    let _gpu = gpu_fixture();
+    let scale = 2.2_f32;
+    let mut ui = Ui::new(W, H);
+    let offset = ui.signal(0_f32);
+    // Card at (10, 10) with 1 px border; scroll list inset by 0.9 logical px
+    // (0.1 px inside the border, matching 110% zoom rounding).
+    ui.mount(
+        overlay()
+            .w(W)
+            .h(H)
+            .bg(rgb(0x141418))
+            .child(
+                div()
+                    .absolute()
+                    .left(10.)
+                    .top(10.)
+                    .size(200., 150.)
+                    .rounded(12.)
+                    .bg(rgba(0x1f2228cc))
+                    .border(1.)
+                    .border_color(rgba(0xffffff33)),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .left(10.9)
+                    .top(10.9)
+                    .size(198.2, 148.2)
+                    .overflow_hidden()
+                    .child(list(offset.clone(), None).size(198.2, 148.2)),
+            ),
+    );
+    let (w, h) = ((W * scale) as u32, (H * scale) as u32);
+    let gpu = renderer(w, h).unwrap();
+    // Step by 10 / 2.2 ≈ 4.5454545 logical px (= exactly 10 device px at 2.2x).
+    let dy = 10. / scale;
+    let copies = drawn_alike(
+        gpu,
+        "bordered card at 2.2x",
+        scale,
+        &mut ui,
+        &offset,
+        8,
+        dy,
+        0,
+        |_| {},
+    );
+    assert!(
+        copies >= 6,
+        "bordered card at 2.2x should keep copying pixels, got only {copies} copies"
+    );
+}

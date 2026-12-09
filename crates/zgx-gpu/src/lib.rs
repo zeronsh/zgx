@@ -1602,7 +1602,7 @@ fn copy_blocker_of(
         // One colour across the whole clip, however see-through (a card's
         // tint on the window's glass): the same under every pixel before
         // the move and after, so the copy carries it unchanged.
-        if let Some(corners) = uniform_across(item, clip) {
+        if let Some(corners) = uniform_across(item, clip, scale) {
             for corner in corners {
                 carried.push(corner);
                 carried.extend(carry(corner));
@@ -1704,11 +1704,12 @@ fn cut_fades(
     }
 }
 /// Whether `item` paints one colour over all of `clip` but its rounded
-/// corners: a plain fill whose box holds the clip inside its border, with any
+/// corners (and any border strip where fractional zoom rounds `clip` slightly
+/// into `item`'s border): a plain fill whose box holds the clip, with any
 /// shadow under it at full strength there and nothing over its content. It
-/// gives the corners' squares within the clip, which the copy can't carry
-/// and so repaint (where they are and where the copy puts them).
-fn uniform_across(item: &zgx::scene::PaintItem<'_>, clip: Rect) -> Option<Vec<Rect>> {
+/// gives the non-uniform corners/border slivers within the clip, which the
+/// copy can't carry and so repaint (where they are and where the copy puts them).
+fn uniform_across(item: &zgx::scene::PaintItem<'_>, clip: Rect, scale: f32) -> Option<Vec<Rect>> {
     let (NodeKind::Quad(quad) | NodeKind::Panel { quad, .. }) = item.kind else {
         return None;
     };
@@ -1740,14 +1741,16 @@ fn uniform_across(item: &zgx::scene::PaintItem<'_>, clip: Rect) -> Option<Vec<Re
         return None;
     }
     let b = item.bounds;
+    if !holds(b, clip) {
+        return None;
+    }
     let border = if quad.border_width > 0. && quad.border_color.3 > 0 {
         quad.border_width
     } else {
         0.
     };
-    if !holds(inset(b, border), clip) {
-        return None;
-    }
+    let inner = inset(b, border);
+    inner.intersection(clip)?;
     let r = quad.radius.max(0.);
     let shadows_full = quad.shadows().iter().all(|shadow| {
         let grown = b.expand(shadow.spread.max(0.));
@@ -1763,20 +1766,39 @@ fn uniform_across(item: &zgx::scene::PaintItem<'_>, clip: Rect) -> Option<Vec<Re
     if !shadows_full {
         return None;
     }
+    let mut dirty = Vec::new();
+    // Border slivers when `clip` reaches slightly into `b`'s border (e.g.
+    // non-100% zoom rounding a sibling card's border by a fraction of a pixel):
+    // repaint the affected border strip (plus 1 device pixel for AA) instead of
+    // abandoning the whole scroll copy.
+    if border > 0. && !holds(inner, clip) {
+        let band = border + if scale > 0. { 1. / scale } else { 0. };
+        for strip in [
+            Rect::new(b.x, b.y, band, b.height),
+            Rect::new(b.x + b.width - band, b.y, band, b.height),
+            Rect::new(b.x, b.y, b.width, band),
+            Rect::new(b.x, b.y + b.height - band, b.width, band),
+        ] {
+            if let Some(hit) = strip.intersection(clip) {
+                dirty.push(hit);
+            }
+        }
+    }
     // The rounded corners' squares the clip reaches.
-    let side = r + border;
-    Some(
-        [
+    if r > 0. {
+        let side = r + border;
+        for corner in [
             Rect::new(b.x, b.y, side, side),
             Rect::new(b.x + b.width - side, b.y, side, side),
             Rect::new(b.x, b.y + b.height - side, side, side),
             Rect::new(b.x + b.width - side, b.y + b.height - side, side, side),
-        ]
-        .into_iter()
-        .filter(|_| r > 0.)
-        .filter_map(|corner| corner.intersection(clip))
-        .collect(),
-    )
+        ] {
+            if let Some(hit) = corner.intersection(clip) {
+                dirty.push(hit);
+            }
+        }
+    }
+    Some(dirty)
 }
 /// Whether rectangles spanning `clip` side to side (or top to bottom) cover
 /// it, meeting on whole device pixels: no seam lets anything beneath show.
@@ -5795,6 +5817,19 @@ pub struct GpuRenderer {
     /// A directly encoded frame, committed, until it is known complete.
     #[cfg(target_os = "macos")]
     metal_inflight: RefCell<Option<metal_frame::CommandBuffer>>,
+    /// Upload ring slot readiness flags owned by in-flight direct-Metal frames
+    /// so `finish_direct` can release them deterministically without waiting on
+    /// Metal's completion callback thread.
+    #[cfg(target_os = "macos")]
+    metal_inflight_ready: RefCell<Vec<std::sync::Arc<std::sync::atomic::AtomicBool>>>,
+    /// GPU duration (ns) recorded asynchronously by the latest directly
+    /// presented drawable command buffer's completion handler.
+    #[cfg(target_os = "macos")]
+    metal_gpu_nanos: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    /// Whether the current frame was encoded directly into a drawable and
+    /// committed with `presentDrawable` (`render_direct`).
+    #[cfg(target_os = "macos")]
+    direct_presented: std::cell::Cell<bool>,
     /// The display the window shows on and its refresh rate, for the
     /// full-rate verdict's key (`set_display_key`).
     #[cfg(target_os = "macos")]
@@ -6475,8 +6510,13 @@ impl GpuRenderer {
             #[cfg(target_os = "macos")]
             metal_inflight: RefCell::new(None),
             #[cfg(target_os = "macos")]
-            idle: false,
+            metal_inflight_ready: RefCell::new(Vec::new()),
             #[cfg(target_os = "macos")]
+            metal_gpu_nanos: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            #[cfg(target_os = "macos")]
+            direct_presented: std::cell::Cell::new(false),
+            #[cfg(target_os = "macos")]
+            idle: false,
             #[cfg(target_os = "macos")]
             display_key: String::new(),
             #[cfg(target_os = "macos")]
@@ -7813,8 +7853,13 @@ impl GpuRenderer {
             self.prepare_inputs(scene);
         }
         // A frame deferred but never presented draws into the retained target
-        // before this one prunes images or layers it may reference.
-        self.flush_pending();
+        // before this one prunes images or layers it may reference. Direct
+        // Metal frames are already committed on the shared FIFO queue and
+        // release their upload ring slots asynchronously, so they need not
+        // stall the CPU here.
+        #[cfg(target_os = "macos")]
+        self.direct_presented.set(false);
+        self.flush_wgpu_pending();
         if !self.band_keys.is_empty() {
             self.reclaim_bands();
         }
@@ -10741,8 +10786,15 @@ impl GpuRenderer {
             return Ok(stats);
         }
         // Earlier commands read the vertex and uniform buffers rewritten below.
+        // Mapped-ring top-level frames pick a free slot from the ring instead
+        // of overwriting an in-flight buffer, so only a deferred wgpu encoder
+        // needs flushing here.
         if MODE != PATCH {
-            self.flush_pending();
+            if self.mapped.is_some() && !self.in_layer {
+                self.flush_wgpu_pending();
+            } else {
+                self.flush_pending();
+            }
         }
         let viewport = Rect::new(
             0.,
@@ -13489,10 +13541,17 @@ impl GpuRenderer {
     ) -> GpuStats {
         let _span = zgx::profile::span(zgx::profile::Phase::Encode);
         // A drawable frame is not waited for as it presents (Metal presents
-        // it); its ring buffers are free once it completes, normally long
-        // before the next frame starts.
-        self.finish_direct();
-        let vertices = {
+        // it); its ring buffers release asynchronously once the GPU completes,
+        // so only wait when the mapped ring has no ready slot for this frame.
+        let needed = (quads.len() * size_of::<Quad>() + points.map_or(0, size_of_val)) as u64;
+        if self
+            .mapped
+            .as_ref()
+            .is_some_and(|mapped| !mapped.borrow().has_ready(needed))
+        {
+            self.finish_direct();
+        }
+        let (vertices, remap) = {
             use objc2::Message;
             let mapped = self
                 .mapped
@@ -13510,7 +13569,8 @@ impl GpuRenderer {
             };
             stats.vertex_buffer_allocations += usize::from(allocated);
             self.vertex_capacity = mapped.bytes();
-            mapped.last_metal().retain()
+            let remap = mapped.take_remap();
+            (mapped.last_metal().retain(), remap)
         };
         self.whole_frames = 0;
         // As `render`'s wgpu passes: a split at each batch of filters.
@@ -13733,8 +13793,11 @@ impl GpuRenderer {
             }
             let _span = zgx::profile::span(zgx::profile::Phase::Submit);
             // Into a drawable: presented by this command buffer, once done;
-            // not when a GPU view's plane moves with this frame, both then
-            // presenting in its transaction (`present_layer`).
+            // not when a GPU view's plane moves with this frame or when the
+            // drawable layer is hidden and about to replace plain tiles
+            // (`plain -> drawable`), both then presenting transactionally in
+            // `present_layer` so the layer never unhides over a stale or
+            // unrendered drawable.
             let planes_moved = self
                 .views
                 .as_ref()
@@ -13749,11 +13812,20 @@ impl GpuRenderer {
                             .is_some_and(|index| present.buffers[index].0.drawable)
                 })
                 .and_then(|present| present.layer.as_mut())
+                .filter(|layer| layer.drawables_shown())
                 .and_then(|layer| layer.take_drawable());
+            let presented_direct = drawable.is_some();
+            self.direct_presented.set(presented_direct);
+            let tracked = self.metal_inflight_ready.get_mut();
+            tracked.retain(|flag| !flag.load(std::sync::atomic::Ordering::Acquire));
+            tracked.extend(remap.iter().cloned());
+            let gpu_nanos = presented_direct.then(|| self.metal_gpu_nanos.clone());
             pass.commit_presenting(
                 drawable
                     .as_deref()
                     .map(objc2::runtime::ProtocolObject::<dyn objc2_metal::MTLDrawable>::from_ref),
+                remap,
+                gpu_nanos,
             )
         };
         *self.metal_inflight.get_mut() = Some(committed);
@@ -14477,6 +14549,9 @@ impl GpuRenderer {
         let ran = buffer.GPUEndTime() - buffer.GPUStartTime();
         self.gpu_time
             .set((ran > 0.).then(|| std::time::Duration::from_secs_f64(ran)));
+        for flag in self.metal_inflight_ready.borrow_mut().drain(..) {
+            flag.store(true, std::sync::atomic::Ordering::Release);
+        }
         if let Some(mapped) = &self.mapped {
             mapped.borrow_mut().completed();
         }
@@ -14709,6 +14784,15 @@ impl GpuRenderer {
             }
         }
         (copies, repaint)
+    }
+    /// Submit commands recorded by the last render, if any, without blocking
+    /// on already-committed direct-Metal frames unless a deferred wgpu encoder
+    /// actually needs to flush.
+    fn flush_wgpu_pending(&self) {
+        if self.pending.borrow().is_none() {
+            return;
+        }
+        self.flush_pending();
     }
     /// Submit commands recorded by the last render, if any.
     fn flush_pending(&self) {
@@ -17831,8 +17915,17 @@ impl GpuRenderer {
         let Some(present) = self.layer_present.as_mut() else {
             return Ok(());
         };
-        if present.current.is_some() {
-            return Ok(());
+        if let Some(current) = present.current {
+            let already_presented = present.buffers[current].0.drawable
+                && !present
+                    .layer
+                    .as_ref()
+                    .is_some_and(|layer| layer.has_pending_drawable());
+            if !already_presented {
+                return Ok(());
+            }
+            present.presented(current);
+            present.current = None;
         }
         if present
             .buffers
@@ -18026,17 +18119,30 @@ impl GpuRenderer {
             }
             return Ok(PresentationStatus::Presented);
         };
-        // A drawable's frame encoded directly presented as it committed.
-        let presented = present.buffers[index].0.drawable && self.metal_inflight.borrow().is_some();
+        let wgpu_pending = self.pending.get_mut().is_some();
+        let pending_drawable = present.buffers[index].0.drawable
+            && present
+                .layer
+                .as_ref()
+                .is_some_and(|layer| layer.has_pending_drawable());
+        // A drawable's frame encoded directly presented as it committed,
+        // unless left pending for transactional presentation (`plain -> drawable`
+        // or a moving GPU view plane).
+        let direct_presented = self.direct_presented.replace(false);
+        let presented = !wgpu_pending
+            && present.buffers[index].0.drawable
+            && !pending_drawable
+            && direct_presented;
         // The window server reads the surface from its next composite: the
         // frame must be complete by then.
         // (A drawable's direct frame is not waited for: it presents itself.)
-        if presented || self.finish_direct() {
+        if presented || (!wgpu_pending && self.finish_direct()) {
             // wgpu still frees what was dropped once its own work is done.
             if present.frame.is_multiple_of(64) {
                 let _ = self.device.poll(wgpu::PollType::Poll);
             }
         } else {
+            self.finish_direct();
             let encoder = self
                 .pending
                 .get_mut()
@@ -18590,7 +18696,12 @@ impl GpuRenderer {
     /// held it up. Taken: `None` until another such frame presents.
     #[cfg(target_os = "macos")]
     pub fn take_gpu_time(&mut self) -> Option<std::time::Duration> {
-        self.gpu_time.take()
+        let async_ns = self
+            .metal_gpu_nanos
+            .swap(0, std::sync::atomic::Ordering::AcqRel);
+        self.gpu_time
+            .take()
+            .or_else(|| (async_ns > 0).then(|| std::time::Duration::from_nanos(async_ns)))
     }
     /// Whether frames come at the display's full rate (animating or
     /// scrolling). On macOS they may keep a third surface, when the window
@@ -18631,11 +18742,17 @@ impl GpuRenderer {
     pub fn frame_presents_itself(&self) -> bool {
         #[cfg(target_os = "macos")]
         {
-            self.layer_present.as_ref().is_some_and(|present| {
-                present
-                    .current
-                    .is_some_and(|index| present.buffers[index].0.drawable)
-            }) && self.metal_inflight.borrow().is_some()
+            self.pending.borrow().is_none()
+                && self.direct_presented.get()
+                && self.layer_present.as_ref().is_some_and(|present| {
+                    present
+                        .current
+                        .is_some_and(|index| present.buffers[index].0.drawable)
+                        && !present
+                            .layer
+                            .as_ref()
+                            .is_some_and(|layer| layer.has_pending_drawable())
+                })
         }
         #[cfg(not(target_os = "macos"))]
         false

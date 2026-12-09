@@ -326,6 +326,11 @@ mod display_link {
         /// The view's `CADisplayLink` delivers, not the display's link
         /// (`DisplayLink::set_view_clock`).
         view_clock: AtomicBool,
+        /// Host time (`mach_absolute_time` ticks) when the most recently
+        /// delivered refresh started, so the UI thread can drop stale ticks
+        /// whose refresh started before the previous drawable finished
+        /// presenting.
+        fired_host: AtomicU64,
         deliver: Box<dyn Fn(Frame) + Send + Sync>,
     }
     /// The refresh a display's link last reported starting (host time), and
@@ -430,6 +435,7 @@ mod display_link {
                 }
             }
             if !subscriber.pending.swap(true, Ordering::AcqRel) {
+                subscriber.fired_host.store(host_now, Ordering::Release);
                 (subscriber.deliver)(frame);
             }
         }
@@ -571,6 +577,9 @@ mod display_link {
                 }
             }
             if !subscriber.pending.swap(true, Ordering::AcqRel) {
+                subscriber
+                    .fired_host
+                    .store(ticks(timestamp), Ordering::Release);
                 (subscriber.deliver)(frame);
             }
         }
@@ -737,6 +746,7 @@ mod display_link {
                     pending: AtomicBool::new(false),
                     max_rate: AtomicU64::new(0),
                     view_clock: AtomicBool::new(false),
+                    fired_host: AtomicU64::new(0),
                     deliver: Box::new(deliver),
                 });
                 let entry = registry.displays.get_mut(&display)?;
@@ -792,6 +802,18 @@ mod display_link {
         }
         pub(crate) fn on_view_clock(&self) -> bool {
             self.subscriber.view_clock.load(Ordering::Acquire)
+        }
+        /// When the most recently delivered refresh started (`Instant`),
+        /// from `CADisplayLink.timestamp` or `CVDisplayLink`'s callback time.
+        pub(crate) fn last_fired_at(&self) -> Option<Instant> {
+            let fired = self.subscriber.fired_host.load(Ordering::Acquire);
+            if fired == 0 {
+                return None;
+            }
+            // SAFETY: reads the monotonic host clock.
+            let host_now = unsafe { mach_absolute_time() };
+            let ago = nanos(host_now as i128 - fired as i128).clamp(0, 1_000_000_000) as u64;
+            Instant::now().checked_sub(Duration::from_nanos(ago))
         }
         /// How far into a refresh of the window's display now is, and the
         /// refresh period, on the display's refresh grid as the link last
