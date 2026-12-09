@@ -258,6 +258,12 @@ fn styled_ring(
         canvas.fill_rule(ring, color, FillRule::EvenOdd);
         return Ok(());
     };
+    // CSS's dashes, in its ratio for the width (in points, its scale on
+    // screen not known here).
+    let (length, gap) = match style.is_css_dashed() {
+        true => BorderStyle::dash_ratio(width),
+        false => (length, gap),
+    };
     if !length.is_finite()
         || !gap.is_finite()
         || length < 0.
@@ -590,6 +596,10 @@ pub(crate) fn outline_canvas_at(
     // Dashes, or CSS's dots, laid out as Blink lays them, in device pixels,
     // its width whole too.
     let blink = match outline_style {
+        // CSS's dashes, in its ratio for the width on screen.
+        style if style.is_css_dashed() => Some(Some(BorderStyle::dash_ratio(
+            (outline.width * scale).round().max(1.),
+        ))),
         BorderStyle::Dashed { length, gap } => match (length > 0., gap > 0.) {
             (true, true) => Some(Some((length * scale, gap * scale))),
             (false, false) => Some(None),

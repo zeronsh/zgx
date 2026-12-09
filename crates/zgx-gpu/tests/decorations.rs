@@ -307,7 +307,8 @@ fn changes(data: &[u8], width: usize, row: usize, x0: usize, x1: usize) -> (usiz
 
 /// A dotted border (`BorderStyle::DOTTED`) is round dots as wide as the
 /// border, as far apart, along its middle: its top edge alternates dot and
-/// gap, where a solid one is one run.
+/// gap, where a solid one is one run. CSS's dashes (`CSS_DASHED`) take
+/// their ratio from its width.
 #[test]
 fn dotted_borders_draw_dots_along_the_border() {
     let draw = |border_style: BorderStyle| {
@@ -347,6 +348,9 @@ fn dotted_borders_draw_dots_along_the_border() {
         line.iter().any(|v| *v > 230) && line.iter().any(|v| *v < 25),
         "{line:?}"
     );
+    // CSS's dashes, 4 wide: 8 on and 4 off, about seven over 80 points.
+    let (dashed, line) = changes(&draw(BorderStyle::CSS_DASHED), 120, 12, 20, 100);
+    assert!((10..=16).contains(&dashed), "{dashed} changes: {line:?}");
 }
 
 /// An outline drawn dotted or dashed (`Scene::set_outline_style`) rings the
@@ -740,5 +744,67 @@ fn a_big_box_shadow_is_its_rounded_box_blurred() {
             }
             assert!(worst_erfc > 4., "{corners:?}: erfc within {worst_erfc}");
         }
+    }
+}
+
+/// CSS's dashes (`BorderStyle::CSS_DASHED`) are in the ratio Chrome draws
+/// for the outline's width on screen: 2 points wide, three widths on and two
+/// off at 1x (6 and 4 pixels) and two on and one off at 2x, where it is 4
+/// pixels wide (8 and 4). These rows are Chrome's own; lengths in points
+/// can't say both.
+#[test]
+fn css_dashes_follow_the_width_on_screen() {
+    for (scale, top, left) in [
+        (
+            1.,
+            "######....######.....#####.....######....######.....#####.....######....######",
+            "######.....#####.....######.....#####.....######",
+        ),
+        (
+            2.,
+            "########....########.....########....########....########.....########....\
+             ########....########.....########....########....########.....########....########",
+            "########.....#######.....########.....########....########.....########.....\
+             #######.....########",
+        ),
+    ] {
+        let mut scene = Scene::new(100., 70.);
+        scene.set_pixel_scale(scale);
+        scene.set_kind(scene.root(), NodeKind::Container(Layout::Overlay));
+        let node = scene.append(
+            scene.root(),
+            NodeKind::Quad(QuadStyle {
+                fill: Color(40, 40, 40, 255),
+                outline: Some(Outline {
+                    width: 2.,
+                    color: Color(255, 255, 255, 255),
+                    offset: 2.,
+                }),
+                ..Default::default()
+            }),
+            Style {
+                width: Some(70.),
+                height: Some(40.),
+                ..Default::default()
+            },
+        );
+        scene.set_transform(node, Transform { x: 15., y: 15. });
+        scene.set_outline_style(node, BorderStyle::CSS_DASHED);
+        let s = scale as usize;
+        let mut gpu = GpuRenderer::new(100 * s as u32, 70 * s as u32).unwrap();
+        gpu.set_scale_factor(scale);
+        let report = scene.flush();
+        gpu.render(&scene, &report.damage).unwrap();
+        let pixels = gpu.readback().unwrap();
+        let lit = |x: usize, y: usize| match pixels[(y * 100 * s + x) * 4] > 128 {
+            true => '#',
+            false => '.',
+        };
+        // Its outer edge: 2 + 2 out from the box, at 11.
+        let edge = 11 * s;
+        let got_top: String = (edge..89 * s).map(|x| lit(x, edge)).collect();
+        let got_left: String = (edge..59 * s).map(|y| lit(edge, y)).collect();
+        assert_eq!(got_top, top, "its top at {scale}x");
+        assert_eq!(got_left, left, "its left at {scale}x");
     }
 }

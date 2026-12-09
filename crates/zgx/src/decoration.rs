@@ -69,6 +69,28 @@ impl BorderStyle {
         length: 0.,
         gap: 0.,
     };
+    /// CSS's `dashed`: dashes and gaps in the ratio Chrome draws for the
+    /// line's thickness on screen, three thicknesses on and two off, two and
+    /// one from 3 device pixels thick (`dash_ratio`): `Dashed` of length
+    /// and gap -1, where the thickness isn't known yet.
+    #[doc(hidden)]
+    pub const CSS_DASHED: Self = Self::Dashed {
+        length: -1.,
+        gap: -1.,
+    };
+    /// Whether it is `CSS_DASHED`.
+    #[doc(hidden)]
+    pub fn is_css_dashed(self) -> bool {
+        self == Self::CSS_DASHED
+    }
+    /// CSS's dashes (`CSS_DASHED`) on a line `thick` device pixels thick,
+    /// as (dash, gap) in those pixels: Blink's `DashLengthRatio` and
+    /// `DashGapRatio`, 3 and 2 times its thickness, 2 and 1 from 3 pixels.
+    #[doc(hidden)]
+    pub fn dash_ratio(thick: f32) -> (f32, f32) {
+        let (on, off) = if thick >= 3. { (2., 1.) } else { (3., 2.) };
+        (on * thick, off * thick)
+    }
 }
 /// What fills a box, in place of or over its `fill` colour.
 #[derive(Clone, Debug, PartialEq)]
