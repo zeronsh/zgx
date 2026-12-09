@@ -120,6 +120,73 @@ void zgx_fx_info(const void *fx, zgx_fx_about *out);
 void zgx_fx_source(const void *fx, zgx_media_text_fn f, void *data, void *user);
 bool zgx_fx_name(size_t at, zgx_media_text_fn f, void *data, void *user);
 void zgx_fx_release(const void *fx);
+/* GPU views an app draws natively (`ui.gpu_view`): its own Metal, Vulkan or
+ * Direct3D 12 commands into a texture zgx composites as an image (clipped,
+ * rounded, faded, transformed). The contract:
+ *
+ * When. `paint` runs on the UI thread while a renderer prepares a frame that
+ * shows the view (shown, resized, invalidated, or every display refresh
+ * while it animates), once for each box showing it, before that frame's own
+ * commands. It records its commands into `frame->texture` and submits them
+ * on `frame->queue` before it returns; zgx submits the frame sampling the
+ * texture after, on the same queue. Queue order and zgx's barrier make the
+ * writes visible: no fence or semaphore is the app's. It must not call zgx
+ * (set states, build, invalidate): to keep painting, animate.
+ *
+ * State. As `paint` starts the texture is in the render-target state
+ * (Vulkan: VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL; Direct3D 12:
+ * D3D12_RESOURCE_STATE_RENDER_TARGET; Metal: hazard-tracked), and `paint`
+ * leaves it so. It draws every pixel, premultiplied alpha.
+ *
+ * Ownership. The device, queue and texture are zgx's, lent for the call:
+ * not retained, released or kept past it (the texture changes with the
+ * box's size). What the app makes with the device is its own, kept across
+ * calls until `retire`, which runs on the UI thread, never during a
+ * `paint`, while the device still lives: before a frame is painted on
+ * another device, when the view is released and no box shows it, and when
+ * the renderer that last painted it goes (its window closed, the app
+ * ended). `frame->texture` is null there. `free` (if given) runs once, after
+ * the last `paint` and `retire`, for `user`.
+ *
+ * Under GL (and on a device with no native handles) `paint` isn't called:
+ * the box shows nothing, and `zgx_gpu_view_backend` says so. Under Direct3D
+ * 11 a view paints on a Direct3D 12 device of zgx's own on the same
+ * adapter, handed over to Direct3D 11 with a fence zgx waits on. */
+#define ZGX_GPU_NONE 0
+#define ZGX_GPU_METAL 1       /* id<MTLDevice>, id<MTLCommandQueue>, id<MTLTexture> */
+#define ZGX_GPU_VULKAN 2      /* VkDevice, VkQueue, VkImage, and the rest below */
+#define ZGX_GPU_D3D12 3       /* ID3D12Device*, ID3D12CommandQueue*, ID3D12Resource* */
+#define ZGX_GPU_UNSUPPORTED 4 /* GL: nothing is painted */
+typedef struct {
+	uint32_t backend;
+	uint32_t queue_family; /* Vulkan: the queue's family */
+	void *device;
+	void *queue;
+	void *texture; /* null in `retire` */
+	/* Vulkan: VkInstance, VkPhysicalDevice and vkGetInstanceProcAddr. */
+	void *instance;
+	void *physical_device;
+	const void *get_instance_proc_addr;
+	/* MTLPixelFormat, VkFormat or DXGI_FORMAT; and the sRGB format to view
+	 * it as to shade in linear light (0 where it can't be). */
+	uint32_t format, srgb_format;
+	uint32_t width, height; /* device pixels */
+	float scale;            /* device pixels a point */
+	double time;            /* seconds since the view was made, on the interface's clock */
+} zgx_gpu_frame;
+typedef void (*zgx_gpu_frame_fn)(void *data, void *user, const zgx_gpu_frame *frame);
+typedef void (*zgx_gpu_free_fn)(void *data, void *user);
+typedef struct zgx_gpu_view zgx_gpu_view;
+/* Null, and `free` never called, without `paint`. The view is the caller's
+ * until released; boxes showing it hold their own. */
+zgx_gpu_view *zgx_gpu_view_new(zgx_gpu_frame_fn paint, zgx_gpu_frame_fn retire, zgx_gpu_free_fn free, void *data, void *user);
+void zgx_gpu_view_release(zgx_gpu_view *view);
+void zgx_gpu_view_invalidate(const zgx_gpu_view *view);
+void zgx_gpu_view_animate(const zgx_gpu_view *view, bool animating);
+void zgx_gpu_view_set_opaque(const zgx_gpu_view *view, bool opaque);
+uint32_t zgx_gpu_view_backend(const zgx_gpu_view *view);
+/* What ZGX_EXTRA_GPU_VIEW takes, in a ZGX_KIND_GPU_VIEW node. */
+const void *zgx_gpu_view_of(const zgx_gpu_view *view);
 
 #ifdef __cplusplus
 }

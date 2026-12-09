@@ -10,6 +10,8 @@
 //! A bitmap and a shader are counted handles (`Arc::into_raw`): the caller's
 //! until it lets go, every view showing one holding its own count. A path
 //! and a brush are the caller's alone, drawn by copy.
+pub mod gpu_view;
+
 use crate::platform::TextFn;
 use std::{ffi::c_void, sync::Arc};
 use zgx::{

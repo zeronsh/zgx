@@ -61,7 +61,7 @@ rust:zgx::compose::animated_image             image
 rust:zgx::compose::animated_image_controlled  playing
 rust:zgx::compose::async_image                src
 rust:zgx::compose::canvas                     canvas
-rust:zgx::compose::gpu_view                   missing
+rust:zgx::compose::gpu_view                   gpu_view
 rust:zgx::compose::image                      image
 rust:zgx::compose::image_signal               src_fn
 rust:zgx::compose::svg                        svg

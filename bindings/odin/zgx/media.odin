@@ -712,3 +712,114 @@ mask_sweep :: proc(x, y: f32, duration: f64, fps: f64 = 60) -> Prop {
 hollow :: proc(on := true) -> Prop {return area_flag(EXTRA_HOLLOW, on)}
 // Its translation shows on whole device pixels.
 pixel_snap :: proc(on := true) -> Prop {return area_flag(EXTRA_PIXEL_SNAP, on)}
+
+// GPU views: the app's own Metal, Vulkan or Direct3D 12 commands into a
+// texture zgx composites as an image (clipped, rounded, faded,
+// transformed), as Rust's `zgx::compose::gpu_view`.
+//
+// `paint` runs on the UI thread as a frame showing the view is prepared
+// (shown, resized, invalidated, or each refresh while it animates), once a
+// box, before the frame's own commands. It records into `frame.texture`
+// (in its render-target state, and left so) and submits on `frame.queue`
+// before returning; zgx samples it after, on the same queue, so no fence
+// is the app's. It draws every pixel, premultiplied alpha, and calls no
+// zgx (to keep painting, `gpu_view_animate`). The device, queue and
+// texture are zgx's, lent for the call; what the app makes with the device
+// is its own until `retire`, which runs, never during a `paint`, while the
+// device lives: before a frame on another device, when the view is
+// released and no box shows it, and when the renderer that last painted it
+// goes (its window closed, the app ended). `free` runs once after the last
+// of them. Under GL nothing is painted (`gpu_view_backend` says so).
+//
+//	v := ui.gpu_view_new(proc(f: ^ui.Gpu_Frame, data: rawptr) {
+//		// f.backend .Metal: f.queue an id<MTLCommandQueue>, f.texture an id<MTLTexture>
+//	})
+//	ui.gpu_view(v, {ui.w(320), ui.h(200), ui.label("Model")})
+
+Gpu_Backend :: enum u32 {
+	None,
+	Metal,       // id<MTLDevice>, id<MTLCommandQueue>, id<MTLTexture>
+	Vulkan,      // VkDevice, VkQueue, VkImage, and the instance's below
+	D3D12,       // ID3D12Device, ID3D12CommandQueue, ID3D12Resource
+	Unsupported, // GL: nothing is painted
+}
+// What a frame is painted with (`texture` nil in `retire`), lent for the call.
+Gpu_Frame :: struct {
+	backend:                Gpu_Backend,
+	queue_family:           u32, // Vulkan
+	device:                 rawptr,
+	queue:                  rawptr,
+	texture:                rawptr,
+	// Vulkan: VkInstance, VkPhysicalDevice and vkGetInstanceProcAddr.
+	instance:               rawptr,
+	physical_device:        rawptr,
+	get_instance_proc_addr: rawptr,
+	// MTLPixelFormat, VkFormat or DXGI_FORMAT; and the sRGB one to view it
+	// as to shade in linear light (0 where it can't be).
+	format:                 u32,
+	srgb_format:            u32,
+	// In device pixels.
+	width:                  u32,
+	height:                 u32,
+	// Device pixels a point.
+	scale:                  f32,
+	// Seconds since the view was made, on the interface's clock.
+	time:                   f64,
+}
+Gpu_Paint :: proc(frame: ^Gpu_Frame, data: rawptr)
+@(private)
+Raw_Gpu_Frame_Fn :: proc "c" (data, user: rawptr, frame: ^Gpu_Frame)
+@(private)
+Raw_Gpu_Free_Fn :: proc "c" (data, user: rawptr)
+Gpu_View :: struct {
+	raw:       rawptr,
+	paint:     Gpu_Paint,
+	retire:    Gpu_Paint,
+	free:      proc(data: rawptr),
+	data:      rawptr,
+	allocator: runtime.Allocator,
+}
+@(private)
+gpu_painted :: proc "c" (data, _: rawptr, frame: ^Gpu_Frame) {
+	context = handler_context
+	v := (^Gpu_View)(data)
+	v.paint(frame, v.data)
+}
+@(private)
+gpu_retired :: proc "c" (data, _: rawptr, frame: ^Gpu_Frame) {
+	context = handler_context
+	v := (^Gpu_View)(data)
+	if v.retire != nil {v.retire(frame, v.data)}
+}
+@(private)
+gpu_freed :: proc "c" (data, _: rawptr) {
+	context = handler_context
+	v := (^Gpu_View)(data)
+	if v.free != nil {v.free(v.data)}
+	free(v, v.allocator)
+}
+// A GPU view `paint` draws; `retire` frees what it made with the device,
+// `free` its `data`. Yours until `release_gpu_view`.
+gpu_view_new :: proc(paint: Gpu_Paint, retire: Gpu_Paint = nil, free: proc(data: rawptr) = nil, data: rawptr = nil, allocator := context.allocator) -> ^Gpu_View {
+	v := new_clone(Gpu_View{paint = paint, retire = retire, free = free, data = data, allocator = allocator}, allocator)
+	v.raw = zgx_gpu_view_new(gpu_painted, gpu_retired, gpu_freed, v, nil)
+	return v
+}
+// Let go of it: retired and freed once no box shows it (not used after).
+release_gpu_view :: proc(v: ^Gpu_View) {zgx_gpu_view_release(v.raw)}
+// The element showing it, sized by its styles, named by `ui.label`.
+gpu_view :: proc(v: ^Gpu_View, args: []Arg = nil) -> Node {
+	own := [1]Raw_Prop{{prop = EXTRA_GPU_VIEW, tag = TAG_INDEX, a = u64(uintptr(zgx_gpu_view_of(v.raw)))}}
+	return node(KIND_GPU_VIEW, args, own[:])
+}
+// Paint a new frame for every box showing it, before they're next drawn.
+gpu_view_invalidate :: proc(v: ^Gpu_View) {zgx_gpu_view_invalidate(v.raw)}
+// Paint it each display refresh while shown (a game, a spinning model), or
+// only when invalidated or resized.
+gpu_view_animate :: proc(v: ^Gpu_View, on := true) {zgx_gpu_view_animate(v.raw, on)}
+// Its frames cover every pixel opaquely: shown whole, it may go on a plane
+// of its own.
+gpu_view_set_opaque :: proc(v: ^Gpu_View, on := true) {zgx_gpu_view_set_opaque(v.raw, on)}
+// What it's painted with: .None before a frame; .Unsupported where one was
+// asked on GL (nothing shows).
+gpu_view_backend :: proc(v: ^Gpu_View) -> Gpu_Backend {return Gpu_Backend(zgx_gpu_view_backend(v.raw))}

@@ -480,6 +480,13 @@ foreign lib {
 	zgx_fx_source :: proc(fx: rawptr, f: Raw_Text_Fn, data, user: rawptr) ---
 	zgx_fx_name :: proc(at: uint, f: Raw_Text_Fn, data, user: rawptr) -> bool ---
 	zgx_fx_release :: proc(fx: rawptr) ---
+	zgx_gpu_view_new :: proc(paint, retire: Raw_Gpu_Frame_Fn, free: Raw_Gpu_Free_Fn, data, user: rawptr) -> rawptr ---
+	zgx_gpu_view_release :: proc(view: rawptr) ---
+	zgx_gpu_view_invalidate :: proc(view: rawptr) ---
+	zgx_gpu_view_animate :: proc(view: rawptr, animating: bool) ---
+	zgx_gpu_view_set_opaque :: proc(view: rawptr, opaque: bool) ---
+	zgx_gpu_view_backend :: proc(view: rawptr) -> u32 ---
+	zgx_gpu_view_of :: proc(view: rawptr) -> rawptr ---
 	zgx_path_new :: proc() -> rawptr ---
 	zgx_path_release :: proc(path: rawptr) ---
 	zgx_path_move :: proc(path: rawptr, x, y: f32) ---

@@ -47,6 +47,7 @@ pub(super) const AREA: Area = Area {
         ("SVG", kind::SVG),
         ("CANVAS", kind::CANVAS),
         ("GLASS", kind::GLASS),
+        ("GPU_VIEW", kind::GPU_VIEW),
     ],
     extras: &[
         ("SRC", extra::SRC),
@@ -83,6 +84,7 @@ pub(super) const AREA: Area = Area {
         ("DRAW_ITEM", extra::DRAW_ITEM),
         ("PLAYING", extra::PLAYING),
         ("FX", extra::FX),
+        ("GPU_VIEW", extra::GPU_VIEW),
     ],
 };
 
@@ -100,6 +102,9 @@ pub mod kind {
     pub const CANVAS: u16 = AT + 2;
     /// A box of glass: the system's own where it can be, drawn elsewhere.
     pub const GLASS: u16 = AT + 3;
+    /// What an app's GPU painter draws (`extra::GPU_VIEW`), composited as
+    /// an image, named by `native::extra::LABEL`. None: empty.
+    pub const GPU_VIEW: u16 = AT + 4;
 }
 /// This area's properties.
 pub mod extra {
@@ -195,6 +200,9 @@ pub mod extra {
     /// changes. Read by the hook zgx-c sets ([`super::set_fx`]), so an app
     /// that never makes one links none of zgx-fx.
     pub const FX: u16 = AT + 33;
+    /// A GPU view's view: a `zgx::gpu_view::GpuView` (`tag::INDEX`, lent
+    /// for the build; zgx-c's `zgx_gpu_view_of`).
+    pub const GPU_VIEW: u16 = AT + 34;
 }
 
 /// An effect now: a handle, the view's (its count given), or null for
@@ -438,6 +446,7 @@ pub(super) unsafe fn made<const COMPOSED: bool>(
         kind::SVG => unsafe { svg_of(own) },
         kind::CANVAS => unsafe { canvas_of(own) },
         kind::GLASS => unsafe { glass_of(own) },
+        kind::GPU_VIEW => unsafe { gpu_view_of(own) },
         _ => return None,
     };
     Some(Made {
@@ -452,6 +461,22 @@ fn label_of(own: &[RawProp]) -> String {
         // SAFETY: the caller's.
         .map(|p| unsafe { str_of(p) }.to_owned())
         .unwrap_or_default()
+}
+
+/// A GPU view's box, or an empty one without a view.
+///
+/// # Safety
+/// As [`made`]'s: a `GPU_VIEW`'s view lives for the call.
+unsafe fn gpu_view_of(own: &[RawProp]) -> View {
+    let view = own
+        .iter()
+        .find(|p| p.prop == extra::GPU_VIEW && p.tag == tag::INDEX && p.a != 0)
+        // SAFETY: the caller's.
+        .map(|p| unsafe { &*(p.a as *const zgx::gpu_view::GpuView) });
+    match view {
+        Some(view) => zgx::compose::gpu_view(label_of(own), view),
+        None => zgx::compose::div(),
+    }
 }
 
 /// What a picture shows.

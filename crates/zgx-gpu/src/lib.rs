@@ -105,6 +105,8 @@ mod surface;
 mod trial_energy;
 mod upload;
 pub use passes::check as check_layer_inputs;
+#[doc(hidden)]
+pub mod native_view;
 pub mod viewport;
 pub use compile::warm_fill_shader;
 use surface::{
@@ -5710,6 +5712,8 @@ pub struct GpuRenderer {
     layers_coarser: FxHashSet<NodeId>,
     /// GPU views' textures, by view (`viewport`): none until one shows.
     views: Option<Box<viewport::Views>>,
+    /// Painters whose last frame it drew retire as it goes.
+    view_owner: viewport::Owner,
     /// Wakes the host when a GPU view's plane has a drawable for a frame it
     /// owes (`set_plane_waker`), from the plane's drawables thread.
     #[cfg(target_os = "macos")]
@@ -6535,6 +6539,7 @@ impl GpuRenderer {
             image_share: usize::MAX,
             layers_coarser: FxHashSet::default(),
             views: None,
+            view_owner: viewport::Owner::new(),
             #[cfg(target_os = "macos")]
             plane_wake: None,
             backdrop: None,

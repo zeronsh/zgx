@@ -875,7 +875,9 @@ cols :: proc {cols_num, cols_text, cols_followed}
 rows_num :: #force_inline proc(v: f32) -> Prop {return num(.Rows, v)}
 @(private = "file")
 rows_text :: #force_inline proc(v: string) -> Prop {return text_prop(.Rows, v)}
-rows :: proc {rows_num, rows_text}
+@(private = "file")
+rows_followed :: #force_inline proc(s: Num) -> Group {return followed(.Rows, TAG_STATE_NUM, rawptr(s))}
+rows :: proc {rows_num, rows_text, rows_followed}
 
 border_dash :: #force_inline proc(a, b: f32) -> Prop {return two_prop(.Border_Dash, a, b)}
 
@@ -1017,7 +1019,11 @@ image_rendering_text :: #force_inline proc(v: string) -> Prop {return text_prop(
 image_rendering_followed :: #force_inline proc(s: Str) -> Group {return followed(.Image_Rendering, TAG_STATE_STR, rawptr(s))}
 image_rendering :: proc {image_rendering_text, image_rendering_followed}
 
-outline_style :: #force_inline proc(v: string) -> Prop {return text_prop(.Outline_Style, v)}
+@(private = "file")
+outline_style_text :: #force_inline proc(v: string) -> Prop {return text_prop(.Outline_Style, v)}
+@(private = "file")
+outline_style_followed :: #force_inline proc(s: Str) -> Group {return followed(.Outline_Style, TAG_STATE_STR, rawptr(s))}
+outline_style :: proc {outline_style_text, outline_style_followed}
 
 items :: #force_inline proc(v: Word) -> Prop {return word_prop(.Items, v)}
 
