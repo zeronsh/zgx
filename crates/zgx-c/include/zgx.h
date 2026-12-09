@@ -35,8 +35,10 @@ typedef struct {
 
 /* A property: a style (its index) or one past them (0xF000 on), its value
  * as its tag says: NUM, PERCENT as f64 bits in a; COLOR as 0xRRGGBBAA,
- * TOKEN, BOOL and WORD in word; STR as UTF-8 at a, b bytes long; a state's
- * handle in a; FN a function in a, called with b and c. */
+ * TOKEN, BOOL and WORD in word; STR as UTF-8 at a, b bytes long; PAIR as
+ * two f64s' bits in a and b; CORNERS as four f32s' bits, as a script lists
+ * them, the first two in a (low half first) and the last two in b; a
+ * state's handle in a; FN a function in a, called with b and c. */
 typedef struct {
 	uint16_t prop;
 	uint8_t tag;

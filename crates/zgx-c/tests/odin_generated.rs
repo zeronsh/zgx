@@ -154,6 +154,8 @@ fn generated() -> String {
         ("INDEX", tag::INDEX),
         ("STATE_BOOL", tag::STATE_BOOL),
         ("STATE_STR", tag::STATE_STR),
+        ("PAIR", tag::PAIR),
+        ("CORNERS", tag::CORNERS),
     ] {
         writeln!(w, "TAG_{name} :: u8({value})").unwrap();
     }
@@ -308,6 +310,11 @@ const TAKES: &[(&str, &[&str])] = &[
     ("Font_Token Token", &["font"]),
     // A grid's columns: a count, or tracks ("1fr 2fr", "repeat(3, 1fr)").
     ("f32 string", &["cols"]),
+    // Two numbers: a dash's length and gap, a fade's two edges.
+    ("pair", &["border_dash", "fade", "fade_x"]),
+    // Each corner, or each side.
+    ("corners", &["corners"]),
+    ("sides", &["border_sides", "clip_inset", "fade_sides"]),
     // Text, as a script gives it, checked as the element styles.
     (
         "string",
@@ -415,6 +422,22 @@ fn styles() -> String {
                     "Rgba" => (
                         "rgba",
                         format!("(c: Rgba) -> Prop {{return rgba_prop(.{id}, c)}}"),
+                    ),
+                    "pair" => (
+                        "pair",
+                        format!("(a, b: f32) -> Prop {{return two_prop(.{id}, a, b)}}"),
+                    ),
+                    "corners" => (
+                        "corners",
+                        format!(
+                            "(tl, tr, br, bl: f32) -> Prop {{return four_prop(.{id}, tl, tr, br, bl)}}"
+                        ),
+                    ),
+                    "sides" => (
+                        "sides",
+                        format!(
+                            "(top, right, bottom, left: f32) -> Prop {{return four_prop(.{id}, top, right, bottom, left)}}"
+                        ),
                     ),
                     "string" => (
                         "text",

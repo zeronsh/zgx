@@ -228,6 +228,22 @@ rgba_prop :: #force_inline proc(s: Style, c: Rgba) -> Prop {
 word_prop :: #force_inline proc(s: Style, w: Word) -> Prop {
 	return {prop = u16(s), tag = TAG_WORD, word = u32(w)}
 }
+// A style's two numbers (`fade`, `border_dash`).
+@(private)
+two_prop :: #force_inline proc(s: Style, x, y: f32) -> Prop {
+	return {prop = u16(s), tag = TAG_PAIR, a = transmute(u64)f64(x), b = transmute(u64)f64(y)}
+}
+// A style's four (`corners`, `border_sides`), in the order a script lists
+// them.
+@(private)
+four_prop :: #force_inline proc(s: Style, p, q, r, t: f32) -> Prop {
+	return {
+		prop = u16(s),
+		tag = TAG_CORNERS,
+		a = u64(transmute(u32)p) | u64(transmute(u32)q) << 32,
+		b = u64(transmute(u32)r) | u64(transmute(u32)t) << 32,
+	}
+}
 // A style's text (`cursor`, `cols`), live until the tree is mounted.
 @(private)
 text_prop :: #force_inline proc(s: Style, v: string) -> Prop {

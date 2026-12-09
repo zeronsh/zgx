@@ -118,3 +118,27 @@ text_styles_reach_layout_and_build :: proc(t: ^testing.T) {
 	testing.expectf(t, b[0] >= 359 && b[0] <= 361, "rtl %v", b)
 	testing.expect(t, ui.has_text(h, "inside contents"))
 }
+
+@(test)
+pair_and_four_sided_styles_reach_the_element :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	inner, plain_inner := ui.ref(), ui.ref()
+	defer ui.release_ref(inner)
+	defer ui.release_ref(plain_inner)
+	ui.mount(h, ui.column({
+		// A left border 20 wide takes its room, as `border` does.
+		ui.row({ui.border_sides(0, 0, 0, 20), ui.div({ui.ref(inner), ui.w(10), ui.h(10)})}),
+		ui.row({ui.border(0), ui.div({ui.ref(plain_inner), ui.w(10), ui.h(10)})}),
+		ui.div({
+			ui.w(40), ui.h(40), ui.border(1), ui.border_dash(4, 2), ui.corners(1, 2, 3, 4),
+			ui.clip_inset(1, 2, 3, 4), ui.overflow(.Hidden), ui.fade(4, 8), ui.fade_x(2, 2), ui.fade_sides(1, 0, 1, 0),
+			ui.text({"faded"}),
+		}),
+	}))
+	ui.wait(h, 0)
+	a, _ := ui.bounds(inner)
+	b, _ := ui.bounds(plain_inner)
+	testing.expectf(t, a[0] >= b[0] + 19, "bordered %v, plain %v", a, b)
+	testing.expect(t, ui.has_text(h, "faded"))
+}
