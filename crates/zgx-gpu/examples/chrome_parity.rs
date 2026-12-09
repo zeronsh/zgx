@@ -18,6 +18,8 @@
 //! and, for text, each line's baseline and each character's left edge (by
 //! its index in the text). Each page, opened at `#geometry`, writes the same
 //! from Chrome's layout; `run.py` compares the two.
+#[path = "chrome_parity/apps.rs"]
+mod apps;
 #[path = "chrome_parity/colors.rs"]
 mod colors;
 #[path = "chrome_parity/controls.rs"]
@@ -1335,6 +1337,7 @@ fn scenes() -> Vec<Scene> {
     .chain(controls::scenes())
     .chain(scrollbars::scenes())
     .chain(svg_icons::scenes())
+    .chain(apps::scenes())
     .collect()
 }
 
@@ -1456,13 +1459,18 @@ fn geometry(
                 Some(b.width),
                 tree.font(node),
             );
+            // The lines it shows: a clamped text's (`truncate`, `line_clamp`)
+            // go on past its box, hidden.
+            let bottom = ((b.y + b.height) * scale).round();
             let baselines: Vec<String> = laid
                 .drawn_baselines(scale)
                 .iter()
-                .map(|y| format!("{}", (b.y * scale).round() + y))
+                .map(|y| (b.y * scale).round() + y)
+                .take_while(|&y| y <= bottom)
+                .map(|y| format!("{y}"))
                 .collect();
             let mut glyphs = Vec::new();
-            for line in &lines {
+            for line in lines.iter().take(baselines.len().max(1)) {
                 // Each grapheme's left edge, by where it starts in the text
                 // as the page counts (UTF-16 code units). `carets` holds its
                 // edges in logical order: right to left, its start is its
