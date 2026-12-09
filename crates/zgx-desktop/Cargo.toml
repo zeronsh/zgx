@@ -197,6 +197,11 @@ harness = false
 name = "window_position"
 harness = false
 
+# On the main thread, where AppKit's loop runs: one turn per deadline.
+[[test]]
+name = "wake_once"
+harness = false
+
 # On the main thread: exercises AccessKit's KVO-safe NSView subclass teardown.
 [[test]]
 name = "macos_kvo_teardown"
