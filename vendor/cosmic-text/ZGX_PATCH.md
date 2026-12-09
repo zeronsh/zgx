@@ -555,3 +555,12 @@ boxed).
 zgx-gpu's `cjk_cascade` checks each glyph class at 12 to 28 px and three
 weights against Core Text's own advance.
 
+## This backport line's own (zgx-cosmic-text 0.19.15)
+
+`backport/95e8d09ea-stability-fixes` holds the fork as it was when the line
+was cut. crates.io's 0.19.14 was published later from main, with two changes
+this line doesn't have: a record separator (U+001E) ending a line
+(`LineEnding::Rs`), and a word of Latin and common characters waiting for its
+first font before the platform's fallback (`platform_waits`). Its own version
+keeps `scripts/check_forks.py` comparing like with like. The code is the same
+as before the version.
