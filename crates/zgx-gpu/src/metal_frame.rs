@@ -789,7 +789,7 @@ impl Frame {
             if timing {
                 self.split(frame, "frame before the blur");
             }
-            self.encoder = pass(&self.buffer, texture, MTLLoadAction::Clear);
+            self.encoder = pass(&self.buffer, texture, MTLLoadAction::DontCare);
             self.scissor = None;
             self.encoder.setRenderPipelineState(&blur.halves);
             // SAFETY: Live textures for the blur's source slot.
@@ -819,7 +819,7 @@ impl Frame {
             if timing && (step > 0 || halves.is_none()) {
                 self.split(frame, ran[step]);
             }
-            self.encoder = pass(&self.buffer, into, MTLLoadAction::Clear);
+            self.encoder = pass(&self.buffer, into, MTLLoadAction::DontCare);
             self.encoder.setRenderPipelineState(pipeline);
             // SAFETY: Live textures for the blur's source slot.
             unsafe {
@@ -1021,13 +1021,40 @@ impl Frame {
     /// End the pass and commit (the frame then runs after everything already
     /// submitted to wgpu's queue), presenting `drawable` once its work
     /// completes: Metal hands it to the window server for the refresh after.
+    /// When the GPU finishes, `ready` marks the frame's upload ring slots
+    /// writable again and optional `gpu_nanos` records the command buffer's
+    /// GPU duration without blocking the main thread.
     pub(crate) fn commit_presenting(
         self,
         drawable: Option<&ProtocolObject<dyn objc2_metal::MTLDrawable>>,
+        ready: Vec<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+        gpu_nanos: Option<std::sync::Arc<std::sync::atomic::AtomicU64>>,
     ) -> CommandBuffer {
         self.encoder.endEncoding();
         if let Some(drawable) = drawable {
             self.buffer.presentDrawable(drawable);
+        }
+        if !ready.is_empty() || gpu_nanos.is_some() {
+            let handler = block2::RcBlock::new(
+                move |buffer: std::ptr::NonNull<ProtocolObject<dyn MTLCommandBuffer>>| {
+                    // SAFETY: Metal passes the completed command buffer, alive for the call.
+                    let completed = unsafe { buffer.as_ref() };
+                    if let Some(nanos) = &gpu_nanos {
+                        let ran = completed.GPUEndTime() - completed.GPUStartTime();
+                        if ran > 0. && ran.is_finite() {
+                            nanos.store((ran * 1e9) as u64, std::sync::atomic::Ordering::Release);
+                        }
+                    }
+                    for flag in &ready {
+                        flag.store(true, std::sync::atomic::Ordering::Release);
+                    }
+                },
+            );
+            // SAFETY: A live block matching `MTLCommandBufferHandler`; Metal copies it.
+            unsafe {
+                self.buffer
+                    .addCompletedHandler(block2::RcBlock::as_ptr(&handler))
+            };
         }
         self.buffer.commit();
         if TIME_PASSES.load(std::sync::atomic::Ordering::Relaxed) {
