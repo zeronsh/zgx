@@ -29,6 +29,8 @@ mod gradient_text;
 mod hinting_scale;
 #[path = "../inline_box_glyph.rs"]
 mod inline_box_glyph;
+#[path = "../justify.rs"]
+mod justify;
 #[path = "../letter_spacing_fallback.rs"]
 mod letter_spacing_fallback;
 #[path = "../line_mark_selection.rs"]

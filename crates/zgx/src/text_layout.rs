@@ -137,6 +137,8 @@ pub fn has_rtl(text: &str) -> bool {
 }
 /// Physical paragraph alignment within an allocated text width.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+// `Justify` is hidden until it is published, not to close the enum.
+#[allow(clippy::manual_non_exhaustive)]
 pub enum TextAlign {
     /// At the start of the line: the left left to right, the right right to
     /// left.
@@ -151,6 +153,10 @@ pub enum TextAlign {
     /// At the end of the line (CSS's `end`): the right left to right, the
     /// left right to left. A number column's alignment.
     End,
+    /// Both edges (CSS's `justify`): each line but a paragraph's last
+    /// widened at its spaces to fill the width, the last at the start.
+    #[doc(hidden)]
+    Justify,
 }
 /// Display-only overflow policy. Editor documents are never truncated.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -1305,7 +1311,7 @@ impl FallbackTextLayout {
             return;
         };
         let factor = match alignment {
-            TextAlign::Start | TextAlign::Left => return,
+            TextAlign::Start | TextAlign::Left | TextAlign::Justify => return,
             TextAlign::Center => 0.5,
             TextAlign::Right | TextAlign::End => 1.,
         };
