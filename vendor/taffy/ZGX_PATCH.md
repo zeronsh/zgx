@@ -54,6 +54,13 @@ caches as they were.
    cell probed at `MinContent` (width 0, one word per line) whose min-content
    width or `min_w` then became its column or flex width returned that
    one-word-per-line height as its row height.
+7. In `src/compute/grid/explicit_grid.rs`, a gutter beside a track that
+   `auto-fit` collapses collapses with it, leaving a gutter only between
+   two open tracks (CSS Grid 7.2.3.2: the gutters on either side of a
+   collapsed track collapse). Upstream collapsed the gutter after each
+   empty track and kept the one before it: three cards in a row of
+   `repeat(auto-fit, minmax(50, 1fr))` with room for four ended a gap
+   short of the row's end.
 
 Drop the fork when a taffy release keeps the gaps, keys children's
 results by their parent's layout mode, passes known sizes to a leaf's

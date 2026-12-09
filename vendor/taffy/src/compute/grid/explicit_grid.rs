@@ -227,6 +227,7 @@ pub(super) fn initialize_grid_tracks(
     }
 
     let mut current_track_index = (counts.negative_implicit) as usize;
+    let mut fitted_away = false;
 
     // Create explicit tracks
     // An explicit check against the count (rather than just relying on track_template being empty) is required here
@@ -269,6 +270,7 @@ pub(super) fn initialize_grid_tracks(
                                 if repeat.count() == RepetitionCount::AutoFit && !track_has_items(current_track_index) {
                                     track.collapse();
                                     gutter.collapse();
+                                    fitted_away = true;
                                 }
 
                                 tracks.push(track);
@@ -297,6 +299,22 @@ pub(super) fn initialize_grid_tracks(
     // Mark first and last grid lines as collapsed
     tracks.first_mut().unwrap().collapse();
     tracks.last_mut().unwrap().collapse();
+
+    // zgx: the gutters on either side of a collapsed track collapse into one
+    // (CSS Grid 7.2.3.2), so a gutter stays only between two open tracks:
+    // collapsing the gutter after each collapsed track left the one before
+    // it, a gap between the last open track and the empty ones.
+    if fitted_away {
+        let mut open_before = false;
+        for i in (2..tracks.len() - 1).step_by(2) {
+            open_before |= !tracks[i - 1].is_collapsed;
+            if open_before && !tracks[i + 1].is_collapsed {
+                tracks[i] = GridTrack::gutter(gap);
+            } else {
+                tracks[i].collapse();
+            }
+        }
+    }
 }
 
 /// Utility function for repeating logic of creating implicit tracks
