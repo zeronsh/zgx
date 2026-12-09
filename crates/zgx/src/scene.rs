@@ -3249,10 +3249,20 @@ fn contents_style(mut own: Style, lead: &Style) -> Style {
     own
 }
 /// `value`, or `floor` where it is less: one instruction (`maxss`), where
-/// `f32::max`'s care for NaN takes several, on paths every box takes.
+/// `f32::max`'s care for NaN takes several.
 #[inline(always)]
 fn at_least(value: f32, floor: f32) -> f32 {
     if value < floor { floor } else { value }
+}
+/// `dimension`, never below `floor` (a box's padding and border, which
+/// CSS's border-box never makes it smaller than): the floor joins the
+/// minimum's own clamp at zero, so it costs nothing beside it.
+#[inline(always)]
+fn dimension_at_least(value: f32, min: Option<f32>, max: Option<f32>, floor: f32) -> f32 {
+    value
+        .max(0.0)
+        .min(max.unwrap_or(f32::INFINITY).max(0.0))
+        .max(at_least(min.unwrap_or(0.0), floor))
 }
 fn dimension(value: f32, min: Option<f32>, max: Option<f32>) -> f32 {
     value
@@ -14657,22 +14667,18 @@ impl Scene {
                 };
                 let inner = |(natural_w, natural_h): (f32, f32)| {
                     (
-                        at_least(
-                            dimension(
-                                explicit_w.unwrap_or(natural_w + horizontal_padding),
-                                style.min_width,
-                                style.max_width,
-                            ) - horizontal_padding,
-                            0.0,
-                        ),
-                        at_least(
-                            dimension(
-                                explicit_h.unwrap_or(natural_h + vertical_padding),
-                                style.min_height,
-                                style.max_height,
-                            ) - vertical_padding,
-                            0.0,
-                        ),
+                        dimension_at_least(
+                            explicit_w.unwrap_or(natural_w + horizontal_padding),
+                            style.min_width,
+                            style.max_width,
+                            horizontal_padding,
+                        ) - horizontal_padding,
+                        dimension_at_least(
+                            explicit_h.unwrap_or(natural_h + vertical_padding),
+                            style.min_height,
+                            style.max_height,
+                            vertical_padding,
+                        ) - vertical_padding,
                     )
                 };
                 // Stretched along an axis the container sizes to its widest
@@ -14804,20 +14810,16 @@ impl Scene {
         };
         // Never narrower than its padding and border (border-box: its
         // content box is at least empty), as CSS's.
-        width = at_least(
-            dimension(
-                explicit_w.unwrap_or(width + horizontal_padding),
-                style.min_width,
-                style.max_width,
-            ),
+        width = dimension_at_least(
+            explicit_w.unwrap_or(width + horizontal_padding),
+            style.min_width,
+            style.max_width,
             horizontal_padding,
         );
-        height = at_least(
-            dimension(
-                explicit_h.unwrap_or(height + vertical_padding),
-                style.min_height,
-                style.max_height,
-            ),
+        height = dimension_at_least(
+            explicit_h.unwrap_or(height + vertical_padding),
+            style.min_height,
+            style.max_height,
             vertical_padding,
         );
         self.store_measurement(id, constraints, (width, height), children);
