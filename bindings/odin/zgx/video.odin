@@ -196,6 +196,18 @@ video_free :: proc(run: ^Video_Run) {
 	for p in run.kept {free(p, run.allocator)}
 	delete(run.kept)
 }
+// Odin called back in a video call (its builds, errors, progress) runs in
+// the caller's context, not the last `run`'s or `headless`'s (gone in a
+// test that follows another; nothing before `run`), and the one before
+// is back after.
+@(private, deferred_out = video_calls_end)
+video_calls :: proc() -> runtime.Context {
+	outer := handler_context
+	handler_context = context
+	return outer
+}
+@(private)
+video_calls_end :: proc(outer: runtime.Context) {handler_context = outer}
 @(private)
 video_built :: proc "c" (data, _: rawptr, rt: Raw_Runtime, clock: ^Raw_Video_Clock) -> Raw_View {
 	context = handler_context
@@ -234,6 +246,7 @@ report_of :: proc(r: Raw_Render_Report) -> Video_Render_Report {
 // (if given) hears after each frame, and stops it by returning false. What
 // it did; or `err`, why it failed (temporary).
 render_video :: proc(options: Video_Render_Options, progress: proc(done, total: int) -> bool = nil) -> (report: Video_Render_Report, err: string) {
+	video_calls()
 	o := raw_render_options(options)
 	run := Video_Run{progress = progress}
 	raw: Raw_Render_Report
@@ -243,6 +256,7 @@ render_video :: proc(options: Video_Render_Options, progress: proc(done, total: 
 // Renders `c`, `build`'s view at each frame, to `options`' output, as
 // `render_video` does a script's.
 render_view :: proc(c: Video_Composition, options: Video_Render_Options, build: Video_Build, data: rawptr = nil, progress: proc(done, total: int) -> bool = nil) -> (report: Video_Render_Report, err: string) {
+	video_calls()
 	o, rc := raw_render_options(options), raw_composition(c)
 	// Entered while it renders: what its views build in.
 	run := new_clone(Video_Run{build = build, data = data, progress = progress, allocator = context.allocator})
@@ -326,6 +340,7 @@ video_interpolate_eased :: proc(x: f64, input, output: []f64, ease := Video_Ease
 }
 // The same, each piece eased by the app's own easing.
 video_interpolate_with :: proc(x: f64, input, output: []f64, ease: proc(x: f64) -> f64, clamp := true) -> f64 {
+	video_calls()
 	n := min(len(input), len(output))
 	own :: proc "c" (data: rawptr, x: f64) -> f64 {
 		context = handler_context
@@ -378,6 +393,7 @@ Video_Still :: distinct rawptr
 // than that many pixels (a thumbnail). `options.output` and `format` are
 // unused.
 render_still :: proc(options: Video_Render_Options, frame: int, max_width := 0) -> (Video_Still, string) {
+	video_calls()
 	o := raw_render_options(options)
 	s := zgx_video_render_still(&o, u64(max(frame, 0)), u32(max(max_width, 0)), video_error, nil, nil)
 	if s == nil {return nil, video_why()}
@@ -392,6 +408,7 @@ still_pixels :: proc(s: Video_Still) -> (pixels: []u8, width, height: int) {
 }
 // Writes it as a PNG at `path`: why not, if it couldn't.
 write_still_png :: proc(s: Video_Still, path: string) -> string {
+	video_calls()
 	if zgx_video_still_write_png(rawptr(s), raw_str(path), video_error, nil, nil) {return ""}
 	return video_why()
 }
@@ -431,6 +448,7 @@ video_each :: proc "c" (data, _: rawptr, c: ^Raw_Composition_Info) {
 // named `selected` given `props` (JSON) over its defaults; nothing mounted
 // or drawn. Why not, if it couldn't be read.
 video_compositions :: proc(script: string, each: proc(c: Video_Composition_Info, data: rawptr), data: rawptr = nil, selected := "", props := "") -> string {
+	video_calls()
 	e := Video_Each{each, data}
 	if zgx_video_compositions(raw_str(script), raw_str(selected), raw_str(props), video_each, video_error, &e, nil) {return ""}
 	return video_why()
@@ -475,6 +493,7 @@ stage_built :: proc "c" (data, _: rawptr, rt: Raw_Runtime) -> Raw_View {
 // `build`'s view (given no clock) on a stage of its own, standing at frame
 // 0; or why not.
 video_stage :: proc(options: Video_Stage_Options, build: Video_Build, data: rawptr = nil, allocator := context.allocator) -> (^Video_Stage, string) {
+	video_calls()
 	s := new(Video_Stage, allocator)
 	s.run = {build = build, data = data, allocator = allocator}
 	fonts := make([]Raw_Str, len(options.fonts), context.temp_allocator)
@@ -500,6 +519,7 @@ stage_pixel_size :: proc(s: ^Video_Stage) -> (width, height: int) {
 }
 // On a frame, drawing nothing: why not, if the view failed.
 stage_step :: proc(s: ^Video_Stage) -> string {
+	video_calls()
 	video_enter(&s.run)
 	defer video_leave(&s.run)
 	if zgx_video_stage_step(s.raw, false, 0, video_error, nil, nil) {return ""}
@@ -507,6 +527,7 @@ stage_step :: proc(s: ^Video_Stage) -> string {
 }
 // On to `frame` (behind it, it stays), drawing nothing.
 stage_step_to :: proc(s: ^Video_Stage, frame: int) -> string {
+	video_calls()
 	video_enter(&s.run)
 	defer video_leave(&s.run)
 	if zgx_video_stage_step(s.raw, true, u64(max(frame, 0)), video_error, nil, nil) {return ""}
@@ -514,6 +535,7 @@ stage_step_to :: proc(s: ^Video_Stage, frame: int) -> string {
 }
 // Runs what is due without moving its clock.
 stage_settle :: proc(s: ^Video_Stage) {
+	video_calls()
 	video_enter(&s.run)
 	defer video_leave(&s.run)
 	zgx_video_stage_settle(s.raw)
@@ -521,12 +543,14 @@ stage_settle :: proc(s: ^Video_Stage) {
 // Draws the frame it stands at into `out` (RGBA, premultiplied, `width *
 // height * 4` bytes as `stage_pixel_size` measures).
 stage_draw :: proc(s: ^Video_Stage, out: []u8) -> string {
+	video_calls()
 	video_enter(&s.run)
 	defer video_leave(&s.run)
 	if zgx_video_stage_draw(s.raw, raw_data(out), uint(len(out)), video_error, nil, nil) {return ""}
 	return video_why()
 }
 release_stage :: proc(s: ^Video_Stage) {
+	video_calls()
 	if s.lent {return}
 	zgx_video_stage_release(s.raw)
 	video_free(&s.run)
@@ -553,6 +577,7 @@ Video_Film :: struct {
 // describe (its timing, scale and transparency), standing at its first
 // frame; or why not.
 video_film :: proc(c: Video_Composition, options: Video_Render_Options, build: Video_Build, data: rawptr = nil, allocator := context.allocator) -> (^Video_Film, string) {
+	video_calls()
 	f := new(Video_Film, allocator)
 	f.stage.run = {build = build, data = data, allocator = allocator}
 	o, rc := raw_render_options(options), raw_composition(c)
@@ -564,6 +589,7 @@ video_film :: proc(c: Video_Composition, options: Video_Render_Options, build: V
 // The script composition `options` name, given their props, scale and
 // timing, as a film; or why not.
 script_film :: proc(options: Video_Render_Options, allocator := context.allocator) -> (^Video_Film, string) {
+	video_calls()
 	f := new(Video_Film, allocator)
 	f.stage.run = {allocator = allocator}
 	o := raw_render_options(options)
@@ -572,6 +598,7 @@ script_film :: proc(options: Video_Render_Options, allocator := context.allocato
 }
 @(private)
 filmed :: proc(f: ^Video_Film) -> (^Video_Film, string) {
+	video_calls()
 	if f.raw == nil {
 		video_free(&f.stage.run)
 		free(f, f.stage.run.allocator)
@@ -590,6 +617,7 @@ film_frames :: proc(f: ^Video_Film) -> (total, at: int, ticks: Video_Ticks) {
 // On to the file's frame `frame` (or, `composition`, until it has stood at
 // the composition's), drawing nothing.
 film_step_to :: proc(f: ^Video_Film, frame: int, composition := false) -> string {
+	video_calls()
 	video_enter(&f.stage.run)
 	defer video_leave(&f.stage.run)
 	if zgx_video_film_step_to(f.raw, u64(max(frame, 0)), composition, video_error, nil, nil) {return ""}
@@ -601,6 +629,7 @@ film_skips_frames :: proc(f: ^Video_Film) -> bool {return zgx_video_film_skips_f
 // The file's frame `frame` drawn into `out` (RGBA, premultiplied, as its
 // stage measures): samples blended, what holds it waited for.
 film_draw :: proc(f: ^Video_Film, frame: int, out: []u8, hold_timeout: f64 = 60) -> string {
+	video_calls()
 	video_enter(&f.stage.run)
 	defer video_leave(&f.stage.run)
 	if zgx_video_film_draw(f.raw, u64(max(frame, 0)), hold_timeout, raw_data(out), uint(len(out)), video_error, nil, nil) {return ""}
@@ -609,6 +638,7 @@ film_draw :: proc(f: ^Video_Film, frame: int, out: []u8, hold_timeout: f64 = 60)
 // A script's film: the composition it plays (lent for the call); not ok
 // for a view built here.
 film_composition :: proc(f: ^Video_Film, each: proc(c: Video_Composition_Info, data: rawptr), data: rawptr = nil) -> bool {
+	video_calls()
 	e := Video_Each{each, data}
 	return zgx_video_film_composition(f.raw, video_each, &e, nil)
 }
@@ -622,6 +652,7 @@ Video_Track :: struct {
 // A script's film: the sequences it has shown so far (names in
 // `allocator`).
 film_tracks :: proc(f: ^Video_Film, allocator := context.allocator) -> []Video_Track {
+	video_calls()
 	out := make([dynamic]Video_Track, allocator)
 	zgx_video_film_tracks(f.raw, video_track, &out, nil)
 	return out[:]
@@ -667,6 +698,7 @@ Raw_Audio_Clip :: struct {
 // A script's film: the sounds it has placed so far (in `allocator`; free
 // with `delete_audio_clips`).
 film_audio :: proc(f: ^Video_Film, allocator := context.allocator) -> []Video_Audio_Clip {
+	video_calls()
 	out := make([dynamic]Video_Audio_Clip, allocator)
 	zgx_video_film_audio(f.raw, proc "c" (data, _: rawptr, c: ^Raw_Audio_Clip) {
 			context = handler_context
@@ -698,6 +730,7 @@ delete_audio_clips :: proc(clips: []Video_Audio_Clip, allocator := context.alloc
 	delete(clips, allocator)
 }
 release_film :: proc(f: ^Video_Film) {
+	video_calls()
 	zgx_video_film_release(f.raw)
 	video_free(&f.stage.run)
 	free(f, f.stage.run.allocator)
@@ -723,6 +756,7 @@ video_format_is_encoded :: proc(f: Video_Format) -> bool {return zgx_video_forma
 // ffmpeg's path (temporary): not ok if there's none, on the PATH or where a
 // package manager puts it.
 ffmpeg_path :: proc() -> (string, bool) {
+	video_calls()
 	found := zgx_video_ffmpeg(video_error, nil, nil)
 	return video_why(), found
 }
@@ -753,6 +787,7 @@ Raw_Encode_Options :: struct {
 Video_Sink :: distinct rawptr
 // Starts writing a video; or why not.
 start_encode :: proc(o: Encode_Options) -> (Video_Sink, string) {
+	video_calls()
 	raw := Raw_Encode_Options{u32(o.format), raw_str(o.output), u32(max(o.width, 0)), u32(max(o.height, 0)), o.fps, u32(max(o.quality, 0)), raw_str(o.audio), uint(max(o.first_index, 0))}
 	s := zgx_video_sink_start(&raw, video_error, nil, nil)
 	if s == nil {return nil, video_why()}
@@ -761,11 +796,13 @@ start_encode :: proc(o: Encode_Options) -> (Video_Sink, string) {
 // Queues a frame (RGBA, premultiplied), waiting while the encoder is
 // behind: why not, if it stopped.
 encode_frame :: proc(s: Video_Sink, pixels: []u8) -> string {
+	video_calls()
 	if zgx_video_sink_push(rawptr(s), raw_data(pixels), uint(len(pixels)), video_error, nil, nil) {return ""}
 	return video_why()
 }
 // Every frame sent: waits for the file, and lets go of `s`.
 finish_encode :: proc(s: Video_Sink) -> string {
+	video_calls()
 	if zgx_video_sink_finish(rawptr(s), video_error, nil, nil) {return ""}
 	return video_why()
 }
@@ -779,6 +816,7 @@ Video_Sound :: distinct rawptr
 // The sound file at `path`, decoded (WAV; others through ffmpeg, or
 // macOS's afconvert); or why not.
 decode_video_sound :: proc(path: string) -> (Video_Sound, string) {
+	video_calls()
 	s := zgx_video_sound_decode(raw_str(path), video_error, nil, nil)
 	if s == nil {return nil, video_why()}
 	return Video_Sound(s), ""
@@ -827,6 +865,7 @@ mix_video_audio :: proc(clips: []Video_Audio_Clip, fps: f64, frames: int) -> Vid
 }
 // Interleaved stereo samples at 48 kHz written as a 16-bit WAV at `path`.
 write_wav :: proc(path: string, samples: []f32) -> string {
+	video_calls()
 	if zgx_video_write_wav(raw_str(path), raw_data(samples), uint(len(samples)), video_error, nil, nil) {return ""}
 	return video_why()
 }
@@ -840,6 +879,7 @@ Video_Cue :: struct {
 // The cues of an SRT or WebVTT file's text, in order of their start (in
 // `allocator`; free with `delete_cues`).
 parse_captions :: proc(text: string, allocator := context.allocator) -> []Video_Cue {
+	video_calls()
 	out := make([dynamic]Video_Cue, allocator)
 	zgx_video_captions(raw_str(text), proc "c" (data, _: rawptr, start, end: f64, at: [^]u8, len: uint) {
 			context = handler_context
@@ -895,6 +935,7 @@ Raw_Player_Event :: struct {
 // `video.luau`), drawing `scale` pixels a point (no wider than 1280),
 // showing nothing until `player_open`; or why not.
 video_player :: proc(path: string, scale: f32 = 1) -> (^Video_Player, string) {
+	video_calls()
 	raw := zgx_video_player_new(current_runtime, raw_str(path), scale, video_error, nil, nil)
 	if raw == nil {return nil, video_why()}
 	p := new(Video_Player)
@@ -920,6 +961,7 @@ player_listen :: proc(p: ^Video_Player, f: proc(e: Player_Event, data: rawptr), 
 // Shows composition `id` with `props` (JSON) over its defaults, at
 // `frame`.
 player_open :: proc(p: ^Video_Player, id: string, props := "", frame := 0) -> string {
+	video_calls()
 	if zgx_video_player_open(p.raw, raw_str(id), raw_str(props), u64(max(frame, 0)), video_error, nil, nil) {return ""}
 	return video_why()
 }
@@ -940,23 +982,27 @@ player_frame :: proc(p: ^Video_Player) -> (frame: int, playing: bool) {
 }
 // Why it couldn't go on (temporary), until it can (followed where read).
 player_error :: proc(p: ^Video_Player) -> (why: string, failed: bool) {
+	video_calls()
 	failed = zgx_video_player_error(p.raw, video_error, nil, nil)
 	return video_why(), failed
 }
 // What it opened, as `video_compositions` tells one (lent for the call):
 // not ok before it opens one. Followed where read.
 player_composition :: proc(p: ^Video_Player, each: proc(c: Video_Composition_Info, data: rawptr), data: rawptr = nil) -> bool {
+	video_calls()
 	e := Video_Each{each, data}
 	return zgx_video_player_composition(p.raw, video_each, &e, nil)
 }
 // The sequences shown so far (names in `allocator`), followed where read.
 player_tracks :: proc(p: ^Video_Player, allocator := context.allocator) -> []Video_Track {
+	video_calls()
 	out := make([dynamic]Video_Track, allocator)
 	zgx_video_player_tracks(p.raw, video_track, &out, nil)
 	return out[:]
 }
 // Lets go of it: its thread stops, its view shows nothing.
 release_player :: proc(p: ^Video_Player) {
+	video_calls()
 	zgx_video_player_release(p.raw)
 	free(p)
 }

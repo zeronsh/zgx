@@ -283,3 +283,22 @@ frames_encode_to_pngs :: proc(t: ^testing.T) {
 	_, err = ui.start_encode({output = "out.bmp", width = 2, height = 2, fps = 10})
 	testing.expect(t, err != "")
 }
+
+// Called back in a video call, Odin runs in that call's context: not the
+// last `headless`'s or `run`'s on its thread (an earlier test's, its
+// allocators gone).
+@(test)
+a_video_call_builds_in_its_callers_context :: proc(t: ^testing.T) {
+	marker := 7
+	context.user_ptr = &marker
+	seen: rawptr
+	s, err := ui.video_stage({width = 8, height = 8, fps = 30, scale = 1}, proc(_: ^ui.Video_Clock, data: rawptr) -> ui.Node {
+		(^rawptr)(data)^ = context.user_ptr
+		return ui.div({ui.w(8), ui.h(8)})
+	}, &seen)
+	testing.expect_value(t, err, "")
+	if s == nil {return}
+	ui.stage_settle(s)
+	ui.release_stage(s)
+	testing.expect(t, seen == &marker, "built in the caller's context")
+}
