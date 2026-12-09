@@ -5839,6 +5839,10 @@ pub struct GpuRenderer {
     /// more texels new tiles may take before a frame wants none: a quarter
     /// of the atlas (`shadow_tile`).
     shadow_tile_credit: (u64, u32),
+    /// The frame items last wanted a new corner tile in, the items that
+    /// wanted one in the frame before it and in it, and the texels this
+    /// frame's still shadows' tiles may still take (`shadow_tile`).
+    shadow_tile_wanting: (u64, FxHashSet<NodeId>, FxHashSet<NodeId>, u32),
     /// Whether this frame's shadows read a corner tile (`shadow_tile`).
     shadows_tiled: bool,
     /// Frame of the last atlas recycle, to detect thrashing.
@@ -6607,6 +6611,7 @@ impl GpuRenderer {
             blur_pipelines: None,
             image_cells: FxHashMap::default(),
             shadow_tile_credit: (0, 259 * 259),
+            shadow_tile_wanting: (u64::MAX, FxHashSet::default(), FxHashSet::default(), 0),
             shadows_tiled: false,
             // As if last recycled long ago: the first fill recycles.
             atlas_recycled_at: 0_u64.wrapping_sub(ATLAS_THRASH_FRAMES),
@@ -11409,6 +11414,7 @@ impl GpuRenderer {
                                 let (tile, at) = match curved {
                                     true => (0., [0.; 2]),
                                     false => self.shadow_tile(
+                                        item.id,
                                         decoration::shadow_tile_corners(
                                             corners,
                                             core.width,
@@ -16782,7 +16788,7 @@ impl GpuRenderer {
         if thrashing
             && self.atlas_size < MAX_ATLAS
             && self.entries.len() < 8192
-            && (self.shelves.area() - self.unheld_area()) * 8
+            && self.shelves.area().saturating_sub(self.unheld_area()) * 8
                 > u64::from(self.atlas_size).pow(2) * 3
             && !self.levels_replaced()
         {
@@ -16795,15 +16801,25 @@ impl GpuRenderer {
         }
         self.atlas_recycled_at = self.frame;
     }
-    /// The texels of the atlas's glyph cells no text the renderer holds.
+    /// The texels of the atlas's glyph cells no text the renderer holds,
+    /// and of its shadows' corner tiles (`shadow_tile`: made again as
+    /// wanted, so an atlas they fill starts over rather than grows).
     fn unheld_area(&self) -> u64 {
         let held = self.held_glyphs();
-        self.entries
+        let glyphs: u64 = self
+            .entries
             .iter()
             .filter(|(key, _)| !held.contains(*key))
             .filter_map(|(_, entry)| *entry)
             .map(|e| u64::from(e.width + 2) * u64::from(e.height + 2))
-            .sum()
+            .sum();
+        let tiles: u64 = self
+            .image_cells
+            .iter()
+            .filter(|(key, _)| *key & SHADOW_CELL != 0 && *key & WAVE_CELL == 0)
+            .map(|(_, &(_, _, w, h))| u64::from(w + 3) * u64::from(h + 3))
+            .sum();
+        glyphs + tiles
     }
     /// macOS: whether most of the atlas's glyphs no text holds are those of
     /// glyphs it does hold at another font smoothing level (a colour
@@ -17618,6 +17634,7 @@ impl GpuRenderer {
     #[inline(never)]
     fn shadow_tile(
         &mut self,
+        item: NodeId,
         corners: [f32; 4],
         sigma: f32,
         size: (f32, f32),
@@ -17640,24 +17657,10 @@ impl GpuRenderer {
         let (x, y) = match self.image_cells.get(&key) {
             Some(&(x, y, _, _)) => (x, y),
             None => {
-                // A shadow whose blur or radius moves each frame wants a new
-                // tile each frame (a few milliseconds for a large one, and
-                // atlas room): in frames one after another, new tiles take a
-                // quarter of the atlas at most (or one of the largest, 2 × 128
-                // texels and their gutter), and past it shadows take the
-                // erfc's cover (0) until a frame wants none. The atlas never
-                // starts over for them, glyphs and all.
-                let (wanted, credit) = self.shadow_tile_credit;
-                let credit = match self.frame.wrapping_sub(wanted) > 1 {
-                    true => (self.atlas_size.max(INITIAL_ATLAS).pow(2) / 4).max(259 * 259),
-                    false => credit,
-                };
                 let texels = (2 * side + 3).pow(2);
-                if texels > credit {
-                    self.shadow_tile_credit = (self.frame, 0);
+                if !self.shadow_tile_allowed(item, texels) {
                     return (0., [0.; 2]);
                 }
-                self.shadow_tile_credit = (self.frame, credit - texels);
                 let tile = match small {
                     None => decoration::shadow_tile(corners, sigma, side, false),
                     Some((width, height)) => {
@@ -17696,6 +17699,51 @@ impl GpuRenderer {
         };
         self.shadows_tiled = true;
         ((side - 1) as f32, [-(x as f32 + 0.5), -(y as f32 + 0.5)])
+    }
+    /// Whether `item`'s shadow may have a new tile of `texels` this frame.
+    /// A shadow whose blur or radius moves each frame wants a new tile each
+    /// frame (a few milliseconds for a large one, and atlas room): for items
+    /// that wanted one in the frame before too, new tiles take a quarter of
+    /// the atlas at most in frames one after another (or one of the
+    /// largest, 2 × 128 texels and their gutter), and past it shadows take
+    /// the erfc's cover (0) until a frame wants none. A shadow still since
+    /// has its tile in the frame it first wants it, up to half the atlas a
+    /// frame: no frame may come to draw it again (a still window draws
+    /// none), and Chrome's is its box blurred from its first. The atlas
+    /// never starts over for them, glyphs and all.
+    #[cold]
+    #[inline(never)]
+    fn shadow_tile_allowed(&mut self, item: NodeId, texels: u32) -> bool {
+        let quarter = (self.atlas_size.max(INITIAL_ATLAS).pow(2) / 4).max(259 * 259);
+        let (at, before, now, still) = &mut self.shadow_tile_wanting;
+        if *at != self.frame {
+            match self.frame.wrapping_sub(*at) == 1 {
+                true => std::mem::swap(before, now),
+                false => before.clear(),
+            }
+            now.clear();
+            *at = self.frame;
+            *still = 2 * quarter;
+        }
+        now.insert(item);
+        if !before.contains(&item) {
+            if texels > *still {
+                return false;
+            }
+            *still -= texels;
+            return true;
+        }
+        let (wanted, credit) = self.shadow_tile_credit;
+        let credit = match self.frame.wrapping_sub(wanted) > 1 {
+            true => quarter,
+            false => credit,
+        };
+        if texels > credit {
+            self.shadow_tile_credit = (self.frame, 0);
+            return false;
+        }
+        self.shadow_tile_credit = (self.frame, credit - texels);
+        true
     }
     /// A cell of the atlas as `atlas_cell` takes one, its texels from an
     /// even column and row: `fill` pushes the cell's texels, its `rows` of
