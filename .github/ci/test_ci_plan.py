@@ -50,7 +50,8 @@ class RuleTests(unittest.TestCase):
             ("crates/zgx-gpu/README.md", NONE), ("vendor/winit/ZGX_PATCH.md", NONE),
             ("scripts/perf/README.md", NONE), (".github/workflows/release.yml", NONE),
             (".github/workflows/site.yml", NONE), (".github/workflows/ci-caches.yml", NONE),
-            (".github/workflows/perf-base.yml", NONE), (".github/workflows/xeon.yml", NONE),
+            (".github/workflows/perf-base.yml", NONE), (".github/workflows/perf-image.yml", NONE),
+            (".github/workflows/xeon.yml", NONE),
             (".github/ci/cache-worker/worker.js", NONE),
             ("comparisons/gpui/src/main.rs", NONE), ("fuzz/fuzz_targets/parse.rs", NONE),
         ])
@@ -134,6 +135,66 @@ class RuleTests(unittest.TestCase):
         ])
         self.assertIn("perf", plan.jobs_for("crates/zgx-desktop/examples/heavy_headless.rs"))
         self.assertNotIn("linux-wasm", plan.jobs_for("crates/zgx-desktop/src/lib.rs"))
+
+    def test_disabled_optional_dependencies_do_not_trigger_unrelated_jobs(self):
+        # Optional crates that a job does not enable via features should not
+        # trigger that job (e.g. zgx-audio does not trigger perf/macos-metal/linux-gpu).
+        for job in ("linux-gpu", "linux-odin", "macos-metal", "perf"):
+            self.assertNotIn(job, plan.jobs_for("crates/zgx-audio/src/lib.rs"), job)
+        for job in ("linux-wasm", "linux-odin", "macos-metal"):
+            self.assertNotIn(job, plan.jobs_for("crates/zgx-3d/src/lib.rs"), job)
+        for job in ("linux-gpu", "linux-odin", "macos-metal"):
+            self.assertNotIn(job, plan.jobs_for("crates/zgx-terminal/src/lib.rs"), job)
+        for job in ("linux-gpu", "linux-probes", "linux-odin", "macos-metal", "perf"):
+            self.assertNotIn(job, plan.jobs_for("crates/zgx-ghostty-sys/src/lib.rs"), job)
+
+    def test_every_example_with_tests_is_listed_in_ci(self):
+        """Replacing `--all-targets` with explicit `--example` flags in linux-test
+        and macos must never silently skip an example that contains `#[test]`."""
+        try:
+            listed = subprocess.run(["cargo", "metadata", "--format-version", "1", "--no-deps", "--offline"],
+                                    cwd=ROOT, capture_output=True, text=True, timeout=120)
+        except (OSError, subprocess.TimeoutExpired):
+            self.skipTest("no cargo")
+        if listed.returncode != 0:
+            self.skipTest("no full checkout")
+        meta = json.loads(listed.stdout)
+        ci = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+        # Map every non-feature-gated example in the packages tested by linux-test/macos.
+        tested_pkgs = {"zgx", "zgx-components", "zgx-desktop", "zgx-workload", "zgx-script"}
+        examples_with_tests: set[str] = set()
+        for pkg in meta["packages"]:
+            if pkg["name"] not in tested_pkgs:
+                continue
+            pkg_dir = pathlib.Path(pkg["manifest_path"]).parent
+            ex_dir = pkg_dir / "examples"
+            if not ex_dir.is_dir():
+                continue
+            # Collect files containing #[test] inside examples/.
+            test_files = [p for p in ex_dir.rglob("*.rs") if "#[test]" in p.read_text(encoding="utf-8", errors="replace")]
+            if not test_files:
+                continue
+            for target in pkg["targets"]:
+                if "example" not in target["kind"] or target.get("required-features"):
+                    continue
+                src = pathlib.Path(target["src_path"])
+                src_text = src.read_text(encoding="utf-8", errors="replace")
+                # Either the example itself contains #[test], or it includes a file that does.
+                if src in test_files:
+                    examples_with_tests.add(target["name"])
+                    continue
+                for tf in test_files:
+                    rel = tf.relative_to(src.parent).as_posix() if tf.is_relative_to(src.parent) else ""
+                    if rel and rel in src_text:
+                        examples_with_tests.add(target["name"])
+                    elif tf.parent == src.parent / target["name"]:
+                        examples_with_tests.add(target["name"])
+        for job in ("linux-test", "macos"):
+            block = re.search(rf"^  {re.escape(job)}:\n((?:    .*\n|\s*\n)*)", ci, re.M)
+            self.assertIsNotNone(block, job)
+            for ex in sorted(examples_with_tests):
+                self.assertIn(f"--example {ex}", block.group(1),
+                              f"example `{ex}` contains #[test] but is not listed in `{job}` in ci.yml")
 
     def test_core_and_ci_run_everything(self):
         self.check([

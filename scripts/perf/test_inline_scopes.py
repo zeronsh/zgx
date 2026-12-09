@@ -117,6 +117,20 @@ class BuildTests(unittest.TestCase):
             self.assertGreater(seen[0], 1_000_000)
             self.assertEqual(untracked.stat().st_mtime, 1_000_000)
 
+    def test_fresh_head_skips_touching_tracked_files(self):
+        with tempfile.TemporaryDirectory() as root:
+            subprocess.run(["git", "init", "-q", root], check=True)
+            tracked = pathlib.Path(root, "crates", "zgx", "src", "lib.rs")
+            tracked.parent.mkdir(parents=True)
+            tracked.write_text("pub fn f() {}\n")
+            subprocess.run(["git", "-C", root, "add", str(tracked)], check=True)
+            os.utime(tracked, (1_000_000, 1_000_000))
+            seen = []
+            with mock.patch.object(inline_scopes, "mir",
+                                   lambda *_: seen.append(tracked.stat().st_mtime) or ""):
+                inline_scopes.measure(root, pathlib.Path(root, "target"), {("zgx", "f")}, ("zgx",), fresh_head=True)
+            self.assertEqual(seen, [1_000_000])
+
 
 class BaseTests(unittest.TestCase):
     HOT = "scene::<impl in crates/zgx/src/scene.rs>::walk"

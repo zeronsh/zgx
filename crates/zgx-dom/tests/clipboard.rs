@@ -1,6 +1,5 @@
 //! The browser's clipboard behind zgx's `Platform`: what a view writes, and
 //! what a paste brings to an action a keymap binds to ⌘V or Ctrl+V.
-#![cfg(target_arch = "wasm32")]
 
 use std::{cell::RefCell, rc::Rc};
 use wasm_bindgen::JsCast;
@@ -13,13 +12,8 @@ use zgx::{
     reactive::Runtime,
 };
 
-wasm_bindgen_test_configure!(run_in_browser);
-
 fn host() -> web_sys::Element {
-    let document = web_sys::window().unwrap().document().unwrap();
-    let host = document.create_element("div").unwrap();
-    document.body().unwrap().append_child(&host).unwrap();
-    host
+    super::new_host(true)
 }
 
 fn find(host: &web_sys::Element, selector: &str) -> web_sys::HtmlElement {
