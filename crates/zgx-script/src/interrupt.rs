@@ -470,6 +470,7 @@ thread_local! {
             stride: Cell::new(WASM_FIRST_LOOK),
             first: Cell::new(WASM_FIRST_LOOK),
             looked: Cell::new(None),
+            call_first: Cell::new(WASM_FIRST_LOOK),
         }
     };
 }
@@ -1072,6 +1073,7 @@ impl Installed {
                     WASM_LOOKS.with(|looks| {
                         let first = looks.first.get().saturating_mul(2).min(WASM_FIRST_LOOK);
                         looks.first.set(first);
+                        looks.call_first.set(first);
                         looks.checks.set(1);
                         looks.stride.set(first);
                         looks.looked.set(None);
