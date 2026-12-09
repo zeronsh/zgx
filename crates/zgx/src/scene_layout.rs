@@ -598,7 +598,7 @@ impl Scene {
             } else {
                 1.
             };
-            return self.shape_node_text(id, size.0)?.first_baseline(scale);
+            return self.text_first_baseline(id, size.0, scale);
         }
         let (child, rect, constraints) = self
             .node(id)

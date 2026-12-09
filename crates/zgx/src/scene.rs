@@ -9835,6 +9835,71 @@ impl Scene {
     }
     /// Text `id` shaped as it shows in a box `width` wide: at its wrap
     /// width, its lines where they are drawn (`text_wrap`).
+    /// `TextLayout::first_baseline` of text node `id` laid out `width` wide,
+    /// shaped once while its text, font and width stay: a row aligned by
+    /// baselines asks at each of its layouts.
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn text_first_baseline(
+        &mut self,
+        id: NodeId,
+        width: f32,
+        scale: f32,
+    ) -> Option<f32> {
+        let wrap = self.text_wrap(id, width);
+        let revision = self.text_shaper_revision;
+        let node = self.node(id);
+        if let Some(held) = self.asked.get().and_then(|a| a.first_baselines.get(&id))
+            && held.width == width
+            && held.scale == scale
+            && held.wrap == wrap
+            && held.revision == revision
+            && held.font == node.font
+            && match (&held.text, &node.kind) {
+                (
+                    BaselineText::Plain(held, size),
+                    NodeKind::Text {
+                        text, font_size, ..
+                    },
+                ) => Arc::ptr_eq(held, text) && size == font_size,
+                (BaselineText::Rich(held), NodeKind::RichText { text }) => Arc::ptr_eq(held, text),
+                _ => false,
+            }
+        {
+            return held.baseline;
+        }
+        let text = match &node.kind {
+            NodeKind::Text {
+                text, font_size, ..
+            } => BaselineText::Plain(text.clone(), *font_size),
+            NodeKind::RichText { text } => BaselineText::Rich(text.clone()),
+            _ => return None,
+        };
+        let font = node.font.clone();
+        let baseline = self.shape_node_text(id, width)?.first_baseline(scale);
+        if self.asked.get().is_none() {
+            let _ = self.asked.set(Box::default());
+        }
+        let held = &mut self.asked.get_mut().expect("made above").first_baselines;
+        // Removed nodes' entries go as it grows (ids are generational: a
+        // stale one never names another node).
+        if held.len() >= 1024 {
+            held.clear();
+        }
+        held.insert(
+            id,
+            FirstBaseline {
+                text,
+                font,
+                wrap,
+                revision,
+                scale,
+                width,
+                baseline,
+            },
+        );
+        baseline
+    }
     pub(crate) fn shape_node_text(
         &self,
         id: NodeId,
@@ -18537,6 +18602,24 @@ struct AskedFor {
     /// What `paints_plainly` knows of the nodes that may paint otherwise,
     /// made at its first look.
     plain: std::cell::OnceCell<Box<std::cell::RefCell<PlainLook>>>,
+    /// Texts' first baselines, for rows aligned by them
+    /// (`Scene::text_first_baseline`).
+    first_baselines: NodeMap<FirstBaseline>,
+}
+/// A text's first baseline and what it was found from: its text (held, so
+/// the pointer compared is never another's), font, wrap, shaper and width.
+struct FirstBaseline {
+    text: BaselineText,
+    font: crate::text_layout::FontStyle,
+    wrap: (f32, f32),
+    revision: u32,
+    scale: f32,
+    width: f32,
+    baseline: Option<f32>,
+}
+enum BaselineText {
+    Plain(Arc<str>, f32),
+    Rich(Arc<crate::rich_text::RichText>),
 }
 #[derive(Default)]
 struct ResourceChanges {
