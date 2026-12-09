@@ -1563,8 +1563,13 @@ impl View {
         mut self,
         mut f: impl FnMut(Option<String>) -> Option<String> + 'static,
     ) -> Self {
+        // A menu item's own is its label, the name it draws.
+        let item = match &self.kind {
+            Kind::MenuItem(label) => Some(label.clone()),
+            _ => None,
+        };
         let rare = self.rare_mut();
-        let written = rare.accessible_label.take();
+        let written = rare.accessible_label.take().or(item);
         let mut followed = rare.accessibility.as_mut().and_then(|a| a.label.take());
         let accessibility = self.accessibility_mut();
         accessibility.label = Some(Box::new(move || {
@@ -12607,6 +12612,52 @@ mod button_label_tests {
             ui.semantics.borrow().get(button).unwrap().label,
             "Save deep"
         );
+    }
+}
+#[cfg(test)]
+mod menu_item_label_tests {
+    use super::*;
+    use crate::reactive::Signal;
+    use crate::scene::NodeKind;
+
+    fn drawn(ui: &Ui) -> Vec<String> {
+        let scene = ui.scene.borrow();
+        let mut out = Vec::new();
+        let mut stack = vec![scene.root()];
+        while let Some(at) = stack.pop() {
+            if let NodeKind::Text { text, .. } = scene.kind(at) {
+                out.push(text.to_string());
+            }
+            stack.extend(scene.children(at).iter().copied());
+        }
+        out
+    }
+
+    /// A filter at a menu item (a composition's mount point) is given the
+    /// item's label as its own: passing it on, the item draws and is named
+    /// by it, not by nothing; saying something else, it draws that.
+    #[test]
+    fn a_menu_items_label_filtered_is_its_own_label_passed_on() {
+        let mut ui = Ui::new(400., 300.);
+        let said: Signal<Option<String>> = ui.signal(None);
+        let read = said.clone();
+        let open = ui.signal(true);
+        let handle = ui.mount(
+            menu("Edit", open, text("Menu")).child(
+                menu_item("Copy")
+                    .id("copy")
+                    .filter_label(move |own| read.get().or(own)),
+            ),
+        );
+        ui.prepare_frame();
+        assert!(drawn(&ui).contains(&"Copy".to_string()), "{:?}", drawn(&ui));
+        let item = handle.find("copy").unwrap();
+        let label = |ui: &Ui| ui.semantics.borrow().get(item).unwrap().label.clone();
+        assert_eq!(label(&ui), "Copy");
+        said.set(Some("Duplicate".into()));
+        ui.prepare_frame();
+        assert!(drawn(&ui).contains(&"Duplicate".to_string()));
+        assert_eq!(label(&ui), "Duplicate");
     }
 }
 #[cfg(test)]
