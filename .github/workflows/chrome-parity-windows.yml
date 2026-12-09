@@ -4,12 +4,8 @@ name: Chrome parity (Windows)
 # compares them on macOS and Linux (docs/validation.md, "Chrome parity"), at
 # 1x, 1.5x and 2x. The tables and every scene's pictures are the run's
 # `chrome-parity-windows` artifact. Not a check: nothing fails on a gap.
-# Also on a push to chrome-parity-windows, the branch that brings this file:
-# GitHub dispatches only workflows on the default branch.
 on:
   workflow_dispatch:
-  push:
-    branches: [chrome-parity-windows]
 permissions:
   contents: read
 env:
