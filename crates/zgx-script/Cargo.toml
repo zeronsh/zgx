@@ -244,6 +244,12 @@ name = "editing_native"
 path = "tests/editing_native.rs"
 required-features = ["native"]
 
+# Styles given as arrays in a native tree: also the `native` feature.
+[[test]]
+name = "styles_native"
+path = "tests/styles_native.rs"
+required-features = ["native"]
+
 [[test]]
 # Its own process: it points `TMPDIR` at a directory of its own.
 name = "test_runner_temp"

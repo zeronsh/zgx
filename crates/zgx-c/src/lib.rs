@@ -228,19 +228,21 @@ pub unsafe extern "C" fn zgx_state_str_release(state: *const c_void) {
 // are by a script's.
 
 /// What keeps each computed value current: its effect, and the caller's
-/// handle to give back, by the handle's address.
-struct Computing {
-    runtime: zgx::reactive::WeakRuntime,
-    effect: zgx::reactive::Effect,
-    release: Box<dyn FnOnce()>,
+/// handle to give back, by the handle's address; a message's key, for a
+/// message's text (`zgx_t`).
+pub(crate) struct Computing {
+    pub runtime: zgx::reactive::WeakRuntime,
+    pub effect: zgx::reactive::Effect,
+    pub release: Box<dyn FnOnce()>,
+    pub key: Option<Box<str>>,
 }
 thread_local! {
-    static COMPUTING: std::cell::RefCell<Vec<(usize, Computing)>> =
+    pub(crate) static COMPUTING: std::cell::RefCell<Vec<(usize, Computing)>> =
         const { std::cell::RefCell::new(Vec::new()) };
 }
 /// Keeps `computing` under `at`, and lets go of what the runtimes that
 /// ended left (their apps are over: nothing reads them).
-fn computing(at: usize, computing: Computing) {
+pub(crate) fn computing(at: usize, computing: Computing) {
     let ended = COMPUTING.with(|all| {
         let mut all = all.borrow_mut();
         let (live, ended): (Vec<_>, Vec<_>) = std::mem::take(&mut *all)
@@ -296,6 +298,7 @@ macro_rules! computed {
                     runtime: runtime.downgrade(),
                     effect,
                     release,
+                    key: None,
                 },
             );
             handle.cast()
@@ -568,7 +571,8 @@ pub unsafe extern "C" fn zgx_app_runtime(app: *mut App<'_>) -> *const Runtime {
 pub unsafe extern "C" fn zgx_app_render(app: *mut App<'_>, view: *mut View) {
     // SAFETY: the caller's.
     let (app, view) = unsafe { (&mut *app, take_view(view)) };
-    app.cx.render(areas::reactive::hosted(view));
+    let handle = app.cx.render(areas::reactive::hosted(view));
+    areas::text::mounted(handle);
 }
 
 // Headless: an interface with no window, for tests.
@@ -757,13 +761,14 @@ pub unsafe extern "C" fn zgx_headless_mount(headless: *mut Headless, view: *mut 
     let (headless, view) = unsafe { (&mut *headless, take_view(view)) };
     let platform = zgx::platform::PlatformService(std::rc::Rc::new(StandIn::default()));
     let tasks = zgx::compose::TaskRunner::from_executor(headless.tasks.clone());
-    headless.ui.mount(zgx::compose::provide(
+    let handle = headless.ui.mount(zgx::compose::provide(
         tasks,
         zgx::compose::provide(
             headless.frames.clone(),
             zgx::compose::provide(platform, areas::reactive::hosted(view)),
         ),
     ));
+    areas::text::mounted(handle);
     headless.settle();
 }
 
@@ -955,6 +960,51 @@ pub unsafe extern "C" fn zgx_headless_paste(headless: *mut Headless) -> bool {
     let text = areas::reactive::platform().and_then(|p| p.0.clipboard_text());
     headless.ui.paste_into(&editor, text.as_deref());
     headless.settle();
+    true
+}
+
+/// Selects all the text of the selectable region holding the text showing
+/// exactly `text` and copies it, as a person's Select All and ⌘C do: its
+/// region's copy handlers hear it. What went on the clipboard, its text and
+/// HTML, lent to `f` for the call (`f` called twice: text, then HTML).
+/// False, `f` not called, if no text shows `text` or it isn't selectable.
+///
+/// # Safety
+/// `headless` is live; `text` is `len` bytes, live for the call; `f` is
+/// called with `data` and `user` during it.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_headless_copy(
+    headless: *mut Headless,
+    shows: *const u8,
+    len: usize,
+    f: platform::TextFn,
+    data: *mut c_void,
+    user: *mut c_void,
+) -> bool {
+    // SAFETY: the caller's.
+    let (headless, shows) = unsafe { (&mut *headless, text(shows, len).unwrap_or("")) };
+    headless.settle();
+    let node = {
+        let scene = headless.ui.scene.borrow();
+        find_text(&scene, scene.root(), shows)
+    };
+    if !node.is_some_and(|node| headless.ui.select_all_text(node)) {
+        return false;
+    }
+    let mut copied = None;
+    headless.ui.copy_selection_from(|content| {
+        copied = Some(content);
+        true
+    });
+    let Some(copied) = copied else {
+        return false;
+    };
+    let html = copied.html.unwrap_or_default();
+    // SAFETY: the caller's.
+    unsafe {
+        f(data, user, copied.text.as_ptr(), copied.text.len());
+        f(data, user, html.as_ptr(), html.len());
+    }
     true
 }
 

@@ -247,6 +247,7 @@ foreign lib {
 	zgx_headless_scrollbar :: proc(headless: Raw_Headless, out: ^[8]f32) -> bool ---
 	zgx_headless_system :: proc(headless: Raw_Headless, prefers, held: u32) ---
 	zgx_headless_paste :: proc(headless: Raw_Headless) -> bool ---
+	zgx_headless_copy :: proc(headless: Raw_Headless, text: [^]u8, len: uint, f: Raw_Text_Fn, data, user: rawptr) -> bool ---
 	zgx_headless_save_into :: proc(headless: Raw_Headless, dir: Raw_Str) ---
 	zgx_headless_download :: proc(f: Raw_Text_Fn, data, user: rawptr) -> rawptr ---
 	zgx_headless_sockets :: proc(headless: Raw_Headless, echo: bool) ---
@@ -493,6 +494,18 @@ foreign lib {
 	// The text area's (crates/zgx-c/src/text.rs).
 	zgx_load_font :: proc(bytes: [^]u8, len: uint, family: Raw_Text_Fn, why: Raw_Text_Fn, data, user: rawptr) -> bool ---
 	zgx_fade_now :: proc() -> f64 ---
+	zgx_number :: proc(n: f64, decimals: i32, flags, sign: u32, currency: [^]u8, currency_len: uint, f: Raw_Text_Fn, data, user: rawptr) ---
+	zgx_shortcut_text :: proc(keys: [^]u8, len: uint, f: Raw_Text_Fn, data, user: rawptr) ---
+	zgx_i18n_load :: proc(runtime: Raw_Runtime, dir: [^]u8, dir_len: uint, source: [^]u8, source_len: uint, why: Raw_Text_Fn, data, user: rawptr) -> bool ---
+	zgx_t :: proc(runtime: Raw_Runtime, key: [^]u8, key_len: uint, args: [^]Raw_Message_Arg, len: uint) -> rawptr ---
+	zgx_message_key :: proc(state: rawptr, f: Raw_Text_Fn, data, user: rawptr) -> bool ---
+	zgx_locale_set :: proc(locale: [^]u8, len: uint) ---
+	zgx_locale_get :: proc(tracked: bool, f: Raw_Text_Fn, data, user: rawptr) -> bool ---
+	zgx_locale_current :: proc(f: Raw_Text_Fn, data, user: rawptr) -> bool ---
+	zgx_markdown :: proc(text: [^]u8, len: uint, flags: u32, f: Raw_Text_Fn, data, user: rawptr) ---
+	zgx_markdown_parser_new :: proc(flags: u32) -> rawptr ---
+	zgx_markdown_parser_set :: proc(parser: rawptr, text: [^]u8, len: uint, f: Raw_Text_Fn, data, user: rawptr) ---
+	zgx_markdown_parser_free :: proc(parser: rawptr) ---
 
 	// The anim area's (crates/zgx-c/src/anim.rs).
 	zgx_anim :: proc(raw: ^Raw_Anim, why: Raw_Text_Fn, data, user: rawptr) -> rawptr ---

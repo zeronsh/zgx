@@ -1,0 +1,192 @@
+//! Styles a native tree gives as arrays, as the bindings write them: a
+//! gradient's stops (linear or radial) and shadows, read into the scene as
+//! a script's literals are.
+//!
+//! Its own binary: it needs the `native` feature, which the area binaries
+//! are built without.
+use zgx::canvas::GradientStop;
+use zgx::decoration::Background;
+use zgx::scene::{BoxShadow, Color, NodeId, NodeKind, QuadStyle, Transform};
+use zgx::widgets::Ui;
+use zgx_script::native::{RawNode, RawProp, RawShadow, RawStop, RawTree, kind, prop_names, tag};
+
+fn style(name: &str) -> u16 {
+    prop_names().position(|n| n == name).expect(name) as u16
+}
+fn num(name: &str, v: f64) -> RawProp {
+    RawProp {
+        prop: style(name),
+        tag: tag::NUM,
+        slot: 0,
+        word: 0,
+        a: v.to_bits(),
+        b: 0,
+        c: 0,
+    }
+}
+fn array<T>(name: &str, tag: u8, items: &[T]) -> RawProp {
+    RawProp {
+        prop: style(name),
+        tag,
+        slot: 0,
+        word: 0,
+        a: items.as_ptr() as u64,
+        b: items.len() as u64,
+        c: 0,
+    }
+}
+
+/// The scene's nodes, in the order the tree lists them.
+fn nodes(ui: &Ui) -> Vec<NodeId> {
+    let scene = ui.scene.borrow();
+    let mut out = Vec::new();
+    let mut stack = vec![scene.root()];
+    while let Some(at) = stack.pop() {
+        out.push(at);
+        stack.extend(scene.children(at).iter().rev().copied());
+    }
+    out
+}
+/// Its boxes, as quads, beside their nodes.
+fn quads(ui: &Ui) -> Vec<(NodeId, QuadStyle)> {
+    let scene = ui.scene.borrow();
+    nodes(ui)
+        .into_iter()
+        .filter_map(|at| match scene.kind(at) {
+            NodeKind::Quad(q) | NodeKind::Panel { quad: q, .. } => Some((at, q.clone())),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn gradients_and_shadows_from_arrays_reach_the_scene() {
+    let stops = [
+        RawStop {
+            offset: 0.,
+            rgba: 0xff0000ff,
+        },
+        RawStop {
+            offset: 1.,
+            rgba: 0x0000ff80,
+        },
+    ];
+    let shadows = [RawShadow {
+        x: 2.,
+        y: 4.,
+        blur: 6.,
+        spread: 1.,
+        rgba: 0x00ff00ff,
+    }];
+    let shape = [0.5f32, 0., 0.8];
+    let mut linear = array("gradient", tag::GRADIENT, &stops);
+    linear.word = 180f32.to_bits();
+    let mut radial = array("gradient", tag::RADIAL, &stops);
+    radial.c = shape.as_ptr() as u64;
+    let one = array("gradient", tag::GRADIENT, &stops[..1]);
+    let size = || [num("w", 20.), num("h", 20.)];
+    let props: Vec<Vec<RawProp>> = vec![
+        [linear, array("inset_shadow", tag::SHADOWS, &shadows)].into(),
+        [radial, array("shadow", tag::SHADOWS, &shadows)].into(),
+        [one, array("drop_shadow", tag::SHADOWS, &shadows)].into(),
+    ];
+    let mut tree = (Vec::new(), Vec::new());
+    for p in &props {
+        tree.0.push(RawNode {
+            kind: kind::DIV,
+            flags: 0,
+            props: tree.1.len() as u32,
+            props_len: (p.len() + 2) as u32,
+            kids: 0,
+            kids_len: 0,
+        });
+        tree.1.extend(p.iter().copied().chain(size()));
+    }
+    let kids = [0u32, 1, 2];
+    tree.0.push(RawNode {
+        kind: kind::COLUMN,
+        flags: 0,
+        props: tree.1.len() as u32,
+        props_len: 0,
+        kids: 0,
+        kids_len: 3,
+    });
+    let raw = RawTree {
+        nodes: tree.0.as_ptr(),
+        nodes_len: tree.0.len(),
+        props: tree.1.as_ptr(),
+        props_len: tree.1.len(),
+        kids: kids.as_ptr(),
+        kids_len: kids.len(),
+    };
+    let mut ui = Ui::new(400., 300.);
+    // SAFETY: a whole tree, its arrays live through the call.
+    ui.mount(unsafe { zgx_script::native::build(&raw) });
+    ui.prepare_frame();
+    let quads = quads(&ui);
+    let decorated: Vec<_> = quads
+        .iter()
+        .filter(|(_, q)| q.decoration.is_some() || q.shadow.is_some())
+        .collect();
+    assert_eq!(decorated.len(), 2, "{quads:#?}");
+    let (red, blue) = (Color(255, 0, 0, 255), Color(0, 0, 255, 128));
+    let shadow = BoxShadow {
+        color: Color(0, 255, 0, 255),
+        offset: Transform { x: 2., y: 4. },
+        // CSS's blur, the sigma half of it.
+        blur_radius: 3.,
+        spread: 1.,
+    };
+
+    // A CSS angle, 180 pointing down: zgx's a quarter turn on from +x.
+    let first = decorated[0].1.decoration.as_deref().unwrap();
+    match &first.background {
+        Some(Background::Linear { angle, stops }) => {
+            assert!((angle - std::f32::consts::FRAC_PI_2).abs() < 1e-5);
+            assert_eq!(
+                &stops[..],
+                [
+                    GradientStop {
+                        offset: 0.,
+                        color: red
+                    },
+                    GradientStop {
+                        offset: 1.,
+                        color: blue
+                    }
+                ]
+            );
+        }
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(first.inset_shadows.as_deref(), Some(&[shadow][..]));
+
+    // The radial's centre and radius, as its shader reads them.
+    let (second, quad) = decorated[1];
+    assert_eq!(quad.shadows(), [shadow]);
+    let scene = ui.scene.borrow();
+    assert_eq!(
+        scene.shader_uniforms(*second).params[0],
+        [0.5, 0., 0.8, 0.5]
+    );
+
+    // One stop is no gradient (no third box above); the drop shadow takes
+    // the first shadow.
+    let all = nodes(&ui);
+    let cast: Vec<_> = all.iter().filter_map(|&id| scene.drop_shadow(id)).collect();
+    assert_eq!(
+        cast.len(),
+        1,
+        "{:#?}",
+        all.iter().map(|&id| scene.kind(id)).collect::<Vec<_>>()
+    );
+    assert_eq!(
+        (
+            cast[0].offset.x,
+            cast[0].offset.y,
+            cast[0].blur,
+            cast[0].color
+        ),
+        (2., 4., 3., shadow.color)
+    );
+}

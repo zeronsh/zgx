@@ -244,6 +244,34 @@ impl NumberOptions {
     }
 }
 
+/// `n` as `ui.number` formats it: `decimals` digits after the point (none
+/// for whole numbers, else 2), a percent (`n` a fraction), compact (1.2K),
+/// its `sign` (`"auto"`, `"always"`, `"except_zero"`, `"never"`), thousands
+/// separators, and a currency symbol: C and Odin's `number`.
+#[cfg(feature = "native")]
+#[allow(clippy::too_many_arguments)]
+pub fn format_number(
+    n: f64,
+    decimals: Option<usize>,
+    percent: bool,
+    compact: bool,
+    sign: Option<&str>,
+    grouping: bool,
+    currency: Option<&str>,
+) -> String {
+    number(
+        n,
+        &NumberOptions {
+            decimals: decimals.map(|d| d.min(20)),
+            percent,
+            compact,
+            sign: sign.map(str::to_owned),
+            grouping,
+            currency: currency.map(str::to_owned),
+        },
+    )
+}
+
 /// `n` formatted as `o` says.
 fn number(n: f64, o: &NumberOptions) -> String {
     if !n.is_finite() {

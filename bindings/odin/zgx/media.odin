@@ -350,10 +350,11 @@ linear :: proc(x1, y1, x2, y2: f32, colors: []Rgba) -> Brush {
 }
 // `ui.radial(cx, cy, r, colors)`: a brush out from (`cx`, `cy`) to radius
 // `r` (`ry` down, for an ellipse), the last colour past it; `transform`
-// maps it after. The style of the name (a box's radial gradient) joins the
-// group as it comes.
+// maps it after. `ui.radial(ui.Radial_Gradient{…})`: the style, a box's
+// radial gradient.
 radial :: proc {
 	radial_brush,
+	radial_style,
 }
 @(private)
 radial_brush :: proc(cx, cy, r: f32, colors: []Rgba, ry: f32 = -1, transform: Maybe([6]f32) = nil) -> Brush {

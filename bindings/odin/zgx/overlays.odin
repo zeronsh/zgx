@@ -223,7 +223,8 @@ open_over_state :: proc(id: Str) -> Prop {
 	return {prop = in_overlays(EXTRA_OPEN_OVER), tag = TAG_STATE_STR, a = u64(uintptr(id))}
 }
 // Elements' ids found from now on (`zgx_ids_on`): asked once, by the first
-// `open_over`, so an app without one pays nothing for its ids.
+// `open_over` or `on_selection_copy`, so an app without one pays nothing
+// for its ids.
 @(private, thread_local)
 ids_asked: bool
 @(private)
