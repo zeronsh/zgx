@@ -348,3 +348,114 @@ fn an_underline_below_its_box_still_draws() {
     assert_eq!(bottom, 21., "the box ends above the line");
     assert_eq!(lit, vec![26], "the underline's row");
 }
+
+/// An overline (`Decoration::lines`) is drawn where Chrome draws
+/// `text-decoration: overline`: its thickness in whole rows above the text's
+/// top, its ascent rounded above the baseline, past the text's box; a double
+/// one's second line above the first, and one drawn with an underline both.
+/// Chrome's rows, from the parity harness's `overline` scene.
+#[test]
+fn overlines_sit_where_chrome_draws_them() {
+    // Scale, thickness, style, an underline too, and the rows lit wholly
+    // across, the text's box 10 points down.
+    for (scale, thickness, style, under, want) in [
+        (1., 1., LineStyle::Solid, false, vec![9]),
+        (2., 1., LineStyle::Solid, false, vec![18, 19]),
+        (1., 2., LineStyle::Solid, true, vec![8, 9, 27, 28]),
+        (
+            2.,
+            2.,
+            LineStyle::Solid,
+            true,
+            vec![16, 17, 18, 19, 54, 55, 56, 57],
+        ),
+        (1., 1., LineStyle::Double, false, vec![7, 9]),
+        (2., 1., LineStyle::Double, false, vec![15, 16, 18, 19]),
+    ] {
+        let (w, h) = ((120. * scale) as u32, (40. * scale) as u32);
+        let mut gpu = GpuRenderer::new(w, h).unwrap();
+        gpu.set_scale_factor(scale);
+        FontData::new(GEIST.to_vec())
+            .unwrap()
+            .replace_in(&mut gpu.text_system().borrow_mut());
+        let mut scene = Scene::new(120., 40.);
+        scene.set_pixel_scale(scale);
+        gpu.install_text(&mut scene);
+        let rich = RichText::new(
+            "HHHHHHHH",
+            vec![TextRun {
+                range: 0..8,
+                font: geist(None),
+                font_size: 16.,
+                color: Color(255, 255, 255, 255),
+                underline: Some(Decoration::new(thickness).line(style).lines(under, true)),
+                ..Default::default()
+            }],
+        )
+        .unwrap();
+        let node = scene.append(
+            scene.root(),
+            NodeKind::RichText {
+                text: Arc::new(rich),
+            },
+            Style {
+                width: Some(120.),
+                ..Default::default()
+            },
+        );
+        scene.set_transform(node, zgx::scene::Transform { x: 0., y: 10. });
+        let d = scene.flush().damage;
+        gpu.render(&scene, &d).unwrap();
+        let pixels = gpu.readback().unwrap();
+        let (w, h) = (w as usize, h as usize);
+        let lit: Vec<usize> = (0..h)
+            .filter(|y| {
+                (4 * scale as usize..60 * scale as usize)
+                    .all(|x| pixels[(y * w + x) * 4 + 3] == 255)
+            })
+            .collect();
+        assert_eq!(
+            lit, want,
+            "{style:?} {thickness} thick at {scale}x, an underline too: {under}"
+        );
+    }
+}
+
+/// An overline's top is its thickness above the text's top, the font's
+/// ascent rounded as Blink rounds it, whichever way that rounds: Geist's
+/// ascent is 1.005 em, 16.08 pixels at 16 px and 100.5 at 100.
+#[test]
+fn an_overline_stands_on_the_rounded_ascent() {
+    let gpu = GpuRenderer::new(16, 16).expect("a GPU adapter");
+    FontData::new(GEIST.to_vec())
+        .unwrap()
+        .replace_in(&mut gpu.text_system().borrow_mut());
+    let (fonts, cache) = (gpu.text_system(), gpu.text_cache());
+    let (mut fonts, mut cache) = (fonts.borrow_mut(), cache.borrow_mut());
+    // Size, thickness, and the line's top and rows from the baseline.
+    for (size, thickness, top, rows) in [
+        (16., 1., -17., 1.),
+        (100., 1., -102., 1.),
+        (100., 3., -104., 3.),
+    ] {
+        let rich = RichText::new(
+            "Retained",
+            vec![TextRun {
+                range: 0..8,
+                font: geist(None),
+                font_size: size,
+                underline: Some(Decoration::new(thickness).lines(false, true)),
+                ..Default::default()
+            }],
+        )
+        .unwrap();
+        let (glyphs, decorations, _) =
+            zgx_gpu::rich_glyph_places(&mut fonts, &mut cache, &rich, 10_000., 1_000., 1.);
+        let baseline = glyphs[0].2;
+        let got: Vec<_> = decorations
+            .iter()
+            .map(|d| (d.bounds.y - baseline, d.bounds.height))
+            .collect();
+        assert_eq!(got, vec![(top, rows)], "{size} px, {thickness} thick");
+    }
+}

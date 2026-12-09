@@ -91,7 +91,14 @@ pub struct Decoration {
     /// None, as CSS's `auto`: a device pixel, or half its thickness where
     /// that is more.
     offset: Option<f32>,
+    /// Which of CSS's `text-decoration-line`s it draws as a run's
+    /// `underline` (`lines`): `NO_UNDER`, `OVER`.
+    lines: u8,
 }
+/// `Decoration::lines`: no line under the text.
+const NO_UNDER: u8 = 1;
+/// `Decoration::lines`: a line over the text (an overline).
+const OVER: u8 = 2;
 impl Decoration {
     /// A decoration `thickness` logical pixels thick (1 unless that is
     /// finite and positive), in the run's colour.
@@ -109,6 +116,7 @@ impl Decoration {
             thickness,
             line: LineStyle::Solid,
             offset: None,
+            lines: 0,
         }
     }
     /// Drawn as `line`.
@@ -131,14 +139,16 @@ impl Decoration {
         }
         self
     }
-    /// How far below its text's box it can draw in a `font_size` run
-    /// (`text_layout::line_reach`): nothing where it lies in the line's
-    /// descent, inside its text's ink, as a solid line at `auto` no thicker
-    /// than CSS's `auto` (a tenth of the font size) does. Set lower, thicker,
-    /// doubled or waved, it can draw past.
+    /// How far past its text's box, below and above, it can draw in a
+    /// `font_size` run (`text_layout::line_reach`): nothing where it lies in
+    /// the line's descent, inside its text's ink, as a solid underline at
+    /// `auto` no thicker than CSS's `auto` (a tenth of the font size) does.
+    /// Set lower, thicker, doubled or waved, or over its text, it can draw
+    /// past.
     #[doc(hidden)]
     pub fn reach(self, font_size: f32) -> f32 {
         let within = self.offset.is_none()
+            && !self.has_overline()
             && self.line == LineStyle::Solid
             && self.thickness <= (font_size / 10.).max(1.);
         match within {
@@ -161,6 +171,31 @@ impl Decoration {
     /// Its thickness, in logical pixels.
     pub fn thickness(self) -> f32 {
         self.thickness
+    }
+    /// As a run's `underline`, the lines of CSS's `text-decoration-line` it
+    /// draws: under its text (the default), over it (`overline`), or both,
+    /// in one style, colour and thickness as CSS draws them.
+    #[doc(hidden)]
+    pub fn lines(mut self, under: bool, over: bool) -> Self {
+        self.lines = (u8::from(!under) * NO_UNDER) | (u8::from(over) * OVER);
+        if over {
+            crate::text_layout::note_line_past_box();
+        }
+        self
+    }
+    /// Whether it draws a line under its text (`lines`).
+    #[doc(hidden)]
+    pub fn has_underline(self) -> bool {
+        self.lines & NO_UNDER == 0
+    }
+    /// Whether it draws a line over its text (`lines`).
+    #[doc(hidden)]
+    pub fn has_overline(self) -> bool {
+        self.lines & OVER != 0
+    }
+    /// What says where and how it is drawn, apart from its colour.
+    fn geometry(self) -> (f32, Option<f32>, LineStyle, u8) {
+        (self.thickness, self.offset, self.line, self.lines)
     }
 }
 impl Default for Decoration {
@@ -474,8 +509,8 @@ impl RichText {
         self.box_spans = true;
         self
     }
-    /// How far below its box its underlines can draw (`Decoration::reach`):
-    /// 0 with none. Worked out from its runs each
+    /// How far below and above its box its underlines and overlines can
+    /// draw (`Decoration::reach`): 0 with none. Worked out from its runs each
     /// time: only where some text's lines reach past their box is it asked.
     #[doc(hidden)]
     pub fn line_reach(&self) -> f32 {
@@ -537,8 +572,8 @@ impl RichText {
         self.same_metrics(other)
             && self.runs.iter().zip(other.runs.iter()).all(|(a, b)| {
                 a.background.is_some() == b.background.is_some()
-                    && a.underline.map(|d| (d.thickness(), d.offset, d.line))
-                        == b.underline.map(|d| (d.thickness(), d.offset, d.line))
+                    && a.underline.map(Decoration::geometry)
+                        == b.underline.map(Decoration::geometry)
                     && a.strikethrough.map(|d| (d.thickness(), d.line))
                         == b.strikethrough.map(|d| (d.thickness(), d.line))
             })
