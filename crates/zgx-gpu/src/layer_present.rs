@@ -1426,6 +1426,13 @@ impl Layer {
         if drawables.layer.isOpaque() != opaque {
             transaction(|| drawables.layer.setOpaque(opaque));
         }
+        // First drawable showing over hidden plain tiles must synchronize with
+        // the `CATransaction` that unhides the layer (`present_drawable`);
+        // steady-state frames already showing drawables present asynchronously.
+        let transactional = !drawables.shown;
+        if drawables.layer.presentsWithTransaction() != transactional {
+            drawables.layer.setPresentsWithTransaction(transactional);
+        }
         let asked = std::time::Instant::now();
         let drawable = {
             let _wait = zgx::profile::span(zgx::profile::Phase::Wait);
@@ -1451,6 +1458,13 @@ impl Layer {
             .as_ref()
             .is_some_and(|drawables| drawables.shown)
     }
+    /// Whether a drawable acquired for the current frame has not yet been
+    /// presented (left for `present_drawable`, not taken by `take_drawable`).
+    pub fn has_pending_drawable(&self) -> bool {
+        self.drawables
+            .as_ref()
+            .is_some_and(|drawables| drawables.pending.is_some())
+    }
     /// Frames wait for drawables a refresh behind (`phase_watch`): the last
     /// wait, once, for the host to skip a tick.
     pub fn take_rephase(&mut self) -> Option<std::time::Duration> {
@@ -1470,11 +1484,12 @@ impl Layer {
         drawables.pending.take()
     }
     /// Present the frame drawn into the pending drawable, if its command
-    /// buffer did not (a frame wgpu encoded, or one a GPU view's plane moves
-    /// with), after the work already on `queue`; the drawable layer shows
-    /// over the hidden tiles. `transactional`: in the caller's transaction,
-    /// once that work is scheduled (a plane moving with it), not by Metal on
-    /// its own: the main thread waits for the commit on such a frame.
+    /// buffer did not (a frame wgpu encoded, a `plain -> drawable` transition,
+    /// or one a GPU view's plane moves with), after the work already on
+    /// `queue`; the drawable layer shows over the hidden tiles. `transactional`:
+    /// in the caller's transaction, once that work is finished or scheduled
+    /// (a plane moving with it, or unhiding the drawable layer for the first
+    /// time over hidden plain tiles), not by Metal on its own.
     pub fn present_drawable(
         &mut self,
         queue: Option<&ProtocolObject<dyn MTLCommandQueue>>,
@@ -1483,29 +1498,43 @@ impl Layer {
         let Some(drawables) = &mut self.drawables else {
             return;
         };
+        let showing = !drawables.shown;
+        let transactional = transactional || showing;
         if drawables.layer.presentsWithTransaction() != transactional {
             drawables.layer.setPresentsWithTransaction(transactional);
         }
-        if let Some(drawable) = drawables.pending.take() {
-            if transactional {
-                // Its work scheduled before the transaction (`schedule_plane`
-                // on the same queue): shown with it, no wait in it.
-                drawable.present();
-            } else if let Some(buffer) = queue.and_then(|queue| queue.commandBuffer()) {
-                buffer.presentDrawable(ProtocolObject::<dyn MTLDrawable>::from_ref(&*drawable));
-                buffer.commit();
-            }
-        }
-        if !drawables.shown {
+        let pending = drawables.pending.take();
+        if showing {
             drawables.shown = true;
             let layer = drawables.layer.clone();
+            let host = self.host.bounds();
+            let scale = self.host.contentsScale();
             transaction(|| {
                 self.place_loops();
+                if layer.frame() != host {
+                    layer.setFrame(host);
+                }
+                if layer.contentsScale() != scale {
+                    layer.setContentsScale(scale);
+                }
+                if let Some(drawable) = pending {
+                    drawable.present();
+                }
                 layer.setHidden(false);
                 hide_tiles(&self.plain, None);
             });
             self.plain_shows.set(false);
         } else {
+            if let Some(drawable) = pending {
+                if transactional {
+                    // Its work finished or scheduled before the transaction
+                    // (`finish_direct` / `schedule_plane`): shown with it.
+                    drawable.present();
+                } else if let Some(buffer) = queue.and_then(|queue| queue.commandBuffer()) {
+                    buffer.presentDrawable(ProtocolObject::<dyn MTLDrawable>::from_ref(&*drawable));
+                    buffer.commit();
+                }
+            }
             self.flush_loops();
         }
     }
@@ -1523,6 +1552,13 @@ impl Layer {
         {
             drawables.shown = false;
             drawables.layer.setHidden(true);
+            // Do NOT clear `drawables.layer.setContents(None)` here: unlike
+            // always-transactional planes, a `CAMetalLayer` that presents
+            // asynchronously keeps its internal `CAImageQueue` in `contents`.
+            // Clearing `contents` detaches that queue and breaks subsequent
+            // `presentDrawable:` calls. Instead, `plain -> drawable` prevents
+            // flashing an old frame by presenting the new drawable in the same
+            // `CATransaction` that unhides the layer (`present_drawable`).
         }
     }
     /// Drop the drawable layer and its pool (at rest, showing a tile).
