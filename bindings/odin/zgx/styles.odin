@@ -682,12 +682,28 @@ cols_num :: #force_inline proc(v: f32) -> Prop {return num(.Cols, v)}
 cols_text :: #force_inline proc(v: string) -> Prop {return text_prop(.Cols, v)}
 cols :: proc {cols_num, cols_text}
 
+@(private = "file")
+rows_num :: #force_inline proc(v: f32) -> Prop {return num(.Rows, v)}
+@(private = "file")
+rows_text :: #force_inline proc(v: string) -> Prop {return text_prop(.Rows, v)}
+rows :: proc {rows_num, rows_text}
+
 border_dash :: #force_inline proc(a, b: f32) -> Prop {return two_prop(.Border_Dash, a, b)}
 
 fade :: #force_inline proc(a, b: f32) -> Prop {return two_prop(.Fade, a, b)}
 
 fade_x :: #force_inline proc(a, b: f32) -> Prop {return two_prop(.Fade_X, a, b)}
 
+object_position :: #force_inline proc(a, b: f32) -> Prop {return two_prop(.Object_Position, a, b)}
+
+origin :: #force_inline proc(a, b: f32) -> Prop {return two_prop(.Origin, a, b)}
+
+outline_dash :: #force_inline proc(a, b: f32) -> Prop {return two_prop(.Outline_Dash, a, b)}
+
+@(private)
+size_style_num :: #force_inline proc(v: f32) -> Prop {return two_prop(.Size, v, v)}
+@(private)
+size_style_pair :: #force_inline proc(a, b: f32) -> Prop {return two_prop(.Size, a, b)}
 corners :: #force_inline proc(tl, tr, br, bl: f32) -> Prop {return four_prop(.Corners, tl, tr, br, bl)}
 
 border_sides :: #force_inline proc(top, right, bottom, left: f32) -> Prop {return four_prop(.Border_Sides, top, right, bottom, left)}
@@ -695,6 +711,8 @@ border_sides :: #force_inline proc(top, right, bottom, left: f32) -> Prop {retur
 clip_inset :: #force_inline proc(top, right, bottom, left: f32) -> Prop {return four_prop(.Clip_Inset, top, right, bottom, left)}
 
 fade_sides :: #force_inline proc(top, right, bottom, left: f32) -> Prop {return four_prop(.Fade_Sides, top, right, bottom, left)}
+
+slice :: #force_inline proc(top, right, bottom, left: f32) -> Prop {return four_prop(.Slice, top, right, bottom, left)}
 
 align :: #force_inline proc(v: string) -> Prop {return text_prop(.Align, v)}
 
@@ -733,6 +751,8 @@ grid_column :: #force_inline proc(v: string) -> Prop {return text_prop(.Grid_Col
 grid_row :: #force_inline proc(v: string) -> Prop {return text_prop(.Grid_Row, v)}
 
 image_rendering :: #force_inline proc(v: string) -> Prop {return text_prop(.Image_Rendering, v)}
+
+outline_style :: #force_inline proc(v: string) -> Prop {return text_prop(.Outline_Style, v)}
 
 items :: #force_inline proc(v: Word) -> Prop {return word_prop(.Items, v)}
 

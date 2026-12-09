@@ -309,12 +309,28 @@ const TAKES: &[(&str, &[&str])] = &[
     ("Shadow_Token Token", &["shadow"]),
     ("Font_Token Token", &["font"]),
     // A grid's columns: a count, or tracks ("1fr 2fr", "repeat(3, 1fr)").
-    ("f32 string", &["cols"]),
-    // Two numbers: a dash's length and gap, a fade's two edges.
-    ("pair", &["border_dash", "fade", "fade_x"]),
+    ("f32 string", &["cols", "rows"]),
+    // Two numbers: a dash's length and gap, a fade's two edges, a point in
+    // fractions of the box.
+    (
+        "pair",
+        &[
+            "border_dash",
+            "fade",
+            "fade_x",
+            "object_position",
+            "origin",
+            "outline_dash",
+        ],
+    ),
+    // Width and height at once, or a number for both (as a script's is).
+    ("both pair", &["size"]),
     // Each corner, or each side.
     ("corners", &["corners"]),
-    ("sides", &["border_sides", "clip_inset", "fade_sides"]),
+    (
+        "sides",
+        &["border_sides", "clip_inset", "fade_sides", "slice"],
+    ),
     // Text, as a script gives it, checked as the element styles.
     (
         "string",
@@ -338,6 +354,7 @@ const TAKES: &[(&str, &[&str])] = &[
             "grid_column",
             "grid_row",
             "image_rendering",
+            "outline_style",
         ],
     ),
     (
@@ -383,10 +400,11 @@ const TAKES: &[(&str, &[&str])] = &[
 
 /// Styles named as elements or other procs are: `ui.grid()` the style,
 /// `ui.grid({…})` the element; `ui.blur(4)` the style, `ui.blur(r)` a ref's
-/// focus let go. The other's file groups them under the name: the style's
-/// proc `{name}_style`, or its procs `{name}_style_{kind}` (a group holds
-/// no group).
-const ELEMENTS_TOO: &[&str] = &["grid", "blur"];
+/// focus let go; `ui.size(40, 24)` the style, `ui.size(width)` a split's
+/// state. The other's file groups them under the name: the style's proc
+/// `{name}_style`, or its procs `{name}_style_{kind}` (a group holds no
+/// group).
+const ELEMENTS_TOO: &[&str] = &["grid", "blur", "size"];
 
 fn styles() -> String {
     let mut out = String::new();
@@ -422,6 +440,10 @@ fn styles() -> String {
                     "Rgba" => (
                         "rgba",
                         format!("(c: Rgba) -> Prop {{return rgba_prop(.{id}, c)}}"),
+                    ),
+                    "both" => (
+                        "num",
+                        format!("(v: f32) -> Prop {{return two_prop(.{id}, v, v)}}"),
                     ),
                     "pair" => (
                         "pair",
