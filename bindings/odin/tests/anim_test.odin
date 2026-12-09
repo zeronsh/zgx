@@ -61,3 +61,66 @@ spring_to_runs_a_state_to_its_target :: proc(t: ^testing.T) {
 	testing.expect(t, ui.has_text(h, "page 3"))
 	testing.expect_value(t, ui.spring_stop(run), 0)
 }
+
+tall_part :: proc() -> ui.Node {return ui.div({ui.w(40), ui.h(100), ui.text({"tall part"})})}
+short_part :: proc() -> ui.Node {return ui.div({ui.w(40), ui.h(20), ui.text({"short part"})})}
+wide_part :: proc() -> ui.Node {return ui.div({ui.w(120), ui.h(20)})}
+narrow_part :: proc() -> ui.Node {return ui.div({ui.w(40), ui.h(20)})}
+
+@(test)
+layout_changes_ease_their_size_and_moves :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	tall := ui.state(false)
+	// Named: the engine made at the first layout element's mount builds
+	// this tree again, once.
+	ui.mount(h, ui.column({
+		ui.id("layout page"),
+		ui.column({ui.layout(), ui.layout_duration(200), ui.layout_ease("linear"), ui.layout_clip(), ui.show(tall, tall_part, short_part)}),
+		ui.text({"after the box"}),
+		ui.row({
+			ui.show(tall, wide_part, narrow_part),
+			ui.column({ui.layout(.Position), ui.layout_duration(200), ui.layout_ease("linear"), ui.text({"moved"})}),
+		}),
+	}))
+	ui.wait(h, 0)
+	before, ok := ui.headless_bounds(h, "after the box")
+	testing.expect(t, ok)
+	moved_before, _ := ui.headless_bounds(h, "moved", 1)
+	ui.set(tall, true)
+	// Half way: what follows the box is on its way down, by its margin
+	// easing; the moved column eases too, from where it was.
+	ui.wait(h, 100)
+	half, _ := ui.headless_bounds(h, "after the box")
+	testing.expectf(t, half[1] > before[1] + 10 && half[1] < before[1] + 70, "half way: %v from %v", half, before)
+	moved_half, _ := ui.headless_bounds(h, "moved", 1)
+	ui.wait(h, 300)
+	after, _ := ui.headless_bounds(h, "after the box")
+	testing.expectf(t, abs(after[1] - (before[1] + 80)) < 0.5, "settled: %v from %v", after, before)
+	moved_after, _ := ui.headless_bounds(h, "moved", 1)
+	// Layout moved the column 80 points right in its row at once; it
+	// showed between on the way.
+	testing.expectf(t, abs(moved_after[0] - (moved_before[0] + 80)) < 0.5, "moved: %v from %v", moved_after, moved_before)
+	testing.expectf(t, moved_half[0] > moved_before[0] + 10 && moved_half[0] < moved_after[0] - 10, "moving: %v from %v", moved_half, moved_before)
+}
+
+shared_a :: proc() -> ui.Node {return ui.div({ui.layout_id("marker"), ui.layout_duration(200), ui.layout_ease("linear"), ui.w(20), ui.h(20), ui.text({"marker"})})}
+shared_b :: proc() -> ui.Node {return ui.div({ui.ml(200), ui.layout_id("marker"), ui.layout_duration(200), ui.layout_ease("linear"), ui.w(20), ui.h(20), ui.text({"marker"})})}
+
+@(test)
+a_layout_id_moves_from_where_the_last_with_it_showed :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	moved := ui.state(false)
+	ui.mount(h, ui.column({ui.show(moved, shared_b, shared_a)}))
+	ui.wait(h, 0)
+	from, ok := ui.headless_bounds(h, "marker", 1)
+	testing.expect(t, ok)
+	ui.set(moved, true)
+	ui.wait(h, 100)
+	half, _ := ui.headless_bounds(h, "marker", 1)
+	ui.wait(h, 300)
+	to, _ := ui.headless_bounds(h, "marker", 1)
+	testing.expectf(t, abs(to[0] - (from[0] + 200)) < 0.5, "landed: %v from %v", to, from)
+	testing.expectf(t, half[0] > from[0] + 20 && half[0] < to[0] - 20, "on the way: %v", half)
+}
