@@ -2318,9 +2318,15 @@ fn draw_label(
     let (x, y, size) = label.at;
     let zoom = scale * view.scale;
     // Turned off the right angles, rasterized twice as fine and averaged
-    // down, as a window's turned layer is (`tilted`).
+    // down, as a window's turned layer is (`tilted`). Not where an entry of
+    // its matrix is 0 (a scale, a quarter turn, a shear): its rows (or
+    // columns) are then the pixel grid's, each moved along it, which the
+    // upright raster sampled bilinear draws as Chrome does, its rows where
+    // the upright text's are (a label sheared across by half its height
+    // kept its ink's top and bottom rows in Chrome on Linux; twice as fine
+    // it lost a row of its top, hinted on the finer grid).
     let t = label.transform;
-    let square = (t.b == 0. && t.c == 0.) || (t.a == 0. && t.d == 0.);
+    let square = t.a == 0. || t.b == 0. || t.c == 0. || t.d == 0.;
     let fine = match square {
         true => 1.,
         false => crate::SUPERSAMPLED,
