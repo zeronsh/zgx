@@ -95,6 +95,18 @@ fn a_blur_animated_frame_by_frame_takes_a_quarter_of_the_atlas_at_most() {
 }
 
 #[test]
+fn a_still_windows_shadows_all_have_their_tiles_in_its_first_frame() {
+    let mut scene = Scene::new(900., 700.);
+    let mut gpu = GpuRenderer::new(900, 700).expect("a GPU adapter");
+    // Tiles of 128 and 96 texels a side: more than a quarter of the atlas
+    // together. No frame comes after the first to draw them again, so both
+    // have theirs in it, as Chrome's are blurred boxes from the first.
+    boxes(&mut scene, &[1.5, 3.]);
+    draw(&mut scene, &mut gpu);
+    assert_eq!(gpu.debug_shadow_tiles().0, 2);
+}
+
+#[test]
 fn shadow_tiles_never_grow_the_atlas() {
     let mut scene = Scene::new(900., 700.);
     let mut gpu = GpuRenderer::new(900, 700).expect("a GPU adapter");
