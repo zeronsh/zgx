@@ -84,6 +84,11 @@ pub(crate) struct MetalFrame {
     basic: Pipeline,
     opaque: Pipeline,
     copy_offset: Pipeline,
+    /// The quads' library (draw.metal), for `shadow`.
+    draw: Library,
+    /// `Shading::Shadow`'s pipeline (`shade`, `full` being `shade_plain`),
+    /// made with the first frame drawing a tiled shadow (`None`: it wasn't).
+    shadow: std::cell::OnceCell<Option<Pipeline>>,
     /// Compiled with the first filter (None: not here).
     blur: std::cell::OnceCell<Option<Blur>>,
     /// Layer effects' pipelines (effects.wgsl), with the first effect.
@@ -201,9 +206,11 @@ pub(crate) struct Parts {
     basic: Pipeline,
     opaque: Pipeline,
     copy_offset: Pipeline,
+    draw: Library,
     blur: Option<Blur>,
 }
-// SAFETY: A device and render pipeline states only: Metal's devices are
+// SAFETY: A device, a library and render pipeline states (and the names
+// of the library's functions): Metal's devices and libraries are
 // thread-safe, and a pipeline state is immutable once made.
 unsafe impl Send for Parts {}
 
@@ -230,11 +237,12 @@ impl Parts {
             library.pipeline(&raw, vertex, fragment, MTLPixelFormat::BGRA8Unorm, blend)
         };
         Ok(Self {
-            full: pipeline(&draw, "vs", "fs", Blend::Over)?,
-            full_clear: pipeline(&draw, "vs", "fs", Blend::Replace)?,
+            full: pipeline(&draw, "vs", "fs_plain", Blend::Over)?,
+            full_clear: pipeline(&draw, "vs", "fs_plain", Blend::Replace)?,
             basic: pipeline(&draw, "vs_basic", "fs_basic", Blend::Over)?,
             opaque: pipeline(&draw, "vs_basic", "fs_basic", Blend::Replace)?,
             copy_offset: pipeline(&copy, "vs", "fs", Blend::Replace)?,
+            draw,
             blur: None,
             device: raw,
         })
@@ -275,6 +283,7 @@ impl MetalFrame {
             basic,
             opaque,
             copy_offset,
+            draw,
             blur,
         } = parts;
         Ok(Self {
@@ -283,6 +292,8 @@ impl MetalFrame {
             basic,
             opaque,
             copy_offset,
+            draw,
+            shadow: std::cell::OnceCell::new(),
             device: raw,
             queue: queue.clone(),
             blur: blur.map_or_else(std::cell::OnceCell::new, |blur| {
@@ -607,6 +618,21 @@ impl MetalFrame {
     fn pipeline(&self, shading: Shading) -> Pipeline {
         match shading {
             Shading::Full => self.full.clone(),
+            Shading::Shadow => self
+                .shadow
+                .get_or_init(|| {
+                    self.draw
+                        .pipeline(
+                            &self.device,
+                            "vs",
+                            "fs",
+                            MTLPixelFormat::BGRA8Unorm,
+                            Blend::Over,
+                        )
+                        .ok()
+                })
+                .clone()
+                .unwrap_or_else(|| self.full.clone()),
             Shading::Basic => self.basic.clone(),
             Shading::Opaque => self.opaque.clone(),
             Shading::Polyline => self
@@ -1013,6 +1039,7 @@ impl Frame {
         let bound = match (shading, clear) {
             (
                 Shading::Full
+                | Shading::Shadow
                 | Shading::Fill(_)
                 | Shading::Filter(_)
                 | Shading::Blend

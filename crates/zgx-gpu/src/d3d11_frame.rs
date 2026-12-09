@@ -76,6 +76,9 @@ static THREADED: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
 /// draw.wgsl's and copy_offset.wgsl's entry points, compiled ahead.
 const DRAW_VS: &[u8] = include_bytes!("dxbc/draw_vs.dxbc");
 const DRAW_FS: &[u8] = include_bytes!("dxbc/draw_fs.dxbc");
+/// `fs` without a shadow's corner tiles: `Shading::Full`'s (draw.wgsl's
+/// `shade_plain`).
+const DRAW_FS_PLAIN: &[u8] = include_bytes!("dxbc/draw_fs_plain.dxbc");
 const BASIC_VS: &[u8] = include_bytes!("dxbc/draw_vs_basic.dxbc");
 const BASIC_FS: &[u8] = include_bytes!("dxbc/draw_fs_basic.dxbc");
 const COPY_VS: &[u8] = include_bytes!("dxbc/copy_offset_vs.dxbc");
@@ -157,6 +160,8 @@ enum Bound {
     /// Gradient text's (`Shading::SourceIn`, `Shading::Behind`).
     SourceIn,
     Behind,
+    /// `Shading::Shadow`'s: `fs`, `Full` being `fs_plain`.
+    Shadow,
 }
 
 /// What an app's shader draws as: a shader fill (`Shading::Fill`) or a
@@ -342,7 +347,7 @@ pub(crate) struct Device {
     pub(crate) device: ID3D11Device,
     pub(crate) context: ID3D11DeviceContext,
     /// By `Bound`, in its order.
-    pipelines: [Pipeline; 8],
+    pipelines: [Pipeline; 9],
     /// Layer effects' passes (`Device::effects`): across, then down.
     effect_pipelines: [Pipeline; 2],
     /// Image effects' pixel stage (`Shading::ImageEffect`), made when an
@@ -454,7 +459,8 @@ impl Device {
             state.ok_or_else(|| GpuError("Direct3D 11 made no blend state".into()))
         };
         let (full_vs, basic_vs) = (vertex(DRAW_VS)?, vertex(BASIC_VS)?);
-        let (full_fs, basic_fs) = (pixel(DRAW_FS)?, pixel(BASIC_FS)?);
+        let (full_fs, basic_fs) = (pixel(DRAW_FS_PLAIN)?, pixel(BASIC_FS)?);
+        let shadow_fs = pixel(DRAW_FS)?;
         let (full_layout, basic_layout) = (layout(&quads, DRAW_VS)?, layout(&quads, BASIC_VS)?);
         // Premultiplied alpha, as wgpu's PREMULTIPLIED_ALPHA_BLENDING, or
         // the colour replacing the target's; and lib.rs's SOURCE_IN and
@@ -489,8 +495,9 @@ impl Device {
                 layout: layout(&quads, POLYLINE_VS)?,
                 blend: over.clone(),
             },
-            pipeline(&full_vs, &full_fs, &full_layout, &source_in),
-            pipeline(&full_vs, &full_fs, &full_layout, &behind),
+            pipeline(&full_vs, &shadow_fs, &full_layout, &source_in),
+            pipeline(&full_vs, &shadow_fs, &full_layout, &behind),
+            pipeline(&full_vs, &shadow_fs, &full_layout, &over),
         ];
         // Replacing, as effects.wgsl's pipelines write (no blending).
         let effect_vs = vertex(EFFECTS_VS)?;
@@ -2424,6 +2431,9 @@ impl Frame<'_> {
             (Shading::Polyline, false) => Bound::Polyline,
             (Shading::SourceIn, false) => Bound::SourceIn,
             (Shading::Behind, false) => Bound::Behind,
+            // Continuous corners drawn circular (`GpuRenderer::d3d11_leave_out`)
+            // and shaders still compiling come as `Shadow`.
+            (Shading::Shadow, false) => Bound::Shadow,
             // Nothing else is drawn here (`GpuRenderer::d3d11_lacks`).
             (_, false) => Bound::Full,
         };
@@ -2846,6 +2856,7 @@ mod tests {
                 &[
                     ("vs", "vs_5_0", DRAW_VS),
                     ("fs", "ps_5_0", DRAW_FS),
+                    ("fs_plain", "ps_5_0", DRAW_FS_PLAIN),
                     ("vs_basic", "vs_5_0", BASIC_VS),
                     ("fs_basic", "ps_5_0", BASIC_FS),
                 ][..],

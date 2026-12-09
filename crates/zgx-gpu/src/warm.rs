@@ -75,12 +75,12 @@ impl Quads {
     pub(crate) fn make(device: &wgpu::Device, layout: &wgpu::PipelineLayout) -> Self {
         let shader = crate::quad_shader(device);
         let pipeline =
-            |blend, basic| crate::quad_pipeline(device, &shader, layout, blend, None, basic);
+            |blend, stage| crate::quad_pipeline(device, &shader, layout, blend, None, stage);
         Self {
-            full: pipeline(Some(crate::OVER), false),
-            full_clear: pipeline(None, false),
-            basic: pipeline(Some(crate::OVER), true),
-            basic_clear: pipeline(None, true),
+            full: pipeline(Some(crate::OVER), crate::Stage::Plain),
+            full_clear: pipeline(None, crate::Stage::Plain),
+            basic: pipeline(Some(crate::OVER), crate::Stage::Basic),
+            basic_clear: pipeline(None, crate::Stage::Basic),
             shader,
         }
     }
