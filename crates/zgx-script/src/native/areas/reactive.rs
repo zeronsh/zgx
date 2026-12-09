@@ -583,7 +583,7 @@ unsafe fn mapped(view: View, map: &RawProp, to: &RawProp) -> View {
         (tag::STATE_F32, a) => (None, Some(unsafe { crate::native::held::<f32>(a) })),
         _ => return view,
     };
-    view.more_style(move |out| {
+    view.more_style(move |_, out| {
         let read = |end: &End| match end {
             End::Num(v) => *v,
             End::State(s) => s.get(),

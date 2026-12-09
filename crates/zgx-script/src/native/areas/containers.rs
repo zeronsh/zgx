@@ -912,15 +912,16 @@ unsafe fn sized_list_of(own: &[RawProp]) -> View {
                 let mut out = RawTree::EMPTY;
                 // SAFETY: the caller's: a whole tree written, or none; the
                 // handle taken back once (the effect's keeps the state).
-                unsafe {
+                // Given what the nodes above provided, as each row is.
+                super::reactive::given(cx, || unsafe {
                     f(data, user, key, now as u64, raw.cast(), &mut out);
                     let view = build_row(&out);
                     drop(Signal::<i64>::from_raw(raw));
                     view
-                }
+                })
             }
             // SAFETY: the caller's: the function lives as long as the view.
-            (None, Some(row)) => unsafe { row_view(row, now as u64) },
+            (None, Some(row)) => unsafe { row_view(cx, row, now as u64) },
             (None, None) => div(),
         }
     };
