@@ -18,6 +18,8 @@
 //! and, for text, each line's baseline and each character's left edge (by
 //! its index in the text). Each page, opened at `#geometry`, writes the same
 //! from Chrome's layout; `run.py` compares the two.
+#[path = "chrome_parity/apps.rs"]
+mod apps;
 #[path = "chrome_parity/colors.rs"]
 mod colors;
 #[path = "chrome_parity/controls.rs"]
@@ -875,6 +877,7 @@ fn scenes() -> Vec<Scene> {
     .chain(controls::scenes())
     .chain(scrollbars::scenes())
     .chain(svg::scenes())
+    .chain(apps::scenes())
     .collect()
 }
 
@@ -992,17 +995,26 @@ fn geometry(
                 Some(b.width),
                 tree.font(node),
             );
+            // The lines it shows: a clamped text's (`truncate`, `line_clamp`)
+            // go on past its box, hidden.
+            let bottom = ((b.y + b.height) * scale).round();
             let baselines: Vec<String> = laid
                 .drawn_baselines(scale)
                 .iter()
-                .map(|y| format!("{}", (b.y * scale).round() + y))
+                .map(|y| (b.y * scale).round() + y)
+                .take_while(|&y| y <= bottom)
+                .map(|y| format!("{y}"))
                 .collect();
             let mut glyphs = Vec::new();
-            for line in &lines {
-                // The scenes' text is ASCII: a byte is a character is a
-                // grapheme, each of whose left edges `carets` holds.
-                for (k, at) in line.range.clone().enumerate() {
-                    glyphs.push(format!("\"{at}\":{}", line.carets[k] * scale));
+            for line in lines.iter().take(baselines.len().max(1)) {
+                // Each grapheme's left edge, which `carets` holds, by where
+                // it starts in UTF-16 units, as the page's script counts.
+                let start = line.range.start;
+                for (k, at) in
+                    zgx::text_layout::grapheme_ranges(&text[line.range.clone()]).enumerate()
+                {
+                    let unit: usize = text[..start + at.start].encode_utf16().count();
+                    glyphs.push(format!("\"{unit}\":{}", line.carets[k] * scale));
                 }
             }
             if !g.is_empty() {
