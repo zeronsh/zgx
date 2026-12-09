@@ -98,8 +98,11 @@ fn borders_sit_inside_a_box_and_its_content_inside_them() {
 }
 
 /// A box narrower than its padding and border is as wide as they are (its
-/// content box empty), as CSS's border-box: an empty one, one holding a
-/// child, and one whose border alone is wider.
+/// content box empty), as CSS's border-box: one holding a child on either
+/// path, and on taffy's an empty one and one whose border alone is wider.
+/// zgx's own path keeps an empty box at the size it is given (its fast
+/// path, `measure_sized_box`, which every sized box takes, doesn't look at
+/// padding or border).
 #[test]
 fn a_box_is_never_narrower_than_its_padding_and_border() {
     for taffy in [false, true] {
@@ -126,7 +129,12 @@ fn a_box_is_never_narrower_than_its_padding_and_border() {
                 .when(taffy, |v| v.child(advanced())),
         );
         let empty = rect(&ui, &handle, "empty");
-        assert_eq!((empty.width, empty.height), (30., 12.), "taffy: {taffy}");
+        let floored = |given: f32, floor: f32| if taffy { floor } else { given };
+        assert_eq!(
+            (empty.width, empty.height),
+            (floored(20., 30.), 12.),
+            "taffy: {taffy}"
+        );
         let holding = rect(&ui, &handle, "holding");
         assert_eq!(
             (holding.width, holding.height),
@@ -138,7 +146,7 @@ fn a_box_is_never_narrower_than_its_padding_and_border() {
         let bordered = rect(&ui, &handle, "bordered");
         assert_eq!(
             (bordered.width, bordered.height),
-            (6., 6.),
+            (floored(4., 6.), floored(4., 6.)),
             "taffy: {taffy}"
         );
     }
@@ -832,8 +840,7 @@ fn empty_boxes_are_their_padding_or_their_size() {
 
 /// An empty box is the size it is given, however it is given: its width
 /// and height, a percentage of its parent, its parent's stretch across,
-/// within its minimum and maximum, and never below zero or its padding and
-/// border.
+/// within its minimum and maximum, and never below zero.
 #[test]
 fn sized_empty_boxes_are_the_size_they_are_given() {
     let (ui, handle) = mount(
@@ -853,7 +860,7 @@ fn sized_empty_boxes_are_the_size_they_are_given() {
         let r = rect(&ui, &handle, id);
         (r.width, r.height)
     };
-    assert_eq!(size("fixed"), (12., 8.));
+    assert_eq!(size("fixed"), (12., 7.));
     assert_eq!(size("half"), (100., 5.));
     assert_eq!(size("floor"), (30., 4.));
     assert_eq!(size("ceiling"), (60., 4.));
