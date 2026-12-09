@@ -156,6 +156,7 @@ fn generated() -> String {
         ("STATE_STR", tag::STATE_STR),
         ("PAIR", tag::PAIR),
         ("CORNERS", tag::CORNERS),
+        ("STATE_TEXT", tag::STATE_TEXT),
     ] {
         writeln!(w, "TAG_{name} :: u8({value})").unwrap();
     }

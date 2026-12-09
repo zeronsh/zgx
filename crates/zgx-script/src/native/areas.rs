@@ -92,8 +92,8 @@ pub(crate) trait Editor {
     fn build(
         self: Box<Self>,
         cx: &mut zgx::compose::Context,
-        value: zgx::reactive::Signal<String>,
-        base: Box<dyn FnOnce(zgx::reactive::Signal<String>) -> View>,
+        value: zgx::widgets::EditorValue,
+        base: Box<dyn FnOnce(zgx::widgets::EditorValue) -> View>,
     ) -> View;
 }
 

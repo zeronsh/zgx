@@ -74,8 +74,8 @@ rust:View::step                      step
 rust:View::tab_indent                tab_indent
 rust:View::underlines                underlines
 rust:zgx::compose::text_area         textarea
-rust:zgx::compose::text_area_value   missing
+rust:zgx::compose::text_area_value   text_value
 rust:zgx::compose::text_input        input
-rust:zgx::compose::text_input_value  missing
+rust:zgx::compose::text_input_value  text_value
 ui.input                             input
 ui.textarea                          textarea

@@ -322,6 +322,10 @@ foreign lib {
 	zgx_area_controls :: proc() ---
 	zgx_area_overlays :: proc() ---
 	zgx_area_editing :: proc() ---
+	zgx_state_text_new :: proc(runtime: Raw_Runtime, text: [^]u8, len: uint) -> rawptr ---
+	zgx_state_text_get :: proc(state: rawptr, out: [^]u8, cap: uint) -> uint ---
+	zgx_state_text_set :: proc(state: rawptr, text: [^]u8, len: uint) ---
+	zgx_state_text_release :: proc(state: rawptr) ---
 	zgx_ids_on :: proc() ---
 	zgx_tab_label :: proc(out: rawptr, label: Raw_Str, closable: bool) ---
 	zgx_select_option :: proc(out: rawptr, value, label: Raw_Str, disabled: bool) ---

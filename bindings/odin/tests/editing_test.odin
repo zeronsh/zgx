@@ -486,3 +486,38 @@ a_text_areas_atoms_are_washed_underlined_and_given_icons :: proc(t: ^testing.T) 
 	testing.expect(t, blue > 40, "an atom's icon")
 	testing.expect(t, yellow > 10, "their underline")
 }
+
+@(test)
+a_long_text_is_held_by_its_text_area_and_written_back :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	long := strings.repeat("a line of a long document\n", 4000)
+	defer delete(long)
+	doc := ui.state_text(long)
+	testing.expect_value(t, len(ui.get(doc)), len(long))
+	r := ui.ref()
+	defer ui.release_ref(r)
+	ui.mount(h, ui.column({ui.textarea({ui.text_value(doc), ui.ref(r), ui.h(80)})}))
+	testing.expect(t, ui.focus(r))
+	testing.expect(t, ui.type_text(h, "x"))
+	now := ui.get(doc)
+	testing.expect_value(t, len(now), len(long) + 1)
+	testing.expect(t, strings.contains(now, "x"), "the edit written back")
+	// Set from the app: shown.
+	ui.set(doc, "short now")
+	testing.expect(t, ui.has_text(h, "short now"))
+}
+
+@(test)
+an_input_on_a_long_text_state_commits_and_finds :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	heard: Heard
+	defer forget(&heard)
+	name := ui.state_text("")
+	ui.mount(h, ui.column({ui.input({ui.text_value(name), ui.label("Name"), ui.on_commit(heard_commit, &heard), ui.find_matches(ui.state("d"))})}))
+	testing.expect(t, ui.type_text(h, "Ada"))
+	testing.expect_value(t, ui.get(name), "Ada")
+	testing.expect(t, ui.press_key(h, "Enter"))
+	testing.expect(t, len(heard.commits) == 1 && heard.commits[0] == "Ada", "committed")
+}

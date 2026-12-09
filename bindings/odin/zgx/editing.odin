@@ -689,3 +689,28 @@ call_atom_hover :: proc "c" (data, user: rawptr, atom: ^Raw_Styled_Atom, text: R
 on_atom_hover :: proc(f: proc(atom: Maybe(Atom), text: string, area: Maybe([4]f32), data: rawptr), data: rawptr = nil) -> Prop {
 	return {prop = in_editing(EXTRA_ON_ATOM_HOVER), tag = TAG_FN, a = u64(uintptr(rawptr(call_atom_hover))), b = u64(uintptr(rawptr(f))), c = u64(uintptr(data))}
 }
+
+// A long text's state: a document an editor holds once with its binding
+// (Rust's `text_area_value` and `text_input_value`), past 64 KiB in chunks
+// an edit's new value shares where it didn't touch them, instead of a copy
+// of the whole text each keystroke. Read and written whole, as a text
+// state is (`ui.get`, `ui.set`); never controlled (`ui.on_change` is a
+// short text's).
+//
+//	doc := ui.state_text(read_file(path))
+//	ui.textarea({ui.text_value(doc), ui.on_commit(save)})
+Text :: distinct rawptr
+state_text :: proc(value: string) -> Text {
+	return Text(zgx_state_text_new(current_runtime, raw_data(value), uint(len(value))))
+}
+get_text :: proc(s: Text, allocator := context.temp_allocator) -> string {
+	n := int(zgx_state_text_get(rawptr(s), nil, 0))
+	out := make([]u8, n, allocator)
+	zgx_state_text_get(rawptr(s), raw_data(out), uint(n))
+	return string(out)
+}
+set_text :: #force_inline proc(s: Text, v: string) {zgx_state_text_set(rawptr(s), raw_data(v), uint(len(v)))}
+// An input's or text area's text, a long text's state: bound both ways.
+text_value :: proc(s: Text) -> Prop {
+	return {prop = EXTRA_INPUT_VALUE, tag = TAG_STATE_TEXT, a = u64(uintptr(s))}
+}

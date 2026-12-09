@@ -40,7 +40,9 @@ one unit: `ui.atoms` gives them from the app's states, `ui.on_atoms` hears
 them made and lost as the text is edited, `ui.on_atom_press` and
 `ui.on_atom_hover` hear the pointer on one, and `ui.atom_wash` and
 `ui.atom_style` say how they show (a colour, a weight, an underline, an
-icon, or a picture in place of their text).
+icon, or a picture in place of their text). A document's text goes in a
+long text state, `ui.state_text`, bound with `ui.text_value`: the editor
+holds it once, and an edit's new value shares the chunks it didn't touch.
 `ui.post` runs a proc on the app's thread from any thread, in the order
 posted. Posts made before the app runs wait for it; once it has ended, a
 post only calls its `free`, which runs once either way. Nothing wakes

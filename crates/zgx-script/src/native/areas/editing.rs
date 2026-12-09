@@ -29,8 +29,8 @@ use zgx::{
     text_edit::{Atom, AtomChange, InputMode, TextEditor},
     theme::{ThemeScope, TokenId, tok},
     widgets::{
-        AtomIcon, AtomStyle, AtomSvg, AtomUnderline, EditorUnderline, LineInset, LineMark,
-        SpanStyle,
+        AtomIcon, AtomStyle, AtomSvg, AtomUnderline, EditorUnderline, EditorValue, LineInset,
+        LineMark, SpanStyle,
     },
 };
 
@@ -698,16 +698,17 @@ impl super::Editor for Options {
     fn build(
         mut self: Box<Self>,
         cx: &mut Context,
-        value: Signal<String>,
-        base: Box<dyn FnOnce(Signal<String>) -> View>,
+        value: EditorValue,
+        base: Box<dyn FnOnce(EditorValue) -> View>,
     ) -> View {
         let loaded = Loaded::default();
-        let (text, controlled) = match self.change.take() {
-            Some(change) => {
+        // A long text's edits are its own: it is never controlled.
+        let (text, controlled) = match (self.change.take(), value) {
+            (Some(change), EditorValue::String(value)) => {
                 let (text, listener) = controlled(cx, value, change, self.commit.take(), &loaded);
-                (text, Some(listener))
+                (text.into(), Some(listener))
             }
-            None => (value, None),
+            (_, value) => (value, None),
         };
         let mut view = base(text.clone());
         let theme = cx.theme();
@@ -797,7 +798,7 @@ impl super::Editor for Options {
 
 /// A code editor's options: its highlighter, ranges, a search's matches
 /// and its lines' room and marks.
-fn code(mut view: View, o: &mut Options, text: &Signal<String>, theme: &Rc<ThemeScope>) -> View {
+fn code(mut view: View, o: &mut Options, text: &EditorValue, theme: &Rc<ThemeScope>) -> View {
     if let Some((f, data, user)) = o.highlight.take() {
         let theme = theme.clone();
         view = view.span_highlighter(move |line, state| {
@@ -854,9 +855,15 @@ fn code(mut view: View, o: &mut Options, text: &Signal<String>, theme: &Rc<Theme
             let strong = (find.current_color.as_ref())
                 .and_then(|c| c.get(&theme))
                 .unwrap_or_else(|| theme.color(tok::WARNING));
-            let (found, _) = text.with(|text| {
-                crate::value::find_all(&[text.as_bytes()], query.as_bytes(), case, find.limit)
-            });
+            let find_in = |pieces: &[&[u8]]| {
+                crate::value::find_all(pieces, query.as_bytes(), case, find.limit)
+            };
+            let (found, _) = match &text {
+                EditorValue::String(text) => text.with(|text| find_in(&[text.as_bytes()])),
+                EditorValue::Text(text) => {
+                    text.with(|text| find_in(&text.chunks().map(str::as_bytes).collect::<Vec<_>>()))
+                }
+            };
             (found.into_iter().enumerate())
                 .map(|(i, (from, to))| (from..to, if i + 1 == current { strong } else { marked }))
                 .collect()
@@ -1331,6 +1338,14 @@ fn mark_of(m: &RawLineMark, theme: &ThemeScope) -> LineMark {
     made
 }
 
+/// An input's text now, whole (untracked).
+fn now_of(value: &EditorValue) -> String {
+    match value {
+        EditorValue::String(text) => text.with_untracked(Clone::clone),
+        EditorValue::Text(text) => text.with_untracked(|text| text.to_cow().into_owned()),
+    }
+}
+
 /// Tells `f` of `text`.
 ///
 /// # Safety
@@ -1452,7 +1467,7 @@ fn controlled(
 /// `on_commit` on an input bound to a state: on Enter, and on leaving it
 /// changed since it was focused, as lower.rs's `state_commit`.
 fn commit_of(
-    value: Signal<String>,
+    value: EditorValue,
     commit: Called<SubmitFn>,
 ) -> impl FnMut(&mut EventContext) + 'static {
     // What it held as it was focused, or last committed.
@@ -1462,19 +1477,19 @@ fn commit_of(
             return;
         }
         match &cx.event {
-            InputEvent::Focus => since = Some(value.with_untracked(Clone::clone)),
+            InputEvent::Focus => since = Some(now_of(&value)),
             InputEvent::KeyDown {
                 key: Key::Enter,
                 modifiers,
                 ..
             } if !modifiers.shift => {
-                let now = value.with_untracked(Clone::clone);
+                let now = now_of(&value);
                 // SAFETY: the caller's: live as long as the view.
                 unsafe { tell(commit, &now) };
                 since = Some(now);
             }
             InputEvent::Blur => {
-                let now = value.with_untracked(Clone::clone);
+                let now = now_of(&value);
                 if since.take().is_some_and(|was| was != now) {
                     // SAFETY: as above.
                     unsafe { tell(commit, &now) };
