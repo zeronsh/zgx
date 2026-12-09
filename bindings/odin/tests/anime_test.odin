@@ -284,14 +284,14 @@ a_scope_gives_its_defaults_and_reverts_together :: proc(t: ^testing.T) {
 	defer ui.destroy(h)
 	ui.mount(h, ui.column({ui.column({ui.id("card"), ui.w(40), ui.h(20), ui.text({"card"})})}))
 	testing.expect(t, ui.scope_add(s, proc(s: ui.Scope) {scope_made = ui.animate("#card", {{"width", 140}})}))
-	testing.expect_value(t, ui.animation_duration(scope_made), 100)
+	first := scope_made
+	testing.expect_value(t, ui.animation_duration(first), 100)
 	ui.wait(h, 200)
 	r, _ := ui.headless_bounds(h, "card", 1)
 	testing.expect_value(t, r[2], 140)
 	// Its own duration over the scope's; outside it, anime's.
-	own: ui.Animation
 	ui.scope_add(s, proc(s: ui.Scope) {scope_made = ui.animate("#card", {{"height", 30}}, {duration = 40})})
-	own = scope_made
+	own := scope_made
 	testing.expect_value(t, ui.animation_duration(own), 40)
 	outside := ui.animate("#card", {{"opacity", 0.5}}, {paused = true})
 	testing.expect_value(t, ui.animation_duration(outside), 1000)
@@ -302,7 +302,7 @@ a_scope_gives_its_defaults_and_reverts_together :: proc(t: ^testing.T) {
 	r, _ = ui.headless_bounds(h, "card", 1)
 	testing.expect_value(t, r[2], 40)
 	testing.expect_value(t, r[3], 20)
-	ui.release_animation(scope_made)
+	ui.release_animation(first)
 	ui.release_animation(own)
 }
 
