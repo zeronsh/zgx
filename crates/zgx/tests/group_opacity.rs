@@ -356,3 +356,45 @@ fn a_box_growing_under_what_it_holds_groups() {
     scene.flush();
     assert!(scene.is_layer(card), "its fill under its child now");
 }
+
+#[test]
+fn a_group_repaints_its_layer_for_what_it_holds_not_for_its_own_fade() {
+    let mut scene = Scene::new(240., 130.);
+    let group = scene.append(
+        scene.root(),
+        NodeKind::Container(Layout::Overlay),
+        placed(0., 0., 200.),
+    );
+    let inner = scene.append(
+        group,
+        NodeKind::Container(Layout::Overlay),
+        placed(0., 0., 200.),
+    );
+    let a = scene.append(inner, NodeKind::Rect(RED), placed(0., 0., 70.));
+    scene.append(inner, NodeKind::Rect(BLUE), placed(40., 40., 70.));
+    scene.set_effects(group, faded(0.5));
+    scene.flush();
+    assert!(scene.is_grouped(group));
+    let mut revision = scene.layer_revision(group);
+    // Its own fade or move composites the same layer.
+    scene.set_effects(group, faded(0.6));
+    scene.set_transform(group, Transform { x: 5., y: 0. });
+    scene.flush();
+    assert_eq!(scene.layer_revision(group), revision);
+    // A grandchild's colour, then its place, paints it anew, each frame.
+    scene.set_kind(a, NodeKind::Rect(BLUE));
+    scene.flush();
+    assert_ne!(scene.layer_revision(group), revision);
+    revision = scene.layer_revision(group);
+    scene.set_transform(a, Transform { x: 3., y: 3. });
+    scene.flush();
+    assert_ne!(scene.layer_revision(group), revision);
+    revision = scene.layer_revision(group);
+    scene.flush();
+    assert_eq!(scene.layer_revision(group), revision, "nothing changed");
+    // A group made inside it changes its pixels too.
+    scene.set_effects(inner, faded(0.5));
+    scene.flush();
+    assert!(scene.is_grouped(inner));
+    assert_ne!(scene.layer_revision(group), revision);
+}

@@ -2068,8 +2068,6 @@ const WATCHED: u8 = 16;
 const QUEUED: u8 = 32;
 /// A layer (`isolated`) for its opacity, not isolated (`Isolation::Grouped`).
 const GROUPED: u8 = 64;
-/// Translucent and holding nothing (`Isolation::Lone`).
-const LONE: u8 = 128;
 /// `Scene::ended`'s room: the nodes whose opacity came to or left an end
 /// in one frame, as many as a flush looks at one by one.
 const ENDED: usize = 16;
@@ -2494,10 +2492,6 @@ enum Isolation {
     /// Opaque (or at opacity 0, painting nothing) and not isolated:
     /// nothing to group.
     None = 0,
-    /// Translucent, holding nothing (a faded icon, a caret): it paints one
-    /// thing, with nothing to overlap, and no walk looks for it. A child
-    /// appended queues it (`Scene::child_added`).
-    Lone = 1,
     /// Translucent, nothing it paints overlapping when last looked at:
     /// each part takes its opacity. A change inside it queues it.
     Watched = 2,
@@ -2511,18 +2505,14 @@ enum Isolation {
     Isolated = 5,
 }
 impl Node {
-    /// What it is of `Isolation`: `isolated` and `boxed`'s `LONE`,
+    /// What it is of `Isolation`: `isolated` and `boxed`'s
     /// `WATCHED`, `QUEUED` and `GROUPED` bits, in the bytes a node had (a field added
     /// grows every node).
     #[inline(always)]
     fn isolation(&self) -> Isolation {
-        match (
-            self.isolated,
-            self.boxed & (LONE | WATCHED | QUEUED | GROUPED),
-        ) {
+        match (self.isolated, self.boxed & (WATCHED | QUEUED | GROUPED)) {
             (true, GROUPED) => Isolation::Grouped,
             (true, _) => Isolation::Isolated,
-            (false, LONE) => Isolation::Lone,
             (false, WATCHED) => Isolation::Watched,
             (false, QUEUED) => Isolation::Queued,
             (false, _) => Isolation::None,
@@ -2532,9 +2522,8 @@ impl Node {
     #[inline(always)]
     fn set_isolation(&mut self, now: Isolation) {
         self.isolated = now.layer();
-        self.boxed = self.boxed & !(LONE | WATCHED | QUEUED | GROUPED)
+        self.boxed = self.boxed & !(WATCHED | QUEUED | GROUPED)
             | match now {
-                Isolation::Lone => LONE,
                 Isolation::Watched => WATCHED,
                 Isolation::Queued => QUEUED,
                 Isolation::Grouped => GROUPED,
@@ -3776,12 +3765,9 @@ pub struct Scene {
     overflow_fades: Vec<(NodeId, [f32; 4])>,
     /// Nodes the platform paints (native views): their box is their ink.
     platform_nodes: Vec<NodeId>,
-    /// Nodes isolated or grouped (`Isolation`): layers, with any of which
-    /// the invalidation walks mark their ancestors.
+    /// Nodes isolated (`Isolation::Isolated`): layers, with any of which
+    /// the invalidation walks mark their ancestors. Groups have their list.
     isolation_count: usize,
-    /// Translucent nodes holding nothing (`Isolation::Lone`): with any, a
-    /// child appended looks at its parent (`child_added`).
-    lone: usize,
     /// Translucent nodes something inside changed under since they were
     /// looked at for overlap (`Isolation::Queued`): `regroup` looks again.
     regroup: Vec<NodeId>,
@@ -3789,6 +3775,9 @@ pub struct Scene {
     /// (`Isolation::Watched`), with their own ink then: `rewatch` looks
     /// at each as a flush starts for a change under it.
     watched: Vec<(NodeId, Option<Rect>)>,
+    /// Translucent nodes over overlapping content (`Isolation::Grouped`):
+    /// layers the invalidation walks don't mark, `mark_groups` does.
+    grouped: Vec<NodeId>,
     /// The first `ENDED` nodes whose opacity came to or left an end, 0 or
     /// 1, since the last flush (by `ended_count`, past which that flush
     /// looks at every changed node): `settle_opacities`.
@@ -4204,9 +4193,9 @@ impl Scene {
             repaints_read: std::cell::Cell::new(false),
             repaints_unread: REPAINTS_UNREAD,
             isolation_count: 0,
-            lone: 0,
             regroup: Vec::new(),
             watched: Vec::new(),
+            grouped: Vec::new(),
             ended: [NodeId {
                 index: 0,
                 generation: 0,
@@ -8882,9 +8871,16 @@ impl Scene {
     /// be long grows as ever, so that its outgrowing is seen (`append_as`).
     /// No more than the first room (`FIRST_CHILD_ROOM`), it takes none.
     pub(crate) fn reserve_children(&mut self, parent: NodeId, count: usize) {
-        let children = self.node_mut(parent).children.get_mut();
+        let held = self.node_mut(parent);
+        let opacity = held.effects.opacity;
+        let children = held.children.get_mut();
         if count > FIRST_CHILD_ROOM && children.len() + count < COLUMN_KEPT_FROM {
+            // Room taken before its first child: `append_as` won't grow it.
+            let first = children.capacity() == 0;
             children.reserve_exact(count);
+            if first && translucent(opacity) {
+                self.child_added(parent);
+            }
         }
     }
     /// Append a node of `kind` with `style` as `parent`'s last child.
@@ -9004,7 +9000,9 @@ impl Scene {
                 generation: self.new_slot_generation,
             }
         };
-        let siblings = self.node_mut(parent).children.get_mut();
+        let held = self.node_mut(parent);
+        let opacity = held.effects.opacity;
+        let siblings = held.children.get_mut();
         // On the test `push` makes anyway, and no other where there is room: a
         // long list outgrowing it, which it only does as it doubles. (A short
         // one outgrows it often: every list's first child.) Three pushes, each
@@ -9016,10 +9014,11 @@ impl Scene {
                 self.node_mut(parent).children.get_mut().push(id);
             } else {
                 // A first child (a list empty and never grown, as a leaf's
-                // is) goes this way: its parent may be translucent.
+                // is) goes this way: its parent may be translucent, and
+                // was looked at for nothing (`opacity_at_an_end`).
                 let first = siblings.is_empty();
                 siblings.push(id);
-                if first && self.lone > 0 {
+                if first && translucent(opacity) {
                     self.child_added(parent);
                 }
             }
@@ -9298,7 +9297,7 @@ impl Scene {
         self.views.forget(id);
         self.cursor_styles -= usize::from(node.cursor.is_some());
         self.relative_count -= usize::from(node.style.relative);
-        if node.isolated || node.boxed & LONE != 0 {
+        if node.isolated {
             self.recount(node.isolation(), Isolation::None);
         }
         if node.special.any() {
@@ -11075,14 +11074,14 @@ impl Scene {
         }
         // Shown or hidden, translucent or not: only where either is at an end.
         let old = self.node(id).effects.opacity;
-        if at_an_end(old) | at_an_end(effects.opacity) {
+        if either_at_an_end(old, effects.opacity) {
             self.opacity_at_an_end(id, old, effects.opacity);
         }
-        let old_blur = self.node(id).effects.blur_radius > 0.0;
-        if !old_blur && effects.blur_radius > 0.0 {
+        let old_blur = blurs(self.node(id).effects.blur_radius);
+        if !old_blur && blurs(effects.blur_radius) {
             self.blur_nodes.push(id);
         }
-        if old_blur && effects.blur_radius == 0.0 {
+        if old_blur && !blurs(effects.blur_radius) {
             self.blur_nodes.retain(|entry| *entry != id);
         }
         // A content blur's spread damages under the old effects, then the new.
@@ -11170,7 +11169,9 @@ impl Scene {
         if (old <= 0.) != (opacity <= 0.) {
             self.geometry_revision = self.geometry_revision.wrapping_add(1);
         }
-        if translucent(old) != translucent(opacity) {
+        // A node that never held anything has nothing to overlap: a child
+        // appended looks at it (`child_added`).
+        if translucent(old) != translucent(opacity) && !never_held(self.node(id)) {
             self.ended[self.ended_count % ENDED] = id;
             self.ended_count += 1;
         }
@@ -11217,31 +11218,28 @@ impl Scene {
         let node = self.node(id);
         let was = node.isolation();
         let now = match (was, translucent) {
-            (Isolation::None, true) if never_held(node) => Isolation::Lone,
+            // Holding nothing, nothing overlaps (`child_added`).
+            (Isolation::None, true) if never_held(node) => return,
             (Isolation::None, true) => Isolation::Queued,
-            (
-                Isolation::Lone | Isolation::Watched | Isolation::Queued | Isolation::Grouped,
-                false,
-            ) => Isolation::None,
+            (Isolation::Watched | Isolation::Queued | Isolation::Grouped, false) => Isolation::None,
             _ => return,
         };
+        // (None of these is counted: `recount`.)
         self.node_mut(id).set_isolation(now);
-        self.recount(was, now);
         match (was, now) {
             (_, Isolation::Queued) => self.regroup.push(id),
             (Isolation::Grouped, _) => self.invalidate(id, PAINT),
             _ => {}
         }
     }
-    /// A child was appended to `parent` while translucent nodes hold
-    /// nothing (`Isolation::Lone`): `parent`, if one, is looked at for
-    /// overlap as the next flush starts.
+    /// A first child was appended to translucent `parent`, which held
+    /// nothing so was looked at for nothing: it is looked at for overlap as
+    /// the next flush starts.
     #[cold]
     #[inline(never)]
     fn child_added(&mut self, parent: NodeId) {
-        if self.node(parent).isolation() == Isolation::Lone {
+        if parent != self.root && self.node(parent).isolation() == Isolation::None {
             self.node_mut(parent).set_isolation(Isolation::Queued);
-            self.recount(Isolation::Lone, Isolation::Queued);
             self.regroup.push(parent);
         }
     }
@@ -11258,18 +11256,31 @@ impl Scene {
             }
             if never_held(self.node(id)) {
                 // It holds nothing, as it never has: a first child queues it.
-                self.recount(Isolation::Queued, Isolation::Lone);
-                self.node_mut(id).set_isolation(Isolation::Lone);
+                self.node_mut(id).set_isolation(Isolation::None);
             } else if self.overlaps_within(id) {
-                self.recount(Isolation::Queued, Isolation::Grouped);
                 self.damage_subtree(id);
                 self.node_mut(id).set_isolation(Isolation::Grouped);
+                self.grouped.push(id);
                 self.invalidate(id, PAINT);
+                // Past `mark_groups`: layers holding it repaint now.
+                self.mark_layers_above(id);
             } else {
                 self.node_mut(id).set_isolation(Isolation::Watched);
                 let own = self.own_ink(id);
                 self.watched.push((id, own));
             }
+        }
+    }
+    /// `id` became a group as a flush starts, after `mark_groups`: each
+    /// layer holding it (isolated, grouped or promoted) paints it anew.
+    fn mark_layers_above(&mut self, id: NodeId) {
+        let mut current = self.node(id).parent;
+        while let Some(at) = current {
+            let node = self.node_mut(at);
+            if node.isolated || node.promoted {
+                node.layer_revision = node.layer_revision.wrapping_add(1);
+            }
+            current = node.parent;
         }
     }
     /// Whether anything `id` paints overlaps anything else it paints, as far
@@ -11352,20 +11363,44 @@ impl Scene {
         self.watched = watched;
         self.regroup = queue;
     }
-    /// Moves `id`'s count from the class of `from` to that of `to`: layers
-    /// (`isolation_count`) or lone (`lone`); watched nodes have their list.
+    /// Moves `id`'s count from `from` to `to`: isolated nodes are counted
+    /// (`isolation_count`); watched and grouped ones have their lists.
     #[inline(never)]
     fn recount(&mut self, from: Isolation, to: Isolation) {
-        match from {
-            Isolation::Grouped | Isolation::Isolated => self.isolation_count -= 1,
-            Isolation::Lone => self.lone -= 1,
-            _ => {}
+        if from == Isolation::Isolated {
+            self.isolation_count -= 1;
         }
-        match to {
-            Isolation::Grouped | Isolation::Isolated => self.isolation_count += 1,
-            Isolation::Lone => self.lone += 1,
-            _ => {}
+        if to == Isolation::Isolated {
+            self.isolation_count += 1;
         }
+    }
+    /// As a flush starts, after `rewatch`: each group's layer changes
+    /// (`layer_revision`) where what it paints did, its own paint or place
+    /// (its marks), or anything under it, which clears a child's cached ink
+    /// as for `rewatch`. Then those inks are worked out again, for the next
+    /// change to clear. A group isn't counted in `isolation_count`, so an
+    /// app whose only layers are groups keeps main's walks, marking none.
+    #[inline(never)]
+    fn mark_groups(&mut self) {
+        let mut grouped = std::mem::take(&mut self.grouped);
+        grouped.retain(|&id| self.contains(id) && self.node(id).isolation() == Isolation::Grouped);
+        for &id in &grouped {
+            let node = self.node(id);
+            let changed = node.dirty & (LAYOUT | PAINT | PAINTED) != 0
+                || self
+                    .children_raw(node)
+                    .iter()
+                    .any(|&child| self.tree_node(child).bounds_valid.get() & INK_VALID == 0);
+            if changed {
+                let node = self.node_mut(id);
+                node.layer_revision = node.layer_revision.wrapping_add(1);
+                let node = self.node(id);
+                for &child in self.children_raw(node) {
+                    self.ink_alone(child);
+                }
+            }
+        }
+        self.grouped = grouped;
     }
     /// Bookkeeping before a node's effects change, ahead of its old damage.
     // Keep bookkeeping in each entry even when its application body is shared,
@@ -11374,14 +11409,14 @@ impl Scene {
     fn effects_changing(&mut self, id: NodeId, effects: &Effects) {
         // Shown or hidden, translucent or not: only where either is at an end.
         let old = self.node(id).effects.opacity;
-        if at_an_end(old) | at_an_end(effects.opacity) {
+        if either_at_an_end(old, effects.opacity) {
             self.opacity_at_an_end(id, old, effects.opacity);
         }
-        let old_blur = self.node(id).effects.blur_radius > 0.0;
-        if !old_blur && effects.blur_radius > 0.0 {
+        let old_blur = blurs(self.node(id).effects.blur_radius);
+        if !old_blur && blurs(effects.blur_radius) {
             self.blur_nodes.push(id);
         }
-        if old_blur && effects.blur_radius == 0.0 {
+        if old_blur && !blurs(effects.blur_radius) {
             self.blur_nodes.retain(|entry| *entry != id);
         }
     }
@@ -16809,6 +16844,9 @@ impl Scene {
         if !self.watched.is_empty() {
             self.rewatch();
         }
+        if !self.grouped.is_empty() {
+            self.mark_groups();
+        }
         // (Drop shadows and layer shaders both count in `filtered`.)
         if self.filtered.get() != 0 {
             self.ink_drop_shadows();
@@ -19601,8 +19639,8 @@ fn quantized(rect: Rect) -> Rect {
     )
 }
 /// Whether `node` has never held a child: its list has no room, so the
-/// first one appended grows it (`append_as`), where `Isolation::Lone` is
-/// looked for. One emptied keeps its room, and is watched instead.
+/// first one appended grows it (`append_as`), where a translucent parent
+/// is looked for (`child_added`). One emptied keeps its room, and is watched instead.
 fn never_held(node: &Node) -> bool {
     // SAFETY: only its capacity is read, as `children_raw` reads its length.
     unsafe { &*node.children.get() }.capacity() == 0
@@ -19613,12 +19651,21 @@ fn never_held(node: &Node) -> bool {
 fn translucent(opacity: f32) -> bool {
     opacity > 0. && opacity < 1.
 }
-/// Whether an opacity (clamped, `finite_opacity`) is 0 or 1, on its bits:
-/// 0's are 0 and 1's the largest, so one subtraction and one compare, as
-/// an animation sets one between them each frame.
+/// Whether either of two opacities (clamped, `finite_opacity`) may be at
+/// an end, 0 or 1, on their bits less one: 0's wrap to the largest, 1's is
+/// `1f32.to_bits() - 1`, and each between is below it. Two between can OR
+/// to it (rarely): a look for nothing. As cheap as main's test for 0 it
+/// takes the place of, where an animation sets opacities between each
+/// frame.
 #[inline(always)]
-fn at_an_end(opacity: f32) -> bool {
-    opacity.to_bits().wrapping_sub(1) >= 1f32.to_bits() - 1
+fn either_at_an_end(a: f32, b: f32) -> bool {
+    (a.to_bits().wrapping_sub(1) | b.to_bits().wrapping_sub(1)) >= 1f32.to_bits() - 1
+}
+/// Whether a radius (clamped, `finite_radius`: 0 or positive) blurs, on its
+/// bits: no zero to compare with kept in a register.
+#[inline(always)]
+fn blurs(radius: f32) -> bool {
+    radius.to_bits() as i32 > 0
 }
 /// Whether any two of `inks` share area (touching edges share none).
 /// Sorted by their tops, each is compared with those starting above its
@@ -20586,6 +20633,33 @@ mod tests {
     /// A node painted outside its parent's fade, removed, leaves its entry
     /// (let go only as the map grows): asking what paints plainly passes
     /// it by rather than looking it up.
+    /// A translucent box given room for its children before the first
+    /// (`reserve_children`, as mounting does) is looked at all the same.
+    #[test]
+    fn a_translucent_box_given_room_then_overlapping_children_groups() {
+        let mut scene = Scene::new(200., 200.);
+        let root = scene.root();
+        let group = scene.append(root, NodeKind::Container(Layout::Overlay), Style::default());
+        scene.set_effects(
+            group,
+            Effects {
+                opacity: 0.5,
+                ..Effects::default()
+            },
+        );
+        scene.flush();
+        scene.reserve_children(group, 8);
+        let square = || Style {
+            width: Some(50.),
+            height: Some(50.),
+            ..Style::default()
+        };
+        for _ in 0..8 {
+            scene.append(group, NodeKind::Rect(Color(220, 38, 38, 255)), square());
+        }
+        scene.flush();
+        assert!(scene.is_grouped(group), "its squares overlap one another");
+    }
     #[test]
     fn paints_plainly_passes_removed_nodes_by() {
         let mut scene = Scene::new(200., 200.);
