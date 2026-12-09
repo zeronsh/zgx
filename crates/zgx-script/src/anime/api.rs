@@ -1334,8 +1334,8 @@ end
 /// `anime.createScope({ defaults })`: animations created in `scope:add(fn)`
 /// take its defaults; `scope:revert()` reverts them all.
 pub(crate) struct Scope {
-    defaults: Option<Table>,
-    clips: RefCell<Vec<Rc<Clip>>>,
+    pub(crate) defaults: Option<Tbl>,
+    pub(crate) clips: RefCell<Vec<Rc<Clip>>>,
 }
 #[derive(Clone)]
 struct ScopeUd(Rc<Scope>);
@@ -1353,10 +1353,10 @@ impl UserData for ScopeUd {
                         return Err(mlua::Error::runtime("scope:add takes a function"));
                     };
                     let engine = env(lua)?.engine.clone();
-                    engine.scopes.borrow_mut().push((
-                        scope.defaults.clone().map(super::script::table),
-                        Rc::downgrade(&scope),
-                    ));
+                    engine
+                        .scopes
+                        .borrow_mut()
+                        .push((scope.defaults.clone(), Rc::downgrade(&scope)));
                     let result = f.call::<()>(ScopeUd(scope.clone()));
                     engine.scopes.borrow_mut().pop();
                     result?;
@@ -1380,7 +1380,7 @@ fn scope(_: &Lua, params: Option<Table>) -> mlua::Result<ScopeUd> {
         None => None,
     };
     Ok(ScopeUd(Rc::new(Scope {
-        defaults,
+        defaults: defaults.map(super::script::table),
         clips: RefCell::default(),
     })))
 }

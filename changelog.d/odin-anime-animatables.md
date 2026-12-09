@@ -1,0 +1,4 @@
+---
+section: added
+---
+- **Animatables, scopes, springs and split text in Odin** (zgx-c, `bindings/odin`): `ui.create_animatable` is anime's `createAnimatable`: each property it names animates to a new value as the app asks (`ui.animatable_to`), each with its own duration and ease or the animatable's, read back with `ui.animatable_get`, cancelled or reverted together. `ui.create_scope` is `createScope`: the animations made in `ui.scope_add` take its defaults and `ui.scope_revert` reverts them. `ui.create_spring` and `ui.spring_ease` are `createSpring` and `spring`, eases for any `ease` that last as long as the spring takes to settle. `ui.text_split` is `text.split`: a row of texts, one per character or word, each of a class to animate. All of it runs in Rust, as Luau's does. `ui.ease` now writes each number so that it reads back exactly.

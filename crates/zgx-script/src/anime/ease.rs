@@ -139,10 +139,15 @@ impl Spring {
     /// From perceived `bounce` (-1..1, 0 = critically damped) and duration
     /// in seconds, as anime.js `spring()` and SwiftUI define it.
     pub fn perceptual(bounce: f64, duration: f64) -> Self {
+        let [mass, stiffness, damping, velocity] = Self::perceived(bounce, duration);
+        Self::new(mass, stiffness, damping, velocity)
+    }
+    /// The mass, stiffness, damping and velocity of [`Spring::perceptual`]'s.
+    pub fn perceived(bounce: f64, duration: f64) -> [f64; 4] {
         let duration = duration.max(1e-3);
         let stiffness = (2. * PI / duration).powi(2);
         let ratio = (1. - bounce.clamp(-1., 0.99)).max(0.01);
-        Self::new(1., stiffness, 2. * ratio * stiffness.sqrt(), 0.)
+        [1., stiffness, 2. * ratio * stiffness.sqrt(), 0.]
     }
     /// `solve`, remembering the last answer.
     fn at(&self, time: f64) -> f64 {

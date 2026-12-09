@@ -543,6 +543,16 @@ foreign lib {
 	zgx_animation_do :: proc(animation: rawptr, op: u32, arg: f64) -> f64 ---
 	zgx_animation_then :: proc(animation: rawptr, f: Raw_Anime_Clip_Fn, data, user: rawptr) ---
 	zgx_animation_release :: proc(animation: rawptr) ---
+	zgx_anime_animatable :: proc(targets: [^]u8, len: uint, params: rawptr, why: Raw_Text_Fn, data, user: rawptr) -> rawptr ---
+	zgx_animatable_to :: proc(animatable: rawptr, name: [^]u8, len: uint, value: ^Raw_Anime_Value, duration: f64, ease: [^]u8, ease_len: uint, why: Raw_Text_Fn, data, user: rawptr) -> bool ---
+	zgx_animatable_get :: proc(animatable: rawptr, name: [^]u8, len: uint, num: ^f64, text: Raw_Text_Fn, data, user: rawptr) -> u32 ---
+	zgx_animatable_stop :: proc(animatable: rawptr, revert: bool) ---
+	zgx_animatable_release :: proc(animatable: rawptr) ---
+	zgx_anime_scope :: proc(defaults: rawptr) -> rawptr ---
+	zgx_scope_add :: proc(scope: rawptr, f: proc "c" (scope, data, user: rawptr), data, user: rawptr) -> bool ---
+	zgx_scope_revert :: proc(scope: rawptr) ---
+	zgx_scope_release :: proc(scope: rawptr) ---
+	zgx_anime_spring :: proc(bounce, duration: f64, out: [^]f64) ---
 	zgx_anime_timeline :: proc(params: rawptr, why: Raw_Text_Fn, data, user: rawptr) -> rawptr ---
 	zgx_anime_timer :: proc(params: rawptr, why: Raw_Text_Fn, data, user: rawptr) -> rawptr ---
 	zgx_timeline_add :: proc(timeline: rawptr, targets: [^]u8, len: uint, params: rawptr, at: ^Raw_Anime_Value, set: bool, why: Raw_Text_Fn, data, user: rawptr) -> bool ---

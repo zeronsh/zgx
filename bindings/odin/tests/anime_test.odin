@@ -278,3 +278,113 @@ messages_and_owners_end_with_their_interface :: proc(t: ^testing.T) {
 	testing.expect_value(t, r[2], 110)
 	testing.expect_value(t, ui.anime_get("#after", "width"), 110)
 }
+
+@(test)
+an_animatable_animates_each_property_as_told :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	ui.mount(h, ui.column({ui.column({ui.id("card"), ui.w(40), ui.h(20), ui.text({"card"})})}))
+	a := ui.create_animatable("#card", {{name = "width", duration = 100}, {name = "height"}}, duration = 200, ease = "linear")
+	testing.expect(t, a != nil)
+	defer ui.release_animatable(a)
+	testing.expect(t, ui.animatable_to(a, "width", 240))
+	ui.wait(h, 50)
+	r, _ := ui.headless_bounds(h, "card", 1)
+	testing.expectf(t, r[2] > 80 && r[2] < 200, "its own duration, half way: %v", r[2])
+	ui.wait(h, 100)
+	r, _ = ui.headless_bounds(h, "card", 1)
+	testing.expect_value(t, r[2], 240)
+	testing.expect_value(t, ui.animatable_get(a, "width"), ui.Anime_Scalar(f64(240)))
+	// The animatable's duration, or the call's.
+	testing.expect(t, ui.animatable_to(a, "height", 60))
+	ui.wait(h, 150)
+	r, _ = ui.headless_bounds(h, "card", 1)
+	testing.expectf(t, r[3] > 20 && r[3] < 60, "the animatable's duration, not yet there: %v", r[3])
+	testing.expect(t, ui.animatable_to(a, "height", 80, duration = 20))
+	ui.wait(h, 60)
+	r, _ = ui.headless_bounds(h, "card", 1)
+	testing.expect_value(t, r[3], 80)
+	// Reverted: as it was before what it plays.
+	testing.expect(t, ui.animatable_to(a, "width", 100))
+	ui.wait(h, 30)
+	ui.animatable_revert(a)
+	ui.wait(h, 10)
+	r, _ = ui.headless_bounds(h, "card", 1)
+	testing.expect_value(t, r[2], 240)
+	// A property it doesn't animate.
+	testing.expect(t, !ui.animatable_to(a, "opacity", 0.5))
+}
+
+scope_made: ui.Animation
+@(test)
+a_scope_gives_its_defaults_and_reverts_together :: proc(t: ^testing.T) {
+	scope_made = nil
+	s := ui.create_scope(ui.Animate{duration = 100, ease = "linear"})
+	defer ui.release_scope(s)
+	testing.expect(t, !ui.scope_add(s, proc(s: ui.Scope) {}), "nothing shows yet")
+	h := ui.headless()
+	defer ui.destroy(h)
+	ui.mount(h, ui.column({ui.column({ui.id("card"), ui.w(40), ui.h(20), ui.text({"card"})})}))
+	testing.expect(t, ui.scope_add(s, proc(s: ui.Scope) {scope_made = ui.animate("#card", {{"width", 140}})}))
+	first := scope_made
+	testing.expect_value(t, ui.animation_duration(first), 100)
+	ui.wait(h, 200)
+	r, _ := ui.headless_bounds(h, "card", 1)
+	testing.expect_value(t, r[2], 140)
+	// Its own duration over the scope's; outside it, anime's.
+	ui.scope_add(s, proc(s: ui.Scope) {scope_made = ui.animate("#card", {{"height", 30}}, {duration = 40})})
+	own := scope_made
+	testing.expect_value(t, ui.animation_duration(own), 40)
+	outside := ui.animate("#card", {{"opacity", 0.5}}, {paused = true})
+	testing.expect_value(t, ui.animation_duration(outside), 1000)
+	ui.release_animation(outside)
+	ui.wait(h, 100)
+	ui.scope_revert(s)
+	ui.wait(h, 10)
+	r, _ = ui.headless_bounds(h, "card", 1)
+	testing.expect_value(t, r[2], 40)
+	testing.expect_value(t, r[3], 20)
+	ui.release_animation(first)
+	ui.release_animation(own)
+}
+
+@(test)
+a_spring_eases_for_as_long_as_it_takes_to_settle :: proc(t: ^testing.T) {
+	testing.expect_value(t, ui.create_spring(), "spring(1,100,10,0)")
+	h := ui.headless()
+	defer ui.destroy(h)
+	ui.mount(h, ui.column({ui.column({ui.id("card"), ui.w(40), ui.h(20), ui.text({"card"})})}))
+	quick := ui.animate("#card", {{"height", 30}}, {ease = ui.spring_ease(bounce = 0, duration = 200), paused = true})
+	slow := ui.animate("#card", {{"height", 30}}, {ease = ui.spring_ease(bounce = 0, duration = 800), paused = true})
+	q, s := ui.animation_duration(quick), ui.animation_duration(slow)
+	testing.expectf(t, q > 0 && q < s && s < 1000 * 60, "settling times %v and %v", q, s)
+	ui.release_animation(quick)
+	ui.release_animation(slow)
+	a := ui.animate("#card", {{"width", 200}}, {ease = ui.create_spring(stiffness = 300, damping = 30)})
+	d := ui.animation_duration(a)
+	testing.expectf(t, d > 0 && d != 1000, "a spring's own duration: %v", d)
+	ui.wait(h, d + 100)
+	r, _ := ui.headless_bounds(h, "card", 1)
+	testing.expect_value(t, r[2], 200)
+	ui.release_animation(a)
+}
+
+@(test)
+split_text_is_a_piece_to_animate_for_each_character_or_word :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	ui.mount(h, ui.column({ui.text_split("Hé"), ui.text_split("two  words", words = true, class_name = "w")}))
+	for piece in ([]string{"H", "é", "two", "words"}) {
+		_, ok := ui.headless_bounds(h, piece)
+		testing.expectf(t, ok, "%q is a piece", piece)
+	}
+	_, whole := ui.headless_bounds(h, "two  words")
+	testing.expect(t, !whole)
+	a := ui.animate(".char", {{"opacity", 0.5}}, {duration = 10})
+	b := ui.animate(".w", {{"opacity", 0.25}}, {duration = 10})
+	ui.wait(h, 50)
+	testing.expect_value(t, ui.anime_get(".char", "opacity"), ui.Anime_Scalar(f64(0.5)))
+	testing.expect_value(t, ui.anime_get(".w", "opacity"), ui.Anime_Scalar(f64(0.25)))
+	ui.release_animation(a)
+	ui.release_animation(b)
+}
