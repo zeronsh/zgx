@@ -11,8 +11,10 @@
 use crate::anime::{
     Engine,
     build::{self, Ctx, Params},
+    draggable::Draggable,
     engine::{Builder, Clip},
     param::{AppFn, AppHost, AppTable, ClipOwner, Func, P, Targets, Tbl},
+    svg::Sampler,
     target::Target,
 };
 use crate::element::{Element, Elements};
@@ -134,6 +136,8 @@ unsafe fn element(view: View, raw: &RawNode, own: &[RawProp]) -> View {
         _ => "column",
     };
     let element = Element::new(&shown.runtime, id, classes.into(), tag);
+    // SAFETY: the caller's.
+    unsafe { scrolls(&element, raw, own) };
     let styled = element.clone();
     view.reactive_style(move || crate::lower::with_animated(&styled, Vec::new()))
         .on_mount(move |handle| {
@@ -142,6 +146,28 @@ unsafe fn element(view: View, raw: &RawNode, own: &[RawProp]) -> View {
                 elements.register(&element, handle.clone());
             }
         })
+}
+
+/// A scroll view's element told its offset, for animations following the
+/// scroll (`onScroll`).
+///
+/// # Safety
+/// As [`element`]'s.
+unsafe fn scrolls(element: &Element, raw: &RawNode, own: &[RawProp]) {
+    use crate::native::areas::containers::{extra, kind};
+    let horizontal = match raw.kind {
+        kind::SCROLL => false,
+        kind::SCROLL_X => true,
+        _ => return,
+    };
+    if let Some(p) = own
+        .iter()
+        .find(|p| p.prop == extra::SCROLL_OFFSET && p.tag == tag::STATE_F32)
+    {
+        // SAFETY: the caller's: a live state's handle.
+        let offset = unsafe { crate::native::held::<f32>(p.a) };
+        let _ = element.scroll.set((offset, horizontal));
+    }
 }
 
 /// `animate(targets, params)` for an app: what it animates found by
@@ -178,6 +204,7 @@ pub(crate) fn animate(selectors: &str, params: Tbl) -> Result<Rc<Clip>, String> 
         clip.timing.borrow_mut().iteration = compiled.iteration;
         Ok(())
     });
+    let scroll = params.get("autoplay");
     let clip = Clip::new(&engine, owner, timing, Some(builder));
     clip.snaps.set(snaps);
     *clip.callbacks.borrow_mut() = Rc::new(callbacks);
@@ -188,6 +215,7 @@ pub(crate) fn animate(selectors: &str, params: Tbl) -> Result<Rc<Clip>, String> 
         clip.start();
         clip.prime();
     }
+    scrolled(&engine, &clip, scroll);
     Ok(clip)
 }
 
@@ -239,6 +267,15 @@ pub mod value {
     pub const STAGGER: u32 = 8;
     /// A modifier rounding to `num` decimals (`utils.round(n)`), in Rust.
     pub const ROUND: u32 = 9;
+    /// A draggable's callback, `ptr` a [`super::ClipFn`] given the
+    /// draggable (lent for the call).
+    pub const DRAG_FN: u32 = 16;
+    /// A value along a motion path: `ptr` the path ([`super::motion_path`]'s,
+    /// lent), `num` what it gives (0 x, 1 y, 2 its angle).
+    pub const PATH: u32 = 17;
+    /// `autoplay`'s: the animation follows the scroll (`onScroll`), `ptr` a
+    /// table (taken) of how.
+    pub const SCROLL: u32 = 18;
 }
 /// A callback: the animation it's about (lent for the call).
 pub type ClipFn =
@@ -346,6 +383,43 @@ unsafe fn param(v: &RawValue) -> P {
             }
         }
         value::ROUND => P::Modifier(crate::anime::engine::Modifier::Round(v.num)),
+        value::DRAG_FN if !v.ptr.is_null() => {
+            // SAFETY: a function of this type, the caller's.
+            let f = unsafe { std::mem::transmute::<*const c_void, ClipFn>(v.ptr) };
+            P::Func(Func::App(Rc::new(AppFn::Drag(Box::new(move |d| {
+                // SAFETY: the caller's; the draggable lent for the call.
+                unsafe { f(Rc::as_ptr(d).cast(), data, user) }
+            })))))
+        }
+        value::PATH if !v.ptr.is_null() => {
+            // SAFETY: the caller's: a live path, counted once more here.
+            let path = unsafe {
+                Rc::increment_strong_count(v.ptr.cast::<Sampler>());
+                Rc::from_raw(v.ptr.cast::<Sampler>())
+            };
+            let axis = match v.num as u32 {
+                0 => crate::anime::svg::Axis::X,
+                1 => crate::anime::svg::Axis::Y,
+                _ => crate::anime::svg::Axis::Angle,
+            };
+            P::Path(path, axis)
+        }
+        value::SCROLL if !v.ptr.is_null() => {
+            // SAFETY: the caller's: a table from `table_new`, taken.
+            let table = Tbl::App(Rc::from(unsafe {
+                Box::from_raw(v.ptr.cast_mut().cast::<AppTable>())
+            }));
+            let selectors = |k: &str| match table.get(k) {
+                P::Str(s) => Some(Targets::Selectors(s)),
+                _ => None,
+            };
+            let (container, target) = (selectors("container"), selectors("target"));
+            match crate::anime::scroll::params(&table, container, target) {
+                Ok(scroll) => P::Scroll(Rc::new(scroll)),
+                // Read as it builds: the animation says why.
+                Err(e) => P::Str(Rc::from(format!("onScroll: {e}"))),
+            }
+        }
         value::TARGET_FN if !v.ptr.is_null() => {
             // SAFETY: a function of this type, the caller's.
             let f = unsafe { std::mem::transmute::<*const c_void, TargetFn>(v.ptr) };
@@ -583,6 +657,7 @@ pub(crate) fn timeline(params: Tbl) -> Result<Rc<Clip>, String> {
     if autoplay {
         clip.start();
     }
+    scrolled(&engine, &clip, params.get("autoplay"));
     Ok(clip)
 }
 
@@ -607,6 +682,7 @@ pub(crate) fn timer(params: Tbl) -> Result<Rc<Clip>, String> {
     if autoplay {
         clip.start();
     }
+    scrolled(&engine, &clip, params.get("autoplay"));
     Ok(clip)
 }
 
@@ -934,4 +1010,75 @@ pub unsafe fn clean_animation(animation: *const c_void, props: &[&str]) -> Resul
 #[doc(hidden)]
 pub fn clean_targets(selectors: &str, props: &[&str]) -> Result<(), String> {
     clean(Ok(selectors), props)
+}
+
+// Draggables, scroll-linked animations and motion paths, for the C ABI.
+
+/// `clip` following the scroll, if `autoplay` (`scroll`) says so.
+fn scrolled(engine: &Rc<Engine>, clip: &Rc<Clip>, scroll: P) {
+    if let P::Scroll(scroll) = scroll {
+        crate::anime::scroll::link(engine, clip.clone(), scroll);
+    }
+}
+
+/// `createDraggable(target, params)` (`params` null, or a table taken): the
+/// draggable's handle, counted (let go of by [`draggable_release`]); it
+/// drags on whether held or not, while the interface shows.
+///
+/// # Safety
+/// As [`taken`]'s.
+#[doc(hidden)]
+pub unsafe fn draggable_raw(target: &str, params: *mut c_void) -> Result<*const c_void, String> {
+    let (engine, owner) = engine()?;
+    // SAFETY: the caller's.
+    let params = unsafe { taken(params) };
+    let made = crate::anime::draggable::create_app(engine, owner, target, &params)?;
+    Ok(Rc::into_raw(made).cast())
+}
+/// Does `op` (`draggable::op`) to a draggable with `arg`, or reads what it
+/// names: what it read (a boolean 0 or 1), 0 for what it did.
+///
+/// # Safety
+/// `draggable` is a live handle (from [`draggable_raw`], or lent to a
+/// callback).
+#[doc(hidden)]
+pub unsafe fn draggable_do(draggable: *const c_void, op: u32, arg: f64) -> f64 {
+    // SAFETY: the caller's.
+    let d = std::mem::ManuallyDrop::new(unsafe { Rc::from_raw(draggable.cast::<Draggable>()) });
+    d.act(op, arg)
+}
+/// Lets go of a draggable's handle: it drags on while the interface shows.
+///
+/// # Safety
+/// `draggable` came from [`draggable_raw`], once.
+#[doc(hidden)]
+pub unsafe fn draggable_release(draggable: *const c_void) {
+    // SAFETY: the caller's.
+    drop(unsafe { Rc::from_raw(draggable.cast::<Draggable>()) });
+}
+
+/// A motion path (`svg.createMotionPath`) of SVG path data `d`: its handle,
+/// counted (let go of by [`motion_path_release`]), for [`value::PATH`]s.
+#[doc(hidden)]
+pub fn motion_path(d: &str) -> Result<*const c_void, String> {
+    let path = Sampler::new(crate::anime::svg::parse(d)?);
+    Ok(Rc::into_raw(Rc::new(path)).cast())
+}
+/// A motion path's length (`svg.getTotalLength`).
+///
+/// # Safety
+/// `path` is a live handle from [`motion_path`].
+#[doc(hidden)]
+pub unsafe fn motion_path_length(path: *const c_void) -> f64 {
+    // SAFETY: the caller's.
+    unsafe { &*path.cast::<Sampler>() }.length()
+}
+/// Lets go of a motion path's handle (animations along it keep theirs).
+///
+/// # Safety
+/// `path` came from [`motion_path`], once.
+#[doc(hidden)]
+pub unsafe fn motion_path_release(path: *const c_void) {
+    // SAFETY: the caller's.
+    drop(unsafe { Rc::from_raw(path.cast::<Sampler>()) });
 }

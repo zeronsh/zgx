@@ -5,6 +5,7 @@
 //! and a host that animates without one (zgx-c) links none.
 use super::{
     build::Ctx,
+    draggable::Draggable,
     engine::Clip,
     param::{P, Tbl},
     target::Target,
@@ -37,6 +38,7 @@ pub(crate) trait Ops: Sync {
 
     fn num(&self, f: &mlua::Function, n: f64, vm: &Vm) -> f64;
     fn clip(&self, f: &mlua::Function, clip: &Rc<Clip>);
+    fn draggable(&self, f: &mlua::Function, d: &Rc<Draggable>);
     fn per_target(
         &self,
         f: &mlua::Function,
@@ -126,6 +128,10 @@ impl ScriptFn {
     /// Tells it about `clip` (a callback), reporting its error.
     pub fn clip(&self, clip: &Rc<Clip>) {
         ops().clip(&self.0, clip)
+    }
+    /// Tells it about `d` (a draggable's callback), reporting its error.
+    pub fn draggable(&self, d: &Rc<Draggable>) {
+        ops().draggable(&self.0, d)
     }
     /// Its value for target `i` of `n`.
     pub fn per_target(&self, ctx: &Ctx, target: &Target, i: usize, n: usize) -> Result<P, String> {
@@ -243,6 +249,14 @@ impl Ops for Lua {
             let vm = vm.vm();
             let _ = vm
                 .call::<()>(f, super::api::ClipUd(clip.clone()))
+                .map_err(|e| vm.report(e));
+        }
+    }
+    fn draggable(&self, f: &mlua::Function, d: &Rc<Draggable>) {
+        if let Some(vm) = d.owner().vm() {
+            let vm = vm.vm();
+            let _ = vm
+                .call::<()>(f, super::draggable::DraggableUd(d.clone()))
                 .map_err(|e| vm.report(e));
         }
     }

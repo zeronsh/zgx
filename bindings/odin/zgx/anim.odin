@@ -184,6 +184,7 @@ Anime_Value :: union {
 	Tween,
 	Per_Target,
 	Stagger,
+	Path_Value,
 }
 // One tween of a property: where it goes (and from where), when and how.
 // A duration or delay below 0 is the animation's.
@@ -226,6 +227,9 @@ Animate :: struct {
 	on_begin, on_complete, on_loop:         proc(a: Animation),
 	on_pause, on_update, on_before_update:  proc(a: Animation),
 	on_render:                              proc(a: Animation),
+	// Played as the page scrolls rather than as it's made (anime's
+	// `autoplay = onScroll(…)`): `ui.on_scroll`.
+	scroll:                                 Maybe(On_Scroll),
 }
 
 @(private)
@@ -260,6 +264,12 @@ ANIME_TARGET_FN :: 7
 ANIME_STAGGER :: 8
 @(private)
 ANIME_ROUND :: 9
+@(private)
+ANIME_DRAG_FN :: 16
+@(private)
+ANIME_PATH :: 17
+@(private)
+ANIME_SCROLL :: 18
 
 @(private)
 anime_called :: proc "c" (animation: rawptr, data, _: rawptr) {
@@ -355,6 +365,8 @@ anime_raw :: proc(v: Anime_Value) -> Raw_Anime_Value {
 		if e.use.f != nil {anime_put(t, "use", anime_raw(e.use))}
 		if e.modifier != nil {anime_put(t, "modifier", anime_modifier(e.modifier))}
 		return {tag = ANIME_STAGGER, ptr = t}
+	case Path_Value:
+		return {tag = ANIME_PATH, ptr = e.path, num = f64(e.axis)}
 	}
 	return {}
 }
@@ -391,6 +403,7 @@ anime_params :: proc(props: []Anime_Prop, opts: Animate) -> rawptr {
 	callback(t, "onUpdate", opts.on_update)
 	callback(t, "onBeforeUpdate", opts.on_before_update)
 	callback(t, "onRender", opts.on_render)
+	if scroll, ok := opts.scroll.?; ok {anime_put(t, "autoplay", {tag = ANIME_SCROLL, ptr = scroll_params(scroll)})}
 	return t
 }
 
@@ -648,3 +661,239 @@ anime_clean :: proc(targets: [^]u8, n: uint, a: Animation, props: []string) -> b
 	}
 	return zgx_anime_clean(targets, n, rawptr(a), raw_data(at), raw_data(lens), uint(len(props)))
 }
+
+// Scroll-linked animations (anime's `onScroll`): an animation whose
+// `scroll` is set plays as `target` (its first element if none) travels
+// through `container` (the target's nearest scroll container if none).
+// Without `sync`, it plays as the target enters and, with `repeat`,
+// reverses as it leaves; with it, its time follows the scroll: exactly
+// (true), smoothed (a fraction of the way each frame, below 1) or eased (an
+// ease's name). `enter` and `leave` are anime's thresholds: "<container
+// edge> <target edge>", each "start", "center", "end", a percentage or
+// points, with `+=`/`-=` offsets ("end start", "start end").
+//
+//	ui.animate("#card", {{"opacity", 1}}, {scroll = ui.on_scroll(sync = true)})
+On_Scroll :: struct {
+	container, target:                       string,
+	enter, leave:                            string,
+	sync:                                    Scroll_Sync,
+	// Plays once (anime's `repeat = false`).
+	once:                                    bool,
+	on_enter, on_leave, on_update, on_sync:  proc(a: Animation),
+}
+Scroll_Sync :: union {
+	bool,
+	f64,
+	string,
+}
+on_scroll :: proc(
+	container := "",
+	target := "",
+	enter := "",
+	leave := "",
+	sync: Scroll_Sync = nil,
+	once := false,
+	on_enter: proc(a: Animation) = nil,
+	on_leave: proc(a: Animation) = nil,
+	on_update: proc(a: Animation) = nil,
+	on_sync: proc(a: Animation) = nil,
+) -> On_Scroll {
+	return {container, target, enter, leave, sync, once, on_enter, on_leave, on_update, on_sync}
+}
+@(private)
+scroll_params :: proc(o: On_Scroll) -> rawptr {
+	t := zgx_anime_table_new()
+	if o.container != "" {anime_put(t, "container", anime_text(o.container))}
+	if o.target != "" {anime_put(t, "target", anime_text(o.target))}
+	if o.enter != "" {anime_put(t, "enter", anime_text(o.enter))}
+	if o.leave != "" {anime_put(t, "leave", anime_text(o.leave))}
+	switch v in o.sync {
+	case bool:
+		anime_put(t, "sync", {tag = 1, num = 1 if v else 0})
+	case f64:
+		anime_put(t, "sync", {tag = ANIME_NUM, num = v})
+	case string:
+		anime_put(t, "sync", anime_text(v))
+	}
+	if o.once {anime_put(t, "repeat", {tag = 1, num = 0})}
+	callback :: proc(t: rawptr, name: string, f: proc(a: Animation)) {
+		if f != nil {
+			anime_put(t, name, {tag = ANIME_CALLBACK, ptr = rawptr(anime_called), data = rawptr(f)})
+		}
+	}
+	callback(t, "onEnter", o.on_enter)
+	callback(t, "onLeave", o.on_leave)
+	callback(t, "onUpdate", o.on_update)
+	callback(t, "onSync", o.on_sync)
+	return t
+}
+
+// Motion paths (anime's `svg.createMotionPath`): a path's `x`, `y` and
+// `rotate` (its tangent's angle) as values an animation takes, run from its
+// start to its end as the animation plays, and its length.
+//
+//	path, _ := ui.motion_path("M0 0 C50 -40 150 40 200 0")
+//	ui.animate("#dot", {{"x", path.x}, {"y", path.y}, {"rotate", path.rotate}}, {duration = 800})
+//	ui.release_motion_path(path)
+Motion_Path :: struct {
+	x, y, rotate: Path_Value,
+	length:       f64,
+}
+// A value along a motion path: one of `Motion_Path`'s.
+Path_Value :: struct {
+	path: rawptr,
+	axis: u32,
+}
+// The motion path of SVG path data `d` (M, L, H, V, C, S, Q, T, A, Z,
+// absolute and relative): the app's until `ui.release_motion_path`
+// (animations along it keep their own). Not ok, and why said, for data that
+// isn't a path.
+@(require_results)
+motion_path :: proc(d: string) -> (path: Motion_Path, ok: bool) {
+	raw := zgx_motion_path_new(raw_data(d), uint(len(d)), say_why, nil, nil)
+	if raw == nil {return}
+	return {x = {raw, 0}, y = {raw, 1}, rotate = {raw, 2}, length = zgx_motion_path_length(raw)}, true
+}
+release_motion_path :: proc(path: Motion_Path) {
+	if path.x.path != nil {zgx_motion_path_release(path.x.path)}
+}
+
+// Draggables (anime's `createDraggable`): an element moved by the pointer,
+// thrown on release with its speed onto a snap point, on a spring, all in
+// Rust. Each axis drags unless `false`; a number snaps it to steps, a list
+// to points (`snap` both). `container` keeps it within an element (a
+// selector), or `bounds` within limits (top, right, bottom, left) of its
+// translation; past them it moves `1 - container_friction` as far (0.8).
+// 0 is anime's for the rest: drag speed 1, velocity multiplier 1, velocity
+// at most 50 px/ms, release mass 1, stiffness 80, damping 20. Callbacks get
+// the draggable, lent for the call.
+//
+//	d := ui.draggable("#knob", {x = ui.Drag_Snap(20), y = false, container = "#track"})
+Draggable :: distinct rawptr
+Draggable_Params :: struct {
+	x, y, snap:                            Drag_Axis,
+	container:                             string,
+	bounds:                                Maybe([4]f64),
+	container_padding:                     [4]f64,
+	container_friction:                    Maybe(f64),
+	drag_speed, velocity_multiplier:       f64,
+	max_velocity, min_velocity:            f64,
+	release_mass, release_stiffness:       f64,
+	release_damping:                       f64,
+	// Shows no grab and grabbing cursors.
+	no_cursor:                             bool,
+	on_grab, on_drag, on_update:           proc(d: Draggable),
+	on_release, on_snap, on_settle:        proc(d: Draggable),
+}
+// An axis: nil or true drags, false doesn't; snapped to steps or points.
+Drag_Axis :: union {
+	bool,
+	Drag_Snap,
+	[]f64,
+}
+Drag_Snap :: distinct f64
+
+@(private)
+drag_called :: proc "c" (d: rawptr, data, _: rawptr) {
+	context = handler_context
+	(cast(proc(d: Draggable))data)(Draggable(d))
+}
+@(private)
+drag_axis :: proc(t: rawptr, key: string, a: Drag_Axis) {
+	switch v in a {
+	case bool:
+		anime_put(t, key, {tag = 1, num = 1 if v else 0})
+	case Drag_Snap:
+		if key == "snap" {
+			anime_put(t, key, {tag = ANIME_NUM, num = f64(v)})
+		} else {
+			axis := zgx_anime_table_new()
+			anime_put(axis, "snap", {tag = ANIME_NUM, num = f64(v)})
+			anime_put(t, key, {tag = ANIME_TABLE, ptr = axis})
+		}
+	case []f64:
+		points := zgx_anime_table_new()
+		for p in v {anime_put(points, "", {tag = ANIME_NUM, num = p})}
+		if key == "snap" {
+			anime_put(t, key, {tag = ANIME_TABLE, ptr = points})
+		} else {
+			axis := zgx_anime_table_new()
+			anime_put(axis, "snap", {tag = ANIME_TABLE, ptr = points})
+			anime_put(t, key, {tag = ANIME_TABLE, ptr = axis})
+		}
+	}
+}
+@(private)
+drag_params :: proc(o: Draggable_Params) -> rawptr {
+	t := zgx_anime_table_new()
+	drag_axis(t, "x", o.x)
+	drag_axis(t, "y", o.y)
+	drag_axis(t, "snap", o.snap)
+	if bounds, ok := o.bounds.?; ok {
+		limits := zgx_anime_table_new()
+		for b in bounds {anime_put(limits, "", {tag = ANIME_NUM, num = b})}
+		anime_put(t, "container", {tag = ANIME_TABLE, ptr = limits})
+	} else if o.container != "" {
+		anime_put(t, "container", anime_text(o.container))
+	}
+	if o.container_padding != {} {
+		padding := zgx_anime_table_new()
+		for p in o.container_padding {anime_put(padding, "", {tag = ANIME_NUM, num = p})}
+		anime_put(t, "containerPadding", {tag = ANIME_TABLE, ptr = padding})
+	}
+	if f, ok := o.container_friction.?; ok {anime_put(t, "containerFriction", {tag = ANIME_NUM, num = f})}
+	number :: proc(t: rawptr, key: string, n: f64) {
+		if n != 0 {anime_put(t, key, {tag = ANIME_NUM, num = n})}
+	}
+	number(t, "dragSpeed", o.drag_speed)
+	number(t, "velocityMultiplier", o.velocity_multiplier)
+	number(t, "maxVelocity", o.max_velocity)
+	number(t, "minVelocity", o.min_velocity)
+	number(t, "releaseMass", o.release_mass)
+	number(t, "releaseStiffness", o.release_stiffness)
+	number(t, "releaseDamping", o.release_damping)
+	if o.no_cursor {anime_put(t, "cursor", {tag = 1, num = 0})}
+	callback :: proc(t: rawptr, name: string, f: proc(d: Draggable)) {
+		if f != nil {
+			anime_put(t, name, {tag = ANIME_DRAG_FN, ptr = rawptr(drag_called), data = rawptr(f)})
+		}
+	}
+	callback(t, "onGrab", o.on_grab)
+	callback(t, "onDrag", o.on_drag)
+	callback(t, "onUpdate", o.on_update)
+	callback(t, "onRelease", o.on_release)
+	callback(t, "onSnap", o.on_snap)
+	callback(t, "onSettle", o.on_settle)
+	return t
+}
+
+// Makes the first element `target` names (`"#knob"`, `".card"`) draggable:
+// the draggable, the app's until `ui.release_draggable` (it drags on
+// without it). Nil, and why said, before an interface shows or for a
+// parameter that isn't one.
+@(require_results)
+draggable :: proc(target: string, opts := Draggable_Params{}) -> Draggable {
+	return Draggable(zgx_anime_draggable(raw_data(target), uint(len(target)), drag_params(opts), say_why, nil, nil))
+}
+// Lets go of a draggable's handle: it drags on while the interface shows.
+release_draggable :: proc(d: Draggable) {zgx_draggable_release(rawptr(d))}
+
+@(private)
+drag_do :: proc(d: Draggable, op: u32, arg: f64 = 0) -> f64 {return zgx_draggable_do(rawptr(d), op, arg)}
+
+draggable_enable :: proc(d: Draggable) {drag_do(d, 0)}
+draggable_disable :: proc(d: Draggable) {drag_do(d, 1)}
+// Stops its throw where it is.
+draggable_stop :: proc(d: Draggable) {drag_do(d, 2)}
+// Back where it began, dragging on.
+draggable_reset :: proc(d: Draggable) {drag_do(d, 3)}
+// Back where it began, dragging no more.
+draggable_revert :: proc(d: Draggable) {drag_do(d, 4)}
+draggable_set_x :: proc(d: Draggable, x: f64) {drag_do(d, 5, x)}
+draggable_set_y :: proc(d: Draggable, y: f64) {drag_do(d, 6, y)}
+draggable_x :: proc(d: Draggable) -> f64 {return drag_do(d, 32)}
+draggable_y :: proc(d: Draggable) -> f64 {return drag_do(d, 33)}
+draggable_dragging :: proc(d: Draggable) -> bool {return drag_do(d, 34) != 0}
+draggable_enabled :: proc(d: Draggable) -> bool {return drag_do(d, 35) != 0}
+// How fast it moves, px/ms.
+draggable_velocity :: proc(d: Draggable) -> f64 {return drag_do(d, 36)}

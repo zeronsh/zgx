@@ -49,7 +49,10 @@ enum {
 	ZGX_ANIME_NUM_FN = 6,    /* ptr: a zgx_anime_num_fn (an ease, a modifier) */
 	ZGX_ANIME_TARGET_FN = 7, /* ptr: a zgx_anime_target_fn (a value per target) */
 	ZGX_ANIME_STAGGER = 8,   /* ptr: a zgx_anime_table, taken: `value` and the stagger's parameters */
-	ZGX_ANIME_ROUND = 9      /* num: decimals, a modifier rounding in Rust (utils.round(n)) */
+	ZGX_ANIME_ROUND = 9,     /* num: decimals, a modifier rounding in Rust (utils.round(n)) */
+	ZGX_ANIME_DRAG_FN = 16,  /* ptr: a zgx_draggable_fn (a draggable's callback) */
+	ZGX_ANIME_PATH = 17,     /* ptr: a zgx_motion_path (lent); num: 0 x, 1 y, 2 its angle */
+	ZGX_ANIME_SCROLL = 18    /* ptr: a zgx_anime_table, taken: autoplay following the scroll (onScroll) */
 };
 typedef struct {
 	uint32_t tag;
@@ -125,6 +128,35 @@ bool zgx_anime_remove(const uint8_t *targets, size_t len);
 /* utils.cleanInlineStyles: of `targets`, or (null targets) `animation`'s;
  * only the `count` properties named if any. */
 bool zgx_anime_clean(const uint8_t *targets, size_t len, const zgx_animation *animation, const uint8_t *const *props, const size_t *lens, size_t count);
+
+/* Draggables (anime.createDraggable): the first element `target` names
+ * dragged by `params` (taken, or null; `container` a selector or four
+ * limits); the caller's until zgx_draggable_release, dragging on without it.
+ * Null, `why` told, where nothing shows or a parameter isn't one. */
+typedef struct zgx_draggable zgx_draggable;
+/* The draggable is lent for the call. */
+typedef void (*zgx_draggable_fn)(const zgx_draggable *draggable, void *data, void *user);
+const zgx_draggable *zgx_anime_draggable(const uint8_t *target, size_t len, zgx_anime_table *params, zgx_text_fn why, void *data, void *user);
+enum {
+	ZGX_DRAG_ENABLE = 0, ZGX_DRAG_DISABLE = 1, ZGX_DRAG_STOP = 2,
+	ZGX_DRAG_RESET = 3,   /* back where it began, dragging on */
+	ZGX_DRAG_REVERT = 4,  /* back where it began, dragging no more */
+	ZGX_DRAG_SET_X = 5, ZGX_DRAG_SET_Y = 6, /* arg: where */
+	/* What it reads: */
+	ZGX_DRAG_X = 32, ZGX_DRAG_Y = 33, ZGX_DRAG_DRAGGING = 34, ZGX_DRAG_ENABLED = 35,
+	ZGX_DRAG_VELOCITY = 36 /* px/ms */
+};
+double zgx_draggable_do(const zgx_draggable *draggable, uint32_t op, double arg);
+void zgx_draggable_release(const zgx_draggable *draggable);
+
+/* Motion paths (svg.createMotionPath): SVG path data `d`, for
+ * ZGX_ANIME_PATH values; the caller's until zgx_motion_path_release
+ * (animations along it keep theirs). Null, `why` told, for data that isn't
+ * a path. */
+typedef struct zgx_motion_path zgx_motion_path;
+const zgx_motion_path *zgx_motion_path_new(const uint8_t *d, size_t len, zgx_text_fn why, void *data, void *user);
+double zgx_motion_path_length(const zgx_motion_path *path);
+void zgx_motion_path_release(const zgx_motion_path *path);
 
 #ifdef __cplusplus
 }

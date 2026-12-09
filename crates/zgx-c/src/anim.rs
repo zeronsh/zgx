@@ -492,3 +492,107 @@ pub unsafe extern "C" fn zgx_anime_clean(
     };
     result.is_ok()
 }
+
+// Draggables and motion paths (`anime.createDraggable`, `svg`).
+
+/// Makes the first element `target` (`len` bytes: `#id`, `.class`) names
+/// draggable by `params` (taken, or null), as `anime.createDraggable` does:
+/// its handle, the caller's until `zgx_draggable_release` (it drags on
+/// without it). Null, and `why` told, where nothing shows yet or a
+/// parameter isn't one.
+///
+/// # Safety
+/// `target` is `len` bytes, live for the call; `params` null or from
+/// `zgx_anime_table_new`; `why` may be called with `data` and `user` during
+/// the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_anime_draggable(
+    target: *const u8,
+    len: usize,
+    params: *mut c_void,
+    why: Option<TextFn>,
+    data: *mut c_void,
+    user: *mut c_void,
+) -> *const c_void {
+    use zgx_script::native::areas::anim::anime::draggable_raw;
+    // SAFETY: the caller's.
+    let target = unsafe { crate::text(target, len) }.unwrap_or("");
+    // SAFETY: the caller's.
+    unsafe {
+        made(
+            draggable_raw(target, params),
+            "ui.draggable",
+            why,
+            data,
+            user,
+        )
+    }
+}
+
+/// Does `op` (`ZGX_DRAG_*`) to `draggable` with `arg`, or reads what `op`
+/// names: what it read (a boolean 0 or 1), 0 for what it did.
+///
+/// # Safety
+/// `draggable` is live: `zgx_anime_draggable`'s, or lent to a callback.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_draggable_do(draggable: *const c_void, op: u32, arg: f64) -> f64 {
+    use zgx_script::native::areas::anim::anime::draggable_do;
+    // SAFETY: the caller's.
+    unsafe { draggable_do(draggable, op, arg) }
+}
+
+/// Lets go of `draggable`'s handle: it drags on while the interface shows.
+///
+/// # Safety
+/// `draggable` came from `zgx_anime_draggable`, once.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_draggable_release(draggable: *const c_void) {
+    use zgx_script::native::areas::anim::anime::draggable_release;
+    // SAFETY: the caller's.
+    unsafe { draggable_release(draggable) }
+}
+
+/// A motion path of SVG path data `d` (`len` bytes), as
+/// `svg.createMotionPath` makes: its handle, for `ZGX_ANIME_PATH` values,
+/// the caller's until `zgx_motion_path_release`. Null, and `why` told, for
+/// data that isn't a path.
+///
+/// # Safety
+/// `d` is `len` bytes, live for the call; `why` may be called with `data`
+/// and `user` during the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_motion_path_new(
+    d: *const u8,
+    len: usize,
+    why: Option<TextFn>,
+    data: *mut c_void,
+    user: *mut c_void,
+) -> *const c_void {
+    use zgx_script::native::areas::anim::anime::motion_path;
+    // SAFETY: the caller's.
+    let d = unsafe { crate::text(d, len) }.unwrap_or("");
+    // SAFETY: the caller's.
+    unsafe { made(motion_path(d), "ui.motion_path", why, data, user) }
+}
+
+/// A motion path's length (`svg.getTotalLength`).
+///
+/// # Safety
+/// `path` is live, from `zgx_motion_path_new`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_motion_path_length(path: *const c_void) -> f64 {
+    use zgx_script::native::areas::anim::anime::motion_path_length;
+    // SAFETY: the caller's.
+    unsafe { motion_path_length(path) }
+}
+
+/// Lets go of a motion path's handle: animations along it keep theirs.
+///
+/// # Safety
+/// `path` came from `zgx_motion_path_new`, once.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_motion_path_release(path: *const c_void) {
+    use zgx_script::native::areas::anim::anime::motion_path_release;
+    // SAFETY: the caller's.
+    unsafe { motion_path_release(path) }
+}

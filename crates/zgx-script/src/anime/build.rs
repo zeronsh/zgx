@@ -151,7 +151,7 @@ impl Ctx {
             Func::App(f) => match &**f {
                 AppFn::Target(f) => Ok(f(target, i, n)),
                 AppFn::Num(f) => Ok(P::Num(f(i as f64))),
-                AppFn::Clip(_) => Err("a callback is no value".into()),
+                AppFn::Clip(_) | AppFn::Drag(_) => Err("a callback is no value".into()),
             },
         }
     }
@@ -712,7 +712,7 @@ pub(crate) fn timing(ctx: &Ctx, params: &Params) -> Result<Timing, String> {
         frame_rate: finite(&["frameRate", "frame_rate"], "frameRate")?,
         // `autoplay = onScroll(…)` hands playback to the scroll.
         autoplay: match params.get(&["autoplay"]) {
-            P::Bool(false) | P::Scroll => false,
+            P::Bool(false) | P::Scroll(_) => false,
             P::Other(v) => !v.is_userdata(),
             _ => true,
         },
