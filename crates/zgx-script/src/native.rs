@@ -157,6 +157,36 @@ pub mod tag {
     /// `a`'s low half and the second in its high half, the third and
     /// fourth so in `b`.
     pub const CORNERS: u8 = 16;
+    /// A linear gradient: `a` points at `b` [`RawStop`](super::RawStop)s
+    /// (two at least), `word` its CSS angle's `f32` bits (0 up, clockwise).
+    pub const GRADIENT: u8 = 17;
+    /// A radial gradient: its stops as `GRADIENT`'s (two or three, centre
+    /// to edge), `c` pointing at its centre's fractions and radius (three
+    /// `f32`s).
+    pub const RADIAL: u8 = 18;
+    /// Shadows: `a` points at `b` [`RawShadow`](super::RawShadow)s.
+    pub const SHADOWS: u8 = 19;
+}
+
+/// A gradient's stop: where (0 to 1) and its colour, 0xRRGGBBAA.
+#[doc(hidden)]
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct RawStop {
+    pub offset: f32,
+    pub rgba: u32,
+}
+/// A shadow: its offset, blur (CSS's, twice the Gaussian's sigma) and
+/// spread in points, and its colour, 0xRRGGBBAA.
+#[doc(hidden)]
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct RawShadow {
+    pub x: f32,
+    pub y: f32,
+    pub blur: f32,
+    pub spread: f32,
+    pub rgba: u32,
 }
 
 /// The words styles take (`items`, `justify`, `direction`, `overflow`…),
@@ -1206,7 +1236,7 @@ pub(crate) fn lit(p: &RawProp) -> Option<Lit> {
             }
             return MADE.with(|made| made.get(p.word as usize).cloned());
         }
-        tag::STR | tag::PAIR | tag::CORNERS => return rare_lit(p),
+        tag::STR | tag::PAIR..=tag::SHADOWS => return rare_lit(p),
         _ => return None,
     })
 }
@@ -1221,13 +1251,83 @@ fn rare_lit(p: &RawProp) -> Option<Lit> {
         // SAFETY: the caller's: a tree's text, live while it builds.
         tag::STR => Lit::Str(unsafe { str_of(p) }.into()),
         tag::PAIR => Lit::Pair(f64::from_bits(p.a) as f32, f64::from_bits(p.b) as f32),
-        _ => Lit::Corners(zgx::decoration::Corners {
+        tag::CORNERS => Lit::Corners(zgx::decoration::Corners {
             top_left: half(p.a, false),
             top_right: half(p.a, true),
             bottom_right: half(p.b, false),
             bottom_left: half(p.b, true),
         }),
+        // SAFETY: the caller's: the tree's arrays, live while it builds.
+        tag::GRADIENT | tag::RADIAL => return unsafe { gradient_lit(p) },
+        tag::SHADOWS if p.a != 0 => {
+            // SAFETY: as the gradients'.
+            let raw = unsafe {
+                std::slice::from_raw_parts(p.a as usize as *const RawShadow, p.b as usize)
+            };
+            Lit::Shadows(
+                raw.iter()
+                    .map(|s| zgx::scene::BoxShadow {
+                        color: rgba(s.rgba),
+                        offset: zgx::scene::Transform { x: s.x, y: s.y },
+                        // CSS's blur radius is twice the Gaussian sigma zgx
+                        // takes, as a script's.
+                        blur_radius: s.blur / 2.,
+                        spread: s.spread,
+                    })
+                    .collect::<Vec<_>>()
+                    .into(),
+            )
+        }
+        _ => return None,
     })
+}
+fn rgba(word: u32) -> Color {
+    let [r, g, b, a] = word.to_be_bytes();
+    Color(r, g, b, a)
+}
+/// A linear or radial gradient as a script's (`node::lit`): two stops at
+/// least, a radial's two or three.
+///
+/// # Safety
+/// `p`'s stops (and a radial's centre) are live.
+unsafe fn gradient_lit(p: &RawProp) -> Option<Lit> {
+    use crate::node::{GradientLit, RadialLit};
+    use zgx::canvas::GradientStop;
+    if p.a == 0 || p.b < 2 {
+        return None;
+    }
+    // SAFETY: the caller's.
+    let raw = unsafe { std::slice::from_raw_parts(p.a as usize as *const RawStop, p.b as usize) };
+    let stops: Vec<GradientStop> = raw
+        .iter()
+        .map(|s| GradientStop {
+            offset: s.offset,
+            color: rgba(s.rgba),
+        })
+        .collect();
+    let gradient = match p.tag {
+        // CSS angles (0 points up, clockwise); zgx's are clockwise from +x.
+        tag::GRADIENT => {
+            GradientLit::Linear((f32::from_bits(p.word) - 90.).to_radians(), stops.into())
+        }
+        _ => {
+            let [cx, cy, radius] = match p.c {
+                0 => [0.5, 0.5, 1.],
+                // SAFETY: the caller's.
+                c => unsafe { *(c as usize as *const [f32; 3]) },
+            };
+            let stops = match <[GradientStop; 2]>::try_from(stops) {
+                Ok(two) => two.into(),
+                Err(three) => <[GradientStop; 3]>::try_from(three).ok()?.into(),
+            };
+            GradientLit::Radial(RadialLit {
+                center: (cx, cy),
+                radius,
+                stops,
+            })
+        }
+    };
+    Some(Lit::Gradient(std::sync::Arc::new(gradient)))
 }
 
 /// What a text node shows: its literal, or its parts with the states among
