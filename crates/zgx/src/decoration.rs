@@ -554,6 +554,7 @@ pub struct Decoration {
     /// Solid or dashed.
     pub border_style: BorderStyle,
     /// Some(empty) explicitly clears all shadows; None inherits the legacy shadow.
+    /// The first lies on top, as CSS's `box-shadow` list.
     pub shadows: Option<Arc<[BoxShadow]>>,
     /// Shadows inside the box (CSS's `inset`), over its fill and under its
     /// children, from the padding edge inside its border: the padding box

@@ -2544,7 +2544,8 @@ pub trait Styled: Sized {
         self.styles_mut().rare_mut().border_style = Some(style);
         self
     }
-    /// Shadows under the box, in order (CSS `box-shadow`); replaces `shadow`.
+    /// Shadows under the box (CSS `box-shadow`), the first on top as CSS's;
+    /// replaces `shadow`.
     fn shadows(mut self, shadows: impl Into<std::sync::Arc<[BoxShadow]>>) -> Self {
         self.styles_mut().rare_mut().shadows = Some(Some(shadows.into()));
         self
@@ -2566,7 +2567,8 @@ pub trait Styled: Sized {
         cold.corner_curve = Some(curve);
         self
     }
-    /// Shadows inside the box (CSS's `inset`): see `Decoration::inset_shadows`.
+    /// Shadows inside the box (CSS's `inset`), the first on top as CSS's: see
+    /// `Decoration::inset_shadows`.
     fn inset_shadows(mut self, shadows: impl Into<std::sync::Arc<[BoxShadow]>>) -> Self {
         self.styles_mut().rare_mut().inset_shadows = Some(Some(shadows.into()));
         self

@@ -1065,7 +1065,8 @@ impl Raster {
         style: zgx::scene::QuadStyle,
         effects: Effects,
     ) {
-        for shadow in style.shadows().iter().take(32) {
+        // CSS's order: the first on top, so it draws last.
+        for shadow in style.shadows().iter().take(32).rev() {
             let core = bounds.expand(shadow.spread.max(0.));
             let core = Rect::new(
                 core.x + shadow.offset.x,

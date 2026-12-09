@@ -301,3 +301,64 @@ fn an_inset_shadow_starts_at_the_padding_edge_inside_the_border() {
     );
     assert_eq!(at(70, 22), (255, 255, 255), "clear inside the ring");
 }
+
+/// A list of shadows lies as CSS's `box-shadow` does: the first on top. Two
+/// sharp rings of different spreads, outer and inset, where they overlap
+/// show the first one's colour, and past it the second's.
+#[test]
+fn a_shadow_list_lies_first_on_top() {
+    let _gpu_fixture = gpu_fixture();
+    let ring = |color, spread| BoxShadow {
+        color,
+        offset: Transform { x: 0., y: 0. },
+        blur_radius: 0.,
+        spread,
+    };
+    let (red, blue) = (Color(255, 0, 0, 255), Color(0, 0, 255, 255));
+    let list: Arc<[BoxShadow]> = Arc::from([ring(red, 10.), ring(blue, 20.)]);
+    let mut scene = Scene::new(SIZE as f32, SIZE as f32);
+    scene.append(
+        scene.root(),
+        NodeKind::Quad(QuadStyle {
+            fill: color(WHITE),
+            decoration: Some(Arc::new(Decoration {
+                shadows: Some(list.clone()),
+                inset_shadows: Some(list),
+                ..Default::default()
+            })),
+            ..Default::default()
+        }),
+        Style {
+            margin: Insets {
+                left: 50.,
+                top: 50.,
+                ..Default::default()
+            },
+            ..fixed(100., 100.)
+        },
+    );
+    let mut gpu = GpuRenderer::new(SIZE, SIZE).unwrap();
+    let p = render(&mut gpu, &mut scene);
+    // The box is (50, 50) to (150, 150); its middle column is x = 100.
+    assert_eq!(
+        pixel(&p, 100, 45),
+        RED,
+        "outside, where both reach: the first"
+    );
+    assert_eq!(
+        pixel(&p, 100, 35),
+        [0, 0, 255, 255],
+        "outside, past the first"
+    );
+    assert_eq!(
+        pixel(&p, 100, 55),
+        RED,
+        "inside, where both reach: the first"
+    );
+    assert_eq!(
+        pixel(&p, 100, 65),
+        [0, 0, 255, 255],
+        "inside, past the first"
+    );
+    assert_eq!(pixel(&p, 100, 100), WHITE, "the fill past both");
+}
