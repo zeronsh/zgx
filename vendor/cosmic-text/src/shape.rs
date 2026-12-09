@@ -160,6 +160,11 @@ pub struct ShapeBuffer {
     /// zgx: whether the run `shape_run` is shaping is text past ASCII, for
     /// its family's strut (`family_strut`): false outside it.
     family: bool,
+
+    /// zgx: whether the line being shaped is a paragraph whose base level
+    /// is right to left (`BufferLine::set_rtl`): false outside
+    /// `BufferLine::shape`.
+    pub(crate) rtl: bool,
 }
 
 impl ShapeBuffer {
@@ -2451,7 +2456,7 @@ impl ShapeLine {
         let simple = line
             .bytes()
             .all(|b| b.is_ascii() && !matches!(b, b'\n' | b'\r' | 0x1C..=0x1E));
-        if simple {
+        if simple && !font_system.shape_buffer.rtl {
             self.build_spans(font_system, line, attrs_list, shaping, tab_width, None);
         } else {
             self.build_mixed(font_system, line, attrs_list, shaping, tab_width);
@@ -2470,6 +2475,9 @@ impl ShapeLine {
         shaping: Shaping,
         tab_width: u16,
     ) {
+        if font_system.shape_buffer.rtl {
+            return self.build_rtl(font_system, line, attrs_list, shaping, tab_width);
+        }
         match line_kind(attrs_list, line) {
             LineKind::Hinted => self.build_hinted(font_system, line, attrs_list, shaping, tab_width),
             LineKind::LeftToRight => {
@@ -2480,6 +2488,23 @@ impl ShapeLine {
                 self.build_spans(font_system, line, attrs_list, shaping, tab_width, Some(bidi));
             }
         }
+    }
+
+    /// zgx: `build` for a paragraph whose base level is right to left
+    /// (`BufferLine::set_rtl`), whatever its first strong character: the
+    /// bidi analysis at that level, so English in it ends at its left.
+    #[cold]
+    #[inline(never)]
+    fn build_rtl(
+        &mut self,
+        font_system: &mut FontSystem,
+        line: &str,
+        attrs_list: &AttrsList,
+        shaping: Shaping,
+        tab_width: u16,
+    ) {
+        let bidi = unicode_bidi::BidiInfo::new(line, Some(unicode_bidi::Level::rtl()));
+        self.build_spans(font_system, line, attrs_list, shaping, tab_width, Some(bidi));
     }
 
     /// zgx: `build`'s spans and their tab stops, by `bidi`'s levels, or as

@@ -626,6 +626,10 @@ pub struct FontStyle {
     pub masked: bool,
     /// Underlined (CSS `text-decoration: underline`): inherited.
     pub underline: Option<TextUnderline>,
+    /// Its paragraphs run right to left (CSS's `direction: rtl`), the bidi
+    /// algorithm's base level: set by the scene from its node's direction.
+    #[doc(hidden)]
+    pub rtl: bool,
 }
 /// An underline under text, `offset` logical pixels below the baseline
 /// (CSS `text-underline-offset`; unset, as CSS's `auto`: a device pixel, or
@@ -661,6 +665,7 @@ impl Default for FontStyle {
             },
             masked: false,
             underline: None,
+            rtl: false,
         }
     }
 }

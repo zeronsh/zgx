@@ -29,6 +29,8 @@ pub struct BufferLine {
     /// zgx: each of its lines takes CSS's line box, a span in it being a
     /// box (inline-flex) of its own (`set_css_line_box`).
     css: bool,
+    /// zgx: its paragraph's base level is right to left (`set_rtl`).
+    rtl: bool,
 }
 
 impl BufferLine {
@@ -53,6 +55,7 @@ impl BufferLine {
             boxes: false,
             leads: false,
             css: false,
+            rtl: false,
         }
     }
 
@@ -77,6 +80,7 @@ impl BufferLine {
         self.boxes = false;
         self.leads = false;
         self.css = false;
+        self.rtl = false;
     }
 
     /// Get current text
@@ -168,6 +172,25 @@ impl BufferLine {
         } else {
             false
         }
+    }
+
+    /// zgx: say whether its paragraph's base level is right to left (CSS's
+    /// `direction: rtl`), not found from its first strong character, so a
+    /// line beginning in English ends at its left. Reset with its text.
+    /// Resets its shape if it differs; returns whether it did.
+    pub fn set_rtl(&mut self, rtl: bool) -> bool {
+        if rtl != self.rtl {
+            self.reset_shaping();
+            self.rtl = rtl;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// zgx: whether its paragraph's base level is right to left (`set_rtl`).
+    pub const fn rtl(&self) -> bool {
+        self.rtl
     }
 
     /// zgx: say whether a span has room before it only (`AttrsList::holds_leads`,
@@ -270,6 +293,7 @@ impl BufferLine {
             new.leads = new.attrs_list.holds_leads();
         }
         new.css = self.css;
+        new.rtl = self.rtl;
         new
     }
 
@@ -301,6 +325,7 @@ impl BufferLine {
             // zgx: whether its spans hold an inline box, for its words.
             font_system.shape_buffer.boxes = self.boxes;
             font_system.shape_buffer.leads = self.leads;
+            font_system.shape_buffer.rtl = self.rtl;
             line.build(
                 font_system,
                 &self.text,
@@ -310,6 +335,7 @@ impl BufferLine {
             );
             font_system.shape_buffer.boxes = false;
             font_system.shape_buffer.leads = false;
+            font_system.shape_buffer.rtl = false;
             // zgx: its lines' boxes, CSS's or not (laid out, not shaped).
             line.css = self.css;
             self.shape_opt.set_used(line);
@@ -410,6 +436,7 @@ impl BufferLine {
             boxes: false,
             leads: false,
             css: false,
+            rtl: false,
         }
     }
 
