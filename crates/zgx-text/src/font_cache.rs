@@ -78,9 +78,12 @@ fn hyphenation_points(word: &str, locale: &str) -> Vec<usize> {
 /// The system's own faces for the generic families. cosmic-text names
 /// Linux's (Open Sans, Noto Sans Mono, DejaVu Serif), which Windows has
 /// none of, so sans-serif text took the first face of the fallback list and
-/// monospace any fixed-width face. Windows 11's interface face is Segoe UI
-/// Variable, whose optical size axis zgx sets from the text size as
-/// Windows does (its Small, Text and Display cuts).
+/// monospace any fixed-width face. Windows' sans-serif is Segoe UI, as
+/// Chrome's `system-ui` is there (the system's message font): Segoe UI
+/// Variable, Windows 11's own apps' face, takes its Display cut's advances
+/// at large sizes (its optical size axis, set from the text size), and a
+/// line of it at 24 px ran up to 2.3 device pixels off Chrome's. Variable
+/// only where Segoe UI is missing.
 fn platform_families(fonts: &mut FontSystem) {
     #[cfg(windows)]
     {
@@ -91,7 +94,7 @@ fn platform_families(fonts: &mut FontSystem) {
                     .any(|face| face.families.iter().any(|(family, _)| family == name))
             })
         };
-        let sans = pick(&["Segoe UI Variable", "Segoe UI"]);
+        let sans = pick(&["Segoe UI", "Segoe UI Variable"]);
         let mono = pick(&["Cascadia Mono", "Consolas"]);
         let serif = pick(&["Times New Roman"]);
         if let Some(sans) = sans {
@@ -757,6 +760,28 @@ mod tests {
         assert_eq!(
             fonts.db().family_name(&fontdb::Family::SansSerif),
             installed
+        );
+    }
+
+    /// On Windows sans-serif is Segoe UI, Chrome's `system-ui` there, not
+    /// Segoe UI Variable (whose optical sizes give other advances), where
+    /// both are installed.
+    #[cfg(windows)]
+    #[test]
+    fn sans_serif_is_chromes_system_ui_on_windows() {
+        let fonts = system_fonts();
+        let has = |name: &str| {
+            fonts
+                .db()
+                .faces()
+                .any(|face| face.families.iter().any(|(family, _)| family == name))
+        };
+        if !has("Segoe UI") {
+            return;
+        }
+        assert_eq!(
+            fonts.db().family_name(&fontdb::Family::SansSerif),
+            "Segoe UI"
         );
     }
 
