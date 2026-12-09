@@ -194,3 +194,49 @@ load_font :: proc(bytes: []u8, allocator := context.allocator) -> (families: []s
 measure_text :: proc(text: string, style := Text_Style{size = 14}) -> (w, h: f32) {
 	return canvas_measure_text(text, style)
 }
+
+// Which sign a formatted number shows.
+Number_Sign :: enum u32 {
+	// A minus on negative numbers.
+	Auto,
+	// A plus on positive ones and zero too.
+	Always,
+	// A plus on positive ones, none on zero.
+	Except_Zero,
+	// None.
+	Never,
+}
+// How `number` writes a number (Luau's `NumberOptions`).
+Number_Options :: struct {
+	// Digits after the point; nil: none for whole numbers, else 2
+	// (compact: 1 under 100).
+	decimals:    Maybe(int),
+	// `n` is a fraction, shown as a percent: 0.05 is "5%".
+	percent:     bool,
+	// "1.2K", "3.4M", "5.6B", "7.8T".
+	compact:     bool,
+	sign:        Number_Sign,
+	// No thousands separators.
+	no_grouping: bool,
+	// A symbol before the number, after its sign: "$".
+	currency:    string,
+}
+// `n` written as `Intl.NumberFormat` does (Luau's `ui.number`), made with
+// `allocator`: `number(1234.5)` is "1,234.50", `number(0.05, {percent = true})`
+// "5%", `number(1500, {compact = true})` "1.5K".
+number :: proc(n: f64, o := Number_Options{}, allocator := context.allocator) -> string {
+	into := Read_Into{allocator = allocator}
+	decimals := i32(-1)
+	if d, ok := o.decimals.?; ok {decimals = i32(clamp(d, 0, 20))}
+	flags := u32(o.percent) | u32(o.compact) << 1 | u32(o.no_grouping) << 2
+	zgx_number(n, decimals, flags, u32(o.sign), raw_data(o.currency), uint(len(o.currency)), read_into, &into, nil)
+	return into.text
+}
+// Keys ("cmd+shift+s") as this platform's menus show them, made with
+// `allocator`: "⇧⌘S" on macOS, "Ctrl+Shift+S" elsewhere (Luau's
+// `ui.shortcut_text`), for a tooltip or a list of keys.
+shortcut_text :: proc(keys: string, allocator := context.allocator) -> string {
+	into := Read_Into{allocator = allocator}
+	zgx_shortcut_text(raw_data(keys), uint(len(keys)), read_into, &into, nil)
+	return into.text
+}

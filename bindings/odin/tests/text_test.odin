@@ -92,3 +92,34 @@ measuring_and_fonts :: proc(t: ^testing.T) {
 	testing.expect(t, families == nil && why != "")
 	testing.expect(t, ui.fade_now() > 1.7e12)
 }
+
+@(test)
+numbers_and_shortcuts_read_as_luaus_do :: proc(t: ^testing.T) {
+	cases := []struct {
+		n:    f64,
+		o:    ui.Number_Options,
+		want: string,
+	} {
+		{1234567, {}, "1,234,567"},
+		{-1234.5, {}, "-1,234.50"},
+		{1234.5678, {decimals = 1}, "1,234.6"},
+		{0.0123, {percent = true, sign = .Always}, "+1.23%"},
+		{0, {sign = .Except_Zero}, "0"},
+		{1500, {compact = true}, "1.5K"},
+		{-2_500_000_000, {compact = true}, "-2.5B"},
+		{1234.5, {no_grouping = true}, "1234.50"},
+		{-1234.5, {currency = "$"}, "-$1,234.50"},
+	}
+	for c in cases {
+		got := ui.number(c.n, c.o)
+		defer delete(got)
+		testing.expectf(t, got == c.want, "%v %v: %q, not %q", c.n, c.o, got, c.want)
+	}
+	keys := ui.shortcut_text("cmd+shift+s")
+	defer delete(keys)
+	when ODIN_OS == .Darwin {
+		testing.expect_value(t, keys, "⇧⌘S")
+	} else {
+		testing.expect_value(t, keys, "Ctrl+Shift+S")
+	}
+}

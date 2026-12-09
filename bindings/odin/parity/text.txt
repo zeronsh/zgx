@@ -66,25 +66,25 @@ rust:zgx::compose::rich_text_signal           rich
 rust:zgx::compose::text_message        missing
 rust:zgx::compose::text_span                  span
 rust:zgx_desktop::FontData                    load_font
-rust:zgx_gpu::TextServices             missing
+rust:zgx_gpu::TextServices             not-for-apps: shaping and measuring with no GPU, which a renderer installs on its scene; the host installs it, and measure_text measures with it.
 rust:zgx_gpu::measure_text                    measure_text
-rust:zgx_gpu::prepared                 missing
-rust:zgx_gpu::set_desktop_sans_serif   missing
-rust:zgx_gpu::text                     missing
-rust:zgx_text::TextServices            missing
+rust:zgx_gpu::prepared                 not-for-apps: the renderer's cache of shaped text (shape once, lay out at many widths), which text and measure_text go through.
+rust:zgx_gpu::set_desktop_sans_serif   not-for-apps: the desktop host sets the Linux desktop's interface font (GNOME's, KDE's) before its first window, for Odin apps too.
+rust:zgx_gpu::text                     not-for-apps: shaped geometry for hit testing, carets and bidi selections, which zgx's inputs, textareas and selectable text use.
+rust:zgx_text::TextServices            not-for-apps: shaping and measuring with no GPU, which a renderer installs on its scene; the host installs it, and measure_text measures with it.
 rust:zgx_text::measure_text                   measure_text
-rust:zgx_text::prepared                missing
-rust:zgx_text::set_desktop_sans_serif  missing
-rust:zgx_text::text                    missing
-ui.highlighter                         missing
+rust:zgx_text::prepared                not-for-apps: the renderer's cache of shaped text (shape once, lay out at many widths), which text and measure_text go through.
+rust:zgx_text::set_desktop_sans_serif  not-for-apps: the desktop host sets the Linux desktop's interface font (GNOME's, KDE's) before its first window, for Odin apps too.
+rust:zgx_text::text                    not-for-apps: shaped geometry for hit testing, carets and bidi selections, which zgx's inputs, textareas and selectable text use.
+ui.highlighter                         luau-only: a native module's line highlighter handed to a Luau textarea; an Odin textarea highlights with an Odin proc (highlight).
 ui.i18n                                missing
 ui.load_font                                  load_font
 ui.locale                              missing
 ui.markdown                            missing
 ui.markdown_view                       missing
 ui.measure_text                               measure_text
-ui.number                              missing
+ui.number                              number
 ui.rich                                       rich
-ui.shortcut_text                       missing
+ui.shortcut_text                       shortcut_text
 ui.span                                       span
 ui.t                                   missing

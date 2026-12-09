@@ -493,6 +493,8 @@ foreign lib {
 	// The text area's (crates/zgx-c/src/text.rs).
 	zgx_load_font :: proc(bytes: [^]u8, len: uint, family: Raw_Text_Fn, why: Raw_Text_Fn, data, user: rawptr) -> bool ---
 	zgx_fade_now :: proc() -> f64 ---
+	zgx_number :: proc(n: f64, decimals: i32, flags, sign: u32, currency: [^]u8, currency_len: uint, f: Raw_Text_Fn, data, user: rawptr) ---
+	zgx_shortcut_text :: proc(keys: [^]u8, len: uint, f: Raw_Text_Fn, data, user: rawptr) ---
 
 	// The anim area's (crates/zgx-c/src/anim.rs).
 	zgx_anim :: proc(raw: ^Raw_Anim, why: Raw_Text_Fn, data, user: rawptr) -> rawptr ---

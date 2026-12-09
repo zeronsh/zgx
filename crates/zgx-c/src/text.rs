@@ -136,3 +136,64 @@ pub unsafe extern "C" fn zgx_load_font(
 pub extern "C" fn zgx_fade_now() -> f64 {
     zgx::compose::fade_now()
 }
+
+/// `n` formatted as Luau's `ui.number` formats it, lent to `f` (with `data`
+/// and `user`) for the call: `decimals` digits after the point (negative:
+/// none for whole numbers, else 2); `flags` 1 a percent (`n` a fraction:
+/// 0.05 is 5%), 2 compact (1.2K, 3.4M), 4 no thousands separators; `sign` 0
+/// as the number has it, 1 always, 2 but on zero, 3 never; `currency` a
+/// symbol before the number, after its sign (none if empty).
+///
+/// # Safety
+/// `currency` is `currency_len` bytes, live for the call; `f` is called
+/// with `data` and `user` during it.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_number(
+    n: f64,
+    decimals: i32,
+    flags: u32,
+    sign: u32,
+    currency: *const u8,
+    currency_len: usize,
+    f: crate::platform::TextFn,
+    data: *mut std::ffi::c_void,
+    user: *mut std::ffi::c_void,
+) {
+    // SAFETY: the caller's.
+    let currency = unsafe { crate::text(currency, currency_len) }.filter(|c| !c.is_empty());
+    let sign = ["auto", "always", "except_zero", "never"]
+        .get(sign as usize)
+        .copied();
+    let text = zgx_script::native::format_number(
+        n,
+        usize::try_from(decimals).ok(),
+        flags & 1 != 0,
+        flags & 2 != 0,
+        sign,
+        flags & 4 == 0,
+        currency,
+    );
+    // SAFETY: the caller's.
+    unsafe { f(data, user, text.as_ptr(), text.len()) };
+}
+
+/// Keys (`"cmd+shift+s"`) as this platform's menus show them (⇧⌘S on
+/// macOS, Ctrl+Shift+S elsewhere), lent to `f` (with `data` and `user`)
+/// for the call: Luau's `ui.shortcut_text`.
+///
+/// # Safety
+/// `keys` is `len` bytes, live for the call; `f` is called with `data` and
+/// `user` during it.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_shortcut_text(
+    keys: *const u8,
+    len: usize,
+    f: crate::platform::TextFn,
+    data: *mut std::ffi::c_void,
+    user: *mut std::ffi::c_void,
+) {
+    // SAFETY: the caller's.
+    let text = zgx_script::native::shortcut_text(unsafe { crate::text(keys, len) }.unwrap_or(""));
+    // SAFETY: the caller's.
+    unsafe { f(data, user, text.as_ptr(), text.len()) };
+}

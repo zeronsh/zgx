@@ -21,6 +21,9 @@ pub mod areas;
 #[cfg(feature = "scene3d")]
 #[doc(hidden)]
 pub use crate::scene3d::{Triangles, triangles};
+/// `ui.number`'s formatting and `ui.shortcut_text`'s keys, for C and Odin.
+#[doc(hidden)]
+pub use crate::{data::format_number, lower::shortcut_label as shortcut_text};
 use std::{ffi::c_void, mem::ManuallyDrop, rc::Rc};
 use zgx::{
     compose::{View, prelude::*},
