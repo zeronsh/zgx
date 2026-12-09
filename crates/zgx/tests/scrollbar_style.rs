@@ -469,3 +469,65 @@ fn a_bar_that_takes_no_focus_is_not_in_the_tab_order() {
         );
     }
 }
+
+/// zgx's own scrollbar is Chrome's on macOS (measured there, scrolled from
+/// script): a thumb 7 across 2 from the view's edge, running 2 short of
+/// each end, as long as the view's share of it less those (100 of 400: 21,
+/// so its least, 22), placed along the 96 left; with its own `ends`, the
+/// share of the track between them, as an app's rail is.
+#[test]
+fn zgx_s_own_thumb_is_chromes_on_macos() {
+    let mut ui = Ui::new(400., 300.);
+    let offset = mount(
+        &mut ui,
+        ScrollbarStyle {
+            platform: Some(false),
+            always_overlay: Some(true),
+            ..Default::default()
+        },
+    );
+    wheel(&mut ui, 150.);
+    assert_eq!(offset.get(), 150.);
+    let (drawn, _) = thumb(&ui);
+    let travel = 96. - 22.;
+    assert_eq!(
+        (drawn.x, drawn.width, drawn.height),
+        (200. - 2. - 7., 7., 22.)
+    );
+    assert!((drawn.y - (2. + travel * 0.5)).abs() < 1e-3, "{drawn:?}");
+    // A longer share, as Chrome's: the view's 100 of 160, less 4.
+    let mut ui = Ui::new(400., 300.);
+    let offset = ui.signal(0.);
+    ui.mount(
+        scroll(offset.clone())
+            .w(200.)
+            .h(100.)
+            .scrollbar_style(ScrollbarStyle {
+                platform: Some(false),
+                always_overlay: Some(true),
+                ..Default::default()
+            })
+            .child(div().h(160.)),
+    );
+    ui.prepare_frame();
+    wheel(&mut ui, 60.);
+    let (drawn, _) = thumb(&ui);
+    assert!(
+        (drawn.height - (100. * 100. / 160. - 4.)).abs() < 1e-3,
+        "{drawn:?}"
+    );
+    // Its own ends: the share of the 92 between them, 23.
+    let mut ui = Ui::new(400., 300.);
+    mount(
+        &mut ui,
+        ScrollbarStyle {
+            platform: Some(false),
+            always_overlay: Some(true),
+            ends: Some(4.),
+            min_thumb: Some(0.),
+            ..Default::default()
+        },
+    );
+    wheel(&mut ui, 150.);
+    assert!((thumb(&ui).0.height - 23.).abs() < 1e-3, "{:?}", thumb(&ui));
+}
