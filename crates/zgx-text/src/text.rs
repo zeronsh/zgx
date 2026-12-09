@@ -948,6 +948,11 @@ impl zgx::text_layout::TextLayout for ShapedText {
     fn size(&self) -> (f32, f32) {
         ShapedText::size(self)
     }
+    fn first_baseline(&self, scale: f32) -> Option<f32> {
+        let mut runs = self.buffer.layout_runs();
+        let first = runs.next()?;
+        Some(Baselines::default().of(&first, &runs, scale) / scale)
+    }
     fn hit_test(&self, x: f32, y: f32) -> usize {
         ShapedText::hit_test(self, x, y).map_or(0, |cursor| cursor.byte_index)
     }

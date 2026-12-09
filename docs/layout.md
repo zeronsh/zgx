@@ -2,7 +2,7 @@
 
 Build children with `div`, `row`, `column`, and reusable functions or components. Layout is a style refinement; it does not require appending scene commands.
 
-**Children stretch across their container, as in CSS's flexbox.** A `column`'s children are as wide as the column and a `row`'s as tall as the row, unless a child sizes itself on that axis (`w`, `h`, `w_percent`, `aspect_ratio`), which it keeps. `div` is a column and does the same, and so do zgx-script's `ui.column`, `ui.row` and `ui.div`. `.items_start()` (`items = "start"`) keeps each child as wide or tall as it is, and `.items_center()` and `.items_end()` align them. Until October 2026 the default was `start`: an app written for that which shows buttons or chips spanning a column, or boxes taller than their content in a row, states `.items_start()` where it relied on it.
+**Children stretch across their container, as in CSS's flexbox.** A `column`'s children are as wide as the column and a `row`'s as tall as the row, unless a child sizes itself on that axis (`w`, `h`, `w_percent`, `aspect_ratio`), which it keeps. `div` is a column and does the same, and so do zgx-script's `ui.column`, `ui.row` and `ui.div`. `.items_start()` (`items = "start"`) keeps each child as wide or tall as it is, and `.items_center()` and `.items_end()` align them. `.items_baseline()` lines a row's children up by their first baselines, as CSS's `align-items: baseline`: a text's first line, a box's first child's, an empty box's bottom edge. Until October 2026 the default was `start`: an app written for that which shows buttons or chips spanning a column, or boxes taller than their content in a row, states `.items_start()` where it relied on it.
 
 ```rust
 use zgx::compose::prelude::*;

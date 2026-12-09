@@ -281,6 +281,10 @@ where
     pub(crate) taffy: &'t mut TaffyTree<NodeContext>,
     /// The context provided for passing to measure functions if layout is run over this struct
     pub(crate) measure_function: MeasureFunction,
+    /// zgx: where a leaf's first baseline lies below its top, given its laid out size: asked as a
+    /// leaf is laid out (not measured), for baseline alignment. `None` (the default): no leaf
+    /// has a baseline, and each aligns by its bottom edge.
+    pub(crate) baseline_function: Option<&'t mut dyn FnMut(NodeId, Size<f32>, Option<&mut NodeContext>) -> Option<f32>>,
 }
 
 // TraversePartialTree impl for TaffyView
@@ -390,7 +394,16 @@ where
                         (tree.measure_function)(known_dimensions, available_space, node, node_context, style)
                     };
                     // TODO: implement calc() in high-level API
-                    compute_leaf_layout(inputs, style, |_, _| 0.0, measure_function)
+                    let mut output = compute_leaf_layout(inputs, style, |_, _| 0.0, measure_function);
+                    // zgx: a leaf's baseline, as it is laid out, where the caller gives one.
+                    if inputs.run_mode == RunMode::PerformLayout {
+                        if let Some(baseline) = tree.baseline_function.as_deref_mut() {
+                            let node_context =
+                                has_context.then(|| tree.taffy.node_context_data.get_mut(node_key)).flatten();
+                            output.first_baselines.y = baseline(node, output.size, node_context);
+                        }
+                    }
+                    output
                 }
             }
         })
@@ -920,7 +933,30 @@ impl<NodeContext> TaffyTree<NodeContext> {
             FnMut(Size<Option<f32>>, Size<AvailableSpace>, NodeId, Option<&mut NodeContext>, &Style) -> Size<f32>,
     {
         let use_rounding = self.config.use_rounding;
-        let mut taffy_view = TaffyView { taffy: self, measure_function };
+        let mut taffy_view = TaffyView { taffy: self, measure_function, baseline_function: None };
+        compute_root_layout(&mut taffy_view, node_id, available_space);
+        if use_rounding {
+            round_layout(&mut taffy_view, node_id);
+        }
+        Ok(())
+    }
+
+    /// zgx: `compute_layout_with_measure`, each leaf's first baseline (below its top, given its laid
+    /// out size) from `baseline_function`, for baseline alignment: a leaf without one (`None`)
+    /// aligns by its bottom edge, as CSS synthesizes a baseline for a box without one.
+    pub fn compute_layout_with_measure_and_baselines<MeasureFunction>(
+        &mut self,
+        node_id: NodeId,
+        available_space: Size<AvailableSpace>,
+        measure_function: MeasureFunction,
+        baseline_function: &mut dyn FnMut(NodeId, Size<f32>, Option<&mut NodeContext>) -> Option<f32>,
+    ) -> Result<(), TaffyError>
+    where
+        MeasureFunction:
+            FnMut(Size<Option<f32>>, Size<AvailableSpace>, NodeId, Option<&mut NodeContext>, &Style) -> Size<f32>,
+    {
+        let use_rounding = self.config.use_rounding;
+        let mut taffy_view = TaffyView { taffy: self, measure_function, baseline_function: Some(baseline_function) };
         compute_root_layout(&mut taffy_view, node_id, available_space);
         if use_rounding {
             round_layout(&mut taffy_view, node_id);
@@ -942,7 +978,7 @@ impl<NodeContext> TaffyTree<NodeContext> {
     /// Returns an instance of LayoutTree representing the TaffyTree
     #[cfg(test)]
     pub(crate) fn as_layout_tree(&mut self) -> impl LayoutPartialTree + CacheTree + '_ {
-        TaffyView { taffy: self, measure_function: |_, _, _, _, _| Size::ZERO }
+        TaffyView { taffy: self, measure_function: |_, _, _, _, _| Size::ZERO, baseline_function: None }
     }
 }
 
