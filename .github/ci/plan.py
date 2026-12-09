@@ -89,6 +89,8 @@ WORKSPACE = ("linux-lint", "linux-test", "macos", "windows")
 NOTHING = ()
 PERF_LABEL = "ci:perf"
 
+WORKFLOW = ".github/workflows/ci.yml"
+
 # Built only for Windows: cfg(windows) modules and Windows-only vendored code.
 WINDOWS_ONLY = [
     "vendor/accesskit_windows/**",
@@ -212,8 +214,10 @@ TEST_JOBS = {
 # (jobs, patterns): a file takes the jobs of the first rule it matches; then
 # a package's own files take CRATE_JOBS (its tests TEST_JOBS); no match, ALL.
 RULES: list[tuple[tuple[str, ...], list[str]]] = [
-    # The workflow itself defines every job: a change to it is tried in full.
-    (ALL, [".github/workflows/ci.yml", ".github/actions/**"]),
+    # The workflow itself defines every job: a change to it is tried in full,
+    # unless the plan can read which jobs it changed (workflow_jobs,
+    # action_jobs: main's `overrides`).
+    (ALL, [WORKFLOW, ".github/actions/**"]),
     # perf's base binaries (which commit's stand in for the base): perf.
     (("perf",), [".github/ci/gate_base.py"]),
     # The planner, admission and the cache prune decide what runs, not what
@@ -263,10 +267,17 @@ SCRIPT_RULES: list[tuple[tuple[str, ...], list[str]]] = [
     # The checks linux-lint runs, and the scripts' own tests.
     (("linux-lint",), ["scripts/check_forks.py", "scripts/check_release_lists.py", "scripts/test_*.py"]),
     (("linux-lint", "macos"), ["scripts/unpatched_check.sh"]),
-    # The native probes: Linux's, and the component host's on macOS too.
-    (("linux-probes", "macos-metal"), ["scripts/linux_smokes.py", "scripts/*_smoke.py"]),
-    # Any other script the Linux and macOS jobs may run.
-    (LINUX + MACOS, ["scripts/**"]),
+    # What the macOS jobs run besides scripts/macos_* (macos_native_validation.py
+    # runs the component host's smoke; test_ci_plan.py checks every script a
+    # job names, and those they name, is that job's).
+    (("linux-probes", "macos-metal"), ["scripts/component_host_smoke.py"]),
+    (("linux-probes", "windows"), ["scripts/windows_webview_smoke.py"]),
+    (LINUX + ("windows",), ["scripts/windows_input.py", "scripts/windows_guard.py", "scripts/trust_servers.py"]),
+    # The native probes: Linux's (linux-lint tests their list's core counts).
+    (("linux-lint", "linux-probes"), ["scripts/linux_smokes.py", "scripts/platform_smoke.py"]),
+    (("linux-probes",), ["scripts/*_smoke.py"]),
+    # Any other script the Linux jobs may run.
+    (LINUX, ["scripts/**"]),
     # Markdown nothing compiles (Markdown inside a crate's sources or
     # templates may be include_str!'d: code, after the packages).
     (NOTHING, ["docs/**", "*.md", "vendor/**/*.md", "comparisons/**/*.md"]),
@@ -413,14 +424,68 @@ def perf_builds(path: str) -> bool:
     return "perf" in jobs_for(path) or any(p.match(path) for p in _LINUX_ONLY)
 
 
-def select(paths: list[str] | None, event: str, labels: set[str] = frozenset()) -> tuple[dict[str, bool], dict[str, str]]:
-    """Job -> whether it runs, and job -> why (the first file that needs it)."""
+def workflow_parts(text: str) -> dict[str, str] | None:
+    """ci.yml's text as its parts: "" (all before its jobs) and each job's
+    lines, from its key to the next job's (comments between jobs go with the
+    job above them). None when it has no `jobs:`."""
+    head, found, body = text.partition("\njobs:\n")
+    if not found:
+        return None
+    parts = {"": head}
+    keys = list(re.finditer(r"^  ([\w-]+):[ \t]*$", body, re.M))
+    if keys and body[:keys[0].start()].strip():
+        parts[""] += body[:keys[0].start()]
+    for i, key in enumerate(keys):
+        end = keys[i + 1].start() if i + 1 < len(keys) else len(body)
+        parts[key.group(1)] = body[key.start():end]
+    return parts
+
+
+def workflow_jobs(old: str, new: str) -> tuple[str, ...]:
+    """The jobs a change of ci.yml from `old` to `new` can affect: those whose
+    own lines changed (perf's parts as perf). Anything else changed (its
+    triggers, its env, plan, admit, the result job, a job added or gone that
+    is no planned job): every job."""
+    before, after = workflow_parts(old), workflow_parts(new)
+    if before is None or after is None:
+        return ALL
+    changed = {part for part in before.keys() | after.keys() if before.get(part) != after.get(part)}
+    jobs: set[str] = set()
+    for part in changed:
+        if part not in JOBS:
+            return ALL
+        jobs.add("perf" if part in PERF_PARTS + (PERF_XEON,) else part)
+    return tuple(job for job in ALL if job in jobs)
+
+
+def action_jobs(workflow: str, path: str) -> tuple[str, ...]:
+    """The jobs a change to `path`, a file of one of .github/actions, can
+    affect: those of ci.yml (`workflow`) that use that action (perf's parts as
+    perf). Used by none, or by plan, admit or the result job: every job."""
+    action = re.match(r"\.github/actions/([^/]+)/", path)
+    parts = workflow_parts(workflow)
+    if not action or parts is None:
+        return ALL
+    uses = re.compile(rf"^\s*(?:- )?uses: \./\.github/actions/{re.escape(action.group(1))}[ \t]*$", re.M)
+    users = {part for part, text in parts.items() if uses.search(text)}
+    if not users or any(part not in JOBS for part in users):
+        return ALL
+    return tuple(job for job in ALL
+                 if job in users or (job == "perf" and users & set(PERF_PARTS + (PERF_XEON,))))
+
+
+def select(paths: list[str] | None, event: str, labels: set[str] = frozenset(),
+           overrides: dict[str, tuple[str, ...]] | None = None) -> tuple[dict[str, bool], dict[str, str]]:
+    """Job -> whether it runs, and job -> why (the first file that needs it).
+    `overrides`: a path's jobs where the plan read them closer than jobs_for
+    can (ci.yml's changed jobs, an action's users)."""
+    overrides = overrides or {}
     if paths is None:
         return {job: True for job in JOBS}, {job: "changed files unknown: everything runs" for job in JOBS}
     jobs = {job: False for job in JOBS}
     why: dict[str, str] = {}
     for path in paths:
-        for job in jobs_for(path):
+        for job in overrides.get(path, jobs_for(path)):
             if not jobs[job]:
                 jobs[job], why[job] = True, f"`{path}`"
     if event == "pull_request":
@@ -691,6 +756,27 @@ def paths_of(files: list[dict]) -> list[str]:
     return paths
 
 
+def workflow_overrides(repo: str, event: str, payload: dict, paths: list[str]) -> dict[str, tuple[str, ...]]:
+    """ci.yml's and the actions' changed files -> the jobs they change (main's
+    `overrides`): the workflow as this run has it against its base's. Not
+    readable: none (jobs_for's every job)."""
+    base = (payload.get("pull_request", {}).get("base", {}).get("sha") if event == "pull_request"
+            else payload.get("before") if event == "push" else None)
+    here = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), WORKFLOW)
+    try:
+        with open(here, encoding="utf-8") as f:
+            new = f.read()
+        overrides = {path: action_jobs(new, path) for path in paths if path.startswith(".github/actions/")}
+        if WORKFLOW in paths and base and base.strip("0"):
+            import base64
+            old = base64.b64decode(api(f"/repos/{repo}/contents/{WORKFLOW}?ref={base}")["content"]).decode()
+            overrides[WORKFLOW] = workflow_jobs(old, new)
+        return overrides
+    except (OSError, KeyError, ValueError) as error:
+        print(f"::warning::could not read which jobs the workflow's change touches ({error}); running every job")
+        return {}
+
+
 def main() -> int:
     if sys.argv[1:] == ["--crates"]:
         import subprocess
@@ -720,7 +806,10 @@ def main() -> int:
         print(f"::warning::could not list the changed files ({error}); running every job")
         paths = None
 
-    jobs, why = select(paths, event, labels)
+    overrides = {}
+    if paths is not None and any(path == WORKFLOW or path.startswith(".github/actions/") for path in paths):
+        overrides = workflow_overrides(repo, event, payload, paths)
+    jobs, why = select(paths, event, labels, overrides)
     if event == "push" and payload.get("ref") == "refs/heads/main" and paths is not None:
         try:
             head = api(f"/repos/{repo}/branches/main")["commit"]["sha"]
