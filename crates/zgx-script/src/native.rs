@@ -510,13 +510,14 @@ unsafe fn slice<'a, T>(at: *const T, len: usize) -> &'a [T] {
 /// long as the view.
 pub unsafe fn build(raw: &RawTree) -> View {
     let composed = composed();
-    if composed.is_none() {
+    if composed.is_none() || !animates() {
         // SAFETY: the caller's.
         let nodes = unsafe { slice(raw.nodes, raw.nodes_len) };
-        // Named elements: built again once, if an owner comes (`kept`).
+        // Named elements: built again once, if an owner or the app's
+        // first animation comes (`kept`).
         if nodes.iter().any(|n| n.flags & flag::NAMED != 0) {
             // SAFETY: the caller's.
-            return unsafe { kept(raw) };
+            return unsafe { kept(raw, composed) };
         }
     }
     // SAFETY: the caller's.
@@ -575,23 +576,25 @@ unsafe fn tree_view(raw: &RawTree, composed: Option<&'static Composed>) -> View 
     }
 }
 
-/// A tree built while the thread had no owner: built as it is, costing its
-/// names nothing (no node or effect more than without them), and kept (its
-/// texts copied) to be built once more as its runtime's registry is made,
-/// its named elements then mount points, in its place: what an owner made
-/// later adds applies, without the app building again. One binding, on
-/// its root, follows the registry's making until then.
+/// A tree built while the thread had no owner, or before the app's first
+/// animation: built as it is, costing its names nothing (no node or effect
+/// more than without them), and kept (its texts copied) to be built once
+/// more as its runtime's registry is made, its named elements then mount
+/// points, or as anime's engine is, its named elements then anime's, in its
+/// place: what an owner made later adds applies, and `animate("#id")`
+/// finds it, without the app building again. One binding, on its root,
+/// follows them until then.
 ///
 /// # Safety
 /// As [`build`]'s.
 #[cold]
 #[inline(never)]
-unsafe fn kept(raw: &RawTree) -> View {
+unsafe fn kept(raw: &RawTree, composed: Option<&'static Composed>) -> View {
     // SAFETY: the caller's.
     let copy = unsafe { Copied::of(raw) };
     // SAFETY: the caller's.
-    let view = unsafe { tree_view(raw, None) };
-    keep(view, copy, (false, animates()))
+    let view = unsafe { tree_view(raw, composed) };
+    keep(view, copy, (composed.is_some(), animates()))
 }
 
 /// `view`, built from `copy` with `built` (owners' mount points, anime's

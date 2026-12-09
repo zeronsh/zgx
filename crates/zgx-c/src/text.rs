@@ -202,11 +202,27 @@ pub unsafe extern "C" fn zgx_shortcut_text(
 // `ui.locale` give them: one catalog a thread, as one a script host.
 
 thread_local! {
-    /// The catalog `zgx_i18n_load` loaded.
-    static I18N: RefCell<Option<zgx::i18n::I18n>> = const { RefCell::new(None) };
+    /// The catalog `zgx_i18n_load` loaded, and where the runtime it was
+    /// loaded on is (`forget_i18n`).
+    static I18N: RefCell<Option<(usize, zgx::i18n::I18n)>> = const { RefCell::new(None) };
 }
 fn i18n() -> Option<zgx::i18n::I18n> {
-    I18N.with_borrow(Clone::clone)
+    I18N.with_borrow(|loaded| loaded.as_ref().map(|(_, i18n)| i18n.clone()))
+}
+/// Forgets the thread's catalog as the interface whose runtime it was
+/// loaded on ends (`runtime`; `None`: whichever, as an app ends). A
+/// catalog holds its runtime: kept, it would keep the runtime, and every
+/// state, effect and owner on it, after its interface ended, and a thread's
+/// next interface would be built as if those owners were its.
+pub(crate) fn forget_i18n(runtime: Option<*const zgx::reactive::Runtime>) {
+    let gone = I18N.with_borrow_mut(|loaded| {
+        let ends = loaded
+            .as_ref()
+            .is_some_and(|(at, _)| runtime.is_none_or(|r| r as usize == *at));
+        if ends { loaded.take() } else { None }
+    });
+    // Dropped out of the borrow: what its runtime drops may read it.
+    drop(gone);
 }
 
 /// Loads the locale files in `dir` (`en.json`, `pt-BR.json`: each named by
@@ -242,7 +258,10 @@ pub unsafe extern "C" fn zgx_i18n_load(
                     issue.kind, issue.locale, issue.key, issue.detail
                 )
             });
-            I18N.set(Some(i18n));
+            I18N.set(Some((
+                runtime as *const zgx::reactive::Runtime as usize,
+                i18n,
+            )));
             true
         }
         Err(e) => {

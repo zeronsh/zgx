@@ -693,6 +693,35 @@ fn a_computed_value_follows_what_it_reads() {
     drop(h);
 }
 
+/// Messages loaded on an interface end with it: the thread's catalog keeps
+/// neither its runtime nor what lives on it (states, owners) once it ends.
+#[test]
+fn messages_loaded_on_an_interface_end_with_it() {
+    let dir = std::env::temp_dir().join(format!("zgx-c-i18n-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("en.json"), r#"{"hello": "Hello"}"#).unwrap();
+    let path = dir.to_str().unwrap();
+    let h = Headless::new();
+    // SAFETY: the headless interface's runtime; the texts live for the call.
+    let (loaded, runtime) = unsafe {
+        let loaded = zgx_c::text::zgx_i18n_load(
+            h.runtime(),
+            path.as_ptr(),
+            path.len(),
+            std::ptr::null(),
+            0,
+            None,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        );
+        (loaded, (*h.runtime()).downgrade())
+    };
+    assert!(loaded);
+    drop(h);
+    std::fs::remove_dir_all(&dir).ok();
+    assert!(runtime.upgrade().is_none(), "the catalog kept its runtime");
+}
+
 // Composition.
 #[path = "abi/compose.rs"]
 mod compose;
