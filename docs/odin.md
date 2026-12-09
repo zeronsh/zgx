@@ -33,9 +33,12 @@ main :: proc() {ui.run({title = "Counter", width = 480, height = 320}, app)}
 
 ### With opm
 
-[opm](https://github.com/zeronsh/opm) (newer than 0.2.0: its first with
+[opm](https://github.com/zeronsh/opm) 0.3.0 or newer (its first with
 foreign libraries) installs the package and this platform's library from
-the release of the version an app asks for:
+the release of the version an app asks for. opm installs with
+`curl -fsSL https://raw.githubusercontent.com/zeronsh/opm/main/install.sh | OPM_VERSION=v0.3.0 sh`
+(Windows: `install.ps1`, in opm's README), or `opm upgrade v0.3.0` from an
+older one:
 
 ```toml
 # odin.toml
