@@ -1567,59 +1567,6 @@ jobs:
       # `--in-place` so Cargo and sccache reuse untouched workspace/vendor crates.
       - if: env.CRATES == 'true'
         run: scripts/unpatched_check.sh --in-place
-      # Unit/integration tests plus only the examples that contain `#[test]`
-      # (verified by test_ci_plan.py); avoids linking ~180 unused examples.
-      - if: env.CRATES == 'true'
-        run: cargo test -p zgx -p zgx-components -p zgx-desktop -p zgx-workload --lib --bins --tests --example model --example component_workload --example kitchen_sink --example zeron --example zgx_monitor --locked
-      # Confirm the patched macOS AccessKit KVO teardown probe actually ran
-      # (not its unpatched no-op stub), reusing the exact same `-p` set so
-      # Cargo doesn't recompile.
-      - if: env.CRATES == 'true'
-        run: |
-          output="$(cargo test -p zgx -p zgx-components -p zgx-desktop -p zgx-workload --test macos_kvo_teardown --locked -- --nocapture)"
-          printf '%s\n' "$output"
-          printf '%s\n' "$output" | grep -Fq "macos_kvo_teardown: KVO observer survives AccessKit teardown"
-      # HTML, custom types, and image round-trips through the system pasteboard
-      # (ignored locally: replaces the clipboard), in one Cargo invocation
-      # reusing the same `-p` feature set.
-      - if: env.CRATES == 'true'
-        run: |
-          cargo test -p zgx -p zgx-components -p zgx-desktop -p zgx-workload --lib --locked -- --test-threads=1 --ignored --exact \
-            clipboard::tests::html_and_its_text_round_trip_through_the_system_clipboard \
-            clipboard::tests::types_round_trip_through_the_system_clipboard \
-            clipboard::tests::an_image_with_its_text_and_types_round_trips_through_the_system_clipboard
-      # Text in every script, shaped in the system's own fonts, and Metal's
-      # queue rest check (zgx's wgpu-hal patch), in one invocation.
-      - if: env.CRATES == 'true'
-        run: "cargo test -p zgx-gpu --lib --test text --test platform --locked -- text_scripts:: editor_selection:: patched_wgpu_hal:: queue_rest_tests"
-      - if: env.CRATES == 'true'
-        run: cargo test -p zgx-fx --locked
-      # The mixer offline (default codec-off error path `reads`), then full
-      # suite with decoders (AAC through AudioToolbox) and CoreAudio device host.
-      - if: env.CRATES == 'true'
-        run: "cargo test -p zgx-audio --lib --locked -- reads"
-      - if: env.CRATES == 'true'
-        run: cargo test -p zgx-audio --features device,vorbis,mp3,opus,aac,hrtf --locked
-      # zgx-desktop's `audio` and zgx-run's tests (including `--test audit`),
-      # none of which plays a sound or opens a device.
-      - if: env.CRATES == 'true'
-        run: "cargo test -p zgx-desktop --features audio --lib --locked -- audio::"
-      - if: env.CRATES == 'true'
-        run: cargo test -p zgx-run --features audio-all --locked
-      # Terminal sessions on real ptys (openpty, ConPTY): exact cells, input, exits.
-      - if: env.CRATES == 'true'
-        run: cargo test -p zgx-terminal --locked
-      # The soak (an app used for a while holds what it did), on Metal.
-      - if: env.CRATES == 'true'
-        run: cargo test -p zgx-script --test soak --locked
-      # The watchdog's budgets and memory limits, whose timing is each OS's,
-      # one at a time: run together on the runner's three cores, five busy
-      # tests kept the watchdog's thread off a core 130 ms (a runaway
-      # stopped at 157 ms of CPU), as an app's few threads never do.
-      - if: env.CRATES == 'true'
-        run: cargo test -p zgx-script --test state --locked -- --test-threads=1 script::runaway script::a_script_short_of_its_budget script::garbage_from_builtins script::copies_of_state script::a_script_keeping_nodes
-      - if: env.CRATES == 'true'
-        run: cargo test --workspace --doc --locked
       - name: Video plan
         id: video
         if: ${{ !cancelled() && env.CRATES == 'true' }}
@@ -1637,9 +1584,7 @@ jobs:
         with:
           path: ~/Library/Caches/Homebrew
           key: brew-ffmpeg-${{ runner.os }}-${{ runner.arch }}-v1
-      # Without ffmpeg, the tests of what it encodes pass by skipping: here it
-      # must be there.
-      - name: Video
+      - name: ffmpeg, for zgx-video's tests
         if: ${{ !cancelled() && steps.video.outputs.run == 'true' && env.CRATES == 'true' }}
         env:
           HOMEBREW_NO_AUTO_UPDATE: "1"
@@ -1650,9 +1595,16 @@ jobs:
           fi
           ffmpeg -version > /dev/null
           ffprobe -version > /dev/null
-          cargo test -p zgx-video --locked
-      # Runs parallel Metal zgx-gpu tests, accessibility probe, and all 6
-      # automated window lifecycle checks (including component_host_smoke.py).
+      # The crates' tests (zgx, its components and desktop, the GPU's text,
+      # effects, sound, the terminal, the script soak; zgx-video's when the
+      # video plan says): built in two cargo commands, one per feature set,
+      # where a command per step rebuilt the crates they share each time
+      # (zgx-gpu 11 times a job). The script lists each step's command.
+      - name: Crate tests
+        if: env.CRATES == 'true'
+        run: python3 scripts/macos_tests.py ${{ steps.video.outputs.run == 'true' && '--video' || '' }}
+      - if: env.CRATES == 'true'
+        run: cargo test --workspace --doc --locked
       - if: ${{ !cancelled() && env.METAL == 'true' }}
         name: Metal rendering and damage readback
         shell: bash
