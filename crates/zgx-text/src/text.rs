@@ -501,10 +501,11 @@ pub(crate) fn alignment(font: &zgx::text_layout::FontStyle) -> Option<cosmic_tex
         zgx::text_layout::TextAlign::Start => return None,
         zgx::text_layout::TextAlign::Left => cosmic_text::Align::Left,
         zgx::text_layout::TextAlign::Center => cosmic_text::Align::Center,
-        // The scene makes `End` its side for the line's direction.
-        zgx::text_layout::TextAlign::Right | zgx::text_layout::TextAlign::End => {
-            cosmic_text::Align::Right
-        }
+        zgx::text_layout::TextAlign::Right => cosmic_text::Align::Right,
+        // The scene makes a plain text's `End` its side for its direction;
+        // a paragraph's runs keep it, their line's end (its left, right to
+        // left), as cosmic-text's `End` is.
+        zgx::text_layout::TextAlign::End => cosmic_text::Align::End,
         zgx::text_layout::TextAlign::Justify => cosmic_text::Align::Justified,
     })
 }

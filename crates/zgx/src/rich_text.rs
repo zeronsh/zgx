@@ -435,6 +435,31 @@ impl RichText {
         remade.box_spans = self.box_spans;
         Ok(remade)
     }
+    /// Whether its paragraphs run right to left from their first word
+    /// (its runs' `FontFeatures::RTL`, as the scene sets them from its
+    /// box's direction).
+    #[inline]
+    pub fn rtl(&self) -> bool {
+        self.runs.first().is_some_and(|run| run.font.features.rtl())
+    }
+    /// It with every run's paragraphs right to left, or not: a box's
+    /// direction, which the scene gives the text it shows.
+    #[doc(hidden)]
+    #[cold]
+    #[inline(never)]
+    pub fn with_rtl(&self, rtl: bool) -> Self {
+        let mut text = self.clone();
+        text.runs = self
+            .runs
+            .iter()
+            .map(|run| {
+                let mut run = run.clone();
+                run.font.features = run.font.features.with_rtl(rtl);
+                run
+            })
+            .collect();
+        text
+    }
     /// Whether it has inline boxes.
     #[inline]
     pub fn has_inline_boxes(&self) -> bool {
