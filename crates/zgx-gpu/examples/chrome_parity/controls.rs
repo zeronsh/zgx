@@ -66,9 +66,13 @@ fn push(x: f32, y: f32, w: f32, label: &'static str, fill: Color, ink: Color) ->
     )
 }
 
-/// zgx's light theme, as Chrome's page is light.
-fn light(ui: &mut zgx::widgets::Ui, _: &zgx::compose::ViewHandle) {
-    let _ = zgx::theme::Themes::of(&ui.runtime).set(zgx::theme::LIGHT);
+/// The scene in zgx's light theme, as Chrome's page is light: a theme
+/// scope, so it is the same natively and as DOM.
+pub(super) fn light(scene: Scene) -> Scene {
+    Scene {
+        view: theme_scope(ThemeOverride::new().theme(zgx::theme::LIGHT), scene.view),
+        ..scene
+    }
 }
 
 pub(super) fn scenes() -> Vec<Scene> {
@@ -94,7 +98,7 @@ pub(super) fn scenes() -> Vec<Scene> {
                 push(100., 10., 150., "Cancel changes", Color(244, 244, 245, 255), INK),
             ],
         ),
-        scene(
+        light(scene(
             "controls_toggles",
             "controls",
             (200., 40.),
@@ -129,9 +133,8 @@ pub(super) fn scenes() -> Vec<Scene> {
                     "<div style=\"position:absolute;left:130px;top:10px\"><input type=radio checked style=\"margin:0\"></div>".into(),
                 ),
             ],
-        )
-        .after_mount(light, ""),
-        scene(
+        )),
+        light(scene(
             "controls_select",
             "controls",
             (200., 52.),
@@ -154,9 +157,8 @@ pub(super) fn scenes() -> Vec<Scene> {
                 .top(10.),
                 "<div style=\"position:absolute;left:10px;top:10px\"><select style=\"margin:0\"><option>Small</option><option selected>Medium</option><option>Large</option></select></div>".into(),
             )],
-        )
-        .after_mount(light, ""),
-        scene(
+        )),
+        light(scene(
             "controls_range",
             "controls",
             (200., 40.),
@@ -169,7 +171,6 @@ pub(super) fn scenes() -> Vec<Scene> {
                     .w(129.),
                 "<div style=\"position:absolute;left:10px;top:10px;width:129px\"><input type=range value=30 style=\"margin:0;width:100%\"></div>".into(),
             )],
-        )
-        .after_mount(light, ""),
+        )),
     ]
 }
