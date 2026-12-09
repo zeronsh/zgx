@@ -241,3 +241,196 @@ a_zoomable_element_holds_its_zoom_in_a_state :: proc(t: ^testing.T) {
 	ui.wait(h, 0)
 	testing.expect_value(t, ui.get(zoom), 2.0)
 }
+
+Pasted :: struct {
+	heard:    int,
+	had_text: bool,
+	took:     bool,
+}
+
+@(test)
+an_input_hears_a_paste_before_it_goes_in_and_can_take_it :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	draft := ui.state("")
+	p := Pasted{}
+	ui.mount(h, ui.column({ui.input({ui.value(draft), ui.on_paste(proc(text: string, has_text: bool, p: ^Pasted) -> bool {
+			p.heard += 1
+			p.had_text = has_text && text == "a picture, say"
+			return p.took
+		}, &p)})}))
+	testing.expect(t, ui.clipboard_write("a picture, say"))
+	// Not taken: it goes in.
+	testing.expect(t, ui.paste(h))
+	testing.expect_value(t, p.heard, 1)
+	testing.expect(t, p.had_text)
+	testing.expect_value(t, ui.get(draft), "a picture, say")
+	// Taken: nothing goes in.
+	ui.set(draft, "")
+	p.took = true
+	testing.expect(t, ui.paste(h))
+	testing.expect_value(t, p.heard, 2)
+	testing.expect_value(t, ui.get(draft), "")
+}
+
+Locks :: struct {
+	target:  ui.Ref,
+	changes: [4]bool,
+	count:   int,
+}
+
+@(test)
+an_element_hears_it_took_the_pointers_lock_and_lost_it :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	l := Locks{target = ui.ref()}
+	defer ui.release_ref(l.target)
+	ui.mount(h, ui.column({
+		ui.div({ui.ref(l.target), ui.w(100), ui.h(100), ui.on_pointer_lock(proc(locked: bool, l: ^Locks) {
+				l.changes[l.count] = locked
+				l.count += 1
+			}, &l), ui.text({"view"})}),
+		ui.button({ui.on_click(proc(l: ^Locks) {_ = ui.lock_pointer(l.target)}, &l), "Look around"}),
+	}))
+	// No press just before: refused.
+	testing.expect(t, !ui.lock_pointer(l.target))
+	testing.expect_value(t, l.count, 0)
+	// From a click's handler: locked, then let go.
+	testing.expect(t, ui.click(h, "Look around"))
+	testing.expect_value(t, l.count, 1)
+	testing.expect(t, l.changes[0])
+	ui.unlock_pointer(l.target)
+	ui.wait(h, 0)
+	testing.expect_value(t, l.count, 2)
+	testing.expect(t, !l.changes[1])
+}
+
+Told :: struct {
+	keys, clicks, ends, starts: int,
+	at_end:                     bool,
+	held:                       bit_set[ui.Held;u32],
+	key:                        [16]u8,
+	key_len:                    int,
+}
+
+told_key :: proc(e: ui.Event, data: rawptr) -> bool {
+	d := cast(^Told)data
+	if e.kind == .Key {
+		d.keys += 1
+		d.key_len = copy(d.key[:], e.key)
+	}
+	return false
+}
+
+@(test)
+the_document_hears_every_key_and_unfocused_keys_reach_their_element :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	doc, app := Told{}, Told{}
+	ui.mount(h, ui.column({
+		ui.on_document_event(told_key, &doc),
+		ui.column({ui.unfocused_keys(), ui.on_key(told_key, &app), ui.text({"app"})}),
+	}))
+	// Nothing focused: the document hears it, and the app's shortcuts take it.
+	testing.expect(t, ui.press_key(h, "k"))
+	testing.expect_value(t, doc.keys, 1)
+	testing.expect_value(t, string(doc.key[:doc.key_len]), "k")
+	testing.expect_value(t, app.keys, 1)
+}
+
+@(test)
+a_click_says_which_keys_were_held :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	d := Told{}
+	ui.mount(h, ui.column({ui.button({ui.on_click_with(proc(e: ui.Event, data: rawptr) -> bool {
+			d := cast(^Told)data
+			d.clicks += 1
+			d.held = e.held
+			return false
+		}, &d), "Open"})}))
+	testing.expect(t, ui.click(h, "Open"))
+	testing.expect_value(t, d.clicks, 1)
+	testing.expect_value(t, d.held, bit_set[ui.Held;u32]{})
+	// Pressed from the keyboard with Shift held: told so.
+	testing.expect(t, ui.press_key(h, "Enter", {.Shift}))
+	testing.expect_value(t, d.clicks, 2)
+	testing.expect(t, .Shift in d.held)
+}
+
+// Clicks reaching the button, and the cover over it: this test's alone.
+reached, covered: int
+
+@(test)
+pointer_events_follow_a_state :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	reach := ui.state(true)
+	reached, covered = 0, 0
+	ui.mount(h, ui.column({ui.overlay({
+		ui.button({ui.on_click(proc() {reached += 1}), "Hit"}),
+		ui.column({ui.w_full(), ui.h_full(), ui.pointer_events(reach), ui.on_click(proc() {covered += 1})}),
+	})}))
+	// The cover takes the click.
+	testing.expect(t, ui.click(h, "Hit"))
+	testing.expect_value(t, covered, 1)
+	testing.expect_value(t, reached, 0)
+	// Through it, as the state says: the button under it takes it.
+	ui.set(reach, false)
+	ui.wait(h, 0)
+	testing.expect(t, ui.click(h, "Hit"))
+	testing.expect_value(t, covered, 1)
+	testing.expect_value(t, reached, 1)
+}
+
+@(test)
+a_virtual_list_tells_its_ends_coming_near :: proc(t: ^testing.T) {
+	h := ui.headless(400, 300)
+	defer ui.destroy(h)
+	d := Told{}
+	ui.mount(h, ui.list({count = 100, height = 20, row = proc(r: ui.Row) -> ui.Node {return ui.text({"row"})}}, {
+		ui.h(300),
+		ui.list_keys(),
+		ui.on_list_end(100, proc(e: ui.Event, data: rawptr) -> bool {(cast(^Told)data).ends += 1; return false}, &d),
+		ui.on_list_start(100, proc(e: ui.Event, data: rawptr) -> bool {(cast(^Told)data).starts += 1; return false}, &d),
+		ui.on_at_end(proc(e: ui.Event, data: rawptr) -> bool {(cast(^Told)data).at_end = .On in e.held; return false}, &d),
+	}))
+	ui.wait(h, 0)
+	// At its start, far from its end.
+	testing.expect_value(t, d.ends, 0)
+	testing.expect(t, !d.at_end)
+	// End moves the view to its last row: the end comes, and it rests there.
+	testing.expect(t, ui.click(h, "row"))
+	testing.expect(t, ui.press_key(h, "End"))
+	ui.wait(h, 100)
+	testing.expect_value(t, d.ends, 1)
+	testing.expect(t, d.at_end)
+	testing.expect(t, ui.press_key(h, "Home"))
+	ui.wait(h, 100)
+	testing.expect(t, d.starts >= 1)
+	testing.expect(t, !d.at_end)
+}
+
+@(test)
+a_selectable_region_takes_a_copy_handler :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	// Headless has no copy to drive: this mounts it and its trampoline.
+	ui.mount(h, ui.column({ui.selectable(), ui.on_copy(proc(text, html: string) -> (string, string, bool) {return text, "<b>" , true}), ui.text({"copied"})}))
+	testing.expect(t, ui.has_text(h, "copied"))
+}
+
+@(test)
+a_shortcut_names_the_command_holding_it :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	ui.mount(h, ui.column({ui.text({"app"})}))
+	testing.expect(t, ui.command({id = "export", title = "Export", key = "cmd+shift+e"}))
+	defer ui.remove_command("export")
+	// Its parts in any order.
+	id, ok := ui.shortcut_owner("shift+cmd+e", context.temp_allocator)
+	testing.expect(t, ok)
+	testing.expect_value(t, id, "export")
+	_, held := ui.shortcut_owner("cmd+e")
+	testing.expect(t, !held)
+}

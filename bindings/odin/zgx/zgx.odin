@@ -141,6 +141,10 @@ node :: proc(kind: u16, args: []Arg, own: []Raw_Prop = nil) -> Node {
 			// Interaction styles or a variant: styled apart.
 			append(&b.props, ..b.staged[v.start:v.start + v.len])
 			flags |= NODE_STYLED
+			// A container query's bounds: read by its area.
+			for p in b.staged[v.start:v.start + v.len] {
+				if p.prop >= EXTRA_AREA {flags |= NODE_AREA}
+			}
 		case Node:
 			append(&b.kids, u32(v))
 		case string:
@@ -255,6 +259,43 @@ hover :: proc(args: []Arg) -> Group {return staged(args, SLOT_HOVER)}
 active :: proc(args: []Arg) -> Group {return staged(args, SLOT_ACTIVE)}
 focus_style :: proc(args: []Arg) -> Group {return staged(args, SLOT_FOCUS)}
 disabled :: proc(args: []Arg) -> Group {return staged(args, SLOT_DISABLED)}
+
+// A button's look (Luau's `variant`): its background, text and hover from
+// the theme. Put it before the button's own styles, which go over it.
+//
+//	ui.button({ui.button_variant(.Primary), "Save"})
+Button_Variant :: enum {
+	Default,
+	// The accent.
+	Primary,
+	// No background until hovered.
+	Ghost,
+	Danger,
+}
+button_variant :: proc(v: Button_Variant) -> Group {
+	b := builder()
+	start := u32(len(b.staged))
+	add :: proc(b: ^Builder, p: Prop, slot: u8) {
+		r := Raw_Prop(p)
+		r.slot = slot
+		append(&b.staged, r)
+	}
+	switch v {
+	case .Default:
+	case .Primary:
+		add(b, bg(Color_Token.Accent), 0)
+		add(b, color(Color_Token.Accent_Text), 0)
+		add(b, bg(Color_Token.Accent_Hover), SLOT_HOVER)
+	case .Danger:
+		add(b, bg(Color_Token.Danger), 0)
+		add(b, color(Color_Token.Accent_Text), 0)
+		add(b, num(.Brightness, 1.1), SLOT_HOVER)
+	case .Ghost:
+		add(b, bg(rgba(0)), 0)
+		add(b, bg(Color_Token.Hover), SLOT_HOVER)
+	}
+	return {start, u32(len(b.staged)) - start}
+}
 
 // Recipes: a component's styles by variant, as Luau's `ui.variants`. Made
 // once; an element picks its options, its own styles over the recipe's.
@@ -1189,6 +1230,33 @@ click_button :: proc(h: Headless, s: string, button: int) -> bool {
 hover_over :: proc(h: Headless, s: string) -> bool {
 	return zgx_headless_hover_text(Raw_Headless(h), raw_data(s), uint(len(s)))
 }
+// Reports the system's display settings and the modifier keys held, as a
+// desktop host does: what `prefers()` and `modifiers()` read.
+report_system :: proc(h: Headless, prefers: bit_set[Preference;u32] = {}, held: bit_set[Held;u32] = {}) {
+	zgx_headless_system(Raw_Headless(h), transmute(u32)prefers, transmute(u32)held)
+}
+// Pastes the clipboard (`clipboard_write`'s) into the focused input (else
+// the first, clicked), as a person's paste does: its `on_paste` hears it
+// first. False if there is no input.
+paste :: proc(h: Headless) -> bool {return zgx_headless_paste(Raw_Headless(h))}
+// Sockets opened from now on reach a peer answering each message with
+// itself ("end" ends the connection, "fail" fails it), not the network;
+// false: the network again.
+echo_sockets :: proc(h: Headless, on := true) {zgx_headless_sockets(Raw_Headless(h), on)}
+// Save dialogs answer as if the person took the suggested name in folder
+// `dir` ("": none again, each saying there are no dialogs).
+answer_saves_in :: proc(h: Headless, dir: string) {zgx_headless_save_into(Raw_Headless(h), raw_str(dir))}
+@(private)
+call_saved :: proc "c" (data: rawptr, _: rawptr, at: [^]u8, len: uint) {
+	context = handler_context
+	(cast(proc(path: string))data)(string(at[:len]))
+}
+// A download as a page starts one (`url`, `name`, `mime`), for a test of
+// what answers it: `saved` hears where it was saved ("" cancelled), the
+// path lent for the call; one saved finishes at once.
+test_download :: proc(url, name, mime: string, saved: proc(path: string)) -> Download {
+	return {zgx_headless_download(call_saved, rawptr(saved), nil), url, name, mime}
+}
 // Presses and lets go the key named `name` ("Tab", "ArrowDown", "Escape",
 // "F5", a character) where the focus is, `held` (of Shift, Ctrl, Alt,
 // Meta) held; false if no key has that name.
@@ -1210,6 +1278,13 @@ drag_to :: proc(h: Headless, from, to: string) -> bool {
 headless_bounds :: proc(h: Headless, s: string, up := 0) -> (rect: [4]f32, ok: bool) {
 	ok = zgx_headless_bounds(Raw_Headless(h), raw_data(s), uint(len(s)), u32(up), &rect)
 	return
+}
+// The first scrollbar shown: its track's box and its thumb's as drawn (0
+// tall while hidden), each x, y, width, height.
+headless_scrollbar :: proc(h: Headless) -> (track, thumb: [4]f32, ok: bool) {
+	out: [8]f32
+	ok = zgx_headless_scrollbar(Raw_Headless(h), &out)
+	return {out[0], out[1], out[2], out[3]}, {out[4], out[5], out[6], out[7]}, ok
 }
 // What assistive technology hears of a node: `describe(h, "Save", 1)`,
 // the button whose label is "Save". Its texts are lent until the next call.

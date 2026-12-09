@@ -193,6 +193,10 @@ pub extern "C" fn zgx_window_open_now(id: WindowId) -> bool {
     win(id).is_some_and(|w| w.handle.as_ref().is_none_or(|h| !h.is_closed()))
 }
 
+// What went wrong that an app goes on through (`zgx::issues`).
+mod issues;
+pub use issues::{IssueFn, zgx_issue_listen, zgx_issue_listener_release, zgx_issue_report};
+
 // States.
 
 /// Which boolean state: its source, and whether setting it acts.
@@ -1533,6 +1537,30 @@ pub unsafe extern "C" fn zgx_command_remove(id: *const u8, len: usize) -> bool {
 pub unsafe extern "C" fn zgx_command_run(id: *const u8, len: usize) -> bool {
     // SAFETY: the caller's.
     unsafe { text(id, len) }.is_some_and(commands::run)
+}
+
+/// The id of the command holding the shortcut `keys` ("cmd+shift+n", its
+/// parts in any order) now, lent to `f` for the call: a rebinding's
+/// conflict. False (and `f` not called) when none holds it.
+///
+/// # Safety
+/// `keys` is `len` bytes, live for the call; `f` is called with `data`
+/// and `user`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_shortcut_owner(
+    keys: *const u8,
+    len: usize,
+    f: crate::platform::TextFn,
+    data: *mut c_void,
+    user: *mut c_void,
+) -> bool {
+    // SAFETY: the caller's.
+    let Some(id) = unsafe { text(keys, len) }.and_then(commands::owner) else {
+        return false;
+    };
+    // SAFETY: the caller's.
+    unsafe { f(data, user, id.as_ptr(), id.len()) };
+    true
 }
 
 /// The host view's name `app_menu_bar` shows (`ui.host_view`).

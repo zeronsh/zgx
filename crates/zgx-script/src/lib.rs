@@ -204,6 +204,8 @@ pub use command::{Command, DroppedShortcut};
 pub use design::DesignLint;
 pub use persist::app_data_dir;
 pub use socket::{Message, Socket, SocketRequest};
+#[doc(hidden)]
+pub use socket::{OpenSocket, SocketHandlers, SocketOptions, Transport};
 pub use windows::WindowState;
 /// zgx-audio, as `ScriptHost::set_audio` takes its engine (the `audio`
 /// feature).

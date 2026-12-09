@@ -366,6 +366,8 @@ fn a_child_after_its_parent_is_left_out() {
 /// children, the property unread.
 #[test]
 fn an_area_kind_or_property_unknown_is_passed_over() {
+    // Area 1 enabled, as an app using it has (its property unknown).
+    zgx_c::containers::zgx_area_containers();
     let h = Headless::new();
     let mut t = Tree::default();
     let inner = t.node(kind::TEXT, &[str_prop("inside")], &[]);

@@ -156,6 +156,9 @@ thread_local! {
     /// The platform of the interface shown: clipboard, URLs, notifications.
     static PLATFORM: RefCell<Option<zgx::platform::PlatformService>> =
         const { RefCell::new(None) };
+    /// The frames of the interface shown: what steps a model's clip a pose
+    /// a frame (zgx-c's scenes).
+    static FRAMES: RefCell<Option<zgx::frame::FrameClock>> = const { RefCell::new(None) };
     /// Which interface shown set them: the last to mount.
     static HOST: Cell<u64> = const { Cell::new(0) };
 }
@@ -168,6 +171,7 @@ impl Drop for Unhost {
         if HOST.with(Cell::get) == self.0 {
             TIMERS.with(|timers| timers.forget_tasks());
             PLATFORM.with(|p| p.borrow_mut().take());
+            FRAMES.with(|f| f.borrow_mut().take());
         }
     }
 }
@@ -186,6 +190,9 @@ pub fn hosted(view: View) -> View {
         if cx.try_service::<zgx::compose::TaskRunner>().is_some() {
             let tasks = cx.tasks();
             TIMERS.with(|timers| timers.set_tasks(tasks));
+            // A host without frames (a test's) has none to step a clip by.
+            let frames = cx.try_service::<zgx::frame::FrameClock>();
+            FRAMES.with(|f| *f.borrow_mut() = frames.map(|f| (*f).clone()));
         }
         let platform = cx.try_service::<zgx::platform::PlatformService>();
         PLATFORM.with(|p| *p.borrow_mut() = platform.map(|p| (*p).clone()));
@@ -197,6 +204,13 @@ pub fn hosted(view: View) -> View {
 #[doc(hidden)]
 pub fn platform() -> Option<zgx::platform::PlatformService> {
     PLATFORM.with(|p| p.borrow().clone())
+}
+
+/// The frames of the interface shown, if one is: for a task [`spawn`]
+/// runs, which runs once one shows.
+#[doc(hidden)]
+pub fn frames() -> Option<zgx::frame::FrameClock> {
+    FRAMES.with(|f| f.borrow().clone())
 }
 
 /// Runs `task` with this thread's timers (once the interface shows).

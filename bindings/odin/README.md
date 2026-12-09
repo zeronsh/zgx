@@ -112,12 +112,65 @@ app plays logs once that sound isn't built in, rather than staying silent
 without a word. `ui.audio_offline` makes an engine rendered by the app
 (`ui.audio_render`: tests, a file with `ui.wav_write`), and
 `ui.audio_pulled` one the app's own output pulls; both work in any build.
+Sound in space (`zgx/spatial.odin`): an `Emitter` heard by a `Listener`
+gives a voice its gain, pan, pitch and the air's cutoff (`emitter_update`,
+ramped to the next update), with the falloff, cone, Doppler and panning
+numbers alone beside it.
 
 ```odin
 click := ui.load_sound("assets/click.wav")      // once: decoded off the main thread
 ui.button({"Save", ui.sound(click), ui.on_click(save)})
 music := ui.play_music("assets/dawn.ogg", {loop = true, fade_in = 2})
 ui.bus_gain(ui.bus("music"), volume)            // a Num state, followed: no proc per block
+```
+
+## 3D
+
+`ui.scene()` is a world of meshes, groups, lights and glTF models, as Luau's
+`ui.scene3d` and a Rust app's `zgx_3d::World` (`zgx/scene3d.odin`,
+`docs/reference/3d.md`); `ui.scene3d(s, …)` shows it, orbiting with
+`ui.orbit()`. Objects are added and changed by id, a change drawn at the
+next frame, a still scene drawing nothing. What a Luau prop follows as a
+state an Odin app follows with an effect calling the setter. A click or the
+pointer on a mesh goes to the nearest of it and its parents that has a
+handler, as Luau's group hears its meshes'. Models and `.hdr` environments
+are read off the main thread. The prebuilt library has 3D built in (zgx-c's
+`scene3d`; it links the renderer); one built without it shows an empty box.
+
+```odin
+s := ui.scene()
+ui.light(s, {kind = .Hemisphere})
+ui.light(s, {direction = ui.Vec3{-0.5, -1, -0.4}, intensity = 3})
+cube := ui.mesh(s, {material = {color = ui.rgb(0x4f8cff), roughness = 0.3}, click = picked})
+ui.model(s, {model = ui.load_model("assets/fox.glb"), fit = 2, animation = "Run", position = {2, 0, 0}})
+ui.scene3d(s, {ui.grow(1), ui.orbit(), ui.auto_rotate(f32(10))})
+```
+
+## Video
+
+`ui.render_view` renders a composition built in Odin to a file, as Luau's
+compositions and a Rust app's `zgx_video::compose::render_view` do
+(`zgx/video.odin`, `docs/video.md`): the view is played on a virtual clock
+a frame at a time, as fast as the machine draws and the same way each time,
+and written as H.264, HEVC, ProRes 4444, VP9, AV1 (through ffmpeg, or macOS
+itself), numbered PNGs or a GIF. Its states live in the stage's own runtime,
+and its time is the clock's frame: `ui.video_sequence` shows its view only
+from a frame, its own clock starting then, and a computed value reads a
+clock with `ui.clock_frame`, `clock_map` or `clock_spring`. A Luau script's
+compositions render with `ui.render_video`, a still with `ui.render_still`,
+and play live in any app with `ui.video_player` and `ui.player_view`. Below
+them are stages, films, an encoder, sounds mixed and analysed for drawing,
+and captions. The prebuilt library has video built in (zgx-c's `video`).
+
+```odin
+Intro :: ui.Video_Composition{width = 1280, height = 720, fps = 30, duration = 90}
+report, err := ui.render_view(Intro, {output = "intro.mp4"}, proc(clock: ^ui.Video_Clock, _: rawptr) -> ui.Node {
+	return ui.column({ui.grow(1), ui.bg(ui.rgb(0x0d0a1f)),
+		ui.video_sequence(clock, 15, nil, proc(local: ^ui.Video_Clock, _: rawptr) -> ui.Node {
+			return ui.text({"Hello", ui.text_size(96)})
+		}),
+	})
+})
 ```
 
 ## The library

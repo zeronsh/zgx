@@ -38,10 +38,10 @@ typedef bool (*zgx_drag_fn)(void *data, void *user, uint64_t *payload);
 /* A drag's handler: what it returns is read by drop_when (takes it),
  * on_drag_spring (sprang open) and drag_moves_window. */
 typedef bool (*zgx_payload_fn)(void *data, void *user, uint64_t payload, const zgx_drag *at);
-/* Files dropped from another app: `count` paths, lent for the call. */
 /* A paste's handler (ZGX_EXTRA_ON_PASTE): the clipboard's text, lent for
  * the call (`has_text` false where it holds none); true takes it. */
 typedef bool (*zgx_paste_fn)(void *data, void *user, const uint8_t *text, size_t len, bool has_text);
+/* Files dropped from another app: `count` paths, lent for the call. */
 typedef bool (*zgx_files_fn)(void *data, void *user, const zgx_str *paths, size_t count, const zgx_drag *at);
 /* What a drag carries to other apps as it leaves the window
  * (ZGX_EXTRA_DRAG_EXPORT), listed by zgx_drag_export_item into `out`. */
@@ -50,6 +50,18 @@ typedef void (*zgx_export_fn)(void *data, void *user, uint64_t payload, zgx_drag
 /* `kind`: 0 text, 1 a URL, 2 a file's path, 3 an encoded image (PNG, JPEG,
  * TIFF). */
 void zgx_drag_export_item(zgx_drag_export *out, uint32_t kind, zgx_str bytes);
+
+/* Makes this area's kinds and properties work: call it before building
+ * one. An app that never calls it doesn't link the area (its views and
+ * their code); a kind or property of it built before is not made. */
+void zgx_area_events(void);
+
+/* A copy out of a selectable region (ZGX_EXTRA_ON_COPY): its handler is
+ * given the selection's text and HTML and `out`; it answers with
+ * zgx_copy_answer(out, ...) and returns true, or returns false for the
+ * selection's own text. */
+typedef bool (*zgx_copy_fn)(void *data, void *user, const uint8_t *text, size_t text_len, const uint8_t *html, size_t html_len, void *out);
+void zgx_copy_answer(void *out, zgx_str text, zgx_str html, bool has_html);
 
 #ifdef __cplusplus
 }

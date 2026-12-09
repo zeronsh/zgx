@@ -25,8 +25,9 @@ profile=${ZGX_C_PROFILE:-release}
 [ "$profile" = dev ] && built="$target/debug" || built="$target/$profile"
 
 # zgx-c's features: sound on the system's output, with Ogg Vorbis, MP3 and
-# Opus beside WAV. `ZGX_C_FEATURES=` (empty) builds the library without.
-features=${ZGX_C_FEATURES-audio,audio-vorbis,audio-mp3,audio-opus}
+# Opus beside WAV, 3D scenes, and video. `ZGX_C_FEATURES=` (empty) builds the
+# library without.
+features=${ZGX_C_FEATURES-audio,audio-vorbis,audio-mp3,audio-opus,scene3d,video}
 
 # The platform names opm and foreign.odin use.
 case "$(uname -s)" in
@@ -68,11 +69,14 @@ windows)
 	cp "$built/libzgx_c.so" "$dir/shared/"
 	;;
 esac
-# An unoptimized static library links the script engine's C++ (nothing
-# removes what no call reaches), so apps linking it name the C++ runtime
-# (foreign.odin reads this); an optimized one links none, and a shipped app
-# doesn't name a library it never uses.
-[ "$profile" = dev ] && : >"$dir/static/links-c++"
+# A static library that calls the script engine's C++ names the C++ runtime
+# for the apps linking it (foreign.odin reads this): an unoptimized one
+# always (nothing removes what no call reaches), an optimized one only with
+# `video`, which plays Luau compositions; one that calls none doesn't name a
+# library it never uses.
+case "$profile,$features," in
+dev,* | *video,*) : >"$dir/static/links-c++" ;;
+esac
 
 if [ -n "$archive" ]; then
 	python=${PYTHON:-python3}

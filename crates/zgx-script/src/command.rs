@@ -322,7 +322,7 @@ fn drop_taken(pending: &mut [Pending], apps_too: bool) -> Vec<DroppedShortcut> {
 }
 
 /// A shortcut as compared: `Shift+Cmd+D` is `cmd+shift+d`.
-fn shortcut(key: &str) -> String {
+pub(crate) fn shortcut(key: &str) -> String {
     let mut parts: Vec<String> = key.split('+').map(|p| p.trim().to_lowercase()).collect();
     let key = parts.pop().unwrap_or_default();
     parts.sort();

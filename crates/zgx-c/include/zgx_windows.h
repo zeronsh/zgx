@@ -151,6 +151,9 @@ typedef struct zgx_app_command {
 bool zgx_command_add(const zgx_app_command *command, zgx_callback run, void *data, void *user, zgx_free free);
 bool zgx_command_remove(const uint8_t *id, size_t len);
 bool zgx_command_run(const uint8_t *id, size_t len);
+/* The id of the command holding the shortcut `keys` now (its parts in any
+ * order), lent to `f`: a rebinding's conflict; false when none holds it. */
+bool zgx_shortcut_owner(const uint8_t *keys, size_t len, zgx_text_fn f, void *data, void *user);
 
 /* The app: its first window's options and its own. Events: kind 0 open
  * these URLs, 1 show a window again. Runs to 0; 1 couldn't start; 2 the
@@ -166,6 +169,16 @@ typedef struct zgx_app_options {
 int32_t zgx_app_run_with(const zgx_app_options *options, zgx_setup setup, void *data);
 void zgx_app_quit(void);
 void zgx_release_thread_heap(void);
+
+/* What went wrong that an app goes on through (zgx::issues): a window's
+ * host shows an error (kind 0) in its banner, a degraded one (kind 1: the
+ * app went on with less than asked) in debug builds only. Every listener
+ * hears each once, as it is reported; the message is lent for the call. */
+typedef void (*zgx_issue_fn)(void *data, void *user, uint32_t kind, const uint8_t *at, size_t len);
+void zgx_issue_report(const zgx_runtime *runtime, uint32_t kind, const uint8_t *at, size_t len);
+/* Hears until let go. */
+void *zgx_issue_listen(const zgx_runtime *runtime, zgx_issue_fn f, void *data, void *user);
+void zgx_issue_listener_release(void *listener);
 
 #ifdef __cplusplus
 }

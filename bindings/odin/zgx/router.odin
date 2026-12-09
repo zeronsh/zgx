@@ -37,6 +37,11 @@ Router :: struct {
 	most:                  int,
 	// The enum's first value: where `patterns` start.
 	first:                 int,
+	// With a scheme: its prefix ("mail://"), the handler of the links the
+	// system opens the app with, and the links reported matching none.
+	prefix:                string,
+	opener:                Opener,
+	unmatched:             [dynamic]string,
 	allocator:             runtime.Allocator,
 }
 // A place in the history: a route and its path.
@@ -50,6 +55,11 @@ Router_Options :: struct {
 	// How many places behind it keeps: 100 unless given, below 0 every one
 	// (an app that moves all day then holds every place it has been).
 	history: int,
+	// The app's URL scheme ("mail"), if links open it (its
+	// `application_id`'s, on macOS its Info.plist's): a link the system opens
+	// the app with (`mail://thread/42`) goes to the route its path matches,
+	// and one that matches none is reported once (`report_issue`).
+	scheme:  string,
 }
 // A route's param, by its name in the path (`{"id", 7}`).
 Route_Param :: struct {
@@ -88,6 +98,11 @@ router :: proc(routes: [$R]string, options := Router_Options{}, allocator := con
 	r.can_back = state(false)
 	r.can_forward = state(false)
 	r.moves = state(0)
+	if options.scheme != "" {
+		r.prefix = strings.concatenate({options.scheme, "://"})
+		r.unmatched = make([dynamic]string)
+		r.opener = on_open(open_link, r)
+	}
 	commanded = r
 	command({id = "router.back", title = "Back", key = "cmd+[" when ODIN_OS == .Darwin else "alt+ArrowLeft", run = proc() {if commanded != nil {go_back(commanded)}}})
 	command({id = "router.forward", title = "Forward", key = "cmd+]" when ODIN_OS == .Darwin else "alt+ArrowRight", run = proc() {if commanded != nil {go_forward(commanded)}}})
@@ -101,6 +116,12 @@ commanded: ^Router
 release_router :: proc(r: ^Router) {
 	if commanded == r {commanded = nil}
 	context.allocator = r.allocator
+	if r.prefix != "" {
+		release_opener(r.opener)
+		delete(r.prefix)
+		for link in r.unmatched {delete(link)}
+		delete(r.unmatched)
+	}
 	for p in r.patterns {
 		for s in p {delete(s)}
 		delete(p)
@@ -190,11 +211,26 @@ router_view :: proc(r: ^Router, case_of: proc(r: ^Router) -> Node, args: []Arg =
 	// A trackpad's swipe between pages over it (macOS).
 	append(&all, on_navigate(proc(forward: bool, r: ^Router) {if forward {go_forward(r)} else {go_back(r)}}, r))
 	own := [2]Raw_Prop {
-		{prop = EXTRA_SWITCH_VALUE, tag = TAG_STATE_INT, a = u64(uintptr(r.moves))},
-		{prop = EXTRA_SWITCH_CASE, tag = TAG_FN, a = u64(uintptr(rawptr(call_route_case))), b = u64(uintptr(rawptr(case_of))), c = u64(uintptr(r))},
+		{prop = in_containers(EXTRA_SWITCH_VALUE), tag = TAG_STATE_INT, a = u64(uintptr(r.moves))},
+		{prop = in_containers(EXTRA_SWITCH_CASE), tag = TAG_FN, a = u64(uintptr(rawptr(call_route_case))), b = u64(uintptr(rawptr(case_of))), c = u64(uintptr(r))},
 	}
-	append(&all, node(KIND_SWITCH, nil, own[:]))
+	append(&all, node(in_containers(KIND_SWITCH), nil, own[:]))
 	return column(all[:])
+}
+
+// The links of the router's scheme, each to the route its path matches.
+@(private = "file")
+open_link :: proc(_, urls: []string, r: ^Router) {
+	for link in urls {
+		if !strings.has_prefix(link, r.prefix) {continue}
+		path := strings.concatenate({"/", strings.trim_left(link[len(r.prefix):], "/")}, context.temp_allocator)
+		if open_route(r, path) {continue}
+		seen := false
+		for u in r.unmatched {seen ||= u == link}
+		if seen {continue}
+		append(&r.unmatched, strings.clone(link, r.allocator))
+		report_issue(strings.concatenate({"router: the link `", link, "` matches no route"}, context.temp_allocator))
+	}
 }
 
 @(private)

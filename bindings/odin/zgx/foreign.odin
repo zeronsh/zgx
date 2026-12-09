@@ -18,9 +18,10 @@ PLATFORM :: PLATFORM_OS + "-" + PLATFORM_ARCH
 LIB_FILE :: "libzgx_c.dylib" when ZGX_SHARED && ODIN_OS == .Darwin else "zgx_c.dll.lib" when ZGX_SHARED && ODIN_OS == .Windows else "libzgx_c.so" when ZGX_SHARED else "zgx_c.lib" when ODIN_OS == .Windows else "libzgx_c.a"
 ZGX_LIB :: #config(ZGX_LIB, "foreign:zgx/" + PLATFORM + ("/shared/" when ZGX_SHARED else "/static/") + LIB_FILE)
 
-// Whether the static library links the C++ runtime: an unoptimized one
-// (`build.sh` with `ZGX_C_PROFILE=dev`, which marks it) links the script
-// engine's C++; a release's links none, so an app never names it.
+// Whether the static library links the C++ runtime, as `build.sh` marks
+// it: an unoptimized one (`ZGX_C_PROFILE=dev`) links the script engine's
+// C++, an optimized one only with video (zgx-c's `video` runs Luau
+// compositions); one that calls none never names it.
 ZGX_CXX :: #config(ZGX_CXX, #exists("foreign:zgx/" + PLATFORM + "/static/links-c++"))
 // Linked in its place when it isn't: a library already named.
 CXX_LIB :: "system:c++" when ZGX_CXX && ODIN_OS == .Darwin else "system:stdc++" when ZGX_CXX else "system:c"
@@ -32,7 +33,10 @@ when !#exists(ZGX_LIB) {
 when ZGX_SHARED {
 	foreign import lib {ZGX_LIB}
 } else when ODIN_OS == .Darwin {
-	// What the Rust library links (`--print native-static-libs`).
+	// What the Rust library links (`--print native-static-libs`). Dead
+	// stripped: an app links only the zgx it calls (and the areas it
+	// enables), not the whole archive.
+	@(extra_linker_flags = "-Wl,-dead_strip")
 	foreign import lib {
 		ZGX_LIB,
 		"system:System.framework",
@@ -85,6 +89,8 @@ when ZGX_SHARED {
 		"system:windowsapp.lib",
 	}
 } else {
+	// Sections no one reaches are dropped, as on macOS.
+	@(extra_linker_flags = "-Wl,--gc-sections")
 	foreign import lib {
 		ZGX_LIB,
 		// Linking needs libdbus-1's and ALSA's development packages (ALSA
@@ -235,6 +241,12 @@ foreign lib {
 	zgx_headless_hover_text :: proc(headless: Raw_Headless, text: [^]u8, len: uint) -> bool ---
 	zgx_headless_drag_text :: proc(headless: Raw_Headless, from: [^]u8, from_len: uint, to: [^]u8, to_len: uint) -> bool ---
 	zgx_headless_bounds :: proc(headless: Raw_Headless, text: [^]u8, len: uint, up: u32, out: ^[4]f32) -> bool ---
+	zgx_headless_scrollbar :: proc(headless: Raw_Headless, out: ^[8]f32) -> bool ---
+	zgx_headless_system :: proc(headless: Raw_Headless, prefers, held: u32) ---
+	zgx_headless_paste :: proc(headless: Raw_Headless) -> bool ---
+	zgx_headless_save_into :: proc(headless: Raw_Headless, dir: Raw_Str) ---
+	zgx_headless_download :: proc(f: Raw_Text_Fn, data, user: rawptr) -> rawptr ---
+	zgx_headless_sockets :: proc(headless: Raw_Headless, echo: bool) ---
 	zgx_headless_key :: proc(headless: Raw_Headless, name: [^]u8, len: uint, held: u32) -> bool ---
 	zgx_headless_swipe_text :: proc(headless: Raw_Headless, text: [^]u8, len: uint, forward: bool) -> bool ---
 	zgx_headless_semantics :: proc(headless: Raw_Headless, text: [^]u8, len: uint, up: u32, out: ^Raw_Semantics) -> bool ---
@@ -267,6 +279,12 @@ foreign lib {
 	zgx_list_at :: proc(list: rawptr, index: u64, out: ^u64) -> bool ---
 	zgx_list_read :: proc(list: rawptr, out: [^]u64, room: u64) -> u64 ---
 	zgx_list_index_of :: proc(list: rawptr, word: u64) -> i64 ---
+	zgx_ref_selection :: proc(r: rawptr, bytes: bool, out: ^[2]u64) -> bool ---
+	zgx_ref_set_selection :: proc(r: rawptr, anchor, focus: u64, bytes: bool) -> bool ---
+	zgx_ref_replace_selection :: proc(r: rawptr, text: [^]u8, len: uint) -> bool ---
+	zgx_ref_scroll_info :: proc(r: rawptr, out: ^[2]f32) -> bool ---
+	zgx_ref_text_metrics :: proc(r: rawptr, width: f32, out: ^Text_Metrics) -> bool ---
+	zgx_ref_snapshot :: proc(r: rawptr, max_width: u32) -> rawptr ---
 	zgx_state_int_peek :: proc(state: rawptr) -> i64 ---
 	zgx_state_num_peek :: proc(state: rawptr) -> f64 ---
 	zgx_state_bool_peek :: proc(state: rawptr) -> bool ---
@@ -283,6 +301,18 @@ foreign lib {
 	// The controls area's (crates/zgx-c/src/controls.rs).
 	zgx_combo_item :: proc(out: rawptr, value, label, detail: Raw_Str, has_detail: bool) ---
 	zgx_drag_export_item :: proc(out: rawptr, kind: u32, bytes: Raw_Str) ---
+	zgx_area_containers :: proc() ---
+	zgx_scrollbar_style_new :: proc(style: ^Raw_Scrollbar_Style) -> rawptr ---
+	zgx_scrollbar_style_release :: proc(style: rawptr) ---
+	zgx_focus_hold_new :: proc() -> rawptr ---
+	zgx_focus_hold_take :: proc(hold: rawptr) ---
+	zgx_focus_hold_forget :: proc(hold: rawptr) ---
+	zgx_focus_hold_free :: proc(hold: rawptr) ---
+	zgx_area_events :: proc() ---
+	zgx_copy_answer :: proc(out: rawptr, text, html: Raw_Str, has_html: bool) ---
+	zgx_area_controls :: proc() ---
+	zgx_area_overlays :: proc() ---
+	zgx_ids_on :: proc() ---
 	zgx_tab_label :: proc(out: rawptr, label: Raw_Str, closable: bool) ---
 	zgx_select_option :: proc(out: rawptr, value, label: Raw_Str, disabled: bool) ---
 
@@ -297,12 +327,25 @@ foreign lib {
 	zgx_open_folder :: proc(picker: ^Raw_Picker, done: Raw_Paths_Fn, data, user: rawptr) ---
 	zgx_fetch :: proc(runtime: Raw_Runtime, request: ^Raw_Request, calls: ^Raw_Fetch_Calls) -> u64 ---
 	zgx_fetch_cancel :: proc(id: u64) ---
+	zgx_prefers :: proc(runtime: Raw_Runtime) -> u32 ---
+	zgx_modifiers :: proc(runtime: Raw_Runtime) -> u32 ---
 	zgx_on_open :: proc(f: proc "c" (data, user: rawptr, files: [^]Raw_Str, file_count: uint, urls: [^]Raw_Str, url_count: uint), data, user: rawptr) -> u64 ---
 	zgx_on_open_release :: proc(id: u64) -> bool ---
 	zgx_open_urls :: proc(urls: [^]Raw_Str, count: uint) ---
+	zgx_folder_grant :: proc(path: Raw_Str, f: Raw_Text_Fn, data, user: rawptr) -> bool ---
+	zgx_folder_resolve :: proc(grant: [^]u8, len: uint, f: proc "c" (data, user: rawptr, path, renewed: Raw_Str, has_renewed: bool), data, user: rawptr) -> bool ---
+	zgx_folder_release :: proc(path: Raw_Str) ---
+	zgx_socket_open :: proc(runtime: Raw_Runtime, options: ^Raw_Socket_Options, f: proc "c" (data, user: rawptr, kind: u32, at: [^]u8, len: uint), data, user: rawptr, free: proc "c" (data, user: rawptr)) -> rawptr ---
+	zgx_socket_state :: proc(socket: rawptr, which: u32) -> rawptr ---
+	zgx_socket_send :: proc(socket: rawptr, at: [^]u8, len: uint, binary: bool) -> bool ---
+	zgx_socket_close :: proc(socket: rawptr) ---
+	zgx_socket_reconnect :: proc(socket: rawptr) ---
+	zgx_socket_error :: proc(socket: rawptr, f: Raw_Text_Fn, data, user: rawptr) -> bool ---
+	zgx_socket_release :: proc(socket: rawptr) ---
 
 	// The overlays area's (crates/zgx-c/src/overlays.rs).
 	zgx_toast :: proc(runtime: Raw_Runtime, toast: ^Raw_Toast) -> u64 ---
+	zgx_set_tooltip_timing :: proc(timing: ^Tooltip_Timing) ---
 	zgx_dismiss_toast :: proc(runtime: Raw_Runtime, id: u64) ---
 	// The components area's (crates/zgx-c/src/components.rs).
 	zgx_days_in_month :: proc(year: i32, month: u8) -> u8 ---
@@ -344,9 +387,13 @@ foreign lib {
 	zgx_command_add :: proc(command: ^Raw_App_Command, run: proc "c" (data, user: rawptr), data, user: rawptr, free: proc "c" (data, user: rawptr)) -> bool ---
 	zgx_command_remove :: proc(id: [^]u8, len: uint) -> bool ---
 	zgx_command_run :: proc(id: [^]u8, len: uint) -> bool ---
+	zgx_shortcut_owner :: proc(keys: [^]u8, len: uint, f: Raw_Text_Fn, data, user: rawptr) -> bool ---
 	zgx_app_run_with :: proc(options: ^Raw_App_Options, setup: Raw_Setup, data: rawptr) -> i32 ---
 	zgx_app_quit :: proc() ---
 	zgx_release_thread_heap :: proc() ---
+	zgx_issue_report :: proc(runtime: Raw_Runtime, kind: u32, at: [^]u8, len: uint) ---
+	zgx_issue_listen :: proc(runtime: Raw_Runtime, f: proc "c" (data, user: rawptr, kind: u32, at: [^]u8, len: uint), data, user: rawptr) -> rawptr ---
+	zgx_issue_listener_release :: proc(listener: rawptr) ---
 	// The embed area's (crates/zgx-c/src/embed.rs).
 	zgx_term_new :: proc(runtime: Raw_Runtime, options: ^Raw_Term_Options) -> rawptr ---
 	zgx_term_release :: proc(term: rawptr) ---
@@ -488,4 +535,125 @@ foreign lib {
 	zgx_effect_context_value_at :: proc(ctx: rawptr, index, frame: uint) -> f32 ---
 	zgx_effect_context_block :: proc(ctx: rawptr, out: ^[3]u64) ---
 	zgx_wav_write :: proc(path: [^]u8, path_len: uint, samples: [^]f32, len: uint, channels, rate, encoding: u32, error: Raw_Text_Fn, data, user: rawptr) -> bool ---
+
+	// Sound in space (spatial.odin).
+	zgx_spatial_place :: proc(e: ^Raw_Emitter, position, velocity: ^[3]f32, l: ^Raw_Listener, out: ^Placement) ---
+	zgx_spatial_update :: proc(voice, air: rawptr, e: ^Raw_Emitter, position, velocity: ^[3]f32, l: ^Raw_Listener, until_next: f64, out: ^Placement) -> bool ---
+	zgx_spatial_falloff :: proc(f: ^Raw_Falloff, distance: f32) -> f32 ---
+	zgx_spatial_cone :: proc(c: ^Cone, facing, to_listener: ^[3]f32) -> f32 ---
+	zgx_spatial_air_cutoff :: proc(distance: f32) -> f32 ---
+	zgx_spatial_doppler :: proc(emitter, emitter_velocity, listener, listener_velocity: ^[3]f32, factor: f32) -> f32 ---
+	zgx_spatial_equal_power :: proc(pan: f32, out: ^[2]f32) ---
+	zgx_spatial_vbap :: proc(speakers: [^]f32, azimuth: f32, gains: [^]f32, len: uint) ---
+	zgx_spatial_pan :: proc(l: ^Raw_Listener, point: ^[3]f32) -> f32 ---
+	// 3D scenes (scene3d.odin): the library's `scene3d` feature.
+	zgx_scene_new :: proc() -> rawptr ---
+	zgx_scene_release :: proc(scene: rawptr) ---
+	zgx_scene_background :: proc(scene: rawptr, rgba: u32, on: bool) ---
+	zgx_scene_look :: proc(scene: rawptr, shadows: bool, tone_mapping: u32, exposure: f32, samples: u32) ---
+	zgx_scene_exposure :: proc(scene: rawptr, stops: f32) ---
+	zgx_scene_set_camera :: proc(scene: rawptr, camera: ^Camera3D) ---
+	zgx_scene_camera :: proc(scene: rawptr, out: ^Camera3D) ---
+	zgx_scene_add :: proc(scene: rawptr, shape: ^Raw_Shape, material: ^Raw_Material, parent: u64, transform: ^Raw_Transform) -> u64 ---
+	zgx_scene_add_triangles :: proc(scene: rawptr, triangles: ^Raw_Triangles, material: ^Raw_Material, parent: u64, transform: ^Raw_Transform, error: Raw_Text_Fn, data, user: rawptr) -> u64 ---
+	zgx_scene_remove :: proc(scene: rawptr, object: u64) ---
+	zgx_scene_set_transform :: proc(scene: rawptr, object: u64, transform: ^Raw_Transform) ---
+	zgx_scene_set_material :: proc(scene: rawptr, object: u64, material: ^Raw_Material) ---
+	zgx_scene_set_visible :: proc(scene: rawptr, object: u64, visible: bool) ---
+	zgx_scene_parent :: proc(scene: rawptr, object: u64) -> u64 ---
+	zgx_scene_set_parent :: proc(scene: rawptr, object, parent: u64) ---
+	zgx_scene_world_matrix :: proc(scene: rawptr, object: u64, out: ^matrix[4, 4]f32) -> bool ---
+	zgx_scene_set_skin :: proc(scene: rawptr, object: u64, joints: [^]Object3D, inverse_binds: [^]matrix[4, 4]f32, len: uint) -> bool ---
+	zgx_scene_set_double_sided :: proc(scene: rawptr, object: u64, on: bool) ---
+	zgx_scene_set_alpha_cutoff :: proc(scene: rawptr, object: u64, cutoff: f32) ---
+	zgx_scene_set_morph_weights :: proc(scene: rawptr, object: u64, weights: [^]f32, len: uint) ---
+	zgx_scene_set_transmission :: proc(scene: rawptr, object: u64, t: ^Transmission3D) ---
+	zgx_scene_set_clearcoat :: proc(scene: rawptr, object: u64, factor, roughness: f32) ---
+	zgx_scene_set_specular :: proc(scene: rawptr, object: u64, factor: f32, color: ^[3]f32, ior: f32) ---
+	zgx_texture_decode :: proc(at: [^]u8, len: uint, error: Raw_Text_Fn, data, user: rawptr) -> rawptr ---
+	zgx_texture_release :: proc(texture: rawptr) ---
+	zgx_texture_size :: proc(texture: rawptr, out: ^[2]u32) ---
+	zgx_scene_set_map :: proc(scene: rawptr, object: u64, map_: u32, texture: rawptr, placement: ^Placement3D) ---
+	zgx_scene_add_light :: proc(scene: rawptr, light: ^Raw_Light) -> u64 ---
+	zgx_scene_set_light :: proc(scene: rawptr, id: u64, light: ^Raw_Light) ---
+	zgx_scene_remove_light :: proc(scene: rawptr, id: u64) ---
+	zgx_scene_set_light_parent :: proc(scene: rawptr, light, parent: u64) ---
+	zgx_scene_set_spot :: proc(scene: rawptr, light: u64, direction: ^[3]f32, inner, outer: f32) ---
+	zgx_scene_pick :: proc(scene: rawptr, x, y, width, height: f32, out: ^Raw_Hit) -> bool ---
+	zgx_scene_update :: proc() ---
+	zgx_environment_studio :: proc() -> rawptr ---
+	zgx_environment_load :: proc(path: [^]u8, len: uint) -> rawptr ---
+	zgx_environment_ready :: proc(env: rawptr) -> bool ---
+	zgx_environment_error :: proc(env: rawptr, f: Raw_Text_Fn, data, user: rawptr) -> bool ---
+	zgx_environment_release :: proc(env: rawptr) ---
+	zgx_scene_set_environment :: proc(scene, env: rawptr, intensity, degrees: f32) ---
+	zgx_model_load :: proc(path: [^]u8, len: uint) -> rawptr ---
+	zgx_model_from_bytes :: proc(at: [^]u8, len: uint) -> rawptr ---
+	zgx_model_ready :: proc(model: rawptr) -> bool ---
+	zgx_model_error :: proc(model: rawptr, f: Raw_Text_Fn, data, user: rawptr) -> bool ---
+	zgx_model_release :: proc(model: rawptr) ---
+	zgx_model_clips :: proc(model: rawptr) -> i64 ---
+	zgx_model_clip :: proc(model: rawptr, index: uint, f: Raw_Text_Fn, data, user: rawptr) -> f32 ---
+	zgx_scene_add_model :: proc(scene, model: rawptr, parent: u64, transform: ^Raw_Transform, fit: f32) -> u64 ---
+	zgx_scene_model_clip :: proc(scene: rawptr, group: u64, name: [^]u8, len: uint, index: i64, seconds: f32) ---
+	// Videos (crates/zgx-c/src/embed/video.rs, the `video` feature).
+	zgx_video_render :: proc(options: ^Raw_Render_Options, progress: proc "c" (data, user: rawptr, done, total: u64) -> bool, error: proc "c" (data, user: rawptr, at: [^]u8, len: uint), data, user: rawptr, out: ^Raw_Render_Report) -> bool ---
+	zgx_video_render_view :: proc(c: ^Raw_Video_Composition, options: ^Raw_Render_Options, build: proc "c" (data, user: rawptr, runtime: Raw_Runtime, clock: ^Raw_Video_Clock) -> Raw_View, progress: proc "c" (data, user: rawptr, done, total: u64) -> bool, error: proc "c" (data, user: rawptr, at: [^]u8, len: uint), data, user: rawptr, out: ^Raw_Render_Report) -> bool ---
+	zgx_video_render_still :: proc(options: ^Raw_Render_Options, frame: u64, max_width: u32, error: proc "c" (data, user: rawptr, at: [^]u8, len: uint), data, user: rawptr) -> rawptr ---
+	zgx_video_still_pixels :: proc(still: rawptr, size: ^[2]u32, len: ^uint) -> [^]u8 ---
+	zgx_video_still_write_png :: proc(still: rawptr, path: Raw_Str, error: proc "c" (data, user: rawptr, at: [^]u8, len: uint), data, user: rawptr) -> bool ---
+	zgx_video_still_release :: proc(still: rawptr) ---
+	zgx_video_compositions :: proc(script, selected, props: Raw_Str, each: proc "c" (data, user: rawptr, c: ^Raw_Composition_Info), error: proc "c" (data, user: rawptr, at: [^]u8, len: uint), data, user: rawptr) -> bool ---
+	zgx_video_stage_new :: proc(options: ^Raw_Video_Stage_Options, build: proc "c" (data, user: rawptr, runtime: Raw_Runtime) -> Raw_View, error: proc "c" (data, user: rawptr, at: [^]u8, len: uint), data, user: rawptr) -> rawptr ---
+	zgx_video_stage_frame :: proc(stage: rawptr) -> u64 ---
+	zgx_video_stage_time_of :: proc(stage: rawptr, frame: u64) -> f64 ---
+	zgx_video_stage_pixel_size :: proc(stage: rawptr, out: ^[2]u32) ---
+	zgx_video_stage_step :: proc(stage: rawptr, to: bool, frame: u64, error: proc "c" (data, user: rawptr, at: [^]u8, len: uint), data, user: rawptr) -> bool ---
+	zgx_video_stage_settle :: proc(stage: rawptr) ---
+	zgx_video_stage_draw :: proc(stage: rawptr, out: [^]u8, len: uint, error: proc "c" (data, user: rawptr, at: [^]u8, len: uint), data, user: rawptr) -> bool ---
+	zgx_video_stage_release :: proc(stage: rawptr) ---
+	zgx_video_ticks :: proc(fps, file_fps: f64, samples: u32, shutter: f64) -> Video_Ticks ---
+	zgx_video_film_new :: proc(c: ^Raw_Video_Composition, options: ^Raw_Render_Options, build: proc "c" (data, user: rawptr, runtime: Raw_Runtime, clock: ^Raw_Video_Clock) -> Raw_View, error: proc "c" (data, user: rawptr, at: [^]u8, len: uint), data, user: rawptr) -> rawptr ---
+	zgx_video_film_of_script :: proc(options: ^Raw_Render_Options, error: proc "c" (data, user: rawptr, at: [^]u8, len: uint), data, user: rawptr) -> rawptr ---
+	zgx_video_film_frames :: proc(film: rawptr, out: ^Video_Ticks, at: ^u64) -> u64 ---
+	zgx_video_film_stage :: proc(film: rawptr) -> rawptr ---
+	zgx_video_film_step_to :: proc(film: rawptr, frame: u64, composition: bool, error: proc "c" (data, user: rawptr, at: [^]u8, len: uint), data, user: rawptr) -> bool ---
+	zgx_video_film_skips_frames :: proc(film: rawptr) -> bool ---
+	zgx_video_film_draw :: proc(film: rawptr, frame: u64, hold_timeout: f64, out: [^]u8, len: uint, error: proc "c" (data, user: rawptr, at: [^]u8, len: uint), data, user: rawptr) -> bool ---
+	zgx_video_film_composition :: proc(film: rawptr, f: proc "c" (data, user: rawptr, c: ^Raw_Composition_Info), data, user: rawptr) -> bool ---
+	zgx_video_film_tracks :: proc(film: rawptr, f: proc "c" (data, user: rawptr, name: [^]u8, len: uint, from: u64, duration: i64), data, user: rawptr) ---
+	zgx_video_film_audio :: proc(film: rawptr, f: proc "c" (data, user: rawptr, clip: ^Raw_Audio_Clip), data, user: rawptr) ---
+	zgx_video_film_release :: proc(film: rawptr) ---
+	zgx_video_format_named :: proc(name: Raw_Str) -> u32 ---
+	zgx_video_format_of_path :: proc(path: Raw_Str) -> u32 ---
+	zgx_video_format_is :: proc(format, which: u32) -> bool ---
+	zgx_video_ffmpeg :: proc(f: proc "c" (data, user: rawptr, at: [^]u8, len: uint), data, user: rawptr) -> bool ---
+	zgx_video_sink_start :: proc(options: ^Raw_Encode_Options, error: proc "c" (data, user: rawptr, at: [^]u8, len: uint), data, user: rawptr) -> rawptr ---
+	zgx_video_sink_push :: proc(sink: rawptr, pixels: [^]u8, len: uint, error: proc "c" (data, user: rawptr, at: [^]u8, len: uint), data, user: rawptr) -> bool ---
+	zgx_video_sink_finish :: proc(sink: rawptr, error: proc "c" (data, user: rawptr, at: [^]u8, len: uint), data, user: rawptr) -> bool ---
+	zgx_video_sound_decode :: proc(path: Raw_Str, error: proc "c" (data, user: rawptr, at: [^]u8, len: uint), data, user: rawptr) -> rawptr ---
+	zgx_video_sound_new :: proc(samples: [^]f32, len: uint) -> rawptr ---
+	zgx_video_sound_samples :: proc(sound: rawptr, len: ^uint) -> [^]f32 ---
+	zgx_video_sound_release :: proc(sound: rawptr) ---
+	zgx_video_bars :: proc(sound: rawptr, seconds: f64, bars: rawptr, out: [^]f32) ---
+	zgx_video_level :: proc(sound: rawptr, seconds: f64, floor_db: f32) -> f32 ---
+	zgx_video_waveform :: proc(sound: rawptr, seconds, span: f64, out: [^]f32, count: uint) ---
+	zgx_video_mix :: proc(clips: [^]Raw_Audio_Clip, count: uint, fps: f64, frames: u64) -> rawptr ---
+	zgx_video_write_wav :: proc(path: Raw_Str, samples: [^]f32, len: uint, error: proc "c" (data, user: rawptr, at: [^]u8, len: uint), data, user: rawptr) -> bool ---
+	zgx_video_captions :: proc(text: Raw_Str, f: proc "c" (data, user: rawptr, start, end: f64, at: [^]u8, len: uint), data, user: rawptr) -> uint ---
+	zgx_video_ease :: proc(ease: u32, x: f64) -> f64 ---
+	zgx_video_interpolate :: proc(x: f64, input, output: [^]f64, count: uint, ease: u32, own: proc "c" (data: rawptr, x: f64) -> f64, data: rawptr, clamp: bool) -> f64 ---
+	zgx_video_spring :: proc(frame, fps: f64, spring: ^Raw_Video_Spring) -> f64 ---
+	zgx_video_player_new :: proc(runtime: Raw_Runtime, path: Raw_Str, scale: f32, error: proc "c" (data, user: rawptr, at: [^]u8, len: uint), data, user: rawptr) -> rawptr ---
+	zgx_video_player_name :: proc(p: rawptr, len: ^uint) -> [^]u8 ---
+	zgx_video_player_listen :: proc(p: rawptr, f: proc "c" (data, user: rawptr, event: ^Raw_Player_Event), data, user: rawptr) ---
+	zgx_video_player_open :: proc(p: rawptr, id, props: Raw_Str, frame: u64, error: proc "c" (data, user: rawptr, at: [^]u8, len: uint), data, user: rawptr) -> bool ---
+	zgx_video_player_seek :: proc(p: rawptr, frame: u64) ---
+	zgx_video_player_set :: proc(p: rawptr, which: u32, on: bool) ---
+	zgx_video_player_reload :: proc(p: rawptr) ---
+	zgx_video_player_frame :: proc(p: rawptr, playing: ^bool) -> u64 ---
+	zgx_video_player_error :: proc(p: rawptr, f: proc "c" (data, user: rawptr, at: [^]u8, len: uint), data, user: rawptr) -> bool ---
+	zgx_video_player_composition :: proc(p: rawptr, f: proc "c" (data, user: rawptr, c: ^Raw_Composition_Info), data, user: rawptr) -> bool ---
+	zgx_video_player_tracks :: proc(p: rawptr, f: proc "c" (data, user: rawptr, name: [^]u8, len: uint, from: u64, duration: i64), data, user: rawptr) ---
+	zgx_video_player_release :: proc(p: rawptr) ---
 }

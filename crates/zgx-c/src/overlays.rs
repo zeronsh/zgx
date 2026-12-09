@@ -69,3 +69,52 @@ pub unsafe extern "C" fn zgx_dismiss_toast(runtime: *const Runtime, id: u64) {
     // SAFETY: the caller's.
     dismiss_toast(unsafe { &*runtime }, id);
 }
+
+/// Makes the `overlays` area's kinds and properties work: called before an app
+/// first builds one (the Odin bindings' overlays.odin does). An app that
+/// never calls it doesn't link the area.
+#[unsafe(no_mangle)]
+pub extern "C" fn zgx_area_overlays() {
+    zgx_script::native::areas::overlays::enable();
+}
+
+/// From now on an element's id is what a menu's `open_over` finds its item
+/// by: called before the first tree holding an `open_over` builds (the Odin
+/// bindings' `open_over` does). Until then named elements pay nothing for it.
+#[unsafe(no_mangle)]
+pub extern "C" fn zgx_ids_on() {
+    zgx_script::native::ids_on();
+}
+
+/// How tooltips wait (zgx's `TooltipTiming`), in ms: the rest on a view
+/// before one shows; how soon after another the next is a reshow, and how
+/// long that waits; whether the soon counts from when the last opened.
+#[repr(C)]
+pub struct RawTooltipTiming {
+    pub delay_ms: f64,
+    pub reshow_within_ms: f64,
+    pub reshow_delay_ms: f64,
+    pub reshow_from_open: bool,
+}
+
+/// Tooltips wait as `timing` says on this thread from now on (null: the
+/// system's again). A tooltip's own delay still waits its own.
+///
+/// # Safety
+/// `timing` is null or live for the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_set_tooltip_timing(timing: *const RawTooltipTiming) {
+    use std::time::Duration;
+    let ms = |n: f64| Duration::from_secs_f64(if n.is_finite() { n.max(0.) / 1000. } else { 0. });
+    // SAFETY: the caller's.
+    let timing = match unsafe { timing.as_ref() } {
+        Some(t) => zgx::compose::TooltipTiming {
+            delay: ms(t.delay_ms),
+            reshow_within: ms(t.reshow_within_ms),
+            reshow_delay: ms(t.reshow_delay_ms),
+            reshow_from_open: t.reshow_from_open,
+        },
+        None => zgx::compose::TooltipTiming::default(),
+    };
+    zgx::compose::set_tooltip_timing(timing);
+}
