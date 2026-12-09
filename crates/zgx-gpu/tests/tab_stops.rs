@@ -41,3 +41,28 @@ fn a_tab_skips_a_stop_nearer_than_half_a_zero() {
         );
     }
 }
+
+/// Stops are eight of the font's space as Skia reads it, untracked: macOS's
+/// interface font tracks its space (`trak`) to 564 units at 13 px, and zgx
+/// put its stops 0.6 px a stop short of Chrome's (576 units: 29.25 px).
+#[cfg(target_os = "macos")]
+#[test]
+fn a_tracked_fonts_stops_take_its_untracked_space() {
+    let gpu = GpuRenderer::new(16, 16).expect("a GPU adapter");
+    let (fonts, cache) = (gpu.text_system(), gpu.text_cache());
+    let (mut fonts, mut cache) = (fonts.borrow_mut(), cache.borrow_mut());
+    let font = FontStyle::default();
+    let text: Arc<str> = "\tIndented\tby tabs".into();
+    let (places, ..) =
+        zgx_gpu::plain_glyph_places(&mut fonts, &mut cache, &text, 13., &font, 1_000., 100., 2.)
+            .expect("plain text");
+    // The pen's x at "Indented" and at "by" in device pixels, as Chrome
+    // draws them at 2x (pens snap to whole ones).
+    for (index, x) in [(1, 58.5), (10, 175.5)] {
+        let (_, start, _) = places[index];
+        assert!(
+            (start - x).abs() < 1.,
+            "glyph {index} at {start}, Chrome's at {x}"
+        );
+    }
+}
