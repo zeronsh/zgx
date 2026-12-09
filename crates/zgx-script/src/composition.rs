@@ -64,7 +64,7 @@ pub enum ComposeError {
     /// The target is no selector: why.
     BadTarget(String),
     /// What is filtered is not one of text, label, hidden, disabled,
-    /// tooltip, items or order.
+    /// tooltip, items, order, class, a style or a handler (`on_click`…).
     BadProp(String),
 }
 impl std::fmt::Display for ComposeError {
@@ -74,8 +74,8 @@ impl std::fmt::Display for ComposeError {
             ComposeError::BadTarget(why) => write!(f, "the target is no selector: {why}"),
             ComposeError::BadProp(prop) => write!(
                 f,
-                "`{prop}` is not filtered; one of text, label, hidden, disabled, tooltip, items \
-                 or order"
+                "`{prop}` is not filtered; one of text, label, hidden, disabled, tooltip, items, \
+                 order, class, a style or a handler (`on_click`…)"
             ),
         }
     }
@@ -139,9 +139,31 @@ impl Composition {
             Adds::Node(place, Piece::Built(Rc::new(build))),
         )
     }
-    /// The `prop` (text, label, hidden, disabled, tooltip, items or
-    /// order) of each element `target` names passed through `f`, after the
-    /// filters before it (by `priority`, owner, as added).
+    /// Each element `target` names inside what `wrap` makes of it, given
+    /// the element as the layers beneath leave it: wraps stack by
+    /// `priority` (owner, as added), the lowest innermost, and the element
+    /// keeps its state as wraps come and go.
+    pub fn wrap(
+        &self,
+        owner: Owner,
+        target: &str,
+        priority: i32,
+        wrap: impl Fn(View) -> View + 'static,
+    ) -> Result<(), ComposeError> {
+        self.add(
+            owner,
+            target,
+            priority,
+            Adds::Wrap(crate::node::WrapFn::Rust(Rc::new(wrap))),
+        )
+    }
+    /// The `prop` (text, label, hidden, disabled, tooltip, items, order,
+    /// class, any style, or a handler) of each element `target` names
+    /// passed through `f`, after the filters before it (by `priority`,
+    /// owner, as added). A style's value is as a script writes it (a
+    /// number, `"50%"`, `"#rrggbbaa"`); a handler's (`on_click`) is what it
+    /// is called with, as a list, and what `f` returns is what the
+    /// element's is called with (nil: it isn't).
     /// What `f` reads of the app's state (a signal, a script's state) runs
     /// it again as it changes, as a script's filter is.
     pub fn filter(
@@ -152,11 +174,8 @@ impl Composition {
         priority: i32,
         f: impl Fn(Value) -> Value + 'static,
     ) -> Result<(), ComposeError> {
-        let filtered = Filtered::ALL
-            .iter()
-            .find(|(name, _)| *name == prop)
-            .map(|(_, filtered)| *filtered)
-            .ok_or_else(|| ComposeError::BadProp(prop.to_owned()))?;
+        let filtered =
+            Filtered::parse(prop).ok_or_else(|| ComposeError::BadProp(prop.to_owned()))?;
         self.add(
             owner,
             target,

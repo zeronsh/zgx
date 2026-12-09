@@ -46,7 +46,9 @@ impl Selectable {
 pub(crate) type Entries = Rc<dyn Fn() -> Vec<Rc<HookContribution>>>;
 pub(crate) type Filtering = Rc<std::cell::RefCell<Option<Entries>>>;
 
-/// `value` through the native filters of `what` among `entries`, in order.
+/// `value` through the filters of `what` among `entries`, in order: a
+/// native owner's called here, a script owner's in its own VM
+/// (`registry::script_filter`).
 pub(crate) fn filtered(
     entries: &[Rc<HookContribution>],
     what: Filtered,
@@ -56,10 +58,11 @@ pub(crate) fn filtered(
     for hook in entries {
         if let Adds::Filters(filters) = &hook.adds {
             for (filtered, f) in filters {
-                if *filtered == what
-                    && let FilterFn::Rust(f) = f
-                {
-                    value = f(value);
+                if *filtered == what {
+                    value = match f {
+                        FilterFn::Rust(f) => f(value),
+                        FilterFn::Lua(_) => crate::registry::script_filter(hook, f, value),
+                    };
                 }
             }
         }
@@ -67,6 +70,77 @@ pub(crate) fn filtered(
     value
 }
 
+/// A native element's styles and click handler through what filters them
+/// at it (`entries`), followed as they change. A style's first filter is
+/// given nil: a native element's own style isn't read back. A click's
+/// filters are called with no arguments (`on_click = function(original)`).
+fn native_filtered(element: View, entries: &Entries) -> View {
+    use crate::node::{Adds, FilterFn};
+    let styles_of = entries.clone();
+    let element = element.more_style(move |out| {
+        let mut values: Vec<(crate::node::Prop, crate::Value)> = Vec::new();
+        for hook in styles_of() {
+            let Adds::Filters(filters) = &hook.adds else {
+                continue;
+            };
+            for (what, f) in filters {
+                let Filtered::Style(prop) = *what else {
+                    continue;
+                };
+                let at = match values.iter().position(|(of, _)| *of == prop) {
+                    Some(at) => at,
+                    None => {
+                        values.push((prop, crate::Value::Nil));
+                        values.len() - 1
+                    }
+                };
+                let value = std::mem::replace(&mut values[at].1, crate::Value::Nil);
+                values[at].1 = match f {
+                    FilterFn::Rust(f) => f(value),
+                    FilterFn::Lua(_) => crate::registry::script_filter(&hook, f, value),
+                };
+            }
+        }
+        let lits: Vec<_> = values
+            .iter()
+            .filter_map(|(prop, value)| Some((*prop, crate::node::lit(value, prop.ty())?)))
+            .collect();
+        if !lits.is_empty() {
+            crate::lower::apply_in(out.get_or_insert_with(zgx::style::Styles::new), &lits);
+        }
+    });
+    let clicks_of = entries.clone();
+    element.filter_click(move |original, modifiers| {
+        let original = original.clone();
+        let mut call: crate::registry::Call = Rc::new(move |_| {
+            original(modifiers);
+            crate::Value::Nil
+        });
+        // Each wraps those before it: the last by order is called first.
+        for hook in clicks_of() {
+            let Adds::Filters(filters) = &hook.adds else {
+                continue;
+            };
+            for (what, f) in filters {
+                if *what != Filtered::On("on_click") {
+                    continue;
+                }
+                let (inner, hook, f) = (call.clone(), hook.clone(), f.clone());
+                call = Rc::new(move |args| match &f {
+                    FilterFn::Rust(f) => match f(crate::Value::List(args.as_slice().into())) {
+                        crate::Value::Nil => crate::Value::Nil,
+                        crate::Value::List(args) => inner(args.to_vec()),
+                        one => inner(vec![one]),
+                    },
+                    FilterFn::Lua(_) => {
+                        crate::registry::script_handler(&hook, &f, inner.clone(), args)
+                    }
+                });
+            }
+        }
+        call(Vec::new());
+    })
+}
 /// What native code builds for a contribution, while the registry holds
 /// what that code changes in it (`registry::Hold`), given the path it is
 /// built on (`applied`: its hook's, after those above): the mount points
@@ -121,6 +195,7 @@ pub(crate) fn mount_point(
         if let Some(filtering) = &filtering {
             *filtering.borrow_mut() = Some(entries.clone());
         }
+        let element = native_filtered(element, &entries);
         let placed = |place: Place| {
             let (keys_of, built_of, applied) = (entries.clone(), entries.clone(), applied.clone());
             zgx::compose::keyed(
@@ -144,13 +219,20 @@ pub(crate) fn mount_point(
                         .map(Keyed::of)
                         .collect::<Vec<Keyed>>()
                 },
-                move |key, _| {
+                move |key, cx| {
                     let entries = built_of();
                     let hook = entries.iter().find(|hook| Keyed::of(hook) == key);
                     match hook.and_then(|hook| Some((hook, hook.placed(place)?))) {
                         Some((hook, Piece::Built(build))) => {
                             host_built(build, Applied::inside(applied.as_ref(), hook))
                         }
+                        // A script owner's node, built in its own host.
+                        Some((hook, Piece::Node(_))) => crate::registry::script_piece(
+                            &cx.runtime(),
+                            hook,
+                            Applied::inside(applied.as_ref(), hook),
+                        )
+                        .unwrap_or_else(|| div().hidden()),
                         _ => div().hidden(),
                     }
                 },
@@ -166,6 +248,7 @@ pub(crate) fn mount_point(
         let replaced = entries.clone();
         // In its place while shown (`display_contents` set by the style,
         // which `hidden` would not override).
+        let held_at: Rc<std::cell::Cell<Option<zgx::scene::NodeId>>> = Rc::default();
         let held = div().child(element).reactive_style(move || {
             let styles = zgx::style::Styles::new();
             let entries = replaced();
@@ -177,13 +260,90 @@ pub(crate) fn mount_point(
                 false => styles.display_contents(),
             }
         });
+        // What wraps it holds what is in its place too: the element (or
+        // what replaces it), then the wraps, as in a script's tree.
+        let base = {
+            let at = held_at.clone();
+            div()
+                .display_contents()
+                .child(held)
+                .child(placed(Place::Replace))
+                .on_mount(move |handle| at.set(Some(handle.node())))
+        };
         div()
             .display_contents()
             .child(placed(Place::Before))
-            .child(held)
-            .child(placed(Place::Replace))
+            .child(wrapped(base, held_at, entries.clone(), applied.clone()))
             .child(placed(Place::After))
     })
+}
+
+/// A native tree's element (`held`, made once, mounted at `held_at`) inside
+/// what owners wrap it in at its mount point, the lowest priority
+/// innermost: as wraps come and go they are built again and the element
+/// moves into them, its state kept (`compose::portable_adopting`: portable
+/// from its first move, nothing before).
+fn wrapped(
+    held: View,
+    held_at: Rc<std::cell::Cell<Option<zgx::scene::NodeId>>>,
+    entries: Entries,
+    applied: Option<Rc<Applied>>,
+) -> View {
+    thread_local!(static NEXT: std::cell::Cell<u64> = const { std::cell::Cell::new(0) });
+    let key: Rc<str> = NEXT
+        .with(|next| {
+            next.set(next.get() + 1);
+            format!("\0point:{}", next.get())
+        })
+        .into();
+    let (keys_of, mut held) = (entries.clone(), Some(held));
+    zgx::compose::keyed(
+        move || {
+            vec![
+                keys_of()
+                    .iter()
+                    .filter(|hook| hook.wraps().is_some())
+                    .map(Keyed::of)
+                    .collect::<Vec<Keyed>>(),
+            ]
+        },
+        move |wraps, cx| {
+            let element = match held.take() {
+                // As it is, the first time.
+                Some(held) => held,
+                None => zgx::compose::portable_adopting(key.clone(), held_at.get(), div()),
+            };
+            if wraps.is_empty() {
+                return element;
+            }
+            let element = std::cell::RefCell::new(Some(element));
+            let mut made: crate::lower::Make =
+                Rc::new(move || element.borrow_mut().take().unwrap_or_else(div));
+            let now = entries();
+            for hook in wraps
+                .iter()
+                .filter_map(|key| now.iter().find(|hook| Keyed::of(hook) == *key))
+            {
+                let (hook, inner) = (hook.clone(), made);
+                let (applied, runtime) = (applied.clone(), cx.runtime());
+                made = Rc::new(move || {
+                    let path = Applied::inside(applied.as_ref(), &hook);
+                    match hook.wraps() {
+                        Some(crate::node::WrapFn::Rust(f)) => {
+                            let (f, inside) = (f.clone(), inner.clone());
+                            let build: Rc<dyn Fn() -> View> = Rc::new(move || f(inside()));
+                            host_built(&build, path)
+                        }
+                        // A script owner's, built in its own host.
+                        _ => crate::registry::script_wrap(&runtime, &hook, path, inner.clone())
+                            .unwrap_or_else(|| inner()),
+                    }
+                });
+            }
+            made()
+        },
+    )
+    .display_contents()
 }
 
 /// A native owner's entry as a mount point keys it: by itself, weak.
@@ -230,5 +390,21 @@ pub fn point(names: &str, build: impl FnOnce() -> View) -> View {
         name: target.text.clone(),
         classes: target.classes.clone(),
     };
-    mount_point(build(), Rc::new(at), None, true)
+    // A text's content passes through what filters `text` there.
+    let filtering: Filtering = Rc::default();
+    let reads = filtering.clone();
+    let view = build().filter_text(move |text| {
+        let entries = reads.borrow().clone();
+        match entries {
+            Some(entries) => {
+                match filtered(&entries(), Filtered::Text, crate::Value::Str(text.into())) {
+                    crate::Value::Str(text) => text.to_string(),
+                    crate::Value::Nil => String::new(),
+                    other => other.to_string(),
+                }
+            }
+            None => text,
+        }
+    });
+    mount_point(view, Rc::new(at), Some(filtering), true)
 }

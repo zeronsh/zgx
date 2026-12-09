@@ -448,16 +448,16 @@ fn flat_numbers(table: &Table, key: &str) -> mlua::Result<Option<Vec<f32>>> {
 }
 /// Colours of a flat list, `count` of them: three numbers each (sRGB, 0 to
 /// 1) or four (with alpha), made linear as the renderer mixes them.
-fn colors_of(list: &[f32], count: usize, key: &str) -> mlua::Result<Vec<[f32; 4]>> {
+fn colors_of(list: &[f32], count: usize, key: &str) -> Result<Vec<[f32; 4]>, String> {
     let stride = if list.len() == count * 3 {
         3
     } else if list.len() == count * 4 {
         4
     } else {
-        return Err(wrong(format_args!(
-            "ui.mesh geometry `{key}` has {} numbers: three or four for each of its {count}",
+        return Err(format!(
+            "geometry `{key}` has {} numbers: three or four for each of its {count}",
             list.len()
-        )));
+        ));
     };
     Ok(list
         .chunks_exact(stride)
@@ -512,10 +512,8 @@ fn own_geometry(lua: &Lua, spec: &Table) -> mlua::Result<Geometry> {
         )));
     }
     let count = positions.len() / 3;
-    let corner = |i: usize| [positions[i * 3], positions[i * 3 + 1], positions[i * 3 + 2]];
-    let at = |i: usize| Vec3::from(corner(i));
-    let indices: Vec<u32> = match flat_numbers(spec, "indices")? {
-        None => (0..count as u32).collect(),
+    let indices: Option<Vec<u32>> = match flat_numbers(spec, "indices")? {
+        None => None,
         Some(list) => {
             let mut out = Vec::with_capacity(list.len());
             for (k, &i) in list.iter().enumerate() {
@@ -527,35 +525,15 @@ fn own_geometry(lua: &Lua, spec: &Table) -> mlua::Result<Geometry> {
                 }
                 out.push(i as u32 - 1);
             }
-            out
+            Some(out)
         }
     };
-    if !indices.len().is_multiple_of(3) {
-        return Err(wrong(format_args!(
-            "ui.mesh geometry `indices` has {} entries, not three a triangle",
-            indices.len()
-        )));
-    }
-    let triangles = indices.len() / 3;
-    let face_normals = flat_numbers(spec, "face_normals")?;
-    let face_colors = flat_numbers(spec, "face_colors")?;
-    let flat = boolean(spec, "flat", "ui.mesh geometry `flat`")?
-        || face_normals.is_some()
-        || face_colors.is_some();
-    let face = |t: usize| {
-        let [a, b, c] = [0, 1, 2].map(|k| at(indices[t * 3 + k] as usize));
-        (b - a).cross(c - a)
-    };
-    let colors = flat_numbers(spec, "colors")?;
-    let weight = |vertices: usize, colored: bool| {
-        vertices * std::mem::size_of::<Vertex>()
-            + indices.len() * std::mem::size_of::<u32>()
-            + if colored {
-                vertices * std::mem::size_of::<[f32; 4]>()
-            } else {
-                0
-            }
-    };
+    let (normals, colors, face_normals, face_colors) = (
+        flat_numbers(spec, "normals")?,
+        flat_numbers(spec, "colors")?,
+        flat_numbers(spec, "face_normals")?,
+        flat_numbers(spec, "face_colors")?,
+    );
     let meter = lua
         .app_data_ref::<crate::node::Env>()
         .and_then(|env| env.meter.clone());
@@ -572,31 +550,164 @@ fn own_geometry(lua: &Lua, spec: &Table) -> mlua::Result<Geometry> {
         }),
         None => crate::room_for(lua, "ui.mesh geometry", bytes),
     };
+    // The room asked for, its own error kept whole: `triangles` says only
+    // that there wasn't any.
+    let refused = std::cell::RefCell::new(None);
+    let made = triangles(
+        Triangles {
+            positions: &positions,
+            indices,
+            normals: normals.as_deref(),
+            colors: colors.as_deref(),
+            face_normals: face_normals.as_deref(),
+            face_colors: face_colors.as_deref(),
+            uvs: None,
+            flat: boolean(spec, "flat", "ui.mesh geometry `flat`")?,
+        },
+        |bytes| {
+            room(bytes).map_err(|error| {
+                *refused.borrow_mut() = Some(error);
+                String::new()
+            })
+        },
+    );
+    let (made, bytes) = match made {
+        Ok(made) => made,
+        Err(error) => {
+            return Err(match refused.into_inner() {
+                Some(error) => error,
+                None => wrong(format_args!("ui.mesh {error}")),
+            });
+        }
+    };
+    if let Some(meter) = &meter {
+        meter.hold_native(made.watch(), bytes);
+    }
+    Ok(made)
+}
+
+/// A mesh's own triangles, as flat lists of numbers: Luau's `geometry = {
+/// positions, … }` and C's `zgx_world_add_triangles`.
+#[doc(hidden)]
+pub struct Triangles<'a> {
+    /// Three a vertex.
+    pub positions: &'a [f32],
+    /// Three a triangle, counter-clockwise from its front, from 0. `None`:
+    /// each three vertices are a triangle.
+    pub indices: Option<Vec<u32>>,
+    /// Three a vertex; `None`: smoothed from its triangles.
+    pub normals: Option<&'a [f32]>,
+    /// Three (sRGB, 0 to 1) or four (and alpha) a vertex.
+    pub colors: Option<&'a [f32]>,
+    /// Three a triangle: each drawn flat with its own.
+    pub face_normals: Option<&'a [f32]>,
+    /// Three or four a triangle: each drawn flat in its own.
+    pub face_colors: Option<&'a [f32]>,
+    /// Two a vertex: where on a texture it is.
+    pub uvs: Option<&'a [f32]>,
+    /// Each triangle drawn flat, on vertices of its own.
+    pub flat: bool,
+}
+
+/// `t` made into a geometry, with the bytes it holds, `room` asked for
+/// them first (an error it gives is the error); else what is wrong with
+/// it, as `geometry …`.
+#[doc(hidden)]
+pub fn triangles(
+    t: Triangles,
+    room: impl Fn(usize) -> Result<(), String>,
+) -> Result<(Geometry, usize), String> {
+    let Triangles {
+        positions,
+        indices,
+        normals,
+        colors,
+        face_normals,
+        face_colors,
+        uvs,
+        flat,
+    } = t;
+    if !positions.len().is_multiple_of(3) {
+        return Err(format!(
+            "geometry `positions` has {} numbers, not three a vertex",
+            positions.len()
+        ));
+    }
+    if let Some(n) = positions.iter().find(|n| !n.is_finite()) {
+        return Err(format!(
+            "geometry `positions` has {n}: each a finite number"
+        ));
+    }
+    let count = positions.len() / 3;
+    let corner = |i: usize| [positions[i * 3], positions[i * 3 + 1], positions[i * 3 + 2]];
+    let at = |i: usize| Vec3::from(corner(i));
+    let indices: Vec<u32> = match indices {
+        None => (0..count as u32).collect(),
+        Some(list) => {
+            if let Some((k, i)) = list.iter().enumerate().find(|(_, i)| **i as usize >= count) {
+                return Err(format!(
+                    "geometry `indices`[{k}] is {i}: a vertex from 0 to {}",
+                    count.saturating_sub(1)
+                ));
+            }
+            list
+        }
+    };
+    if !indices.len().is_multiple_of(3) {
+        return Err(format!(
+            "geometry `indices` has {} entries, not three a triangle",
+            indices.len()
+        ));
+    }
+    let uv = match uvs {
+        Some(uvs) if uvs.len() == count * 2 => Some(uvs),
+        Some(uvs) => {
+            return Err(format!(
+                "geometry `uvs` has {} numbers: two for each of its {count} vertices",
+                uvs.len()
+            ));
+        }
+        None => None,
+    };
+    let uv_of = |i: usize| uv.map_or([0., 0.], |uv| [uv[i * 2], uv[i * 2 + 1]]);
+    let triangles = indices.len() / 3;
+    let flat = flat || face_normals.is_some() || face_colors.is_some();
+    let face = |t: usize| {
+        let [a, b, c] = [0, 1, 2].map(|k| at(indices[t * 3 + k] as usize));
+        (b - a).cross(c - a)
+    };
+    let weight = |vertices: usize, colored: bool| {
+        vertices * std::mem::size_of::<Vertex>()
+            + indices.len() * std::mem::size_of::<u32>()
+            + if colored {
+                vertices * std::mem::size_of::<[f32; 4]>()
+            } else {
+                0
+            }
+    };
     let (made, bytes) = if flat {
         if triangles * 3 > MOST_VERTICES {
-            return Err(wrong(format_args!(
-                "ui.mesh geometry has {triangles} triangles, more than it may"
-            )));
+            return Err(format!(
+                "geometry has {triangles} triangles, more than it may"
+            ));
         }
         if let Some(n) = &face_normals
             && n.len() != triangles * 3
         {
-            return Err(wrong(format_args!(
-                "ui.mesh geometry `face_normals` has {} numbers: three for each of its {triangles} triangles",
+            return Err(format!(
+                "geometry `face_normals` has {} numbers: three for each of its {triangles} triangles",
                 n.len()
-            )));
+            ));
         }
-        if flat_numbers(spec, "normals")?.is_some() {
-            return Err(wrong(format_args!(
-                "ui.mesh geometry drawn flat has `face_normals`, or none, not `normals`"
-            )));
+        if normals.is_some() {
+            return Err(
+                "geometry drawn flat has `face_normals`, or none, not `normals`".to_string(),
+            );
         }
         // A corner's each: a triangle's, or its vertex's.
         let corners: Option<Vec<[f32; 4]>> = match (&face_colors, &colors) {
             (Some(_), Some(_)) => {
-                return Err(wrong(format_args!(
-                    "ui.mesh geometry has `colors` or `face_colors`, not both"
-                )));
+                return Err("geometry has `colors` or `face_colors`, not both".to_string());
             }
             (Some(c), None) => Some(
                 colors_of(c, triangles, "face_colors")?
@@ -619,15 +730,16 @@ fn own_geometry(lua: &Lua, spec: &Table) -> mlua::Result<Geometry> {
                 None => unit(face(t)),
             };
             for k in 0..3 {
+                let i = indices[t * 3 + k] as usize;
                 vertices.push(Vertex {
-                    position: corner(indices[t * 3 + k] as usize),
+                    position: corner(i),
                     normal,
-                    uv: [0., 0.],
+                    uv: uv_of(i),
                 });
             }
         }
         let geometry = Geometry::new(vertices, (0..triangles as u32 * 3).collect())
-            .map_err(|e| wrong(format_args!("ui.mesh geometry: {e}")))?;
+            .map_err(|e| format!("geometry: {e}"))?;
         let made = match corners {
             Some(corners) => geometry.with_colors(corners),
             None => Ok(geometry),
@@ -635,11 +747,9 @@ fn own_geometry(lua: &Lua, spec: &Table) -> mlua::Result<Geometry> {
         (made, bytes)
     } else {
         if count > MOST_VERTICES {
-            return Err(wrong(format_args!(
-                "ui.mesh geometry has {count} vertices, more than it may"
-            )));
+            return Err(format!("geometry has {count} vertices, more than it may"));
         }
-        let normals: Vec<[f32; 3]> = match flat_numbers(spec, "normals")? {
+        let normals: Vec<[f32; 3]> = match normals {
             Some(n) if n.len() == count * 3 => n
                 .as_chunks::<3>()
                 .0
@@ -647,10 +757,10 @@ fn own_geometry(lua: &Lua, spec: &Table) -> mlua::Result<Geometry> {
                 .map(|&[x, y, z]| unit(vec3(x, y, z)))
                 .collect(),
             Some(n) => {
-                return Err(wrong(format_args!(
-                    "ui.mesh geometry `normals` has {} numbers: three for each of its {count} vertices",
+                return Err(format!(
+                    "geometry `normals` has {} numbers: three for each of its {count} vertices",
                     n.len()
-                )));
+                ));
             }
             None => {
                 // Smoothed: each triangle's area-weighted normal, summed.
@@ -665,29 +775,25 @@ fn own_geometry(lua: &Lua, spec: &Table) -> mlua::Result<Geometry> {
                 sum.into_iter().map(unit).collect()
             }
         };
-        let colors = colors.map(|c| colors_of(&c, count, "colors")).transpose()?;
+        let colors = colors.map(|c| colors_of(c, count, "colors")).transpose()?;
         let bytes = weight(count, colors.is_some());
         room(bytes)?;
         let vertices = (0..count)
             .map(|i| Vertex {
                 position: corner(i),
                 normal: normals[i],
-                uv: [0., 0.],
+                uv: uv_of(i),
             })
             .collect();
-        let geometry = Geometry::new(vertices, indices)
-            .map_err(|e| wrong(format_args!("ui.mesh geometry: {e}")))?;
+        let geometry = Geometry::new(vertices, indices).map_err(|e| format!("geometry: {e}"))?;
         let made = match colors {
             Some(colors) => geometry.with_colors(colors),
             None => Ok(geometry),
         };
         (made, bytes)
     };
-    let made = made.map_err(|e| wrong(format_args!("ui.mesh geometry: {e}")))?;
-    if let Some(meter) = &meter {
-        meter.hold_native(made.watch(), bytes);
-    }
-    Ok(made)
+    let made = made.map_err(|e| format!("geometry: {e}"))?;
+    Ok((made, bytes))
 }
 
 /// `ui.scene3d`, `ui.mesh`, `ui.light`, `ui.group`: one closure type for
@@ -1200,22 +1306,87 @@ pub(crate) fn lower(
             }),
         );
     }
-    let fov = spec.fov.as_ref().map(|n| Live::of(n, cx));
-    let position = spec.position.as_ref().map(|v| LiveVec::of(v, cx));
-    let target = spec.target.as_ref().map(|v| LiveVec::of(v, cx));
-    let base = Camera::default();
-    let place =
-        move |position: &Option<LiveVec>, target: &Option<LiveVec>, vm: &Vm| -> (Vec3, Vec3) {
-            (
-                position
-                    .as_ref()
-                    .map(|p| p.get(vm))
-                    .unwrap_or(base.position),
-                target.as_ref().map(|t| t.get(vm)).unwrap_or(base.target),
-            )
-        };
-    let orbit = spec.orbit.as_ref().map(|orbit_spec| {
-        let (at, looking) = vm.runtime.untracked(|| place(&position, &target, vm));
+    // Its camera's numbers, each followed; its orbit; what hears its objects.
+    let live = |n: &Num, cx: &mut Context| -> Box<dyn Fn() -> f32> {
+        let (n, vm) = (Live::of(n, cx), vm.clone());
+        Box::new(move || n.get(&vm))
+    };
+    let live_vec = |v: &Vec3Spec, cx: &mut Context| -> Box<dyn Fn() -> Vec3> {
+        let (v, vm) = (LiveVec::of(v, cx), vm.clone());
+        Box::new(move || v.get(&vm))
+    };
+    let viewing = Viewing {
+        label: spec.label.clone(),
+        base: Camera::default(),
+        fov: spec.fov.as_ref().map(|n| live(n, cx)),
+        position: spec.position.as_ref().map(|v| live_vec(v, cx)),
+        target: spec.target.as_ref().map(|v| live_vec(v, cx)),
+        orbit: spec.orbit.as_ref().map(|orbit| Orbiting {
+            auto_rotate: orbit.auto_rotate.as_ref().map(|n| live(n, cx)),
+            zoom: orbit.zoom,
+            pan: orbit.pan,
+        }),
+        picking: (!handled.is_empty()).then(|| script_picking(&world, handled, vm.clone())),
+    };
+    viewed(&world, viewing, cx)
+}
+
+/// How a scene shows its world: its camera's numbers (each read in an
+/// effect, followed), its orbit, and what hears its objects. Luau's
+/// `ui.scene3d` shows its world through it, and so does the native tree's
+/// scene (`native::areas::embed`'s `SCENE3D`).
+pub(crate) struct Viewing {
+    /// Its accessible name.
+    pub label: String,
+    /// The camera its numbers change: what isn't given stays as here.
+    pub base: Camera,
+    /// Degrees top to bottom.
+    pub fov: Option<Box<dyn Fn() -> f32>>,
+    pub position: Option<Box<dyn Fn() -> Vec3>>,
+    pub target: Option<Box<dyn Fn() -> Vec3>>,
+    pub orbit: Option<Orbiting>,
+    pub picking: Option<Picking>,
+}
+/// A model viewer's camera: dragged, panned, zoomed, keyed, coasting.
+pub(crate) struct Orbiting {
+    /// Degrees a second it turns on its own (read untracked, as it turns).
+    pub auto_rotate: Option<Box<dyn Fn() -> f32>>,
+    pub zoom: bool,
+    pub pan: bool,
+}
+/// What hears a scene's objects: a click (a press let go where it began)
+/// told what it hit, and, if `hovering`, the object under the pointer as it
+/// changes (`None` as it leaves them all).
+pub(crate) struct Picking {
+    pub hovering: bool,
+    pub click: Box<dyn Fn(zgx_3d::Hit)>,
+    pub hover: Box<dyn Fn(Option<ObjectId>)>,
+}
+
+/// A GPU view of `world`, placed and heard as `viewing` says: its camera
+/// set by an effect owned by `cx` (none when nothing of it is given and it
+/// doesn't orbit: the camera is then the world's own, as set on it).
+pub(crate) fn viewed(world: &World, viewing: Viewing, cx: &mut Context) -> zgx::compose::View {
+    let Viewing {
+        label,
+        base,
+        fov,
+        position,
+        target,
+        orbit,
+        picking,
+    } = viewing;
+    let runtime = cx.runtime();
+    let place = move |position: &Option<Box<dyn Fn() -> Vec3>>,
+                      target: &Option<Box<dyn Fn() -> Vec3>>|
+          -> (Vec3, Vec3) {
+        (
+            position.as_ref().map_or(base.position, |p| p()),
+            target.as_ref().map_or(base.target, |t| t()),
+        )
+    };
+    let orbit = orbit.map(|orbiting| {
+        let (at, looking) = runtime.untracked(|| place(&position, &target));
         let offset = at - looking;
         let distance = offset.length().max(1e-3);
         let state = cx.state(Orbit {
@@ -1225,18 +1396,20 @@ pub(crate) fn lower(
             distance,
             ..Orbit::default()
         });
-        (state, orbit_spec)
+        (state, orbiting)
     });
-    // Orbiting, the script's target moves the orbit's as it changes (a pan
+    let camera_followed =
+        orbit.is_some() || fov.is_some() || position.is_some() || target.is_some();
+    // Orbiting, the given target moves the orbit's as it changes (a pan
     // stays until it does); else the camera reads it.
     let target = match (&orbit, target) {
         (Some((state, _)), Some(target)) => {
-            let (state, vm) = (state.clone(), vm.clone());
+            let (state, runtime) = (state.clone(), runtime.clone());
             follow(
                 cx,
                 Box::new(move || {
-                    let at = target.get(&vm);
-                    if vm.runtime.untracked(|| state.get().target) != at {
+                    let at = target();
+                    if runtime.untracked(|| state.get().target) != at {
                         state.update(|o| o.target = at);
                     }
                 }),
@@ -1245,22 +1418,22 @@ pub(crate) fn lower(
         }
         (_, target) => target,
     };
-    {
-        let (world, vm) = (world.clone(), vm.clone());
+    if camera_followed {
+        let world = world.clone();
         let orbit_state = orbit.as_ref().map(|(state, _)| state.clone());
         follow(
             cx,
             Box::new(move || {
-                let mut camera = Camera::default();
+                let mut camera = base;
                 if let Some(fov) = &fov {
-                    camera.fov = fov.get(&vm).clamp(1., 170.).to_radians();
+                    camera.fov = fov().clamp(1., 170.).to_radians();
                 }
                 match &orbit_state {
                     Some(orbit) => {
                         camera = orbit.get().camera(camera);
                     }
                     None => {
-                        let (at, looking) = place(&position, &target, &vm);
+                        let (at, looking) = place(&position, &target);
                         camera.position = at;
                         camera.target = looking;
                     }
@@ -1269,25 +1442,29 @@ pub(crate) fn lower(
             }),
         );
     }
-    if let Some((orbit, spec)) = &orbit
-        && let Some(rate) = &spec.auto_rotate
-    {
-        let rate = Live::of(rate, cx);
-        let (orbit, vm, frames) = (orbit.clone(), vm.clone(), cx.frames());
+    let (orbit, auto_rotate) = match orbit {
+        Some((state, orbiting)) => (
+            Some((state, orbiting.zoom, orbiting.pan)),
+            orbiting.auto_rotate,
+        ),
+        None => (None, None),
+    };
+    if let (Some((orbit, ..)), Some(rate)) = (&orbit, auto_rotate) {
+        let (orbit, runtime, frames) = (orbit.clone(), runtime.clone(), cx.frames());
         cx.tasks().spawn(async move {
             let mut last = frames.next().await.time;
             loop {
                 // Turning on its own is motion the reader asked to keep
                 // from: still while reduced motion is on.
-                let reduced = vm.runtime.untracked(|| {
-                    zgx::theme::Themes::of(&vm.runtime)
+                let reduced = runtime.untracked(|| {
+                    zgx::theme::Themes::of(&runtime)
                         .system_preferences()
                         .reduced_motion
                 });
                 let degrees = if reduced {
                     0.
                 } else {
-                    vm.runtime.untracked(|| rate.get(&vm))
+                    runtime.untracked(&rate)
                 };
                 if degrees == 0. {
                     // Not turning: look again in a while, no frame asked.
@@ -1304,18 +1481,18 @@ pub(crate) fn lower(
     }
     // The world lives as long as its box.
     cx.retain(world.clone());
-    let mut view = gpu_view(spec.label.clone(), world.view());
-    if let Some((orbit, spec)) = orbit {
+    let mut view = gpu_view(label, world.view());
+    if let Some((orbit, zoom, pan)) = orbit {
         // Its controls (zgx_3d::OrbitControls): dragged, panned, zoomed,
         // keyed when focused, coasting after a flick unless reduced motion
         // is on. Coasting steps a frame at a time in Rust, and only while
         // it coasts: a still scene asks for no frame.
-        let mut start = zgx_3d::OrbitControls::new(vm.runtime.untracked(|| orbit.get()));
-        start.zoom = spec.zoom;
-        start.pan = spec.pan;
+        let mut start = zgx_3d::OrbitControls::new(runtime.untracked(|| orbit.get()));
+        start.zoom = zoom;
+        start.pan = pan;
         let controls = Rc::new(std::cell::RefCell::new(start));
         {
-            let (controls, runtime) = (controls.clone(), vm.runtime.clone());
+            let (controls, runtime) = (controls.clone(), runtime.clone());
             follow(
                 cx,
                 Box::new(move || {
@@ -1371,8 +1548,8 @@ pub(crate) fn lower(
             }
         });
     }
-    if !handled.is_empty() {
-        view = picking(view, world, handled, vm.clone());
+    if let Some(picking) = picking {
+        view = picked(view, world.clone(), picking);
     }
     view
 }
@@ -1381,23 +1558,21 @@ pub(crate) fn lower(
 /// drag (orbiting the camera), and clicks nothing.
 const CLICK_SLOP: f32 = 4.;
 
-/// `view` picking its world's objects with handlers (`on_click`,
-/// `on_hover`): what the pointer is over is found as it moves (only if an
-/// object hears hovering) and where a press ends near where it began. A hit
-/// on a mesh reaches the nearest of it and its groups that hears it.
-fn picking(
-    view: zgx::compose::View,
-    world: World,
-    handled: Vec<(ObjectId, Rc<ObjectSpec>)>,
-    vm: Rc<Vm>,
-) -> zgx::compose::View {
+/// `view` picking its world's objects for `picking`: what the pointer is
+/// over is found as it moves (only if `picking.hovering`), told as it
+/// changes, and where a press ends near where it began is a click.
+fn picked(view: zgx::compose::View, world: World, picking: Picking) -> zgx::compose::View {
     use std::cell::{Cell, RefCell};
     use zgx::input::{EventPhase, InputEvent, PointerButton};
-    let hovering = handled.iter().any(|(_, spec)| spec.on_hover.is_some());
+    let Picking {
+        hovering,
+        click,
+        hover,
+    } = picking;
     let handle = Rc::new(RefCell::new(None::<zgx::compose::NodeHandle>));
     let mounted = handle.clone();
     let pressed = Cell::new(None::<(f32, f32)>);
-    let over = RefCell::new(None::<(ObjectId, Rc<ObjectSpec>)>);
+    let over = Cell::new(None::<ObjectId>);
     view.on_mount(move |node| *mounted.borrow_mut() = Some(node))
         .on_event(move |event| {
             if event.phase == EventPhase::Capture {
@@ -1411,17 +1586,9 @@ fn picking(
                 let at = scene.local_point(event.current_target, x, y);
                 world.pick(at, (bounds.width, bounds.height))
             };
-            let hover = |now: Option<(ObjectId, Rc<ObjectSpec>)>| {
-                let before = over.replace(now.clone());
-                if before.as_ref().map(|(id, _)| *id) == now.as_ref().map(|(id, _)| *id) {
-                    return;
-                }
-                for (side, is_over) in [(before, false), (now, true)] {
-                    if let Some((_, spec)) = side
-                        && let Some(f) = &spec.on_hover
-                    {
-                        call(&vm, f, mlua::Value::Boolean(is_over));
-                    }
+            let now_over = |now: Option<ObjectId>| {
+                if over.replace(now) != now {
+                    hover(now);
                 }
             };
             match event.event {
@@ -1438,38 +1605,72 @@ fn picking(
                     if let Some((from_x, from_y)) = pressed.take()
                         && (x - from_x).hypot(y - from_y) <= CLICK_SLOP
                         && let Some(hit) = pick(x, y)
-                        && let Some((_, spec)) =
-                            hearing(&world, &handled, hit.object, |s| s.on_click.is_some())
-                        && let Some(f) = &spec.on_click
                     {
-                        let at = vm.lua.create_table().and_then(|t| {
-                            t.set("x", hit.point.x)?;
-                            t.set("y", hit.point.y)?;
-                            t.set("z", hit.point.z)?;
-                            t.set("distance", hit.distance)?;
-                            Ok(t)
-                        });
-                        match at {
-                            Ok(at) => call(&vm, f, mlua::Value::Table(at)),
-                            Err(error) => vm.report(error),
-                        }
+                        click(hit);
                     }
                 }
                 InputEvent::PointerMove { x, y } if hovering => {
-                    let now = pick(x, y).and_then(|hit| {
-                        hearing(&world, &handled, hit.object, |s| s.on_hover.is_some())
-                    });
-                    hover(now);
+                    now_over(pick(x, y).map(|hit| hit.object));
                 }
                 InputEvent::PointerLeave | InputEvent::PointerCancel => {
                     pressed.set(None);
                     if hovering {
-                        hover(None);
+                        now_over(None);
                     }
                 }
                 _ => {}
             }
         })
+}
+/// What hears a script's objects (`on_click`, `on_hover`): a hit on a mesh
+/// reaches the nearest of it and its groups that hears it.
+fn script_picking(world: &World, handled: Vec<(ObjectId, Rc<ObjectSpec>)>, vm: Rc<Vm>) -> Picking {
+    use std::cell::RefCell;
+    let handled = Rc::new(handled);
+    let hovering = handled.iter().any(|(_, spec)| spec.on_hover.is_some());
+    let click = {
+        let (world, handled, vm) = (world.clone(), handled.clone(), vm.clone());
+        Box::new(move |hit: zgx_3d::Hit| {
+            if let Some((_, spec)) = hearing(&world, &handled, hit.object, |s| s.on_click.is_some())
+                && let Some(f) = &spec.on_click
+            {
+                let at = vm.lua.create_table().and_then(|t| {
+                    t.set("x", hit.point.x)?;
+                    t.set("y", hit.point.y)?;
+                    t.set("z", hit.point.z)?;
+                    t.set("distance", hit.distance)?;
+                    Ok(t)
+                });
+                match at {
+                    Ok(at) => call(&vm, f, mlua::Value::Table(at)),
+                    Err(error) => vm.report(error),
+                }
+            }
+        })
+    };
+    let over = RefCell::new(None::<(ObjectId, Rc<ObjectSpec>)>);
+    let hover = {
+        let world = world.clone();
+        Box::new(move |object: Option<ObjectId>| {
+            let now = object.and_then(|id| hearing(&world, &handled, id, |s| s.on_hover.is_some()));
+            let before = over.replace(now.clone());
+            if before.as_ref().map(|(id, _)| *id) == now.as_ref().map(|(id, _)| *id) {
+                return;
+            }
+            for (side, is_over) in [(before, false), (now, true)] {
+                if let Some((_, spec)) = side
+                    && let Some(f) = &spec.on_hover
+                {
+                    call(&vm, f, mlua::Value::Boolean(is_over));
+                }
+            }
+        })
+    };
+    Picking {
+        hovering,
+        click,
+        hover,
+    }
 }
 /// The object hearing what `wants` says that a hit on `id` reaches: it or
 /// its nearest group that does.

@@ -104,3 +104,185 @@ keyed_each_rows_follow_their_items :: proc(t: ^testing.T) {
 	testing.expect(t, !ui.has_text(h, "ada"))
 	_ = fmt.tprint
 }
+
+@(test)
+container_queries_follow_the_containers_size :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	card :: proc(label: string, width: f32) -> ui.Node {
+		return ui.div({ui.w(width), ui.container(), ui.text({
+			ui.w(50),
+			ui.when_container({min_w = 300}, {ui.w(120)}),
+			// The last that holds wins.
+			ui.when_container({min_w = 500}, {ui.w(160)}),
+			ui.when_container({max_w = 100}, {ui.w(20)}),
+			label,
+		})})
+	}
+	ui.mount(h, ui.column({card("narrow", 200), card("wide", 400), card("widest", 600), card("tiny", 80)}))
+	labels := []string{"narrow", "wide", "widest", "tiny"}
+	widths := []f32{50, 120, 160, 20}
+	for label, i in labels {
+		r, ok := ui.headless_bounds(h, label)
+		testing.expectf(t, ok && r[2] == widths[i], "%s is %v wide, not %v", label, widths[i], r[2])
+	}
+	// Without a container above, no query holds.
+	ui.mount(h, ui.div({ui.w(600), ui.text({ui.w(50), ui.when_container({min_w = 300}, {ui.w(120)}), "alone"})}))
+	r, _ := ui.headless_bounds(h, "alone")
+	testing.expect_value(t, r[2], 50)
+}
+
+@(test)
+a_scrollbar_style_draws_its_own_rail :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	hinted := ui.state(false)
+	track := ui.state(f64(60))
+	rail := ui.make_scrollbar_style({
+		platform = false,
+		thickness = 3,
+		strip = 10,
+		side = 2,
+		ends = 4,
+		inset = 0,
+		min_thumb = 24,
+		fade_ms = 0,
+		hint = hinted,
+		track = track,
+		always_overlay = true,
+	})
+	ui.mount(h, ui.scroll({ui.w(200), ui.h(100), ui.scrollbar_style(rail), ui.div({ui.h(400), ui.text({"inside"})})}))
+	ui.release_scrollbar_style(rail)
+	_, thumb, ok := ui.headless_scrollbar(h)
+	testing.expect(t, ok, "it has a scrollbar")
+	testing.expect_value(t, thumb[3], 0) // hidden until scrolled or hinted
+	ui.set(hinted, true)
+	ui.wait(h, 300)
+	bar, thumb2, _ := ui.headless_scrollbar(h)
+	testing.expect_value(t, thumb2[2], 3)
+	testing.expect_value(t, thumb2[0] + thumb2[2], 198)
+	testing.expect_value(t, bar[3], 60) // its own track
+	testing.expect(t, thumb2[3] >= 24 && thumb2[1] + thumb2[3] <= bar[1] + 56.01, "within it, 4 short of its end")
+}
+
+@(test)
+contents_lays_out_as_its_child_in_its_place :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	ui.mount(h, ui.column({
+		ui.row({ui.w(300), ui.div({ui.contents(), ui.text({ui.grow(1), "stretched"})})}),
+		ui.row({ui.w(300), ui.div({ui.contents(false), ui.text({ui.grow(1), "boxed"})})}),
+	}))
+	stretched, _ := ui.headless_bounds(h, "stretched")
+	boxed, _ := ui.headless_bounds(h, "boxed")
+	// The row's child, so it grows to the row's width.
+	testing.expect_value(t, stretched[2], 300)
+	// In a box of its own sized by its text, it doesn't.
+	testing.expect(t, boxed[2] < 300)
+}
+
+@(test)
+confined_fills_its_parent_and_holds_its_child :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	ui.mount(h, ui.column({ui.div({ui.w(240), ui.h(120), ui.confined(ui.text({"preview"}))})}))
+	testing.expect(t, ui.has_text(h, "preview"))
+	box, _ := ui.headless_bounds(h, "preview", 1)
+	testing.expect(t, box[2] == 240 && box[3] == 120, "it fills its parent")
+}
+
+@(test)
+a_scrollbar_view_follows_its_scroll_view :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	at := ui.scroll()
+	ui.mount(h, ui.overlay({
+		ui.w(200),
+		ui.h(100),
+		ui.scroll({ui.offset(at), ui.div({ui.h(400)})}),
+		ui.scrollbar_view(at, 400, {ui.absolute(), ui.right(0), ui.top(0), ui.w(12), ui.h(100)}),
+	}))
+	bar, _, ok := ui.headless_scrollbar(h)
+	testing.expect(t, ok, "it has a scrollbar")
+	testing.expect_value(t, bar[3], 100)
+}
+
+@(test)
+a_virtual_list_can_scroll_with_its_ancestor_and_build_only_what_shows :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	ui.mount(h, ui.scroll({
+		ui.h(100),
+		ui.list({count = 100, height = 20, row = proc(r: ui.Row) -> ui.Node {return ui.text({fmt.tprintf("row %d", r.index)})}}, {ui.virtualize_in_ancestor(), ui.list_ahead(0)}),
+	}))
+	ui.wait(h, 100)
+	testing.expect(t, ui.has_text(h, "row 0"))
+	testing.expect(t, !ui.has_text(h, "row 60"), "only what shows, nothing ahead")
+	// As tall as all its rows, scrolled by the view around it.
+	list, _ := ui.headless_bounds(h, "row 0", 2)
+	testing.expect_value(t, list[3], 2000)
+}
+
+@(test)
+a_switch_keeps_focus_on_what_it_builds_again :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	which := ui.state(0)
+	presses = 0
+	ui.mount(h, ui.column({ui.switch_view(which, proc(v: int) -> ui.Node {
+			return ui.button({ui.on_click(proc() {presses += 1}), "Go"})
+		}, keep_focus = true)}))
+	testing.expect(t, ui.press_key(h, "Tab"))
+	ui.set(which, 1)
+	ui.wait(h, 0)
+	// The new branch's "Go" has the focus the old one had.
+	testing.expect(t, ui.press_key(h, "Enter"))
+	testing.expect_value(t, presses, 1)
+	hold := ui.focus_hold()
+	defer ui.free_focus_hold(hold)
+	ui.mount(h, ui.column({ui.switch_view(which, proc(v: int) -> ui.Node {
+			return ui.button({ui.on_click(proc() {presses += 1}), "Go"})
+		}, hold = hold)}))
+	testing.expect(t, ui.press_key(h, "Tab"))
+	ui.take_focus(hold)
+	ui.set(which, 2)
+	ui.wait(h, 0)
+	testing.expect(t, ui.press_key(h, "Enter"))
+	testing.expect_value(t, presses, 2)
+}
+presses: int
+grown_names := [?]string{"ana", "ben", "cy", "di", "ed"}
+
+@(test)
+rows_of_a_list_grown_at_its_end_keep_their_places :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	words := ui.items_of(0, 1)
+	defer ui.release_items(words)
+	ui.mount(h, ui.column({ui.each({items = words, row = proc(r: ui.Row) -> ui.Node {
+				return ui.text({grown_names[r.key], " at ", r.at})
+			}})}))
+	ui.push(words, 2)
+	ui.push(words, 3)
+	ui.wait(h, 0)
+	testing.expect(t, ui.has_text(h, "ana at 0") && ui.has_text(h, "ben at 1"))
+	testing.expect(t, ui.has_text(h, "cy at 2") && ui.has_text(h, "di at 3"))
+	// Not grown at the end: every place again.
+	ui.insert_at(words, 0, 4)
+	ui.wait(h, 0)
+	testing.expect(t, ui.has_text(h, "ed at 0") && ui.has_text(h, "ana at 1") && ui.has_text(h, "di at 4"))
+}
+
+@(test)
+a_button_variant_is_its_look_under_its_own_styles :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	ui.mount(h, ui.row({
+		ui.button({ui.button_variant(.Primary), "Save"}),
+		ui.button({ui.button_variant(.Ghost), ui.bg(ui.Color_Token.Surface_Raised), "Later"}),
+		ui.button({ui.button_variant(.Danger), "Delete"}),
+	}))
+	for s in ([]string{"Save", "Later", "Delete"}) {
+		testing.expectf(t, ui.has_text(h, s), "%s shows", s)
+	}
+}

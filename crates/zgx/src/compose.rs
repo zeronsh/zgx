@@ -470,6 +470,9 @@ enum Kind {
     Component(Builder),
     /// `confined`: a box holding what it mounts, portals included.
     Confined(Box<View>),
+    /// `portable`: its key, what it mounts, and a node mounted elsewhere it
+    /// takes as its subtree if its key names none yet (`portable_adopting`).
+    Portable(Rc<str>, Box<View>, Option<NodeId>),
     Provider(Box<dyn FnOnce(&mut Context)>, Box<View>),
     Slot(Slot),
     Region(RegionBuilder),
@@ -1354,6 +1357,48 @@ impl View {
             self.kind,
             Kind::Container(_) | Kind::Button | Kind::Scroll { .. }
         )
+    }
+    /// A text (`text`, `text_fn`) showing what `f` makes of its content,
+    /// followed as `text_fn`'s function is; any other view as it is (what
+    /// filters a text at a point composition reaches).
+    #[doc(hidden)]
+    pub fn filter_text(mut self, f: impl Fn(String) -> String + 'static) -> Self {
+        self.kind = match std::mem::replace(&mut self.kind, Kind::Button) {
+            Kind::Text(text) => Kind::BoundText(Box::new(move || f(text.clone()))),
+            Kind::BoundText(mut text) => Kind::BoundText(Box::new(move || f(text()))),
+            kind => kind,
+        };
+        self
+    }
+    /// Styles `f` sets over the view's own and its `reactive_style`'s,
+    /// followed as what `f` reads changes (what filters a style at a point
+    /// composition reaches). Setting none leaves the view's as they are.
+    #[doc(hidden)]
+    pub fn more_style(mut self, mut f: impl FnMut(&mut Option<Styles>) + 'static) -> Self {
+        let mut own = self.reactive_style.take();
+        self.reactive_style = Some(Box::new(move |out: &mut Option<Styles>| {
+            if let Some(own) = &mut own {
+                own(out);
+            }
+            f(out);
+        }));
+        self
+    }
+    /// Its click handler, if it has one, called through `f`, given the
+    /// handler and the modifier keys held (what filters a click at a point
+    /// composition reaches). A view with none stays without.
+    #[doc(hidden)]
+    pub fn filter_click(
+        mut self,
+        f: impl Fn(&Rc<dyn Fn(crate::input::Modifiers)>, crate::input::Modifiers) + 'static,
+    ) -> Self {
+        if let Some(click) = self.click.take() {
+            let click = std::cell::RefCell::new(click);
+            let original: Rc<dyn Fn(crate::input::Modifiers)> =
+                Rc::new(move |modifiers| (click.borrow_mut())(modifiers));
+            self.click = Some(Box::new(move |modifiers| f(&original, modifiers)));
+        }
+        self
     }
     /// Add `children` after the existing children, in order.
     pub fn children(mut self, children: impl IntoIterator<Item = View>) -> Self {
@@ -3635,6 +3680,24 @@ pub fn hoist(
 /// they are cut to it too, instead of reaching over the window.
 pub fn confined(child: View) -> View {
     View::new(Kind::Confined(Box::new(child)))
+}
+/// `view`, moved rather than built again when a rebuild takes it out and
+/// mounts the same `key` again before the next frame: its nodes, its
+/// state and its effects kept under its new parent (what a wrapper coming or
+/// going around an element keeps). A key not mounted again by then goes as
+/// any removal does. One mount at a time per key; `view` is mounted as it
+/// is (styles on the portable itself are not applied on a move).
+#[doc(hidden)]
+pub fn portable(key: impl Into<Rc<str>>, view: View) -> View {
+    View::new(Kind::Portable(key.into(), Box::new(view), None))
+}
+/// `portable`, which first takes `mounted`, a node mounted elsewhere (not
+/// as a portable), as its key's subtree if the key names none yet: an
+/// element made once becomes portable as it first moves, and costs nothing
+/// until then. `view` mounts only if neither is there.
+#[doc(hidden)]
+pub fn portable_adopting(key: impl Into<Rc<str>>, mounted: Option<NodeId>, view: View) -> View {
+    View::new(Kind::Portable(key.into(), Box::new(view), mounted))
 }
 /// A signal-controlled modal portal. Children and fluent styles describe its panel.
 pub fn modal(label: impl Into<String>, open: Signal<bool>) -> View {
@@ -6369,6 +6432,28 @@ impl Drop for IdRegistration {
         }
     }
 }
+/// `compose::portable`: the subtree its key names moved here, or mounted.
+#[cold]
+#[inline(never)]
+fn mount_portable(
+    ui: &mut Ui,
+    parent: NodeId,
+    key: Rc<str>,
+    child: View,
+    adopt: Option<NodeId>,
+    view: View,
+    environment: Environment,
+) -> NodeId {
+    if let Some(mounted) = adopt {
+        ui.adopt_portable(&key, mounted);
+    }
+    if let Some(root) = ui.take_portable(&key, parent) {
+        return root;
+    }
+    let root = mount(ui, parent, view.refine(child), environment);
+    ui.mounted_portable(key, root);
+    root
+}
 /// `compose::confined`: a box clipping what it holds, portals included.
 #[cold]
 #[inline(never)]
@@ -6410,6 +6495,9 @@ pub(crate) fn mount(
     let root = match kind {
         Kind::Component(build) => mount_component(ui, parent, build, view, environment),
         Kind::Confined(child) => mount_confined(ui, parent, *child, environment),
+        Kind::Portable(key, child, adopt) => {
+            mount_portable(ui, parent, key, *child, adopt, view, environment)
+        }
         Kind::Provider(provide, child) => {
             mount_provider(ui, parent, provide, *child, view, environment)
         }
@@ -11841,11 +11929,14 @@ impl ViewHandle {
     pub fn find(&self, id: &str) -> Option<NodeId> {
         let ui = self.ui.upgrade()?;
         let registry = self.registry.borrow();
+        let scene = ui.scene.borrow();
+        // A parked portable's nodes are live, out of the tree.
+        let parked = ui.storage.portables.any_parked.get();
         registry
             .get(id)?
             .iter()
             .copied()
-            .find(|node| ui.scene.borrow().contains(*node))
+            .find(|node| scene.contains(*node) && (!parked || scene.attached(*node)))
     }
     /// Every mounted node named `id` in this tree (rows of a list may share
     /// one), in the order they were made.
@@ -11858,10 +11949,11 @@ impl ViewHandle {
         registry
             .get(id)
             .map(|nodes| {
+                let parked = ui.storage.portables.any_parked.get();
                 nodes
                     .iter()
                     .copied()
-                    .filter(|n| scene.contains(*n))
+                    .filter(|n| scene.contains(*n) && (!parked || scene.attached(*n)))
                     .collect()
             })
             .unwrap_or_default()

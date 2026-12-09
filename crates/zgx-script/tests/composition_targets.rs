@@ -350,3 +350,259 @@ fn of_a_replacement_and_a_removal_the_later_by_order_shows() {
     ]);
     assert_eq!(count(&mut h, "Instead"), 1);
 }
+
+#[test]
+fn script_and_native_owners_reach_each_others_elements() {
+    let mut h = with(&[(
+        "crossing.luau",
+        r##"ui.contribute { target = "#rusty", after = ui.text { "From script" } }
+ui.contribute { target = "#save", after = ui.text { id = "scripted", "Scripted" } }"##,
+    )]);
+    assert_eq!(h.error(), None);
+    let composition = h.host.composition();
+    let native = composition.owner("native");
+    // A script owner's entry at a Rust point a native owner added.
+    composition
+        .contribute(native, "#title", Placement::After, 0, || {
+            point("#rusty", || text("Rusty"))
+        })
+        .unwrap();
+    assert_eq!(
+        shown(&mut h, &["Title", "Rusty", "From script"]),
+        ["Title", "Rusty", "From script"]
+    );
+    // A native owner's entry at an element a script owner added.
+    let other = composition.owner("other");
+    composition
+        .contribute(other, "#scripted", Placement::After, 0, || {
+            text("Native at script")
+        })
+        .unwrap();
+    assert_eq!(
+        shown(&mut h, &["Save", "Scripted", "Native at script"]),
+        ["Save", "Scripted", "Native at script"]
+    );
+    // Taken back, each goes, the other's staying.
+    composition.retract(other).unwrap();
+    assert_eq!(
+        shown(
+            &mut h,
+            &["Save", "Scripted", "Native at script", "From script"]
+        ),
+        ["Save", "Scripted", "From script"]
+    );
+    composition.retract(native).unwrap();
+    assert_eq!(count(&mut h, "Rusty"), 0);
+    assert_eq!(count(&mut h, "From script"), 0);
+}
+
+/// One owner wrapping an element first: mount points' elements are
+/// portable from then on (the interface builds again, once).
+fn wraps_built(h: &mut Harness, composition: &Composition) {
+    let first = composition.owner("first wrap");
+    composition.wrap(first, "#title", 0, |el| el).unwrap();
+    h.frames(2);
+}
+
+#[test]
+fn a_wrap_coming_and_going_keeps_the_element_and_its_state() {
+    let mut h = with(&[]);
+    let composition = h.host.composition();
+    wraps_built(&mut h, &composition);
+    h.click("counter");
+    h.click("counter");
+    assert_eq!(count(&mut h, "counter=2"), 1);
+    let card = composition.owner("card");
+    composition
+        .wrap(card, "#counter", 0, |el| {
+            column().child(text("Card")).child(el)
+        })
+        .unwrap();
+    assert_eq!(
+        shown(&mut h, &["Save", "Card", "counter=2"]),
+        ["Save", "Card", "counter=2"]
+    );
+    // Wraps stack by priority, the lowest innermost.
+    let outer = composition.owner("outer");
+    composition
+        .wrap(outer, "#counter", 1, |el| {
+            column().child(text("Outer")).child(el)
+        })
+        .unwrap();
+    assert_eq!(
+        shown(&mut h, &["Outer", "Card", "counter=2"]),
+        ["Outer", "Card", "counter=2"]
+    );
+    // Still the element: clicked, it counts on.
+    h.click("counter");
+    assert_eq!(count(&mut h, "counter=3"), 1, "{:?}", h.texts());
+    composition.retract(card).unwrap();
+    assert_eq!(
+        shown(&mut h, &["Outer", "Card", "counter=3"]),
+        ["Outer", "counter=3"]
+    );
+    composition.retract(outer).unwrap();
+    assert_eq!(
+        shown(&mut h, &["Outer", "Card", "counter=3"]),
+        ["counter=3"],
+        "the element kept its state through every wrap"
+    );
+    let report = h.host.contributions();
+    assert!(report.iter().any(|r| r.place == "wrap"), "{report:?}");
+    assert_eq!(h.error(), None);
+}
+
+#[test]
+fn a_script_wraps_an_element_in_what_its_function_makes_of_el() {
+    let mut h = with(&[(
+        "card.luau",
+        r##"ui.contribute { target = "#counter", wrap = function(el)
+    return ui.column { ui.text { "Card" }, el }
+end }"##,
+    )]);
+    assert_eq!(h.error(), None);
+    h.click("counter");
+    h.click("counter");
+    assert_eq!(shown(&mut h, &["Card", "counter=2"]), ["Card", "counter=2"]);
+    // A native owner's around it, and taken back: the element kept.
+    let composition = h.host.composition();
+    let outer = composition.owner("outer");
+    composition
+        .wrap(outer, "#counter", 1, |el| {
+            column().child(text("Outer")).child(el)
+        })
+        .unwrap();
+    assert_eq!(
+        shown(&mut h, &["Outer", "Card", "counter=2"]),
+        ["Outer", "Card", "counter=2"]
+    );
+    composition.retract(outer).unwrap();
+    assert_eq!(
+        shown(&mut h, &["Outer", "Card", "counter=2"]),
+        ["Card", "counter=2"]
+    );
+    // What isn't a function is an error; a function returning no node is
+    // reported, and the element shows as it is.
+    let bad = with(&[(
+        "bad.luau",
+        r##"ui.contribute { target = "#save", wrap = 1 }"##,
+    )]);
+    let error = bad.error().unwrap_or_default();
+    assert!(error.contains("`wrap` is a function"), "{error}");
+    let mut empty = with(&[(
+        "empty.luau",
+        r##"ui.contribute { target = "#save", wrap = function(el) return 1 end }"##,
+    )]);
+    assert!(empty.error().is_some());
+    assert_eq!(shown(&mut empty, &["Save"]), ["Save"]);
+}
+
+/// A wrap whose node holds mount points (every element is one while a
+/// target names a class) keeps what lowers them: a row added to a list
+/// after the wrap shows inside it.
+#[test]
+fn a_row_added_after_a_wrap_shows_inside_it() {
+    const ROWS: &str = r##"
+local items = ui.shared("items", { "a" })
+return ui.column {
+    ui.each(items, function(item)
+        return ui.row { id = "row-" .. item, class = "row", ui.text { id = "t-" .. item, "Row " .. item } }
+    end),
+}
+"##;
+    let mut h = Harness::new(|runtime| {
+        let host = ScriptHost::inline(runtime, "app", ROWS);
+        host.set_scripts(vec![Script::code(
+            "card.luau",
+            r##"ui.contribute { target = ".row", before = ui.text { "Before" } }
+ui.contribute { target = "#t-e", wrap = function(el)
+    return ui.column { ui.text { "Card" }, el }
+end }"##,
+        )]);
+        host
+    });
+    h.frames(2);
+    assert_eq!(h.error(), None);
+    let rows = |items: &[&str]| {
+        let items: Vec<zgx_script::Value> = items.iter().map(|i| (*i).into()).collect();
+        zgx_script::Value::List(zgx_script::Slice::from(items.as_slice()))
+    };
+    h.host.shared("items", rows(&[])).set(rows(&["a", "e"]));
+    assert_eq!(
+        shown(&mut h, &["Before", "Row a", "Card", "Row e"]),
+        ["Before", "Row a", "Before", "Card", "Row e"]
+    );
+}
+
+#[test]
+fn a_native_owner_filters_a_scripts_handler_and_style() {
+    let mut h = with(&[]);
+    let composition = h.host.composition();
+    let native = composition.owner("native");
+    // Called with what the element's is (nothing, for a click); nil: not.
+    composition
+        .filter(native, "#counter", "on_click", 0, |_| {
+            zgx_script::Value::Nil
+        })
+        .unwrap();
+    composition
+        .filter(native, "#save", "w", 0, |w| match w {
+            zgx_script::Value::Num(w) => zgx_script::Value::Num(w + 40.),
+            other => other,
+        })
+        .unwrap();
+    h.frames(1);
+    h.click("counter");
+    assert_eq!(count(&mut h, "counter=0"), 1, "its click filtered out");
+    let save = h.find("save").unwrap();
+    assert_eq!(h.ui.scene.borrow().bounds(save).width, 100.);
+    composition.retract(native).unwrap();
+    h.frames(1);
+    h.click("counter");
+    assert_eq!(count(&mut h, "counter=1"), 1, "its own again");
+    let save = h.find("save").unwrap();
+    assert_eq!(h.ui.scene.borrow().bounds(save).width, 60.);
+}
+
+#[test]
+fn script_and_native_owners_filter_a_points_style_and_click() {
+    let mut h = with(&[(
+        "twice.luau",
+        r##"ui.filter { target = "#rusty", on_click = function(original) original() original() end, w = 90 }"##,
+    )]);
+    let composition = h.host.composition();
+    let native = composition.owner("native");
+    let clicks = Rc::new(std::cell::Cell::new(0));
+    composition
+        .contribute(native, "#title", Placement::After, 0, {
+            let clicks = clicks.clone();
+            move || {
+                let clicks = clicks.clone();
+                point("#rusty", move || {
+                    button()
+                        .id("rusty")
+                        .w(60.)
+                        .h(24.)
+                        .on_click(move || clicks.set(clicks.get() + 1))
+                        .child(text("Rusty"))
+                })
+            }
+        })
+        .unwrap();
+    h.frames(2);
+    assert_eq!(h.error(), None);
+    h.click("rusty");
+    assert_eq!(clicks.get(), 2, "the script's filter calls it twice");
+    let rusty = h.find("rusty").unwrap();
+    assert_eq!(h.ui.scene.borrow().bounds(rusty).width, 90.);
+    // A native owner's filter, last by priority, outermost: none called.
+    let quiet = composition.owner("quiet");
+    composition
+        .filter(quiet, "#rusty", "on_click", 1, |_| zgx_script::Value::Nil)
+        .unwrap();
+    h.click("rusty");
+    assert_eq!(clicks.get(), 2);
+    composition.retract(quiet).unwrap();
+    h.click("rusty");
+    assert_eq!(clicks.get(), 4);
+}

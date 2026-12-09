@@ -4,7 +4,11 @@
  * are bindings/odin/zgx/generated.odin's. ABI 5 adds composition: owners
  * adding at, and filtering, the elements selectors name (docs/plugins.md).
  * ABI 6 adds inputs (kind 6: a string state both ways, a placeholder,
- * several lines, a submit), text states, and zgx_post from any thread. */
+ * several lines, a submit), text states, and zgx_post from any thread.
+ * An area's kinds and properties (0xF000 + area * 0x100 on) work once the
+ * app enables the area: zgx_area_containers, zgx_area_events,
+ * zgx_area_controls and zgx_area_overlays (the others always work), so a
+ * statically linked app links only the areas it uses. */
 #ifndef ZGX_H
 #define ZGX_H
 
@@ -157,19 +161,28 @@ void zgx_app_render(zgx_app *app, zgx_view *view);
  * weren't there (no room in layout, accessible node, focus, tab stop, hits
  * or paint, and none of it laid out or walked a frame). A native tree's
  * element is made once: as its owner is taken back it shows again, its
- * state kept, where a script's element is built fresh. */
+ * state kept, where a script's element is built fresh. ZGX_WRAP puts the
+ * element inside what build makes, at its node of kind 7 (ORIGINAL); wraps
+ * stack by priority, the lowest innermost, and the element moves between
+ * them as they come and go, its state kept. */
 #define ZGX_BEFORE 0
 #define ZGX_AFTER 1
 #define ZGX_REPLACE 2
 #define ZGX_PREPEND 3
 #define ZGX_APPEND 4
 #define ZGX_REMOVE 5
+#define ZGX_WRAP 6
 typedef struct zgx_text_out zgx_text_out;
 typedef zgx_view *(*zgx_build)(void *data, void *user);
 /* Called once, as what holds data and user is taken back or the runtime ends. */
 typedef void (*zgx_free)(void *data, void *user);
 typedef void (*zgx_filter_text_fn)(void *data, void *user, const uint8_t *text, size_t len, zgx_text_out *out);
 typedef bool (*zgx_filter_bool_fn)(void *data, void *user, bool value);
+/* A style's number as it is (NaN where it has none: a native tree's element's
+ * own style isn't read back); returns what it becomes. */
+typedef double (*zgx_filter_number_fn)(void *data, void *user, double value);
+/* Whether the element's handler runs, with what it was called with. */
+typedef bool (*zgx_filter_handler_fn)(void *data, void *user);
 
 uint64_t zgx_owner_new(const zgx_runtime *runtime, const uint8_t *name, size_t len);
 int32_t zgx_contribute(const zgx_runtime *runtime, uint64_t owner, const uint8_t *target, size_t len, uint32_t place,
@@ -178,6 +191,14 @@ int32_t zgx_filter_text(const zgx_runtime *runtime, uint64_t owner, const uint8_
 	const uint8_t *prop, size_t prop_len, int32_t priority, zgx_filter_text_fn f, void *data, void *user, zgx_free free);
 int32_t zgx_filter_bool(const zgx_runtime *runtime, uint64_t owner, const uint8_t *target, size_t len,
 	const uint8_t *prop, size_t prop_len, int32_t priority, zgx_filter_bool_fn f, void *data, void *user, zgx_free free);
+/* Text filters take text, label, tooltip, class and styles written as text
+ * (a colour's "#rrggbbaa", "50%"); number filters a style's number; handler
+ * filters a handler (on_click…). A native tree's element takes text, hidden,
+ * style and on_click filters; the rest apply in script hosts. */
+int32_t zgx_filter_number(const zgx_runtime *runtime, uint64_t owner, const uint8_t *target, size_t len,
+	const uint8_t *prop, size_t prop_len, int32_t priority, zgx_filter_number_fn f, void *data, void *user, zgx_free free);
+int32_t zgx_filter_handler(const zgx_runtime *runtime, uint64_t owner, const uint8_t *target, size_t len,
+	const uint8_t *prop, size_t prop_len, int32_t priority, zgx_filter_handler_fn f, void *data, void *user, zgx_free free);
 void zgx_text_out_set(zgx_text_out *out, const uint8_t *text, size_t len);
 int32_t zgx_retract(const zgx_runtime *runtime, uint64_t owner);
 
@@ -199,6 +220,12 @@ bool zgx_headless_click_text(zgx_headless *headless, const uint8_t *text, size_t
  * secondary, 4 back, 5 forward. */
 bool zgx_headless_click_button(zgx_headless *headless, const uint8_t *text, size_t len, uint32_t button);
 bool zgx_headless_hover_text(zgx_headless *headless, const uint8_t *text, size_t len);
+/* Reports the system's display settings (zgx_prefers' bits) and the modifier
+ * keys held (zgx_modifiers'), as a desktop host does. */
+void zgx_headless_system(zgx_headless *headless, uint32_t prefers, uint32_t held);
+/* Pastes its clipboard (zgx_clipboard_write's) into the focused input (else
+ * the first, clicked), its on_paste first; false if there is no input. */
+bool zgx_headless_paste(zgx_headless *headless);
 /* Presses and lets go the key named `name` ("Tab", "ArrowDown", "F5", a
  * character), `held` shift 1, ctrl 2, alt 4, meta 8; false if no key's. */
 bool zgx_headless_key(zgx_headless *headless, const uint8_t *name, size_t len, uint32_t held);
@@ -208,6 +235,9 @@ bool zgx_headless_swipe_text(zgx_headless *headless, const uint8_t *text, size_t
 /* Drags from the text `from` to the text `to` and lets go there. */
 bool zgx_headless_drag_text(zgx_headless *headless, const uint8_t *from, size_t from_len, const uint8_t *to, size_t to_len);
 bool zgx_headless_bounds(zgx_headless *headless, const uint8_t *text, size_t len, uint32_t up, float *out);
+/* The first scrollbar shown: its track's box, then its thumb's as drawn
+ * (0 tall while hidden), x, y, width, height each; false if none. */
+bool zgx_headless_scrollbar(zgx_headless *headless, float *out);
 /* What assistive technology hears of the node holding the text `text`, `up`
  * levels above it; its texts lent until the next call. `states`: 1 checked,
  * 2 checked known, 4 selected, 8 selected known, 16 expanded, 32 expanded

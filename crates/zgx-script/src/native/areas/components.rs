@@ -994,6 +994,20 @@ pub mod commands {
         run();
         true
     }
+    /// The id of the command holding the shortcut `keys` now (its parts in
+    /// any order), for a rebinding to show a conflict.
+    pub fn owner(keys: &str) -> Option<String> {
+        let wanted = crate::command::shortcut(keys);
+        made()?.with_untracked(|all| {
+            all.iter()
+                .find(|c| {
+                    c.key
+                        .as_deref()
+                        .is_some_and(|k| crate::command::shortcut(k) == wanted)
+                })
+                .map(|c| c.id.clone())
+        })
+    }
     /// Every command gone, as the app ends.
     pub fn clear() {
         RUN.with(|r| r.borrow_mut().clear());

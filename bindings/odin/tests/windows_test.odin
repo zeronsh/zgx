@@ -65,3 +65,29 @@ an_open_menu_is_among_the_windows_popups :: proc(t: ^testing.T) {
 		testing.expect(t, popups[0].rect[2] > 0 && popups[0].rect[3] > 0)
 	}
 }
+
+@(test)
+an_issue_reaches_its_listeners_until_let_go :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	Heard :: struct {
+		kinds: [4]ui.Issue_Kind,
+		count: int,
+		last:  [64]u8,
+		len:   int,
+	}
+	heard: Heard
+	l := ui.on_issue(proc(kind: ui.Issue_Kind, message: string, heard: ^Heard) {
+		if heard.count < len(heard.kinds) {heard.kinds[heard.count] = kind}
+		heard.count += 1
+		heard.len = copy(heard.last[:], message)
+	}, &heard)
+	ui.report_issue("a glyph left out", .Degraded)
+	ui.report_issue("the server refused the token")
+	testing.expect_value(t, heard.count, 2)
+	testing.expect(t, heard.kinds[0] == .Degraded && heard.kinds[1] == .Error)
+	testing.expect_value(t, string(heard.last[:heard.len]), "the server refused the token")
+	ui.release_issue_listener(l)
+	ui.report_issue("unheard")
+	testing.expect_value(t, heard.count, 2)
+}

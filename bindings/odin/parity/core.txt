@@ -3,7 +3,7 @@
 # (crates/zgx-c/tests/odin_parity.rs).
 JsonData.__iter                           luau-only: ui.json's data, for Lua tables; Odin has core:encoding/json.
 JsonData.__len                            luau-only: ui.json's data, for Lua tables; Odin has core:encoding/json.
-ListProps.ahead                           missing
+ListProps.ahead                           list_ahead
 ListProps.at_end                          missing
 ListProps.count                           list
 ListProps.data                            list
@@ -28,7 +28,7 @@ ListProps.scrollbar                       missing
 ListProps.start_distance                  missing
 ListProps.sticky                          missing
 ListProps.sticky_top                      missing
-ListProps.virtualize                      missing
+ListProps.virtualize                      virtualize_in_ancestor
 NodeProps.active                          active
 NodeProps.class                           class
 NodeProps.disabled                        disabled

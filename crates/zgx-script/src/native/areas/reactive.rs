@@ -156,7 +156,8 @@ thread_local! {
     /// The platform of the interface shown: clipboard, URLs, notifications.
     static PLATFORM: RefCell<Option<zgx::platform::PlatformService>> =
         const { RefCell::new(None) };
-    /// The frame clock of the interface shown, where it has one.
+    /// The frame clock of the interface shown, where it has one: what steps
+    /// a model's clip a pose a frame (zgx-c's scenes), and anime's engine.
     static FRAMES: RefCell<Option<zgx::frame::FrameClock>> = const { RefCell::new(None) };
     /// The runtime and tasks of the interface shown.
     static RUNTIME: RefCell<Option<(zgx::reactive::Runtime, Option<zgx::compose::Tasks>)>> =
@@ -203,6 +204,7 @@ pub fn hosted(view: View) -> View {
         }
         let platform = cx.try_service::<zgx::platform::PlatformService>();
         PLATFORM.with(|p| *p.borrow_mut() = platform.map(|p| (*p).clone()));
+        // A host without frames (a test's) has none to step a clip by.
         let frames = cx.try_service::<zgx::frame::FrameClock>();
         FRAMES.with(|f| *f.borrow_mut() = frames.map(|f| (*f).clone()));
         let tasks = cx
@@ -238,16 +240,17 @@ pub(crate) fn on_unhost(unhost: fn(u64)) {
     UNHOSTS.with(|u| u.borrow_mut().push(unhost));
 }
 
-/// The frame clock of the interface shown, if it has one.
-#[doc(hidden)]
-pub fn frames() -> Option<zgx::frame::FrameClock> {
-    FRAMES.with(|f| f.borrow().clone())
-}
-
 /// The platform of the interface shown, if it has one.
 #[doc(hidden)]
 pub fn platform() -> Option<zgx::platform::PlatformService> {
     PLATFORM.with(|p| p.borrow().clone())
+}
+
+/// The frames of the interface shown, if one is: for a task [`spawn`]
+/// runs, which runs once one shows.
+#[doc(hidden)]
+pub fn frames() -> Option<zgx::frame::FrameClock> {
+    FRAMES.with(|f| f.borrow().clone())
 }
 
 /// Runs `task` with this thread's timers (once the interface shows).

@@ -17,6 +17,10 @@ use crate::{
 };
 #[doc(hidden)]
 pub mod areas;
+/// A mesh's own triangles, made as a script's are (zgx-c's scenes).
+#[cfg(feature = "scene3d")]
+#[doc(hidden)]
+pub use crate::scene3d::{Triangles, triangles};
 use std::{ffi::c_void, mem::ManuallyDrop, rc::Rc};
 use zgx::{
     compose::{View, prelude::*},
@@ -75,6 +79,11 @@ pub mod kind {
     /// script's `ui.input` is: one line, or several with
     /// `extra::MULTILINE` (a script's `ui.textarea`).
     pub const INPUT: u16 = 6;
+    /// What a wrap's tree holds in place of the element it wraps
+    /// (`zgx_contribute`'s `ZGX_WRAP`): the element as the layers beneath
+    /// leave it, moved in, its state kept. Takes no properties or
+    /// children; outside a wrap it is empty.
+    pub const ORIGINAL: u16 = 7;
     /// How many kinds an area has: area `n`'s are `n * AREA..` (the
     /// core's, these, area 0's; `areas`).
     pub const AREA: u16 = 64;
@@ -103,6 +112,12 @@ pub mod slot {
     pub const ACTIVE: u8 = 2;
     pub const FOCUS: u8 = 3;
     pub const DISABLED: u8 = 4;
+    /// The context menu's panel (`context_menu_style`): plain values, as
+    /// the others take.
+    pub const CONTEXT_MENU: u8 = 5;
+    /// A container query's styles (`queries`): the query is the
+    /// containers area's `QUERY` before them.
+    pub const QUERY: u8 = 6;
 }
 pub mod tag {
     /// A number of points (`a`, an `f64`'s bits).
@@ -455,6 +470,19 @@ pub unsafe fn build(raw: &RawTree) -> View {
     unsafe { tree_view(raw, composed) }
 }
 
+/// `wrapper`, a wrap's view, holding `element` where its tree has a
+/// [`kind::ORIGINAL`] (the first only; any other is empty).
+#[doc(hidden)]
+pub fn around(element: View, wrapper: View) -> View {
+    let element = std::cell::RefCell::new(Some(element));
+    zgx::compose::provide(
+        crate::host_views::Original(Rc::new(move || {
+            element.borrow_mut().take().unwrap_or_else(div)
+        })),
+        wrapper,
+    )
+}
+
 /// A list's row, as [`build`] makes a tree, never kept: a tree holding
 /// the list is if it names an element (the list, say), and builds it
 /// again with the list.
@@ -480,6 +508,7 @@ unsafe fn tree_view(raw: &RawTree, composed: Option<&'static Composed>) -> View 
             kids: slice(raw.kids, raw.kids_len),
             composed,
             animating: animating(),
+            ids: ids(),
         }
     };
     match tree.nodes.len() {
@@ -638,6 +667,9 @@ struct Tree<'a> {
     /// What makes its named elements anime's, if the thread animates: read
     /// once a tree, not a node.
     animating: Option<&'static crate::native::areas::anim::anime::Animating>,
+    /// Whether an element's `ID` becomes its `View::id` ([`ids_on`]), read
+    /// once a tree.
+    ids: bool,
 }
 impl Tree<'_> {
     /// Whether a hook makes its elements (owners' or anime's): built with
@@ -646,6 +678,23 @@ impl Tree<'_> {
     pub(crate) fn hooked(&self) -> bool {
         self.composed.is_some() || self.animating.is_some()
     }
+}
+
+thread_local! {
+    static IDS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// From now on, on this thread, an element's `ID` becomes its `View::id`,
+/// what a menu's `open_over` finds its item by: called as an app first asks
+/// for one (Odin's `open_over`), before the tree holding it builds. Until
+/// then a named element pays nothing for it.
+#[doc(hidden)]
+pub fn ids_on() {
+    IDS.with(|ids| ids.set(true));
+}
+/// Whether [`ids_on`] has been called on this thread.
+pub(crate) fn ids() -> bool {
+    IDS.with(std::cell::Cell::get)
 }
 
 /// Node `at`'s view, with its children's: each an earlier node (a later one,
@@ -682,6 +731,7 @@ unsafe fn made<const COMPOSED: bool>(tree: &Tree, at: usize) -> View {
         kind::LIST => unsafe { list_of(own) },
         // SAFETY: the caller's.
         kind::INPUT => unsafe { input_of(own) },
+        kind::ORIGINAL => return crate::host_views::view(crate::host_views::ORIGINAL),
         // SAFETY: the caller's.
         k if k >= kind::AREA => match unsafe { areas::made::<COMPOSED>(tree, at, raw, own) } {
             Some(made) => {
@@ -731,10 +781,6 @@ unsafe fn made<const COMPOSED: bool>(tree: &Tree, at: usize) -> View {
             apply_in(view.styles_mut(), &lits);
         }
     }
-    if raw.flags & flag::AREA != 0 {
-        // SAFETY: the caller's.
-        view = unsafe { areas::apply(view, own, raw.kind) };
-    }
     let range = match kids_made {
         true => 0..0,
         false => raw.kids as usize..(raw.kids as usize).saturating_add(raw.kids_len as usize),
@@ -745,6 +791,17 @@ unsafe fn made<const COMPOSED: bool>(tree: &Tree, at: usize) -> View {
             view = view.child(unsafe { made::<COMPOSED>(tree, kid as usize) });
         }
     }
+    // After its children: what wraps it (a tooltip) wraps it whole.
+    if raw.flags & flag::AREA != 0 {
+        // SAFETY: the caller's.
+        view = unsafe { areas::apply(view, own, raw.kind) };
+    }
+    // What `View::id` finds (a menu's `open_over` item), as a script's `id`.
+    if raw.flags & flag::NAMED != 0 && tree.ids {
+        // SAFETY: the caller's.
+        view = unsafe { with_id(view, own) };
+    }
+    // What animations find by its ID and classes.
     if COMPOSED
         && raw.flags & flag::NAMED != 0
         && let Some(animating) = tree.animating
@@ -757,6 +814,23 @@ unsafe fn made<const COMPOSED: bool>(tree: &Tree, at: usize) -> View {
         return unsafe { (composed.selectable)(view, raw, own, filtering) };
     }
     view
+}
+
+/// `view` with its `ID`, if it has one (`View::id`).
+///
+/// # Safety
+/// As [`build`]'s.
+#[cold]
+#[inline(never)]
+unsafe fn with_id(view: View, own: &[RawProp]) -> View {
+    match own
+        .iter()
+        .find(|p| p.prop == extra::ID && p.tag == tag::STR)
+    {
+        // SAFETY: the caller's.
+        Some(p) => view.id(unsafe { str_of(p) }),
+        None => view,
+    }
 }
 
 /// What makes a native tree's named elements mount points: reached through
@@ -931,6 +1005,7 @@ enum Pick {
 unsafe fn styled(mut view: View, own: &[RawProp]) -> View {
     let mut lits: Vec<(Prop, Lit)> = Vec::new();
     let mut slots: [Vec<(Prop, Lit)>; 4] = Default::default();
+    let mut menu: Vec<(Prop, Lit)> = Vec::new();
     let mut recipe: Option<Rc<Recipe>> = None;
     let mut picks: smallvec::SmallVec<[(usize, Pick); 4]> = smallvec::SmallVec::new();
     for p in own {
@@ -959,11 +1034,15 @@ unsafe fn styled(mut view: View, own: &[RawProp]) -> View {
                         s @ slot::HOVER..=slot::DISABLED => {
                             slots[usize::from(s - 1)].push((*prop, lit));
                         }
+                        slot::CONTEXT_MENU => menu.push((*prop, lit)),
                         _ => {}
                     }
                 }
             }
         }
+    }
+    if !menu.is_empty() {
+        view = view.context_menu_style(apply_all(zgx::style::Styles::new(), &menu));
     }
     let Some(recipe) = recipe else {
         apply_in(view.styles_mut(), &lits);
@@ -1045,7 +1124,7 @@ fn interactions(mut view: View, slots: [Vec<(Prop, Lit)>; 4]) -> View {
     view
 }
 
-fn lit(p: &RawProp) -> Option<Lit> {
+pub(crate) fn lit(p: &RawProp) -> Option<Lit> {
     Some(match p.tag {
         tag::NUM => Lit::Num(f64::from_bits(p.a) as f32),
         tag::PERCENT => Lit::Len(Length::Percent(f64::from_bits(p.a) as f32)),

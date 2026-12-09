@@ -12,16 +12,36 @@ use crate::native::{
     Callback, RawNode, RawProp, RawTree, RowFn, Tree, animating, called, composed, held, slice,
     str_of, tag,
 };
+use std::ffi::c_void;
 use zgx::{
     compose::{
-        ModalPlacement, Placement, PlacementEdge, PlacementSide, View, div, menu, menu_item, modal,
-        popover, submenu,
+        ModalPlacement, Placement, PlacementEdge, PlacementSide, View, component, div, hoist, menu,
+        menu_item, modal, popover, submenu, switch_or_none,
     },
     reactive::Signal,
 };
 
 /// This area's number.
 pub const AREA_NUMBER: u16 = 4;
+
+/// This area's entry points, reached once it is enabled.
+static ENTRY: super::Entry = super::Entry::new(made::<false>, made::<true>, apply_kinded);
+
+/// Makes this area's kinds and properties work (zgx-c's `zgx_area_overlays`):
+/// an app that never enables it doesn't link it.
+#[doc(hidden)]
+pub fn enable() {
+    super::enable(AREA_NUMBER, &ENTRY);
+}
+
+/// [`apply`], as every area's entry takes it.
+///
+/// # Safety
+/// As [`apply`]'s.
+unsafe fn apply_kinded(view: View, own: &[RawProp], _kind: u16) -> View {
+    // SAFETY: the caller's.
+    unsafe { apply(view, own) }
+}
 
 pub(super) const AREA: Area = Area {
     name: "overlays",
@@ -33,6 +53,7 @@ pub(super) const AREA: Area = Area {
         ("SUBMENU", kind::SUBMENU),
         ("MENU_ITEM", kind::MENU_ITEM),
         ("LAYER", kind::LAYER),
+        ("HOIST", kind::HOIST),
     ],
     extras: &[
         ("OPEN", extra::OPEN),
@@ -52,6 +73,16 @@ pub(super) const AREA: Area = Area {
         ("CONTEXT_MENU", extra::CONTEXT_MENU),
         ("CONTEXT_MENU_BELOW", extra::CONTEXT_MENU_BELOW),
         ("IN_LAYER", extra::IN_LAYER),
+        ("TOOLTIP_PLACEMENT", extra::TOOLTIP_PLACEMENT),
+        ("TOOLTIP_DELAY", extra::TOOLTIP_DELAY),
+        ("TOOLTIP_INTERACTIVE", extra::TOOLTIP_INTERACTIVE),
+        ("CONTEXT_MENU_OPEN", extra::CONTEXT_MENU_OPEN),
+        ("OPEN_OVER", extra::OPEN_OVER),
+        ("TRIGGER_ID", extra::TRIGGER_ID),
+        ("BUILD", extra::BUILD),
+        ("CONTEXT_MENU_SPAN", extra::CONTEXT_MENU_SPAN),
+        ("HOIST_FILLS", extra::HOIST_FILLS),
+        ("HOIST_SHOWN", extra::HOIST_SHOWN),
     ],
 };
 
@@ -74,6 +105,10 @@ pub mod kind {
     /// Over the window and non-modal (toasts): no focus, no backdrop; the
     /// pointer passes through but for what it holds.
     pub const LAYER: u16 = AT + 5;
+    /// Its second child in the top layer, drawn and hit over its first (the
+    /// holder, which stays in flow taking its room) and cut to what shows
+    /// of it, wherever the holder is as it scrolls (`compose::hoist`).
+    pub const HOIST: u16 = AT + 6;
 }
 /// This area's properties.
 pub mod extra {
@@ -119,7 +154,52 @@ pub mod extra {
     pub const CONTEXT_MENU_BELOW: u16 = AT + 15;
     /// A modal raised as a layer (a boolean).
     pub const IN_LAYER: u16 = AT + 16;
+    /// Where its tooltip sits: as `PLACEMENT`.
+    pub const TOOLTIP_PLACEMENT: u16 = AT + 17;
+    /// How long the pointer rests before its tooltip shows, in ms (a
+    /// number).
+    pub const TOOLTIP_DELAY: u16 = AT + 18;
+    /// Its tooltip is a hover card the pointer can move into (a boolean).
+    pub const TOOLTIP_INTERACTIVE: u16 = AT + 19;
+    /// Kept saying whether its context menu shows, both ways: a boolean
+    /// state. Internal, as Luau's `context_menu_open`.
+    pub const CONTEXT_MENU_OPEN: u16 = AT + 20;
+    /// A menu opens with the item of this id over its trigger: a string or
+    /// a string state, read as it opens.
+    pub const OPEN_OVER: u16 = AT + 21;
+    /// A submenu's trigger's id (a string): what selectors and `open_over`
+    /// find it by.
+    pub const TRIGGER_ID: u16 = AT + 22;
+    /// A modal's or popover's content, made each time it opens and kept
+    /// while it closes: a [`RowFn`](crate::native::RowFn), given how many
+    /// times it has opened.
+    pub const BUILD: u16 = AT + 23;
+    /// A context menu told where it was asked for and on which run of its
+    /// paragraph: a [`SpanMenuFn`](super::SpanMenuFn).
+    pub const CONTEXT_MENU_SPAN: u16 = AT + 24;
+    /// Where a hoist's holder takes the content's size: `word` 1 across, 2
+    /// down; elsewhere the holder's own.
+    pub const HOIST_FILLS: u16 = AT + 25;
+    /// Whether at least half of a hoist's content shows: a boolean state it
+    /// writes.
+    pub const HOIST_SHOWN: u16 = AT + 26;
 }
+
+/// A context menu's items (`CONTEXT_MENU_SPAN`) for a press at `x`, `y`
+/// (in the window; `local_x`, `local_y` in the view) on run `span` of its
+/// paragraph (-1 off its runs: `href` and `text` empty), written to `out`
+/// as a row's tree (its root's children are the items).
+pub type SpanMenuFn = unsafe extern "C" fn(
+    data: *mut c_void,
+    user: *mut c_void,
+    at: *const [f32; 4],
+    span: i64,
+    href: *const u8,
+    href_len: usize,
+    text: *const u8,
+    text_len: usize,
+    out: *mut RawTree,
+);
 
 /// What an overlay reads of its node.
 #[derive(Default)]
@@ -139,6 +219,26 @@ struct Read {
     radio: bool,
     shortcut: Option<String>,
     in_layer: bool,
+    /// The item of this id opens over the trigger (a menu's).
+    open_over: Option<Box<dyn Fn() -> String>>,
+    trigger_id: Option<String>,
+    build: Option<crate::native::Called<RowFn>>,
+}
+
+/// A placement as `extra::PLACEMENT` gives it: `word` its side and
+/// alignment, `a` its offset (`fallback` where it isn't a number).
+fn placement(p: &RawProp, fallback: f32) -> Placement {
+    let offset = f64::from_bits(p.a) as f32;
+    Placement {
+        side: match p.word & 15 {
+            1 => PlacementSide::Top,
+            2 => PlacementSide::Left,
+            3 => PlacementSide::Right,
+            _ => PlacementSide::Bottom,
+        },
+        align: edge(p.word >> 4),
+        offset: if offset.is_finite() { offset } else { fallback },
+    }
 }
 
 fn edge(n: u32) -> PlacementEdge {
@@ -164,21 +264,26 @@ unsafe fn read(own: &[RawProp]) -> Read {
             extra::OPEN if p.tag == tag::STATE_BOOL => r.open = Some(unsafe { held(p.a) }),
             extra::AUTOFOCUS => r.autofocus = Some(on),
             extra::DISMISS_ON_BACKDROP => r.dismiss = Some(on),
-            extra::PLACEMENT => {
-                let offset = f64::from_bits(p.a) as f32;
-                r.placement = Some(Placement {
-                    side: match p.word & 15 {
-                        1 => PlacementSide::Top,
-                        2 => PlacementSide::Left,
-                        3 => PlacementSide::Right,
-                        _ => PlacementSide::Bottom,
-                    },
-                    align: edge(p.word >> 4),
-                    offset: match offset.is_finite() {
-                        true => offset,
-                        false => Placement::default().offset,
-                    },
-                });
+            extra::PLACEMENT => r.placement = Some(placement(p, Placement::default().offset)),
+            // A string, or a string state followed as it opens.
+            extra::OPEN_OVER if p.tag == tag::STR => {
+                // SAFETY: the caller's.
+                let id = unsafe { str_of(p) }.to_string();
+                r.open_over = Some(Box::new(move || id.clone()));
+            }
+            // SAFETY: the caller's.
+            extra::TRIGGER_ID if p.tag == tag::STR => {
+                r.trigger_id = Some(unsafe { str_of(p) }.to_string())
+            }
+            extra::BUILD if p.tag == tag::FN && p.a != 0 => {
+                // SAFETY: a function of this type, the caller's.
+                let f: RowFn = unsafe { std::mem::transmute::<usize, RowFn>(p.a as usize) };
+                r.build = Some(called(f, p));
+            }
+            extra::OPEN_OVER if p.tag == tag::STATE_STR && p.a != 0 => {
+                // SAFETY: the caller's.
+                let id: Signal<String> = unsafe { held(p.a) };
+                r.open_over = Some(Box::new(move || id.get()));
             }
             extra::MODAL_PLACEMENT => {
                 let inset = f64::from_bits(p.a) as f32;
@@ -253,8 +358,12 @@ pub(super) unsafe fn made<const COMPOSED: bool>(
     raw: &RawNode,
     own: &[RawProp],
 ) -> Option<Made> {
+    if raw.kind == kind::HOIST {
+        // SAFETY: the caller's.
+        return Some(unsafe { hoisted::<COMPOSED>(tree, at, raw, own) });
+    }
     // SAFETY: the caller's.
-    let r = unsafe { read(own) };
+    let mut r = unsafe { read(own) };
     // Every overlay opens and closes by its state: none, nothing made.
     let shown = r.open.clone()?;
     let open = || shown.clone();
@@ -266,6 +375,10 @@ pub(super) unsafe fn made<const COMPOSED: bool>(
             }
             if let Some(at) = r.modal_placement {
                 view = view.modal_placement(at);
+            }
+            if let Some(f) = r.build {
+                // SAFETY: the caller's: the function lives as long as the view.
+                view = view.child(unsafe { built(shown.clone(), f) });
             }
             (view, false)
         }
@@ -291,14 +404,25 @@ pub(super) unsafe fn made<const COMPOSED: bool>(
             if let Some(at) = r.placement {
                 view = view.placement(at);
             }
-            (views.fold(view, View::child), true)
+            if let Some(id) = r.open_over.take() {
+                view = view.open_over(id);
+            }
+            let mut view = views.fold(view, View::child);
+            if let Some(f) = r.build {
+                // SAFETY: the caller's: the function lives as long as the view.
+                view = view.child(unsafe { built(shown.clone(), f) });
+            }
+            (view, true)
         }
         kind::SUBMENU => {
             // SAFETY: the caller's.
             let mut views = unsafe { kids::<COMPOSED>(tree, at, raw) }.into_iter();
-            let mut view = submenu(r.label.clone(), open());
+            let mut view = common(submenu(r.label.clone(), open()), &r);
             if let Some(at) = r.placement {
                 view = view.placement(at);
+            }
+            if let Some(id) = r.trigger_id.take() {
+                view = view.trigger_id(id);
             }
             if let Some(trigger) = views.next() {
                 view = view.trigger(trigger);
@@ -339,10 +463,24 @@ pub(super) unsafe fn made<const COMPOSED: bool>(
 /// long as the view.
 pub(super) unsafe fn apply(mut view: View, own: &[RawProp]) -> View {
     let mut tip = None;
+    let (mut tip_at, mut tip_delay, mut tip_card) = (None, None, false);
     for p in own {
         match p.prop {
             // SAFETY: the caller's.
             extra::TOOLTIP if p.tag == tag::STR => tip = Some(unsafe { str_of(p) }.to_string()),
+            // Above it, 6 points off, unless it says.
+            extra::TOOLTIP_PLACEMENT => tip_at = Some(placement(p, 6.)),
+            extra::TOOLTIP_DELAY if p.tag == tag::NUM => {
+                let ms = f64::from_bits(p.a);
+                if ms.is_finite() && ms >= 0. {
+                    tip_delay = Some(std::time::Duration::from_secs_f64(ms / 1000.));
+                }
+            }
+            extra::TOOLTIP_INTERACTIVE => tip_card = p.tag == tag::BOOL && p.word != 0,
+            extra::CONTEXT_MENU_OPEN if p.tag == tag::STATE_BOOL && p.a != 0 => {
+                // SAFETY: the caller's.
+                view = view.context_menu_open(unsafe { held(p.a) });
+            }
             // Checked, to assistive technology (a menu item's own too): a
             // boolean or a boolean state, followed.
             extra::CHECKED if p.tag == tag::BOOL => {
@@ -367,16 +505,52 @@ pub(super) unsafe fn apply(mut view: View, own: &[RawProp]) -> View {
                     }
                 });
             }
+            extra::CONTEXT_MENU_SPAN if p.tag == tag::FN && p.a != 0 => {
+                // SAFETY: a function of this type, the caller's.
+                let f: SpanMenuFn =
+                    unsafe { std::mem::transmute::<usize, SpanMenuFn>(p.a as usize) };
+                let (data, user) = (p.b as usize as *mut c_void, p.c as usize as *mut c_void);
+                view = view.context_menu_with_span(move |e, span| {
+                    let at = [e.x, e.y, e.local_x, e.local_y];
+                    let (index, href, text) = match span {
+                        Some(s) => (s.index as i64, s.href.as_deref().unwrap_or(""), &*s.text),
+                        None => (-1, "", ""),
+                    };
+                    let mut out = RawTree::EMPTY;
+                    // SAFETY: the caller's: a whole tree written, or none.
+                    unsafe {
+                        f(
+                            data,
+                            user,
+                            &at,
+                            index,
+                            href.as_ptr(),
+                            href.len(),
+                            text.as_ptr(),
+                            text.len(),
+                            &mut out,
+                        );
+                        items(&out)
+                    }
+                });
+            }
             extra::CONTEXT_MENU_BELOW => {
                 view = view.context_menu_below(p.tag == tag::BOOL && p.word != 0)
             }
             _ => {}
         }
     }
-    match tip {
-        Some(tip) => view.tooltip(tip),
-        None => view,
+    let Some(tip) = tip else {
+        return view;
+    };
+    let mut tip = zgx::compose::Tooltip::from(tip).interactive(tip_card);
+    if let Some(at) = tip_at {
+        tip = tip.placement(at);
     }
+    if let Some(delay) = tip_delay {
+        tip = tip.delay(delay);
+    }
+    view.tooltip(tip)
 }
 
 /// A context menu's items: the tree's root's children, each its own view.
@@ -392,6 +566,7 @@ pub(super) unsafe fn items(raw: &RawTree) -> Vec<View> {
             kids: slice(raw.kids, raw.kids_len),
             composed: composed(),
             animating: animating(),
+            ids: crate::native::ids(),
         }
     };
     let Some(root) = tree.nodes.len().checked_sub(1) else {
@@ -476,4 +651,74 @@ pub unsafe fn toast(runtime: &zgx::reactive::Runtime, spec: ToastSpec) -> u64 {
 #[cfg(feature = "components")]
 pub fn dismiss_toast(runtime: &zgx::reactive::Runtime, id: u64) {
     zgx_components::Toaster::of(runtime).dismiss(id);
+}
+
+/// A modal's or popover's content (`BUILD`): made each time `open` turns
+/// true, given how many times it has, and kept while it closes.
+///
+/// # Safety
+/// The caller's: the function lives as long as the view.
+#[cold]
+#[inline(never)]
+unsafe fn built(open: Signal<bool>, (f, data, user): crate::native::Called<RowFn>) -> View {
+    component(move |cx| {
+        let opened = cx.state(0u64);
+        let count = opened.clone();
+        cx.retain(cx.runtime().effect(move || {
+            if open.get() {
+                count.set(count.with_untracked(|n| *n) + 1);
+            }
+        }));
+        switch_or_none(
+            move || opened.get(),
+            move |n, _| {
+                (n > 0).then(|| {
+                    let mut out = RawTree::EMPTY;
+                    // SAFETY: the caller's: a whole tree written, or none.
+                    unsafe {
+                        f(data, user, n, &mut out);
+                        crate::native::build_row(&out)
+                    }
+                })
+            },
+        )
+        .contents()
+    })
+}
+
+/// A hoist (`kind::HOIST`): its first child the holder, its second the
+/// content hoisted over it.
+///
+/// # Safety
+/// As [`crate::native::build`]'s.
+unsafe fn hoisted<const COMPOSED: bool>(
+    tree: &Tree,
+    at: usize,
+    raw: &RawNode,
+    own: &[RawProp],
+) -> Made {
+    let (mut label, mut fills, mut shown) = (String::new(), (false, false), None);
+    for p in own {
+        match p.prop {
+            // SAFETY (each): the caller's.
+            crate::native::extra::LABEL if p.tag == tag::STR => {
+                label = unsafe { str_of(p) }.to_string()
+            }
+            extra::HOIST_FILLS => fills = (p.word & 1 != 0, p.word & 2 != 0),
+            extra::HOIST_SHOWN if p.tag == tag::STATE_BOOL && p.a != 0 => {
+                shown = Some(unsafe { held::<bool>(p.a) })
+            }
+            _ => {}
+        }
+    }
+    // SAFETY: the caller's.
+    let mut views = unsafe { kids::<COMPOSED>(tree, at, raw) }.into_iter();
+    let (holder, content) = (
+        views.next().unwrap_or_else(div),
+        views.next().unwrap_or_else(div),
+    );
+    Made {
+        view: component(move |cx| hoist(&cx.runtime(), holder, content, label, fills, shown)),
+        kids_made: true,
+    }
 }

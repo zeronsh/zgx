@@ -290,6 +290,367 @@ void zgx_effect_context_block(const void *context, uint64_t *out);
 /* encoding: 0 16-bit, 1 24-bit, 2 32-bit float. */
 bool zgx_wav_write(const uint8_t *path, size_t path_len, const float *samples, size_t len, uint32_t channels, uint32_t rate, uint32_t encoding, zgx_text_fn error, void *data, void *user);
 
+/* Sound in space (crates/zgx-c/src/embed/spatial.rs, zgx-audio's
+ * spatial): metres, right-handed, y up, the listener looking down -z by
+ * default. A falloff's kind: 0 inverse, 1 linear, 2 exponential; `curve`
+ * (if given) the app's own, called on this thread. */
+typedef float (*zgx_falloff_fn)(void *data, void *user, float distance);
+typedef struct zgx_falloff {
+    uint32_t kind;
+    float reference, max, rolloff;
+    zgx_falloff_fn curve;
+    void *data, *user;
+} zgx_falloff;
+typedef struct zgx_cone {
+    float inner, outer, outer_gain;  /* degrees, full angles */
+} zgx_cone;
+typedef struct zgx_listener {
+    float position[3], forward[3], up[3], velocity[3];
+} zgx_listener;
+typedef struct zgx_emitter {
+    zgx_falloff falloff;
+    bool coned;
+    zgx_cone cone;
+    float facing[3];
+    float gain, doppler;
+} zgx_emitter;
+typedef struct zgx_spatial_placement {
+    float gain, pan, pitch, cutoff;
+} zgx_spatial_placement;
+void zgx_spatial_place(const zgx_emitter *e, const float position[3], const float velocity[3], const zgx_listener *l, zgx_spatial_placement *out);
+bool zgx_spatial_update(const void *voice, const void *air, const zgx_emitter *e, const float position[3], const float velocity[3], const zgx_listener *l, double until_next, zgx_spatial_placement *out);
+float zgx_spatial_falloff(const zgx_falloff *f, float distance);
+float zgx_spatial_cone(const zgx_cone *c, const float facing[3], const float to_listener[3]);
+float zgx_spatial_air_cutoff(float distance);
+float zgx_spatial_doppler(const float emitter[3], const float emitter_velocity[3], const float listener[3], const float listener_velocity[3], float factor);
+void zgx_spatial_equal_power(float pan, float out[2]);
+void zgx_spatial_vbap(const float *speakers, float azimuth, float *gains, size_t len);
+float zgx_spatial_pan(const zgx_listener *l, const float point[3]);
+
+/* 3D scenes (crates/zgx-c/src/embed/scene3d.rs, zgx-c's `scene3d`
+ * feature): a world of meshes, groups, lights, glTF models and an
+ * environment, shown by a node of kind SCENE3D (its SCENE property's `a` the
+ * scene). Objects and lights by id (0 none); colours sRGB, 0 to 1;
+ * rotations degrees about X, then Y, then Z. Models and environments read
+ * off the thread, delivered at an app's next turn (a headless one's at
+ * zgx_scene_update). */
+typedef struct zgx_camera {
+    float position[3], target[3];
+    float fov;                       /* degrees top to bottom; orthographic: units */
+    float near, far;
+    bool orthographic;
+} zgx_camera;
+typedef struct zgx_transform {
+    float position[3], rotation[3], scale[3];
+    float quaternion[4];             /* x, y, z, w: in place of rotation if use_quaternion */
+    bool use_quaternion;
+} zgx_transform;
+typedef struct zgx_material {
+    float color[4];                  /* sRGB and opacity */
+    float metallic, roughness;
+    float emissive[3];
+    bool unlit, double_sided;
+} zgx_material;
+typedef struct zgx_shape {
+    uint32_t kind;                   /* 0 box, 1 sphere, 2 plane, 3 cylinder, 4 cone, 5 torus */
+    float size[3];
+    float radius, height, tube;
+    uint32_t segments;
+} zgx_shape;
+typedef struct zgx_triangles {
+    const float *positions; size_t positions_len;
+    const uint32_t *indices; size_t indices_len;     /* null: three vertices a triangle */
+    const float *normals; size_t normals_len;
+    const float *colors; size_t colors_len;
+    const float *face_normals; size_t face_normals_len;
+    const float *face_colors; size_t face_colors_len;
+    const float *uvs; size_t uvs_len;
+    bool flat;
+    /* Of a mesh not drawn flat: */
+    const float *second_uvs; size_t second_uvs_len;
+    const uint16_t *joints; size_t joints_len;       /* four a vertex */
+    const float *weights; size_t weights_len;        /* four a vertex */
+    size_t morph_targets;
+    const float *morph_positions; size_t morph_positions_len; /* three a vertex a target */
+    const float *morph_normals; size_t morph_normals_len;
+} zgx_triangles;
+typedef struct zgx_transmission {
+    float factor, ior, thickness;
+    float color[3];
+    float distance;
+} zgx_transmission;
+typedef struct zgx_placement {
+    float offset[2], rotation, scale[2];
+    uint32_t uv_set;
+    uint32_t wrap[2];                /* 0 repeat, 1 clamp, 2 mirror */
+} zgx_placement;
+typedef struct zgx_light {
+    uint32_t kind;                   /* 0 directional, 1 point, 2 hemisphere */
+    float color[3], ground[3];
+    float intensity;
+    float direction[3], position[3];
+    float range;
+} zgx_light;
+typedef struct zgx_hit {
+    uint64_t object;
+    float point[3];
+    float distance;
+} zgx_hit;
+
+void *zgx_scene_new(void);
+void zgx_scene_release(void *scene);
+void zgx_scene_background(const void *scene, uint32_t rgba, bool on);
+/* tone_mapping: 0 neutral, 1 ACES, 2 linear. */
+void zgx_scene_look(const void *scene, bool shadows, uint32_t tone_mapping, float exposure, uint32_t samples);
+void zgx_scene_exposure(const void *scene, float stops);
+void zgx_scene_set_camera(const void *scene, const zgx_camera *camera);
+void zgx_scene_camera(const void *scene, zgx_camera *out);
+/* shape null: a group. */
+uint64_t zgx_scene_add(const void *scene, const zgx_shape *shape, const zgx_material *material, uint64_t parent, const zgx_transform *transform);
+uint64_t zgx_scene_add_triangles(const void *scene, const zgx_triangles *triangles, const zgx_material *material, uint64_t parent, const zgx_transform *transform, zgx_text_fn error, void *data, void *user);
+void zgx_scene_remove(const void *scene, uint64_t object);
+void zgx_scene_set_transform(const void *scene, uint64_t object, const zgx_transform *transform);
+void zgx_scene_set_material(const void *scene, uint64_t object, const zgx_material *material);
+void zgx_scene_set_visible(const void *scene, uint64_t object, bool visible);
+uint64_t zgx_scene_parent(const void *scene, uint64_t object);
+void zgx_scene_set_parent(const void *scene, uint64_t object, uint64_t parent);
+bool zgx_scene_world_matrix(const void *scene, uint64_t object, float out[16]);
+bool zgx_scene_set_skin(const void *scene, uint64_t object, const uint64_t *joints, const float (*inverse_binds)[16], size_t len);
+void zgx_scene_set_double_sided(const void *scene, uint64_t object, bool on);
+void zgx_scene_set_alpha_cutoff(const void *scene, uint64_t object, float cutoff);
+void zgx_scene_set_morph_weights(const void *scene, uint64_t object, const float *weights, size_t len);
+void zgx_scene_set_transmission(const void *scene, uint64_t object, const zgx_transmission *t);
+void zgx_scene_set_clearcoat(const void *scene, uint64_t object, float factor, float roughness);
+void zgx_scene_set_specular(const void *scene, uint64_t object, float factor, const float color[3], float ior);
+void *zgx_texture_decode(const uint8_t *at, size_t len, zgx_text_fn error, void *data, void *user);
+void zgx_texture_release(void *texture);
+void zgx_texture_size(const void *texture, uint32_t out[2]);
+/* map: 0 base colour, 1 metal and roughness, 2 normal, 3 emission, 4
+ * occlusion, 5 transmission, 6 thickness, 7 clear coat, 8 its roughness, 9
+ * its normal. */
+void zgx_scene_set_map(const void *scene, uint64_t object, uint32_t map, const void *texture, const zgx_placement *placement);
+uint64_t zgx_scene_add_light(const void *scene, const zgx_light *light);
+void zgx_scene_set_light(const void *scene, uint64_t id, const zgx_light *light);
+void zgx_scene_remove_light(const void *scene, uint64_t id);
+void zgx_scene_set_light_parent(const void *scene, uint64_t light, uint64_t parent);
+void zgx_scene_set_spot(const void *scene, uint64_t light, const float direction[3], float inner, float outer);
+bool zgx_scene_pick(const void *scene, float x, float y, float width, float height, zgx_hit *out);
+void zgx_scene_update(void);
+void *zgx_environment_studio(void);
+void *zgx_environment_load(const uint8_t *path, size_t len);
+bool zgx_environment_ready(const void *env);
+bool zgx_environment_error(const void *env, zgx_text_fn f, void *data, void *user);
+void zgx_environment_release(void *env);
+void zgx_scene_set_environment(const void *scene, const void *env, float intensity, float degrees);
+void *zgx_model_load(const uint8_t *path, size_t len);
+void *zgx_model_from_bytes(const uint8_t *at, size_t len);
+bool zgx_model_ready(const void *model);
+bool zgx_model_error(const void *model, zgx_text_fn f, void *data, void *user);
+void zgx_model_release(void *model);
+int64_t zgx_model_clips(const void *model);
+float zgx_model_clip(const void *model, size_t index, zgx_text_fn f, void *data, void *user);
+uint64_t zgx_scene_add_model(const void *scene, const void *model, uint64_t parent, const zgx_transform *transform, float fit);
+/* name empty: clip `index` (below 0 none); seconds below 0: played round and round. */
+void zgx_scene_model_clip(const void *scene, uint64_t group, const uint8_t *name, size_t len, int64_t index, float seconds);
+
+/* Videos (zgx-video; the library's `video` feature): an interface played on
+ * a virtual clock, a frame at a time, written to a file. A composition is a
+ * Luau script's (zgx_video_render) or a view built for each stage
+ * (zgx_video_render_view), its states in the stage's runtime and its time
+ * the clock's frame, a number state followed where it's read. */
+/* Formats: 0 by the output's extension, 1 H.264, 2 HEVC, 3 ProRes 4444,
+ * 4 VP9 in WebM, 5 AV1, 6 numbered PNGs, 7 a GIF. A zero is a default. */
+typedef struct {
+    zgx_str output, script, composition, props; /* props: JSON */
+    uint32_t format;
+    float scale;
+    double fps;
+    bool ranged; /* keep frames first to last of the file */
+    uint64_t first, last;
+    bool transparent;
+    uint32_t quality, samples;
+    double shutter;
+    bool mute;
+    double hold_timeout; /* seconds */
+    uint32_t concurrency;
+    uint64_t every_nth;
+} zgx_render_options;
+typedef struct {
+    uint64_t frames;
+    uint32_t width, height;
+    double elapsed, rate;
+} zgx_render_report;
+typedef bool (*zgx_render_progress_fn)(void *data, void *user, uint64_t done, uint64_t total);
+bool zgx_video_render(const zgx_render_options *options, zgx_render_progress_fn progress, zgx_text_fn error, void *data, void *user, zgx_render_report *out);
+typedef struct {
+    float width, height;
+    double fps;
+    uint64_t duration;
+} zgx_video_composition;
+/* A sequence's time: `frame` a number state (lent while the view lives),
+ * less `offset`, for `duration` frames, at `fps`. */
+typedef struct {
+    const void *frame;
+    double offset, duration, fps;
+} zgx_video_clock;
+/* Builds a composition's view on its stage's `runtime`: a view
+ * zgx_view_build made. */
+typedef zgx_view *(*zgx_video_view_fn)(void *data, void *user, const zgx_runtime *runtime, const zgx_video_clock *clock);
+bool zgx_video_render_view(const zgx_video_composition *c, const zgx_render_options *options, zgx_video_view_fn build, zgx_render_progress_fn progress, zgx_text_fn error, void *data, void *user, zgx_render_report *out);
+typedef struct zgx_video_still zgx_video_still;
+/* Null, and why to `error`, if it couldn't be drawn. */
+zgx_video_still *zgx_video_render_still(const zgx_render_options *options, uint64_t frame, uint32_t max_width, zgx_text_fn error, void *data, void *user);
+const uint8_t *zgx_video_still_pixels(const zgx_video_still *still, uint32_t size[2], size_t *len);
+bool zgx_video_still_write_png(const zgx_video_still *still, zgx_str path, zgx_text_fn error, void *data, void *user);
+void zgx_video_still_release(zgx_video_still *still);
+/* A script's composition, its texts lent for the call. */
+typedef struct {
+    zgx_str id;
+    float width, height;
+    double fps;
+    uint64_t duration;
+    zgx_str props, defaults, schema; /* JSON */
+} zgx_composition_info;
+typedef void (*zgx_composition_fn)(void *data, void *user, const zgx_composition_info *c);
+bool zgx_video_compositions(zgx_str script, zgx_str selected, zgx_str props, zgx_composition_fn each, zgx_text_fn error, void *data, void *user);
+
+/* A stage: a view on a virtual clock of its own, drawn offscreen; one a
+ * thread at a time. Background 0xRRGGBBAA. */
+typedef struct {
+    float width, height;
+    double fps;
+    float scale;
+    uint32_t background;
+    const zgx_str *fonts;
+    size_t font_count;
+} zgx_stage_options;
+typedef struct zgx_video_stage zgx_video_stage;
+typedef zgx_view *(*zgx_stage_fn)(void *data, void *user, const zgx_runtime *runtime);
+zgx_video_stage *zgx_video_stage_new(const zgx_stage_options *options, zgx_stage_fn build, zgx_text_fn error, void *data, void *user);
+uint64_t zgx_video_stage_frame(zgx_video_stage *stage);
+double zgx_video_stage_time_of(zgx_video_stage *stage, uint64_t frame);
+void zgx_video_stage_pixel_size(zgx_video_stage *stage, uint32_t out[2]);
+/* On a frame (`to` false) or to `frame`, drawing nothing. */
+bool zgx_video_stage_step(zgx_video_stage *stage, bool to, uint64_t frame, zgx_text_fn error, void *data, void *user);
+void zgx_video_stage_settle(zgx_video_stage *stage);
+/* RGBA, premultiplied, width * height * 4 bytes. */
+bool zgx_video_stage_draw(zgx_video_stage *stage, uint8_t *out, size_t len, zgx_text_fn error, void *data, void *user);
+void zgx_video_stage_release(zgx_video_stage *stage);
+
+/* A film: a composition's frames of a file on a stage, the caller's view
+ * or a script's. */
+typedef struct zgx_video_film zgx_video_film;
+typedef struct {
+    double output_fps;
+    uint32_t per_frame, samples;
+} zgx_ticks;
+zgx_ticks zgx_video_ticks(double fps, double file_fps, uint32_t samples, double shutter);
+zgx_video_film *zgx_video_film_new(const zgx_video_composition *c, const zgx_render_options *options, zgx_video_view_fn build, zgx_text_fn error, void *data, void *user);
+zgx_video_film *zgx_video_film_of_script(const zgx_render_options *options, zgx_text_fn error, void *data, void *user);
+/* Its file's frames; its ticks and the frame it stands at, if asked. */
+uint64_t zgx_video_film_frames(zgx_video_film *film, zgx_ticks *out, uint64_t *at);
+/* Its stage, lent while it lives (not to release). */
+zgx_video_stage *zgx_video_film_stage(zgx_video_film *film);
+bool zgx_video_film_step_to(zgx_video_film *film, uint64_t frame, bool composition, zgx_text_fn error, void *data, void *user);
+bool zgx_video_film_skips_frames(zgx_video_film *film);
+bool zgx_video_film_draw(zgx_video_film *film, uint64_t frame, double hold_timeout, uint8_t *out, size_t len, zgx_text_fn error, void *data, void *user);
+bool zgx_video_film_composition(zgx_video_film *film, zgx_composition_fn f, void *data, void *user);
+/* A sequence a script showed; duration -1 on to the end. */
+typedef void (*zgx_track_fn)(void *data, void *user, const uint8_t *name, size_t len, uint64_t from, int64_t duration);
+void zgx_video_film_tracks(zgx_video_film *film, zgx_track_fn f, void *data, void *user);
+typedef struct {
+    zgx_str src;
+    uint64_t from;
+    bool timed;
+    uint64_t duration, trim;
+    double volume;
+    uint64_t fade_in, fade_out;
+    bool looped, optional;
+    const float *volumes;
+    size_t volumes_len;
+} zgx_audio_clip;
+typedef void (*zgx_audio_clip_fn)(void *data, void *user, const zgx_audio_clip *clip);
+void zgx_video_film_audio(zgx_video_film *film, zgx_audio_clip_fn f, void *data, void *user);
+void zgx_video_film_release(zgx_video_film *film);
+
+/* Formats and encoding. */
+uint32_t zgx_video_format_named(zgx_str name);
+uint32_t zgx_video_format_of_path(zgx_str path);
+/* `which` 0 keeps alpha, 1 encoded by ffmpeg. */
+bool zgx_video_format_is(uint32_t format, uint32_t which);
+bool zgx_video_ffmpeg(zgx_text_fn f, void *data, void *user);
+typedef struct {
+    uint32_t format;
+    zgx_str output;
+    uint32_t width, height;
+    double fps;
+    uint32_t quality;
+    zgx_str audio; /* a WAV to mux in */
+    size_t first_index;
+} zgx_encode_options;
+typedef struct zgx_video_sink zgx_video_sink;
+zgx_video_sink *zgx_video_sink_start(const zgx_encode_options *options, zgx_text_fn error, void *data, void *user);
+bool zgx_video_sink_push(zgx_video_sink *sink, const uint8_t *pixels, size_t len, zgx_text_fn error, void *data, void *user);
+/* Waits for the file and lets go of the sink. */
+bool zgx_video_sink_finish(zgx_video_sink *sink, zgx_text_fn error, void *data, void *user);
+
+/* Sounds: interleaved stereo at 48 kHz. */
+typedef struct zgx_video_sound zgx_video_sound;
+zgx_video_sound *zgx_video_sound_decode(zgx_str path, zgx_text_fn error, void *data, void *user);
+zgx_video_sound *zgx_video_sound_new(const float *samples, size_t len);
+const float *zgx_video_sound_samples(const zgx_video_sound *sound, size_t *len);
+void zgx_video_sound_release(zgx_video_sound *sound);
+typedef struct {
+    size_t count;
+    float low, high, floor_db;
+} zgx_bars;
+void zgx_video_bars(const zgx_video_sound *sound, double seconds, const zgx_bars *bars, float *out);
+float zgx_video_level(const zgx_video_sound *sound, double seconds, float floor_db);
+void zgx_video_waveform(const zgx_video_sound *sound, double seconds, double span, float *out, size_t count);
+zgx_video_sound *zgx_video_mix(const zgx_audio_clip *clips, size_t count, double fps, uint64_t frames);
+bool zgx_video_write_wav(zgx_str path, const float *samples, size_t len, zgx_text_fn error, void *data, void *user);
+typedef void (*zgx_cue_fn)(void *data, void *user, double start, double end, const uint8_t *text, size_t len);
+size_t zgx_video_captions(zgx_str text, zgx_cue_fn f, void *data, void *user);
+
+/* Time. Eases: 0 linear, 1 in quad, 2 out quad, 3 in cubic, 4 out cubic,
+ * 5 in-out cubic, 6 out expo, 7 out back. */
+double zgx_video_ease(uint32_t ease, double x);
+typedef double (*zgx_ease_fn)(void *data, double x);
+double zgx_video_interpolate(double x, const double *input, const double *output, size_t count, uint32_t ease, zgx_ease_fn own, void *data, bool clamp);
+typedef struct {
+    double from, to, stiffness, damping, mass, velocity, delay;
+    bool overshoot;
+} zgx_spring;
+double zgx_video_spring(double frame, double fps, const zgx_spring *spring);
+
+/* A player of a script's compositions, live in any app: its picture is
+ * the host view zgx_video_player_name names. Events: kind 0 a frame
+ * (pixels lent, or none), 1 opened (text its name), 2 tracks, 3 stopped,
+ * 4 an error (text). */
+typedef struct zgx_video_player zgx_video_player;
+typedef struct {
+    uint32_t kind;
+    uint64_t frame;
+    uint32_t width, height;
+    const uint8_t *pixels;
+    size_t pixels_len;
+    zgx_str text;
+} zgx_player_event;
+typedef void (*zgx_player_event_fn)(void *data, void *user, const zgx_player_event *event);
+zgx_video_player *zgx_video_player_new(const zgx_runtime *runtime, zgx_str path, float scale, zgx_text_fn error, void *data, void *user);
+const uint8_t *zgx_video_player_name(const zgx_video_player *p, size_t *len);
+void zgx_video_player_listen(const zgx_video_player *p, zgx_player_event_fn f, void *data, void *user);
+bool zgx_video_player_open(const zgx_video_player *p, zgx_str id, zgx_str props, uint64_t frame, zgx_text_fn error, void *data, void *user);
+void zgx_video_player_seek(const zgx_video_player *p, uint64_t frame);
+/* `which` 0 play, 1 loop, 2 seen. */
+void zgx_video_player_set(const zgx_video_player *p, uint32_t which, bool on);
+void zgx_video_player_reload(const zgx_video_player *p);
+uint64_t zgx_video_player_frame(const zgx_video_player *p, bool *playing);
+bool zgx_video_player_error(const zgx_video_player *p, zgx_text_fn f, void *data, void *user);
+bool zgx_video_player_composition(const zgx_video_player *p, zgx_composition_fn f, void *data, void *user);
+void zgx_video_player_tracks(const zgx_video_player *p, zgx_track_fn f, void *data, void *user);
+void zgx_video_player_release(zgx_video_player *p);
+
 #ifdef __cplusplus
 }
 #endif

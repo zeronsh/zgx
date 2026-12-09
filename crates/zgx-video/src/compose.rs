@@ -224,6 +224,12 @@ impl Clock {
     pub fn spring(&self, config: &Spring) -> f64 {
         spring(self.get(), self.fps, config)
     }
+    /// The composition's frame, as the state it is (less no offset): for
+    /// bindings handing it to views built in another language.
+    #[doc(hidden)]
+    pub fn frame_signal(&self) -> &Signal<f64> {
+        &self.frame
+    }
 }
 
 /// The clock of the sequence `cx` is built in.

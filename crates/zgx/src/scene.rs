@@ -8956,6 +8956,74 @@ impl Scene {
     pub(crate) fn remove_held(&mut self, id: NodeId) {
         self.remove_as::<false, true>(id, 0);
     }
+    /// Take `id` and its subtree out of the tree, keeping them: damaged where
+    /// they painted, and with no parent until [`Scene::attach`] gives them
+    /// one (`compose::portable`, a subtree moved rather than built again).
+    /// Nothing reaches a detached subtree; panics for the root.
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn detach(&mut self, id: NodeId) {
+        self.settle_children();
+        self.content_revision = self.content_revision.wrapping_add(1);
+        assert_ne!(id, self.root, "cannot detach scene root");
+        self.damage_subtree(id);
+        let parent = self.node(id).parent.unwrap();
+        self.finish_pending_children();
+        self.node_mut(parent)
+            .children
+            .get_mut()
+            .retain(|child| *child != id);
+        self.node_mut(id).parent = None;
+        self.invalidate_layout(parent);
+        if self.kept_any.get() {
+            self.children_moved(parent);
+        }
+        self.children_changed(parent);
+    }
+    /// Give `id`, a subtree [`Scene::detach`] took out, `parent` as its last
+    /// child: laid out and painted again there.
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn attach(&mut self, id: NodeId, parent: NodeId) {
+        self.settle_children();
+        self.finish_pending_children();
+        self.content_revision = self.content_revision.wrapping_add(1);
+        debug_assert!(self.node(id).parent.is_none(), "attach of an attached node");
+        self.node_mut(id).parent = Some(parent);
+        self.node_mut(parent).children.get_mut().push(id);
+        self.mark_subtree_moved(id);
+        self.invalidate_layout(parent);
+        self.children_changed(parent);
+    }
+    /// Whether `id` is live and reached from the root, not in a subtree
+    /// [`Scene::detach`] took out.
+    pub(crate) fn attached(&self, id: NodeId) -> bool {
+        let mut at = id;
+        while self.contains(at) {
+            if at == self.root {
+                return true;
+            }
+            match self.node(at).parent {
+                Some(parent) => at = parent,
+                None => return false,
+            }
+        }
+        false
+    }
+    /// Every node of `id`'s subtree laid out and painted again, as nodes new
+    /// to their place are (`attach`).
+    fn mark_subtree_moved(&mut self, id: NodeId) {
+        let mut stack = vec![id];
+        while let Some(at) = stack.pop() {
+            let node = self.node_mut(at);
+            node.dirty |= LAYOUT | PAINT;
+            node.arrange_dirty = true;
+            node.ink.set(None);
+            node.bounds_valid.set(0);
+            self.dirty.push(at);
+            stack.extend_from_slice(self.children(at));
+        }
+    }
     /// `append_held`, for a caller off the hot path (a canvas's text cut
     /// by a clip or wrapped): `append_held` keeps its one caller, a
     /// canvas's plain line, and is inlined there.
