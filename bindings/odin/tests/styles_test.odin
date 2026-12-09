@@ -142,3 +142,33 @@ pair_and_four_sided_styles_reach_the_element :: proc(t: ^testing.T) {
 	testing.expectf(t, a[0] >= b[0] + 19, "bordered %v, plain %v", a, b)
 	testing.expect(t, ui.has_text(h, "faded"))
 }
+
+@(test)
+sizes_rows_and_outline_styles_reach_the_element :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	sized, square, first, second := ui.ref(), ui.ref(), ui.ref(), ui.ref()
+	defer for r in ([]ui.Ref{sized, square, first, second}) {ui.release_ref(r)}
+	ui.mount(h, ui.column({
+		// Width and height at once, or one number for both.
+		ui.row({ui.div({ui.ref(sized), ui.size(40, 24)}), ui.div({ui.ref(square), ui.size(30)})}),
+		// Row tracks as text: the second row starts 20 down.
+		ui.grid({ui.cols(1), ui.rows("20 30"), ui.div({ui.ref(first), ui.h(5)}), ui.div({ui.ref(second), ui.h(5)})}),
+		ui.grid({ui.cols(2), ui.rows(2), ui.text({"counted rows"})}),
+		ui.div({
+			ui.w(40), ui.h(40), ui.outline(2), ui.outline_style("dotted"), ui.outline_dash(4, 2),
+			ui.origin(0, 0), ui.scale(1.5), ui.object_position(0.5, 0), ui.slice(1, 2, 3, 4),
+			ui.text({"outlined"}),
+		}),
+	}))
+	ui.wait(h, 0)
+	s, _ := ui.bounds(sized)
+	testing.expectf(t, s[2] >= 39.5 && s[2] <= 40.5 && s[3] >= 23.5 && s[3] <= 24.5, "sized %v", s)
+	q, _ := ui.bounds(square)
+	testing.expectf(t, q[2] >= 29.5 && q[2] <= 30.5 && q[3] >= 29.5 && q[3] <= 30.5, "square %v", q)
+	r, _ := ui.bounds(second)
+	f, _ := ui.bounds(first)
+	testing.expectf(t, r[1] >= f[1] + 19.5 && r[1] <= f[1] + 20.5, "second row %v, first %v", r, f)
+	testing.expect(t, ui.has_text(h, "counted rows"))
+	testing.expect(t, ui.has_text(h, "outlined"))
+}
