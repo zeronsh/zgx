@@ -526,6 +526,19 @@ unsafe fn slice<'a, T>(at: *const T, len: usize) -> &'a [T] {
 /// long as the view.
 pub unsafe fn build(raw: &RawTree) -> View {
     let composed = composed();
+    if composed.is_none() && animating().is_none() && !ids() {
+        // SAFETY: the caller's.
+        let tree = unsafe { Plain::of(raw) };
+        // SAFETY: the caller's.
+        let view = unsafe { tree.view() };
+        // Named elements: built again once, if an owner or the app's
+        // first animation comes (`keep`).
+        if tree.named.get() == Some(true) {
+            // SAFETY: the caller's.
+            return keep(view, unsafe { Copied::of(raw) }, (false, false));
+        }
+        return view;
+    }
     if composed.is_none() || !animates() {
         // SAFETY: the caller's.
         let nodes = unsafe { slice(raw.nodes, raw.nodes_len) };
@@ -560,8 +573,13 @@ pub fn around(element: View, wrapper: View) -> View {
 /// # Safety
 /// As [`build`]'s.
 unsafe fn build_row(raw: &RawTree) -> View {
+    let composed = composed();
+    if composed.is_none() && animating().is_none() && !ids() {
+        // SAFETY: the caller's.
+        return unsafe { Plain::of(raw).view() };
+    }
     // SAFETY: the caller's.
-    unsafe { tree_view(raw, composed()) }
+    unsafe { tree_view(raw, composed) }
 }
 
 /// `raw`'s view, its elements selectors can name mount points if
@@ -724,6 +742,142 @@ impl Copied {
             kids: self.kids.as_ptr(),
             kids_len: self.kids.len(),
         }
+    }
+}
+
+/// A tree no hook makes elements of (the thread has no registry, no
+/// animation and no ids on): most trees, and every tree of an app that
+/// composes nothing. Its nodes of the core's first kinds, without an
+/// area's properties or a name, are made as they were before any of those
+/// existed (`Plain::made`), each a node's test from `made::<false>`'s path;
+/// any other, with what it holds, goes through `made::<false>`
+/// (`Plain::rare`). A C app's build and its lists' rows take only this.
+struct Plain<'a> {
+    nodes: &'a [RawNode],
+    props: &'a [RawProp],
+    kids: &'a [u32],
+    /// Whether it names an element (`flag::NAMED`), once a rare node asked
+    /// (`build` keeps a tree that does): a tree whose nodes are all plain
+    /// names none.
+    named: std::cell::Cell<Option<bool>>,
+}
+impl Plain<'_> {
+    /// # Safety
+    /// As [`build`]'s.
+    unsafe fn of(raw: &RawTree) -> Self {
+        // SAFETY: the caller's.
+        unsafe {
+            Plain {
+                nodes: slice(raw.nodes, raw.nodes_len),
+                props: slice(raw.props, raw.props_len),
+                kids: slice(raw.kids, raw.kids_len),
+                named: std::cell::Cell::new(None),
+            }
+        }
+    }
+    /// # Safety
+    /// As [`build`]'s.
+    unsafe fn view(&self) -> View {
+        match self.nodes.len() {
+            0 => div(),
+            // SAFETY: the caller's.
+            len => unsafe { self.made(len - 1) },
+        }
+    }
+    /// Node `at`'s view, with its children's, as [`made`] makes it.
+    ///
+    /// # Safety
+    /// As [`build`]'s.
+    unsafe fn made(&self, at: usize) -> View {
+        let (raw, props, kids) = (&self.nodes[at], self.props, self.kids);
+        if raw.kind > kind::LIST || raw.flags & (flag::AREA | flag::NAMED) != 0 {
+            // SAFETY: the caller's.
+            return unsafe { self.rare(at) };
+        }
+        let own = props
+            .get(raw.props as usize..(raw.props as usize).saturating_add(raw.props_len as usize))
+            .unwrap_or(&[]);
+        let mut view = match raw.kind {
+            kind::ROW => row(),
+            kind::DIV => div(),
+            // SAFETY: the caller's.
+            kind::TEXT => unsafe { text_of(own) },
+            kind::BUTTON => button(),
+            // SAFETY: the caller's.
+            kind::LIST => unsafe { list_of(own) },
+            _ => column(),
+        };
+        if raw.flags & flag::STYLED != 0 {
+            // SAFETY: the caller's.
+            view = unsafe { styled(view, own) };
+        } else {
+            // A transform's parts and single corners combine (`apply_in`);
+            // every other style applies alone, as it is read.
+            let combined = own.iter().any(|p| {
+                Prop::ALL
+                    .get(p.prop as usize)
+                    .is_some_and(|prop| is_transform(*prop) || is_corner(*prop))
+            });
+            let mut lits: smallvec::SmallVec<[(Prop, Lit); 8]> = smallvec::SmallVec::new();
+            for p in own {
+                match p.prop {
+                    extra::ON_CLICK if p.tag == tag::FN && p.a != 0 => {
+                        // SAFETY: a function of this type, the caller's.
+                        let f: Callback =
+                            unsafe { std::mem::transmute::<usize, Callback>(p.a as usize) };
+                        let (data, user) =
+                            (p.b as usize as *mut c_void, p.c as usize as *mut c_void);
+                        // SAFETY: the caller's: live as long as the view.
+                        view = view.on_click(move || unsafe { f(data, user) });
+                    }
+                    // Texts, lists' settings and what selectors match: read apart.
+                    0xF000.. => {}
+                    prop => {
+                        if let (Some(prop), Some(lit)) = (Prop::ALL.get(prop as usize), lit(p)) {
+                            if combined {
+                                lits.push((*prop, lit));
+                            } else {
+                                apply(view.styles_mut(), *prop, &lit);
+                            }
+                        }
+                    }
+                }
+            }
+            if !lits.is_empty() {
+                apply_in(view.styles_mut(), &lits);
+            }
+        }
+        let range = raw.kids as usize..(raw.kids as usize).saturating_add(raw.kids_len as usize);
+        for &kid in kids.get(range).unwrap_or(&[]) {
+            if (kid as usize) < at {
+                // SAFETY: the caller's.
+                view = view.child(unsafe { self.made(kid as usize) });
+            }
+        }
+        view
+    }
+    /// Node `at`, of a later kind or with an area's properties or a name,
+    /// made whole by `made::<false>`.
+    ///
+    /// # Safety
+    /// As [`build`]'s.
+    #[cold]
+    #[inline(never)]
+    unsafe fn rare(&self, at: usize) -> View {
+        if self.named.get().is_none() {
+            let named = self.nodes.iter().any(|n| n.flags & flag::NAMED != 0);
+            self.named.set(Some(named));
+        }
+        let tree = Tree {
+            nodes: self.nodes,
+            props: self.props,
+            kids: self.kids,
+            composed: None,
+            animating: None,
+            ids: false,
+        };
+        // SAFETY: the caller's.
+        unsafe { made::<false>(&tree, at) }
     }
 }
 
