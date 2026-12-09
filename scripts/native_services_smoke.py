@@ -121,7 +121,7 @@ def main():
                     while token not in (args.output/'application.log').read_text():
                         if time.monotonic()>deadline or app.poll() is not None:
                             subprocess.run(['grim',str(args.output.resolve()/'timeout.png')],env=env,check=False)
-                            raise RuntimeError('Missing application result: '+token)
+                            raise RuntimeError('Missing application result: '+token+('' if app.poll() is None else f' (the app exited, status {app.returncode})'))
                         time.sleep(.05)
                 def find_dialog(title="Open fixture",seconds=30):
                     deadline=time.monotonic()+seconds

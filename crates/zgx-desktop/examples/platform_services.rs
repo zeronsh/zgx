@@ -176,7 +176,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             cx.tasks.spawn(async move {
                 zgx::timer::sleep(std::time::Duration::from_secs(1)).await;
                 window.dispatch_menu_action(action.as_str());
-                zgx::timer::sleep(std::time::Duration::from_secs(25)).await;
+                // --close-save closes with the overwrite sheet up, 25 s on;
+                // otherwise the probes close the window themselves, and this
+                // only ends a stuck run: a loaded runner has taken over 25 s
+                // to reach their last step.
+                let close = if close_save { 25 } else { 300 };
+                zgx::timer::sleep(std::time::Duration::from_secs(close)).await;
                 window.close();
             });
         }
