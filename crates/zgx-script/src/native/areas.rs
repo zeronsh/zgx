@@ -168,7 +168,35 @@ pub(super) unsafe fn made<const COMPOSED: bool>(
 /// As [`super::build`]'s.
 #[cold]
 #[inline(never)]
-pub(super) unsafe fn apply(mut view: View, own: &[RawProp], kind: u16) -> View {
+pub(super) unsafe fn apply(view: View, own: &[RawProp], kind: u16) -> View {
+    // A sized list gave its list its own properties as it made it
+    // (`containers::list_option`): the rest are what wraps it.
+    if kind == containers::kind::SIZED_LIST {
+        let rest: Vec<RawProp> = own
+            .iter()
+            .filter(|p| !containers::list_option(p.prop))
+            .copied()
+            .collect();
+        // SAFETY: the caller's.
+        return unsafe { apply_props(view, &rest, kind) };
+    }
+    // SAFETY: the caller's.
+    unsafe { apply_props(view, own, kind) }
+}
+
+/// Whether a node of `kind` made `view` a virtual list: one itself, or
+/// (a measured or keyed list's) the component that builds it, which gives
+/// it what is set on it. A list's options reach only these.
+pub(super) fn is_list(view: &View, of: u16) -> bool {
+    view.is_virtual_list()
+        || (matches!(of, kind::LIST | containers::kind::SIZED_LIST) && view.is_component())
+}
+
+/// [`apply`], every property of `own` read.
+///
+/// # Safety
+/// As [`super::build`]'s.
+pub(super) unsafe fn apply_props(mut view: View, own: &[RawProp], kind: u16) -> View {
     let mut present = 0u32;
     for p in own {
         if p.prop >= first_extra(1) {
@@ -194,7 +222,7 @@ pub(super) unsafe fn apply(mut view: View, own: &[RawProp], kind: u16) -> View {
             media::AREA_NUMBER => unsafe { media::apply(view, own) },
             platform::AREA_NUMBER => unsafe { platform::apply(view, own) },
             reactive::AREA_NUMBER => unsafe { reactive::apply(view, own) },
-            text::AREA_NUMBER => unsafe { text::apply(view, own) },
+            text::AREA_NUMBER => unsafe { text::apply(view, own, kind) },
             windows::AREA_NUMBER => unsafe { windows::apply(view, own) },
             _ => view,
         };

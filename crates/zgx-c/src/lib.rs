@@ -944,6 +944,37 @@ pub unsafe extern "C" fn zgx_headless_hover_text(
     true
 }
 
+/// Turns the wheel over the middle of the text showing exactly `text` by
+/// `dx`, `dy` points (positive `dy` scrolls content up, as a trackpad
+/// moving down does), then lays out. False if no text shows it.
+///
+/// # Safety
+/// As `zgx_headless_has_text`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_headless_wheel_text(
+    headless: *mut Headless,
+    text_at: *const u8,
+    len: usize,
+    dx: f32,
+    dy: f32,
+) -> bool {
+    // SAFETY: the caller's.
+    let (headless, Some(text)) = (unsafe { &mut *headless }, unsafe { text(text_at, len) }) else {
+        return false;
+    };
+    let Some((x, y)) = middle_of(headless, text) else {
+        return false;
+    };
+    headless.ui.dispatch(zgx::input::InputEvent::Scroll {
+        x,
+        y,
+        delta_x: dx,
+        delta_y: dy,
+    });
+    headless.settle();
+    true
+}
+
 /// Presses and lets go the key named `name` ("Tab", "ArrowDown", "Escape",
 /// "Home", "PageUp", "F5", or a character), `held` its modifiers (shift 1,
 /// ctrl 2, alt 4, meta 8), where the focus is; lays out. False if the name

@@ -113,6 +113,73 @@ pub unsafe extern "C" fn zgx_scrollbar_style_release(style: *const c_void) {
     drop(unsafe { Rc::from_raw(style.cast::<ScrollbarStyle>()) });
 }
 
+/// A token's value in a subtree's theme (`zgx_theme_new`): its token
+/// (`zgx_token_new`'s, or a built-in's number) and a theme expression
+/// (`"#e5484d"`, `"{surface.raised}"`), `len` bytes.
+#[repr(C)]
+pub struct RawThemeToken {
+    pub token: u32,
+    pub expr: *const u8,
+    pub len: usize,
+}
+
+/// A subtree's theme, for the containers area's `THEME`: the theme named
+/// `name` (`len` bytes; none, the window's, if empty), the `count` tokens
+/// given these values over it, and its font sizes kept whatever the
+/// system's text size if `fixed_text_size`. Null if a token is no token or
+/// its expression no value of it. Let go of with `zgx_theme_release` once
+/// no tree being built names it (an element keeps its own).
+///
+/// # Safety
+/// `name` is `len` bytes and `tokens` `count` tokens, each with its
+/// expression, live for the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_theme_new(
+    name: *const u8,
+    len: usize,
+    tokens: *const RawThemeToken,
+    count: usize,
+    fixed_text_size: bool,
+) -> *const c_void {
+    let mut over = zgx::theme::ThemeOverride::new();
+    // SAFETY: the caller's.
+    match unsafe { crate::text(name, len) } {
+        None | Some("") => {}
+        Some(name) => over = over.theme(name),
+    }
+    let tokens = match count {
+        0 => &[][..],
+        // SAFETY: the caller's.
+        _ => unsafe { std::slice::from_raw_parts(tokens, count) },
+    };
+    for token in tokens {
+        // SAFETY: the caller's.
+        let (Some(id), Some(expr)) = (zgx::theme::TokenId::from_raw(token.token), unsafe {
+            crate::text(token.expr, token.len)
+        }) else {
+            return std::ptr::null();
+        };
+        match over.with_expr(id, expr) {
+            Ok(with) => over = with,
+            Err(_) => return std::ptr::null(),
+        }
+    }
+    if fixed_text_size {
+        over = over.fixed_text_size();
+    }
+    Rc::into_raw(Rc::new(over)).cast()
+}
+
+/// Lets go of a subtree's theme.
+///
+/// # Safety
+/// `theme` came from `zgx_theme_new`, let go of once.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_theme_release(theme: *const c_void) {
+    // SAFETY: the caller's.
+    drop(unsafe { Rc::from_raw(theme.cast::<zgx::theme::ThemeOverride>()) });
+}
+
 /// A focus hold, for the containers area's `SWITCH_KEEP_FOCUS`: a switch
 /// given it finds focus again where `zgx_focus_hold_take` took it, not as
 /// it switches. Freed with `zgx_focus_hold_free`; switches keep their own.

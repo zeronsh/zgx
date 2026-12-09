@@ -3,3 +3,5 @@
 package zgx
 EXTRA_REF :: u16(0xf500)
 EXTRA_ON_CLEANUP :: u16(0xf501)
+EXTRA_MAP :: u16(0xf502)
+EXTRA_MAP_TO :: u16(0xf503)

@@ -258,7 +258,17 @@ staged :: proc(args: []Arg, slot: u8) -> Group {
 hover :: proc(args: []Arg) -> Group {return staged(args, SLOT_HOVER)}
 active :: proc(args: []Arg) -> Group {return staged(args, SLOT_ACTIVE)}
 focus_style :: proc(args: []Arg) -> Group {return staged(args, SLOT_FOCUS)}
-disabled :: proc(args: []Arg) -> Group {return staged(args, SLOT_DISABLED)}
+// `disabled`: its styles while disabled (`ui.disabled({ui.opacity(0.5)})`),
+// or it disabled, taking no clicks or focus and reported disabled to
+// assistive technology: now, or as a state says (`ui.disabled(f.pending)`).
+disabled :: proc {
+	disabled_styles,
+	disabled_bool,
+	disabled_state,
+}
+disabled_styles :: proc(args: []Arg) -> Group {return staged(args, SLOT_DISABLED)}
+disabled_bool :: proc(on: bool) -> Prop {return area_flag(in_events(EXTRA_DISABLED), on)}
+disabled_state :: proc(on: Bool) -> Prop {return {prop = in_events(EXTRA_DISABLED), tag = TAG_STATE_BOOL, a = u64(uintptr(on))}}
 
 // A button's look (Luau's `variant`): its background, text and hover from
 // the theme. Put it before the button's own styles, which go over it.
@@ -594,12 +604,26 @@ List :: struct {
 	offset:   Scroll,
 	// What its procs are given: `Row.data`, and `key`'s second argument.
 	data:     rawptr,
+	// Rows of the heights it gives, by place (headers shorter than their
+	// section's rows): asked for every row at once, again as the count or
+	// a state it reads changes.
+	heights:  proc(r: Row) -> f32,
+	// With `heights`: rows that stick at the top while their section
+	// shows (section headers), pushed up by the next; asked as heights are.
+	sticky:   proc(r: Row) -> bool,
+	// How far below the top sticky rows stick.
+	sticky_top: f32,
+	// Rows measured as they are shown, until then the height this gives at
+	// the list's width (0 until it is laid out): asked again for the rows
+	// not shown as the width changes, so the scrollbar is right before
+	// rows are seen.
+	estimate: proc(r: Row, width: f32) -> f32,
 }
 
 list :: proc(l: List, args: []Arg = nil) -> Node {
-	own: [9]Raw_Prop
+	own: [13]Raw_Prop
 	n := 0
-	put :: proc(own: ^[9]Raw_Prop, n: ^int, p: Raw_Prop) {own[n^] = p; n^ += 1}
+	put :: proc(own: ^[13]Raw_Prop, n: ^int, p: Raw_Prop) {own[n^] = p; n^ += 1}
 	switch c in l.count {
 	case int:
 		put(&own, &n, {prop = EXTRA_LIST_COUNT, tag = TAG_NUM, a = transmute(u64)f64(c)})
@@ -623,7 +647,21 @@ list :: proc(l: List, args: []Arg = nil) -> Node {
 	} else {
 		put(&own, &n, {prop = EXTRA_LIST_ROW, tag = TAG_FN, a = u64(uintptr(rawptr(call_row))), b = row, c = data})
 	}
-	return node(KIND_LIST, args, own[:n])
+	if l.heights == nil && l.estimate == nil {
+		return node(KIND_LIST, args, own[:n])
+	}
+	// Heights given or estimated: the containers area's list.
+	if l.heights != nil {
+		put(&own, &n, {prop = in_containers(EXTRA_LIST_HEIGHTS), tag = TAG_FN, a = u64(uintptr(rawptr(call_heights))), b = u64(uintptr(rawptr(l.heights))), c = data})
+	}
+	if l.heights != nil && l.sticky != nil {
+		put(&own, &n, {prop = in_containers(EXTRA_LIST_STICKY), tag = TAG_FN, a = u64(uintptr(rawptr(call_sticky))), b = u64(uintptr(rawptr(l.sticky))), c = data})
+		put(&own, &n, {prop = in_containers(EXTRA_LIST_STICKY_TOP), tag = TAG_NUM, a = transmute(u64)f64(l.sticky_top)})
+	}
+	if l.estimate != nil {
+		put(&own, &n, {prop = in_containers(EXTRA_LIST_ESTIMATE), tag = TAG_FN, a = u64(uintptr(rawptr(call_estimate))), b = u64(uintptr(rawptr(l.estimate))), c = data})
+	}
+	return node(in_containers(KIND_SIZED_LIST), args, own[:n])
 }
 
 // A row's tree, handed to zgx in `out`: the arrays as they are (the row's
@@ -658,6 +696,27 @@ call_row :: proc "c" (data: rawptr, user: rawptr, index: u64, out: ^Raw_Tree) {
 call_keyed_row :: proc "c" (data: rawptr, user: rawptr, key: u64, index: u64, at: rawptr, out: ^Raw_Tree) {
 	context = handler_context
 	row_tree(cast(proc(r: Row) -> Node)data, {index = int(index), key = key, at = Int(at), data = user}, out)
+}
+@(private)
+call_heights :: proc "c" (data: rawptr, user: rawptr, count: u64, out: [^]f32) {
+	context = handler_context
+	height := cast(proc(r: Row) -> f32)data
+	for i in 0 ..< int(count) {
+		out[i] = height({index = i, data = user})
+	}
+}
+@(private)
+call_sticky :: proc "c" (data: rawptr, user: rawptr, count: u64, out: [^]bool) {
+	context = handler_context
+	sticky := cast(proc(r: Row) -> bool)data
+	for i in 0 ..< int(count) {
+		out[i] = sticky({index = i, data = user})
+	}
+}
+@(private)
+call_estimate :: proc "c" (data: rawptr, user: rawptr, index: u64, key: u64, width: f32) -> f32 {
+	context = handler_context
+	return (cast(proc(r: Row, width: f32) -> f32)data)({index = int(index), key = key, data = user}, width)
 }
 @(private)
 call_keys :: proc "c" (data: rawptr, user: rawptr, count: u64, out: [^]u64) {
@@ -1230,6 +1289,11 @@ click_button :: proc(h: Headless, s: string, button: int) -> bool {
 // Moves the pointer over the text showing exactly `s`.
 hover_over :: proc(h: Headless, s: string) -> bool {
 	return zgx_headless_hover_text(Raw_Headless(h), raw_data(s), uint(len(s)))
+}
+// Turns the wheel over the text showing exactly `s` by `dx`, `dy` points
+// (positive `dy` scrolls content up, as a trackpad moving down does).
+wheel_over :: proc(h: Headless, s: string, dx, dy: f32) -> bool {
+	return zgx_headless_wheel_text(Raw_Headless(h), raw_data(s), uint(len(s)), dx, dy)
 }
 // Reports the system's display settings and the modifier keys held, as a
 // desktop host does: what `prefers()` and `modifiers()` read.

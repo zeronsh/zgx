@@ -100,6 +100,7 @@ pub(super) const AREA: Area = Area {
         ("ON_AT_END", extra::ON_AT_END),
         ("LIST_NAVIGATION", extra::LIST_NAVIGATION),
         ("ON_COPY", extra::ON_COPY),
+        ("DISABLED", extra::DISABLED),
     ],
 };
 
@@ -228,6 +229,10 @@ pub mod extra {
     /// answering with `copy_answer`, or nothing for the selection's own
     /// text.
     pub const ON_COPY: u16 = AT + 48;
+    /// Disabled: it takes no clicks or focus, shows its disabled styles,
+    /// and assistive technology reports it disabled (a boolean, or a
+    /// boolean state followed).
+    pub const DISABLED: u16 = AT + 49;
 }
 
 /// Which event a [`RawEvent`] is.
@@ -394,6 +399,12 @@ pub(super) unsafe fn apply(mut view: View, own: &[RawProp]) -> View {
             extra::FOCUSABLE => view = view.focusable(flag),
             extra::FOCUS_ON_PRESS => view = view.focus_on_press(flag),
             extra::POINTER_EVENTS if p.tag == tag::BOOL => view = view.pointer_events(flag),
+            extra::DISABLED if p.tag == tag::BOOL => view = view.disabled(flag),
+            extra::DISABLED if p.tag == tag::STATE_BOOL && p.a != 0 => {
+                // SAFETY: the caller's.
+                let on = unsafe { crate::native::held::<bool>(p.a) };
+                view = view.disabled_when(move || on.get());
+            }
             extra::WINDOW_DRAG if flag => view = view.window_drag(),
             prop if (extra::ON_KEY..=extra::ON_MOUNT).contains(&prop)
                 && p.tag == tag::FN

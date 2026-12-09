@@ -30,6 +30,21 @@ typedef struct zgx_scrollbar_style {
 const void *zgx_scrollbar_style_new(const zgx_scrollbar_style *style);
 void zgx_scrollbar_style_release(const void *style);
 
+/* A token's value in a subtree's theme: its token and a theme expression
+ * ("#e5484d", "{surface.raised}"), `len` bytes. */
+typedef struct zgx_theme_token {
+    uint32_t token;
+    const uint8_t *expr;
+    size_t len;
+} zgx_theme_token;
+/* A subtree's theme, for ZGX_EXTRA_THEME: the theme named `name` (none, the
+ * window's, if empty), the `count` tokens given these values over it, and
+ * its font sizes kept whatever the system's text size if `fixed_text_size`.
+ * NULL if a token is no token or its expression no value of it. Let go of
+ * with zgx_theme_release once no tree being built names it. */
+const void *zgx_theme_new(const uint8_t *name, size_t len, const zgx_theme_token *tokens, size_t count, bool fixed_text_size);
+void zgx_theme_release(const void *theme);
+
 /* A focus hold, for ZGX_EXTRA_SWITCH_KEEP_FOCUS: a switch given it finds
  * focus again where zgx_focus_hold_take took it (before the app runs what
  * may move focus), not as it switches; _forget drops what was taken. */

@@ -220,6 +220,9 @@ bool zgx_headless_click_text(zgx_headless *headless, const uint8_t *text, size_t
  * secondary, 4 back, 5 forward. */
 bool zgx_headless_click_button(zgx_headless *headless, const uint8_t *text, size_t len, uint32_t button);
 bool zgx_headless_hover_text(zgx_headless *headless, const uint8_t *text, size_t len);
+/* Turns the wheel over the middle of the text showing exactly `text` by
+ * `dx`, `dy` points (positive `dy` scrolls content up), then lays out. */
+bool zgx_headless_wheel_text(zgx_headless *headless, const uint8_t *text, size_t len, float dx, float dy);
 /* Reports the system's display settings (zgx_prefers' bits) and the modifier
  * keys held (zgx_modifiers'), as a desktop host does. */
 void zgx_headless_system(zgx_headless *headless, uint32_t prefers, uint32_t held);
