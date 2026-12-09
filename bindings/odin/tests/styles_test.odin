@@ -172,3 +172,26 @@ sizes_rows_and_outline_styles_reach_the_element :: proc(t: ^testing.T) {
 	testing.expect(t, ui.has_text(h, "counted rows"))
 	testing.expect(t, ui.has_text(h, "outlined"))
 }
+
+@(test)
+gradients_and_shadows_build_from_their_values :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	r := ui.ref()
+	defer ui.release_ref(r)
+	glow := ui.Shadow{y = 2, blur = 8, color = ui.rgba(0x00000060)}
+	ui.mount(h, ui.column({
+		ui.div({
+			ui.ref(r), ui.w(40), ui.h(40),
+			ui.gradient(90, {0, ui.rgb(0xff0000)}, {0.5, ui.rgb(0x00ff00)}, {1, ui.rgb(0x0000ff)}),
+			ui.shadow(glow, {x = 1, color = ui.rgb(0xffffff)}),
+			ui.inset_shadow(glow),
+			ui.drop_shadow(glow),
+		}),
+		ui.div({ui.shadow(.LG), ui.text({"tokens still"})}),
+	}))
+	ui.wait(h, 0)
+	testing.expect(t, ui.has_text(h, "tokens still"))
+	b, ok := ui.bounds(r)
+	testing.expect(t, ok && b[2] >= 39.5 && b[2] <= 40.5)
+}

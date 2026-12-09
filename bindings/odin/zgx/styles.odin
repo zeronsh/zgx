@@ -668,7 +668,15 @@ rounded_bl :: proc {rounded_bl_num, rounded_bl_scale, rounded_bl_token}
 shadow_scale :: #force_inline proc(t: Shadow_Token) -> Prop {return token_prop(.Shadow, u32(t))}
 @(private = "file")
 shadow_token :: #force_inline proc(t: Token) -> Prop {return token_prop(.Shadow, t.id)}
-shadow :: proc {shadow_scale, shadow_token}
+@(private = "file")
+shadow_shadows :: #force_inline proc(shadows: ..Shadow) -> Prop {return shadows_prop(.Shadow, shadows)}
+shadow :: proc {shadow_scale, shadow_token, shadow_shadows}
+
+inset_shadow :: #force_inline proc(shadows: ..Shadow) -> Prop {return shadows_prop(.Inset_Shadow, shadows)}
+
+drop_shadow :: #force_inline proc(shadows: ..Shadow) -> Prop {return shadows_prop(.Drop_Shadow, shadows)}
+
+gradient :: #force_inline proc(angle: f32, stops: ..Gradient_Stop) -> Prop {return gradient_prop(.Gradient, angle, stops)}
 
 @(private = "file")
 font_scale :: #force_inline proc(t: Font_Token) -> Prop {return token_prop(.Font, u32(t))}

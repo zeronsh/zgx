@@ -702,7 +702,7 @@ jobs:
       # zgx-script's tests of native trees: the `native` feature, which
       # zgx-c turns on and the workspace's test runs leave off.
       - name: zgx-script, native trees
-        run: cargo test -p zgx-script --features native --test compose_memory_native --test compose_remove_native --locked
+        run: cargo test -p zgx-script --features native --test compose_memory_native --test compose_remove_native --test styles_native --locked
       - name: Remote compile cache
         if: always() && env.RUSTC_WRAPPER != ''
         shell: bash
