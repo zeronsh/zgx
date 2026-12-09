@@ -131,7 +131,13 @@ fn run(luau: bool, n: usize) -> ([Phase; 4], usize) {
                 let composition = zgx_script::Composition::of(&ui.runtime);
                 let owner = composition.owner("wraps");
                 composition
-                    .wrap(owner, "#nowhere", 0, |el| el)
+                    .contribute(
+                        owner,
+                        "#nowhere",
+                        zgx_script::Placement::Wrap,
+                        0,
+                        |el: View| el,
+                    )
                     .expect("a target");
             }
             if std::env::var("COMPOSE").is_ok_and(|c| c == "unrelated") {
@@ -165,9 +171,13 @@ fn run(luau: bool, n: usize) -> ([Phase; 4], usize) {
             for _ in 0..wraps() {
                 let card = composition.owner("card");
                 composition
-                    .wrap(card, "#first", 0, |el| {
-                        column().gap(2.).child(text("Card")).child(el)
-                    })
+                    .contribute(
+                        card,
+                        "#first",
+                        zgx_script::Placement::Wrap,
+                        0,
+                        |el: View| column().gap(2.).child(text("Card")).child(el),
+                    )
                     .expect("a target");
                 ui.prepare_frame();
                 composition.retract(card).expect("an owner");
@@ -181,7 +191,13 @@ fn run(luau: bool, n: usize) -> ([Phase; 4], usize) {
         let owner = composition.owner("first");
         measure(&mut phases[3], || {
             match rebuild.as_str() {
-                "wrap" => composition.wrap(owner, "#nowhere", 0, |el| el),
+                "wrap" => composition.contribute(
+                    owner,
+                    "#nowhere",
+                    zgx_script::Placement::Wrap,
+                    0,
+                    |el: View| el,
+                ),
                 _ => composition.contribute(
                     owner,
                     "#nowhere",

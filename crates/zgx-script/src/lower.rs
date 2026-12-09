@@ -1941,7 +1941,7 @@ fn filtered_handler(
 /// The places of `ids` in the order `value` lists them: those it names
 /// first, the rest after them as they were (an order filter moves
 /// children; `hidden` hides them).
-fn reordered(ids: &[Value], value: &Value) -> Vec<usize> {
+pub(crate) fn reordered(ids: &[Value], value: &Value) -> Vec<usize> {
     let mut places = Vec::with_capacity(ids.len());
     if let Value::List(listed) = value {
         for listed in listed.iter() {
@@ -5957,7 +5957,13 @@ fn layout_box(inner: View, layout: &LayoutAnim, vm: &Rc<Vm>, low: &Rc<Lowering>)
             }
             engine.set_now(from);
             let (ease, duration) = layout_ease(&layout);
-            engine.tween(vm2.clone(), to, duration, ease, Default::default());
+            engine.tween(
+                crate::anime::param::ClipOwner::Script(vm2.clone()),
+                to,
+                duration,
+                ease,
+                Default::default(),
+            );
         });
         handle.retain(effect);
     });
@@ -8325,7 +8331,7 @@ fn resolve(source: &Owned, ty: Ty, scalar: Option<&Signal<f32>>, vm: &Vm) -> Opt
                 (Some(a), Some(b)) => {
                     let (a, b) = (lit(a, ty)?, lit(b, ty)?);
                     match ty {
-                        Ty::Color => mix_theme(&a, &b, t).or_else(|| lerp(&a, &b, t)),
+                        Ty::Color => mixed(&a, &b, t),
                         _ => lerp(&a, &b, t),
                     }
                 }
@@ -8360,6 +8366,11 @@ fn mix_theme(a: &Lit, b: &Lit, t: f32) -> Option<Lit> {
         (Lit::Color(a), Lit::Token(b)) => Lit::Mix(*b, Themed::Value(*a), 1. - t),
         _ => return None,
     })
+}
+/// `a` `t` of the way to `b`: numbers, pairs, colours, theme colours.
+#[inline]
+pub(crate) fn mixed(a: &Lit, b: &Lit, t: f32) -> Option<Lit> {
+    mix_theme(a, b, t).or_else(|| lerp(a, b, t))
 }
 fn lerp(a: &Lit, b: &Lit, t: f32) -> Option<Lit> {
     let mix = |x: f32, y: f32| x + (y - x) * t;

@@ -1056,11 +1056,12 @@ call_filter_handler :: proc "c" (data, _: rawptr) -> bool {
 	return (cast(proc() -> bool)data)()
 }
 
-// Text prop `prop` ("text", "label", "tooltip", "class", or a style written
-// as text: a colour's "#rrggbbaa", "50%") of each element `target` names, as
-// `f` gives it, after the filters before it by `priority`; where it has none,
-// `f` is given "". An Odin tree's element takes "text" and styles; the rest
-// apply in script hosts.
+// Text prop `prop` ("text", "label", "tooltip", "class", a style written as
+// text: a colour's "#rrggbbaa", "50%", or "order": the children's keys, each
+// its id or else its place from 1, apart by spaces, given back in the order
+// they go) of each element `target` names, as `f` gives it, after the filters
+// before it by `priority`; where it has none, `f` is given "". Every element
+// takes them, an Odin tree's too, its own value read back.
 filter_text :: proc(o: Owner, target, prop: string, f: proc(text: string) -> string, priority := 0) -> Compose_Error {
 	return Compose_Error(
 		zgx_filter_text(
@@ -1069,8 +1070,7 @@ filter_text :: proc(o: Owner, target, prop: string, f: proc(text: string) -> str
 		),
 	)
 }
-// Yes-or-no prop `prop` ("hidden" or "disabled"), as `f` gives it. An Odin
-// tree's element takes "hidden"; the rest apply in script hosts.
+// Yes-or-no prop `prop` ("hidden" or "disabled"), as `f` gives it.
 filter_bool :: proc(o: Owner, target, prop: string, f: proc(value: bool) -> bool, priority := 0) -> Compose_Error {
 	return Compose_Error(
 		zgx_filter_bool(
@@ -1079,8 +1079,8 @@ filter_bool :: proc(o: Owner, target, prop: string, f: proc(value: bool) -> bool
 		),
 	)
 }
-// A style's number `prop` ("w", "opacity", "p"…), as `f` gives it. An Odin
-// tree's element's own style isn't read back: `f` is given NaN there.
+// A style's number `prop` ("w", "opacity", "p"…), as `f` gives it: given the
+// element's own, an Odin tree's read back (NaN where it sets none).
 filter_number :: proc(o: Owner, target, prop: string, f: proc(value: f64) -> f64, priority := 0) -> Compose_Error {
 	return Compose_Error(
 		zgx_filter_number(
@@ -1089,9 +1089,8 @@ filter_number :: proc(o: Owner, target, prop: string, f: proc(value: f64) -> f64
 		),
 	)
 }
-// Handler `prop` ("on_click"…): as it is called, the element's runs if `f`
-// says so. An Odin tree's element takes "on_click"; the rest apply in script
-// hosts.
+// Handler `prop`, any of the 17 ("on_click", "on_press", "on_key", "on_hover"…):
+// as it is called, the element's runs if `f` says so.
 filter_handler :: proc(o: Owner, target, prop: string, f: proc() -> bool, priority := 0) -> Compose_Error {
 	return Compose_Error(
 		zgx_filter_handler(

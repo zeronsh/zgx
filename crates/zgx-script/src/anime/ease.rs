@@ -179,7 +179,7 @@ pub(crate) enum Ease {
     Piecewise(Rc<[(f64, f64)]>),
     Spring(Rc<Spring>),
     /// A script function: called every frame, so it costs a script call.
-    Script(mlua::Function),
+    Script(super::param::Func),
     /// Played backwards: a reversed or alternating iteration.
     Mirror(Rc<Ease>),
 }
@@ -211,7 +211,20 @@ impl Ease {
     /// anime.js v4's default: `out(2)`.
     pub const DEFAULT: Ease = Ease::Curve(Mode::Out, Base::Power(2.));
 
+    #[inline]
     pub fn at(&self, t: f64, vm: Option<&crate::Vm>) -> f64 {
+        self.eval(t, &|f, t| f.num(t, vm))
+    }
+    /// [`Ease::at`] with no VM, a script's ease as linear: it reaches no
+    /// `Vm`, so hosts without one (zgx-c) link none.
+    #[inline]
+    pub fn at_native(&self, t: f64) -> f64 {
+        self.eval(t, &|_, t| t)
+    }
+    /// The one match both take: `script` runs a function's ease. Generic,
+    /// not `&dyn Fn`: it recurses (`Mirror`), so it is not inlined, and each
+    /// caller's copy calls its `script` inline.
+    fn eval<F: Fn(&super::param::Func, f64) -> f64>(&self, t: f64, script: &F) -> f64 {
         match self {
             Ease::Linear => t,
             Ease::Curve(mode, base) => base.apply(*mode, t),
@@ -245,14 +258,8 @@ impl Ease {
                     spring.at(t * spring.settle)
                 }
             }
-            Ease::Mirror(inner) => 1. - inner.at(1. - t, vm),
-            Ease::Script(f) => match vm {
-                Some(vm) => vm.call::<f64>(f, t).unwrap_or_else(|e| {
-                    vm.report(e);
-                    t
-                }),
-                None => t,
-            },
+            Ease::Script(f) => script(f, t),
+            Ease::Mirror(inner) => 1. - inner.eval(1. - t, script),
         }
     }
     /// The duration a spring sets for tweens that do not give their own.

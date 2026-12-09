@@ -64,6 +64,35 @@ ui.canvas({ui.h(120), ui.w_full(), ui.draw(draw_chart, &prices)})
 ui.rich({"Read the ", ui.span({"guide", ui.href(url), ui.color(.Accent)}), "."})
 ```
 
+A style bound to a `ui.tween`, `ui.spring` or `ui.loop` animates as its
+state changes, stepped in Rust, never calling Odin a frame
+(`zgx/anim.odin`); `ui.spring_to` runs a number state to a target:
+
+```odin
+ui.column({ui.animated(.W, ui.tween(open, ms = 120, from = 40, to = 200)), ui.animated(.Opacity, ui.loop(ms = 800, from = 0.3, to = 1))})
+run := ui.spring_to(page, 3, {response = 300, bounce = 0.1}, landed)
+```
+
+`ui.animate` is Luau's `anime.animate`, run by the same engine: it animates
+the elements an app named (`ui.id`, `ui.class`) by selectors, and the
+`ui.Animation` it returns plays, pauses, seeks, reverses and says where it
+is; callbacks come on events (begin, loop, completion), never a frame
+unasked. An app's elements become anime's as it first animates, so an app
+that never does pays nothing:
+
+```odin
+a := ui.animate("#card", {{"width", 200}, {"opacity", []ui.Anime_Value{0, 1}}}, {duration = 300, ease = "outQuad", on_complete = shown})
+ui.animation_reverse(a)
+```
+
+Timelines, timers, `ui.stagger` and anime's engine and `utils` come with it:
+
+```odin
+tl := ui.timeline(defaults = ui.Animate{duration = 300, ease = "inOut(2)"})
+ui.timeline_add(tl, "#card", {{"x", 100}})
+ui.timeline_add(tl, ".dot", {{"y", -12}}, {delay = ui.stagger(60, from = "center")}, at = "-=100")
+```
+
 ## Plugins: owners
 
 An app's elements carry what selectors match (`ui.id("save")`,
@@ -79,8 +108,9 @@ ui.contribute(tools, "#save", .Before, note_of, &mine, free_mine)
 ui.contribute(tools, "#card", .Wrap, proc(el: ui.Node) -> ui.Node {return ui.column({ui.text({"New"}), el})})
 ui.filter(tools, "#title", "text", proc(s: string) -> string {return "Draft"})
 ui.filter(tools, ".note", "hidden", proc(_: bool) -> bool {return true})
-ui.filter(tools, "#save", "w", proc(w: f64) -> f64 {return 120})           // a style's number (NaN: an Odin tree's own isn't read back)
-ui.filter(tools, "#save", "on_click", proc() -> bool {return confirmed})   // whether the element's handler runs
+ui.filter(tools, "#save", "w", proc(w: f64) -> f64 {return w + 40})        // a style's number, given the element's own
+ui.filter(tools, "#save", "on_click", proc() -> bool {return confirmed})   // whether the element's handler runs (any of the 17)
+ui.filter(tools, "#list", "order", proc(keys: string) -> string {return "b a"})  // children's ids (or places), in the order they go
 ui.retract(tools)                                          // all of it, at once
 ```
 
@@ -100,9 +130,12 @@ the element inside what its proc makes of `el`, the element: wraps stack by
 `priority`, the lowest innermost, and the element moves between them as
 they come and go, its state kept. What an owner adds is a target for other
 owners' (name its elements), never for its own. An Odin tree's elements
-take contributions, `hidden` filters, and a single-literal text's `text`
-filters, by one-part targets;
-the other props filter in script hosts. A contribution's `free` is called
+take every contribution and every filter a script's element does, from
+any owner (Luau's too): `text` (a single-literal text's), `label`,
+`hidden`, `disabled`, `tooltip`, `class` (what selectors then find),
+`order`, every style (each filter given the element's own value) and all
+17 handlers. `items` filters lists whose rows are values, which an Odin
+list (a count and a row proc) isn't. A contribution's `free` is called
 once, as its owner is taken back or the app ends. An owner made after a tree
 mounted applies to it if the tree names an element: give a list whose rows
 name theirs an id too.

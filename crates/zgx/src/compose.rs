@@ -468,6 +468,9 @@ enum Kind {
         multiline: bool,
     },
     Component(Builder),
+    /// A tooltip's wrapper (`View::tooltip`): a component, told apart so
+    /// what filters its text finds it (`View::filter_tooltip`).
+    Tooltip(Builder),
     /// `confined`: a box holding what it mounts, portals included.
     Confined(Box<View>),
     /// `portable`: its key, what it mounts, and a node mounted elsewhere it
@@ -1371,16 +1374,168 @@ impl View {
         self
     }
     /// Styles `f` sets over the view's own and its `reactive_style`'s,
-    /// followed as what `f` reads changes (what filters a style at a point
-    /// composition reaches). Setting none leaves the view's as they are.
+    /// given the view's own as it was built (`written`) and its
+    /// `reactive_style`'s so far (`out`) to read, followed as what `f`
+    /// reads changes (what filters a style at a point composition
+    /// reaches). Setting none leaves the view's as they are.
     #[doc(hidden)]
-    pub fn more_style(mut self, mut f: impl FnMut(&mut Option<Styles>) + 'static) -> Self {
+    pub fn more_style(mut self, mut f: impl FnMut(&Styles, &mut Option<Styles>) + 'static) -> Self {
         let mut own = self.reactive_style.take();
+        let written = self.styles.clone();
         self.reactive_style = Some(Box::new(move |out: &mut Option<Styles>| {
             if let Some(own) = &mut own {
                 own(out);
             }
-            f(out);
+            f(&written, out);
+        }));
+        self
+    }
+    /// Whether it is disabled as `f` makes of whether it was, followed as
+    /// what `f` reads changes (what filters `disabled` at a point
+    /// composition reaches).
+    #[doc(hidden)]
+    pub fn filter_disabled(mut self, mut f: impl FnMut(bool) -> bool + 'static) -> Self {
+        let mut own = self.disabled.take();
+        self.disabled = Some(Box::new(move || f(own.as_mut().is_some_and(|own| own()))));
+        self
+    }
+    /// The name assistive technology reads for it as `f` makes of its own
+    /// (none: unnamed), followed as `accessible_label_when`'s is (what
+    /// filters a label at a point composition reaches).
+    #[doc(hidden)]
+    pub fn filter_label(
+        mut self,
+        mut f: impl FnMut(Option<String>) -> Option<String> + 'static,
+    ) -> Self {
+        let rare = self.rare_mut();
+        let written = rare.accessible_label.take();
+        let mut followed = rare.accessibility.as_mut().and_then(|a| a.label.take());
+        let accessibility = self.accessibility_mut();
+        accessibility.label = Some(Box::new(move || {
+            let own = match &mut followed {
+                Some(followed) => Some(followed()),
+                None => written.clone(),
+            };
+            f(own).unwrap_or_default()
+        }));
+        accessibility.label_optional = true;
+        self
+    }
+    /// Its tooltip's text, if it has one of text (`tooltip`), as `f` makes
+    /// of it, followed as what `f` reads changes (what filters a tooltip at
+    /// a point composition reaches). Any other view stays as it is.
+    #[doc(hidden)]
+    pub fn filter_tooltip(mut self, f: impl Fn(String) -> String + 'static) -> Self {
+        self.kind = match std::mem::replace(&mut self.kind, Kind::Button) {
+            Kind::Tooltip(build) => {
+                let f: Rc<dyn Fn(String) -> String> = Rc::new(f);
+                Kind::Tooltip(Box::new(move |cx| {
+                    crate::compose_tooltip::filtering(f, || build(cx))
+                }))
+            }
+            kind => kind,
+        };
+        self
+    }
+    /// Whether its outermost layer is a tooltip (`tooltip`).
+    #[doc(hidden)]
+    pub fn has_tooltip(&self) -> bool {
+        matches!(self.kind, Kind::Tooltip(_))
+    }
+    /// The view a tooltip is over (`tooltip`) as `f` makes it, as the
+    /// tooltip mounts: what filters an element with a tooltip at a point
+    /// composition reaches change the element, not what shows its tooltip.
+    /// Any other view stays as it is.
+    #[doc(hidden)]
+    pub fn map_tooltip_anchor(mut self, f: impl FnOnce(View) -> View + 'static) -> Self {
+        self.kind = match std::mem::replace(&mut self.kind, Kind::Button) {
+            Kind::Tooltip(build) => Kind::Tooltip(Box::new(move |cx| {
+                crate::compose_tooltip::anchored(Box::new(f), || build(cx))
+            })),
+            kind => kind,
+        };
+        self
+    }
+    /// Its own children (those it has now) in the order `f` gives, given
+    /// their ids, as their places now (`None`: as they are), reordered as
+    /// what `f` reads changes: moved, not made again (what filters an
+    /// element's `order` at a point composition reaches). Children added
+    /// after this are left where they are.
+    #[doc(hidden)]
+    pub fn order_children_when(
+        mut self,
+        mut f: impl FnMut(&[Option<String>]) -> Option<Vec<usize>> + 'static,
+    ) -> Self {
+        if self.children.len() < 2 {
+            return self;
+        }
+        let ids: Vec<Option<String>> = self.children.iter().map(|child| child.id.clone()).collect();
+        let slots: Rc<RefCell<Vec<Option<NodeId>>>> =
+            Rc::new(RefCell::new(vec![None; self.children.len()]));
+        for (at, child) in self.children.iter_mut().enumerate() {
+            let slots = slots.clone();
+            child.mounted.push(Box::new(move |handle: NodeHandle| {
+                slots.borrow_mut()[at] = Some(handle.node())
+            }));
+        }
+        self.on_mount(move |handle| {
+            let Some(mut ui) = handle.ui() else {
+                return;
+            };
+            let (parent, scene) = (handle.node(), ui.scene.clone());
+            ui.bind(parent, move || {
+                let order = f(&ids);
+                let own: Vec<NodeId> = slots.borrow().iter().flatten().copied().collect();
+                let mut scene = scene.borrow_mut();
+                let now = scene.children(parent).to_vec();
+                // Where its own children are, the others staying put.
+                let places: Vec<usize> = now
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, id)| own.contains(id))
+                    .map(|(at, _)| at)
+                    .collect();
+                let wanted: Vec<NodeId> = match order {
+                    Some(order) => order
+                        .iter()
+                        .filter_map(|&at| own.get(at).copied())
+                        .collect(),
+                    None => own.clone(),
+                };
+                if wanted.len() != places.len() {
+                    return;
+                }
+                let mut next = now.clone();
+                for (place, id) in places.iter().zip(wanted) {
+                    next[*place] = id;
+                }
+                if next != now {
+                    scene.reorder_children(parent, &next);
+                }
+            });
+        })
+    }
+    /// Its event listeners heard through `f`: each event is given to `f`
+    /// with what runs them, which it calls or not (what filters a handler
+    /// at a point composition reaches). A view with none stays without.
+    #[doc(hidden)]
+    pub fn filter_events(
+        mut self,
+        mut f: impl FnMut(&mut EventContext, &mut dyn FnMut(&mut EventContext)) + 'static,
+    ) -> Self {
+        if self.events.is_empty() {
+            return self;
+        }
+        let mut listeners = std::mem::take(&mut self.events);
+        self.events.push(Box::new(move |cx: &mut EventContext| {
+            f(cx, &mut |cx: &mut EventContext| {
+                for listener in &mut listeners {
+                    listener(cx);
+                    if cx.stopped_immediately() {
+                        break;
+                    }
+                }
+            })
         }));
         self
     }
@@ -3882,6 +4037,12 @@ pub fn editor_view(label: String, value: crate::widgets::EditorValue, multiline:
 /// state, services and tasks, and returns its view.
 pub fn component(build: impl FnOnce(&mut Context) -> View + 'static) -> View {
     View::new(Kind::Component(Box::new(build)))
+}
+impl View {
+    /// A tooltip's wrapper: a component, told apart (`filter_tooltip`).
+    pub(crate) fn tooltip_kind(build: impl FnOnce(&mut Context) -> View + 'static) -> View {
+        View::new(Kind::Tooltip(Box::new(build)))
+    }
 }
 /// `child`, with `value` provided to its subtree: components inside read it
 /// with [`Context::service`].
@@ -6493,7 +6654,9 @@ pub(crate) fn mount(
     // view, and in a debug build every value a function holds takes stack.
     ui.set_mount_depth(depth + 1);
     let root = match kind {
-        Kind::Component(build) => mount_component(ui, parent, build, view, environment),
+        Kind::Component(build) | Kind::Tooltip(build) => {
+            mount_component(ui, parent, build, view, environment)
+        }
         Kind::Confined(child) => mount_confined(ui, parent, *child, environment),
         Kind::Portable(key, child, adopt) => {
             mount_portable(ui, parent, key, *child, adopt, view, environment)
@@ -10990,6 +11153,8 @@ pub(crate) struct Accessibility {
     modal: bool,
     focus_group: Option<crate::input::FocusGroup>,
     label: Option<Box<dyn FnMut() -> String>>,
+    /// `View::filter_label`: `label` names it only while it says something.
+    label_optional: bool,
     /// `View::adjustable`: what moves a custom slider (boxed: few views
     /// have one).
     adjust: Option<Box<Adjust>>,
@@ -11044,6 +11209,7 @@ impl Accessibility {
         }
         if outer.label.is_some() {
             inner.label = outer.label;
+            inner.label_optional = outer.label_optional;
         }
         if outer.adjust.is_some() {
             inner.adjust = outer.adjust;
@@ -11100,6 +11266,7 @@ fn apply_accessibility(ui: &mut Ui, root: NodeId, accessibility: Accessibility, 
         modal,
         focus_group,
         label,
+        label_optional,
         adjust,
     } = accessibility;
     // Composite widgets keep one Tab stop, as a browser's do.
@@ -11162,14 +11329,21 @@ fn apply_accessibility(ui: &mut Ui, root: NodeId, accessibility: Accessibility, 
     let assistive = ui.assistive();
     if let Some(mut label) = label {
         let tree = ui.semantics.clone();
-        tree.borrow_mut().update(root, |node| node.named = true);
+        if !label_optional {
+            tree.borrow_mut().update(root, |node| node.named = true);
+        }
         let assistive = assistive.clone();
         ui.bind(root, move || {
             if !assistive.get() {
                 return;
             }
             let label = label();
-            tree.borrow_mut().update(root, |node| node.label = label);
+            tree.borrow_mut().update(root, |node| {
+                if label_optional {
+                    node.named = !label.is_empty();
+                }
+                node.label = label;
+            });
         });
     }
     if let Some(mut level) = level_when {
