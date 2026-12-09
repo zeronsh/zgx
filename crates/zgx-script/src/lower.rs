@@ -1941,7 +1941,7 @@ fn filtered_handler(
 /// The places of `ids` in the order `value` lists them: those it names
 /// first, the rest after them as they were (an order filter moves
 /// children; `hidden` hides them).
-fn reordered(ids: &[Value], value: &Value) -> Vec<usize> {
+pub(crate) fn reordered(ids: &[Value], value: &Value) -> Vec<usize> {
     let mut places = Vec::with_capacity(ids.len());
     if let Value::List(listed) = value {
         for listed in listed.iter() {

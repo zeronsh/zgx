@@ -1131,7 +1131,7 @@ pub fn element(mut view: View, parent: &Scope) -> Element {
     loop {
         let kind = std::mem::replace(&mut view.kind, Kind::Container(Layout::Column));
         match kind {
-            Kind::Component(build) => {
+            Kind::Component(build) | Kind::Tooltip(build) => {
                 let mut cx = scope.as_ref().unwrap_or(parent).context();
                 let inner = runtime.untracked(|| build(&mut cx));
                 resources.extend(finish(cx));
@@ -1257,6 +1257,7 @@ pub fn element(mut view: View, parent: &Scope) -> Element {
                     #[cfg(target_os = "macos")]
                     Kind::NativeSurface { .. } => ElementKind::Unsupported("native surface"),
                     Kind::Component(_)
+                    | Kind::Tooltip(_)
                     | Kind::Provider(..)
                     | Kind::Slot(_)
                     | Kind::Confined(_)

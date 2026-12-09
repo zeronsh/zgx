@@ -44,8 +44,8 @@ pub type FilterBoolFn =
     unsafe extern "C" fn(data: *mut c_void, user: *mut c_void, value: bool) -> bool;
 
 /// A number prop (a style: `opacity`, `p`, `w`…) passed through: `value`
-/// as it is (NaN where it has none, as at a native tree's element, whose own
-/// style isn't read back); what it becomes.
+/// as it is, a native tree's element's read back (NaN where it has none);
+/// what it becomes.
 pub type FilterNumberFn =
     unsafe extern "C" fn(data: *mut c_void, user: *mut c_void, value: f64) -> f64;
 /// A handler (`on_click`…) passed through: whether the element's runs, with
@@ -151,11 +151,12 @@ pub unsafe extern "C" fn zgx_contribute(
     };
     if place == WRAP {
         return guarded(|| {
-            code(composition(runtime).wrap(
+            code(composition(runtime).contribute(
                 zgx_script::Owner::from_raw(owner),
                 target,
+                zgx_script::Placement::Wrap,
                 priority,
-                move |element| {
+                move |element: View| {
                     let held = &held;
                     // SAFETY: the caller's: live until `free`.
                     let wrapper = unsafe { build(held.data, held.user) };
@@ -191,12 +192,14 @@ pub unsafe extern "C" fn zgx_contribute(
     })
 }
 
-/// Text prop `prop` (`text`, `label`, `tooltip`, `class`, or a style
-/// written as text: a colour's `#rrggbbaa`, `50%`) of each element `target`
-/// names passed through `f`, after the filters before it by `priority`;
-/// where it has none, `f` is given empty text. As `zgx_contribute`, with
-/// `COMPOSE_BAD_PROP` for another prop. A native tree's element takes
-/// `text` and style filters; the rest apply in script hosts.
+/// Text prop `prop` (`text`, `label`, `tooltip`, `class`, a style written
+/// as text: a colour's `#rrggbbaa`, `50%`, or `order`: the children's keys,
+/// each its id or else its place from 1, apart by spaces, given back in the
+/// order they go) of each element `target` names passed through `f`, after
+/// the filters before it by `priority`; where it has none, `f` is given
+/// empty text. As `zgx_contribute`, with `COMPOSE_BAD_PROP` for another
+/// prop. Every element takes them, a native tree's too, its own value read
+/// back.
 ///
 /// # Safety
 /// As `zgx_contribute`'s; `prop` is `prop_len` bytes, live for the call.
@@ -222,7 +225,7 @@ pub unsafe extern "C" fn zgx_filter_text(
         return COMPOSE_BAD_TARGET;
     };
     let Some(prop) = prop.filter(|prop| {
-        !matches!(*prop, "hidden" | "disabled" | "items" | "order") && !prop.starts_with("on_")
+        !matches!(*prop, "hidden" | "disabled" | "items") && !prop.starts_with("on_")
     }) else {
         return COMPOSE_BAD_PROP;
     };
@@ -233,6 +236,13 @@ pub unsafe extern "C" fn zgx_filter_text(
             prop,
             priority,
             move |value| {
+                if let zgx_script::Value::List(keys) = &value {
+                    return order_through(keys, |text, out| {
+                        let held = &held;
+                        // SAFETY: the caller's: live until `free`.
+                        unsafe { f(held.data, held.user, text.as_ptr(), text.len(), out) }
+                    });
+                }
                 let text = match &value {
                     zgx_script::Value::Str(text) => &**text,
                     zgx_script::Value::Nil => "",
@@ -251,9 +261,33 @@ pub unsafe extern "C" fn zgx_filter_text(
     })
 }
 
+/// `order`'s keys (ids, or places from 1) as text apart by spaces, through
+/// `f`; what comes back, each word the key it names (an id before a place).
+fn order_through(keys: &zgx_script::List, f: impl FnOnce(&str, &mut TextOut)) -> zgx_script::Value {
+    use zgx_script::Value;
+    let key = |key: &Value| match key {
+        Value::Str(id) => id.to_string(),
+        Value::Num(at) => format!("{at}"),
+        other => other.to_string(),
+    };
+    let text: Vec<String> = keys.iter().map(key).collect();
+    let mut out = TextOut(None);
+    f(&text.join(" "), &mut out);
+    let Some(back) = out.0 else {
+        return Value::List(keys.clone());
+    };
+    let picked: Vec<Value> = back
+        .split_whitespace()
+        .filter_map(|word| {
+            let at = text.iter().position(|k| k == word)?;
+            Some(keys.get(at)?.clone())
+        })
+        .collect();
+    Value::List(picked.as_slice().into())
+}
+
 /// Yes-or-no prop `prop` (`hidden` or `disabled`) of each element `target`
-/// names passed through `f`. As `zgx_filter_text`. A native tree's element
-/// takes `hidden` filters; the rest apply in script hosts.
+/// names passed through `f`. As `zgx_filter_text`.
 ///
 /// # Safety
 /// As `zgx_filter_text`'s.
@@ -300,8 +334,7 @@ pub unsafe extern "C" fn zgx_filter_bool(
 }
 
 /// Number prop `prop` (a style: `opacity`, `p`, `w`…) of each element
-/// `target` names passed through `f`. As `zgx_filter_text`; a native tree's
-/// element takes them too.
+/// `target` names passed through `f`. As `zgx_filter_text`.
 ///
 /// # Safety
 /// As `zgx_filter_text`'s.
@@ -356,8 +389,8 @@ pub unsafe extern "C" fn zgx_filter_number(
 
 /// Handler `prop` (`on_click`…) of each element `target` names passed
 /// through `f`: as it is called, the element's runs, with what it was
-/// called with, if `f` says so. As `zgx_filter_text`; a native tree's
-/// element takes `on_click` filters, the rest apply in script hosts.
+/// called with, if `f` says so: any of the 17 (`on_click`, `on_press`,
+/// `on_key`, `on_hover`…). As `zgx_filter_text`.
 ///
 /// # Safety
 /// As `zgx_filter_text`'s.
