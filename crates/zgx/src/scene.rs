@@ -3256,13 +3256,14 @@ fn at_least(value: f32, floor: f32) -> f32 {
 }
 /// `dimension`, never below `floor` (a box's padding and border, which
 /// CSS's border-box never makes it smaller than): the floor joins the
-/// minimum's own clamp at zero, so it costs nothing beside it.
+/// minimum's own clamp at zero, and both clamps are `maxss` alone, so it
+/// costs nothing beside `dimension`.
 #[inline(always)]
 fn dimension_at_least(value: f32, min: Option<f32>, max: Option<f32>, floor: f32) -> f32 {
-    value
-        .max(0.0)
-        .min(max.unwrap_or(f32::INFINITY).max(0.0))
-        .max(at_least(min.unwrap_or(0.0), floor))
+    at_least(
+        value.max(0.0).min(max.unwrap_or(f32::INFINITY).max(0.0)),
+        at_least(min.unwrap_or(0.0), floor),
+    )
 }
 fn dimension(value: f32, min: Option<f32>, max: Option<f32>) -> f32 {
     value

@@ -2450,17 +2450,19 @@ mod scroll_tests {
         let node = view.node();
         assert!(!scroll_action(&ui, node, Action::ScrollDown));
         assert_eq!(offset.get(), 0.);
+        // A page is the view's width: its padding scrolls with what it
+        // holds (CSS's scrollport is its padding box), to 300 + 16 - 100.
         assert!(scroll_action(&ui, node, Action::ScrollRight));
-        assert_eq!(offset.get(), 84.);
+        assert_eq!(offset.get(), 100.);
         scroll_action(&ui, node, Action::ScrollRight);
-        assert_eq!(offset.get(), 168.);
+        assert_eq!(offset.get(), 200.);
         scroll_action(&ui, node, Action::ScrollRight);
         assert_eq!(offset.get(), 216.);
         scroll_action(&ui, node, Action::ScrollLeft);
-        assert_eq!(offset.get(), 132.);
+        assert_eq!(offset.get(), 116.);
         ui.set_disabled(node, true);
         scroll_action(&ui, node, Action::ScrollLeft);
-        assert_eq!(offset.get(), 132.);
+        assert_eq!(offset.get(), 116.);
     }
     #[test]
     fn native_scroll_actions_page_clamp_and_respect_disabled() {
@@ -2474,17 +2476,17 @@ mod scroll_tests {
         );
         ui.prepare_frame();
         let node = view.node();
+        // A page is the view's height (its padding scrolls with what it
+        // holds), to 200 + 16 - 80.
         assert!(scroll_action(&ui, node, Action::ScrollDown));
-        assert_eq!(offset.get(), 64.);
-        scroll_action(&ui, node, Action::ScrollDown);
-        assert_eq!(offset.get(), 128.);
+        assert_eq!(offset.get(), 80.);
         scroll_action(&ui, node, Action::ScrollDown);
         assert_eq!(offset.get(), 136.);
         scroll_action(&ui, node, Action::ScrollUp);
-        assert_eq!(offset.get(), 72.);
+        assert_eq!(offset.get(), 56.);
         ui.set_disabled(node, true);
         scroll_action(&ui, node, Action::ScrollUp);
-        assert_eq!(offset.get(), 72.);
+        assert_eq!(offset.get(), 56.);
         view.unmount();
         assert!(!scroll_action(&ui, node, Action::ScrollDown));
     }
