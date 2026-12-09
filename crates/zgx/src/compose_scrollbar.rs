@@ -80,6 +80,10 @@ struct Look {
     /// Whether assistive technology has it (a ScrollBar, its value the
     /// offset); an app's rail can leave it out, as its own did.
     accessible: bool,
+    /// Whether its thumb is as long as the view's share of the view, less
+    /// the track's `ends` (Chrome's macOS overlay scrollbar), rather than
+    /// the share of the track left between them.
+    view_share: bool,
 }
 /// What every look shares unless it says otherwise.
 const PLAIN: Look = Look {
@@ -109,16 +113,23 @@ const PLAIN: Look = Look {
     focusable: true,
     always_overlay: false,
     accessible: true,
+    view_share: false,
 };
-/// zgx's: 6 across, 8 under the pointer, in an 8 track at the edge.
+/// zgx's, as Chrome draws macOS's overlay scrollbar: a thumb 7 across
+/// (9 under the pointer), 2 from the view's edge in an 11 track, running
+/// 2 short of each end, as long as the view's share of it less those, at
+/// least 22.
 const BUILT_IN: Look = Look {
-    thumb: 6.,
-    thumb_wide: 8.,
-    inset: 2.,
+    thumb: 7.,
+    thumb_wide: 9.,
+    inset: 0.,
     radius: f32::INFINITY,
-    track: 8.,
+    track: 11.,
     margin: 0.,
-    min_thumb: 24.,
+    min_thumb: 22.,
+    ends: 2.,
+    side: Some(2.),
+    view_share: true,
     linger: Duration::from_millis(1000),
     fade: Duration::from_millis(200),
     widen: None,
@@ -292,6 +303,11 @@ impl ScrollbarStyle {
         set(&mut look.thumb_wide, self.active_thickness);
         set(&mut look.track, self.strip);
         set(&mut look.ends, self.ends);
+        // Its own ends: its thumb the share of the track between them, as
+        // an app's rail draws its whole within them.
+        if self.ends.is_some() {
+            look.view_share = false;
+        }
         set(&mut look.inset, self.inset);
         if let Some(side) = self.side.filter(|v| v.is_finite() && *v >= 0.) {
             look.side = Some(side);
@@ -550,9 +566,22 @@ pub(crate) fn advance_fades(ui: &Ui, now: Instant) -> bool {
 /// taking `reserve` at each end) for a view showing `shown` of `total`: the
 /// thumb's length (at least `min`), how far it travels, and where its
 /// travel starts.
-fn thumb_geometry(length: f64, shown: f64, total: f64, reserve: f64, min: f64) -> (f64, f64, f64) {
+fn thumb_geometry(
+    length: f64,
+    shown: f64,
+    total: f64,
+    reserve: f64,
+    min: f64,
+    view_share: bool,
+) -> (f64, f64, f64) {
     let room = (length - 2. * reserve).max(0.);
-    let thumb = (room * shown / total.max(1.)).max(min).min(room);
+    // The view's share of the view less the ends (`Look::view_share`), or
+    // of the room between them.
+    let share = match view_share {
+        true => length * shown / total.max(1.) - 2. * reserve,
+        false => room * shown / total.max(1.),
+    };
+    let thumb = share.max(min).min(room);
     ((thumb).max(0.), (room - thumb).max(0.), reserve)
 }
 
@@ -818,6 +847,7 @@ pub(crate) fn mount(
             total,
             reserve + look.ends as f64,
             look.min_thumb,
+            look.view_share,
         );
         // Right to left, a horizontal bar counts from its right end.
         let rtl = horizontal && scene.borrow().direction(owner) == crate::scene::Direction::Rtl;
@@ -1109,6 +1139,7 @@ pub(crate) fn mount(
             total as f64,
             (arrow_room + look.ends) as f64,
             look.min_thumb,
+            look.view_share,
         );
         let (thumb_length, travel, from) = if visible && there {
             (thumb_length as f32, travel as f32, from as f32)
