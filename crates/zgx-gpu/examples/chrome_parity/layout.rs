@@ -1177,6 +1177,190 @@ fn sized() -> Scene {
     )
 }
 
+fn sizing_more() -> Scene {
+    let tracks = |s: &str| s.parse::<zgx::grid_tracks::GridTracks>().expect("tracks");
+    let chip = |k: usize, w: f32, h: f32| {
+        fill(
+            k,
+            div().w(w).h(h).shrink_0(),
+            &format!("width:{w}px;height:{h}px;flex-shrink:0"),
+        )
+    };
+    let (g1, s1) = frame(
+        div()
+            .grid()
+            .grid_template_columns(tracks("minmax(60, 1fr) 2fr"))
+            .gap(4.),
+        "display:grid;grid-template-columns:minmax(60px,1fr) 2fr;gap:4px;",
+        130.,
+        0.,
+    );
+    let (g2, s2) = frame(
+        div()
+            .grid()
+            .grid_template_columns(tracks("repeat(auto-fit, minmax(50, 1fr))"))
+            .gap(3.),
+        "display:grid;grid-template-columns:repeat(auto-fit,minmax(50px,1fr));gap:3px;",
+        230.,
+        0.,
+    );
+    let (g3, s3) = frame(
+        div()
+            .grid()
+            .grid_template_columns(tracks("auto auto"))
+            .gap(2.)
+            .justify_start(),
+        "display:grid;grid-template-columns:auto auto;gap:2px;justify-content:start;",
+        200.,
+        0.,
+    );
+    let (g4, s4) = frame(
+        div()
+            .grid()
+            .grid_template_columns(tracks("max-content 1fr"))
+            .gap(5.),
+        "display:grid;grid-template-columns:max-content 1fr;gap:5px;",
+        200.,
+        0.,
+    );
+    let (g5, s5) = frame(
+        div()
+            .grid()
+            .grid_template_columns(tracks("repeat(auto-fit, minmax(50, 1fr))"))
+            .gap(3.),
+        "display:grid;grid-template-columns:repeat(auto-fit,minmax(50px,1fr));gap:3px;",
+        230.,
+        0.,
+    );
+    let container = |x: f32, y: f32| {
+        fill(
+            3,
+            div().relative().w(130.).h(60.).p(5.),
+            "position:relative;width:130px;height:60px;padding:5px",
+        )
+        .at(x, y)
+    };
+    let abs = |k: usize, view: View, style: &str| {
+        fill(k, view.absolute(), &format!("position:absolute;{style}"))
+    };
+    layout_scene(
+        "geo_sizing_more",
+        (300., 330.),
+        vec![
+            // A percentage basis, percentage padding and margin (of the row's width).
+            frow(10., 10., 280., 16., div(), "").kids([
+                fill(
+                    0,
+                    div().flex_basis(Length::Percent(0.3)).shrink_0(),
+                    "flex-basis:30%;flex-shrink:0",
+                ),
+                fill(
+                    1,
+                    div().w(60.).px_percent(5.).shrink_0(),
+                    "width:60px;padding:0 5%;flex-shrink:0",
+                ),
+                fill(
+                    2,
+                    div().w(30.).ml_percent(5.).shrink_0(),
+                    "width:30px;margin-left:5%;flex-shrink:0",
+                ),
+            ]),
+            // A basis with padding and a border, growing beside one without.
+            frow(10., 32., 280., 16., div(), "").kids([
+                fill(
+                    3,
+                    div()
+                        .flex_basis(40.)
+                        .px(10.)
+                        .border(4.)
+                        .border_color(LINE)
+                        .grow(),
+                    &format!(
+                        "flex:1 1 40px;padding:0 10px;border:4px solid {}",
+                        css(LINE)
+                    ),
+                ),
+                fill(4, div().flex_basis(40.).grow(), "flex:1 1 40px"),
+                fill(
+                    5,
+                    div().w(50.).border(3.).border_color(LINE).shrink_0(),
+                    &format!("width:50px;border:3px solid {};flex-shrink:0", css(LINE)),
+                ),
+            ]),
+            // A growing item holding something wider: held at it (min-width:
+            // auto) unless its minimum is 0, then it shrinks and overflows.
+            frow(10., 54., 200., 16., div(), "").kids([
+                fill(0, div().grow(), "flex-grow:1").kid(chip(1, 150., 16.)),
+                fill(2, div().grow(), "flex-grow:1").kid(chip(3, 30., 16.)),
+            ]),
+            frow(10., 76., 200., 16., div(), "").kids([
+                fill(0, div().grow().min_w(0.), "flex-grow:1;min-width:0").kid(chip(1, 150., 16.)),
+                fill(2, div().grow(), "flex-grow:1").kid(chip(3, 30., 16.)),
+            ]),
+            // Absolute: centred by auto margins between insets, a right margin,
+            // a percentage minimum.
+            container(10., 100.).kids([
+                abs(
+                    0,
+                    div().left(0.).right(0.).w(40.).h(10.).mx_auto(),
+                    "left:0;right:0;width:40px;height:10px;margin:0 auto",
+                ),
+                abs(
+                    1,
+                    div().right(0.).top(20.).w(30.).h(10.).mr(7.5),
+                    "right:0;top:20px;width:30px;height:10px;margin-right:7.5px",
+                ),
+                abs(
+                    2,
+                    div().left(0.).bottom(0.).min_w_percent(50.).h(8.),
+                    "left:0;bottom:0;min-width:50%;height:8px",
+                ),
+            ]),
+            container(160., 100.).kids([abs(
+                4,
+                div().top(0.).bottom(0.).left(10.).w(20.).my_auto().h(30.),
+                "top:0;bottom:0;left:10px;width:20px;height:30px;margin:auto 0",
+            )]),
+            // Grid: a minimum over a share, auto-fit dropping empty tracks,
+            // auto tracks at their content, max-content beside a share.
+            col(g1, &s1).at(10., 180.).kids([
+                fill(0, div().h(12.), "height:12px"),
+                fill(1, div().h(12.), "height:12px"),
+            ]),
+            col(g2, &s2)
+                .at(10., 210.)
+                .kids((0..3).map(|k| fill(k, div().h(12.), "height:12px"))),
+            col(g3, &s3).at(10., 240.).kids([
+                fill(0, div().h(10.), "height:10px").kid(chip(1, 40., 10.)),
+                fill(2, div().h(10.), "height:10px").kid(chip(3, 25., 10.)),
+                fill(
+                    4,
+                    div().h(10.).col_span(2),
+                    "height:10px;grid-column:span 2",
+                )
+                .kid(chip(5, 120., 10.)),
+            ]),
+            col(g4, &s4).at(10., 280.).kids([
+                fill(0, div(), "").kid(chip(1, 63.5, 12.)),
+                fill(2, div().h(12.), "height:12px"),
+            ]),
+            // Auto-fit with the second and last tracks left empty by placement.
+            col(g5, &s5).at(10., 305.).kids([
+                fill(
+                    0,
+                    div().h(12.).col_start(1),
+                    "height:12px;grid-column-start:1",
+                ),
+                fill(
+                    1,
+                    div().h(12.).col_start(3),
+                    "height:12px;grid-column-start:3",
+                ),
+            ]),
+        ],
+    )
+}
+
 pub(super) fn scenes() -> Vec<Scene> {
     vec![
         flex_grow(),
@@ -1192,5 +1376,6 @@ pub(super) fn scenes() -> Vec<Scene> {
         flex_more(),
         grid_more(),
         sized(),
+        sizing_more(),
     ]
 }

@@ -1406,8 +1406,8 @@ impl Scene {
                     percent_width: Some(inner_width),
                     percent_height: Some(inner_height),
                     force_width: Some(child_layout.size.width),
-                    force_height: Some(child_layout.size.height)
-                        .filter(|_| !self.content_height_absolute(child)),
+                    force_height: (!self.content_height_absolute(child))
+                        .then_some(child_layout.size.height),
                 };
                 if self
                     .node(child)
