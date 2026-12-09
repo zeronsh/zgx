@@ -43,13 +43,12 @@ menu :: proc(open: Bool, anchor: Node, args: []Arg) -> Node {
 submenu :: proc(open: Bool, trigger: Node, args: []Arg) -> Node {
 	return opened(in_overlays(KIND_SUBMENU), open, first(trigger, args))
 }
-// A menu's row showing `label`, run by `ui.on_click`.
+// A menu's row showing `label` (its check, radio dot and shortcut beside
+// it), run by `ui.on_click`; children given, it shows them instead, `label`
+// still its name.
 menu_item :: proc(label: string, args: []Arg = nil) -> Node {
 	own := [1]Raw_Prop{string_prop(EXTRA_LABEL, label)}
-	all := make([]Arg, len(args) + 1, context.temp_allocator)
-	all[0] = label
-	copy(all[1:], args)
-	return node(in_overlays(KIND_MENU_ITEM), all, own[:])
+	return node(in_overlays(KIND_MENU_ITEM), args, own[:])
 }
 // Over the window and non-modal (toasts): no focus, no backdrop; the pointer
 // passes through but for what it holds. Shown while `open`.

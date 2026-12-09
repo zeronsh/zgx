@@ -238,6 +238,12 @@ name = "windows_native"
 path = "tests/windows_native.rs"
 required-features = ["native"]
 
+# A menu's items in a native tree: also the `native` feature.
+[[test]]
+name = "overlays_native"
+path = "tests/overlays_native.rs"
+required-features = ["native"]
+
 # An input's editing options in a native tree: also the `native` feature.
 [[test]]
 name = "editing_native"

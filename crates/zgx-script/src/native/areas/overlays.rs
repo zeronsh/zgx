@@ -376,6 +376,27 @@ pub(super) unsafe fn made<const COMPOSED: bool>(
     }
     // SAFETY: the caller's.
     let mut r = unsafe { read(own) };
+    // An item holds no state of its own: the menu it is in closes it.
+    if raw.kind == kind::MENU_ITEM {
+        let mut item = menu_item(r.label.clone());
+        if r.keep_open {
+            item = item.keep_open();
+        }
+        if let Some(checked) = r.checked.clone() {
+            item = item.menu_checked_when(move || checked.get());
+        }
+        if r.radio {
+            item = item.menu_radio();
+        }
+        if let Some(keys) = r.shortcut.clone() {
+            // As the platform shows them: "⇧⌘Z" on macOS.
+            item = item.shortcut(crate::lower::shown_shortcut(keys));
+        }
+        return Some(Made {
+            view: item,
+            kids_made: false,
+        });
+    }
     // Every overlay opens and closes by its state: none, nothing made.
     let shown = r.open.clone()?;
     let open = || shown.clone();
@@ -439,23 +460,6 @@ pub(super) unsafe fn made<const COMPOSED: bool>(
                 view = view.trigger(trigger);
             }
             (views.fold(view, View::child), true)
-        }
-        kind::MENU_ITEM => {
-            let mut item = menu_item(r.label.clone());
-            if r.keep_open {
-                item = item.keep_open();
-            }
-            if let Some(checked) = r.checked.clone() {
-                item = item.menu_checked_when(move || checked.get());
-            }
-            if r.radio {
-                item = item.menu_radio();
-            }
-            if let Some(keys) = r.shortcut.clone() {
-                // As the platform shows them: "⇧⌘Z" on macOS.
-                item = item.shortcut(crate::lower::shown_shortcut(keys));
-            }
-            (item, false)
         }
         kind::LAYER => (
             common(lazy(modal(r.label.clone(), open()).layer(), &r), &r),
