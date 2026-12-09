@@ -51,7 +51,7 @@ rust:View::current_line              current_line
 rust:View::decorations               decorations
 rust:View::highlighter               highlight
 rust:View::input_mode                input_mode
-rust:View::keymap                    missing
+rust:View::keymap                    keymap
 rust:View::line_numbers              line_numbers
 rust:View::on_atom_hover             on_atom_hover
 rust:View::on_atom_press             on_atom_press

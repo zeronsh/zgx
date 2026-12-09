@@ -35,8 +35,10 @@ typedef struct {
 
 /* A property: a style (its index) or one past them (0xF000 on), its value
  * as its tag says: NUM, PERCENT as f64 bits in a; COLOR as 0xRRGGBBAA,
- * TOKEN, BOOL and WORD in word; STR as UTF-8 at a, b bytes long; a state's
- * handle in a; FN a function in a, called with b and c. */
+ * TOKEN, BOOL and WORD in word; STR as UTF-8 at a, b bytes long; PAIR as
+ * two f64s' bits in a and b; CORNERS as four f32s' bits, as a script lists
+ * them, the first two in a (low half first) and the last two in b; a
+ * state's handle in a; FN a function in a, called with b and c. */
 typedef struct {
 	uint16_t prop;
 	uint8_t tag;
@@ -217,12 +219,19 @@ void zgx_headless_frame(zgx_headless *headless);
 /* Moves its time on by `ms` milliseconds, each timer due by then firing in
  * order; lays out. */
 void zgx_headless_wait(zgx_headless *headless, double ms);
+/* Its display's refreshes a second, `hz` (0: 60, as by default): what
+ * waits for frames (an animation, a frame measure) is given one each
+ * refresh as zgx_headless_wait moves time on. */
+void zgx_headless_frames(zgx_headless *headless, double hz);
 bool zgx_headless_has_text(zgx_headless *headless, const uint8_t *text, size_t len);
 bool zgx_headless_click_text(zgx_headless *headless, const uint8_t *text, size_t len);
 /* Clicks it with mouse button `button`: 0 the primary, 1 the middle, 2 the
  * secondary, 4 back, 5 forward. */
 bool zgx_headless_click_button(zgx_headless *headless, const uint8_t *text, size_t len, uint32_t button);
 bool zgx_headless_hover_text(zgx_headless *headless, const uint8_t *text, size_t len);
+/* Turns the wheel over the middle of the text showing exactly `text` by
+ * `dx`, `dy` points (positive `dy` scrolls content up), then lays out. */
+bool zgx_headless_wheel_text(zgx_headless *headless, const uint8_t *text, size_t len, float dx, float dy);
 /* Reports the system's display settings (zgx_prefers' bits) and the modifier
  * keys held (zgx_modifiers'), as a desktop host does. */
 void zgx_headless_system(zgx_headless *headless, uint32_t prefers, uint32_t held);
@@ -230,7 +239,8 @@ void zgx_headless_system(zgx_headless *headless, uint32_t prefers, uint32_t held
  * the first, clicked), its on_paste first; false if there is no input. */
 bool zgx_headless_paste(zgx_headless *headless);
 /* Presses and lets go the key named `name` ("Tab", "ArrowDown", "F5", a
- * character), `held` shift 1, ctrl 2, alt 4, meta 8; false if no key's. */
+ * character), `held` shift 1, ctrl 2, alt 4, meta 8, 16 the platform's
+ * shortcut key (meta on macOS, ctrl elsewhere); false if no key's. */
 bool zgx_headless_key(zgx_headless *headless, const uint8_t *name, size_t len, uint32_t held);
 /* Steps back (or forward) over the text `text`, as a trackpad swipe between
  * pages there does; whether something took it. */

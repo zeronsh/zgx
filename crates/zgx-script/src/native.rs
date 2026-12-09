@@ -146,6 +146,14 @@ pub mod tag {
     pub const STATE_BOOL: u8 = 13;
     /// A text state (`a`, a `Signal<String>`'s handle).
     pub const STATE_STR: u8 = 14;
+    /// Two numbers (`a`, `b`, `f64`s' bits): a style's pair (`fade`,
+    /// `border_dash`).
+    pub const PAIR: u8 = 15;
+    /// Four numbers, as a script lists them (corners `{ tl, tr, br, bl }`,
+    /// sides `{ top, right, bottom, left }`): `f32`s' bits, the first in
+    /// `a`'s low half and the second in its high half, the third and
+    /// fourth so in `b`.
+    pub const CORNERS: u8 = 16;
 }
 
 /// The words styles take (`items`, `justify`, `direction`, `overflow`…),
@@ -287,6 +295,18 @@ impl RawStr {
             at: text.as_ptr(),
             len: text.len(),
         }
+    }
+    /// Its text (empty if none, or not UTF-8).
+    ///
+    /// # Safety
+    /// `at` points at `len` bytes, live as long as what it gives.
+    pub(crate) unsafe fn text<'a>(&self) -> &'a str {
+        if self.at.is_null() || self.len == 0 {
+            return "";
+        }
+        // SAFETY: the caller's.
+        let bytes = unsafe { std::slice::from_raw_parts(self.at, self.len) };
+        std::str::from_utf8(bytes).unwrap_or("")
     }
 }
 /// An input's submit: its text, UTF-8, `len` long, live for the call.
@@ -1183,7 +1203,27 @@ pub(crate) fn lit(p: &RawProp) -> Option<Lit> {
             }
             return MADE.with(|made| made.get(p.word as usize).cloned());
         }
+        tag::STR | tag::PAIR | tag::CORNERS => return rare_lit(p),
         _ => return None,
+    })
+}
+/// A style's text (`cursor = "pointer"`, `cols = "1fr 2fr"`), checked as
+/// it lowers as a script's is, a pair, or four numbers. Out of line: a
+/// tree's numbers and words never come this way.
+#[cold]
+#[inline(never)]
+fn rare_lit(p: &RawProp) -> Option<Lit> {
+    let half = |w: u64, high: bool| f32::from_bits(if high { (w >> 32) as u32 } else { w as u32 });
+    Some(match p.tag {
+        // SAFETY: the caller's: a tree's text, live while it builds.
+        tag::STR => Lit::Str(unsafe { str_of(p) }.into()),
+        tag::PAIR => Lit::Pair(f64::from_bits(p.a) as f32, f64::from_bits(p.b) as f32),
+        _ => Lit::Corners(zgx::decoration::Corners {
+            top_left: half(p.a, false),
+            top_right: half(p.a, true),
+            bottom_right: half(p.b, false),
+            bottom_left: half(p.b, true),
+        }),
     })
 }
 
@@ -1414,13 +1454,15 @@ unsafe fn list_of(own: &[RawProp]) -> View {
         overscan,
         count,
         |index| index,
-        move |_, index, _| {
-            let mut out = RawTree::EMPTY;
-            // SAFETY: the caller's: a whole tree written, or none.
-            unsafe {
-                f(data, user, index as u64, &mut out);
-                build_row(&out)
-            }
+        move |_, index, cx| {
+            areas::reactive::given(cx, || {
+                let mut out = RawTree::EMPTY;
+                // SAFETY: the caller's: a whole tree written, or none.
+                unsafe {
+                    f(data, user, index as u64, &mut out);
+                    build_row(&out)
+                }
+            })
         },
     )
 }
@@ -1499,23 +1541,27 @@ impl Rows {
             // is boxed in across one of glibc's size classes, and every
             // later allocation with it (+0.09% in micro-vscroll-variable-c).
             if row_user.is_null() {
-                let plain = move |_, index: usize, _: &mut Context| {
-                    let mut out = RawTree::EMPTY;
-                    // SAFETY: the caller's: a whole tree written, or none.
-                    unsafe {
-                        f(row_data, std::ptr::null_mut(), index as u64, &mut out);
-                        build_row(&out)
-                    }
+                let plain = move |_, index: usize, cx: &mut Context| {
+                    areas::reactive::given(cx, || {
+                        let mut out = RawTree::EMPTY;
+                        // SAFETY: the caller's: a whole tree written, or none.
+                        unsafe {
+                            f(row_data, std::ptr::null_mut(), index as u64, &mut out);
+                            build_row(&out)
+                        }
+                    })
                 };
                 return by_place(heights, count, offset, overscan, plain);
             }
-            let plain = move |_, index: usize, _: &mut Context| {
-                let mut out = RawTree::EMPTY;
-                // SAFETY: the caller's: a whole tree written, or none.
-                unsafe {
-                    f(row_data, row_user, index as u64, &mut out);
-                    build_row(&out)
-                }
+            let plain = move |_, index: usize, cx: &mut Context| {
+                areas::reactive::given(cx, || {
+                    let mut out = RawTree::EMPTY;
+                    // SAFETY: the caller's: a whole tree written, or none.
+                    unsafe {
+                        f(row_data, row_user, index as u64, &mut out);
+                        build_row(&out)
+                    }
+                })
             };
             return by_place(heights, count, offset, overscan, plain);
         };
@@ -1548,12 +1594,13 @@ impl Rows {
             let mut out = RawTree::EMPTY;
             // SAFETY: the caller's: a whole tree written, or none; the
             // handle taken back once (the effect's keeps the state).
-            unsafe {
+            let view = areas::reactive::given(cx, || unsafe {
                 f(row_data, row_user, key, now as u64, raw.cast(), &mut out);
-                let view = build_row(&out);
-                drop(Signal::<i64>::from_raw(raw));
-                view
-            }
+                build_row(&out)
+            });
+            // SAFETY: the handle taken back once.
+            drop(unsafe { Signal::<i64>::from_raw(raw) });
+            view
         };
         if !measured {
             let at = known.clone();

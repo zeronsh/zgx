@@ -589,6 +589,8 @@ pub struct Headless {
     clock: Option<zgx::clock::VirtualClock>,
     /// Its window's number (`windows`): the thread's main one while it lives.
     window: windows::WindowId,
+    /// A refresh's length (`zgx_headless_frames`; 60 a second unless set).
+    interval: std::time::Duration,
 }
 impl Drop for Headless {
     fn drop(&mut self) {
@@ -662,6 +664,7 @@ pub extern "C" fn zgx_headless_new(width: f32, height: f32) -> *mut Headless {
         frame: 0,
         clock,
         window,
+        interval: std::time::Duration::from_secs_f64(1. / 60.),
     }))
 }
 
@@ -694,7 +697,7 @@ pub unsafe extern "C" fn zgx_headless_wait(headless: *mut Headless, ms: f64) {
     let by = std::time::Duration::from_secs_f64(ms.max(0.) / 1000.);
     let end = clock.elapsed() + by;
     // A display's: what waits for frames steps through the wait on them.
-    let interval = std::time::Duration::from_secs_f64(1. / 60.);
+    let interval = headless.interval;
     while clock.elapsed() < end {
         let to = match headless.frames.wants_frame() {
             true => (clock.elapsed() + interval).min(end),
@@ -718,6 +721,20 @@ pub unsafe extern "C" fn zgx_headless_wait(headless: *mut Headless, ms: f64) {
     }
     headless.clock = Some(clock);
     headless.settle();
+}
+
+/// Its display's refreshes a second, `hz` (0: 60, as by default): what
+/// waits for frames (an animation, a frame measure) is given one each
+/// refresh as `zgx_headless_wait` moves time on.
+///
+/// # Safety
+/// `headless` is live.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_headless_frames(headless: *mut Headless, hz: f64) {
+    // SAFETY: the caller's.
+    let headless = unsafe { &mut *headless };
+    let hz = if hz.is_finite() && hz > 0. { hz } else { 60. };
+    headless.interval = std::time::Duration::from_secs_f64(1. / hz);
 }
 
 /// Its runtime, for its states and theme.
@@ -977,9 +994,41 @@ pub unsafe extern "C" fn zgx_headless_hover_text(
     true
 }
 
+/// Turns the wheel over the middle of the text showing exactly `text` by
+/// `dx`, `dy` points (positive `dy` scrolls content up, as a trackpad
+/// moving down does), then lays out. False if no text shows it.
+///
+/// # Safety
+/// As `zgx_headless_has_text`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_headless_wheel_text(
+    headless: *mut Headless,
+    text_at: *const u8,
+    len: usize,
+    dx: f32,
+    dy: f32,
+) -> bool {
+    // SAFETY: the caller's.
+    let (headless, Some(text)) = (unsafe { &mut *headless }, unsafe { text(text_at, len) }) else {
+        return false;
+    };
+    let Some((x, y)) = middle_of(headless, text) else {
+        return false;
+    };
+    headless.ui.dispatch(zgx::input::InputEvent::Scroll {
+        x,
+        y,
+        delta_x: dx,
+        delta_y: dy,
+    });
+    headless.settle();
+    true
+}
+
 /// Presses and lets go the key named `name` ("Tab", "ArrowDown", "Escape",
 /// "Home", "PageUp", "F5", or a character), `held` its modifiers (shift 1,
-/// ctrl 2, alt 4, meta 8), where the focus is; lays out. False if the name
+/// ctrl 2, alt 4, meta 8, and 16 the platform's shortcut key: meta on
+/// macOS, ctrl elsewhere), where the focus is; lays out. False if the name
 /// is no key's.
 ///
 /// # Safety
@@ -1019,11 +1068,13 @@ pub unsafe extern "C" fn zgx_headless_key(
         _ if name.chars().count() == 1 => Key::Character(name.to_owned()),
         _ => return false,
     };
+    let cmd = held & 16 != 0;
+    let mac = cfg!(target_os = "macos");
     let modifiers = Modifiers {
         shift: held & 1 != 0,
-        control: held & 2 != 0,
+        control: held & 2 != 0 || (cmd && !mac),
         alt: held & 4 != 0,
-        meta: held & 8 != 0,
+        meta: held & 8 != 0 || (cmd && mac),
     };
     let ui = &mut headless.ui;
     ui.prepare_frame();

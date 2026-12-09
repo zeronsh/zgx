@@ -2547,6 +2547,12 @@ impl View {
     pub fn is_virtual_list(&self) -> bool {
         matches!(self.kind, Kind::VirtualList(_))
     }
+    /// Whether it is a component: built as it mounts, what is set on it
+    /// set on the view it builds (a measured list's, say).
+    #[doc(hidden)]
+    pub fn is_component(&self) -> bool {
+        matches!(self.kind, Kind::Component(_))
+    }
     /// `row_text`, for a list that also says how many rows it has
     /// (`count`): a copy's hook asked where a selection ends past them all
     /// reads the count, building no row.

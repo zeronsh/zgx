@@ -7,7 +7,7 @@
 //!
 //! Kinds `5 * kind::AREA..`, properties `0xF000 + 5 * 0x100..`: this
 //! area's own, so it grows without touching another's.
-use super::{Area, Made, first_extra};
+use super::{Area, Made, first_extra, first_kind};
 use crate::native::{Callback, RawNode, RawProp, Tree, called, tag};
 use std::{
     cell::{Cell, RefCell},
@@ -26,12 +26,25 @@ pub const AREA_NUMBER: u16 = 5;
 pub(super) const AREA: Area = Area {
     name: "reactive",
     number: AREA_NUMBER,
-    kinds: &[],
-    extras: &[("REF", extra::REF), ("ON_CLEANUP", extra::ON_CLEANUP)],
+    kinds: &[("COMPONENT", kind::COMPONENT)],
+    extras: &[
+        ("REF", extra::REF),
+        ("ON_CLEANUP", extra::ON_CLEANUP),
+        ("PROVIDE", extra::PROVIDE),
+        ("BUILD_FN", extra::BUILD_FN),
+        ("LABEL_FOLLOWED", extra::LABEL_FOLLOWED),
+        ("MAP", extra::MAP),
+        ("MAP_TO", extra::MAP_TO),
+    ],
 };
 
 /// This area's kinds.
-pub mod kind {}
+pub mod kind {
+    use super::{AREA_NUMBER, first_kind};
+    /// A component: its `extra::BUILD_FN` makes its tree as it mounts,
+    /// where `use_context` reads what is provided above it.
+    pub const COMPONENT: u16 = first_kind(AREA_NUMBER);
+}
 /// This area's properties.
 pub mod extra {
     const AT: u16 = super::first_extra(super::AREA_NUMBER);
@@ -40,6 +53,68 @@ pub mod extra {
     pub const REF: u16 = AT;
     /// Called (a `Callback`) as the node goes.
     pub const ON_CLEANUP: u16 = AT + 1;
+    /// A value given to the subtree (`a`) under a name (`b` its bytes, `c`
+    /// their length), read by its components' builds (`use_context`).
+    pub const PROVIDE: u16 = AT + 2;
+    /// A component's build: a `RowFn` writing its tree (index 0).
+    pub const BUILD_FN: u16 = AT + 3;
+    /// What assistive technology names it, a text state (`a`) followed.
+    pub const LABEL_FOLLOWED: u16 = AT + 4;
+    /// A style following a number state, mapped from one range to another
+    /// in Rust (`ui.map`), with `MAP_TO` after it: `a` the state (`tag`
+    /// `STATE_NUM` or `STATE_F32`), `b` and `c` the range it maps from;
+    /// `word` the style (its low 16 bits), held within the range it maps
+    /// to (bit 16), and which ends are number states, not numbers (bits
+    /// 17 to 20: from's start and end, to's).
+    pub const MAP: u16 = AT + 5;
+    /// The range a `MAP` maps to: `a` its start, `b` its end.
+    pub const MAP_TO: u16 = AT + 6;
+}
+
+/// What the components below a node are given: each name's value, the
+/// nearest last.
+#[derive(Default)]
+struct Provided(Vec<(Rc<str>, u64)>);
+
+thread_local! {
+    /// What the component or row building now was given (`use_context`).
+    static GIVEN: RefCell<Option<Rc<Provided>>> = const { RefCell::new(None) };
+    /// Whether a node has provided anything on this thread: until one has,
+    /// a row builds without looking up what it was given.
+    static PROVIDING: Cell<bool> = const { Cell::new(false) };
+}
+
+/// `build`'s result, built in `cx` (a row's or a component's): what the
+/// nodes above provided is given to the `use_context` calls it makes.
+#[inline(always)]
+pub fn given<R>(cx: &zgx::compose::Context, build: impl FnOnce() -> R) -> R {
+    if !PROVIDING.get() {
+        return build();
+    }
+    given_in(cx, build)
+}
+#[cold]
+#[inline(never)]
+fn given_in<R>(cx: &zgx::compose::Context, build: impl FnOnce() -> R) -> R {
+    let outer = GIVEN.with(|g| g.replace(cx.try_service::<Provided>()));
+    let made = build();
+    GIVEN.with(|g| g.replace(outer));
+    made
+}
+
+/// The value the nearest node above the component building now provided
+/// under `name`: read in a component's build (`kind::COMPONENT`).
+#[doc(hidden)]
+pub fn use_context(name: &str) -> Option<u64> {
+    GIVEN.with_borrow(|given| {
+        given
+            .as_ref()?
+            .0
+            .iter()
+            .rev()
+            .find(|(n, _)| &**n == name)
+            .map(|(_, v)| *v)
+    })
 }
 
 /// The view of a node of one of this area's kinds: none yet.
@@ -49,10 +124,34 @@ pub mod extra {
 pub(super) unsafe fn made<const COMPOSED: bool>(
     _tree: &Tree,
     _at: usize,
-    _raw: &RawNode,
-    _own: &[RawProp],
+    raw: &RawNode,
+    own: &[RawProp],
 ) -> Option<Made> {
-    None
+    if raw.kind != kind::COMPONENT {
+        return None;
+    }
+    let p = own
+        .iter()
+        .find(|p| p.prop == extra::BUILD_FN && p.tag == tag::FN && p.a != 0)?;
+    // SAFETY: a function of this type, the caller's.
+    let f: crate::native::RowFn =
+        unsafe { std::mem::transmute::<usize, crate::native::RowFn>(p.a as usize) };
+    let (f, data, user) = called(f, p);
+    let view = component(move |cx| {
+        given_in(cx, || {
+            let mut out = crate::native::RawTree::EMPTY;
+            // SAFETY: the caller's: a whole tree written, or none.
+            unsafe {
+                f(data, user, 0, &mut out);
+                crate::native::build_row(&out)
+            }
+        })
+    });
+    // Its own children, if any, go in the tree it builds.
+    Some(Made {
+        view,
+        kids_made: true,
+    })
 }
 
 /// `view` given this area's properties among its node's (`own`).
@@ -60,6 +159,7 @@ pub(super) unsafe fn made<const COMPOSED: bool>(
 /// # Safety
 /// As [`crate::native::build`]'s.
 pub(super) unsafe fn apply(mut view: View, own: &[RawProp]) -> View {
+    let mut map = None;
     for p in own {
         match p.prop {
             extra::REF if p.a != 0 => {
@@ -70,6 +170,38 @@ pub(super) unsafe fn apply(mut view: View, own: &[RawProp]) -> View {
                     Rc::from_raw(raw)
                 };
                 view = view.on_mount(move |handle| r.attach(handle));
+            }
+            extra::LABEL_FOLLOWED if p.tag == tag::STATE_STR && p.a != 0 => {
+                // SAFETY: the caller's.
+                let label = unsafe { crate::native::held::<String>(p.a) };
+                view = view.accessible_label_when(move || label.get());
+            }
+            extra::PROVIDE if p.b != 0 => {
+                // SAFETY: the caller's: the name's bytes, live for the call.
+                let name: Rc<str> = unsafe {
+                    String::from_utf8_lossy(std::slice::from_raw_parts(
+                        p.b as usize as *const u8,
+                        p.c as usize,
+                    ))
+                }
+                .into();
+                PROVIDING.set(true);
+                let (value, mut child) = (p.a, Some(view));
+                view = component(move |cx| {
+                    let mut given = cx
+                        .try_service::<Provided>()
+                        .map_or_else(Vec::new, |p| p.0.clone());
+                    given.push((name.clone(), value));
+                    let child = child.take().unwrap_or_else(zgx::compose::div);
+                    zgx::compose::provide(Provided(given), child)
+                });
+            }
+            extra::MAP => map = Some(p),
+            extra::MAP_TO => {
+                if let Some(map) = map.take() {
+                    // SAFETY: the caller's.
+                    view = unsafe { mapped(view, map, p) };
+                }
             }
             extra::ON_CLEANUP if p.tag == tag::FN && p.a != 0 => {
                 // SAFETY: a function of this type, the caller's.
@@ -156,9 +288,6 @@ thread_local! {
     /// The platform of the interface shown: clipboard, URLs, notifications.
     static PLATFORM: RefCell<Option<zgx::platform::PlatformService>> =
         const { RefCell::new(None) };
-    /// The frame clock of the interface shown, where it has one: what steps
-    /// a model's clip a pose a frame (zgx-c's scenes), and anime's engine.
-    static FRAMES: RefCell<Option<zgx::frame::FrameClock>> = const { RefCell::new(None) };
     /// The runtime and tasks of the interface shown.
     static RUNTIME: RefCell<Option<(zgx::reactive::Runtime, Option<zgx::compose::Tasks>)>> =
         const { RefCell::new(None) };
@@ -175,9 +304,11 @@ struct Unhost(u64);
 impl Drop for Unhost {
     fn drop(&mut self) {
         if HOST.with(Cell::get) == self.0 {
-            TIMERS.with(|timers| timers.forget_tasks());
+            TIMERS.with(|timers| {
+                timers.forget_tasks();
+                timers.forget_frames();
+            });
             PLATFORM.with(|p| p.borrow_mut().take());
-            FRAMES.with(|f| f.borrow_mut().take());
             RUNTIME.with(|r| r.borrow_mut().take());
             let unhosts = UNHOSTS.with(|u| u.borrow().clone());
             for unhost in unhosts {
@@ -202,11 +333,15 @@ pub fn hosted(view: View) -> View {
             let tasks = cx.tasks();
             TIMERS.with(|timers| timers.set_tasks(tasks));
         }
+        // The thread's one copy of the frame clock: what steps animations,
+        // a model's clip a pose a frame, and frame measures. A host without
+        // frames has none to step them by.
+        match cx.try_service::<zgx::frame::FrameClock>() {
+            Some(frames) => TIMERS.with(|timers| timers.set_frames((*frames).clone())),
+            None => TIMERS.with(crate::timers::Timers::forget_frames),
+        }
         let platform = cx.try_service::<zgx::platform::PlatformService>();
         PLATFORM.with(|p| *p.borrow_mut() = platform.map(|p| (*p).clone()));
-        // A host without frames (a test's) has none to step a clip by.
-        let frames = cx.try_service::<zgx::frame::FrameClock>();
-        FRAMES.with(|f| *f.borrow_mut() = frames.map(|f| (*f).clone()));
         let tasks = cx
             .try_service::<zgx::compose::TaskRunner>()
             .map(|_| cx.tasks());
@@ -240,17 +375,136 @@ pub(crate) fn on_unhost(unhost: fn(u64)) {
     UNHOSTS.with(|u| u.borrow_mut().push(unhost));
 }
 
+/// What a frame measure came to (`zgx_frames_begin`), lent for the call:
+/// each frame's time from its start in ms; `duration_ms` to the second
+/// frame, `settled_ms` and `blocked_ms` by the web's rules (NaN for none:
+/// too few frames, or a window not covered); `capped` if it ran 30 s.
+#[repr(C)]
+pub struct RawFrames {
+    pub start_ms: f64,
+    pub times: *const f64,
+    pub count: usize,
+    pub long_frames: usize,
+    pub duration_ms: f64,
+    pub settled_ms: f64,
+    pub blocked_ms: f64,
+    pub capped: bool,
+}
+pub type FramesFn =
+    unsafe extern "C" fn(data: *mut c_void, user: *mut c_void, frames: *const RawFrames);
+
+/// A frame measure as it records (`ui.frames`'s, for native apps).
+#[doc(hidden)]
+pub struct FrameMeasure {
+    ended: Cell<bool>,
+    waker: RefCell<Option<std::task::Waker>>,
+}
+impl FrameMeasure {
+    /// Ends it now: what it has is told, on the interface's thread.
+    pub fn finish(&self) {
+        self.ended.set(true);
+        if let Some(waker) = self.waker.take() {
+            waker.wake();
+        }
+    }
+}
+
+/// Records the interface's frames from now, until `window_ms` (with two
+/// frames at least; 0 until [`FrameMeasure::finish`], 30 s at most), and
+/// tells `done` what they came to, once; with no interface shown, at once
+/// with no frames.
+///
+/// # Safety
+/// `done` may be called with `data` and `user` until it has been, once.
+#[doc(hidden)]
+pub unsafe fn frames_begin(
+    window_ms: f64,
+    done: FramesFn,
+    data: *mut c_void,
+    user: *mut c_void,
+) -> Rc<FrameMeasure> {
+    use std::{future::Future, pin::pin, task::Poll};
+    let measure = Rc::new(FrameMeasure {
+        ended: Cell::new(false),
+        waker: RefCell::default(),
+    });
+    let window = (window_ms.is_finite() && window_ms > 0.).then_some(window_ms);
+    let start_ms = zgx::clock::system_now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0., |d| d.as_secs_f64() * 1000.);
+    let tell = move |times: &[f64], capped: bool| {
+        let covered = match window {
+            Some(ms) => times.last().is_some_and(|at| *at >= ms),
+            None => true,
+        };
+        let m = crate::frames::measured(times, covered);
+        let raw = RawFrames {
+            start_ms,
+            times: times.as_ptr(),
+            count: times.len(),
+            long_frames: m.long_frames,
+            duration_ms: m.duration_ms.unwrap_or(f64::NAN),
+            settled_ms: m.settled_ms.unwrap_or(f64::NAN),
+            blocked_ms: m.blocked_ms.unwrap_or(f64::NAN),
+            capped,
+        };
+        // SAFETY: the caller's: once.
+        unsafe { done(data, user, &raw) };
+    };
+    let Some(frames) = frames() else {
+        tell(&[], false);
+        return measure;
+    };
+    let now = zgx::clock::now();
+    let start = frames.last().map_or(now, |last| last.time.max(now));
+    let recording = measure.clone();
+    spawn(async move {
+        let deadline = match window {
+            Some(ms) => Duration::from_secs_f64(ms / 1000.) + crate::frames::GRACE,
+            None => crate::frames::CAP,
+        };
+        let mut sleep = pin!(zgx::timer::sleep_until(start + deadline));
+        let (mut times, mut capped) = (Vec::new(), false);
+        loop {
+            let mut next = pin!(frames.next());
+            let frame = std::future::poll_fn(|cx| {
+                if recording.ended.get() {
+                    return Poll::Ready(None);
+                }
+                if let Poll::Ready(frame) = next.as_mut().poll(cx) {
+                    return Poll::Ready(Some(frame));
+                }
+                if sleep.as_mut().poll(cx).is_ready() {
+                    capped = window.is_none();
+                    return Poll::Ready(None);
+                }
+                *recording.waker.borrow_mut() = Some(cx.waker().clone());
+                Poll::Pending
+            })
+            .await;
+            let Some(frame) = frame else { break };
+            let at = frame.time.saturating_duration_since(start).as_secs_f64() * 1000.;
+            times.push(at);
+            if window.is_some_and(|ms| times.len() >= 2 && at >= ms) {
+                break;
+            }
+        }
+        tell(&times, capped);
+    });
+    measure
+}
+
 /// The platform of the interface shown, if it has one.
 #[doc(hidden)]
 pub fn platform() -> Option<zgx::platform::PlatformService> {
     PLATFORM.with(|p| p.borrow().clone())
 }
 
-/// The frames of the interface shown, if one is: for a task [`spawn`]
-/// runs, which runs once one shows.
+/// The frame clock of the interface shown, if it has one: for a task
+/// [`spawn`] runs, which runs once one shows.
 #[doc(hidden)]
 pub fn frames() -> Option<zgx::frame::FrameClock> {
-    FRAMES.with(|f| f.borrow().clone())
+    TIMERS.with(crate::timers::Timers::frames)
 }
 
 /// Runs `task` with this thread's timers (once the interface shows).
@@ -296,4 +550,53 @@ pub fn find_text(
     limit: usize,
 ) -> (Vec<(usize, usize)>, bool) {
     crate::value::find_all(&[text.as_bytes()], needle, case, limit)
+}
+
+/// `view` with the style `map` names following its state, mapped from its
+/// range to `to`'s, as a script's `ui.map` (`node::MapSpec`): in Rust, as
+/// the states it reads change.
+///
+/// # Safety
+/// As [`crate::native::build`]'s.
+#[cold]
+#[inline(never)]
+unsafe fn mapped(view: View, map: &RawProp, to: &RawProp) -> View {
+    enum End {
+        Num(f64),
+        State(Signal<f64>),
+    }
+    let Some(&prop) = crate::node::Prop::ALL.get(usize::from(map.word as u16)) else {
+        return view;
+    };
+    let clamp = map.word & 1 << 16 != 0;
+    let end = |bits: u64, n: u32| match map.word & 1 << (17 + n) != 0 {
+        // SAFETY: the caller's.
+        true if bits != 0 => End::State(unsafe { crate::native::held::<f64>(bits) }),
+        true => End::Num(f64::NAN),
+        false => End::Num(f64::from_bits(bits)),
+    };
+    let ends = [end(map.b, 0), end(map.c, 1), end(to.a, 2), end(to.b, 3)];
+    let (num, single) = match (map.tag, map.a) {
+        (_, 0) => return view,
+        // SAFETY (each): the caller's.
+        (tag::STATE_NUM, a) => (Some(unsafe { crate::native::held::<f64>(a) }), None),
+        (tag::STATE_F32, a) => (None, Some(unsafe { crate::native::held::<f32>(a) })),
+        _ => return view,
+    };
+    view.more_style(move |_, out| {
+        let read = |end: &End| match end {
+            End::Num(v) => *v,
+            End::State(s) => s.get(),
+        };
+        let finite = |v: f64| v.is_finite().then_some(v);
+        let at = match (&num, &single) {
+            (Some(s), _) => s.get(),
+            (_, Some(s)) => f64::from(s.get()),
+            _ => f64::NAN,
+        };
+        let [a, b, c, d] = ends.each_ref().map(|e| finite(read(e)));
+        let value = crate::node::map_number(finite(at), [a, b], [c, d], clamp);
+        let styles = out.get_or_insert_with(zgx::style::Styles::new);
+        crate::lower::apply(styles, prop, &crate::node::Lit::Num(value));
+    })
 }

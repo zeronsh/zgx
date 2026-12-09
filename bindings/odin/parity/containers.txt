@@ -28,7 +28,7 @@ rust:View::container                          container
 rust:View::contents                           contents
 rust:View::follow_end                         follow
 rust:View::grid_fill                          bg_grid
-rust:View::lazy                               odin-core: Odin's modals, popovers, menus and layers are always built as they first open, as Luau's are (no switch to pass)
+rust:View::lazy                               lazy
 rust:View::list_ahead                         list_ahead
 rust:View::not_contents                       contents
 rust:View::overscroll_contain                 overscroll_contain
@@ -59,7 +59,7 @@ rust:zgx::compose::switch_or_none             show
 ui.each                                       each
 ui.grid                                       grid
 ui.overlay                                    overlay
-ui.presence                                   missing
+ui.presence                                   presence
 ui.scroll                                     scroll
 ui.scroll_x                                   scroll_x
 ui.show                                       show

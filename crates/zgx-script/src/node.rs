@@ -2746,27 +2746,37 @@ impl MapSpec {
     /// gives `to`'s start, or 0: a finite value, never NaN.
     pub(crate) fn value(&self) -> f32 {
         let at = self.source.with(|v| v.as_f64()).filter(|v| v.is_finite());
-        let [a, b] = [self.from[0].get(), self.from[1].get()];
-        let [c, d] = [self.to[0].get(), self.to[1].get()];
-        let Some(start) = c else {
-            return 0.;
-        };
-        let (Some(at), Some(a), Some(b), Some(d)) = (at, a, b, d) else {
-            return start as f32;
-        };
-        let width = b - a;
-        if width == 0. || !width.is_finite() {
-            return start as f32;
-        }
-        let mut t = (at - a) / width;
-        if self.clamp {
-            t = t.clamp(0., 1.);
-        }
-        let value = start + t * (d - start);
-        match value.is_finite() {
-            true => value as f32,
-            false => start as f32,
-        }
+        let from = [self.from[0].get(), self.from[1].get()];
+        let to = [self.to[0].get(), self.to[1].get()];
+        map_number(at, from, to, self.clamp)
+    }
+}
+/// [`MapSpec::value`], its numbers read (`None`, one not finite): a native
+/// tree's `ui.map` too.
+pub(crate) fn map_number(
+    at: Option<f64>,
+    [a, b]: [Option<f64>; 2],
+    [c, d]: [Option<f64>; 2],
+    clamp: bool,
+) -> f32 {
+    let Some(start) = c else {
+        return 0.;
+    };
+    let (Some(at), Some(a), Some(b), Some(d)) = (at, a, b, d) else {
+        return start as f32;
+    };
+    let width = b - a;
+    if width == 0. || !width.is_finite() {
+        return start as f32;
+    }
+    let mut t = (at - a) / width;
+    if clamp {
+        t = t.clamp(0., 1.);
+    }
+    let value = start + t * (d - start);
+    match value.is_finite() {
+        true => value as f32,
+        false => start as f32,
     }
 }
 pub(crate) struct MapUd(pub Rc<MapSpec>);

@@ -228,13 +228,40 @@ rgba_prop :: #force_inline proc(s: Style, c: Rgba) -> Prop {
 word_prop :: #force_inline proc(s: Style, w: Word) -> Prop {
 	return {prop = u16(s), tag = TAG_WORD, word = u32(w)}
 }
+// A style's two numbers (`fade`, `border_dash`).
+@(private)
+two_prop :: #force_inline proc(s: Style, x, y: f32) -> Prop {
+	return {prop = u16(s), tag = TAG_PAIR, a = transmute(u64)f64(x), b = transmute(u64)f64(y)}
+}
+// A style's four (`corners`, `border_sides`), in the order a script lists
+// them.
+@(private)
+four_prop :: #force_inline proc(s: Style, p, q, r, t: f32) -> Prop {
+	return {
+		prop = u16(s),
+		tag = TAG_CORNERS,
+		a = u64(transmute(u32)p) | u64(transmute(u32)q) << 32,
+		b = u64(transmute(u32)r) | u64(transmute(u32)t) << 32,
+	}
+}
+// A style's text (`cursor`, `cols`), live until the tree is mounted.
+@(private)
+text_prop :: #force_inline proc(s: Style, v: string) -> Prop {
+	return {prop = u16(s), tag = TAG_STR, a = u64(uintptr(raw_data(v))), b = u64(len(v))}
+}
 
 // Selectors, for what targets elements: carried with the element.
 id :: proc(name: string) -> Prop {return Prop(string_prop(EXTRA_ID, name))}
 class :: proc(name: string) -> Prop {return Prop(string_prop(EXTRA_CLASS, name))}
 hook :: proc(name: string) -> Prop {return Prop(string_prop(EXTRA_HOOK, name))}
 role :: proc(name: string) -> Prop {return Prop(string_prop(EXTRA_ROLE, name))}
-label :: proc(name: string) -> Prop {return Prop(string_prop(EXTRA_LABEL, name))}
+label :: proc {
+	label_text,
+	label_state,
+}
+label_text :: proc(name: string) -> Prop {return Prop(string_prop(EXTRA_LABEL, name))}
+// Followed: what assistive technology names it changes with the state.
+label_state :: proc(name: Str) -> Prop {return {prop = EXTRA_LABEL_FOLLOWED, tag = TAG_STATE_STR, a = u64(uintptr(name))}}
 
 // Interaction styles: what an element's styles become while the pointer
 // is over it, while it is pressed, focused or disabled.
@@ -258,7 +285,17 @@ staged :: proc(args: []Arg, slot: u8) -> Group {
 hover :: proc(args: []Arg) -> Group {return staged(args, SLOT_HOVER)}
 active :: proc(args: []Arg) -> Group {return staged(args, SLOT_ACTIVE)}
 focus_style :: proc(args: []Arg) -> Group {return staged(args, SLOT_FOCUS)}
-disabled :: proc(args: []Arg) -> Group {return staged(args, SLOT_DISABLED)}
+// `disabled`: its styles while disabled (`ui.disabled({ui.opacity(0.5)})`),
+// or it disabled, taking no clicks or focus and reported disabled to
+// assistive technology: now, or as a state says (`ui.disabled(f.pending)`).
+disabled :: proc {
+	disabled_styles,
+	disabled_bool,
+	disabled_state,
+}
+disabled_styles :: proc(args: []Arg) -> Group {return staged(args, SLOT_DISABLED)}
+disabled_bool :: proc(on: bool) -> Prop {return area_flag(in_events(EXTRA_DISABLED), on)}
+disabled_state :: proc(on: Bool) -> Prop {return {prop = in_events(EXTRA_DISABLED), tag = TAG_STATE_BOOL, a = u64(uintptr(on))}}
 
 // A button's look (Luau's `variant`): its background, text and hover from
 // the theme. Put it before the button's own styles, which go over it.
@@ -594,12 +631,26 @@ List :: struct {
 	offset:   Scroll,
 	// What its procs are given: `Row.data`, and `key`'s second argument.
 	data:     rawptr,
+	// Rows of the heights it gives, by place (headers shorter than their
+	// section's rows): asked for every row at once, again as the count or
+	// a state it reads changes.
+	heights:  proc(r: Row) -> f32,
+	// With `heights`: rows that stick at the top while their section
+	// shows (section headers), pushed up by the next; asked as heights are.
+	sticky:   proc(r: Row) -> bool,
+	// How far below the top sticky rows stick.
+	sticky_top: f32,
+	// Rows measured as they are shown, until then the height this gives at
+	// the list's width (0 until it is laid out): asked again for the rows
+	// not shown as the width changes, so the scrollbar is right before
+	// rows are seen.
+	estimate: proc(r: Row, width: f32) -> f32,
 }
 
 list :: proc(l: List, args: []Arg = nil) -> Node {
-	own: [9]Raw_Prop
+	own: [13]Raw_Prop
 	n := 0
-	put :: proc(own: ^[9]Raw_Prop, n: ^int, p: Raw_Prop) {own[n^] = p; n^ += 1}
+	put :: proc(own: ^[13]Raw_Prop, n: ^int, p: Raw_Prop) {own[n^] = p; n^ += 1}
 	switch c in l.count {
 	case int:
 		put(&own, &n, {prop = EXTRA_LIST_COUNT, tag = TAG_NUM, a = transmute(u64)f64(c)})
@@ -623,7 +674,21 @@ list :: proc(l: List, args: []Arg = nil) -> Node {
 	} else {
 		put(&own, &n, {prop = EXTRA_LIST_ROW, tag = TAG_FN, a = u64(uintptr(rawptr(call_row))), b = row, c = data})
 	}
-	return node(KIND_LIST, args, own[:n])
+	if l.heights == nil && l.estimate == nil {
+		return node(KIND_LIST, args, own[:n])
+	}
+	// Heights given or estimated: the containers area's list.
+	if l.heights != nil {
+		put(&own, &n, {prop = in_containers(EXTRA_LIST_HEIGHTS), tag = TAG_FN, a = u64(uintptr(rawptr(call_heights))), b = u64(uintptr(rawptr(l.heights))), c = data})
+	}
+	if l.heights != nil && l.sticky != nil {
+		put(&own, &n, {prop = in_containers(EXTRA_LIST_STICKY), tag = TAG_FN, a = u64(uintptr(rawptr(call_sticky))), b = u64(uintptr(rawptr(l.sticky))), c = data})
+		put(&own, &n, {prop = in_containers(EXTRA_LIST_STICKY_TOP), tag = TAG_NUM, a = transmute(u64)f64(l.sticky_top)})
+	}
+	if l.estimate != nil {
+		put(&own, &n, {prop = in_containers(EXTRA_LIST_ESTIMATE), tag = TAG_FN, a = u64(uintptr(rawptr(call_estimate))), b = u64(uintptr(rawptr(l.estimate))), c = data})
+	}
+	return node(in_containers(KIND_SIZED_LIST), args, own[:n])
 }
 
 // A row's tree, handed to zgx in `out`: the arrays as they are (the row's
@@ -658,6 +723,27 @@ call_row :: proc "c" (data: rawptr, user: rawptr, index: u64, out: ^Raw_Tree) {
 call_keyed_row :: proc "c" (data: rawptr, user: rawptr, key: u64, index: u64, at: rawptr, out: ^Raw_Tree) {
 	context = handler_context
 	row_tree(cast(proc(r: Row) -> Node)data, {index = int(index), key = key, at = Int(at), data = user}, out)
+}
+@(private)
+call_heights :: proc "c" (data: rawptr, user: rawptr, count: u64, out: [^]f32) {
+	context = handler_context
+	height := cast(proc(r: Row) -> f32)data
+	for i in 0 ..< int(count) {
+		out[i] = height({index = i, data = user})
+	}
+}
+@(private)
+call_sticky :: proc "c" (data: rawptr, user: rawptr, count: u64, out: [^]bool) {
+	context = handler_context
+	sticky := cast(proc(r: Row) -> bool)data
+	for i in 0 ..< int(count) {
+		out[i] = sticky({index = i, data = user})
+	}
+}
+@(private)
+call_estimate :: proc "c" (data: rawptr, user: rawptr, index: u64, key: u64, width: f32) -> f32 {
+	context = handler_context
+	return (cast(proc(r: Row, width: f32) -> f32)data)({index = int(index), key = key, data = user}, width)
 }
 @(private)
 call_keys :: proc "c" (data: rawptr, user: rawptr, count: u64, out: [^]u64) {
@@ -1230,6 +1316,11 @@ click_button :: proc(h: Headless, s: string, button: int) -> bool {
 hover_over :: proc(h: Headless, s: string) -> bool {
 	return zgx_headless_hover_text(Raw_Headless(h), raw_data(s), uint(len(s)))
 }
+// Turns the wheel over the text showing exactly `s` by `dx`, `dy` points
+// (positive `dy` scrolls content up, as a trackpad moving down does).
+wheel_over :: proc(h: Headless, s: string, dx, dy: f32) -> bool {
+	return zgx_headless_wheel_text(Raw_Headless(h), raw_data(s), uint(len(s)), dx, dy)
+}
 // Reports the system's display settings and the modifier keys held, as a
 // desktop host does: what `prefers()` and `modifiers()` read.
 report_system :: proc(h: Headless, prefers: bit_set[Preference;u32] = {}, held: bit_set[Held;u32] = {}) {
@@ -1259,7 +1350,8 @@ test_download :: proc(url, name, mime: string, saved: proc(path: string)) -> Dow
 }
 // Presses and lets go the key named `name` ("Tab", "ArrowDown", "Escape",
 // "F5", a character) where the focus is, `held` (of Shift, Ctrl, Alt,
-// Meta) held; false if no key has that name.
+// Meta, and Cmd: Meta on macOS, Ctrl elsewhere) held; false if no key
+// has that name.
 press_key :: proc(h: Headless, name: string, held: bit_set[Held;u32] = {}) -> bool {
 	return zgx_headless_key(Raw_Headless(h), raw_data(name), uint(len(name)), transmute(u32)held)
 }
@@ -1350,6 +1442,10 @@ semantics_of :: proc(raw: Raw_Semantics) -> (out: Semantics) {
 // Moves the headless interface's time on by `ms` milliseconds: each timer
 // due by then fires, in order, and what it changed is laid out.
 wait :: proc(h: Headless, ms: f64) {zgx_headless_wait(Raw_Headless(h), ms)}
+// The headless display's refreshes a second, `hz` (0: 60, as by default):
+// what waits for frames (an animation, a frame measure) is given one each
+// refresh `wait` passes.
+headless_frames :: proc(h: Headless, hz: f64) {zgx_headless_frames(Raw_Headless(h), hz)}
 // Types `s` into the focused input (else the first, clicked), each "\n"
 // pressing Enter.
 type_text :: proc(h: Headless, s: string) -> bool {

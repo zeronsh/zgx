@@ -13,6 +13,9 @@
 //	})
 package zgx
 
+import "core:fmt"
+import "core:slice"
+
 // The `containers` area works once enabled: the first of its procs an app uses
 // enables it, so an app that uses none doesn't link it (zgx_area_containers).
 @(private)
@@ -250,6 +253,54 @@ release_scrollbar_style :: proc(s: Scrollbar) {zgx_scrollbar_style_release(rawpt
 // list's or a text area's.
 scrollbar_style :: proc(s: Scrollbar) -> Prop {return {prop = in_containers(EXTRA_SCROLLBAR_STYLE), a = u64(uintptr(rawptr(s)))}}
 
+// A subtree's theme (Luau's `theme`): an element and what it holds take
+// another theme, or some tokens of their own, as a preview of a theme or a
+// card in the accent of its team. Made once (`make_theme`); let go of once
+// no tree being built names it (an element keeps its own).
+//
+//	inverted := ui.make_theme("zgx-dark")
+//	team := ui.make_theme(tokens = {{ui.token("accent"), "#e5484d"}})
+//	ui.column({ui.theme(team), ui.button({ui.button_variant(.Primary), "Join"})})
+Theme :: distinct rawptr
+@(private)
+Raw_Theme_Token :: struct {
+	token: u32,
+	expr:  [^]u8,
+	len:   uint,
+}
+Theme_Token :: struct {
+	token: Token,
+	// A theme expression: `"#e5484d"`, `"{surface.raised}"`.
+	expr:  string,
+}
+// The theme named `name` (none, the window's, if empty) with `tokens` given
+// these values over it; `fixed_text_size` keeps its font sizes whatever the
+// system's text size (a terminal's grid). Nil if a token's expression is no
+// value of it.
+make_theme :: proc(name := "", tokens: []Theme_Token = nil, fixed_text_size := false) -> Theme {
+	raw := make([]Raw_Theme_Token, len(tokens), context.temp_allocator)
+	for t, i in tokens {raw[i] = {t.token.id, raw_data(t.expr), uint(len(t.expr))}}
+	return Theme(zgx_theme_new(raw_data(name), uint(len(name)), raw_data(raw), uint(len(raw)), fixed_text_size))
+}
+release_theme :: proc(t: Theme) {zgx_theme_release(rawptr(t))}
+// Its subtree's theme, itself included: `t`, or the one `pick` returns,
+// asked again as a state it reads changes (nil: the window's).
+//
+//	ui.column({ui.theme(proc() -> ui.Theme {return dark if ui.get(night) else nil}), …})
+theme :: proc {
+	theme_fixed,
+	theme_picked,
+}
+theme_fixed :: proc(t: Theme) -> Prop {return {prop = in_containers(EXTRA_THEME), a = u64(uintptr(rawptr(t)))}}
+theme_picked :: proc(pick: proc() -> Theme) -> Prop {
+	return {prop = in_containers(EXTRA_THEME), tag = TAG_FN, a = u64(uintptr(rawptr(call_theme))), b = u64(uintptr(rawptr(pick)))}
+}
+@(private)
+call_theme :: proc "c" (data, _: rawptr) -> rawptr {
+	context = handler_context
+	return rawptr((cast(proc() -> Theme)data)())
+}
+
 // Resizable panes, its first two children: the divider drags (no Odin
 // runs), takes the arrow keys focused, and resets on a double click.
 //
@@ -374,4 +425,151 @@ call_branch :: proc "c" (data: rawptr, _: rawptr, _: u64, out: ^Raw_Tree) {
 call_case :: proc "c" (data: rawptr, _: rawptr, value: u64, out: ^Raw_Tree) {
 	context = handler_context
 	row_tree(proc(r: Row) -> Node {return (cast(proc(value: int) -> Node)r.data)(r.index)}, {index = int(i64(value)), data = data}, out)
+}
+
+// What `content` makes of `value`, entering and leaving as it changes
+// (Luau's `ui.presence`): the new content plays `enter` as it mounts, the
+// last plays `exit` over it and goes once that ends, both as `opts` says
+// (anime's properties: `{{"opacity", ui.Tween{from = 0, to = 1}}}`). With
+// `wait`, the new content mounts once the last has left; with `initial`,
+// the first content enters too.
+Presence :: struct {
+	value:       Int,
+	content:     proc(value: int) -> Node,
+	enter, exit: []Anime_Prop,
+	opts:        Animate,
+	wait:        bool,
+	initial:     bool,
+}
+presence :: proc(p: Presence) -> Node {
+	s := new(Presence_State)
+	s.p = p
+	s.p.enter = slice.clone(p.enter)
+	s.p.exit = slice.clone(p.exit)
+	s.count = state(0)
+	// Its first content now; each change after through the effect.
+	append(&s.entries, Presence_Entry{key = next_presence_key(), value = get(p.value)})
+	set(s.count, 1)
+	if p.initial {presence_enter(s)}
+	s.watch = effect(proc(s: ^Presence_State) {
+		v := get(s.p.value)
+		if !s.started {
+			s.started = true
+			return
+		}
+		untracked_presence_change(s, v)
+	}, s)
+	return overlay({
+		on_cleanup(proc(data: rawptr) {
+				s := cast(^Presence_State)data
+				release_effect(s.watch)
+				if s.enter_timer != nil {stop(s.enter_timer)}
+				gone := make([dynamic]Animation, context.temp_allocator)
+				for a, owner in presence_leaving {
+					if owner == s {append(&gone, a)}
+				}
+				for a in gone {delete_key(&presence_leaving, a)}
+				delete(s.p.enter)
+				delete(s.p.exit)
+				delete(s.entries)
+				free(s)
+			}, s),
+		each({count = s.count, data = s, key = proc(r: Row) -> u64 {
+				return (cast(^Presence_State)r.data).entries[r.index].key
+			}, row = proc(r: Row) -> Node {
+				s := cast(^Presence_State)r.data
+				e := s.entries[r.index]
+				return column({id(presence_id(e.key)), s.p.content(e.value)})
+			}}),
+	})
+}
+
+@(private)
+Presence_Entry :: struct {
+	key:     u64,
+	value:   int,
+	leaving: bool,
+}
+@(private)
+Presence_State :: struct {
+	p:        Presence,
+	entries:  [dynamic]Presence_Entry,
+	count:    Int,
+	watch:    Effect,
+	started:  bool,
+	// With `wait`: the value to show once what leaves has gone.
+	waiting:  Maybe(int),
+	// The entry to play `enter` on once it has mounted, and the timer
+	// that does (stopped by the next, or as it goes: fired or not).
+	entering:    u64,
+	enter_timer: Timer,
+}
+@(private, thread_local)
+presence_keys: u64
+@(private)
+next_presence_key :: proc() -> u64 {presence_keys += 1; return presence_keys}
+@(private)
+presence_id :: proc(key: u64) -> string {return fmt.tprintf("zgx-presence-%d", key)}
+@(private, thread_local)
+presence_leaving: map[Animation]^Presence_State
+
+@(private)
+untracked_presence_change :: proc(s: ^Presence_State, v: int) {
+	leaving := false
+	for &e in s.entries {
+		if e.leaving {
+			leaving = true
+			continue
+		}
+		e.leaving, leaving = true, true
+		a := animate(fmt.tprintf("#%s", presence_id(e.key)), s.p.exit, s.p.opts)
+		presence_leaving[a] = s
+		animation_then(a, proc(a: Animation) {
+			s, ok := presence_leaving[a]
+			if !ok {return}
+			delete_key(&presence_leaving, a)
+			release_animation(a)
+			presence_gone(s)
+		})
+	}
+	if s.p.wait && leaving {
+		s.waiting = v
+		return
+	}
+	presence_add(s, v)
+}
+
+// Takes out what has left (each exit ended), then adds what waited.
+@(private)
+presence_gone :: proc(s: ^Presence_State) {
+	// Exits end in the order they began: the first leaving entry is done.
+	for e, i in s.entries {
+		if e.leaving {
+			ordered_remove(&s.entries, i)
+			break
+		}
+	}
+	set(s.count, len(s.entries))
+	if v, ok := s.waiting.?; ok && !slice.any_of_proc(s.entries[:], proc(e: Presence_Entry) -> bool {return e.leaving}) {
+		s.waiting = nil
+		presence_add(s, v)
+	}
+}
+
+@(private)
+presence_add :: proc(s: ^Presence_State, v: int) {
+	append(&s.entries, Presence_Entry{key = next_presence_key(), value = v})
+	set(s.count, len(s.entries))
+	presence_enter(s)
+}
+
+// Plays `enter` on the last entry once it has mounted: before the next frame.
+@(private)
+presence_enter :: proc(s: ^Presence_State) {
+	if len(s.p.enter) == 0 {return}
+	s.entering = s.entries[len(s.entries) - 1].key
+	if s.enter_timer != nil {stop(s.enter_timer)}
+	s.enter_timer = after(0, proc(s: ^Presence_State) {
+		release_animation(animate(fmt.tprintf("#%s", presence_id(s.entering)), s.p.enter, s.p.opts))
+	}, s)
 }
