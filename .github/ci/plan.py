@@ -192,11 +192,11 @@ CRATE_JOBS = {
     "crates/zgx-module/fixture": WORKSPACE + ("perf",),
     "crates/zgx-module/fixture-typed": WORKSPACE + ("perf",),
     "crates/zgx-module/macros": WORKSPACE + ("perf",),
-    "crates/zgx-run": WORKSPACE + ("linux-gpu", "linux-probes", "perf", "macos-metal"),
+    "crates/zgx-run": WORKSPACE + ("linux-gpu", "linux-probes", "linux-odin", "perf", "macos-metal"),
     "crates/zgx-script": WORKSPACE + ("linux-wasm", "linux-gpu", "linux-probes", "linux-odin", "perf", "macos-metal"),
     "crates/zgx-terminal": WORKSPACE + ("linux-probes", "perf"),
     "crates/zgx-text": ALL,
-    "crates/zgx-video": WORKSPACE + ("linux-gpu", "perf"),
+    "crates/zgx-video": WORKSPACE + ("linux-gpu", "linux-odin", "perf"),
     "scripts/perf/fingerprint": WORKSPACE + ("linux-gpu", "linux-probes", "perf", "macos-metal"),
 }
 # A package's tests -> the jobs that run them, beside the WORKSPACE jobs
@@ -265,6 +265,8 @@ SCRIPT_RULES: list[tuple[tuple[str, ...], list[str]]] = [
     (("linux-lint", "macos"), ["scripts/unpatched_check.sh"]),
     # The native probes: Linux's, and the component host's on macOS too.
     (("linux-probes", "macos-metal"), ["scripts/linux_smokes.py", "scripts/*_smoke.py"]),
+    # The Odin package's install check and its tools: linux-odin runs them.
+    (("linux-odin",), ["scripts/odin_*.sh"]),
     # Any other script the Linux and macOS jobs may run.
     (LINUX + MACOS, ["scripts/**"]),
     # Markdown nothing compiles (Markdown inside a crate's sources or

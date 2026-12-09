@@ -1,0 +1,5 @@
+---
+section: added
+---
+- **Odin: select and combobox**: `ui.select` shows the chosen `ui.option` (labelled by `ui.option_label`, which can show one that can't be chosen) and opens a menu of them, its value a `Str`, `ui.placeholder` shown while none is chosen. `ui.combobox` edits `ui.combo_text(typed)` with `ui.combo_items(f)` listed under it: `f` lists items with `ui.combo_item(list, value, label, detail)` and runs again as the states it reads change, like a computed value; `ui.combo_loading` and `ui.combo_empty` say what the list shows while searching or when empty.
+- **Odin: tabs**: `ui.tabs({items, chosen, tab, panel, ...})` shows a tab per word of an `Items` list (closing one takes it out, reordering moves it) and the chosen one's panel, made as it is chosen; `tab` says what each shows and whether it closes, followed like a computed value. `reorderable`, `keep` (panels kept mounted, hidden), `group` (strips taking each other's tabs), `on_close`, `on_move` and `on_tear_off` are a script's.

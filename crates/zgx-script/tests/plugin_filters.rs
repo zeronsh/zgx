@@ -1,7 +1,8 @@
 //! Scripts passing the root script's element's props through functions of
 //! their own (`ui.filter { target, text = fn, … }`): its text, name, whether
-//! it is hidden or disabled, its tooltip, a `ui.each`'s or `ui.list`'s items
-//! and the order of its children. Any script filters any element; a filter
+//! it is hidden or disabled, its tooltip, a `ui.each`'s or `ui.list`'s items,
+//! the order of its children, any style, its classes and its handlers (a
+//! function given the element's). Any script filters any element; a filter
 //! follows what it reads, and one that fails shows the value as it was.
 mod common;
 use common::Harness;
@@ -192,17 +193,127 @@ fn a_failing_filter_shows_the_value_as_it_was() {
 }
 
 #[test]
-fn only_the_listed_props_are_filtered() {
-    let h = with(
+fn only_props_are_filtered() {
+    for (name, code, says) in [
+        (
+            "greedy",
+            r##"ui.filter { target = "#add", colour = "red" }"##,
+            "`colour` is not filtered",
+        ),
+        (
+            "unheard",
+            r##"ui.filter { target = "#add", on_nothing = function() end }"##,
+            "`on_nothing` is not filtered",
+        ),
+        (
+            "valued",
+            r##"ui.filter { target = "#add", on_click = 1 }"##,
+            "`on_click` takes a function",
+        ),
+        (
+            "styled",
+            r##"ui.filter { target = "#add", style = { colour = 1 } }"##,
+            "`style.colour` is no style",
+        ),
+    ] {
+        let h = with(APP, name, code);
+        let error = h.error().unwrap_or_default();
+        assert!(error.contains(says), "{name}: {error}");
+    }
+}
+
+#[test]
+fn a_style_is_passed_through_a_function_or_set() {
+    let mut h = with(
         APP,
-        "greedy",
-        r##"ui.filter { target = "#add", on_click = function() end }"##,
+        "wide",
+        r##"ui.filter { target = "#add", w = function(w) return w * 2 end, style = { h = 40 } }"##,
     );
-    let error = h.error().unwrap_or_default();
+    assert_eq!(h.error(), None);
+    let add = h.find("add").unwrap();
+    let bounds = h.ui.scene.borrow().bounds(add);
+    assert_eq!((bounds.width, bounds.height), (120., 40.));
+}
+
+#[test]
+fn a_style_filter_follows_the_state_it_reads() {
+    const WIDENS: &str = r##"
+local wide = ui.shared("wide", false)
+return ui.column {
+    ui.button { id = "add", w = 60, h = 24, "Add" },
+    ui.button { id = "widen", w = 60, h = 24, on_click = function() wide:set(true) end, "Widen" },
+}
+"##;
+    let mut h = with(
+        WIDENS,
+        "wider",
+        r##"local wide = ui.shared("wide", false)
+ui.filter { target = "#add", w = function(w) return wide:get() and 200 or w end }"##,
+    );
+    let width = |h: &mut Harness| {
+        let add = h.find("add").unwrap();
+        h.ui.scene.borrow().bounds(add).width
+    };
+    assert_eq!(width(&mut h), 60.);
+    h.click("widen");
+    h.frames(1);
+    assert_eq!(width(&mut h), 200.);
+}
+
+#[test]
+fn a_class_filter_changes_what_selectors_find() {
+    let mut h = with(
+        APP,
+        "classy",
+        r##"ui.filter { target = "#add", class = function(c) return c .. " primary" end }"##,
+    );
+    assert_eq!(h.error(), None);
+    assert_eq!(h.find(".primary"), h.find("add"));
+}
+
+#[test]
+fn a_handler_filter_is_given_the_elements_handler() {
+    let mut h = with(
+        APP,
+        "twice",
+        r##"ui.filter { target = "#add", on_click = function(original) original() original() end }"##,
+    );
+    h.click("add");
     assert!(
-        error.contains("on_click") && error.contains("not filtered"),
-        "{error}"
+        h.texts().contains(&"Count: 2".to_string()),
+        "{:?}",
+        h.texts()
     );
+    let mut h = with(
+        APP,
+        "never",
+        r##"ui.filter { target = "#add", on_click = function(original) end }"##,
+    );
+    h.click("add");
+    assert!(
+        h.texts().contains(&"Count: 0".to_string()),
+        "{:?}",
+        h.texts()
+    );
+}
+
+#[test]
+fn handler_filters_stack_the_last_by_priority_outermost() {
+    let mut h = with(
+        APP,
+        "stacked",
+        r##"local calls = ui.state("calls", "")
+ui.filter { target = "#add", priority = 1, on_click = function(original)
+    calls:set(calls:peek() .. "outer ") original() end }
+ui.filter { target = "#add", on_click = function(original)
+    calls:set(calls:peek() .. "inner ") original() original() end }
+ui.contribute { target = "#note", after = ui.text { id = "calls", "{calls}" } }"##,
+    );
+    assert_eq!(h.error(), None);
+    h.click("add");
+    let texts = h.texts();
+    assert!(texts.contains(&"Count: 2".to_string()), "{texts:?}");
+    assert!(texts.contains(&"outer inner ".to_string()), "{texts:?}");
 }
 
 #[test]

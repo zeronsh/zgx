@@ -136,11 +136,7 @@ impl Draggable {
                 let Some(vm) = self.owner.upgrade() else {
                     return unbounded;
                 };
-                let ctx = super::build::Ctx {
-                    lua: vm.lua.clone(),
-                    vm,
-                    engine: self.engine.clone(),
-                };
+                let ctx = super::build::Ctx::of(vm, self.engine.clone());
                 let Ok(targets) = super::api::targets(&ctx, v.clone()) else {
                     return unbounded;
                 };
@@ -311,23 +307,17 @@ impl Draggable {
         if self.y.enabled {
             writes.push((target, Key::Y, V::Num(ty)));
         }
-        let settle = self.callbacks[SETTLE].clone().map(|f| {
+        let settle = self.callbacks[SETTLE].as_ref().map(|_| {
             let this = Rc::downgrade(self);
-            let Some(vm) = self.owner.upgrade() else {
-                return f;
-            };
             // The settle callback receives the draggable, not the clip.
-            vm.lua
-                .create_function(move |_, _: mlua::MultiValue| {
-                    if let Some(this) = this.upgrade() {
-                        this.call(SETTLE);
-                    }
-                    Ok(())
-                })
-                .unwrap_or(f)
+            super::param::Func::App(Rc::new(super::param::AppFn::Clip(Box::new(move |_| {
+                if let Some(this) = this.upgrade() {
+                    this.call(SETTLE);
+                }
+            }))))
         });
         let clip = self.engine.tween(
-            self.owner.clone(),
+            super::param::ClipOwner::Script(self.owner.clone()),
             writes,
             duration,
             Ease::Spring(spring),
@@ -570,11 +560,7 @@ pub(crate) fn create(
         let Some(vm) = this.owner.upgrade() else {
             return true;
         };
-        let ctx = super::build::Ctx {
-            lua: vm.lua.clone(),
-            vm,
-            engine: this.engine.clone(),
-        };
+        let ctx = super::build::Ctx::of(vm, this.engine.clone());
         let Ok(targets) = super::api::targets(&ctx, target.clone()) else {
             return true;
         };

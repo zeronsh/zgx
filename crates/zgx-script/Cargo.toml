@@ -220,6 +220,43 @@ name = "memory_named"
 path = "tests/memory_named.rs"
 
 [[test]]
+# Its own process: it counts every allocation with a global allocator.
+name = "compose_memory_native"
+path = "tests/compose_memory_native.rs"
+required-features = ["native"]
+
+[[test]]
+# Its own binary: it builds native trees (the `native` feature), which the
+# area binaries are built without.
+name = "compose_remove_native"
+path = "tests/compose_remove_native.rs"
+required-features = ["native"]
+
+# The windows area's kinds in a native tree: also the `native` feature.
+[[test]]
+name = "windows_native"
+path = "tests/windows_native.rs"
+required-features = ["native"]
+
+# A menu's items in a native tree: also the `native` feature.
+[[test]]
+name = "overlays_native"
+path = "tests/overlays_native.rs"
+required-features = ["native"]
+
+# An input's editing options in a native tree: also the `native` feature.
+[[test]]
+name = "editing_native"
+path = "tests/editing_native.rs"
+required-features = ["native"]
+
+# Styles given as arrays in a native tree: also the `native` feature.
+[[test]]
+name = "styles_native"
+path = "tests/styles_native.rs"
+required-features = ["native"]
+
+[[test]]
 # Its own process: it points `TMPDIR` at a directory of its own.
 name = "test_runner_temp"
 path = "tests/test_runner_temp.rs"

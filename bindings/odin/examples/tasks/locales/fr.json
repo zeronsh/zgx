@@ -1,0 +1,16 @@
+{
+  "title": "Tâches",
+  "placeholder": "Que faut-il faire ? Entrée l'ajoute",
+  "add": "Ajouter",
+  "help": "Aide",
+  "help_text": "**Entrée** ajoute une tâche ; cochez-la une fois faite.\n\n- *Effacer les faites* retire celles cochées, après confirmation.\n- Le menu des langues montre l'app en anglais ou en français.\n- La barre d'état vient d'un plugin : le propriétaire `stats`.",
+  "clear": "Effacer les faites",
+  "confirm": {
+    "title": "Effacer ce qui est fait ?",
+    "body": "{n, plural, one {# tâche part} other {# tâches partent}} pour de bon.",
+    "yes": "Effacer",
+    "no": "Garder"
+  },
+  "left": "{n, plural, one {# tâche restante} other {# tâches restantes}}",
+  "share": "{pct} faites"
+}
