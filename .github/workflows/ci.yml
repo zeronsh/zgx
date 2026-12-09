@@ -1141,7 +1141,7 @@ jobs:
           if [ "${{ github.event_name }}" != pull_request ]; then inline=0; fi
           echo "inline=$inline" >> "$GITHUB_OUTPUT"
   perf-xeon:
-    # The whole gate on xeon (plan.py's perf_runner: while it is up and free,
+    # The whole gate on xeon (plan.py's perf_runner: while it is up and not too busy,
     # for this repository's own code), in place of perf-main and perf-rest:
     # its 32 threads build every part's binaries at once and count the
     # scenes gate.py proved count alike 16 at once. A fresh ubuntu:24.04
