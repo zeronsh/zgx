@@ -211,17 +211,20 @@ impl Ease {
     /// anime.js v4's default: `out(2)`.
     pub const DEFAULT: Ease = Ease::Curve(Mode::Out, Base::Power(2.));
 
+    #[inline]
     pub fn at(&self, t: f64, vm: Option<&crate::Vm>) -> f64 {
         self.eval(t, &|f, t| f.num(t, vm))
     }
     /// [`Ease::at`] with no VM, a script's ease as linear: it reaches no
     /// `Vm`, so hosts without one (zgx-c) link none.
+    #[inline]
     pub fn at_native(&self, t: f64) -> f64 {
         self.eval(t, &|_, t| t)
     }
-    /// The one match both take: `script` runs a function's ease.
-    #[inline(always)]
-    fn eval(&self, t: f64, script: &dyn Fn(&super::param::Func, f64) -> f64) -> f64 {
+    /// The one match both take: `script` runs a function's ease. Generic,
+    /// not `&dyn Fn`: it recurses (`Mirror`), so it is not inlined, and each
+    /// caller's copy calls its `script` inline.
+    fn eval<F: Fn(&super::param::Func, f64) -> f64>(&self, t: f64, script: &F) -> f64 {
         match self {
             Ease::Linear => t,
             Ease::Curve(mode, base) => base.apply(*mode, t),
