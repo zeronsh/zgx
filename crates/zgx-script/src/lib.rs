@@ -1857,7 +1857,7 @@ fn require_module<const LENDING: bool>(
         None
     } else {
         let vm = node::env(lua).ok().and_then(|env| env.vm.upgrade());
-        vm.zip(host.upgrade().map(|host| host.limits.load))
+        vm.zip(host.upgrade().map(|host| host.limits.load_budget()))
     };
     let evaluated = match module_budget {
         Some((vm, budget)) => vm.guard(budget, run),
