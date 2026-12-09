@@ -11350,8 +11350,8 @@ impl Scene {
     /// cleared, as an invalidation walk clears it up from any change below
     /// (the look worked each out), or its own ink other than it was. Its
     /// own fade or move clears its own alone: no look. Its own cached ink
-    /// still there (`groups_settled` works it out), nothing under it or of
-    /// it changed: a walk up from any change clears it. Before anything in
+    /// still there (as painting works it out), nothing under it or of it
+    /// changed: a walk up from any change clears it. Before anything in
     /// the flush asks for inks again.
     #[inline(never)]
     fn rewatch(&mut self) {
@@ -11433,18 +11433,12 @@ impl Scene {
         }
     }
     /// After `groups_changed` and the drop shadows' inks: what's queued is
-    /// looked at (`regroup`), and each group's children's inks, and each
-    /// watched node's own, worked out for the next change under it to
-    /// clear.
+    /// looked at (`regroup`), and each group's children's inks worked out
+    /// for the next change under it to clear.
     #[inline(never)]
     fn groups_settled(&mut self) {
         if !self.regroup.is_empty() {
             self.regroup();
-        }
-        for &(id, _) in &self.watched {
-            if self.node(id).bounds_valid.get() & INK_VALID == 0 {
-                self.ink_alone(id);
-            }
         }
         for &id in &self.grouped {
             let node = self.node(id);
