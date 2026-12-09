@@ -179,12 +179,12 @@ CRATE_JOBS = {
     "comparisons/workload": WORKSPACE + ("linux-gpu", "linux-probes", "perf", "macos-metal"),
     "crates/zgx": ALL,
     "crates/zgx-3d": WORKSPACE + ("linux-gpu", "linux-probes", "perf"),
-    "crates/zgx-audio": WORKSPACE + ("linux-wasm", "linux-probes"),
+    "crates/zgx-audio": WORKSPACE + ("linux-wasm", "linux-probes", "linux-odin", "perf"),
     "crates/zgx-c": WORKSPACE + ("linux-odin", "perf"),
-    "crates/zgx-components": WORKSPACE + ("linux-gpu", "linux-probes", "perf", "macos-metal"),
+    "crates/zgx-components": WORKSPACE + ("linux-gpu", "linux-probes", "linux-odin", "perf", "macos-metal"),
     "crates/zgx-desktop": WORKSPACE + ("linux-gpu", "linux-probes", "linux-odin", "perf", "macos-metal"),
     "crates/zgx-dom": WORKSPACE + ("linux-wasm",),
-    "crates/zgx-fx": WORKSPACE + ("linux-gpu", "perf", "macos-metal", "windows-d3d11"),
+    "crates/zgx-fx": WORKSPACE + ("linux-gpu", "linux-odin", "perf", "macos-metal", "windows-d3d11"),
     "crates/zgx-ghostty-sys": WORKSPACE,
     "crates/zgx-gpu": ALL,
     "crates/zgx-ladybird-sys": WORKSPACE,
@@ -194,7 +194,7 @@ CRATE_JOBS = {
     "crates/zgx-module/macros": WORKSPACE + ("perf",),
     "crates/zgx-run": WORKSPACE + ("linux-gpu", "linux-probes", "perf", "macos-metal"),
     "crates/zgx-script": WORKSPACE + ("linux-wasm", "linux-gpu", "linux-probes", "linux-odin", "perf", "macos-metal"),
-    "crates/zgx-terminal": WORKSPACE + ("linux-probes", "perf"),
+    "crates/zgx-terminal": WORKSPACE + ("linux-probes", "linux-odin", "perf"),
     "crates/zgx-text": ALL,
     "crates/zgx-video": WORKSPACE + ("linux-gpu", "perf"),
     "scripts/perf/fingerprint": WORKSPACE + ("linux-gpu", "linux-probes", "perf", "macos-metal"),
@@ -265,6 +265,8 @@ SCRIPT_RULES: list[tuple[tuple[str, ...], list[str]]] = [
     (("linux-lint", "macos"), ["scripts/unpatched_check.sh"]),
     # The native probes: Linux's, and the component host's on macOS too.
     (("linux-probes", "macos-metal"), ["scripts/linux_smokes.py", "scripts/*_smoke.py"]),
+    # The Odin package's install check and its tools: linux-odin runs them.
+    (("linux-odin",), ["scripts/odin_*.sh"]),
     # Any other script the Linux and macOS jobs may run.
     (LINUX + MACOS, ["scripts/**"]),
     # Markdown nothing compiles (Markdown inside a crate's sources or

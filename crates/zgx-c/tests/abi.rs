@@ -51,6 +51,17 @@ impl Tree {
                 flag::STYLED
             } else {
                 0
+            } | if props
+                .iter()
+                .any(|p| (extra::ID..=extra::LABEL).contains(&p.prop))
+            {
+                flag::NAMED
+            } else {
+                0
+            } | if props.iter().any(|p| p.prop >= extra::AREA) {
+                flag::AREA
+            } else {
+                0
             },
             props: at,
             props_len: props.len() as u32,
@@ -284,22 +295,56 @@ fn names(text: &str, before: &str, after: &str) -> std::collections::BTreeSet<St
 fn the_header_and_the_bindings_declare_every_function() {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     let read = |p: &str| std::fs::read_to_string(dir.join(p)).expect(p);
-    let lib = read("src/lib.rs");
+    let mut lib = read("src/lib.rs") + &read("src/compose.rs") + &read("src/post.rs");
+    let mut header_text = read("include/zgx.h");
+    let mut odin_text = read("../../bindings/odin/zgx/foreign.odin");
+    // Each area's own: its module, header and Odin file.
+    for area in areas::AREAS {
+        lib += &read(&format!("src/{}.rs", area.name));
+        // And its submodules' (`src/embed/audio.rs`, `src/platform/fetch.rs`).
+        if let Ok(dir) = std::fs::read_dir(dir.join("src").join(area.name)) {
+            let mut files: Vec<_> = dir.filter_map(|e| Some(e.ok()?.path())).collect();
+            files.sort();
+            for file in files {
+                lib += &std::fs::read_to_string(&file).expect("an area's submodule");
+            }
+        }
+        header_text += &read(&format!("include/zgx_{}.h", area.name));
+        odin_text += &read(&format!("../../bindings/odin/zgx/{}.odin", area.name));
+    }
     let mut exported = names(&lib, "extern \"C\" fn ", "(");
     // The states' four each, the macro's.
     exported.extend(names(&lib, ": ", ","));
     exported.extend(names(&lib, ", ", ","));
     exported.extend(names(&lib, ", ", ";"));
+    // The peeks', one a line (`i64: zgx_state_int_peek;`).
+    exported.extend(names(&lib, ": ", ";"));
     assert!(exported.contains("zgx_state_bool_release") && exported.contains("zgx_view_build"));
-    let header = names(&read("include/zgx.h"), " *", "(");
-    let header = &header | &names(&read("include/zgx.h"), " ", "(");
-    let odin = names(
-        &read("../../bindings/odin/zgx/foreign.odin"),
-        "\t",
-        " :: proc(",
-    );
+    let header = names(&header_text, " *", "(");
+    let header = &header | &names(&header_text, " ", "(");
+    let odin = names(&odin_text, "\t", " :: proc(");
     assert_eq!(header, exported, "include/zgx.h");
     assert_eq!(odin, exported, "bindings/odin/zgx/foreign.odin");
+}
+
+/// The headers compile as C, each area's after zgx.h's own: a name two
+/// declare differently fails here, not in a C caller's build. Where no C
+/// compiler is on the path (`cc`), nothing to check.
+#[test]
+fn the_headers_compile_as_c() {
+    let header = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("include/zgx.h");
+    let checked = std::process::Command::new("cc")
+        .args(["-fsyntax-only", "-Wall", "-Werror", "-x", "c"])
+        .arg(&header)
+        .output();
+    let Ok(checked) = checked else {
+        return;
+    };
+    assert!(
+        checked.status.success(),
+        "include/zgx.h: {}",
+        String::from_utf8_lossy(&checked.stderr)
+    );
 }
 
 /// A child must be an earlier node: one later, or the node itself, is left
@@ -314,6 +359,24 @@ fn a_child_after_its_parent_is_left_out() {
     t.node(kind::COLUMN, &[], &[looped]);
     h.mount(&t);
     assert!(h.has("early"));
+}
+
+/// A kind or a property of an area that has none of that number yet (an
+/// older library, a newer binding) is passed over: a column holding its
+/// children, the property unread.
+#[test]
+fn an_area_kind_or_property_unknown_is_passed_over() {
+    // Area 1 enabled, as an app using it has (its property unknown).
+    zgx_c::containers::zgx_area_containers();
+    let h = Headless::new();
+    let mut t = Tree::default();
+    let inner = t.node(kind::TEXT, &[str_prop("inside")], &[]);
+    let unknown = p(areas::first_extra(1) + 0xFF, tag::BOOL, 1, 0, 0, 0);
+    let area = t.node(areas::first_kind(12) + 63, &[unknown], &[inner]);
+    t.node(kind::COLUMN, &[], &[area]);
+    assert_ne!(t.nodes[1].flags & flag::AREA, 0);
+    h.mount(&t);
+    assert!(h.has("inside"));
 }
 
 fn bounds(h: &Headless, s: &str, up: u32) -> [f32; 4] {
@@ -629,3 +692,36 @@ fn a_computed_value_follows_what_it_reads() {
     assert!(h.has("Twice: 42"));
     drop(h);
 }
+
+/// Messages loaded on an interface end with it: the thread's catalog keeps
+/// neither its runtime nor what lives on it (states, owners) once it ends.
+#[test]
+fn messages_loaded_on_an_interface_end_with_it() {
+    let dir = std::env::temp_dir().join(format!("zgx-c-i18n-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("en.json"), r#"{"hello": "Hello"}"#).unwrap();
+    let path = dir.to_str().unwrap();
+    let h = Headless::new();
+    // SAFETY: the headless interface's runtime; the texts live for the call.
+    let (loaded, runtime) = unsafe {
+        let loaded = zgx_c::text::zgx_i18n_load(
+            h.runtime(),
+            path.as_ptr(),
+            path.len(),
+            std::ptr::null(),
+            0,
+            None,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        );
+        (loaded, (*h.runtime()).downgrade())
+    };
+    assert!(loaded);
+    drop(h);
+    std::fs::remove_dir_all(&dir).ok();
+    assert!(runtime.upgrade().is_none(), "the catalog kept its runtime");
+}
+
+// Composition.
+#[path = "abi/compose.rs"]
+mod compose;

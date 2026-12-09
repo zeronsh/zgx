@@ -1,0 +1,742 @@
+// What zgx embeds: web views, terminals, 3D scenes, video and audio.
+//
+// This area's numbers are `generated_embed.odin`'s, its C functions
+// `crates/zgx-c/src/embed.rs`'s (declared in foreign.odin, whose
+// `foreign import` is its file's alone), its
+// views `zgx_script::native::areas::embed`'s; what it still lacks of Luau's
+// API is `bindings/odin/parity/embed.txt`'s.
+//
+//	shell := ui.term({cwd = "~"})
+//	ui.terminal(shell, {ui.grow(1)})
+//	ui.text({ui.term_title(shell)})
+package zgx
+
+import "base:runtime"
+import "core:strings"
+
+// Terminals.
+
+// A terminal session: its shell (or command), shown by `terminal`, live
+// until `release_term`.
+Term :: distinct rawptr
+
+// How a session starts: its command line (empty: the login shell), where
+// (empty: home; `~` is home), what it adds to the environment, its font
+// size (0: the configured one).
+Term_Options :: struct {
+	command, cwd: string,
+	// Names and values: `{{"TERM_PROGRAM", "mine"}}`.
+	env:          [][2]string,
+	font_size:    f32,
+}
+@(private)
+Raw_Term_Options :: struct {
+	command, cwd: Raw_Str,
+	env:          [^]Raw_Str,
+	env_len:      uint,
+	font_size:    f32,
+}
+// A session, started as `o` says once a `terminal` first shows it.
+term :: proc(o: Term_Options = {}) -> Term {
+	env := make([]Raw_Str, 2 * len(o.env), context.temp_allocator)
+	for pair, i in o.env {
+		env[2 * i], env[2 * i + 1] = raw_str(pair[0]), raw_str(pair[1])
+	}
+	raw := Raw_Term_Options{raw_str(o.command), raw_str(o.cwd), raw_data(env), uint(len(o.env)), o.font_size}
+	return Term(zgx_term_new(current_runtime, &raw))
+}
+// Lets it go: its process ends and what showed it shows nothing.
+release_term :: proc(t: Term) {zgx_term_release(rawptr(t))}
+// Shows `t`: the platform's terminal (Ghostty on macOS) drawing it.
+terminal :: proc(t: Term, args: []Arg = nil) -> Node {
+	own := [1]Raw_Prop{{prop = EXTRA_TERM, tag = TAG_INDEX, a = u64(uintptr(zgx_term_terminal(rawptr(t))))}}
+	return node(KIND_TERMINAL, args, own[:])
+}
+
+// Its state, each read followed alone (in a computed or an effect).
+@(private)
+term_text :: proc(t: Term, which: u32, allocator: runtime.Allocator) -> string {
+	into := Read_Into{allocator = allocator}
+	zgx_term_text(rawptr(t), which, read_into, &into, nil)
+	return into.text
+}
+// The title its program set; empty until one does.
+term_title :: proc(t: Term, allocator := context.temp_allocator) -> string {return term_text(t, 0, allocator)}
+// The working directory its shell reported.
+term_pwd :: proc(t: Term, allocator := context.temp_allocator) -> string {return term_text(t, 1, allocator)}
+// Its foreground process's name ("zsh", "nvim").
+term_process :: proc(t: Term, allocator := context.temp_allocator) -> string {return term_text(t, 2, allocator)}
+// Its foreground process's id (0: unknown).
+term_pid :: proc(t: Term) -> int {return int(zgx_term_num(rawptr(t), 0))}
+term_columns :: proc(t: Term) -> int {return int(zgx_term_num(rawptr(t), 1))}
+term_rows :: proc(t: Term) -> int {return int(zgx_term_num(rawptr(t), 2))}
+// A program's progress report (OSC 9;4): 0 to 1, negative while
+// indeterminate; not ok without one.
+term_progress :: proc(t: Term) -> (progress: f64, ok: bool) {
+	p := zgx_term_num(rawptr(t), 3)
+	return p, p == p
+}
+// Its process's exit code, once it has ended.
+term_exited :: proc(t: Term) -> (code: int, ok: bool) {
+	c := zgx_term_num(rawptr(t), 4)
+	return int(c) if c == c else 0, c == c
+}
+term_focused :: proc(t: Term) -> bool {return zgx_term_num(rawptr(t), 5) != 0}
+// The bell rang since it last had focus.
+term_bell :: proc(t: Term) -> bool {return zgx_term_num(rawptr(t), 6) != 0}
+term_progress_error :: proc(t: Term) -> bool {return zgx_term_num(rawptr(t), 7) != 0}
+// Where the pointer is over it, in points from its top left.
+term_pointer :: proc(t: Term) -> (at: [2]f32, ok: bool) {
+	ok = zgx_term_pointer(rawptr(t), &at)
+	return
+}
+// Its id, unique among sessions.
+term_id :: proc(t: Term) -> u64 {return zgx_term_id(rawptr(t))}
+
+// What the running program says of itself (OSC 7501).
+Program_State :: enum u32 {
+	Idle,
+	Working,
+	Done,
+	Blocked,
+	Error,
+}
+Program_Status :: struct {
+	state:          Program_State,
+	// 0 to 100 while working or blocked; -1 indeterminate.
+	progress:       int,
+	child_blocked:  bool,
+	// When it last changed state, in Unix milliseconds.
+	since_ms:       u64,
+	// What a blocked program waits for ("permission"), its id, label and
+	// detail.
+	kind, app:      string,
+	title, msg:     string,
+}
+@(private)
+Raw_Program_Status :: struct {
+	state:              u32,
+	progress:           i32,
+	child_blocked:      bool,
+	since_ms:           u64,
+	kind, app, title, msg: Raw_Str,
+}
+@(private)
+Status_Into :: struct {
+	status:    Program_Status,
+	allocator: runtime.Allocator,
+}
+@(private)
+call_status :: proc "c" (data, _: rawptr, s: ^Raw_Program_Status) {
+	context = handler_context
+	into := (^Status_Into)(data)
+	text :: proc(s: Raw_Str, a: runtime.Allocator) -> string {return strings.clone(string(s.at[:s.len]), a)}
+	into.status = {
+		state         = Program_State(s.state),
+		progress      = int(s.progress),
+		child_blocked = s.child_blocked,
+		since_ms      = s.since_ms,
+		kind          = text(s.kind, into.allocator),
+		app           = text(s.app, into.allocator),
+		title         = text(s.title, into.allocator),
+		msg           = text(s.msg, into.allocator),
+	}
+}
+// Not ok until the program says.
+term_status :: proc(t: Term, allocator := context.temp_allocator) -> (status: Program_Status, ok: bool) {
+	into := Status_Into{allocator = allocator}
+	ok = zgx_term_status(rawptr(t), call_status, &into, nil)
+	return into.status, ok
+}
+
+focus_term :: proc(t: Term) {zgx_term_do(rawptr(t), 0)}
+blur_term :: proc(t: Term) {zgx_term_do(rawptr(t), 1)}
+// Ends its process; the session stays until released.
+close_term :: proc(t: Term) {zgx_term_do(rawptr(t), 2)}
+// Types `text` into it.
+term_input :: proc(t: Term, text: string) {zgx_term_send(rawptr(t), 0, raw_data(text), uint(len(text)))}
+// Pastes `text` (bracketed, where its program asks).
+term_paste :: proc(t: Term, text: string) {zgx_term_send(rawptr(t), 1, raw_data(text), uint(len(text)))}
+// A Ghostty binding action: "clear_screen", "copy_to_clipboard".
+term_binding :: proc(t: Term, action: string) {zgx_term_send(rawptr(t), 2, raw_data(action), uint(len(action)))}
+// Whether closing it would end something besides an idle shell.
+term_needs_confirm :: proc(t: Term) -> bool {return zgx_term_needs_confirm(rawptr(t))}
+
+// A picture of what it shows now, at most `max_width` pixels wide: its
+// RGBA pixels (made with `allocator`). Not ok before it shows, or where the
+// platform takes none.
+Pixels :: struct {
+	width, height: int,
+	rgba:          []u8,
+}
+@(private)
+Pixels_Into :: struct {
+	pixels:    Pixels,
+	allocator: runtime.Allocator,
+}
+@(private)
+call_pixels :: proc "c" (data, _: rawptr, width, height: u32, rgba: [^]u8, n: uint) {
+	context = handler_context
+	into := (^Pixels_Into)(data)
+	out := make([]u8, n, into.allocator)
+	copy(out, rgba[:n])
+	into.pixels = {int(width), int(height), out}
+}
+term_snapshot :: proc(t: Term, max_width := 480, allocator := context.allocator) -> (p: Pixels, ok: bool) {
+	into := Pixels_Into{allocator = allocator}
+	ok = zgx_term_snapshot(rawptr(t), u32(max_width), call_pixels, &into, nil)
+	return into.pixels, ok
+}
+
+// Its events: what each says.
+Term_Event_Kind :: enum u32 {
+	Title,
+	Pwd,
+	Process,
+	Bell,
+	Command_Finished,
+	Notification,
+	Close_Requested,
+	Exited,
+}
+// `text` the title, directory or process (a notification's title), `body`
+// a notification's; `code` a process's id, a command's exit code (if
+// `has_code`) or the exit code; `alive` whether a close would end
+// something besides an idle shell; `duration_ms` how long a command ran.
+Term_Event :: struct {
+	kind:        Term_Event_Kind,
+	text, body:  string,
+	code:        int,
+	has_code:    bool,
+	alive:       bool,
+	duration_ms: f64,
+}
+@(private)
+Raw_Term_Event :: struct {
+	kind:        u32,
+	text, body:  Raw_Str,
+	code:        i64,
+	has_code:    bool,
+	alive:       bool,
+	duration_ms: f64,
+}
+@(private)
+call_term_event :: proc "c" (data, _: rawptr, e: ^Raw_Term_Event) {
+	context = handler_context
+	(cast(proc(e: Term_Event))data)({
+		kind        = Term_Event_Kind(e.kind),
+		text        = string(e.text.at[:e.text.len]),
+		body        = string(e.body.at[:e.body.len]),
+		code        = int(e.code),
+		has_code    = e.has_code,
+		alive       = e.alive,
+		duration_ms = e.duration_ms,
+	})
+}
+// Its events to `handler` (texts lent for the call), in place of the last;
+// nil: none.
+on_term_event :: proc(t: Term, handler: proc(e: Term_Event)) {
+	zgx_term_on_event(rawptr(t), call_term_event if handler != nil else nil, rawptr(handler), nil, nil)
+}
+// A program's request to read the clipboard (OSC 52): answer it once,
+// `allow_clipboard_read` giving it the clipboard's text.
+Clipboard_Request :: distinct rawptr
+@(private)
+call_clipboard_read :: proc "c" (data, _: rawptr, request: rawptr) {
+	context = handler_context
+	(cast(proc(r: Clipboard_Request))data)(Clipboard_Request(request))
+}
+// Programs reading the clipboard ask `handler`; nil: the platform's
+// terminal answers.
+on_term_clipboard_read :: proc(t: Term, handler: proc(r: Clipboard_Request)) {
+	zgx_term_on_clipboard_read(rawptr(t), call_clipboard_read if handler != nil else nil, rawptr(handler), nil, nil)
+}
+answer_clipboard_read :: proc(r: Clipboard_Request, allow: bool) {zgx_term_clipboard_answer(rawptr(r), allow)}
+
+// Web views.
+
+// A page: its engine's view of the web, shown by `webview`, live until
+// `release_web`.
+Web :: distinct rawptr
+
+// How a page is made. `profile` "" (the app's store), "ephemeral", or a
+// store's name; `user_agent` "" for the platform's; each Maybe nil for its
+// default: inspectable in debug builds, pages' messages and new windows
+// told, painted on the GPU (Linux).
+Web_Options :: struct {
+	profile, user_agent: string,
+	transparent:         bool,
+	// Keep each page's icon (`web_favicon`), as a browser's tab shows it.
+	favicons:            bool,
+	inspectable:         Maybe(bool),
+	messages:            Maybe(bool),
+	new_windows:         Maybe(bool),
+	accelerated:         Maybe(bool),
+	// Ladybird where the desktop host has it, not the platform's engine.
+	ladybird:            bool,
+}
+@(private)
+Raw_Web_Options :: struct {
+	profile, user_agent:                             Raw_Str,
+	transparent, favicons:                           bool,
+	inspectable, messages, new_windows, accelerated: u8,
+	engine:                                          u32,
+}
+@(private)
+tri :: proc(b: Maybe(bool)) -> u8 {
+	v, ok := b.?
+	return 0 if !ok else (2 if v else 1)
+}
+// A page, made as `o` says.
+web :: proc(o: Web_Options = {}) -> Web {
+	raw := Raw_Web_Options {
+		raw_str(o.profile),
+		raw_str(o.user_agent),
+		o.transparent,
+		o.favicons,
+		tri(o.inspectable),
+		tri(o.messages),
+		tri(o.new_windows),
+		tri(o.accelerated),
+		1 if o.ladybird else 0,
+	}
+	return Web(zgx_web_new(current_runtime, &raw))
+}
+// Lets it go: it closes, and what showed it shows nothing.
+release_web :: proc(w: Web) {zgx_web_release(rawptr(w))}
+
+// What a `webview` shows: `web`, at `src` (followed while it changes) or
+// showing `html` (relative URLs against `base_url`); neither: as it is.
+Web_View :: struct {
+	web:      Web,
+	src:      Str,
+	html:     string,
+	base_url: string,
+}
+webview :: proc(v: Web_View, args: []Arg = nil) -> Node {
+	own: [2]Raw_Prop
+	own[0] = {prop = EXTRA_WEB, tag = TAG_INDEX, a = u64(uintptr(zgx_web_view(rawptr(v.web))))}
+	n := 1
+	if v.src != nil {
+		own[n] = state_prop(EXTRA_WEB_SRC, TAG_STATE_STR, rawptr(v.src));n += 1
+	} else if v.html != "" {
+		zgx_web_send(rawptr(v.web), 1, raw_str(v.html), raw_str(v.base_url))
+	}
+	return node(KIND_WEB_VIEW, args, own[:n])
+}
+
+// Its state, each read followed alone.
+@(private)
+web_text :: proc(w: Web, which: u32, allocator: runtime.Allocator) -> (string, bool) {
+	into := Read_Into{allocator = allocator}
+	ok := zgx_web_text(rawptr(w), which, read_into, &into, nil)
+	return into.text, ok
+}
+web_url :: proc(w: Web, allocator := context.temp_allocator) -> string {s, _ := web_text(w, 0, allocator);return s}
+web_title :: proc(w: Web, allocator := context.temp_allocator) -> string {s, _ := web_text(w, 1, allocator);return s}
+// The last navigation's failure, until the next starts.
+web_error :: proc(w: Web, allocator := context.temp_allocator) -> (string, bool) {return web_text(w, 2, allocator)}
+// The link under the pointer, as a status bar shows it (not on macOS).
+web_hovered_link :: proc(w: Web, allocator := context.temp_allocator) -> (string, bool) {return web_text(w, 3, allocator)}
+// The page's `theme-color`, "#rrggbbaa" (not on Windows).
+web_theme_color :: proc(w: Web, allocator := context.temp_allocator) -> (string, bool) {return web_text(w, 4, allocator)}
+// Why its process last ended: "crashed", "out_of_memory", "killed",
+// "unknown"; not ok while it hasn't.
+web_termination :: proc(w: Web, allocator := context.temp_allocator) -> (string, bool) {return web_text(w, 5, allocator)}
+web_loading :: proc(w: Web) -> bool {return zgx_web_num(rawptr(w), 0) != 0}
+// Its load's estimated progress, 0 to 1.
+web_progress :: proc(w: Web) -> f64 {return zgx_web_num(rawptr(w), 1)}
+web_can_go_back :: proc(w: Web) -> bool {return zgx_web_num(rawptr(w), 2) != 0}
+web_can_go_forward :: proc(w: Web) -> bool {return zgx_web_num(rawptr(w), 3) != 0}
+web_focused :: proc(w: Web) -> bool {return zgx_web_num(rawptr(w), 4) != 0}
+// An element of the page is full screen (its `requestFullscreen`).
+web_full_screen :: proc(w: Web) -> bool {return zgx_web_num(rawptr(w), 5) != 0}
+// Its process stopped answering (not on macOS).
+web_unresponsive :: proc(w: Web) -> bool {return zgx_web_num(rawptr(w), 6) != 0}
+web_pointer :: proc(w: Web) -> (at: [2]f32, ok: bool) {
+	ok = zgx_web_pointer(rawptr(w), &at)
+	return
+}
+// Its icon, with `favicons` (not on macOS).
+web_favicon :: proc(w: Web, allocator := context.allocator) -> (p: Pixels, ok: bool) {
+	into := Pixels_Into{allocator = allocator}
+	ok = zgx_web_favicon(rawptr(w), call_pixels, &into, nil)
+	return into.pixels, ok
+}
+web_id :: proc(w: Web) -> u64 {return zgx_web_id(rawptr(w))}
+
+web_load :: proc(w: Web, url: string) {zgx_web_send(rawptr(w), 0, raw_str(url), {})}
+web_html :: proc(w: Web, html: string, base_url := "") {zgx_web_send(rawptr(w), 1, raw_str(html), raw_str(base_url))}
+// Runs `js` in the page, its value unheard (`web_eval` hears it).
+web_run :: proc(w: Web, js: string) {zgx_web_send(rawptr(w), 2, raw_str(js), {})}
+web_zoom :: proc(w: Web, zoom: f64) {zgx_web_zoom(rawptr(w), zoom)}
+web_back :: proc(w: Web) {zgx_web_do(rawptr(w), 0)}
+web_forward :: proc(w: Web) {zgx_web_do(rawptr(w), 1)}
+web_reload :: proc(w: Web) {zgx_web_do(rawptr(w), 2)}
+web_stop :: proc(w: Web) {zgx_web_do(rawptr(w), 3)}
+focus_web :: proc(w: Web) {zgx_web_do(rawptr(w), 4)}
+blur_web :: proc(w: Web) {zgx_web_do(rawptr(w), 5)}
+// Opens its inspector (with `inspectable`).
+web_devtools :: proc(w: Web) {zgx_web_do(rawptr(w), 6)}
+// Ends the page's full screen, as Escape does in a browser.
+web_exit_full_screen :: proc(w: Web) {zgx_web_do(rawptr(w), 7)}
+// Closes the page: it shows nothing until released.
+close_web :: proc(w: Web) {zgx_web_do(rawptr(w), 8)}
+// Reloads, fetching everything again; false where its engine can't.
+web_reload_ignoring_cache :: proc(w: Web) -> bool {return zgx_web_do(rawptr(w), 9)}
+Edit_Command :: enum u32 {
+	Copy = 10,
+	Cut,
+	Paste,
+	Select_All,
+	Undo,
+	Redo,
+}
+// An editing command, as a browser's Edit menu; false where its engine
+// can't.
+web_edit :: proc(w: Web, command: Edit_Command) -> bool {return zgx_web_do(rawptr(w), u32(command))}
+
+@(private)
+call_reply :: proc "c" (data, _: rawptr, ok: bool, text: Raw_Str) {
+	context = handler_context
+	(cast(proc(ok: bool, text: string))data)(ok, string(text.at[:text.len]))
+}
+// Runs `js` and tells `reply` its value as JSON (ok) or its error, later.
+web_eval :: proc(w: Web, js: string, reply: proc(ok: bool, value: string)) {
+	zgx_web_eval(rawptr(w), raw_str(js), call_reply, rawptr(reply), nil, nil)
+}
+// Forgets `url`'s site, as a browser's "Remove site data", for every page
+// on its profile: `done` hears how many records went, or the error.
+web_clear_site_data :: proc(w: Web, url: string, done: proc(ok: bool, count_or_error: string)) {
+	zgx_web_clear_site_data(rawptr(w), raw_str(url), call_reply, rawptr(done), nil, nil)
+}
+@(private)
+call_snapshot :: proc "c" (data, _: rawptr, ok: bool, width, height: u32, rgba: [^]u8, n: uint) {
+	context = handler_context
+	f := cast(proc(ok: bool, p: Pixels, error: string))data
+	if ok {f(true, {int(width), int(height), rgba[:n]}, "")} else {f(false, {}, string(rgba[:n]))}
+}
+// Its pixels (lent for the call) to `reply`, later: what shows, or the
+// whole document (not on macOS).
+web_snapshot :: proc(w: Web, reply: proc(ok: bool, p: Pixels, error: string), full_page := false) {
+	zgx_web_snapshot(rawptr(w), full_page, call_snapshot, rawptr(reply), nil, nil)
+}
+
+// Its events.
+Web_Event_Kind :: enum u32 {
+	Started,
+	Committed,
+	Finished,
+	Failed,
+	Url_Changed,
+	Title,
+	Message,
+	New_Window,
+	Process_Ended,
+	Favicon,
+	Unresponsive,
+	Responsive,
+	Visited,
+}
+// `url` where it has one; `text` a failure's error, the title, a message's
+// JSON, or a visit's title; `origin` and `main_frame` who sent a message:
+// check before acting on it.
+Web_Event :: struct {
+	kind:              Web_Event_Kind,
+	url, text, origin: string,
+	main_frame:        bool,
+}
+@(private)
+Raw_Web_Event :: struct {
+	kind:              u32,
+	url, text, origin: Raw_Str,
+	main_frame:        bool,
+}
+@(private)
+call_web_event :: proc "c" (data, _: rawptr, e: ^Raw_Web_Event) {
+	context = handler_context
+	(cast(proc(e: Web_Event))data)({
+		kind       = Web_Event_Kind(e.kind),
+		url        = string(e.url.at[:e.url.len]),
+		text       = string(e.text.at[:e.text.len]),
+		origin     = string(e.origin.at[:e.origin.len]),
+		main_frame = e.main_frame,
+	})
+}
+// Its events to `handler` (texts lent for the call), in place of the last;
+// nil: none.
+on_web_event :: proc(w: Web, handler: proc(e: Web_Event)) {
+	zgx_web_on_event(rawptr(w), call_web_event if handler != nil else nil, rawptr(handler), nil, nil)
+}
+
+// A download a page started: save it (`save_download`) or not
+// (`cancel_download`), once, now or later.
+Download :: struct {
+	request:         rawptr,
+	url, name, mime: string,
+}
+@(private)
+call_download :: proc "c" (data, _: rawptr, request: rawptr, url, name, mime: Raw_Str) {
+	context = handler_context
+	(cast(proc(d: Download))data)({request, string(url.at[:url.len]), string(name.at[:name.len]), string(mime.at[:mime.len])})
+}
+// Downloads go to `handler` (texts lent for the call); nil: none is saved.
+on_web_download :: proc(w: Web, handler: proc(d: Download)) {
+	zgx_web_on_download(rawptr(w), call_download if handler != nil else nil, rawptr(handler), nil, nil)
+}
+Download_State :: enum u32 {
+	Progress,
+	Finished,
+	Failed,
+}
+@(private)
+call_download_status :: proc "c" (data, _: rawptr, state: u32, received: u64, total: i64, error: Raw_Str) {
+	context = handler_context
+	(cast(proc(state: Download_State, received: u64, total: i64, error: string))data)(Download_State(state), received, total, string(error.at[:error.len]))
+}
+// Saves it at `path`, `status` (if given) hearing how it goes: bytes
+// `received` of `total` (-1 unknown), then finished or failed.
+save_download :: proc(d: Download, path: string, status: proc(state: Download_State, received: u64, total: i64, error: string) = nil) {
+	zgx_web_download_save(d.request, raw_str(path), call_download_status if status != nil else nil, rawptr(status), nil, nil)
+}
+cancel_download :: proc(d: Download) {zgx_web_download_cancel(d.request)}
+
+// What is in front of the terminals, for an app keeping shells in a session
+// server of its own: its terminals' own child only relays, so the app says.
+
+// The program in front of a terminal's session: as it presents itself, its
+// id, whether it is the shell itself at rest, and what it reports doing.
+Foreground_Process :: struct {
+	name:   string,
+	pid:    u32,
+	idle:   bool,
+	status: Maybe(Program_Status),
+}
+@(private)
+Raw_Foreground :: struct {
+	name:       Raw_Str,
+	pid:        u32,
+	idle:       bool,
+	has_status: bool,
+	status:     Raw_Program_Status,
+}
+@(private, thread_local)
+term_resolver: proc(pid: u32) -> Maybe(Foreground_Process)
+@(private)
+call_resolve :: proc "c" (_, _: rawptr, pid: u32, out: ^Raw_Foreground) -> bool {
+	context = handler_context
+	front, ok := term_resolver(pid).?
+	if !ok {return false}
+	out.name, out.pid, out.idle = raw_str(front.name), front.pid, front.idle
+	if s, has := front.status.?; has {
+		out.has_status = true
+		out.status = {u32(s.state), i32(s.progress), s.child_blocked, s.since_ms, raw_str(s.kind), raw_str(s.app), raw_str(s.title), raw_str(s.msg)}
+	}
+	return true
+}
+// How to see through a terminal's foreground process (given the pid the
+// terminal sees): a process replaces what the terminal reports, nil keeps
+// it. Asked on the UI thread, about twice a second per terminal unless
+// `term_processes_pushed`, and as one is asked to close. Its texts are read
+// at once.
+resolve_term_processes :: proc(resolver: proc(pid: u32) -> Maybe(Foreground_Process)) {
+	term_resolver = resolver
+	zgx_term_resolve_processes(call_resolve, nil, nil, nil)
+}
+// Whether the app says each time what is in front changes
+// (`term_processes_changed`): they aren't polled then.
+term_processes_pushed :: proc(pushed: bool) {zgx_term_processes_pushed(pushed)}
+// What is in front may have changed: each terminal asks again. From any
+// thread.
+term_processes_changed :: proc() {zgx_term_processes_changed()}
+
+// Terminal sessions of the app's own: a shell on a pseudoterminal and its
+// screen, with no view, for an app that keeps shells running apart from
+// what shows them.
+Session :: distinct rawptr
+// How a session starts: as `Term_Options`, and how many lines of
+// scrollback it keeps (0: 10,000).
+Session_Options :: struct {
+	command, cwd: string,
+	env:          [][2]string,
+	scrollback:   int,
+}
+@(private)
+Raw_Session_Options :: struct {
+	command, cwd: Raw_Str,
+	env:          [^]Raw_Str,
+	env_len:      uint,
+	scrollback:   uint,
+}
+// A grid's size in cells, and a cell's in pixels (0 unknown).
+Grid_Size :: struct {
+	columns, rows, cell_width, cell_height: u16,
+}
+@(private)
+call_wake :: proc "c" (data, _: rawptr) {
+	context = runtime.default_context()
+	(cast(proc())data)()
+}
+// A session needs no interface: what it calls back during a call runs in
+// the caller's context, not the interface's.
+@(private)
+Called :: struct {
+	ctx:  runtime.Context,
+	data: rawptr,
+}
+@(private)
+call_error :: proc "c" (data, _: rawptr, at: [^]u8, n: uint) {
+	called := (^Called)(data)
+	context = called.ctx
+	(^string)(called.data)^ = strings.clone(string(at[:n]), context.temp_allocator)
+}
+@(private)
+call_text :: proc "c" (data, _: rawptr, at: [^]u8, n: uint) {
+	called := (^Called)(data)
+	context = called.ctx
+	into := (^Read_Into)(called.data)
+	into.text = strings.clone(string(at[:n]), into.allocator)
+}
+// Starts `o`'s command (empty: the login shell) on a pseudoterminal of
+// `size`. `wake` is called from the session's own thread when there is
+// something to read and the app hasn't been told since it last read
+// (`session_events`): post to the UI thread from it. Not ok, with why, if
+// it couldn't start.
+spawn_session :: proc(o: Session_Options, size: Grid_Size, wake: proc() = nil) -> (s: Session, error: string, ok: bool) {
+	env := make([]Raw_Str, 2 * len(o.env), context.temp_allocator)
+	for pair, i in o.env {
+		env[2 * i], env[2 * i + 1] = raw_str(pair[0]), raw_str(pair[1])
+	}
+	raw := Raw_Session_Options{raw_str(o.command), raw_str(o.cwd), raw_data(env), uint(len(o.env)), uint(o.scrollback)}
+	size := size
+	called := Called{context, &error}
+	s = Session(zgx_session_spawn(&raw, &size, call_wake if wake != nil else nil, rawptr(wake), nil, nil, call_error, &called))
+	return s, error, s != nil
+}
+// Hangs up its shell and lets it go.
+release_session :: proc(s: Session) {zgx_session_release(rawptr(s))}
+// Sends `text` to its program, as typed ("ls\r" runs ls).
+session_write :: proc(s: Session, text: string) {zgx_session_write(rawptr(s), raw_data(text), uint(len(text)))}
+// Gives its grid a new size: the screen reflows and the program is told.
+session_resize :: proc(s: Session, size: Grid_Size) {
+	size := size
+	zgx_session_resize(rawptr(s), &size)
+}
+session_size :: proc(s: Session) -> (size: Grid_Size) {
+	zgx_session_size(rawptr(s), &size)
+	return
+}
+// A terminal's default colours, each 0xRRGGBB: the sixteen ANSI colours
+// (black, red, green, yellow, blue, magenta, cyan, white, then bright),
+// text, behind it, and the cursor.
+Term_Palette :: struct {
+	ansi:                          [16]u32,
+	foreground, background, cursor: u32,
+}
+// What programs asking (OSC 4, 10, 11) are told are its default colours:
+// the ones the app draws it with.
+session_set_palette :: proc(s: Session, palette: Term_Palette) {
+	palette := palette
+	zgx_session_set_palette(rawptr(s), &palette)
+}
+// A program's progress report (OSC 9;4).
+Session_Progress :: enum u32 {
+	Over,
+	Set,
+	Failed,
+	Under_Way,
+	Paused,
+}
+Session_Event_Kind :: enum u32 {
+	Title,
+	Pwd,
+	Bell,
+	Progress,
+	Command_Finished,
+	Notification,
+	Clipboard_Store,
+	Clipboard_Read,
+	Exited,
+}
+// A program's request to read the clipboard: answer it once
+// (`answer_session_clipboard`).
+Session_Clipboard :: distinct rawptr
+// What happened: `text` the title, directory, a notification's title or
+// what went on the clipboard, `body` a notification's; `code` an exit code
+// (a command's if `has_code`); `progress` and `value` (0 to 100, -1 none)
+// a progress report; `request` a clipboard read's.
+Session_Event :: struct {
+	kind:        Session_Event_Kind,
+	text, body:  string,
+	code:        int,
+	has_code:    bool,
+	progress:    Session_Progress,
+	value:       int,
+	duration_ms: f64,
+	request:     Session_Clipboard,
+}
+@(private)
+Raw_Session_Event :: struct {
+	kind:        u32,
+	text, body:  Raw_Str,
+	code:        i64,
+	has_code:    bool,
+	progress:    u32,
+	value:       i32,
+	duration_ms: f64,
+	request:     rawptr,
+}
+@(private)
+call_session_event :: proc "c" (data, _: rawptr, e: ^Raw_Session_Event) {
+	called := (^Called)(data)
+	context = called.ctx
+	(cast(proc(e: Session_Event))called.data)({
+		kind        = Session_Event_Kind(e.kind),
+		text        = string(e.text.at[:e.text.len]),
+		body        = string(e.body.at[:e.body.len]),
+		code        = int(e.code),
+		has_code    = e.has_code,
+		progress    = Session_Progress(e.progress),
+		value       = int(e.value),
+		duration_ms = e.duration_ms,
+		request     = Session_Clipboard(e.request),
+	})
+}
+// What happened since the last call, in order, each to `handler` (texts
+// lent for the call); it wakes the app again on the next change after
+// this.
+session_events :: proc(s: Session, handler: proc(e: Session_Event)) {
+	called := Called{context, rawptr(handler)}
+	zgx_session_events(rawptr(s), call_session_event, &called, nil)
+}
+// Answers a program's clipboard read: `allow` gives it `text`.
+answer_session_clipboard :: proc(s: Session, r: Session_Clipboard, allow: bool, text := "") {
+	zgx_session_answer_clipboard(rawptr(s), rawptr(r), allow, raw_str(text))
+}
+// The shell's process id.
+session_pid :: proc(s: Session) -> u32 {return u32(zgx_session_num(rawptr(s), 0))}
+// The process in front (the shell when nothing else runs; 0 unknown).
+session_foreground_pid :: proc(s: Session) -> u32 {return u32(zgx_session_num(rawptr(s), 1))}
+// Only the shell runs: closing ends nothing else.
+session_idle :: proc(s: Session) -> bool {return zgx_session_num(rawptr(s), 2) != 0}
+session_exited :: proc(s: Session) -> (code: int, ok: bool) {
+	c := zgx_session_num(rawptr(s), 3)
+	return int(c) if c == c else 0, c == c
+}
+// Whether pictures programs send (kitty graphics, sixel) can arrive.
+session_shows_pictures :: proc(s: Session) -> bool {return zgx_session_num(rawptr(s), 4) != 0}
+// The text its screen shows, a line a row, trailing blanks trimmed.
+session_screen :: proc(s: Session, allocator := context.temp_allocator) -> string {
+	into := Read_Into{allocator = allocator}
+	called := Called{context, &into}
+	zgx_session_screen(rawptr(s), call_text, &called, nil)
+	return into.text
+}
+// A process's name as it presents itself ("claude", "vim", "zsh"), as a
+// tab's title shows it; empty if it can't be read.
+process_name :: proc(pid: u32, allocator := context.temp_allocator) -> string {
+	into := Read_Into{allocator = allocator}
+	called := Called{context, &into}
+	zgx_process_name(pid, call_text, &called, nil)
+	return into.text
+}

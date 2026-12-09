@@ -14,6 +14,7 @@ use crate::{
     anime::{
         Engine, Key,
         ease::{Ease, Spring},
+        param::ClipOwner,
         target::Target,
         value::V,
     },
@@ -132,6 +133,38 @@ pub(crate) fn each_motion(t: &Table) -> mlua::Result<Option<Rc<EachMotion>>> {
     })))
 }
 
+/// Whose layout moves play: a script's (its VM's engine and `layout_id`s),
+/// or an app's interface (native: its engine and its own ids).
+#[derive(Clone)]
+pub(crate) enum Mover {
+    Script(Weak<Vm>),
+    /// The interface shown's (`native::areas::anim::layout`).
+    #[cfg(feature = "native")]
+    App,
+}
+impl Mover {
+    /// The engine moves play on, and whose they are.
+    pub(crate) fn engine(&self) -> Option<(Rc<Engine>, ClipOwner)> {
+        match self {
+            Mover::Script(weak) => {
+                let engine = engine_of(&*weak.upgrade()?)?;
+                let weak: Weak<Vm> = weak.clone();
+                Some((engine, ClipOwner::Script(weak)))
+            }
+            #[cfg(feature = "native")]
+            Mover::App => crate::native::areas::anim::anime::engine().ok(),
+        }
+    }
+    /// `f` on the mounted `layout_id`s.
+    fn ids<R>(&self, f: impl FnOnce(&LayoutIds) -> R) -> Option<R> {
+        match self {
+            Mover::Script(vm) => Some(f(&vm.upgrade()?.layout_ids)),
+            #[cfg(feature = "native")]
+            Mover::App => Some(crate::native::areas::anim::layout::with_ids(f)),
+        }
+    }
+}
+
 fn engine_of(vm: &Vm) -> Option<Rc<Engine>> {
     vm.lua
         .app_data_ref::<crate::node::Env>()
@@ -140,7 +173,12 @@ fn engine_of(vm: &Vm) -> Option<Rc<Engine>> {
 
 /// Starts the moves `writes` describe, from their values now: each holds
 /// its node where it was, then eases to where it belongs.
-fn start(engine: &Rc<Engine>, vm: Weak<Vm>, writes: Vec<(Target, Key, f64, f64)>, timing: &Timing) {
+fn start(
+    engine: &Rc<Engine>,
+    owner: ClipOwner,
+    writes: Vec<(Target, Key, f64, f64)>,
+    timing: &Timing,
+) {
     if writes.is_empty() {
         return;
     }
@@ -154,7 +192,7 @@ fn start(engine: &Rc<Engine>, vm: Weak<Vm>, writes: Vec<(Target, Key, f64, f64)>
         .collect();
     engine.set_now(from);
     let (ease, duration) = timing.resolve();
-    engine.tween(vm, to, duration, ease, Default::default());
+    engine.tween(owner, to, duration, ease, Default::default());
 }
 
 /// Moves `element` holds its node by: from where it was laid out (`dx`,
@@ -564,7 +602,8 @@ fn slide_rows(rows: &RefCell<Rows>, region: &NodeHandle, motion: &EachMotion, vm
             writes.extend(hold(element, dx, dy));
         }
     }
-    start(&engine, Rc::downgrade(vm), writes, timing);
+    let weak: Weak<Vm> = Rc::downgrade(vm);
+    start(&engine, ClipOwner::Script(weak), writes, timing);
 }
 
 // `layout = "position"` and `layout_id` --------------------------------------
@@ -606,7 +645,7 @@ impl Tracker {
             base.height * sy,
         ))
     }
-    fn laid_out(&self, vm: &Weak<Vm>) {
+    fn laid_out(&self, mover: &Mover) {
         let Some(scene) = self.handle.scene() else {
             return;
         };
@@ -659,10 +698,10 @@ impl Tracker {
         if writes.is_empty() {
             return;
         }
-        let Some(engine) = vm.upgrade().and_then(|vm| engine_of(&vm)) else {
+        let Some((engine, owner)) = mover.engine() else {
             return;
         };
-        start(&engine, vm.clone(), writes, &self.timing);
+        start(&engine, owner, writes, &self.timing);
     }
 }
 
@@ -679,7 +718,7 @@ pub(crate) fn track(
     layout_id: Option<Rc<str>>,
     timing: Timing,
     depth: usize,
-    vm: &Rc<Vm>,
+    mover: Mover,
 ) {
     let tracker = Rc::new(Tracker {
         element: element.clone(),
@@ -691,23 +730,20 @@ pub(crate) fn track(
         from: Cell::new(None),
     });
     if let Some(id) = layout_id {
-        let previous = vm
-            .layout_ids
-            .0
-            .borrow_mut()
-            .insert(id.clone(), tracker.clone());
+        let previous = mover
+            .ids(|ids| ids.0.borrow_mut().insert(id.clone(), tracker.clone()))
+            .flatten();
         if let Some(previous) = previous {
             tracker.from.set(previous.visual());
         }
         handle.retain(Departure {
             id,
             tracker: Rc::downgrade(&tracker),
-            vm: Rc::downgrade(vm),
+            mover: mover.clone(),
             handle: handle.clone(),
         });
     }
-    let vm = Rc::downgrade(vm);
-    handle.on_layout(move || tracker.laid_out(&vm));
+    handle.on_layout(move || tracker.laid_out(&mover));
 }
 
 /// Unmounting a `layout_id` node: a successor mounting before the next
@@ -715,21 +751,22 @@ pub(crate) fn track(
 struct Departure {
     id: Rc<str>,
     tracker: Weak<Tracker>,
-    vm: Weak<Vm>,
+    mover: Mover,
     handle: NodeHandle,
 }
 impl Drop for Departure {
     fn drop(&mut self) {
-        let (id, tracker, vm) = (self.id.clone(), self.tracker.clone(), self.vm.clone());
+        let (id, tracker, mover) = (self.id.clone(), self.tracker.clone(), self.mover.clone());
         self.handle.after_layout(move || {
-            let Some(vm) = vm.upgrade() else { return };
-            let mut ids = vm.layout_ids.0.borrow_mut();
-            if ids
-                .get(&id)
-                .is_some_and(|t| std::ptr::eq(Rc::as_ptr(t), tracker.as_ptr()))
-            {
-                ids.remove(&id);
-            }
+            mover.ids(|ids| {
+                let mut ids = ids.0.borrow_mut();
+                if ids
+                    .get(&id)
+                    .is_some_and(|t| std::ptr::eq(Rc::as_ptr(t), tracker.as_ptr()))
+                {
+                    ids.remove(&id);
+                }
+            });
         });
     }
 }

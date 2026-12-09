@@ -4,7 +4,8 @@ use super::{
     build::{self, Ctx, Params, TlOp},
     ease::{Ease, Spring},
     engine::{Clip, Engine, Modifier},
-    stagger::{From, Stagger},
+    param::{ClipOwner, Func, P, Targets, Tbl},
+    stagger::Stagger,
     target::{Key, Target, Unit},
     value::{self, V},
 };
@@ -47,10 +48,7 @@ impl UserData for ModifierUd {
                     let scale = 10f64.powf(d);
                     (n * scale).round() / scale
                 }
-                Modifier::Script(f) => match vm {
-                    Some(vm) => vm.call::<f64>(&f, n)?,
-                    None => n,
-                },
+                Modifier::Script(f) => f.num(n, vm.as_deref()),
             })
         });
     }
@@ -66,10 +64,13 @@ fn ctx(lua: &Lua) -> mlua::Result<Ctx> {
         .vm
         .upgrade()
         .ok_or_else(|| mlua::Error::runtime("script unloaded"))?;
-    Ok(Ctx {
-        lua: lua.clone(),
-        vm,
-        engine: env.engine.clone(),
+    Ok(Ctx::of(vm, env.engine.clone()))
+}
+/// The script `ctx` is of, as its animations' owner.
+fn owner(ctx: &Ctx) -> ClipOwner {
+    ClipOwner::Script(match &ctx.script {
+        Some(s) => Rc::downgrade(s),
+        None => std::rc::Weak::<crate::Vm>::new(),
     })
 }
 fn rt(e: String) -> mlua::Error {
@@ -121,7 +122,7 @@ fn collect(
                     collect(ctx, item.map_err(|e| e.to_string())?, out, seen)?;
                 }
             } else {
-                push(Target::Table(t));
+                push(Target::Table(super::script::held_table(t)));
             }
         }
         other => return Err(format!("targets cannot be {}", other.type_name())),
@@ -148,11 +149,9 @@ pub(crate) fn animate(
         );
         crate::check_duration(lua, "duration", ms, looping);
     }
+    let own = super::script::table(params.clone());
     let (timing, callbacks, id) = {
-        let p = Params {
-            own: &params,
-            defaults: None,
-        };
+        let p = Params::new(&own, None);
         (
             build::timing(&ctx, &p).map_err(rt)?,
             build::callbacks(&p),
@@ -162,30 +161,17 @@ pub(crate) fn animate(
     let autoplay = timing.autoplay;
     // The state through the clip's owner: a clip lives in the state (its
     // userdata), and a handle of its own there would keep it from closing.
-    let (engine, own) = (ctx.engine.clone(), params.clone());
+    let engine = ctx.engine.clone();
     let builder: super::engine::Builder = Box::new(move |clip| {
-        let params = &own;
-        let vm = clip.owner.upgrade().ok_or("script unloaded")?;
-        let ctx = Ctx {
-            lua: vm.lua.clone(),
-            vm,
-            engine: engine.clone(),
-        };
+        let vm = clip.owner.vm().ok_or("script unloaded")?;
+        let ctx = Ctx::of(vm, engine.clone());
         let targets = targets(&ctx, targets_value.clone())?;
-        let compiled = build::compile(
-            &ctx,
-            &targets,
-            &Params {
-                own: params,
-                defaults: None,
-            },
-            &|_, _, _| None,
-        )?;
+        let compiled = build::compile(&ctx, &targets, &Params::new(&own, None), &|_, _, _| None)?;
         *clip.tracks.borrow_mut() = compiled.tracks;
         clip.timing.borrow_mut().iteration = compiled.iteration;
         Ok(())
     });
-    let clip = Clip::new(&ctx.engine, Rc::downgrade(&ctx.vm), timing, Some(builder));
+    let clip = Clip::new(&ctx.engine, owner(&ctx), timing, Some(builder));
     // A box it moves with `x` or `y` rests on whole device pixels as it
     // finishes (`Clip::finish`).
     clip.snaps
@@ -196,8 +182,8 @@ pub(crate) fn animate(
             )
         }));
     *clip.callbacks.borrow_mut() = Rc::new(callbacks);
-    if let mlua::Value::String(id) = id {
-        *clip.label.borrow_mut() = Some(id.to_string_lossy());
+    if let P::Str(id) = id {
+        *clip.label.borrow_mut() = Some(id.to_string());
     }
     if let Some(at) = crate::call_site(lua) {
         let warnings = lua
@@ -231,30 +217,24 @@ fn timeline(lua: &Lua, params: Option<Table>) -> mlua::Result<ClipUd> {
         Some(p) => p,
         None => lua.create_table()?,
     };
-    let p = Params {
-        own: &params,
-        defaults: None,
-    };
+    let own = super::script::table(params.clone());
+    let p = Params::new(&own, None);
     let timing = build::timing(&ctx, &p).map_err(rt)?;
     let autoplay = timing.autoplay;
     let engine = ctx.engine.clone();
     let builder: super::engine::Builder = Box::new(move |clip| {
-        let vm = clip.owner.upgrade().ok_or("script unloaded")?;
-        let ctx = Ctx {
-            lua: vm.lua.clone(),
-            vm,
-            engine: engine.clone(),
-        };
+        let vm = clip.owner.vm().ok_or("script unloaded")?;
+        let ctx = Ctx::of(vm, engine.clone());
         let ops = std::mem::take(&mut *clip.ops.borrow_mut());
         let defaults = clip.defaults.borrow().clone();
         let result = build::build_timeline(&ctx, clip, &ops, defaults.as_ref());
         *clip.ops.borrow_mut() = ops;
         result
     });
-    let clip = Clip::new(&ctx.engine, Rc::downgrade(&ctx.vm), timing, Some(builder));
+    let clip = Clip::new(&ctx.engine, owner(&ctx), timing, Some(builder));
     clip.is_timeline.set(true);
     *clip.callbacks.borrow_mut() = Rc::new(build::callbacks(&p));
-    if let mlua::Value::Table(defaults) = p.get(&["defaults"]) {
+    if let P::Table(defaults) = p.get(&["defaults"]) {
         *clip.defaults.borrow_mut() = Some(defaults);
     }
     if autoplay {
@@ -271,22 +251,20 @@ fn timer(lua: &Lua, params: Option<Table>) -> mlua::Result<ClipUd> {
         Some(p) => p,
         None => lua.create_table()?,
     };
-    let p = Params {
-        own: &params,
-        defaults: None,
-    };
+    let own = super::script::table(params.clone());
+    let p = Params::new(&own, None);
     let mut timing = build::timing(&ctx, &p).map_err(rt)?;
     // A timer without a duration runs until stopped, as in anime.js.
-    timing.iteration = match p.get(&["duration"]) {
-        mlua::Value::Nil => f64::INFINITY,
-        v => lua.unpack::<f64>(v).map(|d| ctx.engine.ms(d))?,
+    let time = |v: P, none: f64| match v {
+        P::Nil => Ok(none),
+        v => build::number(&v)
+            .map(|d| ctx.engine.ms(d))
+            .ok_or_else(|| mlua::Error::runtime(format!("expected a time, got {}", v.type_name()))),
     };
-    timing.delay = match p.get(&["delay"]) {
-        mlua::Value::Nil => 0.,
-        v => lua.unpack::<f64>(v).map(|d| ctx.engine.ms(d))?,
-    };
+    timing.iteration = time(p.get(&["duration"]), f64::INFINITY)?;
+    timing.delay = time(p.get(&["delay"]), 0.)?;
     let autoplay = timing.autoplay;
-    let clip = Clip::new(&ctx.engine, Rc::downgrade(&ctx.vm), timing, None);
+    let clip = Clip::new(&ctx.engine, owner(&ctx), timing, None);
     *clip.callbacks.borrow_mut() = Rc::new(build::callbacks(&p));
     if autoplay {
         clip.start();
@@ -371,18 +349,11 @@ fn index(lua: &Lua, this: &ClipUd, key: &str) -> mlua::Result<mlua::Value> {
             }));
         }
         "iterationProgress" | "iterationCurrentTime" => {
-            clip.ensure_built();
-            let t = clip.timing.borrow().clone();
-            let local = (clip.time() - t.delay).max(0.);
-            let cycle = t.iteration + t.loop_delay;
-            let within = if cycle > 0. && cycle.is_finite() {
-                (local - clip.iteration() * cycle).min(t.iteration)
-            } else {
-                local
-            };
+            let within = clip.iteration_time();
+            let iteration = clip.timing.borrow().iteration;
             return field(mlua::Value::Number(if key == "iterationProgress" {
-                if t.iteration > 0. && t.iteration.is_finite() {
-                    within / t.iteration
+                if iteration > 0. && iteration.is_finite() {
+                    within / iteration
                 } else {
                     0.
                 }
@@ -489,7 +460,7 @@ fn call_method(
             } else {
                 let mut callbacks = clip.callbacks.borrow_mut();
                 let mut updated = (**callbacks).clone_callbacks();
-                updated.then.push(f);
+                updated.then.push(Func::script(f));
                 *callbacks = Rc::new(updated);
             }
         }
@@ -502,11 +473,14 @@ fn call_method(
             let op = match name {
                 "add" => match (arg(0), arg(1)) {
                     (targets, mlua::Value::Table(params)) => TlOp::Add {
-                        targets,
-                        params,
-                        position: arg(2),
+                        targets: Targets::Lua(super::script::value(targets)),
+                        params: super::script::table(params),
+                        position: P::from_lua(arg(2)),
                     },
-                    (mlua::Value::Table(params), position) => TlOp::Timer { params, position },
+                    (mlua::Value::Table(params), position) => TlOp::Timer {
+                        params: super::script::table(params),
+                        position: P::from_lua(position),
+                    },
                     _ => {
                         return Err(mlua::Error::runtime(
                             "add(targets, params, position) or add(timerParams, position)",
@@ -514,17 +488,17 @@ fn call_method(
                     }
                 },
                 "set" => TlOp::Set {
-                    targets: arg(0),
-                    params: lua.unpack(arg(1))?,
-                    position: arg(2),
+                    targets: Targets::Lua(super::script::value(arg(0))),
+                    params: super::script::table(lua.unpack(arg(1))?),
+                    position: P::from_lua(arg(2)),
                 },
                 "call" => TlOp::Call {
-                    f: lua.unpack(arg(0))?,
-                    position: arg(1),
+                    f: Func::script(lua.unpack(arg(0))?),
+                    position: P::from_lua(arg(1)),
                 },
                 "label" => TlOp::Label {
                     name: lua.unpack(arg(0))?,
-                    position: arg(1),
+                    position: P::from_lua(arg(1)),
                 },
                 "sync" => {
                     let other = match arg(0) {
@@ -537,7 +511,7 @@ fn call_method(
                     };
                     TlOp::Sync {
                         clip: other,
-                        position: arg(1),
+                        position: P::from_lua(arg(1)),
                     }
                 }
                 _ => {
@@ -559,7 +533,7 @@ fn call_method(
 }
 
 impl super::engine::Callbacks {
-    fn clone_callbacks(&self) -> Self {
+    pub(crate) fn clone_callbacks(&self) -> Self {
         Self {
             begin: self.begin.clone(),
             before_update: self.before_update.clone(),
@@ -654,82 +628,13 @@ fn display(lua: &Lua, key: &Key, v: &V) -> mlua::Result<mlua::Value> {
 }
 
 fn stagger(lua: &Lua, (v, params): (mlua::Value, Option<Table>)) -> mlua::Result<StaggerUd> {
-    let parse = |v: &mlua::Value| -> mlua::Result<(f64, Option<Rc<str>>)> {
-        Ok(match v {
-            mlua::Value::Integer(n) => (*n as f64, None),
-            mlua::Value::Number(n) => (*n, None),
-            mlua::Value::String(s) => match value::parse_str(&s.to_string_lossy()).kind {
-                value::RawKind::Num(n, unit) => (n, unit),
-                _ => {
-                    return Err(mlua::Error::runtime(
-                        "stagger takes a number, a number with a unit, or a range",
-                    ));
-                }
-            },
-            other => {
-                return Err(mlua::Error::runtime(format!(
-                    "stagger cannot take {}",
-                    other.type_name()
-                )));
-            }
-        })
-    };
-    let (value, range_end, unit) = match &v {
-        mlua::Value::Table(t) => {
-            let (a, ua) = parse(&t.raw_get(1)?)?;
-            let (b, ub) = parse(&t.raw_get(2)?)?;
-            (a, Some(b), ub.or(ua))
-        }
-        other => {
-            let (a, u) = parse(other)?;
-            (a, None, u)
-        }
-    };
     let params = match params {
         Some(p) => p,
         None => lua.create_table()?,
     };
-    let ctx = ctx(lua)?;
-    let from = match params.raw_get::<mlua::Value>("from")? {
-        mlua::Value::Nil => From::Index(0.),
-        mlua::Value::String(s) => match &*s.to_string_lossy() {
-            "first" => From::Index(0.),
-            "center" => From::Center,
-            "last" => From::Last,
-            "random" => From::Random,
-            other => {
-                return Err(mlua::Error::runtime(format!(
-                    "unknown stagger from `{other}`"
-                )));
-            }
-        },
-        v => From::Index(lua.unpack::<f64>(v)?),
-    };
-    let grid = match params.raw_get::<Option<Table>>("grid")? {
-        Some(g) => Some((g.raw_get::<usize>(1)?, g.raw_get::<usize>(2)?)),
-        None => None,
-    };
-    let axis = params
-        .raw_get::<Option<String>>("axis")?
-        .and_then(|a| a.chars().next());
-    let index = match params.raw_get::<mlua::Value>("use")? {
-        mlua::Value::Function(f) => Some(f),
-        _ => None,
-    };
-    Ok(StaggerUd(Rc::new(Stagger::new(
-        value,
-        range_end,
-        unit,
-        params.raw_get::<Option<f64>>("start")?,
-        from,
-        params.raw_get::<Option<bool>>("reversed")?.unwrap_or(false),
-        ctx.ease(&params.raw_get("ease")?).map_err(rt)?,
-        grid,
-        axis,
-        params.raw_get::<Option<usize>>("total")?,
-        index,
-        params.raw_get::<Option<mlua::Function>>("modifier")?,
-    ))))
+    build::stagger(&P::from_lua(v), &super::script::table(params))
+        .map(|s| StaggerUd(Rc::new(s)))
+        .map_err(rt)
 }
 
 fn spring(params: Option<Table>, perceptual: bool) -> mlua::Result<EaseUd> {
@@ -758,28 +663,26 @@ fn spring(params: Option<Table>, perceptual: bool) -> mlua::Result<EaseUd> {
 fn utils_set(lua: &Lua, (targets_value, props): (mlua::Value, Table)) -> mlua::Result<()> {
     let ctx = ctx(lua)?;
     let list = targets(&ctx, targets_value).map_err(rt)?;
-    let p = Params {
-        own: &props,
-        defaults: None,
-    };
-    let zero = lua.create_table()?;
-    for pair in props.pairs::<mlua::Value, mlua::Value>() {
-        let (k, v) = pair?;
-        zero.raw_set(k, v)?;
-    }
-    zero.raw_set("duration", 0)?;
-    zero.raw_set("ease", "linear")?;
-    let _ = p;
+    set(&ctx, &list, &super::script::table(props)).map_err(rt)
+}
+
+/// Applies `props` to `list` now, taking each property from any animation
+/// holding it (`utils.set`).
+pub(crate) fn set(ctx: &Ctx, list: &[Target], props: &Tbl) -> Result<(), String> {
+    let fixed = [
+        ("duration", P::Num(0.)),
+        ("ease", P::Str(Rc::from("linear"))),
+    ];
     let compiled = build::compile(
-        &ctx,
-        &list,
+        ctx,
+        list,
         &Params {
-            own: &zero,
+            own: props,
             defaults: None,
+            fixed: &fixed,
         },
         &|_, _, _| None,
-    )
-    .map_err(rt)?;
+    )?;
     let mut writes = Vec::new();
     for track in compiled.tracks {
         // A set takes the property from any animation holding it.
@@ -1431,8 +1334,8 @@ end
 /// `anime.createScope({ defaults })`: animations created in `scope:add(fn)`
 /// take its defaults; `scope:revert()` reverts them all.
 pub(crate) struct Scope {
-    defaults: Option<Table>,
-    clips: RefCell<Vec<Rc<Clip>>>,
+    pub(crate) defaults: Option<Tbl>,
+    pub(crate) clips: RefCell<Vec<Rc<Clip>>>,
 }
 #[derive(Clone)]
 struct ScopeUd(Rc<Scope>);
@@ -1477,7 +1380,7 @@ fn scope(_: &Lua, params: Option<Table>) -> mlua::Result<ScopeUd> {
         None => None,
     };
     Ok(ScopeUd(Rc::new(Scope {
-        defaults,
+        defaults: defaults.map(super::script::table),
         clips: RefCell::default(),
     })))
 }
@@ -1488,7 +1391,7 @@ pub(crate) fn scoped(engine: &Engine, params: &Table, clip: Option<&Rc<Clip>>) -
         return Ok(());
     };
     if clip.is_none()
-        && let Some(defaults) = defaults
+        && let Some(defaults) = defaults.as_ref().and_then(Tbl::lua)
     {
         for pair in defaults.pairs::<mlua::Value, mlua::Value>() {
             let (k, v) = pair?;
