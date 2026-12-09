@@ -211,8 +211,7 @@ impl Observer {
                 self.call(SYNC);
             }
             Sync::Eased(ease) => {
-                self.clip
-                    .seek(ease.at(progress, super::param::Vms::None) * total);
+                self.clip.seek(ease.at(progress, None) * total);
                 self.call(SYNC);
             }
             Sync::Smooth(k) => {

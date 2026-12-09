@@ -33,7 +33,7 @@ impl UserData for EaseUd {
         // An ease is also a function of progress.
         methods.add_meta_method(MetaMethod::Call, |lua, e, t: f64| {
             let vm = env(lua).ok().and_then(|env| env.vm.upgrade());
-            Ok(e.0.at(t, vm.as_deref().into()))
+            Ok(e.0.at(t, vm.as_deref()))
         });
     }
 }
@@ -48,7 +48,7 @@ impl UserData for ModifierUd {
                     let scale = 10f64.powf(d);
                     (n * scale).round() / scale
                 }
-                Modifier::Script(f) => f.num(n, vm.as_deref().into()),
+                Modifier::Script(f) => f.num(n, vm.as_deref()),
             })
         });
     }

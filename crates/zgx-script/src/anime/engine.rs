@@ -6,11 +6,11 @@
 //! (`onUpdate`, `onRender`, function eases or modifiers).
 use super::{
     ease::Ease,
-    param::{ClipOwner, Func, Tbl, Vms},
+    param::{ClipOwner, Func, Tbl},
     target::{Key, Target},
     value::V,
 };
-use crate::element::Element;
+use crate::{Vm, element::Element};
 
 thread_local! {
     /// Whether tracks still at what their property holds skip their frames
@@ -43,7 +43,7 @@ pub(crate) enum Modifier {
     Script(super::param::Func),
 }
 impl Modifier {
-    fn apply(&self, v: V, vm: Vms<'_>) -> V {
+    fn apply(&self, v: V, vm: Option<&Vm>) -> V {
         let V::Num(n) = v else { return v };
         match self {
             Modifier::Round(decimals) => {
@@ -109,7 +109,7 @@ pub(crate) struct Track {
 impl Track {
     /// The value at clip time `t`: the first tween's start before it, the
     /// last one's end after it.
-    pub fn at(&self, t: f64, vm: Vms<'_>) -> Option<V> {
+    pub fn at(&self, t: f64, vm: Option<&Vm>) -> Option<V> {
         let first = self.segs.first()?;
         let i = self.segs.partition_point(|s| s.start <= t);
         let value = if i == 0 {
@@ -549,7 +549,8 @@ impl Clip {
         if !(2..=MOST_BAKED).contains(&count) {
             return None;
         }
-        let vm = Vms::Owner(&self.owner);
+        let vm = self.owner.vm();
+        let vm = vm.as_deref().map(|v| v.vm());
         let tracks = self.tracks.borrow();
         let frames: Vec<(f32, f32)> = (0..count)
             .map(|frame| {
@@ -790,7 +791,10 @@ impl Clip {
                 t = iteration_length - t;
             }
             if let Some(ease) = &timing.playback_ease {
-                t = ease.at(t / iteration_length, Vms::Owner(&self.owner)) * iteration_length;
+                t = ease.at(
+                    t / iteration_length,
+                    self.owner.vm().as_deref().map(|v| v.vm()),
+                ) * iteration_length;
             }
         }
         let previous_iteration =
@@ -798,7 +802,8 @@ impl Clip {
         if previous_iteration != iteration && !seeking {
             self.queue(Event::Loop);
         }
-        let vm = Vms::Owner(&self.owner);
+        let vm = self.owner.vm();
+        let vm = vm.as_deref().map(|v| v.vm());
         if self.deferring.get() {
             self.take_deferred(t, engine);
         }
@@ -974,7 +979,8 @@ impl Clip {
             return;
         }
         let Some(engine) = self.engine() else { return };
-        let vm = Vms::Owner(&self.owner);
+        let vm = self.owner.vm();
+        let vm = vm.as_deref().map(|v| v.vm());
         engine.runtime.clone().batch(|| {
             for track in self.tracks.borrow().iter() {
                 if track.composition == Composition::Add {

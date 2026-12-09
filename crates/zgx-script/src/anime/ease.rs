@@ -217,7 +217,7 @@ impl Ease {
     pub const DEFAULT: Ease = Ease::Curve(Mode::Out, Base::Power(2.));
 
     #[inline]
-    pub fn at(&self, t: f64, vm: super::param::Vms<'_>) -> f64 {
+    pub fn at(&self, t: f64, vm: Option<&crate::Vm>) -> f64 {
         self.eval(t, &|f, t| f.num(t, vm))
     }
     /// [`Ease::at`] with no VM, a script's ease as linear: it reaches no
@@ -484,9 +484,8 @@ fn irregular(length: f64, randomness: f64) -> Ease {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::anime::param::Vms;
     fn at(name: &str, t: f64) -> f64 {
-        Ease::parse(name).unwrap().at(t, Vms::None)
+        Ease::parse(name).unwrap().at(t, None)
     }
     #[test]
     fn matches_anime_js_v4_formulas() {
@@ -536,13 +535,11 @@ mod tests {
             spring.settle
         );
         let ease = Ease::Spring(Rc::new(spring));
-        assert_eq!(ease.at(1., Vms::None), 1.);
-        assert!(ease.at(0.2, Vms::None) > 0.5);
+        assert_eq!(ease.at(1., None), 1.);
+        assert!(ease.at(0.2, None) > 0.5);
         let bouncy = Spring::perceptual(0.5, 0.5);
         let max = (0..100)
-            .map(|i| {
-                Ease::Spring(Rc::new(Spring::perceptual(0.5, 0.5))).at(i as f64 / 100., Vms::None)
-            })
+            .map(|i| Ease::Spring(Rc::new(Spring::perceptual(0.5, 0.5))).at(i as f64 / 100., None))
             .fold(0., f64::max);
         assert!(max > 1.05, "a bouncy spring overshoots: {max}");
         assert!(bouncy.settle > 0.4);
