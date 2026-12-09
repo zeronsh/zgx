@@ -28,6 +28,10 @@ pub(super) struct AdvancedLayoutCache {
     /// Whether a child was mapped with a size from what it holds
     /// (`min-content` and the like): what the container measures first.
     content_sized: bool,
+    /// Whether the container aligns children by their baselines (its own
+    /// `items_baseline`, or a child's `align_self`): each child's is found
+    /// as it is laid out (`compute_retained_baselines`).
+    baselines: bool,
 }
 /// What a child's leaf style was mapped from: its style and the style of
 /// the node it lays out as (`laid_out_as`), each by node and count of
@@ -57,6 +61,7 @@ impl AdvancedLayoutCache {
             order: Vec::new(),
             bases: (None, None),
             content_sized: false,
+            baselines: false,
         }
     }
 }
@@ -484,6 +489,23 @@ fn bound(value: t::AvailableSpace) -> Option<f32> {
         t::AvailableSpace::MaxContent => None,
     }
 }
+/// What a taffy leaf (a child) is measured under, its sizes `known` and
+/// `space` given, percentages against `bases`.
+#[inline(always)]
+fn leaf_constraints(
+    known: t::Size<Option<f32>>,
+    space: t::Size<t::AvailableSpace>,
+    bases: (Option<f32>, Option<f32>),
+) -> Constraints {
+    Constraints {
+        width: known.width.or_else(|| bound(space.width)),
+        height: known.height.or_else(|| bound(space.height)),
+        percent_width: bases.0,
+        percent_height: bases.1,
+        force_width: known.width,
+        force_height: known.height,
+    }
+}
 impl Scene {
     /// Lay `cache`'s tree out within `space`, each child (of `ids`, keyed
     /// `keys`) measured through `Scene::measure` with percentages against
@@ -501,29 +523,104 @@ impl Scene {
         }
         self.rebase(cache, ids, keys, bases);
         let root = cache.root;
+        if cache.baselines {
+            return self.compute_retained_baselines(cache, space, bases);
+        }
         cache
             .tree
             .compute_layout_with_measure(root, space, |known, space, _, context, _| {
                 let Some(child) = context.copied() else {
                     return t::Size::ZERO;
                 };
-                let size = self.measure(
-                    child,
-                    Constraints {
-                        width: known.width.or_else(|| bound(space.width)),
-                        height: known.height.or_else(|| bound(space.height)),
-                        percent_width: bases.0,
-                        percent_height: bases.1,
-                        force_width: known.width,
-                        force_height: known.height,
-                    },
-                );
+                let size = self.measure(child, leaf_constraints(known, space, bases));
                 t::Size {
                     width: size.0,
                     height: size.1,
                 }
             })
             .expect("retained tree is structurally valid");
+    }
+    /// `compute_retained` for a container that aligns children by their
+    /// baselines: each child's first baseline as it is laid out
+    /// (`first_baseline`), which taffy aligns. Out of line: few have one.
+    #[cold]
+    #[inline(never)]
+    fn compute_retained_baselines(
+        &mut self,
+        cache: &mut AdvancedLayoutCache,
+        space: t::Size<t::AvailableSpace>,
+        bases: (Option<f32>, Option<f32>),
+    ) {
+        let scene = std::cell::RefCell::new(self);
+        cache
+            .tree
+            .compute_layout_with_measure_and_baselines(
+                cache.root,
+                space,
+                |known, space, _, context, _| {
+                    let Some(child) = context.copied() else {
+                        return t::Size::ZERO;
+                    };
+                    let constraints = leaf_constraints(known, space, bases);
+                    let size = scene.borrow_mut().measure(child, constraints);
+                    t::Size {
+                        width: size.0,
+                        height: size.1,
+                    }
+                },
+                &mut |_, size, context| {
+                    let child = context.copied()?;
+                    let known = t::Size {
+                        width: Some(size.width),
+                        height: Some(size.height),
+                    };
+                    let constraints = leaf_constraints(known, space, bases);
+                    scene.borrow_mut().first_baseline(child, constraints)
+                },
+            )
+            .expect("retained tree is structurally valid");
+    }
+    /// Where `id`'s first baseline lies below its top, laid out under
+    /// `constraints`: CSS's first baseline set. A text's is its first line's,
+    /// where the renderer draws it (`TextLayout::first_baseline`). A box's is
+    /// its first in-flow child's, where that was placed, or that child's
+    /// bottom edge if it has none (a baseline synthesized from its border
+    /// box). `None`, for a box holding nothing in flow and anything else:
+    /// its parent aligns it by its bottom edge.
+    fn first_baseline(&mut self, id: NodeId, constraints: Constraints) -> Option<f32> {
+        let size = self.measure(id, constraints);
+        if matches!(
+            self.node(id).kind,
+            NodeKind::Text { .. } | NodeKind::RichText { .. }
+        ) {
+            let scale = if self.pixel_scale > 0. {
+                self.pixel_scale
+            } else {
+                1.
+            };
+            return self.shape_node_text(id, size.0)?.first_baseline(scale);
+        }
+        let (child, rect, constraints) = self
+            .node(id)
+            .measurement
+            .as_ref()?
+            .children
+            .iter()
+            .find(|(child, _, _)| {
+                let style = &self.node(*child).style;
+                !style.absolute
+                    && style
+                        .layout_options
+                        .as_deref()
+                        .is_none_or(|options| options.display != Some(ViewDisplay::None))
+            })
+            .copied()?;
+        Some(
+            rect.y
+                + self
+                    .first_baseline(child, constraints)
+                    .unwrap_or(rect.height),
+        )
     }
     /// Where the root's in-flow children end along its main axis (`down`:
     /// a column's), with their margins and its padding: its size when
@@ -959,9 +1056,17 @@ impl Scene {
                 cache.tree.remove(key).expect("owned retained layout child");
             }
         }
+        // Whether a child aligns itself by its baseline.
+        let mut child_baseline = false;
         let children: Vec<_> = ids
             .iter()
             .map(|child| {
+                child_baseline |= self
+                    .node(*child)
+                    .style
+                    .layout_options
+                    .as_deref()
+                    .is_some_and(|options| options.align_self == Some(Align::Baseline));
                 let laid = self.laid_out_as(*child);
                 let stacked =
                     layout == Layout::Overlay && root_options.display != Some(ViewDisplay::Grid);
@@ -1023,6 +1128,17 @@ impl Scene {
             })
             .collect();
         let root = cache.root;
+        let baselines = child_baseline || root_style.align == Align::Baseline;
+        if baselines != cache.baselines {
+            // Laid out before without their baselines, or with them for nothing.
+            cache.baselines = baselines;
+            for key in &children {
+                cache
+                    .tree
+                    .mark_dirty(*key)
+                    .expect("retained child invalidation");
+            }
+        }
         if cache.order != ids {
             // A child's sizes change it too (`Scene::set_size_calcs`).
             cache.content_sized = self.any_size_calcs() && self.any_content_sized(&ids);
