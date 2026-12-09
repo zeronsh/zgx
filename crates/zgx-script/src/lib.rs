@@ -1050,13 +1050,21 @@ pub(crate) fn duration_ms(what: &str, ms: f64) -> mlua::Result<Duration> {
 /// asked (`anime.utils.padStart('x', 1e18)` would abort the process).
 pub(crate) fn room_for(lua: &Lua, what: &str, bytes: usize) -> mlua::Result<()> {
     let limit = lua.app_data_ref::<MemoryLimit>().map_or(0, |limit| limit.0);
-    if limit > 0 && bytes > limit.saturating_sub(lua.used_memory()) {
+    // With no limit, what a Luau string can hold at most: past it the
+    // string could never be made anyway.
+    let room = match limit {
+        0 => LUAU_STRING_MAX,
+        limit => limit.saturating_sub(lua.used_memory()),
+    };
+    if bytes > room {
         return Err(mlua::Error::runtime(format!(
             "{what}: {bytes} bytes is more than the script's memory leaves"
         )));
     }
     Ok(())
 }
+/// The longest string Luau makes (its `MAXSSIZE`).
+const LUAU_STRING_MAX: usize = 1 << 30;
 /// A VM's memory limit in bytes (0: none), for builtins (`room_for`).
 struct MemoryLimit(usize);
 
