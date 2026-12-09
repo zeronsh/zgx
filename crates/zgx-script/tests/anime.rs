@@ -1787,6 +1787,52 @@ fn a_tween_on_a_node_runs_none_of_its_functions_as_it_moves() {
     assert_eq!(width(&mut h), 200.);
 }
 
+/// Sent back mid-flight to where it began, a tween takes only the share of
+/// its duration it had come, as a CSS transition reversed does (Chrome: a
+/// linear 1000 ms transition sent back at 30% returns over 300 ms). Sent
+/// anywhere else, it takes its whole duration again.
+#[test]
+fn a_tween_sent_back_takes_the_share_it_had_come() {
+    let mut h = Harness::inline(
+        r##"local to = ui.shared("to", 0)
+        return ui.column {
+            ui.div { id = "box", h = 20, w = ui.tween(to, { duration = 1000, ease = "linear" }) },
+        }"##,
+    );
+    h.frames(2);
+    let width = |h: &mut Harness| {
+        let node = h.find("box").unwrap();
+        h.ui.scene.borrow().bounds(node).width
+    };
+    // Each change as an event makes it: what it wakes runs before the
+    // next frame.
+    let to = h.host.shared("to", 0.);
+    to.set(zgx_script::Value::Num(600.));
+    h.settle();
+    // Its first frame starts it; 18 more are 300 ms, 30%.
+    h.frames(19);
+    let out = width(&mut h);
+    assert!((out - 180.).abs() < 0.5, "{out}");
+    to.set(zgx_script::Value::Num(0.));
+    h.settle();
+    // Back over 300 ms: half way 150 ms on, there at 300.
+    h.frames(10);
+    let half = width(&mut h);
+    assert!((half - 90.).abs() < 0.5, "{half}");
+    h.frames(9);
+    assert_eq!(width(&mut h), 0.);
+    // From rest, the whole second.
+    to.set(zgx_script::Value::Num(600.));
+    h.settle();
+    h.frames(19);
+    to.set(zgx_script::Value::Num(300.));
+    h.settle();
+    h.frames(10);
+    let on = width(&mut h);
+    let want = 180. + 120. * 150. / 1000.;
+    assert!((on - want).abs() < 0.5, "{on} != {want}");
+}
+
 /// A box bound to a spring of a keyboard's stiffness, from 0 to 100 on "go".
 fn keyboard_spring() -> Harness {
     let mut h = Harness::inline(
