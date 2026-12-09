@@ -358,6 +358,28 @@ fn a_box_growing_under_what_it_holds_groups() {
 }
 
 #[test]
+fn a_clear_box_filled_in_place_under_what_it_holds_groups() {
+    let mut scene = Scene::new(300., 100.);
+    scene.set_kind(scene.root(), NodeKind::Container(Layout::Overlay));
+    let card = scene.append(scene.root(), filled(Color(0, 0, 0, 0)), placed(0., 0., 80.));
+    scene.append(card, NodeKind::Rect(BLUE), placed(10., 10., 20.));
+    let beside = scene.append(scene.root(), NodeKind::Rect(RED), placed(100., 0., 20.));
+    scene.set_effects(card, faded(0.5));
+    scene.flush();
+    assert!(!scene.is_layer(card), "a clear box paints nothing under it");
+    // Laid out again as what's beside it changes, nothing of it changing.
+    for size in [30., 40.] {
+        scene.set_style(beside, placed(100., 0., size));
+        scene.flush();
+        assert!(!scene.is_layer(card));
+    }
+    // Filled where it is: the same box, and what it holds as it was.
+    scene.set_kind(card, filled(RED));
+    scene.flush();
+    assert!(scene.is_layer(card), "its fill under its child now");
+}
+
+#[test]
 fn a_group_repaints_its_layer_for_what_it_holds_not_for_its_own_fade() {
     let mut scene = Scene::new(240., 130.);
     let group = scene.append(
