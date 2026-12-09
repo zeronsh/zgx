@@ -24,6 +24,9 @@ pub use zgx_text::{
     core_text_advance, install_chrome_core_text_fallback, install_core_text_fallback,
     rest_core_text_glyphs,
 };
+#[cfg(windows)]
+#[doc(hidden)]
+pub use zgx_text::{direct_write_glyph, rest_direct_write_glyphs};
 #[cfg(d3d11)]
 mod d3d11_frame;
 #[cfg(target_os = "linux")]
@@ -19408,6 +19411,9 @@ impl GpuRenderer {
         // Core Text's fonts, and the glyphs it keeps with them.
         #[cfg(target_os = "macos")]
         zgx_text::rest_core_text_glyphs();
+        // DirectWrite's faces.
+        #[cfg(windows)]
+        zgx_text::rest_direct_write_glyphs();
         self.text_cache
             .borrow_mut()
             .rest(self.shapes.values().filter_map(|shaped| shaped.prepared));
@@ -25458,9 +25464,9 @@ mod atlas_glyph_errors_tests {
                 .collect(),
             quads: Vec::new(),
             colored: false,
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
             smoothing: None,
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
             smoothed_for: None,
             atlas_epoch: 0,
             last_used: 0,

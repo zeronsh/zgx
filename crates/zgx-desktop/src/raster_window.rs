@@ -127,10 +127,13 @@ impl RasterWindow {
         self.raster.fonts_replaced();
     }
     /// At rest: the fonts Core Text drew glyphs with go, and the glyphs it
-    /// keeps with them, as the GPU renderer's trim lets them go.
+    /// keeps with them (DirectWrite's faces on Windows), as the GPU
+    /// renderer's trim lets them go.
     pub(crate) fn trim(&mut self) {
         #[cfg(target_os = "macos")]
         zgx_gpu::rest_core_text_glyphs();
+        #[cfg(windows)]
+        zgx_gpu::rest_direct_write_glyphs();
     }
     /// The window at rest (its idle trim): the text it shapes rests as a
     /// renderer's does (`Raster::rest`).

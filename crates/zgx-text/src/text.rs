@@ -6,8 +6,10 @@ use cosmic_text::{Attrs, Buffer, Family, FontSystem, Metrics, Shaping};
 /// says, exactly as CoreGraphics thickens macOS's own text (its outline
 /// dilated by `(0.0058 + 0.01 * level) * size` pixels, at most 0.3, read
 /// from CoreGraphics); Core Text's only for a face whose shapes swash can't
-/// draw (macOS 26's PingFang, `hvgl` only). On Windows a mask's coverage
-/// takes Chrome's text contrast for `SMOOTHING`'s level (`chrome_contrast`).
+/// draw (macOS 26's PingFang, `hvgl` only). On Windows DirectWrite's, as
+/// Chrome asks it (`direct_write_glyphs`), swash's for a face it can't draw;
+/// a mask's coverage takes Chrome's text contrast for `SMOOTHING`'s level
+/// (`chrome_contrast`).
 /// Asked only on a glyph cache
 /// miss. None past `MAX_GLYPH_SIZE` pixels: its mask grows with the size
 /// squared, so a script's `size = 1e6` (or a canvas zoomed far in) would
@@ -33,6 +35,12 @@ pub fn glyph_image(
     if let Some(image) = crate::core_text_glyphs::glyph_image(fonts, key) {
         return Some(image);
     }
+    // On Windows, DirectWrite's, as Chrome draws it there
+    // (`direct_write_glyphs`), else swash's; either given Chrome's contrast.
+    #[cfg(target_os = "windows")]
+    let image = crate::direct_write_glyphs::glyph_image(fonts, key)
+        .or_else(|| swash.get_image_uncached(fonts, key));
+    #[cfg(not(target_os = "windows"))]
     let image = swash.get_image_uncached(fonts, key);
     #[cfg(target_os = "windows")]
     let image = image.map(|mut image| {
