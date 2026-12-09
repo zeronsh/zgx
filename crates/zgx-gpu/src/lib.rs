@@ -11401,6 +11401,8 @@ impl GpuRenderer {
                                     0.,
                                 );
                                 let sigma = shadow.blur_radius.max(0.001);
+                                let inset =
+                                    decoration::shadow_hole_inset(style, item.effects.opacity);
                                 let curved = continuous
                                     && scene.corner_curve(item.id) == CornerCurve::Continuous;
                                 // Its box blurred read from its corners' tile
@@ -11431,9 +11433,16 @@ impl GpuRenderer {
                                     fade: [core.x, core.y, core.width, core.height],
                                     // (Its tile's place, negated, in `options.xy`.)
                                     options: [at[0], at[1], 0., 1.],
-                                    shape: [shadow_hole_radius(own, corners), tile, sigma, 0.],
+                                    shape: [
+                                        (shadow_hole_radius(own, corners) - inset).max(0.),
+                                        tile,
+                                        sigma,
+                                        0.,
+                                    ],
                                     border: corners,
-                                    mask: [0., spread, 0., 0.],
+                                    // (Its hole inset as its spread is, its
+                                    // radii less it: `shadow_hole_inset`.)
+                                    mask: [0., spread + inset, 0., 0.],
                                 };
                                 let hole = own.iter().copied().fold(0., f32::max);
                                 // (Continuous corners' shadows paint under their

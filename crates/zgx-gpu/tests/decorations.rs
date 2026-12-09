@@ -555,6 +555,104 @@ fn an_outer_shadow_paints_only_outside_its_box() {
     }
 }
 
+/// An opaque box's shadow is cut away a CSS pixel inside it, as Chrome's
+/// (`ClipToBorderEdge`): round its rounded corner the box's antialiased
+/// edge lies over the whole shadow, `c·255 + (1 − c)·shadowed`, at 1x and
+/// 2x. Cut at the edge itself, the shadow was thinned there by the edge's
+/// cover first, `(1 − c)²`: up to 10 levels lighter than Chrome round
+/// `chrome_parity`'s `shadows_large` box. A translucent fill keeps the cut
+/// at its edge (`an_outer_shadow_paints_only_outside_its_box`).
+#[test]
+fn an_opaque_box_edge_lies_over_its_whole_shadow() {
+    use zgx_gpu::decoration::{shadow_tile, shadow_tile_side, shadow_tile_small, shadow_tiled};
+    let (w, h) = (200usize, 160usize);
+    let core = Rect::new(50., 40., 100., 80.);
+    let (sigma, radius) = (10., 20.);
+    let draw = |scale: usize, fill: Color, shadow: Option<BoxShadow>| {
+        let mut scene = Scene::new(w as f32, h as f32);
+        scene.set_kind(
+            scene.root(),
+            NodeKind::Panel {
+                layout: Layout::Overlay,
+                quad: QuadStyle {
+                    fill: Color(255, 255, 255, 255),
+                    ..Default::default()
+                },
+            },
+        );
+        let node = scene.append(
+            scene.root(),
+            NodeKind::Panel {
+                layout: Layout::Overlay,
+                quad: QuadStyle {
+                    fill,
+                    radius,
+                    shadow,
+                    ..Default::default()
+                },
+            },
+            Style {
+                width: Some(core.width),
+                height: Some(core.height),
+                ..Default::default()
+            },
+        );
+        scene.set_transform(
+            node,
+            Transform {
+                x: core.x,
+                y: core.y,
+            },
+        );
+        let mut gpu = GpuRenderer::new((w * scale) as u32, (h * scale) as u32).unwrap();
+        gpu.set_scale_factor(scale as f32);
+        let report = scene.flush();
+        gpu.render(&scene, &report.damage).unwrap();
+        gpu.readback().unwrap()
+    };
+    let corners = [radius; 4];
+    let side = shadow_tile_side(corners, sigma, core.width, core.height).expect("a tile");
+    let small = shadow_tile_small(corners, sigma, core.width, core.height);
+    let tile = shadow_tile(corners, sigma, side, small);
+    for scale in [1usize, 2] {
+        let shadow = BoxShadow {
+            color: Color(0, 0, 0, 255),
+            offset: Transform { x: 0., y: 0. },
+            blur_radius: sigma,
+            spread: 0.,
+        };
+        let shadowed = draw(scale, Color(255, 255, 255, 255), Some(shadow));
+        // The box's own cover at each pixel: it drawn black, alone.
+        let black = draw(scale, Color(0, 0, 0, 255), None);
+        // Device pixels round the top left corner's curve, half covered or so.
+        let mut checked = 0;
+        for y in 0..(radius as usize * scale) {
+            for x in 0..(radius as usize * scale) {
+                let (dx, dy) = (x + core.x as usize * scale, y + core.y as usize * scale);
+                let i = (dy * w * scale + dx) * 4;
+                let cover = 1. - f32::from(black[i]) / 255.;
+                if !(0.25..=0.75).contains(&cover) {
+                    continue;
+                }
+                let at = (
+                    (dx as f32 + 0.5) / scale as f32,
+                    (dy as f32 + 0.5) / scale as f32,
+                );
+                let shadow = shadow_tiled(&tile, side, at, core, corners, sigma);
+                let want = 255. * (1. - (1. - cover) * shadow);
+                let got = f32::from(shadowed[i]);
+                assert!(
+                    (got - want).abs() <= 1.5,
+                    "{scale}x ({dx}, {dy}): {got}, Chrome's {want:.1} (cut at the edge {:.1})",
+                    255. * (1. - (1. - cover).powi(2) * shadow)
+                );
+                checked += 1;
+            }
+        }
+        assert!(checked >= 4 * scale, "{scale}x: {checked} pixels");
+    }
+}
+
 /// A big box's shadow is its rounded box blurred, as Chrome's is: around
 /// each corner (one radius for all four, and four of their own) it's read
 /// from a corner tile and drawn within a level of what

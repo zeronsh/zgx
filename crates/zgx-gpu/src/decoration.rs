@@ -846,6 +846,30 @@ pub fn shadow_corners(style: &QuadStyle, width: f32, height: f32, spread: f32) -
     .map(|r| r.0)
 }
 
+/// How far inside its box a box's outer shadows are cut away: a CSS pixel
+/// where its background colour is opaque (and it is drawn whole), as
+/// Chrome's (`ClipToBorderEdge`): the cut lies under the fill, so the box's
+/// antialiased edge, round a rounded corner, is drawn over the whole shadow
+/// rather than over one already thinned by that edge's cover. Elsewhere at
+/// its edge: the shadow shows through the box.
+#[doc(hidden)]
+pub fn shadow_hole_inset(style: &QuadStyle, opacity: f32) -> f32 {
+    let fill = match style
+        .decoration
+        .as_deref()
+        .and_then(|d| d.background.as_ref())
+    {
+        None | Some(Background::Image { .. } | Background::Shader(_)) => style.fill,
+        Some(Background::Brush(Brush::Solid(color))) => *color,
+        // A gradient is a background image over no colour.
+        Some(_) => return 0.,
+    };
+    match fill.3 == 255 && opacity >= 1. {
+        true => 1.,
+        false => 0.,
+    }
+}
+
 #[cfg(test)]
 mod shadow_tests {
     use super::{Notches, fine_erf, notch, shadow_coverage};
