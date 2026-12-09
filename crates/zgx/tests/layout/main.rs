@@ -38,6 +38,8 @@ mod layout_changed_as_built;
 mod layout_feedback;
 #[path = "../layout_fit_content.rs"]
 mod layout_fit_content;
+#[path = "../layout_flex_limits.rs"]
+mod layout_flex_limits;
 #[path = "../layout_growing_boxes.rs"]
 mod layout_growing_boxes;
 #[path = "../layout_history.rs"]
