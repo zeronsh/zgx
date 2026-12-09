@@ -80,6 +80,10 @@ pub(crate) struct ScrollResampler {
     /// Events in a row within `STEADY_SPREAD` of the interval (`delay`).
     steady: u8,
     sample_delay: Option<Duration>,
+    /// Smoothed lead from sample wake-up (`now`) to target display presentation
+    /// (`target_time`), so sampling runs on the display's exact grid rather
+    /// than jittery CPU wake times.
+    phase_lead: Option<Duration>,
     /// Wheel distance not yet applied, and when it last advanced.
     wheel: (f32, f32),
     wheel_at: Option<Instant>,
@@ -163,11 +167,14 @@ impl ScrollResampler {
                 self.stable_intervals = match self.interval {
                     Some(interval)
                         if gap.abs_diff(interval)
-                            <= (interval / 10).max(Duration::from_micros(500)) =>
+                            <= (interval / 8).max(Duration::from_micros(750)) =>
                     {
                         self.stable_intervals
                             .saturating_add(1)
                             .min(STABLE_INTERVALS)
+                    }
+                    Some(interval) if gap.abs_diff(interval) <= interval / 2 => {
+                        self.stable_intervals.saturating_sub(2)
                     }
                     _ => 0,
                 };
@@ -193,6 +200,7 @@ impl ScrollResampler {
                     _ => 0,
                 };
                 self.sample_delay = None;
+                self.phase_lead = None;
                 self.points.clear();
                 // A stalled frame may not have delivered the previous event
                 // yet. Keep that debt: the next sample (or flush) pays it.
@@ -260,11 +268,64 @@ impl ScrollResampler {
         self.wheel_gap = None;
         self.stable_intervals = 0;
         self.sample_delay = None;
+        self.phase_lead = None;
         (delta != (0., 0.)).then_some(delta)
     }
+    /// A display-link tick was skipped to drain a full drawable pool
+    /// (`Host::rephased`): the previous frame presented on the skipped vblank,
+    /// so shift `phase_lead` up by one refresh to prevent the next frame from
+    /// advancing two refreshes of scroll distance in one on-screen interval.
+    #[cfg(any(target_os = "macos", test))]
+    pub fn on_rephase(&mut self, refresh: Duration) {
+        if let Some(lead) = self.phase_lead {
+            self.phase_lead = Some(lead.saturating_add(refresh).min(refresh.saturating_mul(2)));
+        }
+    }
     /// The motion to apply at a display refresh processed at `now`.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn sample(&mut self, now: Instant, refresh_interval: Duration) -> Option<(f32, f32)> {
+        self.sample_for(now, None, refresh_interval, 1.)
+    }
+    /// The motion to apply at a display refresh processed at `now` that targets
+    /// presentation at `target_time` (when available from the display link or
+    /// refresh grid), with wheel steps quantized to `pixel_step` logical points
+    /// (one device pixel).
+    pub fn sample_for(
+        &mut self,
+        now: Instant,
+        target_time: Option<Instant>,
+        refresh_interval: Duration,
+        pixel_step: f32,
+    ) -> Option<(f32, f32)> {
         self.refresh = refresh_interval;
+        let step_unit = if pixel_step.is_finite() && pixel_step > 0. {
+            pixel_step.clamp(0.1, 1.)
+        } else {
+            1.
+        };
+        // Slew `phase_lead` gently so CPU wakeup jitter doesn't move the
+        // sampling clock off the display's exact refresh grid.
+        let slew = (refresh_interval / 25).max(Duration::from_micros(100));
+        let sample_clock = match target_time {
+            Some(target) => {
+                let raw_lead = target
+                    .saturating_duration_since(now)
+                    .min(refresh_interval.saturating_mul(2));
+                let lead = match self.phase_lead {
+                    Some(prev) => {
+                        if raw_lead > prev {
+                            (prev + slew).min(raw_lead)
+                        } else {
+                            prev.saturating_sub(slew).max(raw_lead)
+                        }
+                    }
+                    None => raw_lead,
+                };
+                self.phase_lead = Some(lead);
+                target.checked_sub(lead).unwrap_or(now)
+            }
+            None => now,
+        };
         let full_delay = self.delay();
         let aligned = self.interval.is_some_and(|interval| {
             let ratio = refresh_interval.as_secs_f64() / interval.as_secs_f64();
@@ -276,19 +337,23 @@ impl ScrollResampler {
         } else {
             full_delay
         };
-        // Approach a shorter delay over several refreshes, rather than
-        // jumping the content ahead. Jitter restores the safe delay at once;
-        // `advance` below prevents that older horizon moving content back.
-        let delay = self
-            .sample_delay
-            .unwrap_or(full_delay)
-            .saturating_sub(refresh_interval / 10)
-            .max(desired)
-            .min(full_delay);
+        // Approach `desired` smoothly in both directions: snapping `delay` in
+        // either direction in one refresh jolts scroll velocity on a single frame.
+        let delay = match self.sample_delay {
+            Some(prev) => {
+                if desired > prev {
+                    (prev + slew).min(desired)
+                } else {
+                    prev.saturating_sub(slew).max(desired)
+                }
+            }
+            None => full_delay,
+        };
         self.sample_delay = Some(delay);
+        let horizon = sample_clock.checked_sub(delay).unwrap_or(sample_clock);
         let target = match self.points.back() {
             Some((last, total)) if now.duration_since(*last) >= STALL => *total,
-            Some(_) => self.position_at(now.checked_sub(delay).unwrap_or(now)),
+            Some(_) => self.position_at(horizon),
             None => self.received,
         };
         // Never step back: a late sample must not undo motion already shown.
@@ -299,7 +364,6 @@ impl ScrollResampler {
         let mut delta = (continuous.0 - self.applied.0, continuous.1 - self.applied.1);
         self.applied = continuous;
         // Keep one point at or before the sample time for interpolation.
-        let horizon = now.checked_sub(delay).unwrap_or(now);
         while self.points.len() > 1 && self.points[1].0 <= horizon {
             self.points.pop_front();
         }
@@ -309,8 +373,8 @@ impl ScrollResampler {
             self.wheel_at = None;
             self.wheel_held = (0., 0.);
         }
-        if let Some(at) = self.wheel_at.replace(now) {
-            let elapsed = now.duration_since(at).as_secs_f32();
+        if let Some(at) = self.wheel_at.replace(sample_clock) {
+            let elapsed = sample_clock.saturating_duration_since(at).as_secs_f32();
             let share = 1. - (-WHEEL_RATE * elapsed).exp();
             for (remaining, held, rate, out) in [
                 (
@@ -328,14 +392,17 @@ impl ScrollResampler {
             ] {
                 let release = (rate * elapsed).min(held.abs()).copysign(*held);
                 *held -= release;
-                // Whole pixels: content stays on the pixel grid, and the
-                // offset sums exactly even tens of thousands of pixels down,
-                // where an f32 holds fractions of a pixel only roughly.
-                let step = if remaining.abs() <= 1. {
+                // Whole device pixels: content stays on the pixel grid while
+                // gliding smoothly 1 physical pixel at a time on HiDPI displays.
+                let step = if remaining.abs() <= step_unit {
                     *remaining
                 } else {
-                    let step = ((*remaining - *held) * share).round();
-                    let step = if step == 0. { remaining.signum() } else { step };
+                    let pixels = ((*remaining - *held) * share / step_unit).round();
+                    let step = if pixels == 0. {
+                        step_unit.copysign(*remaining)
+                    } else {
+                        pixels * step_unit
+                    };
                     step.clamp(-remaining.abs(), remaining.abs())
                 };
                 *remaining -= step;
@@ -953,5 +1020,115 @@ mod tests {
         }
         applied += resampler.flush().unwrap_or_default().1;
         assert!(applied.abs() < 0.001, "reversal stranded {applied} points");
+    }
+
+    #[test]
+    fn jittery_high_refresh_streams_avoid_velocity_sawtooth() {
+        for hz in [120_u32, 144] {
+            let start = Instant::now();
+            let frame = Duration::from_nanos(1_000_000_000 / u64::from(hz));
+            let mut resampler = ScrollResampler::default();
+            let mut received = 0.;
+            let mut applied = 0.;
+            let mut steps = Vec::new();
+            for index in 0..160_u32 {
+                // Realistic trackpad HID jitter (±1.5 ms) + CPU wakeup jitter (±1 ms).
+                let ev_jitter = match index % 5 {
+                    1 => Duration::from_micros(1400),
+                    3 => Duration::from_micros(2200),
+                    _ => Duration::ZERO,
+                };
+                let wake_jitter = Duration::from_micros(u64::from(index % 4) * 350);
+                let event_at = start + frame * index + ev_jitter;
+                resampler.push_precise(event_at, (0., 14.));
+                received += 14.;
+                let target = start + frame * (index + 1);
+                let now = start + frame * index + Duration::from_millis(3) + wake_jitter;
+                let step = resampler
+                    .sample_for(now, Some(target), frame, 0.5)
+                    .unwrap_or_default()
+                    .1;
+                applied += step;
+                if index >= 25 {
+                    steps.push(step);
+                }
+            }
+            applied += resampler.flush().unwrap_or_default().1;
+            assert!(
+                (received - applied).abs() < 0.001,
+                "{hz}Hz lost distance: {applied} vs {received}"
+            );
+            let mean = steps.iter().sum::<f32>() / steps.len() as f32;
+            let min = steps.iter().copied().fold(f32::INFINITY, f32::min);
+            let max = steps.iter().copied().fold(0.0_f32, f32::max);
+            assert!(
+                min > mean * 0.72 && max < mean * 1.28,
+                "{hz}Hz velocity sawtooth: mean={mean:.2} min={min:.2} max={max:.2}"
+            );
+        }
+    }
+
+    #[test]
+    fn wheel_easing_quantizes_to_device_pixel() {
+        let start = Instant::now();
+        let frame = Duration::from_micros(8333);
+        for pixel_step in [0.5_f32, 1. / 2.2] {
+            let mut resampler = ScrollResampler::default();
+            resampler.push_wheel(start, (0., 40.));
+            let mut total = 0.;
+            let mut steps = Vec::new();
+            for i in 1..=80_u32 {
+                let target = start + frame * (i + 1);
+                let now = start + frame * i;
+                if let Some((_, dy)) = resampler.sample_for(now, Some(target), frame, pixel_step) {
+                    total += dy;
+                    if dy != 0. {
+                        steps.push(dy);
+                    }
+                }
+            }
+            assert!(
+                (total - 40.).abs() < 1e-3,
+                "step={pixel_step}: total={total}"
+            );
+            // Every step except possibly the final remainder lands on whole device pixels.
+            for &s in &steps[..steps.len().saturating_sub(1)] {
+                let px = s / pixel_step;
+                assert!(
+                    (px - px.round()).abs() < 1e-3,
+                    "step={pixel_step}: non-pixel wheel step {s} ({px} px)"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn rephase_avoids_double_step_jump_on_next_vblank() {
+        let start = Instant::now();
+        let frame = Duration::from_micros(8333);
+        let mut resampler = ScrollResampler::default();
+        // Steady 120 Hz stream: 10 pt per refresh.
+        for i in 0..40_u32 {
+            resampler.push_precise(start + frame * i, (0., 10.));
+        }
+        let mut prev = 0.;
+        for i in 4..20_u32 {
+            let now = start + frame * i;
+            let target = start + frame * (i + 1);
+            prev = resampler
+                .sample_for(now, Some(target), frame, 0.5)
+                .unwrap_or_default()
+                .1;
+        }
+        // Tick 20 is skipped by rephase; tick 21 arrives one refresh later.
+        resampler.on_rephase(frame);
+        let after = resampler
+            .sample_for(start + frame * 21, Some(start + frame * 22), frame, 0.5)
+            .unwrap_or_default()
+            .1;
+        assert!(
+            after <= prev * 1.25,
+            "rephase caused double-step jump: prev={prev:.2}, after={after:.2}"
+        );
     }
 }

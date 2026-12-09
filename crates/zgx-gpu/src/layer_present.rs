@@ -106,14 +106,7 @@ impl Buffer {
             .ok_or_else(|| GpuError("IOSurface creation failed".into()))?;
         // sRGB, as a `CAMetalLayer` without a colour space shows its drawables:
         // untagged layer contents would be taken as the display's space.
-        // SAFETY: CoreGraphics' constant CFString, read only.
-        if let Some(list) = CGColorSpace::with_name(Some(unsafe { kCGColorSpaceSRGB }))
-            .and_then(|space| CGColorSpace::property_list(&space))
-        {
-            // SAFETY: IOSurface's colour-space key and a colour space's
-            // property list form, as it documents.
-            unsafe { surface.set_value(kIOSurfaceColorSpace, &list) };
-        }
+        tag_srgb(&surface);
         // SAFETY: The raw device only makes a texture; nothing destroys it, and
         // the guard is dropped before wgpu is called again.
         let hal = unsafe { device.as_hal::<wgpu::hal::api::Metal>() }
@@ -144,6 +137,10 @@ impl Buffer {
     ) -> Self {
         let (width, height) = (metal.width() as u32, metal.height() as u32);
         Self::wrap(device, surface, metal, width, height, true)
+    }
+    /// Tag the backing `IOSurface` as sRGB before showing it on a plain tile.
+    pub fn tag_srgb(&self) {
+        tag_srgb(&self.surface);
     }
     fn wrap(
         device: &wgpu::Device,
@@ -205,6 +202,19 @@ impl Buffer {
             copy_source: Default::default(),
             drawable,
         }
+    }
+}
+
+/// Tag `surface` as sRGB so plain `CALayer` tiles match `CAMetalLayer`'s sRGB
+/// colour space on wide-gamut displays.
+fn tag_srgb(surface: &IOSurfaceRef) {
+    // SAFETY: CoreGraphics' constant CFString, read only.
+    if let Some(list) = CGColorSpace::with_name(Some(unsafe { kCGColorSpaceSRGB }))
+        .and_then(|space| CGColorSpace::property_list(&space))
+    {
+        // SAFETY: IOSurface's colour-space key and a colour space's
+        // property list form, as it documents.
+        unsafe { surface.set_value(kIOSurfaceColorSpace, &list) };
     }
 }
 
@@ -1385,12 +1395,12 @@ impl Layer {
             // Metal presents each when its work completes, not in a
             // transaction: no commit a frame.
             layer.setPresentsWithTransaction(false);
-            // Two: in phase (`phase_watch`), a frame shows a refresh sooner
-            // than with three, and holds a surface less: the frame's start to
-            // its showing 16 ms against 24.5 (M5 Max), 25 against 33 (M1 Max),
-            // 10 MiB less, the window server's CPU alike (2026-10-27). Out of
-            // phase, on the CVDisplayLink, two had cost it 3-4 points.
-            layer.setMaximumDrawableCount(2);
+            // Three: matches `PLANE_POOL` and wgpu's surfaces. Two drawables
+            // starve to 60 fps by Little's law whenever compositor latency
+            // exceeds two refreshes (translucent glass windows or any single-
+            // frame WindowServer jitter at 120-240 Hz); `trim()` hands the
+            // shown surface back to a tile and releases the pool at rest.
+            layer.setMaximumDrawableCount(3);
             // sRGB, as the tiles' surfaces are tagged.
             // SAFETY: CoreGraphics' constant CFString, read only.
             if let Some(space) = CGColorSpace::with_name(Some(unsafe { kCGColorSpaceSRGB })) {
@@ -1417,7 +1427,10 @@ impl Layer {
             transaction(|| drawables.layer.setOpaque(opaque));
         }
         let asked = std::time::Instant::now();
-        let drawable = drawables.layer.nextDrawable()?;
+        let drawable = {
+            let _wait = zgx::profile::span(zgx::profile::Phase::Wait);
+            drawables.layer.nextDrawable()?
+        };
         let waited = asked.elapsed();
         if drawables.watch.observe(waited) {
             drawables.rephase = Some(waited);
@@ -1487,10 +1500,13 @@ impl Layer {
             drawables.shown = true;
             let layer = drawables.layer.clone();
             transaction(|| {
+                self.place_loops();
                 layer.setHidden(false);
                 hide_tiles(&self.plain, None);
             });
             self.plain_shows.set(false);
+        } else {
+            self.flush_loops();
         }
     }
     /// What the window server did with the drawables (`Feedback`), if any.

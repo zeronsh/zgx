@@ -1,0 +1,4 @@
+---
+section: performance
+---
+- **High-refresh scrolling paces on `CAMetalLayer` drawables with exact scroll copies and disjoint damage** (zgx, zgx-gpu, zgx-desktop): on macOS, live scrolls now present through a triple-buffered `CAMetalLayer` paced by the view's `CADisplayLink` with `CAFrameRateRange` (releasing the drawable pool back to a single plain tile at rest in `trim`), run spare row work after committing the frame, and defer new baked-loop sprite sheets until scrolling rests. `Scene` accumulates scroll-copy transforms in `f64` so non-power-of-two scales (such as 110% zoom on Retina) at deep scroll offsets keep whole-device-pixel scroll copies; `merge_damage` subtracts overlapping strips in device-pixel space instead of collapsing L-shaped scroll damage into the viewport; and `ScrollResampler` and `Coast` advance smoothly on the display's exact target refresh clock at device-pixel granularity across any refresh rate.
