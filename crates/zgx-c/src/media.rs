@@ -27,6 +27,8 @@ use zgx::{
 };
 use zgx_script::native::areas::media::{DrawFn, Drawing, layer_shader, load_image, shader};
 
+pub mod fx;
+
 pub(crate) unsafe fn told(f: Option<TextFn>, data: *mut c_void, user: *mut c_void, why: &str) {
     if let Some(f) = f {
         // SAFETY: the caller's.

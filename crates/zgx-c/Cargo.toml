@@ -52,6 +52,9 @@ video = ["dep:zgx-video", "dep:serde_json"]
 [dependencies]
 zgx = { path = "../zgx", default-features = false }
 zgx-script = { path = "../zgx-script", default-features = false, features = ["native", "components"] }
+# Ready-made effects (`zgx_fx_*`, `src/media/fx.rs`): linked into an app
+# only as it makes one.
+zgx-fx = { path = "../zgx-fx" }
 # Dates and fuzzy matching outside a tree (`src/components.rs`).
 zgx-components = { path = "../zgx-components" }
 # The window an app runs in.

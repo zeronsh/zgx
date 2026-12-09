@@ -82,6 +82,7 @@ pub(super) const AREA: Area = Area {
         ("ITEM_KEYS", extra::ITEM_KEYS),
         ("DRAW_ITEM", extra::DRAW_ITEM),
         ("PLAYING", extra::PLAYING),
+        ("FX", extra::FX),
     ],
 };
 
@@ -189,6 +190,24 @@ pub mod extra {
     /// An animated picture (a GIF's, an animated WebP's) plays while this
     /// flag state is true: `tag::STATE_BOOL`. Without it, one plays.
     pub const PLAYING: u16 = AT + 32;
+    /// A ready-made effect (zgx-fx's, made by zgx-c): its handle in `a`,
+    /// or (`tag::FN`) a [`super::FxFn`] read again as what it reads
+    /// changes. Read by the hook zgx-c sets ([`super::set_fx`]), so an app
+    /// that never makes one links none of zgx-fx.
+    pub const FX: u16 = AT + 33;
+}
+
+/// An effect now: a handle, the view's (its count given), or null for
+/// the one before.
+pub type FxFn = unsafe extern "C" fn(data: *mut c_void, user: *mut c_void) -> *const c_void;
+/// What wraps a view in its `extra::FX` effect.
+#[doc(hidden)]
+pub type FxHook = unsafe fn(View, &RawProp) -> View;
+static FX_HOOK: std::sync::OnceLock<FxHook> = std::sync::OnceLock::new();
+/// Sets what reads `extra::FX` (zgx-c's, as an app makes its first effect).
+#[doc(hidden)]
+pub fn set_fx(hook: FxHook) {
+    let _ = FX_HOOK.set(hook);
 }
 
 /// A picture's size in pixels.
@@ -902,11 +921,29 @@ fn params_of(
 }
 
 /// `view` given this area's properties among its node's (`own`): those any
-/// element takes (a shader, a mask, `hollow`, `pixel_snap`).
+/// element takes (a shader, a mask, `hollow`, `pixel_snap`, an effect).
 ///
 /// # Safety
 /// As [`crate::native::build`]'s.
-pub(super) unsafe fn apply(mut view: View, own: &[RawProp]) -> View {
+pub(super) unsafe fn apply(view: View, own: &[RawProp]) -> View {
+    // SAFETY: the caller's.
+    let view = unsafe { shaded(view, own) };
+    // An effect wraps the view, already styled, as `FxExt::fx` does.
+    match own.iter().find(|p| p.prop == extra::FX) {
+        Some(p) => match FX_HOOK.get() {
+            // SAFETY: the caller's.
+            Some(hook) => unsafe { hook(view, p) },
+            None => view,
+        },
+        None => view,
+    }
+}
+
+/// [`apply`] but the effect.
+///
+/// # Safety
+/// As [`crate::native::build`]'s.
+unsafe fn shaded(mut view: View, own: &[RawProp]) -> View {
     let (mut fill, mut layer, mut mask, mut sweep) = (None, None, None, None);
     let (mut shader_clock, mut layer_clock, mut layer_on, mut layer_on_state) =
         (false, false, true, None);
