@@ -111,6 +111,43 @@ fn styles_become_shared_classes_and_css() {
 }
 
 #[wasm_bindgen_test]
+fn outlines_write_their_style() {
+    use zgx::decoration::BorderStyle;
+    let runtime = Runtime::new();
+    let host = host();
+    let outlined = |style| {
+        column()
+            .w(40.)
+            .h(20.)
+            .outline(2., Color(0, 0, 255, 255))
+            .outline_style(style)
+    };
+    let _mounted = zgx_dom::mount(
+        &runtime,
+        &host,
+        row()
+            .gap(8.)
+            .child(column().w(40.).h(20.).outline(2., Color(0, 0, 255, 255)))
+            .child(outlined(BorderStyle::CSS_DASHED))
+            .child(outlined(BorderStyle::DOTTED))
+            .child(outlined(BorderStyle::FOCUS_RING)),
+    );
+    let view = first(&host);
+    let styles: Vec<String> = (0..4)
+        .map(|i| {
+            web_sys::window()
+                .unwrap()
+                .get_computed_style(&view.children().item(i).unwrap())
+                .unwrap()
+                .unwrap()
+                .get_property_value("outline-style")
+                .unwrap()
+        })
+        .collect();
+    assert_eq!(styles, ["solid", "dashed", "dotted", "auto"]);
+}
+
+#[wasm_bindgen_test]
 fn clicks_reach_handlers_through_the_root() {
     let runtime = Runtime::new();
     let count = runtime.signal(0);

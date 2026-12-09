@@ -258,6 +258,11 @@ fn styled_ring(
         canvas.fill_rule(ring, color, FillRule::EvenOdd);
         return Ok(());
     };
+    // (A focus ring is an outline's; a border so styled draws solid.)
+    if style.is_focus_ring() {
+        canvas.fill_rule(ring, color, FillRule::EvenOdd);
+        return Ok(());
+    }
     // CSS's dashes, in its ratio for the width (in points, its scale on
     // screen not known here).
     let (length, gap) = match style.is_css_dashed() {
@@ -553,6 +558,79 @@ fn rounded_outline(
     };
     (rounded(middle, radii), stroke)
 }
+/// CSS's focus ring (`BorderStyle::FOCUS_RING`, `outline-style: auto`) for
+/// `outline` round a box of `style` `width` by `height`, on its outline's
+/// canvas (`outline_canvas_at`), as Blink's `PaintFocusRing` draws it at
+/// `scale`: two strokes 2 of 3 pixels wide (3 a point, whole pixels), each
+/// round the box grown by the outline's offset (less a pixel for a box with
+/// a border, `FocusRingOffset`): the outline's colour about that edge, over
+/// a white one a third of 3 pixels further out. Their corners are the box's
+/// radii grown by that offset, 3 points round at least
+/// (`GetFocusRingCornerRadii`); the outer one's grow by as much of that
+/// third as they are rounder than 3 points (`FocusRingOuterCornerRadii`).
+/// What falls past the outline's outer edge is left off: its width is the
+/// room it has. Out of line: only a focused box's ring comes here.
+#[cold]
+#[inline(never)]
+fn focus_ring_canvas(
+    style: &QuadStyle,
+    outline: &zgx::scene::Outline,
+    (width, height): (f32, f32),
+    scale: f32,
+) -> Result<Canvas, GpuError> {
+    let grown = outline.offset + outline.width;
+    let outer = Rect::new(0., 0., width + 2. * grown, height + 2. * grown);
+    if !(outer.width.is_finite() && outer.height.is_finite())
+        || outer.width <= 0.
+        || outer.height <= 0.
+    {
+        return Err(GpuError("invalid outline".into()));
+    }
+    // In device pixels, as Blink works it out.
+    let stroke = (3. * scale).floor().max(3.);
+    let (wide, narrow) = (stroke / 3. * 2., (stroke / 3.).ceil());
+    let border = match style.has_border() {
+        true => {
+            let sides = style.border_sides();
+            [sides.top, sides.right, sides.bottom, sides.left]
+                .into_iter()
+                .fold(f32::INFINITY, f32::min)
+                * scale
+        }
+        false => 0.,
+    };
+    let offset = (outline.offset * scale).round() - border.min(scale.floor().max(1.));
+    let least = (3. * scale).floor().max(1.);
+    let inner_radii = shadow_corners(style, width, height, 0.).map(|r| match r > 0. {
+        true => (r * scale + offset).max(least),
+        false => least,
+    });
+    let outer_radii = inner_radii.map(|r| r + (r - least).clamp(0., narrow));
+    let at = |out: f32, radii: [f32; 4]| {
+        let out = out / scale;
+        let rect = Rect::new(
+            grown - out,
+            grown - out,
+            width + 2. * out,
+            height + 2. * out,
+        );
+        rounded(rect, radii.map(|r| (r / scale, r / scale)))
+    };
+    let pen = Stroke {
+        width: wide / scale,
+        ..Default::default()
+    };
+    // (Its canvas is the outline's outer box: what falls past is off it.)
+    let mut canvas = Canvas::new();
+    canvas
+        .stroke(
+            at(offset + narrow, outer_radii),
+            zgx::scene::Color(255, 255, 255, 255),
+            pen.clone(),
+        )
+        .stroke(at(offset, inner_radii), outline.color, pen);
+    Ok(canvas)
+}
 /// A dashed or dotted outline (`Scene::outline_style`) of a box of `style`
 /// `width` by `height`, on a canvas the size of the outline's outer box
 /// (`Outline::outer`), at its origin: a ring of the outline's width, its
@@ -577,6 +655,9 @@ pub(crate) fn outline_canvas_at(
     (width, height): (f32, f32),
     scale: f32,
 ) -> Result<Canvas, GpuError> {
+    if outline_style.is_focus_ring() {
+        return focus_ring_canvas(style, outline, (width, height), scale);
+    }
     let grown = outline.offset + outline.width;
     let outer = Rect::new(0., 0., width + 2. * grown, height + 2. * grown);
     if !(outer.width.is_finite() && outer.height.is_finite())

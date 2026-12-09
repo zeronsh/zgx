@@ -808,3 +808,85 @@ fn css_dashes_follow_the_width_on_screen() {
         assert_eq!(got_left, left, "its left at {scale}x");
     }
 }
+
+/// `BorderStyle::FOCUS_RING` is Chrome's `outline-style: auto`: a ring in
+/// the outline's colour two thirds of three device pixels per point wide,
+/// centred on the offset (less a pixel of any border), and a white one as
+/// wide a third further out, under it. These columns, through the middle of
+/// each box's top from 8 points above it to 4 below, are Chrome's own: `W`
+/// white, `B` the outline's colour.
+#[test]
+fn focus_rings_draw_where_chrome_draws_them() {
+    // (offset, radius, border, rows at 1x, at 2x)
+    let cases = [
+        (0., 0., 0., "......WBB...", "............WWBBBB......"),
+        (4., 0., 0., "..WBB.......", "....WWBBBB.............."),
+        (-3., 4., 0., ".........WBB", "..................WWBBBB"),
+        (1., 0., 2., "......WBB...", "............WWBBBB......"),
+    ];
+    let blue = Color(37, 99, 235, 255);
+    for scale in [1., 2.] {
+        let mut scene = Scene::new(400., 70.);
+        scene.set_pixel_scale(scale);
+        scene.set_kind(scene.root(), NodeKind::Container(Layout::Overlay));
+        for (i, &(offset, radius, border, ..)) in cases.iter().enumerate() {
+            let node = scene.append(
+                scene.root(),
+                NodeKind::Quad(QuadStyle {
+                    fill: Color(40, 40, 40, 255),
+                    radius,
+                    border_width: border,
+                    border_color: Color(24, 24, 27, 255),
+                    outline: Some(Outline {
+                        width: 2.,
+                        color: blue,
+                        offset,
+                    }),
+                    ..Default::default()
+                }),
+                Style {
+                    width: Some(70.),
+                    height: Some(40.),
+                    ..Default::default()
+                },
+            );
+            scene.set_transform(
+                node,
+                Transform {
+                    x: 15. + 100. * i as f32,
+                    y: 15.,
+                },
+            );
+            scene.set_outline_style(node, BorderStyle::FOCUS_RING);
+        }
+        let s = scale as usize;
+        let mut gpu = GpuRenderer::new(400 * s as u32, 70 * s as u32).unwrap();
+        gpu.set_scale_factor(scale);
+        let report = scene.flush();
+        gpu.render(&scene, &report.damage).unwrap();
+        let pixels = gpu.readback().unwrap();
+        let at = |x: usize, y: usize| {
+            let p = &pixels[(y * 400 * s + x) * 4..][..3];
+            if p.iter().all(|&v| v >= 250) {
+                'W'
+            } else if p
+                .iter()
+                .zip([37, 99, 235])
+                .all(|(&v, w)| v.abs_diff(w) <= 3)
+            {
+                'B'
+            } else {
+                '.'
+            }
+        };
+        for (i, &(offset, radius, border, one, two)) in cases.iter().enumerate() {
+            let x = (50 + 100 * i) * s;
+            let got: String = ((15 - 8) * s..(15 + 4) * s).map(|y| at(x, y)).collect();
+            let want = if s == 1 { one } else { two };
+            assert_eq!(
+                got, want,
+                "offset {offset}, radius {radius}, border {border} at {scale}x"
+            );
+        }
+    }
+}
