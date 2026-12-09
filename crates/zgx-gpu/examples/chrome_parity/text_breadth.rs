@@ -117,13 +117,8 @@ fn set(x: f32, y: f32, w: f32, value: &str, face: Face, block: Block) -> (View, 
     }
     if let Some(align) = block.align {
         v = v.text_align(align);
-        let name = match align {
-            TextAlign::Start => "start",
-            TextAlign::Left => "left",
-            TextAlign::Center => "center",
-            TextAlign::Right => "right",
-            TextAlign::End => "end",
-        };
+        // CSS's word is the variant's (`Start`: `start`).
+        let name = format!("{align:?}").to_lowercase();
         let _ = write!(style, ";text-align:{name}");
     }
     if block.justify {
