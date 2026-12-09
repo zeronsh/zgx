@@ -12059,6 +12059,7 @@ impl GpuRenderer {
                                             laid.runs(Some(bounds.height)),
                                             font_size,
                                             line,
+                                            self.scale,
                                         )
                                     });
                                 Err((glyphs, underlines, Some(laid.key()), None))
@@ -12078,6 +12079,7 @@ impl GpuRenderer {
                                     &starts,
                                     rich,
                                     &mut fonts,
+                                    self.scale,
                                 );
                                 Err((glyphs, decorations, Some(laid.key()), None))
                             } else if let Some(rich) = &rich {
@@ -12125,11 +12127,14 @@ impl GpuRenderer {
                                     ),
                                     match (&rich, item.font.underline) {
                                         (Some(rich), _) => {
-                                            text::rich_decorations(&b, rich, &mut fonts)
+                                            text::rich_decorations(&b, rich, &mut fonts, self.scale)
                                         }
-                                        (None, Some(line)) => {
-                                            text::plain_underlines(b.layout_runs(), font_size, line)
-                                        }
+                                        (None, Some(line)) => text::plain_underlines(
+                                            b.layout_runs(),
+                                            font_size,
+                                            line,
+                                            self.scale,
+                                        ),
                                         (None, None) => Vec::new(),
                                     },
                                     None,
@@ -16932,9 +16937,12 @@ impl GpuRenderer {
             }
         };
         match style {
+            // The second line a device pixel past the first, as Blink's
+            // `ComputeLineData` puts it (its thickness and a pixel on).
             LineStyle::Double => {
                 out.push(piece(b.x, b.y, b.width, thick, 0.));
-                out.push(piece(b.x, b.y + 2. * thick, b.width, thick, 0.));
+                let below = thick + 1. / self.scale;
+                out.push(piece(b.x, b.y + below, b.width, thick, 0.));
             }
             LineStyle::Dotted => row(thick, 2. * thick, thick / 2., out),
             LineStyle::Dashed => row(3. * thick, 5. * thick, 0., out),
@@ -23303,7 +23311,7 @@ pub fn plain_glyph_places(
     let laid = cache.layout_plain(fonts, text, font_size, font, Some(wrap));
     let glyphs = styled_glyphs(Vec::new(), laid.runs(Some(height)), scale, |_, _| 0);
     let underlines = font.underline.map_or_else(Vec::new, |line| {
-        text::plain_underlines(laid.runs(Some(height)), font_size, line)
+        text::plain_underlines(laid.runs(Some(height)), font_size, line, scale)
             .into_iter()
             .map(|d| d.bounds)
             .collect()
@@ -23355,7 +23363,8 @@ pub fn rich_glyph_places(
             Some(rich),
             scale,
         );
-        let decorations = text::rich_decorations_in(laid.runs(Some(height)), &starts, rich, fonts);
+        let decorations =
+            text::rich_decorations_in(laid.runs(Some(height)), &starts, rich, fonts, scale);
         return (places(glyphs), decorations, Some(laid.key()));
     }
     let buffer = text::rich_buffer(fonts, rich, Some(wrap), Some(height));
@@ -23366,7 +23375,7 @@ pub fn rich_glyph_places(
         Some(rich),
         scale,
     );
-    let decorations = text::rich_decorations(&buffer, rich, fonts);
+    let decorations = text::rich_decorations(&buffer, rich, fonts, scale);
     (places(glyphs), decorations, None)
 }
 /// After a frame that laid text out from `fonts` and `cache` without a
