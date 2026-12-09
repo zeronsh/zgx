@@ -1868,6 +1868,8 @@ fn spans_cover(clip: Rect, rects: impl Iterator<Item = Rect>, scale: f32) -> boo
 /// Its colour is read when quads are made, from the retained rich text.
 /// `FINE`: in a layer rasterized finer than it shows, `fine` times
 /// (`GpuRenderer::fine`); the copy for every other text has no such code.
+/// `font` is plain text's, whose line height says whether its lines' heights
+/// were set (`text::sets_lines`); rich text's runs say it.
 #[inline]
 fn glyphs_of<'a, const FINE: bool>(
     glyphs: Vec<Glyph>,
@@ -1876,14 +1878,21 @@ fn glyphs_of<'a, const FINE: bool>(
     rich: Option<&zgx::rich_text::RichText>,
     scale: f32,
     fine: f32,
+    font: &zgx::text_layout::FontStyle,
 ) -> Vec<Glyph> {
+    // Lines whose heights were set (`text::sets_lines`): a rich paragraph's
+    // first run's, else the text's font's.
+    let set = match rich {
+        Some(rich) => text::rich_sets_lines(rich),
+        None => text::sets_lines(font),
+    };
     match rich {
         // Glyphs come mostly in their run's order: the run of the last one
         // is tried first, and searched for (`run_at`) only when it isn't
         // this one's (runs cover the text in order, `RichText::new`).
         Some(rich) => {
             let mut current = 0;
-            styled_glyphs::<FINE>(glyphs, runs, scale, fine, |line, glyph| {
+            styled_glyphs::<FINE>(glyphs, runs, scale, fine, set, |line, glyph| {
                 let byte = starts[line] + glyph.start;
                 if !rich.runs()[current].range.contains(&byte) {
                     current = text::run_at(rich, byte);
@@ -1892,7 +1901,7 @@ fn glyphs_of<'a, const FINE: bool>(
             })
         }
         // Every plain buffer here uses text::attrs, without colour spans.
-        None => styled_glyphs::<FINE>(glyphs, runs, scale, fine, |_, _| 0),
+        None => styled_glyphs::<FINE>(glyphs, runs, scale, fine, set, |_, _| 0),
     }
 }
 /// The scale below which text is drawn for a low-density screen: glyphs on
@@ -1934,15 +1943,17 @@ fn glyph_texture(color: bool, scale: f32) -> f32 {
         1.
     }
 }
-/// `glyphs_of`, each glyph's run from `style` (given its line).
+/// `glyphs_of`, each glyph's run from `style` (given its line); `set`,
+/// the lines' heights set (`text::sets_lines`).
 fn styled_glyphs<'a, const FINE: bool>(
     mut glyphs: Vec<Glyph>,
     mut runs: impl text::StrutRuns<'a>,
     scale: f32,
     fine: f32,
+    set: bool,
     mut style: impl FnMut(usize, &cosmic_text::LayoutGlyph) -> usize,
 ) -> Vec<Glyph> {
-    let mut baselines = text::Baselines::default();
+    let mut baselines = text::Baselines::new(set);
     while let Some(run) = runs.next() {
         // Most texts are one line: one allocation at its size.
         glyphs.reserve(run.glyphs.len());
@@ -12504,6 +12515,7 @@ impl GpuRenderer {
                                     None,
                                     self.scale,
                                     self.fine,
+                                    item.font,
                                 );
                                 let underlines =
                                     item.font.underline.map_or_else(Vec::new, |line| {
@@ -12526,6 +12538,7 @@ impl GpuRenderer {
                                     Some(rich),
                                     self.scale,
                                     self.fine,
+                                    item.font,
                                 );
                                 let decorations = text::rich_decorations_in(
                                     laid.runs(Some(bounds.height)),
@@ -12578,6 +12591,7 @@ impl GpuRenderer {
                                         rich.as_deref(),
                                         self.scale,
                                         self.fine,
+                                        item.font,
                                     ),
                                     match (&rich, item.font.underline) {
                                         (Some(rich), _) => {
@@ -24343,7 +24357,15 @@ pub fn plain_glyph_places(
         return None;
     }
     let laid = cache.layout_plain(fonts, text, font_size, font, Some(wrap));
-    let glyphs = styled_glyphs::<false>(Vec::new(), laid.runs(Some(height)), scale, 1., |_, _| 0);
+    let runs = laid.runs(Some(height));
+    let glyphs = styled_glyphs::<false>(
+        Vec::new(),
+        runs,
+        scale,
+        1.,
+        text::sets_lines(font),
+        |_, _| 0,
+    );
     let underlines = font.underline.map_or_else(Vec::new, |line| {
         text::plain_underlines(laid.runs(Some(height)), font_size, line, scale)
             .into_iter()
@@ -24387,6 +24409,8 @@ pub fn rich_glyph_places(
             .map(|g| (g.key, g.x, g.y, g.run))
             .collect()
     };
+    // Unread: rich text's lines are its runs' (`glyphs_of`).
+    let plain = zgx::text_layout::FontStyle::default();
     if prepared::TextCache::handles(rich) {
         let laid = cache.layout(fonts, rich, Some(wrap));
         let starts = laid.line_starts();
@@ -24397,6 +24421,7 @@ pub fn rich_glyph_places(
             Some(rich),
             scale,
             1.,
+            &plain,
         );
         let decorations =
             text::rich_decorations_in(laid.runs(Some(height)), &starts, rich, fonts, scale);
@@ -24410,6 +24435,7 @@ pub fn rich_glyph_places(
         Some(rich),
         scale,
         1.,
+        &plain,
     );
     let decorations = text::rich_decorations(&buffer, rich, fonts, scale);
     (places(glyphs), decorations, None)

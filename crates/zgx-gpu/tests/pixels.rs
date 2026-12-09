@@ -8154,3 +8154,59 @@ fn a_fields_line_is_its_texts_at_a_device_scale() {
         }
     }
 }
+
+/// A line set as tall as its font's ascent and descent at 1x takes the
+/// leading Chrome gives it at a device scale: 22 px of Geist in a 28 px
+/// line is 44 and 13 device pixels in 56 at 2x, its baseline a pixel
+/// higher than a normal line's (which has no leading there).
+#[test]
+fn a_set_line_as_tall_as_its_font_at_1x_takes_its_leading_at_2x() {
+    let _gpu_fixture = gpu_fixture();
+    use zgx::{compose::prelude::*, widgets::Ui};
+    const GEIST: &[u8] =
+        include_bytes!("../../zgx-desktop/examples/support/fonts/GeistVariable.ttf");
+    let scale = 2.;
+    let (w, h) = (120 * 2, 40 * 2);
+    let mut gpu = GpuRenderer::new(w as u32, h as u32).unwrap();
+    gpu.set_scale_factor(scale);
+    zgx_gpu::text::FontData::new(GEIST)
+        .unwrap()
+        .install(&mut gpu.text_system().borrow_mut());
+    let mut ui = Ui::new(120., 40.);
+    ui.scene.borrow_mut().set_pixel_scale(scale);
+    gpu.install_text(&mut ui.scene.borrow_mut());
+    let figure = |set: bool| {
+        let line = text("H")
+            .font_family("Geist")
+            .text_size(22.)
+            .text_color(rgb(0x000000));
+        if set { line.line_height(28.) } else { line }
+    };
+    ui.mount(
+        row()
+            .size(120., 40.)
+            .bg(rgb(0xffffff))
+            .items_start()
+            .child(figure(true))
+            .child(div().w(20.).h(1.))
+            .child(figure(false)),
+    );
+    ui.prepare_frame();
+    let damage = ui.scene.borrow_mut().flush().damage;
+    gpu.render(&ui.scene.borrow(), &damage).unwrap();
+    let pixels = gpu.readback().unwrap();
+    // The last dark row of each "H": its baseline's.
+    let foot = |from: usize, to: usize| {
+        (0..h)
+            .filter(|y| {
+                (from..to).any(|x| {
+                    let at = (y * w + x) * 4;
+                    u32::from(pixels[at]) < 128
+                })
+            })
+            .max()
+            .expect("an H drawn")
+    };
+    let (set, normal) = (foot(0, 40), foot(80, 160));
+    assert_eq!(set + 1, normal, "the set line's H a device pixel higher");
+}
