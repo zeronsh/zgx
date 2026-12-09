@@ -239,6 +239,37 @@ fn taffy_laid_out_rows_keep_the_same_minimum() {
 }
 
 #[test]
+fn taffy_laid_out_rows_size_a_squeezed_wrapping_text_to_its_wrapped_height() {
+    // Squeezed down to its longest word in a taffy-laid-out row, wrapping text
+    // takes the height of its lines wrapped at that width, not the
+    // one-word-per-line height from the min-content probe.
+    let prose = "supercalifragilistic a b c d e f g h i j k l m n o p";
+    let plain = children(
+        row()
+            .w(200.)
+            .child(div().w(180.).h(10.).shrink_0())
+            .child(text(prose).text_wrap(true)),
+    );
+    let taffy = children(
+        row()
+            .w(200.)
+            .gap_x(8.)
+            .child(div().w(180.).h(10.).shrink_0())
+            .child(text(prose).text_wrap(true)),
+    );
+    assert!(
+        (taffy[1].width - plain[1].width).abs() < 0.01,
+        "{taffy:?} vs {plain:?}"
+    );
+    assert!(
+        (taffy[1].height - plain[1].height).abs() < 0.01,
+        "taffy height {} != plain height {}",
+        taffy[1].height,
+        plain[1].height
+    );
+}
+
+#[test]
 fn a_wrapping_row_needs_only_its_widest_child() {
     // Three 60 px chips that wrap: the row gives way down to one chip.
     let chip = || div().w(60.).h(10.).shrink_0();
