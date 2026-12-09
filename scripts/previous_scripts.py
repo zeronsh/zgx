@@ -10,7 +10,11 @@ templates, and its package holds its examples. Each is run by both `zgx
 test`s, with a test of its own mounting it added to the tests it came with:
 one that passes on the previous release and fails on this one fails here.
 One that fails on both (an example needing its Rust host) says so and
-counts for nothing: at least one must pass on both.
+counts for nothing: at least one must pass on both. One this release breaks
+on purpose (a breaking change it migrates) is listed, with its reason, in
+scripts/previous_scripts_allowed.txt for this release: reviewed in a pull
+request as semver_allowed.txt's rulings are, and counting for that release
+alone.
 """
 import argparse
 import pathlib
@@ -18,16 +22,34 @@ import shutil
 import subprocess
 import sys
 import tarfile
+import re
 import tempfile
 import urllib.request
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 TEMPLATES = ("basic", "router", "list", "form", "plugins")
+ALLOWED = ROOT / "scripts" / "previous_scripts_allowed.txt"
 
 
-def verdict(passed):
-    """passed: {name: (on the previous release, on this one)} -> (broke, untested)."""
-    broke = sorted(n for n, (old, new) in passed.items() if old and not new)
+def allowed(text, release):
+    """`release | app | reason` lines -> {app: reason} for `release`; a ruling with no reason fails."""
+    rulings = {}
+    for n, line in enumerate(text.splitlines(), 1):
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        parts = [part.strip() for part in line.split("|")]
+        if len(parts) != 3 or len(parts[2]) < 12:
+            sys.exit(f"{ALLOWED.name}:{n}: `release | app | reason`, its reason given: {line}")
+        if parts[0] == release:
+            rulings[parts[1]] = parts[2]
+    return rulings
+
+
+def verdict(passed, accepted=()):
+    """passed: {name: (on the previous release, on this one)} -> (broke, untested), what
+    `accepted` names left out of broke."""
+    broke = sorted(n for n, (old, new) in passed.items() if old and not new and n not in accepted)
     untested = sorted(n for n, (old, _) in passed.items() if not old)
     return broke, untested
 
@@ -85,7 +107,13 @@ def main():
                     print(done.stdout.decode(errors="replace"))
             passed[name] = tuple(ran)
     shutil.rmtree(target / "previous-build", ignore_errors=True)
-    broke, untested = verdict(passed)
+    # The workspace's version, `[workspace.package]`'s first `version`.
+    release = re.search(r'^version = "([^"]+)"', (ROOT / "Cargo.toml").read_text(), re.M).group(1)
+    rulings = allowed(ALLOWED.read_text() if ALLOWED.exists() else "", release)
+    broke, untested = verdict(passed, rulings)
+    for name, reason in sorted(rulings.items()):
+        if name in passed and passed[name][0] and not passed[name][1]:
+            print(f"{name} breaks on {release}, as accepted: {reason}")
     both = sum(1 for pair in passed.values() if all(pair))
     print(f"{both} of {args.previous}'s apps pass on both; not tested (they fail on {args.previous} itself): "
           f"{', '.join(untested) or 'none'}")
