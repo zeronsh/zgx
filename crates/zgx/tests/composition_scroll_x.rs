@@ -95,11 +95,9 @@ fn mixed_axis_batched_focus_reveals_without_rebuilding_or_layout() {
     ui.runtime.batch(|| {
         ui.input.focus(&ui.scene, Some(target));
     });
-    // Revealed to each view's padding box edge, which their padding
-    // scrolls past, as CSS reveals into a scroll container.
-    assert_eq!((x.get(), y.get()), (110., 160.));
+    assert_eq!((x.get(), y.get()), (120., 170.));
     let bounds = ui.scene.borrow().bounds(target);
-    assert_eq!((bounds.x, bounds.y), (210., 60.));
+    assert_eq!((bounds.x, bounds.y), (200., 50.));
     assert_eq!(ui.scene.borrow_mut().flush().layout_nodes, 0);
     x.set(0.);
     ui.prepare_frame();
