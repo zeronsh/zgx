@@ -137,20 +137,41 @@ pub(crate) fn each_motion(t: &Table) -> mlua::Result<Option<Rc<EachMotion>>> {
 /// or an app's interface (native: its engine and its own ids).
 #[derive(Clone)]
 pub(crate) enum Mover {
-    Script(Weak<Vm>),
+    /// A script's, made by the script's side alone (`lower`). Behind a thin
+    /// pointer: a fat one's vtable half, unset in `App`, is a slot LLVM fills
+    /// with the one vtable it knows (`Vm`'s), which linked Luau into every
+    /// app that animates its layout.
+    Script(Rc<Weak<dyn ScriptMover>>),
     /// The interface shown's (`native::areas::anim::layout`).
     #[cfg(feature = "native")]
     App,
 }
+/// What layout moves need of a script.
+pub(crate) trait ScriptMover {
+    /// Its engine, and the owner its moves are.
+    fn engine(self: Rc<Self>) -> Option<(Rc<Engine>, ClipOwner)>;
+    fn layout_ids(&self) -> &LayoutIds;
+}
+impl ScriptMover for Vm {
+    fn engine(self: Rc<Self>) -> Option<(Rc<Engine>, ClipOwner)> {
+        let engine = engine_of(&self)?;
+        let weak: Weak<Vm> = Rc::downgrade(&self);
+        Some((engine, ClipOwner::Script(weak)))
+    }
+    fn layout_ids(&self) -> &LayoutIds {
+        &self.layout_ids
+    }
+}
 impl Mover {
+    /// A script's.
+    pub(crate) fn script(vm: &Rc<Vm>) -> Mover {
+        let weak: Weak<Vm> = Rc::downgrade(vm);
+        Mover::Script(Rc::new(weak))
+    }
     /// The engine moves play on, and whose they are.
     pub(crate) fn engine(&self) -> Option<(Rc<Engine>, ClipOwner)> {
         match self {
-            Mover::Script(weak) => {
-                let engine = engine_of(&*weak.upgrade()?)?;
-                let weak: Weak<Vm> = weak.clone();
-                Some((engine, ClipOwner::Script(weak)))
-            }
+            Mover::Script(weak) => weak.upgrade()?.engine(),
             #[cfg(feature = "native")]
             Mover::App => crate::native::areas::anim::anime::engine().ok(),
         }
@@ -158,7 +179,7 @@ impl Mover {
     /// `f` on the mounted `layout_id`s.
     fn ids<R>(&self, f: impl FnOnce(&LayoutIds) -> R) -> Option<R> {
         match self {
-            Mover::Script(vm) => Some(f(&vm.upgrade()?.layout_ids)),
+            Mover::Script(vm) => Some(f(vm.upgrade()?.layout_ids())),
             #[cfg(feature = "native")]
             Mover::App => Some(crate::native::areas::anim::layout::with_ids(f)),
         }

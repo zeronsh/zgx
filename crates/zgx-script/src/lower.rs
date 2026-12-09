@@ -5223,7 +5223,7 @@ fn styled(
                 element.attach(mounted.clone());
             }
             if let Some((layout_id, timing, depth)) = track {
-                let mover = crate::motion::Mover::Script(Rc::downgrade(&vm));
+                let mover = crate::motion::Mover::script(&vm);
                 crate::motion::track(&element, &mounted, layout_id, timing, depth, mover);
             }
             for r in &refs {
@@ -5440,7 +5440,7 @@ fn styled(
             view = hit_at_target(view, node, vm, low, element.clone());
         }
         if node.sizes_layout() {
-            let mover = crate::motion::Mover::Script(Rc::downgrade(vm));
+            let mover = crate::motion::Mover::script(vm);
             view = layout_box(view, layout, mover, &low.runtime, Some(&low.elements));
         }
     }
