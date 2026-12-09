@@ -892,15 +892,16 @@ fn geometry(
             },
         ) = (tree.text_lines(node), tree.kind(node))
         {
+            let mut fonts = fonts.borrow_mut();
             let laid = zgx_gpu::text::ShapedText::with_font(
-                &mut fonts.borrow_mut(),
+                &mut fonts,
                 text.to_string(),
                 *font_size,
                 Some(b.width),
                 tree.font(node),
             );
             let baselines: Vec<String> = laid
-                .drawn_baselines(scale)
+                .drawn_baselines(&fonts, scale)
                 .iter()
                 .map(|y| format!("{}", (b.y * scale).round() + y))
                 .collect();

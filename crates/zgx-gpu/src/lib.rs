@@ -1814,6 +1814,7 @@ fn glyphs_of<'a>(
     starts: &[usize],
     rich: Option<&zgx::rich_text::RichText>,
     scale: f32,
+    faces: &cosmic_text::fontdb::Database,
 ) -> Vec<Glyph> {
     match rich {
         // Glyphs come mostly in their run's order: the run of the last one
@@ -1821,7 +1822,7 @@ fn glyphs_of<'a>(
         // this one's (runs cover the text in order, `RichText::new`).
         Some(rich) => {
             let mut current = 0;
-            styled_glyphs(glyphs, runs, scale, |line, glyph| {
+            styled_glyphs(glyphs, runs, scale, faces, |line, glyph| {
                 let byte = starts[line] + glyph.start;
                 if !rich.runs()[current].range.contains(&byte) {
                     current = text::run_at(rich, byte);
@@ -1830,7 +1831,7 @@ fn glyphs_of<'a>(
             })
         }
         // Every plain buffer here uses text::attrs, without colour spans.
-        None => styled_glyphs(glyphs, runs, scale, |_, _| 0),
+        None => styled_glyphs(glyphs, runs, scale, faces, |_, _| 0),
     }
 }
 /// The scale below which text is drawn for a low-density screen: glyphs on
@@ -1868,14 +1869,16 @@ fn glyph_texture(color: bool, scale: f32) -> f32 {
         1.
     }
 }
-/// `glyphs_of`, each glyph's run from `style` (given its line).
+/// `glyphs_of`, each glyph's run from `style` (given its line), its faces
+/// in `faces`.
 fn styled_glyphs<'a>(
     mut glyphs: Vec<Glyph>,
     mut runs: impl text::StrutRuns<'a>,
     scale: f32,
+    faces: &cosmic_text::fontdb::Database,
     mut style: impl FnMut(usize, &cosmic_text::LayoutGlyph) -> usize,
 ) -> Vec<Glyph> {
-    let mut baselines = text::Baselines::default();
+    let mut baselines = text::Baselines::in_faces(faces);
     while let Some(run) = runs.next() {
         // Most texts are one line: one allocation at its size.
         glyphs.reserve(run.glyphs.len());
@@ -12062,6 +12065,7 @@ impl GpuRenderer {
                                     &[],
                                     None,
                                     self.scale,
+                                    fonts.db(),
                                 );
                                 let underlines =
                                     item.font.underline.map_or_else(Vec::new, |line| {
@@ -12082,6 +12086,7 @@ impl GpuRenderer {
                                     &starts,
                                     Some(rich),
                                     self.scale,
+                                    fonts.db(),
                                 );
                                 let decorations = text::rich_decorations_in(
                                     laid.runs(Some(bounds.height)),
@@ -12132,6 +12137,7 @@ impl GpuRenderer {
                                         &text::line_starts(&b),
                                         rich.as_deref(),
                                         self.scale,
+                                        fonts.db(),
                                     ),
                                     match (&rich, item.font.underline) {
                                         (Some(rich), _) => {
@@ -23328,7 +23334,13 @@ pub fn plain_glyph_places(
         return None;
     }
     let laid = cache.layout_plain(fonts, text, font_size, font, Some(wrap));
-    let glyphs = styled_glyphs(Vec::new(), laid.runs(Some(height)), scale, |_, _| 0);
+    let glyphs = styled_glyphs(
+        Vec::new(),
+        laid.runs(Some(height)),
+        scale,
+        fonts.db(),
+        |_, _| 0,
+    );
     let underlines = font.underline.map_or_else(Vec::new, |line| {
         text::plain_underlines(laid.runs(Some(height)), font_size, line)
             .into_iter()
@@ -23381,6 +23393,7 @@ pub fn rich_glyph_places(
             &starts,
             Some(rich),
             scale,
+            fonts.db(),
         );
         let decorations = text::rich_decorations_in(laid.runs(Some(height)), &starts, rich, fonts);
         return (places(glyphs), decorations, Some(laid.key()));
@@ -23392,6 +23405,7 @@ pub fn rich_glyph_places(
         &text::line_starts(&buffer),
         Some(rich),
         scale,
+        fonts.db(),
     );
     let decorations = text::rich_decorations(&buffer, rich, fonts);
     (places(glyphs), decorations, None)
