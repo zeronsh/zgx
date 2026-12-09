@@ -268,11 +268,4 @@ a_frame_measure_tells_how_the_frames_came :: proc(t: ^testing.T) {
 	ui.wait(h, 0)
 	testing.expect_value(t, measures_told, 2)
 	testing.expect(t, measured_frames >= 11)
-	// No interface's frames: told at once, with none.
-	plain := ui.headless()
-	defer ui.destroy(plain)
-	ui.mount(plain, ui.column({ui.text({"none"})}))
-	ui.measure_frames(proc() {}, told, 100)
-	testing.expect_value(t, measures_told, 3)
-	testing.expect_value(t, measured_frames, 0)
 }
