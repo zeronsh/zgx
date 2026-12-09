@@ -96,13 +96,17 @@ impl Decoration {
     /// A decoration `thickness` logical pixels thick (1 unless that is
     /// finite and positive), in the run's colour.
     pub fn new(thickness: f32) -> Self {
+        let thickness = if thickness.is_finite() && thickness > 0. {
+            thickness
+        } else {
+            1.
+        };
+        if thickness > 1. {
+            crate::text_layout::note_line_past_box();
+        }
         Self {
             color: None,
-            thickness: if thickness.is_finite() && thickness > 0. {
-                thickness
-            } else {
-                1.
-            },
+            thickness,
             line: LineStyle::Solid,
             offset: None,
         }
@@ -110,6 +114,9 @@ impl Decoration {
     /// Drawn as `line`.
     pub fn line(mut self, line: LineStyle) -> Self {
         self.line = line;
+        if line != LineStyle::Solid {
+            crate::text_layout::note_line_past_box();
+        }
         self
     }
     /// How its line is drawn.
@@ -119,7 +126,27 @@ impl Decoration {
     /// Below the baseline by `px` (an underline's; CSS `text-underline-offset`).
     pub fn offset(mut self, px: f32) -> Self {
         self.offset = px.is_finite().then_some(px);
+        if self.offset.is_some() {
+            crate::text_layout::note_line_past_box();
+        }
         self
+    }
+    /// How far below its text's box it can draw in a `font_size` run
+    /// (`text_layout::line_reach`): nothing where it lies in the line's
+    /// descent, inside its text's ink, as a solid line at `auto` no thicker
+    /// than CSS's `auto` (a tenth of the font size) does. Set lower, thicker,
+    /// doubled or waved, it can draw past.
+    #[doc(hidden)]
+    pub fn reach(self, font_size: f32) -> f32 {
+        let within = self.offset.is_none()
+            && self.line == LineStyle::Solid
+            && self.thickness <= (font_size / 10.).max(1.);
+        match within {
+            true => 0.,
+            false => {
+                crate::text_layout::line_reach(self.offset.unwrap_or(0.), font_size, self.thickness)
+            }
+        }
     }
     /// How far below the baseline an underline sits (`offset`); `None`, as
     /// CSS's `auto`.
@@ -446,6 +473,16 @@ impl RichText {
     pub fn with_box_spans(mut self) -> Self {
         self.box_spans = true;
         self
+    }
+    /// How far below its box its underlines can draw (`Decoration::reach`):
+    /// 0 with none. Worked out from its runs each
+    /// time: only where some text's lines reach past their box is it asked.
+    #[doc(hidden)]
+    pub fn line_reach(&self) -> f32 {
+        self.runs
+            .iter()
+            .filter_map(|run| run.underline.map(|line| line.reach(run.font_size)))
+            .fold(0., f32::max)
     }
     /// Whether it is said to hold a span that is a box of its own
     /// (`with_box_spans`).

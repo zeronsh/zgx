@@ -302,3 +302,49 @@ fn a_wavy_underline_repeats_as_chromes() {
         assert_eq!(best, period, "the wave's period at {scale}x");
     }
 }
+
+/// An underline set below its text's box draws there, as CSS's does (a
+/// decoration overflows its box): it was cut at the box's bottom.
+#[test]
+fn an_underline_below_its_box_still_draws() {
+    let mut gpu = GpuRenderer::new(120, 60).unwrap();
+    FontData::new(GEIST.to_vec())
+        .unwrap()
+        .install(&mut gpu.text_system().borrow_mut());
+    let mut scene = Scene::new(120., 60.);
+    gpu.install_text(&mut scene);
+    let node = scene.append(
+        scene.root(),
+        NodeKind::Text {
+            text: "HHHHHHHH".into(),
+            font_size: 16.,
+            color: Color(255, 255, 255, 255),
+        },
+        Style {
+            width: Some(120.),
+            ..Default::default()
+        },
+    );
+    scene.set_font(
+        node,
+        FontStyle {
+            underline: Some(TextUnderline::new(Some(10.))),
+            ..geist(None)
+        },
+    );
+    scene.flush();
+    let bottom = {
+        let b = scene.bounds(node);
+        b.y + b.height
+    };
+    gpu.render(&scene, &[zgx::scene::Rect::new(0., 0., 120., 60.)])
+        .unwrap();
+    let pixels = gpu.readback().unwrap();
+    let lit: Vec<usize> = (0..60)
+        .filter(|y| (4..60).all(|x| pixels[(y * 120 + x) * 4 + 3] == 255))
+        .collect();
+    // Geist's 16 px baseline is row 16: the line ten rows below it, past
+    // the box's 21 rows.
+    assert_eq!(bottom, 21., "the box ends above the line");
+    assert_eq!(lit, vec![26], "the underline's row");
+}
