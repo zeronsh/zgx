@@ -192,6 +192,14 @@ pub fn frame() {
     }
 }
 
+/// The frames this thread has drawn while phases were measured
+/// (`ZGX_PROFILE`, or [`set_recording`]): a test's count of an idle
+/// window's frames. Never reset.
+#[doc(hidden)]
+pub fn frames_measured() -> u64 {
+    PROFILE.with(|profile| profile.borrow().measured)
+}
+
 /// What runs in `work` is spare time's (`crate::spare`), no frame's: a trace
 /// keeps it apart, for no frame waited for it.
 pub fn spare_time<R>(work: impl FnOnce() -> R) -> R {
@@ -356,6 +364,8 @@ struct Profile {
     /// This frame's, for devtools' traces.
     frame: [Totals; PHASES.len()],
     frames: u64,
+    /// Every frame since measuring began ([`frames_measured`]).
+    measured: u64,
 }
 
 thread_local! {
@@ -379,6 +389,7 @@ impl Profile {
             totals: Default::default(),
             frame: Default::default(),
             frames: 0,
+            measured: 0,
         }
     }
     /// The count now, or the last open counted span's when `phase` is nested
@@ -479,6 +490,7 @@ fn end_frame() {
     PROFILE.with(|profile| {
         let mut profile = profile.borrow_mut();
         profile.frames += 1;
+        profile.measured += 1;
         // This frame's split, for devtools' trace of it.
         let frame = std::mem::take(&mut profile.frame);
         #[cfg(feature = "trace")]

@@ -72,10 +72,10 @@ fn a_disabled_element_disables_what_it_holds_and_gives_it_back() {
             ),
     );
     let (group, go, locked_button, styled) = (
-        find(&host, "[data-id=group]"),
-        find(&host, "[data-id=go]"),
-        find(&host, "[data-id=locked]"),
-        find(&host, "[data-id=styled]"),
+        find(&host, "[id=group]"),
+        find(&host, "[id=go]"),
+        find(&host, "[id=locked]"),
+        find(&host, "[id=styled]"),
     );
     assert_eq!(
         group.get_attribute("aria-disabled").as_deref(),

@@ -19,7 +19,7 @@ pub mod schema;
 /// a cancelled one stopped. For a host made outside `run`.
 #[cfg(feature = "fetch")]
 pub fn install_fetcher(host: &ScriptHost) {
-    fetch::install(host);
+    host.streaming_fetcher(fetch::start);
 }
 
 #[cfg(feature = "socket")]
@@ -958,7 +958,7 @@ pub fn run_hosting(
         }
         // The network, unless the host's setup brings its own transport.
         #[cfg(feature = "fetch")]
-        fetch::install(&host);
+        host.streaming_fetcher(fetch::start);
         #[cfg(feature = "socket")]
         socket::install(&host);
         #[cfg(feature = "audio")]

@@ -34,6 +34,21 @@ pub trait Viewport: 'static {
     fn supports_shared_submission(&self) -> bool {
         false
     }
+    /// Whether it keeps what it made with a device past a frame and frees
+    /// it in `retire` (a native painter's own objects): the device its
+    /// last frame was drawn with is then held until it retires.
+    #[doc(hidden)]
+    fn retires(&self) -> bool {
+        false
+    }
+    /// Free what was made with `device`, which still lives: called (if
+    /// `retires`) on the UI thread, never during a `render`, before a frame
+    /// is drawn on another device, when the view goes, and when the
+    /// renderer that drew its last frame goes.
+    #[doc(hidden)]
+    fn retire(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
+        let _ = (device, queue);
+    }
 }
 
 /// What a [`Viewport`] draws a frame with.
@@ -113,14 +128,84 @@ struct Painter {
     viewport: Box<dyn Viewport>,
     last_batch: Option<(std::rc::Weak<RefCell<ViewBatch>>, u64)>,
     device: Option<std::rc::Weak<crate::GpuContextInner>>,
+    /// `Viewport::retires`, read once as it is made: a frame asks no more.
+    retires: bool,
+    /// A painter that retires: the device it last drew with, until it
+    /// retires.
+    bound: Option<Bound>,
+}
+/// The device a retiring painter last drew with: held, so it lives until
+/// the painter retires from it.
+struct Bound {
+    /// The renderer that drew it (`Owner`).
+    owner: u64,
+    /// The device's identity (`GpuRenderer::view_device_key`).
+    key: usize,
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+}
+impl Painter {
+    fn retire(&mut self) {
+        if let Some(bound) = self.bound.take() {
+            self.viewport.retire(&bound.device, &bound.queue);
+        }
+    }
+}
+impl Drop for Painter {
+    fn drop(&mut self) {
+        self.retire();
+    }
+}
+
+thread_local! {
+    /// Painters that retire, once they have drawn: a renderer going retires
+    /// those whose last frame it drew.
+    static RETIRING: RefCell<Vec<std::rc::Weak<RefCell<Painter>>>> = const { RefCell::new(Vec::new()) };
+}
+
+/// A renderer's mark on the painters it draws: as it goes (its window
+/// closed, the app ended), those whose last frame it drew retire while
+/// their device lives.
+pub(crate) struct Owner(u64);
+impl Owner {
+    fn id(&self) -> u64 {
+        self.0
+    }
+    pub(crate) fn new() -> Self {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        Self(NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+    }
+}
+impl Drop for Owner {
+    fn drop(&mut self) {
+        let painters: Vec<_> = RETIRING
+            .try_with(|retiring| {
+                let mut retiring = retiring.borrow_mut();
+                retiring.retain(|painter| painter.strong_count() > 0);
+                retiring.iter().filter_map(std::rc::Weak::upgrade).collect()
+            })
+            .unwrap_or_default();
+        for painter in painters {
+            if let Ok(mut painter) = painter.try_borrow_mut()
+                && painter
+                    .bound
+                    .as_ref()
+                    .is_some_and(|bound| bound.owner == self.0)
+            {
+                painter.retire();
+            }
+        }
+    }
 }
 
 /// A GPU view drawn by `painter`: show it with `zgx::compose::gpu_view`.
 pub fn view(painter: impl Viewport) -> zgx::gpu_view::GpuView {
     zgx::gpu_view::GpuView::new(RefCell::new(Painter {
+        retires: painter.retires(),
         viewport: Box::new(painter),
         last_batch: None,
         device: None,
+        bound: None,
     }))
 }
 
@@ -599,10 +684,10 @@ impl GpuRenderer {
         let Some(painter) = zgx::gpu_view::painter(key.0) else {
             return Ok(());
         };
-        let painter = painter
-            .downcast_ref::<RefCell<Painter>>()
-            .ok_or_else(|| GpuError("a GPU view's painter isn't a viewport::Viewport".into()))?;
-        let mut painter = painter.borrow_mut();
+        // The view's own `Rc`, typed: a retiring painter is listed by it.
+        let shared = Rc::downcast::<RefCell<Painter>>(painter)
+            .map_err(|_| GpuError("a GPU view's painter isn't a viewport::Viewport".into()))?;
+        let mut painter = shared.borrow_mut();
         let painter = &mut *painter;
         // A second window on this device may draw the painter before the
         // first presents. Submit its reads before changing private uniforms.
@@ -624,6 +709,27 @@ impl GpuRenderer {
             painter.device = Some(Rc::downgrade(context));
         }
         let (device, queue) = self.view_device();
+        if painter.retires {
+            let key = self.view_device_key();
+            if painter.bound.as_ref().is_some_and(|bound| bound.key != key) {
+                painter.retire();
+            }
+            if painter.bound.is_none() {
+                let weak = Rc::downgrade(&shared);
+                RETIRING.with(|retiring| {
+                    let mut retiring = retiring.borrow_mut();
+                    if !retiring.iter().any(|listed| listed.ptr_eq(&weak)) {
+                        retiring.push(weak);
+                    }
+                });
+            }
+            painter.bound = Some(Bound {
+                owner: self.view_owner.id(),
+                key,
+                device: device.clone(),
+                queue: queue.clone(),
+            });
+        }
         let make_encoder = || {
             device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("GPU view"),
@@ -687,6 +793,15 @@ impl GpuRenderer {
             return (&host.device, &host.queue);
         }
         (&self.device, &self.queue)
+    }
+    /// The identity of the device views draw with (`view_device`): a
+    /// retiring painter moved to another retires from the last.
+    fn view_device_key(&self) -> usize {
+        #[cfg(d3d11)]
+        if let Some(host) = self.d3d11_view_host() {
+            return std::ptr::from_ref(host) as usize;
+        }
+        Rc::as_ptr(&self.context.inner) as usize
     }
     /// After a view's frame is submitted (`key`: the view and the box
     /// showing it), before the frame showing it: nothing to do where the
