@@ -1,7 +1,7 @@
 //! The composed example in Rust alone (`examples/support/composed_rust.rs`):
-//! a view of three empty points shows what its Rust owners add, each
-//! reaching the points and the other's parts; taken back, the points are
-//! empty again.
+//! a view of three empty regions named by `id` shows what its Rust owners
+//! add, each reaching the regions and the other's parts; dropped, the
+//! regions are empty again.
 #[path = "../examples/support/composed_rust.rs"]
 mod owners;
 
@@ -61,12 +61,12 @@ fn a_rust_app_of_contributions_alone_shows_its_owners_parts() {
     assert_eq!(count.get(), 1, "the guard's filter holds it back");
     assert!(texts(&ui).contains(&"Clicked 1 times".to_string()));
 
-    composition.retract(guard).unwrap();
+    drop(guard);
     ui.prepare_frame();
     assert_eq!(texts(&ui), ["Composed", "More", "Clicked 1 times"]);
     click(&mut ui, "More");
     assert_eq!(count.get(), 2);
-    composition.retract(counter).unwrap();
+    counter.retract();
     ui.prepare_frame();
     assert_eq!(texts(&ui), Vec::<String>::new());
 }

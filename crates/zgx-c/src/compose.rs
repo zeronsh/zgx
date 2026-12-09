@@ -77,10 +77,22 @@ fn composition(runtime: *const Runtime) -> zgx_script::Composition {
     // SAFETY: the caller's.
     zgx_script::Composition::of(unsafe { &*runtime })
 }
+/// Owner `raw` of `runtime`, lent: the caller's number keeps it, so the
+/// handle never drops (a panic in `f` takes nothing back). Its code, or
+/// `COMPOSE_STALE_OWNER` for a number no owner of `runtime`'s has.
+fn with_owner(
+    runtime: *const Runtime,
+    raw: u64,
+    f: impl FnOnce(&zgx_script::Owner) -> Result<(), zgx_script::ComposeError>,
+) -> i32 {
+    match zgx_script::Owner::from_raw(&composition(runtime), raw) {
+        Some(owner) => code(f(&std::mem::ManuallyDrop::new(owner))),
+        None => COMPOSE_STALE_OWNER,
+    }
+}
 fn code(result: Result<(), zgx_script::ComposeError>) -> i32 {
     match result {
         Ok(()) => COMPOSE_OK,
-        Err(zgx_script::ComposeError::StaleOwner) => COMPOSE_STALE_OWNER,
         Err(zgx_script::ComposeError::BadTarget(_)) => COMPOSE_BAD_TARGET,
         Err(zgx_script::ComposeError::BadProp(_)) => COMPOSE_BAD_PROP,
     }
@@ -151,22 +163,23 @@ pub unsafe extern "C" fn zgx_contribute(
     };
     if place == WRAP {
         return guarded(|| {
-            code(composition(runtime).contribute(
-                zgx_script::Owner::from_raw(owner),
-                target,
-                zgx_script::Placement::Wrap,
-                priority,
-                move |element: View| {
-                    let held = &held;
-                    // SAFETY: the caller's: live until `free`.
-                    let wrapper = unsafe { build(held.data, held.user) };
-                    if wrapper.is_null() {
-                        return element;
-                    }
-                    // SAFETY: the caller's: `zgx_view_build`'s, taken once.
-                    zgx_script::native::around(element, unsafe { take_view(wrapper) })
-                },
-            ))
+            with_owner(runtime, owner, |o| {
+                o.contribute(
+                    target,
+                    zgx_script::Placement::Wrap,
+                    priority,
+                    move |element: View| {
+                        let held = &held;
+                        // SAFETY: the caller's: live until `free`.
+                        let wrapper = unsafe { build(held.data, held.user) };
+                        if wrapper.is_null() {
+                            return element;
+                        }
+                        // SAFETY: the caller's: `zgx_view_build`'s, taken once.
+                        zgx_script::native::around(element, unsafe { take_view(wrapper) })
+                    },
+                )
+            })
         });
     }
     let place = match place {
@@ -178,17 +191,13 @@ pub unsafe extern "C" fn zgx_contribute(
         _ => zgx_script::Placement::Replace,
     };
     guarded(|| {
-        code(composition(runtime).contribute(
-            zgx_script::Owner::from_raw(owner),
-            target,
-            place,
-            priority,
-            move || {
+        with_owner(runtime, owner, |o| {
+            o.contribute(target, place, priority, move || {
                 let held = &held;
                 // SAFETY: the caller's: live until `free`.
                 unsafe { take_view(build(held.data, held.user)) }
-            },
-        ))
+            })
+        })
     })
 }
 
@@ -230,12 +239,8 @@ pub unsafe extern "C" fn zgx_filter_text(
         return COMPOSE_BAD_PROP;
     };
     guarded(|| {
-        code(composition(runtime).filter(
-            zgx_script::Owner::from_raw(owner),
-            target,
-            prop,
-            priority,
-            move |value| {
+        with_owner(runtime, owner, |o| {
+            o.filter(target, prop, priority, move |value| {
                 if let zgx_script::Value::List(keys) = &value {
                     return order_through(keys, |text, out| {
                         let held = &held;
@@ -256,8 +261,8 @@ pub unsafe extern "C" fn zgx_filter_text(
                     Some(text) => zgx_script::Value::Str(text.into()),
                     None => value,
                 }
-            },
-        ))
+            })
+        })
     })
 }
 
@@ -316,20 +321,16 @@ pub unsafe extern "C" fn zgx_filter_bool(
         return COMPOSE_BAD_PROP;
     };
     guarded(|| {
-        code(composition(runtime).filter(
-            zgx_script::Owner::from_raw(owner),
-            target,
-            prop,
-            priority,
-            move |value| match value {
+        with_owner(runtime, owner, |o| {
+            o.filter(target, prop, priority, move |value| match value {
                 zgx_script::Value::Bool(on) => {
                     let held = &held;
                     // SAFETY: the caller's: live until `free`.
                     zgx_script::Value::Bool(unsafe { f(held.data, held.user, on) })
                 }
                 other => other,
-            },
-        ))
+            })
+        })
     })
 }
 
@@ -368,12 +369,8 @@ pub unsafe extern "C" fn zgx_filter_number(
         return COMPOSE_BAD_PROP;
     };
     guarded(|| {
-        code(composition(runtime).filter(
-            zgx_script::Owner::from_raw(owner),
-            target,
-            prop,
-            priority,
-            move |value| {
+        with_owner(runtime, owner, |o| {
+            o.filter(target, prop, priority, move |value| {
                 let given = match value {
                     zgx_script::Value::Num(n) => n,
                     zgx_script::Value::Nil => f64::NAN,
@@ -382,8 +379,8 @@ pub unsafe extern "C" fn zgx_filter_number(
                 let held = &held;
                 // SAFETY: the caller's: live until `free`.
                 zgx_script::Value::Num(unsafe { f(held.data, held.user, given) })
-            },
-        ))
+            })
+        })
     })
 }
 
@@ -419,20 +416,16 @@ pub unsafe extern "C" fn zgx_filter_handler(
         return COMPOSE_BAD_PROP;
     };
     guarded(|| {
-        code(composition(runtime).filter(
-            zgx_script::Owner::from_raw(owner),
-            target,
-            prop,
-            priority,
-            move |args| {
+        with_owner(runtime, owner, |o| {
+            o.filter(target, prop, priority, move |args| {
                 let held = &held;
                 // SAFETY: the caller's: live until `free`.
                 match unsafe { f(held.data, held.user) } {
                     true => args,
                     false => zgx_script::Value::Nil,
                 }
-            },
-        ))
+            })
+        })
     })
 }
 
@@ -458,5 +451,13 @@ pub unsafe extern "C" fn zgx_text_out_set(out: *mut TextOut, text_at: *const u8,
 /// `runtime` is live.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn zgx_retract(runtime: *const Runtime, owner: u64) -> i32 {
-    guarded(|| code(composition(runtime).retract(zgx_script::Owner::from_raw(owner))))
+    guarded(
+        || match zgx_script::Owner::from_raw(&composition(runtime), owner) {
+            Some(owner) => {
+                owner.retract();
+                COMPOSE_OK
+            }
+            None => COMPOSE_STALE_OWNER,
+        },
+    )
 }

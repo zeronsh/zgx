@@ -82,15 +82,27 @@ impl View {
     /// Show `tip` over this view while the pointer rests on it (see the
     /// module). Call it last: what follows styles the tooltip's panel.
     pub fn tooltip(self, tip: impl Into<Tooltip>) -> View {
+        let tip = tip.into();
+        if self.is_targeted() {
+            return named(self, tip);
+        }
         // A bare button stays one for a menu opening from it.
         let bare = self.is_bare_button();
-        let wrapped = wrap(self, tip.into());
+        let wrapped = wrap(self, tip);
         if bare {
             wrapped.wrapping_bare_button()
         } else {
             wrapped
         }
     }
+}
+
+/// Named, a view is found with its tooltip: the wrapper takes its names.
+#[cold]
+#[inline(never)]
+fn named(mut anchor: View, tip: Tooltip) -> View {
+    let names = anchor.names();
+    anchor.tooltip(tip).lifted(names)
 }
 
 /// A tooltip showing: its number, what closes it, and whether it is an

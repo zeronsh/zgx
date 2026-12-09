@@ -196,7 +196,7 @@ int32_t zgx_filter_bool(const zgx_runtime *runtime, uint64_t owner, const uint8_
  * id or else its place from 1, apart by spaces, given back in the order they
  * go); bool filters hidden and disabled; number filters a style's number;
  * handler filters any of the 17 handlers (on_click, on_press, on_key…).
- * Every element takes them, a native tree's and a Rust point's too, a
+ * Every element takes them, a native tree's and a Rust view's (named by id, class or hook) too, a
  * style's filter given the element's own value. */
 int32_t zgx_filter_number(const zgx_runtime *runtime, uint64_t owner, const uint8_t *target, size_t len,
 	const uint8_t *prop, size_t prop_len, int32_t priority, zgx_filter_number_fn f, void *data, void *user, zgx_free free);

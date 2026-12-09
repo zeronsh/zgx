@@ -828,7 +828,7 @@ unsafe fn with_id(view: View, own: &[RawProp]) -> View {
         .find(|p| p.prop == extra::ID && p.tag == tag::STR)
     {
         // SAFETY: the caller's.
-        Some(p) => view.id(unsafe { str_of(p) }),
+        Some(p) => view.id(unsafe { str_of(p) }).untargeted(),
         None => view,
     }
 }

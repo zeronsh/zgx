@@ -20,7 +20,7 @@ fn app() -> (Harness, zgx_script::Owner) {
 
 #[test]
 fn every_part_shows_where_its_owner_put_it() {
-    let (mut h, _) = app();
+    let (mut h, _owner) = app();
     let texts = h.texts();
     for part in [
         "Composed app",
@@ -50,7 +50,7 @@ fn every_part_shows_where_its_owner_put_it() {
 
 #[test]
 fn parts_filter_each_others_handlers_and_rust_follows_their_state() {
-    let (mut h, _) = app();
+    let (mut h, _owner) = app();
     h.click("more");
     h.frames(1);
     assert!(h.texts().contains(&"Clicked 1 times.".to_string()));
@@ -70,7 +70,7 @@ fn parts_filter_each_others_handlers_and_rust_follows_their_state() {
 #[test]
 fn taken_back_the_regions_are_empty() {
     let (mut h, owner) = app();
-    h.host.composition().retract(owner).unwrap();
+    owner.retract();
     h.frames(1);
     assert!(h.find("rust-status").is_none());
     assert!(

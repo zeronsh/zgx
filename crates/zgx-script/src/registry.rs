@@ -75,9 +75,8 @@ thread_local! {
     /// is reads none of what selectors match (`any`).
     static REGISTRIES: Cell<u32> = const { Cell::new(0) };
 }
-/// Whether the thread has a registry: native trees built now give the
-/// elements selectors can name mount points (`native::build`).
-#[cfg(feature = "native")]
+/// Whether the thread has a registry: native trees and named Rust views
+/// built now are mount points (`native::build`, `points::targeted`).
 pub(crate) fn any() -> bool {
     REGISTRIES.with(Cell::get) > 0
 }
@@ -133,6 +132,8 @@ impl Registry {
         let registry = Self::made(runtime);
         #[cfg(feature = "native")]
         crate::native::compose_on();
+        // Rust views named from now on are mount points (`View::id`…).
+        zgx::compose::set_targeting(Some(crate::points::targeted));
         // Native trees and points built before it follow this
         // (`made_signal`).
         if let Some(made) = runtime.existing_extension::<Made>() {
