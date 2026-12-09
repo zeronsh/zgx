@@ -2174,6 +2174,35 @@ fn shadow_hole_radius(own: [f32; 4], corners: [f32; 4]) -> f32 {
         .filter(|(_, shadow)| *shadow <= 0.)
         .fold(0., |most, (own, _)| most.max(*own))
 }
+/// A text's clip where some text paints past its box (`texts_past_box`):
+/// its box reaching as far below as its underlines can draw
+/// (`Scene::line_reach`), as CSS's draw past it, then where its shadows
+/// paint (`shadowed`). Out of line: most scenes have neither.
+#[cold]
+#[inline(never)]
+fn past_box(
+    scene: &Scene,
+    item: &zgx::scene::PaintItem,
+    clip: Rect,
+    own: Rect,
+    own_clip: &mut Option<Rect>,
+) -> Rect {
+    let reach = scene.line_reach(item.id);
+    let own = match reach > 0. {
+        true => {
+            let reaching = Rect {
+                height: item.bounds.height + reach,
+                ..item.bounds
+            };
+            clip.intersection(reaching).unwrap_or_default()
+        }
+        false => own,
+    };
+    match scene.has_text_shadows() {
+        true => shadowed(scene, item.id, item.bounds, clip, own, own_clip),
+        false => own,
+    }
+}
 /// A shadowed text's clip: `clip` (its ancestors') over its box and where
 /// its shadows paint, each its box moved by the shadow's offset and grown by
 /// three sigmas (as the scene counts their damage). Its own clip, `own`,
@@ -12288,8 +12317,8 @@ impl GpuRenderer {
                 {
                     let clip = item.clip.unwrap_or(viewport);
                     let own = clip.intersection(item.bounds).unwrap_or_default();
-                    match scene.has_text_shadows() {
-                        true => shadowed(scene, item.id, item.bounds, clip, own, &mut own_clip),
+                    match scene.texts_past_box() {
+                        true => past_box(scene, &item, clip, own, &mut own_clip),
                         false => own,
                     }
                 } else {

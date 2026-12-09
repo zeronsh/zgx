@@ -553,12 +553,52 @@ impl TextUnderline {
     /// An underline `offset` logical pixels below the baseline, or at the
     /// default with `None`.
     pub fn new(offset: Option<f32>) -> Self {
-        Self(offset.filter(|o| o.is_finite()).map(f32::to_bits))
+        let offset = offset.filter(|o| o.is_finite());
+        if offset.is_some() {
+            note_line_past_box();
+        }
+        Self(offset.map(f32::to_bits))
     }
     /// Its offset below the baseline, if set.
     pub fn offset(self) -> Option<f32> {
         self.0.map(f32::from_bits)
     }
+    /// How far below its text's box it can draw in a `font_size` text: with
+    /// an offset set (`line_reach`); at `auto`, nothing (it lies in the
+    /// line's descent, inside the text's ink).
+    #[doc(hidden)]
+    pub fn reach(self, font_size: f32) -> f32 {
+        self.offset()
+            .map_or(0., |offset| line_reach(offset, font_size, font_size / 10.))
+    }
+}
+/// How far below its text's box an underline `offset` logical pixels below
+/// the baseline and `thickness` thick can draw: its offset, then its gap,
+/// its thickness, a wave's swing or a double line's second line, and a
+/// pixel's rounding. CSS draws it past the box, so its text's clip and
+/// damage reach this far lower (`Scene::line_reach`).
+#[doc(hidden)]
+pub fn line_reach(offset: f32, font_size: f32, thickness: f32) -> f32 {
+    let thick = thickness.max(font_size / 10.).max(1.);
+    offset.max(0.) + 5. * thick + 2.
+}
+/// Whether a text line that can draw past its text's box has been made in
+/// this process: an underline set below it by an offset
+/// (`TextUnderline::new`, `Decoration::offset`), or one thicker than a
+/// pixel or not solid (`Decoration::new`, `Decoration::line`). Until one
+/// has, a flush looks for no text whose lines reach past its box
+/// (`Scene::damage_text_lines`): most never make one.
+static LINES_PAST_BOX: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// `LINES_PAST_BOX`: one made.
+#[cold]
+pub(crate) fn note_line_past_box() {
+    LINES_PAST_BOX.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+/// Whether a line that can draw past its text's box has been made
+/// (`LINES_PAST_BOX`).
+#[inline(always)]
+pub(crate) fn lines_past_box() -> bool {
+    LINES_PAST_BOX.load(std::sync::atomic::Ordering::Relaxed)
 }
 impl Default for FontStyle {
     fn default() -> Self {
