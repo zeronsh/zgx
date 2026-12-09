@@ -159,7 +159,7 @@ CRATE_JOBS = {
                                           "macos-metal"),
     "crates/zgx-desktop": WORKSPACE + ("linux-gpu", "linux-probes", "linux-odin", "perf", "macos-metal"),
     "crates/zgx-dom": WORKSPACE + ("linux-wasm",),
-    "crates/zgx-fx": WORKSPACE + ("linux-gpu", "perf", "macos-metal", "windows-d3d11"),
+    "crates/zgx-fx": WORKSPACE + ("linux-gpu", "linux-odin", "perf", "macos-metal", "windows-d3d11"),
     "crates/zgx-ghostty-sys": WORKSPACE + ("linux-gpu", "linux-probes", "linux-odin", "perf", "macos-metal"),
     "crates/zgx-gpu": ALL,
     "crates/zgx-ladybird-sys": WORKSPACE,
