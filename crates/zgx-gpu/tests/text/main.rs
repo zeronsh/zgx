@@ -15,6 +15,8 @@ mod editor_mark_turn;
 mod editor_selection;
 #[path = "../fallback_per_character.rs"]
 mod fallback_per_character;
+#[path = "../fallback_span_strut.rs"]
+mod fallback_span_strut;
 #[path = "../first_font.rs"]
 mod first_font;
 #[cfg(target_os = "macos")]

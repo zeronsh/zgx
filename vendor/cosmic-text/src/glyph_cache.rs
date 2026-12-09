@@ -25,6 +25,12 @@ bitflags::bitflags! {
         /// the renderer, for Core Text to draw the glyph at; swash ignores
         /// it.
         const SMOOTHING = 0b111 << 6;
+        /// zgx: a span drawn in a fallback family (CSS's `font-family`
+        /// list past its first): the index (`FontSystem::strut_index`) of
+        /// its primary font, whose ascent and descent its glyphs take, as
+        /// only that font's set a line box of a set line height in Blink.
+        /// Cleared from the glyphs once they take them (`Attrs::strut`).
+        const STRUT = 0xffff << 16;
     }
 }
 
