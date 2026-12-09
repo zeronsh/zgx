@@ -2,8 +2,8 @@
 # One line per item: its Odin proc, `missing`, or an exception with its reason
 # (crates/zgx-c/tests/odin_parity.rs).
 InputProps.active_descendant         active_descendant
-InputProps.atom_style                missing
-InputProps.atoms                     missing
+InputProps.atom_style                atom_style
+InputProps.atoms                     atoms
 InputProps.autocorrect               autocorrect
 InputProps.caret_color               caret_color
 InputProps.caret_width               caret_width
@@ -20,9 +20,9 @@ InputProps.line_insets               line_insets
 InputProps.line_marks                line_marks
 InputProps.line_numbers              line_numbers
 InputProps.multiline                 multiline
-InputProps.on_atom_hover             missing
-InputProps.on_atom_press             missing
-InputProps.on_atoms                  missing
+InputProps.on_atom_hover             on_atom_hover
+InputProps.on_atom_press             on_atom_press
+InputProps.on_atoms                  on_atoms
 InputProps.on_caret                  on_caret
 InputProps.on_change                 on_change
 InputProps.on_commit                 on_commit
@@ -40,8 +40,8 @@ InputProps.spellcheck                spellcheck
 InputProps.tab                       tab_indent
 InputProps.underlines                underlines
 InputProps.value                     value
-rust:View::atom_wash                 missing
-rust:View::atoms_when                missing
+rust:View::atom_wash                 atom_wash
+rust:View::atoms_when                atoms
 rust:View::autocorrect               autocorrect
 rust:View::autofocus                 autofocus
 rust:View::caret_color               caret_color
@@ -53,9 +53,9 @@ rust:View::highlighter               highlight
 rust:View::input_mode                input_mode
 rust:View::keymap                    keymap
 rust:View::line_numbers              line_numbers
-rust:View::on_atom_hover             missing
-rust:View::on_atom_press             missing
-rust:View::on_atoms                  missing
+rust:View::on_atom_hover             on_atom_hover
+rust:View::on_atom_press             on_atom_press
+rust:View::on_atoms                  on_atoms
 rust:View::on_caret                  on_caret
 rust:View::on_top_line               on_top_line
 rust:View::placeholder               placeholder
@@ -74,8 +74,8 @@ rust:View::step                      step
 rust:View::tab_indent                tab_indent
 rust:View::underlines                underlines
 rust:zgx::compose::text_area         textarea
-rust:zgx::compose::text_area_value   missing
+rust:zgx::compose::text_area_value   text_value
 rust:zgx::compose::text_input        input
-rust:zgx::compose::text_input_value  missing
+rust:zgx::compose::text_input_value  text_value
 ui.input                             input
 ui.textarea                          textarea

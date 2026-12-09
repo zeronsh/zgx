@@ -921,6 +921,7 @@ get :: proc {
 	get_bool,
 	get_scroll,
 	get_str,
+	get_text,
 }
 
 set_int :: #force_inline proc(s: Int, v: int) {zgx_state_int_set(rawptr(s), i64(v))}
@@ -934,6 +935,7 @@ set :: proc {
 	set_bool,
 	set_scroll,
 	set_str,
+	set_text,
 }
 
 add_int :: proc(s: Int, n: int) {set_int(s, get_int(s) + n)}

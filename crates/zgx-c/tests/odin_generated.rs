@@ -159,6 +159,7 @@ fn generated() -> String {
         ("GRADIENT", tag::GRADIENT),
         ("RADIAL", tag::RADIAL),
         ("SHADOWS", tag::SHADOWS),
+        ("STATE_TEXT", tag::STATE_TEXT),
     ] {
         writeln!(w, "TAG_{name} :: u8({value})").unwrap();
     }

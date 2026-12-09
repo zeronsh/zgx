@@ -32,6 +32,7 @@ use zgx::{
     scene::Color,
     style::Styled,
     theme::TokenId,
+    widgets::EditorValue,
 };
 
 /// One node: its kind, where its properties are in the property array and
@@ -166,6 +167,10 @@ pub mod tag {
     pub const RADIAL: u8 = 18;
     /// Shadows: `a` points at `b` [`RawShadow`](super::RawShadow)s.
     pub const SHADOWS: u8 = 19;
+    /// A long text's state (`a`, a `Signal<TextValue>`'s handle): a
+    /// document an editor holds once with its binding, an edit costing the
+    /// chunks it touched (`compose::text_area_value`).
+    pub const STATE_TEXT: u8 = 20;
 }
 
 /// A gradient's stop: where (0 to 1) and its colour, 0xRRGGBBAA.
@@ -1429,7 +1434,13 @@ unsafe fn input_of(own: &[RawProp]) -> View {
     for p in own {
         match (p.prop, p.tag) {
             // SAFETY: the caller's.
-            (extra::INPUT_VALUE, tag::STATE_STR) => value = Some(unsafe { held::<String>(p.a) }),
+            (extra::INPUT_VALUE, tag::STATE_STR) => {
+                value = Some(EditorValue::String(unsafe { held(p.a) }))
+            }
+            // SAFETY: the caller's.
+            (extra::INPUT_VALUE, tag::STATE_TEXT) => {
+                value = Some(EditorValue::Text(unsafe { held(p.a) }))
+            }
             // SAFETY: the caller's.
             (extra::LABEL, tag::STR) => label = unsafe { str_of(p) }.to_owned(),
             (extra::MULTILINE, tag::BOOL) => multiline = p.word != 0,
@@ -1448,7 +1459,8 @@ unsafe fn input_of(own: &[RawProp]) -> View {
                 let field = unsafe { &*(p.a as usize as *const areas::controls::RawFormField) };
                 if field.value_tag == tag::STATE_STR && !field.value.is_null() {
                     // SAFETY: the caller's.
-                    field_value = Some(unsafe { held::<String>(field.value as usize as u64) });
+                    let value = unsafe { held::<String>(field.value as usize as u64) };
+                    field_value = Some(EditorValue::String(value));
                 }
             }
             (extra::ON_SUBMIT, tag::FN) if p.a != 0 => {
@@ -1463,15 +1475,15 @@ unsafe fn input_of(own: &[RawProp]) -> View {
         }
     }
     let value = value.or(field_value);
-    let made = move |value: Signal<String>| {
-        let mut view = zgx::compose::editor_view(label, value.clone().into(), multiline);
+    let made = move |value: EditorValue| {
+        let mut view = zgx::compose::editor_view(label, value.clone(), multiline);
         match placeholder {
             Some(Placeholder::Fixed(text)) => view = view.placeholder(text),
             Some(Placeholder::State(text)) => view = view.placeholder_when(move || text.get()),
             None => {}
         }
         if let Some((f, data, user)) = submit {
-            view = crate::lower::on_submit(view, multiline, value.into(), move |text| {
+            view = crate::lower::on_submit(view, multiline, value, move |text| {
                 // SAFETY: the caller's: live as long as the view.
                 unsafe { f(data, user, text.as_ptr(), text.len()) }
             });
@@ -1483,11 +1495,11 @@ unsafe fn input_of(own: &[RawProp]) -> View {
     };
     match (value, editor) {
         (value, Some(editor)) => component(move |cx| {
-            let value = value.unwrap_or_else(|| cx.state(String::new()));
+            let value = value.unwrap_or_else(|| cx.state(String::new()).into());
             editor.build(cx, value, Box::new(made))
         }),
         (Some(value), None) => made(value),
-        (None, None) => component(move |cx| made(cx.state(String::new()))),
+        (None, None) => component(move |cx| made(cx.state(String::new()).into())),
     }
 }
 
