@@ -18,6 +18,10 @@
 //! and, for text, each line's baseline and each character's left edge (by
 //! its index in the text). Each page, opened at `#geometry`, writes the same
 //! from Chrome's layout; `run.py` compares the two.
+#[path = "chrome_parity/colors.rs"]
+mod colors;
+#[path = "chrome_parity/svg_icons.rs"]
+mod svg_icons;
 #[path = "chrome_parity/svg.rs"]
 mod svg;
 
@@ -1261,6 +1265,8 @@ fn scenes() -> Vec<Scene> {
     .chain(clips::scenes())
     .chain(text_breadth::scenes())
     .chain(backgrounds::scenes())
+    .chain(colors::scenes())
+    .chain(svg_icons::scenes())
     .collect()
 }
 
