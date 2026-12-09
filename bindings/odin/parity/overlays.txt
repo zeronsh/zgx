@@ -1,5 +1,5 @@
 # The `overlays` area (bindings/odin/zgx/overlays.odin).
-# One line per item: its Odin proc, `missing`, or an exception with its reason
+# One line per item: its Odin proc, or an exception with its reason
 # (crates/zgx-c/tests/odin_parity.rs).
 MenuItemProps.checked                  checked
 MenuItemProps.keep_open                keep_open

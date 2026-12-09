@@ -1,5 +1,5 @@
 # The `embed` area (bindings/odin/zgx/embed.odin).
-# One line per item: its Odin proc, `missing`, or an exception with its reason
+# One line per item: its Odin proc, or an exception with its reason
 # (crates/zgx-c/tests/odin_parity.rs).
 AudioEffect.at                                      audio_effect_at
 AudioEffect.fade                                    audio_effect_fade

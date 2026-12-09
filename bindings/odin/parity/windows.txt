@@ -1,5 +1,5 @@
 # The `windows` area (bindings/odin/zgx/windows.odin).
-# One line per item: its Odin proc, `missing`, or an exception with its reason
+# One line per item: its Odin proc, or an exception with its reason
 # (crates/zgx-c/tests/odin_parity.rs).
 WindowApi.__call                          window
 WindowApi.active                          window_active

@@ -1,5 +1,5 @@
 # The `anim` area (bindings/odin/zgx/anim.odin).
-# One line per item: its Odin proc, `missing`, or an exception with its reason
+# One line per item: its Odin proc, or an exception with its reason
 # (crates/zgx-c/tests/odin_parity.rs).
 Animation.add                   timeline_add
 Animation.alternate             animation_alternate

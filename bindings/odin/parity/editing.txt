@@ -1,5 +1,5 @@
 # Inputs and text areas (bindings/odin/zgx/editing.odin).
-# One line per item: its Odin proc, `missing`, or an exception with its reason
+# One line per item: its Odin proc, or an exception with its reason
 # (crates/zgx-c/tests/odin_parity.rs).
 InputProps.active_descendant         active_descendant
 InputProps.atom_style                atom_style

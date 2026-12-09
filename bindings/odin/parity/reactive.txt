@@ -1,5 +1,5 @@
 # The `reactive` area (bindings/odin/zgx/reactive.odin).
-# One line per item: its Odin proc, `missing`, or an exception with its reason
+# One line per item: its Odin proc, or an exception with its reason
 # (crates/zgx-c/tests/odin_parity.rs).
 Element.blur                      blur
 Element.focus                     focus
