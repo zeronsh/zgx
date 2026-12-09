@@ -9915,7 +9915,8 @@ fn mount_scroll(
         horizontal && scene.direction(root) == crate::scene::Direction::Rtl
     };
     let size = ui.observe_content_size(root);
-    let extent = ui.observe_content_size(content);
+    // What it holds with its padding, which scrolls with it (`content`'s).
+    let extent = ui.observe_size(content);
     // What a trackpad stretches it by past an edge (`elastic`): zero unless
     // the host scrolls elastically.
     let stretch = crate::elastic::register(

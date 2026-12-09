@@ -44,8 +44,9 @@ fn scrollbar_track_paging_thumb_capture_resize_and_cancel() {
     ui.prepare_frame();
     let bar = bar(&ui);
     let bounds = ui.scene.borrow().bounds(bar);
-    // At the content's right edge, in the platform's track: zgx's 8, and
-    // Windows' and GNOME's 12.
+    // At its padding box's right edge, as CSS puts a scroll container's,
+    // its padding scrolling with its content, in the platform's track:
+    // zgx's 8, and Windows' and GNOME's 12.
     let track = if cfg!(any(windows, target_os = "linux")) {
         12.
     } else {
@@ -53,11 +54,12 @@ fn scrollbar_track_paging_thumb_capture_resize_and_cancel() {
     };
     assert_eq!(
         (bounds.x, bounds.y, bounds.width, bounds.height),
-        (190. - track, 10., track, 100.)
+        (200. - track, 0., track, 120.)
     );
-    down(&mut ui, 186., 90.);
-    up(&mut ui, 186., 90.);
-    assert_eq!(offset.get(), 100.);
+    // A page: the view's height, its padding box's.
+    down(&mut ui, 196., 90.);
+    up(&mut ui, 196., 90.);
+    assert_eq!(offset.get(), 120.);
     assert_eq!(ui.input.focused(), Some(bar));
     ui.dispatch(InputEvent::KeyDown {
         key: Key::End,
@@ -66,7 +68,7 @@ fn scrollbar_track_paging_thumb_capture_resize_and_cancel() {
     });
     assert_eq!(offset.get(), 300.);
     offset.set(100.);
-    down(&mut ui, 186., 40.);
+    down(&mut ui, 196., 40.);
     assert_eq!(ui.input.captured(), Some(bar));
     height.set(220.);
     ui.prepare_frame();
@@ -74,7 +76,7 @@ fn scrollbar_track_paging_thumb_capture_resize_and_cancel() {
     assert_eq!(offset.get(), 200.);
     ui.dispatch(InputEvent::PointerCancel);
     assert_eq!(ui.input.captured(), None);
-    ui.dispatch(InputEvent::PointerMove { x: 186., y: 20. });
+    ui.dispatch(InputEvent::PointerMove { x: 196., y: 20. });
     assert_eq!(offset.get(), 200.);
 }
 #[test]
