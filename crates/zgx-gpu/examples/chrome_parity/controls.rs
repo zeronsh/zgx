@@ -1,10 +1,11 @@
 //! Form control scenes: zgx's controls against Chrome's drawing of the same
 //! HTML controls. Fields and buttons are styled alike in both (zgx's have
 //! no look of their own). Checkboxes, radios and ranges are each side's
-//! own design, a known difference (docs/validation.md).
+//! own design, a known difference (docs/validation.md), as is a select's.
 use super::{INK, PAPER, Scene, css, scene};
 use zgx::compose::prelude::*;
 use zgx::scene::Color;
+use zgx_components::SelectOption;
 
 const GREY: Color = Color(161, 161, 170, 255);
 
@@ -128,6 +129,31 @@ pub(super) fn scenes() -> Vec<Scene> {
                     "<div style=\"position:absolute;left:130px;top:10px\"><input type=radio checked style=\"margin:0\"></div>".into(),
                 ),
             ],
+        )
+        .after_mount(light, ""),
+        scene(
+            "controls_select",
+            "controls",
+            (200., 52.),
+            PAPER,
+            vec![(
+                component(|cx| {
+                    zgx_components::select(
+                        "Size",
+                        cx.state("m".to_string()),
+                        vec![
+                            SelectOption::new("s", "Small"),
+                            SelectOption::new("m", "Medium"),
+                            SelectOption::new("l", "Large"),
+                        ],
+                        "",
+                    )
+                })
+                .absolute()
+                .left(10.)
+                .top(10.),
+                "<div style=\"position:absolute;left:10px;top:10px\"><select style=\"margin:0\"><option>Small</option><option selected>Medium</option><option>Large</option></select></div>".into(),
+            )],
         )
         .after_mount(light, ""),
         scene(

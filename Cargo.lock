@@ -5667,6 +5667,7 @@ dependencies = [
  "winit",
  "x11rb",
  "zgx",
+ "zgx-components",
  "zgx-cosmic-text",
  "zgx-fx",
  "zgx-harfrust",

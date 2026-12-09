@@ -126,6 +126,8 @@ harfrust = { package = "zgx-harfrust", version = "0.5.5", path = "../../vendor/h
 wgpu = { version = "29.0.4", default-features = false, features = ["counters"] }
 # A fallback list's scripts, for a test of its own lists (tests/text_scripts.rs).
 unicode-script = "0.5.8"
+# zgx-components' controls beside Chrome's (examples/chrome_parity).
+zgx-components = { path = "../zgx-components" }
 
 [target.'cfg(windows)'.dev-dependencies]
 # Every ready-made shader fill, drawn with Direct3D 11 (tests/d3d11_parity.rs).
