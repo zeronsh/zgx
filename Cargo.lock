@@ -5493,6 +5493,7 @@ dependencies = [
  "zgx-components",
  "zgx-desktop",
  "zgx-fingerprint",
+ "zgx-fx",
  "zgx-gpu",
  "zgx-script",
  "zgx-terminal",

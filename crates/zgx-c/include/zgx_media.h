@@ -93,6 +93,34 @@ typedef struct {
 } zgx_render;
 bool zgx_render_canvas(const zgx_runtime *runtime, const zgx_render *render, zgx_draw_fn draw, zgx_media_text_fn done, zgx_media_text_fn why, void *data, void *user);
 
+/* Ready-made effects (zgx-fx's), by name as the Luau module has them
+ * ("glow"), from a preset, parameters by name over it. A counted handle,
+ * the caller's until released; an element draws one by its `FX` property
+ * (or a zgx_fx_fn's, the handle it returns the view's). A field's kind: 0
+ * a number, 1 a colour (rgba), 2 a choice by name (text), 3 yes or no. */
+typedef struct {
+	const uint8_t *name;
+	size_t name_len;
+	uint32_t kind;
+	float number;
+	uint32_t rgba;
+	const uint8_t *text;
+	size_t text_len;
+} zgx_fx_field;
+/* kind: 0 a layer shader, 1 a shader fill; rate 0: every frame. */
+typedef struct {
+	uint32_t kind;
+	float bleed, reach, frost, rate;
+	bool animated, idle, one_shot;
+} zgx_fx_about;
+typedef const void *(*zgx_fx_fn)(void *data, void *user);
+const void *zgx_fx_new(const uint8_t *name, size_t name_len, const uint8_t *preset, size_t preset_len, const zgx_fx_field *fields, size_t len, zgx_media_text_fn why, void *data, void *user);
+void zgx_fx_fire(const void *fx, float x, float y);
+void zgx_fx_info(const void *fx, zgx_fx_about *out);
+void zgx_fx_source(const void *fx, zgx_media_text_fn f, void *data, void *user);
+bool zgx_fx_name(size_t at, zgx_media_text_fn f, void *data, void *user);
+void zgx_fx_release(const void *fx);
+
 #ifdef __cplusplus
 }
 #endif
