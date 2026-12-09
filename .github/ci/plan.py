@@ -42,7 +42,8 @@ Outputs, to $GITHUB_OUTPUT:
                runner for the `CI result` job. The admit job carries it in its
                name, where every run in the queue (zgx's and zeron's) reads it.
   pr           the pull request's number (pull requests only), for the admit job name
-  any          "true" when some job runs
+  admit        "true" when some job runs and admission is on (CI_ADMISSION):
+               else the admit job is skipped, its runner's queue with it
 """
 
 from __future__ import annotations
@@ -501,6 +502,15 @@ def on_xeon_linux(running: dict[str, list[tuple[str, str]]]) -> dict[str, list[t
             for suite, jobs in running.items()}
 
 
+def admitting(jobs: dict[str, bool], setting: str | None) -> bool:
+    """Whether the admit job runs: some job does, and admission is on.
+
+    Off (CI_ADMISSION, as admit.py reads it), it would only start the run, a
+    hosted runner's queue (up to 42 minutes, Dec 8) on every run's path for
+    nothing: skipped, the jobs start once the plan ends."""
+    return any(jobs.values()) and (setting or "on").lower() not in ("off", "false", "0")
+
+
 def reservation(running: dict[str, list[tuple[str, str]]], event: str = "", ref: str = "") -> dict[str, int]:
     counts = {"linux": 1, "windows": 0, "macos": 0}  # 1: the `CI result` job
     for jobs in running.values():
@@ -691,7 +701,7 @@ def main() -> int:
         "linux_image": image_ref if linux_xeon else "",
         "linux_cache": "xeon-" if linux_xeon else "",
         "pr": str(payload["pull_request"]["number"]) if event == "pull_request" else "",
-        "any": "true" if any(jobs.values()) else "false",
+        "admit": "true" if admitting(jobs, os.environ.get("CI_ADMISSION")) else "false",
     }
     with open(os.environ["GITHUB_OUTPUT"], "a") as f:
         for key, value in out.items():
