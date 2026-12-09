@@ -68,6 +68,14 @@ name: Rust
 # Either goes hosted when xeon's heartbeat (xeon.yml) is stale, a job of its
 # waits too long, or (Linux) the image of the tree isn't built: plan.py's
 # perf_runner and linux_runner, which the plan's summary quotes.
+#   ZGX_PLAN_RUNNER xeon-light: `plan` and `CI result`, seconds of python each,
+#                   run on the `xeon-light` runners (two, at the least CPU
+#                   weight there), in a python image pinned by digest: on the
+#                   hosted pool they waited in its queue like any job, 45 min
+#                   and more for each under a backlog, before and after the
+#                   run. Unset (or anything else): ubuntu-24.04. While xeon-light
+#                   is down the CI dispatcher (outside the repository) unsets
+#                   it and re-runs the jobs left waiting there.
 on:
   push:
     branches: [main]
@@ -100,7 +108,9 @@ jobs:
   plan:
     # ubuntu-24.04, not -latest: -latest moves with GitHub's images (to 26.04
     # on Nov 14); only linux, whose tests and probes run there, follows it.
-    runs-on: ubuntu-24.04
+    # On xeon-light with ZGX_PLAN_RUNNER, for this repository's own code only.
+    runs-on: ${{ (github.event.pull_request.head.repo.full_name || github.repository) == github.repository && vars.ZGX_PLAN_RUNNER == 'xeon-light' && 'xeon-light' || 'ubuntu-24.04' }}
+    container: ${{ (github.event.pull_request.head.repo.full_name || github.repository) == github.repository && vars.ZGX_PLAN_RUNNER == 'xeon-light' && 'python:3.12-bookworm@sha256:d1f53c761efb83cc3c238a8ee02e85384c7482f2b282fcbc817e5a38e3d55cd7' || '' }}
     timeout-minutes: 10
     permissions:
       contents: read
@@ -1979,9 +1989,9 @@ jobs:
     name: CI result
     needs: [plan, admit, linux-lint, linux-test, linux-wasm, linux-gpu, linux-probes, linux-odin, perf-main, perf-rest, perf-xeon, perf, macos, windows, windows-d3d11]
     if: always()
-    # ubuntu-24.04, not -latest: -latest moves with GitHub's images (to 26.04
-    # on Nov 14); only linux, whose tests and probes run there, follows it.
-    runs-on: ubuntu-24.04
+    # As plan's (ZGX_PLAN_RUNNER).
+    runs-on: ${{ (github.event.pull_request.head.repo.full_name || github.repository) == github.repository && vars.ZGX_PLAN_RUNNER == 'xeon-light' && 'xeon-light' || 'ubuntu-24.04' }}
+    container: ${{ (github.event.pull_request.head.repo.full_name || github.repository) == github.repository && vars.ZGX_PLAN_RUNNER == 'xeon-light' && 'python:3.12-bookworm@sha256:d1f53c761efb83cc3c238a8ee02e85384c7482f2b282fcbc817e5a38e3d55cd7' || '' }}
     timeout-minutes: 5
     steps:
       - env:
