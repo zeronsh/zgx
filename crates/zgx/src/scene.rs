@@ -8881,13 +8881,12 @@ impl Scene {
     /// No more than the first room (`FIRST_CHILD_ROOM`), it takes none.
     pub(crate) fn reserve_children(&mut self, parent: NodeId, count: usize) {
         let held = self.node_mut(parent);
-        let opacity = held.effects.opacity;
         let children = held.children.get_mut();
         if count > FIRST_CHILD_ROOM && children.len() + count < COLUMN_KEPT_FROM {
             // Room taken before its first child: `append_as` won't grow it.
             let first = children.capacity() == 0;
             children.reserve_exact(count);
-            if first && translucent(opacity) {
+            if first && translucent_bits(held.effects.opacity) {
                 self.child_added(parent);
             }
         }
@@ -9010,7 +9009,6 @@ impl Scene {
             }
         };
         let held = self.node_mut(parent);
-        let opacity = held.effects.opacity;
         let siblings = held.children.get_mut();
         // On the test `push` makes anyway, and no other where there is room: a
         // long list outgrowing it, which it only does as it doubles. (A short
@@ -9024,10 +9022,11 @@ impl Scene {
             } else {
                 // A first child (a list empty and never grown, as a leaf's
                 // is) goes this way: its parent may be translucent, and
-                // was looked at for nothing (`opacity_at_an_end`).
+                // was looked at for nothing (`opacity_at_an_end`). Its
+                // opacity read past the push, on this way alone.
                 let first = siblings.is_empty();
                 siblings.push(id);
-                if first && translucent(opacity) {
+                if first && translucent_bits(held.effects.opacity) {
                     self.child_added(parent);
                 }
             }
@@ -11353,24 +11352,46 @@ impl Scene {
     /// still there (as painting works it out), nothing under it or of it
     /// changed: a walk up from any change clears it. Before anything in
     /// the flush asks for inks again.
+    #[cold]
     #[inline(never)]
     fn rewatch(&mut self) {
         let mut at = 0;
         while let Some(&(id, own)) = self.watched.get(at) {
-            let watched = self.contains(id) && self.node(id).isolation() == Isolation::Watched;
-            if watched
-                && (self.node(id).bounds_valid.get() & INK_VALID != 0
-                    || !self.changed_under(id, own))
-            {
+            if self.watched_unchanged(id) || self.still_watched(id, own) {
                 at += 1;
                 continue;
             }
             self.watched.swap_remove(at);
-            if watched {
-                self.node_mut(id).set_isolation(Isolation::Queued);
-                self.regroup.push(id);
-            }
         }
+    }
+    /// Whether watched `id` is still watched with its own cached ink: a
+    /// walk up from any change under it or of it would have cleared it.
+    /// One look at its slot.
+    #[inline(always)]
+    fn watched_unchanged(&self, id: NodeId) -> bool {
+        self.slots.get(id.index as usize).is_some_and(|slot| {
+            slot.generation == id.generation
+                && slot.node.as_ref().is_some_and(|node| {
+                    node.bounds_valid.get() & INK_VALID != 0
+                        && node.isolation() == Isolation::Watched
+                })
+        })
+    }
+    /// `rewatch` for watched `id` whose own cached ink is gone, or which
+    /// is gone or no longer watched: whether it stays watched, nothing
+    /// under it or of it changed; queued for `regroup` if it changed.
+    #[cold]
+    #[inline(never)]
+    fn still_watched(&mut self, id: NodeId, own: Option<Rect>) -> bool {
+        if !self.contains(id) || self.node(id).isolation() != Isolation::Watched {
+            return false;
+        }
+        if !self.changed_under(id, own) {
+            return true;
+        }
+        self.node_mut(id).set_isolation(Isolation::Queued);
+        self.regroup.push(id);
+        false
     }
     /// Whether watched `id`'s overlap may differ from when it was looked
     /// at, its own ink then `own` (`rewatch`).
@@ -11420,17 +11441,31 @@ impl Scene {
     /// What changed noted (`opacity_at_an_end`, `child_added`, `rewatch`,
     /// `mark_groups`), as a flush starts, its layout done: before anything
     /// asks for inks, which would hide what cleared them.
+    /// Whether anything is then left to settle (`groups_settled`): a node
+    /// queued, or a group. Watched nodes alone, nothing.
     #[inline(never)]
-    fn groups_changed(&mut self) {
+    fn groups_changed(&mut self) -> bool {
         if self.ended_count != 0 {
             self.settle_opacities();
         }
-        if !self.watched.is_empty() {
+        // Nearly always all unchanged: looked at here with no call, so
+        // nothing is saved and restored around one.
+        if !self
+            .watched
+            .iter()
+            .all(|&(id, _)| self.watched_unchanged(id))
+        {
             self.rewatch();
         }
         if !self.grouped.is_empty() {
             self.mark_groups();
+            return true;
         }
+        if !self.regroup.is_empty() {
+            return true;
+        }
+        self.grouping = !self.watched.is_empty();
+        false
     }
     /// After `groups_changed` and the drop shadows' inks: what's queued is
     /// looked at (`regroup`), and each group's children's inks worked out
@@ -16901,15 +16936,12 @@ impl Scene {
         }
         // Opacity and overlap: what changed, ahead of anything asking for
         // inks; then, those worked out, what to group.
-        let grouping = self.grouping;
-        if grouping {
-            self.groups_changed();
-        }
+        let settling = self.grouping && self.groups_changed();
         // (Drop shadows and layer shaders both count in `filtered`.)
         if self.filtered.get() != 0 {
             self.ink_drop_shadows();
         }
-        if grouping {
+        if settling {
             self.groups_settled();
         }
         let _span = crate::profile::span(crate::profile::Phase::Damage);
@@ -19709,6 +19741,14 @@ fn never_held(node: &Node) -> bool {
 #[inline(always)]
 fn translucent(opacity: f32) -> bool {
     opacity > 0. && opacity < 1.
+}
+/// `translucent` on a stored opacity's bits less one, as `either_at_an_end`
+/// (0's wrap to the largest; -0's, and any negative, are above 1's): one
+/// integer test where a first child is appended (`append_as`). Not in the
+/// setters: there it compiled their opacity tests worse.
+#[inline(always)]
+fn translucent_bits(opacity: f32) -> bool {
+    opacity.to_bits().wrapping_sub(1) < 1f32.to_bits() - 1
 }
 /// Whether either of two opacities (clamped, `finite_opacity`) may be at
 /// an end, 0 or 1, on their bits less one: 0's wrap to the largest, 1's is
