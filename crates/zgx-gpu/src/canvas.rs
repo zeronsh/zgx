@@ -872,6 +872,9 @@ pub struct CanvasCache {
     rasterizations: u64,
     /// What canvases drawing their text into their raster draw it with.
     text: SharedText,
+    /// The scale `text` was last told its text is laid out at
+    /// (`set_device_scale`): told again only when it changes.
+    device: f32,
     /// Canvases drawn in tiles, once panned past their raster or zoomed
     /// (`get_tiles`), by node.
     pyramids: HashMap<NodeId, tiles::Pyramid>,
@@ -901,7 +904,10 @@ impl CanvasCache {
     /// there (`text::Baselines`).
     #[doc(hidden)]
     pub fn set_device_scale(&mut self, scale: f32) {
-        self.text.lock().unwrap_or_else(|p| p.into_inner()).device = scale;
+        if self.device != scale {
+            self.device = scale;
+            self.text.lock().unwrap_or_else(|p| p.into_inner()).device = scale;
+        }
     }
     /// Forget the rasters of nodes that are gone or no longer draw one.
     pub fn retain(&mut self, scene: &Scene) {
@@ -2559,8 +2565,9 @@ fn rasterize_scaled(
     // Laid out in points once, placed at this scale each time.
     let lines = raster.layout(text, size, width, height, font);
     let runs = crate::text::LaidRuns::new(&lines);
-    let faces = device.then(|| raster.faces());
-    let glyphs = crate::styled_glyphs(Vec::new(), runs, scale, faces, |_, _| 0);
+    let was = crate::text::set_drawn_as_laid_out(device);
+    let glyphs = crate::styled_glyphs(Vec::new(), runs, scale, |_, _| 0);
+    crate::text::set_drawn_as_laid_out(was);
     let smoothing = crate::text::smoothing(color);
     glyphs
         .into_iter()

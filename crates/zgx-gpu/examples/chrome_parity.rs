@@ -901,7 +901,7 @@ fn geometry(
                 tree.font(node),
             );
             let baselines: Vec<String> = laid
-                .drawn_baselines(&fonts, scale)
+                .drawn_baselines(scale)
                 .iter()
                 .map(|y| format!("{}", (b.y * scale).round() + y))
                 .collect();

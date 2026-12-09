@@ -786,14 +786,10 @@ impl ShapedText {
         self.buffer.layout_runs().map(|run| run.line_y).collect()
     }
     /// Each visual line's baseline from its top in device pixels at
-    /// `scale`, where the renderer draws it (`drawn_baseline`), its faces
-    /// those of `fonts`, which it was shaped in.
+    /// `scale`, where the renderer draws it (`drawn_baseline`).
     #[doc(hidden)]
-    pub fn drawn_baselines(&self, fonts: &FontSystem, scale: f32) -> Vec<f32> {
-        let (mut runs, mut at) = (
-            self.buffer.layout_runs(),
-            Baselines::in_faces(fonts.db(), scale),
-        );
+    pub fn drawn_baselines(&self, scale: f32) -> Vec<f32> {
+        let (mut runs, mut at) = (self.buffer.layout_runs(), Baselines::default());
         let mut out = Vec::new();
         while let Some(run) = runs.next() {
             out.push(at.of(&run, &runs, scale));
@@ -1290,23 +1286,18 @@ impl<'a> StrutRuns<'a> for LaidRuns<'a> {
 /// font's render style has subpixel positioning, which fontconfig's fonts
 /// do above 1x and a page's own (`@font-face`) never do. Its baseline is a
 /// device pixel higher; its line is as tall. As a CSS block's strut is
-/// its first font's, a text lends or not by its first line's face
-/// (`in_faces`), and its placements are kept apart from those of texts
-/// that don't (`Placed::scale` negated). At 1x, elsewhere, or with no
-/// faces given, nothing is asked.
+/// its first font's, a line lends by the face it starts in, asked only
+/// where its placement could lend (`Placed::lent`), by the flag shaping
+/// gave its glyphs (`SYSTEM_FACE`). Only text drawn at the scale it is
+/// laid out at lends (`set_drawn_as_laid_out`).
 #[doc(hidden)]
-pub struct Baselines<'f> {
+pub struct Baselines {
     kept: Placed,
-    /// Its text's faces, until its first line asks of its own whether it
-    /// is a system one (`lends`).
-    faces: Option<&'f cosmic_text::fontdb::Database>,
-    /// Whether its lines' ascent lends their descent a pixel.
-    lends: bool,
 }
 /// What `Baselines` last worked out, for lines of `height` with the baseline
-/// `offset` below their top at `scale` (negated for a system face's lines
-/// whose ascent lends its descent a pixel): a line's baseline, `less` above
-/// its own, `above` device pixels lower.
+/// `offset` below their top at `scale`: a line's baseline, `less` above its
+/// own, `above` device pixels lower; a device pixel higher in a system face
+/// where `lent` (its descent rounds down, on Linux above 1x).
 #[derive(Clone, Copy)]
 struct Placed {
     height: f32,
@@ -1314,6 +1305,7 @@ struct Placed {
     scale: f32,
     less: f32,
     above: f32,
+    lent: bool,
 }
 /// Whether a system face's ascent lends its descent a pixel above 1x
 /// (`Baselines`): Blink does on Linux, ChromeOS, Android and Fuchsia.
@@ -1322,32 +1314,46 @@ const LENDS_DESCENT: bool = cfg!(any(target_os = "linux", target_os = "android")
 const KEPT: usize = 4;
 thread_local! {
     static PLACED: [std::cell::Cell<Placed>; KEPT] = const {
-        [const {
-            std::cell::Cell::new(Placed { height: f32::NAN, offset: 0., scale: 0., less: 0., above: 0. })
-        }; KEPT]
+        [const { std::cell::Cell::new(UNPLACED) }; KEPT]
     };
+    /// Whether text drawn now on this thread is drawn at the scale it is
+    /// laid out at (`set_drawn_as_laid_out`).
+    static AS_LAID_OUT: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
 }
-impl Default for Baselines<'_> {
+/// No placement: a line's height never equals its NaN.
+const UNPLACED: Placed = Placed {
+    height: f32::NAN,
+    offset: 0.,
+    scale: 0.,
+    less: 0.,
+    above: 0.,
+    lent: false,
+};
+/// Say whether text drawn from now on this thread is drawn at the scale
+/// it is laid out at (the window's, times any zoom), not magnified by a
+/// transform: only such text lends its descent a pixel (`Baselines`), as
+/// Blink lays a line out before a transform magnifies it. What it was
+/// before, to say again after.
+#[doc(hidden)]
+pub fn set_drawn_as_laid_out(as_laid_out: bool) -> bool {
+    if !LENDS_DESCENT {
+        return true;
+    }
+    let was = AS_LAID_OUT.with(|at| at.replace(as_laid_out));
+    if was != as_laid_out {
+        // Placements kept say whether lines lent as it was.
+        PLACED.with(|placed| placed.iter().for_each(|kept| kept.set(UNPLACED)));
+    }
+    was
+}
+impl Default for Baselines {
     fn default() -> Self {
         Self {
             kept: PLACED.with(|placed| placed[0].get()),
-            faces: None,
-            lends: false,
         }
     }
 }
-impl<'f> Baselines<'f> {
-    /// Baselines of a text drawn at `scale` whose glyphs' faces are in
-    /// `faces`, which says which are the system's. Only on Linux above
-    /// 1x does its first line ask (`Baselines`).
-    #[inline]
-    pub fn in_faces(faces: &'f cosmic_text::fontdb::Database, scale: f32) -> Self {
-        let mut baselines = Self::default();
-        if LENDS_DESCENT && scale > 1. {
-            baselines.faces = Some(faces);
-        }
-        baselines
-    }
+impl Baselines {
     /// `run`'s baseline at `scale`, `runs` the iterator it came from.
     #[inline]
     pub fn of<'a>(
@@ -1356,63 +1362,41 @@ impl<'f> Baselines<'f> {
         runs: &impl StrutRuns<'a>,
         scale: f32,
     ) -> f32 {
-        // Its first line asks its face: a lending text's placements are
-        // its own, found afresh (`lend`). Most texts' faces are the app's:
-        // the placement kept serves them as it does where nothing lends.
-        if LENDS_DESCENT
-            && let Some(faces) = self.faces.take()
-            && system_face(faces, run)
-        {
-            self.lend();
-        }
         let offset = run.line_y - run.line_top;
         let kept = self.kept;
         if run.line_height != kept.height || offset != kept.offset || scale != kept.scale {
             self.place(run.line_height, offset, runs.strut(), scale);
         }
-        round_px((run.line_y - self.kept.less) * scale + self.kept.above)
-    }
-    /// Its lines' ascent lends their descent a pixel: their placements
-    /// kept apart, their scale negated. The last placed serves where it
-    /// was a lending text's too, as one text's lines after another's.
-    #[inline]
-    fn lend(&mut self) {
-        self.lends = true;
-        self.kept.scale = -self.kept.scale;
+        let baseline = round_px((run.line_y - self.kept.less) * scale + self.kept.above);
+        match self.kept.lent {
+            true => baseline - lends(run),
+            false => baseline,
+        }
     }
     #[cold]
     #[inline(never)]
     fn place(&mut self, height: f32, offset: f32, strut: [f32; 3], scale: f32) {
-        // The last placed was checked by `of`, unless this is a lending
-        // text's (kept apart, its scale negated).
-        let (from, key) = match self.lends {
-            true => (0, -scale),
-            false => (1, scale),
-        };
         PLACED.with(|placed| {
-            // One placed before, swapped with the last.
-            for kept in &placed[from..] {
+            // One placed before (not the last: `of` checked it), swapped
+            // with the last.
+            for kept in &placed[1..] {
                 let p = kept.get();
-                if p.height == height && p.offset == offset && p.scale == key {
+                if p.height == height && p.offset == offset && p.scale == scale {
                     kept.set(placed[0].get());
                     placed[0].set(p);
-                    self.kept = Placed { scale, ..p };
+                    self.kept = p;
                     return;
                 }
             }
-            self.work_out(height, offset, strut, scale, key);
+            self.work_out(height, offset, strut, scale);
             for i in (1..KEPT).rev() {
                 placed[i].set(placed[i - 1].get());
             }
-            placed[0].set(Placed {
-                scale: key,
-                ..self.kept
-            });
+            placed[0].set(self.kept);
         });
     }
     /// The placement for lines of `height`, their baseline `offset` below
-    /// their top, at `scale`, from their strut, the ascent lending the
-    /// descent a pixel where `key` (the scale it is kept by) is negated.
+    /// their top, at `scale`, from their strut.
     #[inline(always)]
     fn work_out(
         &mut self,
@@ -1420,25 +1404,32 @@ impl<'f> Baselines<'f> {
         offset: f32,
         [ascent, descent, strut_height]: [f32; 3],
         scale: f32,
-        key: f32,
     ) {
-        let (less, above) = match strut_height > 0. {
+        let (less, above, lent) = match strut_height > 0. {
             // As the fork centres it (`LayoutRunIter`), so a line of text
             // alone is exactly there.
             true => {
-                let (mut a, mut d) = (round_px(ascent * scale), round_px(descent * scale));
-                // Blink's `AscentDescentWithHacks`: a descent rounded down
-                // takes a pixel of the ascent, so no glyph's foot is cut.
-                if key < 0. && d < descent * scale && a >= 1. {
-                    (a, d) = (a - 1., d + 1.);
-                }
+                let (a, d) = (round_px(ascent * scale), round_px(descent * scale));
                 let above = match strut_height == round_px(ascent) + round_px(descent) {
                     true => a,
                     false => floor_px((strut_height * scale - a - d) / 2.) + a,
                 };
-                ((strut_height - (ascent + descent)) / 2. + ascent, above)
+                // Blink's `AscentDescentWithHacks`: a system face's descent
+                // rounded down takes a pixel of its ascent, so no glyph's
+                // foot is cut; the baseline a pixel higher (`Baselines`),
+                // the line as tall.
+                let lent = LENDS_DESCENT
+                    && scale > 1.
+                    && d < descent * scale
+                    && a >= 1.
+                    && AS_LAID_OUT.with(std::cell::Cell::get);
+                (
+                    (strut_height - (ascent + descent)) / 2. + ascent,
+                    above,
+                    lent,
+                )
             }
-            false => (0., 0.),
+            false => (0., 0., false),
         };
         self.kept = Placed {
             height,
@@ -1446,17 +1437,21 @@ impl<'f> Baselines<'f> {
             scale,
             less,
             above,
+            lent,
         };
     }
 }
-/// Whether `run`'s face (its first glyph's) is a system one: loaded from a
-/// file, not data the app gave (`FontData::install`).
+/// The device pixels `run`'s line lends where its placement could
+/// (`Placed::lent`): 1 where the face it starts in (its first glyph's) is
+/// a system one, loaded from a file, not data the app gave
+/// (`FontData::install`); else 0.
 #[inline]
-fn system_face(faces: &cosmic_text::fontdb::Database, run: &cosmic_text::LayoutRun<'_>) -> bool {
-    run.glyphs.first().is_some_and(|glyph| {
-        faces
-            .face(glyph.font_id)
-            .is_some_and(|face| !matches!(face.source, cosmic_text::fontdb::Source::Binary(_)))
+fn lends(run: &cosmic_text::LayoutRun<'_>) -> f32 {
+    run.glyphs.first().map_or(0., |glyph| {
+        let system = glyph
+            .cache_key_flags
+            .contains(cosmic_text::CacheKeyFlags::SYSTEM_FACE);
+        f32::from(u8::from(system))
     })
 }
 /// `x.round()` for a pixel coordinate (under 2^23), without the libm call
@@ -1550,11 +1545,6 @@ pub type RichRaster = (
     Vec<RichDecoration>,
 );
 impl CpuTextRaster {
-    /// The faces its text is laid out in.
-    #[doc(hidden)]
-    pub fn faces(&self) -> &cosmic_text::fontdb::Database {
-        self.fonts.db()
-    }
     /// Make `font` available to the text it rasterizes.
     pub fn register_font(&mut self, font: &FontData) {
         font.install(&mut self.fonts);
@@ -4406,14 +4396,14 @@ mod line_pitch_tests {
         ] {
             let laid = ShapedText::with_font(&mut fonts, "Quartz", size, None, &geist(line));
             assert_eq!(
-                laid.drawn_baselines(&fonts, scale)[0],
+                laid.drawn_baselines(scale)[0],
                 baseline,
                 "{size} px in {line:?} at {scale}x"
             );
         }
         // A second line one line height below the first.
         let two = ShapedText::with_font(&mut fonts, "Quartz\nQuartz", 15., None, &geist(Some(22.)));
-        assert_eq!(two.drawn_baselines(&fonts, 1.), [16., 38.]);
+        assert_eq!(two.drawn_baselines(1.), [16., 38.]);
         // Texts of five styles in turn, more than `Baselines` keeps: each
         // its own baseline whichever was placed before it.
         let styles = [(13., 20.), (11., 16.), (15., 22.), (13., 17.), (20., 26.)];
@@ -4421,18 +4411,14 @@ mod line_pitch_tests {
             .iter()
             .map(|&(size, line)| {
                 ShapedText::with_font(&mut fonts, "Quartz", size, None, &geist(Some(line)))
-                    .drawn_baselines(&fonts, 1.)[0]
+                    .drawn_baselines(1.)[0]
             })
             .collect();
         for round in 0..3 {
             for (i, &(size, line)) in styles.iter().enumerate().skip(round % 2) {
                 let laid =
                     ShapedText::with_font(&mut fonts, "Quartz", size, None, &geist(Some(line)));
-                assert_eq!(
-                    laid.drawn_baselines(&fonts, 1.)[0],
-                    alone[i],
-                    "{size} in {line}"
-                );
+                assert_eq!(laid.drawn_baselines(1.)[0], alone[i], "{size} in {line}");
             }
         }
     }
@@ -4475,10 +4461,56 @@ mod line_pitch_tests {
                     let laid = ShapedText::with_font(fonts, "Quartz", size, None, &geist(line));
                     let want = baseline - f32::from(u8::from(system && higher));
                     assert_eq!(
-                        laid.drawn_baselines(fonts, scale)[0],
+                        laid.drawn_baselines(scale)[0],
                         want,
                         "{size} px in {line:?} at {scale}x, system {system}, round {round}"
                     );
+                }
+            }
+        }
+        // Drawn magnified, by a transform, none lends.
+        let was = crate::text::set_drawn_as_laid_out(false);
+        let laid = ShapedText::with_font(&mut system, "Quartz", 12., None, &geist(None));
+        assert_eq!(laid.drawn_baselines(2.)[0], 24.);
+        crate::text::set_drawn_as_laid_out(was);
+        let laid = ShapedText::with_font(&mut system, "Quartz", 12., None, &geist(None));
+        assert_eq!(
+            laid.drawn_baselines(2.)[0],
+            24. - f32::from(u8::from(lends))
+        );
+        std::fs::remove_file(path).unwrap();
+    }
+
+    /// Shaping says of each glyph whether its face is the system's, and
+    /// slants an upright face's glyphs asked in italic: both by the font.
+    #[test]
+    fn a_glyph_says_its_face_is_the_systems_and_slants_where_asked() {
+        use cosmic_text::CacheKeyFlags as F;
+        let path = std::env::temp_dir().join(format!("zgx-flags-{}.ttf", std::process::id()));
+        std::fs::write(&path, GEIST).unwrap();
+        let mut system =
+            FontSystem::new_with_fonts([cosmic_text::fontdb::Source::File(path.clone())]);
+        let mut installed = FontSystem::new();
+        crate::text::FontData::new(GEIST)
+            .unwrap()
+            .install(&mut installed);
+        for (fonts, is_system) in [(&mut system, true), (&mut installed, false)] {
+            for italic in [false, true] {
+                let style = FontStyle {
+                    family: FontFamily::Named("Geist".into()),
+                    italic,
+                    ..Default::default()
+                };
+                let laid = ShapedText::with_font(fonts, "Quartz", 12., None, &style);
+                let flags: Vec<F> = laid
+                    .buffer
+                    .layout_runs()
+                    .flat_map(|run| run.glyphs.iter().map(|glyph| glyph.cache_key_flags))
+                    .collect();
+                assert_eq!(flags.len(), 6);
+                for f in flags {
+                    assert_eq!(f.contains(F::SYSTEM_FACE), is_system, "{italic}");
+                    assert_eq!(f.contains(F::FAKE_ITALIC), italic, "{is_system}");
                 }
             }
         }

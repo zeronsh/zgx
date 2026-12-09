@@ -1814,7 +1814,6 @@ fn glyphs_of<'a>(
     starts: &[usize],
     rich: Option<&zgx::rich_text::RichText>,
     scale: f32,
-    faces: Option<&cosmic_text::fontdb::Database>,
 ) -> Vec<Glyph> {
     match rich {
         // Glyphs come mostly in their run's order: the run of the last one
@@ -1822,7 +1821,7 @@ fn glyphs_of<'a>(
         // this one's (runs cover the text in order, `RichText::new`).
         Some(rich) => {
             let mut current = 0;
-            styled_glyphs(glyphs, runs, scale, faces, |line, glyph| {
+            styled_glyphs(glyphs, runs, scale, |line, glyph| {
                 let byte = starts[line] + glyph.start;
                 if !rich.runs()[current].range.contains(&byte) {
                     current = text::run_at(rich, byte);
@@ -1831,7 +1830,7 @@ fn glyphs_of<'a>(
             })
         }
         // Every plain buffer here uses text::attrs, without colour spans.
-        None => styled_glyphs(glyphs, runs, scale, faces, |_, _| 0),
+        None => styled_glyphs(glyphs, runs, scale, |_, _| 0),
     }
 }
 /// The scale below which text is drawn for a low-density screen: glyphs on
@@ -1869,20 +1868,14 @@ fn glyph_texture(color: bool, scale: f32) -> f32 {
         1.
     }
 }
-/// `glyphs_of`, each glyph's run from `style` (given its line), its faces
-/// in `faces` where its text lends its descent a pixel (`text::Baselines`),
-/// `None` where none does (drawn at a scale not the device's).
+/// `glyphs_of`, each glyph's run from `style` (given its line).
 fn styled_glyphs<'a>(
     mut glyphs: Vec<Glyph>,
     mut runs: impl text::StrutRuns<'a>,
     scale: f32,
-    faces: Option<&cosmic_text::fontdb::Database>,
     mut style: impl FnMut(usize, &cosmic_text::LayoutGlyph) -> usize,
 ) -> Vec<Glyph> {
-    let mut baselines = match faces {
-        Some(faces) => text::Baselines::in_faces(faces, scale),
-        None => text::Baselines::default(),
-    };
+    let mut baselines = text::Baselines::default();
     while let Some(run) = runs.next() {
         // Most texts are one line: one allocation at its size.
         glyphs.reserve(run.glyphs.len());
@@ -5510,7 +5503,7 @@ pub struct GpuRenderer {
     /// The scale text drawn now is laid out at: the window's, times the
     /// zooms of the layers it is in (a zoom draws as the window's does),
     /// not their transforms'. Drawn at it, `scale`, text lends its descent
-    /// a pixel where it does (`lending`).
+    /// a pixel where it does (`text::set_drawn_as_laid_out`).
     lend_scale: f32,
     target: wgpu::Texture,
     view: wgpu::TextureView,
@@ -7302,17 +7295,6 @@ impl GpuRenderer {
         self.content_scale = content_scale;
         let effective = self.effective_render_scale();
         self.apply_render_scale(effective);
-    }
-    /// `faces` for text drawn now to lend its descent a pixel by
-    /// (`text::Baselines`): at the scale it is laid out at, not magnified
-    /// by a layer's transform. Blink lends by the device's scale, the text
-    /// laid out before a transform magnifies it.
-    #[inline]
-    fn lending<'f>(
-        &self,
-        faces: &'f cosmic_text::fontdb::Database,
-    ) -> Option<&'f cosmic_text::fontdb::Database> {
-        (self.scale == self.lend_scale).then_some(faces)
     }
     fn effective_render_scale(&self) -> f32 {
         (self.native_target_plan().gpu_scale as f32).max(MIN_GPU_SCALE as f32)
@@ -9159,6 +9141,8 @@ impl GpuRenderer {
         let device_scale = std::mem::replace(&mut self.scale, scale);
         let lend_scale = self.lend_scale;
         self.lend_scale *= zoom;
+        // Text in it lends only drawn at the scale it is laid out at.
+        let as_laid_out = text::set_drawn_as_laid_out(self.scale == self.lend_scale);
         #[cfg(target_os = "macos")]
         self.refuse_layered_loops(scene, &items);
         zgx::scene::translate_items(&mut items, -bounds.x, -bounds.y);
@@ -9177,6 +9161,8 @@ impl GpuRenderer {
         self.height = old_size.1;
         self.scale = device_scale;
         self.lend_scale = lend_scale;
+        text::set_drawn_as_laid_out(as_laid_out);
+        self.canvases.set_device_scale(lend_scale);
         self.background = background;
         self.fresh = was_fresh;
         self.layer_incomplete = self.images_awaited;
@@ -10718,6 +10704,8 @@ impl GpuRenderer {
         merged: Option<Vec<Rect>>,
         record: bool,
     ) -> Result<GpuStats, GpuError> {
+        // Canvases' text is laid out at the scale this pass's is (`lend_scale`).
+        self.canvases.set_device_scale(self.lend_scale);
         // The effect slots this frame takes to draw: a frame that fails
         // (a layer's glyphs past the atlas) draws none of them, and they
         // draw again with the next, or they'd composite what their slots
@@ -11308,10 +11296,8 @@ impl GpuRenderer {
                             let wait = self.waits_for_shaders();
                             let mut placed = None;
                             let fonts = self.context.inner.canvas_fonts.clone();
-                            let device = self.lend_scale;
                             let id = self.canvas_texture(item.id, &mut stats, |cache| {
                                 cache.set_fonts(&fonts);
-                                cache.set_device_scale(device);
                                 let (raster, placement) = cache.get_panned(
                                     item.id, canvas, view, width, height, scale, wait,
                                 )?;
@@ -12102,7 +12088,6 @@ impl GpuRenderer {
                                     &[],
                                     None,
                                     self.scale,
-                                    self.lending(fonts.db()),
                                 );
                                 let underlines =
                                     item.font.underline.map_or_else(Vec::new, |line| {
@@ -12123,7 +12108,6 @@ impl GpuRenderer {
                                     &starts,
                                     Some(rich),
                                     self.scale,
-                                    self.lending(fonts.db()),
                                 );
                                 let decorations = text::rich_decorations_in(
                                     laid.runs(Some(bounds.height)),
@@ -12174,7 +12158,6 @@ impl GpuRenderer {
                                         &text::line_starts(&b),
                                         rich.as_deref(),
                                         self.scale,
-                                        self.lending(fonts.db()),
                                     ),
                                     match (&rich, item.font.underline) {
                                         (Some(rich), _) => {
@@ -23372,13 +23355,7 @@ pub fn plain_glyph_places(
         return None;
     }
     let laid = cache.layout_plain(fonts, text, font_size, font, Some(wrap));
-    let glyphs = styled_glyphs(
-        Vec::new(),
-        laid.runs(Some(height)),
-        scale,
-        Some(fonts.db()),
-        |_, _| 0,
-    );
+    let glyphs = styled_glyphs(Vec::new(), laid.runs(Some(height)), scale, |_, _| 0);
     let underlines = font.underline.map_or_else(Vec::new, |line| {
         text::plain_underlines(laid.runs(Some(height)), font_size, line)
             .into_iter()
@@ -23431,7 +23408,6 @@ pub fn rich_glyph_places(
             &starts,
             Some(rich),
             scale,
-            Some(fonts.db()),
         );
         let decorations = text::rich_decorations_in(laid.runs(Some(height)), &starts, rich, fonts);
         return (places(glyphs), decorations, Some(laid.key()));
@@ -23443,7 +23419,6 @@ pub fn rich_glyph_places(
         &text::line_starts(&buffer),
         Some(rich),
         scale,
-        Some(fonts.db()),
     );
     let decorations = text::rich_decorations(&buffer, rich, fonts);
     (places(glyphs), decorations, None)
