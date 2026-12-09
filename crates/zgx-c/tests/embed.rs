@@ -404,11 +404,13 @@ fn a_download_is_saved_where_the_app_says() {
     unsafe { zgx_web_release(w) };
 }
 
-// Sessions of the app's own.
+// Sessions of the app's own: they run a shell, so unix only, as their test.
 
+#[cfg(unix)]
 thread_local! {
     static SCREEN: RefCell<Vec<(u32, String, i64)>> = const { RefCell::new(Vec::new()) };
 }
+#[cfg(unix)]
 unsafe extern "C" fn session_heard(_: *mut c_void, _: *mut c_void, e: *const RawSessionEvent) {
     // SAFETY: an event lent for the call.
     let e = unsafe { &*e };

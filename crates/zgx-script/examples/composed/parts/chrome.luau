@@ -26,6 +26,7 @@ ui.filter {
 		if double:get() then
 			original()
 		end
+		return nil
 	end,
 }
 ui.filter {
