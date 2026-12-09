@@ -306,6 +306,33 @@ const TAKES: &[(&str, &[&str])] = &[
     ),
     ("Shadow_Token Token", &["shadow"]),
     ("Font_Token Token", &["font"]),
+    // A grid's columns: a count, or tracks ("1fr 2fr", "repeat(3, 1fr)").
+    ("f32 string", &["cols"]),
+    // Text, as a script gives it, checked as the element styles.
+    (
+        "string",
+        &[
+            "align",
+            "area",
+            "areas",
+            "bg_fit",
+            "bg_image",
+            "blend",
+            "border_style",
+            "corner_curve",
+            "cursor",
+            "decode",
+            "dir",
+            "display",
+            "fit",
+            "flow",
+            "font_features",
+            "geometry",
+            "grid_column",
+            "grid_row",
+            "image_rendering",
+        ],
+    ),
     (
         "Word",
         &[
@@ -388,6 +415,10 @@ fn styles() -> String {
                     "Rgba" => (
                         "rgba",
                         format!("(c: Rgba) -> Prop {{return rgba_prop(.{id}, c)}}"),
+                    ),
+                    "string" => (
+                        "text",
+                        format!("(v: string) -> Prop {{return text_prop(.{id}, v)}}"),
                     ),
                     "Word" => (
                         "word",

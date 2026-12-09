@@ -676,6 +676,50 @@ font_scale :: #force_inline proc(t: Font_Token) -> Prop {return token_prop(.Font
 font_token :: #force_inline proc(t: Token) -> Prop {return token_prop(.Font, t.id)}
 font :: proc {font_scale, font_token}
 
+@(private = "file")
+cols_num :: #force_inline proc(v: f32) -> Prop {return num(.Cols, v)}
+@(private = "file")
+cols_text :: #force_inline proc(v: string) -> Prop {return text_prop(.Cols, v)}
+cols :: proc {cols_num, cols_text}
+
+align :: #force_inline proc(v: string) -> Prop {return text_prop(.Align, v)}
+
+area :: #force_inline proc(v: string) -> Prop {return text_prop(.Area, v)}
+
+areas :: #force_inline proc(v: string) -> Prop {return text_prop(.Areas, v)}
+
+bg_fit :: #force_inline proc(v: string) -> Prop {return text_prop(.Bg_Fit, v)}
+
+bg_image :: #force_inline proc(v: string) -> Prop {return text_prop(.Bg_Image, v)}
+
+blend :: #force_inline proc(v: string) -> Prop {return text_prop(.Blend, v)}
+
+border_style :: #force_inline proc(v: string) -> Prop {return text_prop(.Border_Style, v)}
+
+corner_curve :: #force_inline proc(v: string) -> Prop {return text_prop(.Corner_Curve, v)}
+
+cursor :: #force_inline proc(v: string) -> Prop {return text_prop(.Cursor, v)}
+
+decode :: #force_inline proc(v: string) -> Prop {return text_prop(.Decode, v)}
+
+dir :: #force_inline proc(v: string) -> Prop {return text_prop(.Dir, v)}
+
+display :: #force_inline proc(v: string) -> Prop {return text_prop(.Display, v)}
+
+fit :: #force_inline proc(v: string) -> Prop {return text_prop(.Fit, v)}
+
+flow :: #force_inline proc(v: string) -> Prop {return text_prop(.Flow, v)}
+
+font_features :: #force_inline proc(v: string) -> Prop {return text_prop(.Font_Features, v)}
+
+geometry :: #force_inline proc(v: string) -> Prop {return text_prop(.Geometry, v)}
+
+grid_column :: #force_inline proc(v: string) -> Prop {return text_prop(.Grid_Column, v)}
+
+grid_row :: #force_inline proc(v: string) -> Prop {return text_prop(.Grid_Row, v)}
+
+image_rendering :: #force_inline proc(v: string) -> Prop {return text_prop(.Image_Rendering, v)}
+
 items :: #force_inline proc(v: Word) -> Prop {return word_prop(.Items, v)}
 
 justify :: #force_inline proc(v: Word) -> Prop {return word_prop(.Justify, v)}

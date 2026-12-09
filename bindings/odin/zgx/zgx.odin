@@ -228,6 +228,11 @@ rgba_prop :: #force_inline proc(s: Style, c: Rgba) -> Prop {
 word_prop :: #force_inline proc(s: Style, w: Word) -> Prop {
 	return {prop = u16(s), tag = TAG_WORD, word = u32(w)}
 }
+// A style's text (`cursor`, `cols`), live until the tree is mounted.
+@(private)
+text_prop :: #force_inline proc(s: Style, v: string) -> Prop {
+	return {prop = u16(s), tag = TAG_STR, a = u64(uintptr(raw_data(v))), b = u64(len(v))}
+}
 
 // Selectors, for what targets elements: carried with the element.
 id :: proc(name: string) -> Prop {return Prop(string_prop(EXTRA_ID, name))}

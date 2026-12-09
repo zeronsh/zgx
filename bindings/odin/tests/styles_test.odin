@@ -61,3 +61,60 @@ paint_filter_and_transform_styles_build :: proc(t: ^testing.T) {
 	b, ok := ui.bounds(r)
 	testing.expect(t, ok && b[2] > 0)
 }
+
+@(test)
+grid_tracks_areas_and_lines_place_cells :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	spanned, plain, named, lined, counted := ui.ref(), ui.ref(), ui.ref(), ui.ref(), ui.ref()
+	defer for r in ([]ui.Ref{spanned, plain, named, lined, counted}) {ui.release_ref(r)}
+	ui.mount(h, ui.column({
+		ui.w(400),
+		// Four 100-point columns: a cell spanning two is twice as wide.
+		ui.grid({ui.cols("100 100 100 100"), ui.div({ui.ref(spanned), ui.col_span(2), ui.h(10)}), ui.div({ui.ref(plain), ui.h(10)})}),
+		// Named areas: "side" is the right column.
+		ui.grid({ui.cols("1fr 1fr"), ui.areas("'main side'"), ui.div({ui.ref(named), ui.area("side"), ui.h(10)})}),
+		// Lines: from the third line.
+		ui.grid({ui.cols("100 100 100 100"), ui.div({ui.ref(lined), ui.grid_column("3 / 5"), ui.h(10)})}),
+		// A count of equal columns.
+		ui.grid({ui.cols(4), ui.flow("row"), ui.div({ui.ref(counted), ui.h(10)})}),
+	}))
+	ui.wait(h, 0)
+	s, _ := ui.bounds(spanned)
+	p, _ := ui.bounds(plain)
+	testing.expectf(t, s[2] >= 199 && p[2] >= 99 && p[2] <= 101 && p[0] >= s[0] + 199, "spanned %v, plain %v", s, p)
+	n, _ := ui.bounds(named)
+	testing.expectf(t, n[0] >= 199, "named %v", n)
+	l, _ := ui.bounds(lined)
+	testing.expectf(t, l[0] >= 199 && l[2] >= 199, "lined %v", l)
+	c, _ := ui.bounds(counted)
+	testing.expectf(t, c[2] >= 99 && c[2] <= 101, "counted %v", c)
+}
+
+@(test)
+text_styles_reach_layout_and_build :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	ltr, rtl, centred := ui.ref(), ui.ref(), ui.ref()
+	defer for r in ([]ui.Ref{ltr, rtl, centred}) {ui.release_ref(r)}
+	ui.mount(h, ui.column({
+		ui.w(400),
+		// Start padding: the left, or right to left the right.
+		ui.row({ui.w(400), ui.ps(30), ui.div({ui.ref(ltr), ui.w(10), ui.h(10)})}),
+		ui.row({ui.w(400), ui.dir("rtl"), ui.ps(30), ui.div({ui.ref(rtl), ui.w(10), ui.h(10)})}),
+		ui.text({ui.ref(centred), ui.w(400), ui.align("center"), "mid"}),
+		ui.div({
+			ui.w(20), ui.h(20), ui.cursor("pointer"), ui.blend("multiply"), ui.border(1), ui.border_style("dashed"),
+			ui.corner_curve("continuous"), ui.geometry("circle"), ui.bg_image("missing.png"), ui.bg_fit("cover"),
+			ui.fit("contain"), ui.image_rendering("pixelated"), ui.decode("async"),
+		}),
+		ui.div({ui.display("contents"), ui.text({"inside contents"})}),
+		ui.text({ui.font_features("tnum"), ui.lang("en"), "12 345"}),
+	}))
+	ui.wait(h, 0)
+	a, _ := ui.bounds(ltr)
+	b, _ := ui.bounds(rtl)
+	testing.expectf(t, a[0] >= 29 && a[0] <= 31, "ltr %v", a)
+	testing.expectf(t, b[0] >= 359 && b[0] <= 361, "rtl %v", b)
+	testing.expect(t, ui.has_text(h, "inside contents"))
+}

@@ -1086,8 +1086,18 @@ pub(crate) fn lit(p: &RawProp) -> Option<Lit> {
             }
             return MADE.with(|made| made.get(p.word as usize).cloned());
         }
+        tag::STR => return text_lit(p),
         _ => return None,
     })
+}
+/// A style's text (`cursor = "pointer"`, `cols = "1fr 2fr"`), as a
+/// script's: what it names is checked as it lowers. Out of line: a tree's
+/// numbers and words never come this way.
+#[cold]
+#[inline(never)]
+fn text_lit(p: &RawProp) -> Option<Lit> {
+    // SAFETY: the caller's: a tree's text, live while it builds.
+    Some(Lit::Str(unsafe { str_of(p) }.into()))
 }
 
 /// What a text node shows: its literal, or its parts with the states among
