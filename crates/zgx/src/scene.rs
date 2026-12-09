@@ -2558,6 +2558,9 @@ const COLD: u8 = 4;
 /// `ColdMaps::column_memos`: `measure_special` looks there before it lays
 /// out whole (`Scene::column_end`).
 const KEPT_COLUMN: u8 = 8;
+/// `Scene::isolation_count`'s unit for a translucent node watched for
+/// overlap (`Isolation::Watched` or `Queued`).
+const WATCH_UNIT: usize = 1 << 32;
 /// `Scene::contents_count`'s unit for a node with any `special` bit.
 const SPECIAL_UNIT: u64 = 1 << 32;
 /// `Node::special`'s bits (`CONTENTS`, `ZOOMED`, `COLD`), as an enum rather than a
@@ -3773,12 +3776,12 @@ pub struct Scene {
     overflow_fades: Vec<(NodeId, [f32; 4])>,
     /// Nodes the platform paints (native views): their box is their ink.
     platform_nodes: Vec<NodeId>,
-    /// Nodes isolated or grouped (`Isolation`): layers, with any of which
-    /// the invalidation walks mark their ancestors.
+    /// Nodes isolated or grouped (`Isolation`), in its low 32 bits: layers,
+    /// with any of which the invalidation walks mark their ancestors. Above
+    /// them (`WATCH_UNIT` each), translucent nodes watched for overlap or
+    /// queued to be: with any, those walks look for them first. One count,
+    /// which the walks test as they did: a scene with neither pays nothing.
     isolation_count: usize,
-    /// Translucent nodes watched for overlap or queued to be (`Isolation`):
-    /// with any, the invalidation walks that clear cached ink look for them.
-    watched: usize,
     /// Translucent nodes holding nothing (`Isolation::Lone`): with any, a
     /// child appended looks at its parent (`child_added`).
     lone: usize,
@@ -4195,7 +4198,6 @@ impl Scene {
             repaints_read: std::cell::Cell::new(false),
             repaints_unread: REPAINTS_UNREAD,
             isolation_count: 0,
-            watched: 0,
             lone: 0,
             regroup: Vec::new(),
             painted_fades: std::cell::Cell::new(false),
@@ -7755,7 +7757,7 @@ impl Scene {
         let stands = flow_kept
             && held.measurement.is_some()
             && !held.special.any()
-            && self.isolation_count + self.promoted_count == 0;
+            && (self.isolation_count + self.promoted_count) as u32 == 0;
         if !stands {
             self.invalidate_layout(parent);
         }
@@ -8549,7 +8551,7 @@ impl Scene {
             && node.bounds == Rect::default()
             && node.queued
             && node.dirty & (LAYOUT | PAINT) == LAYOUT | PAINT
-            && self.isolation_count + self.promoted_count == 0
+            && (self.isolation_count + self.promoted_count) as u32 == 0
             && matches!(
                 (&node.kind, &kind),
                 (NodeKind::Text { .. }, NodeKind::Text { .. })
@@ -9001,13 +9003,16 @@ impl Scene {
                 self.children_outgrown(parent);
                 self.node_mut(parent).children.get_mut().push(id);
             } else {
+                // A first child (a list empty and never grown, as a leaf's
+                // is) goes this way: its parent may be translucent.
+                let first = siblings.is_empty();
                 siblings.push(id);
+                if first && self.lone > 0 {
+                    self.child_added(parent);
+                }
             }
         } else {
             siblings.push(id);
-        }
-        if self.lone > 0 {
-            self.child_added(parent);
         }
         if let Some(given) = given {
             self.given_styles.insert(id, given);
@@ -11170,7 +11175,7 @@ impl Scene {
         let node = self.node(id);
         let was = node.isolation();
         let now = match (was, translucent) {
-            (Isolation::None, true) if self.children_raw(node).is_empty() => Isolation::Lone,
+            (Isolation::None, true) if never_held(node) => Isolation::Lone,
             (Isolation::None, true) => Isolation::Queued,
             (
                 Isolation::Lone | Isolation::Watched | Isolation::Queued | Isolation::Grouped,
@@ -11209,8 +11214,8 @@ impl Scene {
             if !self.contains(id) || self.node(id).isolation() != Isolation::Queued {
                 continue;
             }
-            if self.children_raw(self.node(id)).is_empty() {
-                // Its children all went: it holds nothing now.
+            if never_held(self.node(id)) {
+                // It holds nothing, as it never has: a first child queues it.
                 self.recount(Isolation::Queued, Isolation::Lone);
                 self.node_mut(id).set_isolation(Isolation::Lone);
             } else if self.overlaps_within(id) {
@@ -11308,7 +11313,8 @@ impl Scene {
         }
     }
     /// Moves `id`'s count from the class of `from` to that of `to`: layers
-    /// (`isolation_count`), watched (`watched`) or lone (`lone`).
+    /// (`isolation_count`'s low bits), watched (its `WATCH_UNIT`s) or lone
+    /// (`lone`).
     #[inline(never)]
     fn recount(&mut self, from: Isolation, to: Isolation) {
         let class = |state: Isolation| match state {
@@ -11318,13 +11324,13 @@ impl Scene {
             Isolation::Lone => 3,
         };
         match class(from) {
-            1 => self.watched -= 1,
+            1 => self.isolation_count -= WATCH_UNIT,
             2 => self.isolation_count -= 1,
             3 => self.lone -= 1,
             _ => {}
         }
         match class(to) {
-            1 => self.watched += 1,
+            1 => self.isolation_count += WATCH_UNIT,
             2 => self.isolation_count += 1,
             3 => self.lone += 1,
             _ => {}
@@ -11375,7 +11381,11 @@ impl Scene {
     /// `own`: the node itself changed, not one it lays out (`CHANGED`).
     #[inline(always)]
     fn invalidate_with(&mut self, id: NodeId, flags: u8, keep_reads: bool, own: bool) {
-        if self.isolation_count + self.promoted_count > 0 {
+        let marks = self.isolation_count + self.promoted_count;
+        if marks >= WATCH_UNIT {
+            self.watch_changed(id, flags);
+        }
+        if marks as u32 != 0 {
             let mut current = Some(id);
             while let Some(ancestor) = current {
                 let node = self.node_mut(ancestor);
@@ -11386,9 +11396,6 @@ impl Scene {
                 }
                 current = node.parent;
             }
-        }
-        if self.watched > 0 {
-            self.watch_changed(id, flags);
         }
         let mut current = Some(id);
         while let Some(ancestor) = current {
@@ -11420,7 +11427,11 @@ impl Scene {
     /// unchecked (`tree_node`). The same marks in the same order.
     #[inline(always)]
     fn invalidate_placed(&mut self, id: NodeId) {
-        if self.isolation_count + self.promoted_count > 0 {
+        let marks = self.isolation_count + self.promoted_count;
+        if marks >= WATCH_UNIT {
+            self.watch_changed(id, PAINTED);
+        }
+        if marks as u32 != 0 {
             let mut current = Some(id);
             while let Some(ancestor) = current {
                 let node = self.tree_node_mut(ancestor);
@@ -11429,9 +11440,6 @@ impl Scene {
                 }
                 current = node.parent;
             }
-        }
-        if self.watched > 0 {
-            self.watch_changed(id, PAINTED);
         }
         let mut current = Some(id);
         while let Some(ancestor) = current {
@@ -11671,10 +11679,11 @@ impl Scene {
         own: bool,
         stop: NodeId,
     ) {
-        if self.watched > 0 {
+        let marks = self.isolation_count + self.promoted_count;
+        if marks >= WATCH_UNIT {
             self.watch_changed(id, LAYOUT);
         }
-        let layers = self.isolation_count + self.promoted_count > 0;
+        let layers = marks as u32 != 0;
         let mut current = id;
         let mut first = true;
         let mut marked = 0u64;
@@ -19563,6 +19572,13 @@ fn quantized(rect: Rect) -> Rect {
         (rect.x + rect.width).ceil() - rect.x.floor(),
         (rect.y + rect.height).ceil() - rect.y.floor(),
     )
+}
+/// Whether `node` has never held a child: its list has no room, so the
+/// first one appended grows it (`append_as`), where `Isolation::Lone` is
+/// looked for. One emptied keeps its room, and is watched instead.
+fn never_held(node: &Node) -> bool {
+    // SAFETY: only its capacity is read, as `children_raw` reads its length.
+    unsafe { &*node.children.get() }.capacity() == 0
 }
 /// Whether an opacity makes a group of what overlaps: one painting nothing
 /// or all of it needs none.
