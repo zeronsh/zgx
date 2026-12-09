@@ -577,6 +577,10 @@ fn on_scroll_syncs_progress_to_the_scroll_offset() {
     );
     h.ui.prepare_frame();
     h.settle();
+    // Linked as it mounts, before layout: placed by the first frame, at its
+    // start (not its end, as when it read bounds not laid out yet).
+    h.frame();
+    close(h.opacity("t"), 0., "before it enters");
     h.click("half");
     // Entering at 600 - 200 = 400, leaving at 600 + 50 = 650.
     close(h.opacity("t") * 100., 50., "half way through");
