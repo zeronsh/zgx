@@ -7,7 +7,7 @@
 //! line-through three tenths above, at fractions of a pixel, each drawn as
 //! two rows at part strength.
 use std::sync::Arc;
-use zgx::rich_text::{Decoration, LineStyle, RichText, TextRun};
+use zgx::rich_text::{Decoration, LineStyle, LineThickness, RichText, TextRun, UnderlinePosition};
 use zgx::scene::{Color, NodeKind, Scene, Style};
 use zgx::text_layout::{FontFamily, FontStyle, LineHeight, TextUnderline};
 use zgx_gpu::{GpuRenderer, text::FontData};
@@ -457,5 +457,64 @@ fn an_overline_stands_on_the_rounded_ascent() {
             .map(|d| (d.bounds.y - baseline, d.bounds.height))
             .collect();
         assert_eq!(got, vec![(top, rows)], "{size} px, {thickness} thick");
+    }
+}
+
+/// `text-decoration-thickness: auto | from-font` and
+/// `text-underline-position: under | from-font` (`Decoration::thickness_from`,
+/// `Decoration::position`) put an underline on Chrome's rows: Geist's `post`
+/// underline is 0.1 em down and 0.05 em thick, its em box 0.227 em below
+/// the baseline. Chrome's rows, from the parity harness's `underline_modes`
+/// scene; before, each was drawn as `auto` at the length it was made with.
+#[test]
+fn underline_thickness_and_position_modes_sit_where_chrome_draws_them() {
+    use LineThickness::{Auto, FromFont, Length};
+    use UnderlinePosition::{Auto as Near, FromFont as Post, Under};
+    let gpu = GpuRenderer::new(16, 16).expect("a GPU adapter");
+    FontData::new(GEIST.to_vec())
+        .unwrap()
+        .replace_in(&mut gpu.text_system().borrow_mut());
+    let (fonts, cache) = (gpu.text_system(), gpu.text_cache());
+    let (mut fonts, mut cache) = (fonts.borrow_mut(), cache.borrow_mut());
+    // Size, scale, thickness (2 px as a length), position, and the line's
+    // top and rows from the baseline.
+    for (size, scale, thick, position, top, rows) in [
+        (16., 1., Auto, Near, 1., 1.),
+        (16., 1., FromFont, Near, 1., 1.),
+        (16., 1., Auto, Under, 4., 1.),
+        (16., 1., Length, Post, 2., 2.),
+        (22., 1., Auto, Under, 6., 2.),
+        (28., 1., FromFont, Post, 3., 1.),
+        (16., 2., Auto, Near, 2., 3.),
+        (16., 2., FromFont, Near, 1., 1.),
+        (16., 2., Auto, Under, 8., 3.),
+        (16., 2., Length, Post, 3., 4.),
+        (22., 2., Auto, Under, 10., 4.),
+        (28., 2., FromFont, Post, 6., 2.),
+    ] {
+        let rich = RichText::new(
+            "Retained",
+            vec![TextRun {
+                range: 0..8,
+                font: geist(None),
+                font_size: size,
+                underline: Some(Decoration::new(2.).thickness_from(thick).position(position)),
+                ..Default::default()
+            }],
+        )
+        .unwrap();
+        let (glyphs, decorations, _) =
+            zgx_gpu::rich_glyph_places(&mut fonts, &mut cache, &rich, 1_000., 100., scale);
+        let baseline = glyphs[0].2;
+        let at = |v: f32| (v * scale * 1000.).round() / 1000.;
+        let got: Vec<_> = decorations
+            .iter()
+            .map(|d| (at(d.bounds.y) - baseline, at(d.bounds.height)))
+            .collect();
+        assert_eq!(
+            got,
+            vec![(top, rows)],
+            "{size} px at {scale}x, {thick:?} thick, {position:?}"
+        );
     }
 }
