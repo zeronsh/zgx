@@ -540,6 +540,11 @@ pub struct FontStyle {
     /// Shown masked, a bullet per character (a password field's text). Set
     /// by an editor on its own text; never inherited.
     pub masked: bool,
+    /// CSS's `overflow-wrap: normal`: lines break only between words, and a
+    /// word wider than its line runs out of it. Unset, such a word breaks
+    /// between its graphemes (`overflow-wrap: anywhere`). Inherited.
+    #[doc(hidden)]
+    pub keep_words: bool,
     /// Underlined (CSS `text-decoration: underline`): inherited.
     pub underline: Option<TextUnderline>,
 }
@@ -574,6 +579,7 @@ impl Default for FontStyle {
                 EMPTY.get_or_init(|| std::sync::Arc::from([])).clone()
             },
             masked: false,
+            keep_words: false,
             underline: None,
         }
     }

@@ -37,6 +37,8 @@ mod hinting_scale;
 mod inline_box_glyph;
 #[path = "../justify.rs"]
 mod justify;
+#[path = "../keep_words.rs"]
+mod keep_words;
 #[path = "../letter_spacing_fallback.rs"]
 mod letter_spacing_fallback;
 #[path = "../line_mark_selection.rs"]

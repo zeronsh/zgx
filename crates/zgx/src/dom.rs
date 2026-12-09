@@ -2696,6 +2696,13 @@ fn rare_css(r: &crate::style::RareStyles, text: bool, css: &mut String) {
     {
         let _ = write!(css, "letter-spacing:{}px;", num(spacing.pixels()));
     }
+    if let Some(keep) = r.keep_words {
+        css.push_str(if keep {
+            "overflow-wrap:normal;"
+        } else {
+            "overflow-wrap:anywhere;"
+        });
+    }
     if r.underline == Some(true) {
         css.push_str("text-decoration:underline;");
     }
