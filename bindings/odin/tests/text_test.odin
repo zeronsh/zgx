@@ -1,6 +1,10 @@
 // The text area: rich text and spans, selection, fonts and measuring.
 package zgx_test
 
+import "core:fmt"
+import "core:os"
+import "core:path/filepath"
+import "core:strings"
 import "core:testing"
 import ui "lib:zgx"
 
@@ -122,4 +126,147 @@ numbers_and_shortcuts_read_as_luaus_do :: proc(t: ^testing.T) {
 	} else {
 		testing.expect_value(t, keys, "Ctrl+Shift+S")
 	}
+}
+
+@(test)
+markdown_draws_its_blocks_and_follows_its_text :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	reply := ui.state("# Notes\n\nSome **bold** words.")
+	ui.mount(h, ui.column({
+		ui.markdown_view({reply, ui.w(400), ui.text_size(15)}),
+		ui.markdown_view({"```odin\nx := 1\n```", ui.w(400), ui.code_copy(false)}),
+		ui.markdown_view({"see https://example.com\nnext", ui.w(400), ui.autolinks(), ui.breaks(), ui.paths(), ui.html_marks()}),
+	}))
+	ui.wait(h, 0)
+	testing.expect(t, ui.has_text(h, "Notes"))
+	testing.expect(t, ui.has_text(h, "Some bold words."))
+	testing.expect(t, ui.has_text(h, "x := 1"))
+	// No Copy button where it was turned off.
+	testing.expect(t, !ui.has_text(h, "Copy"))
+	// The text followed: a new block, the rest kept.
+	ui.set(reply, "# Notes\n\nSome **bold** words.\n\n- one\n- two")
+	ui.wait(h, 0)
+	testing.expect(t, ui.has_text(h, "two"))
+	testing.expect(t, ui.has_text(h, "Notes"))
+}
+
+@(test)
+messages_follow_their_locale_and_arguments :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	base, _ := os.temp_directory(context.allocator)
+	defer delete(base)
+	dir, _ := filepath.join({base, fmt.tprintf("zgx-i18n-test-%p", t)})
+	defer delete(dir)
+	testing.expect(t, os.make_directory(dir) == nil)
+	defer os.remove(dir)
+	files := [?][2]string {
+		{"en.json", `{"inbox": {"count": "{n, plural, one {# message} other {# messages}}"}, "hi": "Hello {name}"}`},
+		{"fr.json", `{"inbox": {"count": "{n, plural, one {# message} other {# messages}}"}, "hi": "Bonjour {name}"}`},
+	}
+	for f in files {
+		path, _ := filepath.join({dir, f[0]}, context.temp_allocator)
+		testing.expect(t, os.write_entire_file(path, transmute([]u8)f[1]) == nil)
+	}
+	defer for f in files {
+		path, _ := filepath.join({dir, f[0]}, context.temp_allocator)
+		os.remove(path)
+	}
+	ok, why := ui.i18n(dir)
+	testing.expectf(t, ok, "loaded: %s", why)
+	count := ui.state(1)
+	name := ui.state("Ada")
+	count_msg := ui.t("inbox.count", {"n", count})
+	hi := ui.t("hi", {"name", name})
+	ui.mount(h, ui.column({
+		ui.text({count_msg}),
+		ui.text({hi, "!"}),
+		ui.input({ui.placeholder_state(ui.t("hi", {"name", "you"}))}),
+	}))
+	testing.expect(t, ui.has_text(h, "1 message"))
+	testing.expect(t, ui.has_text(h, "Hello Ada!"))
+	// Its arguments' states followed, its plural chosen again.
+	ui.set(count, 3)
+	testing.expect(t, ui.has_text(h, "3 messages"))
+	// Another locale asked for: its text, the one asked for and shown.
+	_, asked := ui.locale_peek()
+	testing.expect(t, !asked)
+	ui.set_locale("fr")
+	testing.expect(t, ui.has_text(h, "Bonjour Ada!"))
+	l, l_ok := ui.locale_get()
+	testing.expect(t, l_ok && l == "fr")
+	shown, shown_ok := ui.locale()
+	testing.expect(t, shown_ok && shown == "fr")
+	testing.expect_value(t, ui.get(hi), "Bonjour Ada")
+	key, key_ok := ui.message_key(count_msg)
+	defer delete(key)
+	testing.expect(t, key_ok && key == "inbox.count")
+	_, plain := ui.message_key(name)
+	testing.expect(t, !plain)
+	// The system's languages again.
+	ui.set_locale(nil)
+	_, asked = ui.locale_peek()
+	testing.expect(t, !asked)
+	ui.release_message(hi)
+}
+
+@(test)
+a_copy_hears_the_ids_its_text_is_in :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	ui.mount(h, ui.column({
+		ui.selectable(),
+		ui.on_selection_copy(proc(c: ui.Selection_Copy) -> (string, string, bool) {
+			if !strings.contains(c.text, "three") || len(c.rows) != 0 {return "", "", false}
+			return strings.join(c.leaves, ",", context.temp_allocator), "<i>cited</i>", true
+		}),
+		ui.text({ui.id("q1"), "one"}),
+		ui.text({"two"}),
+		ui.div({ui.id("box"), ui.text({"three"})}),
+	}))
+	copied, html, ok := ui.copy_selection(h, "two")
+	testing.expect(t, ok)
+	testing.expect_value(t, copied, "q1,,box")
+	testing.expect_value(t, html, "<i>cited</i>")
+	// A region with no handler copies its own text.
+	ui.mount(h, ui.column({ui.selectable(), ui.text({"plain"})}))
+	plain, _, plain_ok := ui.copy_selection(h, "plain")
+	testing.expect(t, plain_ok && plain == "plain")
+}
+
+@(test)
+markdown_parses_into_blocks_and_streams :: proc(t: ^testing.T) {
+	src := "# Title\n\nSome **bold** and `code` [here](https://e.com).\n\n- one\n- two\n\n> quoted\n\n```odin\nx := 1\n```\n\n| a | b |\n|:-|-:|\n| 1 | 2 |\n\n---"
+	blocks := ui.markdown(src, allocator = context.temp_allocator)
+	kinds := make([dynamic]ui.Markdown_Block_Kind, context.temp_allocator)
+	for b in blocks {append(&kinds, b.kind)}
+	testing.expectf(t, len(kinds) == 7 && kinds[0] == .Heading && kinds[1] == .Paragraph && kinds[2] == .Bullets && kinds[3] == .Quote && kinds[4] == .Code && kinds[5] == .Table && kinds[6] == .Rule, "kinds %v", kinds)
+	if len(blocks) < 7 {return}
+	testing.expect_value(t, blocks[0].level, 1)
+	runs := blocks[1].runs
+	bold, code, link := false, false, false
+	for r in runs {
+		bold |= r.bold && r.text == "bold"
+		code |= r.code && r.text == "code"
+		link |= r.link == "https://e.com" && r.text == "here"
+	}
+	testing.expectf(t, bold && code && link, "runs %v", runs)
+	testing.expect(t, len(blocks[2].items) == 2 && len(blocks[2].items[1]) == 1 && blocks[2].items[1][0].runs[0].text == "two")
+	testing.expect(t, len(blocks[3].blocks) == 1 && blocks[3].blocks[0].kind == .Paragraph)
+	testing.expect(t, blocks[4].lang == "odin" && strings.has_prefix(blocks[4].text, "x := 1"))
+	testing.expect(t, len(blocks[5].head) == 2 && len(blocks[5].rows) == 1 && blocks[5].rows[0][1][0].text == "2")
+	testing.expect(t, len(blocks[5].align) == 2 && blocks[5].align[0] == "start" && blocks[5].align[1] == "end")
+	// Options: single newlines break lines; a bare URL links.
+	linked := ui.markdown("see https://e.com", {autolinks = true}, context.temp_allocator)
+	has_link := false
+	for r in linked[0].runs {has_link |= r.link == "https://e.com"}
+	testing.expect(t, has_link)
+	// Streaming: an open marker shows closed, the closer changes nothing.
+	p := ui.markdown_parser()
+	defer ui.release_markdown_parser(p)
+	grown := ui.markdown_parse(p, "A **bo", context.temp_allocator)
+	testing.expect(t, len(grown) == 1 && len(grown[0].runs) == 2 && grown[0].runs[1].bold)
+	grown = ui.markdown_parse(p, "A **bold** reply.\n\nNext", context.temp_allocator)
+	testing.expect(t, len(grown) == 2 && grown[1].runs[0].text == "Next")
 }
