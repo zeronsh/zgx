@@ -27,6 +27,9 @@ use zgx::scene::{BoxShadow, Color, Insets, Transform};
 use zgx::widgets::Ui;
 use zgx_gpu::GpuRenderer;
 
+#[path = "chrome_parity/decoration.rs"]
+mod decoration;
+
 const GEIST: &[u8] = include_bytes!("../../zgx-desktop/examples/support/fonts/GeistVariable.ttf");
 const INK: Color = Color(24, 24, 27, 255);
 const BLUE: Color = Color(37, 99, 235, 255);
@@ -257,7 +260,7 @@ fn scenes() -> Vec<Scene> {
     let red = Color(220, 38, 38, 255);
     let green = Color(22, 163, 74, 255);
     let clear_red = Color(220, 38, 38, 0);
-    vec![
+    let mut all = vec![
         scene(
             "rects_fractional",
             "shapes",
@@ -798,7 +801,9 @@ fn scenes() -> Vec<Scene> {
             }
             chips_scene
         },
-    ]
+    ];
+    all.extend(decoration::scenes());
+    all
 }
 
 /// Opened at `#geometry`, a page writes where Chrome laid out each element
