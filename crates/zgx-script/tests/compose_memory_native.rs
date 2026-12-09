@@ -105,15 +105,15 @@ fn contributing_and_taking_back_returns_to_the_baseline() {
     let cycle = |ui: &mut zgx::widgets::Ui, name: &str| {
         let owner = composition.owner(name);
         let held = Dropped(freed.clone());
-        composition
-            .contribute(owner, "#save", Placement::After, 0, move || {
+        owner
+            .contribute("#save", Placement::After, 0, move || {
                 let _ = &held;
                 text("Added")
             })
             .unwrap();
         let held = Dropped(freed.clone());
-        composition
-            .filter(owner, "#title", "text", 0, move |_| {
+        owner
+            .filter("#title", "text", 0, move |_| {
                 let _ = &held;
                 Value::Str("Loud".into())
             })
@@ -121,7 +121,7 @@ fn contributing_and_taking_back_returns_to_the_baseline() {
         ui.prepare_frame();
         let shown = texts(ui);
         assert!(shown.iter().any(|t| t == "Added") && shown.iter().any(|t| t == "Loud"));
-        composition.retract(owner).unwrap();
+        owner.retract();
         ui.prepare_frame();
         let shown = texts(ui);
         assert!(!shown.iter().any(|t| t == "Added") && shown.iter().any(|t| t == "Title"));

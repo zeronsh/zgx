@@ -1,6 +1,6 @@
 //! Mount points outside a script's tree: a native tree's named elements
-//! (`native`, zgx-c's callers) and the spots a Rust view marks
-//! ([`point`]). What native owners add at one applies at once, as it is
+//! (`native`, zgx-c's callers) and the views Rust names (`View::id`,
+//! `class`, `hook`: [`targeted`]). What native owners add at one applies at once, as it is
 //! added and as it is taken back: before and after it, in its place, as
 //! its first or last child, and its props through their filters. None of
 //! it links the script engine: a script owner's entries are read by the
@@ -14,7 +14,7 @@ use crate::registry::{Applied, AppliedHere, Registry};
 
 /// What selectors match of an element outside a script's tree, kept past
 /// its build (a native tree's `extra::ID`, `CLASS`, `HOOK`, `ROLE`,
-/// `LABEL`; a button's role, a literal text's name; a point's names).
+/// `LABEL`; a button's role, a literal text's name; a Rust view's names).
 #[derive(Default, Clone)]
 pub(crate) struct Selectable {
     pub id: Option<String>,
@@ -780,36 +780,38 @@ impl std::hash::Hash for Keyed {
     }
 }
 
-/// A spot in a view Rust builds that native owners' targets reach, by
-/// `names` (`"#sidebar"`, `"#save .primary"`, `"hook:toolbar.add"`,
-/// `role:button "Save"`: one part, as a native tree's element is named):
-/// what they add goes before and after `build`'s view, in its place, and
-/// as its first or last child (its view an element, not a component), at
-/// once wherever it is mounted, as on a native tree's named element.
-/// Inside what an owner added, it takes no entry of that owner's, nor of
-/// the hook that added it.
-///
-/// # Panics
-/// If `names` is no one-part selector: they are the code's own.
-#[doc(hidden)]
-pub fn point(names: &str, build: impl FnOnce() -> View) -> View {
-    let target = crate::driver::Static::parse(names)
-        .ok()
-        .filter(|target| target.ancestors.is_empty())
-        .unwrap_or_else(|| panic!("`point` names one element: {names:?} is no one-part selector"));
+/// A view Rust built that selectors find (`View::id`, `class`, `hook`,
+/// with its `role` and accessible label): a mount point, as a native
+/// tree's named element is, while the thread has a registry (made as its
+/// first registry is: `zgx::compose::set_targeting`). What native owners
+/// add goes before and after it, in its place, as its first or last child
+/// (an element, not a component), and its props through their filters, at
+/// once wherever it is mounted. Inside what an owner added, it takes no
+/// entry of that owner's, nor of the hook that added it.
+pub(crate) fn targeted(view: View) -> View {
+    if !crate::registry::any() {
+        return view;
+    }
+    let found = view.targets();
     let at = Selectable {
-        id: target.id.clone(),
-        hook: target.hook.clone(),
-        role: target.role.clone(),
-        name: target.text.clone(),
-        classes: target.classes.clone(),
+        id: found.id.map(str::to_owned),
+        hook: found.hook.map(str::to_owned),
+        role: found
+            .role
+            .map(|role| crate::driver::role_name(role).to_owned()),
+        name: found.label.map(str::to_owned),
+        classes: found
+            .classes
+            .split_whitespace()
+            .map(str::to_owned)
+            .collect(),
         gated: false,
         kids: Vec::new(),
     };
     // A text's content passes through what filters `text` there.
     let filtering: Filtering = Rc::default();
     let reads = filtering.clone();
-    let view = build().filter_text(move |text| {
+    let view = view.filter_text(move |text| {
         let entries = reads.borrow().clone();
         match entries {
             Some(entries) => {

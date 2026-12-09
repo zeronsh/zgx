@@ -25,7 +25,7 @@ use std::rc::Rc;
 
 use common::Harness;
 use zgx::compose::prelude::*;
-use zgx_script::{Composition, Owner, Placement, Script, ScriptHost, Slice, Value, point};
+use zgx_script::{Owner, Placement, Script, ScriptHost, Slice, Value};
 
 const APP: &str = r##"
 local items = ui.shared("items", { "a", "b", "c" })
@@ -577,23 +577,18 @@ fn shown(h: &mut Harness) -> Vec<String> {
 
 /// A native owner's call for `rule`, its views and filters holding
 /// `token` (let go of as it is taken back).
-fn apply_native(composition: &Composition, owner: Owner, rule: &Rule, token: &Rc<()>) {
+fn apply_native(owner: &Owner, rule: &Rule, token: &Rc<()>) {
     let target = rule.target.as_str();
     let view = |m: &Made| {
-        let (names, label, held) = (
-            format!("#{} .{}", m.label, m.class),
-            m.label.clone(),
-            token.clone(),
-        );
+        let (class, label, held) = (m.class, m.label.clone(), token.clone());
         move || {
             let _ = &held;
-            let label = label.clone();
-            point(&names, move || text(label))
+            text(label.clone()).id(label.clone()).class(class)
         }
     };
     let place = |placement, m: &Made| {
-        composition
-            .contribute(owner, target, placement, rule.priority, view(m))
+        owner
+            .contribute(target, placement, rule.priority, view(m))
             .unwrap()
     };
     match &rule.act {
@@ -602,25 +597,21 @@ fn apply_native(composition: &Composition, owner: Owner, rule: &Rule, token: &Rc
         Act::Prepend(m) => place(Placement::Prepend, m),
         Act::Append(m) => place(Placement::Append, m),
         Act::Replace(m) => place(Placement::Replace, m),
-        Act::Remove => composition
-            .contribute(owner, target, Placement::Remove, rule.priority, div)
+        Act::Remove => owner
+            .contribute(target, Placement::Remove, rule.priority, div)
             .unwrap(),
         Act::Wrap(m) => {
             let label = view(m);
-            composition
-                .contribute(
-                    owner,
-                    target,
-                    Placement::Wrap,
-                    rule.priority,
-                    move |el: View| column().child(label()).child(el),
-                )
+            owner
+                .contribute(target, Placement::Wrap, rule.priority, move |el: View| {
+                    column().child(label()).child(el)
+                })
                 .unwrap()
         }
         Act::Text(label) => {
             let (label, held) = (label.clone(), token.clone());
-            composition
-                .filter(owner, target, "text", rule.priority, move |value| {
+            owner
+                .filter(target, "text", rule.priority, move |value| {
                     let _ = &held;
                     match value {
                         Value::Str(text) => Value::Str(format!("{text}+{label}").into()),
@@ -629,13 +620,11 @@ fn apply_native(composition: &Composition, owner: Owner, rule: &Rule, token: &Rc
                 })
                 .unwrap()
         }
-        Act::Hidden => composition
-            .filter(owner, target, "hidden", rule.priority, |_| {
-                Value::Bool(true)
-            })
+        Act::Hidden => owner
+            .filter(target, "hidden", rule.priority, |_| Value::Bool(true))
             .unwrap(),
-        Act::Click => composition
-            .filter(owner, target, "on_click", rule.priority, |_| Value::Nil)
+        Act::Click => owner
+            .filter(target, "on_click", rule.priority, |_| Value::Nil)
             .unwrap(),
     }
 }
@@ -680,22 +669,14 @@ fn run(seed: u64, steps: usize) {
     // children need is built from the start (else the first such target
     // builds the interface again, and every counter with it).
     let base = composition.owner("base");
-    composition
-        .contribute(base, ".nothing", Placement::Prepend, 0, div)
+    base.contribute(".nothing", Placement::Prepend, 0, div)
         .unwrap();
-    composition
-        .contribute(base, ".nothing", Placement::Wrap, 0, |el: View| el)
+    base.contribute(".nothing", Placement::Wrap, 0, |el: View| el)
         .unwrap();
     h.frames(2);
     let effects = h.ui.runtime.effect_count();
     let token = Rc::new(());
     let owners: RefCell<HashMap<&'static str, Owner>> = RefCell::default();
-    let owner_of = |name: &'static str| {
-        *owners
-            .borrow_mut()
-            .entry(name)
-            .or_insert_with(|| composition.owner(name))
-    };
     let mut was = Model { rules: &[] }.expand(&case.app);
     // Then each native owner still there taken back, in an order the seed
     // draws.
@@ -728,14 +709,21 @@ fn run(seed: u64, steps: usize) {
         match &step {
             Step::Add(rule) => {
                 match rule.who {
-                    Who::Native(name) => apply_native(&composition, owner_of(name), rule, &token),
+                    Who::Native(name) => apply_native(
+                        owners
+                            .borrow_mut()
+                            .entry(name)
+                            .or_insert_with(|| composition.owner(name)),
+                        rule,
+                        &token,
+                    ),
                     Who::Script(_) => reload = true,
                 }
                 case.rules.push(rule.clone());
             }
             Step::Retract(name) => {
                 if let Some(owner) = owners.borrow_mut().remove(name) {
-                    composition.retract(owner).unwrap();
+                    owner.retract();
                 }
                 case.rules.retain(|rule| rule.who != Who::Native(name));
             }

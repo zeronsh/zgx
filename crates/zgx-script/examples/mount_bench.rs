@@ -118,6 +118,10 @@ fn run(luau: bool, n: usize) -> ([Phase; 4], usize) {
     let mut phases: [Phase; 4] = Default::default();
     let mut ui = Ui::new(1200., 900.);
     let mut host = None;
+    // Owners kept to the end, let go of after it is measured (they take
+    // back what they added as they drop): the scene's, and the rebuild's.
+    let mut composed = None;
+    let mut first = None;
     let view = measure(&mut phases[0], || {
         if luau {
             let mut code = SCRIPT.replace("local N = ...", &format!("local N = {n}"));
@@ -130,22 +134,18 @@ fn run(luau: bool, n: usize) -> ([Phase; 4], usize) {
                 );
                 let composition = zgx_script::Composition::of(&ui.runtime);
                 let owner = composition.owner("wraps");
-                composition
-                    .contribute(
-                        owner,
-                        "#nowhere",
-                        zgx_script::Placement::Wrap,
-                        0,
-                        |el: View| el,
-                    )
+                owner
+                    .contribute("#nowhere", zgx_script::Placement::Wrap, 0, |el: View| el)
                     .expect("a target");
+                composed = Some(owner);
             }
             if std::env::var("COMPOSE").is_ok_and(|c| c == "unrelated") {
                 let composition = zgx_script::Composition::of(&ui.runtime);
                 let owner = composition.owner("bench");
-                composition
-                    .contribute(owner, "#nowhere", zgx_script::Placement::After, 0, div)
+                owner
+                    .contribute("#nowhere", zgx_script::Placement::After, 0, div)
                     .expect("a target");
+                composed = Some(owner);
             }
             let script =
                 ScriptHost::inline(&ui.runtime, "bench", code).limits(bench_limits::limits());
@@ -170,17 +170,12 @@ fn run(luau: bool, n: usize) -> ([Phase; 4], usize) {
             let composition = zgx_script::Composition::of(&ui.runtime);
             for _ in 0..wraps() {
                 let card = composition.owner("card");
-                composition
-                    .contribute(
-                        card,
-                        "#first",
-                        zgx_script::Placement::Wrap,
-                        0,
-                        |el: View| column().gap(2.).child(text("Card")).child(el),
-                    )
-                    .expect("a target");
+                card.contribute("#first", zgx_script::Placement::Wrap, 0, |el: View| {
+                    column().gap(2.).child(text("Card")).child(el)
+                })
+                .expect("a target");
                 ui.prepare_frame();
-                composition.retract(card).expect("an owner");
+                card.retract();
                 ui.prepare_frame();
             }
         }
@@ -189,22 +184,13 @@ fn run(luau: bool, n: usize) -> ([Phase; 4], usize) {
     if luau && let Some(rebuild) = rebuild {
         let composition = zgx_script::Composition::of(&ui.runtime);
         let owner = composition.owner("first");
+        let owner = &*first.insert(owner);
         measure(&mut phases[3], || {
             match rebuild.as_str() {
-                "wrap" => composition.contribute(
-                    owner,
-                    "#nowhere",
-                    zgx_script::Placement::Wrap,
-                    0,
-                    |el: View| el,
-                ),
-                _ => composition.contribute(
-                    owner,
-                    "#nowhere",
-                    zgx_script::Placement::Prepend,
-                    0,
-                    div,
-                ),
+                "wrap" => {
+                    owner.contribute("#nowhere", zgx_script::Placement::Wrap, 0, |el: View| el)
+                }
+                _ => owner.contribute("#nowhere", zgx_script::Placement::Prepend, 0, div),
             }
             .expect("a target");
             ui.prepare_frame();
@@ -216,6 +202,7 @@ fn run(luau: bool, n: usize) -> ([Phase; 4], usize) {
         drop(ui);
         drop(host);
     });
+    drop((composed, first));
     (phases, nodes)
 }
 

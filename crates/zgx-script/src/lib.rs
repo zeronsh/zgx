@@ -42,7 +42,6 @@ mod script_only;
 pub use composition::{ComposeError, Composition, Owner, Placement};
 pub use gc_paths::{GcFound, GcHolder, GcQuery};
 #[doc(hidden)]
-pub use points::point;
 mod anim;
 mod anime;
 pub mod app_config;
@@ -1403,6 +1402,7 @@ fn banner(text: &str, dismiss: impl Fn() + 'static) -> View {
         headline = headline.child(
             mono(location)
                 .id("script-error-location")
+                .untargeted()
                 .text_size(12.)
                 .text_color(rgb(0xff8f8f)),
         );
@@ -1411,6 +1411,7 @@ fn banner(text: &str, dismiss: impl Fn() + 'static) -> View {
         .child(
             zgx::compose::text(parts.message)
                 .id("script-error")
+                .untargeted()
                 .text_size(12.5)
                 .text_color(rgb(0xf1f2f5))
                 .text_wrap(true)

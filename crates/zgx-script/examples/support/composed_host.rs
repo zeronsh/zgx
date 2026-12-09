@@ -27,8 +27,8 @@ pub fn rust_owner(host: &ScriptHost) -> Owner {
     let composition = host.composition();
     let owner = composition.owner("rust");
     let count = host.shared("count", Value::Num(0.)).signal();
-    composition
-        .contribute(owner, "#status", Placement::Append, 0, move || {
+    owner
+        .contribute("#status", Placement::Append, 0, move || {
             let count = count.clone();
             text_signal(move || match count.get() {
                 Value::Num(n) if n > 0. => format!("Rust saw {n} clicks"),
@@ -37,8 +37,8 @@ pub fn rust_owner(host: &ScriptHost) -> Owner {
             .id("rust-status")
         })
         .expect("#status is a selector");
-    composition
-        .filter(owner, "#count", "text", 0, |text| match text {
+    owner
+        .filter("#count", "text", 0, |text| match text {
             Value::Str(text) => Value::Str(format!("{text}.").into()),
             other => other,
         })

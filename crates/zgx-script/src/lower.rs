@@ -5337,7 +5337,7 @@ fn styled(
         });
     }
     if let Some(id) = &node.id {
-        view = view.id(id.to_string());
+        view = view.id(id.to_string()).untargeted();
     }
     if let Some(label) = &node.label {
         view = view.accessible_label(label.to_string());

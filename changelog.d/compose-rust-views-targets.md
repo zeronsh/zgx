@@ -1,0 +1,4 @@
+---
+section: added
+---
+- **Owners find Rust views by their id, classes and hook, and a Rust owner takes back what it added as it drops** (zgx, zgx-script, zgx-dom): `View::id`, `class`, `hook` and `label` (with its role) name a view as a script's element is named (`#sidebar`, `.card`, `hook:toolbar.add`, `role:button "Save"`). A view named so while its thread composes is a mount point, as a native tree's named element is. Views naming none cost nothing. The DOM takes the id and classes as its own `id` and `class`. `zgx_script::point` is gone. `Composition::owner` gives an `Owner` handle, neither `Copy` nor `Clone`, with `contribute` and `filter`. Dropping it, or calling `retract`, takes back everything it added. `Composition::retract` and `ComposeError::StaleOwner` are gone; C and Odin keep their owner numbers and `zgx_retract`.
