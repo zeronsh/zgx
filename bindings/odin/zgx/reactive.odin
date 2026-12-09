@@ -369,7 +369,7 @@ remove_at :: proc(l: Items, index: int) -> (word: u64, ok: bool) {
 	return
 }
 // Sets the word at `index`; false (nothing changed) past its end.
-set_at :: proc(l: Items, index: int, word: u64) -> bool {return zgx_list_set(rawptr(l), u64(index), word)}
+set_key :: proc(l: Items, index: int, word: u64) -> bool {return zgx_list_set(rawptr(l), u64(index), word)}
 // Moves the word at `from` to `to`: its row moves with it, keeping its view.
 move_item :: proc(l: Items, from, to: int) {zgx_list_move(rawptr(l), u64(from), u64(to))}
 // Holds `words` in place of what it held.

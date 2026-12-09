@@ -193,33 +193,33 @@ timers_the_engine_and_utils :: proc(t: ^testing.T) {
 	ui.release_animation(endless)
 
 	// The engine: its speed scales everything; paused, nothing moves.
-	testing.expect_value(t, ui.anime_speed(), 1)
-	ui.set_anime_speed(2)
+	testing.expect_value(t, ui.engine_speed(), 1)
+	ui.set_engine_speed(2)
 	a := ui.animate("#box", {{"width", 110}}, {duration = 200, ease = "linear"})
 	ui.wait(h, 50)
 	r, _ := ui.headless_bounds(h, "box", 1)
 	testing.expectf(t, r[2] > 40 && r[2] < 80, "twice as fast, got %v", r[2])
-	ui.anime_pause()
-	testing.expect(t, ui.anime_paused())
+	ui.engine_pause()
+	testing.expect(t, ui.engine_paused())
 	ui.wait(h, 200)
 	paused, _ := ui.headless_bounds(h, "box", 1)
 	testing.expect_value(t, paused[2], r[2])
-	ui.anime_resume()
-	ui.set_anime_speed(1)
+	ui.engine_resume()
+	ui.set_engine_speed(1)
 	ui.wait(h, 300)
 	r, _ = ui.headless_bounds(h, "box", 1)
 	testing.expect_value(t, r[2], 110)
 	ui.release_animation(a)
 
 	// utils: get, clean, remove.
-	testing.expect_value(t, ui.anime_get("#box", "width"), 110)
-	testing.expect(t, ui.anime_get("#nothing", "width") == nil)
+	testing.expect_value(t, ui.utils_get("#box", "width"), 110)
+	testing.expect(t, ui.utils_get("#nothing", "width") == nil)
 	testing.expect(t, ui.set_now("#box", {{"rotate", 90}, {"backgroundColor", "#ff0000"}}))
 	ui.wait(h, 1)
 	// In degrees, as it was given (kept in radians).
-	rotate, _ := ui.anime_get("#box", "rotate").(f64)
+	rotate, _ := ui.utils_get("#box", "rotate").(f64)
 	testing.expectf(t, abs(rotate - 90) < 1e-4, "rotate, got %v", rotate)
-	colour := ui.anime_get("#box", "backgroundColor", context.temp_allocator)
+	colour := ui.utils_get("#box", "backgroundColor", context.temp_allocator)
 	_, is_text := colour.(string)
 	testing.expectf(t, is_text, "a colour reads as a text, got %v", colour)
 	testing.expect(t, ui.clean_inline_styles("#box", "width"))
@@ -228,7 +228,7 @@ timers_the_engine_and_utils :: proc(t: ^testing.T) {
 	testing.expect_value(t, r[2], 10)
 	b := ui.animate("#box", {{"width", 300}}, {duration = 1000})
 	ui.wait(h, 50)
-	testing.expect(t, ui.anime_remove("#box"))
+	testing.expect(t, ui.utils_remove("#box"))
 	ui.wait(h, 100)
 	moved, _ := ui.headless_bounds(h, "box", 1)
 	ui.wait(h, 300)
@@ -252,7 +252,7 @@ anime_finds_an_element_mounted_while_owners_are_on :: proc(t: ^testing.T) {
 	ui.wait(h, 200)
 	r, _ := ui.headless_bounds(h, "owned", 1)
 	testing.expect_value(t, r[2], 110)
-	testing.expect_value(t, ui.anime_get("#owned", "width"), 110)
+	testing.expect_value(t, ui.utils_get("#owned", "width"), 110)
 }
 
 // What an interface loaded and made (messages, an owner) ends with it: the
@@ -276,7 +276,7 @@ messages_and_owners_end_with_their_interface :: proc(t: ^testing.T) {
 	ui.wait(h, 200)
 	r, _ := ui.headless_bounds(h, "after", 1)
 	testing.expect_value(t, r[2], 110)
-	testing.expect_value(t, ui.anime_get("#after", "width"), 110)
+	testing.expect_value(t, ui.utils_get("#after", "width"), 110)
 }
 
 @(test)
@@ -383,8 +383,8 @@ split_text_is_a_piece_to_animate_for_each_character_or_word :: proc(t: ^testing.
 	a := ui.animate(".char", {{"opacity", 0.5}}, {duration = 10})
 	b := ui.animate(".w", {{"opacity", 0.25}}, {duration = 10})
 	ui.wait(h, 50)
-	testing.expect_value(t, ui.anime_get(".char", "opacity"), ui.Anime_Scalar(f64(0.5)))
-	testing.expect_value(t, ui.anime_get(".w", "opacity"), ui.Anime_Scalar(f64(0.25)))
+	testing.expect_value(t, ui.utils_get(".char", "opacity"), ui.Anime_Scalar(f64(0.5)))
+	testing.expect_value(t, ui.utils_get(".w", "opacity"), ui.Anime_Scalar(f64(0.25)))
 	ui.release_animation(a)
 	ui.release_animation(b)
 }

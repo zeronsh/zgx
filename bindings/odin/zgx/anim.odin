@@ -597,7 +597,7 @@ animatable_to :: proc(a: Animatable, name: string, value: Anime_Scalar, duration
 		say_why, nil, nil,
 	)
 }
-// `a`'s property `name` now, of its first target (as `ui.anime_get`).
+// `a`'s property `name` now, of its first target (as `ui.utils_get`).
 animatable_get :: proc(a: Animatable, name: string, allocator := context.allocator) -> Anime_Scalar {
 	into := Anime_Got{ctx = context}
 	into.ctx.allocator = allocator
@@ -758,16 +758,16 @@ animation_label :: proc(a: Animation, name: string) -> (at: f64, ok: bool) {
 // The shown interface's anime engine (anime's `engine`): its speed (every
 // animation's rate times it), frame rate (0: every display frame), whether
 // times are seconds, its time, and pausing everything.
-anime_speed :: proc() -> f64 {return zgx_anime_engine(0, 0)}
-set_anime_speed :: proc(speed: f64) {zgx_anime_engine(1, speed)}
-anime_fps :: proc() -> f64 {return zgx_anime_engine(2, 0)}
-set_anime_fps :: proc(fps: f64) {zgx_anime_engine(3, fps)}
-anime_in_seconds :: proc() -> bool {return zgx_anime_engine(4, 0) == 1}
-set_anime_in_seconds :: proc(seconds: bool) {zgx_anime_engine(5, 1 if seconds else 0)}
-anime_time :: proc() -> f64 {return zgx_anime_engine(6, 0)}
-anime_paused :: proc() -> bool {return zgx_anime_engine(7, 0) == 1}
-anime_pause :: proc() {zgx_anime_engine(8, 0)}
-anime_resume :: proc() {zgx_anime_engine(9, 0)}
+engine_speed :: proc() -> f64 {return zgx_anime_engine(0, 0)}
+set_engine_speed :: proc(speed: f64) {zgx_anime_engine(1, speed)}
+engine_fps :: proc() -> f64 {return zgx_anime_engine(2, 0)}
+set_engine_fps :: proc(fps: f64) {zgx_anime_engine(3, fps)}
+engine_in_seconds :: proc() -> bool {return zgx_anime_engine(4, 0) == 1}
+set_engine_in_seconds :: proc(seconds: bool) {zgx_anime_engine(5, 1 if seconds else 0)}
+engine_current_time :: proc() -> f64 {return zgx_anime_engine(6, 0)}
+engine_paused :: proc() -> bool {return zgx_anime_engine(7, 0) == 1}
+engine_pause :: proc() {zgx_anime_engine(8, 0)}
+engine_resume :: proc() {zgx_anime_engine(9, 0)}
 
 // anime's `utils` an app's elements need (the arithmetic, `lerp`, `clamp`,
 // `remap` and the rest, is core:math's).
@@ -787,7 +787,7 @@ anime_got :: proc "c" (data, _: rawptr, at: [^]u8, n: uint) {
 // `property` of the first element `targets` names, as anime reads it: a
 // number (angles in degrees) or a text (a colour, a value with a unit, in
 // `allocator`); nil for none.
-anime_get :: proc(targets, property: string, allocator := context.allocator) -> Anime_Scalar {
+utils_get :: proc(targets, property: string, allocator := context.allocator) -> Anime_Scalar {
 	into := Anime_Got{ctx = context}
 	into.ctx.allocator = allocator
 	num: f64
@@ -800,7 +800,7 @@ anime_get :: proc(targets, property: string, allocator := context.allocator) -> 
 	return nil
 }
 // Stops every animation of what `targets` names.
-anime_remove :: proc(targets: string) -> bool {return zgx_anime_remove(raw_data(targets), uint(len(targets)))}
+utils_remove :: proc(targets: string) -> bool {return zgx_anime_remove(raw_data(targets), uint(len(targets)))}
 // Gives back what animations set on what `targets` names (only `props`,
 // if any are named): their own styles show again.
 clean_inline_styles :: proc(targets: string, props: ..string) -> bool {

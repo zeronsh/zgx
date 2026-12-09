@@ -65,14 +65,14 @@ anime.createSpring              create_spring
 anime.createTimeline            timeline
 anime.createTimer               timer
 anime.eases                     ease
-anime.engine                    anime_pause
+anime.engine                    engine_pause
 anime.onScroll                  on_scroll
 anime.spring                    spring_ease
 anime.stagger                   stagger
 anime.svg                       motion_path
 anime.text                      text_split
 anime.timeline                  timeline
-anime.utils                     anime_get
+anime.utils                     utils_get
 rust:zgx::compose::TextFade                   fade_in
 rust:zgx::compose::fade_now                   fade_now
 ui.loop                                       loop

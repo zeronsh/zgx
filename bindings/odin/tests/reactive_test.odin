@@ -148,7 +148,7 @@ items_change_in_place_and_each_keeps_a_rows_view :: proc(t: ^testing.T) {
 	testing.expect(t, got[0] == 4 && got[1] == 0 && got[2] == 2 && got[3] == 3)
 	testing.expect_value(t, ui.count_items(ids), 4)
 	testing.expect_value(t, ui.index_of(ids, 3), 3)
-	testing.expect(t, ui.set_at(ids, 1, 1))
+	testing.expect(t, ui.set_key(ids, 1, 1))
 	testing.expect(t, ui.has_text(h, "one") && !ui.has_text(h, "zero"))
 	_, past := ui.item_at(ids, 9)
 	testing.expect(t, !past)

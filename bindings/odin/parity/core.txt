@@ -102,4 +102,4 @@ ui.text                                   text
 ui.theme                                  set_theme
 ui.toggle                                 toggle
 ui.tokens                                 token
-ui.variants                               recipe
+ui.variants                               variants

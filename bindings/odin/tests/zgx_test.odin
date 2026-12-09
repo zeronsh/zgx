@@ -113,7 +113,7 @@ Size :: enum {
 a_recipe_styles_an_element_by_its_options :: proc(t: ^testing.T) {
 	h := ui.headless()
 	defer ui.destroy(h)
-	style := ui.recipe2(Tone, Size,
+	style := ui.variants2(Tone, Size,
 		base = {ui.px(4)},
 		a = {.Primary = {ui.bg(.Accent)}, .Ghost = {ui.hover({ui.px(20)})}},
 		b = {.Small = {ui.h(20)}, .Large = {ui.h(40)}},
@@ -146,7 +146,7 @@ a_recipe_styles_an_element_by_its_options :: proc(t: ^testing.T) {
 a_state_picks_an_option_and_the_element_follows :: proc(t: ^testing.T) {
 	h := ui.headless()
 	defer ui.destroy(h)
-	style := ui.recipe(Size, base = {}, options = {.Small = {ui.h(20)}, .Large = {ui.h(40)}})
+	style := ui.variants(Size, base = {}, options = {.Small = {ui.h(20)}, .Large = {ui.h(40)}})
 	defer ui.release_recipe(style)
 	size := ui.state(int(Size.Small))
 	ui.mount(h, ui.column({ui.items(.Start), ui.button({ui.variant(style, size), "sized"})}))
