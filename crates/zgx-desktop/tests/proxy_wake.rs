@@ -2,6 +2,7 @@
 //! each once and in order, however they are woken for: by the loop's event
 //! while it waits (the vendored winit's `ProxyWake`), coalesced when several
 //! come before it wakes, or by a posted message while it is busy.
+#![cfg(windows)]
 use std::time::Duration;
 use winit::application::ApplicationHandler;
 use winit::event::WindowEvent;

@@ -673,8 +673,9 @@ def cache_of(binary, scene=None):
     return WORK / 'caches' / binary.parent.name / leaf
 
 
-# The binaries run once already this gate run (`warm`).
+# The binaries and scene caches prepared already this gate run (`warm`, `_scene_cache`).
 WARM = set()
+WARM_SCENES = set()
 
 
 def environment(binary, env, checkout, placement=None, cache_dir=None):
@@ -727,18 +728,21 @@ def warm(binary, env, checkout):
 
 def _scene_cache(binary, env, checkout, scene):
     """Ensure `binary` is warmed and return an isolated copy of its cache dir
-    for `scene` (identical path length on base and head)."""
+    for `scene` (identical path length on base and head), refreshed once per
+    gate invocation so repeated local runs never read stale cache files."""
     warm(binary, env, checkout)
     if not scene:
         return None
     dst = cache_of(binary, scene)
     with _warm_lock(('scene-cache', dst)):
-        if not dst.exists():
+        if dst not in WARM_SCENES:
+            shutil.rmtree(dst, ignore_errors=True)
             src = cache_of(binary)
             if src.exists():
                 shutil.copytree(src, dst)
             else:
                 dst.mkdir(parents=True, exist_ok=True)
+            WARM_SCENES.add(dst)
     return dst
 
 
@@ -891,21 +895,19 @@ def counted_at_once(scenes, base, jobs, compare=None):
             run_custom(scene)
         return results
 
-    # Resolve base availability and identical-binary short-circuits up front.
+    # Resolve base availability up front. For byte-for-byte identical AT_ONCE
+    # binaries (and scripts), head is still counted once to verify cachegrind
+    # and same_run.so while skipping the redundant base count.
     plan = {}
     to_warm = {}
     for name, package, example, env in parallel_scenes:
         head_bin = WORK / 'gate-bin-head' / example
         base_bin = WORK / 'gate-bin-base' / example
         runs = base_bin.exists() and runs_scene(base, env, package, example)
-        if runs and identical_work(name, package, env, base_bin, head_bin, base):
-            with lock:
-                CHANGES[name] = 0
-            results[name] = (0, 0, 0.0, [0.0])
-            continue
-        plan[name] = (package, example, env, (base_bin, base) if runs else None, (head_bin, ROOT))
+        same = runs and identical_work(name, package, env, base_bin, head_bin, base)
+        plan[name] = (package, example, env, (base_bin, base) if runs else None, (head_bin, ROOT), same)
         to_warm.setdefault(head_bin, (env, ROOT))
-        if runs:
+        if runs and not same:
             to_warm.setdefault(base_bin, (env, base))
 
     # Pre-warm every unique (side, example) binary in parallel once so cache
@@ -920,8 +922,8 @@ def counted_at_once(scenes, base, jobs, compare=None):
                 except Infra as error:
                     warm_errors[b] = error
         if warm_errors:
-            for name, (_, _, _, base_side, head_side) in list(plan.items()):
-                err = warm_errors.get(head_side[0]) or (warm_errors.get(base_side[0]) if base_side else None)
+            for name, (_, _, _, base_side, head_side, same) in list(plan.items()):
+                err = warm_errors.get(head_side[0]) or (warm_errors.get(base_side[0]) if base_side and not same else None)
                 if err is not None:
                     results[name] = err
                     del plan[name]
@@ -933,22 +935,27 @@ def counted_at_once(scenes, base, jobs, compare=None):
         for name, package, example, env in parallel_scenes:
             if name not in plan:
                 continue
-            _, _, _, base_side, head_side = plan[name]
+            _, _, _, base_side, head_side, same = plan[name]
             fair = name in FAIR
             h_fut = pool.submit(count, head_side[0], env, head_side[1], fair=fair, scene=name)
             b_fut = (pool.submit(count, base_side[0], env, base_side[1], fair=fair, scene=name)
-                     if base_side is not None else None)
+                     if base_side is not None and not same else None)
             pending[name] = (h_fut, b_fut)
 
         recounts = {}
         first_pass = {}
         for name in list(pending):
             h_fut, b_fut = pending[name]
-            package, _, env, base_side, head_side = plan[name]
+            package, _, env, base_side, head_side, same = plan[name]
             try:
                 after = h_fut.result()
-                if b_fut is None:
+                if base_side is None:
                     results[name] = (None, after, None, [])
+                    continue
+                if same:
+                    with lock:
+                        CHANGES[name] = 0
+                    results[name] = (after, after, 0.0, [0.0])
                     continue
                 before = b_fut.result()
             except Infra as error:
@@ -961,10 +968,10 @@ def counted_at_once(scenes, base, jobs, compare=None):
                 fair = name in FAIR
                 recounts[name] = [
                     (
-                        pool.submit(count, base_side[0], env, base_side[1], placement, fair=fair, scene=name),
-                        pool.submit(count, head_side[0], env, head_side[1], placement, fair=fair, scene=name),
+                        pool.submit(count, base_side[0], env, base_side[1], placement, fair=fair, scene=f'{name}.p{i}'),
+                        pool.submit(count, head_side[0], env, head_side[1], placement, fair=fair, scene=f'{name}.p{i}'),
                     )
-                    for placement in PLACEMENTS
+                    for i, placement in enumerate(PLACEMENTS)
                 ]
             else:
                 with lock:
@@ -989,15 +996,11 @@ def counted_at_once(scenes, base, jobs, compare=None):
                 CHANGES[name] = differences[deltas.index(median)]
             results[name] = (before, after, median, deltas)
 
-    # Non-AT_ONCE scenes stay strictly serial after the parallel pool drains.
+    # Non-AT_ONCE scenes stay strictly serial and two-sided after the parallel pool drains.
     for name, package, example, env in serial_scenes:
         head_bin = WORK / 'gate-bin-head' / example
         base_bin = WORK / 'gate-bin-base' / example
         runs = base_bin.exists() and runs_scene(base, env, package, example)
-        if runs and identical_work(name, package, env, base_bin, head_bin, base):
-            CHANGES[name] = 0
-            results[name] = (0, 0, 0.0, [0.0])
-            continue
         try:
             results[name] = compared(name, package, env, (base_bin, base) if runs else None, (head_bin, ROOT))
         except Infra as error:
@@ -1542,8 +1545,6 @@ def table_lines(rows, failed, threshold, sha, machine=MACHINE):
         flag = ' ⚠️' if name in failed else ''
         if before is None:
             table.append(f'| {name} | (new) | {after / 1e6:,.1f} M | |')
-        elif before == 0 and after == 0:
-            table.append(f'| {name} | (identical) | (identical) | +0.00% |')
         else:
             spread = f' (±{SPREAD[name]:g}% with no change)' if name in SPREAD else ''
             if len(deltas) > 1:
@@ -1716,9 +1717,10 @@ def main():
                 if isinstance(at_once[name], Infra):
                     raise at_once[name]
                 before, after, delta, deltas = at_once[name]
-            elif identical_map[name]:
+            elif name in AT_ONCE and identical_map[name]:
+                after = count(head_binary, env, ROOT, fair=name in FAIR)
                 CHANGES[name] = 0
-                before, after, delta, deltas = 0, 0, 0.0, [0.0]
+                before, delta, deltas = after, 0.0, [0.0]
             else:
                 before, after, delta, deltas = compared(name, package, env, (base_binary, base) if runs else None,
                                                         (head_binary, ROOT))
@@ -1734,9 +1736,7 @@ def main():
             result['allocated'].append(allocated_map[name])
         if name in printed_map:
             result['printed'].append(printed_map[name])
-        if before == 0 and after == 0:
-            shown = f'{"identical":>12} {"identical":>12}   +0.00%'
-        elif before:
+        if before:
             shown = f'{before / 1e6:10.1f} M {after / 1e6:10.1f} M {delta:+7.2f}%'
         else:
             shown = f'{"new":>12} {after / 1e6:10.1f} M'

@@ -525,8 +525,23 @@ class AtOnceTests(unittest.TestCase):
                 head_bin.write_bytes(b'other-elf')
                 gate._HASHES.clear()
                 self.assertFalse(gate.identical_work('style', 'zgx', {}, base_bin, head_bin, root / 'base'))
-            table = gate.table_lines([('style', 0, 0, 0.0, [0.0])], [], 1.0, 'abc1234', '')
-            self.assertIn('| style | (identical) | (identical) | +0.00% |', table)
+
+    def test_scene_cache_refreshes_on_new_run(self):
+        with tempfile.TemporaryDirectory() as work:
+            work = pathlib.Path(work)
+            head_bin = work / 'gate-bin-head' / 'heavy_headless'
+            base_cache = work / 'caches' / 'gate-bin-head' / 'heavy_headless'
+            base_cache.mkdir(parents=True)
+            (base_cache / 'font.bin').write_text('run1')
+            with patch.object(gate, 'WORK', work), patch.object(gate, 'WARM', {head_bin}), \
+                    patch.object(gate, 'WARM_SCENES', set()):
+                dst = gate._scene_cache(head_bin, {}, None, 'heavy-both')
+                self.assertEqual((dst / 'font.bin').read_text(), 'run1')
+                # Next gate invocation re-warms base_cache with fresh contents.
+                (base_cache / 'font.bin').write_text('run2')
+                gate.WARM_SCENES.clear()
+                dst2 = gate._scene_cache(head_bin, {}, None, 'heavy-both')
+                self.assertEqual((dst2 / 'font.bin').read_text(), 'run2')
 
     def test_flat_chunks_measure_all_parallel_preserves_order(self):
         import flat_chunks

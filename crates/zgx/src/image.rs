@@ -1166,9 +1166,8 @@ fn decode_at(
 /// vectorized: one per pixel (an early return for opaque pixels) made a
 /// canvas's a pixel at a time.
 pub fn premultiply(pixels: &mut [u8]) {
-    let mut off = 0usize;
-    while off + 64 <= pixels.len() {
-        let b = &mut pixels[off..off + 64];
+    let (blocks, tail) = pixels.as_chunks_mut::<64>();
+    for b in blocks {
         let all = b[3]
             & b[7]
             & b[11]
@@ -1186,7 +1185,6 @@ pub fn premultiply(pixels: &mut [u8]) {
             & b[59]
             & b[63];
         if all == 255 {
-            off += 64;
             continue;
         }
         let any = b[3]
@@ -1207,39 +1205,34 @@ pub fn premultiply(pixels: &mut [u8]) {
             | b[63];
         if any == 0 {
             b.fill(0);
-            off += 64;
             continue;
         }
-        let mut p = 0usize;
-        while p < 64 {
-            let alpha = b[p + 3] as u16;
+        for pixel in b.as_chunks_mut::<4>().0 {
+            let alpha = u16::from(pixel[3]);
             // ⌊x / 255⌋ is (x + 1 + (x >> 8)) >> 8 for every x c · a + 127
             // reaches (at most 65,152, where the sum is 65,407: 16 bits).
-            let r = b[p] as u16 * alpha + 127;
-            let g = b[p + 1] as u16 * alpha + 127;
-            let bl = b[p + 2] as u16 * alpha + 127;
-            b[p] = ((r + 1 + (r >> 8)) >> 8) as u8;
-            b[p + 1] = ((g + 1 + (g >> 8)) >> 8) as u8;
-            b[p + 2] = ((bl + 1 + (bl >> 8)) >> 8) as u8;
-            p += 4;
+            let r = u16::from(pixel[0]) * alpha + 127;
+            let g = u16::from(pixel[1]) * alpha + 127;
+            let bl = u16::from(pixel[2]) * alpha + 127;
+            pixel[0] = ((r + 1 + (r >> 8)) >> 8) as u8;
+            pixel[1] = ((g + 1 + (g >> 8)) >> 8) as u8;
+            pixel[2] = ((bl + 1 + (bl >> 8)) >> 8) as u8;
         }
-        off += 64;
     }
-    while off + 4 <= pixels.len() {
-        let alpha = pixels[off + 3] as u16;
+    for pixel in tail.as_chunks_mut::<4>().0 {
+        let alpha = u16::from(pixel[3]);
         if alpha == 0 {
-            pixels[off] = 0;
-            pixels[off + 1] = 0;
-            pixels[off + 2] = 0;
+            pixel[0] = 0;
+            pixel[1] = 0;
+            pixel[2] = 0;
         } else if alpha < 255 {
-            let r = pixels[off] as u16 * alpha + 127;
-            let g = pixels[off + 1] as u16 * alpha + 127;
-            let bl = pixels[off + 2] as u16 * alpha + 127;
-            pixels[off] = ((r + 1 + (r >> 8)) >> 8) as u8;
-            pixels[off + 1] = ((g + 1 + (g >> 8)) >> 8) as u8;
-            pixels[off + 2] = ((bl + 1 + (bl >> 8)) >> 8) as u8;
+            let r = u16::from(pixel[0]) * alpha + 127;
+            let g = u16::from(pixel[1]) * alpha + 127;
+            let bl = u16::from(pixel[2]) * alpha + 127;
+            pixel[0] = ((r + 1 + (r >> 8)) >> 8) as u8;
+            pixel[1] = ((g + 1 + (g >> 8)) >> 8) as u8;
+            pixel[2] = ((bl + 1 + (bl >> 8)) >> 8) as u8;
         }
-        off += 4;
     }
 }
 impl PartialEq for ImageData {
@@ -1257,71 +1250,55 @@ pub mod resample {
     /// each texel the mean of the two by two it covers (an odd edge repeats).
     pub fn halve(pixels: &[u8], width: u32, height: u32) -> (Vec<u8>, u32, u32) {
         let (w, h) = (width.div_ceil(2), height.div_ceil(2));
+        if w == 0 || h == 0 {
+            return (Vec::new(), w, h);
+        }
         let mut out = vec![0u8; w as usize * h as usize * 4];
         let row_bytes = width as usize * 4;
         let out_row_bytes = w as usize * 4;
-        let full_w = (width / 2) as usize;
         let full_h = (height / 2) as usize;
         let last_y = height as usize - 1;
-        let mut y = 0usize;
-        while y < h as usize {
+        for (y, dst) in out.chunks_exact_mut(out_row_bytes).enumerate() {
             let y0 = 2 * y;
             let y1 = if y < full_h { y0 + 1 } else { last_y };
             let r0 = &pixels[y0 * row_bytes..(y0 + 1) * row_bytes];
             let r1 = &pixels[y1 * row_bytes..(y1 + 1) * row_bytes];
-            let dst = &mut out[y * out_row_bytes..(y + 1) * out_row_bytes];
-            let mut x = 0usize;
-            while x < full_w {
-                let s0 = x * 8;
-                let s1 = s0 + 4;
-                let d = x * 4;
-                dst[d] = ((r0[s0] as u32 + r0[s1] as u32 + r1[s0] as u32 + r1[s1] as u32 + 2) >> 2)
-                    as u8;
-                dst[d + 1] = ((r0[s0 + 1] as u32
-                    + r0[s1 + 1] as u32
-                    + r1[s0 + 1] as u32
-                    + r1[s1 + 1] as u32
+            let (r0_pairs, r0_rem) = r0.as_chunks::<8>();
+            let (r1_pairs, r1_rem) = r1.as_chunks::<8>();
+            let (dst_px, _) = dst.as_chunks_mut::<4>();
+            for ((d, p0), p1) in dst_px.iter_mut().zip(r0_pairs).zip(r1_pairs) {
+                d[0] = ((u32::from(p0[0])
+                    + u32::from(p0[4])
+                    + u32::from(p1[0])
+                    + u32::from(p1[4])
                     + 2)
                     >> 2) as u8;
-                dst[d + 2] = ((r0[s0 + 2] as u32
-                    + r0[s1 + 2] as u32
-                    + r1[s0 + 2] as u32
-                    + r1[s1 + 2] as u32
+                d[1] = ((u32::from(p0[1])
+                    + u32::from(p0[5])
+                    + u32::from(p1[1])
+                    + u32::from(p1[5])
                     + 2)
                     >> 2) as u8;
-                dst[d + 3] = ((r0[s0 + 3] as u32
-                    + r0[s1 + 3] as u32
-                    + r1[s0 + 3] as u32
-                    + r1[s1 + 3] as u32
+                d[2] = ((u32::from(p0[2])
+                    + u32::from(p0[6])
+                    + u32::from(p1[2])
+                    + u32::from(p1[6])
                     + 2)
                     >> 2) as u8;
-                x += 1;
-            }
-            if full_w < w as usize {
-                let s0 = full_w * 8;
-                let d = full_w * 4;
-                dst[d] = ((r0[s0] as u32 + r0[s0] as u32 + r1[s0] as u32 + r1[s0] as u32 + 2) >> 2)
-                    as u8;
-                dst[d + 1] = ((r0[s0 + 1] as u32
-                    + r0[s0 + 1] as u32
-                    + r1[s0 + 1] as u32
-                    + r1[s0 + 1] as u32
-                    + 2)
-                    >> 2) as u8;
-                dst[d + 2] = ((r0[s0 + 2] as u32
-                    + r0[s0 + 2] as u32
-                    + r1[s0 + 2] as u32
-                    + r1[s0 + 2] as u32
-                    + 2)
-                    >> 2) as u8;
-                dst[d + 3] = ((r0[s0 + 3] as u32
-                    + r0[s0 + 3] as u32
-                    + r1[s0 + 3] as u32
-                    + r1[s0 + 3] as u32
+                d[3] = ((u32::from(p0[3])
+                    + u32::from(p0[7])
+                    + u32::from(p1[3])
+                    + u32::from(p1[7])
                     + 2)
                     >> 2) as u8;
             }
-            y += 1;
+            if r0_rem.len() == 4 && r1_rem.len() == 4 {
+                let d = &mut dst_px[r0_pairs.len()];
+                d[0] = ((u32::from(r0_rem[0]) * 2 + u32::from(r1_rem[0]) * 2 + 2) >> 2) as u8;
+                d[1] = ((u32::from(r0_rem[1]) * 2 + u32::from(r1_rem[1]) * 2 + 2) >> 2) as u8;
+                d[2] = ((u32::from(r0_rem[2]) * 2 + u32::from(r1_rem[2]) * 2 + 2) >> 2) as u8;
+                d[3] = ((u32::from(r0_rem[3]) * 2 + u32::from(r1_rem[3]) * 2 + 2) >> 2) as u8;
+            }
         }
         (out, w, h)
     }
@@ -1335,118 +1312,108 @@ pub mod resample {
     /// one, with no division a texel.
     pub fn shrink(pixels: &[u8], width: u32, height: u32, to: (u32, u32)) -> Vec<u8> {
         let (tw, th) = (to.0 as usize, to.1 as usize);
+        if tw == 0 || th == 0 || width == 0 || height == 0 {
+            return Vec::new();
+        }
         let (xs, ys) = (Taps::new(width, tw), Taps::new(height, th));
         let row = width as usize * 4;
-        let out_row = tw * 4;
         let mut out = vec![0u8; tw * th * 4];
         // A target row's source rows, each texel's channels summed down.
         let mut down = vec![0f32; row];
-        let mut ty = 0usize;
-        while ty < th {
+        for (ty, target) in out.chunks_exact_mut(tw * 4).enumerate() {
             let y0 = ys.first[ty];
             let wy = &ys.weights[ty * ys.taps..(ty + 1) * ys.taps];
             let mut initialized = false;
-            let mut dy = 0usize;
-            while dy < wy.len() {
-                let ky = wy[dy];
+            for (dy, &ky) in wy.iter().enumerate() {
                 // (A tap past a row's own span: nothing to add.)
-                if ky != 0. {
-                    let source = &pixels[(y0 + dy) * row..(y0 + dy + 1) * row];
-                    let mut i = 0usize;
-                    if !initialized {
-                        while i < row {
-                            down[i] = source[i] as f32 * ky;
-                            down[i + 1] = source[i + 1] as f32 * ky;
-                            down[i + 2] = source[i + 2] as f32 * ky;
-                            down[i + 3] = source[i + 3] as f32 * ky;
-                            i += 4;
-                        }
-                        initialized = true;
-                    } else {
-                        while i < row {
-                            down[i] += source[i] as f32 * ky;
-                            down[i + 1] += source[i + 1] as f32 * ky;
-                            down[i + 2] += source[i + 2] as f32 * ky;
-                            down[i + 3] += source[i + 3] as f32 * ky;
-                            i += 4;
-                        }
+                if ky == 0. {
+                    continue;
+                }
+                let source = &pixels[(y0 + dy) * row..][..row];
+                let (d4, _) = down.as_chunks_mut::<4>();
+                let (s4, _) = source.as_chunks::<4>();
+                if !initialized {
+                    for (d, s) in d4.iter_mut().zip(s4) {
+                        d[0] = f32::from(s[0]) * ky;
+                        d[1] = f32::from(s[1]) * ky;
+                        d[2] = f32::from(s[2]) * ky;
+                        d[3] = f32::from(s[3]) * ky;
+                    }
+                    initialized = true;
+                } else {
+                    for (d, s) in d4.iter_mut().zip(s4) {
+                        d[0] += f32::from(s[0]) * ky;
+                        d[1] += f32::from(s[1]) * ky;
+                        d[2] += f32::from(s[2]) * ky;
+                        d[3] += f32::from(s[3]) * ky;
                     }
                 }
-                dy += 1;
             }
             if !initialized {
                 down.fill(0.);
             }
-            let target = &mut out[ty * out_row..(ty + 1) * out_row];
-            let mut tx = 0usize;
+            let texels = down.as_chunks::<4>().0;
+            let out_px = target.as_chunks_mut::<4>().0;
             match xs.taps {
                 1 => {
-                    while tx < tw {
-                        let b = xs.first[tx] * 4;
-                        let k0 = xs.weights[tx];
-                        let d = tx * 4;
-                        target[d] = (down[b] * k0).round() as u8;
-                        target[d + 1] = (down[b + 1] * k0).round() as u8;
-                        target[d + 2] = (down[b + 2] * k0).round() as u8;
-                        target[d + 3] = (down[b + 3] * k0).round() as u8;
-                        tx += 1;
+                    for ((out, &x0), &k0) in out_px.iter_mut().zip(&xs.first).zip(&xs.weights) {
+                        let t0 = texels[x0];
+                        out[0] = (t0[0] * k0).round() as u8;
+                        out[1] = (t0[1] * k0).round() as u8;
+                        out[2] = (t0[2] * k0).round() as u8;
+                        out[3] = (t0[3] * k0).round() as u8;
                     }
                 }
                 2 => {
-                    while tx < tw {
-                        let b = xs.first[tx] * 4;
-                        let w = tx * 2;
-                        let (k0, k1) = (xs.weights[w], xs.weights[w + 1]);
-                        let d = tx * 4;
-                        target[d] = (down[b] * k0 + down[b + 4] * k1).round() as u8;
-                        target[d + 1] = (down[b + 1] * k0 + down[b + 5] * k1).round() as u8;
-                        target[d + 2] = (down[b + 2] * k0 + down[b + 6] * k1).round() as u8;
-                        target[d + 3] = (down[b + 3] * k0 + down[b + 7] * k1).round() as u8;
-                        tx += 1;
+                    for ((out, &x0), w) in out_px
+                        .iter_mut()
+                        .zip(&xs.first)
+                        .zip(xs.weights.as_chunks::<2>().0)
+                    {
+                        let pair = &texels[x0..x0 + 2];
+                        let (t0, t1) = (pair[0], pair[1]);
+                        let (k0, k1) = (w[0], w[1]);
+                        out[0] = (t0[0] * k0 + t1[0] * k1).round() as u8;
+                        out[1] = (t0[1] * k0 + t1[1] * k1).round() as u8;
+                        out[2] = (t0[2] * k0 + t1[2] * k1).round() as u8;
+                        out[3] = (t0[3] * k0 + t1[3] * k1).round() as u8;
                     }
                 }
                 3 => {
-                    while tx < tw {
-                        let b = xs.first[tx] * 4;
-                        let w = tx * 3;
-                        let (k0, k1, k2) = (xs.weights[w], xs.weights[w + 1], xs.weights[w + 2]);
-                        let d = tx * 4;
-                        target[d] =
-                            (down[b] * k0 + down[b + 4] * k1 + down[b + 8] * k2).round() as u8;
-                        target[d + 1] =
-                            (down[b + 1] * k0 + down[b + 5] * k1 + down[b + 9] * k2).round() as u8;
-                        target[d + 2] =
-                            (down[b + 2] * k0 + down[b + 6] * k1 + down[b + 10] * k2).round() as u8;
-                        target[d + 3] =
-                            (down[b + 3] * k0 + down[b + 7] * k1 + down[b + 11] * k2).round() as u8;
-                        tx += 1;
+                    for ((out, &x0), w) in out_px
+                        .iter_mut()
+                        .zip(&xs.first)
+                        .zip(xs.weights.as_chunks::<3>().0)
+                    {
+                        let tri = &texels[x0..x0 + 3];
+                        let (t0, t1, t2) = (tri[0], tri[1], tri[2]);
+                        let (k0, k1, k2) = (w[0], w[1], w[2]);
+                        out[0] = (t0[0] * k0 + t1[0] * k1 + t2[0] * k2).round() as u8;
+                        out[1] = (t0[1] * k0 + t1[1] * k1 + t2[1] * k2).round() as u8;
+                        out[2] = (t0[2] * k0 + t1[2] * k1 + t2[2] * k2).round() as u8;
+                        out[3] = (t0[3] * k0 + t1[3] * k1 + t2[3] * k2).round() as u8;
                     }
                 }
                 taps => {
-                    while tx < tw {
-                        let base = xs.first[tx] * 4;
-                        let w_base = tx * taps;
-                        let (mut s0, mut s1, mut s2, mut s3) = (0f32, 0f32, 0f32, 0f32);
-                        let mut k = 0usize;
-                        while k < taps {
-                            let kx = xs.weights[w_base + k];
-                            let p = base + k * 4;
-                            s0 += down[p] * kx;
-                            s1 += down[p + 1] * kx;
-                            s2 += down[p + 2] * kx;
-                            s3 += down[p + 3] * kx;
-                            k += 1;
+                    for ((out, &x0), wx) in out_px
+                        .iter_mut()
+                        .zip(&xs.first)
+                        .zip(xs.weights.chunks_exact(taps))
+                    {
+                        let mut sum = [0f32; 4];
+                        for (texel, &kx) in texels[x0..x0 + taps].iter().zip(wx) {
+                            sum[0] += texel[0] * kx;
+                            sum[1] += texel[1] * kx;
+                            sum[2] += texel[2] * kx;
+                            sum[3] += texel[3] * kx;
                         }
-                        let d = tx * 4;
-                        target[d] = s0.round() as u8;
-                        target[d + 1] = s1.round() as u8;
-                        target[d + 2] = s2.round() as u8;
-                        target[d + 3] = s3.round() as u8;
-                        tx += 1;
+                        out[0] = sum[0].round() as u8;
+                        out[1] = sum[1].round() as u8;
+                        out[2] = sum[2].round() as u8;
+                        out[3] = sum[3].round() as u8;
                     }
                 }
             }
-            ty += 1;
         }
         out
     }
@@ -1495,7 +1462,14 @@ pub mod resample {
 
 #[cfg(test)]
 mod resample_tests {
-    use super::resample::shrink;
+    use super::resample::{halve, shrink};
+
+    #[test]
+    fn zero_dimension_resample_returns_empty() {
+        assert_eq!(halve(&[], 2, 0), (Vec::new(), 1, 0));
+        assert_eq!(halve(&[], 0, 2), (Vec::new(), 0, 1));
+        assert!(shrink(&[], 2, 0, (1, 0)).is_empty());
+    }
 
     /// A texel of a test image, by where it is.
     type Texel = dyn Fn(u32, u32) -> [u8; 4];

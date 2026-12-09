@@ -3,6 +3,7 @@
 //! behind (7 to 14% of its GPU time a frame); a transparent window's has
 //! alpha; and one made opaque whose background lets what is behind show is
 //! made again with alpha at its first frame.
+#![cfg(windows)]
 use std::sync::Arc;
 use winit::application::ApplicationHandler;
 use winit::event::WindowEvent;

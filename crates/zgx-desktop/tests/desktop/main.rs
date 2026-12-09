@@ -16,25 +16,16 @@ mod chip_selection;
 mod damage;
 #[path = "../decorations.rs"]
 mod decorations;
-#[cfg(windows)]
-#[path = "../early_context.rs"]
-mod early_context;
 #[path = "../logical_accessibility.rs"]
 mod logical_accessibility;
 #[path = "../menu_accessibility.rs"]
 mod menu_accessibility;
 #[path = "../monitor_files.rs"]
 mod monitor_files;
-#[cfg(windows)]
-#[path = "../opaque_swap_chain.rs"]
-mod opaque_swap_chain;
 #[path = "../overlays_accessibility.rs"]
 mod overlays_accessibility;
 #[path = "../patched_deps.rs"]
 mod patched_deps;
-#[cfg(windows)]
-#[path = "../proxy_wake.rs"]
-mod proxy_wake;
 #[path = "../raster_scroll_copy.rs"]
 mod raster_scroll_copy;
 #[path = "../raster_text_parity.rs"]

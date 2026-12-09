@@ -1237,6 +1237,8 @@ jobs:
         run: |
           if [ ! -x "$CARGO_HOME/bin/rustc" ]; then
             curl -fsSL --retry 3 https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable --no-modify-path
+          else
+            "$CARGO_HOME/bin/rustup" update stable --no-self-update
           fi
           echo "$CARGO_HOME/bin" >> "$GITHUB_PATH"
       # The hosted perf jobs' packages, from the same 24.04 archive. (zstd
@@ -1533,7 +1535,7 @@ jobs:
       # (ignored locally: replaces the clipboard), in one Cargo invocation
       # reusing the same `-p` feature set.
       - run: |
-          cargo test -p zgx -p zgx-components -p zgx-desktop -p zgx-workload --lib --locked -- --ignored --exact \
+          cargo test -p zgx -p zgx-components -p zgx-desktop -p zgx-workload --lib --locked -- --test-threads=1 --ignored --exact \
             clipboard::tests::html_and_its_text_round_trip_through_the_system_clipboard \
             clipboard::tests::types_round_trip_through_the_system_clipboard \
             clipboard::tests::an_image_with_its_text_and_types_round_trips_through_the_system_clipboard
@@ -1563,7 +1565,7 @@ jobs:
         id: video
         if: ${{ !cancelled() }}
         run: |
-          sources='^crates/zgx(-video|-gpu|-script|-3d|-run|-desktop|-components|-fx|-terminal)?/|^comparisons/workload/|^vendor/|^Cargo\.(lock|toml)$|^\.github/workflows/ci\.yml$'
+          sources='^crates/zgx(-video|-gpu|-text|-script|-3d|-run|-desktop|-components|-fx|-terminal)?/|^comparisons/workload/|^vendor/|^Cargo\.(lock|toml)$|^\.github/workflows/ci\.yml$'
           if [ "${{ github.event_name }}" = pull_request ] && ! git diff --name-only HEAD^1 HEAD | grep -qE "$sources"; then
             echo "### Video: skipped, no change to what zgx-video compiles" >> "$GITHUB_STEP_SUMMARY"
             echo "run=false" >> "$GITHUB_OUTPUT"
@@ -1725,11 +1727,11 @@ jobs:
       # separator bug), in one run.
       - run: cargo test -p zgx -p zgx-components -p zgx-desktop -p zgx-script --lib --test components --test bundle --locked
       # HTML (CF_HTML's fragment), custom types, and image round-trips through
-      # the system clipboard (ignored locally), reusing the exact `-p` set.
-      - run: cargo test -p zgx -p zgx-components -p zgx-desktop -p zgx-script --lib --locked -- --ignored --exact clipboard::tests::html_and_its_text_round_trip_through_the_system_clipboard clipboard::tests::types_round_trip_through_the_system_clipboard clipboard::tests::an_image_with_its_text_and_types_round_trips_through_the_system_clipboard
-      # Windows-only desktop tests (swap chain alpha #513, wake handle #478)
-      # reusing the same `-p` set.
-      - run: "cargo test -p zgx -p zgx-components -p zgx-desktop -p zgx-script --test desktop --locked -- opaque_swap_chain:: proxy_wake:: early_context::"
+      # the system clipboard (ignored locally), serialized so tests don't race.
+      - run: cargo test -p zgx -p zgx-components -p zgx-desktop -p zgx-script --lib --locked -- --test-threads=1 --ignored --exact clipboard::tests::html_and_its_text_round_trip_through_the_system_clipboard clipboard::tests::types_round_trip_through_the_system_clipboard clipboard::tests::an_image_with_its_text_and_types_round_trips_through_the_system_clipboard
+      # Windows-only desktop probes (swap chain alpha #513, wake handle #478):
+      # standalone binaries since each builds a winit EventLoop.
+      - run: cargo test -p zgx -p zgx-components -p zgx-desktop -p zgx-script --test opaque_swap_chain --test proxy_wake --test early_context --locked
       # Windows platform UI shapes (WinUI menus, focus visual, scrollbars, RTL)
       # in a single Cargo invocation.
       - run: "cargo test -p zgx -p zgx-components -p zgx-desktop -p zgx-script --test overlays --test input --test lists --test layout --locked -- composition_menu::a_menu_takes_its_platforms_shape focus_visible:: overlay_scrollbars:: composition_menu::a_chosen_item_flashes_first_where_menus_do composition_menu_scroll:: composition_scrollbar:: rtl_scroll::"
@@ -1792,7 +1794,7 @@ jobs:
         if: ${{ !cancelled() }}
         shell: bash
         run: |
-          sources='^crates/zgx(-video|-gpu|-script|-3d|-run|-desktop|-components|-fx|-terminal)?/|^comparisons/workload/|^vendor/|^Cargo\.(lock|toml)$|^\.github/workflows/ci\.yml$'
+          sources='^crates/zgx(-video|-gpu|-text|-script|-3d|-run|-desktop|-components|-fx|-terminal)?/|^comparisons/workload/|^vendor/|^Cargo\.(lock|toml)$|^\.github/workflows/ci\.yml$'
           if [ "${{ github.event_name }}" = pull_request ] && ! git diff --name-only HEAD^1 HEAD | grep -qE "$sources"; then
             echo "### Video: skipped, no change to what zgx-video compiles" >> "$GITHUB_STEP_SUMMARY"
             echo "run=false" >> "$GITHUB_OUTPUT"

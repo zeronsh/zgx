@@ -59,7 +59,7 @@ jobs:
         id: existing
         if: steps.needed.outputs.build != 'false'
         with:
-          path: ${{ runner.temp }}/gate-bin-check
+          path: ${{ runner.temp }}/gate-bin
           key: gate-bin-u24-${{ github.sha }}
           lookup-only: true
       - uses: dtolnay/rust-toolchain@stable

@@ -213,7 +213,16 @@ path = "tests/desktop/main.rs"
 name = "accessibility_allocations"
 
 [[test]]
+name = "early_context"
+
+[[test]]
 name = "loop_exit"
+
+[[test]]
+name = "opaque_swap_chain"
+
+[[test]]
+name = "proxy_wake"
 
 [[test]]
 name = "raster_font"

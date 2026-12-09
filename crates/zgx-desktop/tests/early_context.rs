@@ -2,6 +2,7 @@
 //! exists (as `Application::run` starts one at launch, beside the first
 //! window) draws and presents to a window made after it: the adapter it
 //! found without a window is one that window can present from.
+#![cfg(windows)]
 use std::sync::Arc;
 use winit::application::ApplicationHandler;
 use winit::event::WindowEvent;

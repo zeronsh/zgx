@@ -2,8 +2,8 @@ name: Perf CI image
 
 # Prebuilt Ubuntu 24.04 image for ci.yml's perf-xeon job (valgrind, packages,
 # rustup stable at /home/runner/.rustup, sccache 0.19.0). Weekly schedule keeps
-# stable rustc aligned with hosted ubuntu-24.04 runners. Enable perf-xeon's use
-# of this image by setting repository variable:
+# stable rustc aligned with hosted ubuntu-24.04 runners. Make the GHCR package
+# public before enabling perf-xeon's use of this image via repository variable:
 #   ZGX_PERF_IMAGE=ghcr.io/zeronsh/zgx-ci-perf:u24
 on:
   push:
