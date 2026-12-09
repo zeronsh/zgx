@@ -190,13 +190,21 @@ fn runaway_scripts_hit_their_time_budget() {
     }
 
     // A handler that spins is stopped too, and the interface keeps running.
-    let mut h = Harness::inline(
-        r#"local n = ui.state("n", 0)
-        return ui.column {
-            ui.button { id = "spin", w = 80, h = 30, on_click = function() n:set(1); while true do end end },
-            ui.text { "{n}", id = "n" },
-        }"#,
-    );
+    let mut h = Harness::new(|runtime| {
+        ScriptHost::inline(
+            runtime,
+            "app",
+            r#"local n = ui.state("n", 0)
+            return ui.column {
+                ui.button { id = "spin", w = 80, h = 30, on_click = function() n:set(1); while true do end end },
+                ui.text { "{n}", id = "n" },
+            }"#,
+        )
+        .limits(Limits {
+            call: Duration::from_millis(30),
+            ..Limits::default()
+        })
+    });
     h.click("spin");
     let error = h.host.error().get().unwrap();
     assert!(error.contains("time budget"), "{error}");
