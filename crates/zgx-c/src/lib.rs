@@ -516,6 +516,8 @@ unsafe fn run(app: zgx_desktop::Application, shown: bool, setup: Setup, data: *m
     // Ended: what waits is freed unrun, and a post from now on only frees.
     post::POSTS.end();
     windows::end_app();
+    // Its runtime ends with it, not with the thread's catalog.
+    text::forget_i18n(None);
     match ran {
         Ok(()) => 0,
         Err(why) => {
@@ -599,6 +601,8 @@ pub struct Headless {
 impl Drop for Headless {
     fn drop(&mut self) {
         windows::forget_headless(self.window);
+        // Its runtime ends with it, not with the thread's catalog.
+        text::forget_i18n(Some(&self.ui.runtime));
     }
 }
 

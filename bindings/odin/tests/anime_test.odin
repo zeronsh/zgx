@@ -236,3 +236,45 @@ timers_the_engine_and_utils :: proc(t: ^testing.T) {
 	testing.expect_value(t, still[2], moved[2])
 	ui.release_animation(b)
 }
+
+// A tree built while an owner is on, before the app's first animation, is
+// animated by id all the same: built again as the engine comes, as one
+// built with no owner is.
+@(test)
+anime_finds_an_element_mounted_while_owners_are_on :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	owner := ui.owner("anime probe")
+	defer ui.retract(owner)
+	ui.mount(h, ui.column({ui.column({ui.id("owned"), ui.w(10), ui.h(10), ui.text({"owned"})})}))
+	a := ui.animate("#owned", {{"width", 110}}, {duration = 100, ease = "linear"})
+	defer ui.release_animation(a)
+	ui.wait(h, 200)
+	r, _ := ui.headless_bounds(h, "owned", 1)
+	testing.expect_value(t, r[2], 110)
+	testing.expect_value(t, ui.anime_get("#owned", "width"), 110)
+}
+
+// What an interface loaded and made (messages, an owner) ends with it: the
+// thread's next interface is built and animated as if none had been.
+@(test)
+messages_and_owners_end_with_their_interface :: proc(t: ^testing.T) {
+	{
+		h := ui.headless()
+		defer ui.destroy(h)
+		ok, why := ui.i18n(#directory + "/../examples/tasks/locales", allocator = context.temp_allocator)
+		testing.expectf(t, ok, "loaded: %s", why)
+		owner := ui.owner("ended")
+		ui.mount(h, ui.column({ui.text({"before"})}))
+		ui.retract(owner)
+	}
+	h := ui.headless()
+	defer ui.destroy(h)
+	ui.mount(h, ui.column({ui.column({ui.id("after"), ui.w(10), ui.h(10), ui.text({"after"})})}))
+	a := ui.animate("#after", {{"width", 110}}, {duration = 100, ease = "linear"})
+	defer ui.release_animation(a)
+	ui.wait(h, 200)
+	r, _ := ui.headless_bounds(h, "after", 1)
+	testing.expect_value(t, r[2], 110)
+	testing.expect_value(t, ui.anime_get("#after", "width"), 110)
+}
