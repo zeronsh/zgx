@@ -57,7 +57,7 @@ fn a_view_writes_text_and_html_and_reads_them_back() {
             })
         }),
     );
-    find(&host, "[data-id=copy]").click();
+    find(&host, "[id=copy]").click();
     assert_eq!(
         *read.borrow(),
         [(Some("bold".into()), Some("<b>bold</b>".into()))]
@@ -100,7 +100,7 @@ fn a_paste_key_bound_by_a_keymap_reads_what_is_pasted() {
                 .child(button().id("field").child(text("Paste here")))
         }),
     );
-    let field = find(&host, "[data-id=field]");
+    let field = find(&host, "[id=field]");
     field.focus().unwrap();
     // The key itself: nothing runs yet (the page can't read the clipboard).
     let init = web_sys::KeyboardEventInit::new();
@@ -176,10 +176,8 @@ fn a_pastes_types_read_back_and_a_typed_write_keeps_its_text() {
     init.set_bubbles(true);
     init.set_clipboard_data(Some(&data));
     let paste = web_sys::ClipboardEvent::new_with_event_init_dict("paste", &init).unwrap();
-    find(&host, "[data-id=read]")
-        .dispatch_event(&paste)
-        .unwrap();
-    find(&host, "[data-id=read]").click();
+    find(&host, "[id=read]").dispatch_event(&paste).unwrap();
+    find(&host, "[id=read]").click();
     assert_eq!(
         *read.borrow(),
         [(
@@ -187,7 +185,7 @@ fn a_pastes_types_read_back_and_a_typed_write_keeps_its_text() {
             Some("from a page 😀\n\n".to_owned())
         )]
     );
-    find(&host, "[data-id=write]").click();
+    find(&host, "[id=write]").click();
     mounted.unmount();
     host.remove();
 }
@@ -219,7 +217,7 @@ fn a_write_with_an_image_keeps_its_text_and_html() {
             })
         }),
     );
-    find(&host, "[data-id=write]").click();
+    find(&host, "[id=write]").click();
     mounted.unmount();
     host.remove();
 }

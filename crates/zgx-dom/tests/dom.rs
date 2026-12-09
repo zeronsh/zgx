@@ -1101,7 +1101,11 @@ fn a_views_id_and_classes_are_the_elements_own() {
     );
     let sidebar = first(&host);
     assert_eq!(sidebar.id(), "sidebar");
-    assert_eq!(sidebar.get_attribute("data-id").as_deref(), Some("sidebar"));
+    assert_eq!(
+        sidebar.get_attribute("data-id"),
+        None,
+        "the id is written once, as the DOM's own"
+    );
     let class = sidebar.get_attribute("class").unwrap_or_default();
     let classes: Vec<&str> = class.split_whitespace().collect();
     assert!(

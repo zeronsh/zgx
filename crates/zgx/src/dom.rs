@@ -1870,9 +1870,8 @@ fn primitive(
     let mut bound_attrs: Vec<BoundAttr> = Vec::new();
     let mut conditional = Vec::new();
     if let Some(id) = view.id.take() {
-        // The DOM's own `id` too, as the app wrote it.
-        attrs.push(("id", id.clone()));
-        attrs.push(("data-id", id));
+        // The DOM's own `id`, as the app wrote it: `[id=…]` finds it.
+        attrs.push(("id", id));
     }
     match view.focusable {
         Some(true) => attrs.push(("tabindex", "0".into())),
