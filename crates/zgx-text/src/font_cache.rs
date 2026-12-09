@@ -713,12 +713,15 @@ fn decode(bytes: &[u8], env: &Environment) -> Option<(FontSystem, Stamps)> {
     if !input.0.is_empty() {
         return None;
     }
+    // Set on the font system made, not on the database given it:
+    // `FontSystem::new_with_db` names cosmic-text's own families.
+    let mut fonts = FontSystem::new_with_db(db);
+    let db = fonts.db_mut();
     db.set_serif_family(generic[0]);
     db.set_sans_serif_family(generic[1]);
     db.set_cursive_family(generic[2]);
     db.set_fantasy_family(generic[3]);
     db.set_monospace_family(generic[4]);
-    let mut fonts = FontSystem::new_with_db(db);
     for (id, axis) in axes {
         fonts.set_weight_axis(id, axis);
     }
@@ -1125,6 +1128,16 @@ mod tests {
     #[test]
     fn a_decoded_cache_holds_the_loaded_faces() {
         let mut loaded = FontSystem::new();
+        // Generic families unlike cosmic-text's own, as fontconfig's aliases
+        // name them on Linux: a cache that kept cosmic-text's instead drew
+        // sans-serif text in Open Sans's stand-ins at every launch but the
+        // first.
+        let db = loaded.db_mut();
+        db.set_serif_family("zgx serif");
+        db.set_sans_serif_family("zgx sans");
+        db.set_cursive_family("zgx cursive");
+        db.set_fantasy_family("zgx fantasy");
+        db.set_monospace_family("zgx mono");
         let env = environment();
         let Some(bytes) = encode(&mut loaded, &env) else {
             return; // No system fonts cache on this platform.
@@ -1137,6 +1150,10 @@ mod tests {
                 cached.db().family_name(&family)
             );
         }
+        assert_eq!(
+            cached.db().family_name(&fontdb::Family::SansSerif),
+            "zgx sans"
+        );
         // Written under another environment fontdb reads, it isn't used.
         let elsewhere = [env[0].clone(), Some("/elsewhere".into()), env[2].clone()];
         assert!(
