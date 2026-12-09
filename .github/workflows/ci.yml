@@ -113,7 +113,7 @@ jobs:
       linux_image: ${{ steps.plan.outputs.linux_image }}
       linux_cache: ${{ steps.plan.outputs.linux_cache }}
       pr: ${{ steps.plan.outputs.pr }}
-      any: ${{ steps.plan.outputs.any }}
+      admit: ${{ steps.plan.outputs.admit }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -131,13 +131,17 @@ jobs:
           ZGX_PERF_XEON: ${{ vars.ZGX_PERF_XEON }}
           # 1: the Linux jobs prefer xeon-linux (plan.py's linux_runner).
           ZGX_LINUX_XEON: ${{ vars.ZGX_LINUX_XEON }}
+          # Off: no admit job (plan.py's admitting).
+          CI_ADMISSION: ${{ vars.CI_ADMISSION }}
         run: python3 -I .github/ci/plan.py
 
-  # Skipped when no job runs (only `CI result`, which needs no admission).
+  # Skipped when no job runs (only `CI result`, which needs no admission),
+  # and while admission is off (CI_ADMISSION): the jobs after it run on its
+  # success or its skip, and never once it failed or was cancelled.
   admit:
     name: "admit [${{ needs.plan.outputs.reservation }}]${{ needs.plan.outputs.pr != '' && format(' #{0}', needs.plan.outputs.pr) || '' }}"
     needs: plan
-    if: needs.plan.outputs.any == 'true'
+    if: needs.plan.outputs.admit == 'true'
     # ubuntu-24.04, not -latest: -latest moves with GitHub's images (to 26.04
     # on Nov 14); only linux, whose tests and probes run there, follows it.
     runs-on: ubuntu-24.04
@@ -186,7 +190,8 @@ jobs:
   # Formatting, lints, docs and the checks that build nothing to run.
   linux-lint:
     needs: [plan, admit]
-    if: fromJSON(needs.plan.outputs.jobs)['linux-lint']
+    if: ${{ !cancelled() && needs.plan.result == 'success' && contains(fromJSON('["success", "skipped"]'), needs.admit.result)
+      && fromJSON(needs.plan.outputs.jobs)['linux-lint'] }}
     runs-on: ${{ needs.plan.outputs.linux_runner }}
     # On xeon-linux, in the CI image (.github/ci/linux-image, plan.py's
     # linux_runner); hosted, an empty image: on the runner itself.
@@ -303,7 +308,8 @@ jobs:
   # their optional features.
   linux-test:
     needs: [plan, admit]
-    if: fromJSON(needs.plan.outputs.jobs)['linux-test']
+    if: ${{ !cancelled() && needs.plan.result == 'success' && contains(fromJSON('["success", "skipped"]'), needs.admit.result)
+      && fromJSON(needs.plan.outputs.jobs)['linux-test'] }}
     runs-on: ${{ needs.plan.outputs.linux_runner }}
     # On xeon-linux, in the CI image (.github/ci/linux-image, plan.py's
     # linux_runner); hosted, an empty image: on the runner itself.
@@ -444,7 +450,8 @@ jobs:
   # zgx-dom: views as browser DOM, on wasm32, and Luau apps in the browser.
   linux-wasm:
     needs: [plan, admit]
-    if: fromJSON(needs.plan.outputs.jobs)['linux-wasm']
+    if: ${{ !cancelled() && needs.plan.result == 'success' && contains(fromJSON('["success", "skipped"]'), needs.admit.result)
+      && fromJSON(needs.plan.outputs.jobs)['linux-wasm'] }}
     runs-on: ${{ needs.plan.outputs.linux_runner }}
     # On xeon-linux, in the CI image (.github/ci/linux-image, plan.py's
     # linux_runner); hosted, an empty image: on the runner itself.
@@ -565,7 +572,8 @@ jobs:
   # damage readback, 3D, and video.
   linux-gpu:
     needs: [plan, admit]
-    if: fromJSON(needs.plan.outputs.jobs)['linux-gpu']
+    if: ${{ !cancelled() && needs.plan.result == 'success' && contains(fromJSON('["success", "skipped"]'), needs.admit.result)
+      && fromJSON(needs.plan.outputs.jobs)['linux-gpu'] }}
     runs-on: ${{ needs.plan.outputs.linux_runner }}
     # On xeon-linux, in the CI image (.github/ci/linux-image, plan.py's
     # linux_runner); hosted, an empty image: on the runner itself.
@@ -656,7 +664,8 @@ jobs:
   # the examples they run (scripts/linux_smokes.py, docs/validation.md).
   linux-probes:
     needs: [plan, admit]
-    if: fromJSON(needs.plan.outputs.jobs)['linux-probes']
+    if: ${{ !cancelled() && needs.plan.result == 'success' && contains(fromJSON('["success", "skipped"]'), needs.admit.result)
+      && fromJSON(needs.plan.outputs.jobs)['linux-probes'] }}
     runs-on: ${{ needs.plan.outputs.linux_runner }}
     # On xeon-linux, in the CI image (.github/ci/linux-image, plan.py's
     # linux_runner); hosted, an empty image: on the runner itself.
@@ -746,7 +755,8 @@ jobs:
   # between runs.
   linux-odin:
     needs: [plan, admit]
-    if: fromJSON(needs.plan.outputs.jobs)['linux-odin']
+    if: ${{ !cancelled() && needs.plan.result == 'success' && contains(fromJSON('["success", "skipped"]'), needs.admit.result)
+      && fromJSON(needs.plan.outputs.jobs)['linux-odin'] }}
     runs-on: ${{ needs.plan.outputs.linux_runner }}
     # On xeon-linux, in the CI image (.github/ci/linux-image, plan.py's
     # linux_runner); hosted, an empty image: on the runner itself.
@@ -831,7 +841,8 @@ jobs:
   # checks streamed Markdown chunks (its scenes' binary), perf-rest inlining.
   perf-main:
     needs: [plan, admit]
-    if: fromJSON(needs.plan.outputs.jobs)['perf-main']
+    if: ${{ !cancelled() && needs.plan.result == 'success' && contains(fromJSON('["success", "skipped"]'), needs.admit.result)
+      && fromJSON(needs.plan.outputs.jobs)['perf-main'] }}
     # ubuntu-24.04, as perf-base.yml's: the gate compares counts made on one
     # image, and its base binaries were built there (gate-bin-u24).
     runs-on: ubuntu-24.04
@@ -994,7 +1005,8 @@ jobs:
           retention-days: 14
   perf-rest:
     needs: [plan, admit]
-    if: fromJSON(needs.plan.outputs.jobs)['perf-rest']
+    if: ${{ !cancelled() && needs.plan.result == 'success' && contains(fromJSON('["success", "skipped"]'), needs.admit.result)
+      && fromJSON(needs.plan.outputs.jobs)['perf-rest'] }}
     runs-on: ubuntu-24.04
     # zgx-3d's, zgx-video's, zgx-terminal's and zgx-c's builds take 12
     # minutes, their scenes 9 (terminal-pictures 7 of them).
@@ -1445,7 +1457,8 @@ jobs:
   # and the native probes. As one job they took 38 minutes.
   macos:
     needs: [plan, admit]
-    if: fromJSON(needs.plan.outputs.jobs).macos
+    if: ${{ !cancelled() && needs.plan.result == 'success' && contains(fromJSON('["success", "skipped"]'), needs.admit.result)
+      && fromJSON(needs.plan.outputs.jobs).macos }}
     runs-on: macos-latest
     # Main's runs write the remote compile cache (its token is the
     # ci-cache-write environment's, which deploys from main alone); every
@@ -1534,7 +1547,8 @@ jobs:
         run: "\"$RUSTC_WRAPPER\" --show-stats"
   macos-metal:
     needs: [plan, admit]
-    if: fromJSON(needs.plan.outputs.jobs)['macos-metal']
+    if: ${{ !cancelled() && needs.plan.result == 'success' && contains(fromJSON('["success", "skipped"]'), needs.admit.result)
+      && fromJSON(needs.plan.outputs.jobs)['macos-metal'] }}
     runs-on: macos-latest
     # Main's runs write the remote compile cache (its token is the
     # ci-cache-write environment's, which deploys from main alone); every
@@ -1611,7 +1625,8 @@ jobs:
   # windows-d3d11's, beside it.
   windows:
     needs: [plan, admit]
-    if: fromJSON(needs.plan.outputs.jobs).windows
+    if: ${{ !cancelled() && needs.plan.result == 'success' && contains(fromJSON('["success", "skipped"]'), needs.admit.result)
+      && fromJSON(needs.plan.outputs.jobs).windows }}
     runs-on: windows-latest
     # Main's runs write the remote compile cache (its token is the
     # ci-cache-write environment's, which deploys from main alone); every
@@ -1866,7 +1881,8 @@ jobs:
   # both restore): as one job, with these 7 minutes, Windows took 26.
   windows-d3d11:
     needs: [plan, admit]
-    if: fromJSON(needs.plan.outputs.jobs)['windows-d3d11']
+    if: ${{ !cancelled() && needs.plan.result == 'success' && contains(fromJSON('["success", "skipped"]'), needs.admit.result)
+      && fromJSON(needs.plan.outputs.jobs)['windows-d3d11'] }}
     runs-on: windows-latest
     # Main's runs write the remote compile cache (its token is the
     # ci-cache-write environment's, which deploys from main alone); every

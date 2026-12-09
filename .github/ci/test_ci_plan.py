@@ -283,7 +283,12 @@ class SelectTests(unittest.TestCase):
             needs = {"perf": "needs: [plan, admit, perf-main, perf-rest, perf-xeon]",
                      plan.PERF_XEON: "needs: [plan]\n"}.get(job, "needs: [plan, admit]")
             self.assertIn(needs, block.group(1), job)
-            gate = re.search(r"if: (?:\$\{\{ !cancelled\(\) && )?fromJSON\(needs\.plan\.outputs\.jobs\)"
+            # After the admit job's success or its skip (admission off), never its failure.
+            admitted = ("${{ !cancelled() && needs.plan.result == 'success' && "
+                        "contains(fromJSON('[\"success\", \"skipped\"]'), needs.admit.result)\n      && ")
+            if job not in ("perf", plan.PERF_XEON):
+                self.assertIn(f"    if: {admitted}fromJSON(needs.plan.outputs.jobs)", block.group(1), job)
+            gate = re.search(r"if: (?:\$\{\{ !cancelled\(\) && .*\n?.*?)?fromJSON\(needs\.plan\.outputs\.jobs\)"
                              r"(?:\.(\w+)|\['([\w-]+)'\])(?: \}\})?\n", block.group(1))
             self.assertIsNotNone(gate, job)
             self.assertEqual(gate.group(1) or gate.group(2), job)
@@ -431,6 +436,17 @@ class MainMovedOnTests(unittest.TestCase):
                 self.assertEqual(plan.later_pushes("o/r", "a", "b"), expected, answer.get("status"))
         finally:
             plan.api = real
+
+
+class AdmittingTests(unittest.TestCase):
+    def test_the_admit_job_runs_only_with_admission_on(self):
+        """Off (as admit.py reads CI_ADMISSION), or with no job to run, there is no admit job."""
+        some, none = {"linux-test": True, "macos": False}, {"linux-test": False}
+        for setting in (None, "", "on", "ON"):
+            self.assertTrue(plan.admitting(some, setting), setting)
+            self.assertFalse(plan.admitting(none, setting), setting)
+        for setting in ("off", "Off", "false", "0"):
+            self.assertFalse(plan.admitting(some, setting), setting)
 
 
 class VendoredTests(unittest.TestCase):
