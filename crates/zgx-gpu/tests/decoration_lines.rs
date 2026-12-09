@@ -205,3 +205,100 @@ fn an_underline_lights_whole_rows() {
         assert_eq!(lit, want, "the underline's rows at {scale}x, wholly lit");
     }
 }
+
+/// `HHHHHHHH` underlined in `line`, white on black, in Geist 16 at
+/// `scale`: the readback's alpha, and its width.
+fn underlined(line: LineStyle, scale: f32) -> (Vec<u8>, usize) {
+    let (w, h) = ((120. * scale) as u32, (40. * scale) as u32);
+    let mut gpu = GpuRenderer::new(w, h).unwrap();
+    gpu.set_scale_factor(scale);
+    FontData::new(GEIST.to_vec())
+        .unwrap()
+        .install(&mut gpu.text_system().borrow_mut());
+    let mut scene = Scene::new(120., 40.);
+    scene.set_pixel_scale(scale);
+    gpu.install_text(&mut scene);
+    let rich = RichText::new(
+        "HHHHHHHH",
+        vec![TextRun {
+            range: 0..8,
+            font: geist(None),
+            font_size: 16.,
+            color: Color(255, 255, 255, 255),
+            underline: Some(Decoration::new(1.).line(line)),
+            ..Default::default()
+        }],
+    )
+    .unwrap();
+    scene.append(
+        scene.root(),
+        NodeKind::RichText {
+            text: Arc::new(rich),
+        },
+        Style {
+            width: Some(120.),
+            height: Some(40.),
+            ..Default::default()
+        },
+    );
+    let d = scene.flush().damage;
+    gpu.render(&scene, &d).unwrap();
+    let pixels = gpu.readback().unwrap();
+    (pixels.chunks(4).map(|p| p[3]).collect(), w as usize)
+}
+
+/// A dotted line up to 3 pixels thick is square dots, wholly lit, as long
+/// and as far apart as it is thick, as Chrome strokes it (round dots only
+/// past 3 pixels).
+#[test]
+fn a_thin_dotted_underline_is_square_dots() {
+    for scale in [1., 2.] {
+        let (alpha, w) = underlined(LineStyle::Dotted, scale);
+        let s = scale as usize;
+        // Below the glyphs (Geist's 16 px baseline is row 16), the line's.
+        let lit: Vec<u8> = (16 * s + 1..alpha.len() / w)
+            .flat_map(|y| (2 * s..80 * s).map(move |x| (y, x)))
+            .map(|(y, x)| alpha[y * w + x])
+            .filter(|&a| a > 0)
+            .collect();
+        let full = lit.iter().filter(|&&a| a == 255).count();
+        assert!(
+            full >= 30 * s * s && full * 10 >= lit.len() * 9,
+            "its dots whole and wholly lit at {scale}x: {full} whole pixels of {}",
+            lit.len()
+        );
+    }
+}
+
+/// A wavy line repeats every `1 + 2 * round(2 * thickness + 0.5)` device
+/// pixels, as Chrome's (`MakeWave`): 7 at 1x, 11 at 2x, a pixel thick.
+#[test]
+fn a_wavy_underline_repeats_as_chromes() {
+    for (scale, period) in [(1., 7), (2., 11)] {
+        let (alpha, w) = underlined(LineStyle::Wavy, scale);
+        let h = alpha.len() / w;
+        let s = scale as usize;
+        // Each column's centre of ink below the glyphs.
+        let below = 17 * s;
+        let centre = |x: usize| {
+            let (mut sum, mut weight) = (0., 0.);
+            for y in below..h {
+                let a = f32::from(alpha[y * w + x]);
+                sum += a * y as f32;
+                weight += a;
+            }
+            sum / weight.max(1.)
+        };
+        let centres: Vec<f32> = (4 * s..100 * s).map(centre).collect();
+        let off = |p: usize| -> f32 {
+            centres
+                .iter()
+                .zip(&centres[p..])
+                .map(|(a, b)| (a - b).abs())
+                .sum::<f32>()
+                / (centres.len() - p) as f32
+        };
+        let best = (4..14).min_by(|&a, &b| off(a).total_cmp(&off(b))).unwrap();
+        assert_eq!(best, period, "the wave's period at {scale}x");
+    }
+}
