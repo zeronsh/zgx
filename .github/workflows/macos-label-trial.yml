@@ -1,0 +1,17 @@
+# Temporary (ci-speed lane, Dec 9): how long each free macOS label queues
+# while macos-latest's arm64 pool is short. Deleted with its branch.
+name: macos label trial
+on:
+  push:
+    branches: [macos-label-trial]
+permissions: {}
+jobs:
+  trial:
+    strategy:
+      fail-fast: false
+      matrix:
+        label: [macos-latest, macos-14, macos-15, macos-26, macos-15-intel, macos-13]
+    runs-on: ${{ matrix.label }}
+    timeout-minutes: 5
+    steps:
+      - run: sw_vers; uname -m; sysctl -n hw.ncpu hw.memsize machdep.cpu.brand_string
