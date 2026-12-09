@@ -285,33 +285,38 @@ fn a_min_content_grid_track_sizes_its_row_to_the_wrapped_height() {
         eleven twelve thirteen fourteen fifteen sixteen";
     let short_words = "One two three four five six seven eight nine ten";
     let mut ui = Ui::new(800., 800.);
+    let offset = ui.runtime.signal(0.);
     let view = ui.mount(
         column()
             .w(400.)
             .child(
-                div()
-                    .id("token-grid")
-                    .grid()
-                    .w(300.)
-                    .justify_stretch()
-                    .grid_template_columns(tracks(
-                        "minmax(min-content, 40fr) minmax(min-content, 40fr)",
-                    ))
-                    .child(
-                        column()
-                            .id("token-cell")
-                            .px(12.)
-                            .py(8.)
-                            .child(text(long_prose).id("token-text").text_wrap(true)),
-                    )
-                    .child(
-                        column()
-                            .px(12.)
-                            .py(8.)
-                            .child(text("side_column_wide_token_1234567890").text_wrap(true)),
-                    )
-                    .child(div().id("token-next").h(20.))
-                    .child(div().h(20.)),
+                scroll_x(offset).w(300.).child(
+                    div()
+                        .grid()
+                        .grid_template_columns(tracks("minmax(min-content, 298)"))
+                        .child(
+                            div()
+                                .id("token-grid")
+                                .grid()
+                                .justify_stretch()
+                                .grid_template_columns(tracks(
+                                    "minmax(min-content, 40fr) minmax(min-content, 40fr)",
+                                ))
+                                .child(
+                                    column()
+                                        .id("token-cell")
+                                        .items_start()
+                                        .px(12.)
+                                        .py(8.)
+                                        .child(text(long_prose).id("token-text").text_wrap(true)),
+                                )
+                                .child(column().items_start().px(12.).py(8.).child(
+                                    text("side_column_wide_token_1234567890").text_wrap(true),
+                                ))
+                                .child(div().id("token-next").h(20.))
+                                .child(div().h(20.)),
+                        ),
+                ),
             )
             .child(
                 div()
@@ -326,6 +331,7 @@ fn a_min_content_grid_track_sizes_its_row_to_the_wrapped_height() {
                         column()
                             .id("minw-cell")
                             .min_w(144.)
+                            .items_start()
                             .px(12.)
                             .py(8.)
                             .child(text(short_words).id("minw-text").text_wrap(true)),
@@ -333,6 +339,7 @@ fn a_min_content_grid_track_sizes_its_row_to_the_wrapped_height() {
                     .child(
                         column()
                             .min_w(144.)
+                            .items_start()
                             .px(12.)
                             .py(8.)
                             .child(text("other").text_wrap(true)),
