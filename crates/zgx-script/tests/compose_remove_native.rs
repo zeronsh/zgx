@@ -725,6 +725,9 @@ fn script_owner(ui: &Ui, code: &'static str) -> zgx_script::ScriptHost {
 /// filter given the element's own value. Taken back, each is as it was.
 #[test]
 fn a_native_trees_elements_take_every_props_filters_given_their_own_values() {
+    // Its tree holds areas' props (a tooltip, handlers), as a binding's
+    // procs enable them.
+    zgx_script::native::areas::enable_all();
     use zgx_script::Value;
     use zgx_script::native::areas::overlays;
     let mut ui = Ui::new(400., 2000.);
@@ -908,6 +911,9 @@ unsafe extern "C" fn heard(
 /// it, or not), the element's own then hearing it once, or not at all.
 #[test]
 fn a_native_trees_handlers_go_through_the_filters_of_their_names() {
+    // Its tree holds areas' props (a tooltip, handlers), as a binding's
+    // procs enable them.
+    zgx_script::native::areas::enable_all();
     use zgx::input::Navigation;
     use zgx_script::Value;
     use zgx_script::native::areas::events::{self, event, held};
