@@ -8,16 +8,17 @@
 //!
 //! ```text
 //! ui.checkbox        checkbox                 the Odin proc (any file of bindings/odin/zgx)
-//! ui.grid            missing                  not yet: a gap, listed
 //! ui.module          luau-only: <why>         an exception, with its reason
 //! rust:zgx::...      not-for-apps: <why>      an exception, with its reason
 //! ```
 //!
 //! This fails when anything has no line (a new call in Luau or Rust, with
 //! nothing said for Odin), when a line names what no longer exists, when
-//! its Odin proc doesn't exist, or when an exception gives no reason: so
-//! Odin can't silently fall behind. `ZGX_PARITY_NEW=1` prints a line for
-//! each unlisted item, `missing`, to paste into its area's file.
+//! its Odin proc doesn't exist, when an exception gives no reason, or when
+//! a line says `missing` (but for the gaps left as this check came, `GAPS`,
+//! until they are mapped): Odin does everything, or says why not, so it
+//! can't silently fall behind. `ZGX_PARITY_NEW=1` prints a line for each
+//! unlisted item, `missing`, to paste into its area's file and map.
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
@@ -332,6 +333,45 @@ fn manifest(problems: &mut Vec<String>) -> BTreeMap<String, (String, Says)> {
     lines
 }
 
+/// The gaps left as this check came (Dec 9), each being mapped: a line of
+/// one of them may still say `missing`, any other line may not, so the gap
+/// only shrinks, and the check is whole once they are mapped. The change
+/// mapping the last one deletes this list.
+const GAPS: &[&str] = &[
+    // anime's draggables, scopes, springs, scroll, svg and text.
+    "Draggable.disable",
+    "Draggable.enable",
+    "Draggable.enabled",
+    "Draggable.isDragging",
+    "Draggable.reset",
+    "Draggable.revert",
+    "Draggable.setX",
+    "Draggable.setY",
+    "Draggable.stop",
+    "Draggable.velocity",
+    "Draggable.x",
+    "Draggable.y",
+    "Scope.add",
+    "Scope.revert",
+    "anime.createAnimatable",
+    "anime.createDraggable",
+    "anime.createScope",
+    "anime.createSpring",
+    "anime.onScroll",
+    "anime.spring",
+    "anime.svg",
+    "anime.text",
+    // Layout animation.
+    "NodeProps.layout",
+    "NodeProps.layout_clip",
+    "NodeProps.layout_duration",
+    "NodeProps.layout_ease",
+    "NodeProps.layout_enter",
+    "NodeProps.layout_id",
+    // A GPU view.
+    "rust:zgx::compose::gpu_view",
+];
+
 #[test]
 fn odin_has_everything_or_says_why_not() {
     let mut problems = Vec::new();
@@ -352,10 +392,14 @@ fn odin_has_everything_or_says_why_not() {
         if !items.contains(item) {
             problems.push(format!("{at}: {item} is no longer in Luau's or Rust's API"));
         }
-        if let Says::Odin(name) = says
-            && !odin.contains(name)
-        {
-            problems.push(format!("{at}: {item}'s Odin `{name}` doesn't exist"));
+        match says {
+            Says::Odin(name) if !odin.contains(name) => {
+                problems.push(format!("{at}: {item}'s Odin `{name}` doesn't exist"));
+            }
+            Says::Missing if !GAPS.contains(&item.as_str()) => problems.push(format!(
+                "{at}: {item} is `missing`: give it its Odin proc, or an exception with its reason"
+            )),
+            _ => {}
         }
     }
     if !unlisted.is_empty() {
