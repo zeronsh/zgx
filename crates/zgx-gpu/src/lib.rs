@@ -5712,6 +5712,8 @@ pub struct GpuRenderer {
     /// Whether any went softer or is waiting: what a frame reads to know if the
     /// budget has any sharing to do, kept as those two change (`images_share`).
     images_to_share: bool,
+    /// `MAX_IMAGES`, lower in tests of what reaching it does.
+    max_images: usize,
     /// Textures past the share as it last moved, each with its size: drawn
     /// until what replaces it is ready, so a picture on screen whose pixels
     /// must decode again isn't left blank. Each has `IMAGE_OUTGOING` for its size
@@ -6551,6 +6553,7 @@ impl GpuRenderer {
             images_awaiting: FxHashMap::default(),
             images_softer: FxHashMap::default(),
             images_to_share: false,
+            max_images: MAX_IMAGES,
             images_outgoing: FxHashMap::default(),
             image_share: usize::MAX,
             layers_coarser: FxHashSet::default(),
@@ -7195,6 +7198,12 @@ impl GpuRenderer {
     pub fn debug_never_keep(&mut self) {
         self.never_keep = true;
         self.kept = None;
+    }
+    /// Test hook: hold `count` image textures at most instead of
+    /// `MAX_IMAGES` (what reaching it does, without thousands of images).
+    #[doc(hidden)]
+    pub fn debug_set_max_images(&mut self, count: usize) {
+        self.max_images = count;
     }
     /// The colour the target clears to where nothing is drawn.
     pub fn set_background(&mut self, color: Color) {
@@ -16531,7 +16540,7 @@ impl GpuRenderer {
         }
         let wants_whole = bytes(whole);
         let bytes = bytes((width, height));
-        if self.images.len() >= MAX_IMAGES && !self.images.contains_key(&image.id()) {
+        if self.images.len() >= self.max_images && !self.images.contains_key(&image.id()) {
             // Images not drawn this frame give way, the longest gone first;
             // only as many as this drawn at once leave one out.
             let showing = self.images_showing();

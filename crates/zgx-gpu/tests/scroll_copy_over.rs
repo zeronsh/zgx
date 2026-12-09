@@ -1502,14 +1502,17 @@ fn narrowing_in(
     };
     frame(&mut ui, "first");
     frame(&mut ui, "settled");
-    for step in 0..12 {
+    // Lines only shortened and back repeat their two frames: a frame is kept
+    // again by step 3 and patched from step 4 or 5, each way by step 7.
+    let shortened = name.contains("shortened") && !name.contains("narrowing");
+    for step in 0..if shortened { 8 } else { 12 } {
         change(step, &width, &version);
         frame(&mut ui, &format!("step {step}"));
     }
     let _ = frame;
     // (Lines shortened in place patch a kept frame: else nothing here
     // checked those.)
-    if name.contains("shortened") && !name.contains("narrowing") && !rich {
+    if shortened && !rich {
         assert!(patched > 0, "{name} at {scale}x: no frame was patched");
     }
 }

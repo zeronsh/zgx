@@ -138,8 +138,9 @@ fn resizing_a_decorated_node_replaces_its_raster_instead_of_accumulating() {
     let d = scene.flush().damage;
     gpu.render(&scene, &d).unwrap();
     let one = gpu.debug_cache_stats().image_bytes;
-    // A live window resize: one new size (and raster) per frame, no structural change.
-    for step in 0..400 {
+    // A live window resize: one new size (and raster) per frame, no structural
+    // change; every size once, then the first again.
+    for step in 0..101 {
         scene.set_style(
             panel,
             Style {
