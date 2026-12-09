@@ -31,6 +31,9 @@ use zgx_gpu::GpuRenderer;
 mod text_breadth;
 
 const GEIST: &[u8] = include_bytes!("../../zgx-desktop/examples/support/fonts/GeistVariable.ttf");
+/// Geist's regular alone, renamed (`Geist Single`, its ASCII): a family of one
+/// face, installed nowhere else, whose bold and italic both draw synthetic.
+const GEIST_SINGLE: &[u8] = include_bytes!("../tests/fonts/GeistSingle-subset.ttf");
 const INK: Color = Color(24, 24, 27, 255);
 const BLUE: Color = Color(37, 99, 235, 255);
 const PAPER: Color = Color(255, 255, 255, 255);
@@ -852,11 +855,11 @@ if (location.hash == "#geometry") addEventListener("load", () => document.fonts.
 }));
 </script>"##;
 
-fn page(scene: &Scene, font: &str) -> String {
+fn page(scene: &Scene, faces: &str) -> String {
     let mut out = String::new();
     let _ = write!(
         out,
-        "<!doctype html><html><head><meta charset=\"utf-8\"><style>@font-face{{font-family:Geist;src:url(data:font/ttf;base64,{font}) format('truetype');font-weight:100 900}}html,body{{margin:0;padding:0;overflow:hidden}}body{{position:relative;width:{}px;height:{}px;background:{};-webkit-font-smoothing:antialiased}}</style>{GEOMETRY}</head><body>{}</body></html>",
+        "<!doctype html><html><head><meta charset=\"utf-8\"><style>{faces}html,body{{margin:0;padding:0;overflow:hidden}}body{{position:relative;width:{}px;height:{}px;background:{};-webkit-font-smoothing:antialiased}}</style>{GEOMETRY}</head><body>{}</body></html>",
         scene.width,
         scene.height,
         css(scene.ground),
@@ -967,7 +970,12 @@ fn base64(bytes: &[u8]) -> String {
 
 fn render(dir: &std::path::Path, scale: f32) {
     std::fs::create_dir_all(dir).unwrap();
-    let font = base64(GEIST);
+    let faces = format!(
+        "@font-face{{font-family:Geist;src:url(data:font/ttf;base64,{}) format('truetype');font-weight:100 900}}\
+         @font-face{{font-family:'Geist Single';src:url(data:font/ttf;base64,{}) format('truetype')}}",
+        base64(GEIST),
+        base64(GEIST_SINGLE),
+    );
     let mut index = String::new();
     for scene in scenes() {
         let (w, h) = (
@@ -980,9 +988,11 @@ fn render(dir: &std::path::Path, scale: f32) {
             eprintln!("zgx on {} ({:?})", info.name, info.backend);
         }
         gpu.set_scale_factor(scale);
-        zgx_gpu::text::FontData::new(GEIST)
-            .unwrap()
-            .install(&mut gpu.text_system().borrow_mut());
+        for font in [GEIST, GEIST_SINGLE] {
+            zgx_gpu::text::FontData::new(font)
+                .unwrap()
+                .install(&mut gpu.text_system().borrow_mut());
+        }
         let mut ui = Ui::new(scene.width, scene.height);
         // As a window's host does: boxes on whole device pixels.
         ui.scene.borrow_mut().set_pixel_scale(scale);
@@ -1016,7 +1026,7 @@ fn render(dir: &std::path::Path, scale: f32) {
                     view: div(),
                     ..scene
                 },
-                &font,
+                &faces,
             ),
         )
         .unwrap();

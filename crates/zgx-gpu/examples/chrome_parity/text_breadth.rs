@@ -241,8 +241,8 @@ pub(super) fn scenes() -> Vec<Scene> {
                 plain(10., 106., 400., "Slanted 28", geist(28., 400).italic()),
             ],
         ),
-        // A face with only a regular: Chrome emboldens it for 700 and
-        // slants it for italic.
+        // A family of one regular face (`GEIST_SINGLE`), the same on every
+        // platform: Chrome emboldens it for 700 and slants it for italic.
         scene(
             "text_synthetic",
             "text",
@@ -254,35 +254,35 @@ pub(super) fn scenes() -> Vec<Scene> {
                     8.,
                     400.,
                     PANGRAM,
-                    system(14., 400).family("Arial Unicode MS"),
+                    system(14., 400).family("Geist Single"),
                 ),
                 plain(
                     10.,
                     32.,
                     400.,
                     PANGRAM,
-                    system(14., 700).family("Arial Unicode MS"),
+                    system(14., 700).family("Geist Single"),
                 ),
                 plain(
                     10.,
                     56.,
                     400.,
                     PANGRAM,
-                    system(14., 700).family("Arial Unicode MS").italic(),
+                    system(14., 700).family("Geist Single").italic(),
                 ),
                 plain(
                     10.,
                     84.,
                     400.,
                     "Bold 24",
-                    system(24., 700).family("Arial Unicode MS"),
+                    system(24., 700).family("Geist Single"),
                 ),
                 plain(
                     210.,
                     84.,
                     200.,
                     "Both 24",
-                    system(24., 700).family("Arial Unicode MS").italic(),
+                    system(24., 700).family("Geist Single").italic(),
                 ),
             ],
         ),
