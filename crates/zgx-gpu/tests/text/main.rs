@@ -45,6 +45,8 @@ mod letter_spacing_fallback;
 mod line_mark_selection;
 #[path = "../low_density_text.rs"]
 mod low_density_text;
+#[path = "../rich_rtl.rs"]
+mod rich_rtl;
 #[path = "../rtl_base_level.rs"]
 mod rtl_base_level;
 #[path = "../rtl_editors.rs"]
