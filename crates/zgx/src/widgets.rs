@@ -8649,13 +8649,18 @@ impl Ui {
                 drop(pool);
             }
             // The bar centred on its place, as Blink's (`caret_left -=
-            // caret_width / 2`), no further back than the line's start;
+            // caret_width / 2`), no further back than the line's start, on
+            // a whole device pixel of the text's own box (`ClampAndRound`);
             // a gap's bar as it is placed.
             let left = match gap_at {
                 Some(_) => cx,
-                None => (cx - caret_width / 2.).max(0.),
+                None => {
+                    crate::scene::device_pixel((cx - caret_width / 2.).max(0.), s.pixel_scale())
+                }
             };
-            s.set_transform(
+            // On whole device pixels where it lies, as Blink's caret rect is
+            // (placed by its translation, which paint adds unsnapped).
+            let placed = s.translation_on_pixels(
                 caret,
                 Transform {
                     x: if draw_wrap.get() {
@@ -8666,6 +8671,7 @@ impl Ui {
                     y: cy - scroll.1,
                 },
             );
+            s.set_transform(caret, placed);
             let mut effects = s.effects(caret);
             // Read-only text shows a selection but no caret, and a selection
             // shows no caret beside it, as AppKit's (`shouldDrawInsertionPoint`),
@@ -8718,6 +8724,8 @@ impl Ui {
                         .into_iter()
                         .filter_map(|r| {
                             let y = r.y - scroll.1;
+                            // (Its edges land on device pixels as it is drawn:
+                            // `TextHighlight::device_rects`.)
                             (y + r.height > -line_height && y < inner_height + line_height)
                                 .then_some((r.x - scroll.0, y, r.width, r.height))
                         })

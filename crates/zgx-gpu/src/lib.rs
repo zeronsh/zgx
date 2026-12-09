@@ -6465,19 +6465,22 @@ macro_rules! text_arm {
         let highlight = $scene.text_highlight($item.id);
         if let Some(highlight) = highlight {
             let cull = (!whole).then(|| snap_out($clip, $this.scale));
+            // From where the node lies, not its glyphs' snapped origin: each
+            // edge then lands on its own pixel, as Blink snaps a selection's
+            // rects.
             if highlight.radius > 0. {
                 push_highlight(
                     &mut $quads,
                     highlight,
-                    (x, y),
+                    ($bounds.x, $bounds.y),
                     $this.scale,
                     $item.effects.opacity,
                     $item.effects.edge_fade,
                     cull,
                 );
             } else {
-                $quads.extend(highlight.rects.iter().filter_map(|r| {
-                    let rect = Rect::new($bounds.x + r.x, $bounds.y + r.y, r.width, r.height);
+                let rects = highlight.device_rects($bounds.x, $bounds.y, $this.scale);
+                $quads.extend(rects.filter_map(|rect| {
                     if let Some(limit) = cull
                         && rect_outside(rect, limit)
                     {
