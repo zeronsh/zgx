@@ -750,6 +750,61 @@ thread_local! {
 pub fn set_targeting(targeting: Option<Targeting>) {
     TARGETING.with(|t| t.set(targeting));
 }
+/// A debug build's note of named views mounted on a runtime while its
+/// thread composed nothing (no targeting): they are no mount points, and
+/// its first composition says so once (`composes`).
+#[cfg(debug_assertions)]
+#[derive(Default)]
+struct NamedEarly {
+    named: Cell<bool>,
+    told: Cell<bool>,
+}
+/// A named view mounting on `runtime` (a debug build): noted if its
+/// thread composes nothing yet.
+#[cfg(debug_assertions)]
+#[cold]
+#[inline(never)]
+fn named_mounting(runtime: &Runtime) {
+    if TARGETING.with(Cell::get).is_none() {
+        runtime.extension(|_| NamedEarly::default()).named.set(true);
+    }
+}
+/// `runtime` composes from now on (its first registry, zgx-script's): in a
+/// debug build, if views named (`View::id`, `class`, `hook`, `label`)
+/// mounted on it before, it says once that selectors don't find them, and
+/// that its composition is made before they mount. A release build does
+/// nothing.
+#[doc(hidden)]
+pub fn composes(runtime: &Runtime) {
+    #[cfg(debug_assertions)]
+    if let Some(early) = runtime.existing_extension::<NamedEarly>()
+        && early.named.get()
+        && !early.told.replace(true)
+    {
+        eprintln!(
+            "zgx: views named by id, class, hook or label mounted before this runtime's \
+             first composition, and its selectors don't find them: make the composition \
+             (`Composition::of(runtime)` or `host.composition()`) before mounting them"
+        );
+    }
+    #[cfg(not(debug_assertions))]
+    let _ = runtime;
+}
+/// Whether `runtime` said its first composition came after named views
+/// mounted (`composes`): a debug build's, for tests; never in a release
+/// build.
+#[doc(hidden)]
+pub fn told_late(runtime: &Runtime) -> bool {
+    #[cfg(debug_assertions)]
+    return runtime
+        .existing_extension::<NamedEarly>()
+        .is_some_and(|early| early.told.get());
+    #[cfg(not(debug_assertions))]
+    {
+        let _ = runtime;
+        false
+    }
+}
 /// A view given an id, classes or a hook, as the thread's targeting makes
 /// it, once.
 #[cold]
@@ -6851,6 +6906,8 @@ pub(crate) fn mount(
         return crate::on_segment(|| mount(ui, parent, view, environment));
     }
     if view.bits.targeted() {
+        #[cfg(debug_assertions)]
+        named_mounting(&ui.runtime);
         view = targeted(view);
     }
     // Extract closures while retaining the root refinements on their wrapper.
@@ -11537,18 +11594,27 @@ fn apply_accessibility(ui: &mut Ui, root: NodeId, accessibility: Accessibility, 
         if !label_optional {
             tree.borrow_mut().update(root, |node| node.named = true);
         }
-        let assistive = assistive.clone();
+        let (assistive, weak) = (assistive.clone(), ui.downgrade());
         ui.bind(root, move || {
             if !assistive.get() {
                 return;
             }
             let label = label();
+            // Saying nothing (`label_optional`), it is named as one without
+            // a label is: by its content, if that names it (a button's
+            // text), not by an empty name over it.
+            let unnamed = label_optional && label.is_empty();
             tree.borrow_mut().update(root, |node| {
                 if label_optional {
-                    node.named = !label.is_empty();
+                    node.named = !unnamed;
                 }
-                node.label = label;
+                if !unnamed {
+                    node.label = label;
+                }
             });
+            if unnamed && let Some(ui) = weak.upgrade() {
+                unnamed_label(&ui, root);
+            }
         });
     }
     if let Some(mut level) = level_when {
@@ -11742,6 +11808,18 @@ fn named_by_content(semantics: &crate::semantics::Semantics, id: NodeId) -> bool
 fn name_from_content(ui: &Ui, scene: &crate::scene::Scene, id: NodeId) {
     if named_by_content(&ui.semantics.borrow(), id) {
         name_content(ui, scene, id);
+    }
+}
+/// `id`'s label as a label saying nothing leaves it (`label_optional`):
+/// from its content where that names it, else none.
+#[cold]
+#[inline(never)]
+fn unnamed_label(ui: &Ui, id: NodeId) {
+    let scene = ui.scene.borrow();
+    if named_by_content(&ui.semantics.borrow(), id) {
+        name_content(ui, &scene, id);
+    } else {
+        ui.semantics.borrow_mut().set_label(id, "");
     }
 }
 /// `id`'s label from its text, its content naming it.
@@ -12550,6 +12628,31 @@ mod button_label_tests {
             ui.semantics.borrow().get(button).unwrap().label,
             "Save deep"
         );
+    }
+
+    /// A label that says nothing (a filter passing none on) leaves a
+    /// button named by its content, as one without a label is; one that
+    /// says something names it, and saying nothing again names it by its
+    /// content again.
+    #[test]
+    fn a_label_saying_nothing_leaves_a_button_named_by_its_content() {
+        let mut ui = Ui::new(200., 100.);
+        let said = ui.signal(None::<String>);
+        let read = said.clone();
+        let handle = ui.mount(
+            button()
+                .id("b")
+                .untargeted()
+                .child(text("Save"))
+                .filter_label(move |own| read.get().or(own)),
+        );
+        let button = handle.find("b").unwrap();
+        let label = |ui: &Ui| ui.semantics.borrow().get(button).unwrap().label.clone();
+        assert_eq!(label(&ui), "Save");
+        said.set(Some("Store".into()));
+        assert_eq!(label(&ui), "Store");
+        said.set(None);
+        assert_eq!(label(&ui), "Save");
     }
 }
 #[cfg(test)]

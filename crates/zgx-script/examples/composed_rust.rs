@@ -22,6 +22,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             // The owners kept while the app shows: dropped, what they
             // added goes with them.
             cx.render(component(|cx| {
+                // The composition first, then the regions: a view named by
+                // `id` is a mount point only if it mounts after its
+                // runtime's first composition (a debug build says so when
+                // the composition comes later).
                 let composition = Composition::of(&cx.runtime());
                 cx.retain(composed_rust::counter(&composition, cx.runtime().signal(0)));
                 cx.retain(composed_rust::guard(
