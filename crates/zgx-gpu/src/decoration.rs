@@ -2,8 +2,10 @@
 use crate::GpuError;
 use zgx::{
     canvas::*,
-    decoration::{Background, BorderStyle, CornerCurve, Corners},
-    scene::{Insets, QuadStyle, Rect},
+    decoration::{
+        Background, BackgroundBox, BackgroundLayers, BorderStyle, CornerCurve, Corners, LayerPaint,
+    },
+    scene::{Color, Insets, QuadStyle, Rect},
 };
 fn radii(c: Corners, w: f32, h: f32) -> [(f32, f32); 4] {
     let r = [
@@ -134,6 +136,120 @@ fn rounded(rect: Rect, r: [(f32, f32); 4]) -> Path {
         .close();
     p.build().expect("finite normalized corners")
 }
+/// `rect` less `by` on each side, kept from turning inside out.
+fn inset(rect: Rect, by: Insets) -> Rect {
+    let side = |v: f32| if v.is_finite() { v.max(0.) } else { 0. };
+    let (left, top) = (side(by.left).min(rect.width), side(by.top).min(rect.height));
+    Rect::new(
+        rect.x + left,
+        rect.y + top,
+        (rect.width - left - side(by.right)).max(0.),
+        (rect.height - top - side(by.bottom)).max(0.),
+    )
+}
+/// Backgrounds as CSS lays them (`Background::Layers`) on a box `size` with
+/// corners `radius`, shaped by `shape`: its `fill` colour cut to the colour's
+/// box, then each layer from the last up (the first lies on top), each laid
+/// over its origin box in tiles repeated out to its clip box, cut to that
+/// box with the outer corners less the inset (as a border's inner edge).
+fn laid(
+    canvas: &mut Canvas,
+    layers: &BackgroundLayers,
+    style: &QuadStyle,
+    (width, height): (f32, f32),
+    radius: [(f32, f32); 4],
+    shape: &dyn Fn(Rect, [(f32, f32); 4]) -> Path,
+) -> Result<(), GpuError> {
+    let whole = Rect::new(0., 0., width, height);
+    let padding_box = inset(whole, style.layout_border());
+    let boxed = |which: BackgroundBox| match which {
+        BackgroundBox::Border => whole,
+        BackgroundBox::Padding => padding_box,
+        BackgroundBox::Content => inset(padding_box, layers.padding),
+    };
+    let cut = |rect: Rect| {
+        let (l, t) = (rect.x, rect.y);
+        let (r, b) = (width - rect.x - rect.width, height - rect.y - rect.height);
+        shape(
+            rect,
+            [
+                ((radius[0].0 - l).max(0.), (radius[0].1 - t).max(0.)),
+                ((radius[1].0 - r).max(0.), (radius[1].1 - t).max(0.)),
+                ((radius[2].0 - r).max(0.), (radius[2].1 - b).max(0.)),
+                ((radius[3].0 - l).max(0.), (radius[3].1 - b).max(0.)),
+            ],
+        )
+    };
+    canvas.fill(cut(boxed(layers.clip)), Brush::Solid(style.fill));
+    for layer in layers.layers.iter().rev() {
+        let (clip_box, origin) = (boxed(layer.clip), boxed(layer.origin));
+        let clip = cut(clip_box);
+        match &layer.paint {
+            LayerPaint::Linear { angle, stops } => {
+                if !angle.is_finite() {
+                    return Err(GpuError("nonfinite gradient angle".into()));
+                }
+                let (sin, cos) = angle.sin_cos();
+                let gradient = |tile: Rect| {
+                    let (w, h) = (tile.width, tile.height);
+                    let half = (w * cos.abs() + h * sin.abs()) * 0.5;
+                    let (cx, cy) = (tile.x + w * 0.5, tile.y + h * 0.5);
+                    Brush::linear(
+                        Point::new(cx - cos * half, cy - sin * half),
+                        Point::new(cx + cos * half, cy + sin * half),
+                        stops.clone(),
+                    )
+                    .map_err(|e| GpuError(e.into()))
+                };
+                // The tiles of `size` from `start` that reach into
+                // `from..to`; a tile a sliver wide repeats past counting,
+                // stretched instead.
+                let across = |start: f32, size: f32, from: f32, to: f32| {
+                    let steps =
+                        ((from - start) / size).floor() as i32..((to - start) / size).ceil() as i32;
+                    (size >= 1. && steps.len() <= 8).then_some(steps)
+                };
+                let tiles = across(
+                    origin.x,
+                    origin.width,
+                    clip_box.x,
+                    clip_box.x + clip_box.width,
+                )
+                .zip(across(
+                    origin.y,
+                    origin.height,
+                    clip_box.y,
+                    clip_box.y + clip_box.height,
+                ));
+                match tiles {
+                    Some((columns, rows)) if columns.len() * rows.len() > 1 => {
+                        canvas.clip(clip, FillRule::Winding);
+                        for row in rows {
+                            for column in columns.clone() {
+                                let tile = Rect::new(
+                                    origin.x + column as f32 * origin.width,
+                                    origin.y + row as f32 * origin.height,
+                                    origin.width,
+                                    origin.height,
+                                );
+                                canvas.fill(Path::rectangle(tile), gradient(tile)?);
+                            }
+                        }
+                        canvas.restore();
+                    }
+                    // One tile covers the clip, or none fits: the gradient once.
+                    Some(_) => {
+                        canvas.fill(clip, gradient(origin)?);
+                    }
+                    None => {
+                        canvas.fill(clip, gradient(clip_box)?);
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
 /// A box's detailed decoration (`style.decoration`) as canvas commands, at
 /// `width` by `height`: what rasterizes when it can't draw analytically.
 /// CSS's dashes and dots fall as on a 1x screen (`canvas_at`).
@@ -202,8 +318,14 @@ pub(crate) fn canvas_on(
         }
         // Drawn over the fill by the renderer, not rasterized.
         Some(Background::Image { .. } | Background::Shader(_)) => Brush::Solid(style.fill),
+        Some(Background::Layers(layers)) => {
+            laid(&mut canvas, layers, style, (width, height), radius, &shape)?;
+            Brush::Solid(Color(0, 0, 0, 0))
+        }
     };
-    canvas.fill(outer.clone(), background);
+    if !matches!(detail.background, Some(Background::Layers(_))) {
+        canvas.fill(outer.clone(), background);
+    }
     let borders = detail
         .border_widths
         .unwrap_or(Insets::all(style.border_width));
