@@ -253,10 +253,18 @@ pub(crate) fn glyph_image(fonts: &mut FontSystem, key: CacheKey) -> Option<Swash
     }
     // A colour face's glyphs are swash's: Core Text's here are coverage alone.
     let face = fonts.get_font(key.font_id, key.font_weight)?;
-    if face.is_color() {
+    if face.is_color() || swash_bold(&face, key) {
         return None;
     }
     draw(fonts, &face, key)
+}
+
+/// Whether `key`'s glyph is synthetic bold (`CacheKeyFlags::FAKE_BOLD`),
+/// which swash draws from its outline grown by Skia's stroke, as Chrome
+/// draws it from the stroked path (Skia's `fGenerateImageFromPath`), not
+/// through Core Graphics; unless only Core Text can read the face's shapes.
+fn swash_bold(face: &cosmic_text::Font, key: CacheKey) -> bool {
+    key.flags.contains(CacheKeyFlags::FAKE_BOLD) && !face.needs_platform_outlines()
 }
 
 /// Whether macOS thickens text as its font smoothing does: unless the user
@@ -512,7 +520,7 @@ pub(crate) fn glyph_images(
                     return None;
                 }
                 let face = fonts.get_font(key.font_id, key.font_weight)?;
-                if face.is_color() {
+                if face.is_color() || swash_bold(&face, key) {
                     return None;
                 }
                 font_for(cache, fonts, &face, key)

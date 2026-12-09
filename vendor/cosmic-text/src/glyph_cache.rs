@@ -31,6 +31,41 @@ bitflags::bitflags! {
         /// only that font's set a line box of a set line height in Blink.
         /// Cleared from the glyphs once they take them (`Attrs::strut`).
         const STRUT = 0xffff << 16;
+        /// zgx: emboldened, as Blink synthesizes bold for a weight past 500
+        /// in a face that isn't bold, by stroking its outline (Skia's
+        /// `SkScalerContextRec::useStrokeForFakeBold`). Set by shaping;
+        /// `LayoutGlyph::physical` adds the stroke's level for the text's
+        /// size (`FAKE_BOLD_LEVEL`).
+        const FAKE_BOLD = 1 << 9;
+        /// zgx: with `FAKE_BOLD`, where the text's size (pixels before the
+        /// scale, as Skia's text size) falls from 9 to 36 px, in sixteenths
+        /// (five bits): the stroke's share of the size goes from 1/24 to
+        /// 1/32 across it (`fake_bold_ratio`).
+        const FAKE_BOLD_LEVEL = 0b11111 << 10;
+    }
+}
+
+impl CacheKeyFlags {
+    /// zgx: `FAKE_BOLD`'s level for text `size` pixels tall before the
+    /// scale (`FAKE_BOLD_LEVEL`). Out of line: only synthetic bold asks.
+    #[cold]
+    #[inline(never)]
+    #[must_use]
+    pub fn with_fake_bold_level(self, size: f32) -> Self {
+        let t = ((size - 9.) / 27.).clamp(0., 1.);
+        let level = (t * 16.).round() as u32;
+        self.difference(Self::FAKE_BOLD_LEVEL) | Self::from_bits_retain(level << 10)
+    }
+
+    /// zgx: the width a synthetic bold glyph's outline is stroked by, as a
+    /// share of its size: Skia's `kStdFakeBoldInterpValues`, 1/24 at 9 px to
+    /// 1/32 at 36, between them in a line. `None` without `FAKE_BOLD`.
+    pub fn fake_bold_ratio(self) -> Option<f32> {
+        self.contains(Self::FAKE_BOLD).then(|| {
+            let level = (self.bits() & Self::FAKE_BOLD_LEVEL.bits()) >> 10;
+            let t = level as f32 / 16.;
+            1. / 24. + t * (1. / 32. - 1. / 24.)
+        })
     }
 }
 

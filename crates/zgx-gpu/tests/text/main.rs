@@ -53,6 +53,9 @@ mod rtl_editors;
 mod span_box;
 #[path = "../span_corners.rs"]
 mod span_corners;
+#[cfg(target_os = "macos")]
+#[path = "../synthetic_bold.rs"]
+mod synthetic_bold;
 #[path = "../text_scripts.rs"]
 mod text_scripts;
 #[path = "../text_selection.rs"]
