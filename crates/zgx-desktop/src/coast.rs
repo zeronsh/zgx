@@ -153,23 +153,62 @@ impl Coast {
 
     /// The whole points to move for a refresh reaching the screen at
     /// `shows`, and whether that's the coast's end (then it stops).
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn sample(&mut self, shows: Instant) -> Option<((f32, f32), bool)> {
+        self.sample_step(shows, 1.)
+    }
+
+    /// The device-pixel-aligned points to move for a refresh reaching the
+    /// screen at `shows`, quantized to `step` logical points (one device
+    /// pixel, e.g. `0.5` on 2x Retina), and whether that's the coast's end.
+    pub(crate) fn sample_step(&mut self, shows: Instant, step: f32) -> Option<((f32, f32), bool)> {
         let running = self.running.as_mut()?;
+        let step = if step.is_finite() && step > 0. {
+            step.clamp(0.1, 1.)
+        } else {
+            1.
+        };
         let t = shows.saturating_duration_since(running.start).as_secs_f32();
         let left = (running.length - t).max(0.);
         let total = running.distance.0.hypot(running.distance.1);
-        let part = ((total - running.k * left.powi(4)) / total).clamp(0., 1.);
+        let remaining = running.k * left.powi(4);
+        // Once the quartic tail has less than half a device pixel remaining,
+        // settle directly onto the final device pixel rather than idling for
+        // ~100 ms before a lone 1-pixel twitch.
+        let settled = left == 0. || (step < 1. && remaining < step * 0.5);
+        let part = if settled {
+            1.
+        } else {
+            ((total - remaining) / total).clamp(0., 1.)
+        };
+        let snap = |value: f32| {
+            if step == 1. {
+                whole(value)
+            } else {
+                (f64::from(whole(value / step)) * f64::from(step)) as f32
+            }
+        };
         let at = (
-            whole(running.distance.0 * part),
-            whole(running.distance.1 * part),
+            snap(running.distance.0 * part),
+            snap(running.distance.1 * part),
         );
         let delta = (at.0 - running.shown.0, at.1 - running.shown.1);
         running.shown = at;
-        let done = left == 0.;
-        if done {
+        if settled {
             self.running = None;
         }
-        Some((delta, done))
+        Some((delta, settled))
+    }
+
+    /// A display-link tick was skipped to drain a full drawable pool
+    /// (`Host::rephased`): the previous frame presented on the skipped vblank,
+    /// so shift the coast origin by one refresh rather than jumping two
+    /// refreshes of deceleration on a single on-screen interval.
+    #[cfg(any(target_os = "macos", test))]
+    pub(crate) fn on_rephase(&mut self, refresh: Duration) {
+        if let Some(running) = &mut self.running {
+            running.start += refresh;
+        }
     }
 
     /// When the coast ends, if one runs.
@@ -355,5 +394,66 @@ mod tests {
         assert_eq!(whole(-2.5), -2.);
         assert_eq!(whole(2.6), 3.);
         assert_eq!(whole(2.88), 3., "within an eighth");
+    }
+
+    #[test]
+    fn sample_step_glides_at_device_pixel_across_refresh_rates() {
+        let start = Instant::now();
+        for hz in [60_u32, 120, 144, 240] {
+            let frame = Duration::from_nanos(1_000_000_000 / u64::from(hz));
+            for step in [0.5_f32, 1. / 2.2] {
+                let (mut coast, lift) = flicked(3000., start);
+                assert!(coast.lifted(lift));
+                let mut at = lift + frame;
+                let mut total = 0.;
+                let mut steps = Vec::new();
+                while let Some(((_, dy), done)) = coast.sample_step(at, step) {
+                    total += dy;
+                    steps.push(dy);
+                    if done {
+                        break;
+                    }
+                    at += frame;
+                }
+                assert!(!coast.active(), "{hz}Hz step={step}: coast stayed active");
+                assert!(
+                    (total - 681.).abs() <= 1.,
+                    "{hz}Hz step={step}: unexpected total {total}"
+                );
+                for &dy in &steps {
+                    let px = dy / step;
+                    assert!(
+                        (px - px.round()).abs() < 1e-2,
+                        "{hz}Hz step={step}: non-pixel step {dy} ({px} px)"
+                    );
+                }
+                // Should contain 1-device-pixel tail steps (sub-point glide).
+                assert!(
+                    steps.iter().any(|&dy| dy > 0. && dy < 0.75),
+                    "{hz}Hz step={step}: missing sub-point device-pixel tail steps"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn rephase_keeps_coast_steps_monotonically_decelerating() {
+        let start = Instant::now();
+        let frame = Duration::from_micros(8333);
+        let (mut coast, lift) = flicked(3000., start);
+        assert!(coast.lifted(lift));
+        let mut prev = f32::INFINITY;
+        for i in 1..=12_u32 {
+            if i == 6 {
+                coast.on_rephase(frame);
+                continue;
+            }
+            let ((_, dy), _) = coast.sample_step(lift + frame * i, 0.5).unwrap();
+            assert!(
+                dy <= prev + 0.51,
+                "tick {i}: coast step jumped after rephase: prev={prev:.2}, dy={dy:.2}"
+            );
+            prev = dy;
+        }
     }
 }
