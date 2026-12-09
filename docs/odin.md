@@ -43,11 +43,11 @@ the release of the version an app asks for:
 name = "counter"
 
 [dependencies]
-zgx = { git = "https://github.com/zeronsh/zgx", subdir = "bindings/odin/zgx", version = "v0.2.1" }
+zgx = { git = "https://github.com/zeronsh/zgx", subdir = "bindings/odin/zgx", version = "v0.3.0" }
 ```
 
 ```sh
-opm sync          # the package, and zgx-foreign-<platform> from the v0.2.1 release
+opm sync          # the package, and zgx-foreign-<platform> from the v0.3.0 release
 opm run .         # builds with -collection:foreign=.opm/foreign
 ```
 
