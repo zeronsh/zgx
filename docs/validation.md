@@ -271,6 +271,8 @@ Known differences, not yet matched:
 
 - On a dark ground, Chrome draws its overlay thumb light, choosing by the ground's lightness. zgx draws it in its theme's colour, whatever is under it. `scrollbars_on_dark` shows the difference.
 
+Known differences, kept on purpose: Chrome draws default checkboxes, radios and range inputs in its own design, not the platform's. zgx draws them from its theme. Its checkbox and radio are 16 px with room for a focus ring, while Chrome's are 13 px. Its slider is a square thumb on a filled panel, while Chrome's is a round thumb on a pill track. `controls_toggles` and `controls_range` show the difference. Fields and buttons have no look of their own in either, so `controls_fields` and `controls_buttons` style both alike and match.
+
 ```sh
 cargo build -p zgx-gpu --example chrome_parity
 python3 scripts/parity/run.py --chrome <chrome-headless-shell> [--out DIR]
