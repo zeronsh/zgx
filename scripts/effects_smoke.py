@@ -28,7 +28,10 @@ def main():
                 if not select.select([xvfb.stdout], [], [], 30)[0]:
                     raise RuntimeError("owned Xvfb startup timed out")
                 display = ":" + xvfb.stdout.readline().strip()
-            env = dict(os.environ, DISPLAY=display, WINIT_X11_SCALE_FACTOR="1", ZGX_SECONDS="30", XDG_RUNTIME_DIR=runtime, XDG_CONFIG_HOME=runtime + "/config", XDG_CACHE_HOME=runtime + "/cache", GSETTINGS_BACKEND="memory", DBUS_SESSION_BUS_ADDRESS="unix:path=/nonexistent")
+            # The app's own timer closes it only if this probe dies: a loaded
+            # runner reached the pause after the 30 s it once had, and the
+            # app's last report, still moving, failed the pause.
+            env = dict(os.environ, DISPLAY=display, WINIT_X11_SCALE_FACTOR="1", ZGX_SECONDS="120", XDG_RUNTIME_DIR=runtime, XDG_CONFIG_HOME=runtime + "/config", XDG_CACHE_HOME=runtime + "/cache", GSETTINGS_BACKEND="memory", DBUS_SESSION_BUS_ADDRESS="unix:path=/nonexistent")
             for key in ("WAYLAND_DISPLAY", "SWAYSOCK", "I3SOCK", "AT_SPI_BUS_ADDRESS"):
                 env.pop(key, None)
             with (args.output / "openbox.log").open("w") as log:
@@ -66,6 +69,10 @@ def main():
                     deadline = time.monotonic() + 5
                     time.sleep(.25)
                     while True:
+                        # Reports end with the app: its last one isn't the
+                        # input's answer.
+                        if app.poll() is not None:
+                            raise RuntimeError(f"the effects app exited (status {app.returncode}) as the probe waited for a report: " + output.read_text()[-400:])
                         matches = re.findall(r'EFFECTS opacity=([\d.]+) blur=([\d.]+) fade=([\d.]+) animate=(true|false) x=([\d.]+)', output.read_text())
                         if not matches:
                             # The window can show before the first report.
