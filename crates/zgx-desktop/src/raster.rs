@@ -1402,6 +1402,10 @@ impl Raster {
             drawn,
         } = &mut *shared;
         let mut fonts = fonts.borrow_mut();
+        // Its glyphs' origin as the GPU renderer places it (on macOS, past
+        // its pixel by their place within it).
+        let (gx, phase) = zgx_gpu::text_origin(bounds.x);
+        let gx = gx as i32;
         let Some((places, underlines, key)) = zgx_gpu::plain_glyph_places(
             &mut fonts,
             &mut cache.borrow_mut(),
@@ -1411,6 +1415,7 @@ impl Raster {
             bounds.width,
             bounds.height,
             1.,
+            phase,
         ) else {
             return false;
         };
@@ -1419,17 +1424,12 @@ impl Raster {
             return true;
         };
         let (x0, y0, x1, y1) = self.region(clip);
-        // Its origin on a whole pixel, as the GPU renderer snaps it; its
-        // glyphs' as it places them (on macOS, a quarter of a pixel along by
-        // their place within it).
+        // Its origin on a whole pixel, as the GPU renderer snaps it.
         let (ox, oy) = (bounds.x.round() as i32, bounds.y.round() as i32);
-        let (gx, phase) = zgx_gpu::text_origin(bounds.x);
-        let gx = gx as i32;
         // Thickened for its colour as the GPU renderer keys its glyphs
         // (macOS's font smoothing; none elsewhere).
         let smoothing = zgx_gpu::text::smoothing(color);
         for (key, x, y) in places {
-            let (key, x) = zgx_gpu::phase_glyph(key, x, phase);
             let key = zgx_gpu::text::smoothed(key, smoothing);
             if !images.contains_key(&key) {
                 let image = zgx_gpu::glyph_image(swash, &mut fonts, key);
@@ -1543,6 +1543,10 @@ impl Raster {
             drawn,
         } = &mut *shared;
         let mut fonts = fonts.borrow_mut();
+        // Its glyphs' origin as the GPU renderer places it (on macOS, past
+        // its pixel by their place within it).
+        let (gx, phase) = zgx_gpu::text_origin(bounds.x);
+        let gx = gx as i32;
         let (places, decorations, key) = zgx_gpu::rich_glyph_places(
             &mut fonts,
             &mut cache.borrow_mut(),
@@ -1550,18 +1554,15 @@ impl Raster {
             bounds.width,
             bounds.height,
             1.,
+            phase,
         );
         drawn.extend(key);
         let Some(clip) = intersect(bounds, clip) else {
             return true;
         };
         let region = self.region(clip);
-        // Its origin on a whole pixel, as the GPU renderer snaps it; its
-        // glyphs' as it places them (on macOS, a quarter of a pixel along by
-        // their place within it).
+        // Its origin on a whole pixel, as the GPU renderer snaps it.
         let (ox, oy) = (bounds.x.round() as i32, bounds.y.round() as i32);
-        let (gx, phase) = zgx_gpu::text_origin(bounds.x);
-        let gx = gx as i32;
         let paint = |raster: &mut Self, background: bool| {
             for d in decorations.iter().filter(|d| d.background == background) {
                 let (left, top) = (
@@ -1589,7 +1590,6 @@ impl Raster {
         // A run's level worked out once, not per glyph (as the renderer).
         let mut last: Option<(usize, Color, u8)> = None;
         for (key, x, y, run) in places {
-            let (key, x) = zgx_gpu::phase_glyph(key, x, phase);
             let (color, smoothing) = match last {
                 Some((at, color, smoothing)) if at == run => (color, smoothing),
                 _ => {

@@ -6720,8 +6720,9 @@ fn text_lands_on_whole_device_pixels() {
     };
     let on = draw(10., 10.);
     assert!(on.chunks(4).any(|p| p[3] == 255), "drawn");
-    // On macOS a text keeps its place along the line within the pixel, by
-    // quarters, as Chrome's there does: only its line snaps.
+    // On macOS a text keeps its place along the line within the pixel, each
+    // glyph on the nearest quarter, as Chrome's there does: only its line
+    // snaps.
     #[cfg(not(target_os = "macos"))]
     {
         assert!(on == draw(10.3, 10.3), "0.3 off draws as on the pixel");
@@ -6731,16 +6732,15 @@ fn text_lands_on_whole_device_pixels() {
     {
         assert!(on == draw(10., 10.3), "0.3 down draws as on the pixel");
         assert!(draw(10., 11.) == draw(10., 10.7), "0.7 down as on the next");
-        assert!(on == draw(10.1, 10.), "a tenth along as on the pixel");
-        assert!(
-            draw(10.25, 10.) == draw(10.3, 10.),
-            "0.3 along as a quarter"
-        );
         assert!(on != draw(10.25, 10.), "a quarter along is drawn so");
-        assert!(
-            draw(11., 10.) == draw(10.9, 10.),
-            "0.9 along as on the next"
-        );
+        // Each glyph on the quarter nearest its own place: a pixel along,
+        // the same picture a column on.
+        let next = draw(11., 10.);
+        let row = 80 * 4;
+        for y in 0..40 {
+            let (on, next) = (&on[y * row..][..row], &next[y * row..][..row]);
+            assert!(on[..row - 4] == next[4..], "a pixel along, row {y}");
+        }
     }
 }
 

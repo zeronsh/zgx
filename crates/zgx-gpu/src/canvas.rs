@@ -2319,11 +2319,11 @@ fn draw_label(
     let zoom = scale * view.scale;
     let upright = label.transform == zgx::affine::Affine::IDENTITY;
     // An upright text's glyphs placed as the GPU renderer places them: on
-    // macOS a quarter of a pixel along by their place within it
+    // macOS past their pixel by their place within it
     // (`text_origin`).
     let (left, phase) = match upright {
         true => crate::text_origin((view.x + x * view.scale) * scale),
-        false => (0., 0),
+        false => (0., 0.),
     };
     let glyphs = rasterize_scaled(
         text,
@@ -2532,7 +2532,7 @@ fn label_box(label: &CanvasText, text: &mut crate::text::CpuTextRaster) -> (f32,
 }
 /// `text` rasterized by `raster` at `scale` device pixels a point, each
 /// glyph placed as the GPU renderer places it (`styled_glyphs`: below 2x on
-/// whole pixels), `phase` quarters of a pixel past its origin's whole one
+/// whole pixels), `phase` of a pixel past its origin's whole one
 /// (`text_origin`), and thickened as it does for `color` (macOS's font
 /// smoothing): its position and image in pixels.
 #[allow(clippy::too_many_arguments)]
@@ -2545,19 +2545,23 @@ fn rasterize_scaled(
     font: &zgx::text_layout::FontStyle,
     scale: f32,
     color: zgx::scene::Color,
-    phase: u8,
+    phase: f32,
 ) -> Vec<(i32, i32, Arc<cosmic_text::SwashImage>)> {
     // Laid out in points once, placed at this scale each time.
     let lines = raster.layout(text, size, width, height, font);
     let runs = crate::text::LaidRuns::new(&lines);
-    let glyphs = crate::styled_glyphs(Vec::new(), runs, scale, |_, _| 0);
+    #[allow(unused_mut)]
+    let mut glyphs = crate::styled_glyphs(Vec::new(), runs, scale, |_, _| 0);
+    #[cfg(target_os = "macos")]
+    crate::shift_glyphs(&mut glyphs, 0., phase);
+    #[cfg(not(target_os = "macos"))]
+    let _ = phase;
     let smoothing = crate::text::smoothing(color);
     glyphs
         .into_iter()
         .filter_map(|glyph| {
-            let (key, x) = crate::phase_glyph(glyph.key, glyph.x, phase);
-            let key = crate::text::smoothed(key, smoothing);
-            Some((x as i32, glyph.y as i32, raster.glyph(key)?))
+            let key = crate::text::smoothed(glyph.key, smoothing);
+            Some((glyph.x as i32, glyph.y as i32, raster.glyph(key)?))
         })
         .collect()
 }

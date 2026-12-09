@@ -300,7 +300,7 @@ fn a_flat_top_lands_on_a_whole_row_on_linux() {
     for size in [12f32, 13., 14., 15., 16.] {
         let text: Arc<str> = "ETZz".into();
         let (places, ..) = zgx_gpu::plain_glyph_places(
-            &mut fonts, &mut cache, &text, size, &font, 10_000., 100., 1.,
+            &mut fonts, &mut cache, &text, size, &font, 10_000., 100., 1., 0.,
         )
         .expect("plain text");
         assert_eq!(places.len(), 4);

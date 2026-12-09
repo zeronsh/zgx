@@ -2,7 +2,7 @@
 //! as Chrome's there do (Skia's subpixel glyphs): a label a quarter pixel
 //! along (a flex item after others of fractional widths) is drawn a
 //! quarter pixel along, not rounded to the nearest whole pixel with every
-//! glyph in it.
+//! glyph in it. Each glyph is on the quarter nearest its own place.
 use zgx::scene::*;
 use zgx_gpu::{GpuRenderer, text::FontData};
 
@@ -11,6 +11,12 @@ const GEIST: &[u8] = include_bytes!("fonts/GeistVariable-subset.ttf");
 /// The middle of the ink of "l" drawn from `x`, at 1x: its columns'
 /// coverage weighed by where they are.
 fn ink_middle(x: f32) -> f32 {
+    ink_middle_of("l", x, 0)
+}
+
+/// The middle of the ink of `text` drawn from `x`, at 1x, of the columns
+/// from `from` on.
+fn ink_middle_of(text: &str, x: f32, from: usize) -> f32 {
     let (w, h) = (60, 30);
     let mut gpu = GpuRenderer::new(w, h).expect("a GPU adapter");
     gpu.set_scale_factor(1.);
@@ -23,7 +29,7 @@ fn ink_middle(x: f32) -> f32 {
     let node = scene.append(
         scene.root(),
         NodeKind::Text {
-            text: "l".into(),
+            text: text.into(),
             font_size: 13.,
             color: Color(255, 255, 255, 255),
         },
@@ -46,7 +52,7 @@ fn ink_middle(x: f32) -> f32 {
     let pixels = gpu.readback().unwrap();
     let (mut sum, mut weighed) = (0., 0.);
     for row in 0..h as usize {
-        for column in 0..w as usize {
+        for column in from..w as usize {
             let ink = pixels[(row * w as usize + column) * 4 + 1] as f32;
             sum += ink;
             weighed += ink * (column as f32 + 0.5);
@@ -54,6 +60,37 @@ fn ink_middle(x: f32) -> f32 {
     }
     assert!(sum > 0., "ink drawn");
     weighed / sum
+}
+
+/// Each glyph lands on the quarter nearest its own place, as Skia rounds
+/// it, not its text's quarter added to its own within the text rounded
+/// already (up to a quarter more off): the last "l" of "l   l" from any
+/// place is drawn as a lone "l" from where that glyph lies.
+#[test]
+fn each_glyph_is_on_the_quarter_nearest_its_own_place() {
+    let advance = {
+        let fonts = zgx_gpu::TextServices::new().text_system();
+        let mut fonts = fonts.borrow_mut();
+        FontData::new(GEIST.to_vec()).unwrap().install(&mut fonts);
+        let font = zgx::text_layout::FontStyle {
+            family: "Geist".into(),
+            ..Default::default()
+        };
+        let shaped = zgx_gpu::text::ShapedText::with_font(&mut fonts, "l   l", 13., None, &font);
+        zgx::text_layout::TextLayout::caret(&shaped, 4).x
+    };
+    assert!(advance.fract() != 0., "the second glyph off the pixel grid");
+    for sixteenth in 0..16 {
+        let at = 10. + sixteenth as f32 / 16.;
+        // The last glyph's columns, well past the first's.
+        let from = (at + advance).floor() as usize - 1;
+        let second = ink_middle_of("l   l", at, from);
+        let alone = ink_middle_of("l", at + advance, from);
+        assert!(
+            (second - alone).abs() < 0.05,
+            "from {at}: drawn at {second}, alone at {alone}"
+        );
+    }
 }
 
 #[test]
