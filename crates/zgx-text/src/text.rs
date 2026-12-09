@@ -2928,6 +2928,40 @@ mod rich_tests {
         );
         assert_eq!(medium, regular, "its own Book, not Geist's Medium");
     }
+    /// A face kerned by its `kern` table alone (no GPOS) is kerned by it:
+    /// harfrust makes the table's caches at the first run that applies it,
+    /// not when the face is loaded (most faces with one kern by GPOS).
+    #[test]
+    fn a_face_kerned_by_its_kern_table_alone_is_kerned() {
+        // DejaVu Sans with the tables named renamed to tags nothing reads,
+        // each still in the directory's order.
+        let width = |renames: &[(&[u8; 4], &[u8; 4])]| {
+            let mut bytes = include_bytes!("../../zgx-desktop/assets/DejaVuSans.ttf").to_vec();
+            let tables = usize::from(u16::from_be_bytes([bytes[4], bytes[5]]));
+            for record in (0..tables).map(|i| 12 + 16 * i) {
+                for (from, to) in renames {
+                    if bytes[record..record + 4] == from[..] {
+                        bytes[record..record + 4].copy_from_slice(&to[..]);
+                    }
+                }
+            }
+            let mut db = cosmic_text::fontdb::Database::new();
+            db.load_font_data(bytes);
+            let mut fonts = FontSystem::new_with_locale_and_db("en-US".into(), db);
+            let font = FontStyle {
+                family: zgx::text_layout::FontFamily::Named("DejaVu Sans".into()),
+                ..Default::default()
+            };
+            ShapedText::with_font(&mut fonts, "AVAVAV To", 40., None, &font)
+                .size()
+                .0
+        };
+        let unkerned = width(&[(b"GPOS", b"GPOR"), (b"kern", b"kerm")]);
+        let by_gpos = width(&[(b"kern", b"kerm")]);
+        let by_kern = width(&[(b"GPOS", b"GPOR")]);
+        assert!(by_gpos < unkerned - 5., "{by_gpos} {unkerned}");
+        assert!(by_kern < unkerned - 5., "{by_kern} {unkerned}");
+    }
     #[test]
     fn one_line_ellipsis_cuts_inside_the_word_that_overflows() {
         use zgx::text_layout::{TextOptions, TextOverflow};

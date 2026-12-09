@@ -1,9 +1,10 @@
 use super::aat::layout::DELETED_GLYPH;
 use alloc::boxed::Box;
+use alloc::vec::Vec;
 use read_fonts::{
     tables::{
         aat,
-        kern::{Subtable, Subtable0, Subtable2, Subtable3, SubtableKind},
+        kern::{Kern, Subtable, Subtable0, Subtable2, Subtable3, SubtableKind},
     },
     types::{GlyphId, GlyphId16},
 };
@@ -37,7 +38,8 @@ pub fn hb_ot_layout_kern(
 ) -> Option<()> {
     let mut c = AatApplyContext::new(plan, face, buffer);
 
-    let (kern, subtable_caches) = c.face.aat_tables.kern.as_ref()?;
+    let (kern, caches) = c.face.aat_tables.kern.as_ref()?;
+    let subtable_caches = caches.get(kern);
 
     let mut subtable_idx = 0;
 
@@ -615,5 +617,58 @@ impl KernSubtableCache {
             second_set,
             class_cache: Box::new(ClassCache::new()),
         }
+    }
+}
+
+/// zgx: a face's `kern` subtables' caches (the glyphs each pairs, as sets),
+/// made at the first run that applies `kern`. A face whose GPOS kerns never
+/// does (the table is kept for old renderers: DejaVu, FreeSans, Liberation),
+/// and making them when the face was loaded cost every such face its every
+/// pair: an eighth of a chat app's start on Linux. Without `std`, they are
+/// made with the face, as before.
+#[derive(Default)]
+pub(crate) struct KernCaches {
+    #[cfg(feature = "std")]
+    num_glyphs: u32,
+    #[cfg(feature = "std")]
+    caches: std::sync::OnceLock<Vec<KernSubtableCache>>,
+    #[cfg(not(feature = "std"))]
+    caches: Vec<KernSubtableCache>,
+}
+
+impl KernCaches {
+    #[cfg(feature = "std")]
+    pub(crate) fn new(_kern: Option<&Kern>, num_glyphs: u32) -> Self {
+        Self {
+            num_glyphs,
+            caches: std::sync::OnceLock::new(),
+        }
+    }
+
+    #[cfg(not(feature = "std"))]
+    pub(crate) fn new(kern: Option<&Kern>, num_glyphs: u32) -> Self {
+        Self {
+            caches: kern.map_or_else(Vec::new, |kern| Self::made(kern, num_glyphs)),
+        }
+    }
+
+    /// Each subtable's cache, in the table's order (a subtable that fails to
+    /// read has none).
+    #[cfg(feature = "std")]
+    pub(crate) fn get(&self, kern: &Kern) -> &[KernSubtableCache] {
+        self.caches
+            .get_or_init(|| Self::made(kern, self.num_glyphs))
+    }
+
+    #[cfg(not(feature = "std"))]
+    pub(crate) fn get(&self, _kern: &Kern) -> &[KernSubtableCache] {
+        &self.caches
+    }
+
+    fn made(kern: &Kern, num_glyphs: u32) -> Vec<KernSubtableCache> {
+        kern.subtables()
+            .filter_map(Result::ok)
+            .map(|subtable| KernSubtableCache::new(&subtable, num_glyphs))
+            .collect()
     }
 }

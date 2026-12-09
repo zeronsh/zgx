@@ -7,7 +7,7 @@ pub mod map;
 
 use crate::hb::aat::layout_kerx_table::KerxSubtableCache;
 use crate::hb::aat::layout_morx_table::MorxSubtableCache;
-use crate::hb::kerning::KernSubtableCache;
+use crate::hb::kerning::KernCaches;
 use crate::hb::tables::TableRanges;
 use alloc::vec::Vec;
 use read_fonts::{
@@ -18,7 +18,8 @@ use read_fonts::{
 #[derive(Default)]
 pub struct AatCache {
     pub morx: Vec<MorxSubtableCache>,
-    pub kern: Vec<KernSubtableCache>,
+    /// zgx: made at the first run that applies `kern` (`KernCaches`).
+    pub kern: KernCaches,
     pub kerx: Vec<KerxSubtableCache>,
 }
 
@@ -46,16 +47,7 @@ impl AatCache {
                 }
             }
         }
-        if let Ok(kern) = font.kern() {
-            for subtable in kern.subtables() {
-                let Ok(subtable) = subtable else {
-                    continue;
-                };
-                cache
-                    .kern
-                    .push(KernSubtableCache::new(&subtable, num_glyphs));
-            }
-        }
+        cache.kern = KernCaches::new(font.kern().ok().as_ref(), num_glyphs);
         if let Ok(kerx) = font.kerx() {
             for subtable in kerx.subtables().iter() {
                 let Ok(subtable) = subtable else {
@@ -74,7 +66,7 @@ impl AatCache {
 pub struct AatTables<'a> {
     pub morx: Option<(Morx<'a>, &'a [MorxSubtableCache])>,
     pub ankr: Option<Ankr<'a>>,
-    pub kern: Option<(Kern<'a>, &'a [KernSubtableCache])>,
+    pub kern: Option<(Kern<'a>, &'a KernCaches)>,
     pub kerx: Option<(Kerx<'a>, &'a [KerxSubtableCache])>,
     pub trak: Option<Trak<'a>>,
     pub feat: Option<Feat<'a>>,
@@ -90,7 +82,7 @@ impl<'a> AatTables<'a> {
         let kern = table_ranges
             .kern
             .resolve_table(font)
-            .map(|table| (table, cache.kern.as_slice()));
+            .map(|table| (table, &cache.kern));
         let kerx = table_ranges
             .kerx
             .resolve_table(font)
