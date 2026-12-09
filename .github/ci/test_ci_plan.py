@@ -138,12 +138,14 @@ class RuleTests(unittest.TestCase):
 
     def test_disabled_optional_dependencies_do_not_trigger_unrelated_jobs(self):
         # Optional crates that a job does not enable via features should not
-        # trigger that job (e.g. zgx-audio does not trigger perf/macos-metal/linux-gpu).
-        for job in ("linux-gpu", "linux-odin", "macos-metal", "perf"):
+        # trigger that job (e.g. zgx-audio does not trigger macos-metal/linux-gpu;
+        # zgx-c depends on it, so linux-odin and perf's micro_c_bench do).
+        for job in ("linux-gpu", "macos-metal"):
             self.assertNotIn(job, plan.jobs_for("crates/zgx-audio/src/lib.rs"), job)
         for job in ("linux-wasm", "linux-odin", "macos-metal"):
             self.assertNotIn(job, plan.jobs_for("crates/zgx-3d/src/lib.rs"), job)
-        for job in ("linux-gpu", "linux-odin", "macos-metal"):
+        # zgx-c's terminal embed depends on zgx-terminal: linux-odin runs.
+        for job in ("linux-gpu", "macos-metal"):
             self.assertNotIn(job, plan.jobs_for("crates/zgx-terminal/src/lib.rs"), job)
         for job in ("linux-gpu", "linux-probes", "linux-odin", "macos-metal", "perf"):
             self.assertNotIn(job, plan.jobs_for("crates/zgx-ghostty-sys/src/lib.rs"), job)
