@@ -164,3 +164,6 @@ style.y                 y
 style.z                 z
 style.zoom              zoom
 style.zoom_fixed        zoom_fixed
+# A style's value given as a state, or a function of states, followed in
+# place: a state overload of each style that takes one, and `reactive_style`.
+type.Reactive           reactive_style

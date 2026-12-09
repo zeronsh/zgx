@@ -204,6 +204,38 @@ style :: proc {
 	word_prop,
 }
 
+// A style following a state (`ui.w(width)` of a `ui.Num`, `ui.bg(shade)` of
+// an `ui.Int` holding 0xRRGGBBAA, below 0 for none): restyled in place as
+// it changes, never built again. Its element is styled apart, as one with
+// a hover style is, so a style given a value pays nothing for it.
+@(private)
+followed :: proc(s: Style, tag: u8, state: rawptr) -> Group {
+	b := builder()
+	start := u32(len(b.staged))
+	append(&b.staged, Raw_Prop{prop = u16(s), tag = tag, a = u64(uintptr(state))})
+	return {start, 1}
+}
+// Gives a style and its value (any style proc's result, `ui.fade(a, b)`),
+// reading what states it likes.
+Style_Fn :: proc(data: rawptr) -> Prop
+@(private)
+call_follow :: proc "c" (data, user: rawptr, out: ^Raw_Prop) {
+	context = handler_context
+	out^ = Raw_Prop((cast(Style_Fn)data)(user))
+}
+// Any style as `f` gives it, asked again as the states it reads change, as
+// Luau's `w = function() return n:get() end` is: what a state alone can't
+// carry (a pair, sides, corners, a token, a word), or a value made from
+// several. Restyled in place, never built again.
+//
+//	ui.column({ui.reactive_style(proc(_: rawptr) -> ui.Prop {return ui.fade(ui.get(edge), 8)}), ...})
+reactive_style :: proc(f: Style_Fn, data: rawptr = nil) -> Group {
+	b := builder()
+	start := u32(len(b.staged))
+	append(&b.staged, Raw_Prop{prop = EXTRA_FOLLOW, tag = TAG_FN, a = u64(uintptr(rawptr(call_follow))), b = u64(uintptr(rawptr(f))), c = u64(uintptr(data))})
+	return {start, 1}
+}
+
 num :: #force_inline proc(s: Style, v: f32) -> Prop {
 	return {prop = u16(s), tag = TAG_NUM, a = transmute(u64)f64(v)}
 }

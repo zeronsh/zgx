@@ -187,6 +187,7 @@ fn generated() -> String {
         ("LABEL", extra::LABEL),
         ("AREA", extra::AREA),
         ("ON_SUBMIT", extra::ON_SUBMIT),
+        ("FOLLOW", extra::FOLLOW),
     ] {
         writeln!(w, "EXTRA_{name} :: u16({value:#06x})").unwrap();
     }
@@ -432,8 +433,32 @@ fn styles() -> String {
             assert!(names.contains(style), "{style} is no style");
             let id = ident(style);
             let mut procs = Vec::new();
-            for take in takes.split(' ') {
+            // The state it follows, as its value's kind's (`followed`): a
+            // number's, a colour as 0xRRGGBBAA, a text's, a switch's.
+            let has = |kind: &str| takes.split(' ').any(|t| t == kind);
+            let state = match () {
+                _ if ELEMENTS_TOO.contains(style) => None,
+                _ if has("f32") => Some("Num"),
+                _ if has("Rgba") => Some("Int"),
+                _ if has("string") => Some("Str"),
+                _ if has("bool") => Some("Bool"),
+                _ => None,
+            };
+            let all: Vec<&str> = takes.split(' ').chain(state).collect();
+            for take in all.iter().copied() {
                 let (suffix, body) = match take {
+                    "Num" | "Int" | "Str" | "Bool" => (
+                        "followed",
+                        format!(
+                            "(s: {take}) -> Group {{return followed(.{id}, TAG_STATE_{}, rawptr(s))}}",
+                            match take {
+                                "Num" => "NUM",
+                                "Int" => "INT",
+                                "Str" => "STR",
+                                _ => "BOOL",
+                            }
+                        ),
+                    ),
                     "f32" => ("num", format!("(v: f32) -> Prop {{return num(.{id}, v)}}")),
                     "bool" => (
                         "on",
@@ -500,7 +525,7 @@ fn styles() -> String {
                         format!("(t: {scale}) -> Prop {{return token_prop(.{id}, u32(t))}}"),
                     ),
                 };
-                if !takes.contains(' ') {
+                if all.len() == 1 {
                     // A style named as an element is (`grid`): the
                     // element's area groups the two under the name.
                     match ELEMENTS_TOO.contains(style) {
