@@ -152,6 +152,11 @@ def main():
                 assert opened["first_line"] == lines[0] and opened["last_line"] == lines[-1], opened
                 capture("opened")
                 xdo("mousemove", "--sync", "--window", window, 200, 70, "click", 1)
+                # The click lands mid-line: once it has, the caret at 0 is
+                # ctrl+Home's. A loaded runner's report from before the click
+                # (caret 0 as it opened) was taken for it; the composition
+                # then went in where the click put the caret.
+                until("the click places the caret", lambda s: s["focus"] > 0)
                 key("ctrl+Home")
                 until("the caret at the start", lambda s: s["focus"] == 0)
                 use_ibus_engine(env, "libpinyin", ime)
