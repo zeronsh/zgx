@@ -3775,6 +3775,9 @@ pub struct Scene {
     /// (`Isolation::Watched`), with their own ink then: `rewatch` looks
     /// at each as a flush starts for a change under it.
     watched: Vec<(NodeId, Option<Rect>)>,
+    /// `overlaps_within`'s nodes to look in and inks, kept for the next.
+    overlap_stack: Vec<NodeId>,
+    overlap_inks: Vec<Rect>,
     /// Translucent nodes over overlapping content (`Isolation::Grouped`):
     /// layers the invalidation walks don't mark, `mark_groups` does.
     grouped: Vec<NodeId>,
@@ -4198,6 +4201,8 @@ impl Scene {
             isolation_count: 0,
             regroup: Vec::new(),
             watched: Vec::new(),
+            overlap_stack: Vec::new(),
+            overlap_inks: Vec::new(),
             grouped: Vec::new(),
             ended: [NodeId {
                 index: 0,
@@ -11256,6 +11261,8 @@ impl Scene {
     /// layer coming and going as its parts move would repaint it each time.
     #[inline(never)]
     fn regroup(&mut self) {
+        let mut stack = std::mem::take(&mut self.overlap_stack);
+        let mut inks = std::mem::take(&mut self.overlap_inks);
         while let Some(id) = self.regroup.pop() {
             if !self.contains(id) || self.node(id).isolation() != Isolation::Queued {
                 continue;
@@ -11263,7 +11270,7 @@ impl Scene {
             if never_held(self.node(id)) {
                 // It holds nothing, as it never has: a first child queues it.
                 self.node_mut(id).set_isolation(Isolation::None);
-            } else if self.overlaps_within(id) {
+            } else if self.overlaps_within(id, &mut stack, &mut inks) {
                 self.damage_subtree(id);
                 self.node_mut(id).set_isolation(Isolation::Grouped);
                 self.grouped.push(id);
@@ -11276,6 +11283,8 @@ impl Scene {
                 self.watched.push((id, own));
             }
         }
+        self.overlap_stack = stack;
+        self.overlap_inks = inks;
     }
     /// `id` became a group as a flush starts, after `mark_groups`: each
     /// layer holding it (isolated, grouped or promoted) paints it anew.
@@ -11294,9 +11303,9 @@ impl Scene {
     /// children's against each other's, and so on down; a layer inside it
     /// paints as one. Inks are bounds, so overlap may be found where shapes
     /// only come near: a group then, which paints them right all the same.
-    fn overlaps_within(&self, id: NodeId) -> bool {
-        let mut stack = vec![id];
-        let mut inks = Vec::new();
+    fn overlaps_within(&self, id: NodeId, stack: &mut Vec<NodeId>, inks: &mut Vec<Rect>) -> bool {
+        stack.clear();
+        stack.push(id);
         while let Some(at) = stack.pop() {
             let node = self.node(at);
             let children = self.children_raw(node);
@@ -11329,7 +11338,7 @@ impl Scene {
                     stack.push(child);
                 }
             }
-            if any_overlap(&mut inks) {
+            if any_overlap(inks) {
                 return true;
             }
         }
@@ -11340,7 +11349,9 @@ impl Scene {
     /// (`regroup`) where something under it changed: a child's cached ink
     /// cleared, as an invalidation walk clears it up from any change below
     /// (the look worked each out), or its own ink other than it was. Its
-    /// own fade or move clears its own alone: no look. Before anything in
+    /// own fade or move clears its own alone: no look. Its own cached ink
+    /// still there (`groups_settled` works it out), nothing under it or of
+    /// it changed: a walk up from any change clears it. Before anything in
     /// the flush asks for inks again.
     #[inline(never)]
     fn rewatch(&mut self) {
@@ -11351,6 +11362,9 @@ impl Scene {
                 return false;
             }
             let node = self.node(id);
+            if node.bounds_valid.get() & INK_VALID != 0 {
+                return true;
+            }
             let changed = self
                 .children_raw(node)
                 .iter()
@@ -11421,11 +11435,17 @@ impl Scene {
         }
     }
     /// After `groups_changed` and the drop shadows' inks: what's queued is
-    /// looked at (`regroup`), and each group's children's inks worked out
-    /// for the next change under it to clear.
+    /// looked at (`regroup`), and each group's children's inks, and each
+    /// watched node's own, worked out for the next change under it to
+    /// clear.
     #[inline(never)]
     fn groups_settled(&mut self) {
         self.regroup();
+        for &(id, _) in &self.watched {
+            if self.node(id).bounds_valid.get() & INK_VALID == 0 {
+                self.ink_alone(id);
+            }
+        }
         for &id in &self.grouped {
             let node = self.node(id);
             for &child in self.children_raw(node) {
