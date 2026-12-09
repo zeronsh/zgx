@@ -455,3 +455,46 @@ find :: proc(s: Str, query: string, match_case := true, limit := -1, allocator :
 	return
 }
 
+
+// A style following a number state at once, mapped in zgx with no proc
+// called as the state changes (`ui.map`): `from`'s start gives `to`'s
+// start, its end `to`'s end, in a line between; `clamp` holds it within
+// `to`. Each end is a number, or a state followed. A range of no width (or
+// an end not a finite number) gives `to`'s start, or 0. A scrollbar
+// thumb's `top` following a list's offset:
+//
+//	ui.mapped(.Top, offset, {0, limit}, {0, track}, clamp = true)
+Map_End :: union {
+	f64,
+	Num,
+}
+mapped_num :: proc(style: Style, source: Num, from, to: [2]Map_End, clamp := false) -> Group {
+	return map_group(style, TAG_STATE_NUM, rawptr(source), from, to, clamp)
+}
+mapped_scroll :: proc(style: Style, source: Scroll, from, to: [2]Map_End, clamp := false) -> Group {
+	return map_group(style, TAG_STATE_F32, rawptr(source), from, to, clamp)
+}
+mapped :: proc {
+	mapped_num,
+	mapped_scroll,
+}
+@(private)
+map_group :: proc(style: Style, tag: u8, source: rawptr, from, to: [2]Map_End, clamp: bool) -> Group {
+	word := u32(style)
+	if clamp {word |= 1 << 16}
+	ends: [4]u64
+	for e, i in ([4]Map_End{from[0], from[1], to[0], to[1]}) {
+		switch v in e {
+		case f64:
+			ends[i] = transmute(u64)v
+		case Num:
+			ends[i] = u64(uintptr(v))
+			word |= 1 << (17 + u32(i))
+		}
+	}
+	b := builder()
+	start := u32(len(b.staged))
+	append(&b.staged, Raw_Prop{prop = EXTRA_MAP, tag = tag, word = word, a = u64(uintptr(source)), b = ends[0], c = ends[1]})
+	append(&b.staged, Raw_Prop{prop = EXTRA_MAP_TO, a = ends[2], b = ends[3]})
+	return {start, 2}
+}

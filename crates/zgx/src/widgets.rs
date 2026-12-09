@@ -7953,7 +7953,9 @@ impl Ui {
         // the text they are for.
         let draw_line_count: Cell<Option<(u64, usize)>> = Cell::new(None);
         let sized_by_content = Cell::new(false);
-        let draw_semantic_revision: Cell<Option<u64>> = Cell::new(None);
+        // The text's revision told to assistive technology, and whether
+        // as a password's.
+        let draw_semantic_revision: Cell<Option<(u64, bool)>> = Cell::new(None);
         let watched_theme = theme.clone();
         let refresh: Rc<dyn Fn()> = Rc::new(move || {
             let e = edit.borrow();
@@ -9289,14 +9291,27 @@ impl Ui {
                 }));
             }
             let mut semantics = sem.borrow_mut();
+            // A password's text is a bullet per character to assistive
+            // technology, as a platform's secure field is: never the text.
+            // Its selection counts in bullets.
+            let secure = draw_hint.secure.get();
+            let told = match secure {
+                true => {
+                    let bullets = |at: usize| {
+                        e.slice(0..at.min(e.len())).chars().count() * '\u{2022}'.len_utf8()
+                    };
+                    (bullets(selection.anchor), bullets(selection.focus))
+                }
+                false => (selection.anchor, selection.focus),
+            };
             // The text, when it changed (a long document isn't compared on a
             // scroll); the selection always.
-            if draw_semantic_revision.get() == Some(e.revision()) {
-                semantics.update_text_selection(
-                    root,
-                    (selection.anchor, selection.focus),
-                    draw_read_only.get(),
-                );
+            if draw_semantic_revision.get() == Some((e.revision(), secure)) {
+                semantics.update_text_selection(root, told, draw_read_only.get());
+            } else if secure {
+                let bullets = "\u{2022}".repeat(e.text().chars().count());
+                semantics.update_text_input(root, &bullets, told, draw_read_only.get());
+                draw_semantic_revision.set(Some((e.revision(), secure)));
             } else {
                 match e.long_text() {
                     // A long text shared, not copied.
@@ -9313,7 +9328,7 @@ impl Ui {
                         draw_read_only.get(),
                     ),
                 }
-                draw_semantic_revision.set(Some(e.revision()));
+                draw_semantic_revision.set(Some((e.revision(), secure)));
             }
             // Its atoms, each one unit to a reader (a text area with atoms
             // alone: most never have one).
@@ -9970,6 +9985,18 @@ impl Ui {
                 }
                 InputEvent::SetTextSelection { anchor, focus } => {
                     let mut edit = editor.borrow_mut();
+                    // A password's offsets count the bullets it tells.
+                    let (anchor, focus) = match hint.secure.get() {
+                        true => {
+                            let text = edit.text();
+                            let at = |told: usize| {
+                                let chars = told / '\u{2022}'.len_utf8();
+                                text.char_indices().nth(chars).map_or(text.len(), |(i, _)| i)
+                            };
+                            (at(anchor), at(focus))
+                        }
+                        false => (anchor, focus),
+                    };
                     edit.set_selection(anchor, focus);
                     position.set(TextPosition {
                         byte_offset: edit.selection().focus,

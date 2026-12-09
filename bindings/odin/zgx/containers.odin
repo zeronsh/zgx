@@ -253,6 +253,54 @@ release_scrollbar_style :: proc(s: Scrollbar) {zgx_scrollbar_style_release(rawpt
 // list's or a text area's.
 scrollbar_style :: proc(s: Scrollbar) -> Prop {return {prop = in_containers(EXTRA_SCROLLBAR_STYLE), a = u64(uintptr(rawptr(s)))}}
 
+// A subtree's theme (Luau's `theme`): an element and what it holds take
+// another theme, or some tokens of their own, as a preview of a theme or a
+// card in the accent of its team. Made once (`make_theme`); let go of once
+// no tree being built names it (an element keeps its own).
+//
+//	inverted := ui.make_theme("zgx-dark")
+//	team := ui.make_theme(tokens = {{ui.token("accent"), "#e5484d"}})
+//	ui.column({ui.theme(team), ui.button({ui.button_variant(.Primary), "Join"})})
+Theme :: distinct rawptr
+@(private)
+Raw_Theme_Token :: struct {
+	token: u32,
+	expr:  [^]u8,
+	len:   uint,
+}
+Theme_Token :: struct {
+	token: Token,
+	// A theme expression: `"#e5484d"`, `"{surface.raised}"`.
+	expr:  string,
+}
+// The theme named `name` (none, the window's, if empty) with `tokens` given
+// these values over it; `fixed_text_size` keeps its font sizes whatever the
+// system's text size (a terminal's grid). Nil if a token's expression is no
+// value of it.
+make_theme :: proc(name := "", tokens: []Theme_Token = nil, fixed_text_size := false) -> Theme {
+	raw := make([]Raw_Theme_Token, len(tokens), context.temp_allocator)
+	for t, i in tokens {raw[i] = {t.token.id, raw_data(t.expr), uint(len(t.expr))}}
+	return Theme(zgx_theme_new(raw_data(name), uint(len(name)), raw_data(raw), uint(len(raw)), fixed_text_size))
+}
+release_theme :: proc(t: Theme) {zgx_theme_release(rawptr(t))}
+// Its subtree's theme, itself included: `t`, or the one `pick` returns,
+// asked again as a state it reads changes (nil: the window's).
+//
+//	ui.column({ui.theme(proc() -> ui.Theme {return dark if ui.get(night) else nil}), …})
+theme :: proc {
+	theme_fixed,
+	theme_picked,
+}
+theme_fixed :: proc(t: Theme) -> Prop {return {prop = in_containers(EXTRA_THEME), a = u64(uintptr(rawptr(t)))}}
+theme_picked :: proc(pick: proc() -> Theme) -> Prop {
+	return {prop = in_containers(EXTRA_THEME), tag = TAG_FN, a = u64(uintptr(rawptr(call_theme))), b = u64(uintptr(rawptr(pick)))}
+}
+@(private)
+call_theme :: proc "c" (data, _: rawptr) -> rawptr {
+	context = handler_context
+	return rawptr((cast(proc() -> Theme)data)())
+}
+
 // Resizable panes, its first two children: the divider drags (no Odin
 // runs), takes the arrow keys focused, and resets on a double click.
 //

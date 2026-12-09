@@ -17,18 +17,21 @@ use crate::{
 use std::{
     cell::RefCell,
     collections::{HashMap, HashSet},
+    ffi::c_void,
     rc::Rc,
 };
 use zgx::{
     compose::ScrollbarStyle,
     compose::{
-        Context, FocusHold, Keys, SplitOptions, View, confined, keyed, keyed_grown, overlay,
-        prelude::*, scroll, scroll_x, scrollbar, split, switch, switch_keeping_focus_held,
-        switch_or_none,
+        Context, FocusHold, Keys, RowsWatch, SplitOptions, VariableHeights, View, confined, keyed,
+        keyed_grown, measured_rows, measured_rows_watched, overlay, prelude::*, scroll, scroll_x,
+        scrollbar, split, switch, switch_keeping_focus_held, switch_or_none, theme_scope,
+        theme_scope_with, variable_virtual_list,
     },
     container_query::Query,
     reactive::Signal,
     scene::Insets,
+    theme::ThemeOverride,
 };
 
 /// This area's number.
@@ -48,9 +51,9 @@ pub fn enable() {
 ///
 /// # Safety
 /// As [`apply`]'s.
-unsafe fn apply_kinded(view: View, own: &[RawProp], _kind: u16) -> View {
+unsafe fn apply_kinded(view: View, own: &[RawProp], kind: u16) -> View {
     // SAFETY: the caller's.
-    unsafe { apply(view, own) }
+    unsafe { apply(view, own, kind) }
 }
 
 pub(super) const AREA: Area = Area {
@@ -67,6 +70,7 @@ pub(super) const AREA: Area = Area {
         ("EACH", kind::EACH),
         ("CONFINED", kind::CONFINED),
         ("SCROLLBAR", kind::SCROLLBAR),
+        ("SIZED_LIST", kind::SIZED_LIST),
     ],
     extras: &[
         ("SCROLL_OFFSET", extra::SCROLL_OFFSET),
@@ -100,6 +104,11 @@ pub(super) const AREA: Area = Area {
         ("VIRTUALIZE_ANCESTOR", extra::VIRTUALIZE_ANCESTOR),
         ("SWITCH_KEEP_FOCUS", extra::SWITCH_KEEP_FOCUS),
         ("SCROLLBAR_EXTENT", extra::SCROLLBAR_EXTENT),
+        ("THEME", extra::THEME),
+        ("LIST_HEIGHTS", extra::LIST_HEIGHTS),
+        ("LIST_STICKY", extra::LIST_STICKY),
+        ("LIST_STICKY_TOP", extra::LIST_STICKY_TOP),
+        ("LIST_ESTIMATE", extra::LIST_ESTIMATE),
     ],
 };
 
@@ -134,6 +143,12 @@ pub mod kind {
     /// `extra::SCROLLBAR_EXTENT` its content's height; its own height the
     /// view's.
     pub const SCROLLBAR: u16 = AT + 9;
+    /// A virtual list (the core's `LIST_*` properties) whose rows have
+    /// heights it gives (`extra::LIST_HEIGHTS`), some sticking at its top
+    /// (`extra::LIST_STICKY`), or rows measured and estimated until shown
+    /// (`extra::LIST_ESTIMATE`): a script's `ui.list` with `heights`,
+    /// `sticky` or `estimate`.
+    pub const SIZED_LIST: u16 = AT + 10;
 }
 /// This area's properties.
 pub mod extra {
@@ -216,7 +231,65 @@ pub mod extra {
     /// A scrollbar's content height (`kind::SCROLLBAR`): a number, or a
     /// number state followed.
     pub const SCROLLBAR_EXTENT: u16 = AT + 30;
+    /// Its subtree's theme (itself included), as a script's `theme`: `a` a
+    /// `ThemeOverride` zgx-c's `zgx_theme_new` made (an `Rc`'s), live for
+    /// the build; or, as a [`super::ThemeFn`] (`FN`), the one it picks,
+    /// asked again as a state it reads changes.
+    pub const THEME: u16 = AT + 31;
+    /// A sized list's rows' heights, by place: a [`super::HeightsFn`],
+    /// asked again as the count or a state it reads changes.
+    pub const LIST_HEIGHTS: u16 = AT + 32;
+    /// Which of a sized list's rows stick at its top while their section
+    /// shows (section headers), with `LIST_HEIGHTS`: a [`super::StickyFn`],
+    /// asked as heights are.
+    pub const LIST_STICKY: u16 = AT + 33;
+    /// How far below the top sticky rows stick (a number).
+    pub const LIST_STICKY_TOP: u16 = AT + 34;
+    /// A measured row's height until it is shown, at the list's width: an
+    /// [`super::EstimateFn`], asked again for the rows not shown as the
+    /// width changes.
+    pub const LIST_ESTIMATE: u16 = AT + 35;
 }
+
+/// A sized list's rows' heights: `count` written at `out`, by place.
+pub type HeightsFn =
+    unsafe extern "C" fn(data: *mut c_void, user: *mut c_void, count: u64, out: *mut f32);
+/// Which of a sized list's rows stick: `count` written at `out`, by place.
+pub type StickyFn =
+    unsafe extern "C" fn(data: *mut c_void, user: *mut c_void, count: u64, out: *mut bool);
+/// A measured row's estimated height: the row at `index` keyed `key` (its
+/// index, in a list by place), at `width` (0 until the list is laid out).
+pub type EstimateFn = unsafe extern "C" fn(
+    data: *mut c_void,
+    user: *mut c_void,
+    index: u64,
+    key: u64,
+    width: f32,
+) -> f32;
+
+/// Whether a node's property is its list's own (a scrollbar, an edge's
+/// event, keys): a sized list gives these to the list it wraps.
+pub(super) fn list_option(prop: u16) -> bool {
+    use super::{events::extra as events, text::extra as text};
+    matches!(
+        prop,
+        extra::SCROLL_CONTAIN
+            | extra::SCROLL_BAR
+            | extra::SCROLL_PADDING
+            | extra::SCROLLBAR_STYLE
+            | extra::LIST_AHEAD
+            | extra::VIRTUALIZE_ANCESTOR
+            | events::LIST_NAVIGATION
+            | events::ON_LIST_END
+            | events::ON_LIST_START
+            | events::ON_AT_END
+            | text::ROW_TEXT
+    )
+}
+
+/// The theme a subtree takes now: a `ThemeOverride` zgx-c made, live for
+/// the call (null: the window's).
+pub type ThemeFn = unsafe extern "C" fn(data: *mut c_void, user: *mut c_void) -> *const c_void;
 
 /// The view of a node of one of this area's kinds.
 ///
@@ -251,6 +324,7 @@ pub(super) unsafe fn made<const COMPOSED: bool>(
         kind::SWITCH => unsafe { switch_of(own) },
         kind::EACH => unsafe { each_of(own) },
         kind::SCROLLBAR => unsafe { scrollbar_of(own) },
+        kind::SIZED_LIST => unsafe { sized_list_of(own) },
         kind::CONFINED => {
             let kid = (raw.kids_len > 0)
                 .then(|| tree.kids.get(raw.kids as usize).copied())
@@ -278,7 +352,7 @@ pub(super) unsafe fn made<const COMPOSED: bool>(
 ///
 /// # Safety
 /// As [`crate::native::build`]'s.
-pub(super) unsafe fn apply(mut view: View, own: &[RawProp]) -> View {
+pub(super) unsafe fn apply(mut view: View, own: &[RawProp], kind: u16) -> View {
     let mut query: Option<(Query, Vec<(Prop, Lit)>)> = None;
     for p in own {
         match p.prop {
@@ -296,6 +370,23 @@ pub(super) unsafe fn apply(mut view: View, own: &[RawProp]) -> View {
                 }
             }
             extra::VIRTUALIZE_ANCESTOR if on(p) => view = view.virtualize_in_ancestor(),
+            // A virtual list's, as a scroll view's are (`scroll_of`), as
+            // lower.rs's `list_edges` sets a script's.
+            extra::SCROLL_CONTAIN if on(p) && super::is_list(&view, kind) => {
+                view = view.overscroll_contain();
+            }
+            extra::SCROLL_BAR if p.tag == tag::BOOL && super::is_list(&view, kind) => {
+                view = view.scrollbar(on(p));
+            }
+            extra::SCROLL_PADDING if super::is_list(&view, kind) => {
+                if let Some(all) = number(p) {
+                    view = view.scroll_padding(Insets::all(all));
+                } else if p.tag == tag::STATE_NUM && p.a != 0 {
+                    // SAFETY: the caller's.
+                    let all = unsafe { held::<f64>(p.a) };
+                    view = view.scroll_padding_with(move || Insets::all(all.get() as f32));
+                }
+            }
             extra::QUERY => {
                 if let Some((query, styles)) = query.take() {
                     view = when_container(view, query, styles);
@@ -317,6 +408,24 @@ pub(super) unsafe fn apply(mut view: View, own: &[RawProp]) -> View {
                 // SAFETY: the caller's: a live style (zgx-c's).
                 let style = unsafe { &*(p.a as usize as *const ScrollbarStyle) };
                 view = view.scrollbar_style(style.clone());
+            }
+            extra::THEME if p.tag == tag::FN && p.a != 0 => {
+                // SAFETY: a function of this type, the caller's.
+                let f: ThemeFn = unsafe { std::mem::transmute::<usize, ThemeFn>(p.a as usize) };
+                let (data, user) = (p.b as usize as *mut c_void, p.c as usize as *mut c_void);
+                view = theme_scope_with(
+                    // SAFETY: the caller's: a live `ThemeOverride`, or null.
+                    move || match unsafe { f(data, user) } {
+                        at if at.is_null() => ThemeOverride::new(),
+                        at => unsafe { &*at.cast::<ThemeOverride>() }.clone(),
+                    },
+                    view,
+                );
+            }
+            extra::THEME if p.a != 0 => {
+                // SAFETY: the caller's: a live `ThemeOverride` (zgx-c's).
+                let over = unsafe { &*(p.a as usize as *const ThemeOverride) };
+                view = theme_scope(over.clone(), view);
             }
             prop if p.slot == crate::native::slot::QUERY => {
                 if let (Some((_, styles)), Some(prop), Some(lit)) = (
@@ -692,4 +801,251 @@ unsafe fn each_keyed(
         },
         made,
     )
+}
+
+/// A sized list's view (`kind::SIZED_LIST`): its rows' heights given, or
+/// measured and estimated until shown, with its sticky rows over it, as
+/// lower.rs makes a script's `ui.list`.
+///
+/// # Safety
+/// As [`crate::native::build`]'s.
+#[cold]
+#[inline(never)]
+unsafe fn sized_list_of(own: &[RawProp]) -> View {
+    use crate::native::extra as core;
+    let (mut fixed, mut state, mut height, mut overscan) = (0, None, 20_f32, 2);
+    let (mut offset, mut row, mut keys, mut keyed_row, mut follow) =
+        (None, None, None, None, false);
+    let (mut heights, mut sticky, mut inset, mut estimate) = (None, None, 0_f32, None);
+    // The list's own properties, given to it as it is made: what wraps it
+    // takes the rest (`super::apply`).
+    let mut options = Vec::new();
+    for p in own {
+        match (p.prop, p.tag) {
+            (core::LIST_COUNT, tag::NUM) => fixed = f64::from_bits(p.a).max(0.) as usize,
+            // SAFETY (each state): the caller's.
+            (core::LIST_COUNT, tag::STATE_INT) => state = Some(unsafe { held::<i64>(p.a) }),
+            (core::LIST_ROW_HEIGHT, tag::NUM) => height = f64::from_bits(p.a) as f32,
+            (core::LIST_OVERSCAN, tag::NUM) => overscan = f64::from_bits(p.a) as usize,
+            (core::LIST_OFFSET, tag::STATE_F32) => offset = Some(unsafe { held::<f32>(p.a) }),
+            (core::LIST_ROW, _) => row = row_fn(p),
+            (core::LIST_FOLLOW, tag::BOOL) => follow = p.word != 0,
+            // SAFETY (each function): one of this type, the caller's.
+            (core::LIST_KEYS, tag::FN) if p.a != 0 => {
+                let f: KeysFn = unsafe { std::mem::transmute::<usize, KeysFn>(p.a as usize) };
+                keys = Some(called(f, p));
+            }
+            (core::LIST_KEYED_ROW, tag::FN) if p.a != 0 => {
+                let f: KeyedRowFn =
+                    unsafe { std::mem::transmute::<usize, KeyedRowFn>(p.a as usize) };
+                keyed_row = Some(called(f, p));
+            }
+            (extra::LIST_HEIGHTS, tag::FN) if p.a != 0 => {
+                let f: HeightsFn = unsafe { std::mem::transmute::<usize, HeightsFn>(p.a as usize) };
+                heights = Some(called(f, p));
+            }
+            (extra::LIST_STICKY, tag::FN) if p.a != 0 => {
+                let f: StickyFn = unsafe { std::mem::transmute::<usize, StickyFn>(p.a as usize) };
+                sticky = Some(called(f, p));
+            }
+            (extra::LIST_STICKY_TOP, tag::NUM) => inset = f64::from_bits(p.a) as f32,
+            (extra::LIST_ESTIMATE, tag::FN) if p.a != 0 => {
+                let f: EstimateFn =
+                    unsafe { std::mem::transmute::<usize, EstimateFn>(p.a as usize) };
+                estimate = Some(called(f, p));
+            }
+            (prop, _) if list_option(prop) => options.push(*p),
+            _ => {}
+        }
+    }
+    let Some(offset) = offset else {
+        return column();
+    };
+    if !(height.is_finite() && height > 0.) {
+        return column();
+    }
+    let count = move || match &state {
+        Some(state) => state.get().max(0) as usize,
+        None => fixed,
+    };
+    // Every row's key (its place, in a list by place), asked as the count
+    // or what the keys read changes: the last asked kept for the rows.
+    let known: Rc<RefCell<Vec<u64>>> = Rc::default();
+    let fill = {
+        let (known, count) = (known.clone(), count.clone());
+        move || {
+            let n = count();
+            let mut now = known.borrow_mut();
+            now.clear();
+            match keys {
+                Some((keys, data, user)) => {
+                    now.resize(n, 0);
+                    // SAFETY: the caller's; `n` keys' room.
+                    unsafe { keys(data, user, n as u64, now.as_mut_ptr()) };
+                }
+                None => now.extend(0..n as u64),
+            }
+            n
+        }
+    };
+    let key_at = {
+        let known = known.clone();
+        move |i: usize| {
+            known
+                .borrow()
+                .get(i)
+                .copied()
+                .unwrap_or(u64::MAX - i as u64)
+        }
+    };
+    // A row: by its key, its place a state it reads; or by its place.
+    let made = move |index: Signal<usize>, key: u64, cx: &mut Context| -> View {
+        let now = index.with_untracked(|i| *i);
+        match (keyed_row, row) {
+            (Some((f, data, user)), _) => {
+                let shown = cx.runtime().signal(now as i64);
+                let set = shown.clone();
+                cx.retain(cx.runtime().effect(move || {
+                    set.set(index.get() as i64);
+                }));
+                let raw = shown.into_raw();
+                let mut out = RawTree::EMPTY;
+                // SAFETY: the caller's: a whole tree written, or none; the
+                // handle taken back once (the effect's keeps the state).
+                unsafe {
+                    f(data, user, key, now as u64, raw.cast(), &mut out);
+                    let view = build_row(&out);
+                    drop(Signal::<i64>::from_raw(raw));
+                    view
+                }
+            }
+            // SAFETY: the caller's: the function lives as long as the view.
+            (None, Some(row)) => unsafe { row_view(row, now as u64) },
+            (None, None) => div(),
+        }
+    };
+    zgx::compose::component(move |cx| {
+        let mut rows = VariableHeights::new(&cx.runtime(), 0, height);
+        if follow {
+            rows = rows.anchor_end();
+        }
+        let list = match (heights, estimate) {
+            // Heights given, by place: one effect asks them and the keys.
+            (Some((f, data, user)), _) => {
+                let (r, fill) = (rows.clone(), fill.clone());
+                cx.retain(cx.runtime().effect(move || {
+                    let n = fill();
+                    let mut given = vec![0_f32; n];
+                    // SAFETY: the caller's; `n` heights' room.
+                    unsafe { f(data, user, n as u64, given.as_mut_ptr()) };
+                    // As lower.rs's `list_heights`: 0 is no room (and not
+                    // built), what isn't a height one point.
+                    let _ = r.replace(given.into_iter().map(|h| match h {
+                        h if h.is_finite() && h > 0. => h,
+                        0. => f32::MIN_POSITIVE,
+                        _ => 1.,
+                    }));
+                }));
+                variable_virtual_list(
+                    offset.clone(),
+                    rows.clone(),
+                    overscan,
+                    key_at.clone(),
+                    made.clone(),
+                )
+            }
+            // Measured, estimated until shown: at the list's width, again
+            // for the rows not shown as it changes.
+            (None, Some(estimate)) => {
+                let keys = {
+                    let (fill, known) = (fill.clone(), known.clone());
+                    move || {
+                        fill();
+                        known.borrow().clone()
+                    }
+                };
+                let width = Rc::new(std::cell::Cell::new(0_f32));
+                let (f, data, user) = estimate;
+                let at = width.clone();
+                // SAFETY: the caller's: the function lives as long as the view.
+                let estimated = move |keys: &[u64], i: usize| unsafe {
+                    f(data, user, i as u64, keys[i], at.get())
+                };
+                let watch = Rc::new(Estimated {
+                    estimate,
+                    width,
+                    known: known.clone(),
+                    rows: rows.clone(),
+                });
+                measured_rows_watched(
+                    watch,
+                    offset.clone(),
+                    rows.clone(),
+                    overscan,
+                    keys,
+                    estimated,
+                    made.clone(),
+                )
+            }
+            (None, None) => {
+                let (fill, known) = (fill.clone(), known.clone());
+                let keys = move || {
+                    fill();
+                    known.borrow().clone()
+                };
+                let none = |_: &[u64], _: usize| f32::NAN;
+                measured_rows(
+                    offset.clone(),
+                    rows.clone(),
+                    overscan,
+                    keys,
+                    none,
+                    made.clone(),
+                )
+            }
+        };
+        // SAFETY: the caller's: what the properties hold lives as long as
+        // the view.
+        let list = unsafe { super::apply_props(list, &options, kind::SIZED_LIST) };
+        let (Some((f, data, user)), Some(_)) = (sticky, heights) else {
+            return list;
+        };
+        // The sticky rows, from 0, sorted: asked as heights are.
+        let indices = cx.state(Rc::<[usize]>::from([]));
+        let set = indices.clone();
+        cx.retain(cx.runtime().effect(move || {
+            let n = count();
+            let mut marked = vec![false; n];
+            // SAFETY: the caller's; `n` rows' room.
+            unsafe { f(data, user, n as u64, marked.as_mut_ptr()) };
+            set.set((0..n).filter(|&i| marked[i]).collect());
+        }));
+        crate::lower::sticky_over(list, indices, inset, offset, rows, key_at, made)
+    })
+}
+
+/// A measured list's estimates, made again for the rows not shown as its
+/// width changes (`extra::LIST_ESTIMATE`).
+struct Estimated {
+    estimate: Called<EstimateFn>,
+    width: Rc<std::cell::Cell<f32>>,
+    /// The rows' keys, as the list last asked.
+    known: Rc<RefCell<Vec<u64>>>,
+    rows: VariableHeights,
+}
+impl RowsWatch for Estimated {
+    fn pass(&self, width: f32, mounted: &mut dyn Iterator<Item = usize>) {
+        if width <= 0. || self.width.replace(width) == width {
+            return;
+        }
+        let shown: HashSet<usize> = mounted.collect();
+        let (f, data, user) = self.estimate;
+        let updates: Vec<(usize, f32)> = (self.known.borrow().iter().enumerate())
+            .filter(|(i, _)| !shown.contains(i))
+            // SAFETY: the caller's: the function lives as long as the view.
+            .map(|(i, &key)| (i, unsafe { f(data, user, i as u64, key, width) }))
+            .filter(|(_, h)| h.is_finite() && *h > 0.)
+            .collect();
+        self.rows.set_heights(&updates);
+    }
 }

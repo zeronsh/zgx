@@ -9916,6 +9916,21 @@ fn sticky_list<K: PartialEq + Clone + 'static>(
             indices.set(list.into());
         }));
     }
+    sticky_over(list, indices, inset, offset, rows, key, row)
+}
+
+/// [`sticky_list`] with its sticky rows (`indices`, from 0, sorted) given:
+/// the list, and over it the sticky row in charge, pushed up as the next
+/// arrives.
+pub(crate) fn sticky_over<K: PartialEq + Clone + 'static>(
+    list: View,
+    indices: Signal<Rc<[usize]>>,
+    inset: f32,
+    offset: Signal<f32>,
+    rows: zgx::compose::VariableHeights,
+    key: impl Fn(usize) -> K + 'static,
+    row: impl Fn(Signal<usize>, K, &mut Context) -> View + 'static,
+) -> View {
     // The sticky row in charge at the top, if any.
     let current = {
         let (offset, rows, indices) = (offset.clone(), rows.clone(), indices.clone());
@@ -9957,7 +9972,9 @@ fn sticky_list<K: PartialEq + Clone + 'static>(
         }
         None => div(),
     });
-    overlay().child(list.w_full().h_full()).child(
+    // The list fills the overlay, which takes the list's size where none
+    // is given (stretched, not a share of a size taken from it: 0).
+    overlay().child(list).child(
         column()
             .absolute()
             .top(inset)

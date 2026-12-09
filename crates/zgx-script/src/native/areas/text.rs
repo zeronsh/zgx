@@ -571,7 +571,7 @@ unsafe fn icon(p: &RawProp) -> Option<SpanIcon> {
 ///
 /// # Safety
 /// As [`crate::native::build`]'s.
-pub(super) unsafe fn apply(mut view: View, own: &[RawProp]) -> View {
+pub(super) unsafe fn apply(mut view: View, own: &[RawProp], kind: u16) -> View {
     let mut tokens: Vec<(u16, TokenId)> = Vec::new();
     for p in own {
         match p.prop {
@@ -590,7 +590,7 @@ pub(super) unsafe fn apply(mut view: View, own: &[RawProp]) -> View {
                 None => {}
             },
             // A virtual list's alone (a list with no offset is a column).
-            extra::ROW_TEXT if p.tag == tag::FN && p.a != 0 && view.is_virtual_list() => {
+            extra::ROW_TEXT if p.tag == tag::FN && p.a != 0 && super::is_list(&view, kind) => {
                 // SAFETY: a function of this type, the caller's.
                 let f: RowTextFn = unsafe { std::mem::transmute::<usize, RowTextFn>(p.a as usize) };
                 let (f, data, user) = called(f, p);

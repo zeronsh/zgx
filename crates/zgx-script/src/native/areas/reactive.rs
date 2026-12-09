@@ -33,6 +33,8 @@ pub(super) const AREA: Area = Area {
         ("PROVIDE", extra::PROVIDE),
         ("BUILD_FN", extra::BUILD_FN),
         ("LABEL_FOLLOWED", extra::LABEL_FOLLOWED),
+        ("MAP", extra::MAP),
+        ("MAP_TO", extra::MAP_TO),
     ],
 };
 
@@ -58,6 +60,15 @@ pub mod extra {
     pub const BUILD_FN: u16 = AT + 3;
     /// What assistive technology names it, a text state (`a`) followed.
     pub const LABEL_FOLLOWED: u16 = AT + 4;
+    /// A style following a number state, mapped from one range to another
+    /// in Rust (`ui.map`), with `MAP_TO` after it: `a` the state (`tag`
+    /// `STATE_NUM` or `STATE_F32`), `b` and `c` the range it maps from;
+    /// `word` the style (its low 16 bits), held within the range it maps
+    /// to (bit 16), and which ends are number states, not numbers (bits
+    /// 17 to 20: from's start and end, to's).
+    pub const MAP: u16 = AT + 5;
+    /// The range a `MAP` maps to: `a` its start, `b` its end.
+    pub const MAP_TO: u16 = AT + 6;
 }
 
 /// What the components below a node are given: each name's value, the
@@ -148,6 +159,7 @@ pub(super) unsafe fn made<const COMPOSED: bool>(
 /// # Safety
 /// As [`crate::native::build`]'s.
 pub(super) unsafe fn apply(mut view: View, own: &[RawProp]) -> View {
+    let mut map = None;
     for p in own {
         match p.prop {
             extra::REF if p.a != 0 => {
@@ -183,6 +195,13 @@ pub(super) unsafe fn apply(mut view: View, own: &[RawProp]) -> View {
                     let child = child.take().unwrap_or_else(zgx::compose::div);
                     zgx::compose::provide(Provided(given), child)
                 });
+            }
+            extra::MAP => map = Some(p),
+            extra::MAP_TO => {
+                if let Some(map) = map.take() {
+                    // SAFETY: the caller's.
+                    view = unsafe { mapped(view, map, p) };
+                }
             }
             extra::ON_CLEANUP if p.tag == tag::FN && p.a != 0 => {
                 // SAFETY: a function of this type, the caller's.
@@ -531,4 +550,53 @@ pub fn find_text(
     limit: usize,
 ) -> (Vec<(usize, usize)>, bool) {
     crate::value::find_all(&[text.as_bytes()], needle, case, limit)
+}
+
+/// `view` with the style `map` names following its state, mapped from its
+/// range to `to`'s, as a script's `ui.map` (`node::MapSpec`): in Rust, as
+/// the states it reads change.
+///
+/// # Safety
+/// As [`crate::native::build`]'s.
+#[cold]
+#[inline(never)]
+unsafe fn mapped(view: View, map: &RawProp, to: &RawProp) -> View {
+    enum End {
+        Num(f64),
+        State(Signal<f64>),
+    }
+    let Some(&prop) = crate::node::Prop::ALL.get(usize::from(map.word as u16)) else {
+        return view;
+    };
+    let clamp = map.word & 1 << 16 != 0;
+    let end = |bits: u64, n: u32| match map.word & 1 << (17 + n) != 0 {
+        // SAFETY: the caller's.
+        true if bits != 0 => End::State(unsafe { crate::native::held::<f64>(bits) }),
+        true => End::Num(f64::NAN),
+        false => End::Num(f64::from_bits(bits)),
+    };
+    let ends = [end(map.b, 0), end(map.c, 1), end(to.a, 2), end(to.b, 3)];
+    let (num, single) = match (map.tag, map.a) {
+        (_, 0) => return view,
+        // SAFETY (each): the caller's.
+        (tag::STATE_NUM, a) => (Some(unsafe { crate::native::held::<f64>(a) }), None),
+        (tag::STATE_F32, a) => (None, Some(unsafe { crate::native::held::<f32>(a) })),
+        _ => return view,
+    };
+    view.more_style(move |out| {
+        let read = |end: &End| match end {
+            End::Num(v) => *v,
+            End::State(s) => s.get(),
+        };
+        let finite = |v: f64| v.is_finite().then_some(v);
+        let at = match (&num, &single) {
+            (Some(s), _) => s.get(),
+            (_, Some(s)) => f64::from(s.get()),
+            _ => f64::NAN,
+        };
+        let [a, b, c, d] = ends.each_ref().map(|e| finite(read(e)));
+        let value = crate::node::map_number(finite(at), [a, b], [c, d], clamp);
+        let styles = out.get_or_insert_with(zgx::style::Styles::new);
+        crate::lower::apply(styles, prop, &crate::node::Lit::Num(value));
+    })
 }

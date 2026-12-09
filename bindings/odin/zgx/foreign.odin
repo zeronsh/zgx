@@ -241,6 +241,7 @@ foreign lib {
 	zgx_headless_click_text :: proc(headless: Raw_Headless, text: [^]u8, len: uint) -> bool ---
 	zgx_headless_click_button :: proc(headless: Raw_Headless, text: [^]u8, len: uint, button: u32) -> bool ---
 	zgx_headless_hover_text :: proc(headless: Raw_Headless, text: [^]u8, len: uint) -> bool ---
+	zgx_headless_wheel_text :: proc(headless: Raw_Headless, text: [^]u8, len: uint, dx, dy: f32) -> bool ---
 	zgx_headless_drag_text :: proc(headless: Raw_Headless, from: [^]u8, from_len: uint, to: [^]u8, to_len: uint) -> bool ---
 	zgx_headless_bounds :: proc(headless: Raw_Headless, text: [^]u8, len: uint, up: u32, out: ^[4]f32) -> bool ---
 	zgx_headless_scrollbar :: proc(headless: Raw_Headless, out: ^[8]f32) -> bool ---
@@ -309,6 +310,8 @@ foreign lib {
 	zgx_drag_export_item :: proc(out: rawptr, kind: u32, bytes: Raw_Str) ---
 	zgx_area_containers :: proc() ---
 	zgx_scrollbar_style_new :: proc(style: ^Raw_Scrollbar_Style) -> rawptr ---
+	zgx_theme_new :: proc(name: [^]u8, len: uint, tokens: [^]Raw_Theme_Token, count: uint, fixed_text_size: bool) -> rawptr ---
+	zgx_theme_release :: proc(theme: rawptr) ---
 	zgx_scrollbar_style_release :: proc(style: rawptr) ---
 	zgx_focus_hold_new :: proc() -> rawptr ---
 	zgx_focus_hold_take :: proc(hold: rawptr) ---
