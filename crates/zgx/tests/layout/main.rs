@@ -30,6 +30,8 @@ mod intrinsic_sizes;
 mod layout_alone;
 #[path = "../layout_automatic_minimum.rs"]
 mod layout_automatic_minimum;
+#[path = "../layout_flex_limits.rs"]
+mod layout_flex_limits;
 #[path = "../layout_box_model.rs"]
 mod layout_box_model;
 #[path = "../layout_changed_as_built.rs"]
