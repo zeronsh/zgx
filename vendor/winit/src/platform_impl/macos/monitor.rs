@@ -190,14 +190,14 @@ impl std::hash::Hash for MonitorHandle {
 pub fn available_monitors() -> VecDeque<MonitorHandle> {
     if let Ok(displays) = CGDisplay::active_displays() {
         let mut monitors = VecDeque::with_capacity(displays.len());
-        for display in displays {
+        for display_id in displays {
             // zgx patch: a display disconnecting, waking, or changing topology can
             // invalidate its ID between `CGGetActiveDisplayList` and
             // `CGDisplayCreateUUIDFromDisplayID`.
-            if let Some(monitor) = MonitorHandle::new(display) {
+            if let Some(monitor) = MonitorHandle::new(display_id) {
                 monitors.push_back(monitor);
             } else {
-                warn!(display, "active display list contained invalid display ID");
+                warn!(display_id, "active display list contained invalid display ID");
             }
         }
         monitors
@@ -209,10 +209,10 @@ pub fn available_monitors() -> VecDeque<MonitorHandle> {
 pub fn primary_monitor() -> Option<MonitorHandle> {
     // zgx patch: `CGMainDisplayID` can race with display disconnect / wake /
     // topology changes and yield an ID whose UUID lookup fails.
-    let display = CGDisplay::main().id;
-    let monitor = MonitorHandle::new(display);
+    let display_id = CGDisplay::main().id;
+    let monitor = MonitorHandle::new(display_id);
     if monitor.is_none() {
-        warn!(display, "main display had invalid display ID");
+        warn!(display_id, "main display had invalid display ID");
     }
     monitor
 }
