@@ -1771,6 +1771,18 @@ fn apply_resolved(
         text_wrap,
         margin
     );
+    // A grid whose justification nothing set shares its free width among
+    // its `auto` tracks, as CSS's `justify-content: normal` does in a grid
+    // (`stretch`); `justify_start` keeps them the size of what they hold.
+    if resolved.justify.is_none()
+        && style.justify == crate::scene::Justify::Start
+        && style
+            .layout_options
+            .as_deref()
+            .is_some_and(|o| o.display == Some(crate::layout::Display::Grid))
+    {
+        style.justify = crate::scene::Justify::Stretch;
+    }
     // CSS `position`: relative and absolute exclude each other.
     if let Some(value) = rare.relative {
         style.relative = value;
@@ -1883,7 +1895,14 @@ fn apply_resolved(
         let mut content_style = scene.style(content);
         content_style.gap = resolved.gap.get().unwrap_or(0.);
         content_style.align = resolved.align.unwrap_or(crate::scene::Align::Stretch);
-        content_style.justify = resolved.justify.unwrap_or(crate::scene::Justify::Start);
+        // A grid's default, as above, where it lays out.
+        content_style.justify = resolved.justify.unwrap_or(
+            if content_options.display == Some(crate::layout::Display::Grid) {
+                crate::scene::Justify::Stretch
+            } else {
+                crate::scene::Justify::Start
+            },
+        );
         content_style.layout_options =
             (!content_options.is_empty()).then(|| std::sync::Arc::new(content_options));
         scene.set_style(content, content_style);
