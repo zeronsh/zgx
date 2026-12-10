@@ -78,3 +78,27 @@ fn large_clears_zero_every_word() {
     queue.submit([encoder.finish()]);
     assert!(read(&device, &queue, &target).iter().all(|&w| w == 0));
 }
+
+/// A device made after others freed their memory still clears to zeros:
+/// Direct3D 12 clears copy from a buffer of zeros the device makes, and on
+/// WARP one made in a process that had freed textures held their pixels.
+#[test]
+fn a_clear_after_other_devices_freed_their_memory_zeroes_every_word() {
+    // A Direct3D 12 zero buffer's 256 KiB.
+    let ones = vec![u32::MAX; 1 << 16];
+    for _ in 0..8 {
+        {
+            let (device, queue) = device();
+            let kept: Vec<_> = (0..16).map(|_| filled(&device, &ones)).collect();
+            queue.submit([]);
+            device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+            drop(kept);
+        }
+        let (device, queue) = device();
+        let target = filled(&device, &ones);
+        let mut encoder = device.create_command_encoder(&Default::default());
+        encoder.clear_buffer(&target, 0, None);
+        queue.submit([encoder.finish()]);
+        assert!(read(&device, &queue, &target).iter().all(|&w| w == 0));
+    }
+}
