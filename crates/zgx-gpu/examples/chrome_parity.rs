@@ -35,6 +35,9 @@ const NIGHT: Color = Color(17, 24, 39, 255);
 const PANGRAM: &str = "Sphinx of black quartz, judge my vow 4,096";
 const PARAGRAPH: &str = "Retained views lay out once and repaint only what changed, so an idle window does no work at all while it waits.";
 
+#[path = "chrome_parity/shadows.rs"]
+mod shadows;
+
 struct Scene {
     name: &'static str,
     category: &'static str,
@@ -799,6 +802,9 @@ fn scenes() -> Vec<Scene> {
             chips_scene
         },
     ]
+    .into_iter()
+    .chain(shadows::scenes())
+    .collect()
 }
 
 /// Opened at `#geometry`, a page writes where Chrome laid out each element

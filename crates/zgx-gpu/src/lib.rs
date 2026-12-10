@@ -11447,8 +11447,12 @@ impl GpuRenderer {
                                     core.width,
                                     core.height,
                                 );
-                                // Three sigmas out (`blur_radius` is the sigma).
-                                let outer = core.expand(shadow.blur_radius.max(0.) * 3.);
+                                // Three sigmas out (`blur_radius` is the sigma), a
+                                // device pixel at least: a sharp one's far edge
+                                // on a pixel's centre covers half of it, which
+                                // a quad ending there wouldn't draw.
+                                let outer = core
+                                    .expand((shadow.blur_radius.max(0.) * 3.).max(1. / self.scale));
                                 let corners = decoration::shadow_corners(
                                     style,
                                     core.width,
@@ -21921,8 +21925,10 @@ fn ring_quad(style: &zgx::scene::QuadStyle, bounds: Rect, opacity: f32, edge_fad
     }
 }
 /// A box's inset shadows (`Decoration::inset_shadows`): a sharp one a ring
-/// inside it as wide on each side as the shadow's offset pushes it (and its
-/// spread all round), in the shadow's colour, cut to the box's corners; a
+/// inside it as wide on each side as its spread less the offset's pull
+/// (none where the offset pulls past it), CSS's hole being the box shrunk
+/// by the spread (grown, a negative one) and moved by the offset, in the
+/// shadow's colour, cut to the box's corners; a
 /// blurred one a quad of the polyline strokes' module (`zgx_inset`), with its
 /// offset, blur and spread in `points`. Whether any was that.
 fn push_insets(
@@ -21973,7 +21979,7 @@ fn push_insets(
         *corner = (*corner - inset).max(0.);
     }
     for s in shadows.iter().filter(|s| s.color.3 > 0) {
-        let spread = s.spread.max(0.);
+        let spread = if s.spread.is_finite() { s.spread } else { 0. };
         let fade = [bounds.x, bounds.y, bounds.width, bounds.height];
         if s.blur_radius > 0. && s.blur_radius.is_finite() {
             let first = points.len();
@@ -21993,7 +21999,7 @@ fn push_insets(
             continue;
         }
         let width = |value: f32| match value.is_finite() {
-            true => ((value.max(0.) + spread) * 16.).round().min(4095.),
+            true => ((value + spread).max(0.) * 16.).round().min(4095.),
             false => 0.,
         };
         let (x, y) = (s.offset.x, s.offset.y);
