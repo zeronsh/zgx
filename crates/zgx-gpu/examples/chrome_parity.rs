@@ -24,12 +24,14 @@ mod apps;
 mod colors;
 #[path = "chrome_parity/controls.rs"]
 mod controls;
+#[path = "chrome_parity/motion.rs"]
+mod motion;
 #[path = "chrome_parity/scrollbars.rs"]
 mod scrollbars;
-#[path = "chrome_parity/svg_icons.rs"]
-mod svg_icons;
 #[path = "chrome_parity/svg.rs"]
 mod svg;
+#[path = "chrome_parity/svg_icons.rs"]
+mod svg_icons;
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -1335,6 +1337,7 @@ fn scenes() -> Vec<Scene> {
     .chain(scrollbars::scenes())
     .chain(svg_icons::scenes())
     .chain(apps::scenes())
+    .chain(motion::scenes())
     .collect()
 }
 
