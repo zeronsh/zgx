@@ -16,6 +16,10 @@ autotests = false
 [dependencies]
 zgx = { path = "../zgx", version = "0.2.1", default-features = false }
 
+# zgx's clock on the web (`zgx::clock::now()`'s type there).
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+web-time = "1.1"
+
 [dev-dependencies]
 zgx-gpu = { path = "../zgx-gpu" }
 zgx-script = { path = "../zgx-script" }
