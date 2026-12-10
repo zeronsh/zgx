@@ -2287,15 +2287,13 @@ struct Shaped {
     quads: Vec<TextQuad>,
     /// Whether `quads` hold colour glyphs (`COLOR_GLYPH`).
     colored: bool,
-    /// How much its glyphs' keys are thickened (`text::smoothing`, macOS
-    /// and Windows):
+    /// How much its glyphs' keys are thickened (`text::smoothing`, macOS,
+    /// Windows and Linux):
     /// its colour's level, `PER_RUN` for rich text's (each glyph its run's),
     /// none until keyed for its colours (`smooth_glyphs`).
-    #[cfg(any(target_os = "macos", target_os = "windows"))]
     smoothing: Option<u8>,
     /// The colour plain text's `smoothing` was taken from: the same again,
     /// and its level isn't worked out again each frame.
-    #[cfg(any(target_os = "macos", target_os = "windows"))]
     smoothed_for: Option<zgx::scene::Color>,
     atlas_epoch: u64,
     last_used: u64,
@@ -2317,17 +2315,28 @@ impl Shaped {
 }
 /// `Shaped::smoothing` of rich text: each glyph's key thickened by its
 /// run's colour.
-#[cfg(any(target_os = "macos", target_os = "windows"))]
 const PER_RUN: u8 = u8::MAX;
-/// Key `shaped`'s glyphs for macOS's font smoothing or Windows' text
-/// contrast (`text::smoothing`) by
+/// Key `shaped`'s glyphs for macOS's font smoothing or Chrome's text
+/// contrast on Windows and Linux (`text::smoothing`) by
 /// its colour, `color`, or each rich run's, unless they are already: its
 /// quads then hold other glyphs, placed again from the new ones.
-#[cfg(any(target_os = "macos", target_os = "windows"))]
+#[inline(always)]
 fn smooth_glyphs(shaped: &mut Shaped, color: zgx::scene::Color) {
-    if shaped.rich.is_none() && shaped.smoothing.is_some() && shaped.smoothed_for == Some(color) {
+    // (Checked inline: every text drawn asks, each frame.) Rich text's are
+    // keyed by its runs' colours, plain text's by the colour it had.
+    let keyed = match shaped.rich {
+        Some(_) => shaped.smoothing == Some(PER_RUN),
+        None => shaped.smoothing.is_some() && shaped.smoothed_for == Some(color),
+    };
+    if keyed {
         return;
     }
+    smooth_glyphs_again(shaped, color);
+}
+/// `smooth_glyphs` past its check that they're keyed for `color` already.
+#[cold]
+#[inline(never)]
+fn smooth_glyphs_again(shaped: &mut Shaped, color: zgx::scene::Color) {
     let want = match shaped.rich {
         Some(_) => PER_RUN,
         None => text::smoothing(color),
@@ -12029,20 +12038,25 @@ impl GpuRenderer {
                                     decoration.color = decoration.color_in(new);
                                 }
                                 shaped.rich = Some(new.clone());
-                                #[cfg(any(target_os = "macos", target_os = "windows"))]
                                 {
                                     shaped.smoothing = None;
                                 }
                                 shaped.atlas_epoch = self.atlas_epoch.wrapping_sub(1);
                             }
-                            shaped.rich != rich
+                            let stale = shaped.rich != rich
                                 || shaped.text_options != item.text_options
                                 || shaped.text != *text
                                 || shaped.font != *item.font
                                 || shaped.size != font_size
                                 || shaped.width != wrap
                                 || shaped.height != bounds.height
-                                || shaped.scale != self.scale
+                                || shaped.scale != self.scale;
+                            // Kept: its glyphs keyed for its colour now
+                            // (`smooth_glyphs`), in this one lookup.
+                            if !stale {
+                                smooth_glyphs(shaped, color);
+                            }
+                            stale
                         });
                         // A shape made this frame, held here until placed: into
                         // the map once, not in and out again to place it.
@@ -12082,7 +12096,6 @@ impl GpuRenderer {
                             // (A twin's quads come with whether they hold colour glyphs,
                             // and its glyphs with how they are thickened.)
                             let mut twin_colored = false;
-                            #[cfg(any(target_os = "macos", target_os = "windows"))]
                             let mut twin_smoothing = (None, None);
                             let twin = content
                                 .and_then(|content| self.shaped_like.get(&content))
@@ -12099,7 +12112,6 @@ impl GpuRenderer {
                                 })
                                 .map(|twin| {
                                     spare_glyphs.extend_from_slice(&twin.glyphs);
-                                    #[cfg(any(target_os = "macos", target_os = "windows"))]
                                     {
                                         twin_smoothing = (twin.smoothing, twin.smoothed_for);
                                     }
@@ -12225,9 +12237,7 @@ impl GpuRenderer {
                                 glyphs,
                                 quads: spare_quads,
                                 colored: twin_colored,
-                                #[cfg(any(target_os = "macos", target_os = "windows"))]
                                 smoothing: twin_smoothing.0,
-                                #[cfg(any(target_os = "macos", target_os = "windows"))]
                                 smoothed_for: twin_smoothing.1,
                                 atlas_epoch: epoch.unwrap_or(0),
                                 last_used: self.frame,
@@ -12243,18 +12253,12 @@ impl GpuRenderer {
                             }
                         }
                         // On macOS, its glyphs thickened as its colour has macOS's
-                        // own text thickened, on Windows given Chrome's contrast
-                        // for it: a new colour, new glyphs. Compiled only there,
-                        // so on Linux this function is as it was.
-                        #[cfg(any(target_os = "macos", target_os = "windows"))]
-                        {
-                            let held = match fresh.as_mut() {
-                                Some(shaped) => Some(shaped),
-                                None => self.shapes.get_mut(&item.id),
-                            };
-                            if let Some(shaped) = held {
-                                smooth_glyphs(shaped, color);
-                            }
+                        // own text thickened, on Windows and Linux given Chrome's
+                        // contrast for it: a new colour, new glyphs (elsewhere
+                        // every colour's level is 0). A kept shape's were keyed
+                        // as it was found (`stale`).
+                        if let Some(shaped) = fresh.as_mut() {
+                            smooth_glyphs(shaped, color);
                         }
                         let snap = |value: f32| (value * self.scale).round() / self.scale;
                         let (x, y) = (snap(bounds.x), snap(bounds.y));
@@ -16904,12 +16908,11 @@ impl GpuRenderer {
             .map(|e| u64::from(e.width + 2) * u64::from(e.height + 2))
             .sum()
     }
-    /// macOS and Windows: whether most of the atlas's glyphs no text holds
-    /// are those of glyphs it does hold at another smoothing level (a colour
-    /// animating through the levels, its text the same): given back, they
-    /// leave the room they took, as no new text would. Linux has no levels.
+    /// macOS, Windows and Linux: whether most of the atlas's glyphs no text
+    /// holds are those of glyphs it does hold at another smoothing level (a
+    /// colour animating through the levels, its text the same): given back,
+    /// they leave the room they took, as no new text would.
     fn levels_replaced(&self) -> bool {
-        #[cfg(any(target_os = "macos", target_os = "windows"))]
         {
             let level = |key: &AtlasKey| AtlasKey {
                 words: [
@@ -16936,8 +16939,6 @@ impl GpuRenderer {
             }
             replaced * 2 >= unheld && unheld > 0
         }
-        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-        false
     }
     /// The glyphs of the text the renderer holds (`shapes`).
     fn held_glyphs(&self) -> FxHashSet<AtlasKey> {
@@ -25464,9 +25465,7 @@ mod atlas_glyph_errors_tests {
                 .collect(),
             quads: Vec::new(),
             colored: false,
-            #[cfg(any(target_os = "macos", target_os = "windows"))]
             smoothing: None,
-            #[cfg(any(target_os = "macos", target_os = "windows"))]
             smoothed_for: None,
             atlas_epoch: 0,
             last_used: 0,

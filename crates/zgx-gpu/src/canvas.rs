@@ -2448,7 +2448,7 @@ fn blend_glyphs(
     mask: Option<&sk::Mask>,
 ) {
     // A mask's coverage firmed below 2x by how light the text is, as
-    // `draw.wgsl`'s `firm` does (not on Linux: `FIRMS_GLYPHS`; nor on
+    // `draw.wgsl`'s `firm` does (not on Linux or
     // Windows, whose masks came with Chrome's contrast: `rasterize_scaled`).
     let (r, g, b) = (label.color.0, label.color.1, label.color.2);
     let light = (0.2126 * f32::from(r) + 0.7152 * f32::from(g) + 0.0722 * f32::from(b)) / 255.;
