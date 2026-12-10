@@ -604,3 +604,17 @@ after. Its image is the one `Render` draws, byte for byte (zgx-text's
 bitmap, thickened, slanted and pixel-font glyphs aren't kept. The map is
 made by the first glyph kept, holds at most 2,048 outlines, and is dropped
 by `SwashCache::release_hinted` (zgx-gpu's `trim`, a renderer at rest).
+
+## An app's font hides a system face of its family (zgx-cosmic-text 0.19.17)
+
+A family asked for by name whose faces include one loaded from bytes
+(`fontdb::Source::Binary`, a font an app gave) is drawn in the app's faces
+alone, as CSS's `@font-face` family hides a local font of the same name.
+fontdb's query takes the face loaded first among equals, and system faces
+(files) load first, so an app's own DejaVu Sans lost to the system's; and
+at a weight the app's faces lack, the system's face of that weight won
+outright. `query_app_first` (`get_font_matches`, `query_face`) matches the
+app's faces as fontdb does, in a database of them alone, and
+`default_font_match_key` looks at no system face of a family whose query
+face is an app's. A generic family (`sans-serif`) stays the system's; a
+character the app's faces lack still falls back as before.

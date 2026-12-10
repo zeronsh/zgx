@@ -2886,6 +2886,54 @@ mod rich_tests {
         }
         FontSystem::new_with_locale_and_db("en-US".into(), db)
     }
+    /// An app's font loaded from bytes draws in place of a system font of
+    /// its family (a font file, loaded first as the system's are), as CSS's
+    /// `@font-face` family hides a local font of that name: Geist (500)
+    /// under DejaVu Sans's name wins at 400, where the system's DejaVu Sans
+    /// (400) matched exactly. A generic family stays the system's.
+    #[test]
+    fn an_app_font_hides_a_system_face_of_its_family() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../zgx-desktop/assets/DejaVuSans.ttf"
+        );
+        let mut db = cosmic_text::fontdb::Database::new();
+        db.load_font_file(path).expect("DejaVu Sans's file");
+        let family = db.faces().next().expect("DejaVu Sans").families[0]
+            .0
+            .clone();
+        db.set_sans_serif_family(family.clone());
+        let mut one = cosmic_text::fontdb::Database::new();
+        one.load_font_data(
+            include_bytes!("../../zgx-gpu/tests/fonts/Geist-500-subset.ttf").to_vec(),
+        );
+        let mut geist = one.faces().next().expect("Geist").clone();
+        geist.families = vec![(family.clone(), geist.families[0].1)];
+        db.push_face_info(geist);
+        let mut fonts = FontSystem::new_with_locale_and_db("en-US".into(), db);
+        let mut from_bytes = |family: zgx::text_layout::FontFamily| {
+            let font = FontStyle {
+                family,
+                ..Default::default()
+            };
+            let shaped = ShapedText::with_font(&mut fonts, "Hamburg", 16., None, &font);
+            let ids: Vec<_> = (shaped.buffer.layout_runs())
+                .flat_map(|run| run.glyphs.iter().map(|glyph| glyph.font_id))
+                .collect();
+            assert!(!ids.is_empty());
+            ids.iter().all(|id| {
+                matches!(
+                    fonts.db().face(*id).expect("a face").source,
+                    cosmic_text::fontdb::Source::Binary(_)
+                )
+            })
+        };
+        assert!(from_bytes(zgx::text_layout::FontFamily::Named(
+            family.as_str().into()
+        )));
+        assert!(!from_bytes(zgx::text_layout::FontFamily::SansSerif));
+    }
+
     /// A family without the weight asked for draws in its own nearest
     /// face, as CSS's font matching does: Medium text in a family with
     /// Regular alone stays in that family rather than taking another's
