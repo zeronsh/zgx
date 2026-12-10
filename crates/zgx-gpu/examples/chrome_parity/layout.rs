@@ -8,6 +8,9 @@
 //! zgx's boxes are border boxes and its `div` a flex column, so each element
 //! here is one in its CSS too (`box-sizing:border-box;display:flex`).
 use super::{Scene, css};
+
+#[path = "layout2.rs"]
+pub(super) mod layout2;
 use zgx::compose::prelude::*;
 use zgx::layout::Length;
 use zgx::scene::{Align, Color, Insets};
