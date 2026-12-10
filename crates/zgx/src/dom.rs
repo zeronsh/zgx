@@ -2478,7 +2478,7 @@ pub fn styles_css_on(styles: &Styles, text: bool, snap: bool, css: &mut String) 
         layout_css(options, css);
     }
     if let Some(rare) = &s.rare {
-        rare_css(rare, text, css);
+        rare_css(rare, o.mask_offset, text, css);
     }
 }
 
@@ -2632,7 +2632,12 @@ fn layout_css(o: &crate::layout::LayoutOptions, css: &mut String) {
     }
 }
 
-fn rare_css(r: &crate::style::RareStyles, text: bool, css: &mut String) {
+fn rare_css(
+    r: &crate::style::RareStyles,
+    mask_offset: Option<(f32, f32)>,
+    text: bool,
+    css: &mut String,
+) {
     for (property, value) in [
         ("min-width", r.min_width),
         ("max-width", r.max_width),
@@ -2724,12 +2729,17 @@ fn rare_css(r: &crate::style::RareStyles, text: bool, css: &mut String) {
             num(fade[1])
         );
     }
-    if let Some(cold) = &r.cold {
-        if let Some(layers) = cold.mask_layers() {
-            mask_layers_css(css, layers);
-        } else if let Some(gradient) = cold.mask_gradient() {
-            mask_css(css, gradient, cold.mask_layout());
-        }
+    let cold = r.cold.as_deref();
+    if let Some(layers) = cold.and_then(|cold| cold.mask_layers()) {
+        mask_layers_css(css, layers);
+    } else if let Some(cold) = cold
+        && let Some(gradient) = cold.mask_gradient()
+    {
+        mask_css(css, gradient, cold.mask_layout());
+    } else if let Some(Some(mask)) = &r.mask {
+        image_mask_css(css, mask, mask_offset);
+    }
+    if let Some(cold) = cold {
         if let Some(z) = cold.z {
             let _ = write!(css, "z-index:{z};");
         }
@@ -2764,23 +2774,49 @@ fn mask_css(
     layout: Option<crate::scene::MaskLayout>,
 ) {
     let layout = layout.unwrap_or_default();
-    masks_css(css, &[(Some(gradient), layout, None, Default::default())]);
+    masks_css(
+        css,
+        &[(
+            MaskSource::Gradient(gradient),
+            layout,
+            None,
+            Default::default(),
+        )],
+    );
+}
+
+/// An image mask (`Styled::mask`) as CSS's `mask`: the image drawn its
+/// size, once, at its offset from the box's corner (`Styled::mask_offset`).
+fn image_mask_css(
+    css: &mut String,
+    (image, (width, height)): &crate::style::MaskImage,
+    offset: Option<(f32, f32)>,
+) {
+    let (x, y) = offset.unwrap_or_default();
+    let _ = write!(
+        css,
+        "mask-image:{};mask-size:{}px {}px;mask-position:{}px {}px;mask-repeat:no-repeat;",
+        image_url(image),
+        num(*width),
+        num(*height),
+        num(x),
+        num(y)
+    );
 }
 
 /// Mask layers (`Styled::mask_layers`) as CSS's comma-separated `mask`
-/// lists, with `mask-composite`. An image layer is `none`: zgx-dom maps no
-/// image masks yet.
+/// lists, with `mask-composite`: an image layer's as a PNG (`image_url`).
 fn mask_layers_css(css: &mut String, layers: &[crate::scene::MaskLayer]) {
     use crate::scene::MaskImage;
     let all: Vec<_> = layers
         .iter()
         .map(|layer| {
-            let gradient = match &layer.image {
-                MaskImage::Gradient(gradient) => Some(gradient),
-                MaskImage::Image(_) => None,
+            let source = match &layer.image {
+                MaskImage::Gradient(gradient) => MaskSource::Gradient(gradient),
+                MaskImage::Image(image) => MaskSource::Image(image),
             };
             (
-                gradient,
+                source,
                 layer.layout,
                 Some(layer.composite),
                 [layer.origin, layer.clip],
@@ -2790,14 +2826,20 @@ fn mask_layers_css(css: &mut String, layers: &[crate::scene::MaskLayer]) {
     masks_css(css, &all);
 }
 
-/// A mask layer as `masks_css` writes it: a gradient (or `none`), its
-/// layout and how it goes over those after it.
+/// A mask layer as `masks_css` writes it: its image, its layout and how
+/// it goes over those after it.
 type CssMask<'a> = (
-    Option<&'a crate::decoration::Gradient>,
+    MaskSource<'a>,
     crate::scene::MaskLayout,
     Option<crate::scene::MaskComposite>,
     [crate::scene::MaskBox; 2],
 );
+
+/// What a mask layer shows a node through.
+enum MaskSource<'a> {
+    Gradient(&'a crate::decoration::Gradient),
+    Image(&'a std::sync::Arc<crate::image::ImageData>),
+}
 
 /// Masks as CSS's lists, one value a layer, the first on top.
 fn masks_css(css: &mut String, layers: &[CssMask]) {
@@ -2814,14 +2856,14 @@ fn masks_css(css: &mut String, layers: &[CssMask]) {
     };
     let list =
         |value: &dyn Fn(&CssMask) -> String| layers.iter().map(value).collect::<Vec<_>>().join(",");
-    let images = list(&|(gradient, _, _, _)| match gradient {
-        None => "none".into(),
-        Some(Gradient::Linear { angle, stops: list }) => format!(
+    let images = list(&|(source, _, _, _)| match source {
+        MaskSource::Image(image) => image_url(image),
+        MaskSource::Gradient(Gradient::Linear { angle, stops: list }) => format!(
             "linear-gradient({}deg,{})",
             num(angle.to_degrees() + 90.),
             stops(&mut list.iter().copied(), 1.)
         ),
-        Some(Gradient::Radial {
+        MaskSource::Gradient(Gradient::Radial {
             center,
             radius,
             stops: list,
@@ -2910,6 +2952,124 @@ fn masks_css(css: &mut String, layers: &[CssMask]) {
         });
         let _ = write!(css, "mask-composite:{composites};");
     }
+}
+
+/// `image` as a CSS `url()` of a PNG data URI, for `mask-image`: stored
+/// (uncompressed) deflate blocks, each row unfiltered, straight RGBA as
+/// `ImageData` holds it. Encoded once per image (`MASK_URLS`, by its
+/// `Arc`), as a style is written again on every change.
+fn image_url(image: &std::sync::Arc<crate::image::ImageData>) -> String {
+    use std::sync::{Arc, Weak};
+    thread_local! {
+        static MASK_URLS: std::cell::RefCell<Vec<(Weak<crate::image::ImageData>, Arc<str>)>> =
+            const { std::cell::RefCell::new(Vec::new()) };
+    }
+    MASK_URLS.with_borrow_mut(|urls| {
+        urls.retain(|(image, _)| image.strong_count() > 0);
+        if let Some((_, url)) = urls
+            .iter()
+            .find(|(held, _)| std::ptr::eq(held.as_ptr(), Arc::as_ptr(image)))
+        {
+            return url.to_string();
+        }
+        let url: Arc<str> = format!("url(data:image/png;base64,{})", base64(&png(image))).into();
+        urls.push((Arc::downgrade(image), url.clone()));
+        url.to_string()
+    })
+}
+
+/// `image` as a PNG file (`image_url`), straight RGBA.
+fn png(image: &crate::image::ImageData) -> Vec<u8> {
+    let (width, height) = (image.width(), image.height());
+    let row = width as usize * 4;
+    let pixels = image.pixels_now();
+    // Each row after its filter byte (0: none).
+    let mut raw = Vec::with_capacity((row + 1) * height as usize);
+    for line in pixels.chunks_exact(row.max(1)).take(height as usize) {
+        raw.push(0);
+        let at = raw.len();
+        raw.extend_from_slice(line);
+        if image.is_premultiplied() {
+            for pixel in raw[at..].as_chunks_mut::<4>().0 {
+                let alpha = u32::from(pixel[3]);
+                for channel in &mut pixel[..3] {
+                    let scaled = u32::from(*channel) * 255 + alpha / 2;
+                    if let Some(straight) = scaled.checked_div(alpha) {
+                        *channel = straight.min(255) as u8;
+                    }
+                }
+            }
+        }
+    }
+    // zlib: a header, stored blocks of at most 65535 bytes, Adler-32.
+    let mut zlib = vec![0x78, 0x01];
+    let mut blocks = raw.chunks(65535).peekable();
+    if blocks.peek().is_none() {
+        zlib.extend_from_slice(&[1, 0, 0, 0xff, 0xff]);
+    }
+    while let Some(block) = blocks.next() {
+        let len = block.len() as u16;
+        zlib.push(u8::from(blocks.peek().is_none()));
+        zlib.extend_from_slice(&len.to_le_bytes());
+        zlib.extend_from_slice(&(!len).to_le_bytes());
+        zlib.extend_from_slice(block);
+    }
+    let (mut a, mut b) = (1u32, 0u32);
+    for byte in &raw {
+        a = (a + u32::from(*byte)) % 65521;
+        b = (b + a) % 65521;
+    }
+    zlib.extend_from_slice(&((b << 16) | a).to_be_bytes());
+    let mut header = Vec::with_capacity(13);
+    header.extend_from_slice(&width.to_be_bytes());
+    header.extend_from_slice(&height.to_be_bytes());
+    // 8 bits a channel, RGBA, deflate, adaptive filters, no interlace.
+    header.extend_from_slice(&[8, 6, 0, 0, 0]);
+    let mut file = b"\x89PNG\r\n\x1a\n".to_vec();
+    for (kind, data) in [
+        (b"IHDR", &header[..]),
+        (b"IDAT", &zlib[..]),
+        (b"IEND", &[][..]),
+    ] {
+        file.extend_from_slice(&(data.len() as u32).to_be_bytes());
+        let start = file.len();
+        file.extend_from_slice(kind);
+        file.extend_from_slice(data);
+        let crc = crc32(&file[start..]);
+        file.extend_from_slice(&crc.to_be_bytes());
+    }
+    file
+}
+
+/// PNG's CRC-32 (ISO 3309) of `bytes`.
+fn crc32(bytes: &[u8]) -> u32 {
+    let mut crc = !0u32;
+    for byte in bytes {
+        crc ^= u32::from(*byte);
+        for _ in 0..8 {
+            crc = (crc >> 1) ^ (0xedb8_8320 & (crc & 1).wrapping_neg());
+        }
+    }
+    !crc
+}
+
+/// `bytes` in standard base64, padded.
+fn base64(bytes: &[u8]) -> String {
+    const DIGITS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let n = chunk
+            .iter()
+            .enumerate()
+            .fold(0u32, |n, (i, byte)| n | u32::from(*byte) << (16 - 8 * i));
+        for at in 0..4 {
+            out.push(match at <= chunk.len() {
+                true => DIGITS[(n >> (18 - 6 * at) & 63) as usize] as char,
+                false => '=',
+            });
+        }
+    }
+    out
 }
 
 fn blend_css(blend: crate::scene::BlendMode) -> String {

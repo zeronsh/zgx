@@ -1173,7 +1173,7 @@ fn a_views_id_and_classes_are_the_elements_own() {
 }
 
 /// Mask layers become CSS's comma-separated `mask` lists, the first on
-/// top, with `mask-composite`; an image layer is `none`.
+/// top, with `mask-composite`; an image layer is its PNG, as a data URI.
 #[wasm_bindgen_test]
 fn mask_layers_become_css_mask_lists() {
     use std::sync::Arc;
@@ -1235,10 +1235,16 @@ fn mask_layers_become_css_mask_lists() {
         .unwrap()
         .unwrap();
     let got = |name: &str| style.get_property_value(name).unwrap();
+    let images = got("mask-image");
+    let (gradients, image) = images.rsplit_once(", ").unwrap();
     assert_eq!(
-        got("mask-image"),
+        gradients,
         "radial-gradient(rgb(0, 0, 0) 0%, rgba(0, 0, 0, 0) 100%), \
-         linear-gradient(90deg, rgb(0, 0, 0) 0%, rgba(0, 0, 0, 0) 100%), none"
+         linear-gradient(90deg, rgb(0, 0, 0) 0%, rgba(0, 0, 0, 0) 100%)"
+    );
+    assert!(
+        image.starts_with("url(\"data:image/png;base64,") && image.ends_with("\")"),
+        "{image}"
     );
     assert_eq!(got("mask-size"), "auto, 50% 100%, auto");
     assert_eq!(got("mask-position"), "0% 0%, 100% 0%, 0% 0%");
@@ -1247,4 +1253,138 @@ fn mask_layers_become_css_mask_lists() {
     assert_eq!(got("mask-composite"), "add, subtract, exclude");
     assert_eq!(got("mask-origin"), "border-box, content-box, border-box");
     assert_eq!(got("mask-clip"), "border-box, padding-box, border-box");
+}
+
+/// An image mask's pixels, as the browser decodes its `mask-image`: the
+/// PNG zgx writes for it, every pixel's alpha as the image has it (and its
+/// colour where opaque, for a luminance mask), across stored deflate
+/// blocks (the image is past one's 65535 bytes).
+async fn decoded_mask(node: &web_sys::Element) -> (u32, u32, Vec<u8>) {
+    use wasm_bindgen::JsCast;
+    let style = web_sys::window()
+        .unwrap()
+        .get_computed_style(node)
+        .unwrap()
+        .unwrap();
+    let image = style.get_property_value("mask-image").unwrap();
+    let url = image
+        .strip_prefix("url(\"")
+        .and_then(|url| url.strip_suffix("\")"))
+        .unwrap_or_else(|| panic!("an image url: {image}"));
+    let document = web_sys::window().unwrap().document().unwrap();
+    let img: web_sys::HtmlImageElement = document.create_element("img").unwrap().unchecked_into();
+    img.set_src(url);
+    wasm_bindgen_futures::JsFuture::from(img.decode())
+        .await
+        .expect("the browser decodes the mask's PNG");
+    let (width, height) = (img.natural_width(), img.natural_height());
+    let canvas: web_sys::HtmlCanvasElement =
+        document.create_element("canvas").unwrap().unchecked_into();
+    canvas.set_width(width);
+    canvas.set_height(height);
+    let context: web_sys::CanvasRenderingContext2d =
+        canvas.get_context("2d").unwrap().unwrap().unchecked_into();
+    context
+        .draw_image_with_html_image_element(&img, 0., 0.)
+        .unwrap();
+    let data = context
+        .get_image_data(0., 0., width as f64, height as f64)
+        .unwrap()
+        .data()
+        .0;
+    (width, height, data)
+}
+
+/// A pattern image for masks: alpha and colour varying by place.
+fn mask_pattern(width: u32, height: u32) -> Vec<u8> {
+    (0..height)
+        .flat_map(|y| {
+            (0..width).flat_map(move |x| {
+                let alpha = match (x + y) % 3 {
+                    0 => 255,
+                    1 => 0,
+                    _ => ((x * 7 + y * 3) % 256) as u8,
+                };
+                [
+                    (x % 256) as u8,
+                    (y * 2 % 256) as u8,
+                    ((x + y) % 256) as u8,
+                    alpha,
+                ]
+            })
+        })
+        .collect()
+}
+
+#[wasm_bindgen_test]
+async fn image_mask_layers_are_their_pngs() {
+    use std::sync::Arc;
+    use zgx::scene::{MaskBox, MaskComposite, MaskImage, MaskLayer, MaskLayout};
+    let runtime = Runtime::new();
+    let host = host();
+    let (width, height) = (200, 100);
+    let pixels = mask_pattern(width, height);
+    let image = Arc::new(zgx::image::ImageData::new(width, height, pixels.clone()).unwrap());
+    let layer = MaskLayer {
+        image: MaskImage::Image(image),
+        layout: MaskLayout::default(),
+        composite: MaskComposite::Add,
+        origin: MaskBox::Border,
+        clip: MaskBox::Border,
+    };
+    let _mounted = zgx_dom::mount(
+        &runtime,
+        &host,
+        row().child(column().w(40.).h(20.).mask_layers([layer])),
+    );
+    let node = first(&host).children().item(0).unwrap();
+    let (w, h, decoded) = decoded_mask(&node).await;
+    assert_eq!((w, h), (width, height));
+    for (at, (got, want)) in decoded.chunks(4).zip(pixels.chunks(4)).enumerate() {
+        assert_eq!(got[3], want[3], "alpha at pixel {at}");
+        if want[3] == 255 {
+            assert_eq!(got[..3], want[..3], "colour at pixel {at}");
+        }
+    }
+    host.remove();
+}
+
+/// `mask(image, size)` is the image drawn that size, once, at
+/// `mask_offset`, its pixels straight even where they were premultiplied.
+#[wasm_bindgen_test]
+async fn an_image_mask_is_its_png_sized_and_placed() {
+    use std::sync::Arc;
+    let runtime = Runtime::new();
+    let host = host();
+    // Half-covered red, premultiplied: straight, 255 red at alpha 128.
+    let image = Arc::new(
+        zgx::image::ImageData::new_premultiplied(2, 1, vec![128, 0, 0, 128, 0, 0, 0, 0]).unwrap(),
+    );
+    let _mounted = zgx_dom::mount(
+        &runtime,
+        &host,
+        row().child(
+            column()
+                .w(40.)
+                .h(20.)
+                .mask(image, (30., 20.))
+                .mask_offset(5., 6.),
+        ),
+    );
+    let node = first(&host).children().item(0).unwrap();
+    let style = web_sys::window()
+        .unwrap()
+        .get_computed_style(&node)
+        .unwrap()
+        .unwrap();
+    let got = |name: &str| style.get_property_value(name).unwrap();
+    assert_eq!(got("mask-size"), "30px 20px");
+    assert_eq!(got("mask-position"), "5px 6px");
+    assert_eq!(got("mask-repeat"), "no-repeat");
+    let (w, h, decoded) = decoded_mask(&node).await;
+    assert_eq!((w, h), (2, 1));
+    assert_eq!(decoded[3], 128);
+    assert!(decoded[0] >= 253, "straight red {}", decoded[0]);
+    assert_eq!(decoded[7], 0);
+    host.remove();
 }
