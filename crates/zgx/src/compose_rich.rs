@@ -144,7 +144,10 @@ pub struct SpanIcon {
 }
 /// What keeps an icon's room in the line: a word joiner (zero width, and
 /// no line break either side, so the icon stays with its text), padded.
+/// An icon taller than its text is an inline box's character instead, as
+/// long (what leaves placeholders out of offsets counts both alike).
 pub(crate) const ICON_PLACEHOLDER: &str = "\u{2060}";
+const _: () = assert!(ICON_PLACEHOLDER.len() == crate::rich_text::INLINE_BOX_TEXT.len());
 
 /// An inline run. Only typography is supported; layout belongs to the paragraph.
 #[derive(Clone, Debug, PartialEq)]

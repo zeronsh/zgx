@@ -481,3 +481,70 @@ fn an_icon_alone_at_a_paragraphs_end_keeps_its_room() {
     let (empty, _) = width(vec![text_span("Done"), text_span("")]);
     assert_eq!(empty, done);
 }
+
+/// An icon taller than its text grows its line to hold it, as the DOM's
+/// form of it (`display: inline-block; vertical-align: middle`) does in
+/// Chrome: a 32 pt icon beside 16 pt text in a 20 pt line makes the line 32
+/// high, the icon at its top. One no taller than its text keeps the line's
+/// height, drawn centred on it. Neither is text to read out.
+#[test]
+fn an_icon_taller_than_its_text_grows_its_line() {
+    use std::sync::Arc;
+    let svg = Arc::new(
+        zgx::svg::SvgData::new(
+            &br#"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><rect width="16" height="16"/></svg>"#[..],
+        )
+        .unwrap(),
+    );
+    let icon = |size| zgx::compose::SpanIcon {
+        svg: svg.clone(),
+        size,
+        gap: 0.,
+        tint: None,
+        bg: None,
+        radius: 0.,
+        pad: 0.,
+    };
+    let laid = |size: f32| {
+        let mut ui = Ui::new(400., 200.);
+        let handle = ui.mount(
+            row().items_start().child(
+                rich_text()
+                    .child(text_span("Tall").icon(icon(size)))
+                    .text_size(16.)
+                    .line_height(20.)
+                    .id("a"),
+            ),
+        );
+        ui.prepare_frame();
+        let scene = ui.scene.borrow();
+        let owner = handle.find("a").unwrap();
+        let bounds = scene.layout_bounds(owner);
+        let drawn = scene
+            .children(owner)
+            .iter()
+            .find(|&&id| matches!(scene.kind(id), NodeKind::Svg(_)))
+            .map(|&id| scene.layout_bounds(id))
+            .expect("the icon is drawn");
+        let paragraph = scene.children(owner)[0];
+        let NodeKind::RichText { text } = scene.kind(paragraph) else {
+            panic!("a paragraph")
+        };
+        let label = ui
+            .semantics
+            .borrow()
+            .get(paragraph)
+            .map(|node| node.label.clone());
+        (bounds, drawn, text.has_inline_boxes(), label)
+    };
+    let (bounds, drawn, boxed, label) = laid(32.);
+    assert_eq!(bounds.height, 32., "the line holds the icon");
+    assert_eq!((drawn.y - bounds.y, drawn.height), (0., 32.));
+    assert!(boxed, "a box its line holds");
+    assert_eq!(label.as_deref(), Some("Tall"));
+    let (bounds, drawn, boxed, label) = laid(16.);
+    assert_eq!(bounds.height, 20., "a short icon keeps the line's height");
+    assert_eq!(drawn.y - bounds.y, 2., "centred on the line");
+    assert!(!boxed);
+    assert_eq!(label.as_deref(), Some("Tall"));
+}

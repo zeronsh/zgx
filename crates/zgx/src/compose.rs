@@ -7918,6 +7918,8 @@ fn paragraph_effect<const LOCATING: bool>(
         let mut box_spans = false;
         let mut links = Vec::new();
         let mut icons = Vec::new();
+        // Icons taller than their text: inline boxes (`tall_icon`).
+        let mut boxes = Vec::new();
         let mut spanned = Vec::new();
         for (index, mut span) in spans.into_iter().enumerate() {
             // An empty span is nothing, but for its icon: an image alone
@@ -7974,7 +7976,14 @@ fn paragraph_effect<const LOCATING: bool>(
             // where it isn't the room after it (`padding_end`).
             let icon_at = (room_after >= 0.).then(|| {
                 let at = content.len();
-                content.push_str(crate::compose_rich::ICON_PLACEHOLDER);
+                let boxed = icon.as_ref().is_some_and(|icon| {
+                    let size = span.styles.text_size.get();
+                    tall_icon(icon, size.unwrap_or_else(|| base.size_in(Some(&theme))))
+                });
+                content.push_str(match boxed {
+                    true => crate::rich_text::INLINE_BOX_TEXT,
+                    false => crate::compose_rich::ICON_PLACEHOLDER,
+                });
                 at..content.len()
             });
             let start = content.len();
@@ -8066,14 +8075,23 @@ fn paragraph_effect<const LOCATING: bool>(
                     let lead = span.padding[0];
                     // (A well takes its room round the icon too.)
                     let pad = if icon.bg.is_some() { icon.pad } else { 0. };
+                    let room = lead + icon.size + 2. * pad + icon.gap;
+                    // An icon taller than its text: a box as wide as its
+                    // room, its line holding it (`tall_icon`).
+                    let boxed = &content[range.clone()] == crate::rich_text::INLINE_BOX_TEXT;
+                    if boxed {
+                        boxes.push(crate::rich_text::InlineBox {
+                            width: room,
+                            height: icon.size + 2. * pad,
+                            align: crate::rich_text::InlineAlign::Middle,
+                            ..crate::rich_text::InlineBox::new(range.start)
+                        });
+                    }
                     runs.push(crate::rich_text::TextRun {
                         background: span.background,
                         underline: None,
                         strikethrough: None,
-                        padding: [
-                            (lead + icon.size + 2. * pad + icon.gap) / 2.,
-                            span.padding[1],
-                        ],
+                        padding: [if boxed { 0. } else { room / 2. }, span.padding[1]],
                         radius: span.radius,
                         range: range.clone(),
                         font: font.clone(),
@@ -8173,6 +8191,11 @@ fn paragraph_effect<const LOCATING: bool>(
         let mut rich = crate::rich_text::RichText::new(content.as_str(), runs)
             .expect("normalized inline spans")
             .with_options(base.display);
+        if !boxes.is_empty() {
+            rich = rich
+                .with_inline_boxes(boxes)
+                .expect("icons' boxes at their runs");
+        }
         if box_spans {
             rich = rich.with_box_spans();
         }
@@ -8211,7 +8234,9 @@ fn paragraph_effect<const LOCATING: bool>(
         let content = if icons.is_empty() {
             content
         } else {
-            content.replace(crate::compose_rich::ICON_PLACEHOLDER, "")
+            content
+                .replace(crate::compose_rich::ICON_PLACEHOLDER, "")
+                .replace(crate::rich_text::INLINE_BOX_TEXT, "")
         };
         content_state.set(crate::compose_rich::Content { rich, links, icons });
         ui.semantics
@@ -8219,6 +8244,16 @@ fn paragraph_effect<const LOCATING: bool>(
             .set_text_content(paragraph, content);
         update_button_labels(&ui, root);
     }
+}
+
+/// Whether `icon` is taller than its text at `font_size`: then it is an
+/// inline box that its line holds, centred about the middle of its text's
+/// x-height as the DOM's (`vertical-align: middle`), so a 32 pt icon in a
+/// 20 pt line makes the line 32 high, as Chrome does. A shorter one keeps
+/// its line's height and is drawn centred on it.
+fn tall_icon(icon: &crate::compose_rich::SpanIcon, font_size: f32) -> bool {
+    let pad = if icon.bg.is_some() { icon.pad } else { 0. };
+    icon.size + 2. * pad > font_size
 }
 
 /// A paragraph's runs fading in (`TextSpan::fade_in`): which, the paragraph as
