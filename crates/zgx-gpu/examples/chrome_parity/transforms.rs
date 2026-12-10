@@ -2,7 +2,9 @@
 //! translated boxes and text at fractions of a pixel, rounded and nested
 //! overflow clips, images fitted, scaled up and down, placed at fractions,
 //! rounded and faded, and frosted glass over a busy ground.
-use super::{BLUE, INK, PANGRAM, PAPER, Scene, base64, bordered, css, placed, rect, words};
+use super::{
+    BLUE, INK, PANGRAM, PAPER, Scene, base64, bordered, css, placed, rect, shadowed_on, words,
+};
 use std::sync::Arc;
 use zgx::compose::prelude::*;
 use zgx::image::{ImageData, ImageRendering};
@@ -187,6 +189,21 @@ fn tilted((v, h): (View, String), x: f32, y: f32, distance: f32) -> Item {
     }
     css.push_str(&format!("rotateX({x}deg) rotateY({y}deg)"));
     Item(v, styled(&h, &css), false)
+}
+/// Turned in depth in both: `view` makes zgx's, `transform` is CSS's (and
+/// `origin`, as fractions, its `transform-origin`).
+fn turned(
+    (v, h): (View, String),
+    view: impl FnOnce(View) -> View,
+    transform: &str,
+    (ox, oy): (f32, f32),
+) -> Item {
+    let css = format!(
+        "transform-origin:{}% {}%;transform:{transform}",
+        ox * 100.,
+        oy * 100.
+    );
+    Item(view(v.transform_origin(ox, oy)), styled(&h, &css), false)
 }
 /// A box `(x, y, w, h)` holding `children` (each placed in it), its own
 /// look `look` in both, as a view and the start of its element.
@@ -786,6 +803,99 @@ pub(super) fn scenes() -> Vec<Scene> {
                     -30.,
                     0.,
                     250.,
+                ),
+            ],
+        ),
+        build(
+            "transforms_3d_more",
+            "transforms",
+            (440., 270.),
+            MIST,
+            vec![
+                // Both axes at once.
+                turned(
+                    holder(
+                        (15., 25., 100., 110.),
+                        |v| v.bg(PAPER).rounded(12.),
+                        "background:#fff;border-radius:12px",
+                        vec![
+                            rect(10., 10., 80., 36., BLUE, 6.),
+                            words(10., 56., 80., "Both axes", 14., 600, 18., INK),
+                        ],
+                    ),
+                    |v| {
+                        v.perspective(500.)
+                            .rotate_x(25f32.to_radians())
+                            .rotate_y(-35f32.to_radians())
+                    },
+                    "perspective(500px) rotateX(25deg) rotateY(-35deg)",
+                    (0.5, 0.5),
+                ),
+                // Near the eye: its near side comes 31 points of 150 closer.
+                turned(
+                    rect(140., 40., 80., 100., GREEN, 8.),
+                    |v| v.perspective(150.).rotate_y(50f32.to_radians()),
+                    "perspective(150px) rotateY(50deg)",
+                    (0.5, 0.5),
+                ),
+                // A door, turned about its left edge.
+                turned(
+                    rect(245., 30., 70., 110., AMBER, 0.),
+                    |v| v.perspective(300.).rotate_y(55f32.to_radians()),
+                    "perspective(300px) rotateY(55deg)",
+                    (0., 0.5),
+                ),
+                // A tilt with a turn and a scale after it.
+                turned(
+                    bordered(335., 35., 80., 80., [3.; 4], BLUE, 10.),
+                    |v| {
+                        v.perspective(400.)
+                            .rotate_x(30f32.to_radians())
+                            .rotate(15f32.to_radians())
+                            .scale(0.9)
+                    },
+                    "perspective(400px) rotateX(30deg) rotate(15deg) scale(0.9)",
+                    (0.5, 0.5),
+                ),
+                // A card casting a shadow, tilted with it.
+                turned(
+                    shadowed_on(
+                        PAPER,
+                        (25., 165., 120., 80.),
+                        10.,
+                        (0., 6., 16., 0.),
+                        Color(0, 0, 0, 90),
+                    ),
+                    |v| v.perspective(400.).rotate_y(30f32.to_radians()),
+                    "perspective(400px) rotateY(30deg)",
+                    (0.5, 0.5),
+                ),
+                // Tilted, holding a box turned flat inside it.
+                turned(
+                    holder(
+                        (175., 160., 120., 90.),
+                        |v| v.bg(INK).rounded(8.),
+                        &format!("background:{};border-radius:8px", css(INK)),
+                        vec![(
+                            rect(35., 20., 50., 50., RED, 4.)
+                                .0
+                                .rotate(20f32.to_radians()),
+                            styled(
+                                &rect(35., 20., 50., 50., RED, 4.).1,
+                                "transform:rotate(20deg)",
+                            ),
+                        )],
+                    ),
+                    |v| v.perspective(300.).rotate_x(35f32.to_radians()),
+                    "perspective(300px) rotateX(35deg)",
+                    (0.5, 0.5),
+                ),
+                // Tilted away about its top edge, past a quarter turn's half.
+                turned(
+                    picture(&photo, (325., 160., 96., 90.), ObjectFit::Cover, |v| v, ""),
+                    |v| v.perspective(250.).rotate_x(-50f32.to_radians()),
+                    "perspective(250px) rotateX(-50deg)",
+                    (0.5, 0.),
                 ),
             ],
         ),
