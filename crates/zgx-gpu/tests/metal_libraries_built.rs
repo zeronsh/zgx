@@ -91,12 +91,75 @@ fn frames_from_the_libraries_built_ahead_match_those_compiled_at_start() {
             (after.0, after.1 + 2),
             "compiled at start at {scale}x"
         );
-        assert!(
-            ahead == at_start,
-            "the libraries built ahead draw otherwise at {scale}x: first difference at byte {:?}",
-            ahead.iter().zip(&at_start).position(|(a, b)| a != b)
-        );
+        if ahead != at_start {
+            // Drawn a third time, as the first was: whichever of the two it
+            // matches was drawn as the process draws it.
+            let again = drawn(scale);
+            let kept = keep(
+                scale,
+                [
+                    ("ahead", &ahead),
+                    ("at-start", &at_start),
+                    ("again", &again),
+                ],
+            );
+            panic!(
+                "the libraries built ahead draw otherwise at {scale}x: {}; drawn again, {}; kept in {}",
+                unlike(&ahead, &at_start, scale),
+                match (again == ahead, again == at_start) {
+                    (true, _) => "as ahead".to_string(),
+                    (_, true) => "as at start".to_string(),
+                    _ => format!(
+                        "like neither ({} from ahead)",
+                        unlike(&ahead, &again, scale)
+                    ),
+                },
+                kept.display(),
+            );
+        }
     }
+}
+
+/// How frame `b` differs from `a`, both `W` × `H` points at `scale`: the
+/// pixels that do, the box round them and the largest difference in one
+/// channel.
+fn unlike(a: &[u8], b: &[u8], scale: f32) -> String {
+    let width = (W * scale) as usize;
+    let (mut pixels, mut most) = (0, 0);
+    let (mut x0, mut y0, mut x1, mut y1) = (usize::MAX, usize::MAX, 0, 0);
+    for (i, (a, b)) in a
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(b.as_chunks::<4>().0)
+        .enumerate()
+    {
+        if a != b {
+            let (x, y) = (i % width, i / width);
+            pixels += 1;
+            (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x), y1.max(y));
+            most = (a.iter().zip(b)).fold(most, |most, (a, b)| most.max(a.abs_diff(*b)));
+        }
+    }
+    format!("{pixels} pixels within ({x0}, {y0})-({x1}, {y1}), by up to {most}")
+}
+
+/// The frames as PNGs where CI keeps the Metal job's evidence (else the
+/// temporary directory): a difference seen once in hundreds of CI runs, and
+/// never on a Mac of ours, is looked at in them. Their directory.
+fn keep(scale: f32, frames: [(&str, &Vec<u8>); 3]) -> std::path::PathBuf {
+    let dir = std::env::var_os("RUNNER_TEMP")
+        .map(|temp| std::path::PathBuf::from(temp).join("zgx-macos-parity"))
+        .unwrap_or_else(std::env::temp_dir)
+        .join("metal-libraries-built");
+    let _ = std::fs::create_dir_all(&dir);
+    let (width, height) = ((W * scale) as u32, (H * scale) as u32);
+    for (name, frame) in frames {
+        if let Some(image) = image::RgbaImage::from_raw(width, height, frame.clone()) {
+            let _ = image.save(dir.join(format!("{name}-{scale}x.png")));
+        }
+    }
+    dir
 }
 
 /// Built from the sources compiled in: build.rs hashes each source as it
