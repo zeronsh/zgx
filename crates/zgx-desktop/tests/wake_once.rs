@@ -6,7 +6,9 @@
 //! sets it each turn: this checks both, with no window (an accessory app,
 //! nothing on the screen or in the Dock). It measures once the system
 //! leaves the loop quiet: a CI Mac woke it every ~10 ms for 10 s after
-//! launch, none of it the timer's.
+//! launch, none of it the timer's. A wake of the system's while it measures
+//! (not right after a deadline) starts it again from a quiet loop: a busy
+//! CI Mac woke it every ~10 ms again once quiet.
 fn main() {
     #[cfg(target_os = "macos")]
     {
@@ -32,9 +34,14 @@ fn main() {
             /// Launched, and the system's wakes while it settles.
             launched: Option<Instant>,
             settling: usize,
+            /// Measurements a wake of the system's started again.
+            restarts: usize,
             /// The deadlines' start, once the loop was left quiet.
             from: Option<Instant>,
             deadlines: usize,
+            /// The last deadline's (the quiet one's at first), in ms from
+            /// `from`.
+            deadline_at: u128,
             /// Turns since the first deadline, the deadlines' own included.
             turns: usize,
             polled: Option<(usize, Instant)>,
@@ -53,9 +60,9 @@ fn main() {
                         StartCause::ResumeTimeReached { .. } => self.from = Some(Instant::now()),
                         _ if launched.elapsed() > SETTLE_AT_MOST => {
                             self.done = Some(Ok(format!(
-                                "not measured: the system woke it {} times in {SETTLE_AT_MOST:?}, \
-                                 never {QUIET:?} apart",
-                                self.settling
+                                "not measured: the system woke it {} times in {SETTLE_AT_MOST:?} \
+                                 ({} while measuring), never {QUIET:?} apart for long",
+                                self.settling, self.restarts
                             )));
                             event_loop.exit();
                         }
@@ -76,12 +83,27 @@ fn main() {
                     }
                     return;
                 }
-                self.turns += 1;
                 let at = from.elapsed().as_millis();
+                // A wake of the system's, not right after a deadline:
+                // measured again from a quiet loop. The timer's second
+                // wake comes at once, after a deadline.
+                if let StartCause::WaitCancelled { .. } = cause
+                    && at - self.deadline_at > 2
+                {
+                    self.restarts += 1;
+                    self.from = None;
+                    self.deadline_at = 0;
+                    self.deadlines = 0;
+                    self.turns = 0;
+                    self.causes.clear();
+                    return;
+                }
+                self.turns += 1;
                 self.causes.push((
                     match cause {
                         StartCause::ResumeTimeReached { .. } => {
                             self.deadlines += 1;
+                            self.deadline_at = at;
                             "deadline"
                         }
                         StartCause::WaitCancelled { .. } => "woken",
@@ -146,9 +168,9 @@ fn main() {
                 println!("wake_once: {not_measured}")
             }
             Some(Ok(polled)) => println!(
-                "wake_once: settled past {} wakes of the system's; {DEADLINES} deadlines in {} \
-                 turns; {polled}",
-                waking.settling, waking.turns
+                "wake_once: settled past {} wakes of the system's ({} while measuring); \
+                 {DEADLINES} deadlines in {} turns; {polled}",
+                waking.settling, waking.restarts, waking.turns
             ),
             Some(Err(failure)) => panic!("{failure}"),
             None => panic!("the loop ended before the deadlines ran"),
