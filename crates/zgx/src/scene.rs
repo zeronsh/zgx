@@ -964,7 +964,7 @@ impl ClipInset {
 }
 /// An alpha mask over a node (CSS `mask-image` with `mask-position` and
 /// `mask-size`, no repeat): its subtree, rendered as a layer and after any
-/// `Effects::filter_blur`, shows by the image's alpha, sampled nearest. The
+/// `Effects::filter_blur`, shows by the image's alpha, filtered between its texels. The
 /// image is drawn `size` large with its top-left `offset` from the node's
 /// laid-out origin, in the node's own (untransformed) space; outside it
 /// nothing shows.
