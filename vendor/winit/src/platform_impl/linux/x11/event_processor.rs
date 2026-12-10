@@ -1302,9 +1302,17 @@ impl EventProcessor {
         let window_id = mkwid(window);
         let new_cursor_pos = (event.event_x, event.event_y);
 
+        // zgx patch: a move is one on the screen too. A window that follows
+        // the pointer (an app moving it by a drag) has it at the same place
+        // in the window after each step it has caught up with; the step is
+        // still a move, which the app needs to follow the next.
         let cursor_moved = self.with_window(window, |window| {
             let mut shared_state_lock = window.shared_state_lock();
-            util::maybe_change(&mut shared_state_lock.cursor_pos, new_cursor_pos)
+            let on_screen = util::maybe_change(
+                &mut shared_state_lock.cursor_root_pos,
+                (event.root_x, event.root_y),
+            );
+            util::maybe_change(&mut shared_state_lock.cursor_pos, new_cursor_pos) | on_screen
         });
 
         if cursor_moved == Some(true) {
