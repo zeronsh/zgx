@@ -1119,3 +1119,33 @@ fn a_views_id_and_classes_are_the_elements_own() {
     mounted.unmount();
     host.remove();
 }
+
+#[wasm_bindgen_test]
+fn an_isolated_view_isolates_the_blends_in_it() {
+    let runtime = Runtime::new();
+    let host = host();
+    let _mounted = zgx_dom::mount(
+        &runtime,
+        &host,
+        column().isolated(true).child(
+            column()
+                .w(20.)
+                .h(20.)
+                .bg(Color(255, 0, 0, 255))
+                .blend(zgx::scene::BlendMode::Multiply),
+        ),
+    );
+    let view = first(&host);
+    let computed = |el: &web_sys::Element, name: &str| {
+        web_sys::window()
+            .unwrap()
+            .get_computed_style(el)
+            .unwrap()
+            .unwrap()
+            .get_property_value(name)
+            .unwrap()
+    };
+    assert_eq!(computed(&view, "isolation"), "isolate");
+    let child = view.children().item(0).unwrap();
+    assert_eq!(computed(&child, "mix-blend-mode"), "multiply");
+}

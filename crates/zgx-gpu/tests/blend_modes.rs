@@ -162,6 +162,54 @@ fn a_blended_child_mixes_with_its_layer_not_the_window() {
 }
 
 #[test]
+fn a_blend_under_a_translucent_or_filtered_parent_mixes_within_its_group() {
+    let _gpu_fixture = gpu_fixture();
+    for (direct, mut gpu) in renderers() {
+        // CSS isolates a translucent or filtered node: a blended child
+        // alone in it mixes with its (empty) group, so shows as it is,
+        // then the group fades or filters over the backdrop.
+        let mut scene = scene();
+        let root = scene.root();
+        rect(&mut scene, root, (0., 0.), 120., BACKDROP);
+        let faded = scene.append(root, NodeKind::Container(Layout::Overlay), fixed(40., 40.));
+        scene.set_transform(faded, Transform { x: 10., y: 10. });
+        let a = rect(&mut scene, faded, (0., 0.), 40., SOURCE);
+        scene.set_blend(a, BlendMode::Difference);
+        scene.set_effects(
+            faded,
+            Effects {
+                opacity: 0.8,
+                ..Default::default()
+            },
+        );
+        let filtered = scene.append(root, NodeKind::Container(Layout::Overlay), fixed(40., 40.));
+        scene.set_transform(filtered, Transform { x: 70., y: 70. });
+        scene.set_effects(
+            filtered,
+            Effects {
+                brightness: 0.5,
+                ..Default::default()
+            },
+        );
+        let b = rect(&mut scene, filtered, (0., 0.), 40., SOURCE);
+        scene.set_blend(b, BlendMode::Multiply);
+        let p = render(&mut gpu, &mut scene);
+        let (s, d) = (unit(SOURCE), unit(BACKDROP));
+        let faded = [0, 1, 2].map(|i| 0.8 * s[i] + 0.2 * d[i]);
+        close(
+            pixel(&p, 30, 30),
+            [faded[0], faded[1], faded[2], 1.],
+            &format!("faded, direct {direct}"),
+        );
+        close(
+            pixel(&p, 90, 90),
+            [0.5 * s[0], 0.5 * s[1], 0.5 * s[2], 1.],
+            &format!("filtered, direct {direct}"),
+        );
+    }
+}
+
+#[test]
 fn css_names_parse() {
     for mode in BlendMode::ALL {
         assert_eq!(BlendMode::parse(mode.name()), Some(mode));
