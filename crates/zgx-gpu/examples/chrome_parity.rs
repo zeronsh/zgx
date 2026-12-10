@@ -38,6 +38,8 @@ const NIGHT: Color = Color(17, 24, 39, 255);
 const PANGRAM: &str = "Sphinx of black quartz, judge my vow 4,096";
 const PARAGRAPH: &str = "Retained views lay out once and repaint only what changed, so an idle window does no work at all while it waits.";
 
+#[path = "chrome_parity/outlines.rs"]
+mod outlines;
 #[path = "chrome_parity/shadows.rs"]
 mod shadows;
 
@@ -808,6 +810,7 @@ fn scenes() -> Vec<Scene> {
     .into_iter()
     .chain(borders::scenes())
     .chain(shadows::scenes())
+    .chain(outlines::scenes())
     .collect()
 }
 
