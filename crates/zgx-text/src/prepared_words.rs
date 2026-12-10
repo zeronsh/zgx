@@ -199,7 +199,7 @@ const RANGES_KEPT: usize = 2048;
 
 /// Whether text in `font` can be laid out from its words: its attributes
 /// are one span (no fallback families), and nothing changes its glyphs
-/// after shaping (masking, letter spacing, hyphenation).
+/// after shaping (masking, letter or word spacing, hyphenation).
 pub(super) fn qualifies(font: &FontStyle) -> bool {
     font.fallbacks.is_empty()
         && !font.masked
@@ -208,7 +208,7 @@ pub(super) fn qualifies(font: &FontStyle) -> bool {
             .features
             .settings()
             .iter()
-            .any(|(tag, _)| *tag == FontFeatures::HYPHENS)
+            .any(|(tag, _)| *tag == FontFeatures::HYPHENS || *tag == FontFeatures::WORD_SPACING)
 }
 
 impl WordCache {

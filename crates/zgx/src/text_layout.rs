@@ -284,6 +284,33 @@ impl FontFeatures {
         let others = others.filter(|(tag, _)| *tag != Self::HYPHENS);
         Self::settled(others.chain(hyphens.then_some((Self::HYPHENS, 1))))
     }
+    /// zgx's own tag for word spacing (`_wsp`, never given to a font, as
+    /// `HYPHENS`): CSS's `word-spacing`, logical pixels (a float's bits)
+    /// added after each space and no-break space, as Chrome adds them.
+    /// It rides with the features, inherited as they are; text without it
+    /// pays nothing.
+    #[doc(hidden)]
+    pub const WORD_SPACING: [u8; 4] = *b"_wsp";
+    /// The word spacing these say (`WORD_SPACING`), in logical pixels: 0 for
+    /// none.
+    #[doc(hidden)]
+    pub fn word_spacing(&self) -> f32 {
+        self.settings()
+            .iter()
+            .find(|(tag, _)| *tag == Self::WORD_SPACING)
+            .map_or(0., |(_, value)| f32::from_bits(*value))
+    }
+    /// These features with `px` logical pixels of word spacing
+    /// (`WORD_SPACING`), none at 0.
+    #[doc(hidden)]
+    #[cold]
+    #[inline(never)]
+    pub fn with_word_spacing(&self, px: f32) -> Self {
+        let others = self.settings().iter().copied();
+        let others = others.filter(|(tag, _)| *tag != Self::WORD_SPACING);
+        let px = Some(px).filter(|px| px.is_finite() && *px != 0.);
+        Self::settled(others.chain(px.map(|px| (Self::WORD_SPACING, px.to_bits()))))
+    }
     /// zgx's own tag for the language a text's Han characters are in
     /// (`_han`, never given to a font, as `HYPHENS`): its `lang`'s
     /// (`Styled::lang`), which the shaper takes their fallback fonts by.

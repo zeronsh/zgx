@@ -804,6 +804,10 @@ fn shape_run(
     if attrs_list.has_padding() {
         pad(&mut glyphs[glyph_start..], line, attrs_list, &attrs);
     }
+    // zgx: and word spacing, for a run whose features say it.
+    if attrs_list.has_word_spacing() {
+        space_words(&mut glyphs[glyph_start..], line, attrs_list);
+    }
 
     /*
     for glyph in glyphs.iter() {
@@ -850,6 +854,28 @@ fn pad(glyphs: &mut [ShapeGlyph], line: &str, attrs_list: &AttrsList, attrs: &At
         }
         if glyph.end >= line.len() || attrs_list.get_span(glyph.end) != attrs {
             glyph.x_advance += after;
+        }
+    }
+}
+
+/// zgx: a run's `glyphs` (`line` its text) with their spans' word spacing
+/// (`FontFeatures::WORD_SPACING`, CSS's `word-spacing`) added after each
+/// space and no-break space, once a cluster, as Blink's
+/// `ShapeResultSpacing::ComputeSpacing` adds it (not after a tab).
+#[cold]
+#[inline(never)]
+fn space_words(glyphs: &mut [ShapeGlyph], line: &str, attrs_list: &AttrsList) {
+    let mut last = usize::MAX;
+    for glyph in glyphs.iter_mut() {
+        if glyph.start == last {
+            continue;
+        }
+        last = glyph.start;
+        if !matches!(line[glyph.start..].chars().next(), Some(' ' | '\u{a0}')) {
+            continue;
+        }
+        if let Some(spacing) = attrs_list.get_span(glyph.start).font_features.word_spacing() {
+            glyph.x_advance += spacing;
         }
     }
 }

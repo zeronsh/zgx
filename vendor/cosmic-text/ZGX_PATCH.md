@@ -559,6 +559,17 @@ half leading above floored: zgx-text's `Baselines`). A CSS line box
 baseline stays where layout put it. The flag sits in the line's padding, as
 any more would make every line larger and each copy of one longer.
 
+## Word spacing (zgx-cosmic-text 0.19.17)
+
+CSS's `word-spacing`: a span whose features hold `FontFeatures::WORD_SPACING`
+(`_wsp`, which no font has, as `_hyp`; its value a float's bits in EM) has it
+added to the advance of each space and no-break space, once a cluster, after
+shaping (`shape::space_words`), as Blink's `ShapeResultSpacing` adds it (not
+after a tab). Out of line, for a run whose attributes say it
+(`AttrsList::has_word_spacing`, whose tags are read only where a span has
+features): an attribute no bigger for it, and the run cache keeps runs with
+it apart by their features.
+
 ## The platform's fallback, tracked
 
 `FontSystem::set_platform_fallback` installs a platform's own choice of face

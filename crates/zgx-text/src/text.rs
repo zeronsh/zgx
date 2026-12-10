@@ -331,14 +331,20 @@ impl FontData {
 /// A text's OpenType features (`FontStyle::features`), apart from `attrs`'
 /// path for the most text, which sets none.
 #[inline(never)]
-fn font_features(settings: &[([u8; 4], u32)]) -> cosmic_text::FontFeatures {
+fn font_features(settings: &[([u8; 4], u32)], size: f32) -> cosmic_text::FontFeatures {
     let mut features = cosmic_text::FontFeatures::new();
-    for (tag, value) in settings {
+    for &(tag, value) in settings {
         // zgx's hyphenation tag, which no font has: the shaper reads it.
-        if *tag == zgx::text_layout::FontFeatures::HYPHENS && *value != 0 {
+        if tag == zgx::text_layout::FontFeatures::HYPHENS && value != 0 {
             cosmic_text::note_hyphens();
         }
-        features.set(cosmic_text::FeatureTag::new(tag), *value);
+        // Word spacing, in logical pixels here and in EM to the shaper, as
+        // letter spacing is (`spaced`).
+        let value = match tag == zgx::text_layout::FontFeatures::WORD_SPACING {
+            true => (f32::from_bits(value) / size.max(1.)).to_bits(),
+            false => value,
+        };
+        features.set(cosmic_text::FeatureTag::new(&tag), value);
     }
     features
 }
@@ -378,7 +384,7 @@ pub fn attrs(font: &zgx::text_layout::FontStyle, size: f32) -> Attrs<'_> {
     };
     let features = match font.features.settings() {
         [] => cosmic_text::FontFeatures::new(),
-        settings => font_features(settings),
+        settings => font_features(settings, size),
     };
     let attrs = Attrs::new()
         .font_features(features)
@@ -2207,6 +2213,56 @@ mod cache_weight_tests {
 }
 
 #[cfg(test)]
+mod word_spacing_tests {
+    use super::*;
+    use zgx::text_layout::{FontFeatures, FontStyle, TextLayout};
+
+    fn font(spacing: f32) -> FontStyle {
+        FontStyle {
+            features: FontFeatures::default().with_word_spacing(spacing),
+            ..Default::default()
+        }
+    }
+
+    /// CSS's `word-spacing`, as Chrome adds it: after each space and
+    /// no-break space, in logical pixels whatever the size, not after a tab
+    /// or any other character.
+    #[test]
+    fn word_spacing_widens_spaces_and_no_break_spaces_alone() {
+        let mut fonts = FontSystem::new();
+        for size in [12., 24.] {
+            let text = "ab c\u{a0}d";
+            let normal = ShapedText::with_font(&mut fonts, text, size, None, &font(0.));
+            for spacing in [-2., 5.] {
+                let spaced = ShapedText::with_font(&mut fonts, text, size, None, &font(spacing));
+                let moved =
+                    |at| TextLayout::caret(&spaced, at).x - TextLayout::caret(&normal, at).x;
+                assert!(moved(2).abs() < 0.01, "{size}: before the space");
+                assert!((moved(3) - spacing).abs() < 0.01, "{size}: after it");
+                assert!((moved(4) - spacing).abs() < 0.01, "{size}: after `c`");
+                assert!(
+                    (moved(6) - 2. * spacing).abs() < 0.01,
+                    "{size}: after the no-break space"
+                );
+                assert!((spaced.size().0 - normal.size().0 - 2. * spacing).abs() < 0.01);
+            }
+            let mut tabbed = |spacing| {
+                ShapedText::with_font(&mut fonts, "a\tb-c", size, None, &font(spacing))
+                    .size()
+                    .0
+            };
+            let (without, with) = (tabbed(0.), tabbed(5.));
+            assert_eq!(without, with, "{size}: no word spacing after a tab");
+            // It reaches the shaper as a feature in EM, as tracking does.
+            let to_shaper = attrs(&font(6.), size).font_features.word_spacing();
+            assert!((to_shaper.unwrap() - 6. / size).abs() < 1e-6);
+        }
+        assert_eq!(font(0.).features, FontFeatures::default(), "none at 0");
+        assert_eq!(font(3.).features.word_spacing(), 3.);
+    }
+}
+
+#[cfg(test)]
 mod letter_spacing_tests {
     use super::*;
     use zgx::text_layout::{FontStyle, LetterSpacing, TextLayout};
@@ -3011,6 +3067,37 @@ mod rich_tests {
             shown.ends_with("b…"),
             "cut inside the long word, not after `aa`: {shown:?}"
         );
+    }
+    #[test]
+    fn a_runs_word_spacing_widens_its_own_spaces() {
+        use zgx::text_layout::{FontFeatures, FontStyle};
+        let mut fonts = FontSystem::new();
+        let text = "a b c d";
+        let width = |fonts: &mut FontSystem, spacing: f32| {
+            let spaced = FontStyle {
+                features: FontFeatures::default().with_word_spacing(spacing),
+                ..Default::default()
+            };
+            let runs = vec![
+                TextRun {
+                    range: 0..2,
+                    font_size: 16.,
+                    ..Default::default()
+                },
+                TextRun {
+                    range: 2..text.len(),
+                    font_size: 16.,
+                    font: spaced,
+                    ..Default::default()
+                },
+            ];
+            let rich = RichText::new(text, runs).unwrap();
+            let buffer = rich_buffer(fonts, &rich, None, None);
+            buffer.layout_runs().map(|run| run.line_w).sum::<f32>()
+        };
+        let normal = width(&mut fonts, 0.);
+        // `b c d`'s two spaces, not `a `'s.
+        assert!((width(&mut fonts, 4.) - normal - 8.).abs() < 0.01);
     }
     #[test]
     fn a_clamp_of_several_lines_ends_its_ellipsis_at_a_word() {

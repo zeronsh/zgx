@@ -2695,6 +2695,11 @@ fn rare_css(r: &crate::style::RareStyles, text: bool, css: &mut String) {
     {
         let _ = write!(css, "letter-spacing:{}px;", num(spacing.pixels()));
     }
+    if let Some(features) = &r.font_features {
+        // zgx's own tag (`FontFeatures::WORD_SPACING`), CSS's property: set
+        // features replace those inherited, its spacing too.
+        let _ = write!(css, "word-spacing:{}px;", num(features.word_spacing()));
+    }
     if r.underline == Some(true) {
         css.push_str("text-decoration:underline;");
     }
