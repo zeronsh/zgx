@@ -568,20 +568,30 @@ fn image_slices_reach_the_scene() {
     assert!(scene.image_slice(ids[2]).is_none());
 }
 
-/// `image_rendering = "pixelated"` reaches the scene; unsaid, smooth.
+/// `image_rendering = "pixelated"` reaches the scene, as `"crisp_edges"`
+/// does (Chrome draws the two alike); unsaid or `"smooth"`, smooth.
 #[test]
 fn image_rendering_reaches_the_scene() {
     use zgx::image::ImageRendering;
     let mut h = Harness::inline(
         r##"return ui.column {
             ui.div { id = "pixelated", w = 20, h = 20, image_rendering = "pixelated" },
+            ui.div { id = "crisp", w = 20, h = 20, image_rendering = "crisp_edges" },
+            ui.div { id = "said", w = 20, h = 20, image_rendering = "smooth" },
             ui.div { id = "smooth", w = 20, h = 20 } }"##,
     );
     h.ui.prepare_frame();
-    let (pixelated, smooth) = (h.find("pixelated").unwrap(), h.find("smooth").unwrap());
+    let ids = ["pixelated", "crisp", "said", "smooth"].map(|id| h.find(id).unwrap());
     let scene = h.ui.scene.borrow();
-    assert_eq!(scene.image_rendering(pixelated), ImageRendering::Pixelated);
-    assert_eq!(scene.image_rendering(smooth), ImageRendering::Auto);
+    assert_eq!(
+        ids.map(|id| scene.image_rendering(id)),
+        [
+            ImageRendering::Pixelated,
+            ImageRendering::Pixelated,
+            ImageRendering::Auto,
+            ImageRendering::Auto,
+        ]
+    );
 }
 
 /// So on a `ui.image`: the node drawing its picture samples it nearest,
