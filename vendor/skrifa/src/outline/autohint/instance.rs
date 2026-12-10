@@ -47,6 +47,22 @@ impl GlyphStyles {
             Self(Default::default())
         }
     }
+
+    /// zgx: these styles as bytes, for a cache kept across processes: a
+    /// face's styles walk its whole character map, the same in every
+    /// process (`from_bytes`).
+    #[doc(hidden)]
+    pub fn to_bytes(&self) -> alloc::vec::Vec<u8> {
+        self.0.to_bytes()
+    }
+
+    /// zgx: the styles `to_bytes` made for the face of `outlines`, or `None`
+    /// for bytes no styles of it could be (another face's, a damaged file).
+    #[doc(hidden)]
+    pub fn from_bytes(outlines: &OutlineGlyphCollection, bytes: &[u8]) -> Option<Self> {
+        let glyph_count = outlines.font()?.maxp().ok()?.num_glyphs() as u32;
+        GlyphStyleMap::from_bytes(bytes, glyph_count).map(|map| Self(Arc::new(map)))
+    }
 }
 
 #[derive(Clone)]

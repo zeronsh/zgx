@@ -283,6 +283,75 @@ impl GlyphStyleMap {
             })
     }
 
+    /// zgx: the map as bytes, for a cache kept across processes
+    /// (`GlyphStyles::to_bytes`): the glyph count, the metrics count and
+    /// map, then each glyph's style.
+    pub fn to_bytes(&self) -> Vec<u8> {
+        let mut bytes = Vec::with_capacity(5 + MAX_STYLES + self.styles.len() * 2);
+        bytes.extend_from_slice(&(self.styles.len() as u32).to_le_bytes());
+        bytes.push(self.metrics_count);
+        bytes.extend_from_slice(&self.metrics_map);
+        for style in &self.styles {
+            bytes.extend_from_slice(&style.0.to_le_bytes());
+        }
+        bytes
+    }
+
+    /// zgx: the map `to_bytes` made, for a face of `glyph_count` glyphs, or
+    /// `None` for bytes no map of such a face could be: each metrics index
+    /// used once and below the count, and every glyph a style there is.
+    pub fn from_bytes(bytes: &[u8], glyph_count: u32) -> Option<Self> {
+        let (count, rest) = bytes.split_first_chunk::<4>()?;
+        let (&metrics_count, rest) = rest.split_first()?;
+        let (metrics_map, rest) = rest.split_first_chunk::<MAX_STYLES>()?;
+        if u32::from_le_bytes(*count) != glyph_count
+            || rest.len() != glyph_count as usize * 2
+            || metrics_count as usize > MAX_STYLES
+        {
+            return None;
+        }
+        let mut used = [false; MAX_STYLES];
+        for &mapped in metrics_map
+            .iter()
+            .filter(|&&mapped| mapped != UNMAPPED_STYLE)
+        {
+            if mapped >= metrics_count || core::mem::replace(&mut used[mapped as usize], true) {
+                return None;
+            }
+        }
+        if used.iter().filter(|&&used| used).count() != metrics_count as usize {
+            return None;
+        }
+        // Copied whole, then checked in a pass the compiler vectorizes: no
+        // flag unknown, every style one there is. (A style without metrics
+        // fails its glyph's hinting, as a glyph not found.)
+        let mut raw = vec![0u16; glyph_count as usize];
+        bytemuck::cast_slice_mut::<u16, u8>(&mut raw).copy_from_slice(rest);
+        if cfg!(target_endian = "big") {
+            raw.iter_mut()
+                .for_each(|style| *style = u16::from_le(*style));
+        }
+        let known = GlyphStyle::STYLE_INDEX_MASK
+            | GlyphStyle::NON_BASE
+            | GlyphStyle::DIGIT
+            | GlyphStyle::FROM_GSUB_OUTPUT;
+        let (unknown, last) = raw.iter().fold((0, 0), |(unknown, last), &style| {
+            (
+                unknown | (style & !known),
+                last.max(style & GlyphStyle::STYLE_INDEX_MASK),
+            )
+        });
+        if unknown != 0 || last as usize >= MAX_STYLES {
+            return None;
+        }
+        let styles: Vec<GlyphStyle> = raw.into_iter().map(GlyphStyle).collect();
+        Some(Self {
+            styles,
+            metrics_map: *metrics_map,
+            metrics_count,
+        })
+    }
+
     fn use_style(&mut self, style_ix: usize) {
         let mapped = &mut self.metrics_map[style_ix];
         if *mapped == UNMAPPED_STYLE {

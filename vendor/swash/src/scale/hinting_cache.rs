@@ -34,21 +34,21 @@ fn swash_hinting() -> HintingOptions {
     .into()
 }
 
-/// zgx: how each face is hinted. On Linux, a TrueType face whose glyphs carry
-/// no instructions is hinted lightly by the autohinter, as Chrome hints it
-/// there under fontconfig's default `hintslight` (FreeType's light target):
-/// heights on whole rows, widths as drawn. swash's choice (skrifa's) ran
-/// such a face's `prep` alone when it has one, as Geist does, which moved
-/// nothing: Chrome's Linux text in Geist at 1x was 3x as far off (1.60 to
-/// 0.55 of 255 a channel, `scripts/parity/run.py`). A face whose glyphs
-/// carry instructions snaps by them, as before, and so does every other
-/// face elsewhere (swash's own).
+/// zgx: how each face is hinted. On Linux a TrueType face is hinted lightly
+/// by the autohinter, as Chrome hints there under fontconfig's default
+/// `hintslight` (FreeType's light target, which autohints TrueType faces
+/// whatever instructions they carry): heights on whole rows, widths as
+/// drawn. swash's choice (skrifa's) ran a face's instructions, or its
+/// `prep` alone for one whose glyphs carry none (Geist), which moved
+/// nothing. A CFF face, a tricky face, and every face elsewhere are hinted
+/// as swash hints them.
 ///
 /// The autohinter sorts a face's glyphs into styles (scripts) by walking its
-/// whole character map, the same at every size: an autohinted face's are
-/// worked out once and kept, for the last few such faces, not again for
-/// each size's instance. Kept apart, allocated by the first such face, so
-/// that a context hinting none holds a pointer more and nothing else.
+/// whole character map, the same at every size and in every process: an
+/// autohinted face's are this process's (`face_styles`), and kept here for
+/// the last few such faces, not looked up again for each size's instance.
+/// Kept apart, allocated by the first such face, so that a context hinting
+/// none holds a pointer more and nothing else.
 #[derive(Default)]
 struct Faces(Option<alloc::boxed::Box<KeptStyles>>);
 
@@ -70,7 +70,7 @@ impl Faces {
         let styles = match kept {
             Some((_, styles)) => Some(styles.clone()),
             None if autohints(key) => {
-                let styles = skrifa::outline::GlyphStyles::new(key.outlines);
+                let styles = face_styles(key);
                 let kept = self.0.get_or_insert_with(Default::default);
                 kept.kept[kept.next] = Some((key.id, styles.clone()));
                 kept.next = (kept.next + 1) % MAX_CACHED_FACES;
@@ -93,23 +93,123 @@ impl Faces {
 }
 
 /// Whether `key`'s face is autohinted (`Faces`): on Linux, a TrueType face
-/// whose glyphs carry no instructions (maxp's `maxSizeOfInstructions` 0),
-/// not one FreeType counts as tricky.
+/// FreeType doesn't count as tricky.
 #[cfg(target_os = "linux")]
 fn autohints(key: &HintingKey) -> bool {
-    use crate::TableProvider;
-    let maxp = key.font.table_by_tag(crate::tag_from_bytes(b"maxp"));
-    let instructions = maxp
-        .and_then(|maxp| maxp.get(26..28))
-        .map(|b| u16::from_be_bytes([b[0], b[1]]));
-    key.outlines.format() == Some(OutlineGlyphFormat::Glyf)
-        && instructions == Some(0)
-        && !key.outlines.require_interpreter()
+    key.outlines.format() == Some(OutlineGlyphFormat::Glyf) && !key.outlines.require_interpreter()
 }
 
 #[cfg(not(target_os = "linux"))]
 fn autohints(_: &HintingKey) -> bool {
     false
+}
+
+/// zgx: where autohinted faces' glyph styles are kept between processes, by
+/// a key of the face's content (`face_key`): `load` hands what `save` was
+/// given for that key, if it still has it, to its callback. A face's styles
+/// cost about half a million instructions to work out (most of a
+/// short-lived process's hinting), and are the same in every process.
+#[doc(hidden)]
+pub struct StyleStore {
+    pub load: fn(&[u8; 16], &mut dyn FnMut(&[u8])),
+    pub save: fn(&[u8; 16], &[u8]),
+}
+
+static STORE: core::sync::atomic::AtomicPtr<StyleStore> =
+    core::sync::atomic::AtomicPtr::new(core::ptr::null_mut());
+
+/// zgx: keeps autohinted faces' styles in `store` from now on.
+#[doc(hidden)]
+pub fn set_style_store(store: &'static StyleStore) {
+    STORE.store(
+        store as *const StyleStore as *mut StyleStore,
+        core::sync::atomic::Ordering::Release,
+    );
+}
+
+fn style_store() -> Option<&'static StyleStore> {
+    let store = STORE.load(core::sync::atomic::Ordering::Acquire);
+    // Only ever a `&'static StyleStore` (`set_style_store`).
+    unsafe { store.as_ref() }
+}
+
+/// `key`'s face's styles: the ones this process already has (every scale
+/// context's, the last few faces'), else the store's, else worked out and
+/// given to the store.
+fn face_styles(key: &HintingKey) -> skrifa::outline::GlyphStyles {
+    let Some(face) = face_key(&key.font) else {
+        return skrifa::outline::GlyphStyles::new(key.outlines);
+    };
+    #[cfg(feature = "std")]
+    if let Some(styles) = PROCESS.lock().ok().and_then(|kept| {
+        let kept = kept.kept.iter().flatten().find(|(id, _)| *id == face);
+        kept.map(|(_, styles)| styles.clone())
+    }) {
+        return styles;
+    }
+    let styles = stored_styles(&face, key).unwrap_or_else(|| {
+        let styles = skrifa::outline::GlyphStyles::new(key.outlines);
+        if let Some(store) = style_store() {
+            (store.save)(&face, &styles.to_bytes());
+        }
+        styles
+    });
+    #[cfg(feature = "std")]
+    if let Ok(mut kept) = PROCESS.lock() {
+        let next = kept.next;
+        kept.kept[next] = Some((face, styles.clone()));
+        kept.next = (next + 1) % MAX_CACHED_FACES;
+    }
+    styles
+}
+
+/// The styles of the last `MAX_CACHED_FACES` faces this process autohinted,
+/// by their content (`face_key`), and the entry the next takes.
+#[cfg(feature = "std")]
+struct ProcessStyles {
+    kept: [Option<([u8; 16], skrifa::outline::GlyphStyles)>; MAX_CACHED_FACES],
+    next: usize,
+}
+
+#[cfg(feature = "std")]
+static PROCESS: std::sync::Mutex<ProcessStyles> = {
+    const NONE: Option<([u8; 16], skrifa::outline::GlyphStyles)> = None;
+    std::sync::Mutex::new(ProcessStyles {
+        kept: [NONE; MAX_CACHED_FACES],
+        next: 0,
+    })
+};
+
+/// `key`'s face's styles from the store, if it has styles of this face.
+fn stored_styles(face: &[u8; 16], key: &HintingKey) -> Option<skrifa::outline::GlyphStyles> {
+    let mut styles = None;
+    (style_store()?.load)(face, &mut |bytes| {
+        styles = skrifa::outline::GlyphStyles::from_bytes(key.outlines, bytes);
+    });
+    styles
+}
+
+/// A key of `font`'s content, read from its table directory alone: each
+/// table's tag, checksum, offset and length, with `head`'s checksum
+/// adjustment and dates, hashed (FNV-1a, 128 bits). The same face embedded
+/// in a binary or installed has the same key; a face changed anywhere has
+/// another (its tables' checksums change, or their lengths). Styles stored
+/// under a key that two faces share are checked against the face they are
+/// read for (`GlyphStyles::from_bytes`), so at worst one hints with the
+/// other's styles.
+fn face_key(font: &crate::FontRef) -> Option<[u8; 16]> {
+    use crate::TableProvider;
+    let start = font.offset as usize;
+    let tables = u16::from_be_bytes(font.data.get(start + 4..start + 6)?.try_into().ok()?);
+    let directory = font.data.get(start..start + 12 + 16 * tables as usize)?;
+    let head = font
+        .table_by_tag(crate::tag_from_bytes(b"head"))?
+        .get(8..36)?;
+    let mut hash: u128 = 0x6c62272e07bb014262b821756295c58d;
+    for &byte in directory.iter().chain(head) {
+        hash = (hash ^ byte as u128).wrapping_mul(0x0000000001000000000000000000013b);
+    }
+    Some(hash.to_le_bytes())
 }
 
 #[derive(Default)]
