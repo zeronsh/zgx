@@ -14529,6 +14529,8 @@ impl Scene {
         struct Item {
             factor: f32,
             base: f32,
+            // Its base less its padding and border: what shrinking weighs.
+            inner: f32,
             min: Option<f32>,
             max: Option<f32>,
             target: f32,
@@ -14590,9 +14592,15 @@ impl Scene {
             let frozen = factor == 0.0
                 || (growing && base > hypothetical)
                 || (!growing && base < hypothetical);
+            let inner = if growing {
+                base
+            } else {
+                (base - self.main_insets(child, horizontal)).max(0.0)
+            };
             items.push(Item {
                 factor,
                 base,
+                inner,
                 min,
                 max,
                 target: hypothetical,
@@ -14626,7 +14634,7 @@ impl Scene {
                 if growing {
                     it.factor
                 } else {
-                    it.factor * it.base
+                    it.factor * it.inner
                 }
             };
             let total: f32 = items.iter().filter(|it| !it.frozen).map(weight).sum();
@@ -14673,6 +14681,24 @@ impl Scene {
             }
             allocated[i] = true;
             (sizes[i], kept[i]) = self.measure_kept(child, asked[i]);
+        }
+    }
+    /// `id`'s padding and border along an axis (`horizontal`, or down): the
+    /// part of its flex base size that is not content. A contents node's
+    /// own count for nothing: its box is the one it lays out as.
+    #[inline(never)]
+    fn main_insets(&self, mut id: NodeId, horizontal: bool) -> f32 {
+        while self.node(id).contents() {
+            match self.children_raw(self.node(id)).last() {
+                Some(&lead) => id = lead,
+                None => return 0.0,
+            }
+        }
+        let (padding, border) = (self.padding(id), self.layout_border(id));
+        if horizontal {
+            padding.left + padding.right + border.left + border.right
+        } else {
+            padding.top + padding.bottom + border.top + border.bottom
         }
     }
     /// `id`'s size along an axis (`horizontal`, or down) under `asked`, its
@@ -15040,8 +15066,11 @@ impl Scene {
                             break 'round;
                         }
                         weights.clear();
-                        // The shrink factors' sum, unweighted.
+                        // The shrink factors' sum, unweighted, and whether a
+                        // shrinking child has padding or a border along the
+                        // line (CSS weighs it by its content's part alone).
                         let mut factors = 0.0_f32;
+                        let mut padded = false;
                         weights.extend(ids.iter().enumerate().map(|(i, child)| {
                             let s = &self.node(*child).style;
                             if frozen[i] {
@@ -15050,6 +15079,7 @@ impl Scene {
                                 s.flex_grow.max(0.0)
                             } else {
                                 factors += s.flex_shrink.max(0.0);
+                                padded |= self.main_insets(*child, horizontal) > 0.0;
                                 s.flex_shrink.max(0.0) * bases[i]
                             }
                         }));
@@ -15064,8 +15094,9 @@ impl Scene {
                             gaps,
                         };
                         // Factors summing to less than one share out only
-                        // that much of the room, as CSS's: out of line.
-                        if (if remaining > 0.0 { weight } else { factors }) < 1.0 {
+                        // that much of the room, as CSS's, and padded
+                        // children shrink by their content: out of line.
+                        if padded || (if remaining > 0.0 { weight } else { factors }) < 1.0 {
                             self.flex_rounds_clamped(
                                 rounds,
                                 &ids,

@@ -362,9 +362,10 @@ fn an_image_keeps_its_natural_size_unless_its_minimum_is_set() {
     assert_eq!(rects[1].width, 160., "{rects:?}");
     assert!((rects[0].width - 40.).abs() < 0.01, "{rects:?}");
     // ...and `min_w(0.)` (`min-width: 0`) lets it shrink with the box, in
-    // proportion to their sizes, as `object-fit` then fits its pixels in.
+    // proportion to their sizes less padding (its 120 to the box's 180), as
+    // `object-fit` then fits its pixels in. Chrome: 104.
     let rects = squeezed(photo().min_w(0.));
-    let proportional = 160. - 140. * 160. / 340.;
+    let proportional = 160. - 140. * 120. / 300.;
     assert!((rects[1].width - proportional).abs() < 0.01, "{rects:?}");
 }
 

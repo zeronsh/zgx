@@ -674,3 +674,44 @@ fn flexible_lengths_resolve_as_css_does() {
     near(bounds(&ui, &view, "c1").height, 200.);
     near(bounds(&ui, &view, "c2").height, 100.);
 }
+
+#[test]
+fn a_shrinking_child_is_weighed_by_its_content_not_its_padding_or_border() {
+    // CSS scales a shrink factor by the inner flex base size: padding and
+    // border take no part. Chrome's numbers.
+    let mut ui = Ui::new(400., 600.);
+    let other = |id: &'static str| div().id(id).w(100.).h(10.);
+    let view = ui.mount(
+        column()
+            .items_start()
+            .child(
+                row()
+                    .w(100.)
+                    .child(div().id("p").w(100.).p(40.))
+                    .child(other("p2")),
+            )
+            .child(
+                row()
+                    .w(100.)
+                    .child(div().id("b").w(100.).border(10.))
+                    .child(other("b2")),
+            )
+            .child(
+                column()
+                    .w(50.)
+                    .h(100.)
+                    .child(div().id("c").h(100.).pt(30.).pb(30.))
+                    .child(div().id("c2").h(100.)),
+            ),
+    );
+    ui.prepare_frame();
+    for (id, chrome) in [("p", 83.33), ("p2", 16.67), ("b", 55.56), ("b2", 44.44)] {
+        let width = bounds(&ui, &view, id).width;
+        assert!(
+            (width - chrome).abs() < 0.01,
+            "{id}: {width} != Chrome's {chrome}"
+        );
+    }
+    near(bounds(&ui, &view, "c").height, 71.43);
+    near(bounds(&ui, &view, "c2").height, 28.57);
+}
