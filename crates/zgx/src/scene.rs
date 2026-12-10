@@ -5358,6 +5358,46 @@ impl Scene {
         }
         bounds.intersection(clip.unwrap_or(self.viewport))
     }
+    /// Whether any of `area`, where `id`'s box is (its overflowing content,
+    /// say: a layer's, `layer_bounds`), shows: inside its clips and the
+    /// viewport, and not fully transparent. Under a popup root, as shown
+    /// there. For a renderer at rest, letting go of the pixels of layers
+    /// that don't show (scrolled away, clipped out); a reader of geometry
+    /// is not noted. Plumbing for zgx-gpu, not a stable API.
+    #[doc(hidden)]
+    #[cold]
+    #[inline(never)]
+    pub fn area_shows(&self, id: NodeId, area: Rect) -> bool {
+        if !self.contains(id) {
+            return false;
+        }
+        let (bounds, effects, clip) = self.world_once(id);
+        if effects.opacity <= 0. {
+            return false;
+        }
+        if !self.popups.is_empty() && self.popup_holding(id).is_some() {
+            return true;
+        }
+        if self.transformed > 0 {
+            let (placed, clip, placement) = self.placed(id);
+            // `area` where `placed` puts the box.
+            let area = Rect::new(
+                area.x + placed.x - bounds.x,
+                area.y + placed.y - bounds.y,
+                area.width,
+                area.height,
+            );
+            let Some(visible) = area.intersection(clip.unwrap_or(UNCLIPPED)) else {
+                return false;
+            };
+            return placement.is_none_or(|placement| {
+                (placement.matrix.bounds(visible))
+                    .intersection(placement.clip)
+                    .is_some()
+            });
+        }
+        area.intersection(clip.unwrap_or(self.viewport)).is_some()
+    }
     /// The part of `id`'s box inside its clips and the viewport, however
     /// transparent: `visible_bounds` without its opacity test. Where a list
     /// scrolled by the views around it builds rows (`AncestorWindow`):

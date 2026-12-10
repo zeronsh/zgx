@@ -19516,6 +19516,49 @@ impl GpuRenderer {
             self.idle = true;
         }
     }
+    /// `trim`'s for layers, which need `scene`: the textures of layers that
+    /// don't show now (scrolled away, clipped out, out of the window, or
+    /// transparent) go, as parked layers' do in `trim`. A layer that shows
+    /// keeps its own, for the frame that next draws over it. One that comes
+    /// back into view draws again as it does. Call where `trim` is called,
+    /// with the scene the window shows. Plumbing for zgx-desktop, not a
+    /// stable API.
+    #[doc(hidden)]
+    pub fn trim_layers(&mut self, scene: &Scene) {
+        if self.scene_identity != Some(scene.identity()) {
+            return;
+        }
+        self.layers.retain(|id, cache| {
+            // Its content where its box is now, as `prepare_layer` moves it
+            // (to within the half pixel its painted box may lie from it).
+            let root = scene.contains(*id).then(|| scene.bounds(*id));
+            let content = root.map(|root| {
+                Rect::new(
+                    cache.content.x + root.x - cache.root_origin.0,
+                    cache.content.y + root.y - cache.root_origin.1,
+                    cache.content.width,
+                    cache.content.height,
+                )
+            });
+            content.is_some_and(|content| scene.area_shows(*id, content))
+        });
+    }
+    /// The textures of the layers that show as well, for a window at rest a
+    /// long while (the host's `trim_atlas`, 30 s on): memory at rest over
+    /// the next frame, which draws again each layer its damage reaches (what
+    /// is drawn of it stays in the window meanwhile). Plumbing for
+    /// zgx-desktop, not a stable API.
+    #[doc(hidden)]
+    pub fn rest_layers(&mut self) {
+        self.layers.clear();
+        // Their effect slots go with them (`trim` let the atlas go).
+        self.effects = None;
+    }
+    /// Whether it holds any layer's texture (`rest_layers` gives them back).
+    #[doc(hidden)]
+    pub fn holds_layers(&self) -> bool {
+        !self.layers.is_empty()
+    }
     /// Metal's queue let go of, for a window at rest a while (`rest_queue`'s
     /// caller waits `QUEUE_REST_DELAY` past `trim`): the driver's memory for it,
     /// up to 174 MB, given back. A queue idle that long is as slow to start
