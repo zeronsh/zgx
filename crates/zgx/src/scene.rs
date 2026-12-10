@@ -8986,6 +8986,15 @@ impl Scene {
             }
         }
     }
+    /// Room for `nodes` more nodes made together (a long list's rows), past
+    /// the freed slots they take first: the slots grow once, rather than
+    /// doubling as they come and moving every node each time.
+    pub(crate) fn reserve_nodes(&mut self, nodes: usize) {
+        let more = nodes.saturating_sub(self.free.len());
+        if more > 0 {
+            self.slots.reserve(more);
+        }
+    }
     /// Append a node of `kind` with `style` as `parent`'s last child.
     #[inline]
     pub fn append(&mut self, parent: NodeId, kind: NodeKind, style: Style) -> NodeId {
@@ -20544,6 +20553,34 @@ mod tests {
             scene.append(long, NodeKind::Container(Layout::Row), Style::default());
         }
         assert!(scene.long_lists, "a long list's outgrowing is seen");
+    }
+    /// A long list's rows take their nodes' room at once, as many again as
+    /// its first row makes, not doubling as they come; freed slots are
+    /// taken before more are made.
+    #[test]
+    fn a_long_lists_nodes_take_their_room_at_once() {
+        use crate::compose::prelude::*;
+        let mut ui = crate::widgets::Ui::new(400., 300.);
+        let rows = (0..100).map(|i| row().child(text(format!("{i}"))).child(text("MB")));
+        ui.mount(column().children(rows));
+        let scene = ui.scene.borrow();
+        assert_eq!(
+            scene.slots.capacity(),
+            scene.slots.len(),
+            "300 nodes made into the room reserved for them, once"
+        );
+        drop(scene);
+        let mut scene = Scene::new(200., 200.);
+        let root = scene.root();
+        let gone = scene.append(root, NodeKind::Container(Layout::Column), Style::default());
+        scene.remove(gone);
+        scene.flush();
+        let (len, free, room) = (scene.slots.len(), scene.free.len(), scene.slots.capacity());
+        assert!(free > 0, "a freed slot");
+        scene.reserve_nodes(free);
+        assert_eq!(scene.slots.capacity(), room, "the freed slots hold them");
+        scene.reserve_nodes(free + room);
+        assert!(scene.slots.capacity() >= len + room, "room for the rest");
     }
     /// `given_size` reads the width and height `style` gives: a plain node's,
     /// one laid out otherwise than given (right to left), and a contents

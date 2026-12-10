@@ -8711,7 +8711,7 @@ fn mount_element(
     // where the first room a list takes would not hold them (a dynamic
     // child, a list or `each`, takes one place; its rows grow its own).
     if opened.children.len() > crate::scene::FIRST_CHILD_ROOM {
-        reserve_children(ui, opened.child_parent, opened.children.len());
+        reserve_children(ui, opened.child_parent, &opened.children);
     }
     for child in std::mem::take(&mut opened.children) {
         mount(ui, opened.child_parent, child, opened.environment.clone());
@@ -8720,9 +8720,29 @@ fn mount_element(
 }
 /// `mount_element`'s reserve, out of line: most elements have no more
 /// children than a list's first room, and the call alone stays in it.
+/// The nodes and effects the children make get their room at once too: a
+/// list's rows are alike, so as many again as its first row's views (to a
+/// bound). Grown one by one, each table doubles, moving all it holds.
 #[inline(never)]
-fn reserve_children(ui: &Ui, parent: NodeId, count: usize) {
-    ui.scene.borrow_mut().reserve_children(parent, count);
+fn reserve_children(ui: &Ui, parent: NodeId, children: &[View]) {
+    let made = children.len() * views_in(&children[0], ROW_VIEWS_COUNTED);
+    let mut scene = ui.scene.borrow_mut();
+    scene.reserve_children(parent, children.len());
+    scene.reserve_nodes(made);
+    ui.runtime.reserve_effects(made);
+}
+/// How many of a row's views `reserve_children` counts, at most.
+const ROW_VIEWS_COUNTED: usize = 64;
+/// `view` and the views it holds, to `bound`.
+fn views_in(view: &View, bound: usize) -> usize {
+    let mut count = 1;
+    for child in &view.children {
+        if count >= bound {
+            break;
+        }
+        count += views_in(child, bound - count);
+    }
+    count.min(bound)
 }
 /// A scroll view's or a list's own scrollbar style, taken before its
 /// element opens (a list's edges go to its region there) and held for the
