@@ -211,7 +211,11 @@ class Session:
         return lambda x, y: image.getpixel((self.origin[0] + x, self.origin[1] + y))
 
     def clipboard(self, text=None):
-        """Another client's view of the clipboard: read it, or copy `text`."""
+        """Another client's view of the clipboard: read it, or copy `text`
+        and wait until it is there. xclip and wl-copy return before the
+        daemon each forks has taken the selection (xclip's 16 ms later on an
+        idle machine): one taking it late took it back from a copy the page
+        made meanwhile, and the probe read its own text."""
         if self.wayland:
             command = ["wl-copy"] if text is not None else ["wl-paste", "--no-newline"]
             env = self.wayland
@@ -219,7 +223,9 @@ class Session:
             command = ["xclip", "-selection", "clipboard"] + (["-i"] if text is not None else ["-o"])
             env = self.env
         found = subprocess.run(command, env=env, input=text, capture_output=text is None, text=True, timeout=5)
-        return found.stdout if text is None else None
+        if text is None:
+            return found.stdout
+        self.wait(lambda: self.clipboard() == text, f"the clipboard never held {text!r}")
 
     def lines(self, prefix):
         log = self.stderr if prefix.startswith("WEB_") else self.log
