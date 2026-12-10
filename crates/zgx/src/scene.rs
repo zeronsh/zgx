@@ -2383,6 +2383,8 @@ struct ColdMaps {
     blend_bounds: Vec<NodeId>,
     /// Nodes that stick in their scroll view (`set_sticky`).
     sticky: NodeMap<Sticky>,
+    /// Nodes held at their insets from the window (`set_fixed`).
+    fixed: NodeMap<Fixed>,
     /// Nodes whose translation rests on whole device pixels
     /// (`set_pixel_snap`), put on the pixel grid once a frame as it flushes
     /// (`snap_to_pixels`). Empty in most scenes, where that costs a length
@@ -2596,6 +2598,15 @@ impl Isolation {
     fn layer(self) -> bool {
         self as u8 >= Isolation::Grouped as u8
     }
+}
+/// A node held at its insets from the window (`Scene::set_fixed`).
+#[derive(Clone, Copy)]
+struct Fixed {
+    /// Its translation but for holding: what a style or an animation gave
+    /// it.
+    own: Transform,
+    /// The translation this last gave it: any other is a new `own`.
+    placed: Transform,
 }
 /// `Node::special`: a contents node.
 const CONTENTS: u8 = 1;
@@ -4793,6 +4804,7 @@ impl Scene {
                 + map_bytes(&cold.raised)
                 + map_bytes(&cold.outside_fade)
                 + map_bytes(&cold.sticky)
+                + map_bytes(&cold.fixed)
                 + map_bytes(&cold.column_memos)
                 + vec_bytes(&cold.column_kept)
                 + map_bytes(&cold.size_calcs)
@@ -9718,6 +9730,9 @@ impl Scene {
             if !cold.sticky.is_empty() {
                 cold.sticky.retain(|id, _| live(id));
             }
+            if !cold.fixed.is_empty() {
+                cold.fixed.retain(|id, _| live(id));
+            }
         }
         self.popups.retain(live);
         self.popup_roles.retain(|(root, _)| live(root));
@@ -10076,6 +10091,7 @@ impl Scene {
                 || cold.raised.contains_key(&id)
                 || cold.stacked.contains_key(&id)
                 || cold.sticky.contains_key(&id)
+                || cold.fixed.contains_key(&id)
                 || cold.size_calcs.contains_key(&id)
                 || cold.balanced.contains_key(&id)
                 || cold.hit_targets.contains_key(&id)
@@ -10156,6 +10172,39 @@ impl Scene {
                     }
                 }
             }
+        }
+        self.sync_cold(id);
+        if let Some(parent) = self.node(id).parent {
+            self.restack(parent);
+        }
+        self.invalidate(id, COMPOSITE);
+    }
+    /// Hold `id`, laid out as `absolute`, at its insets from the window
+    /// wherever its ancestors are or scroll to (CSS's `position: fixed`;
+    /// `place_fixed`), or as laid out with `false`. It paints over its
+    /// siblings unless it has a `z` of its own.
+    pub fn set_fixed(&mut self, id: NodeId, fixed: bool) {
+        let held = self
+            .cold
+            .as_ref()
+            .is_some_and(|cold| cold.fixed.contains_key(&id));
+        if held == fixed {
+            return;
+        }
+        let transform = self.node(id).transform;
+        let maps = self.cold.get_or_insert_default();
+        if fixed {
+            maps.fixed.insert(
+                id,
+                Fixed {
+                    own: transform,
+                    placed: transform,
+                },
+            );
+        } else if let Some(entry) = maps.fixed.remove(&id)
+            && transform == entry.placed
+        {
+            self.set_transform(id, entry.own);
         }
         self.sync_cold(id);
         if let Some(parent) = self.node(id).parent {
@@ -10756,6 +10805,79 @@ impl Scene {
             maps.sticky = sticky;
         }
     }
+    /// Move each fixed node to its insets from the window, now that layout
+    /// has placed everything where its ancestors' translations (a scroll
+    /// view's offset among them) take it.
+    #[cold]
+    #[inline(never)]
+    fn place_fixed(&mut self) {
+        let Some(maps) = &mut self.cold else { return };
+        let mut fixed = std::mem::take(&mut maps.fixed);
+        for (id, entry) in &mut fixed {
+            if !self.contains(*id) {
+                continue;
+            }
+            let transform = self.node(*id).transform;
+            if transform != entry.placed {
+                entry.own = transform;
+            }
+            // Where it is with its own translation alone.
+            let at = self.world_bounds(*id);
+            let x = at.x - transform.x + entry.own.x;
+            let y = at.y - transform.y + entry.own.y;
+            let (to_x, to_y) = self.fixed_place(*id, Rect::new(x, y, at.width, at.height));
+            entry.placed = Transform {
+                x: entry.own.x + to_x - x,
+                y: entry.own.y + to_y - y,
+            };
+            if transform != entry.placed {
+                self.set_transform(*id, entry.placed);
+            }
+        }
+        if let Some(maps) = &mut self.cold {
+            maps.fixed = fixed;
+        }
+    }
+    /// Where in the window fixed node `id`, now at `at`, holds: its insets
+    /// from the window's edges (percentages of the window's size) and its
+    /// margins, a start's over an end's; on an axis with neither, where it
+    /// is.
+    fn fixed_place(&self, id: NodeId, at: Rect) -> (f32, f32) {
+        use crate::layout::Length;
+        let style = &self.node(id).style;
+        let options = style.layout_options.as_deref().copied().unwrap_or_default();
+        let (width, height) = (self.viewport.width, self.viewport.height);
+        let inset = |value: Option<Length>, basis: f32| match value {
+            Some(Length::Px(v)) if v.is_finite() => Some(v),
+            Some(Length::Percent(v)) if v.is_finite() => Some(v * basis),
+            _ => None,
+        };
+        let margin = |value: Option<Length>, own: f32| match value {
+            Some(Length::Px(v)) if v.is_finite() => v,
+            Some(_) => 0.,
+            None => own,
+        };
+        let m = &style.margin;
+        let x = match (
+            inset(options.inset.left, width),
+            inset(options.inset.right, width),
+        ) {
+            (Some(left), _) => left + margin(options.margin.left, m.left),
+            (None, Some(right)) => width - right - margin(options.margin.right, m.right) - at.width,
+            (None, None) => at.x,
+        };
+        let y = match (
+            inset(options.inset.top, height),
+            inset(options.inset.bottom, height),
+        ) {
+            (Some(top), _) => top + margin(options.margin.top, m.top),
+            (None, Some(bottom)) => {
+                height - bottom - margin(options.margin.bottom, m.bottom) - at.height
+            }
+            (None, None) => at.y,
+        };
+        (x, y)
+    }
     /// How far below its place `id` holds to stay `top` below its scroll
     /// view's top, its box staying inside its parent's content box.
     fn sticky_offset(&self, id: NodeId, top: f32) -> f32 {
@@ -10787,7 +10909,7 @@ impl Scene {
         let Some(cold) = &self.cold else { return 0 };
         match cold.raised.get(&id) {
             Some(z) => *z,
-            None => i32::from(cold.sticky.contains_key(&id)),
+            None => i32::from(cold.sticky.contains_key(&id) || cold.fixed.contains_key(&id)),
         }
     }
     /// `parent`'s paint order, once its children or their `z` change.
@@ -10869,6 +10991,7 @@ impl Scene {
                 self.contents_count -= 1;
             }
             maps.sticky.remove(&id);
+            maps.fixed.remove(&id);
             maps.size_calcs.remove(&id);
             maps.balanced.remove(&id);
             maps.text_shadows.remove(&id);
@@ -17996,12 +18119,11 @@ impl Scene {
         }
         self.prepare_layout();
         debug_assert_eq!(self.pending_children.get(), u32::MAX);
-        if self
-            .cold
-            .as_ref()
-            .is_some_and(|cold| !cold.sticky.is_empty())
+        if let Some(cold) = &self.cold
+            && (!cold.sticky.is_empty() || !cold.fixed.is_empty())
         {
             self.place_sticky();
+            self.place_fixed();
         }
         if self
             .cold

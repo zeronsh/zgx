@@ -417,6 +417,7 @@ const TAKES: &[(&str, &[&str])] = &[
             "h_full",
             "absolute",
             "relative",
+            "fixed",
             "flex_wrap",
             "hidden",
             "invisible",
