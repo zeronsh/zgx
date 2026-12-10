@@ -20,7 +20,6 @@ use core::ops::Range;
 
 #[cfg(not(feature = "std"))]
 use core_maths::CoreFloat;
-use fontdb::Style;
 use unicode_script::{Script, UnicodeScript};
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -1183,11 +1182,9 @@ fn override_fake_italic(
     font: &Font,
     attrs: &Attrs,
 ) -> CacheKeyFlags {
-    if !font.italic_or_oblique && (attrs.style == Style::Italic || attrs.style == Style::Oblique) {
-        cache_key_flags | CacheKeyFlags::FAKE_ITALIC
-    } else {
-        cache_key_flags
-    }
+    // zgx: and whether its face is the system's, both by the font's kind
+    // (`STYLE_FLAGS`).
+    cache_key_flags | crate::font::STYLE_FLAGS[usize::from(font.kind & 3)][attrs.style as usize]
 }
 
 /// A shaped glyph

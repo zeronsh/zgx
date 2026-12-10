@@ -9,6 +9,8 @@ mod color_glyphs;
 #[cfg(target_os = "macos")]
 #[path = "../core_text_glyphs.rs"]
 mod core_text_glyphs;
+#[path = "../descent_lent_by_window_scale.rs"]
+mod descent_lent_by_window_scale;
 #[path = "../editor_mark_turn.rs"]
 mod editor_mark_turn;
 #[path = "../editor_selection.rs"]
