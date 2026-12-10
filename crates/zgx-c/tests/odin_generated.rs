@@ -249,6 +249,7 @@ const TAKES: &[(&str, &[&str])] = &[
             "me",
             "inset_start",
             "inset_end",
+            "inset",
         ],
     ),
     (

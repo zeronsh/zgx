@@ -182,3 +182,18 @@ fn snapped_boxes_keep_whole_point_edges_and_still_meet() {
     assert_eq!(a.x + a.width, b.x, "the shared edge rounds the same way");
     assert!(loose.x.fract() != 0., "without snap: {loose:?}");
 }
+
+/// `inset` sets every edge of an absolute node at once, as CSS's does.
+#[test]
+fn inset_sets_every_edge_at_once() {
+    let mut h = Harness::inline(
+        r##"return ui.div { relative = true, w = 300, h = 200,
+            ui.div { id = "a", absolute = true, inset = 10 },
+            ui.div { id = "b", absolute = true, inset = "10%" },
+        }"##,
+    );
+    h.frames(2);
+    assert_eq!(h.error(), None);
+    assert_eq!(h.rect("a"), Rect::new(10., 10., 280., 180.));
+    assert_eq!(h.rect("b"), Rect::new(30., 20., 240., 160.));
+}

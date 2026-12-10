@@ -1875,6 +1875,15 @@ pub trait Styled: Sized {
             Some(crate::layout::Length::Percent(percent / 100.));
         self
     }
+    /// An `absolute` view's inset from each edge of its containing block at
+    /// once (CSS `inset`): `top`, `right`, `bottom` and `left`.
+    #[doc(hidden)]
+    fn inset(mut self, value: impl Into<crate::layout::Length>) -> Self {
+        let value = Some(value.into());
+        let inset = &mut self.styles_mut().layout_options_mut().inset;
+        (inset.top, inset.right, inset.bottom, inset.left) = (value, value, value, value);
+        self
+    }
     /// An `absolute` view's inset from its containing block's top edge.
     fn top(mut self, value: impl Into<crate::layout::Length>) -> Self {
         self.styles_mut().layout_options_mut().inset.top = Some(value.into());
