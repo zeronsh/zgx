@@ -660,6 +660,7 @@ foreign lib {
 	zgx_scene_exposure :: proc(scene: rawptr, stops: f32) ---
 	zgx_scene_set_camera :: proc(scene: rawptr, camera: ^Camera3D) ---
 	zgx_scene_camera :: proc(scene: rawptr, out: ^Camera3D) ---
+	zgx_camera_matrices :: proc(camera: ^Camera3D, aspect: f32, view, projection: ^matrix[4, 4]f32) ---
 	zgx_scene_add :: proc(scene: rawptr, shape: ^Raw_Shape, material: ^Raw_Material, parent: u64, transform: ^Raw_Transform) -> u64 ---
 	zgx_scene_add_triangles :: proc(scene: rawptr, triangles: ^Raw_Triangles, material: ^Raw_Material, parent: u64, transform: ^Raw_Transform, error: Raw_Text_Fn, data, user: rawptr) -> u64 ---
 	zgx_scene_remove :: proc(scene: rawptr, object: u64) ---
@@ -667,6 +668,7 @@ foreign lib {
 	zgx_scene_set_material :: proc(scene: rawptr, object: u64, material: ^Raw_Material) ---
 	zgx_scene_set_visible :: proc(scene: rawptr, object: u64, visible: bool) ---
 	zgx_scene_parent :: proc(scene: rawptr, object: u64) -> u64 ---
+	zgx_scene_object :: proc(scene: rawptr, object: u64, transform: ^Raw_Transform, material: ^Raw_Material, visible: ^bool) -> bool ---
 	zgx_scene_set_parent :: proc(scene: rawptr, object, parent: u64) ---
 	zgx_scene_world_matrix :: proc(scene: rawptr, object: u64, out: ^matrix[4, 4]f32) -> bool ---
 	zgx_scene_set_skin :: proc(scene: rawptr, object: u64, joints: [^]Object3D, inverse_binds: [^]matrix[4, 4]f32, len: uint) -> bool ---
@@ -676,10 +678,15 @@ foreign lib {
 	zgx_scene_set_transmission :: proc(scene: rawptr, object: u64, t: ^Transmission3D) ---
 	zgx_scene_set_clearcoat :: proc(scene: rawptr, object: u64, factor, roughness: f32) ---
 	zgx_scene_set_specular :: proc(scene: rawptr, object: u64, factor: f32, color: ^[3]f32, ior: f32) ---
+	zgx_scene_transmission :: proc(scene: rawptr, object: u64, out: ^Transmission3D) -> bool ---
+	zgx_scene_clearcoat :: proc(scene: rawptr, object: u64, out: ^[2]f32) -> bool ---
+	zgx_scene_specular :: proc(scene: rawptr, object: u64, out: ^[5]f32) -> bool ---
 	zgx_texture_decode :: proc(at: [^]u8, len: uint, error: Raw_Text_Fn, data, user: rawptr) -> rawptr ---
 	zgx_texture_release :: proc(texture: rawptr) ---
 	zgx_texture_size :: proc(texture: rawptr, out: ^[2]u32) ---
+	zgx_texture_from_pixels :: proc(width, height: u32, pixels: [^]u8, len: uint, error: Raw_Text_Fn, data, user: rawptr) -> rawptr ---
 	zgx_scene_set_map :: proc(scene: rawptr, object: u64, map_: u32, texture: rawptr, placement: ^Placement3D) ---
+	zgx_scene_map :: proc(scene: rawptr, object: u64, map_: u32, placement: ^Placement3D) -> rawptr ---
 	zgx_scene_add_light :: proc(scene: rawptr, light: ^Raw_Light) -> u64 ---
 	zgx_scene_set_light :: proc(scene: rawptr, id: u64, light: ^Raw_Light) ---
 	zgx_scene_remove_light :: proc(scene: rawptr, id: u64) ---
@@ -689,6 +696,9 @@ foreign lib {
 	zgx_scene_update :: proc() ---
 	zgx_environment_studio :: proc() -> rawptr ---
 	zgx_environment_load :: proc(path: [^]u8, len: uint) -> rawptr ---
+	zgx_environment_from_hdr :: proc(at: [^]u8, len: uint) -> rawptr ---
+	zgx_environment_from_equirect :: proc(width, height: u32, rgb: [^]f32, len: uint) -> rawptr ---
+	zgx_environment_from_cube :: proc(side: u32, faces: ^[6][^]f32, len: uint) -> rawptr ---
 	zgx_environment_ready :: proc(env: rawptr) -> bool ---
 	zgx_environment_error :: proc(env: rawptr, f: Raw_Text_Fn, data, user: rawptr) -> bool ---
 	zgx_environment_release :: proc(env: rawptr) ---
@@ -700,8 +710,11 @@ foreign lib {
 	zgx_model_release :: proc(model: rawptr) ---
 	zgx_model_clips :: proc(model: rawptr) -> i64 ---
 	zgx_model_clip :: proc(model: rawptr, index: uint, f: Raw_Text_Fn, data, user: rawptr) -> f32 ---
+	zgx_model_bounds :: proc(model: rawptr, out: ^[6]f32) -> bool ---
 	zgx_scene_add_model :: proc(scene, model: rawptr, parent: u64, transform: ^Raw_Transform, fit: f32) -> u64 ---
 	zgx_scene_model_clip :: proc(scene: rawptr, group: u64, name: [^]u8, len: uint, index: i64, seconds: f32) ---
+	zgx_scene_model_cameras :: proc(scene: rawptr, group: u64, out: [^]Camera3D, room: uint) -> uint ---
+	zgx_scene_model_lights :: proc(scene: rawptr, group: u64, out: [^]Light_Id, room: uint) -> uint ---
 	// Videos (crates/zgx-c/src/embed/video.rs, the `video` feature).
 	zgx_video_render :: proc(options: ^Raw_Render_Options, progress: proc "c" (data, user: rawptr, done, total: u64) -> bool, error: proc "c" (data, user: rawptr, at: [^]u8, len: uint), data, user: rawptr, out: ^Raw_Render_Report) -> bool ---
 	zgx_video_render_view :: proc(c: ^Raw_Video_Composition, options: ^Raw_Render_Options, build: proc "c" (data, user: rawptr, runtime: Raw_Runtime, clock: ^Raw_Video_Clock) -> Raw_View, progress: proc "c" (data, user: rawptr, done, total: u64) -> bool, error: proc "c" (data, user: rawptr, at: [^]u8, len: uint), data, user: rawptr, out: ^Raw_Render_Report) -> bool ---

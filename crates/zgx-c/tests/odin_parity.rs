@@ -377,6 +377,7 @@ const WHOLE_CRATES: &[&str] = &[
     "zgx-components",
     "zgx-desktop",
     "zgx-video",
+    "zgx-3d",
 ];
 
 /// The crates apps use beside zgx: each one's top-level items.

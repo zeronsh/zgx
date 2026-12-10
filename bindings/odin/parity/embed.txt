@@ -253,38 +253,177 @@ audio.stats                                         audio_stats
 audio.ui_sounds_enabled                             ui_sounds_enabled
 rust:zgx_3d::Answer                                 orbit
 rust:zgx_3d::Camera                                 Camera3D
+rust:zgx_3d::Camera::looking_at                     Camera3D
+rust:zgx_3d::Camera::projection                     camera_matrices
+rust:zgx_3d::Camera::view                           camera_matrices
 rust:zgx_3d::Clearcoat                              scene_set_clearcoat
+rust:zgx_3d::Clearcoat::new                         scene_set_clearcoat
+rust:zgx_3d::Clearcoat::roughness                   scene_set_clearcoat
 rust:zgx_3d::Clip                                   model_clip_info
+rust:zgx_3d::Clip::duration                         model_clip_info
+rust:zgx_3d::Clip::name                             model_clip_info
 rust:zgx_3d::Environment                            Environment
+rust:zgx_3d::Environment::decode_hdr                environment_from_hdr
+rust:zgx_3d::Environment::from_cube                 environment_from_cube
+rust:zgx_3d::Environment::from_equirect             environment_from_equirect
+rust:zgx_3d::Environment::intensity                 scene_environment
+rust:zgx_3d::Environment::rotated                   scene_environment
+rust:zgx_3d::Environment::studio                    studio_environment
 rust:zgx_3d::Geometry                               mesh
+rust:zgx_3d::Geometry::bounds                       triangles_bounds
+rust:zgx_3d::Geometry::cone                         Mesh.shape
+rust:zgx_3d::Geometry::cuboid                       Mesh.shape
+rust:zgx_3d::Geometry::cylinder                     Mesh.shape
+rust:zgx_3d::Geometry::id                           not-for-apps: a renderer's key for its buffers; an Odin mesh is its Object3D
+rust:zgx_3d::Geometry::indices                      Triangles3D.indices
+rust:zgx_3d::Geometry::is_empty                     Triangles3D.positions
+rust:zgx_3d::Geometry::new                          Triangles3D
+rust:zgx_3d::Geometry::plane                        Mesh.shape
+rust:zgx_3d::Geometry::sphere                       Mesh.shape
+rust:zgx_3d::Geometry::torus                        Mesh.shape
+rust:zgx_3d::Geometry::vertices                     Triangles3D.positions
+rust:zgx_3d::Geometry::watch                        not-for-apps: a renderer's check that a geometry it uploaded is still alive
+rust:zgx_3d::Geometry::with_colors                  Triangles3D.colors
+rust:zgx_3d::Geometry::with_morph_targets           Triangles3D.morph_targets
+rust:zgx_3d::Geometry::with_second_uvs              Triangles3D.second_uvs
+rust:zgx_3d::Geometry::with_skin                    Triangles3D.joints
 rust:zgx_3d::Hit                                    Hit3D
 rust:zgx_3d::Light                                  Light3D
 rust:zgx_3d::LightId                                Light_Id
 rust:zgx_3d::MAX_JOINTS                             MAX_JOINTS
 rust:zgx_3d::Map                                    Map3D
 rust:zgx_3d::MapPlacement                           Placement3D
+rust:zgx_3d::MapPlacement::new                      Placement3D
+rust:zgx_3d::MapPlacement::offset                   Placement3D.offset
+rust:zgx_3d::MapPlacement::rotated                  Placement3D.rotation
+rust:zgx_3d::MapPlacement::scaled                   Placement3D.scale
+rust:zgx_3d::MapPlacement::uv_set                   Placement3D.uv_set
+rust:zgx_3d::MapPlacement::wrap                     Placement3D.wrap
 rust:zgx_3d::Mat4                                   scene_world_matrix
+rust:zgx_3d::Mat4::from_transform                   odin-core: linalg.matrix4_from_trs over a Transform3D's position, quaternion and scale
+rust:zgx_3d::Mat4::inverse                          odin-core: linalg.inverse on matrix[4, 4]f32
+rust:zgx_3d::Mat4::look_at                          camera_matrices
+rust:zgx_3d::Mat4::orthographic                     camera_matrices
+rust:zgx_3d::Mat4::perspective                      camera_matrices
+rust:zgx_3d::Mat4::project                          odin-core: a matrix[4, 4]f32 times [4]f32{x, y, z, 1}, divided by its w
 rust:zgx_3d::Material                               Material3D
+rust:zgx_3d::Material::rgb                          Material3D.color
+rust:zgx_3d::Material::with                         Material3D.metallic
 rust:zgx_3d::Model                                  Model
+rust:zgx_3d::Model::bounds                          model_bounds
+rust:zgx_3d::Model::clip                            model_clip_info
+rust:zgx_3d::Model::clips                           model_clips
+rust:zgx_3d::Model::from_bytes                      model_from_bytes
+rust:zgx_3d::Model::from_bytes_with                 load_model
 rust:zgx_3d::ModelError                             model_error
 rust:zgx_3d::MorphTarget                            Triangles3D
+rust:zgx_3d::MorphTarget::new                       Triangles3D.morph_positions
+rust:zgx_3d::MorphTarget::with_normals              Triangles3D.morph_normals
 rust:zgx_3d::Object                                 Mesh
+rust:zgx_3d::Object::at                             Transform3D.position
+rust:zgx_3d::Object::child_of                       Mesh.parent
+rust:zgx_3d::Object::group                          group
+rust:zgx_3d::Object::mesh                           mesh
+rust:zgx_3d::Object::transformed                    Transform3D
 rust:zgx_3d::ObjectId                               Object3D
 rust:zgx_3d::Orbit                                  orbit
+rust:zgx_3d::Orbit::camera                          orbit
+rust:zgx_3d::Orbit::drag                            orbit
+rust:zgx_3d::Orbit::pan                             orbit
+rust:zgx_3d::Orbit::zoom                            orbit
 rust:zgx_3d::OrbitControls                          orbit
+rust:zgx_3d::OrbitControls::coast                   orbit
+rust:zgx_3d::OrbitControls::coasting                orbit
+rust:zgx_3d::OrbitControls::handle                  orbit
+rust:zgx_3d::OrbitControls::new                     orbit
 rust:zgx_3d::POINT_LIGHTS                           POINT_LIGHTS
 rust:zgx_3d::Placed                                 model
+rust:zgx_3d::Placed::cameras                        model_cameras
+rust:zgx_3d::Placed::lights                         model_lights
+rust:zgx_3d::Placed::pose                           model_clip
 rust:zgx_3d::Quat                                   Transform3D
+rust:zgx_3d::Quat::from_axis_angle                  odin-core: linalg.quaternion_angle_axis_f32 (Transform3D.quaternion)
+rust:zgx_3d::Quat::from_euler                       Transform3D.rotation
+rust:zgx_3d::Quat::normalized                       odin-core: linalg.normalize on quaternion128
+rust:zgx_3d::Quat::rotate                           odin-core: linalg.mul(quaternion128, Vec3)
 rust:zgx_3d::Skin                                   scene_set_skin
+rust:zgx_3d::Skin::new                              scene_set_skin
 rust:zgx_3d::Specular                               scene_set_specular
+rust:zgx_3d::Specular::color                        scene_set_specular
+rust:zgx_3d::Specular::ior                          scene_set_specular
+rust:zgx_3d::Specular::new                          scene_set_specular
 rust:zgx_3d::Spot                                   scene_set_spot
+rust:zgx_3d::Spot::new                              scene_set_spot
 rust:zgx_3d::Texture                                Texture
+rust:zgx_3d::Texture::decode                        decode_texture
+rust:zgx_3d::Texture::from_rgba8                    texture_from_pixels
+rust:zgx_3d::Texture::height                        texture_size
+rust:zgx_3d::Texture::id                            not-for-apps: a renderer's key for its upload; an Odin texture is its handle
+rust:zgx_3d::Texture::width                         texture_size
 rust:zgx_3d::ToneMapping                            Tone_Mapping
 rust:zgx_3d::Transform                              Transform3D
+rust:zgx_3d::Transform::at                          Transform3D.position
+rust:zgx_3d::Transform::matrix                      odin-core: linalg.matrix4_from_trs over its position, quaternion and scale
 rust:zgx_3d::Transmission                           Transmission3D
+rust:zgx_3d::Transmission::ior                      Transmission3D.ior
+rust:zgx_3d::Transmission::new                      Transmission3D.factor
+rust:zgx_3d::Transmission::volume                   Transmission3D.thickness
 rust:zgx_3d::Vec3                                   Vec3
+rust:zgx_3d::Vec3::cross                            odin-core: linalg.cross on Vec3 ([3]f32)
+rust:zgx_3d::Vec3::dot                              odin-core: linalg.dot on Vec3 ([3]f32)
+rust:zgx_3d::Vec3::is_finite                        odin-core: math.is_nan and math.is_inf on each of a Vec3's numbers
+rust:zgx_3d::Vec3::length                           odin-core: linalg.length on Vec3 ([3]f32)
+rust:zgx_3d::Vec3::max                              odin-core: linalg.max on Vec3 ([3]f32)
+rust:zgx_3d::Vec3::min                              odin-core: linalg.min on Vec3 ([3]f32)
+rust:zgx_3d::Vec3::normalized                       odin-core: linalg.normalize0 on Vec3 ([3]f32)
+rust:zgx_3d::Vec3::scaled                           odin-core: a Vec3 times a number
+rust:zgx_3d::Vec3::to_array                         odin-core: a Vec3 is [3]f32
 rust:zgx_3d::Vertex                                 Triangles3D
 rust:zgx_3d::World                                  Scene
+rust:zgx_3d::World::add                             mesh
+rust:zgx_3d::World::add_light                       light
+rust:zgx_3d::World::add_model                       model
+rust:zgx_3d::World::camera                          scene_camera
+rust:zgx_3d::World::clearcoat                       scene_clearcoat
+rust:zgx_3d::World::map                             scene_map
+rust:zgx_3d::World::map_placement                   scene_map
+rust:zgx_3d::World::new                             scene
+rust:zgx_3d::World::object                          scene_object
+rust:zgx_3d::World::pick                            scene_pick
+rust:zgx_3d::World::place_model                     model
+rust:zgx_3d::World::remove                          scene_remove
+rust:zgx_3d::World::remove_light                    scene_remove_light
+rust:zgx_3d::World::revision                        not-for-apps: a renderer's count of changes, to redraw only after one
+rust:zgx_3d::World::set_alpha_cutoff                scene_set_alpha_cutoff
+rust:zgx_3d::World::set_background                  scene_background
+rust:zgx_3d::World::set_background_linear           scene_background
+rust:zgx_3d::World::set_camera                      scene_set_camera
+rust:zgx_3d::World::set_clearcoat                   scene_set_clearcoat
+rust:zgx_3d::World::set_double_sided                scene_set_double_sided
+rust:zgx_3d::World::set_environment                 scene_environment
+rust:zgx_3d::World::set_exposure                    scene_exposure
+rust:zgx_3d::World::set_light                       scene_set_light
+rust:zgx_3d::World::set_light_parent                Light3D.parent
+rust:zgx_3d::World::set_map                         scene_set_map
+rust:zgx_3d::World::set_map_placement               scene_set_map
+rust:zgx_3d::World::set_material                    scene_set_material
+rust:zgx_3d::World::set_morph_weight                scene_set_morph_weights
+rust:zgx_3d::World::set_morph_weights               scene_set_morph_weights
+rust:zgx_3d::World::set_samples                     Scene_Look.aliased
+rust:zgx_3d::World::set_shadows                     Scene_Look.shadows
+rust:zgx_3d::World::set_skin                        scene_set_skin
+rust:zgx_3d::World::set_specular                    scene_set_specular
+rust:zgx_3d::World::set_spot                        scene_set_spot
+rust:zgx_3d::World::set_texture                     scene_set_map
+rust:zgx_3d::World::set_tone_mapping                Scene_Look.tone_mapping
+rust:zgx_3d::World::set_transform                   scene_set_transform
+rust:zgx_3d::World::set_transmission                scene_set_transmission
+rust:zgx_3d::World::specular                        scene_specular
+rust:zgx_3d::World::texture                         scene_map
+rust:zgx_3d::World::transmission                    scene_transmission
+rust:zgx_3d::World::update                          scene_object
+rust:zgx_3d::World::view                            not-for-apps: the GPU view a renderer draws into; Odin shows a scene with scene3d
+rust:zgx_3d::World::world_matrix                    scene_world_matrix
 rust:zgx_3d::Wrap                                   Wrap3D
 rust:zgx_3d::srgb_to_linear                         srgb_to_linear
 rust:zgx_3d::vec3                                   Vec3

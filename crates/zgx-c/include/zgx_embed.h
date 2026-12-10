@@ -405,6 +405,8 @@ void zgx_scene_look(const void *scene, bool shadows, uint32_t tone_mapping, floa
 void zgx_scene_exposure(const void *scene, float stops);
 void zgx_scene_set_camera(const void *scene, const zgx_camera *camera);
 void zgx_scene_camera(const void *scene, zgx_camera *out);
+/* view and projection: 16 floats each, column by column, depth 0 near to 1 far. */
+void zgx_camera_matrices(const zgx_camera *camera, float aspect, float view[16], float projection[16]);
 /* shape null: a group. */
 uint64_t zgx_scene_add(const void *scene, const zgx_shape *shape, const zgx_material *material, uint64_t parent, const zgx_transform *transform);
 uint64_t zgx_scene_add_triangles(const void *scene, const zgx_triangles *triangles, const zgx_material *material, uint64_t parent, const zgx_transform *transform, zgx_text_fn error, void *data, void *user);
@@ -413,6 +415,8 @@ void zgx_scene_set_transform(const void *scene, uint64_t object, const zgx_trans
 void zgx_scene_set_material(const void *scene, uint64_t object, const zgx_material *material);
 void zgx_scene_set_visible(const void *scene, uint64_t object, bool visible);
 uint64_t zgx_scene_parent(const void *scene, uint64_t object);
+/* Its transform (as a quaternion), material and visibility; false if it's gone. */
+bool zgx_scene_object(const void *scene, uint64_t object, zgx_transform *transform, zgx_material *material, bool *visible);
 void zgx_scene_set_parent(const void *scene, uint64_t object, uint64_t parent);
 bool zgx_scene_world_matrix(const void *scene, uint64_t object, float out[16]);
 bool zgx_scene_set_skin(const void *scene, uint64_t object, const uint64_t *joints, const float (*inverse_binds)[16], size_t len);
@@ -422,13 +426,21 @@ void zgx_scene_set_morph_weights(const void *scene, uint64_t object, const float
 void zgx_scene_set_transmission(const void *scene, uint64_t object, const zgx_transmission *t);
 void zgx_scene_set_clearcoat(const void *scene, uint64_t object, float factor, float roughness);
 void zgx_scene_set_specular(const void *scene, uint64_t object, float factor, const float color[3], float ior);
+bool zgx_scene_transmission(const void *scene, uint64_t object, zgx_transmission *out);
+bool zgx_scene_clearcoat(const void *scene, uint64_t object, float out[2]);
+/* out: factor, colour (sRGB), index of refraction. */
+bool zgx_scene_specular(const void *scene, uint64_t object, float out[5]);
 void *zgx_texture_decode(const uint8_t *at, size_t len, zgx_text_fn error, void *data, void *user);
 void zgx_texture_release(void *texture);
 void zgx_texture_size(const void *texture, uint32_t out[2]);
+/* Four bytes a pixel, sRGB and alpha, rows top to bottom. */
+void *zgx_texture_from_pixels(uint32_t width, uint32_t height, const uint8_t *pixels, size_t len, zgx_text_fn error, void *data, void *user);
 /* map: 0 base colour, 1 metal and roughness, 2 normal, 3 emission, 4
  * occlusion, 5 transmission, 6 thickness, 7 clear coat, 8 its roughness, 9
  * its normal. */
 void zgx_scene_set_map(const void *scene, uint64_t object, uint32_t map, const void *texture, const zgx_placement *placement);
+/* The caller's texture to release, or null. */
+void *zgx_scene_map(const void *scene, uint64_t object, uint32_t map, zgx_placement *placement);
 uint64_t zgx_scene_add_light(const void *scene, const zgx_light *light);
 void zgx_scene_set_light(const void *scene, uint64_t id, const zgx_light *light);
 void zgx_scene_remove_light(const void *scene, uint64_t id);
@@ -438,6 +450,10 @@ bool zgx_scene_pick(const void *scene, float x, float y, float width, float heig
 void zgx_scene_update(void);
 void *zgx_environment_studio(void);
 void *zgx_environment_load(const uint8_t *path, size_t len);
+void *zgx_environment_from_hdr(const uint8_t *at, size_t len);
+/* Linear red, green, blue a pixel; a cube's faces +x, -x, +y, -y, +z, -z. */
+void *zgx_environment_from_equirect(uint32_t width, uint32_t height, const float *rgb, size_t len);
+void *zgx_environment_from_cube(uint32_t side, const float *const faces[6], size_t len);
 bool zgx_environment_ready(const void *env);
 bool zgx_environment_error(const void *env, zgx_text_fn f, void *data, void *user);
 void zgx_environment_release(void *env);
@@ -449,9 +465,14 @@ bool zgx_model_error(const void *model, zgx_text_fn f, void *data, void *user);
 void zgx_model_release(void *model);
 int64_t zgx_model_clips(const void *model);
 float zgx_model_clip(const void *model, size_t index, zgx_text_fn f, void *data, void *user);
+/* out: lowest corner, then highest. */
+bool zgx_model_bounds(const void *model, float out[6]);
 uint64_t zgx_scene_add_model(const void *scene, const void *model, uint64_t parent, const zgx_transform *transform, float fit);
 /* name empty: clip `index` (below 0 none); seconds below 0: played round and round. */
 void zgx_scene_model_clip(const void *scene, uint64_t group, const uint8_t *name, size_t len, int64_t index, float seconds);
+/* Each writes up to room and returns how many there are. */
+size_t zgx_scene_model_cameras(const void *scene, uint64_t group, zgx_camera *out, size_t room);
+size_t zgx_scene_model_lights(const void *scene, uint64_t group, uint64_t *out, size_t room);
 
 /* Videos (zgx-video; the library's `video` feature): an interface played on
  * a virtual clock, a frame at a time, written to a file. A composition is a
