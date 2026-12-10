@@ -591,6 +591,14 @@ row_start_followed :: #force_inline proc(s: Num) -> Group {return followed(.Row_
 row_start :: proc {row_start_num, row_start_token, row_start_followed}
 
 @(private = "file")
+order_num :: #force_inline proc(v: f32) -> Prop {return num(.Order, v)}
+@(private = "file")
+order_token :: #force_inline proc(t: Token) -> Prop {return token_prop(.Order, t.id)}
+@(private = "file")
+order_followed :: #force_inline proc(s: Num) -> Group {return followed(.Order, TAG_STATE_NUM, rawptr(s))}
+order :: proc {order_num, order_token, order_followed}
+
+@(private = "file")
 col_span_num :: #force_inline proc(v: f32) -> Prop {return num(.Col_Span, v)}
 @(private = "file")
 col_span_token :: #force_inline proc(t: Token) -> Prop {return token_prop(.Col_Span, t.id)}

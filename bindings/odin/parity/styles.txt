@@ -95,6 +95,7 @@ style.mx                mx
 style.my                my
 style.object_position   object_position
 style.opacity           opacity
+style.order             order
 style.origin            origin
 style.outline           outline
 style.outline_color     outline_color

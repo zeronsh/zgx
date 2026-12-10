@@ -532,3 +532,38 @@ fn an_accepted_grid_span_does_not_panic_in_layout() {
         );
     }
 }
+/// `order` lays children out lower first, equal ones in document order, in
+/// a flex row and in a grid's automatic placement (CSS `order`).
+#[test]
+fn order_lays_children_out_lower_first() {
+    let mut ui = Ui::new(400., 200.);
+    let view = ui.mount(
+        column()
+            .w(300.)
+            .child(
+                row()
+                    .child(div().id("a").w(10.).h(10.).order(2))
+                    .child(div().id("b").w(20.).h(10.))
+                    .child(div().id("c").w(30.).h(10.).order(-1))
+                    .child(div().id("d").w(40.).h(10.)),
+            )
+            .child(
+                div()
+                    .grid()
+                    .grid_cols(3)
+                    .child(div().id("g1").h(10.).order(1))
+                    .child(div().id("g2").h(10.))
+                    .child(div().id("g3").h(10.)),
+            ),
+    );
+    ui.prepare_frame();
+    let x = |id| bounds(&ui, &view, id).x;
+    // c, then b and d in document order, then a.
+    near(x("c"), 0.);
+    near(x("b"), 30.);
+    near(x("d"), 50.);
+    near(x("a"), 90.);
+    near(x("g2"), 0.);
+    near(x("g3"), 100.);
+    near(x("g1"), 200.);
+}

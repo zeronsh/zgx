@@ -152,6 +152,10 @@ pub struct LayoutOptions {
     /// Its alignment across its parent's axis, overriding the parent's
     /// (CSS `align-self`).
     pub align_self: Option<Align>,
+    /// Where it is laid out among its flex or grid siblings, lower first,
+    /// equal ones in document order (CSS `order`); unset, 0.
+    #[doc(hidden)]
+    pub order: Option<i32>,
     /// How it spaces its lines across its axis (CSS `align-content`).
     pub align_content: Option<ContentAlign>,
     /// The room between columns (CSS `column-gap`); unset, the style's
@@ -340,6 +344,7 @@ impl LayoutOptions {
             clip_y,
             basis,
             align_self,
+            order,
             align_content,
             gap_x,
             gap_y,
