@@ -14495,189 +14495,14 @@ impl Scene {
         let size = self.measured(id, &mut constraints, false);
         (size, constraints)
     }
-    /// Flex distribution's rounds over a container's children, from their
-    /// sizes now (`bases` as they began): each round shares the room left
-    /// out by weight (grow, or shrink times basis) and stops a child at its
-    /// minimum or maximum; a round that stops none is the last. `start`:
-    /// the round in progress (from that child, with its room and weight).
-    /// `DEFER`: each child given a share is measured once, at its share as
-    /// the rounds end (`pending` until then), and this says whether each
-    /// measured at it. Otherwise each round's are measured as it gives them.
-    #[inline(always)]
-    #[allow(clippy::too_many_arguments)]
-    fn flex_rounds<const DEFER: bool>(
-        &mut self,
-        rounds: FlexRounds,
-        ids: &[NodeId],
-        asked: &mut [Constraints],
-        sizes: &mut [(f32, f32)],
-        kept: &mut [Constraints],
-        allocated: &mut [bool],
-        bases: &[f32],
-        frozen: &mut [bool],
-        floors: &mut [Option<f32>],
-        weights: &mut Vec<f32>,
-        pending: &mut [bool],
-        mut start: Option<(usize, f32, f32)>,
-    ) -> bool {
-        let FlexRounds {
-            id,
-            horizontal,
-            limit,
-            gaps,
-        } = rounds;
-        let main = |size: (f32, f32)| if horizontal { size.0 } else { size.1 };
-        let main_margin = |s: &Style| {
-            if horizontal {
-                s.margin.left + s.margin.right
-            } else {
-                s.margin.top + s.margin.bottom
-            }
-        };
-        let mut shared = false;
-        for _ in 0..=ids.len() {
-            let (from, remaining, weight) = match start.take() {
-                Some(round) => round,
-                None => {
-                    let used: f32 = sizes
-                        .iter()
-                        .enumerate()
-                        .map(|(i, size)| main(*size) + main_margin(&self.tree_node(ids[i]).style))
-                        .sum::<f32>()
-                        + gaps;
-                    let remaining = limit - used;
-                    if remaining.abs() < 0.001 {
-                        break;
-                    }
-                    weights.clear();
-                    weights.extend(ids.iter().enumerate().map(|(i, child)| {
-                        let s = &self.node(*child).style;
-                        if frozen[i] {
-                            0.0
-                        } else if remaining > 0.0 {
-                            s.flex_grow.max(0.0)
-                        } else {
-                            s.flex_shrink.max(0.0) * bases[i]
-                        }
-                    }));
-                    let weight: f32 = weights.iter().sum();
-                    if weight <= 0.0 {
-                        break;
-                    }
-                    (0, remaining, weight)
-                }
-            };
-            let mut clamped = false;
-            for (i, child) in ids.iter().enumerate().skip(from) {
-                if weights[i] == 0.0 {
-                    continue;
-                }
-                let wanted = flexed(main(sizes[i]) + remaining * weights[i] / weight);
-                let (own_min, set_elsewhere) = {
-                    let s = &self.node(*child).style;
-                    let options = s.layout_options.as_deref();
-                    if horizontal {
-                        (s.min_width, options.is_some_and(|o| o.min_width.is_some()))
-                    } else {
-                        (
-                            s.min_height,
-                            options.is_some_and(|o| o.min_height.is_some()),
-                        )
-                    }
-                };
-                // A minimum the child sets (in points or as a percentage) is
-                // its own; only an unset one is automatic.
-                let min = if remaining < 0.0 && own_min.is_none() && !set_elsewhere {
-                    let floor = match floors[i] {
-                        Some(floor) => floor,
-                        None => {
-                            let floor = self
-                                .automatic_minimum::<true>(*child, asked[i], horizontal, bases[i]);
-                            floors[i] = Some(floor);
-                            floor
-                        }
-                    };
-                    Some(floor)
-                } else {
-                    own_min
-                };
-                let s = &self.node(*child).style;
-                let size = if horizontal {
-                    dimension(wanted, min, s.max_width)
-                } else {
-                    dimension(wanted, min, s.max_height)
-                };
-                if (size - wanted).abs() > 0.001 {
-                    frozen[i] = true;
-                    clamped = true;
-                    // Held at its floor as it shrinks: see `floor_dropped`.
-                    if remaining < 0.0 {
-                        self.mark_shrank(id);
-                    }
-                }
-                // Held where it is (a column's text at its content's height):
-                // as laid out, not again.
-                if !allocated[i] && (size - main(sizes[i])).abs() < 0.001 {
-                    continue;
-                }
-                if horizontal {
-                    asked[i].force_width = Some(size);
-                } else {
-                    asked[i].force_height = Some(size);
-                }
-                allocated[i] = true;
-                if !DEFER {
-                    (sizes[i], kept[i]) = self.measure_kept(*child, asked[i]);
-                    continue;
-                }
-                if horizontal {
-                    sizes[i].0 = size;
-                } else {
-                    sizes[i].1 = size;
-                }
-                pending[i] = true;
-                shared = true;
-            }
-            if !clamped {
-                break;
-            }
-        }
-        // Every child given a share is measured at it (`DEFER`: none was
-        // as the rounds ran).
-        !shared || self.measure_shares(ids, asked, sizes, kept, pending, horizontal)
-    }
-    /// The children flex distribution gave a share not yet measured
-    /// (`pending`) measured at it; whether each measured at its share along
-    /// the main axis.
-    #[inline(never)]
-    fn measure_shares(
-        &mut self,
-        ids: &[NodeId],
-        asked: &[Constraints],
-        sizes: &mut [(f32, f32)],
-        kept: &mut [Constraints],
-        pending: &mut [bool],
-        horizontal: bool,
-    ) -> bool {
-        let main = |size: (f32, f32)| if horizontal { size.0 } else { size.1 };
-        let mut held = true;
-        for i in 0..ids.len() {
-            if !std::mem::take(&mut pending[i]) {
-                continue;
-            }
-            let share = main(sizes[i]);
-            (sizes[i], kept[i]) = self.measure_kept(ids[i], asked[i]);
-            held &= (main(sizes[i]) - share).abs() <= 0.001;
-        }
-        held
-    }
-    /// Round `remaining`/`weight` of flex distribution stopped child `at` at
-    /// its minimum or maximum: the others' shares in it are given again, and
-    /// what they'd be measured at thrown away. From that child on, the
-    /// rounds go on measuring each child once, at its share as they settle.
-    /// A child that measures other than its share (its padding and border
-    /// wider) changes the rounds after it: then they run again from the
-    /// natural sizes, measured as they go.
+    /// Flex distribution where a child meets its minimum or maximum, or the
+    /// flex factors sum to less than one: CSS's resolution of flexible
+    /// lengths (css-flexbox 9.7), from each child's flex base size before
+    /// its own limits, out of line. Each pass shares the room left by weight
+    /// (grow, or shrink times basis), clamps each target to its limits and
+    /// freezes the minimum violators (if the clamping added room) or the
+    /// maximum ones (if it took room), or all; then each child is measured
+    /// once at its target.
     #[cold]
     #[inline(never)]
     #[allow(clippy::too_many_arguments)]
@@ -14690,56 +14515,222 @@ impl Scene {
         kept: &mut [Constraints],
         allocated: &mut [bool],
         bases: &[f32],
-        frozen: &mut Vec<bool>,
         floors: &mut [Option<f32>],
-        weights: &mut Vec<f32>,
-        (at, remaining, weight): (usize, f32, f32),
+        remaining: f32,
     ) {
-        let mut pending: smallvec::SmallVec<[bool; 16]> = smallvec::smallvec![false; ids.len()];
-        if self.flex_rounds::<true>(
-            rounds,
-            ids,
-            asked,
-            sizes,
-            kept,
-            allocated,
-            bases,
-            frozen,
-            floors,
-            weights,
-            &mut pending,
-            Some((at, remaining, weight)),
-        ) {
-            return;
+        let FlexRounds {
+            id,
+            horizontal,
+            limit,
+            gaps,
+        } = rounds;
+        let growing = remaining > 0.0;
+        let main = |size: (f32, f32)| if horizontal { size.0 } else { size.1 };
+        struct Item {
+            factor: f32,
+            base: f32,
+            // Its base less its padding and border: what shrinking weighs.
+            inner: f32,
+            min: Option<f32>,
+            max: Option<f32>,
+            target: f32,
+            clamped: f32,
+            frozen: bool,
         }
-        // Each child at its natural size, given no share. (Rounds force only
-        // the main axis, which a row's or a column's children are not forced
-        // on as they start.)
-        for i in 0..ids.len() {
-            if rounds.horizontal {
-                asked[i].force_width = None;
+        let mut items: smallvec::SmallVec<[Item; 16]> = smallvec::SmallVec::new();
+        let mut margins = 0.0_f32;
+        for (i, &child) in ids.iter().enumerate() {
+            let s = &self.node(child).style;
+            let factor = if growing { s.flex_grow } else { s.flex_shrink }.max(0.0);
+            let options = s.layout_options.as_deref();
+            let (own_min, set_elsewhere, max, size, margin) = if horizontal {
+                (
+                    s.min_width,
+                    options.is_some_and(|o| o.min_width.is_some()),
+                    s.max_width,
+                    s.width,
+                    s.margin.left + s.margin.right,
+                )
             } else {
-                asked[i].force_height = None;
-            }
-            (sizes[i], kept[i]) = self.measure_kept(ids[i], asked[i]);
-            allocated[i] = false;
+                (
+                    s.min_height,
+                    options.is_some_and(|o| o.min_height.is_some()),
+                    s.max_height,
+                    s.height,
+                    s.margin.top + s.margin.bottom,
+                )
+            };
+            margins += margin;
+            // Its base as measured is held to its own limits: before them, a
+            // set size, or what its content takes with them set aside.
+            let base = if own_min == Some(bases[i]) || max == Some(bases[i]) {
+                match size {
+                    Some(size) => size,
+                    None => self.measure_unlimited(child, asked[i], horizontal),
+                }
+            } else {
+                bases[i]
+            };
+            // A minimum the child sets (in points or as a percentage) is its
+            // own; only an unset one is automatic.
+            let min = if !growing && own_min.is_none() && !set_elsewhere {
+                Some(match floors[i] {
+                    Some(floor) => floor,
+                    None => {
+                        let floor =
+                            self.automatic_minimum::<true>(child, asked[i], horizontal, bases[i]);
+                        floors[i] = Some(floor);
+                        floor
+                    }
+                })
+            } else {
+                own_min
+            };
+            let hypothetical = dimension(base, min, max);
+            // Inflexible: no factor, or held by a limit against the way the
+            // line flexes.
+            let frozen = factor == 0.0
+                || (growing && base > hypothetical)
+                || (!growing && base < hypothetical);
+            let inner = if growing {
+                base
+            } else {
+                (base - self.main_insets(child, horizontal)).max(0.0)
+            };
+            items.push(Item {
+                factor,
+                base,
+                inner,
+                min,
+                max,
+                target: hypothetical,
+                clamped: 0.0,
+                frozen,
+            });
         }
-        frozen.clear();
-        frozen.resize(ids.len(), false);
-        self.flex_rounds::<false>(
-            rounds,
-            ids,
-            asked,
-            sizes,
-            kept,
-            allocated,
-            bases,
-            frozen,
-            floors,
-            weights,
-            &mut pending,
-            None,
-        );
+        let room = limit - gaps - margins;
+        let free = |items: &[Item]| {
+            room - items
+                .iter()
+                .map(|it| if it.frozen { it.target } else { it.base })
+                .sum::<f32>()
+        };
+        let initial = free(&items);
+        let mut held_at_floor = false;
+        for _ in 0..=items.len() {
+            if items.iter().all(|it| it.frozen) {
+                break;
+            }
+            let mut left = free(&items);
+            let factors: f32 = items
+                .iter()
+                .filter(|it| !it.frozen)
+                .map(|it| it.factor)
+                .sum();
+            if factors < 1.0 && (initial * factors).abs() < left.abs() {
+                left = initial * factors;
+            }
+            let weight = |it: &Item| {
+                if growing {
+                    it.factor
+                } else {
+                    it.factor * it.inner
+                }
+            };
+            let total: f32 = items.iter().filter(|it| !it.frozen).map(weight).sum();
+            let mut violation = 0.0_f32;
+            for it in items.iter_mut().filter(|it| !it.frozen) {
+                let share = if total > 0.0 {
+                    left * weight(it) / total
+                } else {
+                    0.0
+                };
+                let unclamped = flexed(it.base + share);
+                it.target = dimension(unclamped, it.min, it.max);
+                it.clamped = it.target - unclamped;
+                violation += it.clamped;
+            }
+            // Raised to a minimum, or lowered to a maximum: those freeze
+            // when the clamping added room, these when it took room, and
+            // all when it evened out.
+            for it in items.iter_mut().filter(|it| !it.frozen) {
+                it.frozen = if violation > 0.001 {
+                    it.clamped > 0.001
+                } else if violation < -0.001 {
+                    it.clamped < -0.001
+                } else {
+                    true
+                };
+                held_at_floor |= it.frozen && it.clamped > 0.001 && !growing;
+            }
+        }
+        if held_at_floor {
+            self.mark_shrank(id);
+        }
+        for (i, &child) in ids.iter().enumerate() {
+            let size = items[i].target;
+            // Held where it is (a column's text at its content's height):
+            // as laid out, not again.
+            if !allocated[i] && (size - main(sizes[i])).abs() < 0.001 {
+                continue;
+            }
+            if horizontal {
+                asked[i].force_width = Some(size);
+            } else {
+                asked[i].force_height = Some(size);
+            }
+            allocated[i] = true;
+            (sizes[i], kept[i]) = self.measure_kept(child, asked[i]);
+        }
+    }
+    /// `id`'s padding and border along an axis (`horizontal`, or down): the
+    /// part of its flex base size that is not content. A contents node's
+    /// own count for nothing: its box is the one it lays out as.
+    #[inline(never)]
+    fn main_insets(&self, mut id: NodeId, horizontal: bool) -> f32 {
+        while self.node(id).contents() {
+            match self.children_raw(self.node(id)).last() {
+                Some(&lead) => id = lead,
+                None => return 0.0,
+            }
+        }
+        let (padding, border) = (self.padding(id), self.layout_border(id));
+        if horizontal {
+            padding.left + padding.right + border.left + border.right
+        } else {
+            padding.top + padding.bottom + border.top + border.bottom
+        }
+    }
+    /// `id`'s size along an axis (`horizontal`, or down) under `asked`, its
+    /// own minimum and maximum there set aside: its flex base size, where
+    /// its measured size was held to one. Its kept results are set aside too
+    /// and put back after.
+    #[cold]
+    #[inline(never)]
+    fn measure_unlimited(&mut self, id: NodeId, asked: Constraints, horizontal: bool) -> f32 {
+        let (saved, kept) = {
+            let node = self.node_mut(id);
+            let saved = if horizontal {
+                (node.style.min_width.take(), node.style.max_width.take())
+            } else {
+                (node.style.min_height.take(), node.style.max_height.take())
+            };
+            let kept = (
+                node.measurement.take(),
+                std::mem::take(&mut node.alternates),
+                std::mem::take(&mut node.sizes),
+            );
+            (saved, kept)
+        };
+        let size = self.measure(id, asked);
+        let node = self.node_mut(id);
+        if horizontal {
+            (node.style.min_width, node.style.max_width) = saved;
+        } else {
+            (node.style.min_height, node.style.max_height) = saved;
+        }
+        (node.measurement, node.alternates, node.sizes) = kept;
+        if horizontal { size.0 } else { size.1 }
     }
     /// `id` laid out under `constraints`, the result it then holds (with its
     /// children's places) for `arrange`.
@@ -15072,6 +15063,11 @@ impl Scene {
                             break 'round;
                         }
                         weights.clear();
+                        // The shrink factors' sum, unweighted, and whether a
+                        // shrinking child has padding or a border along the
+                        // line (CSS weighs it by its content's part alone).
+                        let mut factors = 0.0_f32;
+                        let mut padded = false;
                         weights.extend(ids.iter().enumerate().map(|(i, child)| {
                             let s = &self.node(*child).style;
                             if frozen[i] {
@@ -15079,11 +15075,36 @@ impl Scene {
                             } else if remaining > 0.0 {
                                 s.flex_grow.max(0.0)
                             } else {
+                                factors += s.flex_shrink.max(0.0);
+                                padded |= self.main_insets(*child, horizontal) > 0.0;
                                 s.flex_shrink.max(0.0) * bases[i]
                             }
                         }));
                         let weight: f32 = weights.iter().sum();
                         if weight <= 0.0 {
+                            break 'round;
+                        }
+                        let rounds = FlexRounds {
+                            id,
+                            horizontal,
+                            limit,
+                            gaps,
+                        };
+                        // Factors summing to less than one share out only
+                        // that much of the room, as CSS's, and padded
+                        // children shrink by their content: out of line.
+                        if padded || (if remaining > 0.0 { weight } else { factors }) < 1.0 {
+                            self.flex_rounds_clamped(
+                                rounds,
+                                &ids,
+                                &mut asked,
+                                &mut sizes,
+                                &mut kept,
+                                &mut allocated,
+                                &bases,
+                                &mut floors,
+                                remaining,
+                            );
                             break 'round;
                         }
                         for (i, child) in ids.iter().enumerate() {
@@ -15127,28 +15148,29 @@ impl Scene {
                             } else {
                                 dimension(wanted, min, s.max_height)
                             };
-                            if (size - wanted).abs() > 0.001 {
-                                // The others' shares this round are given
-                                // again: out of line, measured once, from
-                                // this child (held there, and marked shrunk,
-                                // as a round that stops it is).
+                            // Stopped at a limit, or started at one (its
+                            // base before its limits is less, or more): the
+                            // shares are worked out again, out of line, and
+                            // each child measured once.
+                            let max = if horizontal {
+                                s.max_width
+                            } else {
+                                s.max_height
+                            };
+                            if (size - wanted).abs() > 0.001
+                                || own_min == Some(bases[i])
+                                || max == Some(bases[i])
+                            {
                                 self.flex_rounds_clamped(
-                                    FlexRounds {
-                                        id,
-                                        horizontal,
-                                        limit,
-                                        gaps,
-                                    },
+                                    rounds,
                                     &ids,
                                     &mut asked,
                                     &mut sizes,
                                     &mut kept,
                                     &mut allocated,
                                     &bases,
-                                    &mut frozen,
                                     &mut floors,
-                                    &mut weights,
-                                    (i, remaining, weight),
+                                    remaining,
                                 );
                                 break 'round;
                             }
