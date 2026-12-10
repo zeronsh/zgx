@@ -669,8 +669,8 @@ fn a_box_takes_its_corner_curve() {
     );
 }
 
-/// `border_style = "dotted"` dots the border; `outline_style` and
-/// `outline_dash` break the outline.
+/// `border_style = "dotted"` dots the border and `"dashed"` dashes it, as
+/// CSS's; `outline_style` and `outline_dash` break the outline.
 #[test]
 fn borders_and_outlines_take_their_styles() {
     use zgx::decoration::BorderStyle;
@@ -679,18 +679,22 @@ fn borders_and_outlines_take_their_styles() {
             ui.div { id = "dotted", w = 20, h = 20, border = 2, border_style = "dotted",
                 outline = 1, outline_style = "dotted" },
             ui.div { id = "dashed", w = 20, h = 20, outline = 1, outline_dash = { 6, 3 } },
-            ui.div { id = "solid", w = 20, h = 20, outline = 1 } }"##,
+            ui.div { id = "solid", w = 20, h = 20, outline = 1 },
+            ui.div { id = "css", w = 20, h = 20, border = 2, border_style = "dashed",
+                outline = 1, outline_style = "dashed" } }"##,
     );
     h.ui.prepare_frame();
-    let ids = ["dotted", "dashed", "solid"].map(|id| h.find(id).unwrap());
+    let ids = ["dotted", "dashed", "solid", "css"].map(|id| h.find(id).unwrap());
     let scene = h.ui.scene.borrow();
-    let border = match scene.kind(ids[0]) {
+    let border = |id| match scene.kind(id) {
         zgx::scene::NodeKind::Quad(q) | zgx::scene::NodeKind::Panel { quad: q, .. } => {
             q.decoration.as_ref().map(|d| d.border_style)
         }
         other => panic!("{other:?}"),
     };
-    assert_eq!(border, Some(BorderStyle::DOTTED));
+    assert_eq!(border(ids[0]), Some(BorderStyle::DOTTED));
+    assert_eq!(border(ids[3]), Some(BorderStyle::CSS_DASHED));
+    assert_eq!(scene.outline_style(ids[3]), BorderStyle::CSS_DASHED);
     assert_eq!(scene.outline_style(ids[0]), BorderStyle::DOTTED);
     assert_eq!(
         scene.outline_style(ids[1]),

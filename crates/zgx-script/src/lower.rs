@@ -7561,12 +7561,13 @@ fn refused(value: &Value, ty: Ty, vm: &Vm, from: Option<&mlua::Function>) -> Opt
     }
     None
 }
-/// A `border_style` or `outline_style`: `"dotted"`, round dots as wide as
-/// the line (`BorderStyle::DOTTED`); anything else solid (dashes take their
-/// lengths: `border_dash`, `outline_dash`).
+/// A `border_style` or `outline_style`: CSS's `"dotted"` and `"dashed"`
+/// (`BorderStyle::DOTTED`, `BorderStyle::CSS_DASHED`); anything else solid
+/// (dashes of a length take it: `border_dash`, `outline_dash`).
 fn line_style(name: &str) -> zgx::decoration::BorderStyle {
     match name {
         "dotted" => zgx::decoration::BorderStyle::DOTTED,
+        "dashed" => zgx::decoration::BorderStyle::CSS_DASHED,
         _ => zgx::decoration::BorderStyle::Solid,
     }
 }
