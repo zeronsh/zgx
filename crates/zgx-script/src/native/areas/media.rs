@@ -425,6 +425,22 @@ pub fn layer_shader(source: &str, fps: Option<f32>) -> Result<Arc<FillShader>, S
     Ok(made)
 }
 
+/// A layer shader of its own reading `inputs` (passes drawn before each
+/// frame, pictures and a tag's boxes, `ui.layer_shader(source, { passes,
+/// images, geometry })`): each made is its own effect, as textures aren't
+/// shared; or why it or a pass doesn't compile.
+pub fn layer_shader_with(
+    source: String,
+    fps: Option<f32>,
+    inputs: zgx::decoration::ShaderInputs,
+) -> Result<Arc<FillShader>, String> {
+    crate::gpu::check_layer_inputs(&source, &inputs)
+        .map_err(|e| format!("ui.layer_shader: {e}"))?;
+    let shader = FillShader::with_inputs(source, fps, inputs);
+    zgx::decoration::declare_layer_shader(&shader);
+    Ok(shader)
+}
+
 /// How long a path is, in points (what a stroke's `draw` measures).
 pub fn path_length(path: &zgx::canvas::Path) -> f32 {
     crate::anime::svg::canvas_length(path) as f32

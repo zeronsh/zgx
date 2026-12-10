@@ -5,6 +5,7 @@ package zgx_test
 import "core:fmt"
 import "core:os"
 import "core:path/filepath"
+import "core:strings"
 import "core:testing"
 import ui "lib:zgx"
 
@@ -213,6 +214,36 @@ an_svg_glass_and_shaders_mount :: proc(t: ^testing.T) {
 	ui.set(on, false)
 	ui.wait(h, 100)
 	testing.expect(t, ui.has_text(h, "glowing"))
+}
+
+@(test)
+a_layer_shader_reads_passes_pictures_and_tagged_boxes :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	pixels := [4]u8{255, 128, 0, 255}
+	dot := ui.bitmap_rgba(1, 1, pixels[:])
+	defer ui.release_bitmap(dot)
+	passes := []ui.Shader_Pass {
+		{name = "state", shader = "fn run(input: PassInput) -> vec4<f32> { return zgx_state(input.uv); }", size = {8, 8}, format = .Rgba16_Float, feedback = true, steps = 2},
+		{name = "half", shader = "fn run(input: PassInput) -> vec4<f32> { return zgx_state(input.uv); }", scale = 0.5, once = true},
+	}
+	lava, why := ui.layer_shader(
+		"fn layer(input: LayerInput) -> vec4<f32> { return zgx_state(input.p / input.size) + zgx_dot(vec2<f32>(0.5)); }",
+		ui.Layer_Shader_Options{fps = 30, passes = passes, images = {{name = "dot", bitmap = dot}}, geometry = "cards"},
+	)
+	testing.expectf(t, lava != nil, "compiled: %s", why)
+	defer ui.release_shader(lava)
+	broken, broken_why := ui.layer_shader(
+		"fn layer(input: LayerInput) -> vec4<f32> { return input.color; }",
+		ui.Layer_Shader_Options{passes = {{name = "broken", shader = "fn run("}}},
+	)
+	testing.expectf(t, broken == nil && strings.contains(broken_why, "pass `broken`"), "why: %s", broken_why)
+	ui.mount(h, ui.column({
+		ui.column({ui.layer_shader(lava), ui.w(40), ui.h(20), ui.text({"lit"})}),
+		ui.column({ui.w(30), ui.h(10), ui.rounded(4), ui.bg(ui.rgb(0x222222)), ui.geometry("cards"), ui.text({"card"})}),
+	}))
+	ui.wait(h, 100)
+	testing.expect(t, ui.has_text(h, "lit") && ui.has_text(h, "card"))
 }
 
 // A GIF one pixel square, two frames (black, white) a tenth of a second

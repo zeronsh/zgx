@@ -473,6 +473,7 @@ foreign lib {
 	zgx_bitmap_release :: proc(bitmap: rawptr) ---
 	zgx_image_size :: proc(path: [^]u8, len: uint, out: ^f32, why: Raw_Text_Fn, data, user: rawptr) -> bool ---
 	zgx_shader_new :: proc(source: [^]u8, len: uint, fps: f32, layer: bool, why: Raw_Text_Fn, data, user: rawptr) -> rawptr ---
+	zgx_layer_shader_with :: proc(source: [^]u8, len: uint, fps: f32, passes: [^]Raw_Shader_Pass, pass_count: uint, images: [^]Raw_Shader_Image, image_count: uint, geometry: Raw_Str, why: Raw_Text_Fn, data, user: rawptr) -> rawptr ---
 	zgx_shader_release :: proc(shader: rawptr) ---
 	zgx_fx_new :: proc(name: [^]u8, name_len: uint, preset: [^]u8, preset_len: uint, fields: [^]Raw_Fx_Field, len: uint, why: Raw_Text_Fn, data, user: rawptr) -> rawptr ---
 	zgx_fx_fire :: proc(fx: rawptr, x, y: f32) ---

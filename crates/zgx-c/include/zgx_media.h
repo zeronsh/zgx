@@ -21,6 +21,28 @@ bool zgx_image_size(const uint8_t *path, size_t len, float *out, zgx_media_text_
 
 /* Shaders (WGSL): a fill's, or a layer's with `layer`. */
 const void *zgx_shader_new(const uint8_t *source, size_t len, float fps, bool layer, zgx_media_text_fn why, void *data, void *user);
+/* A layer shader's pass: its name and WGSL run(); a size in pixels (width 0:
+ * `scale` of the box's, 0 for 1); format 0 rgba8, 1 rgba16float; feedback,
+ * steps (0 for 1) and once. And a picture sampled by name. */
+typedef struct zgx_shader_pass {
+    zgx_str name, shader;
+    uint32_t width, height;
+    float scale;
+    uint32_t format;
+    bool feedback;
+    uint32_t steps;
+    bool once;
+} zgx_shader_pass;
+typedef struct zgx_shader_image {
+    zgx_str name;
+    const void *bitmap;
+} zgx_shader_image;
+/* A layer shader of its own reading passes, pictures and the boxes of the
+ * nodes `geometry` tags (empty for none); NULL, `why` told, if it or a pass
+ * doesn't compile. */
+const void *zgx_layer_shader_with(const uint8_t *source, size_t len, float fps, const zgx_shader_pass *passes, size_t pass_count,
+                                  const zgx_shader_image *images, size_t image_count, zgx_str geometry,
+                                  zgx_media_text_fn why, void *data, void *user);
 void zgx_shader_release(const void *shader);
 
 /* Paths: built until first drawn, then kept. Angles in degrees. */

@@ -620,12 +620,73 @@ layer_shader_new :: proc(source: string, fps: f32 = 0) -> (s: Layer_Shader, why:
 	return
 }
 layer_shader_prop :: proc(s: Layer_Shader) -> Prop {return handle_prop(EXTRA_LAYER_SHADER, rawptr(s))}
+// What a layer shader reads besides the layer (Luau's `ui.layer_shader(source,
+// { fps, passes, images, geometry })`): passes drawn into textures of their
+// own before each frame, which it and later passes read by name
+// (`zgx_<name>(uv)`); pictures, read so too; and the rounded boxes of the
+// nodes the `geometry` style tags with `geometry`.
+Layer_Shader_Options :: struct {
+	fps:      f32,
+	passes:   []Shader_Pass,
+	images:   []Shader_Image,
+	geometry: string,
+}
+// A pass: its WGSL `fn run(input: PassInput) -> vec4<f32>`, at `size`
+// pixels (`{0, 0}`: `scale` of the box's, 0 for 1), in `format`; with
+// `feedback` it reads its own last frame (`zgx_state`), runs `steps` times
+// a frame (0 for 1), or `once` only.
+Shader_Pass :: struct {
+	name, shader: string,
+	size:         [2]u32,
+	scale:        f32,
+	format:       Pass_Format,
+	feedback:     bool,
+	steps:        int,
+	once:         bool,
+}
+Pass_Format :: enum u32 {
+	Rgba8,
+	Rgba16_Float,
+}
+// A picture a layer shader reads by `name` (the bitmap still the app's).
+Shader_Image :: struct {
+	name:   string,
+	bitmap: Bitmap,
+}
+@(private)
+Raw_Shader_Pass :: struct {
+	name, shader:  Raw_Str,
+	width, height: u32,
+	scale:         f32,
+	format:        u32,
+	feedback:      bool,
+	steps:         u32,
+	once:          bool,
+}
+@(private)
+Raw_Shader_Image :: struct {
+	name:   Raw_Str,
+	bitmap: rawptr,
+}
+// A layer shader of its own reading `opts`' passes, pictures and tagged
+// boxes; nil, and why said, if it or a pass doesn't compile.
+layer_shader_with :: proc(source: string, opts: Layer_Shader_Options) -> (s: Layer_Shader, why: string) {
+	passes := make([]Raw_Shader_Pass, len(opts.passes), context.temp_allocator)
+	for p, i in opts.passes {
+		passes[i] = {raw_str(p.name), raw_str(p.shader), p.size[0], p.size[1], p.scale, u32(p.format), p.feedback, u32(max(p.steps, 0)), p.once}
+	}
+	images := make([]Raw_Shader_Image, len(opts.images), context.temp_allocator)
+	for m, i in opts.images {images[i] = {raw_str(m.name), rawptr(m.bitmap)}}
+	s = Layer_Shader(zgx_layer_shader_with(raw_data(source), uint(len(source)), opts.fps, raw_data(passes), uint(len(passes)), raw_data(images), uint(len(images)), raw_str(opts.geometry), keep_why, &why, nil))
+	return
+}
 // `ui.layer_shader(source)`: a WGSL `fn layer(input: LayerInput) -> vec4<f32>`
 // (input.color, the layer's pixel, `zgx_sample(p)` and `zgx_backdrop(p)`);
 // `ui.layer_shader(s)`: the element's subtree, cached as a layer,
 // composited through it.
 layer_shader :: proc {
 	layer_shader_new,
+	layer_shader_with,
 	layer_shader_prop,
 }
 release_shader :: proc {

@@ -12,7 +12,7 @@
 //! and a brush are the caller's alone, drawn by copy.
 pub mod gpu_view;
 
-use crate::platform::TextFn;
+use crate::platform::{RawStr, TextFn};
 use std::{ffi::c_void, sync::Arc};
 use zgx::{
     affine::Affine,
@@ -213,6 +213,130 @@ pub unsafe extern "C" fn zgx_shader_new(
             unsafe { told(why, data, user, &e) };
             std::ptr::null()
         }
+    }
+}
+
+/// A pass of a layer shader's, drawn into a texture of its own before each
+/// frame (`ShaderPass`): its name (what the shader reads it by), its WGSL
+/// `fn run(input: PassInput) -> vec4<f32>`; its size in pixels (`width` 0:
+/// `scale` of the box's, 0 for 1); `format` 0 rgba8, 1 rgba16float; whether
+/// it reads its last frame (`feedback`), how many times it runs a frame
+/// (`steps`, 0 for 1), and whether it runs once only.
+#[repr(C)]
+pub struct RawShaderPass {
+    pub name: RawStr,
+    pub shader: RawStr,
+    pub width: u32,
+    pub height: u32,
+    pub scale: f32,
+    pub format: u32,
+    pub feedback: bool,
+    pub steps: u32,
+    pub once: bool,
+}
+
+/// A picture a layer shader samples by name: a `zgx_bitmap_*`'s, still the
+/// caller's.
+#[repr(C)]
+pub struct RawShaderImage {
+    pub name: RawStr,
+    pub bitmap: *const c_void,
+}
+
+/// A layer shader reading inputs (Luau's `ui.layer_shader(source, { fps,
+/// passes, images, geometry })`): `pass_count` passes, `image_count`
+/// pictures, and the boxes of the nodes `geometry` tags (empty for none).
+/// Each made is an effect of its own. Null, and `why` told, if it or a pass
+/// doesn't compile.
+///
+/// # Safety
+/// The texts, `passes` and `images` are as long as they say, live for the
+/// call, each bitmap live; `why` may be called with `data` and `user`
+/// during the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_layer_shader_with(
+    source: *const u8,
+    len: usize,
+    fps: f32,
+    passes: *const RawShaderPass,
+    pass_count: usize,
+    images: *const RawShaderImage,
+    image_count: usize,
+    geometry: RawStr,
+    why: Option<TextFn>,
+    data: *mut c_void,
+    user: *mut c_void,
+) -> *const c_void {
+    use zgx::decoration::{PassFormat, PassSize, ShaderInputs, ShaderPass};
+    let fail = |e: &str| {
+        // SAFETY: the caller's.
+        unsafe { told(why, data, user, e) };
+        std::ptr::null()
+    };
+    // SAFETY: the caller's.
+    let Some(source) = (unsafe { crate::text(source, len) }) else {
+        return fail("ui.layer_shader: the source isn't UTF-8");
+    };
+    let lent = |s: &RawStr| {
+        // SAFETY: the caller's.
+        String::from_utf8_lossy(unsafe { crate::bytes(s.at, s.len) }).into_owned()
+    };
+    let geometry = lent(&geometry);
+    let mut inputs = ShaderInputs {
+        geometry: (!geometry.is_empty()).then(|| zgx::decoration::geometry_tag(&geometry)),
+        ..Default::default()
+    };
+    let passes = match pass_count {
+        0 => &[][..],
+        // SAFETY: the caller's.
+        n => unsafe { std::slice::from_raw_parts(passes, n) },
+    };
+    for pass in passes {
+        let name = lent(&pass.name);
+        let format = match pass.format {
+            0 => PassFormat::Rgba8,
+            1 => PassFormat::Rgba16Float,
+            other => {
+                return fail(&format!(
+                    "ui.layer_shader: pass `{name}` has no format {other}"
+                ));
+            }
+        };
+        let size = match pass.width {
+            0 => PassSize::OfBox(if pass.scale > 0. {
+                pass.scale.clamp(0.01, 4.)
+            } else {
+                1.
+            }),
+            w => PassSize::Pixels(w, pass.height.max(1)),
+        };
+        inputs.passes.push(ShaderPass {
+            source: lent(&pass.shader),
+            name,
+            size,
+            format,
+            feedback: pass.feedback,
+            steps: pass.steps.clamp(1, 128),
+            once: pass.once,
+        });
+    }
+    let images = match image_count {
+        0 => &[][..],
+        // SAFETY: the caller's.
+        n => unsafe { std::slice::from_raw_parts(images, n) },
+    };
+    for image in images {
+        // SAFETY: the caller's: a count of the bitmap's, for the shader.
+        let bitmap = unsafe {
+            Arc::increment_strong_count(image.bitmap.cast::<ImageData>());
+            Arc::from_raw(image.bitmap.cast::<ImageData>())
+        };
+        inputs.images.push((lent(&image.name), bitmap));
+    }
+    let fps = (fps > 0.).then_some(fps);
+    match zgx_script::native::areas::media::layer_shader_with(source.to_owned(), fps, inputs) {
+        Ok(shader) => Arc::into_raw(shader).cast(),
+        Err(e) => fail(&e),
     }
 }
 
