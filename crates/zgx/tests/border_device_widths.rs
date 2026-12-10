@@ -3,14 +3,16 @@
 //! any other floored to whole ones. They lay out that way (what a box holds
 //! moves in by the rounded width) and paint that way; unset, exact. The
 //! scene rounds a box's widths as its kind is given, as Chrome does
-//! computing style, and keeps what it was given for the next scale.
+//! computing style, and keeps what it was given for the next scale; an
+//! outline's width and offset too.
 use std::sync::Arc;
 
 use zgx::{
     compose::prelude::*,
     decoration::Decoration,
     scene::{
-        Color, Insets, Layout, NodeId, NodeKind, QuadStyle, Scene, Style, device_border_width,
+        Color, Insets, Layout, NodeId, NodeKind, Outline, QuadStyle, Scene, Style,
+        device_border_width,
     },
     widgets::Ui,
 };
@@ -271,4 +273,52 @@ fn the_same_fractional_border_given_again_lays_out_and_paints_nothing() {
             (scene.bounds(a), scene.bounds(b), scene.bounds(child))
         );
     }
+}
+
+/// A box outlined `width` wide `offset` out.
+fn outlined(width: f32, offset: f32) -> QuadStyle {
+    QuadStyle {
+        outline: Some(Outline {
+            width,
+            color: Color(0, 0, 0, 255),
+            offset,
+        }),
+        ..Default::default()
+    }
+}
+/// `id`'s outline as its kind holds it: (width, offset).
+fn outline(scene: &Scene, id: NodeId) -> (f32, f32) {
+    let (NodeKind::Panel { quad, .. } | NodeKind::Quad(quad)) = &scene.kind(id) else {
+        panic!("a box")
+    };
+    let outline = quad.outline.expect("an outline");
+    (outline.width, outline.offset)
+}
+
+/// As Chrome holds an outline (`OutlineInfo`): its width rounded as a
+/// border's, its offset whole device pixels, under one one and any other
+/// cut toward none; from what it was given at each scale, as a border is.
+#[test]
+fn an_outline_is_held_on_whole_device_pixels_from_what_it_was_given() {
+    let mut scene = Scene::new(200., 200.);
+    let root = scene.root();
+    let out = scene.append(root, panel(outlined(1.5, 2.5)), Style::default());
+    let near = scene.append(root, panel(outlined(0.5, -0.3)), Style::default());
+    assert_eq!(outline(&scene, out), (1.5, 2.5), "unset: as given");
+    scene.set_pixel_scale(1.);
+    assert_eq!(outline(&scene, out), (1., 2.));
+    assert_eq!(outline(&scene, near), (1., -1.));
+    scene.set_pixel_scale(2.);
+    assert_eq!(outline(&scene, out), (1.5, 2.5));
+    assert_eq!(outline(&scene, near), (0.5, -0.5));
+    scene.set_pixel_scale(0.);
+    assert_eq!(outline(&scene, near), (0.5, -0.3), "unset again: as given");
+    // Appended with a scale set, rounded then; given again, nothing to do.
+    scene.set_pixel_scale(1.);
+    let new = scene.append(root, panel(outlined(2.25, 1.75)), Style::default());
+    assert_eq!(outline(&scene, new), (2., 1.));
+    scene.flush();
+    scene.set_kind(new, panel(outlined(2.25, 1.75)));
+    let report = scene.flush();
+    assert_eq!((report.layout_nodes, report.paint_nodes), (0, 0));
 }
