@@ -123,18 +123,27 @@ def main():
             xdo("windowactivate", "--sync", window)
             time.sleep(.4)
 
-            def drags(distance):
+            def drags(distance, expected):
+                """Whether a `distance`-pixel move dragged: a drag expected is
+                waited for, as late as a busy runner's app is; one not, given
+                the time a drag would take to end."""
                 before = log.read_text().count("DRAG_END Red")
                 xdo("mousemove", "--window", window, 60, 110, "mousedown", 1)
                 for step in range(1, distance + 1):
                     xdo("mousemove", "--window", window, 60 + step, 110)
                 time.sleep(.2)
                 xdo("mouseup", 1)
+                ended = lambda: log.read_text().count("DRAG_END Red") > before
+                if expected:
+                    try:
+                        return until("a drag's end", ended, seconds=10)
+                    except RuntimeError:
+                        return False
                 time.sleep(.6)
-                return log.read_text().count("DRAG_END Red") > before
+                return ended()
 
-            result["at 30, 20 pixels drags"] = drags(20)
-            result["at 30, 40 pixels drags"] = drags(40)
+            result["at 30, 20 pixels drags"] = drags(20, False)
+            result["at 30, 40 pixels drags"] = drags(40, True)
             # Changed in the settings app: it holds once the window is
             # activated again.
             config.write_text("Net/DndDragThreshold 10\nNet/DoubleClickTime 1000\nNet/ThemeName \"Greybird\"\n")
@@ -149,7 +158,7 @@ def main():
             time.sleep(.3)
             xdo("windowactivate", "--sync", window)
             time.sleep(.4)
-            result["changed to 10, 20 pixels drags"] = drags(20)
+            result["changed to 10, 20 pixels drags"] = drags(20, True)
             stop(other)
             stop(app)
 
@@ -168,6 +177,10 @@ def main():
                 subprocess.run(["import", "-window", window, str(shot)], env=env, check=True, timeout=10)
                 with Image.open(shot) as picture:
                     return list(picture.convert("RGB").getpixel((8, 248)))
+            try:
+                until("its first frame", lambda: sum(background("light")) > 600, seconds=10)
+            except RuntimeError:
+                pass
             result["under Greybird, the background"] = background("light")
             # The same spot as primary_selection_smoke's double click.
             # One xdotool for both presses: two take as long to start as a
@@ -179,7 +192,7 @@ def main():
                                       capture_output=True, text=True, timeout=5)
                 return read.stdout if read.returncode == 0 and read.stdout in ("select", "these", "words") else None
             try:
-                result["two presses 700 ms apart select"] = until("a selected word", primary, seconds=2)
+                result["two presses 700 ms apart select"] = until("a selected word", primary, seconds=10)
             except RuntimeError:
                 result["two presses 700 ms apart select"] = None
             # A dark theme chosen meanwhile: dark once activated again.
@@ -193,7 +206,11 @@ def main():
             xdo("windowactivate", "--sync", elsewhere)
             time.sleep(.3)
             xdo("windowactivate", "--sync", window)
-            time.sleep(.6)
+            # Dark once it has drawn again: as late as a busy runner's app is.
+            try:
+                until("the dark theme", lambda: sum(background("dark")) < 200, seconds=10)
+            except RuntimeError:
+                pass
             result["changed to Greybird-dark, the background"] = background("dark")
         finally:
             for process in reversed(processes):
