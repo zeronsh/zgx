@@ -114,11 +114,19 @@ pub unsafe extern "C" fn zgx_decode_image(
 ) -> *const c_void {
     // SAFETY: the caller's.
     let bytes = unsafe { crate::bytes(bytes, len) };
-    match zgx_gpu::assets::decode_image(bytes) {
+    // Not in a browser yet, as Luau's there.
+    #[cfg(target_arch = "wasm32")]
+    let decoded: Result<Arc<zgx::image::ImageData>, String> = {
+        let _ = bytes;
+        Err("images aren't decoded in the browser yet".into())
+    };
+    #[cfg(not(target_arch = "wasm32"))]
+    let decoded = zgx_gpu::assets::decode_image(bytes).map_err(|e| e.0);
+    match decoded {
         Ok(image) => Arc::into_raw(image).cast(),
         Err(e) => {
             // SAFETY: the caller's.
-            unsafe { told(why, data, user, &e.0) };
+            unsafe { told(why, data, user, &e) };
             std::ptr::null()
         }
     }
@@ -1240,6 +1248,18 @@ unsafe fn rendered(
         y: -r.y,
     };
     let scale = if r.scale > 0. { r.scale } else { 1. };
+    raster(&drawing, view, r, scale, background)
+}
+
+/// `drawing` rastered, as `r` says.
+#[cfg(not(target_arch = "wasm32"))]
+fn raster(
+    drawing: &Drawing,
+    view: zgx::scene::CanvasView,
+    r: &RawRender,
+    scale: f32,
+    background: Option<Color>,
+) -> Result<ImageData, String> {
     crate::text::with_raster(|text| {
         zgx_gpu::canvas::picture(
             &drawing.canvas,
@@ -1252,6 +1272,40 @@ unsafe fn rendered(
         )
     })
     .map_err(|e| e.0)
+}
+/// No pictures in a browser yet, as Luau's there: the drawing is made, and
+/// goes unread.
+#[cfg(target_arch = "wasm32")]
+fn raster(
+    _: &Drawing,
+    _: zgx::scene::CanvasView,
+    _: &RawRender,
+    _: f32,
+    _: Option<Color>,
+) -> Result<ImageData, String> {
+    Err("ui.render_canvas: pictures aren't made in the browser yet".into())
+}
+
+/// `image` as the picture file `r` asks for.
+#[cfg(not(target_arch = "wasm32"))]
+fn encoded(image: &ImageData, r: &RawRender) -> Result<Vec<u8>, String> {
+    let bytes = match r.format {
+        1 => zgx_gpu::canvas::jpeg(
+            image,
+            if r.quality == 0 {
+                90
+            } else {
+                r.quality.min(100) as u8
+            },
+        ),
+        2 => zgx_gpu::canvas::webp(image),
+        _ => zgx_gpu::canvas::png(image),
+    };
+    bytes.map_err(|e| e.0)
+}
+#[cfg(target_arch = "wasm32")]
+fn encoded(_: &ImageData, _: &RawRender) -> Result<Vec<u8>, String> {
+    Err("ui.render_canvas: pictures aren't made in the browser yet".into())
 }
 
 /// `draw`'s drawing (called once, now, `width` by `height`) as a picture
@@ -1284,25 +1338,13 @@ pub unsafe extern "C" fn zgx_render_canvas(
         Ok(image) => image,
         Err(e) => return fail(&e),
     };
-    let bytes = match r.format {
-        1 => zgx_gpu::canvas::jpeg(
-            &image,
-            if r.quality == 0 {
-                90
-            } else {
-                r.quality.min(100) as u8
-            },
-        ),
-        2 => zgx_gpu::canvas::webp(&image),
-        _ => zgx_gpu::canvas::png(&image),
-    };
-    match bytes {
+    match encoded(&image, r) {
         Ok(bytes) => {
             // SAFETY: the caller's.
             unsafe { done(data, user, bytes.as_ptr(), bytes.len()) };
             true
         }
-        Err(e) => fail(&e.0),
+        Err(e) => fail(&e),
     }
 }
 

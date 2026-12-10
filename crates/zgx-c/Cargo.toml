@@ -57,8 +57,6 @@ zgx-script = { path = "../zgx-script", default-features = false, features = ["na
 zgx-fx = { path = "../zgx-fx" }
 # Dates and fuzzy matching outside a tree (`src/components.rs`).
 zgx-components = { path = "../zgx-components" }
-# The window an app runs in.
-zgx-desktop = { path = "../zgx-desktop" }
 # Sound: sounds, voices, buses and effects (`src/embed/audio.rs`); the
 # system's output only with `audio`. Binaural sound (`hrtf`) has no
 # dependencies of its own.
@@ -68,6 +66,12 @@ zgx-3d = { path = "../zgx-3d", features = ["gltf"], optional = true }
 # Videos (`src/embed/video.rs`), with `video`; its props are JSON.
 zgx-video = { path = "../zgx-video", default-features = false, optional = true }
 serde_json = { version = "1", optional = true }
+
+# The desktop's: windows, terminals, headless text and zgx-run's network
+# transports. In a browser (wasm32) zgx-dom hosts the app instead.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+# The window an app runs in.
+zgx-desktop = { path = "../zgx-desktop" }
 # Terminal sessions of the app's own, with no view (`zgx_session_*`).
 zgx-terminal = { path = "../zgx-terminal" }
 # Text measured with no window (`zgx_headless_*`, for tests).
@@ -81,6 +85,15 @@ tungstenite = { version = "0.30", default-features = false, features = ["handsha
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"], optional = true }
 webpki-roots = { version = "1", optional = true }
 polling = { version = "3", optional = true }
+
+# In a browser: zgx-dom hosts the app (its views as the page's DOM), and
+# the page is its window (title, viewport).
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+zgx-dom = { path = "../zgx-dom", default-features = false, features = ["luau"] }
+wasm-bindgen = "=0.2.127"
+# The page's clock (std has none in a browser).
+web-time = "1.1"
+web-sys = { version = "0.3.104", features = ["Document", "EventTarget", "Window"] }
 
 # An app on the main thread, offscreen (`ZGX_OFFSCREEN`, read once).
 [[test]]
