@@ -1119,3 +1119,79 @@ fn a_views_id_and_classes_are_the_elements_own() {
     mounted.unmount();
     host.remove();
 }
+
+/// Clip insets and clip shapes become CSS's `clip-path`, with the box a
+/// shape's lengths are of.
+#[wasm_bindgen_test]
+fn clips_become_css_clip_paths() {
+    use zgx::layout::Length::{Percent, Px};
+    use zgx::scene::{ClipInset, ClipShape, ShapeBox, ShapeRadius};
+    let runtime = Runtime::new();
+    let host = host();
+    let tile = || column().w(20.).h(20.);
+    let shape = |shape: ClipShape| tile().clip_shape(shape);
+    let _mounted = zgx_dom::mount(
+        &runtime,
+        &host,
+        column()
+            .child(tile().clip_inset(1., 2., 3., 4.))
+            .child(
+                shape(ClipShape::Circle {
+                    radius: ShapeRadius::ClosestSide,
+                    at: (Percent(0.5), Percent(0.5)),
+                })
+                .p(2.)
+                .clip_shape_box(ShapeBox::Content),
+            )
+            .child(shape(ClipShape::Ellipse {
+                radii: (ShapeRadius::FarthestSide, ShapeRadius::Length(Px(6.))),
+                at: (Percent(0.25), Px(10.)),
+            }))
+            .child(shape(ClipShape::Inset {
+                inset: ClipInset {
+                    top: Px(2.),
+                    right: Px(2.),
+                    bottom: Percent(0.5),
+                    left: Px(2.),
+                },
+                radii: [Px(4.), Px(0.), Percent(0.1), Px(0.)],
+            }))
+            .child(
+                shape(ClipShape::Polygon {
+                    points: [(Px(0.), Px(0.)), (Percent(1.), Px(0.)), (Px(10.), Px(20.))].into(),
+                    even_odd: true,
+                })
+                .m(3.)
+                .clip_shape_box(ShapeBox::Margin),
+            )
+            .child(shape(ClipShape::Path {
+                path: zgx::canvas::Path::from_svg("M0 0 H20 L10 20 Z").unwrap(),
+                even_odd: false,
+            }))
+            .child(tile()),
+    );
+    let view = first(&host);
+    let clips: Vec<String> = (0..view.child_element_count())
+        .map(|i| {
+            let child = view.children().item(i).unwrap();
+            let style = web_sys::window()
+                .unwrap()
+                .get_computed_style(&child)
+                .unwrap()
+                .unwrap();
+            style.get_property_value("clip-path").unwrap()
+        })
+        .collect();
+    assert_eq!(
+        clips,
+        [
+            "inset(1px 2px 3px 4px)",
+            "circle(at 50% 50%) content-box",
+            "ellipse(farthest-side 6px at 25% 10px)",
+            "inset(2px 2px 50% round 4px 0px 10%)",
+            "polygon(evenodd, 0px 0px, 100% 0px, 10px 20px) margin-box",
+            "path(\"M 0 0 L 20 0 L 10 20 Z\")",
+            "none",
+        ]
+    );
+}
