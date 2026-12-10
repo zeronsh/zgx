@@ -234,6 +234,7 @@ RULES: list[tuple[tuple[str, ...], list[str]]] = [
         "site/**", "website/**", "changelog.d/**", "CHANGELOG.md", "LICENSE", ".gitignore", ".zed/**",
         ".github/workflows/site.yml", ".github/workflows/changelog.yml", ".github/workflows/release.yml",
         ".github/workflows/d3d12-debug-layer.yml", ".github/workflows/ci-caches.yml",
+        ".github/workflows/d3d11-dxbc.yml",
         ".github/workflows/perf-base.yml",
         ".github/workflows/perf-image.yml",
         ".github/workflows/xeon.yml",
