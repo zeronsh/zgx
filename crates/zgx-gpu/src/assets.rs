@@ -570,7 +570,8 @@ fn render_svg(
     pixmap: &mut tiny_skia::Pixmap,
 ) -> Result<(), GpuError> {
     let mut options = resvg::usvg::Options::default();
-    options.image_href_resolver.resolve_string = Box::new(|_, _| None);
+    let mut resolvers = resvg::usvg::Resolvers::default();
+    resolvers.image_href.resolve_string = Box::new(|_, _, _| None);
     // As the colour a page's inline `<svg>` inherits: usvg reads this sheet
     // before the document's own, whose rules win.
     options.style_sheet = color.map(|c| {
@@ -582,8 +583,8 @@ fn render_svg(
             f32::from(c.3) / 255.
         )
     });
-    let tree =
-        resvg::usvg::Tree::from_data(bytes, &options).map_err(|e| GpuError(e.to_string()))?;
+    let tree = resvg::usvg::Tree::from_data(bytes, &options, &resolvers)
+        .map_err(|e| GpuError(e.to_string()))?;
     let transform = contain(tree.size().width(), tree.size().height(), width, height);
     resvg::render(&tree, transform, &mut pixmap.as_mut());
     Ok(())
@@ -823,6 +824,31 @@ mod tests {
                 [0, 255, 255, 0]
             );
         }
+    }
+    /// A pattern's tile repeats at its own size, a fraction of a pixel
+    /// included, as in Chrome: 7.5-pixel tiles put a square at 15, not 16.
+    #[cfg(feature = "svg")]
+    #[test]
+    fn a_pattern_repeats_at_its_fractional_tile() {
+        let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" width="30" height="4"><pattern id="p" patternUnits="userSpaceOnUse" width="7.5" height="4"><rect width="3.75" height="4"/></pattern><rect width="30" height="4" fill="url(#p)"/></svg>"#;
+        let image = super::decode_svg(svg, 30, 4).unwrap();
+        // Covered or not (the tile is resampled: an edge pixel is nearly so).
+        let inked = |x: usize| image.pixels()[(2 * 30 + x) * 4 + 3] > 200;
+        assert_eq!(
+            [1, 5, 8, 15, 19, 23].map(inked),
+            [true, false, true, true, false, true]
+        );
+    }
+    /// A radial gradient's focal radius (`fr`): the first stop fills the
+    /// circle it bounds.
+    #[cfg(feature = "svg")]
+    #[test]
+    fn a_radial_gradient_keeps_its_focal_radius() {
+        let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20"><radialGradient id="g" fr="0.4" r="0.5"><stop offset="0" stop-color="#f00"/><stop offset="1" stop-color="#00f"/></radialGradient><rect width="20" height="20" fill="url(#g)"/></svg>"##;
+        let image = super::decode_svg(svg, 20, 20).unwrap();
+        // Six pixels right of the centre: inside the focal circle (8).
+        let p = &image.pixels()[(10 * 20 + 16) * 4..][..4];
+        assert_eq!(p, [255, 0, 0, 255]);
     }
     /// A format left out fails to decode, with an error naming the feature
     /// that brings it back.
