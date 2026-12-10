@@ -13,6 +13,7 @@ style.align             align
 style.area              area
 style.areas             areas
 style.aspect            aspect
+style.backface_visibility backface_visibility
 style.backdrop_blur     backdrop_blur
 style.basis             basis
 style.bg                bg

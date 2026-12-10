@@ -364,6 +364,7 @@ const TAKES: &[(&str, &[&str])] = &[
             "align",
             "area",
             "areas",
+            "backface_visibility",
             "bg_clip",
             "bg_fit",
             "bg_image",

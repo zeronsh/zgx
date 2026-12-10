@@ -2477,6 +2477,10 @@ export type Styles = {
 	border_image_slice: string?,
 	border_image_width: string?,
 	border_image_repeat: string?,
+	-- CSS's `backface-visibility`: "hidden", it and its content show nothing
+	-- and take no pointer while its tilt (`rotate_x`, `rotate_y`) turns it
+	-- to face away (a card's two faces, back to back).
+	backface_visibility: ("visible" | "hidden")?,
 	layer: boolean?,
 	-- Where an image lies in its box, as fractions of the room to spare:
 	-- { 0.5, 0 } keeps a portrait's top under fit = "cover".
@@ -2703,6 +2707,7 @@ export type StyleProps = {
 	border_image_slice: Reactive<string>?,
 	border_image_width: Reactive<string>?,
 	border_image_repeat: Reactive<string>?,
+	backface_visibility: ("visible" | "hidden")?,
 	layer: Reactive<boolean>?,
 	object_position: Reactive<{ number }>?,
 	fit: Reactive<Fit>?,

@@ -143,6 +143,83 @@ fn an_image_fits_and_samples_as_its_styles_say() {
     );
 }
 
+/// A tilt in perspective, a skew and a scale map as zgx maps them: the
+/// computed transform is that of CSS written in zgx's order (perspective,
+/// the tilt, rotate, skew, scale). A back hidden is CSS's
+/// `backface-visibility: hidden`, so a face turned away takes no pointer.
+#[wasm_bindgen_test]
+fn tilts_and_hidden_backs_map_to_css() {
+    let runtime = Runtime::new();
+    // Alone at the top of the page, for `elementFromPoint`.
+    let host = super::new_host(true);
+    let _mounted = zgx_dom::mount(
+        &runtime,
+        &host,
+        column()
+            .child(
+                column()
+                    .w(100.)
+                    .h(100.)
+                    .perspective(400.)
+                    .rotate_x(0.3)
+                    .rotate_y(0.5)
+                    .rotate(0.2)
+                    .skew(0.3, 0.)
+                    .scale_xy(2., 1.),
+            )
+            .child(
+                column()
+                    .w(100.)
+                    .h(100.)
+                    .bg(Color(255, 0, 0, 255))
+                    .rotate_y(std::f32::consts::PI)
+                    .backface_hidden(true),
+            ),
+    );
+    let view = first(&host);
+    let (tilted, turned) = (
+        view.children().item(0).unwrap(),
+        view.children().item(1).unwrap(),
+    );
+    let document = web_sys::window().unwrap().document().unwrap();
+    let written = document.create_element("div").unwrap();
+    written
+        .set_attribute(
+            "style",
+            "transform: perspective(400px) rotateX(0.3rad) rotateY(0.5rad) rotate(0.2rad) \
+             skew(0.3rad, 0rad) scale(2, 1)",
+        )
+        .unwrap();
+    host.append_child(&written).unwrap();
+    let computed = |element: &web_sys::Element, property: &str| {
+        let style = web_sys::window()
+            .unwrap()
+            .get_computed_style(element)
+            .unwrap()
+            .unwrap();
+        style.get_property_value(property).unwrap()
+    };
+    assert!(computed(&tilted, "transform").starts_with("matrix3d("));
+    assert_eq!(
+        computed(&tilted, "transform"),
+        computed(&written, "transform")
+    );
+    assert_eq!(computed(&turned, "backface-visibility"), "hidden");
+    let centre = |element: &web_sys::Element| {
+        let rect = element.get_bounding_client_rect();
+        document.element_from_point(
+            (rect.x() + rect.width() / 2.) as f32,
+            (rect.y() + rect.height() / 2.) as f32,
+        )
+    };
+    // Turned away, its back hidden: the pointer goes past it, to what is
+    // under it (shown, the same turn would take it: the tilted box does).
+    assert!(centre(&tilted).is_some_and(|hit| hit == tilted));
+    let hit = centre(&turned);
+    assert!(hit.is_some() && hit != Some(turned.clone()), "{hit:?}");
+    written.remove();
+}
+
 #[wasm_bindgen_test]
 fn clicks_reach_handlers_through_the_root() {
     let runtime = Runtime::new();

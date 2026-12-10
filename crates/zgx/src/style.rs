@@ -2592,7 +2592,10 @@ pub trait Styled: Sized {
     /// Its back hidden, as CSS `backface-visibility: hidden`: turned by its
     /// tilt (`rotate_x`, `rotate_y`) to face away, it and what it holds
     /// show nothing and take no pointer (a card's two faces, back to back).
+    /// Out of line: rare, and Luau's `lower` would take it in.
     #[doc(hidden)]
+    #[cold]
+    #[inline(never)]
     fn backface_hidden(mut self, hidden: bool) -> Self {
         self.styles_mut()
             .rare_mut()

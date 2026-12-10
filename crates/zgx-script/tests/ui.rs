@@ -631,6 +631,25 @@ fn image_rendering_reaches_the_scene() {
     assert_eq!(scene.image_rendering(smooth), ImageRendering::Auto);
 }
 
+/// `backface_visibility = "hidden"` reaches the scene, so a face turned
+/// away takes no pointer; "visible" and unsaid show the back.
+#[test]
+fn backface_visibility_reaches_the_scene() {
+    let mut h = Harness::inline(
+        r##"return ui.overlay { w = 100, h = 100,
+            ui.div { id = "hidden", w = 100, h = 100, bg = "#000", rotate_y = 180, backface_visibility = "hidden" },
+            ui.div { id = "visible", w = 100, h = 100, backface_visibility = "visible" },
+            ui.div { id = "unsaid", w = 100, h = 100 } }"##,
+    );
+    h.ui.prepare_frame();
+    let ids = ["hidden", "visible", "unsaid"].map(|id| h.find(id).unwrap());
+    let scene = h.ui.scene.borrow();
+    assert_eq!(
+        ids.map(|id| scene.backface_hidden(id)),
+        [true, false, false]
+    );
+}
+
 /// So on a `ui.image`: the node drawing its picture samples it nearest,
 /// whatever wraps it (a `fallback`'s switch).
 #[test]

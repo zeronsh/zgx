@@ -11256,6 +11256,9 @@ pub(crate) fn apply<S: Styled>(s: S, prop: Prop, lit: &Lit) -> S {
             "continuous" => zgx::decoration::CornerCurve::Continuous,
             _ => zgx::decoration::CornerCurve::Circular,
         }),
+        // CSS's `backface-visibility`: "hidden", nothing of it shows once
+        // its tilt turns it to face away.
+        (BackfaceVisibility, Lit::Str(v)) => s.backface_hidden(&**v == "hidden"),
         // `{ top, right, bottom, left }`; 0 keeps an edge sharp.
         (FadeSides, Lit::Corners(c)) => {
             s.fade_sides(c.top_left, c.top_right, c.bottom_right, c.bottom_left)

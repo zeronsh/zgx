@@ -2451,12 +2451,20 @@ pub fn styles_css_on(styles: &Styles, text: bool, snap: bool, css: &mut String) 
     }
     let local = s.local_transform;
     if local.set != 0 {
+        // In zgx's order (`LocalTransform::projective`): perspective, the
+        // tilt, then rotate, skew and scale.
         let v = local.values;
+        if v.perspective > 0. {
+            let _ = write!(transform, "perspective({}px) ", num(v.perspective));
+        }
+        if v.rotate_x != 0. {
+            let _ = write!(transform, "rotateX({}rad) ", num(v.rotate_x));
+        }
+        if v.rotate_y != 0. {
+            let _ = write!(transform, "rotateY({}rad) ", num(v.rotate_y));
+        }
         if v.rotate != 0. {
             let _ = write!(transform, "rotate({}rad) ", num(v.rotate));
-        }
-        if v.scale != (1., 1.) {
-            let _ = write!(transform, "scale({},{}) ", num(v.scale.0), num(v.scale.1));
         }
         if v.skew != (0., 0.) {
             let _ = write!(
@@ -2465,6 +2473,9 @@ pub fn styles_css_on(styles: &Styles, text: bool, snap: bool, css: &mut String) 
                 num(v.skew.0),
                 num(v.skew.1)
             );
+        }
+        if v.scale != (1., 1.) {
+            let _ = write!(transform, "scale({},{}) ", num(v.scale.0), num(v.scale.1));
         }
         let _ = write!(
             css,
@@ -2826,6 +2837,12 @@ fn rare_css(r: &crate::style::RareStyles, text: bool, css: &mut String) {
         }
         if let Some(paint) = &cold.border_image {
             border_image_css(css, cold.border_image_css.with(paint.clone()));
+        }
+        if let Some(hidden) = cold.backface_hidden {
+            css.push_str(match hidden {
+                true => "backface-visibility:hidden;",
+                false => "backface-visibility:visible;",
+            });
         }
     }
 }
