@@ -731,6 +731,84 @@ pub unsafe extern "C" fn zgx_ref_history_limits(
     true
 }
 
+/// Selects all of the selectable text holding the ref's first node (the
+/// window's text selection, not a field's): false where none holds it.
+///
+/// # Safety
+/// `r` is a live ref.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_ref_select_all_text(r: *const c_void) -> bool {
+    // SAFETY: the caller's.
+    unsafe { first(r) }.is_some_and(|n| n.ui().is_some_and(|ui| ui.select_all_text(n.node())))
+}
+
+/// An input's selected text, as its Copy puts on the clipboard (nothing in
+/// a password field), lent to `f` (with `data` and `user`) for the call;
+/// with `cut`, then deleted where the field is editable. False, `f` not
+/// called, for other elements.
+///
+/// # Safety
+/// `r` is a live ref; `f` is called with `data` and `user` during the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_ref_copy(
+    r: *const c_void,
+    cut: bool,
+    f: crate::platform::TextFn,
+    data: *mut c_void,
+    user: *mut c_void,
+) -> bool {
+    // SAFETY: the caller's.
+    let Some(editor) = (unsafe { editor_of(r) }) else {
+        return false;
+    };
+    let text = if cut { editor.cut() } else { editor.copy() };
+    // SAFETY: the caller's.
+    unsafe { f(data, user, text.as_ptr(), text.len()) };
+    true
+}
+
+/// The box (x, y, width, height in the window's points) of each line an
+/// input's text from `start` to `end` runs on, in order, in characters or
+/// in bytes with `bytes`: the first `cap` written to `out`, how many there
+/// are returned (0 for other elements).
+///
+/// # Safety
+/// `r` is a live ref; `out` has room for `cap` boxes of four floats.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_ref_range_boxes(
+    r: *const c_void,
+    start: u64,
+    end: u64,
+    bytes: bool,
+    out: *mut f32,
+    cap: usize,
+) -> usize {
+    // SAFETY: the caller's.
+    let Some(editor) = (unsafe { editor_of(r) }) else {
+        return 0;
+    };
+    let (start, end) = if bytes {
+        (start as usize, end as usize)
+    } else {
+        let held = editor.editor.borrow();
+        let text = held.text();
+        let byte = |chars: u64| {
+            text.char_indices()
+                .nth(chars as usize)
+                .map_or(text.len(), |(at, _)| at)
+        };
+        (byte(start), byte(end))
+    };
+    let boxes = editor.range_boxes(start..end);
+    for (i, b) in boxes.iter().take(cap).enumerate() {
+        // SAFETY: the caller's: room for `cap` boxes.
+        unsafe {
+            std::ptr::copy_nonoverlapping([b.x, b.y, b.width, b.height].as_ptr(), out.add(i * 4), 4)
+        };
+    }
+    boxes.len()
+}
+
 /// How far a scroll view or list is scrolled along its axis and how far
 /// it can go, in points, written to `out`. False for other elements.
 ///

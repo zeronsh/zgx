@@ -418,6 +418,31 @@ locales :: proc(allocator := context.allocator) -> []string {
 	return found.out[:]
 }
 
+// The window's text selection (its selectable text's, not a field's: that
+// is `selection`), as its menus copy it (Luau's `ui.text_selection`).
+
+// The selected text as a copy puts it on the clipboard, plain (made with
+// `allocator`); not ok with nothing selected.
+selected_text :: proc(w: Window_Id = 0, allocator := context.temp_allocator) -> (text: string, ok: bool) {
+	into := Read_Into{allocator = allocator}
+	ok = zgx_window_selected_text(win_of(w), false, read_into, &into, nil)
+	return into.text, ok
+}
+// The selected text as HTML, for pasting into rich text.
+selected_html :: proc(w: Window_Id = 0, allocator := context.temp_allocator) -> (html: string, ok: bool) {
+	into := Read_Into{allocator = allocator}
+	ok = zgx_window_selected_text(win_of(w), true, read_into, &into, nil)
+	return into.text, ok
+}
+// Clears the window's text selection.
+clear_text_selection :: proc(w: Window_Id = 0) {zgx_window_selection(win_of(w), false)}
+// Shows the platform's definition of the selected word over it (Look Up on
+// macOS); false where the platform has none.
+look_up_selection :: proc(w: Window_Id = 0) -> bool {return zgx_window_selection(win_of(w), true)}
+// Selects all of the selectable text holding `r`'s element; false where
+// none holds it.
+select_all_text :: proc(r: Ref) -> bool {return zgx_ref_select_all_text(rawptr(r))}
+
 // A copy out of a selectable region, heard whole: what `on_selection_copy`
 // is given, lent for the call (Luau's `on_copy` request).
 Selection_Copy :: struct {

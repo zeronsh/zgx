@@ -432,6 +432,10 @@ impl Element {
     pub fn base_transform(&self) -> BaseTransform {
         self.base.get()
     }
+    /// Its mounted node, once it is.
+    pub(crate) fn node_handle(&self) -> Option<&NodeHandle> {
+        self.handle.get()
+    }
     /// Binds an element only Rust animates (a layout animation's) to its
     /// mounted node, without making it something selectors find.
     pub fn attach(&self, handle: NodeHandle) {
@@ -1674,6 +1678,54 @@ impl UserData for ElementUd {
                 Ok(true)
             },
         );
+        // Its selected text, as its Copy puts on the clipboard (empty in a
+        // password field); `el:cut()` then deletes it where the field is
+        // editable. Nil for other elements.
+        for (name, cut) in [("copy", false), ("cut", true)] {
+            methods.add_method(name, move |lua, e, ()| {
+                settle(lua);
+                let Some(editor) = e.0.handle.get().and_then(NodeHandle::editor) else {
+                    return Ok(None);
+                };
+                if !cut {
+                    return Ok(Some(editor.copy()));
+                }
+                let text = off_clock(lua, |_| editor.cut()).unwrap_or_default();
+                // The state it is bound to holds the new text when this returns.
+                settle(lua);
+                Ok(Some(text))
+            });
+        }
+        // The box (`x`, `y`, `width`, `height` in the window's points) of
+        // each line its text from `first` to `last` (characters from 0, as
+        // `selection` counts) runs on, in order: a mention's chip wrapped
+        // across lines has one on each. Empty for other elements.
+        methods.add_method("range_boxes", |lua, e, (first, last): (i64, i64)| {
+            settle(lua);
+            let out = lua.create_table()?;
+            let Some(editor) = e.0.handle.get().and_then(NodeHandle::editor) else {
+                return Ok(out);
+            };
+            let range = {
+                let held = editor.editor.borrow();
+                let text = held.text();
+                let byte = |chars: i64| {
+                    text.char_indices()
+                        .nth(chars.max(0) as usize)
+                        .map_or(text.len(), |(at, _)| at)
+                };
+                byte(first)..byte(last)
+            };
+            for (i, b) in editor.range_boxes(range).into_iter().enumerate() {
+                let t = lua.create_table()?;
+                t.raw_set("x", b.x)?;
+                t.raw_set("y", b.y)?;
+                t.raw_set("width", b.width)?;
+                t.raw_set("height", b.height)?;
+                out.raw_set(i + 1, t)?;
+            }
+            Ok(out)
+        });
         // A picture of the element as the window last showed it, at most
         // `max_width` pixels wide (480 if not given): the `src` of an image
         // showing it, replaced on each call; nil if it is not laid out, or

@@ -50,6 +50,16 @@ typedef void (*zgx_displays_fn)(void *data, void *user, const zgx_display *at, s
 bool zgx_window_displays(zgx_window_id window, zgx_displays_fn f, void *data, void *user);
 /* `ms` 0 releases. */
 void zgx_window_hold_frames(zgx_window_id window, double ms);
+bool zgx_window_find(zgx_window_id window, uint32_t op, const uint8_t *query, size_t len);
+typedef struct zgx_find_status {
+  bool open;
+  bool done;
+  uint64_t count;
+  int64_t current;
+} zgx_find_status;
+bool zgx_window_find_status(zgx_window_id window, zgx_find_status *out, zgx_text_fn f, void *data, void *user);
+bool zgx_window_selected_text(zgx_window_id window, bool html, zgx_text_fn f, void *data, void *user);
+bool zgx_window_selection(zgx_window_id window, bool look_up);
 
 /* What it does. Flags: 0 full screen, 1 minimized, 2 maximized, 3 shown,
  * 4 frame and title bar, 5 shadow, 6 pointer passes through, 7 always on

@@ -635,7 +635,6 @@ rust:zgx_terminal::Palette                          Term_Palette
 rust:zgx_terminal::Palette::color                   term_palette_color
 rust:zgx_terminal::Progress                         Session_Progress
 rust:zgx_terminal::Progress::fraction               Session_Event.value
-rust:zgx_terminal::Replay                           not-for-apps: a doc(hidden) bench and test hook
 rust:zgx_terminal::Session                          Session
 rust:zgx_terminal::Session::exited                  session_exited
 rust:zgx_terminal::Session::foreground_pid          session_foreground_pid
@@ -660,9 +659,6 @@ rust:zgx_terminal::front::resolve_with              resolve_term_processes
 rust:zgx_terminal::front::set_pushed                term_processes_pushed
 rust:zgx_terminal::is_engine_drawn                  not-for-apps: whether a desktop host's engine draws a terminal, for the host itself
 rust:zgx_terminal::process_name                     process_name
-rust:zgx_terminal::reads                            not-for-apps: a doc(hidden) bench and test hook
-rust:zgx_terminal::replay_terminal                  not-for-apps: a doc(hidden) bench and test hook
-rust:zgx_terminal::replay_terminal_with_scrollback  not-for-apps: a doc(hidden) bench and test hook
 rust:zgx_terminal::terminal_view                    terminal
 rust:zgx_video::AudioClip                           film_audio
 rust:zgx_video::Composition                         video_compositions

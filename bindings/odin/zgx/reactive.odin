@@ -291,6 +291,31 @@ set_selection_bytes :: proc(r: Ref, anchor: int, focus := -1) -> bool {
 	f := anchor if focus < 0 else focus
 	return zgx_ref_set_selection(rawptr(r), u64(max(anchor, 0)), u64(max(f, 0)), true)
 }
+// An input's selected text, as its Copy puts it on the clipboard (empty in
+// a password field); not ok for other elements.
+copy_text :: proc(r: Ref, allocator := context.temp_allocator) -> (text: string, ok: bool) {
+	into := Read_Into{allocator = allocator}
+	ok = zgx_ref_copy(rawptr(r), false, read_into, &into, nil)
+	return into.text, ok
+}
+// The same, then deleted where the field is editable, as its Cut does.
+cut_text :: proc(r: Ref, allocator := context.temp_allocator) -> (text: string, ok: bool) {
+	into := Read_Into{allocator = allocator}
+	ok = zgx_ref_copy(rawptr(r), true, read_into, &into, nil)
+	return into.text, ok
+}
+// The box (x, y, width, height in the window's points) of each line an
+// input's text from `start` to `finish` (characters) runs on, in order: a
+// mention's chip wrapped across lines has one on each. Empty for other
+// elements.
+range_boxes :: proc(r: Ref, start, finish: int, allocator := context.temp_allocator) -> [][4]f32 {
+	s, f := u64(max(start, 0)), u64(max(finish, 0))
+	n := zgx_ref_range_boxes(rawptr(r), s, f, false, nil, 0)
+	if n == 0 {return nil}
+	out := make([][4]f32, n, allocator)
+	zgx_ref_range_boxes(rawptr(r), s, f, false, raw_data(out), n)
+	return out
+}
 // Replaces an input's selection with `text` as typing it would (one step
 // of undo): a search's Replace, a snippet. False for other elements.
 replace_selection :: proc(r: Ref, text: string) -> bool {

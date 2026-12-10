@@ -355,10 +355,25 @@ fn app_api(krate: &str, into: &mut BTreeMap<String, Option<String>>) {
     // Each type's items with the file declaring them: a top-level one
     // before a module's. Two modules may each have their own (`Decoration`).
     let mut types: BTreeMap<String, Vec<(std::path::PathBuf, String)>> = BTreeMap::new();
+    let mut sources = Vec::new();
+    rust_files(&root().join(format!("crates/{krate}/src")), &mut sources);
+    sources.sort();
+    // What a `pub use` brings that is hidden where it is declared (each
+    // declaration of its name hidden: `#[doc(hidden)] pub struct LineMark`
+    // in a private module) is hidden still.
+    let mut declared: BTreeMap<String, bool> = BTreeMap::new();
+    for file in &sources {
+        for (name, hidden) in top_level_hidden(&std::fs::read_to_string(file).unwrap()) {
+            *declared.entry(name).or_insert(true) &= hidden;
+        }
+    }
     let mut files = vec![(lib, String::new(), None::<String>)];
     while let Some((file, path, holder)) = files.pop() {
         for (item, kind) in rust_decls(&std::fs::read_to_string(&file).unwrap()) {
             if holder.is_some() && top.contains(&item) {
+                continue;
+            }
+            if kind == "use" && declared.get(&item) == Some(&true) {
                 continue;
             }
             let key = format!("rust:{name}::{path}{item}");
@@ -378,9 +393,6 @@ fn app_api(krate: &str, into: &mut BTreeMap<String, Option<String>>) {
             into.insert(key, holder.clone());
         }
     }
-    let mut sources = Vec::new();
-    rust_files(&root().join(format!("crates/{krate}/src")), &mut sources);
-    sources.sort();
     for file in sources {
         let src = std::fs::read_to_string(&file).unwrap();
         for ty in impl_types(&src) {
@@ -403,6 +415,39 @@ fn app_api(krate: &str, into: &mut BTreeMap<String, Option<String>>) {
             }
         }
     }
+}
+
+/// Each struct, enum, trait, type alias and function `src` declares
+/// public at its top level, and whether it is hidden (`#[doc(hidden)]`).
+fn top_level_hidden(src: &str) -> Vec<(String, bool)> {
+    let mut out = Vec::new();
+    let mut hidden = false;
+    for line in src.lines() {
+        if line.starts_with("#[doc(hidden)]") {
+            hidden = true;
+            continue;
+        }
+        if line.starts_with("#[") || line.starts_with("///") {
+            continue;
+        }
+        let was_hidden = std::mem::take(&mut hidden);
+        for prefix in [
+            "pub struct ",
+            "pub enum ",
+            "pub trait ",
+            "pub type ",
+            "pub fn ",
+        ] {
+            if let Some(rest) = line.strip_prefix(prefix) {
+                let name: String = rest
+                    .chars()
+                    .take_while(|c| c.is_alphanumeric() || *c == '_')
+                    .collect();
+                out.push((name, was_hidden));
+            }
+        }
+    }
+    out
 }
 
 /// Whether `src` declares a struct, enum or type alias named `ty` that
@@ -493,6 +538,7 @@ const ZGX_MODULES: &[&str] = &[
     "frame_hold",
     "callback_site",
     "scene",
+    "widgets",
 ];
 
 /// The public app-facing Rust API: `rust:zgx::compose::<element>`,

@@ -1358,6 +1358,15 @@ declare extern type Element with
 	-- Its undo and redo stacks bounded each to `entries` steps and `bytes`
 	-- of the text they keep: false for other elements.
 	function set_history_limits(self, entries: number, bytes: number): boolean
+	-- Its selected text, as its Copy puts it on the clipboard (empty in a
+	-- password field); `cut` then deletes it where the field is editable.
+	-- Nil for other elements.
+	function copy(self): string?
+	function cut(self): string?
+	-- The box of each line its text from `first` to `last` (characters from
+	-- 0, as `selection` counts) runs on, in the window's points, in order:
+	-- a mention's chip wrapped across lines has one on each.
+	function range_boxes(self, first: number, last: number): { { x: number, y: number, width: number, height: number } }
 	-- An editor's text measured at `width` points, whatever its own size,
 	-- without insets or placeholder: its widest hard line, its height
 	-- wrapped at `width`. Read in an effect, it follows the text, an IME
@@ -24735,6 +24744,28 @@ declare ui: {
 		write_html: (text: string, html: string) -> boolean,
 		read_image: () -> Promise<Bitmap?>,
 		write_image: (image: Bitmap) -> Promise<boolean>,
+	},
+	-- The window's find bar (Command-F, Control-F elsewhere) from an app's
+	-- own menu or toolbar: `current` counts from 1.
+	find_in_page: {
+		open: () -> boolean,
+		close: () -> (),
+		find: (query: string) -> (),
+		use_selection: () -> boolean,
+		next: () -> (),
+		previous: () -> (),
+		status: () -> { open: boolean, query: string, count: number, done: boolean, current: number? },
+		set_enabled: (on: boolean) -> (),
+	},
+	-- The text a person selected in the window's selectable text (a field's
+	-- is `el:selection()`), as its menus copy it.
+	text_selection: {
+		text: () -> string,
+		html: () -> string,
+		has: () -> boolean,
+		clear: () -> (),
+		select_all: (el: Element) -> boolean,
+		look_up: () -> boolean,
 	},
 	-- The files the user picks: a promise of a list of `File` (empty if
 	-- they cancel).

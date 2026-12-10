@@ -471,6 +471,129 @@ pub extern "C" fn zgx_window_hold_frames(id: WindowId, ms: f64) {
     }
 }
 
+/// Window `id`'s find bar (Command-F, Control-F elsewhere), as an app's own
+/// menu drives it: `op` 0 opens it (false while find is off), 1 closes it,
+/// 2 finds the `len` bytes at `query`, 3 finds what is selected (false with
+/// nothing selected), 4 the next match and 5 the one before (wrapping), 6
+/// turns find on and 7 off (Command-F left to the app). False for a window
+/// that isn't open.
+///
+/// # Safety
+/// `query` is `len` bytes, live for the call (unread unless `op` is 2).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_window_find(
+    id: WindowId,
+    op: u32,
+    query: *const u8,
+    len: usize,
+) -> bool {
+    let Some(mut ui) = win(id).and_then(|w| w.ui.upgrade()) else {
+        return false;
+    };
+    match op {
+        0 => return ui.open_find(),
+        1 => ui.close_find(),
+        // SAFETY: the caller's.
+        2 => ui.find_text(unsafe { text(query, len) }.unwrap_or_default()),
+        3 => return ui.find_selection(),
+        4 => ui.find_next(),
+        5 => ui.find_previous(),
+        6 | 7 => ui.set_find_in_page(op == 6),
+        _ => return false,
+    }
+    true
+}
+
+/// What window `id`'s find bar shows (`Ui::find_status`).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct RawFindStatus {
+    /// The bar is open.
+    pub open: bool,
+    /// Every row of every list is counted.
+    pub done: bool,
+    /// The matches found so far.
+    pub count: u64,
+    /// The current match, from 0; -1 for none.
+    pub current: i64,
+}
+
+/// Window `id`'s find bar written to `out`, what it looks for lent to `f`
+/// (with `data` and `user`) for the call. False for a window that isn't open.
+///
+/// # Safety
+/// `out` is writable; `f` is called with `data` and `user` during the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_window_find_status(
+    id: WindowId,
+    out: *mut RawFindStatus,
+    f: crate::platform::TextFn,
+    data: *mut c_void,
+    user: *mut c_void,
+) -> bool {
+    let Some(ui) = win(id).and_then(|w| w.ui.upgrade()) else {
+        return false;
+    };
+    let status = ui.find_status();
+    // SAFETY: the caller's.
+    unsafe {
+        *out = RawFindStatus {
+            open: status.open,
+            done: status.done,
+            count: status.count as u64,
+            current: status.current.map_or(-1, |at| at as i64),
+        };
+        f(data, user, status.query.as_ptr(), status.query.len());
+    }
+    true
+}
+
+/// Window `id`'s selected text (its selectable text's, not a field's), as
+/// a copy puts it on the clipboard: plain, or HTML with `html`, lent to `f`
+/// (with `data` and `user`) for the call. False, `f` not called, with
+/// nothing selected.
+///
+/// # Safety
+/// `f` is called with `data` and `user` during the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_window_selected_text(
+    id: WindowId,
+    html: bool,
+    f: crate::platform::TextFn,
+    data: *mut c_void,
+    user: *mut c_void,
+) -> bool {
+    let Some(ui) = win(id).and_then(|w| w.ui.upgrade()) else {
+        return false;
+    };
+    if !ui.has_text_selection() {
+        return false;
+    }
+    let text = if html {
+        ui.selected_html()
+    } else {
+        ui.selected_text()
+    };
+    // SAFETY: the caller's.
+    unsafe { f(data, user, text.as_ptr(), text.len()) };
+    true
+}
+
+/// Clears window `id`'s text selection (`clear` false), or shows the
+/// platform's definition of its selected word over it (Look Up on macOS;
+/// false where the platform has none).
+#[unsafe(no_mangle)]
+pub extern "C" fn zgx_window_selection(id: WindowId, look_up: bool) -> bool {
+    let Some(ui) = win(id).and_then(|w| w.ui.upgrade()) else {
+        return false;
+    };
+    if !look_up {
+        ui.clear_text_selection();
+        return true;
+    }
+    zgx_script::native::areas::reactive::platform().is_some_and(|p| ui.look_up_selection(&p))
+}
+
 /// What a window is and does past its states: its bounds' place known, the
 /// display it is on (-1 unknown), its corner radius in points, and what
 /// the platform lets it do (`zgx_desktop::WindowCapabilities`).

@@ -57,6 +57,14 @@ bool zgx_ref_set_selection(const void *r, uint64_t anchor, uint64_t focus, bool 
 bool zgx_ref_replace_selection(const void *r, const uint8_t *text, size_t len);
 bool zgx_ref_edit(const void *r, uint32_t edit, bool extend);
 bool zgx_ref_history_limits(const void *r, uint64_t entries, uint64_t bytes);
+bool zgx_ref_select_all_text(const void *r);
+/* An input's selected text as Copy gives it (lent to `f` for the call),
+ * then deleted with `cut` where editable; the box of each line its text
+ * from `start` to `end` (characters, or bytes with `bytes`) runs on, the
+ * first `cap` written to `out` as x, y, width, height, how many returned. */
+bool zgx_ref_copy(const void *r, bool cut, void (*f)(void *data, void *user, const uint8_t *at, size_t len),
+                  void *data, void *user);
+size_t zgx_ref_range_boxes(const void *r, uint64_t start, uint64_t end, bool bytes, float *out, size_t cap);
 /* A scroll view's or list's offset and range along its axis, in points. */
 bool zgx_ref_scroll_info(const void *r, float *out);
 /* An input's text measured at `width` points. */

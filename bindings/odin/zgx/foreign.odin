@@ -315,6 +315,9 @@ foreign lib {
 	zgx_ref_replace_selection :: proc(r: rawptr, text: [^]u8, len: uint) -> bool ---
 	zgx_ref_edit :: proc(r: rawptr, edit: u32, extend: bool) -> bool ---
 	zgx_ref_history_limits :: proc(r: rawptr, entries, bytes: u64) -> bool ---
+	zgx_ref_select_all_text :: proc(r: rawptr) -> bool ---
+	zgx_ref_copy :: proc(r: rawptr, cut: bool, f: Raw_Text_Fn, data, user: rawptr) -> bool ---
+	zgx_ref_range_boxes :: proc(r: rawptr, start, end: u64, bytes: bool, out: [^][4]f32, cap: uint) -> uint ---
 	zgx_ref_scroll_info :: proc(r: rawptr, out: ^[2]f32) -> bool ---
 	zgx_ref_text_metrics :: proc(r: rawptr, width: f32, out: ^Text_Metrics) -> bool ---
 	zgx_ref_snapshot :: proc(r: rawptr, max_width: u32) -> rawptr ---
@@ -414,6 +417,10 @@ foreign lib {
 	zgx_window_last_error :: proc(window: u64, f: Raw_Text_Fn, data, user: rawptr) -> bool ---
 	zgx_window_displays :: proc(window: u64, f: proc "c" (data, user: rawptr, at: [^]Raw_Display, count: uint), data, user: rawptr) -> bool ---
 	zgx_window_hold_frames :: proc(window: u64, ms: f64) ---
+	zgx_window_find :: proc(window: u64, op: u32, query: [^]u8, len: uint) -> bool ---
+	zgx_window_find_status :: proc(window: u64, out: ^Raw_Find_Status, f: Raw_Text_Fn, data, user: rawptr) -> bool ---
+	zgx_window_selected_text :: proc(window: u64, html: bool, f: Raw_Text_Fn, data, user: rawptr) -> bool ---
+	zgx_window_selection :: proc(window: u64, look_up: bool) -> bool ---
 	zgx_window_set_flag :: proc(window: u64, which: u32, on: bool) ---
 	zgx_window_set_size :: proc(window: u64, which: u32, width, height: f64) ---
 	zgx_window_set_bounds :: proc(window: u64, x, y: i32, width, height: u32, placed: bool) ---

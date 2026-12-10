@@ -134,6 +134,48 @@ window_popups :: proc(w: Window_Id = 0, allocator := context.temp_allocator) -> 
 hold_frames :: proc(ms: f64, w: Window_Id = 0) {zgx_window_hold_frames(win_of(w), ms)}
 release_frames :: proc(w: Window_Id = 0) {zgx_window_hold_frames(win_of(w), 0)}
 
+// Find in page: the window's find bar (Command-F, Control-F elsewhere) as
+// an app's own menu or toolbar drives it (Luau's `ui.find_in_page`).
+
+// Opens the bar, or focuses it; false while find is off.
+find_open :: proc(w: Window_Id = 0) -> bool {return zgx_window_find(win_of(w), 0, nil, 0)}
+// Closes it: its marks go, the current match selected where it can be.
+find_close :: proc(w: Window_Id = 0) {zgx_window_find(win_of(w), 1, nil, 0)}
+// Finds `query` (case and accents ignored), its first match current and in
+// view.
+find_query :: proc(query: string, w: Window_Id = 0) {zgx_window_find(win_of(w), 2, raw_data(query), uint(len(query)))}
+// Finds what is selected, as ⌘E does; false with nothing selected.
+find_use_selection :: proc(w: Window_Id = 0) -> bool {return zgx_window_find(win_of(w), 3, nil, 0)}
+// The next match current (wrapping) and in view.
+find_next :: proc(w: Window_Id = 0) {zgx_window_find(win_of(w), 4, nil, 0)}
+// The match before current (wrapping) and in view.
+find_previous :: proc(w: Window_Id = 0) {zgx_window_find(win_of(w), 5, nil, 0)}
+// Whether Command-F opens find in the window: on unless the app turns it
+// off (to bind the key itself).
+find_enabled :: proc(on: bool, w: Window_Id = 0) {zgx_window_find(win_of(w), 6 if on else 7, nil, 0)}
+@(private)
+Raw_Find_Status :: struct {
+	open, done: bool,
+	count:      u64,
+	current:    i64,
+}
+// What the bar shows: whether it is open, what it looks for, the matches
+// found so far (`done` once every list's rows are counted) and the current
+// one, from 0 (-1 for none).
+Find_Status :: struct {
+	open, done: bool,
+	query:      string,
+	count:      int,
+	current:    int,
+}
+// The bar's status, its query made with `allocator`.
+find_status :: proc(w: Window_Id = 0, allocator := context.temp_allocator) -> (status: Find_Status, ok: bool) {
+	raw: Raw_Find_Status
+	into := Read_Into{allocator = allocator}
+	ok = zgx_window_find_status(win_of(w), &raw, read_into, &into, nil)
+	return {raw.open, raw.done, into.text, int(raw.count), int(raw.current)}, ok
+}
+
 // What the platform lets a window do, so an app offers only what works.
 Window_Capabilities :: struct {
 	global_position, placement, interactive_drag, native_fullscreen: bool,

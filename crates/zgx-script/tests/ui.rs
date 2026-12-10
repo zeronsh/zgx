@@ -6909,3 +6909,71 @@ fn a_component_takes_nodes_nested_in_its_props() {
         assert!(h.find(id).is_some(), "{id}");
     }
 }
+
+/// `ui.find_in_page` drives the window's find bar and reads its status;
+/// `ui.text_selection` reads, selects and clears the window's selected
+/// text; an input's `el:copy()`, `el:cut()` and `el:range_boxes()`.
+#[test]
+fn a_script_finds_in_its_page_and_copies_its_text() {
+    let mut h = Harness::inline(
+        r##"local text = ui.state("text", "one two three")
+        local box = ui.ref()
+        local page = ui.ref()
+        local said = ui.state("said", "")
+        local find = ui.find_in_page
+        local sel = ui.text_selection
+        local function status()
+            local s = find.status()
+            return string.format("%s %s %d %d", tostring(s.open), s.query, s.count, s.current or 0)
+        end
+        ui.command { id = "find", run = function()
+            find.open()
+            find.find("apple")
+            said:set(status())
+        end }
+        ui.command { id = "next", run = function() find.next(); said:set(status()) end }
+        ui.command { id = "previous", run = function() find.previous(); said:set(status()) end }
+        ui.command { id = "close", run = function() find.close(); said:set(status()) end }
+        ui.command { id = "select", run = function()
+            sel.select_all(page:get())
+            said:set(string.format("%s|%s", tostring(sel.has()), sel.text() or ""))
+        end }
+        ui.command { id = "clear", run = function()
+            sel.clear()
+            said:set(string.format("%s|%s", tostring(sel.has()), tostring(sel.text())))
+        end }
+        ui.command { id = "copy", run = function()
+            local el = box:get()
+            el:set_selection(4, 7)
+            local copied = el:copy()
+            local cut = el:cut()
+            local boxes = el:range_boxes(0, 3)
+            local wider = el:range_boxes(0, 9)
+            said:set(string.format("%s %s %s %d %s", copied, cut, text:get(), #boxes,
+                tostring(#boxes == 1 and #wider == 1 and wider[1].width > boxes[1].width and boxes[1].height > 0)))
+        end }
+        return ui.column {
+            ui.column { ref = page, selectable = true,
+                ui.text { "apple pie" }, ui.text { "apple tart" }, ui.text { "plum" } },
+            ui.input { id = "box", ref = box, value = text, w = 200 },
+            ui.text { id = "said", "{said}" },
+        }"##,
+    );
+    h.frames(1);
+    assert_eq!(h.host.error().get(), None);
+    let run = |h: &mut Harness, command: &str| {
+        assert!(h.host.run_command(command), "{command}");
+        h.frames(1);
+        assert_eq!(h.host.error().get(), None, "{command}");
+        h.text("said")
+    };
+    assert_eq!(run(&mut h, "find"), "true apple 2 1");
+    assert_eq!(run(&mut h, "next"), "true apple 2 2");
+    assert_eq!(run(&mut h, "previous"), "true apple 2 1");
+    assert_eq!(run(&mut h, "close"), "false  0 0");
+    let selected = run(&mut h, "select");
+    assert!(selected.starts_with("true|apple pie"), "{selected}");
+    assert!(selected.contains("plum"), "{selected}");
+    assert_eq!(run(&mut h, "clear"), "false|");
+    assert_eq!(run(&mut h, "copy"), "two two one  three 1 true");
+}

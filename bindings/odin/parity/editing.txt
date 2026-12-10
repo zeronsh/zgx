@@ -254,3 +254,76 @@ rust:zgx::text_edit::TextEditor::utf16_len                    not-for-apps: UTF-
 rust:zgx::text_edit::TextEditor::utf16_to_byte                not-for-apps: UTF-16 offsets the platform's input method and assistive technology count in, which the host converts
 rust:zgx::text_edit::TextEditor::value                        get_text
 rust:zgx::text_edit::TextEditor::with_value                   text_value
+rust:zgx::widgets::AtomEvent                                  on_atom_press
+rust:zgx::widgets::AtomEvent::byte                            on_atom_press
+rust:zgx::widgets::AtomEvent::chars                           on_atom_press
+rust:zgx::widgets::AtomHover                                  on_atom_hover
+rust:zgx::widgets::AtomListener                               on_atom_press
+rust:zgx::widgets::AtomPress                                  on_atom_press
+rust:zgx::widgets::Caret                                      Caret
+rust:zgx::widgets::EditorHandle                               Ref
+rust:zgx::widgets::EditorHandle::atom_at                      on_atom_hover
+rust:zgx::widgets::EditorHandle::atoms                        editor_atoms
+rust:zgx::widgets::EditorHandle::cancel_composition           not-for-apps: an input method's composition, which the host gives the field as the platform reports it
+rust:zgx::widgets::EditorHandle::commit_composition           not-for-apps: an input method's composition, which the host gives the field as the platform reports it
+rust:zgx::widgets::EditorHandle::composition_area             not-for-apps: where the host puts the platform's candidate window for an input method's clause
+rust:zgx::widgets::EditorHandle::copy                         copy_text
+rust:zgx::widgets::EditorHandle::cut                          cut_text
+rust:zgx::widgets::EditorHandle::input_method_area            not-for-apps: where the host puts the platform's candidate window for an input method's clause
+rust:zgx::widgets::EditorHandle::input_mode                   input_mode
+rust:zgx::widgets::EditorHandle::insert_atom                  editor_insert_atom
+rust:zgx::widgets::EditorHandle::insert_text                  replace_selection
+rust:zgx::widgets::EditorHandle::is_read_only                 read_only
+rust:zgx::widgets::EditorHandle::is_secure                    secure
+rust:zgx::widgets::EditorHandle::look_up                      look_up_selection
+rust:zgx::widgets::EditorHandle::new_atom_id                  editor_insert_atom
+rust:zgx::widgets::EditorHandle::offset_at                    editor_offset_at
+rust:zgx::widgets::EditorHandle::on_atoms                     on_atoms
+rust:zgx::widgets::EditorHandle::on_caret                     on_caret
+rust:zgx::widgets::EditorHandle::on_drawn                     not-for-apps: the hook zgx's atom pointer tests the pointer again by after a scroll or an edit; an app hears that as on_atom_hover
+rust:zgx::widgets::EditorHandle::on_top_line                  on_top_line
+rust:zgx::widgets::EditorHandle::paste                        replace_selection
+rust:zgx::widgets::EditorHandle::placeholder                  placeholder
+rust:zgx::widgets::EditorHandle::range_boxes                  range_boxes
+rust:zgx::widgets::EditorHandle::recheck_spelling             spellcheck
+rust:zgx::widgets::EditorHandle::redo                         editor_redo
+rust:zgx::widgets::EditorHandle::refresh                      not-for-apps: lays a field out again from a model Rust wrote behind its back; Odin writes through states, which refresh it
+rust:zgx::widgets::EditorHandle::rehighlight                  highlight
+rust:zgx::widgets::EditorHandle::replace_text                 replace_selection
+rust:zgx::widgets::EditorHandle::scroll_to_line               editor_scroll_to_line
+rust:zgx::widgets::EditorHandle::select_all                   select_all
+rust:zgx::widgets::EditorHandle::selection                    selection
+rust:zgx::widgets::EditorHandle::set_atom_wash                atom_wash
+rust:zgx::widgets::EditorHandle::set_atoms                    atoms
+rust:zgx::widgets::EditorHandle::set_caret_style              caret_color
+rust:zgx::widgets::EditorHandle::set_composition              not-for-apps: an input method's composition, which the host gives the field as the platform reports it
+rust:zgx::widgets::EditorHandle::set_current_line             current_line
+rust:zgx::widgets::EditorHandle::set_decorations              decorations
+rust:zgx::widgets::EditorHandle::set_highlighter              highlight
+rust:zgx::widgets::EditorHandle::set_indent                   tab_indent
+rust:zgx::widgets::EditorHandle::set_input_mode               input_mode
+rust:zgx::widgets::EditorHandle::set_line_numbers             line_numbers
+rust:zgx::widgets::EditorHandle::set_overscroll_contain       overscroll_contain
+rust:zgx::widgets::EditorHandle::set_placeholder              placeholder
+rust:zgx::widgets::EditorHandle::set_read_only                read_only
+rust:zgx::widgets::EditorHandle::set_secure                   secure
+rust:zgx::widgets::EditorHandle::set_select_on_focus          select_on_focus
+rust:zgx::widgets::EditorHandle::set_selection                set_selection
+rust:zgx::widgets::EditorHandle::set_span_highlighter         highlight
+rust:zgx::widgets::EditorHandle::set_typography               text_size
+rust:zgx::widgets::EditorHandle::set_underlines               underlines
+rust:zgx::widgets::EditorHandle::set_wrap                     wrap
+rust:zgx::widgets::EditorHandle::text_area                    range_boxes
+rust:zgx::widgets::EditorHandle::text_metrics                 text_metrics
+rust:zgx::widgets::EditorHandle::undo                         editor_undo
+rust:zgx::widgets::EditorHandle::value                        text_value
+rust:zgx::widgets::EditorTextMetrics                          Text_Metrics
+rust:zgx::widgets::EditorUnderline                            Underline
+rust:zgx::widgets::EditorValue                                text_value
+rust:zgx::widgets::EditorValue::get                           get_text
+rust:zgx::widgets::EditorValue::set                           set_text
+rust:zgx::widgets::Highlighter                                Highlighter
+rust:zgx::widgets::LineColors                                 Highlighter
+rust:zgx::widgets::LineSpans                                  Highlighter
+rust:zgx::widgets::SpanHighlighter                            Highlighter
+rust:zgx::widgets::SpanStyle                                  Span
