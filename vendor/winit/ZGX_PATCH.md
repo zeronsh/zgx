@@ -475,6 +475,16 @@ cancelled and sent again from the run loop once the handler has returned
 cancelled, leaves `LoopExiting` out. zgx-desktop's `tests/quit.rs` quits real
 processes each way.
 
+## X11: a pointer moving on the screen is a move in a window that moved
+
+winit reported an XInput2 motion as `CursorMoved` only when its place in
+the window changed. A window an app moves under the pointer (zgx's tab
+drag, `View::drag_moves_window`) has the pointer at the same place in it
+after each step it has caught up with, so the next step went unreported and
+the window stopped a step short. A motion is now reported when its place on
+the screen changed too (`SharedState::cursor_root_pos`,
+`xinput2_mouse_motion` in `platform_impl/linux/x11/event_processor.rs`).
+
 ## Wayland: a scroll says when the compositor says it happened
 
 A `wl_pointer.axis` event carries the compositor's time (milliseconds,
