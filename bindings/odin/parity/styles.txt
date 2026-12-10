@@ -25,6 +25,7 @@ style.brightness        brightness
 style.characters        characters
 style.clip_feather      clip_feather
 style.clip_inset        clip_inset
+style.clip_path         clip_path
 style.col_span          col_span
 style.col_span_full     col_span_full
 style.col_start         col_start

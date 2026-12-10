@@ -2513,6 +2513,27 @@ mod tests {
         assert_eq!(at(&pixels, 50, 25), 0xff0000);
     }
     #[test]
+    fn circle_clip_shapes_cut_their_box_round() {
+        use zgx::layout::Length::Percent;
+        let mut s = scene();
+        let red = rectangle(&mut s, 30., Color(255, 0, 0, 255));
+        let mut raster = Raster::new(100, 80);
+        s.set_clip_shape(
+            red,
+            Some(zgx::scene::ClipShape::Circle {
+                radius: zgx::scene::ShapeRadius::ClosestSide,
+                at: (Percent(0.5), Percent(0.5)),
+            }),
+        );
+        let (pixels, full) = incremental_and_full(&mut raster, &mut s);
+        assert_eq!(pixels, full);
+        let at = |x: usize, y: usize| pixels[y * 100 + x];
+        assert_eq!(at(45, 25), 0xff0000);
+        assert_eq!(at(31, 25), 0xff0000);
+        assert_eq!(at(32, 12), 0x10141c);
+        assert_eq!(at(58, 38), 0x10141c);
+    }
+    #[test]
     fn rotated_layers_sample_through_their_matrix_and_repair_damage() {
         let mut s = scene();
         let background = s.root();

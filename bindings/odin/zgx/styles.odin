@@ -857,6 +857,8 @@ mask_radial :: #force_inline proc(r: Radial_Gradient) -> Prop {return radial_pro
 
 text_radial :: #force_inline proc(r: Radial_Gradient) -> Prop {return radial_prop(.Text_Radial, r)}
 
+clip_path :: #force_inline proc(c: Clip_Shape) -> Prop {return clip_prop(.Clip_Path, c)}
+
 @(private = "file")
 font_scale :: #force_inline proc(t: Font_Token) -> Prop {return token_prop(.Font, u32(t))}
 @(private = "file")

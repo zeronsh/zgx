@@ -8277,6 +8277,11 @@ fn gradient_of(gradient: &crate::node::GradientLit) -> zgx::decoration::Gradient
             radius: radial.radius,
             stops: radial.stops,
         },
+        // (Never a gradient prop's: `clip_path`'s alone. None.)
+        crate::node::GradientLit::Shape(_) => zgx::decoration::Gradient::Linear {
+            angle: 0.,
+            stops: std::sync::Arc::from([]),
+        },
     }
 }
 /// `resolve` for a `ui.map`: out of line, as few styles have one, to keep
@@ -10783,7 +10788,11 @@ pub(crate) fn apply<S: Styled>(s: S, prop: Prop, lit: &Lit) -> S {
         (TextGradient | TextRadial, Lit::Gradient(gradient)) => {
             s.text_gradient(gradient_of(gradient))
         }
-        (MaskGradient | MaskRadial, Lit::Gradient(gradient)) => {
+        // A clip shape shares the arm: an arm more costs every prop's apply.
+        (MaskGradient | MaskRadial | ClipPath, Lit::Gradient(gradient)) => {
+            if let crate::node::GradientLit::Shape(shape) = &**gradient {
+                return s.clip_shape(shape.clone());
+            }
             s.mask_gradient(match &**gradient {
                 crate::node::GradientLit::Linear(angle, stops) => {
                     zgx::decoration::Gradient::Linear {
@@ -10796,6 +10805,7 @@ pub(crate) fn apply<S: Styled>(s: S, prop: Prop, lit: &Lit) -> S {
                     radius: radial.radius,
                     stops: radial.stops,
                 },
+                crate::node::GradientLit::Shape(_) => unreachable!("taken above"),
             })
         }
         (Gradient | Radial, Lit::Gradient(gradient)) => match &**gradient {
@@ -10803,6 +10813,7 @@ pub(crate) fn apply<S: Styled>(s: S, prop: Prop, lit: &Lit) -> S {
             crate::node::GradientLit::Radial(radial) => {
                 s.bg_radial(radial.center, radial.radius, radial.stops)
             }
+            crate::node::GradientLit::Shape(_) => s,
         },
         (TextColor, Lit::Color(c)) => s.text_color(*c),
         (Rounded, Lit::Num(v)) => s.rounded(*v),

@@ -216,3 +216,26 @@ text_and_mask_gradients_radials_and_text_shadows_build :: proc(t: ^testing.T) {
 	testing.expect(t, ok && b[2] >= 39.5 && b[2] <= 40.5)
 	for s in ([]string{"shadowed", "linear", "radial"}) {testing.expectf(t, ui.has_text(h, s), "shows %s", s)}
 }
+
+@(test)
+clip_paths_take_the_pointer_only_inside_their_circle :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	clicks: [2]int
+	count :: proc(n: ^int) {n^ += 1}
+	ui.mount(h, ui.column({
+		// The middle of the box, inside its circle (the nearest side's).
+		ui.div({ui.w(80), ui.h(40), ui.clip_path(ui.Clip_Circle{}),
+			ui.button({ui.w(80), ui.h(40), ui.on_click(count, &clicks[0]), "inside"}),
+		}),
+		// A small circle at the top left, away from it.
+		ui.div({ui.w(80), ui.h(40), ui.clip_path(ui.Clip_Circle{radius = 4, x = 2, y = ui.pct(0)}),
+			ui.button({ui.w(80), ui.h(40), ui.on_click(count, &clicks[1]), "outside"}),
+		}),
+	}))
+	ui.wait(h, 0)
+	testing.expect(t, ui.click(h, "inside"))
+	ui.click(h, "outside")
+	ui.wait(h, 0)
+	testing.expect_value(t, clicks, [2]int{1, 0})
+}
