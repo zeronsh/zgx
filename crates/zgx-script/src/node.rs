@@ -633,6 +633,22 @@ pub(crate) fn install_map(lua: &Lua, ui: &Table) -> mlua::Result<()> {
     Ok(())
 }
 /// `ui.glass`, made the first time a script names it.
+/// `ui.portable`, made at a script's first read of it (`lazy`): every VM made
+/// one more closure for its collector to walk, and most scripts move no node
+/// between branches.
+pub(crate) fn install_portable(lua: &Lua, ui: &Table) -> mlua::Result<()> {
+    ui.set(
+        "portable",
+        lua.create_function(|lua, (key, child): (String, mlua::Value)| {
+            let child = expect_node(child, "ui.portable's node")?;
+            let kind = Kind::Portable {
+                key: key.into(),
+                child,
+            };
+            node_ud(lua, Node::new(owner(lua)?, kind))
+        })?,
+    )
+}
 pub(crate) fn install_glass(lua: &Lua, ui: &Table) -> mlua::Result<()> {
     ui.set(
         "glass",
@@ -6833,17 +6849,6 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
                 node.props.retain(|(prop, _)| *prop != Prop::StickyTop);
             }
             node_ud(lua, node)
-        })?,
-    )?;
-    ui.set(
-        "portable",
-        lua.create_function(|lua, (key, child): (String, mlua::Value)| {
-            let child = expect_node(child, "ui.portable's node")?;
-            let kind = Kind::Portable {
-                key: key.into(),
-                child,
-            };
-            node_ud(lua, Node::new(owner(lua)?, kind))
         })?,
     )?;
     ui.set(

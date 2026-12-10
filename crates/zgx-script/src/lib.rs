@@ -5563,6 +5563,7 @@ impl ScriptHost {
         lazy.ui(&["host_view"], node::install_host_view);
         lazy.ui(&["frames"], frames::install);
         lazy.ui(&["map"], node::install_map);
+        lazy.ui(&["portable"], node::install_portable);
         #[cfg(feature = "scene3d")]
         lazy.ui(
             &["scene3d", "mesh", "light", "group", "model"],
