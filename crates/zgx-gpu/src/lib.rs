@@ -11559,12 +11559,15 @@ impl GpuRenderer {
                                         opacity,
                                         edge_fade,
                                     )
+                                    // Its texture at the size the image is
+                                    // drawn, not the part of it the box shows
+                                    // (that over its uv's share of it).
                                     && self.ensure_shown_image(
                                         item.id,
                                         image,
                                         Some((
-                                            quad.rect[2] * self.scale,
-                                            quad.rect[3] * self.scale,
+                                            quad.rect[2] / quad.uv[2] * self.scale,
+                                            quad.rect[3] / quad.uv[3] * self.scale,
                                         )),
                                         &mut stats,
                                     )?

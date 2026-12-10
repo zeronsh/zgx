@@ -332,3 +332,34 @@ fn background_images_lie_where_their_position_puts_them_at_their_size() {
         assert_eq!(pixel(&p, 90, 90), WHITE);
     }
 }
+
+/// A background image drawn larger than its box is uploaded at the size it
+/// is drawn, not the size of what the box shows of it: 400 points of
+/// one-pixel stripes with a 100-point box over its corner keep their stripes.
+#[test]
+fn a_background_larger_than_its_box_keeps_its_resolution() {
+    use zgx::{compose::prelude::*, widgets::Ui};
+    let _gpu_fixture = gpu_fixture();
+    let stripes: Vec<[u8; 4]> = (0..400 * 400)
+        .map(|i| if i % 2 == 0 { [0, 0, 0, 255] } else { WHITE })
+        .collect();
+    let stripes = self::image(400, 400, &stripes);
+    for (direct, mut gpu) in renderers() {
+        let mut ui = Ui::new(SIZE as f32, SIZE as f32);
+        ui.mount(
+            div().pl(40.).pt(40.).child(
+                div()
+                    .size(100., 100.)
+                    .bg_image(stripes.clone(), ObjectFit::None)
+                    .bg_position(0., 0.)
+                    .bg_size(400., 400.),
+            ),
+        );
+        ui.prepare_frame();
+        let damage = ui.scene.borrow_mut().flush().damage;
+        gpu.render(&ui.scene.borrow(), &damage).unwrap();
+        let p = gpu.readback().unwrap();
+        assert_eq!(pixel(&p, 60, 60), [0, 0, 0, 255], "direct {direct}");
+        assert_eq!(pixel(&p, 61, 60), WHITE, "direct {direct}");
+    }
+}
