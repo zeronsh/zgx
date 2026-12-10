@@ -492,6 +492,7 @@ const ZGX_MODULES: &[&str] = &[
     "outside_drag",
     "frame_hold",
     "callback_site",
+    "scene",
 ];
 
 /// The public app-facing Rust API: `rust:zgx::compose::<element>`,
