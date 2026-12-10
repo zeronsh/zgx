@@ -402,6 +402,9 @@ def main():
         return
     smokes.sort(key=lambda s: -COST.get(s[0], 10))
     args.output.mkdir(parents=True, exist_ok=True)
+    # Absolute: probes hand it to programs that run elsewhere (their own
+    # working directory, XDG_PICTURES_DIR).
+    args.output = args.output.resolve()
     group = os.environ.get("GITHUB_ACTIONS") == "true"
     cores, why_not = keep_cores(args.output / "zgx-cores")
     if not cores:
