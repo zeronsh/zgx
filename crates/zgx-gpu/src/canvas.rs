@@ -2688,12 +2688,7 @@ fn rasterize_scaled(
     // Laid out in points once, placed at this scale each time.
     let lines = raster.layout(text, size, width, height, font);
     let runs = crate::text::LaidRuns::new(&lines);
-    #[allow(unused_mut)]
-    let mut glyphs = crate::styled_glyphs::<true>(Vec::new(), runs, scale, fine, |_, _| 0);
-    #[cfg(target_os = "macos")]
-    crate::shift_glyphs(&mut glyphs, 0., phase);
-    #[cfg(not(target_os = "macos"))]
-    let _ = phase;
+    let glyphs = crate::styled_glyphs::<true>(Vec::new(), runs, scale, fine, phase, |_, _| 0);
     let smoothing = crate::text::smoothing(color);
     glyphs
         .into_iter()
