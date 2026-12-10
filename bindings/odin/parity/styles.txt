@@ -83,6 +83,7 @@ style.line_height       line_height
 style.lines             lines
 style.m                 m
 style.mask_gradient     mask_gradient
+style.mask_mode         mask_mode
 style.mask_radial       mask_radial
 style.max_h             max_h
 style.max_w             max_w

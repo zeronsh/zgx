@@ -675,6 +675,8 @@ export type TextAlign = "start" | "end" | "left" | "center" | "right"
 -- "mono" (or "monospace"), "sans" ("sans-serif"), "serif", or a family name.
 -- A family name, or a font token (`FontToken`).
 export type Font = string
+-- What of a mask's pixels shows its node: CSS `mask-mode`.
+export type MaskMode = "alpha" | "luminance"
 -- How a node mixes with what lies beneath it: CSS `mix-blend-mode`.
 export type BlendMode =
 	"normal"
@@ -2251,6 +2253,10 @@ export type Styles = {
 	-- `gradient` takes it, `mask_radial` as `radial` does. In place of `mask`.
 	mask_gradient: Gradient?,
 	mask_radial: RadialGradient?,
+	-- What of its mask's pixels (`mask`'s, `mask_gradient`'s) shows the
+	-- node (CSS's `mask-mode`): their alpha, or their luminance times it,
+	-- white showing it and black hiding it.
+	mask_mode: MaskMode?,
 	-- Fills a text's glyphs with a gradient over its box rather than its
 	-- colour (CSS's `background-clip: text`), written as `gradient` and
 	-- `radial` are. Its selection, highlights and shadows show as plain
@@ -2482,6 +2488,7 @@ export type StyleProps = {
 	radial: Reactive<RadialGradient>?,
 	mask_gradient: Reactive<Gradient>?,
 	mask_radial: Reactive<RadialGradient>?,
+	mask_mode: Reactive<MaskMode>?,
 	text_gradient: Reactive<Gradient>?,
 	text_radial: Reactive<RadialGradient>?,
 	color: Reactive<Color>?,

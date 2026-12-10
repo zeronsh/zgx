@@ -759,13 +759,14 @@ fn gradient_masks_reach_the_scene() {
 }
 
 /// A mask's `size`, `position` and `tile` size, place and tile it in its
-/// box (CSS's `mask-size`, `mask-position` and `mask-repeat`); a mask
+/// box (CSS's `mask-size`, `mask-position` and `mask-repeat`), and
+/// `mask_mode` reads its luminance, an image's or a gradient's; a mask
 /// without them has none, and a `size` or `tile` the mask doesn't take is
 /// an error naming the ones it does.
 #[test]
 fn mask_size_and_position_reach_the_scene() {
     use zgx::decoration::ImageRepeat;
-    use zgx::scene::{MaskLayout, MaskSize};
+    use zgx::scene::{MaskLayout, MaskMode, MaskSize};
     let mut h = Harness::inline(
         r##"local dots = ui.bitmap(4, 4, function() return 1 end)
         return ui.column {
@@ -774,16 +775,21 @@ fn mask_size_and_position_reach_the_scene() {
             ui.div { id = "contain", w = 20, h = 20, mask = { dots, size = "contain" } },
             ui.div { id = "part", w = 20, h = 20,
                 mask = { dots, size = { 0.5, 1 }, tile = "repeat_y" } },
-            ui.div { id = "plain", w = 20, h = 20, mask = { dots, x = 2 } } }"##,
+            ui.div { id = "plain", w = 20, h = 20, mask = { dots, x = 2 } },
+            ui.div { id = "bright", w = 20, h = 20, mask = dots, mask_mode = "luminance" },
+            ui.div { id = "faded", w = 20, h = 20, mask_mode = "luminance",
+                mask_gradient = { angle = 90, stops = { "#000", "#fff" } } } }"##,
     );
     h.ui.prepare_frame();
-    let ids = ["cover", "contain", "part", "plain"].map(|id| h.find(id).unwrap());
+    let ids =
+        ["cover", "contain", "part", "plain", "bright", "faded"].map(|id| h.find(id).unwrap());
     let scene = h.ui.scene.borrow();
     let layout = |size, position| {
         Some(MaskLayout {
             size,
             position,
             repeat: ImageRepeat::NoRepeat,
+            mode: MaskMode::Alpha,
         })
     };
     assert_eq!(
@@ -800,10 +806,18 @@ fn mask_size_and_position_reach_the_scene() {
             size: MaskSize::Fraction(0.5, 1.),
             position: None,
             repeat: ImageRepeat::RepeatY,
+            mode: MaskMode::Alpha,
         })
     );
     assert_eq!(scene.mask_layout(ids[3]), None);
-    assert!(ids.iter().all(|id| scene.mask(*id).is_some()));
+    let luminance = Some(MaskLayout {
+        mode: MaskMode::Luminance,
+        ..Default::default()
+    });
+    assert_eq!(scene.mask_layout(ids[4]).copied(), luminance);
+    assert_eq!(scene.mask_layout(ids[5]).copied(), luminance);
+    assert!(ids[..5].iter().all(|id| scene.mask(*id).is_some()));
+    assert!(scene.mask_gradient(ids[5]).is_some());
     drop(scene);
     let code = r##"local dots = ui.bitmap(4, 4, function() return 1 end)
         return ui.div { w = 20, h = 20, mask = { dots, size = "fill" } }"##;

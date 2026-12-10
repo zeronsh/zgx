@@ -367,6 +367,7 @@ const TAKES: &[(&str, &[&str])] = &[
             "grid_column",
             "grid_row",
             "image_rendering",
+            "mask_mode",
             "outline_style",
         ],
     ),

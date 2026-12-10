@@ -512,6 +512,104 @@ fn tiling_masks_repeat_across_their_box_and_stop_at_it() {
     }
 }
 
+/// A mask read by luminance (`MaskMode::Luminance`, CSS's `mask-mode`)
+/// shows by its colours' luminance times their alpha: black hides, white
+/// shows, grey half; by alpha, opaque texels of any colour show whole. A
+/// gradient mask's colours count too, its stops mixed premultiplied.
+#[test]
+fn luminance_masks_show_by_their_colours() {
+    use zgx::canvas::GradientStop;
+    use zgx::decoration::Gradient;
+    let _gpu_fixture = gpu_fixture();
+    for (direct, mut gpu) in renderers() {
+        let mut scene = scene();
+        let label = rect(&mut scene, 40., 80., (80., 40.), RED);
+        // Black, white, grey (sRGB 128) and white at half alpha, 20 px each.
+        let texels = [
+            [0, 0, 0, 255],
+            [255; 4],
+            [128, 128, 128, 255],
+            [255, 255, 255, 128],
+        ];
+        let image = zgx::image::ImageData::new(4, 1, texels.concat()).unwrap();
+        scene.set_mask(
+            label,
+            Some(ImageMask {
+                image: Arc::new(image),
+                offset: (0., 0.),
+                size: (80., 40.),
+            }),
+        );
+        let mode = |mode| {
+            Some(MaskLayout {
+                mode,
+                ..Default::default()
+            })
+        };
+        let alphas = |p: &[u8]| [50, 70, 90, 110].map(|x| pixel(p, x, 100)[3]);
+        // Pixel middles lie a fortieth of a texel past the texels': within
+        // that much of their neighbours, filtered.
+        let near =
+            |got: [u8; 4], want: [u8; 4]| got.iter().zip(want).all(|(g, w)| g.abs_diff(w) <= 8);
+        scene.set_mask_layout(label, mode(MaskMode::Luminance));
+        let (_, p) = render(&mut gpu, &mut scene);
+        let got = alphas(&p);
+        assert!(
+            near(got, [0, 255, 128, 128]),
+            "luminance {got:?}; direct={direct}"
+        );
+        scene.set_mask_layout(label, mode(MaskMode::Alpha));
+        let (_, p) = render(&mut gpu, &mut scene);
+        let got = alphas(&p);
+        assert!(
+            near(got, [255, 255, 255, 128]),
+            "alpha {got:?}; direct={direct}"
+        );
+        // Opaque black to white, left to right.
+        let stops = [(0., Color(0, 0, 0, 255)), (1., Color(255, 255, 255, 255))]
+            .map(|(offset, color)| GradientStop { offset, color });
+        scene.set_mask(label, None);
+        scene.set_mask_gradient(
+            label,
+            Some(Gradient::Linear {
+                angle: 0.,
+                stops: Arc::new(stops),
+            }),
+        );
+        let (_, p) = render(&mut gpu, &mut scene);
+        let got = alphas(&p);
+        assert!(
+            got.iter().all(|a| *a >= 253),
+            "gradient by alpha {got:?}; direct={direct}"
+        );
+        scene.set_mask_layout(label, mode(MaskMode::Luminance));
+        let (_, p) = render(&mut gpu, &mut scene);
+        let got = alphas(&p);
+        assert!(
+            near(got, [33, 97, 161, 225]),
+            "gradient {got:?}; direct={direct}"
+        );
+        // From `transparent`, mixed premultiplied as CSS's stops are: white
+        // fading in, by luminance as by alpha (mixed straight, grey fading
+        // in, it would show a quarter of the way at the middle).
+        let stops = [(0., Color(0, 0, 0, 0)), (1., Color(255, 255, 255, 255))]
+            .map(|(offset, color)| GradientStop { offset, color });
+        scene.set_mask_gradient(
+            label,
+            Some(Gradient::Linear {
+                angle: 0.,
+                stops: Arc::new(stops),
+            }),
+        );
+        let (_, p) = render(&mut gpu, &mut scene);
+        let got = alphas(&p);
+        assert!(
+            near(got, [33, 97, 161, 225]),
+            "from transparent {got:?}; direct={direct}"
+        );
+    }
+}
+
 #[test]
 fn blurs_match_a_gaussian_at_every_width() {
     let _gpu_fixture = gpu_fixture();

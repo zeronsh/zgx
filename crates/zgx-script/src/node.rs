@@ -189,6 +189,7 @@ fn mask_layout(t: &mlua::Table) -> mlua::Result<Option<zgx::scene::MaskLayout>> 
                 size: size.unwrap_or_default(),
                 position,
                 repeat: repeat.unwrap_or_default(),
+                mode: Default::default(),
             }
         }),
     )
@@ -2435,6 +2436,7 @@ props! {
     "slice" => Slice: Corners,
     "geometry" => Geometry: Str,
     "corner_curve" => CornerCurve: Str,
+    "mask_mode" => MaskMode: Str,
     // Transforms: after layout, about `origin` (fractions of the node).
     // Last, so that `is_transform` is a single comparison.
     "x" => X: Num, "y" => Y: Num,

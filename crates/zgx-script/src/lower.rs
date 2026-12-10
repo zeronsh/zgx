@@ -10927,6 +10927,11 @@ pub(crate) fn apply<S: Styled>(s: S, prop: Prop, lit: &Lit) -> S {
             "continuous" => zgx::decoration::CornerCurve::Continuous,
             _ => zgx::decoration::CornerCurve::Circular,
         }),
+        // What of its mask's pixels shows it (CSS `mask-mode`).
+        (MaskMode, Lit::Str(name)) => s.mask_mode(match &**name {
+            "luminance" => zgx::scene::MaskMode::Luminance,
+            _ => zgx::scene::MaskMode::Alpha,
+        }),
         // `{ top, right, bottom, left }`; 0 keeps an edge sharp.
         (FadeSides, Lit::Corners(c)) => {
             s.fade_sides(c.top_left, c.top_right, c.bottom_right, c.bottom_left)

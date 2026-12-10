@@ -105,24 +105,27 @@ struct Shelf {
 /// What a slot was drawn from: equal, it composites as it is.
 /// A mask in a slot's key: its image, the texel at the slot's corner, the
 /// step, the size of the texture they're in (at the size drawn, the step
-/// alone can't tell), and how it tiles (`TiledMask`).
+/// alone can't tell), how it tiles (`TiledMask`), and by luminance.
 type MaskKey = (
     u64,
     [i32; 2],
     [u32; 2],
     [u32; 2],
     Option<([bool; 2], [i32; 4])>,
+    bool,
 );
 /// Which ways a mask tiles, and the box it shows in: slot texels from the
 /// quad's origin (x0, y0, x1, y1).
 type TiledMask = ([bool; 2], [f32; 4]);
 /// A slot's mask: its image, the mask texel at the quad's origin and the
-/// step per slot texel, the size of the texture they're in, and how it tiles.
+/// step per slot texel, the size of the texture they're in, how it tiles,
+/// and whether it shows by luminance (`MaskMode::Luminance`).
 type WantedMask = (
     std::sync::Arc<zgx::image::ImageData>,
     [f32; 4],
     [u32; 2],
     Option<TiledMask>,
+    bool,
 );
 #[derive(Clone, Copy, PartialEq)]
 struct Key {
@@ -410,7 +413,9 @@ impl GpuRenderer {
                                     ],
                                 )
                             });
-                        Some((image, [x, y, step_x, step_y], [width, height], tiled))
+                        let luma = layout
+                            .is_some_and(|layout| layout.mode == zgx::scene::MaskMode::Luminance);
+                        Some((image, [x, y, step_x, step_y], [width, height], tiled, luma))
                     }
                     None => None,
                 };
@@ -420,9 +425,8 @@ impl GpuRenderer {
                     content,
                     sigma: sigma.to_bits(),
                     tint,
-                    mask: mask
-                        .as_ref()
-                        .map(|(image, [x, y, step_x, step_y], held, tiled)| {
+                    mask: mask.as_ref().map(
+                        |(image, [x, y, step_x, step_y], held, tiled, luma)| {
                             let sixty_fourths = |value: f32| (value * 64.).round() as i32;
                             (
                                 image.id(),
@@ -430,8 +434,10 @@ impl GpuRenderer {
                                 [step_x.to_bits(), step_y.to_bits()],
                                 *held,
                                 tiled.map(|(axes, clip)| (axes, clip.map(sixty_fourths))),
+                                *luma,
                             )
-                        }),
+                        },
+                    ),
                 };
                 wanted.push(Want {
                     node: item.id,
@@ -559,9 +565,13 @@ impl GpuRenderer {
                 x + 1. + want.interior.0 as f32,
                 y + 1. + want.interior.1 as f32,
             ];
-            // A tiling mask's flags (effects.wgsl), and its box.
+            // A mask's flags (effects.wgsl): tiling, and its box; by
+            // luminance.
             let mut masked = if want.mask.is_some() { 1. } else { 0. };
-            if let Some((_, _, _, Some(([across, down], clip)))) = &want.mask {
+            if let Some((.., true)) = &want.mask {
+                masked += 8.;
+            }
+            if let Some((_, _, _, Some(([across, down], clip)), _)) = &want.mask {
                 masked += if *across { 2. } else { 0. } + if *down { 4. } else { 0. };
                 inside = [
                     inside[0].max(x + clip[0]),

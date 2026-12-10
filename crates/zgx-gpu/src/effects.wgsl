@@ -12,8 +12,10 @@
 // y1), outside which the source is transparent.
 // `fade`: the slot's texels (x0, y0, x1, y1), outside which it is clear.
 // `shape`, `border.x` on: the mask texel at the quad's origin and its step
-// per slot texel; the content shows by its alpha, and not past its edges
-// unless `border.x`'s bits 2 and 4 tile it across and down.
+// per slot texel; the content shows by its alpha (by its luminance times
+// it, Rec. 709's weights over premultiplied texels, with `border.x`'s bit
+// 8), and not past its edges unless `border.x`'s bits 2 and 4 tile it
+// across and down.
 // `border.yzw`, unless `border.y` is negative: a drop shadow's colour, which
 // the output takes, premultiplied by its alpha.
 struct Job { @location(0) rect:vec4<f32>, @location(1) uv:vec4<f32>, @location(2) color:vec4<f32>, @location(3) fade:vec4<f32>, @location(4) options:vec4<f32>, @location(5) shape:vec4<f32>, @location(6) border:vec4<f32> }
@@ -49,6 +51,8 @@ fn inside(v:Out)->bool{return all(v.position.xy>=v.fade.xy)&&all(v.position.xy<v
  }
  return sum/total;
 }
+// What a mask texel shows: its alpha, or its luminance times it.
+fn shows(t:vec4<f32>,luma:bool)->f32{return select(t.a,dot(t.rgb,vec3(.2126,.7152,.0722)),luma);}
 // Down: the Gaussian down the column, then the mask.
 @fragment fn fs_down(v:Out)->@location(0) vec4<f32>{
  if !inside(v){return vec4(0.);}
@@ -68,15 +72,15 @@ fn inside(v:Out)->bool{return all(v.position.xy>=v.fade.xy)&&all(v.position.xy<v
  if v.border.x>.5{
   // Filtered between its texels, held at its edges, clear past them; or
   // wrapped, tiling.
-  let flags=u32(v.border.x+.5);let wraps=vec2((flags&2u)!=0u,(flags&4u)!=0u);
+  let flags=u32(v.border.x+.5);let wraps=vec2((flags&2u)!=0u,(flags&4u)!=0u);let luma=(flags&8u)!=0u;
   let dims=vec2<f32>(textureDimensions(mask));
   var m=v.shape.xy+(v.position.xy-v.rect.xy)*v.shape.zw;
   m=select(m,m-floor(m/dims)*dims,wraps);
   if all(m>=vec2(0.))&&all(m<dims){
    let t=m-.5;let f=fract(t);let n=vec2<i32>(dims);let last=n-1;let i=vec2<i32>(floor(t));
    let a=select(clamp(i,vec2(0),last),(i+n)%n,wraps);let b=select(clamp(i+1,vec2(0),last),(i+1)%n,wraps);
-   let top=mix(textureLoad(mask,a,0).a,textureLoad(mask,vec2(b.x,a.y),0).a,f.x);
-   let bottom=mix(textureLoad(mask,vec2(a.x,b.y),0).a,textureLoad(mask,b,0).a,f.x);
+   let top=mix(shows(textureLoad(mask,a,0),luma),shows(textureLoad(mask,vec2(b.x,a.y),0),luma),f.x);
+   let bottom=mix(shows(textureLoad(mask,vec2(a.x,b.y),0),luma),shows(textureLoad(mask,b,0),luma),f.x);
    color*=mix(top,bottom,f.y);
   }else{color=vec4(0.);}
  }

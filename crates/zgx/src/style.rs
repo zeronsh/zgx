@@ -869,6 +869,8 @@ pub(crate) struct LayerStyles {
     pub(crate) mask_position: Option<(f32, f32)>,
     /// `Styled::mask_repeat`.
     pub(crate) mask_repeat: Option<crate::decoration::ImageRepeat>,
+    /// `Styled::mask_mode`.
+    pub(crate) mask_mode: Option<crate::scene::MaskMode>,
 }
 impl ColdStyles {
     /// What paints it as a layer, to set one.
@@ -887,17 +889,19 @@ impl ColdStyles {
     pub(crate) fn drop_shadow(&self) -> Option<crate::scene::DropShadow> {
         self.layers.as_ref()?.drop_shadow
     }
-    /// `Styled::mask_size`, `mask_position` and `mask_repeat`, as one
-    /// layout.
+    /// `Styled::mask_size`, `mask_position`, `mask_repeat` and
+    /// `mask_mode`, as one layout.
     pub(crate) fn mask_layout(&self) -> Option<crate::scene::MaskLayout> {
         let layers = self.layers.as_ref()?;
         (layers.mask_size.is_some()
             || layers.mask_position.is_some()
-            || layers.mask_repeat.is_some())
+            || layers.mask_repeat.is_some()
+            || layers.mask_mode.is_some())
         .then(|| crate::scene::MaskLayout {
             size: layers.mask_size.unwrap_or_default(),
             position: layers.mask_position,
             repeat: layers.mask_repeat.unwrap_or_default(),
+            mode: layers.mask_mode.unwrap_or_default(),
         })
     }
 }
@@ -1134,6 +1138,9 @@ impl RareStyles {
                 }
                 if theirs.mask_repeat.is_some() {
                     mine.mask_repeat = theirs.mask_repeat;
+                }
+                if theirs.mask_mode.is_some() {
+                    mine.mask_mode = theirs.mask_mode;
                 }
             }
             if theirs.z.is_some() {
@@ -3038,6 +3045,15 @@ pub trait Styled: Sized {
     fn mask_repeat(mut self, repeat: crate::decoration::ImageRepeat) -> Self {
         let cold = self.styles_mut().rare_mut().cold.get_or_insert_default();
         cold.layers_mut().mask_repeat = Some(repeat);
+        self
+    }
+    /// What of `mask`'s (or `mask_gradient`'s) pixels shows the view (CSS
+    /// `mask-mode`): their alpha, or their luminance times it, so a white
+    /// mask shows it whole and a black one hides it.
+    #[doc(hidden)]
+    fn mask_mode(mut self, mode: crate::scene::MaskMode) -> Self {
+        let cold = self.styles_mut().rare_mut().cold.get_or_insert_default();
+        cold.layers_mut().mask_mode = Some(mode);
         self
     }
     /// Where `mask`'s image lies, from the node's laid-out origin.
