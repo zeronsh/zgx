@@ -480,6 +480,15 @@ fn widen(buffer: &mut [u8], channels: usize, pixels: usize) {
 /// Rasterize an SVG at the requested physical size. External resources are disabled.
 /// SVG text needs conversion to outlines; the lightweight SVG dependency disables fonts.
 pub fn decode_svg(bytes: &[u8], width: u32, height: u32) -> Result<Arc<ImageData>, GpuError> {
+    decode_svg_in(bytes, width, height, None)
+}
+/// [`decode_svg`] with `currentColor` painting `color` (black when `None`).
+pub(crate) fn decode_svg_in(
+    bytes: &[u8],
+    width: u32,
+    height: u32,
+    color: Option<zgx::scene::Color>,
+) -> Result<Arc<ImageData>, GpuError> {
     if bytes.len() > 4 * 1024 * 1024
         || width == 0
         || height == 0
@@ -516,7 +525,7 @@ pub fn decode_svg(bytes: &[u8], width: u32, height: u32) -> Result<Arc<ImageData
             None,
         );
     } else {
-        render_svg(bytes, width, height, &mut pixmap)?;
+        render_svg(bytes, width, height, color, &mut pixmap)?;
     }
     let mut pixels = pixmap.take();
     for p in pixels.as_chunks_mut::<4>().0 {
@@ -550,16 +559,29 @@ fn contain(w: f32, h: f32, width: u32, height: u32) -> tiny_skia::Transform {
     )
 }
 
-/// An SVG document drawn into `pixmap`, fitted to it (`contain`).
+/// An SVG document drawn into `pixmap`, fitted to it (`contain`), its
+/// `currentColor` painting `color`.
 #[cfg(feature = "svg")]
 fn render_svg(
     bytes: &[u8],
     width: u32,
     height: u32,
+    color: Option<zgx::scene::Color>,
     pixmap: &mut tiny_skia::Pixmap,
 ) -> Result<(), GpuError> {
     let mut options = resvg::usvg::Options::default();
     options.image_href_resolver.resolve_string = Box::new(|_, _| None);
+    // As the colour a page's inline `<svg>` inherits: usvg reads this sheet
+    // before the document's own, whose rules win.
+    options.style_sheet = color.map(|c| {
+        format!(
+            "svg{{color:rgba({},{},{},{})}}",
+            c.0,
+            c.1,
+            c.2,
+            f32::from(c.3) / 255.
+        )
+    });
     let tree =
         resvg::usvg::Tree::from_data(bytes, &options).map_err(|e| GpuError(e.to_string()))?;
     let transform = contain(tree.size().width(), tree.size().height(), width, height);
@@ -567,7 +589,13 @@ fn render_svg(
     Ok(())
 }
 #[cfg(not(feature = "svg"))]
-fn render_svg(_: &[u8], _: u32, _: u32, _: &mut tiny_skia::Pixmap) -> Result<(), GpuError> {
+fn render_svg(
+    _: &[u8],
+    _: u32,
+    _: u32,
+    _: Option<zgx::scene::Color>,
+    _: &mut tiny_skia::Pixmap,
+) -> Result<(), GpuError> {
     Err(GpuError("SVG images need zgx-gpu's `svg` feature".into()))
 }
 

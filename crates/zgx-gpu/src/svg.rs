@@ -1,7 +1,7 @@
 //! Bounded retained SVG pixels, shared by GPU and software renderers.
 //!
-//! Rasters are keyed by what they show (source, tint and pixel size), not by
-//! node: every copy of an icon shares one raster (and one atlas cell), and a
+//! Rasters are keyed by what they show (source, tint, `currentColor` and
+//! pixel size), not by node: every copy of an icon shares one raster (and one atlas cell), and a
 //! row a virtual list mounts again finds its icons already rasterized.
 use crate::GpuError;
 use std::{collections::HashMap, sync::Arc};
@@ -18,6 +18,8 @@ const UNUSED_BUDGET: usize = 256 * 1024;
 struct Key {
     source_id: u64,
     tint: Option<[u8; 4]>,
+    /// What `currentColor` paints.
+    color: Option<[u8; 4]>,
     width: u32,
     height: u32,
 }
@@ -145,6 +147,7 @@ impl SvgCache {
         let key = Key {
             source_id: source.source_id(),
             tint: source.tint().map(|c| [c.0, c.1, c.2, c.3]),
+            color: source.color().map(|c| [c.0, c.1, c.2, c.3]),
             width,
             height,
         };
@@ -206,7 +209,7 @@ impl SvgCache {
         width: u32,
         height: u32,
     ) -> Result<Arc<ImageData>, GpuError> {
-        let image = crate::assets::decode_svg(source.bytes(), width, height)?;
+        let image = crate::assets::decode_svg_in(source.bytes(), width, height, source.color())?;
         self.rasterizations += 1;
         let Some(color) = source.tint() else {
             return Ok(image);
@@ -278,6 +281,52 @@ mod tests {
         assert!(
             cache.bytes() > 0,
             "test runs before next render retention pass"
+        );
+    }
+    #[test]
+    fn current_color_paints_where_named_and_other_colours_stay() {
+        // A green disc, its left half covered by a `currentColor` bar.
+        let two_tone = SvgData::new(
+            &b"<svg xmlns='http://www.w3.org/2000/svg' width='4' height='4'><rect width='4' height='4' fill='#00ff00'/><rect width='2' height='4' fill='currentColor'/></svg>"[..],
+        )
+        .unwrap()
+        .current_color();
+        let blue = zgx::scene::Color(0, 0, 255, 255);
+        let mut scene = Scene::new(10., 10.);
+        let mut cache = SvgCache::default();
+        let mut raster = |data: SvgData| {
+            let data = Arc::new(data);
+            let node = scene.append(
+                scene.root(),
+                NodeKind::Svg(data.clone()),
+                Default::default(),
+            );
+            cache.get(node, &data, 4., 4., 1.).unwrap()
+        };
+        let pixel = |image: &ImageData, x: usize| image.pixels()[x * 4..x * 4 + 4].to_vec();
+        let resolved = raster(two_tone.in_text_color(blue));
+        assert_eq!(
+            pixel(&resolved, 0),
+            [0, 0, 255, 255],
+            "currentColor: the text colour"
+        );
+        assert_eq!(
+            pixel(&resolved, 3),
+            [0, 255, 0, 255],
+            "its own colour stays"
+        );
+        // Another text colour is another raster.
+        let red = raster(two_tone.in_text_color(zgx::scene::Color(255, 0, 0, 255)));
+        assert_eq!(pixel(&red, 0), [255, 0, 0, 255]);
+        // A source not naming it is tinted whole, as before.
+        let plain = SvgData::new(
+            &b"<svg xmlns='http://www.w3.org/2000/svg' width='4' height='4'><rect width='4' height='4' fill='#00ff00'/></svg>"[..],
+        )
+        .unwrap()
+        .current_color();
+        assert_eq!(
+            pixel(&raster(plain.in_text_color(blue)), 3),
+            [0, 0, 255, 255]
         );
     }
     #[test]
