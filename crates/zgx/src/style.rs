@@ -882,17 +882,20 @@ impl ColdStyles {
         self.layers.as_ref()?.drop_shadow
     }
 }
-/// How an image sits in its box: `Styled::object_fit` and `object_position`.
+/// How an image sits in its box: `Styled::object_fit` and `object_position`,
+/// or in nine pieces over all of it (`image_slice`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct ImagePlacement {
     pub(crate) fit: ObjectFit,
     pub(crate) position: (f32, f32),
+    pub(crate) slice: Option<crate::image::ImageSlice>,
 }
 impl Default for ImagePlacement {
     fn default() -> Self {
         Self {
             fit: ObjectFit::default(),
             position: (0.5, 0.5),
+            slice: None,
         }
     }
 }

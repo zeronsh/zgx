@@ -10931,7 +10931,12 @@ fn mount_image(
         let data = source.get().expect("mounted image source");
         let (width, height) = size.get();
         let placement = fit.get();
-        let fitting = placement.fit;
+        // In nine pieces it covers its box, as CSS's `border-image` does,
+        // whatever its fit: the pieces are cut and placed by its node's slice.
+        let fitting = match placement.slice {
+            Some(_) => crate::style::ObjectFit::Fill,
+            None => placement.fit,
+        };
         let crop = data.transform() == crate::affine::Affine::IDENTITY
             || matches!(
                 fitting,
@@ -10947,6 +10952,8 @@ fn mount_image(
         let mut scene = scene.borrow_mut();
         scene.set_kind(bitmap, NodeKind::Image(data));
         scene.mark_drawn_in_box(bitmap);
+        // The view's slice belongs to the node drawing its pixels.
+        scene.set_image_slice(bitmap, placement.slice);
         // A crop is a picture past the box: its corners cut that too.
         scene.set_corners_clip(root, crop);
         scene.set_style(
