@@ -1226,6 +1226,7 @@ fn first_baseline_in(mut runs: LayoutRunIter<'_>, scale: f32) -> Option<f32> {
 #[inline(never)]
 fn first_baseline_of_face(
     fonts: &mut FontSystem,
+    faces: &mut Vec<FaceOf>,
     text: &str,
     font_size: f32,
     font: &FontStyle,
@@ -1238,7 +1239,7 @@ fn first_baseline_of_face(
         return None;
     }
     let size = font_size.max(1.);
-    let face = fonts.primary_font(&crate::text::attrs(font, size))?;
+    let face = face_of(fonts, faces, font, size)?;
     // A truncated line ends in an ellipsis: its face's too.
     let charmap = face.as_swash().charmap();
     if first
@@ -1257,6 +1258,47 @@ fn first_baseline_of_face(
     let line_y = 0. + (line_height - (ascent + descent)) / 2.0 + ascent;
     let strut = [ascent, descent, line_height];
     Some(crate::text::Baselines::default().of_first(line_y, line_height, strut, scale) / scale)
+}
+/// The face a style's text takes first at a size (`primary_font`), kept by
+/// `TextCache` for `first_baseline_of_face`: finding it walks the font
+/// database's matches each time.
+struct FaceOf {
+    family: zgx::text_layout::FontFamily,
+    weight: u16,
+    italic: bool,
+    size: u32,
+    face: Option<Arc<cosmic_text::Font>>,
+}
+/// Faces `TextCache` keeps at most: an app's few text styles and sizes.
+const FACES: usize = 32;
+/// `font`'s first face at `size`, from `faces` or found and kept there.
+fn face_of(
+    fonts: &mut FontSystem,
+    faces: &mut Vec<FaceOf>,
+    font: &FontStyle,
+    size: f32,
+) -> Option<Arc<cosmic_text::Font>> {
+    let size_bits = size.to_bits();
+    if let Some(kept) = faces.iter().find(|kept| {
+        kept.size == size_bits
+            && kept.weight == font.weight
+            && kept.italic == font.italic
+            && kept.family == font.family
+    }) {
+        return kept.face.clone();
+    }
+    let face = fonts.primary_font(&crate::text::attrs(font, size));
+    if faces.len() == FACES {
+        faces.clear();
+    }
+    faces.push(FaceOf {
+        family: font.family.clone(),
+        weight: font.weight,
+        italic: font.italic,
+        size: size_bits,
+        face: face.clone(),
+    });
+    face
 }
 /// Lines of a prepared text laid out at one width.
 pub struct Laid<'a> {
@@ -1364,6 +1406,8 @@ pub struct TextCache {
     /// shaped (`clamped_measure`); a list of them moving by a row (a mail
     /// archived) measures every row again.
     clamped: Hashed<Clamped>,
+    /// Faces of the styles first baselines were asked of (`face_of`).
+    faces: Vec<FaceOf>,
 }
 /// A clamped or ellipsized text's sizes (`TextCache::clamped`).
 struct Clamped {
@@ -1697,7 +1741,9 @@ impl TextCache {
         width: Option<f32>,
         scale: f32,
     ) -> Option<f32> {
-        if let Some(baseline) = first_baseline_of_face(fonts, text, font_size, font, scale) {
+        if let Some(baseline) =
+            first_baseline_of_face(fonts, &mut self.faces, text, font_size, font, scale)
+        {
             return Some(baseline);
         }
         first_baseline_in(
@@ -2695,6 +2741,9 @@ mod tests {
                 ..Default::default()
             },
         ];
+        // Faces kept across every text, style and size: found once each.
+        let mut faces = Vec::new();
+        let mut kept = TextCache::default();
         for text in ["Chloé", "Fatima", "20d ago", "Léa Ingrid", "x"] {
             let text: Arc<str> = text.into();
             for font in &styles {
@@ -2703,8 +2752,13 @@ mod tests {
                         let laid =
                             ShapedText::with_font(&mut fonts, text.clone(), size, None, font)
                                 .first_baseline(scale);
-                        let found = first_baseline_of_face(&mut fonts, &text, size, font, scale);
+                        let found = first_baseline_of_face(
+                            &mut fonts, &mut faces, &text, size, font, scale,
+                        );
                         assert_eq!(found, laid, "{text:?} at {size} in {font:?} at {scale}x");
+                        let again =
+                            kept.first_baseline_plain(&mut fonts, &text, size, font, None, scale);
+                        assert_eq!(again, laid);
                         let mut cache = TextCache::default();
                         let asked = cache.first_baseline_plain(
                             &mut fonts,
@@ -2720,10 +2774,19 @@ mod tests {
                 }
             }
         }
+        assert_eq!(kept.shaped, 0);
+        assert_eq!(faces.len(), styles.len() * 5);
         // A glyph from another face, or an empty first line: laid out.
         for text in ["émoji 👩‍💻", "\nsecond", "今日は"] {
             assert_eq!(
-                first_baseline_of_face(&mut fonts, text, 14., &FontStyle::default(), 1.),
+                first_baseline_of_face(
+                    &mut fonts,
+                    &mut faces,
+                    text,
+                    14.,
+                    &FontStyle::default(),
+                    1.
+                ),
                 None,
                 "{text:?}"
             );
