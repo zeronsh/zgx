@@ -1672,6 +1672,15 @@ pub trait Styled: Sized {
         self.styles_mut().layout_options_mut().align_self = Some(value);
         self
     }
+    /// Lay it out among its flex or grid siblings by `value`, lower first,
+    /// equal ones in document order (CSS `order`; 0 unset). It moves where
+    /// it is laid out only: it paints, takes focus and is read in document
+    /// order.
+    #[doc(hidden)]
+    fn order(mut self, value: i32) -> Self {
+        self.styles_mut().layout_options_mut().order = Some(value);
+        self
+    }
     /// How a wrapping container spaces its lines across its axis (CSS
     /// `align-content`).
     fn align_content(mut self, value: crate::layout::ContentAlign) -> Self {

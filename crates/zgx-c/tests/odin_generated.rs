@@ -277,6 +277,7 @@ const TAKES: &[(&str, &[&str])] = &[
             "underline_offset",
             "col_start",
             "row_start",
+            "order",
             "col_span",
             "row_span",
             "sticky_top",

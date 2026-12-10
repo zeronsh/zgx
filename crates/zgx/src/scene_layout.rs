@@ -28,6 +28,9 @@ pub(super) struct AdvancedLayoutCache {
     /// Whether a child was mapped with a size from what it holds
     /// (`min-content` and the like): what the container measures first.
     content_sized: bool,
+    /// Whether its children are laid out in another order than `order`'s
+    /// (CSS `order`, `order_children`).
+    reordered: bool,
 }
 /// What a child's leaf style was mapped from: its style and the style of
 /// the node it lays out as (`laid_out_as`), each by node and count of
@@ -57,6 +60,7 @@ impl AdvancedLayoutCache {
             order: Vec::new(),
             bases: (None, None),
             content_sized: false,
+            reordered: false,
         }
     }
 }
@@ -454,6 +458,15 @@ fn stacked_style(mut mapped: t::Style) -> t::Style {
     mapped.justify_self = mapped.align_self.take();
     mapped
 }
+/// `node`'s `order` among its siblings (CSS `order`), 0 unset.
+#[inline(always)]
+fn own_order(node: &Node) -> i32 {
+    node.style
+        .layout_options
+        .as_deref()
+        .and_then(|options| options.order)
+        .unwrap_or(0)
+}
 /// Taffy's overflow for a node that clips, or not: clipping on either axis
 /// makes it a scroll container, whose automatic minimum is 0.
 fn overflow(clips: bool) -> taffy::geometry::Point<taffy::style::Overflow> {
@@ -524,6 +537,38 @@ impl Scene {
                 }
             })
             .expect("retained tree is structurally valid");
+    }
+    /// Lay `cache`'s children (`ids`, keyed `children`) out in the order
+    /// their `order`s give (CSS `order`), equal ones in document order; in
+    /// document order again once none sets one.
+    #[cold]
+    #[inline(never)]
+    fn order_children(
+        &self,
+        cache: &mut AdvancedLayoutCache,
+        ids: &[NodeId],
+        children: &[t::NodeId],
+    ) {
+        let order = |id: &NodeId| own_order(self.node(*id));
+        let reorders = ids.iter().any(|id| order(id) != 0);
+        if !reorders && !cache.reordered {
+            return;
+        }
+        let mut keyed: Vec<_> = ids
+            .iter()
+            .map(order)
+            .zip(children.iter().copied())
+            .collect();
+        // Stable: equal orders keep document order.
+        keyed.sort_by_key(|(order, _)| *order);
+        let laid: Vec<_> = keyed.into_iter().map(|(_, key)| key).collect();
+        if cache.tree.children(cache.root).ok().as_deref() != Some(&laid[..]) {
+            cache
+                .tree
+                .set_children(cache.root, &laid)
+                .expect("retained children");
+        }
+        cache.reordered = reorders;
     }
     /// Where the root's in-flow children end along its main axis (`down`:
     /// a column's), with their margins and its padding: its size when
@@ -959,6 +1004,9 @@ impl Scene {
                 cache.tree.remove(key).expect("owned retained layout child");
             }
         }
+        // Whether a child mapped again (restyled or new) sets an `order`,
+        // and whether any was (`order_children`).
+        let (mut ordered, mut restyled) = (false, false);
         let children: Vec<_> = ids
             .iter()
             .map(|child| {
@@ -997,6 +1045,8 @@ impl Scene {
                     // Mapped from the same styles: the leaf's style as it is.
                     if *last != stamp {
                         *last = stamp;
+                        restyled = true;
+                        ordered |= own_order(self.node(*child)) != 0;
                         let mapped = map(self);
                         if cache.tree.style(key).expect("retained style") != &mapped {
                             cache
@@ -1013,6 +1063,7 @@ impl Scene {
                     }
                     key
                 } else {
+                    ordered |= own_order(self.node(*child)) != 0;
                     let key = cache
                         .tree
                         .new_leaf_with_context(map(self), *child)
@@ -1031,6 +1082,12 @@ impl Scene {
                 .set_children(root, &children)
                 .expect("retained children");
             cache.order.clone_from(&ids);
+            restyled = true;
+        }
+        // A child's `order`, set or changed, comes with a restyle; once any
+        // is set, every change of children or styles sorts them again.
+        if ordered || (restyled && cache.reordered) {
+            self.order_children(&mut cache, &ids, &children);
         }
         let mut mapping_options = root_options;
         mapping_options.padding = Default::default();

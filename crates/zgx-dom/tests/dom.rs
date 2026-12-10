@@ -1119,3 +1119,26 @@ fn a_views_id_and_classes_are_the_elements_own() {
     mounted.unmount();
     host.remove();
 }
+
+/// `order` is CSS's.
+#[wasm_bindgen_test]
+fn order_reaches_css() {
+    let runtime = Runtime::new();
+    let host = host();
+    let _mounted = zgx_dom::mount(
+        &runtime,
+        &host,
+        row()
+            .child(column().w(10.).h(10.))
+            .child(column().w(20.).h(10.).order(-1)),
+    );
+    let view = first(&host);
+    let x = |at: u32| {
+        view.children()
+            .item(at)
+            .unwrap()
+            .get_bounding_client_rect()
+            .x()
+    };
+    assert_eq!(x(1), x(0) - 20.);
+}

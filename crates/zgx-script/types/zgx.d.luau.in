@@ -2197,6 +2197,9 @@ export type Styles = {
 	dir: ("ltr" | "rtl")?,
 	grow: number?,
 	shrink: number?,
+	-- Where it is laid out among its flex or grid siblings, lower first (CSS
+	-- `order`); it paints and takes focus in document order.
+	order: number?,
 	basis: Length?,
 	flex_wrap: boolean?,
 	wrap_reverse: boolean?,
@@ -2440,6 +2443,7 @@ export type StyleProps = {
 	direction: Reactive<Direction>?,
 	dir: Reactive<"ltr" | "rtl">?,
 	grow: Reactive<number>?,
+	order: Reactive<number>?,
 	shrink: Reactive<number>?,
 	basis: Reactive<Length>?,
 	flex_wrap: Reactive<boolean>?,
