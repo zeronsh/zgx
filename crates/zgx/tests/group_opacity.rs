@@ -453,3 +453,39 @@ fn a_colour_filter_over_a_blend_groups() {
     let layer = item(&scene, group).expect("its layer paints");
     assert!(layer.isolated);
 }
+
+#[test]
+fn a_colour_filter_set_over_a_blend_groups() {
+    use zgx::scene::BlendMode;
+    let dimmed = Effects {
+        brightness: 0.9,
+        ..Effects::default()
+    };
+    // The blend first, the filter after: it groups all the same, the
+    // blend mixing within it.
+    let (mut scene, group, [a, _]) = pair(70.);
+    scene.set_blend(a, BlendMode::Multiply);
+    scene.flush();
+    assert!(!scene.is_grouped(group));
+    scene.set_effects(group, dimmed);
+    scene.flush();
+    assert!(scene.is_grouped(group) && scene.is_layer(group));
+    assert!(item(&scene, group).expect("its layer paints").isolated);
+    // Set with a transform (an animation's write), likewise.
+    let (mut scene, group, [a, _]) = pair(70.);
+    scene.set_blend(a, BlendMode::Screen);
+    scene.flush();
+    scene.set_transform_and_effects(group, scene.transform(group), dimmed);
+    scene.flush();
+    assert!(scene.is_grouped(group), "set with its transform");
+    // With no blend beneath it, a filter takes no layer.
+    let (mut scene, _, [a, b]) = pair(70.);
+    scene.set_blend(b, BlendMode::Multiply);
+    scene.flush();
+    scene.set_effects(a, dimmed);
+    scene.flush();
+    assert!(
+        !scene.is_grouped(a) && !scene.is_layer(a),
+        "nothing blends in it"
+    );
+}
