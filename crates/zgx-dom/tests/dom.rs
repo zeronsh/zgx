@@ -1119,3 +1119,42 @@ fn a_views_id_and_classes_are_the_elements_own() {
     mounted.unmount();
     host.remove();
 }
+
+/// A text's `overflow_wrap` is CSS's, inherited; wrapping text breaks a
+/// word too wide as native zgx does (`break-word`, its min-content still
+/// its widest word).
+#[wasm_bindgen_test]
+fn overflow_wrap_reaches_css() {
+    use zgx::text_layout::OverflowWrap;
+    let runtime = Runtime::new();
+    let host = host();
+    let _mounted = zgx_dom::mount(
+        &runtime,
+        &host,
+        column()
+            .text_wrap(true)
+            .child(column().child(text("a")))
+            .child(
+                column()
+                    .overflow_wrap(OverflowWrap::Normal)
+                    .child(text("b")),
+            )
+            .child(
+                column()
+                    .overflow_wrap(OverflowWrap::Anywhere)
+                    .child(text("c")),
+            ),
+    );
+    let view = first(&host);
+    let wrap = |at: u32| {
+        let element = view.children().item(at).unwrap();
+        (web_sys::window().unwrap().get_computed_style(&element))
+            .unwrap()
+            .unwrap()
+            .get_property_value("overflow-wrap")
+            .unwrap()
+    };
+    assert_eq!(wrap(0), "break-word");
+    assert_eq!(wrap(1), "normal");
+    assert_eq!(wrap(2), "anywhere");
+}

@@ -533,6 +533,26 @@ pub struct FontStyle {
     pub masked: bool,
     /// Underlined (CSS `text-decoration: underline`): inherited.
     pub underline: Option<TextUnderline>,
+    /// Where a word too wide for its line breaks (CSS `overflow-wrap`):
+    /// inherited.
+    #[doc(hidden)]
+    pub overflow_wrap: OverflowWrap,
+}
+/// Where a word too wide for its line breaks (CSS's `overflow-wrap`).
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum OverflowWrap {
+    /// Never inside a word: a word wider than its line overflows it
+    /// (CSS's `normal`, a browser's default).
+    Normal,
+    /// Between two characters where it doesn't fit, its min-content still
+    /// its widest word (CSS's `break-word`): zgx's default, so a narrow
+    /// box's text stays inside it.
+    #[default]
+    BreakWord,
+    /// As `BreakWord`, and its min-content is its widest character: it
+    /// lets a box shrink to that (CSS's `anywhere`).
+    Anywhere,
 }
 /// An underline under text, `offset` logical pixels below the baseline
 /// (CSS `text-underline-offset`; unset, a tenth of the font size).
@@ -566,6 +586,7 @@ impl Default for FontStyle {
             },
             masked: false,
             underline: None,
+            overflow_wrap: OverflowWrap::BreakWord,
         }
     }
 }

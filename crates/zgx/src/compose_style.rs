@@ -1384,7 +1384,8 @@ pub(crate) fn mount_style_with_intrinsic(
             || resolved.line_height.is_none()
             || resolved.rare().letter_spacing.is_none()
             || resolved.rare().underline.is_none()
-            || resolved.rare().underline_offset.is_none();
+            || resolved.rare().underline_offset.is_none()
+            || resolved.rare().overflow_wrap.is_none();
         let parent_version = inherited.version();
         if tracks_parent && !std::mem::replace(&mut parent_subscribed, true) {
             inherited.subscribe();
@@ -1456,6 +1457,10 @@ pub(crate) fn mount_style_with_intrinsic(
                             .unwrap_or(parent.font.underline.is_some())
                             .then(|| crate::text_layout::TextUnderline::new(offset))
                     },
+                    overflow_wrap: resolved
+                        .rare()
+                        .overflow_wrap
+                        .unwrap_or(parent.font.overflow_wrap),
                 },
             }
         };

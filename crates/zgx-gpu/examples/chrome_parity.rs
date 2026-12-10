@@ -988,7 +988,13 @@ fn render(dir: &std::path::Path, scale: f32) {
         // As a window's host does: boxes on whole device pixels.
         ui.scene.borrow_mut().set_pixel_scale(scale);
         gpu.install_text(&mut ui.scene.borrow_mut());
-        let handle = ui.mount(scene.view);
+        // A word too wide for its line overflows it, as CSS's default
+        // `overflow-wrap: normal` has it (zgx's own breaks it): no page
+        // sets one.
+        let view = scene
+            .view
+            .overflow_wrap(zgx::text_layout::OverflowWrap::Normal);
+        let handle = ui.mount(view);
         ui.prepare_frame();
         let damage = ui.scene.borrow_mut().flush().damage;
         gpu.render(&ui.scene.borrow(), &damage).unwrap();

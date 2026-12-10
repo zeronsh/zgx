@@ -29,7 +29,10 @@ use std::{
     ops::Range,
     sync::Arc,
 };
-use zgx::{rich_text::RichText, text_layout::FontStyle};
+use zgx::{
+    rich_text::RichText,
+    text_layout::{FontStyle, OverflowWrap},
+};
 #[path = "prepared_words.rs"]
 mod words;
 
@@ -229,6 +232,14 @@ impl Key {
         true.hash(&mut hasher);
         Self::hash_span(&mut hasher, &(0..text.len()), font, font_size, (0., 0.));
         hasher.finish()
+    }
+    /// Whether its words break between characters where they don't fit:
+    /// all but `OverflowWrap::Normal`'s, which cosmic-text's word wrapping
+    /// lays out and the lines it makes measure (no words, no compact).
+    fn breaks_words(&self) -> bool {
+        self.spans
+            .first()
+            .is_none_or(|span| span.1.overflow_wrap != OverflowWrap::Normal)
     }
     /// Whether this is plain text's key (`plain_hash`).
     fn is_plain(&self, text: &str, font_size: f32, font: &FontStyle) -> bool {
@@ -1011,6 +1022,10 @@ impl Entry {
             self.laid = Some(width);
             return;
         }
+        let wrap = match self.key.breaks_words() {
+            true => Wrap::WordOrGlyph,
+            false => Wrap::Word,
+        };
         let lines = self.lines.as_mut().expect("shaped lines");
         for line in lines.iter_mut() {
             line.reset_layout();
@@ -1018,7 +1033,7 @@ impl Entry {
                 fonts,
                 self.metrics.font_size,
                 crate::text::wrap_width(width),
-                Wrap::WordOrGlyph,
+                wrap,
                 Ellipsize::None,
                 None,
                 TAB_WIDTH,
@@ -1559,6 +1574,12 @@ impl TextCache {
     /// measures unwrapped, worked out from the words `rich` was shaped
     /// into where they are its lines' words (`min_content_plain`).
     pub fn min_content(&mut self, fonts: &mut FontSystem, rich: &RichText) -> (f32, f32) {
+        // Breaking anywhere: a character a line (`min_content_anywhere`).
+        if let [first, ..] = rich.runs()
+            && first.font.overflow_wrap == OverflowWrap::Anywhere
+        {
+            return self.measure(fonts, rich, Some(0.));
+        }
         if Self::handles(rich) && !rich.text().contains(['\n', '\r']) {
             let hash = self.entry(fonts, Source::Rich(rich), false, Need::Measure);
             let size = self.entries[&hash].min_content(rich.text());
@@ -1581,6 +1602,9 @@ impl TextCache {
         font_size: f32,
         font: &FontStyle,
     ) -> (f32, f32) {
+        if font.overflow_wrap == OverflowWrap::Anywhere {
+            return self.min_content_anywhere(fonts, text, font_size, font);
+        }
         if Self::handles_plain(text, font_size) && !text.contains(['\n', '\r']) {
             let hash = self.plain_entry(fonts, text, font_size, font, Need::Measure);
             let size = self.entries[&hash].min_content(text);
@@ -1590,6 +1614,20 @@ impl TextCache {
             }
         }
         self.min_content_copy(fonts, text, font_size, font)
+    }
+    /// `min_content_plain` of text that breaks anywhere
+    /// (`OverflowWrap::Anywhere`): laid out with no room, a character a
+    /// line, as wide as its widest.
+    #[cold]
+    #[inline(never)]
+    fn min_content_anywhere(
+        &mut self,
+        fonts: &mut FontSystem,
+        text: &Arc<str>,
+        font_size: f32,
+        font: &FontStyle,
+    ) -> (f32, f32) {
+        self.measure_plain(fonts, text, font_size, font, Some(0.))
     }
     /// `min_content_plain` by measuring `min_content_lines`' copy of
     /// `text`: one line a word. A line's kana or hangul say what language
@@ -2052,7 +2090,11 @@ impl TextCache {
             for line in &mut lines {
                 line.shape(fonts, TAB_WIDTH);
             }
-            let compact = Compact::of(&lines, metrics.font_size, &mut self.slab);
+            // (A compact follows word-or-glyph wrapping.)
+            let compact = match key.breaks_words() {
+                true => Compact::of(&lines, metrics.font_size, &mut self.slab),
+                false => None,
+            };
             // Text that is not drawn keeps no glyphs it can be measured without.
             let detached = need == Need::Detached && compact.is_some();
             let entry = Entry {
@@ -2182,6 +2224,10 @@ impl TextCache {
                 }
             },
         };
+        // Words follow word-or-glyph wrapping.
+        if base.overflow_wrap == OverflowWrap::Normal {
+            return None;
+        }
         // The words of the paragraph it grew from, to where they hold, and
         // its lines: taken, not copied (it is superseded, and goes as this
         // is prepared: `drop_superseded`), so a chunk costs its own words.
