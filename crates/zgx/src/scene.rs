@@ -985,6 +985,15 @@ pub enum ClipShape {
         /// Its centre, from the box's top-left.
         at: (crate::layout::Length, crate::layout::Length),
     },
+    /// A polygon (`polygon(x y, …)`): its corners from the box's top-left,
+    /// their percentages of its width and height. Cut by a mask of its
+    /// coverage, as an ellipse.
+    Polygon {
+        /// Its corners, in order.
+        points: Arc<[(crate::layout::Length, crate::layout::Length)]>,
+        /// Filled by the even-odd rule (`evenodd`) rather than the nonzero.
+        even_odd: bool,
+    },
 }
 /// A clip shape's radius (`ClipShape`): a length (a percentage of the box's
 /// diagonal over √2, as CSS's), or to the box's sides nearest or farthest
@@ -1021,9 +1030,12 @@ impl ShapeRadius {
     }
 }
 impl ClipShape {
-    /// Its centre and radii across and down in `bounds` (its box).
-    fn ellipse(&self, bounds: Rect) -> ((f32, f32), (f32, f32)) {
-        let (ClipShape::Circle { at, .. } | ClipShape::Ellipse { at, .. }) = self;
+    /// Its centre and radii across and down in `bounds` (its box), a
+    /// circle's or an ellipse's.
+    fn ellipse(&self, bounds: Rect) -> Option<((f32, f32), (f32, f32))> {
+        let (ClipShape::Circle { at, .. } | ClipShape::Ellipse { at, .. }) = self else {
+            return None;
+        };
         let (x, y) = (
             bounds.x + of(at.0, bounds.width),
             bounds.y + of(at.1, bounds.height),
@@ -1040,8 +1052,24 @@ impl ClipShape {
                 radii.0.resolve(&across, bounds.width),
                 radii.1.resolve(&down, bounds.height),
             ),
+            ClipShape::Polygon { .. } => return None,
         };
-        ((x, y), radii)
+        Some(((x, y), radii))
+    }
+    /// A polygon's corners in `bounds`; none for the round shapes.
+    fn corners(&self, bounds: Rect) -> Vec<(f32, f32)> {
+        let ClipShape::Polygon { points, .. } = self else {
+            return Vec::new();
+        };
+        points
+            .iter()
+            .map(|(x, y)| {
+                (
+                    bounds.x + of(*x, bounds.width),
+                    bounds.y + of(*y, bounds.height),
+                )
+            })
+            .collect()
     }
     /// Whether it is cut by a mask of its coverage (`ImageMask`), made at a
     /// flush, rather than as a rounded clip.
@@ -1050,19 +1078,53 @@ impl ClipShape {
     }
     /// The box around it in `bounds`.
     fn bounds(&self, bounds: Rect) -> Rect {
-        let ((x, y), (rx, ry)) = self.ellipse(bounds);
-        Rect::new(x - rx, y - ry, 2. * rx, 2. * ry)
+        if let Some(((x, y), (rx, ry))) = self.ellipse(bounds) {
+            return Rect::new(x - rx, y - ry, 2. * rx, 2. * ry);
+        }
+        let corners = self.corners(bounds);
+        let Some(&(x, y)) = corners.first() else {
+            return Rect::default();
+        };
+        let (mut min, mut max) = ((x, y), (x, y));
+        for &(x, y) in &corners {
+            min = (min.0.min(x), min.1.min(y));
+            max = (max.0.max(x), max.1.max(y));
+        }
+        Rect::new(min.0, min.1, max.0 - min.0, max.1 - min.1)
     }
     /// Whether `point` is inside it in `bounds`.
     fn contains(&self, bounds: Rect, point: (f32, f32)) -> bool {
-        let ((x, y), (rx, ry)) = self.ellipse(bounds);
-        rx > 0. && ry > 0. && ((point.0 - x) / rx).hypot((point.1 - y) / ry) <= 1.
+        if let Some(((x, y), (rx, ry))) = self.ellipse(bounds) {
+            return rx > 0. && ry > 0. && ((point.0 - x) / rx).hypot((point.1 - y) / ry) <= 1.;
+        }
+        let ClipShape::Polygon { even_odd, .. } = self else {
+            return false;
+        };
+        let corners = self.corners(bounds);
+        // The winding number: edges crossing the point's row, by direction.
+        let mut winding = 0i32;
+        for (i, &(x0, y0)) in corners.iter().enumerate() {
+            let (x1, y1) = corners[(i + 1) % corners.len()];
+            if (y0 <= point.1) == (y1 <= point.1) {
+                continue;
+            }
+            let x = x0 + (point.1 - y0) / (y1 - y0) * (x1 - x0);
+            if x > point.0 {
+                winding += if y1 > y0 { 1 } else { -1 };
+            }
+        }
+        match even_odd {
+            true => winding % 2 != 0,
+            false => winding != 0,
+        }
     }
     /// A circle as a rounded clip ahead of `inherited` in `bounds`.
     #[cold]
     #[inline(never)]
     fn rounded(&self, inherited: RoundedClip, bounds: Rect) -> RoundedClip {
-        let r = self.ellipse(bounds).1.0;
+        let Some((_, (r, _))) = self.ellipse(bounds) else {
+            return inherited;
+        };
         [
             Some(RoundRect {
                 rect: self.bounds(bounds),
@@ -1072,41 +1134,57 @@ impl ClipShape {
             inherited[0],
         ]
     }
+    /// Its outline in `bounds`, close enough at `scale` pixels a point, and
+    /// whether it fills by the even-odd rule.
+    fn outline(&self, bounds: Rect, scale: f32) -> (Vec<(f32, f32)>, bool) {
+        match (self, self.ellipse(bounds)) {
+            (_, Some((centre, radii))) if radii.0 > 0. && radii.1 > 0. => {
+                (crate::clip_raster::ellipse(centre, radii, scale), false)
+            }
+            (ClipShape::Polygon { even_odd, .. }, _) => (self.corners(bounds), *even_odd),
+            _ => (Vec::new(), false),
+        }
+    }
     /// Its coverage in a box `size` large at `scale` pixels a point, times
     /// `own`'s alpha (a mask the node has of its own), as a mask: a pixel
     /// around it, on whole pixels from the box's corner.
     fn coverage(&self, size: (f32, f32), scale: f32, own: Option<&ImageMask>) -> Option<ImageMask> {
         let bounds = Rect::new(0., 0., size.0, size.1);
-        let ((x, y), (rx, ry)) = self.ellipse(bounds);
-        let drawn = scale > 0. && rx > 0. && ry > 0. && (x + y + rx + ry).is_finite();
+        let around = self.bounds(bounds);
+        let drawn = scale > 0.
+            && around.width > 0.
+            && around.height > 0.
+            && (around.x + around.y + around.width + around.height).is_finite();
         if !drawn {
             return None;
         }
         // At most 4096 pixels a side: a larger shape's mask is coarser.
-        let most = (rx.max(ry) * 2. + 2.) * scale;
+        let most = (around.width.max(around.height) + 2.) * scale;
         let scale = if most > 4096. {
             scale * 4096. / most
         } else {
             scale
         };
         let first = (
-            ((x - rx) * scale).floor() - 1.,
-            ((y - ry) * scale).floor() - 1.,
+            (around.x * scale).floor() - 1.,
+            (around.y * scale).floor() - 1.,
         );
         let last = (
-            ((x + rx) * scale).ceil() + 1.,
-            ((y + ry) * scale).ceil() + 1.,
+            ((around.x + around.width) * scale).ceil() + 1.,
+            ((around.y + around.height) * scale).ceil() + 1.,
         );
         let (width, height) = ((last.0 - first.0) as usize, (last.1 - first.1) as usize);
         if width == 0 || height == 0 {
             return None;
         }
-        let outline: Vec<(f32, f32)> = crate::clip_raster::ellipse(
-            (x * scale - first.0, y * scale - first.1),
-            (rx * scale, ry * scale),
-            1.,
-        );
-        let covered = crate::clip_raster::coverage(&outline, width, height);
+        let (outline, even_odd) = self.outline(bounds, scale);
+        // A polygon may cross itself: four rows a pixel.
+        let rows = if self.ellipse(bounds).is_some() { 1 } else { 4 };
+        let outline: Vec<(f32, f32)> = outline
+            .into_iter()
+            .map(|(x, y)| (x * scale - first.0, y * scale - first.1))
+            .collect();
+        let covered = crate::clip_raster::coverage(&outline, width, height, even_odd, rows);
         let offset = (first.0 / scale, first.1 / scale);
         let mut pixels = Vec::with_capacity(width * height * 4);
         for (at, coverage) in covered.into_iter().enumerate() {

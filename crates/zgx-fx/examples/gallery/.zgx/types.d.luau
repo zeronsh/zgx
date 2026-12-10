@@ -684,6 +684,7 @@ export type ClipRadius = number | string | boolean
 export type ClipPath =
 	{ circle: ClipRadius, at: { number | string }? }
 	| { ellipse: { ClipRadius } | boolean, at: { number | string }? }
+	| { polygon: { { number | string } }, fill: ("nonzero" | "evenodd")? }
 export type TextAlign = "start" | "end" | "left" | "center" | "right"
 -- "mono" (or "monospace"), "sans" ("sans-serif"), "serif", or a family name.
 -- A family name, or a font token (`FontToken`).

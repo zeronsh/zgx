@@ -331,6 +331,7 @@ radial_prop :: proc(s: Style, r: Radial_Gradient) -> Prop {
 Clip_Shape :: union {
 	Clip_Circle,
 	Clip_Ellipse,
+	Clip_Polygon,
 }
 // A circle (CSS `circle()`): its radius in points, `ui.pct` of the box's
 // diagonal over √2, or to its nearest or farthest side (unsaid, the
@@ -348,6 +349,20 @@ Clip_Circle :: struct {
 Clip_Ellipse :: struct {
 	rx, ry: Clip_Radius,
 	x, y:   union {
+		f32,
+		Percent,
+	},
+}
+// A polygon (CSS `polygon()`): its corners in points or `ui.pct` of the
+// box's width and height, filled by the nonzero rule or, with `even_odd`,
+// the even-odd one. Its corners are copied to the temp allocator, live
+// until the tree is mounted.
+Clip_Polygon :: struct {
+	points:   []Clip_Point,
+	even_odd: bool,
+}
+Clip_Point :: struct {
+	x, y: union {
 		f32,
 		Percent,
 	},
@@ -373,6 +388,26 @@ clip_radius :: proc(r: Clip_Radius) -> (value: f32, kind: u64) {
 		return 0, 2 if v == .Closest_Side else 3
 	}
 	return 0, 2
+}
+// A polygon's corner as the binding reads it (`RawClipPoint`).
+@(private = "file")
+Raw_Clip_Point :: struct {
+	x, y:      f32,
+	fractions: u32,
+}
+// A length and whether it is a fraction (unsaid, 0).
+@(private = "file")
+clip_length :: proc(l: union {
+		f32,
+		Percent,
+	}) -> (value: f32, fraction: u32) {
+	switch v in l {
+	case f32:
+		return v, 0
+	case Percent:
+		return v.fraction, 1
+	}
+	return 0, 0
 }
 // A centre's place and which of its two are fractions (`b`'s bits 8, 9).
 @(private = "file")
@@ -411,6 +446,21 @@ clip_prop :: proc(s: Style, c: Clip_Shape) -> Prop {
 			a = pack(rx, ry),
 			b = x_kind | y_kind << 16 | fractions,
 			c = at,
+		}
+	case Clip_Polygon:
+		raw := make([]Raw_Clip_Point, len(shape.points), context.temp_allocator)
+		for point, i in shape.points {
+			x, x_fraction := clip_length(point.x)
+			y, y_fraction := clip_length(point.y)
+			raw[i] = {x, y, x_fraction | y_fraction << 1}
+		}
+		return {
+			prop = u16(s),
+			tag = TAG_CLIP_SHAPE,
+			word = 2,
+			a = u64(uintptr(raw_data(raw))),
+			b = u64(len(raw)),
+			c = 1 if shape.even_odd else 0,
 		}
 	}
 	return {prop = u16(s), tag = TAG_CLIP_SHAPE, word = 0xff}

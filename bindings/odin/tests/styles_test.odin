@@ -221,7 +221,7 @@ text_and_mask_gradients_radials_and_text_shadows_build :: proc(t: ^testing.T) {
 clip_paths_take_the_pointer_only_inside_their_shape :: proc(t: ^testing.T) {
 	h := ui.headless()
 	defer ui.destroy(h)
-	clicks: [3]int
+	clicks: [5]int
 	count :: proc(n: ^int) {n^ += 1}
 	ui.mount(h, ui.column({
 		// The middle of the box, inside its circle (the nearest side's).
@@ -236,11 +236,26 @@ clip_paths_take_the_pointer_only_inside_their_shape :: proc(t: ^testing.T) {
 		ui.div({ui.w(80), ui.h(40), ui.clip_path(ui.Clip_Ellipse{ry = 2, y = 4}),
 			ui.button({ui.w(80), ui.h(40), ui.on_click(count, &clicks[2]), "flat"}),
 		}),
+		// A triangle, its apex at the top's middle: the middle in.
+		ui.div({ui.w(80), ui.h(40),
+			ui.clip_path(ui.Clip_Polygon{points = {{x = ui.pct(50)}, {x = ui.pct(100), y = ui.pct(100)}, {y = 40}}}),
+			ui.button({ui.w(80), ui.h(40), ui.on_click(count, &clicks[3]), "wedge"}),
+		}),
+		// The same triangle twice over, even-odd: the middle out.
+		ui.div({ui.w(80), ui.h(40),
+			ui.clip_path(ui.Clip_Polygon{
+				points = {{x = 40}, {x = 80, y = 40}, {y = 40}, {x = 40}, {x = 80, y = 40}, {y = 40}},
+				even_odd = true,
+			}),
+			ui.button({ui.w(80), ui.h(40), ui.on_click(count, &clicks[4]), "twice"}),
+		}),
 	}))
 	ui.wait(h, 0)
 	testing.expect(t, ui.click(h, "inside"))
 	ui.click(h, "outside")
 	ui.click(h, "flat")
+	testing.expect(t, ui.click(h, "wedge"))
+	ui.click(h, "twice")
 	ui.wait(h, 0)
-	testing.expect_value(t, clicks, [3]int{1, 0, 0})
+	testing.expect_value(t, clicks, [5]int{1, 0, 0, 1, 0})
 }
