@@ -179,6 +179,7 @@ ui.toggle                                 toggle
 ui.tokens                                 token
 ui.variants                               variants
 
+rust:zgx::deep                            not-for-apps: the engine's guard for its own recursions over a tree (mounting, lowering, layout), which runs them on a fresh stack segment when the thread's runs low; an app's trees go through it already
 rust:zgx::theme                           theme
 rust:zgx::theme::Appearance                      follow_system_theme
 rust:zgx::theme::ColorToken                      Color_Token
