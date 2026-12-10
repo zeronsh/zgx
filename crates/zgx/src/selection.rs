@@ -2821,16 +2821,17 @@ fn font_size(scene: &Scene, id: NodeId) -> f32 {
 }
 
 /// `offset` into `id`'s text as an offset into its semantic value, which
-/// leaves inline icons' placeholders out.
+/// leaves inline icons' placeholders out (a tall icon's is its box's
+/// character, as long).
 fn semantic_offset(scene: &Scene, id: NodeId, offset: usize) -> usize {
     match scene.kind(id) {
         NodeKind::RichText { text } => {
-            let icon = crate::compose_rich::ICON_PLACEHOLDER;
-            offset
-                - text.text()[..boundary(text.text(), offset)]
-                    .matches(icon)
-                    .count()
-                    * icon.len()
+            let before = &text.text()[..boundary(text.text(), offset)];
+            let icons = before
+                .matches(crate::compose_rich::ICON_PLACEHOLDER)
+                .count()
+                + before.matches(crate::rich_text::INLINE_BOX_CHAR).count();
+            offset - icons * crate::compose_rich::ICON_PLACEHOLDER.len()
         }
         _ => offset,
     }
@@ -2845,7 +2846,8 @@ fn scene_offset(scene: &Scene, id: NodeId, semantic: usize) -> usize {
     let (mut seen, mut offset) = (0, 0);
     let text = text.text();
     while offset < text.len() {
-        if text[offset..].starts_with(icon) {
+        let rest = &text[offset..];
+        if rest.starts_with(icon) || rest.starts_with(crate::rich_text::INLINE_BOX_CHAR) {
             offset += icon.len();
             continue;
         }
