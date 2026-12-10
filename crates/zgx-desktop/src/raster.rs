@@ -1165,7 +1165,29 @@ impl Raster {
                 && placed.height > 0.
                 && let Some(inside) = intersect(bounds, clip)
             {
-                self.image(placed, inside, &image, effects);
+                // Tiled, a copy at every step it tiles by over what shows
+                // (the first and last cut by `inside`), at most a cap's worth.
+                let (across, down) = layout.repeat.axes();
+                let steps = |tiles: bool, at: f32, step: f32, from: f32, to: f32| {
+                    let (first, last) = match tiles {
+                        true => (
+                            ((from - at) / step).floor() as i64,
+                            ((to - at) / step).ceil() as i64,
+                        ),
+                        false => (0, 1),
+                    };
+                    (first..last.max(first + 1)).map(move |k| at + k as f32 * step)
+                };
+                let (right, bottom) = (inside.x + inside.width, inside.y + inside.height);
+                let tiles = steps(down, placed.y, placed.height, inside.y, bottom)
+                    .flat_map(|y| {
+                        steps(across, placed.x, placed.width, inside.x, right)
+                            .map(move |x| Rect::new(x, y, placed.width, placed.height))
+                    })
+                    .take(TILES_MOST);
+                for tile in tiles {
+                    self.image(tile, inside, &image, effects);
+                }
             }
             if style.has_border() {
                 let mut border = border_part(&staged, true);
@@ -2240,6 +2262,7 @@ mod tests {
                         layout: zgx::decoration::BackgroundLayout {
                             position: (0.25, 1.),
                             size: Some((20., 10.)),
+                            ..Default::default()
                         },
                     }),
                     ..Default::default()
@@ -2264,6 +2287,55 @@ mod tests {
         assert_eq!(at(18, 45), 0x323232);
         assert_eq!(at(42, 45), 0x323232);
         assert_eq!(at(30, 38), 0x323232);
+    }
+    /// A tiled background image (`ImageRepeat`): a copy at every step over
+    /// the box, from where it lies.
+    #[test]
+    fn background_images_tile_from_where_they_lie() {
+        let stripes = std::sync::Arc::new(
+            zgx::image::ImageData::new(2, 1, [[255, 0, 0, 255], [0, 0, 255, 255]].concat())
+                .unwrap(),
+        );
+        let mut s = scene();
+        let card = s.append(
+            s.root(),
+            NodeKind::Quad(zgx::scene::QuadStyle {
+                fill: Color(50, 50, 50, 255),
+                decoration: Some(std::sync::Arc::new(zgx::decoration::Decoration {
+                    background: Some(zgx::decoration::Background::Image {
+                        image: stripes,
+                        fit: zgx::style::ObjectFit::None,
+                        layout: zgx::decoration::BackgroundLayout {
+                            repeat: zgx::decoration::ImageRepeat::RepeatX,
+                            ..Default::default()
+                        },
+                    }),
+                    ..Default::default()
+                })),
+                ..Default::default()
+            }),
+            Style {
+                width: Some(60.),
+                height: Some(40.),
+                ..Default::default()
+            },
+        );
+        s.set_transform(card, Transform { x: 10., y: 10. });
+        let mut raster = Raster::new(100, 80);
+        let (pixels, full) = incremental_and_full(&mut raster, &mut s);
+        assert_eq!(pixels, full);
+        let at = |x: usize, y: usize| pixels[y * 100 + x];
+        // Centred at (39, 29.5 → 30), across the row: red on even columns
+        // from the box's left edge (39 less an odd 29), blue on odd.
+        assert_eq!(at(39, 30), 0xff0000);
+        assert_eq!(at(40, 30), 0x0000ff);
+        assert_eq!(at(10, 30), 0x0000ff);
+        assert_eq!(at(68, 30), 0x0000ff);
+        assert_eq!(at(69, 30), 0xff0000);
+        assert_eq!(at(11, 30), 0xff0000);
+        // Its row alone.
+        assert_eq!(at(20, 31), 0x323232);
+        assert_eq!(at(20, 29), 0x323232);
     }
     #[test]
     fn background_images_paint_between_fill_and_border() {
@@ -2686,6 +2758,9 @@ fn tint(color: Color, matrix: Option<zgx::scene::ColorMatrix>) -> Color {
     };
     Color(row(m[0]), row(m[1]), row(m[2]), color.3)
 }
+/// The most copies of a tiled background image drawn (`ImageRepeat`): past
+/// that, a box of tiny tiles shows the first.
+const TILES_MOST: usize = 16384;
 /// What of `style` an item paints when its border is drawn over its content
 /// (`QuadStyle::border_over`): the border alone in the `border_pass`, the
 /// rest before it; otherwise all of it.

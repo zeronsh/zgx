@@ -98,9 +98,11 @@ pub(crate) struct MetalFrame {
     /// past a box's middle, continuous corners), compiled with the first
     /// frame drawing one (`None`: it did not compile).
     corners: std::cell::OnceCell<Option<Pipeline>>,
-    /// Pixelated images' pipelines, their sampler nearest (`full`, `basic`,
-    /// `opaque`), compiled with the first (`None`: they did not compile).
-    nearest: std::cell::OnceCell<Option<[Pipeline; 3]>>,
+    /// Pixelated and repeated images' pipelines (`full`, `basic`,
+    /// `opaque`), one set for each `Sampling`, their sampler nearest or
+    /// wrapping round, compiled with the first (`None`: they did not
+    /// compile).
+    sampled: [std::cell::OnceCell<Option<[Pipeline; 3]>>; 3],
     /// Polyline strokes' library and pipelines, compiled with the first
     /// (None: not here).
     polyline: std::cell::OnceCell<Option<Polylines>>,
@@ -292,7 +294,7 @@ impl MetalFrame {
             fills: Default::default(),
             image_effects: std::cell::OnceCell::new(),
             corners: std::cell::OnceCell::new(),
-            nearest: std::cell::OnceCell::new(),
+            sampled: Default::default(),
             polyline: std::cell::OnceCell::new(),
             warm: std::cell::OnceCell::new(),
         })
@@ -558,7 +560,7 @@ impl MetalFrame {
             buffer,
             encoder,
             current: None,
-            nearest: false,
+            sampling: None,
             scissor: None,
             vertices: {
                 use objc2::Message;
@@ -572,13 +574,20 @@ impl MetalFrame {
         frame
     }
 
-    /// `shading`'s pipeline sampling its texture's nearest texel, for a
-    /// pixelated image: `DRAW_MSL` with its inline sampler nearest,
+    /// `shading`'s pipeline sampling its texture as `sampling` has it, for
+    /// a pixelated or repeated image: `DRAW_MSL` with its inline sampler
+    /// nearest or wrapping round,
     /// compiled with the first. `None` if it doesn't compile (the image then
     /// draws smooth).
-    fn nearest_pipeline(&self, shading: Shading) -> Option<Pipeline> {
-        let pipelines = self.nearest.get_or_init(|| {
-            let source = DRAW_MSL.replace("filter::linear", "filter::nearest");
+    fn sampled_pipeline(&self, shading: Shading, sampling: crate::Sampling) -> Option<Pipeline> {
+        let pipelines = self.sampled[sampling.index()].get_or_init(|| {
+            let mut source = DRAW_MSL.to_owned();
+            if sampling.nearest() {
+                source = source.replace("filter::linear", "filter::nearest");
+            }
+            if sampling.repeat() {
+                source = source.replace("address::clamp_to_edge", "address::repeat");
+            }
             let draw = Library::translated(&self.device, &source, Kind::Quads).ok()?;
             let pipeline = |vertex: &str, fragment: &str, blend: Blend| {
                 draw.pipeline(
@@ -648,8 +657,9 @@ impl MetalFrame {
 #[derive(Clone, Copy, PartialEq)]
 enum Bound {
     Quads(Shading),
-    /// As `Quads`, sampling the nearest texel (`Pass::nearest`).
-    Nearest(Shading),
+    /// As `Quads`, sampling as a pixelated or repeated image does
+    /// (`Frame::sampling`).
+    Sampled(Shading, crate::Sampling),
     FullClear,
     CopyOffset,
 }
@@ -699,8 +709,9 @@ pub(crate) struct Frame {
     buffer: CommandBuffer,
     encoder: Encoder,
     current: Option<Bound>,
-    /// Quads sample their texture's nearest texel (a pixelated image's).
-    nearest: bool,
+    /// How quads sample their texture: a pixelated image's nearest texel, a
+    /// repeated one's wrapping round (`None`: smoothly, to its edges).
+    sampling: Option<crate::Sampling>,
     /// The scissor last set on `encoder`: setting it again costs the
     /// driver as much as a change (most batches share their region's).
     scissor: Option<(u32, u32, u32, u32)>,
@@ -965,18 +976,18 @@ impl Frame {
         self.current = Some(bound);
         let pipeline = match bound {
             Bound::Quads(shading) => frame.pipeline(shading),
-            Bound::Nearest(shading) => frame
-                .nearest_pipeline(shading)
+            Bound::Sampled(shading, sampling) => frame
+                .sampled_pipeline(shading, sampling)
                 .unwrap_or_else(|| frame.pipeline(shading)),
             Bound::FullClear => frame.full_clear.clone(),
             Bound::CopyOffset => frame.copy_offset.clone(),
         };
         self.encoder.setRenderPipelineState(&pipeline);
     }
-    /// Whether quads sample their texture's nearest texel from here: a
-    /// pixelated image's (`TextureSource::Pixelated`).
-    pub(crate) fn nearest(&mut self, on: bool) {
-        self.nearest = on;
+    /// How quads sample their texture from here: a pixelated image's
+    /// nearest texel, a repeated one's wrapping round (`TextureSource::Sampled`).
+    pub(crate) fn sampling(&mut self, sampling: Option<crate::Sampling>) {
+        self.sampling = sampling;
     }
     /// The texture fragments sample: the atlas, or for catch-up copies the
     /// shown surface.
@@ -1025,8 +1036,10 @@ impl Frame {
                 true,
             ) => Bound::FullClear,
             (Shading::Basic | Shading::Opaque, true) => Bound::Quads(Shading::Opaque),
-            (shading, false) if self.nearest => Bound::Nearest(shading),
-            (shading, false) => Bound::Quads(shading),
+            (shading, false) => match self.sampling {
+                Some(sampling) => Bound::Sampled(shading, sampling),
+                None => Bound::Quads(shading),
+            },
         };
         self.bind(frame, bound);
         self.draw(instances);

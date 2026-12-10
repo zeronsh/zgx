@@ -3396,11 +3396,45 @@ type Backdrop = (
 enum TextureSource {
     Atlas,
     Image(u64),
-    /// An image sampled pixelated (`Scene::image_rendering`): its nearest
-    /// texel, through a sampler of its own (`NearestBinds`; Metal's and
-    /// Direct3D 11's frames bind theirs).
-    Pixelated(u64),
+    /// An image sampled otherwise than smoothly to its edges: pixelated
+    /// (`Scene::image_rendering`), its nearest texel, or repeated (a tiled
+    /// background, `ImageRepeat`), through a sampler of its own
+    /// (`SampledBinds`; Metal's and Direct3D 11's frames bind theirs).
+    Sampled(u64, Sampling),
     Layer(NodeId),
+}
+/// How a `TextureSource::Sampled` image's texels are read: its nearest
+/// (`NEAREST`, a pixelated image's), past its edges wrapping round
+/// (`REPEAT`, a tiled background's), or both; never neither.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct Sampling(u8);
+impl Sampling {
+    pub(crate) const NEAREST: u8 = 1;
+    pub(crate) const REPEAT: u8 = 2;
+    /// `nearest` and `repeat` together, if either.
+    fn of(nearest: bool, repeat: bool) -> Option<Self> {
+        let bits = u8::from(nearest) * Self::NEAREST + u8::from(repeat) * Self::REPEAT;
+        (bits != 0).then_some(Self(bits))
+    }
+    pub(crate) fn nearest(self) -> bool {
+        self.0 & Self::NEAREST != 0
+    }
+    pub(crate) fn repeat(self) -> bool {
+        self.0 & Self::REPEAT != 0
+    }
+    /// Its place among the three (0 to 2).
+    pub(crate) fn index(self) -> usize {
+        usize::from(self.0) - 1
+    }
+}
+impl TextureSource {
+    /// How its texels are read (`None`: smoothly, clamped to its edges).
+    fn sampling(self) -> Option<Sampling> {
+        match self {
+            TextureSource::Sampled(_, sampling) => Some(sampling),
+            _ => None,
+        }
+    }
 }
 #[derive(Clone)]
 struct Draw {
@@ -5863,9 +5897,9 @@ pub struct GpuRenderer {
     #[cfg(own_surfaces)]
     copy_offset: Option<wgpu::RenderPipeline>,
     canvases: canvas::CanvasCache,
-    /// Pixelated images' nearest samplers (`image_source`): none until one
-    /// draws.
-    nearest: Option<Box<NearestBinds>>,
+    /// Pixelated and repeated images' samplers (`image_source`): none until
+    /// one draws.
+    sampled: Option<Box<SampledBinds>>,
     /// Dashed and dotted outlines (`Scene::outline_style`), rasterized: none
     /// until one draws.
     outlines: Option<Box<OutlineRasters>>,
@@ -6646,7 +6680,7 @@ impl GpuRenderer {
             #[cfg(target_os = "macos")]
             wide_until: None,
             canvases: Default::default(),
-            nearest: None,
+            sampled: None,
             outlines: None,
             svgs: Default::default(),
             blur_pipelines: None,
@@ -8324,11 +8358,14 @@ impl GpuRenderer {
         self.ramps
             .retain(|key, ramp| shown.contains(key) || images.contains_key(&ramp.id()));
         self.retire_canvas_images();
-        // Pixelated images' bind groups go with their textures; with the last, all.
-        if let Some(nearest) = &mut self.nearest {
-            nearest.binds.retain(|id, _| self.images.contains_key(id));
-            if nearest.binds.is_empty() {
-                self.nearest = None;
+        // Pixelated and repeated images' bind groups go with their textures;
+        // with the last, all.
+        if let Some(sampled) = &mut self.sampled {
+            sampled
+                .binds
+                .retain(|(id, _), _| self.images.contains_key(id));
+            if sampled.binds.is_empty() {
+                self.sampled = None;
             }
         }
         // Outlines still dashed or dotted keep their rasters; with the last, all.
@@ -11258,6 +11295,8 @@ impl GpuRenderer {
                 let bounds = item.bounds;
                 let fade = [bounds.x, bounds.y, bounds.width, bounds.height];
                 let mut canvas_image = None;
+                // A tiled background's image, sampled wrapping round.
+                let mut canvas_repeats = false;
                 // A canvas drawn as quads clips them to its box, as its raster is.
                 let mut canvas_clip = None;
                 // And its polyline strokes, if any, drawn apart (`push_draw`).
@@ -11574,6 +11613,8 @@ impl GpuRenderer {
                                 {
                                     quads.push(quad);
                                     canvas_image = Some(image.id());
+                                    canvas_repeats =
+                                        layout.repeat != zgx::decoration::ImageRepeat::NoRepeat;
                                 }
                                 if let Some(zgx::decoration::Background::Shader(shader)) = style
                                     .decoration
@@ -12774,9 +12815,9 @@ impl GpuRenderer {
                         clip: draw_clip,
                         bounds: drawn,
                         source: if let Some(image) = canvas_image {
-                            self.image_source(scene, item.id, image)
+                            self.image_source(scene, item.id, image, canvas_repeats)
                         } else if let NodeKind::Image(image) = item.kind {
-                            self.image_source(scene, item.id, image.id())
+                            self.image_source(scene, item.id, image.id(), false)
                         } else {
                             TextureSource::Atlas
                         },
@@ -13063,7 +13104,7 @@ impl GpuRenderer {
                 .all(|draw| match draw.source {
                 TextureSource::Atlas => true,
                 TextureSource::Layer(id) => self.layers.contains_key(&id),
-                TextureSource::Image(id) | TextureSource::Pixelated(id) => {
+                TextureSource::Image(id) | TextureSource::Sampled(id, _) => {
                     self.images.get(&id).is_some_and(|image| image.2.is_some())
                 }
             })
@@ -13686,9 +13727,9 @@ impl GpuRenderer {
                             return;
                         };
                         if batch.source != sampled {
-                            pass.nearest(matches!(batch.source, TextureSource::Pixelated(_)));
+                            pass.sampling(batch.source.sampling());
                             let texture = match batch.source {
-                                TextureSource::Image(image) | TextureSource::Pixelated(image) => {
+                                TextureSource::Image(image) | TextureSource::Sampled(image, _) => {
                                     self.images.get(&image).and_then(|image| image.2.as_ref())
                                 }
                                 TextureSource::Layer(layer) => {
@@ -13755,9 +13796,9 @@ impl GpuRenderer {
                             return;
                         };
                         if batch.source != sampled {
-                            pass.nearest(matches!(batch.source, TextureSource::Pixelated(_)));
+                            pass.sampling(batch.source.sampling());
                             let texture = match batch.source {
-                                TextureSource::Image(image) | TextureSource::Pixelated(image) => {
+                                TextureSource::Image(image) | TextureSource::Sampled(image, _) => {
                                     self.images.get(&image).and_then(|image| image.2.as_ref())
                                 }
                                 TextureSource::Layer(layer) => {
@@ -13912,7 +13953,7 @@ impl GpuRenderer {
     #[cfg(d3d11)]
     fn d3d11_leave_out(&self, draws: &mut [Draw]) {
         for draw in draws.iter_mut() {
-            if let TextureSource::Image(id) | TextureSource::Pixelated(id) = draw.source
+            if let TextureSource::Image(id) | TextureSource::Sampled(id, _) = draw.source
                 && id != effects::EFFECT_ATLAS
                 && draw.end > draw.start
                 && self.d3d11_texture(draw.source).is_none()
@@ -13940,7 +13981,7 @@ impl GpuRenderer {
             .filter(|draw| draw.end > draw.start)
             .find_map(|draw| match (draw.source, draw.shading) {
                 (TextureSource::Image(effects::EFFECT_ATLAS), _) => None,
-                (TextureSource::Image(_) | TextureSource::Pixelated(_), _)
+                (TextureSource::Image(_) | TextureSource::Sampled(_, _), _)
                     if self.d3d11_texture(draw.source).is_none() =>
                 {
                     Some("GPU-drawn image")
@@ -13978,7 +14019,7 @@ impl GpuRenderer {
         let surface = match source {
             TextureSource::Atlas => state.atlas.as_ref(),
             TextureSource::Layer(id) => state.layers.get(&self.layers.get(&id)?.texture),
-            TextureSource::Image(id) | TextureSource::Pixelated(id) => {
+            TextureSource::Image(id) | TextureSource::Sampled(id, _) => {
                 state.textures.get(self.images.get(&id)?.2.as_ref()?)
             }
         };
@@ -14004,7 +14045,7 @@ impl GpuRenderer {
                 return;
             };
             frame.texture(view);
-            frame.nearest(matches!(batch.source, TextureSource::Pixelated(_)));
+            frame.sampling(batch.source.sampling());
             *sampled = batch.source;
         }
         frame.scissor(rect);
@@ -14484,7 +14525,7 @@ impl GpuRenderer {
                     continue;
                 };
                 frame.texture(view);
-                frame.nearest(matches!(draw.source, TextureSource::Pixelated(_)));
+                frame.sampling(draw.source.sampling());
                 sampled = draw.source;
             }
             let glass = match draw.shading {
@@ -15531,10 +15572,10 @@ impl GpuRenderer {
         match source {
             TextureSource::Atlas => &self.bind,
             TextureSource::Image(id) => self.images.get(&id).map_or(&self.bind, |entry| &entry.0),
-            TextureSource::Pixelated(id) => self
-                .nearest
+            TextureSource::Sampled(id, sampling) => self
+                .sampled
                 .as_ref()
-                .and_then(|nearest| nearest.binds.get(&id))
+                .and_then(|sampled| sampled.binds.get(&(id, sampling)))
                 .map(|(bind, _)| bind)
                 .or_else(|| self.images.get(&id).map(|entry| &entry.0))
                 .unwrap_or(&self.bind),
@@ -15988,50 +16029,68 @@ impl GpuRenderer {
         }
     }
     /// What node `id`'s draw of `image` samples: the image, or, pixelated
-    /// (`Scene::image_rendering`), its nearest texel (`Pixelated`), with a
-    /// bind group of its own for wgpu (`nearest_bind`). An image of no
-    /// texture (a GPU view's frame) samples as it does.
+    /// (`Scene::image_rendering`, its nearest texel) or `repeat`ed (a tiled
+    /// background), the image `Sampled` so, with a bind group of its own
+    /// for wgpu (`sampled_bind`). An image of no texture (a GPU view's
+    /// frame) samples as it does.
     #[inline(always)]
-    fn image_source(&mut self, scene: &Scene, id: NodeId, image: u64) -> TextureSource {
-        if scene.has_image_rendering()
-            && scene.image_rendering(id) == zgx::image::ImageRendering::Pixelated
-            && self.nearest_bind(image)
+    fn image_source(
+        &mut self,
+        scene: &Scene,
+        id: NodeId,
+        image: u64,
+        repeat: bool,
+    ) -> TextureSource {
+        let nearest = scene.has_image_rendering()
+            && scene.image_rendering(id) == zgx::image::ImageRendering::Pixelated;
+        if let Some(sampling) = Sampling::of(nearest, repeat)
+            && self.sampled_bind(image, sampling)
         {
-            return TextureSource::Pixelated(image);
+            return TextureSource::Sampled(image, sampling);
         }
         TextureSource::Image(image)
     }
-    /// A bind group sampling `image`'s texture at its nearest texel, made
+    /// A bind group sampling `image`'s texture as `sampling` has it, made
     /// for it once and again when its texture is replaced; `false` when it
     /// has no texture.
     #[cold]
     #[inline(never)]
-    fn nearest_bind(&mut self, image: u64) -> bool {
+    fn sampled_bind(&mut self, image: u64, sampling: Sampling) -> bool {
         let Some(texture) = self.images.get(&image).and_then(|entry| entry.2.clone()) else {
             return false;
         };
         let device = self.device.clone();
-        let nearest = self.nearest.get_or_insert_with(|| {
-            Box::new(NearestBinds {
-                sampler: device.create_sampler(&wgpu::SamplerDescriptor {
-                    label: Some("pixelated images"),
-                    mag_filter: wgpu::FilterMode::Nearest,
-                    min_filter: wgpu::FilterMode::Nearest,
-                    ..Default::default()
-                }),
-                binds: FxHashMap::default(),
-            })
-        });
-        if nearest
+        let sampled = self.sampled.get_or_insert_default();
+        if sampled
             .binds
-            .get(&image)
+            .get(&(image, sampling))
             .is_some_and(|(_, made)| *made == texture)
         {
             return true;
         }
+        let sampler = sampled.samplers[sampling.index()].get_or_insert_with(|| {
+            let (filter, address) = (
+                match sampling.nearest() {
+                    true => wgpu::FilterMode::Nearest,
+                    false => wgpu::FilterMode::Linear,
+                },
+                match sampling.repeat() {
+                    true => wgpu::AddressMode::Repeat,
+                    false => wgpu::AddressMode::ClampToEdge,
+                },
+            );
+            device.create_sampler(&wgpu::SamplerDescriptor {
+                label: Some("sampled images"),
+                address_mode_u: address,
+                address_mode_v: address,
+                mag_filter: filter,
+                min_filter: filter,
+                ..Default::default()
+            })
+        });
         let view = texture.create_view(&Default::default());
         let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("pixelated image"),
+            label: Some("sampled image"),
             layout: &self.context.inner.texture_layout,
             entries: &[
                 wgpu::BindGroupEntry {
@@ -16040,11 +16099,11 @@ impl GpuRenderer {
                 },
                 wgpu::BindGroupEntry {
                     binding: 2,
-                    resource: wgpu::BindingResource::Sampler(&nearest.sampler),
+                    resource: wgpu::BindingResource::Sampler(sampler),
                 },
             ],
         });
-        nearest.binds.insert(image, (bind, texture));
+        sampled.binds.insert((image, sampling), (bind, texture));
         true
     }
     /// A dashed or dotted outline (`Scene::outline_style`) of `node`, a box
@@ -16142,7 +16201,7 @@ impl GpuRenderer {
             if runs.get(i + 1).is_some_and(|next| next.0 == image) {
                 continue;
             }
-            let source = self.image_source(scene, node, image);
+            let source = self.image_source(scene, node, image, false);
             let tile = Draw {
                 start: at,
                 end,
@@ -21215,7 +21274,16 @@ fn background_quad(
     if width <= 0. || height <= 0. {
         return None;
     }
-    let shown = placed.intersection(bounds)?;
+    // Tiled, all of the box each way it tiles: its uv past 0 to 1 there,
+    // the sampler wrapping round (`Sampling::REPEAT`), one quad for them all.
+    let (across, down) = layout.repeat.axes();
+    let tiled = Rect::new(
+        if across { bounds.x } else { placed.x },
+        if down { bounds.y } else { placed.y },
+        if across { bounds.width } else { width },
+        if down { bounds.height } else { height },
+    );
+    let shown = tiled.intersection(bounds)?;
     let fade = [bounds.x, bounds.y, bounds.width, bounds.height];
     Some(Quad {
         rect: [shown.x, shown.y, shown.width, shown.height],
@@ -21233,11 +21301,13 @@ fn background_quad(
         mask: NO_MASK,
     })
 }
-/// Pixelated images' sampler and bind groups (`GpuRenderer::nearest_bind`),
-/// each with the texture it was made for.
-struct NearestBinds {
-    sampler: wgpu::Sampler,
-    binds: FxHashMap<u64, (wgpu::BindGroup, wgpu::Texture)>,
+/// Pixelated and repeated images' samplers (one for each `Sampling`, made
+/// as one first draws) and bind groups (`GpuRenderer::sampled_bind`), each
+/// with the texture it was made for.
+#[derive(Default)]
+struct SampledBinds {
+    samplers: [Option<wgpu::Sampler>; 3],
+    binds: FxHashMap<(u64, Sampling), (wgpu::BindGroup, wgpu::Texture)>,
 }
 /// Dashed and dotted outlines' rasters (`GpuRenderer::styled_outline`):
 /// a cache and textures of their own, by node, apart from its decoration's.

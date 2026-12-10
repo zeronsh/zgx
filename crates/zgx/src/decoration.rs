@@ -116,12 +116,42 @@ pub struct BackgroundLayout {
     /// Its width and height in points, in place of the size its fit gives
     /// it (CSS `background-size: 24px 16px`).
     pub size: Option<(f32, f32)>,
+    /// Whether it tiles the box from where it lies (CSS
+    /// `background-repeat`): across, down, both or (the default) neither.
+    pub repeat: ImageRepeat,
 }
 impl Default for BackgroundLayout {
     fn default() -> Self {
         Self {
             position: (0.5, 0.5),
             size: None,
+            repeat: ImageRepeat::NoRepeat,
+        }
+    }
+}
+/// Which ways a background image tiles its box (CSS `background-repeat`),
+/// from the tile `BackgroundLayout::place` puts where it lies.
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ImageRepeat {
+    /// Once (`no-repeat`).
+    #[default]
+    NoRepeat,
+    /// Across and down (`repeat`).
+    Repeat,
+    /// Across (`repeat-x`).
+    RepeatX,
+    /// Down (`repeat-y`).
+    RepeatY,
+}
+impl ImageRepeat {
+    /// Whether it tiles across, and down.
+    pub fn axes(self) -> (bool, bool) {
+        match self {
+            ImageRepeat::NoRepeat => (false, false),
+            ImageRepeat::Repeat => (true, true),
+            ImageRepeat::RepeatX => (true, false),
+            ImageRepeat::RepeatY => (false, true),
         }
     }
 }
@@ -131,7 +161,9 @@ impl BackgroundLayout {
     /// `position`: the rect it is drawn in, which may overhang `bounds`, on
     /// whole `scale` device pixels as Blink draws a background into its
     /// snapped rect: its origin on the nearest (a half going right or
-    /// down), its size from there.
+    /// down), its size from there; each way it tiles (`repeat`), where it
+    /// lies and its size as they are, as Blink draws a pattern from its
+    /// unsnapped phase.
     pub fn place(
         self,
         fit: crate::style::ObjectFit,
@@ -162,9 +194,20 @@ impl BackgroundLayout {
         );
         // Its origin first, then its far edge from there (Blink's dest rect
         // moved to its rounded offset, then pixel-snapped).
+        // A way it tiles keeps its place and size: Blink's pattern steps by
+        // the tile's own size from where it lies.
         let snap = |value: f32| (value * scale + 0.5).floor() / scale;
-        let (x, y) = (snap(left), snap(top));
-        crate::scene::Rect::new(x, y, snap(x + width) - x, snap(y + height) - y)
+        let (across, down) = self.repeat.axes();
+        let (x, y) = (
+            if across { left } else { snap(left) },
+            if down { top } else { snap(top) },
+        );
+        crate::scene::Rect::new(
+            x,
+            y,
+            if across { width } else { snap(x + width) - x },
+            if down { height } else { snap(y + height) - y },
+        )
     }
 }
 /// A fill written as a WGSL function the GPU runs for every pixel of a box:

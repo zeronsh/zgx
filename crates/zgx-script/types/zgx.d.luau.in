@@ -670,6 +670,7 @@ export type Justify = "start" | "center" | "end" | "between" | "around" | "evenl
 export type AlignContent = "start" | "center" | "end" | "stretch" | "between" | "around" | "evenly"
 export type Overflow = "visible" | "hidden" | "clip"
 export type Fit = "fill" | "contain" | "cover" | "none" | "scale_down"
+export type BgRepeat = "no_repeat" | "repeat" | "repeat_x" | "repeat_y"
 export type TextAlign = "start" | "end" | "left" | "center" | "right"
 -- "mono" (or "monospace"), "sans" ("sans-serif"), "serif", or a family name.
 -- A family name, or a font token (`FontToken`).
@@ -2261,6 +2262,7 @@ export type Styles = {
 	bg_fit: Fit?,
 	bg_position: { number }?,
 	bg_size: { number }?,
+	bg_repeat: BgRepeat?,
 	rounded: Num?,
 	corners: Corners?,
 	rounded_tl: number?,
@@ -2487,6 +2489,7 @@ export type StyleProps = {
 	bg_fit: Reactive<Fit>?,
 	bg_position: Reactive<{ number }>?,
 	bg_size: Reactive<{ number }>?,
+	bg_repeat: Reactive<BgRepeat>?,
 	rounded: Reactive<Num>?,
 	corners: Reactive<Corners>?,
 	rounded_tl: Reactive<number>?,

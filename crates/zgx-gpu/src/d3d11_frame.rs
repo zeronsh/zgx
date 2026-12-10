@@ -317,13 +317,22 @@ impl BlurPipelines {
     }
 }
 
-/// A clamped sampler of `filter`, or none if Direct3D makes none.
-fn sampler_state(device: &ID3D11Device, filter: D3D11_FILTER) -> Option<ID3D11SamplerState> {
+/// A sampler of `filter`, clamped to its texture's edges or, `wrap`,
+/// wrapping round past them; or none if Direct3D makes none.
+fn sampler_state(
+    device: &ID3D11Device,
+    filter: D3D11_FILTER,
+    wrap: bool,
+) -> Option<ID3D11SamplerState> {
+    let address = match wrap {
+        true => D3D11_TEXTURE_ADDRESS_WRAP,
+        false => D3D11_TEXTURE_ADDRESS_CLAMP,
+    };
     let desc = D3D11_SAMPLER_DESC {
         Filter: filter,
-        AddressU: D3D11_TEXTURE_ADDRESS_CLAMP,
-        AddressV: D3D11_TEXTURE_ADDRESS_CLAMP,
-        AddressW: D3D11_TEXTURE_ADDRESS_CLAMP,
+        AddressU: address,
+        AddressV: address,
+        AddressW: address,
         MipLODBias: 0.,
         MaxAnisotropy: 1,
         ComparisonFunc: D3D11_COMPARISON_NEVER,
@@ -356,9 +365,9 @@ pub(crate) struct Device {
     blend: std::cell::OnceCell<Option<ID3D11PixelShader>>,
     rasterizer: ID3D11RasterizerState,
     sampler: ID3D11SamplerState,
-    /// Pixelated images' sampler, the nearest texel's, made with the first
-    /// (`Frame::nearest`; `None`: Direct3D made none).
-    nearest: std::cell::OnceCell<Option<ID3D11SamplerState>>,
+    /// Pixelated and repeated images' samplers, one for each `Sampling`,
+    /// made with the first (`Frame::sampling`; `None`: Direct3D made none).
+    sampled: [std::cell::OnceCell<Option<ID3D11SamplerState>>; 3],
     /// Bound where a frame has no clip regions: one zeroed `Region`.
     no_regions: ID3D11ShaderResourceView,
     /// The query `wait_idle` ends and waits for.
@@ -526,7 +535,7 @@ impl Device {
             state.ok_or_else(|| GpuError("Direct3D 11 made no rasterizer state".into()))?
         };
         // Linear and clamped, as `GpuRenderer::texture_bind`'s.
-        let sampler = sampler_state(&device, D3D11_FILTER_MIN_MAG_LINEAR_MIP_POINT)
+        let sampler = sampler_state(&device, D3D11_FILTER_MIN_MAG_LINEAR_MIP_POINT, false)
             .ok_or_else(|| GpuError("Direct3D 11 made no sampler".into()))?;
         let no_regions = raw_buffer(
             &device,
@@ -546,7 +555,7 @@ impl Device {
             blend: std::cell::OnceCell::new(),
             rasterizer,
             sampler,
-            nearest: std::cell::OnceCell::new(),
+            sampled: Default::default(),
             no_regions,
             idle,
             app_shaders: Default::default(),
@@ -953,7 +962,7 @@ impl Device {
             device: self,
             current: None,
             scissor: None,
-            nearest: false,
+            sampling: None,
             points: state.points.as_ref().map(|(_, points, _)| points.clone()),
             regions: regions.clone(),
             inputs: 0,
@@ -1918,8 +1927,9 @@ pub(crate) struct Frame<'a> {
     /// The scissor last set: setting it again costs the driver as much as
     /// a change (most batches share their region's).
     scissor: Option<Scissor>,
-    /// Sampling the nearest texel (`nearest`), not the linear sampler.
-    nearest: bool,
+    /// Sampling as a pixelated or repeated image does (`sampling`), not
+    /// with the linear sampler clamped.
+    sampling: Option<crate::Sampling>,
     /// The frame's polyline points, bound again after a blended draw takes
     /// their register for its backdrop.
     points: Option<ID3D11ShaderResourceView>,
@@ -2183,7 +2193,7 @@ impl Frame<'_> {
             }
             context.PSSetSamplers(0, Some(&[Some(self.device.sampler.clone())]));
         }
-        self.nearest = false;
+        self.sampling = None;
         self.scissor = None;
         self.current = None;
     }
@@ -2294,24 +2304,30 @@ impl Frame<'_> {
     }
     /// The texture fragments sample: the atlas, or for catch-up copies the
     /// shown buffer (whose size the copy's vertex stage reads).
-    /// Sample the nearest texel from here (a pixelated image's), or blend as
-    /// every other draw does.
-    pub(crate) fn nearest(&mut self, on: bool) {
-        if self.nearest == on {
+    /// Sample as `sampling` has it from here (a pixelated image's nearest
+    /// texel, a repeated one's wrapping round), or (`None`) smoothly to its
+    /// edges as every other draw does.
+    pub(crate) fn sampling(&mut self, sampling: Option<crate::Sampling>) {
+        if self.sampling == sampling {
             return;
         }
         let device = self.device;
-        let sampler = match on {
-            true => device
-                .nearest
-                .get_or_init(|| sampler_state(&device.device, D3D11_FILTER_MIN_MAG_MIP_POINT))
+        let sampler = match sampling {
+            Some(sampling) => device.sampled[sampling.index()]
+                .get_or_init(|| {
+                    let filter = match sampling.nearest() {
+                        true => D3D11_FILTER_MIN_MAG_MIP_POINT,
+                        false => D3D11_FILTER_MIN_MAG_LINEAR_MIP_POINT,
+                    };
+                    sampler_state(&device.device, filter, sampling.repeat())
+                })
                 .as_ref(),
-            false => Some(&device.sampler),
+            None => Some(&device.sampler),
         };
         let Some(sampler) = sampler else {
             return;
         };
-        self.nearest = on;
+        self.sampling = sampling;
         // SAFETY: The device's own sampler, in the slot both modules read.
         unsafe {
             device

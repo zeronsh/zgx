@@ -352,6 +352,7 @@ const TAKES: &[(&str, &[&str])] = &[
             "areas",
             "bg_fit",
             "bg_image",
+            "bg_repeat",
             "blend",
             "border_style",
             "corner_curve",

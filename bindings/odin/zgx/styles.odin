@@ -940,6 +940,12 @@ bg_image_followed :: #force_inline proc(s: Str) -> Group {return followed(.Bg_Im
 bg_image :: proc {bg_image_text, bg_image_followed}
 
 @(private = "file")
+bg_repeat_text :: #force_inline proc(v: string) -> Prop {return text_prop(.Bg_Repeat, v)}
+@(private = "file")
+bg_repeat_followed :: #force_inline proc(s: Str) -> Group {return followed(.Bg_Repeat, TAG_STATE_STR, rawptr(s))}
+bg_repeat :: proc {bg_repeat_text, bg_repeat_followed}
+
+@(private = "file")
 blend_text :: #force_inline proc(v: string) -> Prop {return text_prop(.Blend, v)}
 @(private = "file")
 blend_followed :: #force_inline proc(s: Str) -> Group {return followed(.Blend, TAG_STATE_STR, rawptr(s))}
