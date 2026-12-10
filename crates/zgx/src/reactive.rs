@@ -78,6 +78,13 @@ struct Effects {
     live: usize,
 }
 impl Effects {
+    /// Room for `effects` more effects, past the freed slots they take first.
+    fn reserve(&mut self, effects: usize) {
+        let more = effects.saturating_sub(self.free.len());
+        if more > 0 {
+            self.slots.reserve(more);
+        }
+    }
     /// Keep `record` as the effect `born`-th made: its id.
     fn insert(&mut self, born: u64, record: EffectRecord) -> EffectId {
         assert!(born < 1 << (64 - SLOT_BITS), "effect identifiers exhausted");
@@ -599,6 +606,11 @@ impl Runtime {
     }
     /// [`Runtime::effect_marked`] with its callback already allocated: a
     /// large closure moves into its allocation once.
+    /// Room for `effects` more effects made together (a long list's rows'):
+    /// the table grows once rather than doubling as they come.
+    pub(crate) fn reserve_effects(&self, effects: usize) {
+        self.inner.effects.borrow_mut().reserve(effects);
+    }
     /// A host at rest (`idle::trim`): what its effects' table holds beyond
     /// the effects there are.
     pub(crate) fn rest(&self) {
