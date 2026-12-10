@@ -566,6 +566,21 @@ call_render_why :: proc "c" (data, _: rawptr, at: [^]u8, len: uint) {
 // and encoded on this thread; nil, and why, if it couldn't be made.
 render_canvas :: proc(draw: proc(c: Canvas, w, h: f32), opts: Render_Options, allocator := context.allocator) -> (bytes: []u8, why: string) {
 	r := Rendering{draw = draw, allocator = allocator}
+	raw := raw_render(opts)
+	zgx_render_canvas(current_runtime, &raw, call_render_draw, call_rendered, call_render_why, &r, nil)
+	return r.bytes, r.why
+}
+// `draw`'s drawing as `render_canvas` makes it, kept as a bitmap (`format`
+// and `quality` unread) to show in an image or draw again; nil, and why,
+// if it couldn't be made.
+render_canvas_bitmap :: proc(draw: proc(c: Canvas, w, h: f32), opts: Render_Options) -> (b: Bitmap, why: string) {
+	r := Rendering{draw = draw}
+	raw := raw_render(opts)
+	b = Bitmap(zgx_render_canvas_bitmap(current_runtime, &raw, call_render_draw, call_render_why, &r, nil))
+	return b, r.why
+}
+@(private)
+raw_render :: proc(opts: Render_Options) -> Raw_Render {
 	raw := Raw_Render {
 		width   = opts.width,
 		height  = opts.height,
@@ -576,8 +591,7 @@ render_canvas :: proc(draw: proc(c: Canvas, w, h: f32), opts: Render_Options, al
 		quality = u32(opts.quality),
 	}
 	if opts.background != nil {raw.background = raw_paint(opts.background)}
-	zgx_render_canvas(current_runtime, &raw, call_render_draw, call_rendered, call_render_why, &r, nil)
-	return r.bytes, r.why
+	return raw
 }
 
 // Glass.

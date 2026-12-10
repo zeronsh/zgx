@@ -123,9 +123,24 @@ rust:zgx_fx::Shots                            fx_fire
 rust:zgx_fx::Shots::alive                     Fx_Info.idle
 rust:zgx_fx::Shots::fire                      fx_fire
 rust:zgx_gpu::canvas                          render_canvas
+rust:zgx_gpu::canvas::CanvasCache                  not-for-apps: the renderer's cache of canvas rasters; an app draws with ui.canvas and the window keeps it
+rust:zgx_gpu::canvas::CanvasFonts                  not-for-apps: the fonts the renderer hands a canvas rasterizing its text, as the window shapes its own
+rust:zgx_gpu::canvas::FILE_BUDGET                  render_canvas
+rust:zgx_gpu::canvas::HeadlessCanvases             not-for-apps: what a headless renderer paints canvases with; Odin's headless interface does it
+rust:zgx_gpu::canvas::Placement                    not-for-apps: where the renderer draws a panned raster in its canvas's box
+rust:zgx_gpu::canvas::Raster                       not-for-apps: a raster in the renderer's canvas cache
+rust:zgx_gpu::canvas::TILE_SIZE                    not-for-apps: the renderer's canvas tile size
+rust:zgx_gpu::canvas::jpeg                         render_canvas
+rust:zgx_gpu::canvas::picture                      render_canvas_bitmap
+rust:zgx_gpu::canvas::picture_up_to                render_canvas
+rust:zgx_gpu::canvas::png                          render_canvas
+rust:zgx_gpu::canvas::rasterize                    render_canvas_bitmap
+rust:zgx_gpu::canvas::rasterize_viewed             render_canvas_bitmap
+rust:zgx_gpu::canvas::webp                         render_canvas
 rust:zgx_gpu::check_fill_shader               shader
 rust:zgx_gpu::check_layer_shader              layer_shader
 rust:zgx_gpu::svg                             svg
+rust:zgx_gpu::svg::SvgCache                        not-for-apps: the renderer's cache of SVG rasters; an app shows an SVG with ui.svg
 rust:zgx_gpu::warm_fill_shader                shader
 ui.bitmap                                     bitmap
 ui.canvas                                     canvas

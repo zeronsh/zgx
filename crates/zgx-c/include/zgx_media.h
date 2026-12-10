@@ -92,6 +92,8 @@ typedef struct {
 	zgx_paint background;
 } zgx_render;
 bool zgx_render_canvas(const zgx_runtime *runtime, const zgx_render *render, zgx_draw_fn draw, zgx_media_text_fn done, zgx_media_text_fn why, void *data, void *user);
+/* The same drawing kept as a bitmap (format and quality unread), or null. */
+const void *zgx_render_canvas_bitmap(const zgx_runtime *runtime, const zgx_render *render, zgx_draw_fn draw, zgx_media_text_fn why, void *data, void *user);
 
 /* Ready-made effects (zgx-fx's), by name as the Luau module has them
  * ("glow"), from a preset, parameters by name over it. A counted handle,

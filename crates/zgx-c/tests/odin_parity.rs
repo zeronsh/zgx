@@ -367,21 +367,8 @@ fn app_api(krate: &str, into: &mut BTreeMap<String, Option<String>>) {
     }
 }
 
-/// The app crates whose whole API is listed (`app_api`): their modules'
-/// items and their types' methods. The rest list their top-level items
-/// until each is added.
-const WHOLE_CRATES: &[&str] = &[
-    "zgx-fx",
-    "zgx-text",
-    "zgx-terminal",
-    "zgx-components",
-    "zgx-desktop",
-    "zgx-video",
-    "zgx-3d",
-    "zgx-audio",
-];
-
-/// The crates apps use beside zgx: each one's top-level items.
+/// The crates apps use beside zgx, each listed whole (`app_api`): its
+/// top-level items, its modules' items and its types' methods.
 const APP_CRATES: &[&str] = &[
     "zgx-desktop",
     "zgx-components",
@@ -432,14 +419,7 @@ fn rust() -> BTreeMap<String, Option<String>> {
     let mut held: BTreeMap<String, Option<String>> =
         items.into_iter().map(|item| (item, None)).collect();
     for krate in APP_CRATES {
-        if WHOLE_CRATES.contains(krate) {
-            app_api(krate, &mut held);
-            continue;
-        }
-        let src = read(&format!("crates/{krate}/src/lib.rs"));
-        for item in rust_items(&src) {
-            held.insert(format!("rust:{}::{item}", krate.replace('-', "_")), None);
-        }
+        app_api(krate, &mut held);
     }
     held
 }

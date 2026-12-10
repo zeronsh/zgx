@@ -530,6 +530,7 @@ foreign lib {
 	zgx_canvas_text :: proc(drawing: rawptr, text: [^]u8, len: uint, x, y: f32, style: ^Raw_Text_Style) ---
 	zgx_canvas_measure_text :: proc(text: [^]u8, len: uint, style: ^Raw_Text_Style, out: ^f32) ---
 	zgx_render_canvas :: proc(runtime: Raw_Runtime, render: ^Raw_Render, draw: Raw_Draw, done: Raw_Text_Fn, why: Raw_Text_Fn, data, user: rawptr) -> bool ---
+	zgx_render_canvas_bitmap :: proc(runtime: Raw_Runtime, render: ^Raw_Render, draw: Raw_Draw, why: Raw_Text_Fn, data, user: rawptr) -> rawptr ---
 
 	// The text area's (crates/zgx-c/src/text.rs).
 	zgx_load_font :: proc(bytes: [^]u8, len: uint, family: Raw_Text_Fn, why: Raw_Text_Fn, data, user: rawptr) -> bool ---

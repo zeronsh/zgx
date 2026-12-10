@@ -979,6 +979,49 @@ pub struct RawRender {
     pub background: RawPaint,
 }
 
+/// `draw`'s drawing (called once, now, `width` by `height`) as `r` asks,
+/// on the calling thread with no window; why not, if it couldn't be.
+///
+/// # Safety
+/// As [`zgx_render_canvas`]'s.
+unsafe fn rendered(
+    runtime: &Runtime,
+    r: &RawRender,
+    draw: DrawFn,
+    data: *mut c_void,
+    user: *mut c_void,
+) -> Result<ImageData, String> {
+    if !(r.width.is_finite() && r.width > 0. && r.height.is_finite() && r.height > 0.) {
+        return Err("ui.render_canvas: `width` and `height` are sizes in points, over 0".into());
+    }
+    let theme = zgx::theme::Themes::of(runtime).root().clone();
+    let mut drawing = Drawing::new(Some(theme));
+    let scene = crate::text::measuring();
+    zgx::canvas::drawing_for(&scene, || {
+        // SAFETY: the caller's.
+        unsafe { draw(data, user, (&raw mut drawing).cast(), r.width, r.height) }
+    });
+    let background = (r.background.tag != 0).then(|| color_of(&drawing, &r.background));
+    let view = zgx::scene::CanvasView {
+        scale: 1.,
+        x: -r.x,
+        y: -r.y,
+    };
+    let scale = if r.scale > 0. { r.scale } else { 1. };
+    crate::text::with_raster(|text| {
+        zgx_gpu::canvas::picture(
+            &drawing.canvas,
+            view,
+            r.width,
+            r.height,
+            scale,
+            background,
+            text,
+        )
+    })
+    .map_err(|e| e.0)
+}
+
 /// `draw`'s drawing (called once, now, `width` by `height`) as a picture
 /// file, made on the calling thread with no window (`ui.render_canvas`):
 /// its bytes lent to `done` for the call. False, and `why` told, if it
@@ -1004,37 +1047,10 @@ pub unsafe extern "C" fn zgx_render_canvas(
         unsafe { told(why, data, user, e) };
         false
     };
-    if !(r.width.is_finite() && r.width > 0. && r.height.is_finite() && r.height > 0.) {
-        return fail("ui.render_canvas: `width` and `height` are sizes in points, over 0");
-    }
-    let theme = zgx::theme::Themes::of(runtime).root().clone();
-    let mut drawing = Drawing::new(Some(theme));
-    let scene = crate::text::measuring();
-    zgx::canvas::drawing_for(&scene, || {
-        // SAFETY: the caller's.
-        unsafe { draw(data, user, (&raw mut drawing).cast(), r.width, r.height) }
-    });
-    let background = (r.background.tag != 0).then(|| color_of(&drawing, &r.background));
-    let view = zgx::scene::CanvasView {
-        scale: 1.,
-        x: -r.x,
-        y: -r.y,
-    };
-    let scale = if r.scale > 0. { r.scale } else { 1. };
-    let made = crate::text::with_raster(|text| {
-        zgx_gpu::canvas::picture(
-            &drawing.canvas,
-            view,
-            r.width,
-            r.height,
-            scale,
-            background,
-            text,
-        )
-    });
-    let image = match made {
+    // SAFETY: the caller's.
+    let image = match unsafe { rendered(runtime, r, draw, data, user) } {
         Ok(image) => image,
-        Err(e) => return fail(&e.0),
+        Err(e) => return fail(&e),
     };
     let bytes = match r.format {
         1 => zgx_gpu::canvas::jpeg(
@@ -1055,5 +1071,33 @@ pub unsafe extern "C" fn zgx_render_canvas(
             true
         }
         Err(e) => fail(&e.0),
+    }
+}
+
+/// `draw`'s drawing as [`zgx_render_canvas`] makes it, kept as a bitmap
+/// (`format` and `quality` unread) to show in an image or draw again; null,
+/// and `why` told, if it couldn't be made.
+///
+/// # Safety
+/// As [`zgx_render_canvas`]'s.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_render_canvas_bitmap(
+    runtime: *const Runtime,
+    render: *const RawRender,
+    draw: DrawFn,
+    why: Option<TextFn>,
+    data: *mut c_void,
+    user: *mut c_void,
+) -> *const c_void {
+    // SAFETY: the caller's.
+    let (runtime, r) = unsafe { (&*runtime, &*render) };
+    // SAFETY: the caller's.
+    match unsafe { rendered(runtime, r, draw, data, user) } {
+        Ok(image) => Arc::into_raw(Arc::new(image)).cast(),
+        Err(e) => {
+            // SAFETY: the caller's.
+            unsafe { told(why, data, user, &e) };
+            std::ptr::null()
+        }
     }
 }

@@ -54,6 +54,14 @@ render_canvas_makes_a_picture_file :: proc(t: ^testing.T) {
 	// Not a picture: nil, and why.
 	junk, junk_why := ui.decode_image(transmute([]u8)string("not a picture"))
 	testing.expect(t, junk == nil && junk_why != "")
+	// Kept as a bitmap, to show: its pixels, no file.
+	kept, kept_why := ui.render_canvas_bitmap(chart, {width = 30, height = 20, scale = 3})
+	defer ui.release_bitmap(kept)
+	testing.expectf(t, kept != nil, "kept: %s", kept_why)
+	kw, kh := ui.bitmap_size(kept)
+	testing.expect(t, kw == 90 && kh == 60)
+	never, never_why := ui.render_canvas_bitmap(chart, {})
+	testing.expect(t, never == nil && never_why != "")
 }
 
 Loaded :: struct {
