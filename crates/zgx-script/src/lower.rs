@@ -10983,6 +10983,8 @@ pub(crate) fn apply<S: Styled>(s: S, prop: Prop, lit: &Lit) -> S {
             _ => s.justify_start(),
         },
         (AlignSelf, Lit::Str(v)) => s.align_self(align(v)),
+        (JustifyItems, Lit::Str(v)) => s.justify_items(align(v)),
+        (JustifySelf, Lit::Str(v)) => s.justify_self(align(v)),
         (AlignContent, Lit::Str(v)) => s.align_content(match &**v {
             "center" => ContentAlign::Center,
             "end" => ContentAlign::End,
@@ -11385,6 +11387,7 @@ const BOX: &[Prop] = &[
     Prop::Shrink,
     Prop::Basis,
     Prop::AlignSelf,
+    Prop::JustifySelf,
     Prop::ColStart,
     Prop::RowStart,
     Prop::ColSpan,
