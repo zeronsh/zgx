@@ -183,7 +183,12 @@ def wayland(binary, output, target):
             display = sockets[0].name
             env["WAYLAND_DISPLAY"] = display
             env.pop("DISPLAY")
-            env["SWAYSOCK"] = next(pathlib.Path(private).glob("sway-ipc.*"), pathlib.Path("")).as_posix()
+            # Its IPC socket comes after the display's: a loaded machine
+            # leaves a gap, and swaymsg without it says nothing.
+            while not (ipc := next(pathlib.Path(private).glob("sway-ipc.*"), None)):
+                assert time.monotonic() < deadline, "no sway IPC socket"
+                time.sleep(.05)
+            env["SWAYSOCK"] = ipc.as_posix()
             msg = lambda *c: subprocess.run(["swaymsg", *c], env=env, capture_output=True, text=True).stdout
 
             def launch(name):
@@ -205,7 +210,12 @@ def wayland(binary, output, target):
             x, y = at(log, target)
             msg(f"[pid={back.pid}]", "move", "position", "100", "100")
             front, _ = launch("front")
-            time.sleep(1)
+            # In sway's tree before it is moved: a loaded machine maps it late.
+            deadline = time.monotonic() + 20
+            while node(front.pid) is None:
+                assert time.monotonic() < deadline and front.poll() is None, "the front window never mapped"
+                time.sleep(.1)
+            time.sleep(.3)
             msg(f"[pid={front.pid}]", "move", "position", "80", str(100 + round(y) + 24))
             msg(f"[pid={front.pid}]", "focus")
             time.sleep(.3)
