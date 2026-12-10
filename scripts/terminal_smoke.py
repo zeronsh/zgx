@@ -30,7 +30,11 @@ character at a time. Nothing is typed until Orca has made the terminal its
 active window (`orca_follows`), and what the session bus starts (the
 desktop portals) stays off the accessibility bus (`start_orca`): a portal
 that joined it and never answered held Orca 15 s, and the speech came too
-late for the wait.
+late for the wait. Nor is the second line typed until Orca has spoken the
+first one's output: Orca drops an announcement that comes within 0.1 s of
+the app's last one (`_ignore_by_spam_filter`, by when it handles them), and
+a loaded Orca, seconds behind, handled the two together and dropped the
+second, though the app sent them 5 s apart.
 
 Build with `cargo build -p zgx-desktop --features terminal --example
 terminal_pane` first."""
@@ -319,17 +323,24 @@ def orca_checks(env, output, xdo, window, type_line):
     if "'Terminal'" not in parent:
         raise AssertionError(f"the rows' container isn't named Terminal: {parent}")
     print("terminal: " + parent)
+
+    def speaks(text, seconds, failure):
+        deadline = time.monotonic() + seconds
+        nudged = time.monotonic()
+        while not any(text in line for line in spoken(output)):
+            if time.monotonic() > deadline:
+                raise AssertionError(failure + "; see orca-debug.log")
+            # Orca's debug log reaches the file in blocks: a Shift fills one.
+            if time.monotonic() - nudged > 2:
+                nudged = time.monotonic()
+                xdo("key", "shift")
+            time.sleep(0.2)
+
+    # Orca caught up first: the next line's announcement then can't come
+    # out of its backlog within 0.1 s of this one, which it would drop.
+    speaks("zgx-tree-42", 40, "Orca never spoke the first line's output")
     type_line(typed[1])
-    deadline = time.monotonic() + 20
-    nudged = time.monotonic()
-    while not any("zgx-spoken-42" in line for line in spoken(output)):
-        if time.monotonic() > deadline:
-            raise AssertionError("Orca never spoke the new output; see orca-debug.log")
-        # Orca's debug log reaches the file in blocks: a Shift fills one.
-        if time.monotonic() - nudged > 2:
-            nudged = time.monotonic()
-            xdo("key", "shift")
-        time.sleep(0.2)
+    speaks("zgx-spoken-42", 20, "Orca never spoke the new output")
     # The shell's echo of what was typed isn't read again as output (the
     # reader echoes keys itself): no line read back the command.
     echoed = [line for line in spoken(output) if "echo zgx-spoken" in line]
