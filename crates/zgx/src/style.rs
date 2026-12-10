@@ -2323,7 +2323,8 @@ pub trait Styled: Sized {
         self
     }
     /// Fill the background with a linear gradient through `stops`, at `angle`
-    /// clockwise radians, its ends spanning the box (CSS `linear-gradient`).
+    /// clockwise radians, its ends spanning the padding box and repeated under
+    /// the border (CSS `linear-gradient`).
     fn bg_gradient(
         mut self,
         angle: f32,
