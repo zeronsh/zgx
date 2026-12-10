@@ -1,0 +1,40 @@
+# zgx's engine around an app: its issues, frames, zoom, find in page and
+# caret, and the developer tools a window's host runs (inspector, profile,
+# trace, memory report).
+# One line per item: its Odin proc, or an exception with its reason
+# (crates/zgx-c/tests/odin_parity.rs).
+rust:zgx::caret_blink                       not-for-apps: the focused editor's caret blinking as the system's does, timed by the host from the system's settings (Ui::set_caret_blink); an Odin app's editors blink so with nothing asked
+rust:zgx::env                               not-for-apps: zgx's own ZGX_* variables, each read under its name from before the rename too; an app reads its own with core:os
+rust:zgx::find                              odin-core: find in page is the window's own (Command-F, Control-F elsewhere), an Odin app's as any; ui.find searches a text an app holds
+rust:zgx::frame                             timer
+rust:zgx::frame::Frame                      timer
+rust:zgx::frame::FrameClock                 timer
+rust:zgx::frame::FrameClock::deliver        not-for-apps: the host's delivery of a tick per display refresh to what waits for one
+rust:zgx::frame::FrameClock::demanded_rate  not-for-apps: the rate the host is asked to tick at, from what waits
+rust:zgx::frame::FrameClock::last           timer
+rust:zgx::frame::FrameClock::max_rate       set_window_frame_rate
+rust:zgx::frame::FrameClock::new            not-for-apps: a window's frame clock, made by its host
+rust:zgx::frame::FrameClock::next           timer
+rust:zgx::frame::FrameClock::set_max_rate   set_window_frame_rate
+rust:zgx::frame::FrameClock::wants_frame    not-for-apps: whether the host should tick, as it decides to sleep
+rust:zgx::frame::NextFrame                  timer
+rust:zgx::frame::NextFrame::max_rate        set_window_frame_rate
+rust:zgx::frame::divisor                    not-for-apps: how many refreshes the host skips between ticks for a capped rate
+rust:zgx::idle                              not-for-apps: what frees memory once a window's frames stop, for zgx's and hosts' caches (a script host's garbage collection); an Odin app frees its own memory with its allocators when it chooses
+rust:zgx::inspect                           odin-core: the layout inspector is the window's, made and toggled by its host for every app, an Odin one's too (Command-Option-Shift-I, Control-Alt-Shift-I elsewhere, or ZGX_INSPECT=1)
+rust:zgx::issues                            on_issue
+rust:zgx::issues::IssueKind                 Issue_Kind
+rust:zgx::issues::IssueKind::name           Issue_Kind
+rust:zgx::issues::IssueListener             Issue_Listener
+rust:zgx::issues::on_issue                  on_issue
+rust:zgx::issues::on_issue_kind             on_issue
+rust:zgx::issues::report                    report_issue
+rust:zgx::issues::report_kind               report_issue
+rust:zgx::memory                            not-for-apps: zgx inspect memory's report, each of zgx's holders (scene, runtime, window, renderer) counting its bytes when asked; an Odin app's window reports as any
+rust:zgx::profile                           odin-core: ZGX_PROFILE=1 splits any window's frames by phase, an Odin app's too; the spans are the engine's own
+rust:zgx::spare                             not-for-apps: the host's use of the time a frame leaves over (a list's rows built ahead), and its tuning
+rust:zgx::switches                          not-for-apps: zgx's own switches between engine paths (partial repaint, scroll copy), for measuring them; never an app's
+rust:zgx::trace                             not-for-apps: the trace feature's record of why things ran, read by developer tools over a host (zgx inspect); absent from release builds
+rust:zgx::zoom                              window_zoom
+rust:zgx::zoom::LEVELS                      window_zoom
+rust:zgx::zoom::is_zoom_key                 window_zoomable
