@@ -164,10 +164,9 @@ pub unsafe extern "C" fn zgx_contribute(
     if place == WRAP {
         return guarded(|| {
             with_owner(runtime, owner, |o| {
-                o.contribute(
+                o.priority(priority).contribute(
                     target,
-                    zgx_script::Placement::Wrap,
-                    priority,
+                    zgx_script::composition::Place::Wrap,
                     move |element: View| {
                         let held = &held;
                         // SAFETY: the caller's: live until `free`.
@@ -183,16 +182,16 @@ pub unsafe extern "C" fn zgx_contribute(
         });
     }
     let place = match place {
-        0 => zgx_script::Placement::Before,
-        1 => zgx_script::Placement::After,
-        3 => zgx_script::Placement::Prepend,
-        4 => zgx_script::Placement::Append,
-        5 => zgx_script::Placement::Remove,
-        _ => zgx_script::Placement::Replace,
+        0 => zgx_script::composition::Place::Before,
+        1 => zgx_script::composition::Place::After,
+        3 => zgx_script::composition::Place::Prepend,
+        4 => zgx_script::composition::Place::Append,
+        5 => zgx_script::composition::Place::Remove,
+        _ => zgx_script::composition::Place::Replace,
     };
     guarded(|| {
         with_owner(runtime, owner, |o| {
-            o.contribute(target, place, priority, move || {
+            o.priority(priority).contribute(target, place, move || {
                 let held = &held;
                 // SAFETY: the caller's: live until `free`.
                 unsafe { take_view(build(held.data, held.user)) }
@@ -233,62 +232,20 @@ pub unsafe extern "C" fn zgx_filter_text(
     }) else {
         return COMPOSE_BAD_TARGET;
     };
-    let Some(prop) = prop.filter(|prop| {
-        !matches!(*prop, "hidden" | "disabled" | "items") && !prop.starts_with("on_")
-    }) else {
+    let Some(prop) = prop else {
         return COMPOSE_BAD_PROP;
     };
     guarded(|| {
         with_owner(runtime, owner, |o| {
-            o.filter(target, prop, priority, move |value| {
-                if let zgx_script::Value::List(keys) = &value {
-                    return order_through(keys, |text, out| {
-                        let held = &held;
-                        // SAFETY: the caller's: live until `free`.
-                        unsafe { f(held.data, held.user, text.as_ptr(), text.len(), out) }
-                    });
-                }
-                let text = match &value {
-                    zgx_script::Value::Str(text) => &**text,
-                    zgx_script::Value::Nil => "",
-                    _ => return value,
-                };
+            o.priority(priority).filter_text(target, prop, move |text| {
                 let held = &held;
                 let mut out = TextOut(None);
                 // SAFETY: the caller's: live until `free`.
                 unsafe { f(held.data, held.user, text.as_ptr(), text.len(), &mut out) };
-                match out.0 {
-                    Some(text) => zgx_script::Value::Str(text.into()),
-                    None => value,
-                }
+                out.0.unwrap_or_else(|| text.to_owned())
             })
         })
     })
-}
-
-/// `order`'s keys (ids, or places from 1) as text apart by spaces, through
-/// `f`; what comes back, each word the key it names (an id before a place).
-fn order_through(keys: &zgx_script::List, f: impl FnOnce(&str, &mut TextOut)) -> zgx_script::Value {
-    use zgx_script::Value;
-    let key = |key: &Value| match key {
-        Value::Str(id) => id.to_string(),
-        Value::Num(at) => format!("{at}"),
-        other => other.to_string(),
-    };
-    let text: Vec<String> = keys.iter().map(key).collect();
-    let mut out = TextOut(None);
-    f(&text.join(" "), &mut out);
-    let Some(back) = out.0 else {
-        return Value::List(keys.clone());
-    };
-    let picked: Vec<Value> = back
-        .split_whitespace()
-        .filter_map(|word| {
-            let at = text.iter().position(|k| k == word)?;
-            Some(keys.get(at)?.clone())
-        })
-        .collect();
-    Value::List(picked.as_slice().into())
 }
 
 /// Yes-or-no prop `prop` (`hidden` or `disabled`) of each element `target`
@@ -317,18 +274,15 @@ pub unsafe extern "C" fn zgx_filter_bool(
     }) else {
         return COMPOSE_BAD_TARGET;
     };
-    let Some(prop @ ("hidden" | "disabled")) = prop else {
+    let Some(prop) = prop else {
         return COMPOSE_BAD_PROP;
     };
     guarded(|| {
         with_owner(runtime, owner, |o| {
-            o.filter(target, prop, priority, move |value| match value {
-                zgx_script::Value::Bool(on) => {
-                    let held = &held;
-                    // SAFETY: the caller's: live until `free`.
-                    zgx_script::Value::Bool(unsafe { f(held.data, held.user, on) })
-                }
-                other => other,
+            o.priority(priority).filter_bool(target, prop, move |on| {
+                let held = &held;
+                // SAFETY: the caller's: live until `free`.
+                unsafe { f(held.data, held.user, on) }
             })
         })
     })
@@ -360,26 +314,17 @@ pub unsafe extern "C" fn zgx_filter_number(
     }) else {
         return COMPOSE_BAD_TARGET;
     };
-    let Some(prop) = prop.filter(|prop| {
-        !matches!(
-            *prop,
-            "text" | "label" | "tooltip" | "class" | "hidden" | "disabled" | "items" | "order"
-        ) && !prop.starts_with("on_")
-    }) else {
+    let Some(prop) = prop else {
         return COMPOSE_BAD_PROP;
     };
     guarded(|| {
         with_owner(runtime, owner, |o| {
-            o.filter(target, prop, priority, move |value| {
-                let given = match value {
-                    zgx_script::Value::Num(n) => n,
-                    zgx_script::Value::Nil => f64::NAN,
-                    other => return other,
-                };
-                let held = &held;
-                // SAFETY: the caller's: live until `free`.
-                zgx_script::Value::Num(unsafe { f(held.data, held.user, given) })
-            })
+            o.priority(priority)
+                .filter_number(target, prop, move |given| {
+                    let held = &held;
+                    // SAFETY: the caller's: live until `free`.
+                    unsafe { f(held.data, held.user, given) }
+                })
         })
     })
 }
@@ -412,18 +357,15 @@ pub unsafe extern "C" fn zgx_filter_handler(
     }) else {
         return COMPOSE_BAD_TARGET;
     };
-    let Some(prop) = prop.filter(|prop| prop.starts_with("on_")) else {
+    let Some(prop) = prop else {
         return COMPOSE_BAD_PROP;
     };
     guarded(|| {
         with_owner(runtime, owner, |o| {
-            o.filter(target, prop, priority, move |args| {
+            o.priority(priority).filter_handler(target, prop, move || {
                 let held = &held;
                 // SAFETY: the caller's: live until `free`.
-                match unsafe { f(held.data, held.user) } {
-                    true => args,
-                    false => zgx_script::Value::Nil,
-                }
+                unsafe { f(held.data, held.user) }
             })
         })
     })

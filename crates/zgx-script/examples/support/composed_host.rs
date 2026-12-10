@@ -4,7 +4,7 @@
 //! (`tests/composed_example.rs`) set the app up here.
 use std::path::Path;
 use zgx::compose::prelude::*;
-use zgx_script::{Owner, Placement, Script, ScriptHost, Value};
+use zgx_script::{Owner, Script, ScriptHost, Value, composition::Place};
 
 /// The app in `examples/composed`, with its parts.
 pub fn host(runtime: &zgx::reactive::Runtime) -> ScriptHost {
@@ -28,7 +28,7 @@ pub fn rust_owner(host: &ScriptHost) -> Owner {
     let owner = composition.owner("rust");
     let count = host.shared("count", Value::Num(0.)).signal();
     owner
-        .contribute("#status", Placement::Append, 0, move || {
+        .contribute("#status", Place::Append, move || {
             let count = count.clone();
             text_signal(move || match count.get() {
                 Value::Num(n) if n > 0. => format!("Rust saw {n} clicks"),
@@ -38,7 +38,7 @@ pub fn rust_owner(host: &ScriptHost) -> Owner {
         })
         .expect("#status is a selector");
     owner
-        .filter("#count", "text", 0, |text| match text {
+        .filter("#count", "text", |text| match text {
             Value::Str(text) => Value::Str(format!("{text}.").into()),
             other => other,
         })

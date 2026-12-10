@@ -135,7 +135,11 @@ fn run(luau: bool, n: usize) -> ([Phase; 4], usize) {
                 let composition = zgx_script::Composition::of(&ui.runtime);
                 let owner = composition.owner("wraps");
                 owner
-                    .contribute("#nowhere", zgx_script::Placement::Wrap, 0, |el: View| el)
+                    .contribute(
+                        "#nowhere",
+                        zgx_script::composition::Place::Wrap,
+                        |el: View| el,
+                    )
                     .expect("a target");
                 composed = Some(owner);
             }
@@ -143,7 +147,7 @@ fn run(luau: bool, n: usize) -> ([Phase; 4], usize) {
                 let composition = zgx_script::Composition::of(&ui.runtime);
                 let owner = composition.owner("bench");
                 owner
-                    .contribute("#nowhere", zgx_script::Placement::After, 0, div)
+                    .contribute("#nowhere", zgx_script::composition::Place::After, div)
                     .expect("a target");
                 composed = Some(owner);
             }
@@ -170,9 +174,11 @@ fn run(luau: bool, n: usize) -> ([Phase; 4], usize) {
             let composition = zgx_script::Composition::of(&ui.runtime);
             for _ in 0..wraps() {
                 let card = composition.owner("card");
-                card.contribute("#first", zgx_script::Placement::Wrap, 0, |el: View| {
-                    column().gap(2.).child(text("Card")).child(el)
-                })
+                card.contribute(
+                    "#first",
+                    zgx_script::composition::Place::Wrap,
+                    |el: View| column().gap(2.).child(text("Card")).child(el),
+                )
                 .expect("a target");
                 ui.prepare_frame();
                 card.retract();
@@ -187,10 +193,12 @@ fn run(luau: bool, n: usize) -> ([Phase; 4], usize) {
         let owner = &*first.insert(owner);
         measure(&mut phases[3], || {
             match rebuild.as_str() {
-                "wrap" => {
-                    owner.contribute("#nowhere", zgx_script::Placement::Wrap, 0, |el: View| el)
-                }
-                _ => owner.contribute("#nowhere", zgx_script::Placement::Prepend, 0, div),
+                "wrap" => owner.contribute(
+                    "#nowhere",
+                    zgx_script::composition::Place::Wrap,
+                    |el: View| el,
+                ),
+                _ => owner.contribute("#nowhere", zgx_script::composition::Place::Prepend, div),
             }
             .expect("a target");
             ui.prepare_frame();

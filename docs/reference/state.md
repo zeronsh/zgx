@@ -22,6 +22,7 @@ ui.on_mount(f: () -> ...unknown) -> ()
 ui.slot(name: string, props: Props?) -> Node
 ui.contribute(name: string, node: Node) -> ()
 ui.contribute({ target: string, before: Node?, after: Node?, replace: Node?, prepend: Node?, append: Node?, remove: boolean? }) -> ()
+ui.portable(key: string, node: Node) -> Node
 ui.set<T>(state: State<T>, value: T) -> Action
 ui.toggle(state: State<boolean>) -> Action
 ui.add(state: State<number>, by: number?) -> Action
@@ -761,6 +762,25 @@ ui.filter {
 		end
 		return open
 	end,
+}
+```
+
+`ui.portable(key, node)` is `node`, moved rather than built again when a rebuild takes it out and mounts the same `key` elsewhere before the next frame: its nodes, its state and its effects are kept under the new parent. A panel moving between columns, or content a branch shows in one place or another, keeps what it holds. A key not mounted again by then goes as any removal does; one mount per key at a time. Rust's `compose::portable(key, view)` and Odin's `portable(key, child)` are the same.
+
+```lua
+local Panel = ui.component(function()
+	local clicks = ui.use_state(0)
+	return ui.button {
+		on_click = function() clicks:set(clicks:peek() + 1) end,
+		ui.text { function() return `Clicked {clicks:get()}` end },
+	}
+end)
+local wide = ui.state("wide", true)
+local panel = ui.portable("panel", Panel {})
+return ui.column {
+	ui.button { on_click = ui.toggle(wide), "Turn" },
+	-- The panel moves between a row and a column, still counting.
+	ui.show(wide, ui.row { panel, ui.text { "Main" } }, ui.column { ui.text { "Main" }, panel }),
 }
 ```
 

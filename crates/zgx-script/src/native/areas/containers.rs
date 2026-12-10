@@ -71,6 +71,7 @@ pub(super) const AREA: Area = Area {
         ("CONFINED", kind::CONFINED),
         ("SCROLLBAR", kind::SCROLLBAR),
         ("SIZED_LIST", kind::SIZED_LIST),
+        ("PORTABLE", kind::PORTABLE),
     ],
     extras: &[
         ("SCROLL_OFFSET", extra::SCROLL_OFFSET),
@@ -109,6 +110,7 @@ pub(super) const AREA: Area = Area {
         ("LIST_STICKY", extra::LIST_STICKY),
         ("LIST_STICKY_TOP", extra::LIST_STICKY_TOP),
         ("LIST_ESTIMATE", extra::LIST_ESTIMATE),
+        ("PORTABLE_KEY", extra::PORTABLE_KEY),
     ],
 };
 
@@ -149,6 +151,11 @@ pub mod kind {
     /// (`extra::LIST_ESTIMATE`): a script's `ui.list` with `heights`,
     /// `sticky` or `estimate`.
     pub const SIZED_LIST: u16 = AT + 10;
+    /// Its child, moved with its nodes and state rather than made again
+    /// when a build takes it out and mounts the same key
+    /// (`extra::PORTABLE_KEY`) elsewhere before the next frame
+    /// (`compose::portable`).
+    pub const PORTABLE: u16 = AT + 11;
 }
 /// This area's properties.
 pub mod extra {
@@ -249,6 +256,8 @@ pub mod extra {
     /// [`super::EstimateFn`], asked again for the rows not shown as the
     /// width changes.
     pub const LIST_ESTIMATE: u16 = AT + 35;
+    /// A portable's key (text): one mount per key at a time.
+    pub const PORTABLE_KEY: u16 = AT + 36;
 }
 
 /// A sized list's rows' heights: `count` written at `out`, by place.
@@ -285,6 +294,20 @@ pub(super) fn list_option(prop: u16) -> bool {
             | events::ON_AT_END
             | text::ROW_TEXT
     )
+}
+
+/// A portable `child` under its key (`extra::PORTABLE_KEY`, else none).
+///
+/// # Safety
+/// As [`crate::native::build`]'s.
+#[cold]
+unsafe fn portable_of(own: &[RawProp], child: View) -> View {
+    let key = own
+        .iter()
+        .find(|p| p.prop == extra::PORTABLE_KEY && p.tag == tag::STR)
+        // SAFETY: the caller's.
+        .map_or("", |p| unsafe { str_of(p) });
+    zgx::compose::portable(key, child)
 }
 
 /// The theme a subtree takes now: a `ThemeOverride` zgx-c made, live for
@@ -325,7 +348,7 @@ pub(super) unsafe fn made<const COMPOSED: bool>(
         kind::EACH => unsafe { each_of(own) },
         kind::SCROLLBAR => unsafe { scrollbar_of(own) },
         kind::SIZED_LIST => unsafe { sized_list_of(own) },
-        kind::CONFINED => {
+        kind::CONFINED | kind::PORTABLE => {
             let kid = (raw.kids_len > 0)
                 .then(|| tree.kids.get(raw.kids as usize).copied())
                 .flatten()
@@ -334,8 +357,13 @@ pub(super) unsafe fn made<const COMPOSED: bool>(
             let child = kid.map_or_else(div, |kid| unsafe {
                 crate::native::made::<COMPOSED>(tree, kid as usize)
             });
+            let view = match raw.kind {
+                kind::CONFINED => confined(child),
+                // SAFETY: the caller's.
+                _ => unsafe { portable_of(own, child) },
+            };
             return Some(Made {
-                view: confined(child),
+                view,
                 kids_made: true,
             });
         }

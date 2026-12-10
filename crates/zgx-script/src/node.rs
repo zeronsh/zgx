@@ -995,6 +995,7 @@ impl Node {
             Kind::Scene3d(_) => "scene3d",
             Kind::WebView(_) => "webview",
             Kind::Host(_) => "host_view",
+            Kind::Portable { .. } => "portable",
             Kind::Terminal(_) => "terminal",
             Kind::Checkbox { .. } => "checkbox",
             Kind::Input { .. } => "input",
@@ -1571,6 +1572,14 @@ pub(crate) enum Kind {
     Scene3d(Rc<crate::scene3d::Scene3dSpec>),
     /// `ui.host_view { name }`: the view the host registered under `name` (`zgx_script::host_view`).
     Host(Rc<str>),
+    /// `ui.portable(key, node)`: `child`, moved with its nodes and state
+    /// rather than built again when a rebuild mounts `key` elsewhere before
+    /// the next frame (`zgx::compose::portable`). After the others, as
+    /// `Scene3d` is.
+    Portable {
+        key: Rc<str>,
+        child: Rc<Node>,
+    },
 }
 impl Kind {
     fn takes_children(&self) -> bool {
@@ -6824,6 +6833,17 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
                 node.props.retain(|(prop, _)| *prop != Prop::StickyTop);
             }
             node_ud(lua, node)
+        })?,
+    )?;
+    ui.set(
+        "portable",
+        lua.create_function(|lua, (key, child): (String, mlua::Value)| {
+            let child = expect_node(child, "ui.portable's node")?;
+            let kind = Kind::Portable {
+                key: key.into(),
+                child,
+            };
+            node_ud(lua, Node::new(owner(lua)?, kind))
         })?,
     )?;
     ui.set(

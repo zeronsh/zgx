@@ -25,7 +25,7 @@ use std::rc::Rc;
 
 use common::Harness;
 use zgx::compose::prelude::*;
-use zgx_script::{Owner, Placement, Script, ScriptHost, Slice, Value};
+use zgx_script::{Owner, Script, ScriptHost, Slice, Value, composition::Place};
 
 const APP: &str = r##"
 local items = ui.shared("items", { "a", "b", "c" })
@@ -586,24 +586,27 @@ fn apply_native(owner: &Owner, rule: &Rule, token: &Rc<()>) {
             text(label.clone()).id(label.clone()).class(class)
         }
     };
-    let place = |placement, m: &Made| {
+    let place = |place, m: &Made| {
         owner
-            .contribute(target, placement, rule.priority, view(m))
+            .priority(rule.priority)
+            .contribute(target, place, view(m))
             .unwrap()
     };
     match &rule.act {
-        Act::Before(m) => place(Placement::Before, m),
-        Act::After(m) => place(Placement::After, m),
-        Act::Prepend(m) => place(Placement::Prepend, m),
-        Act::Append(m) => place(Placement::Append, m),
-        Act::Replace(m) => place(Placement::Replace, m),
+        Act::Before(m) => place(Place::Before, m),
+        Act::After(m) => place(Place::After, m),
+        Act::Prepend(m) => place(Place::Prepend, m),
+        Act::Append(m) => place(Place::Append, m),
+        Act::Replace(m) => place(Place::Replace, m),
         Act::Remove => owner
-            .contribute(target, Placement::Remove, rule.priority, div)
+            .priority(rule.priority)
+            .contribute(target, Place::Remove, div)
             .unwrap(),
         Act::Wrap(m) => {
             let label = view(m);
             owner
-                .contribute(target, Placement::Wrap, rule.priority, move |el: View| {
+                .priority(rule.priority)
+                .contribute(target, Place::Wrap, move |el: View| {
                     column().child(label()).child(el)
                 })
                 .unwrap()
@@ -611,7 +614,8 @@ fn apply_native(owner: &Owner, rule: &Rule, token: &Rc<()>) {
         Act::Text(label) => {
             let (label, held) = (label.clone(), token.clone());
             owner
-                .filter(target, "text", rule.priority, move |value| {
+                .priority(rule.priority)
+                .filter(target, "text", move |value| {
                     let _ = &held;
                     match value {
                         Value::Str(text) => Value::Str(format!("{text}+{label}").into()),
@@ -621,10 +625,12 @@ fn apply_native(owner: &Owner, rule: &Rule, token: &Rc<()>) {
                 .unwrap()
         }
         Act::Hidden => owner
-            .filter(target, "hidden", rule.priority, |_| Value::Bool(true))
+            .priority(rule.priority)
+            .filter(target, "hidden", |_| Value::Bool(true))
             .unwrap(),
         Act::Click => owner
-            .filter(target, "on_click", rule.priority, |_| Value::Nil)
+            .priority(rule.priority)
+            .filter(target, "on_click", |_| Value::Nil)
             .unwrap(),
     }
 }
@@ -669,9 +675,8 @@ fn run(seed: u64, steps: usize) {
     // children need is built from the start (else the first such target
     // builds the interface again, and every counter with it).
     let base = composition.owner("base");
-    base.contribute(".nothing", Placement::Prepend, 0, div)
-        .unwrap();
-    base.contribute(".nothing", Placement::Wrap, 0, |el: View| el)
+    base.contribute(".nothing", Place::Prepend, div).unwrap();
+    base.contribute(".nothing", Place::Wrap, |el: View| el)
         .unwrap();
     h.frames(2);
     let effects = h.ui.runtime.effect_count();

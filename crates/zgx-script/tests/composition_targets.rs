@@ -9,7 +9,7 @@ use std::rc::Rc;
 
 use common::Harness;
 use zgx::compose::prelude::*;
-use zgx_script::{Composition, Placement, Script, ScriptHost};
+use zgx_script::{Composition, Script, ScriptHost, composition::Place};
 
 const APP: &str = r##"
 local open = ui.state("open", false)
@@ -93,16 +93,14 @@ ui.contribute { target = ".mark", after = ui.text { "Again" } }"##,
     let composition = h.host.composition();
     let native = composition.owner("native");
     native
-        .contribute("#title", Placement::After, 0, || {
-            text("Native").class("native")
-        })
+        .contribute("#title", Place::After, || text("Native").class("native"))
         .unwrap();
     native
-        .contribute(".native", Placement::After, 0, || text("Native again"))
+        .contribute(".native", Place::After, || text("Native again"))
         .unwrap();
     let other = composition.owner("other");
     other
-        .contribute(".native", Placement::After, 0, || text("Native other"))
+        .contribute(".native", Place::After, || text("Native other"))
         .unwrap();
     assert_eq!(
         shown(&mut h, &["Title", "Native", "Native again", "Native other"]),
@@ -133,11 +131,11 @@ ui.contribute { target = ".b", after = ui.text { class = "a", "A at B" } }"##,
     // And replacing: each replaces the other's, neither its own.
     let composition = h.host.composition();
     let (x, y) = (composition.owner("x"), composition.owner("y"));
-    x.contribute("#title", Placement::Replace, 0, || text("X").id("x"))
+    x.contribute("#title", Place::Replace, || text("X").id("x"))
         .unwrap();
-    y.contribute("#x", Placement::Replace, 0, || text("Y").id("y"))
+    y.contribute("#x", Place::Replace, || text("Y").id("y"))
         .unwrap();
-    x.contribute("#y", Placement::Replace, 0, || text("X again").id("x"))
+    x.contribute("#y", Place::Replace, || text("X again").id("x"))
         .unwrap();
     assert_eq!(shown(&mut h, &["Title", "X", "Y", "X again"]), ["X again"]);
     y.retract();
@@ -171,7 +169,7 @@ end }"##,
     let composition = h.host.composition();
     let native = composition.owner("native");
     native
-        .contribute("#lent", Placement::Before, 0, || text("Native by lent"))
+        .contribute("#lent", Place::Before, || text("Native by lent"))
         .unwrap();
     assert!(h.host.run_command("lend"));
     assert_eq!(
@@ -181,14 +179,12 @@ end }"##,
     // One a native owner adds, and takes back: it goes with it.
     let lender = composition.owner("lender");
     lender
-        .contribute("#title", Placement::After, 0, || {
+        .contribute("#title", Place::After, || {
             text("Native lent").id("native-lent")
         })
         .unwrap();
     native
-        .contribute("#native-lent", Placement::After, 0, || {
-            text("By native lent")
-        })
+        .contribute("#native-lent", Place::After, || text("By native lent"))
         .unwrap();
     assert_eq!(
         shown(&mut h, &["Title", "Native lent", "By native lent"]),
@@ -207,7 +203,7 @@ end }"##,
 fn inner_built(h: &mut Harness, composition: &Composition) {
     let first = composition.owner("first");
     first
-        .contribute("#title", Placement::Append, 0, || text(""))
+        .contribute("#title", Place::Append, || text(""))
         .unwrap();
     h.frames(2);
 }
@@ -222,10 +218,10 @@ fn what_owners_add_first_and_last_keeps_the_elements_children() {
     assert_eq!(count(&mut h, "inner=2"), 1);
     let owner = composition.owner("inside");
     owner
-        .contribute("#bar", Placement::Prepend, 0, || text("First"))
+        .contribute("#bar", Place::Prepend, || text("First"))
         .unwrap();
     owner
-        .contribute("#bar", Placement::Append, 0, || text("Last"))
+        .contribute("#bar", Place::Append, || text("Last"))
         .unwrap();
     assert_eq!(
         shown(&mut h, &["First", "inner=2", "Last", "Save"]),
@@ -277,7 +273,7 @@ fn a_removed_element_isnt_built_and_is_built_fresh_as_the_removal_goes() {
     let built = Rc::new(std::cell::Cell::new(0));
     let counted = built.clone();
     owner
-        .contribute("#counter", Placement::Remove, 0, move || {
+        .contribute("#counter", Place::Remove, move || {
             counted.set(counted.get() + 1);
             text("Never")
         })
@@ -350,7 +346,7 @@ ui.contribute { target = "#save", after = ui.text { id = "scripted", "Scripted" 
     let native = composition.owner("native");
     // A script owner's entry at a Rust view a native owner added.
     native
-        .contribute("#title", Placement::After, 0, || text("Rusty").id("rusty"))
+        .contribute("#title", Place::After, || text("Rusty").id("rusty"))
         .unwrap();
     assert_eq!(
         shown(&mut h, &["Title", "Rusty", "From script"]),
@@ -359,9 +355,7 @@ ui.contribute { target = "#save", after = ui.text { id = "scripted", "Scripted" 
     // A native owner's entry at an element a script owner added.
     let other = composition.owner("other");
     other
-        .contribute("#scripted", Placement::After, 0, || {
-            text("Native at script")
-        })
+        .contribute("#scripted", Place::After, || text("Native at script"))
         .unwrap();
     assert_eq!(
         shown(&mut h, &["Save", "Scripted", "Native at script"]),
@@ -387,7 +381,7 @@ ui.contribute { target = "#save", after = ui.text { id = "scripted", "Scripted" 
 fn wraps_built(h: &mut Harness, composition: &Composition) -> zgx_script::Owner {
     let first = composition.owner("first wrap");
     first
-        .contribute("#title", Placement::Wrap, 0, |el: View| el)
+        .contribute("#title", Place::Wrap, |el: View| el)
         .unwrap();
     h.frames(2);
     first
@@ -402,7 +396,7 @@ fn a_wrap_coming_and_going_keeps_the_element_and_its_state() {
     h.click("counter");
     assert_eq!(count(&mut h, "counter=2"), 1);
     let card = composition.owner("card");
-    card.contribute("#counter", Placement::Wrap, 0, |el: View| {
+    card.contribute("#counter", Place::Wrap, |el: View| {
         column().child(text("Card")).child(el)
     })
     .unwrap();
@@ -413,7 +407,8 @@ fn a_wrap_coming_and_going_keeps_the_element_and_its_state() {
     // Wraps stack by priority, the lowest innermost.
     let outer = composition.owner("outer");
     outer
-        .contribute("#counter", Placement::Wrap, 1, |el: View| {
+        .priority(1)
+        .contribute("#counter", Place::Wrap, |el: View| {
             column().child(text("Outer")).child(el)
         })
         .unwrap();
@@ -456,7 +451,8 @@ end }"##,
     let composition = h.host.composition();
     let outer = composition.owner("outer");
     outer
-        .contribute("#counter", Placement::Wrap, 1, |el: View| {
+        .priority(1)
+        .contribute("#counter", Place::Wrap, |el: View| {
             column().child(text("Outer")).child(el)
         })
         .unwrap();
@@ -529,10 +525,10 @@ fn a_native_owner_filters_a_scripts_handler_and_style() {
     let native = composition.owner("native");
     // Called with what the element's is (nothing, for a click); nil: not.
     native
-        .filter("#counter", "on_click", 0, |_| zgx_script::Value::Nil)
+        .filter("#counter", "on_click", |_| zgx_script::Value::Nil)
         .unwrap();
     native
-        .filter("#save", "w", 0, |w| match w {
+        .filter("#save", "w", |w| match w {
             zgx_script::Value::Num(w) => zgx_script::Value::Num(w + 40.),
             other => other,
         })
@@ -560,7 +556,7 @@ fn script_and_native_owners_filter_a_points_style_and_click() {
     let native = composition.owner("native");
     let clicks = Rc::new(std::cell::Cell::new(0));
     native
-        .contribute("#title", Placement::After, 0, {
+        .contribute("#title", Place::After, {
             let clicks = clicks.clone();
             move || {
                 let clicks = clicks.clone();
@@ -582,7 +578,8 @@ fn script_and_native_owners_filter_a_points_style_and_click() {
     // A native owner's filter, last by priority, outermost: none called.
     let quiet = composition.owner("quiet");
     quiet
-        .filter("#rusty", "on_click", 1, |_| zgx_script::Value::Nil)
+        .priority(1)
+        .filter("#rusty", "on_click", |_| zgx_script::Value::Nil)
         .unwrap();
     h.click("rusty");
     assert_eq!(clicks.get(), 2);
@@ -615,17 +612,15 @@ fn owners_find_rust_views_by_id_class_hook_and_role() {
     let mut ui = zgx::widgets::Ui::new(400., 600.);
     let composition = Composition::of(&ui.runtime);
     let me = composition.owner("finder");
-    me.contribute("#side", Placement::After, 0, || text("by id"))
+    me.contribute("#side", Place::After, || text("by id"))
         .unwrap();
-    me.contribute(".card", Placement::Append, 0, || text("by class"))
+    me.contribute(".card", Place::Append, || text("by class"))
         .unwrap();
-    me.contribute("hook:tools.add", Placement::Prepend, 0, || text("by hook"))
+    me.contribute("hook:tools.add", Place::Prepend, || text("by hook"))
         .unwrap();
-    me.contribute(r#"role:button "Save""#, Placement::Before, 0, || {
-        text("by role")
-    })
-    .unwrap();
-    me.filter(".note", "text", 0, |_| {
+    me.contribute(r#"role:button "Save""#, Place::Before, || text("by role"))
+        .unwrap();
+    me.filter(".note", "text", |_| {
         zgx_script::Value::Str("Filtered".into())
     })
     .unwrap();
@@ -662,8 +657,50 @@ fn a_rust_view_naming_none_mounts_as_it_did() {
     let _a = plain.mount(view());
     let mut composed = zgx::widgets::Ui::new(200., 200.);
     let me = Composition::of(&composed.runtime).owner("any");
-    me.contribute("#nowhere", Placement::After, 0, || text("X"))
+    me.contribute("#nowhere", Place::After, || text("X"))
         .unwrap();
     let _b = composed.mount(view());
     assert_eq!(composed.scene.borrow().len(), plain.scene.borrow().len());
+}
+
+/// `ui.portable` moves a script's subtree to the next mount of its key,
+/// its state kept, as Rust's `portable` and Odin's do: a panel moving
+/// between a row and a column counts on.
+#[test]
+fn a_portable_moves_between_branches_with_its_state() {
+    const APP: &str = r##"
+local wide = ui.state("wide", true)
+ui.command { id = "narrow", run = function() wide:set(false) end }
+ui.command { id = "wide", run = function() wide:set(true) end }
+local Panel = ui.component(function()
+    local n = ui.use_state(0)
+    return ui.button { id = "panel", w = 60, h = 24, on_click = function() n:set(n:peek() + 1) end,
+        ui.text { function() return "panel=" .. tostring(n:get()) end } }
+end)
+local panel = ui.portable("panel", Panel {})
+return ui.column {
+    ui.show(wide, ui.row { panel, ui.text { "Wide" } }, ui.column { ui.text { "Narrow" }, panel }),
+}
+"##;
+    let mut h = Harness::new(|runtime| ScriptHost::inline(runtime, "app", APP));
+    h.frames(2);
+    h.click("panel");
+    h.click("panel");
+    assert_eq!(
+        shown(&mut h, &["Wide", "Narrow", "panel=2"]),
+        ["panel=2", "Wide"]
+    );
+    assert!(h.host.run_command("narrow"));
+    assert_eq!(
+        shown(&mut h, &["Wide", "Narrow", "panel=2"]),
+        ["Narrow", "panel=2"],
+        "moved, its state kept"
+    );
+    h.click("panel");
+    assert!(h.host.run_command("wide"));
+    assert_eq!(
+        shown(&mut h, &["Wide", "Narrow", "panel=3"]),
+        ["panel=3", "Wide"]
+    );
+    assert_eq!(h.error(), None);
 }

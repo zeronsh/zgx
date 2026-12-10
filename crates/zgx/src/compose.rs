@@ -1840,10 +1840,14 @@ impl View {
         self.bits.set_targeted(true);
         self
     }
-    /// `accessible_label` under a script element's name for it, and a
-    /// name selectors find it by: a composition's `role:button "Save"`
-    /// (its role its own, `role`, or its kind's: a button's).
-    /// `accessible_label` alone names it to assistive technology only.
+    /// Its name, for two readers at once: assistive technology reads it,
+    /// as [`View::accessible_label`] sets it, and a composition's selectors
+    /// find the view by it, `role:button "Save"` (its role its own,
+    /// `role`, or its kind's: a button's), as a script element's `label`
+    /// does. The difference is only that second reader:
+    /// `accessible_label` names the view to assistive technology alone, and
+    /// no target finds it, so a view an owner should never reach (or one in
+    /// an app with no composition) takes `accessible_label`.
     #[doc(hidden)]
     pub fn label(self, label: impl Into<String>) -> Self {
         let mut view = self.accessible_label(label);
@@ -2057,7 +2061,9 @@ impl View {
     }
     /// The name assistive technology reads for this node, instead of one
     /// made from its text: a switch, or a button showing only an icon. A
-    /// node without a role of its own becomes a named group.
+    /// node without a role of its own becomes a named group. A
+    /// composition's `role:` targets don't find it by this name;
+    /// `label` names it to both.
     pub fn accessible_label(mut self, label: impl Into<String>) -> Self {
         self.rare_mut().accessible_label = Some(label.into());
         self

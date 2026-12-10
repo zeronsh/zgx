@@ -1,0 +1,4 @@
+---
+section: changed
+---
+- **Composition names match across Rust, Luau, Odin and C** (zgx-script, zgx-c, Odin; doc-hidden): Rust's `Placement` is `Place`, as Odin's; `Owner::contribute(target, place, build)` and `Owner::filter(target, prop, f)` go at priority 0, as Luau's and Odin's do, and `owner.priority(n)` adds at another. `Owner::filter_text`, `filter_bool`, `filter_number`, `filter_handler` and `filter_style` (a `StyleValue`) take one kind of prop each, as C's `zgx_filter_*` (now made on them) and Odin's do; `filter` stays the general form, over `Value`. `ui.portable(key, node)` (Luau) and `portable(key, child)` (Odin; the native kind `PORTABLE` with `PORTABLE_KEY`) move a subtree, its state kept, as Rust's `compose::portable` does. Odin's parity list names the composition API, the hidden Rust items and `ui.contribute`'s and `ui.filter`'s fields, so CI holds them in step.
