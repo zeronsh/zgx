@@ -525,8 +525,7 @@ unsafe fn slice<'a, T>(at: *const T, len: usize) -> &'a [T] {
 /// property is live for this call, and every state's and function's for as
 /// long as the view.
 pub unsafe fn build(raw: &RawTree) -> View {
-    let composed = composed();
-    if composed.is_none() && animating().is_none() && !ids() {
+    if plain() {
         // SAFETY: the caller's.
         let tree = unsafe { Plain::of(raw) };
         // SAFETY: the caller's.
@@ -539,6 +538,7 @@ pub unsafe fn build(raw: &RawTree) -> View {
         }
         return view;
     }
+    let composed = composed();
     if composed.is_none() || !animates() {
         // SAFETY: the caller's.
         let nodes = unsafe { slice(raw.nodes, raw.nodes_len) };
@@ -572,14 +572,22 @@ pub fn around(element: View, wrapper: View) -> View {
 ///
 /// # Safety
 /// As [`build`]'s.
+#[inline(always)]
 unsafe fn build_row(raw: &RawTree) -> View {
-    let composed = composed();
-    if composed.is_none() && animating().is_none() && !ids() {
+    if plain() {
         // SAFETY: the caller's.
         return unsafe { Plain::of(raw).view() };
     }
     // SAFETY: the caller's.
-    unsafe { tree_view(raw, composed) }
+    unsafe { tree_view(raw, composed()) }
+}
+
+/// Whether no hook makes the elements of a tree built now (`Plain`): none
+/// has been switched on (`HOOKED`, one read), or none of those switched on
+/// is (a registry since dropped).
+#[inline(always)]
+fn plain() -> bool {
+    !HOOKED.with(std::cell::Cell::get) || (composed().is_none() && animating().is_none() && !ids())
 }
 
 /// `raw`'s view, its elements selectors can name mount points if
@@ -790,7 +798,7 @@ impl Plain<'_> {
     /// As [`build`]'s.
     unsafe fn made(&self, at: usize) -> View {
         let (raw, props, kids) = (&self.nodes[at], self.props, self.kids);
-        if raw.kind > kind::LIST || raw.flags & (flag::AREA | flag::NAMED) != 0 {
+        if raw.flags & (flag::AREA | flag::NAMED) != 0 {
             // SAFETY: the caller's.
             return unsafe { self.rare(at) };
         }
@@ -805,7 +813,9 @@ impl Plain<'_> {
             kind::BUTTON => button(),
             // SAFETY: the caller's.
             kind::LIST => unsafe { list_of(own) },
-            _ => column(),
+            kind::COLUMN => column(),
+            // SAFETY: the caller's.
+            _ => return unsafe { self.rare(at) },
         };
         if raw.flags & flag::STYLED != 0 {
             // SAFETY: the caller's.
@@ -908,6 +918,10 @@ impl Tree<'_> {
 
 thread_local! {
     static IDS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Whether [`ids_on`], [`compose_on`] or [`animate_on`] has been called
+    /// on this thread: until one has, a tree builds without asking each
+    /// (`plain`).
+    static HOOKED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// From now on, on this thread, an element's `ID` becomes its `View::id`,
@@ -917,6 +931,7 @@ thread_local! {
 #[doc(hidden)]
 pub fn ids_on() {
     IDS.with(|ids| ids.set(true));
+    HOOKED.with(|hooked| hooked.set(true));
 }
 /// Whether [`ids_on`] has been called on this thread.
 pub(crate) fn ids() -> bool {
@@ -1119,6 +1134,7 @@ thread_local! {
 /// app that never animates links none of it.
 pub(crate) fn animate_on(animating: &'static crate::native::areas::anim::anime::Animating) {
     ANIMATING.with(|on| on.set(Some(animating)));
+    HOOKED.with(|hooked| hooked.set(true));
 }
 pub(crate) fn animating() -> Option<&'static crate::native::areas::anim::anime::Animating> {
     ANIMATING.with(std::cell::Cell::get)
@@ -1133,6 +1149,7 @@ fn animates() -> bool {
 /// make named elements mount points.
 pub(crate) fn compose_on() {
     COMPOSING.with(|on| on.set(Some(&COMPOSED)));
+    HOOKED.with(|hooked| hooked.set(true));
 }
 /// How named elements are made, while the thread has a registry.
 fn composed() -> Option<&'static Composed> {
