@@ -5676,7 +5676,7 @@ dependencies = [
 
 [[package]]
 name = "zgx-harfrust"
-version = "0.5.5"
+version = "0.5.6"
 dependencies = [
  "bitflags 2.13.2",
  "bytemuck",
