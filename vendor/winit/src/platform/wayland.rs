@@ -34,6 +34,17 @@ pub fn wake_for_own_queue(heard: fn() -> bool) {
     crate::platform_impl::wayland::wake_for_own_queue(heard);
 }
 
+/// zgx patch: when the compositor says the input event being handled happened: in
+/// milliseconds on its clock (libinput's is `CLOCK_MONOTONIC`), wrapping at
+/// `u32::MAX`. Only a scroll's ([`WindowEvent::MouseWheel`]) says, and only
+/// while it is handled. An application busy drawing takes a swipe's events
+/// together, so when they arrive says little of how fast the fingers moved.
+///
+/// [`WindowEvent::MouseWheel`]: crate::event::WindowEvent::MouseWheel
+pub fn event_time() -> Option<u32> {
+    crate::platform_impl::wayland::event_time()
+}
+
 /// Additional methods on [`ActiveEventLoop`] that are specific to Wayland.
 pub trait ActiveEventLoopExtWayland {
     /// True if the [`ActiveEventLoop`] uses Wayland.

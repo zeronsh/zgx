@@ -464,18 +464,18 @@ impl<T: 'static> EventLoop<T> {
         self.with_state(|state| {
             buffer_sink.append(&mut state.window_events_sink.lock().unwrap());
         });
-        for event in buffer_sink.drain() {
+        for (event, time) in buffer_sink.drain() {
             let event = event.map_nonuser_event().unwrap();
-            callback(event, &self.window_target);
+            sink::handling(time, || callback(event, &self.window_target));
         }
 
-        // Handle non-synthetic events.
+        // Handle non-synthetic events (zgx patch: each with its time, `sink::handling`).
         self.with_state(|state| {
             buffer_sink.append(&mut state.events_sink);
         });
-        for event in buffer_sink.drain() {
+        for (event, time) in buffer_sink.drain() {
             let event = event.map_nonuser_event().unwrap();
-            callback(event, &self.window_target);
+            sink::handling(time, || callback(event, &self.window_target));
         }
 
         // Collect the window ids

@@ -192,14 +192,14 @@ impl Paged {
     /// A scroll along it (`delta` points on from its start, as its offset counts
     /// them): whether this takes it, so that nothing else moves for it.
     pub(crate) fn scrolled(&self, ui: &Ui, delta: f32) -> bool {
-        let (fingers, momentum) = {
-            let state = ui.paging_state().borrow();
-            (state.fingers, state.momentum)
-        };
         let now = crate::clock::now();
+        let (fingers, momentum, at) = {
+            let state = ui.paging_state().borrow();
+            (state.fingers, state.momentum, state.time(now))
+        };
         if fingers {
             self.touched.set(true);
-            self.speed.borrow_mut().scrolled(delta, now);
+            self.speed.borrow_mut().scrolled(delta, at);
             return false;
         }
         if momentum || self.lifted.get() {
@@ -321,6 +321,15 @@ pub(crate) struct State {
     /// A gesture's fingers are down; its momentum runs.
     fingers: bool,
     momentum: bool,
+    /// When the scroll being dispatched happened, if the platform said
+    /// (`Ui::set_scroll_time`).
+    pub(crate) time: Option<Instant>,
+}
+impl State {
+    /// When the scroll being dispatched happened: as the platform said, or now.
+    fn time(&self, now: Instant) -> Instant {
+        self.time.unwrap_or(now)
+    }
 }
 
 /// `root`'s scroll view pages: its record, for the view to hold and give scrolls to.
@@ -375,6 +384,9 @@ pub(crate) fn gesture(ui: &Ui, phase: ScrollGesture) {
         return;
     }
     let now = crate::clock::now();
+    // When the fingers touched and lifted: their speed is measured on the
+    // times their scrolls happened, where the platform says.
+    let at = ui.paging_state().borrow().time(now);
     match phase {
         ScrollGesture::Began => {
             {
@@ -386,7 +398,7 @@ pub(crate) fn gesture(ui: &Ui, phase: ScrollGesture) {
                 // Caught as it moves: on from where it shows.
                 view.stop();
                 view.touched.set(false);
-                *view.speed.borrow_mut() = LiftSpeed::starting(now);
+                *view.speed.borrow_mut() = LiftSpeed::starting(at);
                 view.origin.set(view.nearest(view.position()));
                 view.written.set(view.position());
             }
@@ -395,7 +407,7 @@ pub(crate) fn gesture(ui: &Ui, phase: ScrollGesture) {
             ui.paging_state().borrow_mut().fingers = false;
             for view in views(ui) {
                 let speed = match view.touched.take() {
-                    true => view.speed.borrow().at(now),
+                    true => view.speed.borrow().at(at),
                     false => 0.,
                 };
                 let page = view.page_for_lift(speed);
