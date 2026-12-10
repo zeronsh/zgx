@@ -99,12 +99,29 @@ rust:zgx::compose::svg_signal                 src_state
 rust:zgx_fx::*                                fx_make
 rust:zgx_fx::FADE                             FX_FADE
 rust:zgx_fx::Fx                               Fx
+rust:zgx_fx::Fx::apply                        not-for-apps: what an element drawing the effect does each frame (ui.fx), a Rust host's own drawing
+rust:zgx_fx::Fx::bleed                        Fx_Info.bleed
+rust:zgx_fx::Fx::drive                        not-for-apps: what an element drawing the effect keeps up each frame (ui.fx), a Rust host's own drawing
+rust:zgx_fx::Fx::fire                         fx_fire
+rust:zgx_fx::Fx::frost                        Fx_Info.frost
+rust:zgx_fx::Fx::is_animated                  Fx_Info.animated
+rust:zgx_fx::Fx::is_idle                      Fx_Info.idle
+rust:zgx_fx::Fx::kind                         Fx_Info.kind
+rust:zgx_fx::Fx::name                         fx_source
+rust:zgx_fx::Fx::rate                         Fx_Info.rate
+rust:zgx_fx::Fx::reach                        Fx_Info.reach
+rust:zgx_fx::Fx::shader                       not-for-apps: the compiled pipeline an element drawing the effect uses (ui.fx); its WGSL is fx_source's
+rust:zgx_fx::Fx::shots                        Fx_Info.one_shot
+rust:zgx_fx::Fx::source                       fx_source
+rust:zgx_fx::Fx::uniforms                     not-for-apps: the uniforms an element drawing the effect writes each frame (ui.fx), a Rust host's own drawing
 rust:zgx_fx::FxExt                            fx
 rust:zgx_fx::FxField                          Fx_Field
 rust:zgx_fx::FxKind                           Fx_Kind
 rust:zgx_fx::FxValue                          Fx_Value
 rust:zgx_fx::SHOTS                            FX_SHOTS
 rust:zgx_fx::Shots                            fx_fire
+rust:zgx_fx::Shots::alive                     Fx_Info.idle
+rust:zgx_fx::Shots::fire                      fx_fire
 rust:zgx_gpu::canvas                          render_canvas
 rust:zgx_gpu::check_fill_shader               shader
 rust:zgx_gpu::check_layer_shader              layer_shader

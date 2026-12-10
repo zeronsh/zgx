@@ -18,8 +18,11 @@
 //! nothing said for Odin), when a line names what no longer exists, when
 //! its Odin proc doesn't exist, when an exception gives no reason, or when
 //! a line says `missing`: Odin does everything, or says why not, so it
-//! can't silently fall behind. `ZGX_PARITY_NEW=1` prints a line for each
-//! unlisted item, `missing`, to paste into its area's file and map.
+//! can't silently fall behind. An app crate's modules and types hold their
+//! items and methods, each listed too (`rust:zgx_fx::Fx::fire`), unless
+//! what holds it is an exception, which covers them. `ZGX_PARITY_NEW=1`
+//! prints a line for each unlisted item, `missing`, to paste into its
+//! area's file and map.
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
@@ -116,7 +119,13 @@ const ODIN_LACKS: &[(&str, &str)] = &[
 /// Names a Rust item list declares at its top level, not hidden:
 /// `pub fn|struct|enum|trait|type|const|mod name` and what `pub use` brings.
 fn rust_items(src: &str) -> BTreeSet<String> {
-    let mut items = BTreeSet::new();
+    rust_decls(src).into_iter().map(|(name, _)| name).collect()
+}
+
+/// [`rust_items`], each with how it's declared: `use`, `fn`, `struct`…, and
+/// `mod;` for a module in a file of its own.
+fn rust_decls(src: &str) -> Vec<(String, &'static str)> {
+    let mut items = Vec::new();
     let mut hidden = false;
     let mut lines = src.lines();
     while let Some(line) = lines.next() {
@@ -149,30 +158,31 @@ fn rust_items(src: &str) -> BTreeSet<String> {
                 let name = name.rsplit(" as ").next().unwrap_or(name);
                 let name = name.rsplit("::").next().unwrap_or(name).trim();
                 if !name.is_empty() && name != "self" {
-                    items.insert(name.to_string());
+                    items.push((name.to_string(), "use"));
                 }
             }
             continue;
         }
-        for kind in [
-            "pub fn ",
-            "pub const fn ",
-            "pub unsafe fn ",
-            "pub struct ",
-            "pub enum ",
-            "pub trait ",
-            "pub type ",
-            "pub const ",
-            "pub static ",
-            "pub mod ",
+        for (prefix, kind) in [
+            ("pub fn ", "fn"),
+            ("pub const fn ", "fn"),
+            ("pub unsafe fn ", "fn"),
+            ("pub struct ", "struct"),
+            ("pub enum ", "enum"),
+            ("pub trait ", "trait"),
+            ("pub type ", "type"),
+            ("pub const ", "const"),
+            ("pub static ", "static"),
+            ("pub mod ", "mod"),
         ] {
-            if let Some(rest) = line.strip_prefix(kind) {
+            if let Some(rest) = line.strip_prefix(prefix) {
                 let name: String = rest
                     .chars()
                     .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
                     .collect();
                 if !was_hidden && !name.is_empty() {
-                    items.insert(name);
+                    let file = kind == "mod" && line.trim_end().ends_with(';');
+                    items.push((name, if file { "mod;" } else { kind }));
                 }
                 break;
             }
@@ -243,6 +253,125 @@ fn impl_methods(src: &str, head: impl Fn(&str) -> bool, into: &mut BTreeSet<Stri
     }
 }
 
+/// The types `impl Type {` or `impl<…> Type<…> {` blocks in `src` give
+/// methods to (not a trait's impls).
+fn impl_types(src: &str) -> BTreeSet<String> {
+    let mut types = BTreeSet::new();
+    for line in src.lines() {
+        let Some(rest) = line.strip_prefix("impl") else {
+            continue;
+        };
+        if line.contains(" for ") || !line.trim_end().ends_with('{') {
+            continue;
+        }
+        let mut rest = rest;
+        if rest.starts_with('<') {
+            let mut depth = 0usize;
+            let end = rest.char_indices().find_map(|(i, c)| {
+                match c {
+                    '<' => depth += 1,
+                    '>' => depth -= 1,
+                    _ => {}
+                }
+                (depth == 0).then_some(i + 1)
+            });
+            rest = &rest[end.unwrap_or(rest.len())..];
+        }
+        let name: String = rest
+            .trim_start()
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+            .collect();
+        if name.starts_with(|c: char| c.is_ascii_uppercase()) {
+            types.insert(name);
+        }
+    }
+    types
+}
+
+/// The file of `pub mod name;` declared in `file`: `name.rs` or
+/// `name/mod.rs` beside it (in its own directory for a `foo.rs`).
+fn module_file(file: &Path, name: &str) -> Option<PathBuf> {
+    let stem = file.file_stem()?.to_str()?;
+    let dir = match stem {
+        "lib" | "mod" => file.parent()?.to_path_buf(),
+        _ => file.with_extension(""),
+    };
+    [
+        dir.join(format!("{name}.rs")),
+        dir.join(name).join("mod.rs"),
+    ]
+    .into_iter()
+    .find(|p| p.exists())
+}
+
+/// Every `.rs` file under `dir`.
+fn rust_files(dir: &Path, into: &mut Vec<PathBuf>) {
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            rust_files(&path, into);
+        } else if path.extension().is_some_and(|x| x == "rs") {
+            into.push(path);
+        }
+    }
+}
+
+/// An app crate's whole API, each item with what holds it: its top-level
+/// items (`rust:zgx_audio::Bus`), those of its public modules
+/// (`rust:zgx_video::player::PlayerOptions`, held by
+/// `rust:zgx_video::player`; one re-exported at the top is listed there
+/// alone) and its types' methods (`rust:zgx_audio::Bus::fade_to`, held by
+/// `rust:zgx_audio::Bus`).
+fn app_api(krate: &str, into: &mut BTreeMap<String, Option<String>>) {
+    let name = krate.replace('-', "_");
+    let lib = root().join(format!("crates/{krate}/src/lib.rs"));
+    let top = rust_items(&std::fs::read_to_string(&lib).unwrap());
+    // Each type's item, the first found: a top-level one before a module's.
+    let mut types: BTreeMap<String, String> = BTreeMap::new();
+    let mut files = vec![(lib, String::new(), None::<String>)];
+    while let Some((file, path, holder)) = files.pop() {
+        for (item, kind) in rust_decls(&std::fs::read_to_string(&file).unwrap()) {
+            if holder.is_some() && top.contains(&item) {
+                continue;
+            }
+            let key = format!("rust:{name}::{path}{item}");
+            if matches!(kind, "struct" | "enum" | "type" | "use")
+                && item.starts_with(|c: char| c.is_ascii_uppercase())
+            {
+                types.entry(item.clone()).or_insert_with(|| key.clone());
+            }
+            if kind == "mod;"
+                && let Some(inner) = module_file(&file, &item)
+            {
+                files.push((inner, format!("{path}{item}::"), Some(key.clone())));
+            }
+            into.insert(key, holder.clone());
+        }
+    }
+    let mut sources = Vec::new();
+    rust_files(&root().join(format!("crates/{krate}/src")), &mut sources);
+    sources.sort();
+    for file in sources {
+        let src = std::fs::read_to_string(&file).unwrap();
+        for ty in impl_types(&src) {
+            let Some(key) = types.get(&ty) else {
+                continue;
+            };
+            let mut methods = BTreeSet::new();
+            impl_methods(&src, |line| impl_types(line).contains(&ty), &mut methods);
+            for m in methods {
+                into.insert(format!("{key}::{m}"), Some(key.clone()));
+            }
+        }
+    }
+}
+
+/// The app crates whose whole API is listed (`app_api`): their modules'
+/// items and their types' methods. The rest list their top-level items
+/// until each is added.
+const WHOLE_CRATES: &[&str] = &["zgx-fx", "zgx-text"];
+
 /// The crates apps use beside zgx: each one's top-level items.
 const APP_CRATES: &[&str] = &[
     "zgx-desktop",
@@ -257,8 +386,9 @@ const APP_CRATES: &[&str] = &[
 ];
 
 /// The public app-facing Rust API: `rust:zgx::compose::<element>`,
-/// `rust:View::<method>`, `rust:<crate>::<item>`.
-fn rust() -> BTreeSet<String> {
+/// `rust:View::<method>`, `rust:<crate>::<item>`, each with what holds it
+/// (an app crate's module or type, whose exception covers it).
+fn rust() -> BTreeMap<String, Option<String>> {
     let mut items = BTreeSet::new();
     let mut methods = BTreeSet::new();
     let src_dir = root().join("crates/zgx/src");
@@ -290,13 +420,19 @@ fn rust() -> BTreeSet<String> {
             items.insert(format!("rust:{ty}::{m}"));
         }
     }
+    let mut held: BTreeMap<String, Option<String>> =
+        items.into_iter().map(|item| (item, None)).collect();
     for krate in APP_CRATES {
+        if WHOLE_CRATES.contains(krate) {
+            app_api(krate, &mut held);
+            continue;
+        }
         let src = read(&format!("crates/{krate}/src/lib.rs"));
         for item in rust_items(&src) {
-            items.insert(format!("rust:{}::{item}", krate.replace('-', "_")));
+            held.insert(format!("rust:{}::{item}", krate.replace('-', "_")), None);
         }
     }
-    items
+    held
 }
 
 /// Every style: `style.<name>` (zgx-script's property table).
@@ -483,11 +619,24 @@ fn odin_has_everything_or_says_why_not() {
     let mut items = luau();
     items.extend(styles());
     items.extend(value_types());
-    items.extend(rust());
+    let held = rust();
+    items.extend(held.keys().cloned());
 
+    // An item's exception covers what it holds: a module's items, a type's
+    // methods.
+    let excused = |item: &str| {
+        let mut at = held.get(item).cloned().flatten();
+        while let Some(holder) = at {
+            if matches!(lines.get(&holder), Some((_, Says::Exception))) {
+                return true;
+            }
+            at = held.get(&holder).cloned().flatten();
+        }
+        false
+    };
     let mut unlisted = Vec::new();
     for item in &items {
-        if !lines.contains_key(item) {
+        if !lines.contains_key(item) && !excused(item) {
             unlisted.push(item.clone());
         }
     }
