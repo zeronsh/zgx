@@ -948,6 +948,12 @@ border_style_followed :: #force_inline proc(s: Str) -> Group {return followed(.B
 border_style :: proc {border_style_text, border_style_followed}
 
 @(private = "file")
+box_sizing_text :: #force_inline proc(v: string) -> Prop {return text_prop(.Box_Sizing, v)}
+@(private = "file")
+box_sizing_followed :: #force_inline proc(s: Str) -> Group {return followed(.Box_Sizing, TAG_STATE_STR, rawptr(s))}
+box_sizing :: proc {box_sizing_text, box_sizing_followed}
+
+@(private = "file")
 corner_curve_text :: #force_inline proc(v: string) -> Prop {return text_prop(.Corner_Curve, v)}
 @(private = "file")
 corner_curve_followed :: #force_inline proc(s: Str) -> Group {return followed(.Corner_Curve, TAG_STATE_STR, rawptr(s))}

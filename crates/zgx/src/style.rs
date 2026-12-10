@@ -944,6 +944,8 @@ pub(crate) struct RareStyles {
     /// `Styled::text_underline`, `underline_offset`.
     pub(crate) underline: Option<bool>,
     pub(crate) underline_offset: Option<f32>,
+    /// `Styled::box_sizing`.
+    pub(crate) box_sizing: Option<crate::layout::BoxSizing>,
     pub(crate) text_overflow: Option<crate::text_layout::TextOverflow>,
     pub(crate) line_clamp: Option<Option<std::num::NonZeroU32>>,
     pub(crate) font_features: Option<crate::text_layout::FontFeatures>,
@@ -994,6 +996,7 @@ impl RareStyles {
         letter_spacing: None,
         underline: None,
         underline_offset: None,
+        box_sizing: None,
         text_overflow: None,
         line_clamp: None,
         font_features: None,
@@ -1173,6 +1176,9 @@ impl RareStyles {
         }
         if other.underline_offset.is_some() {
             self.underline_offset = other.underline_offset;
+        }
+        if other.box_sizing.is_some() {
+            self.box_sizing = other.box_sizing;
         }
         if other.text_overflow.is_some() {
             self.text_overflow = other.text_overflow;
@@ -1692,6 +1698,15 @@ pub trait Styled: Sized {
     /// `aspect-ratio`).
     fn aspect_ratio(mut self, value: f32) -> Self {
         self.styles_mut().layout_options_mut().aspect_ratio = Some(value);
+        self
+    }
+    /// What its width and height measure: the whole box (zgx's), or its
+    /// content alone, its padding and border outside them (CSS
+    /// `box-sizing`). Sizes in points: percentages measure the whole box
+    /// either way.
+    #[doc(hidden)]
+    fn box_sizing(mut self, value: crate::layout::BoxSizing) -> Self {
+        self.styles_mut().rare_mut().box_sizing = Some(value);
         self
     }
     /// Paint and hit it by `z` among its siblings, higher over lower (`0`, as

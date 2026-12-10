@@ -2323,7 +2323,7 @@ props! {
     // Size and position.
     "w" => W: Len, "h" => H: Len, "size" => Size: Pair,
     "min_w" => MinW: Len, "max_w" => MaxW: Len, "min_h" => MinH: Len, "max_h" => MaxH: Len,
-    "w_full" => WFull: Bool, "h_full" => HFull: Bool, "aspect" => Aspect: Num,
+    "w_full" => WFull: Bool, "h_full" => HFull: Bool, "aspect" => Aspect: Num, "box_sizing" => BoxSizing: Str,
     "absolute" => Absolute: Bool, "relative" => Relative: Bool,
     "top" => Top: Len, "left" => Left: Len, "right" => Right: Len, "bottom" => Bottom: Len,
     "inset_start" => InsetStart: Len, "inset_end" => InsetEnd: Len,

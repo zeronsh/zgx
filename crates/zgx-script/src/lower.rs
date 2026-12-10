@@ -10708,6 +10708,10 @@ pub(crate) fn apply<S: Styled>(s: S, prop: Prop, lit: &Lit) -> S {
         (WFull, Lit::Bool(true)) => s.w_full(),
         (HFull, Lit::Bool(true)) => s.h_full(),
         (Aspect, Lit::Num(v)) => s.aspect_ratio(*v),
+        (BoxSizing, Lit::Str(v)) => s.box_sizing(match &**v {
+            "content-box" => zgx::layout::BoxSizing::ContentBox,
+            _ => zgx::layout::BoxSizing::BorderBox,
+        }),
         (Absolute, Lit::Bool(true)) => s.absolute(),
         (Relative, Lit::Bool(true)) => s.relative(),
         (Gap, Lit::Num(v)) => s.gap(*v),

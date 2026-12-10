@@ -23,6 +23,7 @@ The types: `Color` is `"#rgb"`, `"#rrggbb"`, `"#rrggbbaa"`, `"rgb(…)"`, `"rgba
 | `min_w`, `max_w`, `min_h`, `max_h` | `Length` | | also [size math](#size-math) and [content sizes](#content-sizes) |
 | `w_full`, `h_full` | `boolean` | `false` | `w = "100%"`, `h = "100%"` |
 | `aspect` | `number` | | width over height; supplies the missing side |
+| `box_sizing` | `"border-box" \| "content-box"` | `"border-box"` | what `w`, `h` and their limits measure: the whole box, or the content alone with padding and border outside (CSS `box-sizing`); percentages measure the whole box either way |
 | `absolute` | `boolean` | `false` | out of the flow, placed by insets (see [Position](#position)) |
 | `relative` | `boolean` | `false` | a containing block for absolute descendants |
 | `top`, `left`, `right`, `bottom` | `Length` | | insets of an absolute node |
