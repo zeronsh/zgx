@@ -19,6 +19,11 @@ face's styles for each instance of it within a process (`Engine::Auto`),
 but has no way to build them from anything but the face, so a cache across
 processes can't hand them back.
 
+Each instance (a size and location) then measures the face's metrics for
+each style it draws (about 50,000 instructions for DejaVu Sans), and every
+glyph scaled those metrics again to the instance's size (about 400
+instructions a glyph) and cloned them out of a lock.
+
 ## What
 
 1. `src/outline/autohint/style.rs`: `GlyphStyleMap::to_bytes`, the map as
@@ -31,6 +36,17 @@ processes can't hand them back.
 2. `src/outline/autohint/instance.rs`: `GlyphStyles::to_bytes` and
    `GlyphStyles::from_bytes(outlines, bytes)`, `#[doc(hidden)]`, which check
    the glyph count against the face's `maxp`.
+3. `GlyphStyles::with_metrics(outlines)`, `#[doc(hidden)]`: the styles with
+   the face's metrics for each of them at its default location, written
+   after the map (`metrics/mod.rs`: `metrics_to_bytes`, `metrics_from_bytes`;
+   `metrics/blues.rs`: `BlueZones::to_bits`, `from_bits`) and read back only
+   whole and in the map's order. An instance at the default location uses
+   them (`UnscaledStyleMetricsSet::Shared`) instead of measuring the face.
+4. `UnscaledStyleMetricsSet::get` lends precomputed and shared metrics
+   (`Cow`) instead of cloning them for each glyph.
+5. `Instance` keeps each style's metrics scaled to its size
+   (`scaled_metrics`) and hints with them (`hint/mod.rs`:
+   `hint_outline_scaled`); `hint_outline` scales and calls it, as before.
 
 A store of them (`zgx-swash`'s `StyleStore`) names its format: bump its
 version when an upgrade of skrifa sorts glyphs differently or changes these

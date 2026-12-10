@@ -11,7 +11,7 @@ use super::{
     topo::Dimension,
 };
 use crate::{attribute::Style, collections::SmallVec, FontRef};
-use alloc::vec::Vec;
+use alloc::{borrow::Cow, vec::Vec};
 use raw::types::{F2Dot14, Fixed, GlyphId};
 #[cfg(feature = "std")]
 use std::sync::{Arc, RwLock};
@@ -88,6 +88,9 @@ impl UnscaledStyleMetrics {
 #[derive(Clone, Debug)]
 pub(crate) enum UnscaledStyleMetricsSet {
     Precomputed(Vec<UnscaledStyleMetrics>),
+    /// zgx: a face's, at its default location, kept with its styles
+    /// (`GlyphStyles::with_metrics`) for every instance of it.
+    Shared(alloc::sync::Arc<Vec<UnscaledStyleMetrics>>),
     #[cfg(feature = "std")]
     Lazy(Arc<RwLock<Vec<Option<UnscaledStyleMetrics>>>>),
 }
@@ -131,17 +134,19 @@ impl UnscaledStyleMetricsSet {
         shaper_mode: ShaperMode,
         style_map: &GlyphStyleMap,
         glyph_id: GlyphId,
-    ) -> Option<UnscaledStyleMetrics> {
+    ) -> Option<Cow<'_, UnscaledStyleMetrics>> {
         let style = style_map.style(glyph_id)?;
         let index = style_map.metrics_index(style)?;
         match self {
-            Self::Precomputed(metrics) => metrics.get(index).cloned(),
+            // zgx: borrowed, not cloned for each glyph drawn.
+            Self::Precomputed(metrics) => metrics.get(index).map(Cow::Borrowed),
+            Self::Shared(metrics) => metrics.get(index).map(Cow::Borrowed),
             #[cfg(feature = "std")]
             Self::Lazy(lazy) => {
                 let read = lazy.read().unwrap();
                 let entry = read.get(index)?;
                 if let Some(metrics) = &entry {
-                    return Some(metrics.clone());
+                    return Some(Cow::Owned(metrics.clone()));
                 }
                 core::mem::drop(read);
                 // The std RwLock doesn't support upgrading and contention is
@@ -152,13 +157,93 @@ impl UnscaledStyleMetricsSet {
                 let metrics = compute_unscaled_style_metrics(&shaper, coords, style_class);
                 let mut entry = lazy.write().unwrap();
                 *entry.get_mut(index)? = Some(metrics.clone());
-                Some(metrics)
+                Some(Cow::Owned(metrics))
             }
         }
     }
 }
 
 /// Scaled metrics for a single style and script.
+/// zgx: `metrics` as bytes, after a face's styles (`GlyphStyles::to_bytes`):
+/// their count, then each one's style, digits flag and two axes (widths,
+/// width metrics, blue zones), little-endian.
+pub(crate) fn metrics_to_bytes(metrics: &[UnscaledStyleMetrics], bytes: &mut Vec<u8>) {
+    let int = |bytes: &mut Vec<u8>, value: i32| bytes.extend_from_slice(&value.to_le_bytes());
+    bytes.push(metrics.len() as u8);
+    for metrics in metrics {
+        bytes.extend_from_slice(&metrics.class_ix.to_le_bytes());
+        bytes.push(metrics.digits_have_same_width as u8);
+        for axis in &metrics.axes {
+            bytes.push(axis.dim as u8);
+            bytes.push(axis.widths.len() as u8);
+            for &width in axis.widths.iter() {
+                int(bytes, width);
+            }
+            int(bytes, axis.width_metrics.edge_distance_threshold);
+            int(bytes, axis.width_metrics.standard_width);
+            bytes.push(axis.width_metrics.is_extra_light as u8);
+            bytes.push(axis.blues.len() as u8);
+            for blue in axis.blues.iter() {
+                for value in [blue.position, blue.overshoot, blue.ascender, blue.descender] {
+                    int(bytes, value);
+                }
+                bytes.extend_from_slice(&blue.zones.to_bits().to_le_bytes());
+            }
+        }
+    }
+}
+
+/// zgx: the metrics `metrics_to_bytes` wrote at the start of `bytes`, and
+/// what follows them; `None` for bytes it could not have written (a style
+/// there isn't, an axis other than the two, a count past what fits).
+pub(crate) fn metrics_from_bytes(bytes: &[u8]) -> Option<(Vec<UnscaledStyleMetrics>, &[u8])> {
+    let mut at = bytes;
+    let mut take = |n: usize| -> Option<&[u8]> {
+        let (taken, rest) = at.split_at_checked(n)?;
+        at = rest;
+        Some(taken)
+    };
+    let mut byte = || take(1).map(|b| b[0]);
+    let count = byte()?;
+    let mut all = Vec::with_capacity(count as usize);
+    for _ in 0..count {
+        let class_ix = u16::from_le_bytes(take(2)?.try_into().ok()?);
+        if class_ix as usize >= super::style::STYLE_CLASSES.len() {
+            return None;
+        }
+        let mut metrics = UnscaledStyleMetrics {
+            class_ix,
+            digits_have_same_width: take(1)?[0] != 0,
+            axes: Default::default(),
+        };
+        for axis in &mut metrics.axes {
+            axis.dim = take(1)?[0] as Dimension;
+            if axis.dim > 1 {
+                return None;
+            }
+            let int = |b: &[u8]| i32::from_le_bytes(b.try_into().unwrap_or_default());
+            for _ in 0..take(1)?[0] {
+                axis.widths.push(int(take(4)?));
+            }
+            axis.width_metrics.edge_distance_threshold = int(take(4)?);
+            axis.width_metrics.standard_width = int(take(4)?);
+            axis.width_metrics.is_extra_light = take(1)?[0] != 0;
+            for _ in 0..take(1)?[0] {
+                let blue = take(18)?;
+                axis.blues.push(UnscaledBlue {
+                    position: int(&blue[0..4]),
+                    overshoot: int(&blue[4..8]),
+                    ascender: int(&blue[8..12]),
+                    descender: int(&blue[12..16]),
+                    zones: BlueZones::from_bits(u16::from_le_bytes([blue[16], blue[17]])),
+                });
+            }
+        }
+        all.push(metrics);
+    }
+    Some((all, at))
+}
+
 #[derive(Clone, Default, Debug)]
 pub(crate) struct ScaledStyleMetrics {
     /// Multidimensional scaling factors and deltas.
@@ -191,7 +276,7 @@ pub(crate) type ScaledWidths = SmallVec<ScaledWidth, MAX_WIDTHS>;
 
 /// Captures scaling parameters which may be modified during metrics
 /// computation.
-#[derive(Copy, Clone, Default, Debug)]
+#[derive(Copy, Clone, PartialEq, Default, Debug)]
 pub(crate) struct Scale {
     /// Font unit to 26.6 scale in the X direction.
     pub x_scale: i32,
