@@ -2096,6 +2096,10 @@ struct Host {
     latch: Latch,
     #[cfg(target_os = "macos")]
     late_sample: LateSample,
+    #[cfg(target_os = "macos")]
+    current_refresh_start: Option<std::time::Instant>,
+    #[cfg(target_os = "macos")]
+    frame_input_at: Option<std::time::Instant>,
     frame_timer: crate::frame_source::FrameTimer,
     frame_interval: std::time::Duration,
     /// The display the window shows on and its rate (`refresh_frame_interval`).
@@ -2579,6 +2583,10 @@ impl Host {
             latch: Latch::default(),
             #[cfg(target_os = "macos")]
             late_sample: LateSample::default(),
+            #[cfg(target_os = "macos")]
+            current_refresh_start: None,
+            #[cfg(target_os = "macos")]
+            frame_input_at: None,
             frame_arrived: false,
             current_frame: None,
             #[cfg(target_os = "macos")]
@@ -2810,9 +2818,27 @@ impl Host {
             crate::accessibility::screen_reader,
         );
         let now = std::time::Instant::now();
+        // During active scrolling, rebuilding and pushing a large AccessKit
+        // tree every 100 ms blocks the main thread for 10–15 ms on dense lists
+        // (dropping 10 fps even when frame work is < 0.5 ms). Defer non-urgent
+        // geometry rebuilds until scrolling settles; urgent screen-reader text
+        // changes still go out as `Names` only.
+        let scrolling = self.scroll_live(now);
+        if scrolling && !focused && !revealed {
+            if !urgent {
+                if geometry || semantics || self.accessibility_pacer.deadline().is_some() {
+                    self.accessibility_pacer
+                        .defer(now + crate::accessibility::GEOMETRY_EVERY);
+                }
+                return;
+            }
+            self.accessibility_pacer
+                .defer(now + crate::accessibility::GEOMETRY_EVERY);
+        }
         // A reveal moves what it shows: its geometry goes with it, at once.
         let Some(kind) = (match revealed {
             true => Some(self.accessibility_pacer.full(now)),
+            false if scrolling && !focused => Some(crate::accessibility::TreeUpdateKind::Names),
             false => self
                 .accessibility_pacer
                 .update_kind(now, urgent, geometry || semantics),
@@ -3151,6 +3177,11 @@ impl Host {
             let now = std::time::Instant::now();
             if let Some(renderer) = &mut self.renderer {
                 renderer.set_frame_start(now);
+                renderer.set_frame_timing(
+                    self.current_refresh_start.take(),
+                    self.frame_input_at.take(),
+                    self.frame_interval.as_secs_f64() * 1e3,
+                );
             }
             if cfg!(debug_assertions) || zgx::profile::enabled() {
                 self.frame_starts.push_back(now);
@@ -3335,7 +3366,11 @@ impl Host {
                     self.scroll.active(std::time::Instant::now()),
                 );
                 #[cfg(target_os = "macos")]
-                let live = self.input_live(std::time::Instant::now());
+                let live = self.input_live(std::time::Instant::now())
+                    || self
+                        .renderer
+                        .as_ref()
+                        .is_some_and(|renderer| renderer.frame_presents_itself());
                 #[cfg(target_os = "macos")]
                 if let Some((origin, period)) =
                     self.refresh_grid().filter(|_| !started_late && !live)
@@ -6884,21 +6919,28 @@ impl Host {
         self.poll_frame_deadline(std::time::Instant::now());
         // A paced accessibility update falling due between frames goes out
         // now (frames send theirs as they draw): its deadline past, the
-        // loop would otherwise wake for it at once, again and again.
+        // loop would otherwise wake for it at once, again and again. While
+        // scrolling, defer it so the main thread never stalls mid-gesture.
+        let now_a11y = std::time::Instant::now();
         if self
             .accessibility_pacer
             .deadline()
-            .is_some_and(|at| at <= std::time::Instant::now())
+            .is_some_and(|at| at <= now_a11y)
         {
-            self.sync_accessibility();
+            if self.scroll_live(now_a11y) {
+                self.accessibility_pacer
+                    .defer(now_a11y + crate::accessibility::GEOMETRY_EVERY);
+            } else {
+                self.sync_accessibility();
+            }
         }
         // A timed interaction due (a drag resting on a destination long
         // enough to spring it open, a key sequence timing out, a caret
         // blinking): the event loop woke for it, and a frame runs it
-        // (`Ui::advance_interactions`) below, as input draws at once, paced
-        // or not. Not a redraw request: elsewhere than macOS that repaints
-        // the whole window.
-        let due = self
+        // (`Ui::advance_interactions`) below, as input draws at once when
+        // unpaced. While a display link paces frames, interactions advance on
+        // the next tick instead of injecting an extra unpaced drawable.
+        let _due = self
             .context
             .ui
             .next_interaction_deadline()
@@ -7001,6 +7043,10 @@ impl Host {
                         self.frame_interval.as_secs_f64() * 1000.
                     )
                 });
+                #[cfg(target_os = "macos")]
+                {
+                    self.frame_input_at = self.scroll.last_input();
+                }
                 let (x, y) = self.scroll.position;
                 self.dispatch_wheel(
                     InputEvent::Scroll {
@@ -7218,7 +7264,10 @@ impl Host {
         #[cfg(not(any(target_os = "macos", windows)))]
         let paced = false;
         // Scene damage accumulates until the refresh paints it in one frame.
-        if !paced || due || self.frame_arrived || self.force {
+        // Do not let a timed interaction (`_due`) bypass `paced` while the
+        // display link is running: that injected a second drawable 0.1 ms
+        // after the refresh's frame during elastic bounce and jammed the pool.
+        if !paced || self.frame_arrived || self.force {
             #[cfg(target_os = "macos")]
             {
                 self.refresh_frame = paced && self.frame_arrived;
@@ -7287,16 +7336,16 @@ impl Host {
         // start), drop the stale tick instead of presenting a second frame
         // immediately after and locking the 3-drawable pool full.
         #[cfg(target_os = "macos")]
+        let fired_at = self
+            .display_link
+            .as_ref()
+            .and_then(|link| link.last_fired_at());
+        #[cfg(target_os = "macos")]
         if self
             .renderer
             .as_ref()
             .is_some_and(|renderer| renderer.drawables_showing())
-            && stale_drawable_tick(
-                self.display_link
-                    .as_ref()
-                    .and_then(|link| link.last_fired_at()),
-                self.presented_at,
-            )
+            && stale_drawable_tick(fired_at, self.presented_at)
         {
             zgx_gpu::present_log::log(|| "stale-tick dropped".into());
             return;
@@ -7316,6 +7365,10 @@ impl Host {
         {
             self.rephased(waited);
             return;
+        }
+        #[cfg(target_os = "macos")]
+        {
+            self.current_refresh_start = fired_at.or_else(|| Some(std::time::Instant::now()));
         }
         self.frame_arrived = true;
         self.current_frame = Some(frame);
@@ -7419,13 +7472,36 @@ impl Host {
         Some((now - phase, period))
     }
     /// Whether a scroll is live in the window: a gesture, its momentum
-    /// (macOS's coast) or a touch's fling.
+    /// (macOS's coast), a touch's fling, or an active elastic/paging/reveal
+    /// scroll animation.
     fn scroll_live(&self, now: std::time::Instant) -> bool {
         #[cfg(target_os = "macos")]
         if self.coast.active() {
             return true;
         }
-        self.scroll.active(now) || self.touch.flinging()
+        self.scroll.active(now) || self.touch.flinging() || self.context.ui.has_scroll_animation()
+    }
+    /// Whether a native display link or aligned refresh timer is actively
+    /// pacing this window's frames.
+    fn is_refresh_paced(&self) -> bool {
+        #[cfg(target_os = "macos")]
+        {
+            self.vsync_paced
+                || self
+                    .display_link
+                    .as_ref()
+                    .is_some_and(|link| link.running())
+        }
+        #[cfg(windows)]
+        {
+            self.display_link
+                .as_ref()
+                .is_some_and(|link| link.running())
+        }
+        #[cfg(not(any(target_os = "macos", windows)))]
+        {
+            false
+        }
     }
     /// Whether the frame being made answers someone: a scroll is live, or
     /// input that acts (a key, text, a press) came within `INPUT_LIVE`. Its
@@ -9249,7 +9325,11 @@ impl WindowManager {
             .flat_map(|host| {
                 [
                     host.presentation.deadline(),
-                    host.context.ui.next_interaction_deadline(),
+                    if host.is_refresh_paced() {
+                        None
+                    } else {
+                        host.context.ui.next_interaction_deadline()
+                    },
                     host.frame_deadline,
                     host.popups.deadline(),
                     host.renderer_retry,

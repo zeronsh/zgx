@@ -3820,7 +3820,12 @@ impl LayerPresent {
     }
     /// Attach the layer frames show through, if not yet: `host`'s, or the
     /// window surface's.
-    fn attach(&mut self, surface: Option<&wgpu::Surface<'static>>) -> Result<(), GpuError> {
+    fn attach(
+        &mut self,
+        surface: Option<&wgpu::Surface<'static>>,
+        device: &wgpu::Device,
+    ) -> Result<(), GpuError> {
+        let was_none = self.layer.is_none();
         if self.layer.is_none()
             && let Some(host) = &self.host
         {
@@ -3832,6 +3837,16 @@ impl LayerPresent {
             let hal = unsafe { surface.as_hal::<wgpu::hal::api::Metal>() }
                 .ok_or_else(|| GpuError("not a Metal surface".into()))?;
             self.layer = Some(layer_present::Layer::attach(&hal.render_layer().lock()));
+        }
+        if was_none
+            && !self.plain_only
+            && let Some(layer) = self.layer.as_mut()
+            && let Some(metal) =
+                // SAFETY: The raw device is only retained; guard drops immediately.
+                unsafe { device.as_hal::<wgpu::hal::api::Metal>() }
+                    .map(|h| h.raw_device().clone())
+        {
+            layer.prepare_drawables(&metal);
         }
         Ok(())
     }
@@ -5216,6 +5231,19 @@ impl GpuError {
 /// font cache (`font_cache::check_pending`): launch's busy frames, ten
 /// seconds at 60 Hz.
 const LAUNCH_FRAMES: u64 = 600;
+/// Whether `render` should run the deferred launch font-cache check on this
+/// frame: once past `LAUNCH_FRAMES`, only when neither full-rate animation nor
+/// active scrolling is underway (stat'ing hundreds of system font files on the
+/// main thread can stall a 120 Hz scroll frame by ~15-20 ms).
+#[inline]
+fn should_run_launch_font_cache_check(
+    image_frame: u64,
+    checked: bool,
+    full_rate: bool,
+    scrolling: bool,
+) -> bool {
+    image_frame >= LAUNCH_FRAMES && !checked && !full_rate && !scrolling
+}
 /// `font_cache::check_pending`, kept out of the frame it runs in.
 #[cold]
 #[inline(never)]
@@ -5546,6 +5574,14 @@ pub struct GpuRenderer {
     image_holders: FxHashMap<u64, zgx::image::Holders>,
     /// Frames drawn, for `image_drawn`.
     image_frame: u64,
+    /// Whether this renderer has already triggered `font_cache_check()`.
+    font_cache_checked: bool,
+    /// Mirrors `set_full_rate` across platforms so non-urgent maintenance
+    /// (such as `font_cache_check`) waits until active motion settles.
+    full_rate_active: bool,
+    /// Mirrors `set_scrolling` across platforms so non-urgent maintenance
+    /// never stalls a live scroll frame.
+    scrolling_active: bool,
     /// The scene the frame under way draws, for what an image giving way must
     /// spare (`images_showing`). Its marks in `image_drawn` can't say: a frame
     /// paints what it kept without asking for its images.
@@ -5638,6 +5674,15 @@ pub struct GpuRenderer {
     /// When the host began the frame being drawn (`set_frame_start`).
     #[cfg(target_os = "macos")]
     frame_started: Option<std::time::Instant>,
+    /// Refresh timestamp (`CADisplayLink.timestamp`), newest applied input
+    /// timestamp (both as `Instant`), and display refresh interval (ms) for
+    /// closed-loop `CAImageQueue` depth draining and presentation telemetry.
+    #[cfg(target_os = "macos")]
+    refresh_started: Option<std::time::Instant>,
+    #[cfg(target_os = "macos")]
+    input_started: Option<std::time::Instant>,
+    #[cfg(target_os = "macos")]
+    refresh_ms: f64,
     /// Trimmed, and nothing drawn since: the next input wakes the GPU
     /// (`warm_up`).
     #[cfg(target_os = "macos")]
@@ -6313,6 +6358,12 @@ impl GpuRenderer {
             #[cfg(target_os = "macos")]
             frame_started: None,
             #[cfg(target_os = "macos")]
+            refresh_started: None,
+            #[cfg(target_os = "macos")]
+            input_started: None,
+            #[cfg(target_os = "macos")]
+            refresh_ms: 8.333,
+            #[cfg(target_os = "macos")]
             gpu_time: std::cell::Cell::new(None),
             #[cfg(any(target_os = "macos", d3d11))]
             viewport_values: [0.; 4],
@@ -6405,6 +6456,9 @@ impl GpuRenderer {
             images_gone: Default::default(),
             image_holders: Default::default(),
             image_frame: 0,
+            font_cache_checked: false,
+            full_rate_active: false,
+            scrolling_active: false,
             frame_scene: None,
             images_decoding: 0,
             images_awaiting: FxHashMap::default(),
@@ -7426,8 +7480,15 @@ impl GpuRenderer {
             self.images_awaiting.clear();
             self.images_share();
         }
-        if self.image_frame == LAUNCH_FRAMES {
-            // An app that never goes idle checks its font cache here, once.
+        if should_run_launch_font_cache_check(
+            self.image_frame,
+            self.font_cache_checked,
+            self.full_rate_active,
+            self.scrolling_active,
+        ) {
+            // An app that never goes idle checks its font cache here, once —
+            // deferred past active scroll / full-rate frames.
+            self.font_cache_checked = true;
             font_cache_check();
         }
         let mut stats = {
@@ -17212,7 +17273,7 @@ impl GpuRenderer {
         // target; the renderer's own surfaces go but the one shown (it brings
         // the drawable up to date), and out of full rate, the drawables do.
         let drawable = if present.drawable_frame() {
-            present.attach(self.surface.as_ref())?;
+            present.attach(self.surface.as_ref(), &self.device)?;
             present.retain_buffers(|_, buffer| buffer.drawable);
             // Presented feedback while the trial reads it, or a log does.
             let wants_feedback =
@@ -17221,17 +17282,32 @@ impl GpuRenderer {
             // before wgpu is called again.
             let device = unsafe { self.device.as_hal::<wgpu::hal::api::Metal>() }
                 .map(|hal| hal.raw_device().clone());
-            // When the host began this frame, in host seconds (the drawables'
-            // presented times' clock).
-            let frame_started = self
-                .frame_started
-                .map(|at| present_log::now_ns() as f64 / 1e9 - at.elapsed().as_secs_f64());
+            // When the host began this frame, its display-link refresh, and its
+            // newest applied input, in host seconds (the drawables' presented
+            // times' clock).
+            let now_host = present_log::now_ns() as f64 / 1e9;
+            let to_host = |at: std::time::Instant| now_host - at.elapsed().as_secs_f64();
+            let frame_started = self.frame_started.map(to_host);
+            let refresh_started = self.refresh_started.map(to_host);
+            let input_started = self.input_started.take().map(to_host);
+            let refresh_ms = self.refresh_ms;
             let next = device.and_then(|device| {
                 present
                     .layer
                     .as_mut()
                     .expect("attached above")
-                    .next_drawable(&device, width, height, wants_feedback, frame_started)
+                    .next_drawable(
+                        &device,
+                        width,
+                        height,
+                        wants_feedback,
+                        layer_present::DrawableTiming {
+                            started: frame_started,
+                            refresh_started,
+                            input_at: input_started,
+                            refresh_ms,
+                        },
+                    )
             });
             next.map(|(texture, surface)| {
                 let id = surface.id();
@@ -17374,7 +17450,7 @@ impl GpuRenderer {
         before_present: impl FnOnce(),
     ) -> Result<PresentationStatus, GpuError> {
         let mut present = self.layer_present.take().expect("layer presenting");
-        if let Err(error) = present.attach(self.surface.as_ref()) {
+        if let Err(error) = present.attach(self.surface.as_ref(), &self.device) {
             self.layer_present = Some(present);
             return Err(error);
         }
@@ -17757,9 +17833,14 @@ impl GpuRenderer {
         {
             let line = || {
                 let (shown, skipped, median, p99, late) = feedback.summary();
+                let (_, p95, _, max) = feedback.gap_percentiles();
                 let (latency, latency_p99) = feedback.latency().unwrap_or_default();
+                let input_str = feedback
+                    .input_latency()
+                    .map(|(i50, i99)| format!(" input_to_shown_p50={i50:.2}ms p99={i99:.2}ms"))
+                    .unwrap_or_default();
                 format!(
-                    "drawables shown={shown} skipped={skipped} gap_p50={median:.2}ms gap_p99={p99:.2}ms late={late} start_to_shown_p50={latency:.2}ms p99={latency_p99:.2}ms"
+                    "drawables shown={shown} skipped={skipped} gap_p50={median:.2}ms gap_p95={p95:.2}ms gap_p99={p99:.2}ms gap_max={max:.2}ms late={late} start_to_shown_p50={latency:.2}ms p99={latency_p99:.2}ms{input_str}"
                 )
             };
             present_log::log(line);
@@ -17979,7 +18060,8 @@ impl GpuRenderer {
     /// server still holds both others as the next frame starts (with
     /// `ZGX_PRESENT_VIDEO`, the video layer's queue does); slower frames make
     /// do with two. Elsewhere ignored.
-    pub fn set_full_rate(&mut self, #[allow(unused)] full: bool) {
+    pub fn set_full_rate(&mut self, full: bool) {
+        self.full_rate_active = full;
         #[cfg(target_os = "macos")]
         if let Some(present) = &mut self.layer_present {
             if present.full_rate && !full {
@@ -17994,7 +18076,8 @@ impl GpuRenderer {
     /// fling): on macOS, with `ZGX_SCROLL_DRAWABLES=1`, its full-rate frames
     /// then draw into drawables, which Metal presents once their GPU work is
     /// done, so the main thread never waits for that work. Elsewhere ignored.
-    pub fn set_scrolling(&mut self, #[allow(unused)] scrolling: bool) {
+    pub fn set_scrolling(&mut self, scrolling: bool) {
+        self.scrolling_active = scrolling;
         #[cfg(target_os = "macos")]
         if let Some(present) = &mut self.layer_present {
             const SCROLL_LINGER: std::time::Duration = std::time::Duration::from_millis(750);
@@ -18549,6 +18632,7 @@ impl GpuRenderer {
         // Fade bands' textures: a window at rest shows none being drawn.
         self.release_bands();
         // The font cache read at launch, checked as the host first goes idle.
+        self.font_cache_checked = true;
         font_cache_check();
         self.blur_scratch = None;
         self.blur_halves = None;
@@ -18855,6 +18939,22 @@ impl GpuRenderer {
     #[cfg(target_os = "macos")]
     pub fn set_frame_start(&mut self, at: std::time::Instant) {
         self.frame_started = Some(at);
+    }
+    /// Refresh start (`CADisplayLink.timestamp`), newest input applied to this
+    /// frame, and display refresh period (ms) for closed-loop pipeline control
+    /// and `input_to_shown` telemetry (macOS).
+    #[cfg(target_os = "macos")]
+    pub fn set_frame_timing(
+        &mut self,
+        refresh_started: Option<std::time::Instant>,
+        input_started: Option<std::time::Instant>,
+        refresh_ms: f64,
+    ) {
+        self.refresh_started = refresh_started;
+        self.input_started = input_started;
+        if refresh_ms.is_finite() && refresh_ms > 0. {
+            self.refresh_ms = refresh_ms;
+        }
     }
     /// Whether full-rate frames present as drawables now (macOS): the host
     /// paces them on the view's own display link then.
@@ -27594,5 +27694,44 @@ mod geometry_budget_and_surface_tests {
             total_px < 300_000,
             "22-rect scroll frame collapsed to {total_px} px: {out:?}"
         );
+    }
+
+    #[test]
+    fn launch_font_cache_check_waits_for_scroll_and_full_rate_to_settle() {
+        let f = super::LAUNCH_FRAMES;
+        assert!(!super::should_run_launch_font_cache_check(
+            f - 1,
+            false,
+            false,
+            false
+        ));
+        // Mid-scroll or full-rate animation at frame == LAUNCH_FRAMES defers
+        // synchronous font stat() work so it never drops a 120 Hz scroll frame.
+        assert!(!super::should_run_launch_font_cache_check(
+            f, false, true, false
+        ));
+        assert!(!super::should_run_launch_font_cache_check(
+            f, false, false, true
+        ));
+        assert!(!super::should_run_launch_font_cache_check(
+            f + 200,
+            false,
+            true,
+            true
+        ));
+        // Fires once on the first calm frame after LAUNCH_FRAMES.
+        assert!(super::should_run_launch_font_cache_check(
+            f + 201,
+            false,
+            false,
+            false
+        ));
+        // Never repeats after running once (or after `trim()` ran it).
+        assert!(!super::should_run_launch_font_cache_check(
+            f + 202,
+            true,
+            false,
+            false
+        ));
     }
 }
