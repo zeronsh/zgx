@@ -8257,13 +8257,20 @@ fn refused(value: &Value, ty: Ty, vm: &Vm, from: Option<&mlua::Function>) -> Opt
     None
 }
 /// A `border_style` or `outline_style`: CSS's `"dotted"` and `"dashed"`
-/// (`BorderStyle::DOTTED`, `BorderStyle::CSS_DASHED`); anything else solid
+/// (`BorderStyle::DOTTED`, `BorderStyle::CSS_DASHED`), `"double"`,
+/// `"groove"`, `"ridge"`, `"inset"` and `"outset"`; anything else solid
 /// (dashes of a length take it: `border_dash`, `outline_dash`).
 fn line_style(name: &str) -> zgx::decoration::BorderStyle {
+    use zgx::decoration::BorderStyle;
     match name {
-        "dotted" => zgx::decoration::BorderStyle::DOTTED,
-        "dashed" => zgx::decoration::BorderStyle::CSS_DASHED,
-        _ => zgx::decoration::BorderStyle::Solid,
+        "dotted" => BorderStyle::DOTTED,
+        "dashed" => BorderStyle::CSS_DASHED,
+        "double" => BorderStyle::Double,
+        "groove" => BorderStyle::Groove,
+        "ridge" => BorderStyle::Ridge,
+        "inset" => BorderStyle::Inset,
+        "outset" => BorderStyle::Outset,
+        _ => BorderStyle::Solid,
     }
 }
 /// A `gradient` or `radial` literal as a `Gradient` over a node's box.

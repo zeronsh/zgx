@@ -61,6 +61,27 @@ pub enum BorderStyle {
         /// 0 or more).
         gap: f32,
     },
+    /// CSS's `double`: two lines, the outer a third of the width and the
+    /// inner a third, a third apart (in whole device pixels, as Chrome
+    /// splits it); solid under 3 device pixels wide.
+    #[doc(hidden)]
+    Double,
+    /// CSS's `groove`: carved in, its outer half the colour darkened on the
+    /// top and left sides and lightened on the bottom and right, its inner
+    /// half the other way round (Chrome's shades); solid at 1 device pixel.
+    #[doc(hidden)]
+    Groove,
+    /// CSS's `ridge`: `Groove` turned out, its outer half lit on the top and
+    /// left.
+    #[doc(hidden)]
+    Ridge,
+    /// CSS's `inset`: the box pressed in, its top and left sides darkened
+    /// and its bottom and right lightened (Chrome's shades).
+    #[doc(hidden)]
+    Inset,
+    /// CSS's `outset`: the box raised, `Inset`'s shades the other way round.
+    #[doc(hidden)]
+    Outset,
 }
 impl BorderStyle {
     /// Round dots as wide as the line, as far apart as they are wide, evenly

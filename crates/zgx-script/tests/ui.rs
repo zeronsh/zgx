@@ -706,6 +706,43 @@ fn borders_and_outlines_take_their_styles() {
     assert_eq!(scene.outline_style(ids[2]), BorderStyle::Solid);
 }
 
+/// CSS's other border styles reach the scene by their names, the border's
+/// and the outline's alike.
+#[test]
+fn borders_and_outlines_take_css_relief_styles() {
+    use zgx::decoration::BorderStyle;
+    let styles = [
+        ("double", BorderStyle::Double),
+        ("groove", BorderStyle::Groove),
+        ("ridge", BorderStyle::Ridge),
+        ("inset", BorderStyle::Inset),
+        ("outset", BorderStyle::Outset),
+    ];
+    let divs: Vec<String> = styles
+        .iter()
+        .map(|(name, _)| {
+            format!(
+                r#"ui.div {{ id = "{name}", w = 20, h = 20, border = 4, border_style = "{name}",
+                    outline = 3, outline_style = "{name}" }}"#
+            )
+        })
+        .collect();
+    let mut h = Harness::inline(&format!("return ui.column {{ {} }}", divs.join(", ")));
+    h.ui.prepare_frame();
+    let ids = styles.map(|(name, _)| h.find(name).unwrap());
+    let scene = h.ui.scene.borrow();
+    for ((name, style), id) in styles.into_iter().zip(ids) {
+        let border = match scene.kind(id) {
+            zgx::scene::NodeKind::Quad(q) | zgx::scene::NodeKind::Panel { quad: q, .. } => {
+                q.decoration.as_ref().map(|d| d.border_style)
+            }
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(border, Some(style), "{name}");
+        assert_eq!(scene.outline_style(id), style, "{name}");
+    }
+}
+
 /// `text_gradient` and `text_radial` fill text with a gradient; text
 /// without one is no layer.
 #[test]
