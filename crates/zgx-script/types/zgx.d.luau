@@ -3000,6 +3000,10 @@ export type NodeProps = {
 	-- element it is in (`false` for none); returns `{ text, html, types }`, or nil
 	-- for the selection's own.
 	on_copy: ((request: SelectionCopy) -> ...ClipboardContent?)?,
+	-- Asked before a link in its subtree's text opens (a click on an
+	-- `href`, the Open Link menu item), told the URL: false leaves it
+	-- unopened (the app opens it itself, or not at all).
+	on_link_open: ((url: string) -> boolean?)?,
 	-- Files dropped on it from outside the window (Finder, Explorer): the
 	-- innermost node with one takes them.
 	on_file_drop: ((files: { File }, e: PointerEvent) -> ...unknown)?,
@@ -3464,6 +3468,10 @@ export type Props = {
 	-- element it is in (`false` for none); returns `{ text, html, types }`, or nil
 	-- for the selection's own.
 	on_copy: Props_on_copy,
+	-- Asked before a link in its subtree's text opens (a click on an
+	-- `href`, the Open Link menu item), told the URL: false leaves it
+	-- unopened (the app opens it itself, or not at all).
+	on_link_open: Props_on_link_open,
 	-- Files dropped on it from outside the window (Finder, Explorer): the
 	-- innermost node with one takes them.
 	on_file_drop: Props_on_file_drop,
@@ -3783,6 +3791,7 @@ export type Props_on_aux_click = (((e: AuxClickEvent) -> ...unknown) | Action)?
 export type Props_on_double_click = (((e: PointerEvent) -> ...unknown) | Action)?
 export type Props_on_navigate = (((e: NavigateEvent) -> ...unknown) | Action)?
 export type Props_on_copy = ((request: SelectionCopy) -> ...ClipboardContent?)?
+export type Props_on_link_open = ((url: string) -> boolean?)?
 export type Props_on_file_drop = ((files: { File }, e: PointerEvent) -> ...unknown)?
 export type Props_on_file_hover = ((over: boolean) -> ...unknown)?
 export type Props_on_hover = (((inside: boolean) -> ...unknown) | Action)?
@@ -4188,6 +4197,10 @@ export type ContainerProps = {
 	-- element it is in (`false` for none); returns `{ text, html, types }`, or nil
 	-- for the selection's own.
 	on_copy: Props_on_copy,
+	-- Asked before a link in its subtree's text opens (a click on an
+	-- `href`, the Open Link menu item), told the URL: false leaves it
+	-- unopened (the app opens it itself, or not at all).
+	on_link_open: Props_on_link_open,
 	-- Files dropped on it from outside the window (Finder, Explorer): the
 	-- innermost node with one takes them.
 	on_file_drop: Props_on_file_drop,
@@ -4666,6 +4679,10 @@ export type GlassProps = {
 	-- element it is in (`false` for none); returns `{ text, html, types }`, or nil
 	-- for the selection's own.
 	on_copy: Props_on_copy,
+	-- Asked before a link in its subtree's text opens (a click on an
+	-- `href`, the Open Link menu item), told the URL: false leaves it
+	-- unopened (the app opens it itself, or not at all).
+	on_link_open: Props_on_link_open,
 	-- Files dropped on it from outside the window (Finder, Explorer): the
 	-- innermost node with one takes them.
 	on_file_drop: Props_on_file_drop,
@@ -5153,6 +5170,10 @@ export type ScrollProps = {
 	-- element it is in (`false` for none); returns `{ text, html, types }`, or nil
 	-- for the selection's own.
 	on_copy: Props_on_copy,
+	-- Asked before a link in its subtree's text opens (a click on an
+	-- `href`, the Open Link menu item), told the URL: false leaves it
+	-- unopened (the app opens it itself, or not at all).
+	on_link_open: Props_on_link_open,
 	-- Files dropped on it from outside the window (Finder, Explorer): the
 	-- innermost node with one takes them.
 	on_file_drop: Props_on_file_drop,
@@ -5657,6 +5678,10 @@ export type TextProps = {
 	-- element it is in (`false` for none); returns `{ text, html, types }`, or nil
 	-- for the selection's own.
 	on_copy: Props_on_copy,
+	-- Asked before a link in its subtree's text opens (a click on an
+	-- `href`, the Open Link menu item), told the URL: false leaves it
+	-- unopened (the app opens it itself, or not at all).
+	on_link_open: Props_on_link_open,
 	-- Files dropped on it from outside the window (Finder, Explorer): the
 	-- innermost node with one takes them.
 	on_file_drop: Props_on_file_drop,
@@ -6120,6 +6145,10 @@ export type MarkdownViewProps = {
 	-- element it is in (`false` for none); returns `{ text, html, types }`, or nil
 	-- for the selection's own.
 	on_copy: Props_on_copy,
+	-- Asked before a link in its subtree's text opens (a click on an
+	-- `href`, the Open Link menu item), told the URL: false leaves it
+	-- unopened (the app opens it itself, or not at all).
+	on_link_open: Props_on_link_open,
 	-- Files dropped on it from outside the window (Finder, Explorer): the
 	-- innermost node with one takes them.
 	on_file_drop: Props_on_file_drop,
@@ -6685,6 +6714,10 @@ export type RichProps = {
 	-- element it is in (`false` for none); returns `{ text, html, types }`, or nil
 	-- for the selection's own.
 	on_copy: Props_on_copy,
+	-- Asked before a link in its subtree's text opens (a click on an
+	-- `href`, the Open Link menu item), told the URL: false leaves it
+	-- unopened (the app opens it itself, or not at all).
+	on_link_open: Props_on_link_open,
 	-- Files dropped on it from outside the window (Finder, Explorer): the
 	-- innermost node with one takes them.
 	on_file_drop: Props_on_file_drop,
@@ -7142,6 +7175,10 @@ export type ImageProps = {
 	-- element it is in (`false` for none); returns `{ text, html, types }`, or nil
 	-- for the selection's own.
 	on_copy: Props_on_copy,
+	-- Asked before a link in its subtree's text opens (a click on an
+	-- `href`, the Open Link menu item), told the URL: false leaves it
+	-- unopened (the app opens it itself, or not at all).
+	on_link_open: Props_on_link_open,
 	-- Files dropped on it from outside the window (Finder, Explorer): the
 	-- innermost node with one takes them.
 	on_file_drop: Props_on_file_drop,
@@ -7616,6 +7653,10 @@ export type SvgProps = {
 	-- element it is in (`false` for none); returns `{ text, html, types }`, or nil
 	-- for the selection's own.
 	on_copy: Props_on_copy,
+	-- Asked before a link in its subtree's text opens (a click on an
+	-- `href`, the Open Link menu item), told the URL: false leaves it
+	-- unopened (the app opens it itself, or not at all).
+	on_link_open: Props_on_link_open,
 	-- Files dropped on it from outside the window (Finder, Explorer): the
 	-- innermost node with one takes them.
 	on_file_drop: Props_on_file_drop,
@@ -8201,6 +8242,10 @@ export type Scene3DProps = {
 	-- element it is in (`false` for none); returns `{ text, html, types }`, or nil
 	-- for the selection's own.
 	on_copy: Props_on_copy,
+	-- Asked before a link in its subtree's text opens (a click on an
+	-- `href`, the Open Link menu item), told the URL: false leaves it
+	-- unopened (the app opens it itself, or not at all).
+	on_link_open: Props_on_link_open,
 	-- Files dropped on it from outside the window (Finder, Explorer): the
 	-- innermost node with one takes them.
 	on_file_drop: Props_on_file_drop,
@@ -8681,6 +8726,10 @@ export type CanvasProps = {
 	-- element it is in (`false` for none); returns `{ text, html, types }`, or nil
 	-- for the selection's own.
 	on_copy: Props_on_copy,
+	-- Asked before a link in its subtree's text opens (a click on an
+	-- `href`, the Open Link menu item), told the URL: false leaves it
+	-- unopened (the app opens it itself, or not at all).
+	on_link_open: Props_on_link_open,
 	-- Files dropped on it from outside the window (Finder, Explorer): the
 	-- innermost node with one takes them.
 	on_file_drop: Props_on_file_drop,
@@ -9170,6 +9219,10 @@ export type CheckboxProps = {
 	-- element it is in (`false` for none); returns `{ text, html, types }`, or nil
 	-- for the selection's own.
 	on_copy: Props_on_copy,
+	-- Asked before a link in its subtree's text opens (a click on an
+	-- `href`, the Open Link menu item), told the URL: false leaves it
+	-- unopened (the app opens it itself, or not at all).
+	on_link_open: Props_on_link_open,
 	-- Files dropped on it from outside the window (Finder, Explorer): the
 	-- innermost node with one takes them.
 	on_file_drop: Props_on_file_drop,
@@ -9637,6 +9690,10 @@ export type InputProps = {
 	-- element it is in (`false` for none); returns `{ text, html, types }`, or nil
 	-- for the selection's own.
 	on_copy: Props_on_copy,
+	-- Asked before a link in its subtree's text opens (a click on an
+	-- `href`, the Open Link menu item), told the URL: false leaves it
+	-- unopened (the app opens it itself, or not at all).
+	on_link_open: Props_on_link_open,
 	-- Files dropped on it from outside the window (Finder, Explorer): the
 	-- innermost node with one takes them.
 	on_file_drop: Props_on_file_drop,
@@ -10313,6 +10370,10 @@ export type ProgressProps = {
 	-- element it is in (`false` for none); returns `{ text, html, types }`, or nil
 	-- for the selection's own.
 	on_copy: Props_on_copy,
+	-- Asked before a link in its subtree's text opens (a click on an
+	-- `href`, the Open Link menu item), told the URL: false leaves it
+	-- unopened (the app opens it itself, or not at all).
+	on_link_open: Props_on_link_open,
 	-- Files dropped on it from outside the window (Finder, Explorer): the
 	-- innermost node with one takes them.
 	on_file_drop: Props_on_file_drop,
@@ -10768,6 +10829,10 @@ export type SliderProps = {
 	-- element it is in (`false` for none); returns `{ text, html, types }`, or nil
 	-- for the selection's own.
 	on_copy: Props_on_copy,
+	-- Asked before a link in its subtree's text opens (a click on an
+	-- `href`, the Open Link menu item), told the URL: false leaves it
+	-- unopened (the app opens it itself, or not at all).
+	on_link_open: Props_on_link_open,
 	-- Files dropped on it from outside the window (Finder, Explorer): the
 	-- innermost node with one takes them.
 	on_file_drop: Props_on_file_drop,
@@ -11244,6 +11309,10 @@ export type SegmentedProps = {
 	-- element it is in (`false` for none); returns `{ text, html, types }`, or nil
 	-- for the selection's own.
 	on_copy: Props_on_copy,
+	-- Asked before a link in its subtree's text opens (a click on an
+	-- `href`, the Open Link menu item), told the URL: false leaves it
+	-- unopened (the app opens it itself, or not at all).
+	on_link_open: Props_on_link_open,
 	-- Files dropped on it from outside the window (Finder, Explorer): the
 	-- innermost node with one takes them.
 	on_file_drop: Props_on_file_drop,
@@ -11713,6 +11782,10 @@ export type StepperProps = {
 	-- element it is in (`false` for none); returns `{ text, html, types }`, or nil
 	-- for the selection's own.
 	on_copy: Props_on_copy,
+	-- Asked before a link in its subtree's text opens (a click on an
+	-- `href`, the Open Link menu item), told the URL: false leaves it
+	-- unopened (the app opens it itself, or not at all).
+	on_link_open: Props_on_link_open,
 	-- Files dropped on it from outside the window (Finder, Explorer): the
 	-- innermost node with one takes them.
 	on_file_drop: Props_on_file_drop,
@@ -12183,6 +12256,10 @@ export type DisclosureProps = {
 	-- element it is in (`false` for none); returns `{ text, html, types }`, or nil
 	-- for the selection's own.
 	on_copy: Props_on_copy,
+	-- Asked before a link in its subtree's text opens (a click on an
+	-- `href`, the Open Link menu item), told the URL: false leaves it
+	-- unopened (the app opens it itself, or not at all).
+	on_link_open: Props_on_link_open,
 	-- Files dropped on it from outside the window (Finder, Explorer): the
 	-- innermost node with one takes them.
 	on_file_drop: Props_on_file_drop,
@@ -12664,6 +12741,10 @@ export type AccordionProps = {
 	-- element it is in (`false` for none); returns `{ text, html, types }`, or nil
 	-- for the selection's own.
 	on_copy: Props_on_copy,
+	-- Asked before a link in its subtree's text opens (a click on an
+	-- `href`, the Open Link menu item), told the URL: false leaves it
+	-- unopened (the app opens it itself, or not at all).
+	on_link_open: Props_on_link_open,
 	-- Files dropped on it from outside the window (Finder, Explorer): the
 	-- innermost node with one takes them.
 	on_file_drop: Props_on_file_drop,
@@ -13119,6 +13200,10 @@ export type SectionProps = {
 	-- element it is in (`false` for none); returns `{ text, html, types }`, or nil
 	-- for the selection's own.
 	on_copy: Props_on_copy,
+	-- Asked before a link in its subtree's text opens (a click on an
+	-- `href`, the Open Link menu item), told the URL: false leaves it
+	-- unopened (the app opens it itself, or not at all).
+	on_link_open: Props_on_link_open,
 	-- Files dropped on it from outside the window (Finder, Explorer): the
 	-- innermost node with one takes them.
 	on_file_drop: Props_on_file_drop,
@@ -13599,6 +13684,10 @@ export type SeparatorProps = {
 	-- element it is in (`false` for none); returns `{ text, html, types }`, or nil
 	-- for the selection's own.
 	on_copy: Props_on_copy,
+	-- Asked before a link in its subtree's text opens (a click on an
+	-- `href`, the Open Link menu item), told the URL: false leaves it
+	-- unopened (the app opens it itself, or not at all).
+	on_link_open: Props_on_link_open,
 	-- Files dropped on it from outside the window (Finder, Explorer): the
 	-- innermost node with one takes them.
 	on_file_drop: Props_on_file_drop,
@@ -14062,6 +14151,10 @@ export type TabsProps = {
 	-- element it is in (`false` for none); returns `{ text, html, types }`, or nil
 	-- for the selection's own.
 	on_copy: Props_on_copy,
+	-- Asked before a link in its subtree's text opens (a click on an
+	-- `href`, the Open Link menu item), told the URL: false leaves it
+	-- unopened (the app opens it itself, or not at all).
+	on_link_open: Props_on_link_open,
 	-- Files dropped on it from outside the window (Finder, Explorer): the
 	-- innermost node with one takes them.
 	on_file_drop: Props_on_file_drop,
@@ -14547,6 +14640,10 @@ export type TreeProps = {
 	-- element it is in (`false` for none); returns `{ text, html, types }`, or nil
 	-- for the selection's own.
 	on_copy: Props_on_copy,
+	-- Asked before a link in its subtree's text opens (a click on an
+	-- `href`, the Open Link menu item), told the URL: false leaves it
+	-- unopened (the app opens it itself, or not at all).
+	on_link_open: Props_on_link_open,
 	-- Files dropped on it from outside the window (Finder, Explorer): the
 	-- innermost node with one takes them.
 	on_file_drop: Props_on_file_drop,
@@ -15028,6 +15125,10 @@ export type DataGridProps = {
 	-- element it is in (`false` for none); returns `{ text, html, types }`, or nil
 	-- for the selection's own.
 	on_copy: Props_on_copy,
+	-- Asked before a link in its subtree's text opens (a click on an
+	-- `href`, the Open Link menu item), told the URL: false leaves it
+	-- unopened (the app opens it itself, or not at all).
+	on_link_open: Props_on_link_open,
 	-- Files dropped on it from outside the window (Finder, Explorer): the
 	-- innermost node with one takes them.
 	on_file_drop: Props_on_file_drop,
@@ -15505,6 +15606,10 @@ export type CalendarProps = {
 	-- element it is in (`false` for none); returns `{ text, html, types }`, or nil
 	-- for the selection's own.
 	on_copy: Props_on_copy,
+	-- Asked before a link in its subtree's text opens (a click on an
+	-- `href`, the Open Link menu item), told the URL: false leaves it
+	-- unopened (the app opens it itself, or not at all).
+	on_link_open: Props_on_link_open,
 	-- Files dropped on it from outside the window (Finder, Explorer): the
 	-- innermost node with one takes them.
 	on_file_drop: Props_on_file_drop,
@@ -15975,6 +16080,10 @@ export type DatePickerProps = {
 	-- element it is in (`false` for none); returns `{ text, html, types }`, or nil
 	-- for the selection's own.
 	on_copy: Props_on_copy,
+	-- Asked before a link in its subtree's text opens (a click on an
+	-- `href`, the Open Link menu item), told the URL: false leaves it
+	-- unopened (the app opens it itself, or not at all).
+	on_link_open: Props_on_link_open,
 	-- Files dropped on it from outside the window (Finder, Explorer): the
 	-- innermost node with one takes them.
 	on_file_drop: Props_on_file_drop,
@@ -16443,6 +16552,10 @@ export type TimeFieldProps = {
 	-- element it is in (`false` for none); returns `{ text, html, types }`, or nil
 	-- for the selection's own.
 	on_copy: Props_on_copy,
+	-- Asked before a link in its subtree's text opens (a click on an
+	-- `href`, the Open Link menu item), told the URL: false leaves it
+	-- unopened (the app opens it itself, or not at all).
+	on_link_open: Props_on_link_open,
 	-- Files dropped on it from outside the window (Finder, Explorer): the
 	-- innermost node with one takes them.
 	on_file_drop: Props_on_file_drop,
@@ -16910,6 +17023,10 @@ export type ComboboxProps = {
 	-- element it is in (`false` for none); returns `{ text, html, types }`, or nil
 	-- for the selection's own.
 	on_copy: Props_on_copy,
+	-- Asked before a link in its subtree's text opens (a click on an
+	-- `href`, the Open Link menu item), told the URL: false leaves it
+	-- unopened (the app opens it itself, or not at all).
+	on_link_open: Props_on_link_open,
 	-- Files dropped on it from outside the window (Finder, Explorer): the
 	-- innermost node with one takes them.
 	on_file_drop: Props_on_file_drop,
@@ -17385,6 +17502,10 @@ export type CommandPaletteProps = {
 	-- element it is in (`false` for none); returns `{ text, html, types }`, or nil
 	-- for the selection's own.
 	on_copy: Props_on_copy,
+	-- Asked before a link in its subtree's text opens (a click on an
+	-- `href`, the Open Link menu item), told the URL: false leaves it
+	-- unopened (the app opens it itself, or not at all).
+	on_link_open: Props_on_link_open,
 	-- Files dropped on it from outside the window (Finder, Explorer): the
 	-- innermost node with one takes them.
 	on_file_drop: Props_on_file_drop,
@@ -17848,6 +17969,10 @@ export type SelectProps = {
 	-- element it is in (`false` for none); returns `{ text, html, types }`, or nil
 	-- for the selection's own.
 	on_copy: Props_on_copy,
+	-- Asked before a link in its subtree's text opens (a click on an
+	-- `href`, the Open Link menu item), told the URL: false leaves it
+	-- unopened (the app opens it itself, or not at all).
+	on_link_open: Props_on_link_open,
 	-- Files dropped on it from outside the window (Finder, Explorer): the
 	-- innermost node with one takes them.
 	on_file_drop: Props_on_file_drop,
@@ -18318,6 +18443,10 @@ export type SplitProps = {
 	-- element it is in (`false` for none); returns `{ text, html, types }`, or nil
 	-- for the selection's own.
 	on_copy: Props_on_copy,
+	-- Asked before a link in its subtree's text opens (a click on an
+	-- `href`, the Open Link menu item), told the URL: false leaves it
+	-- unopened (the app opens it itself, or not at all).
+	on_link_open: Props_on_link_open,
 	-- Files dropped on it from outside the window (Finder, Explorer): the
 	-- innermost node with one takes them.
 	on_file_drop: Props_on_file_drop,
@@ -18844,6 +18973,10 @@ export type ListProps = {
 	-- element it is in (`false` for none); returns `{ text, html, types }`, or nil
 	-- for the selection's own.
 	on_copy: Props_on_copy,
+	-- Asked before a link in its subtree's text opens (a click on an
+	-- `href`, the Open Link menu item), told the URL: false leaves it
+	-- unopened (the app opens it itself, or not at all).
+	on_link_open: Props_on_link_open,
 	-- Files dropped on it from outside the window (Finder, Explorer): the
 	-- innermost node with one takes them.
 	on_file_drop: Props_on_file_drop,
@@ -19401,6 +19534,10 @@ export type LayerProps = {
 	-- element it is in (`false` for none); returns `{ text, html, types }`, or nil
 	-- for the selection's own.
 	on_copy: Props_on_copy,
+	-- Asked before a link in its subtree's text opens (a click on an
+	-- `href`, the Open Link menu item), told the URL: false leaves it
+	-- unopened (the app opens it itself, or not at all).
+	on_link_open: Props_on_link_open,
 	-- Files dropped on it from outside the window (Finder, Explorer): the
 	-- innermost node with one takes them.
 	on_file_drop: Props_on_file_drop,
@@ -19878,6 +20015,10 @@ export type ModalProps = {
 	-- element it is in (`false` for none); returns `{ text, html, types }`, or nil
 	-- for the selection's own.
 	on_copy: Props_on_copy,
+	-- Asked before a link in its subtree's text opens (a click on an
+	-- `href`, the Open Link menu item), told the URL: false leaves it
+	-- unopened (the app opens it itself, or not at all).
+	on_link_open: Props_on_link_open,
 	-- Files dropped on it from outside the window (Finder, Explorer): the
 	-- innermost node with one takes them.
 	on_file_drop: Props_on_file_drop,
@@ -20373,6 +20514,10 @@ export type PopoverProps = {
 	-- element it is in (`false` for none); returns `{ text, html, types }`, or nil
 	-- for the selection's own.
 	on_copy: Props_on_copy,
+	-- Asked before a link in its subtree's text opens (a click on an
+	-- `href`, the Open Link menu item), told the URL: false leaves it
+	-- unopened (the app opens it itself, or not at all).
+	on_link_open: Props_on_link_open,
 	-- Files dropped on it from outside the window (Finder, Explorer): the
 	-- innermost node with one takes them.
 	on_file_drop: Props_on_file_drop,
@@ -20874,6 +21019,10 @@ export type MenuItemProps = {
 	-- element it is in (`false` for none); returns `{ text, html, types }`, or nil
 	-- for the selection's own.
 	on_copy: Props_on_copy,
+	-- Asked before a link in its subtree's text opens (a click on an
+	-- `href`, the Open Link menu item), told the URL: false leaves it
+	-- unopened (the app opens it itself, or not at all).
+	on_link_open: Props_on_link_open,
 	-- Files dropped on it from outside the window (Finder, Explorer): the
 	-- innermost node with one takes them.
 	on_file_drop: Props_on_file_drop,
@@ -21340,6 +21489,10 @@ export type SubmenuProps = {
 	-- element it is in (`false` for none); returns `{ text, html, types }`, or nil
 	-- for the selection's own.
 	on_copy: Props_on_copy,
+	-- Asked before a link in its subtree's text opens (a click on an
+	-- `href`, the Open Link menu item), told the URL: false leaves it
+	-- unopened (the app opens it itself, or not at all).
+	on_link_open: Props_on_link_open,
 	-- Files dropped on it from outside the window (Finder, Explorer): the
 	-- innermost node with one takes them.
 	on_file_drop: Props_on_file_drop,
@@ -21823,6 +21976,10 @@ export type WebViewProps = {
 	-- element it is in (`false` for none); returns `{ text, html, types }`, or nil
 	-- for the selection's own.
 	on_copy: Props_on_copy,
+	-- Asked before a link in its subtree's text opens (a click on an
+	-- `href`, the Open Link menu item), told the URL: false leaves it
+	-- unopened (the app opens it itself, or not at all).
+	on_link_open: Props_on_link_open,
 	-- Files dropped on it from outside the window (Finder, Explorer): the
 	-- innermost node with one takes them.
 	on_file_drop: Props_on_file_drop,
@@ -22325,6 +22482,10 @@ export type TerminalProps = {
 	-- element it is in (`false` for none); returns `{ text, html, types }`, or nil
 	-- for the selection's own.
 	on_copy: Props_on_copy,
+	-- Asked before a link in its subtree's text opens (a click on an
+	-- `href`, the Open Link menu item), told the URL: false leaves it
+	-- unopened (the app opens it itself, or not at all).
+	on_link_open: Props_on_link_open,
 	-- Files dropped on it from outside the window (Finder, Explorer): the
 	-- innermost node with one takes them.
 	on_file_drop: Props_on_file_drop,
@@ -22783,6 +22944,10 @@ export type HostViewProps = {
 	-- element it is in (`false` for none); returns `{ text, html, types }`, or nil
 	-- for the selection's own.
 	on_copy: Props_on_copy,
+	-- Asked before a link in its subtree's text opens (a click on an
+	-- `href`, the Open Link menu item), told the URL: false leaves it
+	-- unopened (the app opens it itself, or not at all).
+	on_link_open: Props_on_link_open,
 	-- Files dropped on it from outside the window (Finder, Explorer): the
 	-- innermost node with one takes them.
 	on_file_drop: Props_on_file_drop,
@@ -23241,6 +23406,10 @@ export type SlotProps = {
 	-- element it is in (`false` for none); returns `{ text, html, types }`, or nil
 	-- for the selection's own.
 	on_copy: Props_on_copy,
+	-- Asked before a link in its subtree's text opens (a click on an
+	-- `href`, the Open Link menu item), told the URL: false leaves it
+	-- unopened (the app opens it itself, or not at all).
+	on_link_open: Props_on_link_open,
 	-- Files dropped on it from outside the window (Finder, Explorer): the
 	-- innermost node with one takes them.
 	on_file_drop: Props_on_file_drop,
@@ -23797,6 +23966,10 @@ export type EachOptions = {
 	-- element it is in (`false` for none); returns `{ text, html, types }`, or nil
 	-- for the selection's own.
 	on_copy: Props_on_copy,
+	-- Asked before a link in its subtree's text opens (a click on an
+	-- `href`, the Open Link menu item), told the URL: false leaves it
+	-- unopened (the app opens it itself, or not at all).
+	on_link_open: Props_on_link_open,
 	-- Files dropped on it from outside the window (Finder, Explorer): the
 	-- innermost node with one takes them.
 	on_file_drop: Props_on_file_drop,
@@ -24270,6 +24443,10 @@ export type PresenceOptions = {
 	-- element it is in (`false` for none); returns `{ text, html, types }`, or nil
 	-- for the selection's own.
 	on_copy: Props_on_copy,
+	-- Asked before a link in its subtree's text opens (a click on an
+	-- `href`, the Open Link menu item), told the URL: false leaves it
+	-- unopened (the app opens it itself, or not at all).
+	on_link_open: Props_on_link_open,
 	-- Files dropped on it from outside the window (Finder, Explorer): the
 	-- innermost node with one takes them.
 	on_file_drop: Props_on_file_drop,

@@ -504,6 +504,18 @@ on_selection_copy :: proc(f: proc(c: Selection_Copy) -> (text, html: string, ok:
 	ids_on()
 	return drag_prop(EXTRA_ON_SELECTION_COPY, rawptr(call_selection_copy), rawptr(f))
 }
+@(private)
+call_link_open :: proc "c" (data, _: rawptr, url: Raw_Str) -> bool {
+	context = handler_context
+	return (cast(proc(url: string) -> bool)data)(string(url.at[:url.len]))
+}
+// Asked before a link in the element's text opens (a click on an `href`,
+// the Open Link menu item), told the URL: false leaves it unopened (the
+// app opens it in its own view, or not at all). A guard further out is
+// asked too: both must let it.
+on_link_open :: proc(f: proc(url: string) -> bool) -> Prop {
+	return drag_prop(EXTRA_ON_LINK_OPEN, rawptr(call_link_open), rawptr(f))
+}
 // Selects all of the selectable region holding the text showing exactly
 // `text` and copies it, as a person's Select All and copy do (its copy
 // handlers first): the clipboard's text and HTML, made with `allocator`;

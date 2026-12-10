@@ -38,6 +38,7 @@ NodeProps.on_focus                 on_focus
 NodeProps.on_hover                 on_hover
 NodeProps.on_key                   on_key
 NodeProps.on_key_up                on_key_up
+NodeProps.on_link_open             on_link_open
 NodeProps.on_mount                 on_mount
 NodeProps.on_navigate              on_navigate
 NodeProps.on_pinch                 on_pinch

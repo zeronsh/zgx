@@ -372,3 +372,33 @@ an_input_copies_cuts_and_boxes_its_text :: proc(t: ^testing.T) {
 	testing.expect(t, !is_input)
 	testing.expect(t, ui.range_boxes(plain, 0, 2) == nil)
 }
+
+links_asked: [dynamic]string
+outer_guard :: proc(url: string) -> bool {
+	append(&links_asked, strings.concatenate({"outer ", url}, context.temp_allocator))
+	return !strings.contains(url, "blocked")
+}
+inner_guard :: proc(url: string) -> bool {
+	append(&links_asked, strings.concatenate({"inner ", url}, context.temp_allocator))
+	return false
+}
+
+// A link asks every guard over it before it opens, the nearest first.
+@(test)
+a_link_asks_the_guards_over_it :: proc(t: ^testing.T) {
+	h := ui.headless(400, 300)
+	defer ui.destroy(h)
+	links_asked = make([dynamic]string, context.temp_allocator)
+	ui.mount(h, ui.column({
+		ui.on_link_open(outer_guard),
+		ui.rich({ui.span({"Open", ui.href("https://example.com/open")})}),
+		ui.column({ui.on_link_open(inner_guard), ui.rich({ui.span({"Inner", ui.href("https://example.com/inner")})})}),
+	}))
+	testing.expect(t, ui.click(h, "Open"))
+	testing.expect(t, ui.click(h, "Inner"))
+	testing.expect_value(t, len(links_asked), 2)
+	if len(links_asked) == 2 {
+		testing.expect_value(t, links_asked[0], "outer https://example.com/open")
+		testing.expect_value(t, links_asked[1], "inner https://example.com/inner")
+	}
+}

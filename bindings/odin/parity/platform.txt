@@ -114,3 +114,18 @@ ui.text_of                           luau-only: a script's own tests and guides 
 ui.text_selection                    selected_text
 ui.write_file                        odin-core: Odin writes where a save dialog said with core:os (no script sandbox to pass)
 ui.zip                               luau-only: zgx's Rust API has no zip writer either; it streams a script's entries to a picked file on a thread as its memory is capped, where an Odin app writes files itself (core:os) with the archive code it links
+
+rust:zgx::platform                              not-for-apps: the platform a desktop host implements and gives the window (dialogs, clipboard, notifications, spelling); an app calls it through Odin's own procs (open_files, notify, clipboard_read)
+rust:zgx::platform::FilePicker                  open_files
+rust:zgx::platform::LinkGuard                   on_link_open
+rust:zgx::platform::Notification                notify
+rust:zgx::platform::Notification::new           notify
+rust:zgx::platform::Notification::tag           notify
+rust:zgx::platform::NotifyError                 notify
+rust:zgx::platform::Pending                     not-for-apps: the platform a desktop host implements and gives the window (dialogs, clipboard, notifications, spelling); an app calls it through Odin's own procs (open_files, notify, clipboard_read)
+rust:zgx::platform::Platform                    not-for-apps: the platform a desktop host implements and gives the window (dialogs, clipboard, notifications, spelling); an app calls it through Odin's own procs (open_files, notify, clipboard_read)
+rust:zgx::platform::PlatformService             not-for-apps: the platform a desktop host implements and gives the window (dialogs, clipboard, notifications, spelling); an app calls it through Odin's own procs (open_files, notify, clipboard_read)
+rust:zgx::platform::ResolvedFolder              remembered_folder
+rust:zgx::platform::ResolvedFolder::new         not-for-apps: the platform a desktop host implements and gives the window (dialogs, clipboard, notifications, spelling); an app calls it through Odin's own procs (open_files, notify, clipboard_read)
+rust:zgx::platform::ResolvedFolder::renewed     remembered_folder
+rust:zgx::platform::Substitutions               not-for-apps: the platform a desktop host implements and gives the window (dialogs, clipboard, notifications, spelling); an app calls it through Odin's own procs (open_files, notify, clipboard_read)

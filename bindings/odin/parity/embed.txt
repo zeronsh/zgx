@@ -959,3 +959,59 @@ rust:zgx::native_view::deliver_posted                    not-for-apps: the host'
 rust:zgx::native_view::post                              post
 rust:zgx::native_view::set_waker                         not-for-apps: the host's own event loop, which runs what is posted where no zgx state is borrowed
 rust:zgx::native_view::wake                              post
+rust:zgx::terminal                                       term
+rust:zgx::terminal::ClipboardRead                        on_term_clipboard_read
+rust:zgx::terminal::ClipboardRead::allow                 answer_clipboard_read
+rust:zgx::terminal::ClipboardRead::deny                  answer_clipboard_read
+rust:zgx::terminal::ClipboardRead::new                   not-for-apps: what a desktop host's terminal reports to and asks of its session, from the platform's callbacks; an app reads and tells its session by the term_* procs
+rust:zgx::terminal::ProgramState                         Program_State
+rust:zgx::terminal::ProgramState::name                   Program_State
+rust:zgx::terminal::ProgramState::parse                  Program_State
+rust:zgx::terminal::ProgramStatus                        Program_Status
+rust:zgx::terminal::Terminal                             Term
+rust:zgx::terminal::Terminal::attach                     not-for-apps: what a desktop host's terminal reports to and asks of its session, from the platform's callbacks; an app reads and tells its session by the term_* procs
+rust:zgx::terminal::Terminal::backend                    not-for-apps: what a desktop host's terminal reports to and asks of its session, from the platform's callbacks; an app reads and tells its session by the term_* procs
+rust:zgx::terminal::Terminal::binding                    term_binding
+rust:zgx::terminal::Terminal::blur                       blur_term
+rust:zgx::terminal::Terminal::close                      close_term
+rust:zgx::terminal::Terminal::colors                     theme
+rust:zgx::terminal::Terminal::detach                     not-for-apps: what a desktop host's terminal reports to and asks of its session, from the platform's callbacks; an app reads and tells its session by the term_* procs
+rust:zgx::terminal::Terminal::downgrade                  Term
+rust:zgx::terminal::Terminal::emit                       not-for-apps: what a desktop host's terminal reports to and asks of its session, from the platform's callbacks; an app reads and tells its session by the term_* procs
+rust:zgx::terminal::Terminal::exited                     term_exited
+rust:zgx::terminal::Terminal::focus                      focus_term
+rust:zgx::terminal::Terminal::focused                    term_focused
+rust:zgx::terminal::Terminal::id                         term_id
+rust:zgx::terminal::Terminal::input                      term_input
+rust:zgx::terminal::Terminal::is_attached                not-for-apps: what a desktop host's terminal reports to and asks of its session, from the platform's callbacks; an app reads and tells its session by the term_* procs
+rust:zgx::terminal::Terminal::is_closed                  close_term
+rust:zgx::terminal::Terminal::needs_confirm_close        term_needs_confirm
+rust:zgx::terminal::Terminal::new                        term
+rust:zgx::terminal::Terminal::on_clipboard_read          on_term_clipboard_read
+rust:zgx::terminal::Terminal::on_event                   on_term_event
+rust:zgx::terminal::Terminal::options                    term
+rust:zgx::terminal::Terminal::paste                      term_paste
+rust:zgx::terminal::Terminal::pointer                    term_pointer
+rust:zgx::terminal::Terminal::process                    term_process
+rust:zgx::terminal::Terminal::pwd                        term_pwd
+rust:zgx::terminal::Terminal::request_clipboard_read     not-for-apps: what a desktop host's terminal reports to and asks of its session, from the platform's callbacks; an app reads and tells its session by the term_* procs
+rust:zgx::terminal::Terminal::set_colors                 theme
+rust:zgx::terminal::Terminal::set_options                term
+rust:zgx::terminal::Terminal::set_pointer                not-for-apps: what a desktop host's terminal reports to and asks of its session, from the platform's callbacks; an app reads and tells its session by the term_* procs
+rust:zgx::terminal::Terminal::snapshot                   term_snapshot
+rust:zgx::terminal::Terminal::state                      term_title
+rust:zgx::terminal::Terminal::title                      term_title
+rust:zgx::terminal::Terminal::update_state               not-for-apps: what a desktop host's terminal reports to and asks of its session, from the platform's callbacks; an app reads and tells its session by the term_* procs
+rust:zgx::terminal::TerminalBackend                      not-for-apps: what a desktop host's terminal reports to and asks of its session, from the platform's callbacks; an app reads and tells its session by the term_* procs
+rust:zgx::terminal::TerminalColors                       theme
+rust:zgx::terminal::TerminalColors::of                   theme
+rust:zgx::terminal::TerminalCommand                      not-for-apps: what a desktop host's terminal reports to and asks of its session, from the platform's callbacks; an app reads and tells its session by the term_* procs
+rust:zgx::terminal::TerminalEvent                        Term_Event
+rust:zgx::terminal::TerminalOptions                      Term_Options
+rust:zgx::terminal::TerminalRenderer                     not-for-apps: how a desktop host draws a terminal node (Ghostty's surface, or zgx's own engine-drawn grid)
+rust:zgx::terminal::TerminalRenderer::new                not-for-apps: how a desktop host draws a terminal node (Ghostty's surface, or zgx's own engine-drawn grid)
+rust:zgx::terminal::TerminalState                        term_title
+rust:zgx::terminal::TerminalSubscription                 on_term_event
+rust:zgx::terminal::WeakTerminal                         Term
+rust:zgx::terminal::WeakTerminal::upgrade                Term
+rust:zgx::terminal::follow_theme_colors                  theme

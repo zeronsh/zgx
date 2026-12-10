@@ -1387,6 +1387,9 @@ pub(crate) struct RareEvents {
     /// of it puts on the clipboard, `{ text, html }`, or nil for the
     /// selection's own (`View::on_selection_copy`).
     pub copy: Option<Function>,
+    /// `fn(url)` asked before a link in its text opens (a click, the Open
+    /// Link menu item): false leaves it unopened (`platform::LinkGuard`).
+    pub link_open: Option<Function>,
     /// `context_menu_open = state`: kept saying whether its context menu
     /// shows; written false, the menu closes.
     pub context_menu_open: Option<Signal<Value>>,
@@ -5090,6 +5093,14 @@ fn set_handler(
                 return Err(mlua::Error::runtime("on_copy takes a function"));
             };
             events.rare.get_or_insert_default().copy = Some(f);
+            return Ok(None);
+        }
+        // A link guard over its subtree: no input handler either.
+        "on_link_open" => {
+            let mlua::Value::Function(f) = value else {
+                return Err(mlua::Error::runtime("on_link_open takes a function"));
+            };
+            events.rare.get_or_insert_default().link_open = Some(f);
             return Ok(None);
         }
         _ => return Ok(Some(value)),

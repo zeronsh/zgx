@@ -5170,6 +5170,13 @@ fn styled(
     if events.any_drag() || events.drags().drag_preview.is_some() {
         view = with_drag(view, node, vm, low, handle_for());
     }
+    if let Some(guard) = events
+        .rare
+        .as_ref()
+        .and_then(|rare| rare.link_open.as_ref())
+    {
+        view = link_guarded(view, guard.clone(), vm);
+    }
     if let Some(style) = &node.events().context_menu_style {
         view = view.context_menu_style(apply_all(Styles::new(), style));
     }
@@ -11439,6 +11446,32 @@ fn on_paste(view: View, hook: mlua::Function, vm: &Rc<Vm>) -> View {
     })
 }
 
+/// `on_link_open`: asked before a link in the subtree's text opens, as is
+/// any guard over it (both must let it).
+#[cold]
+#[inline(never)]
+fn link_guarded(view: View, guard: mlua::Function, vm: &Rc<Vm>) -> View {
+    use zgx::platform::LinkGuard;
+    let vm = Rc::downgrade(vm);
+    zgx::compose::provide_with(
+        move |cx| {
+            let outer = cx.try_service::<LinkGuard>();
+            LinkGuard(Rc::new(move |url: &str| {
+                let own = vm.upgrade().is_none_or(|vm| {
+                    match vm.call_as::<Option<bool>>("the on_link_open handler", &guard, url) {
+                        Ok(open) => open.unwrap_or(true),
+                        Err(e) => {
+                            vm.report(e);
+                            true
+                        }
+                    }
+                });
+                own && outer.as_ref().is_none_or(|outer| (outer.0)(url))
+            }))
+        },
+        view,
+    )
+}
 /// A selectable region's `on_copy`, if it has one.
 #[cold]
 #[inline(never)]

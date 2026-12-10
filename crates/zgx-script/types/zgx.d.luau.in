@@ -2907,6 +2907,10 @@ export type NodeProps = {
 	-- element it is in (`false` for none); returns `{ text, html, types }`, or nil
 	-- for the selection's own.
 	on_copy: ((request: SelectionCopy) -> ...ClipboardContent?)?,
+	-- Asked before a link in its subtree's text opens (a click on an
+	-- `href`, the Open Link menu item), told the URL: false leaves it
+	-- unopened (the app opens it itself, or not at all).
+	on_link_open: ((url: string) -> boolean?)?,
 	-- Files dropped on it from outside the window (Finder, Explorer): the
 	-- innermost node with one takes them.
 	on_file_drop: ((files: { File }, e: PointerEvent) -> ...unknown)?,
