@@ -595,11 +595,16 @@ foreign lib {
 	zgx_audio_pulled :: proc(runtime: Raw_Runtime, config: ^Audio_Config, wake: proc "c" (data, user: rawptr), data, user: rawptr, free: proc "c" (data, user: rawptr)) -> rawptr ---
 	zgx_audio_pull_fill :: proc(pull: rawptr, out: [^]f32, len: uint) -> bool ---
 	zgx_audio_pull_release :: proc(pull: rawptr) ---
+	zgx_audio_pull_running :: proc(pull: rawptr) -> bool ---
+	zgx_audio_pull_set_rate :: proc(pull: rawptr, rate: u32) ---
 	zgx_audio_end :: proc() ---
 	zgx_audio_update :: proc() ---
 	zgx_audio_now :: proc() -> f64 ---
 	zgx_audio_prewarm :: proc() ---
 	zgx_audio_ui_sounds_enabled :: proc() -> bool ---
+	zgx_audio_set_ui_sounds :: proc(enabled: bool) -> bool ---
+	zgx_audio_rate :: proc() -> u32 ---
+	zgx_audio_block_times :: proc(out: [^]u32, room: uint) -> uint ---
 	zgx_audio_stats :: proc(out: ^Audio_Stats) ---
 	zgx_audio_device_error :: proc(f: Raw_Text_Fn, data, user: rawptr) -> bool ---
 	zgx_sound_load :: proc(runtime: Raw_Runtime, path: [^]u8, len: uint, preload: bool) -> rawptr ---
@@ -608,6 +613,7 @@ foreign lib {
 	zgx_sound_release :: proc(sound: rawptr) ---
 	zgx_sound_ready :: proc(sound: rawptr) -> bool ---
 	zgx_sound_duration :: proc(sound: rawptr) -> f64 ---
+	zgx_sound_format :: proc(sound: rawptr, out: ^[3]u64) -> bool ---
 	zgx_sound_error :: proc(sound: rawptr, f: Raw_Text_Fn, data, user: rawptr) -> bool ---
 	zgx_sound_level :: proc(gain, pitch: f32) -> rawptr ---
 	zgx_sound_activate :: proc(sound, level: rawptr) ---
@@ -620,6 +626,7 @@ foreign lib {
 	zgx_voice_stop :: proc(voice: rawptr, seconds: f64) ---
 	zgx_voice_fade :: proc(voice: rawptr, gain: f32, seconds: f64, curve: Curve) ---
 	zgx_voice_set :: proc(voice: rawptr, which: u32, value: f32, state: rawptr) ---
+	zgx_voice_send :: proc(voice, bus: rawptr, level: f32, seconds: f64) ---
 	zgx_voice_crossfade :: proc(voice, to: rawptr, seconds: f64, gain: f32) ---
 	zgx_audio_bus :: proc(name: [^]u8, len: uint) -> rawptr ---
 	zgx_audio_add_bus :: proc(name: [^]u8, name_len: uint, parent: [^]u8, parent_len: uint) -> rawptr ---
@@ -640,7 +647,12 @@ foreign lib {
 	zgx_effect_context_value :: proc(ctx: rawptr, index: uint) -> f32 ---
 	zgx_effect_context_value_at :: proc(ctx: rawptr, index, frame: uint) -> f32 ---
 	zgx_effect_context_block :: proc(ctx: rawptr, out: ^[3]u64) ---
+	zgx_effect_context_side_chain :: proc(ctx: rawptr) -> f32 ---
+	zgx_hrtf_set_new :: proc(rate: u32, directions: [^][3]f32, count: uint, left, right: [^]f32, taps: uint, error: Raw_Text_Fn, data, user: rawptr) -> rawptr ---
+	zgx_hrtf_set_release :: proc(set: rawptr) ---
+	zgx_bus_add_binaural :: proc(bus, set: rawptr, values: ^[2]f32, states: ^[2]rawptr) -> rawptr ---
 	zgx_wav_write :: proc(path: [^]u8, path_len: uint, samples: [^]f32, len: uint, channels, rate, encoding: u32, error: Raw_Text_Fn, data, user: rawptr) -> bool ---
+	zgx_wav_read :: proc(at: [^]u8, len: uint, f: proc "c" (data, user: rawptr, at: [^]f32, len: uint, channels, rate: u32), error: Raw_Text_Fn, data, user: rawptr) -> bool ---
 
 	// Sound in space (spatial.odin).
 	zgx_spatial_place :: proc(e: ^Raw_Emitter, position, velocity: ^[3]f32, l: ^Raw_Listener, out: ^Placement) ---

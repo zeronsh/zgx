@@ -204,6 +204,10 @@ typedef struct zgx_play {
     uint32_t fade_curve, law;        /* law 0 a balance, 1 equal power */
     int8_t priority;
     bool looping;
+    float cutoff;                    /* its own low-pass, Hz; 0 none */
+    double offset;                   /* seconds into a sound (not music) */
+    const void *send_buses[2];       /* sends, or null */
+    float send_levels[2];
 } zgx_play;
 typedef struct zgx_effect {
     uint32_t kind;                   /* 0 low pass, 1 high pass, 2 peaking, 3 delay, 4 reverb, 5 compressor */
@@ -228,6 +232,7 @@ typedef struct zgx_custom_effect {
     zgx_effect_tail_fn tail;         /* may be null: none */
     void *data, *user;
     zgx_free free;
+    const void *side;                /* a bus whose level it's given (zgx_effect_context_side_chain), or null */
 } zgx_custom_effect;
 
 bool zgx_audio_offline(const zgx_runtime *runtime, const zgx_audio_config *config);
@@ -235,11 +240,17 @@ bool zgx_audio_render(float *out, size_t len);
 void *zgx_audio_pulled(const zgx_runtime *runtime, const zgx_audio_config *config, zgx_free wake, void *data, void *user, zgx_free free);
 bool zgx_audio_pull_fill(void *pull, float *out, size_t len);
 void zgx_audio_pull_release(void *pull);
+bool zgx_audio_pull_running(const void *pull);
+void zgx_audio_pull_set_rate(void *pull, uint32_t rate);
 void zgx_audio_end(void);
 void zgx_audio_update(void);
 double zgx_audio_now(void);
 void zgx_audio_prewarm(void);
 bool zgx_audio_ui_sounds_enabled(void);
+bool zgx_audio_set_ui_sounds(bool enabled);
+uint32_t zgx_audio_rate(void);
+/* Blocks by microseconds taken; writes up to room, returns how many entries. */
+size_t zgx_audio_block_times(uint32_t *out, size_t room);
 void zgx_audio_stats(zgx_mixer_stats *out);
 bool zgx_audio_device_error(zgx_text_fn f, void *data, void *user);
 
@@ -249,6 +260,8 @@ const void *zgx_sound_from_samples(const zgx_runtime *runtime, const float *samp
 void zgx_sound_release(const void *sound);
 bool zgx_sound_ready(const void *sound);
 double zgx_sound_duration(const void *sound);
+/* out: frames, channels, rate; false until decoded. */
+bool zgx_sound_format(const void *sound, uint64_t out[3]);
 bool zgx_sound_error(const void *sound, zgx_text_fn f, void *data, void *user);
 /* A SOUND property: FN, `a` zgx_sound_activate, `b` the sound, `c` zgx_sound_level's. */
 void *zgx_sound_level(float gain, float pitch);
@@ -262,8 +275,9 @@ uint64_t zgx_voice_id(const void *voice);
 void zgx_voice_at(const void *voice, double seconds);
 void zgx_voice_stop(const void *voice, double seconds);
 void zgx_voice_fade(const void *voice, float gain, double seconds, uint32_t curve);
-/* which: 0 gain, 1 pan, 2 pitch. */
+/* which: 0 gain, 1 pan, 2 pitch, 3 its own low-pass's cutoff (Hz). */
 void zgx_voice_set(const void *voice, uint32_t which, float value, const void *state);
+void zgx_voice_send(const void *voice, const void *bus, float level, double seconds);
 void zgx_voice_crossfade(const void *voice, const void *to, double seconds, float gain);
 
 const void *zgx_audio_bus(const uint8_t *name, size_t len);
@@ -286,9 +300,18 @@ void zgx_audio_effect_remove(const void *effect);
 float zgx_effect_context_value(const void *context, size_t index);
 float zgx_effect_context_value_at(const void *context, size_t index, size_t frame);
 void zgx_effect_context_block(const void *context, uint64_t *out);
+/* NaN for an effect added without a side chain. */
+float zgx_effect_context_side_chain(const void *context);
+/* Directions unit vectors (y up, -z ahead); left and right count * taps samples. */
+const void *zgx_hrtf_set_new(uint32_t rate, const float (*directions)[3], size_t count, const float *left, const float *right, size_t taps, zgx_text_fn error, void *data, void *user);
+void zgx_hrtf_set_release(const void *set);
+/* set null: a spherical head; values azimuth, elevation (degrees; NaN 0). */
+const void *zgx_bus_add_binaural(const void *bus, const void *set, const float *values, const void *const *states);
 
 /* encoding: 0 16-bit, 1 24-bit, 2 32-bit float. */
 bool zgx_wav_write(const uint8_t *path, size_t path_len, const float *samples, size_t len, uint32_t channels, uint32_t rate, uint32_t encoding, zgx_text_fn error, void *data, void *user);
+typedef void (*zgx_samples_fn)(void *data, void *user, const float *at, size_t len, uint32_t channels, uint32_t rate);
+bool zgx_wav_read(const uint8_t *at, size_t len, zgx_samples_fn f, zgx_text_fn error, void *data, void *user);
 
 /* Sound in space (crates/zgx-c/src/embed/spatial.rs, zgx-audio's
  * spatial): metres, right-handed, y up, the listener looking down -z by
