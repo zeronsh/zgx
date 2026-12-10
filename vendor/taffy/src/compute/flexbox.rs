@@ -2149,13 +2149,34 @@ fn perform_absolute_layout_on_absolute_children(
             known_dimensions.height = Some(f32_max(new_height_raw, 0.0));
             known_dimensions = known_dimensions.maybe_apply_aspect_ratio(aspect_ratio).maybe_clamp(min_size, max_size);
         }
+        // zgx: sized by its content (shrink-to-fit), it has the room its
+        // insets and margins leave in the containing block, as CSS's: text
+        // pinned near the block's end wraps there.
+        let room = Size {
+            width: f32_max(
+                inset_relative_size.width
+                    - left.unwrap_or(0.0)
+                    - right.unwrap_or(0.0)
+                    - margin.left.unwrap_or(0.0)
+                    - margin.right.unwrap_or(0.0),
+                0.0,
+            ),
+            height: f32_max(
+                inset_relative_size.height
+                    - top.unwrap_or(0.0)
+                    - bottom.unwrap_or(0.0)
+                    - margin.top.unwrap_or(0.0)
+                    - margin.bottom.unwrap_or(0.0),
+                0.0,
+            ),
+        };
         let layout_output = tree.perform_child_layout(
             child,
             known_dimensions,
             constants.node_inner_size,
             Size {
-                width: AvailableSpace::Definite(container_width.maybe_clamp(min_size.width, max_size.width)),
-                height: AvailableSpace::Definite(container_height.maybe_clamp(min_size.height, max_size.height)),
+                width: AvailableSpace::Definite(room.width.maybe_clamp(min_size.width, max_size.width)),
+                height: AvailableSpace::Definite(room.height.maybe_clamp(min_size.height, max_size.height)),
             },
             SizingMode::InherentSize,
             Line::FALSE,
