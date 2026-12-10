@@ -37,6 +37,10 @@
 //!   reply and the parser can't follow its appends.
 //! - `json-data-raw`: `ui.json.data`'s (or `load`'s) lists and objects,
 //!   which aren't tables, given to `pairs`, `ipairs`, `next` or `table.*`.
+//! - `json-decode-state`: `ui.json.decode`'s tables handed whole to a state
+//!   and changed by nothing: decode makes a table of every list and object,
+//!   which the state converts again; `ui.json.data` (or `load`) is the
+//!   JSON's value without them.
 //! - `list-key`: a positional `ui.list` over a list the file removes from or
 //!   inserts into: every row after the change is written again.
 //! - `list-measured`: a `ui.list` of fixed heights whose rows wrap text: a
@@ -174,6 +178,10 @@ pub const RULES: &[(&str, &str)] = &[
     (
         "json-data-raw",
         "ui.json.data's lists and objects given to pairs, ipairs, next or the table library",
+    ),
+    (
+        "json-decode-state",
+        "ui.json.decode's tables handed to a state unchanged, where ui.json.data never makes them",
     ),
     (
         "list-key",
@@ -716,6 +724,7 @@ fn lint_tokens(file: &Path, tokens: &[Token], comments: &[(u32, String)]) -> Vec
     linter.list_key();
     linter.markdown_computed_text();
     linter.json_data_raw();
+    linter.json_decode_state();
     linter.component_id();
     linter.list_measured();
     linter.reserved_system_key();
@@ -2448,6 +2457,148 @@ impl Linter<'_> {
             }
         }
     }
+    /// `ui.json.decode`'s tables handed whole to a state, and changed by
+    /// nothing: `ui.state(key, ui.json.decode(text))`, or a local made by
+    /// `decode` that is only read (indexed, `#`, looped with `in`) besides.
+    /// Decode makes a table of every list and object, and the state converts
+    /// each of them again; `ui.json.data` hands it the JSON's value whole.
+    fn json_decode_state(&mut self) {
+        let decode = |j: usize| {
+            self.is(j, "ui")
+                && self.is(j + 1, ".")
+                && self.is(j + 2, "json")
+                && self.is(j + 3, ".")
+                && self.is(j + 4, "decode")
+                && self.is(j + 5, "(")
+        };
+        let mut found = Vec::new();
+        for at in 0..self.tokens.len() {
+            if !decode(at) {
+                continue;
+            }
+            let close = self.closing(at + 5);
+            if self.state_value(at, close) {
+                found.push(at);
+                continue;
+            }
+            // `local name = ui.json.decode(text)`, the statement ending there.
+            let Some(local) = at
+                .checked_sub(3)
+                .filter(|&l| self.is(l, "local") && self.is(l + 2, "="))
+                .and_then(|l| self.name(l + 1))
+            else {
+                continue;
+            };
+            let ends = self
+                .tokens
+                .get(close + 1)
+                .is_none_or(|t| t.is(";") || t.kind == Kind::Name && !t.is("and") && !t.is("or"));
+            if ends && self.only_read_into_state(local, at - 2) {
+                found.push(at);
+            }
+        }
+        for at in found {
+            self.report(
+                at,
+                "json-decode-state",
+                "`ui.json.decode` makes a table of every list and object, and the state \
+                 converts each one again; `ui.json.data(text)` (or `ui.json.load(path)` for a \
+                 file) hands it the JSON's value whole, read the same way. `decode` is for \
+                 tables the script changes."
+                    .into(),
+            );
+        }
+    }
+    /// Whether every use of the local `name` (made at `made`) other than its
+    /// making reads it, and one at least hands it whole to a state.
+    fn only_read_into_state(&self, name: &str, made: usize) -> bool {
+        let mut into_state = false;
+        for at in 0..self.tokens.len() {
+            if at == made || self.name(at) != Some(name) {
+                continue;
+            }
+            let before = at.checked_sub(1);
+            // A field of something else (`a.name`, `a:name`), or a table's key.
+            if before.is_some_and(|b| self.is(b, ".") || self.is(b, ":"))
+                || before.is_some_and(|b| self.is(b, "{") || self.is(b, ","))
+                    && self.is(at + 1, "=")
+            {
+                continue;
+            }
+            if self.state_value(at, at) {
+                into_state = true;
+                continue;
+            }
+            // `name.a[b]…`: what follows it.
+            let mut end = at + 1;
+            loop {
+                if self.is(end, ".") && self.name(end + 1).is_some() {
+                    end += 2;
+                } else if self.is(end, "[") {
+                    end = self.closing(end) + 1;
+                } else {
+                    break;
+                }
+            }
+            let next = self.tokens.get(end);
+            let written = next.is_some_and(|t| {
+                t.kind == Kind::Punct
+                    && t.text.ends_with('=')
+                    && !["==", "~=", "<=", ">="].contains(&t.text.as_str())
+            });
+            let called = next.is_some_and(|t| t.is(":") || t.is("("));
+            // What takes a table (`pairs`, `table.*`) fails on `ui.json.data`'s.
+            let to_table = self.argument_of(at).is_some_and(|(callee, _)| {
+                callee.starts_with("table.")
+                    || ["pairs", "ipairs", "next", "rawget", "rawlen", "rawset"]
+                        .contains(&callee.as_str())
+            });
+            let bare = end == at + 1 && !before.is_some_and(|b| self.is(b, "#"));
+            let looped = before.is_some_and(|b| self.is(b, "in"));
+            if written || called || to_table || bare && !looped {
+                return false;
+            }
+        }
+        into_state
+    }
+    /// Whether the expression from `start` to `end` is the whole value given
+    /// to a state: `ui.state(key, …)`, `ui.shared`, `ui.persist`,
+    /// `ui.use_state(…)`, `state:set(…)` or `ui.set(state, …)`.
+    fn state_value(&self, start: usize, end: usize) -> bool {
+        let whole = start
+            .checked_sub(1)
+            .is_some_and(|b| self.is(b, "(") || self.is(b, ","))
+            && (self.is(end + 1, ")") || self.is(end + 1, ","));
+        whole
+            && self
+                .argument_of(start)
+                .is_some_and(|(callee, index)| match callee.as_str() {
+                    "ui.state" | "ui.shared" | "ui.persist" | "ui.set" => index == 1,
+                    "ui.use_state" => index == 0,
+                    _ => index == 0 && callee.ends_with(":set"),
+                })
+    }
+    /// The call whose parentheses hold `at`, and which of its arguments (from
+    /// 0) `at` is in.
+    fn argument_of(&self, at: usize) -> Option<(String, usize)> {
+        let mut depth = 0;
+        let mut commas = 0;
+        for j in (0..at).rev() {
+            let token = &self.tokens[j];
+            if token.kind != Kind::Punct {
+                continue;
+            }
+            match token.text.as_str() {
+                ")" | "}" | "]" => depth += 1,
+                "(" | "{" | "[" if depth > 0 => depth -= 1,
+                "(" => return Some((self.callee(j)?, commas)),
+                "{" | "[" => return None,
+                "," if depth == 0 => commas += 1,
+                _ => {}
+            }
+        }
+        None
+    }
     /// Whether the call opening at `open` has a first argument that calls
     /// something on a state's read, rather than being that read alone.
     fn rewrites_a_read(&self, open: usize) -> bool {
@@ -3156,6 +3307,41 @@ return ui.column {
 }
 "##;
         assert_eq!(rules(source), vec![]);
+    }
+
+    #[test]
+    fn json_decoded_into_state_unchanged_is_reported() {
+        let source = r##"
+local feed = ui.state("feed", ui.json.decode(text))
+local mine = ui.use_state(ui.json.decode(text))
+local doc = ui.json.decode(text)
+local title = doc.title .. " (" .. #doc.items .. ")"
+for _, item in doc.items do end
+local docs = ui.shared("docs", doc)
+feed:set(ui.json.decode(text))
+local count = ui.state("n", ui.json.decode(text).count) -- fine: a part
+local changed = ui.json.decode(text)
+changed.title = "new" -- fine: changed, so decode's
+ui.state("changed", changed)
+local sorted = ui.json.decode(text)
+table.sort(sorted.items) -- fine: the table library
+ui.state("sorted", sorted)
+local handed = ui.json.decode(text)
+fix(handed) -- fine: given to what may change it
+ui.state("handed", handed)
+local kept = ui.json.decode(text) -- fine: no state
+print(kept.title)
+local ok, parsed = pcall(ui.json.decode, text) -- fine: not decode's call
+"##;
+        assert_eq!(
+            rules(source),
+            vec![
+                (2, "json-decode-state".into()),
+                (3, "json-decode-state".into()),
+                (4, "json-decode-state".into()),
+                (8, "json-decode-state".into()),
+            ]
+        );
     }
 
     #[test]
