@@ -85,12 +85,27 @@ impl super::Device {
             Flags: Direct3D12::D3D12_RESOURCE_FLAG_NONE,
         };
 
+        // zgx patch: a committed resource is only "almost always" zeroed: the
+        // memory manager may hand a process memory it freed itself as it was.
+        // On WARP that seems to be what left a freed texture's pixels in a
+        // 256 KiB zero buffer, copied by every clear; so where the buffer can sit in memory the
+        // CPU writes (L0: WARP, a unified GPU), the zeros are written here.
+        let written = private_caps.workarounds.serialize_submits
+            || matches!(
+                private_caps.memory_architecture,
+                super::MemoryArchitecture::Unified { .. }
+            );
         let heap_properties = Direct3D12::D3D12_HEAP_PROPERTIES {
             Type: Direct3D12::D3D12_HEAP_TYPE_CUSTOM,
-            CPUPageProperty: Direct3D12::D3D12_CPU_PAGE_PROPERTY_NOT_AVAILABLE,
-            MemoryPoolPreference: match private_caps.memory_architecture {
-                super::MemoryArchitecture::Unified { .. } => Direct3D12::D3D12_MEMORY_POOL_L0,
-                super::MemoryArchitecture::NonUnified => Direct3D12::D3D12_MEMORY_POOL_L1,
+            CPUPageProperty: if written {
+                Direct3D12::D3D12_CPU_PAGE_PROPERTY_WRITE_COMBINE
+            } else {
+                Direct3D12::D3D12_CPU_PAGE_PROPERTY_NOT_AVAILABLE
+            },
+            MemoryPoolPreference: if written {
+                Direct3D12::D3D12_MEMORY_POOL_L0
+            } else {
+                Direct3D12::D3D12_MEMORY_POOL_L1
             },
             CreationNodeMask: 0,
             VisibleNodeMask: 0,
@@ -113,7 +128,14 @@ impl super::Device {
         let zero_buffer = zero_buffer.ok_or(crate::DeviceError::Unexpected)?;
 
         // Note: without `D3D12_HEAP_FLAG_CREATE_NOT_ZEROED`
-        // this resource is zeroed by default.
+        // this resource is zeroed by default (almost always: see above).
+        if written {
+            let mut ptr = ptr::null_mut();
+            unsafe { zero_buffer.Map(0, None, Some(&mut ptr)) }
+                .into_device_result("Zero buffer map")?;
+            unsafe { ptr::write_bytes(ptr.cast::<u8>(), 0, super::ZERO_BUFFER_SIZE as usize) };
+            unsafe { zero_buffer.Unmap(0, None) };
+        }
 
         // maximum number of CBV/SRV/UAV descriptors in heap for Tier 1
         let capacity_views = limits.max_non_sampler_bindings as u64;
