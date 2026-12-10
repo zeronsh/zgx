@@ -261,6 +261,72 @@ fn taffy_laid_out_rows_keep_the_same_minimum() {
 }
 
 #[test]
+fn taffy_laid_out_lines_let_a_sized_empty_box_shrink_past_its_size() {
+    // CSS's automatic minimum is the smaller of a set size and the
+    // content's need: an empty 50 px box beside an unshrinkable grid gives
+    // way to nothing, as on zgx's own path. Chrome: 300 and 0.
+    let grid = div()
+        .grid()
+        .grid_template_columns("150 150".parse::<zgx::grid_tracks::GridTracks>().unwrap())
+        .child(div().h(10.))
+        .child(div().h(10.));
+    let rects = children(row().w(200.).child(grid).child(div().w(50.).h(10.)));
+    assert_eq!(
+        (rects[0].width, rects[1].x, rects[1].width),
+        (300., 300., 0.),
+        "{rects:?}"
+    );
+    // Down a column, a hidden child sending it to taffy. Chrome: 150 and 0.
+    let rects = children(
+        column()
+            .w(50.)
+            .h(100.)
+            .child(div().h(150.).flex_shrink(0.))
+            .child(div().h(50.))
+            .child(div().hidden()),
+    );
+    assert_eq!((rects[0].height, rects[1].height), (150., 0.), "{rects:?}");
+}
+
+#[test]
+fn percentages_inside_a_content_sized_row_resolve_against_its_final_width() {
+    // A row sized by what it holds: a percentage basis or minimum of a
+    // child is cyclic while that is measured (its content's, here 0), then
+    // resolves against the row's final width, which the line then fits
+    // into. Chrome: 13.33 and 26.67 (a 50% basis, 20 of 40, shrinks with a
+    // 40 px sibling by their bases), and 20 and 20 (a 50% minimum).
+    let nested = |item: View| {
+        let mut ui = Ui::new(400., 300.);
+        let _view = ui.mount(
+            row()
+                .w(300.)
+                .items_start()
+                .child(row().child(item).child(div().w(40.).h(10.))),
+        );
+        ui.prepare_frame();
+        let scene = ui.scene.borrow();
+        let outer = scene.children(scene.root())[0];
+        let inner = scene.children(outer)[0];
+        scene
+            .children(inner)
+            .iter()
+            .map(|c| scene.bounds(*c))
+            .collect::<Vec<Rect>>()
+    };
+    let near = |a: f32, b: f32| (a - b).abs() < 0.01;
+    let basis = nested(div().flex_basis(zgx::layout::Length::Percent(0.5)).h(10.));
+    assert!(
+        near(basis[0].width, 13.33) && near(basis[1].x, 13.33) && near(basis[1].width, 26.67),
+        "{basis:?}"
+    );
+    let minimum = nested(div().min_w_percent(50.).h(10.));
+    assert!(
+        near(minimum[0].width, 20.) && near(minimum[1].x, 20.) && near(minimum[1].width, 20.),
+        "{minimum:?}"
+    );
+}
+
+#[test]
 fn taffy_laid_out_rows_size_a_squeezed_wrapping_text_to_its_wrapped_height() {
     // Squeezed down to its longest word in a taffy-laid-out row, wrapping text
     // takes the height of its lines wrapped at that width, not the

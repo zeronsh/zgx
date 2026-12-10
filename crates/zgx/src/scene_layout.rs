@@ -561,7 +561,21 @@ impl Scene {
                 {
                     self.measure_content_basis(child, constraints, row)
                 } else {
-                    self.measure(child, constraints)
+                    let mut size = self.measure(child, constraints);
+                    // Taffy's content-size probe (a flex or grid item's automatic
+                    // minimum): at min-content with its own size, which taffy
+                    // left unknown, set aside, as CSS's content size suggestion.
+                    let probed = |known: Option<f32>,
+                                  space: t::AvailableSpace,
+                                  set: t::Dimension| {
+                        known.is_none() && space == t::AvailableSpace::MinContent && !set.is_auto()
+                    };
+                    let across = probed(known.width, space.width, style.size.width);
+                    let down = probed(known.height, space.height, style.size.height);
+                    if across || down {
+                        size = self.content_minimum(child, constraints, size, across, down);
+                    }
+                    size
                 };
                 t::Size {
                     width: size.0,
@@ -569,6 +583,30 @@ impl Scene {
                 }
             })
             .expect("retained tree is structurally valid");
+    }
+    /// `size`, with `child`'s automatic minimum along each axis taffy probes
+    /// (`across`, `down`) in place of its own size there: the smaller of
+    /// that size and what its content needs, as zgx's own flex lines weigh
+    /// it (`automatic_minimum`).
+    #[cold]
+    #[inline(never)]
+    fn content_minimum(
+        &mut self,
+        child: NodeId,
+        constraints: Constraints,
+        size: (f32, f32),
+        across: bool,
+        down: bool,
+    ) -> (f32, f32) {
+        let width = match across {
+            true => self.automatic_minimum::<true>(child, constraints, true, size.0),
+            false => size.0,
+        };
+        let height = match down {
+            true => self.automatic_minimum::<true>(child, constraints, false, size.1),
+            false => size.1,
+        };
+        (width, height)
     }
     /// Where the root's in-flow children end along its main axis (`down`:
     /// a column's), with their margins and its padding: its size when
