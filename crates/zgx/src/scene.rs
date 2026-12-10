@@ -3742,6 +3742,10 @@ pub struct Scene {
     /// row no longer holding one, or its slot reused) costs one layout from
     /// that row, which clears it.
     shrank: Vec<u64>,
+    /// Whether an absolute node was given its own alignment across
+    /// (`align_self`), which `static_places` places by. Set, never
+    /// cleared: a stale one costs a look at a line's absolute children.
+    self_aligned: bool,
     /// Whether rows and columns shrank their children (`layout_shrinks`),
     /// by slot: the generation of the node, the pass of the layout found so
     /// (none: 0) and what was found. Asked again of their children as each
@@ -4150,6 +4154,7 @@ impl Scene {
         Self {
             pending_children: std::cell::Cell::new(u32::MAX),
             shrank: Default::default(),
+            self_aligned: false,
             shrinks_of: Vec::new(),
             identity: NEXT_SCENE_ID
                 .try_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
@@ -9064,10 +9069,13 @@ impl Scene {
         mut style: Style,
     ) -> NodeId {
         self.content_revision = self.content_revision.wrapping_add(1);
-        if let Some(options) = &style.layout_options
-            && !options.is_normalized()
-        {
-            style.layout_options = Some(Arc::new((**options).normalized()));
+        if let Some(options) = &style.layout_options {
+            if style.absolute && options.align_self.is_some() {
+                self.self_aligned = true;
+            }
+            if !options.is_normalized() {
+                style.layout_options = Some(Arc::new((**options).normalized()));
+            }
         }
         // It runs as its parent does until it says otherwise (and the
         // parent must be live).
@@ -10968,6 +10976,14 @@ impl Scene {
                 self.relative_count + usize::from(style.relative) - usize::from(old.relative);
         }
         self.move_context = None;
+        if style.absolute
+            && style
+                .layout_options
+                .as_deref()
+                .is_some_and(|options| options.align_self.is_some())
+        {
+            self.self_aligned = true;
+        }
         let node = self.node_mut(id);
         node.style = style;
         let absolute = node.style.absolute;
@@ -12673,6 +12689,42 @@ impl Scene {
             self.shrank.resize(i / 64 + 1, 0);
         }
         self.shrank[i / 64] |= 1 << (i % 64);
+    }
+    /// `placed`, the absolute children of a row, column or overlay of
+    /// `style` laid out at its content box's top left, each moved to its
+    /// static position there (`static_place`) by the line's `justify` and
+    /// its own alignment, in `inner` room. Apart from the main loop, as
+    /// most lie where they were put (`places_at_start`).
+    #[cold]
+    #[inline(never)]
+    fn static_places(
+        &self,
+        layout: Layout,
+        style: &Style,
+        (inner_w, inner_h): (f32, f32),
+        placed: &mut [ChildPlacement],
+    ) {
+        for (child, rect, _) in placed {
+            let child_style = &self.tree_node(*child).style;
+            let across = child_style
+                .layout_options
+                .as_deref()
+                .and_then(|options| options.align_self)
+                .unwrap_or(style.align);
+            if places_at_start(style.justify, across) {
+                continue;
+            }
+            let margin = child_style.margin;
+            let (x, y) = static_place(
+                layout,
+                style.justify,
+                across,
+                inner_w - rect.width - margin.left - margin.right,
+                inner_h - rect.height - margin.top - margin.bottom,
+            );
+            rect.x += x;
+            rect.y += y;
+        }
     }
     /// Whether a boundary that changed size changes nothing around it:
     /// absolute, and placed from its top left (no inset that its size moves
@@ -15380,8 +15432,7 @@ impl Scene {
                     cursor += main(sizes[i]) + main_margin(s) + style.gap + extra_gap;
                 }
                 for &child in &absolute {
-                    let child_style = &self.tree_node(child).style;
-                    let (margin, across) = (child_style.margin, aligned(child_style));
+                    let margin = self.tree_node(child).style.margin;
                     let placed = Constraints {
                         width: Some((inner_w - margin.left - margin.right).max(0.0)),
                         height: Some((inner_h - margin.top - margin.bottom).max(0.0)),
@@ -15390,26 +15441,17 @@ impl Scene {
                         ..Constraints::default()
                     };
                     let ((w, h), placed) = self.measure_kept(child, placed);
-                    let (x, y) = match places_at_start(style.justify, across) {
-                        true => (0.0, 0.0),
-                        false => static_place(
-                            layout,
-                            style.justify,
-                            across,
-                            inner_w - w - margin.left - margin.right,
-                            inner_h - h - margin.top - margin.bottom,
-                        ),
-                    };
                     children.push((
                         child,
-                        Rect::new(
-                            padding.left + margin.left + x,
-                            padding.top + margin.top + y,
-                            w,
-                            h,
-                        ),
+                        Rect::new(padding.left + margin.left, padding.top + margin.top, w, h),
                         placed,
                     ));
+                }
+                if !absolute.is_empty()
+                    && (self.self_aligned || !places_at_start(style.justify, style.align))
+                {
+                    let from = children.len() - absolute.len();
+                    self.static_places(layout, &style, (inner_w, inner_h), &mut children[from..]);
                 }
                 self.scratch.push(Scratch {
                     ids,
