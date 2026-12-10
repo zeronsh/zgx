@@ -113,9 +113,9 @@ def main():
                 offer.stdin.write(data.encode())
                 offer.stdin.close()
                 processes.append(offer)
-                until("xclip's offer", lambda: x11_types[kind] in subprocess.run(
-                    ["xclip", "-selection", "clipboard", "-t", "TARGETS", "-o"], env=x11, capture_output=True,
-                    text=True).stdout)
+                # Read back as offered: xclip exits before its child owns the
+                # selection, and the app's own copy lists the same types.
+                until("xclip's offer", lambda: x11_read(kind) == data)
 
             def x11_read(kind):
                 read = subprocess.run(["xclip", "-selection", "clipboard", "-t", x11_types[kind], "-o"], env=x11,
@@ -148,8 +148,8 @@ def main():
                 # wl-copy serves it, forked, until the selection is replaced.
                 subprocess.run(["wl-copy", "--type", wayland_types[kind]], env=wayland, input=data.encode(),
                                check=True)
-                until("wl-copy's offer", lambda: wayland_types[kind] in subprocess.run(
-                    ["wl-paste", "--list-types"], env=wayland, capture_output=True, text=True).stdout)
+                # Read back as offered, as on X11: the app's copy lists text too.
+                until("wl-copy's offer", lambda: wayland_read(kind) == data)
 
             def wayland_read(kind):
                 read = subprocess.run(["wl-paste", "--no-newline", "--type", wayland_types[kind]], env=wayland,
