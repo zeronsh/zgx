@@ -77,10 +77,23 @@ fn justify_stretch_gives_a_grids_free_width_to_its_auto_track() {
     near(value.x + value.width, 600.);
 }
 
+/// Unset, a grid's justification is CSS's `normal`, which in a grid
+/// stretches its `auto` tracks as `stretch` does (Chrome lays it out so).
 #[test]
-fn by_default_a_grids_auto_track_stays_the_size_of_its_content() {
+fn by_default_a_grids_auto_track_takes_its_free_width() {
     let mut ui = Ui::new(800., 400.);
     let view = ui.mount(stretchable(div().grid()));
+    ui.prepare_frame();
+    near(bounds(&ui, &view, "key").width, 87.);
+    let value = bounds(&ui, &view, "value");
+    near(value.x, 87.);
+    near(value.x + value.width, 600.);
+}
+
+#[test]
+fn justify_start_keeps_a_grids_auto_track_the_size_of_its_content() {
+    let mut ui = Ui::new(800., 400.);
+    let view = ui.mount(stretchable(div().grid().justify_start()));
     ui.prepare_frame();
     let value = bounds(&ui, &view, "value");
     near(value.x, 87.);
