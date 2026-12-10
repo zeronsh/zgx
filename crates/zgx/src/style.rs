@@ -944,6 +944,8 @@ pub(crate) struct RareStyles {
     /// `Styled::text_underline`, `underline_offset`.
     pub(crate) underline: Option<bool>,
     pub(crate) underline_offset: Option<f32>,
+    /// `Styled::overflow_wrap`.
+    pub(crate) overflow_wrap: Option<crate::text_layout::OverflowWrap>,
     pub(crate) text_overflow: Option<crate::text_layout::TextOverflow>,
     pub(crate) line_clamp: Option<Option<std::num::NonZeroU32>>,
     pub(crate) font_features: Option<crate::text_layout::FontFeatures>,
@@ -994,6 +996,7 @@ impl RareStyles {
         letter_spacing: None,
         underline: None,
         underline_offset: None,
+        overflow_wrap: None,
         text_overflow: None,
         line_clamp: None,
         font_features: None,
@@ -1174,6 +1177,9 @@ impl RareStyles {
         if other.underline_offset.is_some() {
             self.underline_offset = other.underline_offset;
         }
+        if other.overflow_wrap.is_some() {
+            self.overflow_wrap = other.overflow_wrap;
+        }
         if other.text_overflow.is_some() {
             self.text_overflow = other.text_overflow;
         }
@@ -1243,6 +1249,7 @@ impl Styles {
             || self.rare().letter_spacing.is_some()
             || self.rare().underline.is_some()
             || self.rare().underline_offset.is_some()
+            || self.rare().overflow_wrap.is_some()
     }
     pub(crate) fn layout_options_mut(&mut self) -> &mut crate::layout::LayoutOptions {
         std::sync::Arc::make_mut(
@@ -2688,6 +2695,15 @@ pub trait Styled: Sized {
     /// (a hover style can underline a link's label).
     fn text_underline(mut self, on: bool) -> Self {
         self.styles_mut().rare_mut().underline = Some(on);
+        self
+    }
+    /// Where a word too wide for its line breaks (CSS's `overflow-wrap`):
+    /// between characters (`BreakWord`, zgx's default), never (`Normal`,
+    /// a browser's: it overflows), or anywhere, its min-content shrinking
+    /// to a character (`Anywhere`). Inherited.
+    #[doc(hidden)]
+    fn overflow_wrap(mut self, wrap: crate::text_layout::OverflowWrap) -> Self {
+        self.styles_mut().rare_mut().overflow_wrap = Some(wrap);
         self
     }
     /// How far below the baseline an underline sits (CSS's

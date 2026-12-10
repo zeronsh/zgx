@@ -2368,6 +2368,10 @@ export type Styles = {
 	-- below the baseline the line sits.
 	underline: boolean?,
 	underline_offset: Num?,
+	-- Where a word too wide for its line breaks (CSS's `overflow-wrap`,
+	-- inherited): between characters ("break_word", the default), never
+	-- ("normal": it overflows), or anywhere, its min-content a character.
+	overflow_wrap: ("normal" | "break_word" | "anywhere")?,
 	-- The language its text is in (HTML's `lang`): "ja", "zh-TW".
 	lang: string?,
 	-- Its rounded box, where it is each frame, read by layer shaders asking
@@ -2556,6 +2560,8 @@ export type StyleProps = {
 	-- below the baseline the line sits.
 	underline: Reactive<boolean>?,
 	underline_offset: Reactive<Num>?,
+	-- Where a word too wide for its line breaks (`overflow_wrap` above).
+	overflow_wrap: Reactive<"normal" | "break_word" | "anywhere">?,
 	-- The language its text is in (HTML's `lang`, a BCP 47 tag: "ja",
 	-- "zh-TW"), inherited: Han characters take its fonts (a Chinese quote's
 	-- in a Japanese app), over the app's locale and a line's kana, and
