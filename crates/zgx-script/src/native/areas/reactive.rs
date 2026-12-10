@@ -203,6 +203,8 @@ pub(super) unsafe fn apply(mut view: View, own: &[RawProp]) -> View {
                 }
                 .into();
                 PROVIDING.set(true);
+                // Rows ask what they were given from now (`native::row_view`).
+                crate::native::hooked_on();
                 let (value, mut child) = (p.a, Some(view));
                 view = component(move |cx| {
                     let mut given = cx
