@@ -720,6 +720,17 @@ mask_size :: proc(size: Mask_Size, w: f32 = 1, h: f32 = 1) -> Prop {
 mask_position :: proc(x, y: f32) -> Prop {
 	return {prop = EXTRA_MASK_POSITION, a = pack(x, y)}
 }
+// Which ways the mask tiles the element from where it lies (CSS
+// `mask-repeat`); tiling, nothing shows outside the element.
+Mask_Repeat :: enum u8 {
+	No_Repeat,
+	Repeat,
+	Repeat_X,
+	Repeat_Y,
+}
+mask_repeat :: proc(repeat: Mask_Repeat) -> Prop {
+	return {prop = EXTRA_MASK_REPEAT, a = u64(repeat)}
+}
 // The mask moving `x`, `y` points every `duration` ms, over and over, at
 // most `fps` steps a second, on the engine's clock (a shimmer).
 mask_sweep :: proc(x, y: f32, duration: f64, fps: f64 = 60) -> Prop {

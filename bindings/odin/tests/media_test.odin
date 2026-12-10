@@ -116,6 +116,7 @@ an_image_shows_a_bitmap_and_a_state_of_a_path :: proc(t: ^testing.T) {
 		ui.column({ui.mask_by(ring, 40, 8), ui.mask_sweep(40, 0, 1200), ui.text({"shimmer"})}),
 		ui.column({ui.mask_by(ring), ui.mask_size(.Cover), ui.mask_position(0.5, 1), ui.text({"covered"})}),
 		ui.column({ui.mask_by(ring), ui.mask_size(.Fraction, 0.5, 0.25), ui.text({"quartered"})}),
+		ui.column({ui.mask_by(ring, 4, 4), ui.mask_repeat(.Repeat_X), ui.text({"tiled"})}),
 	}))
 	// The views hold the bitmaps of their own.
 	ui.release_bitmap(ring)
@@ -123,7 +124,7 @@ an_image_shows_a_bitmap_and_a_state_of_a_path :: proc(t: ^testing.T) {
 	ui.wait(h, 0)
 	testing.expect_value(t, shown.size, [2]f32{8, 8})
 	testing.expect(t, ui.has_text(h, "no picture") && ui.has_text(h, "shimmer"))
-	testing.expect(t, ui.has_text(h, "covered") && ui.has_text(h, "quartered"))
+	testing.expect(t, ui.has_text(h, "covered") && ui.has_text(h, "quartered") && ui.has_text(h, "tiled"))
 	ui.wait(h, 600)
 	testing.expect(t, ui.has_text(h, "shimmer"))
 }

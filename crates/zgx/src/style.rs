@@ -867,6 +867,8 @@ pub(crate) struct LayerStyles {
     pub(crate) mask_size: Option<crate::scene::MaskSize>,
     /// `Styled::mask_position`.
     pub(crate) mask_position: Option<(f32, f32)>,
+    /// `Styled::mask_repeat`.
+    pub(crate) mask_repeat: Option<crate::decoration::ImageRepeat>,
 }
 impl ColdStyles {
     /// What paints it as a layer, to set one.
@@ -885,14 +887,17 @@ impl ColdStyles {
     pub(crate) fn drop_shadow(&self) -> Option<crate::scene::DropShadow> {
         self.layers.as_ref()?.drop_shadow
     }
-    /// `Styled::mask_size` and `mask_position`, as one layout.
+    /// `Styled::mask_size`, `mask_position` and `mask_repeat`, as one
+    /// layout.
     pub(crate) fn mask_layout(&self) -> Option<crate::scene::MaskLayout> {
         let layers = self.layers.as_ref()?;
-        (layers.mask_size.is_some() || layers.mask_position.is_some()).then(|| {
-            crate::scene::MaskLayout {
-                size: layers.mask_size.unwrap_or_default(),
-                position: layers.mask_position,
-            }
+        (layers.mask_size.is_some()
+            || layers.mask_position.is_some()
+            || layers.mask_repeat.is_some())
+        .then(|| crate::scene::MaskLayout {
+            size: layers.mask_size.unwrap_or_default(),
+            position: layers.mask_position,
+            repeat: layers.mask_repeat.unwrap_or_default(),
         })
     }
 }
@@ -1126,6 +1131,9 @@ impl RareStyles {
                 }
                 if theirs.mask_position.is_some() {
                     mine.mask_position = theirs.mask_position;
+                }
+                if theirs.mask_repeat.is_some() {
+                    mine.mask_repeat = theirs.mask_repeat;
                 }
             }
             if theirs.z.is_some() {
@@ -2849,7 +2857,7 @@ pub trait Styled: Sized {
         self
     }
     /// Show the node's content through `image`'s alpha (CSS `mask-image`,
-    /// no repeat, nearest sampling), drawn `size` (logical pixels) large at
+    /// no repeat, filtered as Chrome filters it), drawn `size` (logical pixels) large at
     /// `mask_offset` from the node's origin; outside the image nothing shows.
     /// The subtree paints once into a cached layer, so moving the mask (a
     /// shimmer, a progress fill) only composites it again.
@@ -3022,6 +3030,14 @@ pub trait Styled: Sized {
     fn mask_position(mut self, x: f32, y: f32) -> Self {
         let cold = self.styles_mut().rare_mut().cold.get_or_insert_default();
         cold.layers_mut().mask_position = Some((x, y));
+        self
+    }
+    /// Which ways `mask`'s image tiles the box from where it lies (CSS
+    /// `mask-repeat`); tiling, nothing shows outside the box.
+    #[doc(hidden)]
+    fn mask_repeat(mut self, repeat: crate::decoration::ImageRepeat) -> Self {
+        let cold = self.styles_mut().rare_mut().cold.get_or_insert_default();
+        cold.layers_mut().mask_repeat = Some(repeat);
         self
     }
     /// Where `mask`'s image lies, from the node's laid-out origin.

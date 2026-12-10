@@ -4653,6 +4653,7 @@ fn build(node: &Rc<Node>, vm: &Rc<Vm>, low: &Rc<Lowering>, mut cx: Option<&mut C
             if let Some((x, y)) = layout.position {
                 view = view.mask_position(x, y);
             }
+            view = view.mask_repeat(layout.repeat);
         }
         // The engine moves a sweeping mask itself, frame by frame.
         if let Some(sweep) = mask.sweep.clone() {
