@@ -97,8 +97,6 @@ const STYLE_TABLES: &[&str] = &["StyleProps", "Styles", "ElementParams", "Elemen
 /// change giving Odin what it lacks lists its fields; a new table is
 /// checked from the start.
 const ODIN_LACKS: &[(&str, &str)] = &[
-    ("Timing", "a whole animation's keyframes, and playback_ease"),
-    ("Tween", "composition and modifier"),
     (
         "EachOptions",
         "rows' enter, exit and initial motion, reorder and item_label",
