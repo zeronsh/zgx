@@ -258,6 +258,12 @@ fn styled_ring(
         canvas.fill_rule(ring, color, FillRule::EvenOdd);
         return Ok(());
     };
+    // CSS's dashes, in its ratio for the width (in points, its scale on
+    // screen not known here).
+    let (length, gap) = match style.is_css_dashed() {
+        true => BorderStyle::dash_ratio(width),
+        false => (length, gap),
+    };
     if !length.is_finite()
         || !gap.is_finite()
         || length < 0.
@@ -330,6 +336,223 @@ fn perimeter(rect: Rect, radius: [(f32, f32); 4]) -> f32 {
     };
     sides + radius.into_iter().map(quarter).sum::<f32>()
 }
+/// The dots or dashes of a dotted or dashed text line `thick` device pixels
+/// thick and `length` long, as Blink strokes it (`DashEffectFromStrokeStyle`):
+/// each one's start (a round dot's centre), length and whether it is a
+/// round dot, from the line's start. Dashes are three thicknesses long and
+/// two apart (two and one from 3 pixels thick), their gap evened out to end
+/// the line on a dash (`SelectBestDashGap`); dots as long and as far apart
+/// as the line is thick, square up to 3 pixels, and round past that, evened
+/// out. A line too short for two is one.
+pub(crate) fn line_dashes(
+    dotted: bool,
+    thick: f32,
+    length: f32,
+) -> impl Iterator<Item = (f32, f32, bool)> {
+    let (on, off) = match (dotted, thick >= 3.) {
+        (true, _) => (1., 1.),
+        (false, true) => (2., 1.),
+        (false, false) => (3., 2.),
+    };
+    dashes(dotted, thick, (on * thick, off * thick), length, length)
+}
+/// `line_dashes` of dashes `dash` long and `gap` apart (dots: as long and
+/// as far apart as the line is thick) set out for a line `length` long and
+/// laid along `along` from its start, which Blink moves in for the dots it
+/// draws at a dotted line's ends (`EnforceDotsAtEndpoints`).
+fn dashes(
+    dotted: bool,
+    thick: f32,
+    (dash, gap): (f32, f32),
+    length: f32,
+    along: f32,
+) -> impl Iterator<Item = (f32, f32, bool)> {
+    let (dash, gap, round) = if dotted && thick > 3. {
+        // Round dots, their ends drawn in from the line's.
+        let gap = best_dash_gap(length, thick, thick) + thick - 0.01;
+        (0., gap, true)
+    } else if length <= 2. * dash {
+        (length, length, false)
+    } else if length <= 2. * dash + gap {
+        let scaled = length / (2. * dash + gap);
+        (dash * scaled, gap * scaled, false)
+    } else if dotted {
+        // Square dots as far apart as they are long: their gap kept.
+        (dash, gap, false)
+    } else {
+        (dash, best_dash_gap(length, dash, gap), false)
+    };
+    let (first, last) = if round {
+        (thick / 2., along - thick / 2.)
+    } else {
+        (0., along)
+    };
+    (0..)
+        .map(move |k| first + k as f32 * (dash + gap))
+        .take_while(move |&x| if round { x <= last + 0.01 } else { x < last })
+        .map(move |x| (x, if round { 0. } else { dash.min(last - x) }, round))
+}
+/// The gap between dashes `dash` long along an open line `length` long that
+/// comes closest to `gap` with a whole number of dashes ending on one
+/// (Blink's `SelectBestDashGap`).
+fn best_dash_gap(length: f32, dash: f32, gap: f32) -> f32 {
+    best_gap(length, dash, gap, false)
+}
+/// `best_dash_gap` along a line that is `closed` or open: round a closed
+/// one, as many gaps as dashes.
+fn best_gap(length: f32, dash: f32, gap: f32, closed: bool) -> f32 {
+    let open = if closed { 0. } else { 1. };
+    let fewer = ((length + gap * open) / (dash + gap)).floor();
+    let more = fewer + 1.;
+    let fewer_gap = (length - fewer * dash) / (fewer - open);
+    let more_gap = (length - more * dash) / (more - open);
+    if more_gap <= 0. || (fewer_gap - gap).abs() < (more_gap - gap).abs() {
+        fewer_gap
+    } else {
+        more_gap
+    }
+}
+/// A square-cornered dashed or dotted outline's ring, `outer` less `width`
+/// whole device pixels in, as Blink paints a box's outline (as a border of
+/// its own, `PaintSingleRectOutline`, each side by `DrawDashedOrDottedBoxSide`):
+/// in device pixels, each side a line from corner to corner across the
+/// whole box, left to right or top to bottom, so each corner gets a dash
+/// or dot of each side's; dashes `dash` long and `gap` apart (dotted,
+/// `None`: CSS's dots). In points, `scale` device pixels each.
+fn square_outline(outer: Rect, width: f32, dash: Option<(f32, f32)>, scale: f32) -> Option<Path> {
+    let dotted = dash.is_none();
+    let thick = width;
+    let (dash, gap) = dash.unwrap_or((thick, thick));
+    let mut path = Path::builder();
+    // A box `from`..`to` along a side and `across`..`across + thick` across
+    // it, in device pixels: a dash, or a round dot's square.
+    let mut piece = |horizontal: bool, from: f32, to: f32, across: f32, round: bool| {
+        let rect = match horizontal {
+            true => Rect::new(from, across, to - from, thick),
+            false => Rect::new(across, from, thick, to - from),
+        };
+        let rect = Rect::new(
+            outer.x + rect.x / scale,
+            outer.y + rect.y / scale,
+            rect.width / scale,
+            rect.height / scale,
+        );
+        match round {
+            true => path.ellipse(rect),
+            false => path.append(&Path::rectangle(rect)),
+        };
+    };
+    let (w, h) = (outer.width * scale, outer.height * scale);
+    for (horizontal, across, length) in [
+        (true, 0., w),
+        (true, h - thick, w),
+        (false, 0., h),
+        (false, w - thick, h),
+    ] {
+        let (mut start, mut stop) = (0., length);
+        // Blink's `EnforceDotsAtEndpoints`: square dots (up to 3 pixels) a
+        // whole dot at each end, the line between moved in for them.
+        if dotted && thick <= 3. {
+            let (t, long) = (thick as i32, length as i32);
+            let (m4, m6) = (long % 4, long % 6);
+            let (mut first, mut grow, mut shift) = (false, 0., 0.);
+            let (mut last, mut last_grow) = (false, 0.);
+            if (t == 1 && long % 2 == 0) || (t == 3 && m6 == 0) {
+                (first, grow, shift) = (true, 1., 1.);
+            }
+            if (t == 2 && (m4 == 0 || m4 == 1)) || (t == 3 && (m6 == 1 || m6 == 2)) {
+                (first, shift) = (true, -1.);
+            }
+            if (t == 2 && m4 == 0) || (t == 3 && m6 == 1) {
+                last = true;
+            }
+            if (t == 2 && m4 == 3) || (t == 3 && (m6 == 4 || m6 == 5)) {
+                (first, shift) = (true, 1.);
+            }
+            if t == 3 && m6 == 5 {
+                last = true;
+            } else if t == 3 && m6 == 0 {
+                (last, last_grow) = (true, 1.);
+            }
+            if first {
+                piece(horizontal, start, start + thick + grow, across, false);
+                start += 2. * thick + shift;
+            }
+            if last {
+                piece(horizontal, stop - thick - last_grow, stop, across, false);
+                stop -= thick + last_grow + 1.;
+            }
+        }
+        // (Capped, as a text line's are: a huge box's outline stays finite.)
+        for (x, long, round) in dashes(dotted, thick, (dash, gap), length, stop - start).take(4096)
+        {
+            let x = start + x;
+            match round {
+                true => piece(horizontal, x - thick / 2., x + thick / 2., across, true),
+                false => piece(horizontal, x, x + long, across, false),
+            }
+        }
+    }
+    path.build().ok()
+}
+/// A rounded dashed or dotted outline's line, as Blink strokes a box's
+/// rounded outline (as a border, `DrawCurvedDashedDottedBoxSide`): its
+/// middle, `outer` (rounded by `corners`) in by half its `width` device
+/// pixels, as one closed line from the left end of its top on round
+/// (where `rounded` starts too); dashes `dash` long and `gap` apart (dotted,
+/// `None`: CSS's dots) in device pixels, the gap evened out round it
+/// (`SelectBestDashGap`), stroked 2.2 times as wide, for the ring to cut;
+/// round dots (past 3 pixels) as wide as it. In points, `scale` device
+/// pixels each.
+fn rounded_outline(
+    outer: Rect,
+    corners: [(f32, f32); 4],
+    width: f32,
+    dash: Option<(f32, f32)>,
+    scale: f32,
+) -> (Path, Stroke) {
+    let half = width / scale / 2.;
+    let middle = Rect::new(
+        outer.x + half,
+        outer.y + half,
+        (outer.width - 2. * half).max(0.),
+        (outer.height - 2. * half).max(0.),
+    );
+    let radii = corners.map(|(x, y)| ((x - half).max(0.), (y - half).max(0.)));
+    let device = |r: [(f32, f32); 4]| r.map(|(x, y)| (x * scale, y * scale));
+    let rect = Rect::new(0., 0., middle.width * scale, middle.height * scale);
+    // (Skia's length, its whole pixels.)
+    let around = perimeter(rect, device(radii)).trunc();
+    let dotted = dash.is_none();
+    let (on, off) = dash.unwrap_or((width, width));
+    let (pattern, cap, thick) = if dotted && width > 3. {
+        let gap = best_gap(around, width, width, true);
+        ([0., gap + width - 0.01], LineCap::Round, width)
+    } else {
+        let pattern = if around <= 2. * on {
+            [around, 0.]
+        } else if around <= 2. * (on + off) {
+            let scaled = around / (2. * (on + off));
+            [on * scaled, off * scaled]
+        } else if dotted {
+            [on, off]
+        } else {
+            [on, best_gap(around, on, off, true)]
+        };
+        (pattern, LineCap::Butt, 2.2 * width)
+    };
+    let dash = match pattern[1] > 0. {
+        true => pattern.iter().map(|d| d / scale).collect(),
+        false => vec![],
+    };
+    let stroke = Stroke {
+        width: thick / scale,
+        cap,
+        dash,
+        ..Default::default()
+    };
+    (rounded(middle, radii), stroke)
+}
 /// A dashed or dotted outline (`Scene::outline_style`) of a box of `style`
 /// `width` by `height`, on a canvas the size of the outline's outer box
 /// (`Outline::outer`), at its origin: a ring of the outline's width, its
@@ -341,6 +564,18 @@ pub fn outline_canvas(
     outline_style: BorderStyle,
     width: f32,
     height: f32,
+) -> Result<Canvas, GpuError> {
+    outline_canvas_at(style, outline, outline_style, (width, height), 1.)
+}
+/// `outline_canvas` for drawing at `scale` device pixels a point: a square
+/// one's dashes or CSS's dots (`BorderStyle::DOTTED`) laid out in device
+/// pixels, as Blink lays them (`square_outline`).
+pub(crate) fn outline_canvas_at(
+    style: &QuadStyle,
+    outline: &zgx::scene::Outline,
+    outline_style: BorderStyle,
+    (width, height): (f32, f32),
+    scale: f32,
 ) -> Result<Canvas, GpuError> {
     let grown = outline.offset + outline.width;
     let outer = Rect::new(0., 0., width + 2. * grown, height + 2. * grown);
@@ -358,7 +593,25 @@ pub fn outline_canvas(
         };
         (radius, radius)
     });
-    let w = outline.width.min(outer.width / 2.).min(outer.height / 2.);
+    // Dashes, or CSS's dots, laid out as Blink lays them, in device pixels,
+    // its width whole too.
+    let blink = match outline_style {
+        // CSS's dashes, in its ratio for the width on screen.
+        style if style.is_css_dashed() => Some(Some(BorderStyle::dash_ratio(
+            (outline.width * scale).round().max(1.),
+        ))),
+        BorderStyle::Dashed { length, gap } => match (length > 0., gap > 0.) {
+            (true, true) => Some(Some((length * scale, gap * scale))),
+            (false, false) => Some(None),
+            _ => None,
+        },
+        _ => None,
+    };
+    let w = match blink {
+        Some(_) => (outline.width * scale).round().max(1.) / scale,
+        None => outline.width,
+    };
+    let w = w.min(outer.width / 2.).min(outer.height / 2.);
     let inner = Rect::new(w, w, outer.width - 2. * w, outer.height - 2. * w);
     let mut ring = Path::builder();
     ring.append(&rounded(outer, corners));
@@ -369,6 +622,21 @@ pub fn outline_canvas(
         ));
     }
     let mut canvas = Canvas::new();
+    if let Some(dash) = blink {
+        let width = (w * scale).round();
+        if corners.iter().all(|c| c.0 <= 0.) {
+            if let Some(lines) = square_outline(outer, width, dash, scale) {
+                canvas.fill(lines, outline.color);
+            }
+        } else {
+            let (line, stroke) = rounded_outline(outer, corners, width, dash, scale);
+            canvas
+                .clip(ring.build().unwrap(), FillRule::EvenOdd)
+                .stroke(line, outline.color, stroke)
+                .restore();
+        }
+        return Ok(canvas);
+    }
     styled_ring(
         &mut canvas,
         ring.build().unwrap(),
