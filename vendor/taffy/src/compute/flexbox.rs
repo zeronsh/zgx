@@ -2110,11 +2110,8 @@ fn perform_absolute_layout_on_absolute_children(
             child_style.inset().bottom.maybe_resolve(inset_relative_size.height, |val, basis| tree.calc(val, basis));
 
         // Compute known dimensions from min/max/inherent size styles
-        let style_size = child_style
-            .size()
-            .maybe_resolve(inset_relative_size, |val, basis| tree.calc(val, basis))
-            .maybe_apply_aspect_ratio(aspect_ratio)
-            .maybe_add(box_sizing_adjustment);
+        let own_size = child_style.size().maybe_resolve(inset_relative_size, |val, basis| tree.calc(val, basis));
+        let style_size = own_size.maybe_apply_aspect_ratio(aspect_ratio).maybe_add(box_sizing_adjustment);
         let min_size = child_style
             .min_size()
             .maybe_resolve(inset_relative_size, |val, basis| tree.calc(val, basis))
@@ -2170,6 +2167,11 @@ fn perform_absolute_layout_on_absolute_children(
                 0.0,
             ),
         };
+        // zgx: a height its aspect ratio alone gives it, its own layout works out
+        // (`leaf::ratio_measured_height`): no shorter than its content.
+        if aspect_ratio.is_some() && own_size.height.is_none() && (top.is_none() || bottom.is_none()) {
+            known_dimensions.height = None;
+        }
         let layout_output = tree.perform_child_layout(
             child,
             known_dimensions,

@@ -56,7 +56,12 @@ where
             let style_max_size =
                 style.max_size().maybe_resolve(parent_size, &resolve_calc_value).maybe_add(box_sizing_adjustment);
 
-            let node_size = known_dimensions.or(style_size);
+            let mut node_size = known_dimensions.or(style_size);
+            // zgx: a height its aspect ratio alone gives it is a floor (applied below), its content
+            // measured: text taller than its ratio grows it (`ratio_measured_height`).
+            if aspect_ratio.is_some() {
+                ratio_measured_height(style, known_dimensions, &mut node_size);
+            }
             (node_size, style_min_size, style_max_size, aspect_ratio)
         }
     };
@@ -159,5 +164,22 @@ where
         margins_can_collapse_through: !has_styles_preventing_being_collapsed_through
             && size.height == 0.0
             && measured_size.height == 0.0,
+    }
+}
+
+/// zgx: a leaf of an aspect ratio given no height has its content measured, and the height its
+/// ratio gives it is the floor `compute_leaf_layout` holds it at (its automatic minimum height is
+/// its content's, CSS Sizing 4 §5.2): text taller than its ratio grows it, as a browser grows it,
+/// rather than spilling out. Only where it has no height or minimum height of its own and does not
+/// scroll.
+#[cold]
+#[inline(never)]
+fn ratio_measured_height(style: &impl CoreStyle, given: Size<Option<f32>>, node_size: &mut Size<Option<f32>>) {
+    if given.height.is_none()
+        && style.size().height.is_auto()
+        && style.min_size().height.is_auto()
+        && style.overflow().y == Overflow::Visible
+    {
+        node_size.height = None;
     }
 }
