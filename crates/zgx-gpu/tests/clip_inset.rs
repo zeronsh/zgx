@@ -390,3 +390,54 @@ fn polygons_cut_by_their_coverage_and_fill_by_their_rule() {
         }
     }
 }
+/// A path clip shape (CSS `clip-path: path()`) cuts by its coverage, its
+/// curves and arcs flattened finely enough at the scale; a second subpath
+/// the same way round is a hole by the even-odd rule alone. Hit tests
+/// follow the rule.
+#[test]
+fn paths_cut_by_their_coverage_their_subpaths_by_their_rule() {
+    let _gpu_fixture = gpu_fixture();
+    for (direct, mut gpu) in renderers() {
+        let mut scene = scene();
+        scene.set_pixel_scale(1.);
+        let card = card(&mut scene, 0.);
+        let child = scene.children(card)[0];
+        // A circle of two arcs, 50 about the box's middle.
+        let round =
+            zgx::canvas::Path::from_svg("M50 0 A50 50 0 0 1 50 100 A50 50 0 0 1 50 0Z").unwrap();
+        scene.set_clip_shape(
+            card,
+            Some(ClipShape::Path {
+                path: round,
+                even_odd: false,
+            }),
+        );
+        let (_, p) = render(&mut gpu, &mut scene);
+        assert_eq!(pixel(&p, 100, 100), RED, "direct={direct}");
+        assert_eq!(pixel(&p, 100, 52), RED, "direct={direct}");
+        assert_eq!(pixel(&p, 56, 56), CLEAR, "direct={direct}");
+        let partial = (125..150)
+            .filter(|x| (20..235).contains(&pixel(&p, *x, 135)[3]))
+            .count();
+        assert!(partial >= 1, "direct={direct}");
+        assert_eq!(scene.hit_test(56., 56.), Some(scene.root()));
+        // A square with a square inside it, drawn the same way round.
+        let framed = zgx::canvas::Path::from_svg("M0 0H100V100H0Z M25 25H75V75H25Z").unwrap();
+        for even_odd in [false, true] {
+            scene.set_clip_shape(
+                card,
+                Some(ClipShape::Path {
+                    path: framed.clone(),
+                    even_odd,
+                }),
+            );
+            let (_, p) = render(&mut gpu, &mut scene);
+            let hole = if even_odd { CLEAR } else { RED };
+            assert_eq!(pixel(&p, 100, 100), hole, "direct={direct} {even_odd}");
+            assert_eq!(pixel(&p, 60, 60), RED, "direct={direct} {even_odd}");
+            let hit = if even_odd { scene.root() } else { child };
+            assert_eq!(scene.hit_test(100., 100.), Some(hit));
+            assert_eq!(scene.hit_test(60., 60.), Some(child));
+        }
+    }
+}

@@ -227,6 +227,7 @@ fn a_clip_shape_from_a_binding_reaches_the_scene() {
             fractions: 0,
         },
     ];
+    let d = "M0 0 h20 v20 z";
     let props = [
         clip(0., 2 | 0x300, (0.5, 0.5)),
         clip(4., 0x200, (2., 0.)),
@@ -244,6 +245,13 @@ fn a_clip_shape_from_a_binding_reaches_the_scene() {
             c: 1,
             ..clip(0., 0, (0., 0.))
         },
+        RawProp {
+            word: 3,
+            a: d.as_ptr() as usize as u64,
+            b: d.len() as u64,
+            c: 0,
+            ..clip(0., 0, (0., 0.))
+        },
     ];
     let mut tree = (Vec::new(), Vec::new());
     for p in &props {
@@ -257,14 +265,14 @@ fn a_clip_shape_from_a_binding_reaches_the_scene() {
         });
         tree.1.extend([*p, num("w", 20.), num("h", 20.)]);
     }
-    let kids = [0u32, 1, 2, 3, 4, 5];
+    let kids = [0u32, 1, 2, 3, 4, 5, 6];
     tree.0.push(RawNode {
         kind: kind::COLUMN,
         flags: 0,
         props: tree.1.len() as u32,
         props_len: 0,
         kids: 0,
-        kids_len: 6,
+        kids_len: 7,
     });
     let raw = RawTree {
         nodes: tree.0.as_ptr(),
@@ -315,6 +323,10 @@ fn a_clip_shape_from_a_binding_reaches_the_scene() {
                 ]
                 .into(),
                 even_odd: true,
+            },
+            ClipShape::Path {
+                path: zgx::canvas::Path::from_svg(d).unwrap(),
+                even_odd: false,
             },
         ]
     );

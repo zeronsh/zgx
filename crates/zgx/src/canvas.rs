@@ -100,6 +100,12 @@ impl Path {
             shape: Some(shape),
         })
     }
+    /// The path SVG path data (`d`, CSS `path()`) draws: every command,
+    /// absolute and relative, arcs as cubic curves; or why it isn't one.
+    #[doc(hidden)]
+    pub fn from_svg(d: &str) -> Result<Self, String> {
+        crate::path_data::parse(d)
+    }
     /// Start building a path.
     pub fn builder() -> PathBuilder {
         PathBuilder::default()
