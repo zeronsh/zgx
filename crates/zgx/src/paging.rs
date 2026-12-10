@@ -193,9 +193,10 @@ impl Paged {
     /// them): whether this takes it, so that nothing else moves for it.
     pub(crate) fn scrolled(&self, ui: &Ui, delta: f32) -> bool {
         let now = crate::clock::now();
-        let (fingers, momentum, at) = {
+        let at = scroll_time(now);
+        let (fingers, momentum) = {
             let state = ui.paging_state().borrow();
-            (state.fingers, state.momentum, state.time(now))
+            (state.fingers, state.momentum)
         };
         if fingers {
             self.touched.set(true);
@@ -321,15 +322,29 @@ pub(crate) struct State {
     /// A gesture's fingers are down; its momentum runs.
     fingers: bool,
     momentum: bool,
-    /// When the scroll being dispatched happened, if the platform said
-    /// (`Ui::set_scroll_time`).
-    pub(crate) time: Option<Instant>,
 }
-impl State {
-    /// When the scroll being dispatched happened: as the platform said, or now.
-    fn time(&self, now: Instant) -> Instant {
-        self.time.unwrap_or(now)
-    }
+// Its views and two flags: in `Ui`'s storage, a field more moves the heap
+// every app allocates after it (16 bytes cost app-mail 0.07%, all in libc).
+const _: () = assert!(
+    std::mem::size_of::<State>()
+        == std::mem::size_of::<Vec<Weak<Paged>>>() + std::mem::size_of::<usize>()
+);
+
+thread_local! {
+    /// When the scroll being dispatched happened, if the platform said
+    /// (`Ui::set_scroll_time`): the thread's, not each `Ui`'s, as a host sets
+    /// it around the one scroll it dispatches, and kept out of `Ui`'s storage,
+    /// which every app allocates and only paging reads this of.
+    static SCROLL_TIME: Cell<Option<Instant>> = const { Cell::new(None) };
+}
+
+pub(crate) fn set_scroll_time(at: Option<Instant>) {
+    SCROLL_TIME.with(|time| time.set(at));
+}
+
+/// When the scroll being dispatched happened: as the platform said, or now.
+fn scroll_time(now: Instant) -> Instant {
+    SCROLL_TIME.with(Cell::get).unwrap_or(now)
 }
 
 /// `root`'s scroll view pages: its record, for the view to hold and give scrolls to.
@@ -386,7 +401,7 @@ pub(crate) fn gesture(ui: &Ui, phase: ScrollGesture) {
     let now = crate::clock::now();
     // When the fingers touched and lifted: their speed is measured on the
     // times their scrolls happened, where the platform says.
-    let at = ui.paging_state().borrow().time(now);
+    let at = scroll_time(now);
     match phase {
         ScrollGesture::Began => {
             {

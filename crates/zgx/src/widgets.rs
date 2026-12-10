@@ -5179,7 +5179,7 @@ impl Ui {
     /// takes a swipe's events together, so when they arrive says little.
     #[doc(hidden)]
     pub fn set_scroll_time(&self, at: Option<Instant>) {
-        self.storage.paging.borrow_mut().time = at;
+        crate::paging::set_scroll_time(at);
     }
     pub(crate) fn paging_state(&self) -> &RefCell<crate::paging::State> {
         &self.storage.paging
