@@ -311,23 +311,94 @@ pub struct ShaderUniforms {
     /// Sixteen user values, as four vec4s.
     pub params: [[f32; 4]; 4],
 }
-/// The layer shader `hue_rotate`, `sepia` and `invert` share: the layer's
-/// colours through the matrix in its uniforms, in the straight sRGB values
-/// CSS filters them in. One for a thread: its pipeline is made once.
+/// The layer shader `hue_rotate`, `sepia` and `invert` share, and any
+/// `brightness`, `contrast`, `saturate` or `grayscale` set before them: the
+/// layer's colours through a chain of colour functions (`ColorFunction`),
+/// each clamped before the next as CSS's filter clamps them, in the
+/// straight sRGB values CSS filters them in. The chain is in its uniforms'
+/// params, two functions to a vec4 (`color_filter_uniforms`). One for a
+/// thread: its pipeline is made once.
 pub fn color_filter_shader() -> Arc<FillShader> {
     thread_local! {
         static SHADER: Arc<FillShader> = FillShader::new(
-            "fn layer(input: LayerInput) -> vec4<f32> {
-    let c = input.color.rgb;
-    let r = dot(input.params[0].xyz, c) + input.params[0].w;
-    let g = dot(input.params[1].xyz, c) + input.params[1].w;
-    let b = dot(input.params[2].xyz, c) + input.params[2].w;
-    return vec4(clamp(vec3(r, g, b), vec3(0.0), vec3(1.0)), input.color.a);
+            "fn zgx_filter_step(c: vec3<f32>, kind: f32, a: f32) -> vec3<f32> {
+    let k = i32(kind + 0.5);
+    var o = c;
+    if k == 1 {
+        o = c * a;
+    } else if k == 2 {
+        o = (c - vec3(0.5)) * a + vec3(0.5);
+    } else if k == 3 {
+        o = mix(c, vec3(dot(c, vec3(0.2126, 0.7152, 0.0722))), clamp(a, 0.0, 1.0));
+    } else if k == 4 {
+        let l = vec3(dot(c, vec3(0.213, 0.715, 0.072)));
+        o = l + (c - l) * a;
+    } else if k == 5 {
+        let s = vec3(
+            dot(c, vec3(0.393, 0.769, 0.189)),
+            dot(c, vec3(0.349, 0.686, 0.168)),
+            dot(c, vec3(0.272, 0.534, 0.131)),
+        );
+        o = mix(c, s, clamp(a, 0.0, 1.0));
+    } else if k == 6 {
+        let r = radians(a);
+        let cs = cos(r);
+        let sn = sin(r);
+        o = vec3(
+            dot(c, vec3(0.213 + cs * 0.787 - sn * 0.213, 0.715 - cs * 0.715 - sn * 0.715, 0.072 - cs * 0.072 + sn * 0.928)),
+            dot(c, vec3(0.213 - cs * 0.213 + sn * 0.143, 0.715 + cs * 0.285 + sn * 0.140, 0.072 - cs * 0.072 - sn * 0.283)),
+            dot(c, vec3(0.213 - cs * 0.213 - sn * 0.787, 0.715 - cs * 0.715 + sn * 0.715, 0.072 + cs * 0.928 + sn * 0.072)),
+        );
+    } else if k == 7 {
+        o = mix(c, vec3(1.0) - c, clamp(a, 0.0, 1.0));
+    }
+    return clamp(o, vec3(0.0), vec3(1.0));
+}
+fn layer(input: LayerInput) -> vec4<f32> {
+    var c = input.color.rgb;
+    for (var i = 0; i < 4; i++) {
+        let p = input.params[i];
+        if p.x < 0.5 {
+            break;
+        }
+        c = zgx_filter_step(c, p.x, p.y);
+        if p.z < 0.5 {
+            break;
+        }
+        c = zgx_filter_step(c, p.z, p.w);
+    }
+    return vec4(c, input.color.a);
 }",
             None,
         );
     }
     SHADER.with(Arc::clone)
+}
+/// The most colour functions `color_filter_shader`'s uniforms hold.
+#[doc(hidden)]
+pub const COLOR_CHAIN: usize = 8;
+/// `color_filter_shader`'s uniforms for `chain`, in order: each function
+/// its kind (`ColorFunction::code`) and amount. Past `COLOR_CHAIN`,
+/// functions are left out.
+#[doc(hidden)]
+pub fn color_filter_uniforms(chain: &[crate::scene::ColorFunction]) -> ShaderUniforms {
+    let mut params = [[0.; 4]; 4];
+    for (k, function) in chain.iter().take(COLOR_CHAIN).enumerate() {
+        let (kind, amount) = function.code();
+        params[k / 2][k % 2 * 2] = kind;
+        params[k / 2][k % 2 * 2 + 1] = amount;
+    }
+    ShaderUniforms { time: 0., params }
+}
+/// The chain `color_filter_uniforms` wrote into `uniforms`.
+#[doc(hidden)]
+pub fn color_filter_chain(uniforms: &ShaderUniforms) -> Vec<crate::scene::ColorFunction> {
+    uniforms
+        .params
+        .iter()
+        .flat_map(|p| [(p[0], p[1]), (p[2], p[3])])
+        .map_while(|(kind, amount)| crate::scene::ColorFunction::from_code(kind, amount))
+        .collect()
 }
 
 /// The fill shader `Styled::bg_radial` shares: `params[0]` its centre, as

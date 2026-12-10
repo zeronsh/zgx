@@ -211,6 +211,75 @@ fn color_filters_give_the_numbers_css_does() {
     }
 }
 
+/// Chains of colour functions apply in the order given, each clamped
+/// before the next as CSS's are: a brightness, contrast or saturation set
+/// before `sepia`, `hue_rotate` or `invert` first, one set after them
+/// last. Against CSS's matrices applied one at a time.
+#[test]
+fn colour_chains_apply_in_order_clamped_between() {
+    use zgx::compose::prelude::*;
+    use zgx::scene::ColorFunction as F;
+    use zgx::widgets::Ui;
+    let _gpu = gpu_fixture();
+    type Case = (fn(View) -> View, &'static [F]);
+    let cases: [Case; 6] = [
+        (
+            |v| v.contrast(2.).sepia(1.),
+            &[F::Contrast(2.), F::Sepia(1.)],
+        ),
+        (
+            |v| v.sepia(1.).contrast(2.),
+            &[F::Sepia(1.), F::Contrast(2.)],
+        ),
+        (
+            |v| v.brightness(1.5).hue_rotate(90.),
+            &[F::Brightness(1.5), F::HueRotate(90.)],
+        ),
+        (
+            |v| v.hue_rotate(90.).sepia(1.),
+            &[F::HueRotate(90.), F::Sepia(1.)],
+        ),
+        (
+            |v| v.saturate(2.).invert(0.3).brightness(0.8),
+            &[F::Saturate(2.), F::Invert(0.3), F::Brightness(0.8)],
+        ),
+        (
+            |v| v.saturate(0.5).hue_rotate(200.).invert(1.).sepia(0.6),
+            &[
+                F::Saturate(0.5),
+                F::HueRotate(200.),
+                F::Invert(1.),
+                F::Sepia(0.6),
+            ],
+        ),
+    ];
+    let color = Color(200, 120, 40, 255);
+    for (filter, chain) in cases {
+        let mut rgb = [color.0, color.1, color.2].map(|v| v as f32 / 255.);
+        for function in chain {
+            let m = function.matrix();
+            rgb = m.map(|r| (r[0] * rgb[0] + r[1] * rgb[1] + r[2] * rgb[2] + r[3]).clamp(0., 1.));
+        }
+        let wanted = rgb.map(|v| (v * 255.).round() as u8);
+        for direct in [true, false] {
+            let mut gpu = GpuRenderer::new(SIZE, SIZE).unwrap();
+            gpu.set_direct_metal(direct);
+            let mut ui = Ui::new(SIZE as f32, SIZE as f32);
+            ui.mount(filter(div().size(100., 100.).bg(color)));
+            ui.prepare_frame();
+            let damage = ui.scene.borrow_mut().flush().damage;
+            gpu.render(&ui.scene.borrow(), &damage).unwrap();
+            let pixels = gpu.readback().unwrap();
+            let got = pixel(&pixels, 50, 50);
+            let wanted = [wanted[0], wanted[1], wanted[2], 255];
+            assert!(
+                near(got, wanted),
+                "{chain:?} direct {direct}: {got:?}, not {wanted:?}"
+            );
+        }
+    }
+}
+
 /// Its pixels what lies behind it, moved along by `params[0].x` points (a
 /// shift of the backdrop), or as it is where that's 0.
 const SHIFTED_BACKDROP: &str = "

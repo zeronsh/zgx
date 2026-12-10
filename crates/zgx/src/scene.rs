@@ -1361,6 +1361,32 @@ pub enum ColorFunction {
     Invert(f32),
 }
 impl ColorFunction {
+    /// Its kind, 1 to 7 in declaration order, and its amount: how
+    /// `color_filter_shader`'s uniforms hold it (0 ends the chain).
+    pub fn code(self) -> (f32, f32) {
+        match self {
+            Self::Brightness(a) => (1., a),
+            Self::Contrast(a) => (2., a),
+            Self::Grayscale(a) => (3., a),
+            Self::Saturate(a) => (4., a),
+            Self::Sepia(a) => (5., a),
+            Self::HueRotate(a) => (6., a),
+            Self::Invert(a) => (7., a),
+        }
+    }
+    /// The function `code` gave `(kind, amount)`, if any.
+    pub fn from_code(kind: f32, amount: f32) -> Option<Self> {
+        Some(match kind.round() as i32 {
+            1 => Self::Brightness(amount),
+            2 => Self::Contrast(amount),
+            3 => Self::Grayscale(amount),
+            4 => Self::Saturate(amount),
+            5 => Self::Sepia(amount),
+            6 => Self::HueRotate(amount),
+            7 => Self::Invert(amount),
+            _ => return None,
+        })
+    }
     /// Its map of straight-alpha RGB, by the Filter Effects spec's matrices.
     pub fn matrix(self) -> ColorMatrix {
         let scaled = |m: f32, o: f32| [[m, 0., 0., o], [0., m, 0., o], [0., 0., m, o]];

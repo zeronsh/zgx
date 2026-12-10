@@ -1179,3 +1179,35 @@ fn an_isolated_view_isolates_the_blends_in_it() {
     let child = view.children().item(0).unwrap();
     assert_eq!(computed(&child, "mix-blend-mode"), "multiply");
 }
+
+#[wasm_bindgen_test]
+fn colour_functions_keep_their_order_in_one_filter() {
+    let runtime = Runtime::new();
+    let host = host();
+    let _mounted = zgx_dom::mount(
+        &runtime,
+        &host,
+        column()
+            .child(
+                column()
+                    .w(10.)
+                    .h(10.)
+                    .contrast(2.)
+                    .sepia(1.)
+                    .hue_rotate(30.),
+            )
+            .child(column().w(10.).h(10.).sepia(1.).contrast(2.)),
+    );
+    let view = first(&host);
+    let filter = |k: u32| {
+        web_sys::window()
+            .unwrap()
+            .get_computed_style(&view.children().item(k).unwrap())
+            .unwrap()
+            .unwrap()
+            .get_property_value("filter")
+            .unwrap()
+    };
+    assert_eq!(filter(0), "contrast(2) sepia(1) hue-rotate(30deg)");
+    assert_eq!(filter(1), "sepia(1) contrast(2)");
+}

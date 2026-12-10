@@ -2889,35 +2889,62 @@ pub trait Styled: Sized {
     /// CSS `filter: hue-rotate()`: colours turned `degrees` round the hue
     /// circle. Unlike `brightness` and `saturate`, paints its subtree into a
     /// layer that composites through a shader, so it costs what a layer
-    /// does, and only here. Several of these apply in the order given; it
-    /// takes the place of a `layer_shader`.
+    /// does, and only here. Several of these apply in the order given, each
+    /// clamped before the next as CSS's are, after any `brightness`,
+    /// `contrast` or `saturate` set before the first (those set after apply
+    /// after them all); it takes the place of a `layer_shader`.
     fn hue_rotate(self, degrees: f32) -> Self {
-        self.color_filter(crate::scene::hue_rotate_matrix(degrees))
+        self.color_function(crate::scene::ColorFunction::HueRotate(degrees))
     }
     /// CSS `filter: sepia()`, `amount` from 0 to 1 (see `hue_rotate`).
     fn sepia(self, amount: f32) -> Self {
-        self.color_filter(crate::scene::sepia_matrix(amount))
+        self.color_function(crate::scene::ColorFunction::Sepia(amount))
     }
     /// CSS `filter: invert()`, `amount` from 0 to 1 (see `hue_rotate`).
     fn invert(self, amount: f32) -> Self {
-        self.color_filter(crate::scene::invert_matrix(amount))
+        self.color_function(crate::scene::ColorFunction::Invert(amount))
     }
+    /// `function` after the colour filters set so far: the first starts
+    /// `color_filter_shader`'s chain with the brightness, contrast and
+    /// saturation set before it, which then apply there in CSS's order
+    /// rather than after the chain as they otherwise would.
     #[doc(hidden)]
-    fn color_filter(mut self, matrix: crate::scene::ColorMatrix) -> Self {
+    fn color_function(mut self, function: crate::scene::ColorFunction) -> Self {
+        use crate::scene::ColorFunction as F;
         let shader = crate::decoration::color_filter_shader();
+        let styles = self.styles_mut();
+        let held = (styles.rare_set())
+            .filter(|rare| {
+                (rare.layer_shader.as_ref())
+                    .and_then(|set| set.as_ref())
+                    .is_some_and(|set| std::sync::Arc::ptr_eq(set, &shader))
+            })
+            .and_then(|rare| rare.cold.as_deref())
+            .and_then(|cold| cold.layer_uniforms);
+        let mut chain = match held {
+            Some(uniforms) => crate::decoration::color_filter_chain(&uniforms),
+            None => {
+                let o = styles.overflow();
+                let before = [
+                    o.brightness.get().map(F::Brightness),
+                    o.contrast.get().map(F::Contrast),
+                    o.saturate.get().map(F::Saturate),
+                ];
+                if before.iter().any(Option::is_some) {
+                    let o = styles
+                        .fields_taken(bit::BRIGHTNESS | bit::CONTRAST | bit::SATURATE)
+                        .overflow_mut();
+                    o.brightness = Opt32::none();
+                    o.contrast = Opt32::none();
+                    o.saturate = Opt32::none();
+                }
+                before.into_iter().flatten().collect()
+            }
+        };
+        chain.push(function);
         let rare = self.styles_mut().rare_mut();
         let cold = rare.cold.get_or_insert_default();
-        // After one already set, this one applies to what it made.
-        let before = (rare.layer_shader.as_ref())
-            .and_then(|set| set.as_ref())
-            .filter(|set| std::sync::Arc::ptr_eq(set, &shader))
-            .and(cold.layer_uniforms)
-            .map(|uniforms| [uniforms.params[0], uniforms.params[1], uniforms.params[2]]);
-        let matrix = crate::scene::compose_color(Some(matrix), before).unwrap_or(matrix);
-        cold.layer_uniforms = Some(crate::decoration::ShaderUniforms {
-            time: 0.,
-            params: [matrix[0], matrix[1], matrix[2], [0.; 4]],
-        });
+        cold.layer_uniforms = Some(crate::decoration::color_filter_uniforms(&chain));
         rare.layer_shader = Some(Some(shader));
         self
     }
