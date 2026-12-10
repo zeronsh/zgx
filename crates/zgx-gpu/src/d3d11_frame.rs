@@ -196,7 +196,7 @@ impl AppEntry {
         Self {
             compiled: start_app_shader(shader, kind),
             pixel: None,
-            waits: shader.source() == zgx::decoration::color_filter_shader().source(),
+            waits: zgx::decoration::is_color_filter(shader),
         }
     }
 }

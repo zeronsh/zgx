@@ -2887,7 +2887,18 @@ pub trait Styled: Sized {
     /// and `saturate` apply after all of it.
     #[doc(hidden)]
     fn filter(self, steps: impl IntoIterator<Item = crate::decoration::Filter>) -> Self {
-        self.filter_steps(false, steps)
+        self.filter_steps(crate::decoration::color_filter_shader(), false, steps)
+    }
+    /// CSS `backdrop-filter`'s colour functions, as `filter`'s list: what
+    /// lies behind the view, inside its rounded corners, filtered under its
+    /// own content (a pane greying or darkening what it covers). After a
+    /// `blur`, it filters what that blurred. It reads the backdrop, as a
+    /// layer shader doing so does; it takes the place of a `layer_shader`
+    /// and of a `filter` (one of the two at a time), and an empty list takes
+    /// it away.
+    #[doc(hidden)]
+    fn backdrop_filter(self, steps: impl IntoIterator<Item = crate::decoration::Filter>) -> Self {
+        self.filter_steps(crate::decoration::backdrop_filter_shader(), false, steps)
     }
     /// CSS `filter: hue-rotate()`: colours turned `degrees` round the hue
     /// circle. Unlike `brightness` and `saturate`, paints its subtree into a
@@ -2895,25 +2906,32 @@ pub trait Styled: Sized {
     /// does, and only here. Several of these apply in the order given, after
     /// a `filter` list; it takes the place of a `layer_shader`.
     fn hue_rotate(self, degrees: f32) -> Self {
-        self.filter_steps(true, [crate::decoration::Filter::HueRotate(degrees)])
+        let shader = crate::decoration::color_filter_shader();
+        self.filter_steps(
+            shader,
+            true,
+            [crate::decoration::Filter::HueRotate(degrees)],
+        )
     }
     /// CSS `filter: sepia()`, `amount` from 0 to 1 (see `hue_rotate`).
     fn sepia(self, amount: f32) -> Self {
-        self.filter_steps(true, [crate::decoration::Filter::Sepia(amount)])
+        let shader = crate::decoration::color_filter_shader();
+        self.filter_steps(shader, true, [crate::decoration::Filter::Sepia(amount)])
     }
     /// CSS `filter: invert()`, `amount` from 0 to 1 (see `hue_rotate`).
     fn invert(self, amount: f32) -> Self {
-        self.filter_steps(true, [crate::decoration::Filter::Invert(amount)])
+        let shader = crate::decoration::color_filter_shader();
+        self.filter_steps(shader, true, [crate::decoration::Filter::Invert(amount)])
     }
-    /// `filter`'s `steps`, after those already set (`after`) or in their
-    /// place.
+    /// `steps` through `shader` (`filter`'s or `backdrop_filter`'s), after
+    /// those it already has (`after`) or in their place.
     #[doc(hidden)]
     fn filter_steps(
         mut self,
+        shader: std::sync::Arc<crate::decoration::FillShader>,
         after: bool,
         steps: impl IntoIterator<Item = crate::decoration::Filter>,
     ) -> Self {
-        let shader = crate::decoration::color_filter_shader();
         let rare = self.styles_mut().rare_mut();
         let cold = rare.cold.get_or_insert_default();
         let set = rare.layer_shader.as_ref().and_then(|set| set.as_ref());

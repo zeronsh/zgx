@@ -2384,6 +2384,7 @@ props! {
     "geometry" => Geometry: Str,
     "corner_curve" => CornerCurve: Str,
     "grayscale" => Grayscale: Num, "filter" => Filter: Filters,
+    "backdrop_filter" => BackdropFilter: Filters,
     // Transforms: after layout, about `origin` (fractions of the node).
     // Last, so that `is_transform` is a single comparison.
     "x" => X: Num, "y" => Y: Num,
@@ -3444,7 +3445,7 @@ fn refused_lit(value: &Value, ty: Ty, name: &str) -> mlua::Result<Lit> {
             .err()
             .map(|why| format!("`{name}`: {why}")),
         (Ty::Radial, _) => return Err(mlua::Error::runtime(RADIAL_STOPS)),
-        (Ty::Filters, _) => return Err(mlua::Error::runtime(FILTER_STEPS)),
+        (Ty::Filters, _) => Some(format!("`{name}` {FILTER_STEPS}")),
         (Ty::Len, Value::Str(s)) => match s.parse::<SizeCalc>() {
             Ok(_) if takes_size_math(name) => return Ok(Lit::Str(s.clone())),
             Ok(_) => Some(format!(
@@ -3531,8 +3532,9 @@ fn filters_lit(value: &Value) -> Option<Lit> {
     };
     Some(Lit::Rare(Arc::new(RareLit::Filters(steps))))
 }
-/// What `filter` is told when it can't take what it was given.
-const FILTER_STEPS: &str = "`filter` takes a list of `{ name, amount }`, as `{ {\"contrast\", 2}, \
+/// What `filter` and `backdrop_filter` are told when they can't take what
+/// they were given, after their names.
+const FILTER_STEPS: &str = "takes a list of `{ name, amount }`, as `{ {\"contrast\", 2}, \
      {\"sepia\", 1} }`: brightness, contrast, grayscale, saturate, sepia, hue_rotate, invert \
      or opacity";
 

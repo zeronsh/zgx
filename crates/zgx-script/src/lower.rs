@@ -10802,6 +10802,10 @@ pub(crate) fn apply<S: Styled>(s: S, prop: Prop, lit: &Lit) -> S {
             crate::node::RareLit::Filters(steps) => s.filter(steps.iter().copied()),
             _ => s,
         },
+        (BackdropFilter, Lit::Rare(rare)) => match &**rare {
+            crate::node::RareLit::Filters(steps) => s.backdrop_filter(steps.iter().copied()),
+            _ => s,
+        },
         (TextColor, Lit::Color(c)) => s.text_color(*c),
         (Rounded, Lit::Num(v)) => s.rounded(*v),
         (Corners, Lit::Corners(c)) => s.rounded_corners(*c),

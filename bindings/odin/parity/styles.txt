@@ -7,6 +7,7 @@ style.area              area
 style.areas             areas
 style.aspect            aspect
 style.backdrop_blur     backdrop_blur
+style.backdrop_filter   backdrop_filter
 style.basis             basis
 style.bg                bg
 style.bg_fit            bg_fit

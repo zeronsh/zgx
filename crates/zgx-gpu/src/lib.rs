@@ -9566,7 +9566,7 @@ impl GpuRenderer {
             self.filter_shaders.insert(shader.id(), shader.clone());
             return self.prepare_blend(Some(shader));
         }
-        let apps = shader.source() != zgx::decoration::color_filter_shader().source();
+        let apps = !zgx::decoration::is_color_filter(shader);
         if !self.filter_pipelines.contains_key(&shader.id()) {
             let (device, layout) = (self.device.clone(), self.context.inner.quad_layout.clone());
             let source = filter_source(shader.source());
@@ -9643,9 +9643,7 @@ impl GpuRenderer {
     fn prepare_blend(&mut self, shader: Option<&zgx::decoration::FillShader>) -> bool {
         let key = shader.map_or(BLEND_PLAIN, |shader| shader.id());
         // An app's layer shader, blended: not zgx's own blend or colour filter.
-        let apps = shader.is_some_and(|shader| {
-            shader.source() != zgx::decoration::color_filter_shader().source()
-        });
+        let apps = shader.is_some_and(|shader| !zgx::decoration::is_color_filter(shader));
         if !self.blend_pipelines.contains_key(&key) {
             let (source, entry) = match shader {
                 Some(shader) => (filter_source(shader.source()), "zgx_filter_blended"),
