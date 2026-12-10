@@ -35,12 +35,15 @@ const FILE: &str = "system-fonts-v4";
 /// changed (`keep_fresh`); zgx 0.1.7 and earlier wrote `system-fonts` only
 /// when it was stale, so theirs may go while still read, and is written
 /// again at that app's next launch.
-const UNUSED: Duration = Duration::from_secs(30 * 24 * 60 * 60);
+pub(crate) const UNUSED: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 
 #[doc(hidden)]
 pub fn system_fonts() -> FontSystem {
     let mut fonts = cached_system_fonts();
     platform_families(&mut fonts);
+    // Autohinted faces' glyph styles are kept beside this cache.
+    #[cfg(target_os = "linux")]
+    crate::autohint_styles::install();
     // The face a character falls back to is Core Text's, as Chrome asks it
     // (`core_text_fallback`).
     #[cfg(target_os = "macos")]
@@ -305,7 +308,7 @@ fn stale(files: &[(PathBuf, (u64, u64))]) -> bool {
     files.iter().any(|(path, at)| stamp(path) != *at)
 }
 
-fn cache_file() -> Option<PathBuf> {
+pub(crate) fn cache_file() -> Option<PathBuf> {
     if cfg!(target_os = "macos") {
         Some(
             PathBuf::from(std::env::var_os("HOME")?)

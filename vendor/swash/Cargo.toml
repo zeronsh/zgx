@@ -75,8 +75,10 @@ version = "0.1.1"
 optional = true
 
 [dependencies.skrifa]
-version = ">= 0.31.1, <= 0.44"
+version = "0.40.1"
+path = "../skrifa"
 default-features = false
+package = "zgx-skrifa"
 
 [dependencies.yazi]
 version = "0.2.1"

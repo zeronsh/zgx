@@ -134,6 +134,10 @@ windows = { version = "0.62", default-features = false, features = ["Win32_Graph
 # The debug layer's errors, collected (tests/d3d12_validation.rs).
 wgpu-hal = { version = "29.0.4", default-features = false, features = ["validation_canary"] }
 
+# Sets its children's cache directory.
+[[test]]
+name = "autohint_styles_kept"
+
 # Tests of a format need its feature.
 # On the main thread, as layer presentation runs (`fn main`).
 [[test]]
