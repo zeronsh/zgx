@@ -166,7 +166,8 @@ pub enum ImageRendering {
     #[default]
     Auto,
     /// Each point takes the nearest pixel, its edges hard: pixel art, a
-    /// magnified screenshot, a QR code.
+    /// magnified screenshot, a QR code. Also CSS's `crisp-edges`, which
+    /// Chrome draws the same, drawn larger, smaller or at fractions.
     Pixelated,
 }
 /// The most pixels `Decoding::Auto` decodes on the thread drawing.
