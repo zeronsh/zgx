@@ -9,9 +9,14 @@
 //!
 //! A case is a fragment of `<div id=… style=…>` elements: a container states
 //! its `display` (flex or grid), and an element holding only text is a text.
+//! `overflow: auto` (or `scroll`) makes a scroll viewport (`scroll`, or
+//! `scroll_x` for a row), its scrollbar hidden in Chrome as zgx's overlays
+//! take no room, and `[img:16]` in a text is a 16 px square image inline.
+use std::sync::Arc;
 use std::{collections::BTreeMap, fmt::Write as _};
 use zgx::{
     compose::prelude::*,
+    compose::{SpanIcon, TextSpan},
     layout::{ContentAlign, Length},
     scene::Align,
     widgets::Ui,
@@ -110,17 +115,28 @@ fn align(v: &str) -> Align {
     }
 }
 
-fn view(el: &El) -> View {
+fn view(el: &El, ui: &Ui) -> View {
     let get = |k: &str| {
         el.style
             .iter()
             .find(|(n, _)| n == k)
             .map(|(_, v)| v.as_str())
     };
+    let scrolls = matches!(
+        get("overflow").or(get("overflow-y")),
+        Some("auto" | "scroll")
+    );
     let mut v = if let Some(text_value) = &el.text {
-        text(text_value.as_str())
+        match text_value.contains("[img:") {
+            true => inline_images(text_value),
+            false => text(text_value.as_str()),
+        }
     } else {
         match (get("display"), get("flex-direction")) {
+            _ if scrolls && get("display") == Some("flex") && get("flex-direction").is_none() => {
+                scroll_x(ui.signal(0.))
+            }
+            _ if scrolls => scroll(ui.signal(0.)),
             (Some("grid"), _) => div().grid(),
             (Some("flex"), Some("column" | "column-reverse")) => column(),
             (Some("flex"), _) => row(),
@@ -218,7 +234,7 @@ fn view(el: &El) -> View {
             "grid-column" => v.grid_column(val.parse().unwrap()),
             "grid-row" => v.grid_row(val.parse().unwrap()),
             "grid-auto-flow" => v.grid_flow(val.parse().unwrap()),
-            "overflow" => match val {
+            "overflow" | "overflow-y" => match val {
                 "hidden" => v.overflow_hidden(),
                 _ => v,
             },
@@ -233,7 +249,55 @@ fn view(el: &El) -> View {
     if let Some(id) = &el.id {
         v = v.id(id.as_str());
     }
-    v.children(el.kids.iter().map(view))
+    v.children(el.kids.iter().map(|kid| view(kid, ui)))
+}
+/// A text with `[img:N]` squares in it: a paragraph whose images are
+/// spans' leading icons, as wide and tall as CSS's `<img>`.
+fn inline_images(src: &str) -> View {
+    let svg = Arc::new(
+        zgx::svg::SvgData::new(
+            &br#"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><rect width="16" height="16"/></svg>"#[..],
+        )
+        .unwrap(),
+    );
+    let mut spans = Vec::new();
+    let mut icon: Option<f32> = None;
+    for (i, part) in src.split("[img:").enumerate() {
+        let (size, rest) = match i {
+            0 => (None, part),
+            _ => {
+                let (n, rest) = part.split_once(']').unwrap();
+                (Some(n.parse::<f32>().unwrap()), rest)
+            }
+        };
+        if let Some(size) = size
+            && let Some(before) = icon.replace(size)
+        {
+            spans.push(image_span("", &svg, before));
+        }
+        if rest.is_empty() {
+            continue;
+        }
+        spans.push(match icon.take() {
+            Some(size) => image_span(rest, &svg, size),
+            None => text_span(rest),
+        });
+    }
+    if let Some(size) = icon {
+        spans.push(image_span("", &svg, size));
+    }
+    rich_text().children(spans).into()
+}
+fn image_span(text: &str, svg: &Arc<zgx::svg::SvgData>, size: f32) -> TextSpan {
+    text_span(text.to_string()).icon(SpanIcon {
+        svg: svg.clone(),
+        size,
+        gap: 0.,
+        tint: None,
+        bg: None,
+        radius: 0.,
+        pad: 0.,
+    })
 }
 fn size(v: View, k: &str, val: &str) -> View {
     if val == "auto" || val == "none" {
@@ -315,6 +379,13 @@ fn html(el: &El, out: &mut String) {
             }
         }
     }
+    if el
+        .style
+        .iter()
+        .any(|(k, v)| (k == "overflow" || k == "overflow-y") && (v == "auto" || v == "scroll"))
+    {
+        style.push_str("scrollbar-width:none;");
+    }
     if el.text.is_some() && !el.style.iter().any(|(k, _)| k == "white-space") {
         style.push_str("white-space:nowrap;");
     }
@@ -324,7 +395,18 @@ fn html(el: &El, out: &mut String) {
     }
     let _ = write!(out, " style=\"{style}\">");
     if let Some(t) = &el.text {
-        out.push_str(t);
+        // `[img:N]`: an N px square image, inline.
+        let mut rest = t.as_str();
+        while let Some(at) = rest.find("[img:") {
+            out.push_str(&rest[..at]);
+            let (n, after) = rest[at + 5..].split_once(']').unwrap();
+            let _ = write!(
+                out,
+                "<img style=\"width:{n}px;height:{n}px\" src=\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='{n}' height='{n}'/%3E\">"
+            );
+            rest = after;
+        }
+        out.push_str(rest);
     }
     for k in &el.kids {
         html(k, out);
@@ -366,6 +448,7 @@ fn main() {
         page.push_str("</div>");
         let mut ui = Ui::new(W, H);
         services.install(&mut ui.scene.borrow_mut());
+        let kids: Vec<View> = els.iter().map(|el| view(el, &ui)).collect();
         let handle = ui.mount(
             column()
                 .w(W)
@@ -374,7 +457,7 @@ fn main() {
                 .relative()
                 .text_size(16.)
                 .line_height(20.)
-                .children(els.iter().map(view)),
+                .children(kids),
         );
         ui.prepare_frame();
         let scene = ui.scene.borrow();
@@ -1598,5 +1681,145 @@ const CASES: &[(&str, &str)] = &[
     (
         "z_text_padding_border_box",
         r#"<div id="r" style="display:flex;width:300px;align-items:flex-start"><div id="a" style="padding:4px 8px;border-width:1px">Chip</div><div id="b" style="padding:4px 8px">Other</div></div>"#,
+    ),
+    (
+        "t_table_auto_fr_auto",
+        r#"<div id="g" style="display:grid;grid-template-columns:auto 1fr auto;width:400px"><div id="a">Name</div><div id="b">Description</div><div id="c">Size</div><div id="d">report.pdf</div><div id="e">Quarterly</div><div id="f">2 MB</div></div>"#,
+    ),
+    (
+        "t_table_header_span",
+        r#"<div id="g" style="display:grid;grid-template-columns:100px 1fr 80px;width:400px;column-gap:8px"><div id="h" style="grid-column:1 / -1;height:24px"></div><div id="a" style="height:10px"></div><div id="b" style="height:20px"></div><div id="c" style="height:15px"></div></div>"#,
+    ),
+    (
+        "t_table_max_content_cols",
+        r#"<div id="g" style="display:grid;grid-template-columns:max-content max-content 1fr;width:400px"><div id="a">Key</div><div id="b">Value here</div><div id="c">x</div><div id="d">Longer key</div><div id="e">v</div><div id="f">y</div></div>"#,
+    ),
+    (
+        "t_table_rows_tallest",
+        r#"<div id="g" style="display:grid;grid-template-columns:1fr 1fr 1fr;width:300px;row-gap:4px"><div id="a" style="height:10px"></div><div id="b" style="height:30px"></div><div id="c"></div><div id="d" style="height:5px"></div><div id="e"></div><div id="f" style="height:12px"></div></div>"#,
+    ),
+    (
+        "t_table_wrapping_cell",
+        r#"<div id="g" style="display:grid;grid-template-columns:80px 1fr;width:200px"><div id="a" style="white-space:normal">A label that wraps</div><div id="b">Value</div></div>"#,
+    ),
+    (
+        "t_table_cell_flex",
+        r#"<div id="g" style="display:grid;grid-template-columns:1fr 1fr;width:300px"><div id="a" style="display:flex"><div id="a1" style="flex-grow:1;height:10px"></div><div id="a2" style="width:30px;height:10px"></div></div><div id="b" style="height:20px"></div></div>"#,
+    ),
+    (
+        "t_table_align_start",
+        r#"<div id="g" style="display:grid;grid-template-columns:1fr 1fr;width:200px;align-items:start"><div id="a" style="height:10px"></div><div id="b" style="height:30px"></div></div>"#,
+    ),
+    (
+        "t_table_padded_cells",
+        r#"<div id="g" style="display:grid;grid-template-columns:auto auto;width:300px"><div id="a" style="padding:4px 8px">Cell</div><div id="b" style="padding:4px 8px">Other cell</div></div>"#,
+    ),
+    (
+        "t_track_minmax_px_fr",
+        r#"<div id="g" style="display:grid;grid-template-columns:minmax(100px, 1fr) minmax(50px, 2fr);width:240px"><div id="a" style="height:10px"></div><div id="b" style="height:10px"></div></div>"#,
+    ),
+    (
+        "t_track_minmax_floor_wins",
+        r#"<div id="g" style="display:grid;grid-template-columns:minmax(150px, 1fr) minmax(150px, 1fr);width:240px"><div id="a" style="height:10px"></div><div id="b" style="height:10px"></div></div>"#,
+    ),
+    (
+        "t_track_fit_content",
+        r#"<div id="g" style="display:grid;grid-template-columns:fit-content(100px) 1fr;width:400px"><div id="a" style="white-space:normal">A rather long label here</div><div id="b" style="height:10px"></div></div>"#,
+    ),
+    (
+        "t_track_fit_content_short",
+        r#"<div id="g" style="display:grid;grid-template-columns:fit-content(100px) 1fr;width:400px"><div id="a">Hi</div><div id="b" style="height:10px"></div></div>"#,
+    ),
+    (
+        "t_track_min_content",
+        r#"<div id="g" style="display:grid;grid-template-columns:min-content 1fr;width:400px"><div id="a" style="white-space:normal">two words</div><div id="b" style="height:10px"></div></div>"#,
+    ),
+    (
+        "t_track_minmax_auto_max",
+        r#"<div id="g" style="display:grid;grid-template-columns:minmax(auto, 100px) 1fr;width:400px"><div id="a" style="width:60px;height:10px"></div><div id="b" style="height:10px"></div></div>"#,
+    ),
+    (
+        "t_track_minmax_minc_maxc",
+        r#"<div id="g" style="display:grid;grid-template-columns:minmax(min-content, max-content) 1fr;width:400px"><div id="a" style="white-space:normal">some words</div><div id="b" style="height:10px"></div></div>"#,
+    ),
+    (
+        "t_track_max_content_overflow",
+        r#"<div id="g" style="display:grid;grid-template-columns:max-content max-content;width:100px"><div id="a" style="width:80px;height:10px"></div><div id="b" style="width:60px;height:10px"></div></div>"#,
+    ),
+    (
+        "t_track_percent_mix",
+        r#"<div id="g" style="display:grid;grid-template-columns:25% 1fr 50px;width:400px"><div id="a" style="height:10px"></div><div id="b" style="height:10px"></div><div id="c" style="height:10px"></div></div>"#,
+    ),
+    (
+        "t_track_rows_minmax",
+        r#"<div id="g" style="display:grid;grid-template-columns:100px;grid-template-rows:minmax(30px, auto) minmax(0, 50px);width:100px"><div id="a" style="height:10px"></div><div id="b" style="height:80px"></div></div>"#,
+    ),
+    (
+        "t_track_rows_fr_definite",
+        r#"<div id="g" style="display:grid;grid-template-rows:1fr 2fr;height:200px;width:100px;row-gap:20px"><div id="a"></div><div id="b"></div></div>"#,
+    ),
+    (
+        "t_track_minmax_zero_fr_wide",
+        r#"<div id="g" style="display:grid;grid-template-columns:minmax(0, 1fr) minmax(0, 1fr);width:200px"><div id="a" style="width:150px;height:10px"></div><div id="b" style="height:10px"></div></div>"#,
+    ),
+    (
+        "t_track_fr_wide_content",
+        r#"<div id="g" style="display:grid;grid-template-columns:1fr 1fr;width:200px"><div id="a" style="width:150px;height:10px"></div><div id="b" style="height:10px"></div></div>"#,
+    ),
+    (
+        "s_scroll_block_children",
+        r#"<div id="s" style="overflow:auto;width:200px;height:100px"><div id="a" style="height:80px"></div><div id="b" style="height:80px"></div></div>"#,
+    ),
+    (
+        "s_scroll_flex_item_shrinks",
+        r#"<div id="c" style="display:flex;flex-direction:column;width:200px;height:200px"><div id="h" style="height:40px"></div><div id="s" style="overflow:auto"><div id="a" style="height:400px"></div></div></div>"#,
+    ),
+    (
+        "s_scroll_grows_in_column",
+        r#"<div id="c" style="display:flex;flex-direction:column;width:200px;height:200px"><div id="h" style="height:40px"></div><div id="s" style="overflow:auto;flex-grow:1"><div id="a" style="height:20px"></div></div><div id="f" style="height:30px"></div></div>"#,
+    ),
+    (
+        "s_scroll_nested",
+        r#"<div id="o" style="overflow:auto;width:200px;height:150px"><div id="h" style="height:50px"></div><div id="i" style="overflow:auto;height:60px"><div id="a" style="height:300px"></div></div><div id="f" style="height:100px"></div></div>"#,
+    ),
+    (
+        "s_scroll_padding",
+        r#"<div id="s" style="overflow:auto;width:200px;height:100px;padding:10px"><div id="a" style="height:40px"></div><div id="b" style="height:200px"></div></div>"#,
+    ),
+    (
+        "s_scroll_x_row",
+        r#"<div id="s" style="display:flex;overflow:auto;width:200px"><div id="a" style="width:150px;flex-shrink:0;height:20px"></div><div id="b" style="width:150px;flex-shrink:0;height:20px"></div></div>"#,
+    ),
+    (
+        "s_scroll_in_row_beside",
+        r#"<div id="r" style="display:flex;width:300px;height:100px"><div id="n" style="width:80px"></div><div id="s" style="overflow:auto;flex-grow:1"><div id="a" style="height:300px"></div></div></div>"#,
+    ),
+    (
+        "s_scroll_percent_child",
+        r#"<div id="s" style="overflow:auto;width:200px;height:100px"><div id="a" style="height:50%"></div><div id="b" style="height:150px"></div></div>"#,
+    ),
+    (
+        "i_text_inline_image",
+        r#"<div id="r" style="display:flex;width:300px;align-items:flex-start"><div id="a">[img:16]Report</div><div id="b" style="width:10px;height:10px"></div></div>"#,
+    ),
+    (
+        "i_text_image_middle",
+        r#"<div id="r" style="display:flex;width:300px;align-items:flex-start"><div id="a">Open [img:16] file</div><div id="b" style="width:10px;height:10px"></div></div>"#,
+    ),
+    (
+        "i_text_tall_image",
+        r#"<div id="r" style="display:flex;width:300px;align-items:flex-start"><div id="a">[img:32]Tall</div><div id="b" style="width:10px;height:10px"></div></div>"#,
+    ),
+    (
+        "i_text_image_wrap",
+        r#"<div id="c" style="display:flex;flex-direction:column;width:120px"><div id="a" style="white-space:normal">Some words [img:16] and more words after</div></div>"#,
+    ),
+    (
+        "i_text_image_end",
+        r#"<div id="r" style="display:flex;width:300px;align-items:flex-start"><div id="a">Done[img:12]</div><div id="b" style="width:10px;height:10px"></div></div>"#,
+    ),
+    (
+        "i_text_images_row_baseline",
+        r#"<div id="r" style="display:flex;width:300px;align-items:baseline"><div id="a">[img:16]One</div><div id="b">Two</div></div>"#,
     ),
 ];
