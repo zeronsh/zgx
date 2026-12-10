@@ -2071,7 +2071,16 @@ fn apply_rare(
         scene.set_grid_place(node, cold.and_then(|cold| cold.grid_place.as_ref()));
         scene.set_z(node, cold.and_then(|cold| cold.z).unwrap_or(0));
         scene.set_display_contents(node, cold.is_some_and(|cold| cold.display_contents));
-        scene.set_sticky(node, cold.and_then(|cold| cold.sticky_top));
+        let sides = cold.and_then(|cold| cold.sticky_sides).unwrap_or_default();
+        scene.set_sticky_insets(
+            node,
+            crate::scene::StickyInsets {
+                top: cold.and_then(|cold| cold.sticky_top),
+                right: sides[0],
+                bottom: sides[1],
+                left: sides[2],
+            },
+        );
         scene.set_size_calcs(node, cold.and_then(|cold| cold.size_calcs.as_ref()));
         if scene.set_text_balance(node, cold.and_then(|cold| cold.text_balance)) {
             // Lines moved in boxes that did not: what follows their geometry

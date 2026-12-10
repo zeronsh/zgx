@@ -1119,3 +1119,26 @@ fn a_views_id_and_classes_are_the_elements_own() {
     mounted.unmount();
     host.remove();
 }
+
+/// Each sticky inset reaches CSS, with `position: sticky`.
+#[wasm_bindgen_test]
+fn sticky_insets_reach_css() {
+    let runtime = Runtime::new();
+    let host = host();
+    let _mounted = zgx_dom::mount(
+        &runtime,
+        &host,
+        column().child(column().sticky_bottom(4.).sticky_left(2.)),
+    );
+    let element = first(&host).children().item(0).unwrap();
+    let style = web_sys::window()
+        .unwrap()
+        .get_computed_style(&element)
+        .unwrap()
+        .unwrap();
+    let get = |name: &str| style.get_property_value(name).unwrap();
+    assert_eq!(get("position"), "sticky");
+    assert_eq!(get("bottom"), "4px");
+    assert_eq!(get("left"), "2px");
+    assert_eq!(get("top"), "auto");
+}

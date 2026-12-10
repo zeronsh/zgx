@@ -143,6 +143,9 @@ style.skew_x            skew_x
 style.skew_y            skew_y
 style.slice             slice
 style.snap              snap
+style.sticky_bottom     sticky_bottom
+style.sticky_left       sticky_left
+style.sticky_right      sticky_right
 style.sticky_top        sticky_top
 style.tabular           tabular
 style.text_gradient     text_gradient

@@ -258,3 +258,91 @@ fn clearing_it_puts_it_back() {
     frame(&ui);
     assert_eq!(top_of(&ui, head), -100.);
 }
+
+/// `sticky_bottom`: a footer below the view holds at its bottom until
+/// scrolled into place, no higher than its section's top.
+#[test]
+fn a_footer_holds_at_the_bottom_inside_its_section() {
+    let mut ui = Ui::new(100., 100.);
+    let offset = ui.signal(0_f32);
+    let section = |name: &'static str, height: f32| {
+        column()
+            .w(100.)
+            .h(height)
+            .child(div().w(100.).h(height - 20.))
+            .child(
+                div()
+                    .id(format!("{name}-footer"))
+                    .w(100.)
+                    .h(20.)
+                    .sticky_bottom(0.),
+            )
+    };
+    let view = ui.mount(
+        scroll(offset.clone())
+            .w(100.)
+            .h(100.)
+            .child(section("a", 100.))
+            .child(section("b", 300.))
+            .child(div().w(100.).h(100.)),
+    );
+    frame(&ui);
+    let b = view.find("b-footer").unwrap();
+    // (scroll offset, where b's footer is): laid out at 380, it holds at
+    // 80, the view's bottom less its height, but not above its section's
+    // top (100 at the start), and stays once scrolled into place.
+    for (at, top) in [
+        (0., 100.),
+        (50., 80.),
+        (100., 80.),
+        (300., 80.),
+        (350., 30.),
+    ] {
+        offset.set(at);
+        frame(&ui);
+        assert_eq!(top_of(&ui, b), top, "at {at}");
+    }
+}
+
+/// `sticky_left` in a view that scrolls across, as `sticky_top` down one.
+#[test]
+fn a_header_holds_at_the_left_of_a_view_that_scrolls_across() {
+    let mut ui = Ui::new(100., 100.);
+    let offset = ui.signal(0_f32);
+    let section = |name: &'static str| {
+        row()
+            .w(300.)
+            .h(100.)
+            .child(
+                div()
+                    .id(format!("{name}-header"))
+                    .w(20.)
+                    .h(100.)
+                    .sticky_left(0.),
+            )
+            .child(div().w(280.).h(100.))
+    };
+    let view = ui.mount(
+        scroll_x(offset.clone())
+            .w(100.)
+            .h(100.)
+            .child(row().child(section("a")).child(section("b"))),
+    );
+    frame(&ui);
+    let (a, b) = (
+        view.find("a-header").unwrap(),
+        view.find("b-header").unwrap(),
+    );
+    let left_of = |ui: &Ui, id: NodeId| ui.scene.borrow().bounds(id).x;
+    for (at, left_a, left_b) in [
+        (0., 0., 300.),
+        (50., 0., 250.),
+        (290., -10., 10.),
+        (300., -20., 0.),
+    ] {
+        offset.set(at);
+        frame(&ui);
+        assert_eq!(left_of(&ui, a), left_a, "a at {at}");
+        assert_eq!(left_of(&ui, b), left_b, "b at {at}");
+    }
+}

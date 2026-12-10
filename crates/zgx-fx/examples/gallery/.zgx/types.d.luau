@@ -2337,6 +2337,10 @@ export type Styles = {
 	-- `z-index`; focus and the accessibility tree keep document order.
 	z: number?,
 	sticky_top: number?,
+	-- The same from the bottom, left or right edge of the scroll view.
+	sticky_bottom: number?,
+	sticky_left: number?,
+	sticky_right: number?,
 	hidden: boolean?,
 	invisible: boolean?,
 	-- Paint.
@@ -2568,6 +2572,9 @@ export type StyleProps = {
 	-- Inside a scroll view, hold this far below its top as it scrolls past,
 	-- inside the parent (CSS's `position: sticky` with `top`).
 	sticky_top: Reactive<number>?,
+	sticky_bottom: Reactive<number>?,
+	sticky_left: Reactive<number>?,
+	sticky_right: Reactive<number>?,
 	hidden: Reactive<boolean>?,
 	invisible: Reactive<boolean>?,
 	-- Paint.
@@ -3067,6 +3074,9 @@ export type Props = {
 	-- Inside a scroll view, hold this far below its top as it scrolls past,
 	-- inside the parent (CSS's `position: sticky` with `top`).
 	sticky_top: Props_sticky_top,
+	sticky_bottom: Props_sticky_bottom,
+	sticky_left: Props_sticky_left,
+	sticky_right: Props_sticky_right,
 	hidden: Props_hidden,
 	invisible: Props_invisible,
 	-- Paint.
@@ -3512,6 +3522,9 @@ export type Props_overflow_x = Reactive<Overflow>?
 export type Props_overflow_y = Reactive<Overflow>?
 export type Props_z = Reactive<number>?
 export type Props_sticky_top = Reactive<number>?
+export type Props_sticky_bottom = Reactive<number>?
+export type Props_sticky_left = Reactive<number>?
+export type Props_sticky_right = Reactive<number>?
 export type Props_hidden = Reactive<boolean>?
 export type Props_invisible = Reactive<boolean>?
 export type Props_bg = Reactive<Color>?
@@ -3781,6 +3794,9 @@ export type ContainerProps = {
 	-- Inside a scroll view, hold this far below its top as it scrolls past,
 	-- inside the parent (CSS's `position: sticky` with `top`).
 	sticky_top: Props_sticky_top,
+	sticky_bottom: Props_sticky_bottom,
+	sticky_left: Props_sticky_left,
+	sticky_right: Props_sticky_right,
 	hidden: Props_hidden,
 	invisible: Props_invisible,
 	-- Paint.
@@ -4256,6 +4272,9 @@ export type GlassProps = {
 	-- Inside a scroll view, hold this far below its top as it scrolls past,
 	-- inside the parent (CSS's `position: sticky` with `top`).
 	sticky_top: Props_sticky_top,
+	sticky_bottom: Props_sticky_bottom,
+	sticky_left: Props_sticky_left,
+	sticky_right: Props_sticky_right,
 	hidden: Props_hidden,
 	invisible: Props_invisible,
 	-- Paint.
@@ -4736,6 +4755,9 @@ export type ScrollProps = {
 	-- Inside a scroll view, hold this far below its top as it scrolls past,
 	-- inside the parent (CSS's `position: sticky` with `top`).
 	sticky_top: Props_sticky_top,
+	sticky_bottom: Props_sticky_bottom,
+	sticky_left: Props_sticky_left,
+	sticky_right: Props_sticky_right,
 	hidden: Props_hidden,
 	invisible: Props_invisible,
 	-- Paint.
@@ -5235,6 +5257,9 @@ export type TextProps = {
 	-- Inside a scroll view, hold this far below its top as it scrolls past,
 	-- inside the parent (CSS's `position: sticky` with `top`).
 	sticky_top: Props_sticky_top,
+	sticky_bottom: Props_sticky_bottom,
+	sticky_left: Props_sticky_left,
+	sticky_right: Props_sticky_right,
 	hidden: Props_hidden,
 	invisible: Props_invisible,
 	-- Paint.
@@ -5693,6 +5718,9 @@ export type MarkdownViewProps = {
 	-- Inside a scroll view, hold this far below its top as it scrolls past,
 	-- inside the parent (CSS's `position: sticky` with `top`).
 	sticky_top: Props_sticky_top,
+	sticky_bottom: Props_sticky_bottom,
+	sticky_left: Props_sticky_left,
+	sticky_right: Props_sticky_right,
 	hidden: Props_hidden,
 	invisible: Props_invisible,
 	-- Paint.
@@ -6253,6 +6281,9 @@ export type RichProps = {
 	-- Inside a scroll view, hold this far below its top as it scrolls past,
 	-- inside the parent (CSS's `position: sticky` with `top`).
 	sticky_top: Props_sticky_top,
+	sticky_bottom: Props_sticky_bottom,
+	sticky_left: Props_sticky_left,
+	sticky_right: Props_sticky_right,
 	hidden: Props_hidden,
 	invisible: Props_invisible,
 	-- Paint.
@@ -6705,6 +6736,9 @@ export type ImageProps = {
 	-- Inside a scroll view, hold this far below its top as it scrolls past,
 	-- inside the parent (CSS's `position: sticky` with `top`).
 	sticky_top: Props_sticky_top,
+	sticky_bottom: Props_sticky_bottom,
+	sticky_left: Props_sticky_left,
+	sticky_right: Props_sticky_right,
 	hidden: Props_hidden,
 	invisible: Props_invisible,
 	-- Paint.
@@ -7174,6 +7208,9 @@ export type SvgProps = {
 	-- Inside a scroll view, hold this far below its top as it scrolls past,
 	-- inside the parent (CSS's `position: sticky` with `top`).
 	sticky_top: Props_sticky_top,
+	sticky_bottom: Props_sticky_bottom,
+	sticky_left: Props_sticky_left,
+	sticky_right: Props_sticky_right,
 	hidden: Props_hidden,
 	invisible: Props_invisible,
 	-- Paint.
@@ -7754,6 +7791,9 @@ export type Scene3DProps = {
 	-- Inside a scroll view, hold this far below its top as it scrolls past,
 	-- inside the parent (CSS's `position: sticky` with `top`).
 	sticky_top: Props_sticky_top,
+	sticky_bottom: Props_sticky_bottom,
+	sticky_left: Props_sticky_left,
+	sticky_right: Props_sticky_right,
 	hidden: Props_hidden,
 	invisible: Props_invisible,
 	-- Paint.
@@ -8229,6 +8269,9 @@ export type CanvasProps = {
 	-- Inside a scroll view, hold this far below its top as it scrolls past,
 	-- inside the parent (CSS's `position: sticky` with `top`).
 	sticky_top: Props_sticky_top,
+	sticky_bottom: Props_sticky_bottom,
+	sticky_left: Props_sticky_left,
+	sticky_right: Props_sticky_right,
 	hidden: Props_hidden,
 	invisible: Props_invisible,
 	-- Paint.
@@ -8713,6 +8756,9 @@ export type CheckboxProps = {
 	-- Inside a scroll view, hold this far below its top as it scrolls past,
 	-- inside the parent (CSS's `position: sticky` with `top`).
 	sticky_top: Props_sticky_top,
+	sticky_bottom: Props_sticky_bottom,
+	sticky_left: Props_sticky_left,
+	sticky_right: Props_sticky_right,
 	hidden: Props_hidden,
 	invisible: Props_invisible,
 	-- Paint.
@@ -9175,6 +9221,9 @@ export type InputProps = {
 	-- Inside a scroll view, hold this far below its top as it scrolls past,
 	-- inside the parent (CSS's `position: sticky` with `top`).
 	sticky_top: Props_sticky_top,
+	sticky_bottom: Props_sticky_bottom,
+	sticky_left: Props_sticky_left,
+	sticky_right: Props_sticky_right,
 	hidden: Props_hidden,
 	invisible: Props_invisible,
 	-- Paint.
@@ -9846,6 +9895,9 @@ export type ProgressProps = {
 	-- Inside a scroll view, hold this far below its top as it scrolls past,
 	-- inside the parent (CSS's `position: sticky` with `top`).
 	sticky_top: Props_sticky_top,
+	sticky_bottom: Props_sticky_bottom,
+	sticky_left: Props_sticky_left,
+	sticky_right: Props_sticky_right,
 	hidden: Props_hidden,
 	invisible: Props_invisible,
 	-- Paint.
@@ -10299,6 +10351,9 @@ export type SliderProps = {
 	-- Inside a scroll view, hold this far below its top as it scrolls past,
 	-- inside the parent (CSS's `position: sticky` with `top`).
 	sticky_top: Props_sticky_top,
+	sticky_bottom: Props_sticky_bottom,
+	sticky_left: Props_sticky_left,
+	sticky_right: Props_sticky_right,
 	hidden: Props_hidden,
 	invisible: Props_invisible,
 	-- Paint.
@@ -10767,6 +10822,9 @@ export type SegmentedProps = {
 	-- Inside a scroll view, hold this far below its top as it scrolls past,
 	-- inside the parent (CSS's `position: sticky` with `top`).
 	sticky_top: Props_sticky_top,
+	sticky_bottom: Props_sticky_bottom,
+	sticky_left: Props_sticky_left,
+	sticky_right: Props_sticky_right,
 	hidden: Props_hidden,
 	invisible: Props_invisible,
 	-- Paint.
@@ -11231,6 +11289,9 @@ export type StepperProps = {
 	-- Inside a scroll view, hold this far below its top as it scrolls past,
 	-- inside the parent (CSS's `position: sticky` with `top`).
 	sticky_top: Props_sticky_top,
+	sticky_bottom: Props_sticky_bottom,
+	sticky_left: Props_sticky_left,
+	sticky_right: Props_sticky_right,
 	hidden: Props_hidden,
 	invisible: Props_invisible,
 	-- Paint.
@@ -11696,6 +11757,9 @@ export type DisclosureProps = {
 	-- Inside a scroll view, hold this far below its top as it scrolls past,
 	-- inside the parent (CSS's `position: sticky` with `top`).
 	sticky_top: Props_sticky_top,
+	sticky_bottom: Props_sticky_bottom,
+	sticky_left: Props_sticky_left,
+	sticky_right: Props_sticky_right,
 	hidden: Props_hidden,
 	invisible: Props_invisible,
 	-- Paint.
@@ -12172,6 +12236,9 @@ export type AccordionProps = {
 	-- Inside a scroll view, hold this far below its top as it scrolls past,
 	-- inside the parent (CSS's `position: sticky` with `top`).
 	sticky_top: Props_sticky_top,
+	sticky_bottom: Props_sticky_bottom,
+	sticky_left: Props_sticky_left,
+	sticky_right: Props_sticky_right,
 	hidden: Props_hidden,
 	invisible: Props_invisible,
 	-- Paint.
@@ -12624,6 +12691,9 @@ export type SectionProps = {
 	-- Inside a scroll view, hold this far below its top as it scrolls past,
 	-- inside the parent (CSS's `position: sticky` with `top`).
 	sticky_top: Props_sticky_top,
+	sticky_bottom: Props_sticky_bottom,
+	sticky_left: Props_sticky_left,
+	sticky_right: Props_sticky_right,
 	hidden: Props_hidden,
 	invisible: Props_invisible,
 	-- Paint.
@@ -13097,6 +13167,9 @@ export type SeparatorProps = {
 	-- Inside a scroll view, hold this far below its top as it scrolls past,
 	-- inside the parent (CSS's `position: sticky` with `top`).
 	sticky_top: Props_sticky_top,
+	sticky_bottom: Props_sticky_bottom,
+	sticky_left: Props_sticky_left,
+	sticky_right: Props_sticky_right,
 	hidden: Props_hidden,
 	invisible: Props_invisible,
 	-- Paint.
@@ -13555,6 +13628,9 @@ export type TabsProps = {
 	-- Inside a scroll view, hold this far below its top as it scrolls past,
 	-- inside the parent (CSS's `position: sticky` with `top`).
 	sticky_top: Props_sticky_top,
+	sticky_bottom: Props_sticky_bottom,
+	sticky_left: Props_sticky_left,
+	sticky_right: Props_sticky_right,
 	hidden: Props_hidden,
 	invisible: Props_invisible,
 	-- Paint.
@@ -14035,6 +14111,9 @@ export type TreeProps = {
 	-- Inside a scroll view, hold this far below its top as it scrolls past,
 	-- inside the parent (CSS's `position: sticky` with `top`).
 	sticky_top: Props_sticky_top,
+	sticky_bottom: Props_sticky_bottom,
+	sticky_left: Props_sticky_left,
+	sticky_right: Props_sticky_right,
 	hidden: Props_hidden,
 	invisible: Props_invisible,
 	-- Paint.
@@ -14511,6 +14590,9 @@ export type DataGridProps = {
 	-- Inside a scroll view, hold this far below its top as it scrolls past,
 	-- inside the parent (CSS's `position: sticky` with `top`).
 	sticky_top: Props_sticky_top,
+	sticky_bottom: Props_sticky_bottom,
+	sticky_left: Props_sticky_left,
+	sticky_right: Props_sticky_right,
 	hidden: Props_hidden,
 	invisible: Props_invisible,
 	-- Paint.
@@ -14983,6 +15065,9 @@ export type CalendarProps = {
 	-- Inside a scroll view, hold this far below its top as it scrolls past,
 	-- inside the parent (CSS's `position: sticky` with `top`).
 	sticky_top: Props_sticky_top,
+	sticky_bottom: Props_sticky_bottom,
+	sticky_left: Props_sticky_left,
+	sticky_right: Props_sticky_right,
 	hidden: Props_hidden,
 	invisible: Props_invisible,
 	-- Paint.
@@ -15448,6 +15533,9 @@ export type DatePickerProps = {
 	-- Inside a scroll view, hold this far below its top as it scrolls past,
 	-- inside the parent (CSS's `position: sticky` with `top`).
 	sticky_top: Props_sticky_top,
+	sticky_bottom: Props_sticky_bottom,
+	sticky_left: Props_sticky_left,
+	sticky_right: Props_sticky_right,
 	hidden: Props_hidden,
 	invisible: Props_invisible,
 	-- Paint.
@@ -15911,6 +15999,9 @@ export type TimeFieldProps = {
 	-- Inside a scroll view, hold this far below its top as it scrolls past,
 	-- inside the parent (CSS's `position: sticky` with `top`).
 	sticky_top: Props_sticky_top,
+	sticky_bottom: Props_sticky_bottom,
+	sticky_left: Props_sticky_left,
+	sticky_right: Props_sticky_right,
 	hidden: Props_hidden,
 	invisible: Props_invisible,
 	-- Paint.
@@ -16373,6 +16464,9 @@ export type ComboboxProps = {
 	-- Inside a scroll view, hold this far below its top as it scrolls past,
 	-- inside the parent (CSS's `position: sticky` with `top`).
 	sticky_top: Props_sticky_top,
+	sticky_bottom: Props_sticky_bottom,
+	sticky_left: Props_sticky_left,
+	sticky_right: Props_sticky_right,
 	hidden: Props_hidden,
 	invisible: Props_invisible,
 	-- Paint.
@@ -16843,6 +16937,9 @@ export type CommandPaletteProps = {
 	-- Inside a scroll view, hold this far below its top as it scrolls past,
 	-- inside the parent (CSS's `position: sticky` with `top`).
 	sticky_top: Props_sticky_top,
+	sticky_bottom: Props_sticky_bottom,
+	sticky_left: Props_sticky_left,
+	sticky_right: Props_sticky_right,
 	hidden: Props_hidden,
 	invisible: Props_invisible,
 	-- Paint.
@@ -17301,6 +17398,9 @@ export type SelectProps = {
 	-- Inside a scroll view, hold this far below its top as it scrolls past,
 	-- inside the parent (CSS's `position: sticky` with `top`).
 	sticky_top: Props_sticky_top,
+	sticky_bottom: Props_sticky_bottom,
+	sticky_left: Props_sticky_left,
+	sticky_right: Props_sticky_right,
 	hidden: Props_hidden,
 	invisible: Props_invisible,
 	-- Paint.
@@ -17766,6 +17866,9 @@ export type SplitProps = {
 	-- Inside a scroll view, hold this far below its top as it scrolls past,
 	-- inside the parent (CSS's `position: sticky` with `top`).
 	sticky_top: Props_sticky_top,
+	sticky_bottom: Props_sticky_bottom,
+	sticky_left: Props_sticky_left,
+	sticky_right: Props_sticky_right,
 	hidden: Props_hidden,
 	invisible: Props_invisible,
 	-- Paint.
@@ -18287,6 +18390,9 @@ export type ListProps = {
 	overflow_x: Props_overflow_x,
 	overflow_y: Props_overflow_y,
 	z: Props_z,
+	sticky_bottom: Props_sticky_bottom,
+	sticky_left: Props_sticky_left,
+	sticky_right: Props_sticky_right,
 	hidden: Props_hidden,
 	invisible: Props_invisible,
 	-- Paint.
@@ -18839,6 +18945,9 @@ export type LayerProps = {
 	-- Inside a scroll view, hold this far below its top as it scrolls past,
 	-- inside the parent (CSS's `position: sticky` with `top`).
 	sticky_top: Props_sticky_top,
+	sticky_bottom: Props_sticky_bottom,
+	sticky_left: Props_sticky_left,
+	sticky_right: Props_sticky_right,
 	hidden: Props_hidden,
 	invisible: Props_invisible,
 	-- Paint.
@@ -19311,6 +19420,9 @@ export type ModalProps = {
 	-- Inside a scroll view, hold this far below its top as it scrolls past,
 	-- inside the parent (CSS's `position: sticky` with `top`).
 	sticky_top: Props_sticky_top,
+	sticky_bottom: Props_sticky_bottom,
+	sticky_left: Props_sticky_left,
+	sticky_right: Props_sticky_right,
 	hidden: Props_hidden,
 	invisible: Props_invisible,
 	-- Paint.
@@ -19801,6 +19913,9 @@ export type PopoverProps = {
 	-- Inside a scroll view, hold this far below its top as it scrolls past,
 	-- inside the parent (CSS's `position: sticky` with `top`).
 	sticky_top: Props_sticky_top,
+	sticky_bottom: Props_sticky_bottom,
+	sticky_left: Props_sticky_left,
+	sticky_right: Props_sticky_right,
 	hidden: Props_hidden,
 	invisible: Props_invisible,
 	-- Paint.
@@ -20301,6 +20416,9 @@ export type MenuItemProps = {
 	-- Inside a scroll view, hold this far below its top as it scrolls past,
 	-- inside the parent (CSS's `position: sticky` with `top`).
 	sticky_top: Props_sticky_top,
+	sticky_bottom: Props_sticky_bottom,
+	sticky_left: Props_sticky_left,
+	sticky_right: Props_sticky_right,
 	hidden: Props_hidden,
 	invisible: Props_invisible,
 	-- Paint.
@@ -20758,6 +20876,9 @@ export type SubmenuProps = {
 	-- Inside a scroll view, hold this far below its top as it scrolls past,
 	-- inside the parent (CSS's `position: sticky` with `top`).
 	sticky_top: Props_sticky_top,
+	sticky_bottom: Props_sticky_bottom,
+	sticky_left: Props_sticky_left,
+	sticky_right: Props_sticky_right,
 	hidden: Props_hidden,
 	invisible: Props_invisible,
 	-- Paint.
@@ -21239,6 +21360,9 @@ export type WebViewProps = {
 	-- Inside a scroll view, hold this far below its top as it scrolls past,
 	-- inside the parent (CSS's `position: sticky` with `top`).
 	sticky_top: Props_sticky_top,
+	sticky_bottom: Props_sticky_bottom,
+	sticky_left: Props_sticky_left,
+	sticky_right: Props_sticky_right,
 	hidden: Props_hidden,
 	invisible: Props_invisible,
 	-- Paint.
@@ -21724,6 +21848,9 @@ export type TerminalProps = {
 	-- Inside a scroll view, hold this far below its top as it scrolls past,
 	-- inside the parent (CSS's `position: sticky` with `top`).
 	sticky_top: Props_sticky_top,
+	sticky_bottom: Props_sticky_bottom,
+	sticky_left: Props_sticky_left,
+	sticky_right: Props_sticky_right,
 	hidden: Props_hidden,
 	invisible: Props_invisible,
 	-- Paint.
@@ -22177,6 +22304,9 @@ export type HostViewProps = {
 	-- Inside a scroll view, hold this far below its top as it scrolls past,
 	-- inside the parent (CSS's `position: sticky` with `top`).
 	sticky_top: Props_sticky_top,
+	sticky_bottom: Props_sticky_bottom,
+	sticky_left: Props_sticky_left,
+	sticky_right: Props_sticky_right,
 	hidden: Props_hidden,
 	invisible: Props_invisible,
 	-- Paint.
@@ -22630,6 +22760,9 @@ export type SlotProps = {
 	-- Inside a scroll view, hold this far below its top as it scrolls past,
 	-- inside the parent (CSS's `position: sticky` with `top`).
 	sticky_top: Props_sticky_top,
+	sticky_bottom: Props_sticky_bottom,
+	sticky_left: Props_sticky_left,
+	sticky_right: Props_sticky_right,
 	hidden: Props_hidden,
 	invisible: Props_invisible,
 	-- Paint.
@@ -23183,6 +23316,9 @@ export type EachOptions = {
 	-- Inside a scroll view, hold this far below its top as it scrolls past,
 	-- inside the parent (CSS's `position: sticky` with `top`).
 	sticky_top: Props_sticky_top,
+	sticky_bottom: Props_sticky_bottom,
+	sticky_left: Props_sticky_left,
+	sticky_right: Props_sticky_right,
 	hidden: Props_hidden,
 	invisible: Props_invisible,
 	-- Paint.
@@ -23651,6 +23787,9 @@ export type PresenceOptions = {
 	-- Inside a scroll view, hold this far below its top as it scrolls past,
 	-- inside the parent (CSS's `position: sticky` with `top`).
 	sticky_top: Props_sticky_top,
+	sticky_bottom: Props_sticky_bottom,
+	sticky_left: Props_sticky_left,
+	sticky_right: Props_sticky_right,
 	hidden: Props_hidden,
 	invisible: Props_invisible,
 	-- Paint.

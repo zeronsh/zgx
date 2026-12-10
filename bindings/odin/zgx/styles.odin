@@ -615,6 +615,30 @@ sticky_top_followed :: #force_inline proc(s: Num) -> Group {return followed(.Sti
 sticky_top :: proc {sticky_top_num, sticky_top_token, sticky_top_followed}
 
 @(private = "file")
+sticky_bottom_num :: #force_inline proc(v: f32) -> Prop {return num(.Sticky_Bottom, v)}
+@(private = "file")
+sticky_bottom_token :: #force_inline proc(t: Token) -> Prop {return token_prop(.Sticky_Bottom, t.id)}
+@(private = "file")
+sticky_bottom_followed :: #force_inline proc(s: Num) -> Group {return followed(.Sticky_Bottom, TAG_STATE_NUM, rawptr(s))}
+sticky_bottom :: proc {sticky_bottom_num, sticky_bottom_token, sticky_bottom_followed}
+
+@(private = "file")
+sticky_left_num :: #force_inline proc(v: f32) -> Prop {return num(.Sticky_Left, v)}
+@(private = "file")
+sticky_left_token :: #force_inline proc(t: Token) -> Prop {return token_prop(.Sticky_Left, t.id)}
+@(private = "file")
+sticky_left_followed :: #force_inline proc(s: Num) -> Group {return followed(.Sticky_Left, TAG_STATE_NUM, rawptr(s))}
+sticky_left :: proc {sticky_left_num, sticky_left_token, sticky_left_followed}
+
+@(private = "file")
+sticky_right_num :: #force_inline proc(v: f32) -> Prop {return num(.Sticky_Right, v)}
+@(private = "file")
+sticky_right_token :: #force_inline proc(t: Token) -> Prop {return token_prop(.Sticky_Right, t.id)}
+@(private = "file")
+sticky_right_followed :: #force_inline proc(s: Num) -> Group {return followed(.Sticky_Right, TAG_STATE_NUM, rawptr(s))}
+sticky_right :: proc {sticky_right_num, sticky_right_token, sticky_right_followed}
+
+@(private = "file")
 x_num :: #force_inline proc(v: f32) -> Prop {return num(.X, v)}
 @(private = "file")
 x_token :: #force_inline proc(t: Token) -> Prop {return token_prop(.X, t.id)}
