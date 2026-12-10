@@ -161,6 +161,7 @@ SMOKES = [
     ("wayland-ime-atom", "python3 scripts/wayland_ime_smoke.py {bin}/native_ime --atom --output {out}", False),
     ("wayland-input-modes", "python3 scripts/wayland_ime_smoke.py {bin}/native_ime --input-modes --output {out}", False),
     ("wayland-ime-burst", "python3 scripts/wayland_ime_smoke.py {bin}/native_ime --burst --output {out}", False),
+    ("wayland-ime-state", "python3 scripts/wayland_ime_state_smoke.py {bin}/native_ime --output {out}", False),
     ("wayland-external-ime", "python3 scripts/wayland_external_ime_smoke.py {bin}/external_ime --output {out}", False),
     ("wayland-readonly-ime", "python3 scripts/wayland_external_ime_smoke.py {bin}/external_ime --read-only-test --output {out}", False),
     ("held-keys", "python3 scripts/held_keys_smoke.py {bin}/held_keys --output {out}", False),

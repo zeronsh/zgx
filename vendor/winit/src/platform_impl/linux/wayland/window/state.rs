@@ -16,7 +16,9 @@ use sctk::reexports::csd_frame::{
     DecorationsFrame, FrameAction, FrameClick, ResizeEdge, WindowState as XdgWindowState,
 };
 use sctk::reexports::protocols::wp::fractional_scale::v1::client::wp_fractional_scale_v1::WpFractionalScaleV1;
-use sctk::reexports::protocols::wp::text_input::zv3::client::zwp_text_input_v3::ZwpTextInputV3;
+use sctk::reexports::protocols::wp::text_input::zv3::client::zwp_text_input_v3::{
+    ChangeCause, ZwpTextInputV3,
+};
 use sctk::reexports::protocols::wp::viewporter::client::wp_viewport::WpViewport;
 use sctk::reexports::protocols::xdg::shell::client::xdg_toplevel::ResizeEdge as XdgResizeEdge;
 
@@ -126,6 +128,16 @@ pub struct WindowState {
     /// The current IME purpose.
     ime_purpose: ImePurpose,
 
+    /// zgx patch: the text around the caret, the caret and the anchor (UTF-8
+    /// bytes in it) the input method was last told, told again as a text
+    /// input is enabled; what was set since the IME was last disallowed.
+    ime_surrounding: Option<(String, i32, i32)>,
+
+    /// zgx patch: whether the input method changed the text since it was
+    /// last told the surrounding text (its commit or deletion): the next
+    /// telling says so (`set_text_change_cause`).
+    ime_changed_text: bool,
+
     /// The text inputs observed on the window.
     text_inputs: Vec<ZwpTextInputV3>,
 
@@ -218,6 +230,8 @@ impl WindowState {
             has_pending_move: None,
             ime_allowed: false,
             ime_purpose: ImePurpose::Normal,
+            ime_surrounding: None,
+            ime_changed_text: false,
             last_configure: None,
             max_inner_size: None,
             min_inner_size: MIN_WINDOW_SIZE,
@@ -1036,13 +1050,17 @@ impl WindowState {
     /// Returns `true` if the requested state was applied.
     pub fn set_ime_allowed(&mut self, allowed: bool) -> bool {
         self.ime_allowed = allowed;
+        if !allowed {
+            self.ime_surrounding = None;
+            self.ime_changed_text = false;
+        }
 
         let mut applied = false;
         for text_input in &self.text_inputs {
             applied = true;
             if allowed {
                 text_input.enable();
-                text_input.set_content_type_by_purpose(self.ime_purpose);
+                self.send_ime_state(text_input);
             } else {
                 text_input.disable();
             }
@@ -1078,6 +1096,55 @@ impl WindowState {
     /// Get the IME purpose.
     pub fn ime_purpose(&self) -> ImePurpose {
         self.ime_purpose
+    }
+
+    /// zgx patch: what a text input is told as it is enabled (which resets
+    /// its state): the content type and the text around the caret. The
+    /// caller commits.
+    pub(crate) fn send_ime_state(&self, text_input: &ZwpTextInputV3) {
+        text_input.set_content_type_by_purpose(self.ime_purpose);
+        if let Some((text, cursor, anchor)) = &self.ime_surrounding {
+            text_input.set_surrounding_text(text.clone(), *cursor, *anchor);
+            text_input.set_text_change_cause(ChangeCause::Other);
+        }
+    }
+
+    /// zgx patch: tell the input method the text around the caret, the caret
+    /// and the anchor as UTF-8 byte offsets in it (text-input-v3's
+    /// `set_surrounding_text`), and whether it changed by the input method's
+    /// doing.
+    pub fn set_ime_surrounding_text(&mut self, text: &str, cursor: usize, anchor: usize) {
+        let (Ok(cursor), Ok(anchor)) = (i32::try_from(cursor), i32::try_from(anchor)) else {
+            return;
+        };
+        if self
+            .ime_surrounding
+            .as_ref()
+            .is_some_and(|(t, c, a)| t == text && *c == cursor && *a == anchor)
+        {
+            return;
+        }
+        // Kept while the IME is disallowed, for the enable to carry it:
+        // wlroots forwards surrounding text only if the enable's commit had it.
+        self.ime_surrounding = Some((text.to_owned(), cursor, anchor));
+        if !self.ime_allowed {
+            return;
+        }
+        let cause = match std::mem::take(&mut self.ime_changed_text) {
+            true => ChangeCause::InputMethod,
+            false => ChangeCause::Other,
+        };
+        for text_input in &self.text_inputs {
+            text_input.set_surrounding_text(text.to_owned(), cursor, anchor);
+            text_input.set_text_change_cause(cause);
+            text_input.commit();
+        }
+    }
+
+    /// zgx patch: the input method committed or deleted text
+    /// (`set_ime_surrounding_text` says so next).
+    pub(crate) fn ime_changed_text(&mut self) {
+        self.ime_changed_text = true;
     }
 
     /// Set the scale factor for the given window.

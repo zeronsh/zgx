@@ -246,6 +246,11 @@ impl Window {
     pub(crate) fn window_geometry_origin(&self) -> (i32, i32) {
         self.window_state.lock().unwrap().window_geometry_origin()
     }
+
+    // zgx patch: the text around the caret, for the input method.
+    pub(crate) fn set_ime_surrounding_text(&self, text: &str, cursor: usize, anchor: usize) {
+        self.window_state.lock().unwrap().set_ime_surrounding_text(text, cursor, anchor);
+    }
 }
 
 impl Window {

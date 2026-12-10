@@ -235,6 +235,14 @@ pub(crate) fn dispatch(
             text,
         },
         Ime::Commit(text) => InputEvent::ImeCommit(text),
+        #[cfg(zgx_winit_patched)]
+        Ime::DeleteSurrounding {
+            before_bytes,
+            after_bytes,
+        } => {
+            delete_surrounding(&*ui, before_bytes, after_bytes);
+            return Ok(Some(composition_target(ui) == session_target));
+        }
     };
     let result = ui.try_dispatch(event)?;
     // Custom handlers may reject or replace preedit. Keyboard suppression must
@@ -242,6 +250,108 @@ pub(crate) fn dispatch(
     Ok(Some(
         !result.focus_changed && composition_target(ui) == session_target,
     ))
+}
+
+/// The most of a line Wayland's input method is told (text-input-v3's
+/// limit on `set_surrounding_text`, in bytes).
+#[cfg_attr(not(all(target_os = "linux", zgx_winit_patched)), allow(dead_code))]
+const SURROUNDING_BYTES: usize = 4000;
+
+/// What of `line` an input method is told around the caret (`focus`, and
+/// the selection's `anchor`, bytes in it): all of it, or the
+/// `SURROUNDING_BYTES` about the caret on characters' boundaries; with
+/// where the caret and anchor are in that.
+#[cfg_attr(not(all(target_os = "linux", zgx_winit_patched)), allow(dead_code))]
+pub(crate) fn surrounding(
+    line: &str,
+    focus: usize,
+    anchor: usize,
+) -> (std::ops::Range<usize>, usize, usize) {
+    if line.len() <= SURROUNDING_BYTES {
+        return (0..line.len(), focus, anchor);
+    }
+    let mut end = (focus + SURROUNDING_BYTES / 2).min(line.len());
+    let mut start = end.saturating_sub(SURROUNDING_BYTES);
+    while !line.is_char_boundary(start) {
+        start += 1;
+    }
+    while !line.is_char_boundary(end) {
+        end -= 1;
+    }
+    let anchor = anchor.clamp(start, end);
+    (start..end, focus - start, anchor - start)
+}
+
+/// The editor, text revision and selection an input method was told the
+/// text around (`tell_surrounding`).
+#[cfg(all(target_os = "linux", zgx_winit_patched))]
+pub(crate) type Surrounding = (NodeId, u64, usize, usize);
+
+/// Tell Wayland's input method the text around `editor`'s caret
+/// (text-input-v3 `set_surrounding_text`), as GTK and Chrome do: the line
+/// the caret is on, at most 4000 bytes of it (`surrounding`), and where the
+/// selection lies in it, unless it was `told` that already. An input method
+/// reads it to predict and to convert again, and deletes in it
+/// (`Ime::DeleteSurrounding`). Not while a composition shows: the text
+/// excludes it, and a state committed then drops the input method's updates
+/// in flight (`sync_ime_area`). Told before the input method is allowed
+/// too, so the enable carries it: wlroots forwards only what the enable's
+/// commit had. What it was told now.
+#[cfg(all(target_os = "linux", zgx_winit_patched))]
+pub(crate) fn tell_surrounding(
+    window: &winit::window::Window,
+    editor: Option<&zgx::widgets::EditorHandle>,
+    told: Option<Surrounding>,
+) -> Option<Surrounding> {
+    use winit::platform::wayland::WindowExtWayland;
+    let editor = editor?;
+    let model = editor.editor.borrow();
+    if model.preedit().is_some() {
+        return told;
+    }
+    let selection = model.selection();
+    let now = (
+        editor.node,
+        model.revision(),
+        selection.anchor,
+        selection.focus,
+    );
+    if told == Some(now) {
+        return told;
+    }
+    let line = model.line_around(selection.focus);
+    let text = model.slice(line.clone());
+    let anchor = selection.anchor.clamp(line.start, line.end) - line.start;
+    let (range, cursor, anchor) = surrounding(&text, selection.focus - line.start, anchor);
+    window.set_ime_surrounding_text(&text[range], cursor, anchor);
+    Some(now)
+}
+
+/// An input method deletes `before` bytes before the selection and `after`
+/// after it (Wayland's `delete_surrounding_text`, before it commits what
+/// replaces them), the selection with them: in the line the caret is on,
+/// which is what it was told; on characters' boundaries or not at all.
+#[cfg(zgx_winit_patched)]
+fn delete_surrounding(ui: &Ui, before: usize, after: usize) {
+    let Some(editor) = editable_editor(ui, true) else {
+        return;
+    };
+    let range = {
+        let model = editor.editor.borrow();
+        let selection = model.selection();
+        let line = model.line_around(selection.focus);
+        let (lo, hi) = (
+            line.start.min(selection.range().start),
+            line.end.max(selection.range().end),
+        );
+        let start = selection.range().start.saturating_sub(before).max(lo);
+        let end = selection.range().end.saturating_add(after).min(hi);
+        let text = model.slice(lo..hi);
+        (text.is_char_boundary(start - lo) && text.is_char_boundary(end - lo)).then_some(start..end)
+    };
+    if let Some(range) = range.filter(|range| !range.is_empty()) {
+        editor.replace_text(range, "");
+    }
 }
 
 /// Where the caret sits in a composition. Windows' Korean IME reports the
@@ -267,6 +377,23 @@ fn preedit_cursor(text: &str, cursor: Option<(usize, usize)>) -> Option<(usize, 
 mod tests {
     use super::*;
     use crate::focus_memory::FocusMemory;
+
+    /// An input method is told all of a short line, and of a long one the
+    /// 4000 bytes about the caret, cut between characters.
+    #[test]
+    fn surrounding_text_is_the_line_about_the_caret() {
+        assert_eq!(surrounding("hello", 4, 1), (0..5, 4, 1));
+        let line = "é".repeat(3000);
+        let (range, cursor, anchor) = surrounding(&line, 3000, 10);
+        assert!(range.len() <= SURROUNDING_BYTES && range.len() >= SURROUNDING_BYTES - 1);
+        assert!(line.is_char_boundary(range.start) && line.is_char_boundary(range.end));
+        assert_eq!(range.start + cursor, 3000);
+        assert_eq!(anchor, 0, "an anchor outside is at the window's edge");
+        let (range, cursor, _) = surrounding(&line, line.len(), line.len());
+        assert_eq!((range.end, cursor), (line.len(), range.len()));
+        let (range, cursor, _) = surrounding(&line, 0, 0);
+        assert_eq!((range.start, cursor), (0, 0));
+    }
 
     /// An editor's input mode is what its input method hears it takes:
     /// Wayland's content purposes, the rest normal.
