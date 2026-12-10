@@ -63,10 +63,10 @@ fn sprite() -> Picture {
 fn fine() -> Picture {
     picture(256, 256, |x, y| {
         let on = if x < 128 {
-            x % 2 == 0
+            x.is_multiple_of(2)
         } else {
             let (dx, dy) = (x as f32 - 192., y as f32 - 128.);
-            ((dx * dx + dy * dy).sqrt() / 2.) as u32 % 2 == 0
+            (((dx * dx + dy * dy).sqrt() / 2.) as u32).is_multiple_of(2)
         };
         if on {
             [17, 24, 39, 255]
