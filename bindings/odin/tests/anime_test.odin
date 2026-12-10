@@ -388,3 +388,25 @@ split_text_is_a_piece_to_animate_for_each_character_or_word :: proc(t: ^testing.
 	ui.release_animation(a)
 	ui.release_animation(b)
 }
+
+// A colour easing in from transparent blends premultiplied, as CSS's does
+// (crates/zgx-script/tests/motion_parity.rs): blue throughout, its alpha
+// rising, none of the transparent red's channels showing.
+@(test)
+a_transparent_colour_eases_in_premultiplied :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	ui.mount(h, ui.column({ui.column({ui.id("wash"), ui.w(10), ui.h(10), ui.text({"wash"})})}))
+	a := ui.animate(
+		"#wash",
+		{{"backgroundColor", []ui.Anime_Value{"rgba(255, 0, 0, 0)", "#0000ff"}}},
+		{duration = 1000, ease = "linear", paused = true},
+	)
+	ui.animation_seek(a, 250)
+	ui.wait(h, 1)
+	colour := ui.utils_get("#wash", "backgroundColor", context.temp_allocator)
+	// Chrome's: rgba(0, 0, 255, 0.25).
+	text, _ := colour.(string)
+	testing.expect_value(t, text, "#0000ff40")
+	ui.release_animation(a)
+}
