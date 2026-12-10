@@ -63,13 +63,13 @@ float firmness(
     float options_y,
     metal::float3 text
 ) {
-    bool local = {};
+    bool local_1 = {};
     if (!((options_y < 1.1))) {
-        local = options_y > 1.5;
+        local_1 = options_y > 1.5;
     } else {
-        local = true;
+        local_1 = true;
     }
-    bool _e10 = local;
+    bool _e10 = local_1;
     if (_e10) {
         return 0.0;
     }
@@ -87,14 +87,14 @@ float rounded(
     metal::float4 b,
     metal::float4 r,
     float feather,
-    metal::float2 p,
+    metal::float2 p_1,
     constant metal::float4& viewport
 ) {
     if (b.z < 0.0) {
         return 1.0;
     }
     metal::float2 half_ = b.zw * 0.5;
-    metal::float2 q = (p - b.xy) - half_;
+    metal::float2 q = (p_1 - b.xy) - half_;
     float radius = (q.y < 0.0) ? ((q.x > 0.0) ? r.y : r.x) : ((q.x > 0.0) ? r.z : r.w);
     metal::float2 d = (metal::abs(q) - half_) + metal::float2(radius);
     float sdf = (metal::length(metal::max(d, metal::float2 {})) + metal::min(metal::max(d.x, d.y), 0.0)) - radius;
@@ -116,17 +116,17 @@ metal::float4 tinted(
     device type_6 const& regions,
     constant _mslBufferSizes& _buffer_sizes
 ) {
-    bool local_1 = {};
+    bool local_2 = {};
     if (index < 0.5) {
         return premultiplied;
     }
     Region g = regions[naga_f2u32(index) - 1u];
     if (!((g.tint.x < 0.5))) {
-        local_1 = premultiplied.w <= 0.0;
+        local_2 = premultiplied.w <= 0.0;
     } else {
-        local_1 = true;
+        local_2 = true;
     }
-    bool _e21 = local_1;
+    bool _e21 = local_2;
     if (_e21) {
         return premultiplied;
     }
@@ -138,9 +138,9 @@ metal::float4 tinted(
 float faded(
     metal::float4 b_1,
     metal::float4 f,
-    metal::float2 p_1
+    metal::float2 p_2
 ) {
-    metal::float4 t_1 = metal::saturate(metal::float4(p_1.y - b_1.y, b_1.z - p_1.x, b_1.w - p_1.y, p_1.x - b_1.x) / f);
+    metal::float4 t_1 = metal::saturate(metal::float4(p_2.y - b_1.y, b_1.z - p_2.x, b_1.w - p_2.y, p_2.x - b_1.x) / f);
     metal::float4 k_2 = metal::select(metal::float4(1.0), (t_1 * t_1) * (metal::float4(3.0) - (2.0 * t_1)), f > metal::float4 {});
     return ((k_2.x * k_2.y) * k_2.z) * k_2.w;
 }
@@ -155,17 +155,17 @@ float region(
     float k_1 = {};
     Region g_1 = regions[naga_f2u32(index_1) - 1u];
     float _e10 = viewport.z;
-    metal::float2 p_2 = position_1 / metal::float2(_e10);
-    float _e17 = rounded(g_1.round0_, g_1.radii0_, g_1.tint.y, p_2, viewport);
-    float _e22 = rounded(g_1.round1_, g_1.radii1_, g_1.tint.z, p_2, viewport);
+    metal::float2 p_3 = position_1 / metal::float2(_e10);
+    float _e17 = rounded(g_1.round0_, g_1.radii0_, g_1.tint.y, p_3, viewport);
+    float _e22 = rounded(g_1.round1_, g_1.radii1_, g_1.tint.z, p_3, viewport);
     k_1 = _e17 * _e22;
     float _e25 = k_1;
-    float _e28 = faded(g_1.fade_box, g_1.fade, p_2);
+    float _e28 = faded(g_1.fade_box, g_1.fade, p_3);
     k_1 = _e25 * _e28;
     if (g_1.tint.w > 0.5) {
         Region o_1 = regions[naga_f2u32(g_1.tint.w) - 1u];
         float _e42 = k_1;
-        float _e45 = faded(o_1.fade_box, o_1.fade, p_2);
+        float _e45 = faded(o_1.fade_box, o_1.fade, p_3);
         k_1 = _e42 * _e45;
     }
     float _e47 = k_1;
@@ -205,12 +205,12 @@ metal::float4 shade_texel(
 ) {
     Out v_6 = {};
     metal::float4 color_1 = {};
-    bool local_2 = {};
     bool local_3 = {};
-    float corner = {};
     bool local_4 = {};
+    float corner = {};
     bool local_5 = {};
     bool local_6 = {};
+    bool local_7 = {};
     bool premultiplied_1 = false;
     metal::float3 rgb = metal::float3 {};
     float scale = 1.0;
@@ -229,16 +229,16 @@ metal::float4 shade_texel(
         float _e30 = v_6.shape.w;
         if (!((_e30 > 0.5))) {
             float _e38 = v_6.shape.z;
-            local_3 = _e38 > 0.0;
+            local_4 = _e38 > 0.0;
         } else {
-            local_3 = true;
+            local_4 = true;
         }
-        bool _e42 = local_3;
-        local_2 = _e42;
+        bool _e42 = local_4;
+        local_3 = _e42;
     } else {
-        local_2 = false;
+        local_3 = false;
     }
-    bool _e44 = local_2;
+    bool _e44 = local_3;
     if (_e44) {
         metal::float4 _e46 = v_6.position;
         metal::float4 _e49 = v_6.fade;
@@ -264,18 +264,18 @@ metal::float4 shade_texel(
         float _e104 = v_6.shape.y;
         if (_e104 > 0.0) {
             float _e111 = v_6.shape.z;
-            local_4 = _e111 > 0.0;
-        } else {
-            local_4 = false;
-        }
-        bool _e115 = local_4;
-        if (_e115) {
-            float _e120 = v_6.shape.w;
-            local_5 = _e120 < 1.5;
+            local_5 = _e111 > 0.0;
         } else {
             local_5 = false;
         }
-        bool _e124 = local_5;
+        bool _e115 = local_5;
+        if (_e115) {
+            float _e120 = v_6.shape.w;
+            local_6 = _e120 < 1.5;
+        } else {
+            local_6 = false;
+        }
+        bool _e124 = local_6;
         if (_e124) {
             float _e126 = color_1.w;
             Out _e127 = v_6;
@@ -313,11 +313,11 @@ metal::float4 shade_texel(
                 float inside = (metal::length(metal::max(iq, metal::float2 {})) + metal::min(metal::max(iq.x, iq.y), 0.0)) - inner_radius;
                 float aa = slope.x + slope.y;
                 if (box_2.z > 0.0) {
-                    local_6 = box_2.w > 0.0;
+                    local_7 = box_2.w > 0.0;
                 } else {
-                    local_6 = false;
+                    local_7 = false;
                 }
-                bool _e310 = local_6;
+                bool _e310 = local_7;
                 float hollow = _e310 ? metal::saturate(0.5 - (inside / aa)) : 0.0;
                 float _e313 = color_1.w;
                 color_1.w = _e313 * metal::max(metal::saturate(0.5 - (distance / aa)) - hollow, 0.0);
@@ -478,25 +478,53 @@ vertex vsOutput vs(
 , constant metal::float4& viewport [[buffer(0)]]
 ) {
     const Vertex v = { varyings.rect, varyings.uv, varyings.color, varyings.fade, varyings.options, varyings.shape, varyings.border, varyings.mask };
+    metal::float2 p = {};
+    metal::float2 along = {};
+    bool local = {};
     metal::float2 position = {};
     float w = 1.0;
     metal::float2 corner_1 = metal::float2(static_cast<float>(i & 1u), static_cast<float>(i >> 1u));
-    metal::float2 p_3 = v.rect.xy + (corner_1 * v.rect.zw);
-    position = p_3;
+    p = v.rect.xy + (corner_1 * v.rect.zw);
+    along = corner_1;
+    if (v.options.z < 0.5) {
+        local = v.shape.w > 0.5;
+    } else {
+        local = false;
+    }
+    bool _e28 = local;
+    if (_e28) {
+        float s = viewport.z;
+        metal::float2 _e32 = p;
+        metal::float2 _e33 = p;
+        metal::float2 _e41 = p;
+        metal::float2 _e49 = p;
+        metal::float2 _e57 = p;
+        metal::float2 out = metal::select(metal::select(_e32, metal::ceil((_e33 * s) - metal::float2(0.001)) / metal::float2(s), _e41 == (v.fade.xy + v.fade.zw)), metal::floor((_e49 * s) + metal::float2(0.001)) / metal::float2(s), _e57 == v.fade.xy);
+        metal::float2 _e68 = p;
+        along = metal::select(corner_1, (out - v.rect.xy) / v.rect.zw, out != _e68);
+        p = out;
+    }
+    metal::float2 _e71 = p;
+    position = _e71;
     if (v.options.z > 0.5) {
-        position = metal::float2(metal::dot(v.shape.xy, p_3) + v.border.x, metal::dot(v.shape.zw, p_3) + v.border.y);
+        metal::float2 _e79 = p;
+        metal::float2 _e86 = p;
+        position = metal::float2(metal::dot(v.shape.xy, _e79) + v.border.x, metal::dot(v.shape.zw, _e86) + v.border.y);
     }
     if (v.options.z > 1.5) {
-        w = metal::max(metal::dot(v.border.zw, p_3) + 1.0, 0.0001);
+        metal::float2 _e100 = p;
+        w = metal::max(metal::dot(v.border.zw, _e100) + 1.0, 0.0001);
     }
-    float _e47 = position.x;
-    float _e50 = viewport.x;
-    float _e54 = w;
-    float _e56 = w;
-    float _e58 = position.y;
-    float _e61 = viewport.y;
-    float _e67 = w;
-    const auto _tmp = Out {metal::float4(((_e47 / _e50) * 2.0) - _e54, _e56 - ((_e58 / _e61) * 2.0), 0.0, _e67), v.uv.xy + (corner_1 * v.uv.zw), {}, v.color, p_3, {}, v.fade, v.options, v.shape, v.border, v.mask};
+    float _e107 = position.x;
+    float _e110 = viewport.x;
+    float _e114 = w;
+    float _e116 = w;
+    float _e118 = position.y;
+    float _e121 = viewport.y;
+    float _e127 = w;
+    metal::float2 _e131 = along;
+    metal::float2 _e137 = p;
+    const auto _tmp = Out {metal::float4(((_e107 / _e110) * 2.0) - _e114, _e116 - ((_e118 / _e121) * 2.0), 0.0, _e127), v.uv.xy + (_e131 * v.uv.zw), {}, v.color, _e137, {}, v.fade, v.options, v.shape, v.border, v.mask};
     return vsOutput { _tmp.position, _tmp.uv, _tmp.color, _tmp.point, _tmp.fade, _tmp.options, _tmp.shape, _tmp.border, _tmp.mask };
 }
 

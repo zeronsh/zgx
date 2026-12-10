@@ -18843,11 +18843,13 @@ impl Scene {
     /// An item's box (`snapped_bounds`) and its clip on whole device
     /// pixels, its clip by the same rule (each edge to its nearest pixel,
     /// `snap_box`), as a scroll's copy moves it (`resolve_moves`).
-    /// An item sharing nothing with its clip keeps both as laid out, as
-    /// main paints it: its clip snapped, a hairline beside it would show
-    /// inside, as would the box's own pixel each way. A walk leaves out
-    /// such an item only where its ink misses its clip, so the walks that
-    /// leave it out and those that keep it paint alike.
+    /// An item sharing nothing with its clip keeps its box as laid out,
+    /// its clip in to the pixels it holds whole (`clip_within`): snapped
+    /// to the nearest, a hairline beside it would show inside, as would
+    /// the box's own pixel each way, or the part of a pixel its edge
+    /// covers past the clip's. A walk leaves out such an item only where
+    /// its ink misses its clip, so the walks that leave it out and those
+    /// that keep it paint alike.
     #[inline]
     fn snap_item(
         &self,
@@ -18887,7 +18889,10 @@ impl Scene {
         if !moves && !clip_moves {
             return;
         }
-        if clip.is_some_and(|laid| !bounds.intersects(laid)) {
+        if let Some(laid) = *clip
+            && !bounds.intersects(laid)
+        {
+            *clip = Some(clip_within(laid, self.pixel_scale));
             return;
         }
         if clip_moves {
@@ -19339,6 +19344,19 @@ fn snap_items_entry(
 #[inline(never)]
 fn snap_clip(rect: Rect, scale: f32) -> Rect {
     snap_box(rect, scale)
+}
+/// `rect` in to the device pixels at `scale` it holds whole: the clip of
+/// an item sharing nothing with it (`Scene::snap_item`), whose scissor,
+/// put on pixels outward (zgx-gpu), then opens none its box touches.
+#[cold]
+#[inline(never)]
+fn clip_within(rect: Rect, scale: f32) -> Rect {
+    // (An edge an ulp off a pixel, as at 2.2x, is on it.)
+    let inward = |v: f32| (v * scale - 1e-3).ceil() / scale;
+    let outward = |v: f32| (v * scale + 1e-3).floor() / scale;
+    let (x, y) = (inward(rect.x), inward(rect.y));
+    let (right, bottom) = (outward(rect.x + rect.width), outward(rect.y + rect.height));
+    Rect::new(x, y, (right - x).max(0.), (bottom - y).max(0.))
 }
 /// `rect`'s edges on whole device pixels at `scale`, each on its own (boxes
 /// sharing an edge share it still): each edge to its nearest pixel, one

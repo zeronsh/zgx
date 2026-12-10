@@ -74,14 +74,27 @@ fn faded(b:vec4<f32>, f:vec4<f32>, p:vec2<f32>)->f32 {
  // from the index's bits: a runtime index into a local array makes Metal
  // reserve per-thread scratch memory for every thread the GPU can run.
  let corner=vec2(f32(i&1u),f32(i>>1u));
- let p=v.rect.xy+corner*v.rect.zw;
+ var p=v.rect.xy+corner*v.rect.zw;
+ // A box shaded by its distance (`shape.w`), not transformed, whose outer
+ // edge lies between device pixels (moved a fraction, or in a layer whose
+ // texels fall between its points): out to the pixel it touches, which its
+ // distance covers in part, as Skia's coverage does. Its quad ended where
+ // the box does, and the far side's partial pixel, its centre past that,
+ // was never drawn. Its texture, if any, keeps its place.
+ var along=corner;
+ if v.options.z<0.5 && v.shape.w>0.5 {
+   let s=viewport.z;
+   let out=select(select(p,ceil(p*s-1e-3)/s,p==v.fade.xy+v.fade.zw),floor(p*s+1e-3)/s,p==v.fade.xy);
+   along=select(corner,(out-v.rect.xy)/v.rect.zw,out!=p);
+   p=out;
+ }
  var position=p;
  if v.options.z>0.5 {position=vec2(dot(v.shape.xy,p)+v.border.x,dot(v.shape.zw,p)+v.border.y);}
  // In perspective (`options.z` 2) the corner divides by w, which the GPU
  // does after interpolating, so `uv` and `point` stay true across the quad.
  var w=1.;
  if v.options.z>1.5 {w=max(dot(v.border.zw,p)+1.,1e-4);}
- return Out(vec4(position.x/viewport.x*2.-w,w-position.y/viewport.y*2.,0.,w),v.uv.xy+corner*v.uv.zw,v.color,p,v.fade,v.options,v.shape,v.border,v.mask);
+ return Out(vec4(position.x/viewport.x*2.-w,w-position.y/viewport.y*2.,0.,w),v.uv.xy+along*v.uv.zw,v.color,p,v.fade,v.options,v.shape,v.border,v.mask);
 }
 // A box shadow's share outside its box, as CSS paints outer shadows
 // (one less the box's antialiased cover): `uv` holds the shadow's offset,
