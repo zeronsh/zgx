@@ -16333,6 +16333,8 @@ impl GpuRenderer {
                     label: Some("pixelated images"),
                     mag_filter: wgpu::FilterMode::Nearest,
                     min_filter: wgpu::FilterMode::Nearest,
+                    // Of the image's own texels: never a mip level's.
+                    lod_max_clamp: 0.,
                     ..Default::default()
                 }),
                 binds: FxHashMap::default(),
@@ -16668,7 +16670,85 @@ impl GpuRenderer {
         self.drew_image(node, image.id());
         let pixelated = scene.has_image_rendering()
             && scene.image_rendering(node) == zgx::image::ImageRendering::Pixelated;
-        self.ensure_image(image, drawn.filter(|_| !pixelated), stats)
+        let drawn = drawn.filter(|_| !pixelated);
+        let shown = self.ensure_image(image, drawn, stats)?;
+        if shown
+            && let Some(drawn) = drawn
+            && self.image_wants_mips(image, drawn)
+        {
+            return self.mip_image(scene, image, stats);
+        }
+        Ok(shown)
+    }
+    /// Whether `image`, drawn at `drawn` device pixels, is held in a texture
+    /// of one level over √2 times that on both sides: one GPU sampling would
+    /// take a smaller mip level of (`mip_image`).
+    fn image_wants_mips(&self, image: &zgx::image::ImageData, drawn: (f32, f32)) -> bool {
+        let Some((_, _, Some(texture), held)) = self.images.get(&image.id()) else {
+            return false;
+        };
+        let over = |side: u32, drawn: f32| side as f32 > (drawn * std::f32::consts::SQRT_2).ceil();
+        *held != IMAGE_OUTGOING
+            && texture.mip_level_count() == 1
+            && over(texture.width(), drawn.0)
+            && over(texture.height(), drawn.1)
+            && image.gpu_frame().is_none()
+    }
+    /// `image` drawn smaller than its texture holds it by one of the nodes
+    /// showing it (a photo and its thumbnail): uploaded again with its mip
+    /// levels, averaged down a half at a time, so the smaller draw samples
+    /// the level at least its size, as Chrome's draws do, rather than
+    /// skipping texels and shimmering. Kept as it uploads again
+    /// (`upload_image_at`), and only where the budget has room for them.
+    /// One node alone drawing it smaller than it once did (a photo zoomed
+    /// into and back) keeps the one level it has: no upload, nor memory, for
+    /// a size it may come back to.
+    ///
+    /// `draw.wgsl` samples textures half a level down (`textureSampleBias`,
+    /// −0.5): a draw takes the level at least its size, as Chrome's does,
+    /// not the nearest. With one level, as every texture but these has, the
+    /// same texels.
+    #[cold]
+    #[inline(never)]
+    fn mip_image(
+        &mut self,
+        scene: &Scene,
+        image: &zgx::image::ImageData,
+        stats: &mut GpuStats,
+    ) -> Result<bool, GpuError> {
+        // Counted from here on, as `prune` counts them once there are
+        // textures to keep (`SceneImages`).
+        let images = self.scene_images.get_or_insert_default();
+        if !images.counted {
+            images.walk(scene);
+        }
+        if images.users.get(&image.id()).is_none_or(|users| *users < 2) {
+            return Ok(true);
+        }
+        let Some((_, bytes, Some(texture), _)) = self.images.get(&image.id()) else {
+            return Ok(true);
+        };
+        let (bytes, held) = (*bytes, (texture.width(), texture.height()));
+        // No room for its levels (a photo zoomed into and back): drawn from
+        // the one it has, not uploaded again each frame.
+        let others = (self.images.iter())
+            .filter(|(id, _)| **id != image.id() && !self.images_outgoing.contains_key(*id))
+            .map(|(_, entry)| entry.1)
+            .sum::<usize>();
+        if bytes / 3 * 4 + others + self.images_decoding > self.image_budget() {
+            return Ok(true);
+        }
+        match self.upload_image_levels(image, held, true) {
+            Ok(()) => stats.image_uploads += 1,
+            // Its pixels decoding again: drawn as it is until they are.
+            Err(error) if error.0 == IMAGE_PENDING => {}
+            Err(error) if IMAGE_MISSES.contains(&error.0.as_str()) => {
+                self.warn(&format!("{}: not drawn", error.0));
+                return Ok(false);
+            }
+            Err(error) => return Err(error),
+        }
+        Ok(true)
     }
     /// `drew_image` for a native surface's frame. Out of line, as
     /// `ensure_shown_image`: the draw loop runs as it did.
@@ -16944,6 +17024,16 @@ impl GpuRenderer {
         image: &zgx::image::ImageData,
         wanted: (u32, u32),
     ) -> Result<(), GpuError> {
+        self.upload_image_levels(image, wanted, false)
+    }
+    /// `upload_image_at`, with mip levels where `mips` or its texture had
+    /// them (`mip_image`).
+    fn upload_image_levels(
+        &mut self,
+        image: &zgx::image::ImageData,
+        wanted: (u32, u32),
+        mips: bool,
+    ) -> Result<(), GpuError> {
         if let Some(frame) = image.gpu_frame() {
             return self.render_view(image, frame);
         }
@@ -17002,6 +17092,22 @@ impl GpuRenderer {
             self.images_share();
         }
         let wants_whole = bytes(whole);
+        // Mip levels where asked, where its texture had them, and where this
+        // frame drew it already from one under 1/√2 the size (drawn smaller
+        // before larger: `mip_image` asked as that draw came, too early).
+        let drawn_now = self.image_drawn.get(&image.id()) == Some(&self.image_frame);
+        let over =
+            |side: u32, held: u32| side as f32 > (held as f32 * std::f32::consts::SQRT_2).ceil();
+        let mipped = mips
+            || (self.images.get(&image.id()))
+                .and_then(|entry| entry.2.as_ref())
+                .is_some_and(|texture| {
+                    texture.mip_level_count() > 1
+                        || drawn_now
+                            && over(width, texture.width())
+                            && over(height, texture.height())
+                });
+        let bytes_of = bytes;
         let bytes = bytes((width, height));
         if self.images.len() >= self.max_images && !self.images.contains_key(&image.id()) {
             // Images not drawn this frame give way, the longest gone first;
@@ -17036,7 +17142,6 @@ impl GpuRenderer {
             },
             false => None,
         };
-        let texture = sampled_texture(&self.device, self.unified, width, height, "image");
         let (mut pixels, (mut w, mut h)) = match &source {
             // Premultiplied already, at least its size.
             Some(source) => (source.pixels.to_vec(), (source.width, source.height)),
@@ -17052,14 +17157,40 @@ impl GpuRenderer {
         drop(source);
         // Halved while still at least its size, averaging premultiplied
         // texels four to one (mip levels), then to its size exactly by area:
-        // as sharp as it is drawn, without shimmer.
+        // as sharp as it is drawn, without shimmer. With mip levels, its own
+        // level at least that size and those below it, as Chrome's levels
+        // are: a level of the image, not of its size drawn (a third more of
+        // up to four times the bytes, for images drawn smaller too).
         while w.div_ceil(2) >= width && h.div_ceil(2) >= height && (w, h) != (1, 1) {
             (pixels, w, h) = halve(&pixels, w, h);
         }
-        if (w, h) != (width, height) {
-            pixels = shrink(&pixels, w, h, (width, height));
-        }
-        self.write_texels(&texture, (0, 0, width, height), &mut pixels);
+        let texture = match mipped {
+            false => {
+                if (w, h) != (width, height) {
+                    pixels = shrink(&pixels, w, h, (width, height));
+                }
+                let texture = image_texture(&self.device, self.unified, width, height, 1);
+                self.write_texels(&texture, (0, 0, width, height), &mut pixels);
+                texture
+            }
+            true => {
+                // Its own level past the room the budget leaves (or the
+                // texture limit): its size's, by area, and levels below that.
+                if bytes_of((w, h)) / 3 * 4 + held > budget || w > limit || h > limit {
+                    pixels = shrink(&pixels, w, h, (width, height));
+                    (w, h) = (width, height);
+                }
+                let levels = w.max(h).ilog2() + 1;
+                let texture = image_texture(&self.device, self.unified, w, h, levels);
+                self.write_mips(&texture, pixels);
+                texture
+            }
+        };
+        let (width, height) = (texture.width(), texture.height());
+        let bytes = match mipped {
+            false => bytes,
+            true => bytes_of((width, height)) / 3 * 4,
+        };
         // Its decoded pixels may go now (`take_images_uploaded`).
         self.images_uploaded |= image.keeps_file();
         let bind = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -17095,6 +17226,82 @@ impl GpuRenderer {
         self.image_drawn.insert(image.id(), self.image_frame);
         Ok(())
     }
+    /// Premultiplied RGBA texels, `texture`'s size, to its first level, and
+    /// each level after it averaged from the one before (`halve`, or by area
+    /// where a side is odd: a level is half the last, rounded down).
+    #[cold]
+    #[inline(never)]
+    fn write_mips(&mut self, texture: &wgpu::Texture, mut pixels: Vec<u8>) {
+        let (mut w, mut h) = (texture.width(), texture.height());
+        for level in 0..texture.mip_level_count() {
+            let next = ((w / 2).max(1), (h / 2).max(1));
+            let smaller = match level + 1 < texture.mip_level_count() {
+                true if (w % 2, h % 2) == (0, 0) => halve(&pixels, w, h).0,
+                true => shrink(&pixels, w, h, next),
+                false => Vec::new(),
+            };
+            self.write_level(texture, level, (w, h), &mut pixels);
+            (pixels, (w, h)) = (smaller, next);
+        }
+    }
+    /// Premultiplied RGBA texels to all of mip `level` of an `image_texture`
+    /// (`width` by `height`), which no submitted frame samples.
+    fn write_level(
+        &mut self,
+        target: &wgpu::Texture,
+        level: u32,
+        (width, height): (u32, u32),
+        rgba: &mut [u8],
+    ) {
+        #[cfg(target_os = "macos")]
+        if self.mapped.is_some() {
+            upload::write_texels(target, level, (0, 0, width, height), rgba);
+            return;
+        }
+        for pixel in rgba.as_chunks_mut::<4>().0 {
+            pixel.swap(0, 2);
+        }
+        // Direct3D 11: the texture standing for the image's, with as many
+        // levels, made as its first is written.
+        #[cfg(d3d11)]
+        if let Some(state) = &mut self.d3d11 {
+            let surface = match state.textures.remove(target) {
+                Some(surface) => surface,
+                None => match (state.device).mipped_surface(
+                    target.width(),
+                    target.height(),
+                    target.mip_level_count(),
+                ) {
+                    Ok(made) => made,
+                    Err(error) => return eprintln!("zgx: no Direct3D 11 texture: {error}"),
+                },
+            };
+            state
+                .device
+                .write_level(&surface, level, (0, 0, width, height), rgba);
+            state.textures.insert(target.clone(), surface);
+            return;
+        }
+        self.queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: target,
+                mip_level: level,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            rgba,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(width * 4),
+                rows_per_image: None,
+            },
+            wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+        );
+    }
     /// Write premultiplied RGBA texels to `(x, y, width, height)` of a
     /// `sampled_texture`, which no submitted frame samples there.
     fn write_texels(
@@ -17105,7 +17312,7 @@ impl GpuRenderer {
     ) {
         #[cfg(target_os = "macos")]
         if self.mapped.is_some() {
-            upload::write_texels(target, (x, y, width, height), rgba);
+            upload::write_texels(target, 0, (x, y, width, height), rgba);
             return;
         }
         // Direct3D 11: into its atlas, or the texture standing for an
@@ -20777,9 +20984,39 @@ fn sampled_texture(
 ) -> wgpu::Texture {
     #[cfg(target_os = "macos")]
     if cpu_writes {
-        return upload::shared_texture(device, width, height, label);
+        return upload::shared_texture(device, width, height, 1, label);
     }
     texture(device, width, height, label)
+}
+/// An image's `sampled_texture`, with `levels` mip levels (`mip_image`).
+fn image_texture(
+    device: &wgpu::Device,
+    cpu_writes: bool,
+    width: u32,
+    height: u32,
+    levels: u32,
+) -> wgpu::Texture {
+    if levels == 1 {
+        return sampled_texture(device, cpu_writes, width, height, "image");
+    }
+    #[cfg(target_os = "macos")]
+    if cpu_writes {
+        return upload::shared_texture(device, width, height, levels, "image");
+    }
+    device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("image"),
+        size: wgpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: levels,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: FORMAT,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    })
 }
 /// Clear a new target through wgpu, so wgpu knows it is written: frames drawn
 /// with Metal directly (`render_direct`) write it behind wgpu's back, and wgpu

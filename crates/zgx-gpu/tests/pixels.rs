@@ -7652,10 +7652,13 @@ fn large_photos_in_small_cards_hold_their_cards_pixels() {
         zoomed > 3 * 1120 * 840 * 4 && zoomed < 4000 * 3000 * 4,
         "{zoomed}"
     );
-    // Back down: kept as it is (no churn).
+    // Back down: kept as it is (no churn): one node alone draws it, so no
+    // mip levels either, nor an upload on a frame after.
     scene.set_local_transform(first, LocalTransform::IDENTITY);
     let report = scene.flush();
     assert_eq!(gpu.render(&scene, &report.damage).unwrap().image_uploads, 0);
+    let whole = [Rect::new(0., 0., 700., 500.)];
+    assert_eq!(gpu.render(&scene, &whole).unwrap().image_uploads, 0);
 }
 
 /// One layer as large as a 2x window (2880 by 1800, 20.7 MB) is drawn at
