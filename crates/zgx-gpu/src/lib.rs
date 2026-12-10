@@ -2765,6 +2765,13 @@ fn raster_step(magnification: f32, current: Option<i32>) -> i32 {
     };
     step.clamp(*RASTER_STEPS.start(), *RASTER_STEPS.end())
 }
+/// Whether a layer shown at `magnification` rasterizes at it exactly while
+/// still, its texels on its target's pixels (`prepare_layer_planned`):
+/// shown larger or smaller than laid out.
+#[inline(always)]
+fn rescaled(magnification: f32) -> bool {
+    magnification != 1. && magnification > 0. && magnification.is_finite()
+}
 /// Step `step`'s raster scale, √2 to the `step`: whole steps of two exact
 /// (`SQRT_2.powi(2)` is a ULP under 2, and a layer magnified 2 times then
 /// read its texels a hair from their centres, which some GPUs' sampling
@@ -8501,8 +8508,8 @@ impl GpuRenderer {
         let local = scene.local_transform(id);
         let zoom = scene.zoom(id);
         let magnification = magnified * local.magnification() * zoom;
-        let magnifying = magnification > 1. && magnification.is_finite();
-        if !magnifying
+        let scaled = rescaled(magnification);
+        if !scaled
             && let Some(cache) = self.layers.get_mut(&id)
             && !cache.placement().cropped
             && cache.placement().seen.grids.is_none()
@@ -8591,11 +8598,12 @@ impl GpuRenderer {
         let magnification = magnified * local.magnification() * zoom;
         // Zoomed (and not otherwise scaled): at its scale exactly, crisp.
         let exact = exact_around && local.is_identity();
-        // Shown larger than laid out (scaled, or inside something scaled):
-        // at the scale it shows at exactly too, as its content would draw
-        // there, rather than a smaller raster stretched soft. Smaller, it
-        // keeps to steps: sampled down, a near scale shows as sharp.
-        let magnifying = magnification > 1. && magnification.is_finite();
+        // Shown larger or smaller than laid out (scaled, or inside something
+        // scaled): at the scale it shows at exactly too, as its content
+        // would draw there (as Chrome draws a scaled box), rather than a
+        // raster of the next step stretched or shrunk soft: a 2 px border
+        // at 0.75 is 1.5 px, not 1.7 px blurred over three.
+        let scaled = rescaled(magnification);
         // Moving (scaled, moved or turned since the frame before, or what
         // holds it was), it keeps the raster it has while that is fine
         // enough, and its texels where they were: its content drawn again
@@ -8613,17 +8621,10 @@ impl GpuRenderer {
         // Where it lands, for one that reads it: magnified, drawn in part
         // when it was, or placed the frame before. Any other is planned as
         // a layer always was, at no cost of this.
-        let placing_read = magnifying
-            || cropped
-            || cached.is_some_and(|cache| cache.placement().seen.grids.is_some());
+        let placing_read =
+            scaled || cropped || cached.is_some_and(|cache| cache.placement().seen.grids.is_some());
         let (placed, moving, kept, seen) = match placing_read {
-            true => plan_placed(
-                placing,
-                cached,
-                magnification,
-                magnifying || cropped,
-                serial,
-            ),
+            true => plan_placed(placing, cached, magnification, scaled || cropped, serial),
             false => {
                 let before = cached.map_or(magnification, |cache| {
                     let seen = &cache.placement().seen;
@@ -8647,8 +8648,11 @@ impl GpuRenderer {
             }
         };
         let mut step = raster_step(magnification, current);
-        let mut factor = match (exact || magnifying) && magnification != 1. {
+        let mut factor = match (exact || scaled) && magnification != 1. {
             true if exact || !moving => magnification,
+            // Shrinking, moving: √2 steps, with three quarters of a step
+            // of hysteresis (`raster_step`), until it stops.
+            true if magnification < 1. => step_scale(step),
             true => match kept {
                 // Fine enough (stretched by a hundredth at most) and not
                 // past √2 finer than it shows.
@@ -8663,14 +8667,14 @@ impl GpuRenderer {
             },
             false => step_scale(step),
         };
-        if magnifying && !exact {
+        if scaled && !exact {
             // Its step follows its raster, which holds while it moves.
             step = ((2. * factor.log2()).round() as i32)
                 .clamp(*RASTER_STEPS.start(), *RASTER_STEPS.end());
         }
         // No finer than its largest glyph fits the atlas, once a raster
         // found it too large (`glyph_too_large`): finer, it would not draw.
-        let capped = magnifying && glyphs > 0. && factor > GLYPH_ROOM / glyphs;
+        let capped = scaled && glyphs > 0. && factor > GLYPH_ROOM / glyphs;
         if capped {
             factor = (GLYPH_ROOM / glyphs).max(1.);
         }
@@ -8685,7 +8689,7 @@ impl GpuRenderer {
         let frame = self.layer_frame;
         // Still and at its scale, its texels on its target's pixels: drawn
         // again if they moved off them (it moved, and stopped).
-        let aligned_scale = (magnifying && !exact && !moving).then_some(self.scale * factor);
+        let aligned_scale = (scaled && !exact && !moving).then_some(self.scale * factor);
         let off_pixels = |cache: &LayerCache| {
             let Some(grid) =
                 aligned_scale.and_then(|scale| placed.and_then(|placed| placed.aligned(scale)))
@@ -8755,14 +8759,14 @@ impl GpuRenderer {
         // drawn again; or just what shows.
         // Moving with room to grow into, but no room for it: at the scale
         // it shows at, as still.
-        if magnifying && moving && !fits(factor, content) && fits(magnification, content) {
+        if scaled && moving && !fits(factor, content) && fits(magnification, content) {
             factor = magnification;
             step = ((2. * factor.log2()).round() as i32)
                 .clamp(*RASTER_STEPS.start(), *RASTER_STEPS.end());
         }
         let mut area = content;
         let mut cropped = false;
-        if magnifying
+        if scaled
             && !fits(factor, content)
             && let Some(visible) = visible
             && let Some(shows) = visible.intersection(content)
@@ -8778,7 +8782,7 @@ impl GpuRenderer {
         }
         let fits = |factor: f32| fits(factor, area);
         // Too large at the scale it shows at: the finest step that fits.
-        let at_scale = (exact || magnifying) && fits(factor);
+        let at_scale = (exact || scaled) && fits(factor);
         let exact = exact && at_scale;
         let mut coarser = false;
         if !at_scale {
@@ -8833,7 +8837,7 @@ impl GpuRenderer {
                 root.x + ((bounds.x - root.x) * scale).floor() / scale,
                 root.y + ((bounds.y - root.y) * scale).floor() / scale,
             ),
-            (false, None) if magnifying => (
+            (false, None) if scaled => (
                 on_grid(bounds.x, root.x, phase.0),
                 on_grid(bounds.y, root.y, phase.1),
             ),
@@ -9086,7 +9090,7 @@ impl GpuRenderer {
         self.banding = banding;
         // Magnified, a glyph too large for the atlas is left out: it draws
         // again no finer than that glyph fits.
-        let coarser_glyphs = magnifying && factor > 1.;
+        let coarser_glyphs = scaled && factor > 1.;
         let outer = std::mem::replace(&mut self.layer_glyph_too_large, (0., coarser_glyphs));
         let (texture, result) =
             self.paint_layer(scene, items, bounds, texture, scale, &whole, true);
