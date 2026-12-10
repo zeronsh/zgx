@@ -2,7 +2,7 @@
 //! reactive properties update individual nodes without rebuilding their component.
 use crate::{
     affine::Affine,
-    compose_style::{Typography, Variants, mount_style_with_intrinsic},
+    compose_style::{Typography, mount_style_with_intrinsic},
     input::{EventContext, EventPhase, InputEvent, Navigation, PointerButton},
     reactive::{Runtime, ServiceScope, Signal},
     scene::{Layout, NodeId, NodeKind},
@@ -521,12 +521,11 @@ pub struct View {
     kind: Kind,
     styles: Styles,
     children: Vec<View>,
-    variants: Variants,
+    /// Boxed, as `disabled`, `events` and `focusable` are in `rare`: few
+    /// views set them, and every by-value move copies the view whole.
+    variants: crate::compose_style::ViewVariants,
     reactive_style: Option<crate::compose_style::DynamicStyle>,
-    disabled: Option<Box<dyn FnMut() -> bool>>,
     click: Option<Box<dyn FnMut(crate::input::Modifiers)>>,
-    events: Vec<EventListener>,
-    focusable: Option<bool>,
     id: Option<String>,
     /// Whose box it lays out as, and whether selectors find it.
     bits: Bits,
@@ -715,6 +714,12 @@ pub(crate) struct Rare {
     /// Its context menu, to the DOM (`context_menu`, `DOM_ONLY`).
     #[cfg(feature = "dom")]
     pub(crate) dom_menu: Option<__dom::DomMenu>,
+    /// `View::disabled`, `disabled_when`: whether it takes input, followed.
+    pub(crate) disabled: Option<Box<dyn FnMut() -> bool>>,
+    /// `View::on_event` and the handlers built on it.
+    pub(crate) events: Vec<EventListener>,
+    /// `View::focusable`: whether it takes focus, where it said.
+    pub(crate) focusable: Option<bool>,
 }
 /// What selectors find a view by besides its id: its classes, apart by
 /// spaces, and its hook name; for a tooltip's wrapper, which selectors
@@ -887,6 +892,13 @@ impl Rare {
     }
     /// `View::refine`'s part: what an outer view sets over its inner one.
     fn merge_into(self, inner: &mut Rare) {
+        inner.events.extend(self.events);
+        if self.focusable.is_some() {
+            inner.focusable = self.focusable;
+        }
+        if self.disabled.is_some() {
+            inner.disabled = self.disabled;
+        }
         if let Some(outer) = self.targets {
             merge_targets(outer, inner);
         }
@@ -1187,12 +1199,9 @@ impl View {
             kind,
             styles: Styles::new(),
             children: Vec::new(),
-            variants: Variants::default(),
+            variants: Default::default(),
             reactive_style: None,
-            disabled: None,
             click: None,
-            events: Vec::new(),
-            focusable: None,
             id: None,
             bits: Bits(Contents::Own as u8),
             mounted: Vec::new(),
@@ -1561,8 +1570,8 @@ impl View {
     /// composition reaches).
     #[doc(hidden)]
     pub fn filter_disabled(mut self, mut f: impl FnMut(bool) -> bool + 'static) -> Self {
-        let mut own = self.disabled.take();
-        self.disabled = Some(Box::new(move || f(own.as_mut().is_some_and(|own| own()))));
+        let mut own = self.rare.as_mut().and_then(|rare| rare.disabled.take());
+        self.rare_mut().disabled = Some(Box::new(move || f(own.as_mut().is_some_and(|own| own()))));
         self
     }
     /// The name assistive technology reads for it as `f` makes of its own
@@ -1694,11 +1703,15 @@ impl View {
         mut self,
         mut f: impl FnMut(&mut EventContext, &mut dyn FnMut(&mut EventContext)) + 'static,
     ) -> Self {
-        if self.events.is_empty() {
+        let Some(rare) = self
+            .rare
+            .as_deref_mut()
+            .filter(|rare| !rare.events.is_empty())
+        else {
             return self;
-        }
-        let mut listeners = std::mem::take(&mut self.events);
-        self.events.push(Box::new(move |cx: &mut EventContext| {
+        };
+        let mut listeners = std::mem::take(&mut rare.events);
+        rare.events.push(Box::new(move |cx: &mut EventContext| {
             f(cx, &mut |cx: &mut EventContext| {
                 for listener in &mut listeners {
                     listener(cx);
@@ -1940,7 +1953,7 @@ impl View {
     /// Inspect `EventContext::phase` to select a phase. Listeners run in declaration
     /// order, before built-in handlers; component wrapper listeners follow inner ones.
     pub fn on_event(mut self, callback: impl FnMut(&mut EventContext) + 'static) -> Self {
-        self.events.push(Box::new(callback));
+        self.rare_mut().events.push(Box::new(callback));
         self
     }
     /// Add scoped bindings and literal key contexts to this retained component.
@@ -1997,7 +2010,7 @@ impl View {
     /// Override whether this root accepts focus and participates in Tab traversal.
     /// Registering an event listener alone does not make a passive view focusable.
     pub fn focusable(mut self, focusable: bool) -> Self {
-        self.focusable = Some(focusable);
+        self.rare_mut().focusable = Some(focusable);
         self
     }
     /// Styles merged over the view's own while the pointer is over it.
@@ -2036,12 +2049,12 @@ impl View {
     /// Disable the view: it takes no clicks or focus, shows its
     /// `disabled_style`, and assistive technology reports it disabled.
     pub fn disabled(mut self, disabled: bool) -> Self {
-        self.disabled = Some(Box::new(move || disabled));
+        self.rare_mut().disabled = Some(Box::new(move || disabled));
         self
     }
     /// `disabled`, followed: it changes as what `disabled` reads does.
     pub fn disabled_when(mut self, disabled: impl FnMut() -> bool + 'static) -> Self {
-        self.disabled = Some(Box::new(disabled));
+        self.rare_mut().disabled = Some(Box::new(disabled));
         self
     }
     /// Keep an editor selectable and focusable while preventing user edits.
@@ -2203,8 +2216,9 @@ impl View {
     pub fn adjustable_keys(mut self) -> Self {
         let adjust = self.accessibility_mut().adjust.as_mut();
         adjust.expect("adjustable_keys follows adjustable").keys = true;
-        if self.focusable.is_none() {
-            self.focusable = Some(true);
+        let rare = self.rare_mut();
+        if rare.focusable.is_none() {
+            rare.focusable = Some(true);
         }
         self
     }
@@ -2864,10 +2878,6 @@ impl View {
     }
     // Wrapper properties refine the component's actual root without an extra layout box.
     fn refine(self, mut inner: View) -> View {
-        inner.events.extend(self.events);
-        if self.focusable.is_some() {
-            inner.focusable = self.focusable;
-        }
         if self.bits.contents() != Contents::Own {
             inner.bits.set_contents(self.bits.contents());
         }
@@ -2881,11 +2891,15 @@ impl View {
                 }
             }
         }
-        merge_variant(&mut inner.variants.hover, self.variants.hover);
-        merge_variant(&mut inner.variants.active, self.variants.active);
-        merge_variant(&mut inner.variants.focus, self.variants.focus);
-        merge_variant(&mut inner.variants.disabled, self.variants.disabled);
-        if let Some(outer) = self.variants.reactive {
+        // The inner view's variants are made only where the outer has some.
+        let mut outer = self.variants.into_set();
+        if let Some(outer) = &mut outer {
+            merge_variant(&mut inner.variants.hover, outer.hover.take());
+            merge_variant(&mut inner.variants.active, outer.active.take());
+            merge_variant(&mut inner.variants.focus, outer.focus.take());
+            merge_variant(&mut inner.variants.disabled, outer.disabled.take());
+        }
+        if let Some(outer) = outer.and_then(|outer| outer.reactive) {
             inner.variants.reactive = Some(match inner.variants.reactive.take() {
                 // Both change: each's latest, the outer's over the inner's.
                 Some(original) => {
@@ -2928,9 +2942,6 @@ impl View {
                 }),
                 None => outer,
             });
-        }
-        if self.disabled.is_some() {
-            inner.disabled = self.disabled;
         }
         if self.click.is_some() {
             inner.click = self.click;
@@ -7102,7 +7113,7 @@ fn mount_portal(
             ..Default::default()
         },
     );
-    if is_submenu && let Some(mut disabled) = view.disabled.take() {
+    if is_submenu && let Some(mut disabled) = view.rare.as_mut().and_then(|r| r.disabled.take()) {
         let weak = ui.downgrade();
         ui.bind(owner, move || {
             let disabled = disabled();
@@ -7443,7 +7454,7 @@ fn mount_portal_panel(
     });
     let explicit_placement = placement;
     let placement = placement.unwrap_or_default();
-    let panel_focusable = view.focusable.unwrap_or(true);
+    let panel_focusable = view.rare.as_ref().and_then(|r| r.focusable).unwrap_or(true);
     let layout_target = is_menu.then(|| ui.signal(None));
     if layout_target.is_some() || view.rare.is_some() {
         view.rare_mut().layout_target = layout_target.clone();
@@ -8588,11 +8599,14 @@ fn mount_element(
             || view.styles.border_width.is_some()
             || view.styles.rare().shadow.is_some()
             || view.reactive_style.is_some()
-            || view.variants.hover.is_some()
-            || view.variants.active.is_some()
-            || view.variants.focus.is_some()
-            || view.variants.disabled.is_some()
-            || view.variants.reactive.is_some();
+            || view.variants.is_set() && {
+                let variants = &*view.variants;
+                variants.hover.is_some()
+                    || variants.active.is_some()
+                    || variants.focus.is_some()
+                    || variants.disabled.is_some()
+                    || variants.reactive.is_some()
+            };
         if boxed {
             let label = View::new(kind);
             view.children.push(label);
@@ -9232,9 +9246,9 @@ fn open_element(
         Some(false) => ui.scene.borrow_mut().set_user_select(root, Some(false)),
         None => {}
     }
-    let focusable = view
-        .focusable
-        .unwrap_or(interactive || is_editor || is_slider || keyboard_navigation);
+    let own_focusable = rare.as_deref().and_then(|r| r.focusable);
+    let focusable =
+        own_focusable.unwrap_or(interactive || is_editor || is_slider || keyboard_navigation);
     // Prepend in reverse so declaration order is preserved even when a primitive
     // constructor (such as an editor) already registered its default handlers.
     if let Some(preview) = rare.as_deref_mut().and_then(|r| r.drag_preview.take()) {
@@ -9276,9 +9290,13 @@ fn open_element(
             environment.clone(),
         );
     }
-    for callback in view.events.into_iter().rev() {
-        let binding = ui.input.listen_first(root, callback);
-        ui.retain(root, binding);
+    if let Some(r) = rare.as_deref_mut()
+        && !r.events.is_empty()
+    {
+        for callback in std::mem::take(&mut r.events).into_iter().rev() {
+            let binding = ui.input.listen_first(root, callback);
+            ui.retain(root, binding);
+        }
     }
     if let Some(r) = rare.as_deref()
         && r.mount_flags != 0
@@ -9402,13 +9420,14 @@ fn open_element(
         false => rare.as_deref_mut().and_then(|r| r.layout_target.take()),
     };
     let image_fit = is_image.then(|| ui.signal(crate::style::ImagePlacement::default()));
-    if view.disabled.is_some()
+    let mut disabled = rare.as_deref_mut().and_then(|r| r.disabled.take());
+    if disabled.is_some()
         || environment
             .rare
             .as_ref()
             .is_some_and(|r| r.disabled.is_some())
     {
-        view.disabled = inherit_disabled(ui, root, &mut environment, view.disabled, &view.variants);
+        disabled = inherit_disabled(ui, root, &mut environment, disabled, &view.variants);
     }
     environment.typography = mount_style_with_intrinsic(
         ui,
@@ -9416,8 +9435,8 @@ fn open_element(
         view.styles,
         environment.typography,
         view.reactive_style,
-        view.variants,
-        view.disabled,
+        view.variants.take(),
+        disabled,
         focusable,
         image_intrinsic,
         layout_target,
@@ -9759,7 +9778,7 @@ fn open_element(
         accessible_label: rare.as_deref_mut().and_then(|r| r.accessible_label.take()),
         accessibility: rare.and_then(|r| r.accessibility.take()),
         mounted: view.mounted,
-        focusable_set: view.focusable.is_some(),
+        focusable_set: own_focusable.is_some(),
         environment,
         root,
         child_parent,
@@ -13231,3 +13250,14 @@ mod keyed_removal_tests {
 #[doc(hidden)]
 #[path = "dom.rs"]
 pub mod __dom;
+#[cfg(test)]
+mod view_size_tests {
+    /// A view moves whole through every builder call and level of mounting:
+    /// past 512 bytes, each move copies another 128 (`memcpy`'s step). What
+    /// few views set is boxed (`rare`, `variants`) to keep it under.
+    #[test]
+    fn a_view_is_at_most_512_bytes() {
+        let size = std::mem::size_of::<super::View>();
+        assert!(size <= 512, "a view is {size} bytes");
+    }
+}

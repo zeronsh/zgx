@@ -1362,8 +1362,8 @@ fn menu_item(
         }
     }
     // In a menu the arrows move among its items (one Tab stop: the menu).
-    if menu.is_some() && view.focusable.is_none() {
-        view.focusable = Some(false);
+    if menu.is_some() && view.rare.as_ref().is_none_or(|r| r.focusable.is_none()) {
+        view.rare_mut().focusable = Some(false);
     }
     let mut own = view.click.take();
     view.click = Some(match trigger.clone() {
@@ -1434,8 +1434,8 @@ fn submenu(
         anchor.id = Some(id);
     }
     // Disabled, its trigger is (it never opens).
-    if let Some(disabled) = view.disabled.take() {
-        anchor.disabled = Some(disabled);
+    if let Some(disabled) = view.rare.as_mut().and_then(|r| r.disabled.take()) {
+        anchor.rare_mut().disabled = Some(disabled);
     }
     let kind = OverlayKind::Submenu;
     overlay(
@@ -1528,8 +1528,10 @@ fn overlay(
         view.styles = defaults;
     }
     // Focus lands on the panel only with nothing in it to take it.
-    if view.focusable.is_none() && !matches!(kind, OverlayKind::Tooltip | OverlayKind::Layer) {
-        view.focusable = Some(false);
+    if view.rare.as_ref().is_none_or(|r| r.focusable.is_none())
+        && !matches!(kind, OverlayKind::Tooltip | OverlayKind::Layer)
+    {
+        view.rare_mut().focusable = Some(false);
     }
     // A bare button opening a menu is a menu button: a press opens it.
     if kind == OverlayKind::Menu
@@ -1861,7 +1863,13 @@ fn primitive(
 ) -> Element {
     let scope = own_scope.as_ref().unwrap_or(parent);
     let mut dropped = Vec::new();
-    let listeners = (!view.events.is_empty()).then(|| Listeners(std::mem::take(&mut view.events)));
+    let listeners = view
+        .rare
+        .as_mut()
+        .map(|r| std::mem::take(&mut r.events))
+        .filter(|events| !events.is_empty())
+        .map(Listeners);
+    let disabled = view.rare.as_mut().and_then(|r| r.disabled.take());
     let mut keymap = None;
     let mut focus_group = None;
     let mut context_menu = None;
@@ -1873,7 +1881,7 @@ fn primitive(
         // The DOM's own `id`, as the app wrote it: `[id=…]` finds it.
         attrs.push(("id", id));
     }
-    match view.focusable {
+    match view.rare.as_ref().and_then(|r| r.focusable) {
         Some(true) => attrs.push(("tabindex", "0".into())),
         Some(false) => attrs.push(("tabindex", "-1".into())),
         None => {}
@@ -2035,7 +2043,7 @@ fn primitive(
         }
         Some(styles)
     };
-    let variants = std::mem::take(&mut view.variants);
+    let variants = view.variants.take();
     if variants.reactive.is_some() {
         dropped.push("reactive_interaction");
     }
@@ -2057,7 +2065,7 @@ fn primitive(
         attrs,
         bound_attrs,
         click: view.click.take(),
-        disabled: view.disabled.take(),
+        disabled,
         children: std::mem::take(&mut view.children),
         conditional,
         on_mount: std::mem::take(&mut view.mounted),

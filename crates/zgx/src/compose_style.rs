@@ -192,6 +192,50 @@ pub(crate) struct Variants {
     /// them.
     pub reactive: Option<InteractionStyles>,
 }
+/// A view's `Variants`, boxed: most views set none, and a view moves whole
+/// through every builder call and level of mounting (72 bytes inline
+/// took it past 512, a copy's step). Read unset, it is empty; written, it
+/// is made.
+#[derive(Default)]
+pub(crate) struct ViewVariants(Option<Box<Variants>>);
+impl ViewVariants {
+    /// Its variants, taken out of it: empty where none were set.
+    pub(crate) fn take(&mut self) -> Variants {
+        self.0.take().map_or_else(Variants::default, |boxed| *boxed)
+    }
+    /// Whether any was ever written: an unset one is empty.
+    pub(crate) fn is_set(&self) -> bool {
+        self.0.is_some()
+    }
+    /// Its variants, where any were set.
+    pub(crate) fn into_set(self) -> Option<Variants> {
+        self.0.map(|boxed| *boxed)
+    }
+}
+/// What an unset `ViewVariants` reads as.
+struct Unset(Variants);
+// SAFETY: every field is `None` and never written (`ViewVariants` makes its
+// own to write), so nothing in it is ever touched from two threads.
+unsafe impl Sync for Unset {}
+static UNSET: Unset = Unset(Variants {
+    hover: None,
+    active: None,
+    focus: None,
+    disabled: None,
+    defaults: [None; 3],
+    reactive: None,
+});
+impl std::ops::Deref for ViewVariants {
+    type Target = Variants;
+    fn deref(&self) -> &Variants {
+        self.0.as_deref().unwrap_or(&UNSET.0)
+    }
+}
+impl std::ops::DerefMut for ViewVariants {
+    fn deref_mut(&mut self) -> &mut Variants {
+        self.0.get_or_insert_default()
+    }
+}
 /// What a box laid out as its child with nothing to style passes on: the
 /// typography around it (`mount_style_with_intrinsic`), its own work kept
 /// off the path every other node's mount takes.
