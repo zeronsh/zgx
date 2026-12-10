@@ -577,4 +577,20 @@ fn a_flex_basis_holds_its_padding_and_border_and_shrinking_weighs_content() {
             "{id}: {width} != Chrome's {chrome}"
         );
     }
+    // A grid item set smaller than its padding gives its row its padding.
+    let mut ui = Ui::new(400., 300.);
+    let view = ui.mount(
+        div()
+            .grid()
+            .id("g")
+            .w(300.)
+            .grid_template_columns("100 1fr".parse().unwrap())
+            .items_start()
+            .child(div().id("a").w(2.).h(2.).p(10.))
+            .child(div().id("b").h(10.)),
+    );
+    ui.prepare_frame();
+    let a = bounds(&ui, &view, "a");
+    assert_eq!((a.width, a.height), (20., 20.));
+    assert_eq!(bounds(&ui, &view, "g").height, 20.);
 }

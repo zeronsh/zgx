@@ -60,6 +60,9 @@ caches as they were.
    around it, so a flex line floors a flex base at them and weighs a
    shrinking leaf by its content alone, as CSS does. Before, zgx gave its
    leaves no padding: `basis = 0` with 50 of padding grew from 0, not 50.
+   In `src/compute/grid/types/grid_item.rs`, a grid item's known size is
+   no smaller than its padding and border, so a 2-high item with 10 of
+   padding gives its row 20, as in CSS.
 
 Drop the fork when a taffy release keeps the gaps, keys children's
 results by their parent's layout mode, passes known sizes to a leaf's
