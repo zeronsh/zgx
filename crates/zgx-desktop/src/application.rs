@@ -191,6 +191,30 @@ impl Default for WindowOptions {
     }
 }
 /// Some window has an `on_close_requested`: a quit waits for it.
+/// When the compositor says the scroll being handled happened, on
+/// `Instant`'s clock. winit says it in the compositor's milliseconds, which
+/// are `CLOCK_MONOTONIC`'s (libinput's), as `Instant` is on Linux: an app
+/// busy drawing takes a swipe's events together, and paged views measure
+/// the fingers' speed by these (`Ui::set_scroll_time`), as macOS's by
+/// `coast::event_time`. None where it doesn't say, or says more than a
+/// second off.
+#[cfg(all(target_os = "linux", zgx_winit_patched))]
+fn wayland_scroll_time() -> Option<std::time::Instant> {
+    let time = winit::platform::wayland::event_time()?;
+    let now = std::time::Instant::now();
+    let mut clock = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: `clock` is a valid out-pointer for the duration of the call.
+    if unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut clock) } != 0 {
+        return None;
+    }
+    let ms = (clock.tv_sec as u64 * 1000 + clock.tv_nsec as u64 / 1_000_000) as u32;
+    let age = ms.wrapping_sub(time);
+    (age < 1000).then(|| now - std::time::Duration::from_millis(age.into()))
+}
+
 #[cfg(all(target_os = "macos", zgx_winit_patched))]
 static CLOSE_HANDLERS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// Whether AppKit may quit the app now. A session that ends (a logout, a
@@ -5712,6 +5736,18 @@ impl Host {
         Ok(())
     }
     fn window_event(&mut self, event: WindowEvent) -> Result<(), Box<dyn Error>> {
+        // A Wayland scroll's own time, while it is handled.
+        #[cfg(all(target_os = "linux", zgx_winit_patched))]
+        if matches!(event, WindowEvent::MouseWheel { .. }) {
+            self.context.ui.set_scroll_time(wayland_scroll_time());
+            let handled = self.window_event_untimed(event);
+            self.context.ui.set_scroll_time(None);
+            return handled;
+        }
+        self.window_event_untimed(event)
+    }
+
+    fn window_event_untimed(&mut self, event: WindowEvent) -> Result<(), Box<dyn Error>> {
         // On Wayland the compositor holds the pointer while it has the drag,
         // and gives it back at the drop, before the drop's target finishes
         // with it: a press then is a new gesture, which that drag's end must
@@ -6394,6 +6430,25 @@ impl Host {
                         winit::event::TouchPhase::Ended | winit::event::TouchPhase::Cancelled
                     )
                 {
+                    // The motion the refreshes have not applied yet, first:
+                    // an app busy drawing takes the fingers' last scrolls with
+                    // their lift, and a paged view measures the lift by them.
+                    let wheel = self.scroll.wheel_only();
+                    if let Some((delta_x, delta_y)) = self.scroll.flush() {
+                        zgx_gpu::present_log::log(|| {
+                            format!("scroll-applied source=lift dx={delta_x:.3} dy={delta_y:.3}")
+                        });
+                        let (x, y) = self.scroll.position;
+                        self.dispatch_wheel(
+                            InputEvent::Scroll {
+                                x,
+                                y,
+                                delta_x,
+                                delta_y,
+                            },
+                            wheel,
+                        )?;
+                    }
                     let ui = &self.context.ui;
                     ui.paging_gesture(zgx::input::ScrollGesture::Ended);
                 }
