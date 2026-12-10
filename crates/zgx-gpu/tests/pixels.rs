@@ -1675,18 +1675,21 @@ fn declarative_scroll_clips_children_and_repairs_damage_without_relayout() {
             "scroll={position}, height={allocation}"
         );
         let pixel = |x: usize, y: usize| &partial[(y * 128 + x) * 4..(y * 128 + x) * 4 + 4];
-        assert_eq!(pixel(64, 4), &[16, 32, 48, 255]);
-        assert_eq!(pixel(64, allocation as usize - 4), &[16, 32, 48, 255]);
-        let row = ((offset.get() + 2.) / 20.).floor() as usize;
-        assert_eq!(
-            pixel(64, 10),
-            if row.is_multiple_of(2) {
-                &[238, 51, 34, 255]
-            } else {
-                &[34, 68, 238, 255]
+        // Its padding scrolls with its rows, as a CSS scroll container's:
+        // down `y`, the background in the padding before and after them,
+        // otherwise the row there.
+        let shown = |y: usize| {
+            let along = y as f32 + offset.get() - 8.;
+            match (0. ..160.).contains(&along) {
+                false => [16, 32, 48, 255],
+                true if ((along / 20.).floor() as usize).is_multiple_of(2) => [238, 51, 34, 255],
+                true => [34, 68, 238, 255],
             }
-        );
-        assert!(offset.get() <= (160. - (allocation - 16.)).max(0.));
+        };
+        for y in [4, 10, allocation as usize - 4] {
+            assert_eq!(pixel(64, y), &shown(y), "scroll={position}, y={y}");
+        }
+        assert!(offset.get() <= (176. - allocation).max(0.));
     }
 }
 
@@ -1796,19 +1799,22 @@ fn horizontal_scroll_clips_padding_and_repairs_compositor_damage() {
             "offset={position} width={allocation}"
         );
         let pixel = |x: usize, y: usize| &partial[(y * 176 + x) * 4..(y * 176 + x) * 4 + 4];
-        assert_eq!(pixel(4, 40), &[16, 32, 48, 255]);
-        assert_eq!(pixel(allocation as usize - 4, 40), &[16, 32, 48, 255]);
-        assert_eq!(pixel(12, 4), &[16, 32, 48, 255]);
-        let cell = ((offset.get() + 2.) / 40.).floor() as usize;
-        assert_eq!(
-            pixel(10, 40),
-            if cell.is_multiple_of(2) {
-                &[238, 51, 34, 255]
-            } else {
-                &[34, 68, 238, 255]
+        // Its padding scrolls across with its cells (CSS's): across `x`,
+        // the background in the padding before and after them, otherwise
+        // the cell there. Above them its padding stays.
+        let shown = |x: usize| {
+            let along = x as f32 + offset.get() - 8.;
+            match (0. ..320.).contains(&along) {
+                false => [16, 32, 48, 255],
+                true if ((along / 40.).floor() as usize).is_multiple_of(2) => [238, 51, 34, 255],
+                true => [34, 68, 238, 255],
             }
-        );
-        assert!(offset.get() <= 320. - (allocation - 16.));
+        };
+        for x in [4, 10, allocation as usize - 4] {
+            assert_eq!(pixel(x, 40), &shown(x), "offset={position}, x={x}");
+        }
+        assert_eq!(pixel(12, 4), &[16, 32, 48, 255]);
+        assert!(offset.get() <= 336. - allocation);
     }
 }
 
@@ -1834,9 +1840,10 @@ fn overlay_scrollbar_thumb_translates_and_clears_when_content_shrinks() {
             ),
     );
     let mut previous_extent = 0.;
-    // The platform's thumb at rest, in a track at the content's edge (120):
-    // zgx's 6 across an 8 track and at least 24 long; GNOME's 8 across a 12
-    // track and at least 40; Windows' 6 across a 12 track and at least 30,
+    // The platform's thumb at rest, in a track at the padding box's edge
+    // (128), its padding scrolling with its content as CSS's: zgx's 6
+    // across an 8 track and at least 24 long; GNOME's 8 across a 12 track
+    // and at least 40; Windows' 6 across a 12 track and at least 30,
     // between arrow buttons 12 long at each end. Each rounded, its ends 2 in.
     // (track, across, least, arrows)
     let (track, across, least, arrows) = if cfg!(target_os = "linux") {
@@ -1846,7 +1853,7 @@ fn overlay_scrollbar_thumb_translates_and_clears_when_content_shrinks() {
     } else {
         (8, 6, 24, 0)
     };
-    let left = 120 - track + (track - across) / 2;
+    let left = 128 - track + (track - across) / 2;
     for (position, height, shown) in [
         (0., 400., true),
         (168., 400., true),
@@ -1876,13 +1883,13 @@ fn overlay_scrollbar_thumb_translates_and_clears_when_content_shrinks() {
             .enumerate()
             .filter(|(_, p)| **p == accent)
             .map(|(i, _)| (i % 128, i / 128))
-            .filter(|(_, row)| *row >= 8 + arrows && *row < 8 + 64 - arrows)
+            .filter(|(_, row)| *row >= arrows && *row < 80 - arrows)
             .collect();
         if shown {
-            // Along the 64 the padding leaves (less its arrows), over the
-            // 336 it scrolls.
-            let along = 64 - 2 * arrows;
-            let y = 8 + arrows + ((along - least) as f32 * position / 336.) as usize;
+            // Along its 80 (less its arrows), over the 336 it scrolls (its
+            // 400 and its padding's 16, less its 80).
+            let along = 80 - 2 * arrows;
+            let y = arrows + ((along - least) as f32 * position / 336.) as usize;
             assert!(
                 visible.contains(&(left + across / 2, y + least / 2)),
                 "thumb at {y}: {visible:?}"

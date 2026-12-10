@@ -10171,11 +10171,21 @@ pub(crate) fn focus_movement(
     target: NodeId,
     viewport: NodeId,
     horizontal: bool,
+    content: Option<NodeId>,
 ) -> Option<f64> {
-    let padding = ui.scroll_padding(viewport);
+    let mut padding = ui.scroll_padding(viewport);
     let scene = ui.scene.borrow();
     if !scene.contains(target) || !scene.contains(viewport) {
         return None;
+    }
+    // The view's own padding scrolls with its content (`content`), and
+    // focus shows clear of it too, as it showed inside the padding box.
+    if let Some(own) = content.filter(|&content| scene.contains(content)) {
+        let own = scene.padding(own);
+        padding.top += own.top;
+        padding.right += own.right;
+        padding.bottom += own.bottom;
+        padding.left += own.left;
     }
     let target = scene.bounds(target);
     let shown = crate::scroll_reveal::padded(scene.bounds(viewport), padding);
@@ -10331,7 +10341,7 @@ pub(crate) fn reveal_in_list(
     if ui.input.focused() != Some(target) {
         return;
     }
-    let Some(movement) = focus_movement(&ui, target, viewport, false) else {
+    let Some(movement) = focus_movement(&ui, target, viewport, false, None) else {
         return;
     };
     if movement != 0. {
@@ -10398,7 +10408,13 @@ impl ScrollReveal {
         if ui.input.focused() != Some(target) || !ui.scene.borrow().contains(self.root) {
             return;
         }
-        let Some(movement) = focus_movement(ui, target, self.viewport, self.horizontal) else {
+        let Some(movement) = focus_movement(
+            ui,
+            target,
+            self.viewport,
+            self.horizontal,
+            Some(self.content),
+        ) else {
             return;
         };
         let along = |size: (f32, f32)| if self.horizontal { size.0 } else { size.1 };
@@ -10477,7 +10493,8 @@ fn mount_scroll(
         horizontal && scene.direction(root) == crate::scene::Direction::Rtl
     };
     let size = ui.observe_content_size(root);
-    let extent = ui.observe_content_size(content);
+    // What it holds with its padding, which scrolls with it (`content`'s).
+    let extent = ui.observe_size(content);
     // What a trackpad stretches it by past an edge (`elastic`): zero unless
     // the host scrolls elastically.
     let stretch = crate::elastic::register(

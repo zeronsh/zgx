@@ -66,21 +66,25 @@ def main():
             key("r")
             screenshot=ImageGrab.grab(xdisplay=display)
             screenshot.save(args.output / f"scrollbars-{stage}.png")
-            # GNOME's thumb: its slider the text at 20% over the content,
-            # or scrollbar.thumb.active (the text) while it has focus.
-            thumb_colors=((100,115,131),(229,237,247))
-            vertical=[y for y in range(76,220) if screenshot.getpixel((origin_x+212,origin_y+y))[:3] in thumb_colors]
-            horizontal=[x for x in range(248,472) if screenshot.getpixel((origin_x+x,origin_y+136))[:3] in thumb_colors]
+            # GNOME's thumb: its slider the text at 20% over the content
+            # (a row, or the view's padding, where the bars now sit), or
+            # scrollbar.thumb.active (the text) while it has focus.
+            thumb_colors=((100,115,131),(72,85,100),(229,237,247))
+            vertical=[y for y in range(68,228) if screenshot.getpixel((origin_x+218,origin_y+y))[:3] in thumb_colors]
+            horizontal=[x for x in range(240,480) if screenshot.getpixel((origin_x+x,origin_y+142))[:3] in thumb_colors]
             samples.append({"stage":stage,"vertical_thumb_pixels":len(vertical),"horizontal_thumb_pixels":len(horizontal)})
             if stage==8:
-                empty_pixels = [screenshot.getpixel((origin_x+x,origin_y+y))[:3] for x,y in ((212,200),(460,136))]
+                empty_pixels = [screenshot.getpixel((origin_x+x,origin_y+y))[:3] for x,y in ((218,200),(460,142))]
                 if vertical or horizontal or any(pixel != (32,48,64) for pixel in empty_pixels):
                     raise AssertionError("scrollbar remained visible without overflow")
-            # Thumbs span the track (the viewport less GNOME's 4 at each
-            # end) times viewport/content, less a 2px inset at each end:
-            # 136*144/320-4 and 216*224/640-4. Rounded ends blend one pixel
-            # each.
-            elif not (55<=len(vertical)<=59 and 70<=len(horizontal)<=74):
+            # Bars sit at the views' padding box edges (their padding
+            # scrolls with what they hold, as CSS's). Thumbs span the track
+            # (the view less GNOME's 4 at each end) times view/content
+            # (rows and padding), less a 2px inset at each end:
+            # 152*160/336-4 and 232*240/656-4 (the focused vertical one
+            # draws about 2 longer: 71 measured). Rounded ends blend one
+            # pixel each.
+            elif not (68<=len(vertical)<=73 and 79<=len(horizontal)<=84):
                 raise AssertionError(f"missing native scrollbar thumbs: {samples[-1]}")
         def drag(x,y,end_x,end_y):
             xdo("mousemove","--window",window,x,y,"mousedown",1)
@@ -89,9 +93,9 @@ def main():
             xdo("mouseup",1)
             time.sleep(.15)
 
-        click(212,205)  # Track click pages down by the 144px viewport.
+        click(218,205)  # Track click pages down by the 160px view.
         report(1)
-        drag(212,170,212,300)  # Captured pointer travels outside viewport.
+        drag(218,170,218,300)  # Captured pointer travels outside viewport.
         report(2)
         key("Home")
         report(3)
@@ -101,7 +105,7 @@ def main():
         report(5)
         key("Next")
         report(6)
-        drag(270,136,530,136)
+        drag(270,142,530,142)
         report(7)
         click(100,262)
         report(8)
@@ -112,7 +116,7 @@ def main():
         (args.output / "scrollbars.log").write_text(output)
         if app.returncode:
             raise RuntimeError(output)
-        required = ["SNAPSHOT 1 vertical=144.000 horizontal=0.000 count=8", "SNAPSHOT 2 vertical=176.000 horizontal=0.000 count=8", "SNAPSHOT 3 vertical=0.000 horizontal=0.000 count=8", "SNAPSHOT 4 vertical=176.000 horizontal=0.000 count=8", "SNAPSHOT 5 vertical=32.000 horizontal=0.000 count=8", "SNAPSHOT 6 vertical=176.000 horizontal=0.000 count=8", "SNAPSHOT 7 vertical=176.000 horizontal=416.000 count=8", "SNAPSHOT 8 vertical=0.000 horizontal=0.000 count=2", "SCROLLBARS vertical=0.000 horizontal=0.000 count=2 reports=8"]
+        required = ["SNAPSHOT 1 vertical=160.000 horizontal=0.000 count=8", "SNAPSHOT 2 vertical=176.000 horizontal=0.000 count=8", "SNAPSHOT 3 vertical=0.000 horizontal=0.000 count=8", "SNAPSHOT 4 vertical=176.000 horizontal=0.000 count=8", "SNAPSHOT 5 vertical=16.000 horizontal=0.000 count=8", "SNAPSHOT 6 vertical=176.000 horizontal=0.000 count=8", "SNAPSHOT 7 vertical=176.000 horizontal=416.000 count=8", "SNAPSHOT 8 vertical=0.000 horizontal=0.000 count=2", "SCROLLBARS vertical=0.000 horizontal=0.000 count=2 reports=8"]
         if any(item not in output for item in required):
             raise AssertionError(output)
         result = {"platform": "X11/Xvfb", "scale": 1, "result": "pass", "checks": ["vertical track paging", "captured thumb drag", "Home End PageUp PageDown", "horizontal thumb drag", "hide without overflow", "shrink offset clamp", "automatic close"], "pixel_samples": samples, "limitations": "Software rendering; does not validate macOS or hardware GPUs."}
