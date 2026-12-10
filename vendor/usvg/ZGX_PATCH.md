@@ -26,3 +26,18 @@ Chrome on average across the pane).
   is: `dead_code` is allowed there (`lib.rs`).
 
 Drawing such a stroke is `zgx-resvg`'s (`vendor/resvg/ZGX_PATCH.md`).
+
+## A host's viewport
+
+An SVG shown as an image (zgx's `svg` view, a page's `<img>`) is drawn into
+its box, which Blink makes the document's viewport: the root's `viewBox` fits
+it by its `preserveAspectRatio` (`none` stretches, `slice` fills and crops,
+`xMinYMin` and the rest align), and a root with a size but no `viewBox` is
+stretched to it. usvg sized the tree by the document's own width and height,
+and zgx fitted that whole and centred whatever the root asked for: 49 to 68/255
+off Chrome on average across such a pane.
+
+`Options::viewport` (`parser/options.rs`): the tree takes that size and the
+root's `viewBox` (or, without one, its own size, `preserveAspectRatio="none"`;
+a root with no size of its own is drawn unscaled from the corner) maps into
+it (`parser/converter.rs`, `convert_doc`). `None`, the default, is upstream's.
