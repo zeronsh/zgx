@@ -311,6 +311,88 @@ computed! {
     bool: ComputeBool, zgx_computed_bool_new;
 }
 
+macro_rules! debounced {
+    ($($ty:ty: $new:ident;)*) => {$(
+        #[doc = concat!("A `", stringify!($ty), "` state following `source` once it has stayed")]
+        /// unchanged for `ms` milliseconds (Luau's `ui.debounced(state, ms,
+        /// { every })`): a search's query, so a load keyed by it waits for
+        /// the typing to stop. Each change begins one timer again (no frames
+        /// meanwhile). With `every`, what reads it is told at each rest, even
+        /// at the value it already held. It lives until
+        /// [`zgx_computed_release`] (a wait still out then writes nothing),
+        /// or its runtime ends.
+        ///
+        /// # Safety
+        #[doc = concat!("`runtime` is live; `source` a live `", stringify!($ty), "` state.")]
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn $new(
+            runtime: *const Runtime,
+            source: *const c_void,
+            ms: f64,
+            every: bool,
+        ) -> *const c_void {
+            // SAFETY: the caller's.
+            let runtime = unsafe { &*runtime };
+            // SAFETY: the caller's.
+            let source = unsafe { lent::<$ty>(source) }.clone();
+            let period = std::time::Duration::from_secs_f64(
+                if ms.is_finite() { ms.max(0.) / 1000. } else { 0. },
+            );
+            let out = runtime.signal(source.with_untracked(Clone::clone));
+            // Each change begins the wait again; the timer that outlives the
+            // rest writes what the source then holds.
+            let generation = std::rc::Rc::new(std::cell::Cell::new(0u64));
+            let (write, read, mine) = (out.clone(), source.clone(), generation.clone());
+            let mut first = true;
+            let effect = runtime.effect(move || {
+                source.with(|_| ());
+                if std::mem::take(&mut first) {
+                    return;
+                }
+                let now = mine.get().wrapping_add(1);
+                mine.set(now);
+                let (mine, write, read) = (mine.clone(), write.clone(), read.clone());
+                zgx_script::native::areas::reactive::spawn(async move {
+                    zgx::timer::sleep(period).await;
+                    if mine.get() == now {
+                        let held = read.with_untracked(Clone::clone);
+                        if every {
+                            write.mutate(|was| {
+                                *was = held;
+                                true
+                            });
+                        } else {
+                            write.set(held);
+                        }
+                    }
+                });
+            });
+            let handle = out.into_raw();
+            let release = Box::new(move || {
+                generation.set(u64::MAX);
+                // SAFETY: the caller's handle, given back once.
+                drop(unsafe { Signal::<$ty>::from_raw(handle) });
+            });
+            computing(
+                handle as usize,
+                Computing {
+                    runtime: runtime.downgrade(),
+                    effect,
+                    release,
+                    key: None,
+                },
+            );
+            handle.cast()
+        }
+    )*};
+}
+debounced! {
+    i64: zgx_debounced_int;
+    f64: zgx_debounced_num;
+    bool: zgx_debounced_bool;
+    String: zgx_debounced_str;
+}
+
 /// Stops a computed value and lets go of the caller's handle: what shows it
 /// keeps its last value.
 ///

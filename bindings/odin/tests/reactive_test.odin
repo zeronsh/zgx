@@ -2,6 +2,7 @@
 package zgx_test
 
 import "core:fmt"
+import "core:slice"
 import "core:testing"
 import ui "lib:zgx"
 
@@ -350,4 +351,71 @@ rows_read_what_the_nodes_above_their_builder_provided :: proc(t: ^testing.T) {
 	ui.wait(h, 50)
 	testing.expect(t, ui.has_text(h, "switch 2: dark"))
 	testing.expect(t, ui.has_text(h, "hidden: dark"))
+}
+
+@(test)
+a_debounced_state_follows_once_its_source_rests :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	query := ui.state("a")
+	settled := ui.debounced(query, 100)
+	defer ui.release_computed(settled)
+	ui.mount(h, ui.column({ui.text({settled})}))
+	ui.set(query, "ab")
+	ui.wait(h, 60)
+	ui.set(query, "abc")
+	ui.wait(h, 60)
+	// Typing again began the wait again.
+	testing.expect_value(t, ui.peek(settled), "a")
+	ui.wait(h, 80)
+	testing.expect_value(t, ui.peek(settled), "abc")
+	testing.expect(t, ui.has_text(h, "abc"))
+	// `every`: told at a rest at the value it held.
+	offset := ui.state(10)
+	rested := ui.debounced(offset, 50, every = true)
+	defer ui.release_computed(rested)
+	debounced_rested = rested
+	told := ui.effect(proc() {_ = ui.get(debounced_rested); debounced_rests += 1})
+	defer ui.release_effect(told)
+	debounced_rests = 0
+	ui.set(offset, 20)
+	ui.set(offset, 10)
+	ui.wait(h, 100)
+	testing.expect_value(t, debounced_rests, 1)
+	testing.expect_value(t, ui.peek(rested), 10)
+}
+debounced_rested: ui.Int
+debounced_rests: int
+
+sorted_prices := [?]f64{30, 10, 20, 10, 40}
+sorted_cheap_only: ui.Bool
+
+@(test)
+a_sorted_list_keeps_its_order_as_its_source_changes :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	rows := ui.items_of(0, 1, 2, 3)
+	defer ui.release_items(rows)
+	sorted_cheap_only = ui.state(false)
+	by_price := ui.sorted_items(rows, proc(a, b: u64) -> bool {return sorted_prices[a] < sorted_prices[b]}, proc(w: u64) -> bool {
+		return !ui.get(sorted_cheap_only) || sorted_prices[w] < 25
+	})
+	defer ui.release_sorted(by_price)
+	// Equal prices (1 and 3) keep the source's order.
+	testing.expect(t, slice.equal(ui.read_items(by_price.items, context.temp_allocator), []u64{1, 3, 2, 0}))
+	ui.push(rows, 4)
+	ui.remove_at(rows, 1)
+	ui.wait(h, 1)
+	testing.expect(t, slice.equal(ui.read_items(by_price.items, context.temp_allocator), []u64{3, 2, 0, 4}))
+	// A state `keep` reads filters it again.
+	ui.set(sorted_cheap_only, true)
+	ui.wait(h, 1)
+	testing.expect(t, slice.equal(ui.read_items(by_price.items, context.temp_allocator), []u64{3, 2}))
+	ui.set(sorted_cheap_only, false)
+	descending := ui.sorted_items(rows, proc(a, b: u64) -> bool {return sorted_prices[a] < sorted_prices[b]}, descending = true)
+	defer ui.release_sorted(descending)
+	ui.push(rows, 1)
+	ui.wait(h, 1)
+	// Last first, equal prices (3, then 1) still in the source's order.
+	testing.expect(t, slice.equal(ui.read_items(descending.items, context.temp_allocator), []u64{4, 0, 2, 3, 1}))
 }

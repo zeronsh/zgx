@@ -902,7 +902,24 @@ computed :: proc {
 	computed_bool_with,
 }
 // Stops a computed value: what shows it keeps its last value.
-release_computed :: proc(s: $S) where S == Int || S == Num || S == Bool {zgx_computed_release(rawptr(s))}
+release_computed :: proc(s: $S) where S == Int || S == Num || S == Bool || S == Str {zgx_computed_release(rawptr(s))}
+
+// A state following `s` once it has stayed unchanged for `ms` milliseconds
+// (Luau's `ui.debounced(state, ms, { every })`): a search box's query, so
+// what loads by it waits for the typing to stop. Each change begins one
+// timer again (no frames meanwhile); with `every`, what reads it is told at
+// each rest, even at the value it already held (a view scrolled away and
+// back to where it last rested). `release_computed` stops it.
+debounced_int :: proc(s: Int, ms: f64, every := false) -> Int {return Int(zgx_debounced_int(current_runtime, rawptr(s), ms, every))}
+debounced_num :: proc(s: Num, ms: f64, every := false) -> Num {return Num(zgx_debounced_num(current_runtime, rawptr(s), ms, every))}
+debounced_bool :: proc(s: Bool, ms: f64, every := false) -> Bool {return Bool(zgx_debounced_bool(current_runtime, rawptr(s), ms, every))}
+debounced_str :: proc(s: Str, ms: f64, every := false) -> Str {return Str(zgx_debounced_str(current_runtime, rawptr(s), ms, every))}
+debounced :: proc {
+	debounced_int,
+	debounced_num,
+	debounced_bool,
+	debounced_str,
+}
 
 // States: one pointer each, read and set by one call.
 
