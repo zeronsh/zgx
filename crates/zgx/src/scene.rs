@@ -10151,7 +10151,9 @@ impl Scene {
         }
     }
     /// How far below its place `id` holds to stay `top` below its scroll
-    /// view's top, its box staying inside its parent's content box.
+    /// view's top, inside the view's padding (which scrolls with its
+    /// content, as Chrome holds it inside a scroll container's), its box
+    /// staying inside its parent's content box.
     fn sticky_offset(&self, id: NodeId, top: f32) -> f32 {
         let Some(content) = self.ancestors(id).find(|node| self.node(*node).scroll_copy) else {
             return 0.;
@@ -10168,7 +10170,13 @@ impl Scene {
         let room = inside.y + inside.height - padding - own.y - own.height - style.margin.bottom;
         let scrolled = -self.node(content).transform.y;
         let natural = own.y - self.node(content).bounds.y;
-        (scrolled + top - natural).min(room).max(0.)
+        let content_style = self.style(content);
+        let inside_padding = content_style
+            .padding_edges
+            .map_or(content_style.padding, |edges| edges.top);
+        (scrolled + top + inside_padding - natural)
+            .min(room)
+            .max(0.)
     }
     /// `id`'s `z` (0 unless raised).
     pub fn z(&self, id: NodeId) -> i32 {
