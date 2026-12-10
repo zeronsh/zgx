@@ -10884,6 +10884,11 @@ pub(crate) fn apply<S: Styled>(s: S, prop: Prop, lit: &Lit) -> S {
                 None => s,
             }
         }
+        // CSS's `clip-path`; one zgx can't read, none.
+        (ClipPath, Lit::Str(v)) => match zgx::decoration::CssClipPath::parse(v) {
+            Some(clip) => s.css_clip_path(clip),
+            None => s,
+        },
         // CSS `mix-blend-mode` names; another leaves it normal.
         (Blend, Lit::Str(v)) => s.blend(zgx::scene::BlendMode::parse(v).unwrap_or_default()),
         (Fade, Lit::Pair(top, bottom)) => s.fade_edges(*top, *bottom),

@@ -781,6 +781,37 @@ fn filter_takes_css_filters() {
     assert_eq!(gray.uniforms.params[0], [3., 1., 0., 0.]);
 }
 
+/// `clip_path` takes CSS's `clip-path`: the box shows through a mask of
+/// its shape, made at the flush for its size; one zgx can't read is none.
+/// Following a state, it changes with it.
+#[test]
+fn clip_path_takes_css_clip_paths() {
+    let mut h = Harness::inline(
+        r##"local c = ui.state("c", "circle(50%)")
+        return ui.column {
+            ui.div { id = "padded", w = 80, h = 40, border = 4, bg = "#fff", clip_path = "padding-box" },
+            ui.div { id = "followed", w = 40, h = 40, bg = "#fff", clip_path = c },
+            ui.div { id = "unread", w = 40, h = 40, bg = "#fff", clip_path = "url(#c)" },
+            ui.button { id = "swap", on_click = function() c:set("inset(10px)") end } }"##,
+    );
+    h.ui.prepare_frame();
+    h.ui.scene.borrow_mut().flush();
+    let ids = ["padded", "followed", "unread"].map(|id| h.find(id).unwrap());
+    {
+        let scene = h.ui.scene.borrow();
+        let padded = scene.mask(ids[0]).expect("a padding box's mask");
+        assert_eq!((padded.offset, padded.size), ((4., 4.), (72., 32.)));
+        assert_eq!(scene.mask(ids[1]).expect("a circle's").size, (40., 40.));
+        assert!(scene.mask(ids[2]).is_none());
+    }
+    h.click("swap");
+    h.ui.prepare_frame();
+    h.ui.scene.borrow_mut().flush();
+    let scene = h.ui.scene.borrow();
+    let inset = scene.mask(ids[1]).expect("an inset's");
+    assert_eq!((inset.offset, inset.size), ((10., 10.), (20., 20.)));
+}
+
 /// `text_gradient` and `text_radial` fill text with a gradient; text
 /// without one is no layer.
 #[test]

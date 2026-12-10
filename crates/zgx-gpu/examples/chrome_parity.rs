@@ -29,6 +29,8 @@ use zgx_gpu::GpuRenderer;
 
 #[path = "chrome_parity/borders.rs"]
 mod borders;
+#[path = "chrome_parity/clips.rs"]
+mod clips;
 #[path = "chrome_parity/filters.rs"]
 mod filters;
 
@@ -814,6 +816,7 @@ fn scenes() -> Vec<Scene> {
     .chain(shadows::scenes())
     .chain(outlines::scenes())
     .chain(filters::scenes())
+    .chain(clips::scenes())
     .collect()
 }
 

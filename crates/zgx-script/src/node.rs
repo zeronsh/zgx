@@ -2389,6 +2389,7 @@ props! {
     // After the transforms, so that the props before keep their numbers
     // (the C interface's, Odin's `Style`).
     "filter" => Filter: Str,
+    "clip_path" => ClipPath: Str,
 }
 
 /// Per-script data the `ui` library reads.
