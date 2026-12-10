@@ -639,6 +639,35 @@ session_set_palette :: proc(s: Session, palette: Term_Palette) {
 	palette := palette
 	zgx_session_set_palette(rawptr(s), &palette)
 }
+// The colour, 0xRRGGBB, at `index` as programs number them: 0-15 ANSI,
+// 16-231 the cube, 232-255 greys, then foreground 256, background 257,
+// cursor 258, the ANSI eight dimmed 259-266, bright foreground 267 and dim
+// foreground 268 (any other, the foreground).
+term_palette_color :: proc(p: Term_Palette, index: int) -> u32 {
+	dim :: proc(c: u32) -> u32 {
+		return (c >> 16 & 0xff) * 2 / 3 << 16 | (c >> 8 & 0xff) * 2 / 3 << 8 | (c & 0xff) * 2 / 3
+	}
+	switch index {
+	case 0 ..< 16:
+		return p.ansi[index]
+	case 16 ..< 232:
+		level :: proc(v: int) -> u32 {return 0 if v == 0 else u32(v * 40 + 55)}
+		i := index - 16
+		return level(i / 36) << 16 | level(i / 6 % 6) << 8 | level(i % 6)
+	case 232 ..< 256:
+		grey := u32((index - 232) * 10 + 8)
+		return grey << 16 | grey << 8 | grey
+	case 257:
+		return p.background
+	case 258:
+		return p.cursor
+	case 259 ..< 267:
+		return dim(p.ansi[index - 259])
+	case 268:
+		return dim(p.foreground)
+	}
+	return p.foreground
+}
 // A program's progress report (OSC 9;4).
 Session_Progress :: enum u32 {
 	Over,

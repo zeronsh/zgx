@@ -337,20 +337,39 @@ rust:zgx_desktop::terminal_processes_changed        term_processes_changed
 rust:zgx_desktop::terminal_processes_pushed         term_processes_pushed
 rust:zgx_desktop::zgx_audio                         not-for-apps: zgx-audio re-exported; each of its items has its own line
 rust:zgx_terminal::ClipboardRequest                 Session_Clipboard
+rust:zgx_terminal::ClipboardRequest::reply          answer_session_clipboard
 rust:zgx_terminal::EngineTerminal                   not-for-apps: the engine drawing a terminal, a desktop host's backend; apps show one with terminal
 rust:zgx_terminal::Foreground                       Foreground_Process
 rust:zgx_terminal::GridSize                         Grid_Size
+rust:zgx_terminal::GridSize::new                    Grid_Size
 rust:zgx_terminal::Listener                         not-for-apps: the engine's event sink inside a session; apps read what it heard with session_events
 rust:zgx_terminal::Palette                          Term_Palette
+rust:zgx_terminal::Palette::color                   term_palette_color
 rust:zgx_terminal::Progress                         Session_Progress
+rust:zgx_terminal::Progress::fraction               Session_Event.value
 rust:zgx_terminal::Replay                           not-for-apps: a doc(hidden) bench and test hook
 rust:zgx_terminal::Session                          Session
+rust:zgx_terminal::Session::exited                  session_exited
+rust:zgx_terminal::Session::foreground_pid          session_foreground_pid
+rust:zgx_terminal::Session::image                   not-for-apps: the pictures programs send (kitty graphics, sixel), which ui.terminal's painter draws; session_shows_pictures says whether they can arrive
+rust:zgx_terminal::Session::is_idle                 session_idle
+rust:zgx_terminal::Session::pid                     session_pid
+rust:zgx_terminal::Session::resize                  session_resize
+rust:zgx_terminal::Session::set_palette             session_set_palette
+rust:zgx_terminal::Session::size                    session_size
+rust:zgx_terminal::Session::spawn                   spawn_session
+rust:zgx_terminal::Session::take_events             session_events
+rust:zgx_terminal::Session::term                    session_screen
+rust:zgx_terminal::Session::write                   session_write
 rust:zgx_terminal::SessionEvent                     Session_Event
 rust:zgx_terminal::SessionOptions                   Session_Options
 rust:zgx_terminal::Term                             Term
 rust:zgx_terminal::alacritty_terminal               not-for-apps: a Rust re-export of the engine's parser crate; each item apps use has its own line
 rust:zgx_terminal::dim                              not-for-apps: a colour helper of the engine's painting (SGR 2); no app calls it
-rust:zgx_terminal::front                            not-for-apps: a module; each of its items has its own line
+rust:zgx_terminal::front                            resolve_term_processes
+rust:zgx_terminal::front::changed                   term_processes_changed
+rust:zgx_terminal::front::resolve_with              resolve_term_processes
+rust:zgx_terminal::front::set_pushed                term_processes_pushed
 rust:zgx_terminal::is_engine_drawn                  not-for-apps: whether a desktop host's engine draws a terminal, for the host itself
 rust:zgx_terminal::process_name                     process_name
 rust:zgx_terminal::reads                            not-for-apps: a doc(hidden) bench and test hook
