@@ -347,6 +347,84 @@ fn masks_hide_by_alpha_and_slide_without_repainting() {
     }
 }
 
+/// A mask sized and placed in its box (`Scene::set_mask_layout`, CSS's
+/// `mask-size` and `mask-position`): fitting in it, covering it, a
+/// fraction of it, at fractions of the room to spare, following the box
+/// as it resizes; its own size and offset aside.
+#[test]
+fn masks_size_and_place_themselves_in_their_box() {
+    let _gpu_fixture = gpu_fixture();
+    for (direct, mut gpu) in renderers() {
+        let mut scene = scene();
+        // An 80 × 40 box at (40, 80), a square opaque mask over it.
+        let label = rect(&mut scene, 40., 80., (80., 40.), RED);
+        scene.set_mask(
+            label,
+            Some(ImageMask {
+                image: mask_image(&[255]),
+                offset: (0., 0.),
+                size: (4., 4.),
+            }),
+        );
+        let row =
+            |p: &[u8]| -> Vec<bool> { (40..120).map(|x| pixel(p, x, 100)[3] > 128).collect() };
+        let shown = |row: &[bool]| -> (usize, usize) {
+            let first = row.iter().position(|on| *on).unwrap_or(80);
+            let last = row.iter().rposition(|on| *on).map_or(0, |x| x + 1);
+            (first, last)
+        };
+        let mut layout = |size, position| {
+            scene.set_mask_layout(label, Some(MaskLayout { size, position }));
+            let (_, p) = render(&mut gpu, &mut scene);
+            shown(&row(&p))
+        };
+        // Fitting: 40 square, at the right.
+        assert_eq!(
+            layout(MaskSize::Contain, Some((1., 0.))),
+            (40, 80),
+            "direct={direct}"
+        );
+        // Covering: 80 square, all of it.
+        assert_eq!(
+            layout(MaskSize::Cover, Some((0.5, 0.5))),
+            (0, 80),
+            "direct={direct}"
+        );
+        // A quarter as wide, centred: 20 from 30.
+        let quarter = MaskSize::Fraction(0.25, 1.);
+        assert_eq!(
+            layout(quarter, Some((0.5, 0.))),
+            (30, 50),
+            "direct={direct}"
+        );
+        // Its own size (4 square), at the left: no more.
+        assert_eq!(
+            layout(MaskSize::Given, Some((0., 0.5))),
+            (0, 4),
+            "direct={direct}"
+        );
+        // Its size and offset as the mask gives them once unset.
+        scene.set_mask_layout(label, None);
+        scene.set_mask_offset(label, (10., 18.));
+        let (_, p) = render(&mut gpu, &mut scene);
+        assert_eq!(shown(&row(&p)), (10, 14), "direct={direct}");
+        // Following the box: grown to 120 wide, the quarter is 30 from 45.
+        scene.set_mask_layout(
+            label,
+            Some(MaskLayout {
+                size: quarter,
+                position: Some((0.5, 0.)),
+            }),
+        );
+        let mut style = scene.style(label);
+        style.width = Some(120.);
+        scene.set_style(label, style);
+        let (_, p) = render(&mut gpu, &mut scene);
+        let wide: Vec<bool> = (40..160).map(|x| pixel(&p, x, 100)[3] > 128).collect();
+        assert_eq!(shown(&wide), (45, 75), "direct={direct}");
+    }
+}
+
 #[test]
 fn blurs_match_a_gaussian_at_every_width() {
     let _gpu_fixture = gpu_fixture();

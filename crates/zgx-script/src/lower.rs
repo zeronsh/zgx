@@ -4648,6 +4648,12 @@ fn build(node: &Rc<Node>, vm: &Rc<Vm>, low: &Rc<Lowering>, mut cx: Option<&mut C
         view = view
             .mask(mask.image.clone(), mask.size)
             .mask_offset(mask.offset.0, mask.offset.1);
+        if let Some(layout) = mask.layout {
+            view = view.mask_size(layout.size);
+            if let Some((x, y)) = layout.position {
+                view = view.mask_position(x, y);
+            }
+        }
         // The engine moves a sweeping mask itself, frame by frame.
         if let Some(sweep) = mask.sweep.clone() {
             let cx = need(&mut cx);

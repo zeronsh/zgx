@@ -670,16 +670,22 @@ impl Raster {
         // The mask's alpha at a matte pixel, nearest, none past its image.
         let node = (item.bounds.x + self.origin.0, item.bounds.y + self.origin.1);
         let mask = scene.mask(item.id);
+        let placed = mask.map(|mask| {
+            let layout = scene.mask_layout(item.id);
+            mask.placed(layout, (item.bounds.width, item.bounds.height), 1.)
+        });
         let masked = |sx: f32, sy: f32| -> f32 {
-            let Some(mask) = mask else { return 1. };
+            let (Some(mask), Some((offset, size))) = (mask, placed) else {
+                return 1.;
+            };
             let image = &mask.image;
             let texel = |at: f32, node: f32, offset: f32, size: f32, pixels: u32| {
                 let texel = ((at - node - offset) / size * pixels as f32).floor();
                 (size > 0. && texel >= 0. && texel < pixels as f32).then_some(texel as usize)
             };
             let (Some(tx), Some(ty)) = (
-                texel(x + sx, node.0, mask.offset.0, mask.size.0, image.width()),
-                texel(y + sy, node.1, mask.offset.1, mask.size.1, image.height()),
+                texel(x + sx, node.0, offset.0, size.0, image.width()),
+                texel(y + sy, node.1, offset.1, size.1, image.height()),
             ) else {
                 return 0.;
             };

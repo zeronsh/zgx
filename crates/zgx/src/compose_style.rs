@@ -2104,6 +2104,7 @@ fn apply_rare(
             scene.set_outline_inner(node, inner);
         }
         scene.set_mask_gradient(node, cold.and_then(|cold| cold.mask_gradient().cloned()));
+        scene.set_mask_layout(node, cold.and_then(|cold| cold.mask_layout()));
         let gradient = cold.and_then(|cold| cold.text_gradient().cloned());
         if gradient.is_some() || scene.has_text_gradients() {
             // On a box (a decorated text's, `mount_element`), held for its

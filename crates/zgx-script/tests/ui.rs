@@ -758,6 +758,50 @@ fn gradient_masks_reach_the_scene() {
     assert!(scene.mask_gradient(ids[2]).is_none());
 }
 
+/// A mask's `size` and `position` size and place it in its box (CSS's
+/// `mask-size` and `mask-position`); a mask without them has none, and a
+/// `size` the mask doesn't take is an error naming the ones it does.
+#[test]
+fn mask_size_and_position_reach_the_scene() {
+    use zgx::scene::{MaskLayout, MaskSize};
+    let mut h = Harness::inline(
+        r##"local dots = ui.bitmap(4, 4, function() return 1 end)
+        return ui.column {
+            ui.div { id = "cover", w = 20, h = 20,
+                mask = { dots, size = "cover", position = { 0.5, 0.25 } } },
+            ui.div { id = "contain", w = 20, h = 20, mask = { dots, size = "contain" } },
+            ui.div { id = "part", w = 20, h = 20, mask = { dots, size = { 0.5, 1 } } },
+            ui.div { id = "plain", w = 20, h = 20, mask = { dots, x = 2 } } }"##,
+    );
+    h.ui.prepare_frame();
+    let ids = ["cover", "contain", "part", "plain"].map(|id| h.find(id).unwrap());
+    let scene = h.ui.scene.borrow();
+    let layout = |size, position| Some(MaskLayout { size, position });
+    assert_eq!(
+        scene.mask_layout(ids[0]).copied(),
+        layout(MaskSize::Cover, Some((0.5, 0.25)))
+    );
+    assert_eq!(
+        scene.mask_layout(ids[1]).copied(),
+        layout(MaskSize::Contain, None)
+    );
+    assert_eq!(
+        scene.mask_layout(ids[2]).copied(),
+        layout(MaskSize::Fraction(0.5, 1.), None)
+    );
+    assert_eq!(scene.mask_layout(ids[3]), None);
+    assert!(ids.iter().all(|id| scene.mask(*id).is_some()));
+    drop(scene);
+    let code = r##"local dots = ui.bitmap(4, 4, function() return 1 end)
+        return ui.div { w = 20, h = 20, mask = { dots, size = "fill" } }"##;
+    let error = zgx_script::testing::TestApp::try_new(|runtime| {
+        zgx_script::ScriptHost::inline(runtime, "app", code)
+    })
+    .err()
+    .expect("an unknown size is an error");
+    assert!(error.contains("\"cover\", \"contain\""), "{error}");
+}
+
 #[test]
 fn a_closed_modal_in_an_overlay_blocks_no_clicks() {
     let mut h = Harness::inline(

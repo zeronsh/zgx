@@ -2857,7 +2857,8 @@ export type NodeProps = {
 	layout_enter: boolean?,
 	layout_clip: boolean?,
 	-- The content shows through the bitmap's alpha: `mask = bitmap`, or
-	-- `{ bitmap, w = …, h = …, x = …, y = …, sweep = … }`.
+	-- `{ bitmap, w = …, h = …, x = …, y = …, sweep = … }`, or sized and placed
+	-- in the box: `{ bitmap, size = "cover", position = { 0.5, 0.5 } }`.
 	mask: (Bitmap | MaskOptions)?,
 	bg_shader: Shader?,
 	-- Up to four vec4s: lists of numbers, or colors (0 to 1).
@@ -2984,7 +2985,20 @@ export type NodeProps = {
 	-- the menu closes: a floating panel hides while the menu shows.
 	context_menu_open: State<boolean>?,
 }
-export type MaskOptions = { [number]: Bitmap, w: number?, h: number?, x: number?, y: number?, sweep: MaskSweep? }
+export type MaskOptions = {
+	[number]: Bitmap,
+	w: number?,
+	h: number?,
+	x: number?,
+	y: number?,
+	sweep: MaskSweep?,
+	-- Its size in the box, following it (CSS `mask-size`): covering it,
+	-- fitting in it, or `{ w, h }` fractions of it; in place of `w`, `h`.
+	size: ("cover" | "contain" | { number })?,
+	-- Where it lies in the box, following it: `{ x, y }` fractions of the
+	-- room to spare (CSS `mask-position` in percent); in place of `x`, `y`.
+	position: { number }?,
+}
 -- The mask moving `x`, `y` points from where it starts, over and over every
 -- `duration` ms, at `frame_rate` steps a second at most (60): the engine
 -- moves it on its own frame clock, with no script, style pass or layout
@@ -3319,7 +3333,8 @@ export type Props = {
 	layout_enter: Props_layout_enter,
 	layout_clip: Props_layout_clip,
 	-- The content shows through the bitmap's alpha: `mask = bitmap`, or
-	-- `{ bitmap, w = …, h = …, x = …, y = …, sweep = … }`.
+	-- `{ bitmap, w = …, h = …, x = …, y = …, sweep = … }`, or sized and placed
+	-- in the box: `{ bitmap, size = "cover", position = { 0.5, 0.5 } }`.
 	mask: Props_mask,
 	bg_shader: Props_bg_shader,
 	-- Up to four vec4s: lists of numbers, or colors (0 to 1).
@@ -4039,7 +4054,8 @@ export type ContainerProps = {
 	layout_enter: Props_layout_enter,
 	layout_clip: Props_layout_clip,
 	-- The content shows through the bitmap's alpha: `mask = bitmap`, or
-	-- `{ bitmap, w = …, h = …, x = …, y = …, sweep = … }`.
+	-- `{ bitmap, w = …, h = …, x = …, y = …, sweep = … }`, or sized and placed
+	-- in the box: `{ bitmap, size = "cover", position = { 0.5, 0.5 } }`.
 	mask: Props_mask,
 	bg_shader: Props_bg_shader,
 	-- Up to four vec4s: lists of numbers, or colors (0 to 1).
@@ -4515,7 +4531,8 @@ export type GlassProps = {
 	layout_enter: Props_layout_enter,
 	layout_clip: Props_layout_clip,
 	-- The content shows through the bitmap's alpha: `mask = bitmap`, or
-	-- `{ bitmap, w = …, h = …, x = …, y = …, sweep = … }`.
+	-- `{ bitmap, w = …, h = …, x = …, y = …, sweep = … }`, or sized and placed
+	-- in the box: `{ bitmap, size = "cover", position = { 0.5, 0.5 } }`.
 	mask: Props_mask,
 	bg_shader: Props_bg_shader,
 	-- Up to four vec4s: lists of numbers, or colors (0 to 1).
@@ -5000,7 +5017,8 @@ export type ScrollProps = {
 	layout_enter: Props_layout_enter,
 	layout_clip: Props_layout_clip,
 	-- The content shows through the bitmap's alpha: `mask = bitmap`, or
-	-- `{ bitmap, w = …, h = …, x = …, y = …, sweep = … }`.
+	-- `{ bitmap, w = …, h = …, x = …, y = …, sweep = … }`, or sized and placed
+	-- in the box: `{ bitmap, size = "cover", position = { 0.5, 0.5 } }`.
 	mask: Props_mask,
 	bg_shader: Props_bg_shader,
 	-- Up to four vec4s: lists of numbers, or colors (0 to 1).
@@ -5502,7 +5520,8 @@ export type TextProps = {
 	layout_enter: Props_layout_enter,
 	layout_clip: Props_layout_clip,
 	-- The content shows through the bitmap's alpha: `mask = bitmap`, or
-	-- `{ bitmap, w = …, h = …, x = …, y = …, sweep = … }`.
+	-- `{ bitmap, w = …, h = …, x = …, y = …, sweep = … }`, or sized and placed
+	-- in the box: `{ bitmap, size = "cover", position = { 0.5, 0.5 } }`.
 	mask: Props_mask,
 	bg_shader: Props_bg_shader,
 	-- Up to four vec4s: lists of numbers, or colors (0 to 1).
@@ -5963,7 +5982,8 @@ export type MarkdownViewProps = {
 	layout_enter: Props_layout_enter,
 	layout_clip: Props_layout_clip,
 	-- The content shows through the bitmap's alpha: `mask = bitmap`, or
-	-- `{ bitmap, w = …, h = …, x = …, y = …, sweep = … }`.
+	-- `{ bitmap, w = …, h = …, x = …, y = …, sweep = … }`, or sized and placed
+	-- in the box: `{ bitmap, size = "cover", position = { 0.5, 0.5 } }`.
 	mask: Props_mask,
 	bg_shader: Props_bg_shader,
 	-- Up to four vec4s: lists of numbers, or colors (0 to 1).
@@ -6526,7 +6546,8 @@ export type RichProps = {
 	layout_enter: Props_layout_enter,
 	layout_clip: Props_layout_clip,
 	-- The content shows through the bitmap's alpha: `mask = bitmap`, or
-	-- `{ bitmap, w = …, h = …, x = …, y = …, sweep = … }`.
+	-- `{ bitmap, w = …, h = …, x = …, y = …, sweep = … }`, or sized and placed
+	-- in the box: `{ bitmap, size = "cover", position = { 0.5, 0.5 } }`.
 	mask: Props_mask,
 	bg_shader: Props_bg_shader,
 	-- Up to four vec4s: lists of numbers, or colors (0 to 1).
@@ -6981,7 +7002,8 @@ export type ImageProps = {
 	layout_enter: Props_layout_enter,
 	layout_clip: Props_layout_clip,
 	-- The content shows through the bitmap's alpha: `mask = bitmap`, or
-	-- `{ bitmap, w = …, h = …, x = …, y = …, sweep = … }`.
+	-- `{ bitmap, w = …, h = …, x = …, y = …, sweep = … }`, or sized and placed
+	-- in the box: `{ bitmap, size = "cover", position = { 0.5, 0.5 } }`.
 	mask: Props_mask,
 	bg_shader: Props_bg_shader,
 	-- Up to four vec4s: lists of numbers, or colors (0 to 1).
@@ -7453,7 +7475,8 @@ export type SvgProps = {
 	layout_enter: Props_layout_enter,
 	layout_clip: Props_layout_clip,
 	-- The content shows through the bitmap's alpha: `mask = bitmap`, or
-	-- `{ bitmap, w = …, h = …, x = …, y = …, sweep = … }`.
+	-- `{ bitmap, w = …, h = …, x = …, y = …, sweep = … }`, or sized and placed
+	-- in the box: `{ bitmap, size = "cover", position = { 0.5, 0.5 } }`.
 	mask: Props_mask,
 	bg_shader: Props_bg_shader,
 	-- Up to four vec4s: lists of numbers, or colors (0 to 1).
@@ -8036,7 +8059,8 @@ export type Scene3DProps = {
 	layout_enter: Props_layout_enter,
 	layout_clip: Props_layout_clip,
 	-- The content shows through the bitmap's alpha: `mask = bitmap`, or
-	-- `{ bitmap, w = …, h = …, x = …, y = …, sweep = … }`.
+	-- `{ bitmap, w = …, h = …, x = …, y = …, sweep = … }`, or sized and placed
+	-- in the box: `{ bitmap, size = "cover", position = { 0.5, 0.5 } }`.
 	mask: Props_mask,
 	bg_shader: Props_bg_shader,
 	-- Up to four vec4s: lists of numbers, or colors (0 to 1).
@@ -8514,7 +8538,8 @@ export type CanvasProps = {
 	layout_enter: Props_layout_enter,
 	layout_clip: Props_layout_clip,
 	-- The content shows through the bitmap's alpha: `mask = bitmap`, or
-	-- `{ bitmap, w = …, h = …, x = …, y = …, sweep = … }`.
+	-- `{ bitmap, w = …, h = …, x = …, y = …, sweep = … }`, or sized and placed
+	-- in the box: `{ bitmap, size = "cover", position = { 0.5, 0.5 } }`.
 	mask: Props_mask,
 	bg_shader: Props_bg_shader,
 	-- Up to four vec4s: lists of numbers, or colors (0 to 1).
@@ -9001,7 +9026,8 @@ export type CheckboxProps = {
 	layout_enter: Props_layout_enter,
 	layout_clip: Props_layout_clip,
 	-- The content shows through the bitmap's alpha: `mask = bitmap`, or
-	-- `{ bitmap, w = …, h = …, x = …, y = …, sweep = … }`.
+	-- `{ bitmap, w = …, h = …, x = …, y = …, sweep = … }`, or sized and placed
+	-- in the box: `{ bitmap, size = "cover", position = { 0.5, 0.5 } }`.
 	mask: Props_mask,
 	bg_shader: Props_bg_shader,
 	-- Up to four vec4s: lists of numbers, or colors (0 to 1).
@@ -9466,7 +9492,8 @@ export type InputProps = {
 	layout_enter: Props_layout_enter,
 	layout_clip: Props_layout_clip,
 	-- The content shows through the bitmap's alpha: `mask = bitmap`, or
-	-- `{ bitmap, w = …, h = …, x = …, y = …, sweep = … }`.
+	-- `{ bitmap, w = …, h = …, x = …, y = …, sweep = … }`, or sized and placed
+	-- in the box: `{ bitmap, size = "cover", position = { 0.5, 0.5 } }`.
 	mask: Props_mask,
 	bg_shader: Props_bg_shader,
 	-- Up to four vec4s: lists of numbers, or colors (0 to 1).
@@ -10140,7 +10167,8 @@ export type ProgressProps = {
 	layout_enter: Props_layout_enter,
 	layout_clip: Props_layout_clip,
 	-- The content shows through the bitmap's alpha: `mask = bitmap`, or
-	-- `{ bitmap, w = …, h = …, x = …, y = …, sweep = … }`.
+	-- `{ bitmap, w = …, h = …, x = …, y = …, sweep = … }`, or sized and placed
+	-- in the box: `{ bitmap, size = "cover", position = { 0.5, 0.5 } }`.
 	mask: Props_mask,
 	bg_shader: Props_bg_shader,
 	-- Up to four vec4s: lists of numbers, or colors (0 to 1).
@@ -10593,7 +10621,8 @@ export type SliderProps = {
 	layout_enter: Props_layout_enter,
 	layout_clip: Props_layout_clip,
 	-- The content shows through the bitmap's alpha: `mask = bitmap`, or
-	-- `{ bitmap, w = …, h = …, x = …, y = …, sweep = … }`.
+	-- `{ bitmap, w = …, h = …, x = …, y = …, sweep = … }`, or sized and placed
+	-- in the box: `{ bitmap, size = "cover", position = { 0.5, 0.5 } }`.
 	mask: Props_mask,
 	bg_shader: Props_bg_shader,
 	-- Up to four vec4s: lists of numbers, or colors (0 to 1).
@@ -11067,7 +11096,8 @@ export type SegmentedProps = {
 	layout_enter: Props_layout_enter,
 	layout_clip: Props_layout_clip,
 	-- The content shows through the bitmap's alpha: `mask = bitmap`, or
-	-- `{ bitmap, w = …, h = …, x = …, y = …, sweep = … }`.
+	-- `{ bitmap, w = …, h = …, x = …, y = …, sweep = … }`, or sized and placed
+	-- in the box: `{ bitmap, size = "cover", position = { 0.5, 0.5 } }`.
 	mask: Props_mask,
 	bg_shader: Props_bg_shader,
 	-- Up to four vec4s: lists of numbers, or colors (0 to 1).
@@ -11534,7 +11564,8 @@ export type StepperProps = {
 	layout_enter: Props_layout_enter,
 	layout_clip: Props_layout_clip,
 	-- The content shows through the bitmap's alpha: `mask = bitmap`, or
-	-- `{ bitmap, w = …, h = …, x = …, y = …, sweep = … }`.
+	-- `{ bitmap, w = …, h = …, x = …, y = …, sweep = … }`, or sized and placed
+	-- in the box: `{ bitmap, size = "cover", position = { 0.5, 0.5 } }`.
 	mask: Props_mask,
 	bg_shader: Props_bg_shader,
 	-- Up to four vec4s: lists of numbers, or colors (0 to 1).
@@ -12002,7 +12033,8 @@ export type DisclosureProps = {
 	layout_enter: Props_layout_enter,
 	layout_clip: Props_layout_clip,
 	-- The content shows through the bitmap's alpha: `mask = bitmap`, or
-	-- `{ bitmap, w = …, h = …, x = …, y = …, sweep = … }`.
+	-- `{ bitmap, w = …, h = …, x = …, y = …, sweep = … }`, or sized and placed
+	-- in the box: `{ bitmap, size = "cover", position = { 0.5, 0.5 } }`.
 	mask: Props_mask,
 	bg_shader: Props_bg_shader,
 	-- Up to four vec4s: lists of numbers, or colors (0 to 1).
@@ -12481,7 +12513,8 @@ export type AccordionProps = {
 	layout_enter: Props_layout_enter,
 	layout_clip: Props_layout_clip,
 	-- The content shows through the bitmap's alpha: `mask = bitmap`, or
-	-- `{ bitmap, w = …, h = …, x = …, y = …, sweep = … }`.
+	-- `{ bitmap, w = …, h = …, x = …, y = …, sweep = … }`, or sized and placed
+	-- in the box: `{ bitmap, size = "cover", position = { 0.5, 0.5 } }`.
 	mask: Props_mask,
 	bg_shader: Props_bg_shader,
 	-- Up to four vec4s: lists of numbers, or colors (0 to 1).
@@ -12934,7 +12967,8 @@ export type SectionProps = {
 	layout_enter: Props_layout_enter,
 	layout_clip: Props_layout_clip,
 	-- The content shows through the bitmap's alpha: `mask = bitmap`, or
-	-- `{ bitmap, w = …, h = …, x = …, y = …, sweep = … }`.
+	-- `{ bitmap, w = …, h = …, x = …, y = …, sweep = … }`, or sized and placed
+	-- in the box: `{ bitmap, size = "cover", position = { 0.5, 0.5 } }`.
 	mask: Props_mask,
 	bg_shader: Props_bg_shader,
 	-- Up to four vec4s: lists of numbers, or colors (0 to 1).
@@ -13412,7 +13446,8 @@ export type SeparatorProps = {
 	layout_enter: Props_layout_enter,
 	layout_clip: Props_layout_clip,
 	-- The content shows through the bitmap's alpha: `mask = bitmap`, or
-	-- `{ bitmap, w = …, h = …, x = …, y = …, sweep = … }`.
+	-- `{ bitmap, w = …, h = …, x = …, y = …, sweep = … }`, or sized and placed
+	-- in the box: `{ bitmap, size = "cover", position = { 0.5, 0.5 } }`.
 	mask: Props_mask,
 	bg_shader: Props_bg_shader,
 	-- Up to four vec4s: lists of numbers, or colors (0 to 1).
@@ -13873,7 +13908,8 @@ export type TabsProps = {
 	layout_enter: Props_layout_enter,
 	layout_clip: Props_layout_clip,
 	-- The content shows through the bitmap's alpha: `mask = bitmap`, or
-	-- `{ bitmap, w = …, h = …, x = …, y = …, sweep = … }`.
+	-- `{ bitmap, w = …, h = …, x = …, y = …, sweep = … }`, or sized and placed
+	-- in the box: `{ bitmap, size = "cover", position = { 0.5, 0.5 } }`.
 	mask: Props_mask,
 	bg_shader: Props_bg_shader,
 	-- Up to four vec4s: lists of numbers, or colors (0 to 1).
@@ -14356,7 +14392,8 @@ export type TreeProps = {
 	layout_enter: Props_layout_enter,
 	layout_clip: Props_layout_clip,
 	-- The content shows through the bitmap's alpha: `mask = bitmap`, or
-	-- `{ bitmap, w = …, h = …, x = …, y = …, sweep = … }`.
+	-- `{ bitmap, w = …, h = …, x = …, y = …, sweep = … }`, or sized and placed
+	-- in the box: `{ bitmap, size = "cover", position = { 0.5, 0.5 } }`.
 	mask: Props_mask,
 	bg_shader: Props_bg_shader,
 	-- Up to four vec4s: lists of numbers, or colors (0 to 1).
@@ -14835,7 +14872,8 @@ export type DataGridProps = {
 	layout_enter: Props_layout_enter,
 	layout_clip: Props_layout_clip,
 	-- The content shows through the bitmap's alpha: `mask = bitmap`, or
-	-- `{ bitmap, w = …, h = …, x = …, y = …, sweep = … }`.
+	-- `{ bitmap, w = …, h = …, x = …, y = …, sweep = … }`, or sized and placed
+	-- in the box: `{ bitmap, size = "cover", position = { 0.5, 0.5 } }`.
 	mask: Props_mask,
 	bg_shader: Props_bg_shader,
 	-- Up to four vec4s: lists of numbers, or colors (0 to 1).
@@ -15310,7 +15348,8 @@ export type CalendarProps = {
 	layout_enter: Props_layout_enter,
 	layout_clip: Props_layout_clip,
 	-- The content shows through the bitmap's alpha: `mask = bitmap`, or
-	-- `{ bitmap, w = …, h = …, x = …, y = …, sweep = … }`.
+	-- `{ bitmap, w = …, h = …, x = …, y = …, sweep = … }`, or sized and placed
+	-- in the box: `{ bitmap, size = "cover", position = { 0.5, 0.5 } }`.
 	mask: Props_mask,
 	bg_shader: Props_bg_shader,
 	-- Up to four vec4s: lists of numbers, or colors (0 to 1).
@@ -15778,7 +15817,8 @@ export type DatePickerProps = {
 	layout_enter: Props_layout_enter,
 	layout_clip: Props_layout_clip,
 	-- The content shows through the bitmap's alpha: `mask = bitmap`, or
-	-- `{ bitmap, w = …, h = …, x = …, y = …, sweep = … }`.
+	-- `{ bitmap, w = …, h = …, x = …, y = …, sweep = … }`, or sized and placed
+	-- in the box: `{ bitmap, size = "cover", position = { 0.5, 0.5 } }`.
 	mask: Props_mask,
 	bg_shader: Props_bg_shader,
 	-- Up to four vec4s: lists of numbers, or colors (0 to 1).
@@ -16244,7 +16284,8 @@ export type TimeFieldProps = {
 	layout_enter: Props_layout_enter,
 	layout_clip: Props_layout_clip,
 	-- The content shows through the bitmap's alpha: `mask = bitmap`, or
-	-- `{ bitmap, w = …, h = …, x = …, y = …, sweep = … }`.
+	-- `{ bitmap, w = …, h = …, x = …, y = …, sweep = … }`, or sized and placed
+	-- in the box: `{ bitmap, size = "cover", position = { 0.5, 0.5 } }`.
 	mask: Props_mask,
 	bg_shader: Props_bg_shader,
 	-- Up to four vec4s: lists of numbers, or colors (0 to 1).
@@ -16709,7 +16750,8 @@ export type ComboboxProps = {
 	layout_enter: Props_layout_enter,
 	layout_clip: Props_layout_clip,
 	-- The content shows through the bitmap's alpha: `mask = bitmap`, or
-	-- `{ bitmap, w = …, h = …, x = …, y = …, sweep = … }`.
+	-- `{ bitmap, w = …, h = …, x = …, y = …, sweep = … }`, or sized and placed
+	-- in the box: `{ bitmap, size = "cover", position = { 0.5, 0.5 } }`.
 	mask: Props_mask,
 	bg_shader: Props_bg_shader,
 	-- Up to four vec4s: lists of numbers, or colors (0 to 1).
@@ -17182,7 +17224,8 @@ export type CommandPaletteProps = {
 	layout_enter: Props_layout_enter,
 	layout_clip: Props_layout_clip,
 	-- The content shows through the bitmap's alpha: `mask = bitmap`, or
-	-- `{ bitmap, w = …, h = …, x = …, y = …, sweep = … }`.
+	-- `{ bitmap, w = …, h = …, x = …, y = …, sweep = … }`, or sized and placed
+	-- in the box: `{ bitmap, size = "cover", position = { 0.5, 0.5 } }`.
 	mask: Props_mask,
 	bg_shader: Props_bg_shader,
 	-- Up to four vec4s: lists of numbers, or colors (0 to 1).
@@ -17643,7 +17686,8 @@ export type SelectProps = {
 	layout_enter: Props_layout_enter,
 	layout_clip: Props_layout_clip,
 	-- The content shows through the bitmap's alpha: `mask = bitmap`, or
-	-- `{ bitmap, w = …, h = …, x = …, y = …, sweep = … }`.
+	-- `{ bitmap, w = …, h = …, x = …, y = …, sweep = … }`, or sized and placed
+	-- in the box: `{ bitmap, size = "cover", position = { 0.5, 0.5 } }`.
 	mask: Props_mask,
 	bg_shader: Props_bg_shader,
 	-- Up to four vec4s: lists of numbers, or colors (0 to 1).
@@ -18111,7 +18155,8 @@ export type SplitProps = {
 	layout_enter: Props_layout_enter,
 	layout_clip: Props_layout_clip,
 	-- The content shows through the bitmap's alpha: `mask = bitmap`, or
-	-- `{ bitmap, w = …, h = …, x = …, y = …, sweep = … }`.
+	-- `{ bitmap, w = …, h = …, x = …, y = …, sweep = … }`, or sized and placed
+	-- in the box: `{ bitmap, size = "cover", position = { 0.5, 0.5 } }`.
 	mask: Props_mask,
 	bg_shader: Props_bg_shader,
 	-- Up to four vec4s: lists of numbers, or colors (0 to 1).
@@ -18635,7 +18680,8 @@ export type ListProps = {
 	layout_enter: Props_layout_enter,
 	layout_clip: Props_layout_clip,
 	-- The content shows through the bitmap's alpha: `mask = bitmap`, or
-	-- `{ bitmap, w = …, h = …, x = …, y = …, sweep = … }`.
+	-- `{ bitmap, w = …, h = …, x = …, y = …, sweep = … }`, or sized and placed
+	-- in the box: `{ bitmap, size = "cover", position = { 0.5, 0.5 } }`.
 	mask: Props_mask,
 	bg_shader: Props_bg_shader,
 	-- Up to four vec4s: lists of numbers, or colors (0 to 1).
@@ -19190,7 +19236,8 @@ export type LayerProps = {
 	layout_enter: Props_layout_enter,
 	layout_clip: Props_layout_clip,
 	-- The content shows through the bitmap's alpha: `mask = bitmap`, or
-	-- `{ bitmap, w = …, h = …, x = …, y = …, sweep = … }`.
+	-- `{ bitmap, w = …, h = …, x = …, y = …, sweep = … }`, or sized and placed
+	-- in the box: `{ bitmap, size = "cover", position = { 0.5, 0.5 } }`.
 	mask: Props_mask,
 	bg_shader: Props_bg_shader,
 	-- Up to four vec4s: lists of numbers, or colors (0 to 1).
@@ -19665,7 +19712,8 @@ export type ModalProps = {
 	layout_enter: Props_layout_enter,
 	layout_clip: Props_layout_clip,
 	-- The content shows through the bitmap's alpha: `mask = bitmap`, or
-	-- `{ bitmap, w = …, h = …, x = …, y = …, sweep = … }`.
+	-- `{ bitmap, w = …, h = …, x = …, y = …, sweep = … }`, or sized and placed
+	-- in the box: `{ bitmap, size = "cover", position = { 0.5, 0.5 } }`.
 	mask: Props_mask,
 	bg_shader: Props_bg_shader,
 	-- Up to four vec4s: lists of numbers, or colors (0 to 1).
@@ -20158,7 +20206,8 @@ export type PopoverProps = {
 	layout_enter: Props_layout_enter,
 	layout_clip: Props_layout_clip,
 	-- The content shows through the bitmap's alpha: `mask = bitmap`, or
-	-- `{ bitmap, w = …, h = …, x = …, y = …, sweep = … }`.
+	-- `{ bitmap, w = …, h = …, x = …, y = …, sweep = … }`, or sized and placed
+	-- in the box: `{ bitmap, size = "cover", position = { 0.5, 0.5 } }`.
 	mask: Props_mask,
 	bg_shader: Props_bg_shader,
 	-- Up to four vec4s: lists of numbers, or colors (0 to 1).
@@ -20657,7 +20706,8 @@ export type MenuItemProps = {
 	layout_enter: Props_layout_enter,
 	layout_clip: Props_layout_clip,
 	-- The content shows through the bitmap's alpha: `mask = bitmap`, or
-	-- `{ bitmap, w = …, h = …, x = …, y = …, sweep = … }`.
+	-- `{ bitmap, w = …, h = …, x = …, y = …, sweep = … }`, or sized and placed
+	-- in the box: `{ bitmap, size = "cover", position = { 0.5, 0.5 } }`.
 	mask: Props_mask,
 	bg_shader: Props_bg_shader,
 	-- Up to four vec4s: lists of numbers, or colors (0 to 1).
@@ -21121,7 +21171,8 @@ export type SubmenuProps = {
 	layout_enter: Props_layout_enter,
 	layout_clip: Props_layout_clip,
 	-- The content shows through the bitmap's alpha: `mask = bitmap`, or
-	-- `{ bitmap, w = …, h = …, x = …, y = …, sweep = … }`.
+	-- `{ bitmap, w = …, h = …, x = …, y = …, sweep = … }`, or sized and placed
+	-- in the box: `{ bitmap, size = "cover", position = { 0.5, 0.5 } }`.
 	mask: Props_mask,
 	bg_shader: Props_bg_shader,
 	-- Up to four vec4s: lists of numbers, or colors (0 to 1).
@@ -21605,7 +21656,8 @@ export type WebViewProps = {
 	layout_enter: Props_layout_enter,
 	layout_clip: Props_layout_clip,
 	-- The content shows through the bitmap's alpha: `mask = bitmap`, or
-	-- `{ bitmap, w = …, h = …, x = …, y = …, sweep = … }`.
+	-- `{ bitmap, w = …, h = …, x = …, y = …, sweep = … }`, or sized and placed
+	-- in the box: `{ bitmap, size = "cover", position = { 0.5, 0.5 } }`.
 	mask: Props_mask,
 	bg_shader: Props_bg_shader,
 	-- Up to four vec4s: lists of numbers, or colors (0 to 1).
@@ -22093,7 +22145,8 @@ export type TerminalProps = {
 	layout_enter: Props_layout_enter,
 	layout_clip: Props_layout_clip,
 	-- The content shows through the bitmap's alpha: `mask = bitmap`, or
-	-- `{ bitmap, w = …, h = …, x = …, y = …, sweep = … }`.
+	-- `{ bitmap, w = …, h = …, x = …, y = …, sweep = … }`, or sized and placed
+	-- in the box: `{ bitmap, size = "cover", position = { 0.5, 0.5 } }`.
 	mask: Props_mask,
 	bg_shader: Props_bg_shader,
 	-- Up to four vec4s: lists of numbers, or colors (0 to 1).
@@ -22549,7 +22602,8 @@ export type HostViewProps = {
 	layout_enter: Props_layout_enter,
 	layout_clip: Props_layout_clip,
 	-- The content shows through the bitmap's alpha: `mask = bitmap`, or
-	-- `{ bitmap, w = …, h = …, x = …, y = …, sweep = … }`.
+	-- `{ bitmap, w = …, h = …, x = …, y = …, sweep = … }`, or sized and placed
+	-- in the box: `{ bitmap, size = "cover", position = { 0.5, 0.5 } }`.
 	mask: Props_mask,
 	bg_shader: Props_bg_shader,
 	-- Up to four vec4s: lists of numbers, or colors (0 to 1).
@@ -23005,7 +23059,8 @@ export type SlotProps = {
 	layout_enter: Props_layout_enter,
 	layout_clip: Props_layout_clip,
 	-- The content shows through the bitmap's alpha: `mask = bitmap`, or
-	-- `{ bitmap, w = …, h = …, x = …, y = …, sweep = … }`.
+	-- `{ bitmap, w = …, h = …, x = …, y = …, sweep = … }`, or sized and placed
+	-- in the box: `{ bitmap, size = "cover", position = { 0.5, 0.5 } }`.
 	mask: Props_mask,
 	bg_shader: Props_bg_shader,
 	-- Up to four vec4s: lists of numbers, or colors (0 to 1).
@@ -23559,7 +23614,8 @@ export type EachOptions = {
 	layout_enter: Props_layout_enter,
 	layout_clip: Props_layout_clip,
 	-- The content shows through the bitmap's alpha: `mask = bitmap`, or
-	-- `{ bitmap, w = …, h = …, x = …, y = …, sweep = … }`.
+	-- `{ bitmap, w = …, h = …, x = …, y = …, sweep = … }`, or sized and placed
+	-- in the box: `{ bitmap, size = "cover", position = { 0.5, 0.5 } }`.
 	mask: Props_mask,
 	bg_shader: Props_bg_shader,
 	-- Up to four vec4s: lists of numbers, or colors (0 to 1).
@@ -24030,7 +24086,8 @@ export type PresenceOptions = {
 	layout_enter: Props_layout_enter,
 	layout_clip: Props_layout_clip,
 	-- The content shows through the bitmap's alpha: `mask = bitmap`, or
-	-- `{ bitmap, w = …, h = …, x = …, y = …, sweep = … }`.
+	-- `{ bitmap, w = …, h = …, x = …, y = …, sweep = … }`, or sized and placed
+	-- in the box: `{ bitmap, size = "cover", position = { 0.5, 0.5 } }`.
 	mask: Props_mask,
 	bg_shader: Props_bg_shader,
 	-- Up to four vec4s: lists of numbers, or colors (0 to 1).

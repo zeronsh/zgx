@@ -703,6 +703,23 @@ layer_on :: proc {
 mask_by :: proc(b: Bitmap, w: f32 = 0, h: f32 = 0, x: f32 = 0, y: f32 = 0) -> Prop {
 	return {prop = EXTRA_MASK, a = u64(uintptr(rawptr(b))), b = pack(w, h), c = pack(x, y)}
 }
+// How large the mask is drawn in the element, following its size (CSS
+// `mask-size`): its own size, `.Fraction` of the element's (`w`, `h`, 0 to
+// 1), or its pixels' shape covering or fitting in it.
+Mask_Size :: enum u8 {
+	Own,
+	Fraction,
+	Cover,
+	Contain,
+}
+mask_size :: proc(size: Mask_Size, w: f32 = 1, h: f32 = 1) -> Prop {
+	return {prop = EXTRA_MASK_SIZE, a = u64(size), b = pack(w, h)}
+}
+// Where the mask lies in the element, following its size: fractions of the
+// room to spare (CSS `mask-position` in percent), `0.5, 0.5` centred.
+mask_position :: proc(x, y: f32) -> Prop {
+	return {prop = EXTRA_MASK_POSITION, a = pack(x, y)}
+}
 // The mask moving `x`, `y` points every `duration` ms, over and over, at
 // most `fps` steps a second, on the engine's clock (a shimmer).
 mask_sweep :: proc(x, y: f32, duration: f64, fps: f64 = 60) -> Prop {
