@@ -116,6 +116,7 @@ impl BorderStyle {
 }
 /// What fills a box, in place of or over its `fill` colour.
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub enum Background {
     /// A brush: one colour, a gradient or stripes.
     Brush(Brush),
