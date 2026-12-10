@@ -3019,7 +3019,8 @@ export type MaskOptions = {
 -- `mask_gradient` and `mask_radial` take), its size, place and tiling as
 -- `mask` has them, what of it shows the node, and how it goes over the
 -- layers after it: added (unsaid), subtracting them, where they are too
--- (`intersect`), or where one is and not both (`exclude`).
+-- (`intersect`), or where one is and not both (`exclude`); and the boxes
+-- it lies in and shows within.
 export type MaskLayer = {
 	image: Bitmap?,
 	gradient: Gradient?,
@@ -3029,7 +3030,12 @@ export type MaskLayer = {
 	tile: BgRepeat?,
 	mode: MaskMode?,
 	composite: ("add" | "subtract" | "intersect" | "exclude")?,
+	-- The box it's sized and placed in (CSS `mask-origin`), and the box it
+	-- shows within (`mask-clip`): the border box unless said.
+	origin: MaskBox?,
+	clip: MaskBox?,
 }
+export type MaskBox = "border_box" | "padding_box" | "content_box"
 -- The mask moving `x`, `y` points from where it starts, over and over every
 -- `duration` ms, at `frame_rate` steps a second at most (60): the engine
 -- moves it on its own frame clock, with no script, style pass or layout

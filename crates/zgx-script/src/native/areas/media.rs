@@ -1025,6 +1025,11 @@ unsafe fn mask_layers(p: &RawProp) -> Vec<zgx::scene::MaskLayer> {
             _ => None,
         }
     };
+    let boxed = |b: u32| match b {
+        1 => zgx::scene::MaskBox::Padding,
+        2 => zgx::scene::MaskBox::Content,
+        _ => zgx::scene::MaskBox::Border,
+    };
     raw.iter()
         .filter_map(|l| {
             Some(zgx::scene::MaskLayer {
@@ -1054,6 +1059,8 @@ unsafe fn mask_layers(p: &RawProp) -> Vec<zgx::scene::MaskLayer> {
                     3 => MaskComposite::Exclude,
                     _ => MaskComposite::Add,
                 },
+                origin: boxed(l.origin),
+                clip: boxed(l.clip),
             })
         })
         .collect()

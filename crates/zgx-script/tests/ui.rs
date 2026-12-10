@@ -769,14 +769,15 @@ fn gradient_masks_reach_the_scene() {
 #[test]
 fn mask_layers_reach_the_scene() {
     use zgx::decoration::{Gradient, ImageRepeat};
-    use zgx::scene::{MaskComposite, MaskImage, MaskMode, MaskSize};
+    use zgx::scene::{MaskBox, MaskComposite, MaskImage, MaskMode, MaskSize};
     let mut h = Harness::inline(
         r##"local dots = ui.bitmap(4, 4, function() return 1 end)
         return ui.div { id = "holed", w = 20, h = 20, mask_layers = {
             { radial = { "#000f", "#0000" } },
             { gradient = { angle = 90, stops = { "#000", "#fff" } }, mode = "luminance",
                 composite = "subtract" },
-            { image = dots, size = { 0.5, 1 }, tile = "repeat_x", composite = "exclude" } } }"##,
+            { image = dots, size = { 0.5, 1 }, tile = "repeat_x", composite = "exclude",
+                origin = "content_box", clip = "padding_box" } } }"##,
     );
     h.ui.prepare_frame();
     let id = h.find("holed").unwrap();
@@ -799,6 +800,14 @@ fn mask_layers_reach_the_scene() {
         assert_eq!(layers[2].layout.size, MaskSize::Fraction(0.5, 1.));
         assert_eq!(layers[2].layout.repeat, ImageRepeat::RepeatX);
         assert_eq!(layers[2].composite, MaskComposite::Exclude);
+        assert_eq!(
+            (layers[2].origin, layers[2].clip),
+            (MaskBox::Content, MaskBox::Padding)
+        );
+        assert_eq!(
+            (layers[0].origin, layers[0].clip),
+            (MaskBox::Border, MaskBox::Border)
+        );
     }
     h.ui.scene.borrow_mut().flush();
     assert!(

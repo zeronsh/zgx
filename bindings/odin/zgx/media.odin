@@ -739,6 +739,13 @@ Mask_Composite :: enum u32 {
 	Intersect,
 	Exclude,
 }
+// A box of the element's a mask layer lies in (`origin`, CSS
+// `mask-origin`) or shows within (`clip`, CSS `mask-clip`).
+Mask_Box :: enum u32 {
+	Border_Box,
+	Padding_Box,
+	Content_Box,
+}
 // One of `mask_layers`: a bitmap, or else a linear gradient's `stops` at
 // CSS's `angle` (0 up, clockwise), or a radial one's when `radial` is set
 // (`cx`, `cy`, `radius` as `Radial_Gradient`'s); sized, placed and tiled
@@ -755,6 +762,8 @@ Mask_Layer :: struct {
 	repeat:    Mask_Repeat,
 	luminance: bool,
 	composite: Mask_Composite,
+	origin:    Mask_Box,
+	clip:      Mask_Box,
 }
 // A layer as the binding reads it (`RawMaskLayer`).
 @(private)
@@ -766,6 +775,7 @@ Raw_Mask_Layer :: struct {
 	size, position:                     [2]f32,
 	radial, size_kind, positioned:      u32,
 	repeat, luminance, composite:       u32,
+	origin, clip:                       u32,
 }
 // The element's content shown through masks over each other (CSS's
 // comma-separated `mask`, the first on top), composited at its size, again
@@ -797,6 +807,8 @@ mask_layers :: proc(layers: ..Mask_Layer) -> Prop {
 		r.repeat = u32(l.repeat)
 		r.luminance = 1 if l.luminance else 0
 		r.composite = u32(l.composite)
+		r.origin = u32(l.origin)
+		r.clip = u32(l.clip)
 	}
 	return {prop = EXTRA_MASK_LAYERS, a = u64(uintptr(raw_data(raw))), b = u64(len(raw))}
 }

@@ -27038,7 +27038,7 @@ mod nonfinite_transform_tests {
 mod advanced_layout;
 #[path = "scene_mask.rs"]
 mod mask_layers;
-pub use mask_layers::{MaskComposite, MaskImage, MaskLayer};
+pub use mask_layers::{MaskBox, MaskComposite, MaskImage, MaskLayer};
 #[path = "scene_select.rs"]
 mod select;
 pub use select::{DropShadow, HighlightPiece, TextHighlight, TextLeaf, TextMark, TextShadow};

@@ -199,7 +199,7 @@ fn mask_layout(t: &mlua::Table) -> mlua::Result<Option<zgx::scene::MaskLayout>> 
         }),
     )
 }
-const MASK_LAYER: &str = "each of `mask_layers` takes `image = ui.bitmap(…)`, `gradient = { … }` or `radial = { … }`, and `size`, `position`, `tile` as `mask` does, `mode = \"alpha\"` or `\"luminance\"` and `composite = \"add\"`, `\"subtract\"`, `\"intersect\"` or `\"exclude\"` (how it goes over the layers after it)";
+const MASK_LAYER: &str = "each of `mask_layers` takes `image = ui.bitmap(…)`, `gradient = { … }` or `radial = { … }`, and `size`, `position`, `tile` as `mask` does, `mode = \"alpha\"` or `\"luminance\"` and `composite = \"add\"`, `\"subtract\"`, `\"intersect\"` or `\"exclude\"` (how it goes over the layers after it), `origin` and `clip` \"border_box\", \"padding_box\" or \"content_box\"";
 /// One of `mask_layers`: its picture, layout, mode and composite.
 fn mask_layer(lua: &mlua::Lua, t: &mlua::Table) -> mlua::Result<zgx::scene::MaskLayer> {
     use zgx::scene::{MaskComposite, MaskImage, MaskMode};
@@ -244,10 +244,24 @@ fn mask_layer(lua: &mlua::Lua, t: &mlua::Table) -> mlua::Result<zgx::scene::Mask
             other => return Err(wrong(&format!("not composite \"{other}\""))),
         },
     };
+    let boxed = |key: &str| -> mlua::Result<zgx::scene::MaskBox> {
+        use zgx::scene::MaskBox;
+        Ok(match t.get::<Option<mlua::LuaString>>(key)? {
+            None => MaskBox::Border,
+            Some(s) => match &*s.to_str()? {
+                "border_box" => MaskBox::Border,
+                "padding_box" => MaskBox::Padding,
+                "content_box" => MaskBox::Content,
+                other => return Err(wrong(&format!("not {key} \"{other}\""))),
+            },
+        })
+    };
     Ok(zgx::scene::MaskLayer {
         image,
         layout,
         composite,
+        origin: boxed("origin")?,
+        clip: boxed("clip")?,
     })
 }
 /// A mask moving `by` from its offset every `period`, over and over, at

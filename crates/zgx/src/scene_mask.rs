@@ -4,7 +4,7 @@
 //! `mask-composite` says. The layers are composited on the CPU, at device
 //! pixels, into the one mask a node has (`Scene::set_mask`), made again as
 //! the box or the pixel scale changes: a renderer draws it as any mask.
-use super::{ImageMask, MaskLayout, MaskMode, MaskSize, NodeId, PAINTED, Scene};
+use super::{ImageMask, Insets, MaskLayout, MaskMode, MaskSize, NodeId, PAINTED, Scene};
 use crate::image::ImageData;
 use std::sync::Arc;
 
@@ -21,6 +21,23 @@ pub struct MaskLayer {
     /// How it goes over the layers below it (the last layer is the
     /// bottom one, its own composite unused, as CSS lists them).
     pub composite: MaskComposite,
+    /// The box it is sized and placed in (CSS's `mask-origin`).
+    pub origin: MaskBox,
+    /// The box it shows within, nothing outside it (CSS's `mask-clip`).
+    pub clip: MaskBox,
+}
+/// A box of a node's (`MaskLayer::origin`, `clip`): its border box, inside
+/// its border, or inside its padding too.
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum MaskBox {
+    /// The border box.
+    #[default]
+    Border,
+    /// Inside the border.
+    Padding,
+    /// Inside the padding too.
+    Content,
 }
 /// A mask layer's picture (`MaskLayer::image`).
 #[doc(hidden)]
@@ -61,8 +78,11 @@ impl MaskComposite {
 #[derive(Debug)]
 pub(crate) struct MaskLayers {
     pub(crate) layers: Arc<[MaskLayer]>,
-    pub(crate) made: (f32, f32, f32),
+    pub(crate) made: Made,
 }
+/// What a layered mask was made at: its box's size, the pixel scale, and
+/// its border and content insets.
+pub(crate) type Made = (f32, f32, f32, [f32; 8]);
 /// The most pixels a composited mask has a side.
 const MASK_PIXELS: u32 = 2048;
 
@@ -132,8 +152,15 @@ impl Sampler<'_> {
 }
 
 /// `layers` composited into one mask over a `size` box at `scale` device
-/// pixels a point: white, its alpha their coverage.
-pub(crate) fn composite(layers: &[MaskLayer], size: (f32, f32), scale: f32) -> Option<ImageData> {
+/// pixels a point, `border` and `content` its padding and content boxes'
+/// insets: white, its alpha their coverage.
+pub(crate) fn composite(
+    layers: &[MaskLayer],
+    size: (f32, f32),
+    scale: f32,
+    border: Insets,
+    content: Insets,
+) -> Option<ImageData> {
     let scale = if scale.is_finite() && scale > 0. {
         scale
     } else {
@@ -145,22 +172,36 @@ pub(crate) fn composite(layers: &[MaskLayer], size: (f32, f32), scale: f32) -> O
     let side = |points: f32| ((points * scale).ceil() as u32).clamp(1, MASK_PIXELS);
     let (columns, rows) = (side(size.0), side(size.1));
     let mut coverage = vec![0f32; (columns * rows) as usize];
+    // Each box as its corner and size in the border box's.
+    let boxed = |b: MaskBox| -> ((f32, f32), (f32, f32)) {
+        let inset = match b {
+            MaskBox::Border => return ((0., 0.), size),
+            MaskBox::Padding => border,
+            MaskBox::Content => content,
+        };
+        (
+            (inset.left, inset.top),
+            (
+                (size.0 - inset.left - inset.right).max(0.),
+                (size.1 - inset.top - inset.bottom).max(0.),
+            ),
+        )
+    };
     // From the bottom layer up.
     for (k, layer) in layers.iter().rev().enumerate() {
         let layout = &layer.layout;
+        let (corner, area) = boxed(layer.origin);
         let (image, at, drawn) = match &layer.image {
             MaskImage::Gradient(gradient) => {
                 let drawn = match layout.size {
-                    MaskSize::Fraction(x, y) => (size.0 * x, size.1 * y),
-                    _ => size,
+                    MaskSize::Fraction(x, y) => (area.0 * x, area.1 * y),
+                    _ => area,
                 };
                 let at = layout.position.map_or((0., 0.), |(x, y)| {
-                    ((size.0 - drawn.0) * x, (size.1 - drawn.1) * y)
+                    ((area.0 - drawn.0) * x, (area.1 - drawn.1) * y)
                 });
-                let Some(image) = gradient.colors(drawn.0 * scale, drawn.1 * scale) else {
-                    continue;
-                };
-                (Arc::new(image), at, drawn)
+                let image = gradient.colors(drawn.0 * scale, drawn.1 * scale);
+                (image.map(Arc::new), at, drawn)
             }
             MaskImage::Image(image) => {
                 let given = ImageMask {
@@ -168,9 +209,32 @@ pub(crate) fn composite(layers: &[MaskLayer], size: (f32, f32), scale: f32) -> O
                     offset: (0., 0.),
                     size: (image.width() as f32, image.height() as f32),
                 };
-                let (at, drawn) = given.placed(Some(layout), size, scale);
-                (image.clone(), at, drawn)
+                let (at, drawn) = given.placed(Some(layout), area, scale);
+                (Some(image.clone()), at, drawn)
             }
+        };
+        let at = (corner.0 + at.0, corner.1 + at.1);
+        // Within its clip box, the part of each pixel inside it (an edge
+        // between device pixels shows in part, as Chrome's clip does).
+        let ((clip_x, clip_y), (clip_w, clip_h)) = boxed(layer.clip);
+        let (step_x, step_y) = (size.0 / columns as f32, size.1 / rows as f32);
+        let inside = |at: f32, step: f32, from: f32, length: f32| {
+            let (low, high) = (
+                (at - step / 2.).max(from),
+                (at + step / 2.).min(from + length),
+            );
+            ((high - low) / step).clamp(0., 1.)
+        };
+        let Some(image) = image else {
+            // Nothing to show: it covers nothing.
+            for d in coverage.iter_mut() {
+                *d = if k == 0 {
+                    0.
+                } else {
+                    layer.composite.over(0., *d)
+                };
+            }
+            continue;
         };
         let pixels = image.pixels();
         let sampler = Sampler {
@@ -181,12 +245,17 @@ pub(crate) fn composite(layers: &[MaskLayer], size: (f32, f32), scale: f32) -> O
             luminance: layout.mode == MaskMode::Luminance,
             pixels,
         };
-        let (step_x, step_y) = (size.0 / columns as f32, size.1 / rows as f32);
         for row in 0..rows {
             let y = (row as f32 + 0.5) * step_y;
+            let down = inside(y, step_y, clip_y, clip_h);
             for column in 0..columns {
                 let x = (column as f32 + 0.5) * step_x;
-                let s = sampler.at(x, y);
+                let shown = down * inside(x, step_x, clip_x, clip_w);
+                let s = if shown > 0. {
+                    sampler.at(x, y) * shown
+                } else {
+                    0.
+                };
                 let d = &mut coverage[(row * columns + column) as usize];
                 *d = if k == 0 {
                     s
@@ -227,7 +296,7 @@ impl Scene {
                     id,
                     MaskLayers {
                         layers,
-                        made: (-1., -1., -1.),
+                        made: (-1., -1., -1., [0.; 8]),
                     },
                 );
             }
@@ -270,17 +339,26 @@ impl Scene {
                 continue;
             }
             let bounds = self.world_bounds(*id);
-            let made = (bounds.width, bounds.height, scale);
+            let (border, content) = (self.layout_border(*id), self.content_insets(*id));
+            let sides = |i: Insets| [i.top, i.right, i.bottom, i.left];
+            let (b, c) = (sides(border), sides(content));
+            let made = (
+                bounds.width,
+                bounds.height,
+                scale,
+                [b[0], b[1], b[2], b[3], c[0], c[1], c[2], c[3]],
+            );
             if held.made == made {
                 continue;
             }
             held.made = made;
             let size = (bounds.width, bounds.height);
-            let mask = composite(&held.layers, size, scale).map(|image| ImageMask {
-                image: Arc::new(image),
-                offset: (0., 0.),
-                size,
-            });
+            let mask =
+                composite(&held.layers, size, scale, border, content).map(|image| ImageMask {
+                    image: Arc::new(image),
+                    offset: (0., 0.),
+                    size,
+                });
             self.set_mask(*id, mask);
         }
         if let Some(maps) = &mut self.cold {
@@ -305,6 +383,8 @@ mod tests {
             image,
             layout,
             composite,
+            origin: MaskBox::Border,
+            clip: MaskBox::Border,
         }
     }
     /// Coverage of `image` at pixel (`x`, `y`).
@@ -331,7 +411,7 @@ mod tests {
             ])
         };
         fn composite_of(layers: &[MaskLayer]) -> ImageData {
-            composite(layers, (20., 10.), 1.).unwrap()
+            composite(layers, (20., 10.), 1., Insets::default(), Insets::default()).unwrap()
         }
         let cases = [
             (MaskComposite::Add, [255, 128]),
@@ -367,7 +447,15 @@ mod tests {
             mode: MaskMode::Luminance,
             ..Default::default()
         };
-        let mask = composite(&[layer(image, MaskComposite::Add, tiled)], (10., 4.), 2.).unwrap();
+        let none = Insets::default();
+        let mask = composite(
+            &[layer(image, MaskComposite::Add, tiled)],
+            (10., 4.),
+            2.,
+            none,
+            none,
+        )
+        .unwrap();
         assert_eq!((mask.width(), mask.height()), (20, 8));
         let row: Vec<u8> = (0..8).map(|x| at(&mask, x, 4)).collect();
         assert_eq!(row, [255, 255, 0, 0, 255, 255, 0, 0]);
@@ -391,10 +479,53 @@ mod tests {
             &[layer(down, MaskComposite::Add, MaskLayout::default())],
             (10., 4.),
             2.,
+            none,
+            none,
         )
         .unwrap();
         assert!(at(&mask, 10, 0) > 200, "{}", at(&mask, 10, 0));
         assert!(at(&mask, 10, 7) < 55, "{}", at(&mask, 10, 7));
+    }
+
+    /// A layer is sized and placed in its origin box and shows only within
+    /// its clip box (CSS's `mask-origin` and `mask-clip`).
+    #[test]
+    fn layers_lie_in_their_origin_box_and_show_in_their_clip_box() {
+        // 30 by 20, a border of 2 and padding of 3: the content box is
+        // (5, 5) to (25, 15), the padding box (2, 2) to (28, 18).
+        let border = Insets::all(2.);
+        let content = Insets::all(5.);
+        let whole = MaskLayout {
+            size: MaskSize::Fraction(1., 1.),
+            ..Default::default()
+        };
+        let mask = |origin, clip, layout| {
+            let layers = [MaskLayer {
+                origin,
+                clip,
+                ..layer(solid(1, 1, [0, 0, 0, 255]), MaskComposite::Add, layout)
+            }];
+            composite(&layers, (30., 20.), 1., border, content).unwrap()
+        };
+        let row = |image: &ImageData| [1, 3, 6, 15, 24, 27, 29].map(|x| at(image, x, 10));
+        // The content box's whole, nothing past it.
+        let image = mask(MaskBox::Content, MaskBox::Border, whole);
+        assert_eq!(row(&image), [0, 0, 255, 255, 255, 0, 0]);
+        // Tiled from the content box, shown to the padding box's edge.
+        let tiled = MaskLayout {
+            repeat: crate::decoration::ImageRepeat::Repeat,
+            ..whole
+        };
+        let image = mask(MaskBox::Content, MaskBox::Padding, tiled);
+        assert_eq!(row(&image), [0, 255, 255, 255, 255, 255, 0]);
+        // An edge between pixels shows the part of the pixel inside it.
+        let half = Insets::all(2.5);
+        let layers = [MaskLayer {
+            clip: MaskBox::Padding,
+            ..layer(solid(1, 1, [0, 0, 0, 255]), MaskComposite::Add, whole)
+        }];
+        let image = composite(&layers, (30., 20.), 1., half, half).unwrap();
+        assert_eq!([1, 2, 3].map(|x| at(&image, x, 10)), [0, 128, 255]);
     }
 
     /// A radial gradient off the centre is CSS's `ellipse farthest-corner`:
