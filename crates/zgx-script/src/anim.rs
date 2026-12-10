@@ -112,7 +112,10 @@ pub(crate) fn drive(cx: &mut Context, anim: &Anim) -> Signal<f32> {
             notify.wait().await;
             // In f64: a spring between ±1e36 accelerates past f32's range.
             let mut velocity = 0_f64;
-            let mut start: Option<(Instant, f32, f32)> = None;
+            // A tween's start: when, from, to, the share of its duration it
+            // takes and where the one it reversed began (CSS's reversing
+            // shortening factor and reversing-adjusted start value).
+            let mut start: Option<(Instant, f32, f32, f32, f32)> = None;
             // When it last stepped: a spring steps by the time that passed, not by
             // a refresh interval a display reports (iOS's can be shorter than its
             // frames, and a frame can be late).
@@ -126,12 +129,32 @@ pub(crate) fn drive(cx: &mut Context, anim: &Anim) -> Signal<f32> {
                 let frame = frames.next().await;
                 match &curve {
                     Curve::Tween { ms, ease } => {
-                        // A retarget mid-flight restarts from where it is.
-                        let (t0, from, to) = match start {
-                            Some(s) if s.2 == target.get() => s,
-                            _ => *start.insert((frame.time, current, target.get())),
+                        // A retarget mid-flight starts from where it is; back
+                        // to where the running one began, it takes only the
+                        // share of its duration that one had come, as CSS's
+                        // transitions do.
+                        let goal = target.get();
+                        let (t0, from, to, share, _) = match start {
+                            Some(s) if s.2 == goal => s,
+                            running => {
+                                let (share, began) = match running {
+                                    Some((_, from, to, share, began))
+                                        if goal == began && to != from =>
+                                    {
+                                        let came = (current - from) / (to - from);
+                                        ((came * share + 1. - share).abs().min(1.), to)
+                                    }
+                                    _ => (1., current),
+                                };
+                                *start.insert((frame.time, current, goal, share, began))
+                            }
                         };
-                        let t = (frame.time - t0).as_secs_f32() * 1000. / *ms;
+                        // Reversed where it began: at once, as CSS's duration of 0.
+                        let t = if share > 0. {
+                            (frame.time - t0).as_secs_f32() * 1000. / (*ms * share)
+                        } else {
+                            1.
+                        };
                         value.set(if t >= 1. {
                             to
                         } else {
