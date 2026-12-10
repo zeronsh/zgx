@@ -11556,6 +11556,7 @@ impl GpuRenderer {
                                         image, *fit, style, bounds, opacity, edge_fade,
                                     )
                                     && self.ensure_shown_image(
+                                        scene,
                                         item.id,
                                         image,
                                         Some((
@@ -11925,7 +11926,13 @@ impl GpuRenderer {
                             bounds.width * self.scale * stretch,
                             bounds.height * self.scale * stretch,
                         );
-                        if !self.ensure_shown_image(item.id, image, Some(drawn), &mut stats)? {
+                        if !self.ensure_shown_image(
+                            scene,
+                            item.id,
+                            image,
+                            Some(drawn),
+                            &mut stats,
+                        )? {
                             continue;
                         }
                         let transform = image.paint_transform(bounds);
@@ -16330,16 +16337,22 @@ impl GpuRenderer {
     /// `ensure_image` for `image` drawn as what `node` shows, counted while
     /// it shows it (`drew_image`). Out of line: the frame's draw loop calls
     /// it where it called `ensure_image`, and runs as it did.
+    /// Drawn pixelated (`image_source`), it is held whole: each point takes
+    /// the nearest of its own pixels, as Chrome's do, where drawn smaller
+    /// too, not of pixels averaged down to the size drawn.
     #[inline(never)]
     fn ensure_shown_image(
         &mut self,
+        scene: &Scene,
         node: NodeId,
         image: &zgx::image::ImageData,
         drawn: Option<(f32, f32)>,
         stats: &mut GpuStats,
     ) -> Result<bool, GpuError> {
         self.drew_image(node, image.id());
-        self.ensure_image(image, drawn, stats)
+        let pixelated = scene.has_image_rendering()
+            && scene.image_rendering(node) == zgx::image::ImageRendering::Pixelated;
+        self.ensure_image(image, drawn.filter(|_| !pixelated), stats)
     }
     /// `drew_image` for a native surface's frame. Out of line, as
     /// `ensure_shown_image`: the draw loop runs as it did.
