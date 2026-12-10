@@ -246,6 +246,11 @@ ui.retract(stats)                                              // all of it, at 
   its state kept, as the owner is taken back; `.Wrap`s stack by priority.
 - Each call returns a `Compose_Error` (`.Stale_Owner`, `.Bad_Target`,
   `.Bad_Prop`).
+- Each goes at priority 0 unless given one (`priority = 10`): lower goes
+  first among owners at one element, and a wrap innermost.
+- `ui.portable(key, child)` moves `child`, its state kept, to the next
+  mount of `key` in the same build: a panel moving between columns, or
+  what a branch shows in one place or another, is made once.
 
 `examples/composed` is an app made of contributions alone, and
 `examples/tasks` an app with a plugin of its own.
