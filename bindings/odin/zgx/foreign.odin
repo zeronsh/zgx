@@ -280,6 +280,7 @@ foreign lib {
 	zgx_ref_release :: proc(ref: rawptr) ---
 	zgx_ref_count :: proc(ref: rawptr) -> u32 ---
 	zgx_ref_bounds :: proc(ref: rawptr, out: ^[4]f32) -> bool ---
+	zgx_ref_hold_out :: proc(ref: rawptr) -> bool ---
 	zgx_ref_focus :: proc(ref: rawptr) -> bool ---
 	zgx_ref_blur :: proc(ref: rawptr) ---
 	zgx_ref_select_all :: proc(ref: rawptr) -> bool ---

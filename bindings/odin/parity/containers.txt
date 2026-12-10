@@ -9,6 +9,13 @@ ContainerProps.on_change                      adjust
 ContainerProps.step                           step
 ContainerProps.value                          numeric
 ContainerProps.variant                        button_variant
+EachOptions.animate                          Each.animate
+EachOptions.enter                            Each.enter
+EachOptions.exit                             Each.exit
+EachOptions.initial                          Each.initial
+EachOptions.item_label                       Each.item_label
+EachOptions.key                              Each.key
+EachOptions.reorder                          Each.reorder
 ListEstimate.by                               List.estimate
 ListEstimate.cases                            List.estimate
 ListEstimate.default                          List.estimate
