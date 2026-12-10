@@ -18,6 +18,9 @@ use std::sync::{
 
 /// Buffers kept for reuse; more are only allocated while all are in flight.
 const RING: usize = 4;
+/// The most a frame drawing layers may grow the ring to rather than wait:
+/// each layer it repaints takes a buffer while the GPU reads it.
+const LAYER_RING: usize = 256;
 const MIN_BYTES: u64 = 4096;
 
 struct Slot {
@@ -269,7 +272,7 @@ impl MappedRing {
     /// Copy `parts`, one after another, into a CPU-written vertex buffer
     /// and return it, ready for the GPU. The second value reports a new
     /// allocation.
-    pub(crate) fn write_parts(&mut self, parts: &[&[u8]]) -> (wgpu::Buffer, bool) {
+    pub(crate) fn write_parts(&mut self, parts: &[&[u8]], layer: bool) -> (wgpu::Buffer, bool) {
         let len = parts.iter().map(|part| part.len() as u64).sum::<u64>();
         let mut index = self.ready(len);
         if index.is_none() {
@@ -277,7 +280,8 @@ impl MappedRing {
             let _ = self.device.poll(wgpu::PollType::Poll);
             index = self.ready(len);
         }
-        if index.is_none() && self.slots.len() >= RING {
+        let most = if layer { LAYER_RING } else { RING };
+        if index.is_none() && self.slots.len() >= most {
             // Every buffer is in flight: wait for the GPU rather than grow.
             let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
             index = self.ready(len);
@@ -367,7 +371,7 @@ impl MappedRing {
             .max_by_key(|(_, slot)| slot.holds.map(|(_, version, _)| version))
             .map(|(index, _)| index);
         let (Some(index), Some(quads)) = (holding, parts.first()) else {
-            let written = self.write_parts(parts);
+            let written = self.write_parts(parts, false);
             let slot = &mut self.slots[self.last];
             if kept.generation != 0 && kept.tracking && slot.in_place().is_some() {
                 slot.holds = Some((kept.generation, kept.version, kept_bytes));

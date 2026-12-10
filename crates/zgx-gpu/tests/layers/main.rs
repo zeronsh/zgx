@@ -11,6 +11,8 @@ mod kept_lists;
 mod kept_under_blur;
 #[path = "../layer_redraw.rs"]
 mod layer_redraw;
+#[path = "../layer_repaints.rs"]
+mod layer_repaints;
 #[path = "../layer_shader.rs"]
 mod layer_shader;
 #[path = "../popup_backdrop.rs"]
