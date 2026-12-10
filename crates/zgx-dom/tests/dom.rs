@@ -1149,3 +1149,35 @@ fn a_views_id_and_classes_are_the_elements_own() {
     mounted.unmount();
     host.remove();
 }
+
+#[wasm_bindgen_test]
+fn colour_functions_keep_their_order_in_one_filter() {
+    let runtime = Runtime::new();
+    let host = host();
+    let _mounted = zgx_dom::mount(
+        &runtime,
+        &host,
+        column()
+            .child(
+                column()
+                    .w(10.)
+                    .h(10.)
+                    .contrast(2.)
+                    .sepia(1.)
+                    .hue_rotate(30.),
+            )
+            .child(column().w(10.).h(10.).sepia(1.).contrast(2.)),
+    );
+    let view = first(&host);
+    let filter = |k: u32| {
+        web_sys::window()
+            .unwrap()
+            .get_computed_style(&view.children().item(k).unwrap())
+            .unwrap()
+            .unwrap()
+            .get_property_value("filter")
+            .unwrap()
+    };
+    assert_eq!(filter(0), "contrast(2) sepia(1) hue-rotate(30deg)");
+    assert_eq!(filter(1), "sepia(1) contrast(2)");
+}

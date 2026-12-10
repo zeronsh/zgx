@@ -2459,6 +2459,23 @@ pub fn styles_css_on(styles: &Styles, text: bool, snap: bool, css: &mut String) 
     if let Some(blur) = o.filter_blur.get() {
         let _ = write!(filter, "blur({}px) ", num(blur));
     }
+    // Its colour filter's chain (`Styled::hue_rotate`), then the
+    // brightness, contrast and saturation set after it.
+    if let Some(uniforms) = (s.rare.as_deref())
+        .filter(|rare| {
+            (rare.layer_shader.as_ref())
+                .and_then(|set| set.as_ref())
+                .is_some_and(|set| {
+                    std::sync::Arc::ptr_eq(set, &crate::decoration::color_filter_shader())
+                })
+        })
+        .and_then(|rare| rare.cold.as_deref())
+        .and_then(|cold| cold.layer_uniforms)
+    {
+        for function in crate::decoration::color_filter_chain(&uniforms) {
+            let _ = write!(filter, "{} ", function.css());
+        }
+    }
     if let Some(v) = o.brightness.get() {
         let _ = write!(filter, "brightness({}) ", num(v));
     }
