@@ -9644,7 +9644,8 @@ impl GpuRenderer {
         slot.get().is_some()
     }
     /// A shader's pipeline from WGSL `source`, built by `build(vertex,
-    /// fragment)`, or none if it fails. `apps`: an app's own shader, which
+    /// fragment)`, or none if it fails: none from WGSL that isn't valid
+    /// (`validated_module`, whose module wgpu takes as parsed). `apps`: an app's own shader, which
     /// no gate has compiled: on Direct3D 12 with FXC its fragment stage
     /// compiles in a process of its own (`app_fragment`), so one FXC can't
     /// survive fails alone, drawing nothing.
@@ -9657,6 +9658,7 @@ impl GpuRenderer {
         layout: AppLayout,
         build: impl FnOnce(&wgpu::ShaderModule, &wgpu::ShaderModule) -> wgpu::RenderPipeline,
     ) -> Option<wgpu::RenderPipeline> {
+        let module = validated_module(source)?;
         #[cfg(windows)]
         let fragment =
             match apps.then(|| Self::app_fragment(device, backend, source, entry, layout)) {
@@ -9673,7 +9675,7 @@ impl GpuRenderer {
             None
         };
         shader_pipeline(device, || {
-            let module = single_use_module(device, "shader", source);
+            let module = single_use_module(device, "shader", source, module);
             build(&module, fragment.as_ref().unwrap_or(&module))
         })
     }
@@ -9804,21 +9806,15 @@ impl GpuRenderer {
         // with FXC its fragment stage compiles in a process of its own.
         let apps = shader.source() != zgx::decoration::radial_shader().source();
         let slot = compile::start(self.waits_for_shaders(), move || {
-            fill_validates(&source)
-                .then(|| {
-                    Self::app_built(
-                        &device,
-                        backend,
-                        apps,
-                        &source,
-                        "zgx_fill",
-                        AppLayout::Quads,
-                        |vertex, fragment| {
-                            fill_pipeline(&device, vertex, fragment, &layout, "zgx_fill")
-                        },
-                    )
-                })
-                .flatten()
+            Self::app_built(
+                &device,
+                backend,
+                apps,
+                &source,
+                "zgx_fill",
+                AppLayout::Quads,
+                |vertex, fragment| fill_pipeline(&device, vertex, fragment, &layout, "zgx_fill"),
+            )
         });
         self.fill_shaders.insert(shader.id(), shader.clone());
         (self.fill_pipelines).insert(shader.id(), compile::Compiled::Pending(slot));
@@ -9872,21 +9868,17 @@ impl GpuRenderer {
             let source = filter_source(shader.source());
             let backend = self.info.backend;
             let slot = compile::start(self.waits_for_shaders(), move || {
-                fill_validates(&source)
-                    .then(|| {
-                        Self::app_built(
-                            &device,
-                            backend,
-                            apps,
-                            &source,
-                            "zgx_filter",
-                            AppLayout::Quads,
-                            |vertex, fragment| {
-                                fill_pipeline(&device, vertex, fragment, &layout, "zgx_filter")
-                            },
-                        )
-                    })
-                    .flatten()
+                Self::app_built(
+                    &device,
+                    backend,
+                    apps,
+                    &source,
+                    "zgx_filter",
+                    AppLayout::Quads,
+                    |vertex, fragment| {
+                        fill_pipeline(&device, vertex, fragment, &layout, "zgx_filter")
+                    },
+                )
             });
             self.filter_shaders.insert(shader.id(), shader.clone());
             (self.filter_pipelines).insert(shader.id(), compile::Compiled::Pending(slot));
@@ -9955,21 +9947,15 @@ impl GpuRenderer {
             let device = self.device.clone();
             let backend = self.info.backend;
             let slot = compile::start(self.waits_for_shaders(), move || {
-                fill_validates(&source)
-                    .then(|| {
-                        Self::app_built(
-                            &device,
-                            backend,
-                            apps,
-                            &source,
-                            entry,
-                            AppLayout::Blend,
-                            |vertex, fragment| {
-                                blend_pipeline(&device, vertex, fragment, &layout, entry)
-                            },
-                        )
-                    })
-                    .flatten()
+                Self::app_built(
+                    &device,
+                    backend,
+                    apps,
+                    &source,
+                    entry,
+                    AppLayout::Blend,
+                    |vertex, fragment| blend_pipeline(&device, vertex, fragment, &layout, entry),
+                )
             });
             self.blend_pipelines
                 .insert(key, compile::Compiled::Pending(slot));
@@ -21118,17 +21104,21 @@ fn rich_decoration_quad(d: &text::RichDecoration) -> TextQuad {
 /// the quad shader's whole module) goes once that pipeline is made, where
 /// wgpu would keep it with the pipeline (zgx's wgpu-hal patch,
 /// `zgx_single_use_next_module`): the module keeps `source`, and a second
-/// pipeline from it parses that again.
+/// pipeline from it parses that again. `module` is `source` as naga parsed
+/// it (`validated_module`), so wgpu doesn't parse it a second time.
 pub(crate) fn single_use_module(
     device: &wgpu::Device,
     label: &str,
     source: &str,
+    module: wgpu::naga::Module,
 ) -> wgpu::ShaderModule {
     #[cfg(all(target_os = "macos", zgx_wgpu_hal_patched))]
     wgpu::hal::metal::zgx_single_use_next_module(Some(source.to_owned()));
+    #[cfg(not(all(target_os = "macos", zgx_wgpu_hal_patched)))]
+    let _ = source;
     let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some(label),
-        source: wgpu::ShaderSource::Wgsl(source.into()),
+        source: wgpu::ShaderSource::Naga(std::borrow::Cow::Owned(module)),
     });
     // (Taken back if wgpu made no module of it.)
     #[cfg(all(target_os = "macos", zgx_wgpu_hal_patched))]
@@ -21382,17 +21372,17 @@ pub(crate) fn blend_source() -> String {
 }"
     )
 }
-/// Whether `source` (a shader fill's whole module) is valid WGSL.
-pub(crate) fn fill_validates(source: &str) -> bool {
-    let Ok(module) = wgpu::naga::front::wgsl::parse_str(source) else {
-        return false;
-    };
+/// `source` (a shader fill's whole module) parsed by naga, if valid WGSL:
+/// what `single_use_module` hands wgpu, which then doesn't parse it again.
+pub(crate) fn validated_module(source: &str) -> Option<wgpu::naga::Module> {
+    let module = wgpu::naga::front::wgsl::parse_str(source).ok()?;
     wgpu::naga::valid::Validator::new(
         wgpu::naga::valid::ValidationFlags::all(),
         wgpu::naga::valid::Capabilities::empty(),
     )
     .validate(&module)
-    .is_ok()
+    .ok()
+    .map(|_| module)
 }
 /// A background `image` placed in `bounds` as `fit` has it (centred), the
 /// part inside them, cut to `style`'s rounded corners (the quad shader's
@@ -24745,7 +24735,12 @@ mod single_use_module_tests {
         single_use: bool,
     ) -> Vec<(bool, Vec<u8>)> {
         let module = match single_use {
-            true => super::single_use_module(device, "single use", SOURCE),
+            true => super::single_use_module(
+                device,
+                "single use",
+                SOURCE,
+                super::validated_module(SOURCE).unwrap(),
+            ),
             false => device.create_shader_module(wgpu::ShaderModuleDescriptor {
                 label: Some("as wgpu makes it"),
                 source: wgpu::ShaderSource::Wgsl(SOURCE.into()),

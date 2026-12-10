@@ -387,7 +387,8 @@ impl MetalFrame {
         let source = crate::fill_source(shader.source());
         let slot = crate::compile::start(here, move || {
             let device = &device.0;
-            crate::fill_validates(&source)
+            crate::validated_module(&source)
+                .is_some()
                 .then(|| Library::new(device, &source, Kind::Quads).ok())
                 .flatten()
                 .and_then(|library| {

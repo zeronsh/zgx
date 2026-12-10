@@ -226,7 +226,7 @@ fn start_app_shader(
     };
     let id = shader.id();
     crate::compile::Compiled::Pending(crate::compile::spawn(move || {
-        if !crate::fill_validates(&source) {
+        if !crate::validated_module(&source).is_some() {
             return None;
         }
         fragment(&source, entry)
@@ -1230,7 +1230,7 @@ impl Chain {
             .into_iter()
             .map(|(source, format)| {
                 let slot = crate::compile::start(here, move || {
-                    if !crate::fill_validates(&source) {
+                    if !crate::validated_module(&source).is_some() {
                         return None;
                     }
                     let stages = translate(&source, Module::Pass).and_then(|(hlsl, names)| {

@@ -11,7 +11,7 @@
 //! A yes that was wrong would show when the shader is first drawn and no
 //! sooner: whatever draws it (wgpu, Metal, Direct3D 11) validates the whole
 //! module again, off the frame, before it builds anything of it
-//! (`fill_validates`). One that isn't valid never reaches the driver: its fill
+//! (`validated_module`). One that isn't valid never reaches the driver: its fill
 //! draws plain, its layer as painted, and the script isn't told.
 use std::{collections::HashSet, sync::OnceLock};
 use wgpu::naga;
