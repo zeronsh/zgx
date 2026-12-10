@@ -803,6 +803,9 @@ impl ShapedText {
     /// `scale`, where the renderer draws it (`drawn_baseline`).
     #[doc(hidden)]
     pub fn drawn_baselines(&self, scale: f32) -> Vec<f32> {
+        without_line_phase(|| self.baselines_at(scale))
+    }
+    fn baselines_at(&self, scale: f32) -> Vec<f32> {
         let (mut runs, mut at) = (self.buffer.layout_runs(), Baselines::new(self.set_lines));
         let mut out = Vec::new();
         while let Some(run) = runs.next() {
@@ -1372,7 +1375,7 @@ impl Baselines {
         if run.line_height != kept.height || offset != kept.offset || scale != kept.scale {
             self.place(run.line_height, offset, runs.strut(), scale);
         }
-        round_px((run.line_y - self.kept.less) * scale + self.kept.above)
+        baseline(run.line_y - self.kept.less, self.kept.above, scale)
     }
     #[cold]
     #[inline(never)]
@@ -1430,6 +1433,63 @@ impl Baselines {
             above,
         };
     }
+}
+thread_local! {
+    /// The phase lines are placed for (`begin_line_phase`), in 64ths of a
+    /// device pixel, and whether a line placed since lay part way into one.
+    static LINE_PHASE: std::cell::Cell<(i32, bool)> = const { std::cell::Cell::new((0, false)) };
+}
+/// Lines placed from here (`Baselines::of`) are a text's whose top lies
+/// `phase` 64ths of a device pixel past the pixel it is drawn from (-32 up
+/// to 32): Chrome rounds a line's place on the page once, its box's and
+/// the line's own together, so a line a fraction into a pixel goes to
+/// whichever the two make. Until `end_line_phase`; with none, a phase of 0.
+#[doc(hidden)]
+#[inline]
+pub fn begin_line_phase(phase: i32) {
+    LINE_PHASE.set((phase, false));
+}
+/// The phase lines were placed for since `begin_line_phase`, if one of them
+/// lay part way into a device pixel (only such a line's place moves with
+/// it); lines placed after are for none.
+#[doc(hidden)]
+#[inline]
+pub fn end_line_phase() -> Option<i32> {
+    let (phase, moves) = LINE_PHASE.replace((0, false));
+    moves.then_some(phase)
+}
+/// `f`, its lines placed for no text's phase (`begin_line_phase`): text
+/// placed apart from a frame's shaping (a canvas's, a hit test's), the
+/// phase a text being shaped armed kept for it.
+#[doc(hidden)]
+#[inline(never)]
+pub fn without_line_phase<T>(f: impl FnOnce() -> T) -> T {
+    let kept = LINE_PHASE.replace((0, false));
+    let out = f();
+    LINE_PHASE.set(kept);
+    out
+}
+/// A line's baseline in device pixels, `y` (its place less its strut's
+/// centring, in points) at `scale` and `above` on: to a 64th of a device
+/// pixel first, as a LayoutUnit holds it (a line at a half, 54.5 for 18 px
+/// lines at 1.75x, is one, not the float a hair short of it that layout's
+/// sums leave), then with the text's phase (`begin_line_phase`), a half up.
+/// A call of its own: inlined, it moved the frame's code about
+/// (`render_flat_taking`, where lines are placed when a text is shaped).
+#[inline(never)]
+fn baseline(y: f32, above: f32, scale: f32) -> f32 {
+    let exact = floor_i((y * scale + above) * 64. + 0.5);
+    let (phase, moves) = LINE_PHASE.get();
+    if exact & 63 != 0 && !moves {
+        LINE_PHASE.set((phase, true));
+    }
+    ((exact + phase + 32) >> 6) as f32
+}
+/// `floor_px`, as an integer.
+#[inline]
+fn floor_i(x: f32) -> i32 {
+    let whole = x as i32;
+    whole - i32::from(x < whole as f32)
 }
 /// `x.round()` for a pixel coordinate (under 2^23), without the libm call
 /// x86-64's baseline makes of it: exact, halves away from zero.
@@ -4451,6 +4511,17 @@ mod line_pitch_tests {
         // A second line one line height below the first.
         let two = ShapedText::with_font(&mut fonts, "Quartz\nQuartz", 15., None, &geist(Some(22.)));
         assert_eq!(two.drawn_baselines(1.), [16., 38.]);
+        // 18 px lines at 1.75x are 31.5 device pixels apart: the second's
+        // baseline at 54.5 below the top, which Chrome (a LayoutUnit holds
+        // the half exactly) rounds to 55.
+        let wrapped = ShapedText::with_font(
+            &mut fonts,
+            "Toggle switch help text that wraps onto a second line",
+            13.,
+            Some(196.),
+            &geist(Some(18.)),
+        );
+        assert_eq!(wrapped.drawn_baselines(1.75), [23., 55.]);
         // Texts of five styles in turn, more than `Baselines` keeps: each
         // its own baseline whichever was placed before it.
         let styles = [(13., 20.), (11., 16.), (15., 22.), (13., 17.), (20., 26.)];
