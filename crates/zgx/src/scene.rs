@@ -14969,8 +14969,11 @@ impl Scene {
                             .map(|outer| (outer - vertical_padding - m.top - m.bottom).max(0.)),
                     )
                 };
+                // Along a row, a child's basis is its whole width (CSS's
+                // max-content flex base size), not what it takes at the room:
+                // wrapping or truncated text shrinks from there, in proportion.
                 let natural = Constraints {
-                    width: available_w,
+                    width: if horizontal { None } else { available_w },
                     height: available_h,
                     percent_width,
                     percent_height,
@@ -22983,9 +22986,10 @@ mod tests {
         scene.set_style(row, style(220.0));
         limits.borrow_mut().clear();
         scene.flush();
-        // Its basis at the row's room, then the width it ends up with: the
-        // first round's 204.7 is shared out again once the bullet holds.
-        assert_eq!(*limits.borrow(), [Some(220.0), Some(204.0)]);
+        // Its basis is its whole width, kept from the first layout; then the
+        // width it ends up with: the first round's share is given out again
+        // once the bullet holds.
+        assert_eq!(*limits.borrow(), [Some(204.0)]);
         assert_eq!(scene.bounds(bullet).width, 10.0);
         assert_eq!(scene.bounds(item).width, 204.0);
     }
@@ -23518,15 +23522,19 @@ mod tests {
             gap: 4.0,
             ..Style::default()
         };
-        // In a row, beside one that grows twice as much: probed and placed,
-        // it holds results under more than one width in a pass.
+        // In a row as wide as the window, beside one that grows twice as
+        // much: measured at its whole width and placed at its share, it
+        // holds results under more than one width in a pass.
         let build = |width: f32, words: &[String]| {
             let mut scene = Scene::new(width, 4000.0);
             scene.set_text_measurer(measurer);
             let row = scene.append(
                 scene.root(),
                 NodeKind::Container(Layout::Row),
-                Style::default(),
+                Style {
+                    width_percent: Some(1.),
+                    ..Style::default()
+                },
             );
             let column = scene.append(
                 row,
@@ -23535,7 +23543,7 @@ mod tests {
             );
             scene.append(
                 row,
-                text("a wrapping neighbour beside the column"),
+                text("a neighbour"),
                 Style {
                     text_wrap: true,
                     flex_grow: 2.0,
