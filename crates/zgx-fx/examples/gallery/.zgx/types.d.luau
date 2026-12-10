@@ -679,11 +679,14 @@ export type Fit = "fill" | "contain" | "cover" | "none" | "scale_down"
 -- the box's diagonal over √2), "closest_side" (or `true`) or
 -- "farthest_side"; or an ellipse, its radii across and down so (percent of
 -- the box's width and height); centred at `at`, points or percent (the
--- middle unsaid).
+-- middle unsaid). Or the box inset, one to four sides (top, right, bottom,
+-- left, as CSS's shorthand), its corners rounded by one to four radii of
+-- their own (top-left, top-right, bottom-right, bottom-left).
 export type ClipRadius = number | string | boolean
 export type ClipPath =
 	{ circle: ClipRadius, at: { number | string }? }
 	| { ellipse: { ClipRadius } | boolean, at: { number | string }? }
+	| { inset: number | string | { number | string }, round: (number | string | { number | string })? }
 	| { polygon: { { number | string } }, fill: ("nonzero" | "evenodd")? }
 	| { path: string, fill: ("nonzero" | "evenodd")? }
 export type TextAlign = "start" | "end" | "left" | "center" | "right"

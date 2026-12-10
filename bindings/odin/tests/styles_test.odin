@@ -221,7 +221,7 @@ text_and_mask_gradients_radials_and_text_shadows_build :: proc(t: ^testing.T) {
 clip_paths_take_the_pointer_only_inside_their_shape :: proc(t: ^testing.T) {
 	h := ui.headless()
 	defer ui.destroy(h)
-	clicks: [7]int
+	clicks: [9]int
 	count :: proc(n: ^int) {n^ += 1}
 	ui.mount(h, ui.column({
 		// The middle of the box, inside its circle (the nearest side's).
@@ -257,6 +257,14 @@ clip_paths_take_the_pointer_only_inside_their_shape :: proc(t: ^testing.T) {
 		ui.div({ui.w(80), ui.h(40), ui.clip_path(ui.Clip_Path{d = "M0 0 h80 v10 h-80 z"}),
 			ui.button({ui.w(80), ui.h(40), ui.on_click(count, &clicks[6]), "lid"}),
 		}),
+		// Insets: rounded 10 in holds the middle; one closed to its top
+		// 5 points doesn't.
+		ui.div({ui.w(80), ui.h(40), ui.clip_path(ui.Clip_Inset{sides = {10, 10, 10, 10}, radii = {4, 4, 4, 4}}),
+			ui.button({ui.w(80), ui.h(40), ui.on_click(count, &clicks[7]), "framed"}),
+		}),
+		ui.div({ui.w(80), ui.h(40), ui.clip_path(ui.Clip_Inset{sides = {0, 0, ui.pct(87.5), 0}}),
+			ui.button({ui.w(80), ui.h(40), ui.on_click(count, &clicks[8]), "shut"}),
+		}),
 	}))
 	ui.wait(h, 0)
 	testing.expect(t, ui.click(h, "inside"))
@@ -266,6 +274,8 @@ clip_paths_take_the_pointer_only_inside_their_shape :: proc(t: ^testing.T) {
 	ui.click(h, "twice")
 	testing.expect(t, ui.click(h, "funnel"))
 	ui.click(h, "lid")
+	testing.expect(t, ui.click(h, "framed"))
+	ui.click(h, "shut")
 	ui.wait(h, 0)
-	testing.expect_value(t, clicks, [7]int{1, 0, 0, 1, 0, 1, 0})
+	testing.expect_value(t, clicks, [9]int{1, 0, 0, 1, 0, 1, 0, 1, 0})
 }

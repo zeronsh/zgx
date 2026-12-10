@@ -734,14 +734,15 @@ fn gradient_text_reaches_the_scene() {
 }
 
 /// `clip_path = { circle = …, at = … }` clips a node to a circle (CSS's
-/// `clip-path: circle()`), `{ ellipse = { rx, ry }, … }` to an ellipse: a
+/// `clip-path: circle()`), `{ ellipse = { rx, ry }, … }` to an ellipse,
+/// `{ inset = …, round = … }` to its box inset and rounded: a
 /// radius in points, percent or to a side, a
 /// centre in points or percent (the middle unsaid), following a state; a
 /// shape it can't cut is an error saying what it takes.
 #[test]
 fn clip_path_circles_reach_the_scene_and_follow_state() {
     use zgx::layout::Length::{Percent, Px};
-    use zgx::scene::{ClipShape, ShapeRadius};
+    use zgx::scene::{ClipInset, ClipShape, ShapeRadius};
     let mut h = Harness::inline(
         r##"local r = ui.state("r", 10)
         return ui.column {
@@ -759,11 +760,13 @@ fn clip_path_circles_reach_the_scene_and_follow_state() {
                 clip_path = { polygon = { { 0, 0 }, { 1, 1 }, { 2, 0 } }, fill = "evenodd" } },
             ui.div { id = "drawn", w = 20, h = 20,
                 clip_path = { path = "M0 0 H20 L10 20 Z", fill = "evenodd" } },
+            ui.div { id = "framed", w = 20, h = 20, clip_path = { inset = 2, round = { 4, "10%" } } },
+            ui.div { id = "shut", w = 20, h = 20, clip_path = { inset = { 0, 1, "50%" } } },
             ui.button { id = "grow", on_click = function() r:set(30) end, "grow" } }"##,
     );
     h.ui.prepare_frame();
     let ids = [
-        "plain", "placed", "part", "live", "oval", "wedge", "star", "drawn",
+        "plain", "placed", "part", "live", "oval", "wedge", "star", "drawn", "framed", "shut",
     ]
     .map(|id| h.find(id).unwrap());
     let middle = (Percent(0.5), Percent(0.5));
@@ -798,6 +801,21 @@ fn clip_path_circles_reach_the_scene_and_follow_state() {
                 Some(ClipShape::Path {
                     path: zgx::canvas::Path::from_svg("M0 0 H20 L10 20 Z").unwrap(),
                     even_odd: true,
+                }),
+                // CSS's shorthands: two radii alternate, three sides take
+                // the left as the right.
+                Some(ClipShape::Inset {
+                    inset: ClipInset::px(2., 2., 2., 2.),
+                    radii: [Px(4.), Percent(0.1), Px(4.), Percent(0.1)],
+                }),
+                Some(ClipShape::Inset {
+                    inset: ClipInset {
+                        top: Px(0.),
+                        right: Px(1.),
+                        bottom: Percent(0.5),
+                        left: Px(1.),
+                    },
+                    radii: [Px(0.); 4],
                 }),
             ]
         );

@@ -1003,6 +1003,19 @@ pub enum ClipShape {
         /// Filled by the even-odd rule (`evenodd`) rather than the nonzero.
         even_odd: bool,
     },
+    /// The box inset (`inset(top right bottom left round radii)`), its
+    /// corners rounded by `radii` (top-left, top-right, bottom-right,
+    /// bottom-left) and drawn in together where they'd overlap, as CSS
+    /// draws in border radii. A radius's percentage is of the inset box's
+    /// width across and its height down, the corner round with the
+    /// shorter (CSS's would be elliptical in a box that isn't square). Cut
+    /// as a rounded clip, as a circle.
+    Inset {
+        /// How far in from each side.
+        inset: ClipInset,
+        /// Each corner's radius.
+        radii: [crate::layout::Length; 4],
+    },
 }
 /// A clip shape's radius (`ClipShape`): a length (a percentage of the box's
 /// diagonal over √2, as CSS's), or to the box's sides nearest or farthest
@@ -1061,7 +1074,7 @@ impl ClipShape {
                 radii.0.resolve(&across, bounds.width),
                 radii.1.resolve(&down, bounds.height),
             ),
-            ClipShape::Polygon { .. } | ClipShape::Path { .. } => return None,
+            _ => return None,
         };
         Some(((x, y), radii))
     }
@@ -1095,12 +1108,37 @@ impl ClipShape {
     /// Whether it is cut by a mask of its coverage (`ImageMask`), made at a
     /// flush, rather than as a rounded clip.
     fn masks(&self) -> bool {
-        !matches!(self, ClipShape::Circle { .. })
+        !matches!(self, ClipShape::Circle { .. } | ClipShape::Inset { .. })
+    }
+    /// An inset's box and its corners' radii in `bounds`, drawn in as
+    /// CSS draws in border radii that overlap.
+    fn inset(&self, bounds: Rect) -> Option<(Rect, [f32; 4])> {
+        let ClipShape::Inset { inset, radii } = self else {
+            return None;
+        };
+        let rect = inset.apply(bounds);
+        let radii = radii.map(|radius| of(radius, rect.width).min(of(radius, rect.height)).max(0.));
+        // Each side holds its two corners' radii at most.
+        let sides = [
+            (rect.width, radii[0] + radii[1]),
+            (rect.height, radii[1] + radii[2]),
+            (rect.width, radii[2] + radii[3]),
+            (rect.height, radii[3] + radii[0]),
+        ];
+        let fit = sides
+            .iter()
+            .filter(|(_, sum)| *sum > 0.)
+            .map(|(side, sum)| side / sum)
+            .fold(1f32, f32::min);
+        Some((rect, radii.map(|radius| radius * fit)))
     }
     /// The box around it in `bounds`.
     fn bounds(&self, bounds: Rect) -> Rect {
         if let Some(((x, y), (rx, ry))) = self.ellipse(bounds) {
             return Rect::new(x - rx, y - ry, 2. * rx, 2. * ry);
+        }
+        if let Some((rect, _)) = self.inset(bounds) {
+            return rect;
         }
         let corners = match self {
             // Its curves lie within their control points.
@@ -1136,6 +1174,31 @@ impl ClipShape {
         if let Some(((x, y), (rx, ry))) = self.ellipse(bounds) {
             return rx > 0. && ry > 0. && ((point.0 - x) / rx).hypot((point.1 - y) / ry) <= 1.;
         }
+        if let Some((rect, radii)) = self.inset(bounds) {
+            let inside = point.0 >= rect.x
+                && point.1 >= rect.y
+                && point.0 <= rect.x + rect.width
+                && point.1 <= rect.y + rect.height;
+            // Past a corner's arc: outside its circle, in its square.
+            let (left, top) = (rect.x, rect.y);
+            let (right, bottom) = (rect.x + rect.width, rect.y + rect.height);
+            let corners = [
+                (left + radii[0], top + radii[0], radii[0]),
+                (right - radii[1], top + radii[1], radii[1]),
+                (right - radii[2], bottom - radii[2], radii[2]),
+                (left + radii[3], bottom - radii[3], radii[3]),
+            ];
+            return inside
+                && corners.iter().enumerate().all(|(at, &(x, y, r))| {
+                    let past = match at {
+                        0 => point.0 < x && point.1 < y,
+                        1 => point.0 > x && point.1 < y,
+                        2 => point.0 > x && point.1 > y,
+                        _ => point.0 < x && point.1 > y,
+                    };
+                    !past || (point.0 - x).hypot(point.1 - y) <= r
+                });
+        }
         let (loops, even_odd) = self.loops(bounds, 1.);
         // The winding number: edges crossing the point's row, by direction.
         let mut winding = 0i32;
@@ -1156,17 +1219,20 @@ impl ClipShape {
             false => winding != 0,
         }
     }
-    /// A circle as a rounded clip ahead of `inherited` in `bounds`.
+    /// A circle or an inset as a rounded clip ahead of `inherited` in
+    /// `bounds`.
     #[cold]
     #[inline(never)]
     fn rounded(&self, inherited: RoundedClip, bounds: Rect) -> RoundedClip {
-        let Some((_, (r, _))) = self.ellipse(bounds) else {
-            return inherited;
+        let (rect, radii) = match (self.ellipse(bounds), self.inset(bounds)) {
+            (Some((_, (r, _))), _) => (self.bounds(bounds), [r; 4]),
+            (None, Some(inset)) => inset,
+            (None, None) => return inherited,
         };
         [
             Some(RoundRect {
-                rect: self.bounds(bounds),
-                radii: [r; 4],
+                rect,
+                radii,
                 feather: Feather::NONE,
             }),
             inherited[0],
@@ -19937,8 +20003,8 @@ macro_rules! layer_items_walk_impl {
                 // one, an inset edge between device pixels cuts as CSS's
                 // `clip-path` does, antialiased: a square rounded clip,
                 // which the scissor (rounded out) leaves its pixel to.
-                // A circle cuts as a rounded clip of its own (another shape,
-                // by its layer's mask: `ClipShape::masks`).
+                // A circle or an inset cuts as a rounded clip of its own
+                // (another shape, by its layer's mask: `ClipShape::masks`).
                 let mut item_rounded = rounded;
                 let shape = match inset {
                     Some(_) => node.clip_inset.as_deref().and_then(|own| own.shape.as_ref()),
@@ -20273,8 +20339,8 @@ impl<'a> Iterator for PaintIter<'a> {
             _ => clip,
         };
         let mut child_rounded = rounded_clip(rounded, node, bounds);
-        // A circle cuts it and what it holds, as a rounded clip (another
-        // shape, by its layer's mask).
+        // A circle or an inset cuts it and what it holds, as a rounded
+        // clip (another shape, by its layer's mask).
         let shape = node
             .clip_inset
             .as_deref()

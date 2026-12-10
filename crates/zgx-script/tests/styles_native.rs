@@ -228,6 +228,30 @@ fn a_clip_shape_from_a_binding_reaches_the_scene() {
         },
     ];
     let d = "M0 0 h20 v20 z";
+    // An inset's sides and radii: 2 in, the bottom by half; the top-left
+    // corner 4 round, the bottom-right a tenth.
+    let sides = [
+        RawClipPoint {
+            x: 2.,
+            y: 4.,
+            fractions: 0,
+        },
+        RawClipPoint {
+            x: 2.,
+            y: 0.,
+            fractions: 0,
+        },
+        RawClipPoint {
+            x: 0.5,
+            y: 0.1,
+            fractions: 3,
+        },
+        RawClipPoint {
+            x: 2.,
+            y: 0.,
+            fractions: 0,
+        },
+    ];
     let props = [
         clip(0., 2 | 0x300, (0.5, 0.5)),
         clip(4., 0x200, (2., 0.)),
@@ -252,6 +276,13 @@ fn a_clip_shape_from_a_binding_reaches_the_scene() {
             c: 0,
             ..clip(0., 0, (0., 0.))
         },
+        RawProp {
+            word: 4,
+            a: sides.as_ptr() as usize as u64,
+            b: 4,
+            c: 0,
+            ..clip(0., 0, (0., 0.))
+        },
     ];
     let mut tree = (Vec::new(), Vec::new());
     for p in &props {
@@ -265,14 +296,14 @@ fn a_clip_shape_from_a_binding_reaches_the_scene() {
         });
         tree.1.extend([*p, num("w", 20.), num("h", 20.)]);
     }
-    let kids = [0u32, 1, 2, 3, 4, 5, 6];
+    let kids = [0u32, 1, 2, 3, 4, 5, 6, 7];
     tree.0.push(RawNode {
         kind: kind::COLUMN,
         flags: 0,
         props: tree.1.len() as u32,
         props_len: 0,
         kids: 0,
-        kids_len: 7,
+        kids_len: 8,
     });
     let raw = RawTree {
         nodes: tree.0.as_ptr(),
@@ -327,6 +358,15 @@ fn a_clip_shape_from_a_binding_reaches_the_scene() {
             ClipShape::Path {
                 path: zgx::canvas::Path::from_svg(d).unwrap(),
                 even_odd: false,
+            },
+            ClipShape::Inset {
+                inset: zgx::scene::ClipInset {
+                    top: Px(2.),
+                    right: Px(2.),
+                    bottom: Percent(0.5),
+                    left: Px(2.),
+                },
+                radii: [Px(4.), Px(0.), Percent(0.1), Px(0.)],
             },
         ]
     );

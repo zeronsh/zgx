@@ -270,6 +270,56 @@ fn circles_cut_a_box_and_what_it_holds_and_take_the_pointer_inside() {
     }
 }
 
+/// An inset clip shape (CSS `clip-path: inset(… round …)`) cuts the box
+/// and what it holds to the inset box, its corners rounded by radii of its
+/// own (not the box's), each corner its own and drawn in together where
+/// they'd overlap, as CSS draws in border radii. Hit tests find nothing in
+/// a corner past its arc.
+#[test]
+fn rounded_insets_cut_by_their_own_radii_drawn_in_where_they_overlap() {
+    let _gpu_fixture = gpu_fixture();
+    for (direct, mut gpu) in renderers() {
+        let mut scene = scene();
+        let card = card(&mut scene, 0.);
+        let inset = |by: f32, radii| ClipShape::Inset {
+            inset: ClipInset::px(by, by, by, by),
+            radii,
+        };
+        // 10 in, 20 round: the box from 60 to 140, its corners' centres
+        // 20 in from there.
+        scene.set_clip_shape(card, Some(inset(10., [Px(20.); 4])));
+        let (_, p) = render(&mut gpu, &mut scene);
+        assert_eq!(pixel(&p, 100, 100), RED, "direct={direct}");
+        assert_eq!(pixel(&p, 61, 100), RED, "direct={direct}");
+        assert_eq!(pixel(&p, 58, 100), CLEAR, "direct={direct}");
+        assert_eq!(pixel(&p, 70, 70), RED, "direct={direct}");
+        assert_eq!(pixel(&p, 63, 63), CLEAR, "direct={direct}");
+        assert_eq!(pixel(&p, 137, 137), CLEAR, "direct={direct}");
+        let child = scene.children(card)[0];
+        assert_eq!(scene.hit_test(100., 100.), Some(child));
+        assert_eq!(scene.hit_test(63., 63.), Some(scene.root()));
+        assert_eq!(scene.hit_test(70., 70.), Some(child));
+        // One corner round, the rest square.
+        scene.set_clip_shape(card, Some(inset(0., [Px(0.), Px(30.), Px(0.), Px(0.)])));
+        let (_, p) = render(&mut gpu, &mut scene);
+        assert_eq!(pixel(&p, 51, 51), RED, "direct={direct}");
+        assert_eq!(pixel(&p, 148, 148), RED, "direct={direct}");
+        assert_eq!(pixel(&p, 148, 51), CLEAR, "direct={direct}");
+        // 80 a corner in a box 100 wide: drawn in to 50, a circle.
+        scene.set_clip_shape(card, Some(inset(0., [Px(80.); 4])));
+        let (_, p) = render(&mut gpu, &mut scene);
+        assert_eq!(pixel(&p, 52, 100), RED, "direct={direct}");
+        assert_eq!(pixel(&p, 56, 56), CLEAR, "direct={direct}");
+        assert_eq!(pixel(&p, 66, 66), RED, "direct={direct}");
+        // Half the inset box: a circle too.
+        scene.set_clip_shape(card, Some(inset(10., [Percent(0.5); 4])));
+        let (_, p) = render(&mut gpu, &mut scene);
+        assert_eq!(pixel(&p, 62, 100), RED, "direct={direct}");
+        assert_eq!(pixel(&p, 65, 65), CLEAR, "direct={direct}");
+        assert_eq!(scene.hit_test(65., 65.), Some(scene.root()));
+    }
+}
+
 /// An ellipse clip shape (CSS `clip-path: ellipse()`) cuts the box and what
 /// it holds by a mask of its coverage, its edge antialiased; a mask the
 /// node has of its own is multiplied in, and shows whole again once the

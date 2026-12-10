@@ -331,6 +331,7 @@ radial_prop :: proc(s: Style, r: Radial_Gradient) -> Prop {
 Clip_Shape :: union {
 	Clip_Circle,
 	Clip_Ellipse,
+	Clip_Inset,
 	Clip_Polygon,
 	Clip_Path,
 }
@@ -350,6 +351,20 @@ Clip_Circle :: struct {
 Clip_Ellipse :: struct {
 	rx, ry: Clip_Radius,
 	x, y:   union {
+		f32,
+		Percent,
+	},
+}
+// The box inset (CSS `inset(… round …)`): each side's inset (top, right,
+// bottom, left) and each corner's radius (top-left, top-right,
+// bottom-right, bottom-left) in points or `ui.pct` of the inset box, the
+// radii drawn in together where they'd overlap.
+Clip_Inset :: struct {
+	sides: [4]union {
+		f32,
+		Percent,
+	},
+	radii: [4]union {
 		f32,
 		Percent,
 	},
@@ -456,6 +471,14 @@ clip_prop :: proc(s: Style, c: Clip_Shape) -> Prop {
 			b = x_kind | y_kind << 16 | fractions,
 			c = at,
 		}
+	case Clip_Inset:
+		raw := make([]Raw_Clip_Point, 4, context.temp_allocator)
+		for i in 0 ..< 4 {
+			side, side_fraction := clip_length(shape.sides[i])
+			radius, radius_fraction := clip_length(shape.radii[i])
+			raw[i] = {side, radius, side_fraction | radius_fraction << 1}
+		}
+		return {prop = u16(s), tag = TAG_CLIP_SHAPE, word = 4, a = u64(uintptr(raw_data(raw))), b = 4}
 	case Clip_Polygon:
 		raw := make([]Raw_Clip_Point, len(shape.points), context.temp_allocator)
 		for point, i in shape.points {
