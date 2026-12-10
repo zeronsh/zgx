@@ -176,6 +176,18 @@ fn rotated((v, h): (View, String), deg: f32) -> Item {
         false,
     )
 }
+/// Tilted in depth about its centre, in both: `perspective(distance)` then
+/// `rotateX(x)` and `rotateY(y)` (degrees; a distance of 0 has none).
+fn tilted((v, h): (View, String), x: f32, y: f32, distance: f32) -> Item {
+    let mut v = v.rotate_x(x.to_radians()).rotate_y(y.to_radians());
+    let mut css = String::from("transform:");
+    if distance > 0. {
+        v = v.perspective(distance);
+        css.push_str(&format!("perspective({distance}px) "));
+    }
+    css.push_str(&format!("rotateX({x}deg) rotateY({y}deg)"));
+    Item(v, styled(&h, &css), false)
+}
 /// A box `(x, y, w, h)` holding `children` (each placed in it), its own
 /// look `look` in both, as a view and the start of its element.
 fn holder(
@@ -732,6 +744,245 @@ pub(super) fn scenes() -> Vec<Scene> {
                 &format!(
                     "background:{};border-radius:25px;backdrop-filter:blur(10px)",
                     css(Color(255, 255, 255, 140))
+                ),
+                vec![],
+            )));
+            items
+        }),
+        build(
+            "transforms_3d",
+            "transforms",
+            (420., 170.),
+            MIST,
+            vec![
+                tilted(
+                    holder(
+                        (15., 25., 110., 120.),
+                        |v| v.bg(PAPER).rounded(12.),
+                        "background:#fff;border-radius:12px",
+                        vec![
+                            rect(10., 10., 90., 40., BLUE, 6.),
+                            words(10., 60., 90., "Tilted card", 14., 600, 18., INK),
+                        ],
+                    ),
+                    0.,
+                    35.,
+                    400.,
+                ),
+                tilted(
+                    holder(
+                        (145., 25., 120., 110.),
+                        |v| v.bg(INK).rounded(10.),
+                        &format!("background:{};border-radius:10px", css(INK)),
+                        vec![words(10., 10., 100., PANGRAM, 13., 400, 18., PAPER)],
+                    ),
+                    40.,
+                    0.,
+                    300.,
+                ),
+                tilted(rect(285., 30., 50., 110., GREEN, 0.), 0., 60., 0.),
+                tilted(
+                    picture(&photo, (345., 40., 64., 96.), ObjectFit::Cover, |v| v, ""),
+                    -30.,
+                    0.,
+                    250.,
+                ),
+            ],
+        ),
+        build(
+            "images_pixelated",
+            "images",
+            (360., 130.),
+            PAPER,
+            vec![
+                measured(picture(
+                    &sprite,
+                    (10., 10., 30., 30.),
+                    ObjectFit::Fill,
+                    |v| v.image_rendering(ImageRendering::Pixelated),
+                    "image-rendering:pixelated",
+                )),
+                measured(picture(
+                    &sprite,
+                    (50.5, 10.25, 40.5, 40.5),
+                    ObjectFit::Fill,
+                    |v| v.image_rendering(ImageRendering::Pixelated),
+                    "image-rendering:pixelated",
+                )),
+                measured(picture(
+                    &sprite,
+                    (100., 10., 53., 37.),
+                    ObjectFit::Fill,
+                    |v| v.image_rendering(ImageRendering::Pixelated),
+                    "image-rendering:pixelated",
+                )),
+                measured(picture(
+                    &sprite,
+                    (165., 10., 90., 60.),
+                    ObjectFit::Contain,
+                    |v| v.image_rendering(ImageRendering::Pixelated),
+                    "image-rendering:pixelated",
+                )),
+                measured(picture(
+                    &fine,
+                    (10., 60., 144., 64.),
+                    ObjectFit::Fill,
+                    |v| v.image_rendering(ImageRendering::Pixelated),
+                    "image-rendering:pixelated",
+                )),
+                measured(picture(
+                    &photo,
+                    (165., 75., 33.6, 22.4),
+                    ObjectFit::Fill,
+                    |v| v.image_rendering(ImageRendering::Pixelated),
+                    "image-rendering:pixelated",
+                )),
+                measured(picture(
+                    &photo,
+                    (210.3, 75.6, 141.1, 47.3),
+                    ObjectFit::Fill,
+                    |v| v.image_rendering(ImageRendering::Pixelated),
+                    "image-rendering:pixelated",
+                )),
+            ],
+        ),
+        build(
+            "images_position",
+            "images",
+            (380., 100.),
+            MIST,
+            [
+                (ObjectFit::None, (0., 0.), "0% 0%"),
+                (ObjectFit::None, (1., 1.), "100% 100%"),
+                (ObjectFit::Cover, (0., 0.), "0% 0%"),
+                (ObjectFit::Cover, (1., 0.5), "100% 50%"),
+                (ObjectFit::Contain, (0., 1.), "0% 100%"),
+                (ObjectFit::Contain, (0.25, 0.75), "25% 75%"),
+                (ObjectFit::None, (0.33, 0.66), "33% 66%"),
+            ]
+            .into_iter()
+            .enumerate()
+            .map(|(k, (fit, (x, y), at))| {
+                measured(picture(
+                    &photo,
+                    (8. + 53. * k as f32, 15.5, 45., 70.),
+                    fit,
+                    |v| v.bg(PAPER).object_position(x, y),
+                    &format!("background:#fff;object-position:{at}"),
+                ))
+            })
+            .collect(),
+        ),
+        build(
+            "images_smoothing",
+            "images",
+            (400., 200.),
+            PAPER,
+            vec![
+                measured(picture(
+                    &fine,
+                    (10., 10., 88.8, 59.2),
+                    ObjectFit::Fill,
+                    |v| v,
+                    "",
+                )),
+                measured(picture(
+                    &fine,
+                    (110., 10., 170.4, 113.6),
+                    ObjectFit::Fill,
+                    |v| v,
+                    "",
+                )),
+                measured(picture(
+                    &fine,
+                    (10., 80., 52.8, 35.2),
+                    ObjectFit::Fill,
+                    |v| v,
+                    "",
+                )),
+                measured(picture(
+                    &photo,
+                    (290., 10., 124.8, 83.2),
+                    ObjectFit::Fill,
+                    |v| v,
+                    "",
+                )),
+                measured(picture(
+                    &photo,
+                    (290.5, 100.25, 41.3, 27.5),
+                    ObjectFit::Fill,
+                    |v| v,
+                    "",
+                )),
+                measured(picture(
+                    &sprite,
+                    (10., 130., 15.6, 15.6),
+                    ObjectFit::Fill,
+                    |v| v,
+                    "",
+                )),
+                measured(picture(
+                    &sprite,
+                    (40., 130., 50.4, 50.4),
+                    ObjectFit::Fill,
+                    |v| v,
+                    "",
+                )),
+                measured(picture(
+                    &glow,
+                    (110., 130., 62.4, 62.4),
+                    ObjectFit::Fill,
+                    |v| v,
+                    "",
+                )),
+            ],
+        ),
+        build("blur_edges", "blur", (320., 150.), PAPER, {
+            let mut items = vec![
+                // A blur reaching past the scene's edge, and into the next box.
+                unmeasured({
+                    let (v, h) = rect(-10., 10., 60., 50., BLUE, 0.);
+                    (v.filter_blur(6.), styled(&h, "filter:blur(6px)"))
+                }),
+                unmeasured({
+                    let (v, h) = rect(70., 10., 40., 40., RED, 20.);
+                    (v.filter_blur(12.), styled(&h, "filter:blur(12px)"))
+                }),
+                unmeasured({
+                    let (v, h) = words(130., 12., 180., "Blurred words", 18., 600, 22., INK);
+                    (v.filter_blur(1.5), styled(&h, "filter:blur(1.5px)"))
+                }),
+            ];
+            // A blurred child of a rounded clip: cut by the clip, not spread past it.
+            items.push(measured(holder(
+                (20., 75., 120., 65.),
+                |v| v.bg(MIST).rounded(16.).overflow_hidden(),
+                &format!(
+                    "background:{};border-radius:16px;overflow:hidden",
+                    css(MIST)
+                ),
+                vec![{
+                    let (v, h) = rect(-15., 20., 80., 60., GREEN, 0.);
+                    (v.filter_blur(8.), styled(&h, "filter:blur(8px)"))
+                }],
+            )));
+            // Frosted glass against the scene's edge, over stripes.
+            for k in 0..6 {
+                items.push(unmeasured(rect(
+                    160. + 28. * k as f32,
+                    70.,
+                    14.,
+                    80.,
+                    [RED, AMBER, GREEN, BLUE, INK, RED][k],
+                    0.,
+                )));
+            }
+            items.push(measured(holder(
+                (230., 90., 90., 60.),
+                |v| v.bg(Color(255, 255, 255, 90)).backdrop_blur(8.),
+                &format!(
+                    "background:{};backdrop-filter:blur(8px)",
+                    css(Color(255, 255, 255, 90))
                 ),
                 vec![],
             )));
