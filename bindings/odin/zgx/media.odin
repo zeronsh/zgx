@@ -731,6 +731,75 @@ Mask_Repeat :: enum u8 {
 mask_repeat :: proc(repeat: Mask_Repeat) -> Prop {
 	return {prop = EXTRA_MASK_REPEAT, a = u64(repeat)}
 }
+// How a mask layer goes over the layers after it (CSS `mask-composite`):
+// added, subtracting them, where they are too, or where one is and not both.
+Mask_Composite :: enum u32 {
+	Add,
+	Subtract,
+	Intersect,
+	Exclude,
+}
+// One of `mask_layers`: a bitmap, or else a linear gradient's `stops` at
+// CSS's `angle` (0 up, clockwise), or a radial one's when `radial` is set
+// (`cx`, `cy`, `radius` as `Radial_Gradient`'s); sized, placed and tiled
+// as `mask_size`, `mask_position` and `mask_repeat` take them, shown by its
+// luminance if `luminance`, and composited over the layers after it.
+Mask_Layer :: struct {
+	image:     Bitmap,
+	stops:     []Gradient_Stop,
+	angle:     f32,
+	radial:    Maybe(Radial_Gradient),
+	size:      Mask_Size,
+	w, h:      f32,
+	position:  Maybe([2]f32),
+	repeat:    Mask_Repeat,
+	luminance: bool,
+	composite: Mask_Composite,
+}
+// A layer as the binding reads it (`RawMaskLayer`).
+@(private)
+Raw_Mask_Layer :: struct {
+	image, stops, stops_len:            u64,
+	angle:                              f32,
+	center:                             [2]f32,
+	radius:                             f32,
+	size, position:                     [2]f32,
+	radial, size_kind, positioned:      u32,
+	repeat, luminance, composite:       u32,
+}
+// The element's content shown through masks over each other (CSS's
+// comma-separated `mask`, the first on top), composited at its size, again
+// as it changes. Copied to the temp allocator, live until the tree is
+// mounted.
+mask_layers :: proc(layers: ..Mask_Layer) -> Prop {
+	raw := make([]Raw_Mask_Layer, len(layers), context.temp_allocator)
+	for l, i in layers {
+		r := &raw[i]
+		r.image = u64(uintptr(rawptr(l.image)))
+		stops := l.stops
+		r.angle = l.angle
+		if radial, ok := l.radial.?; ok {
+			stops = radial.stops
+			r.radial = 1
+			r.center = {radial.cx, radial.cy}
+			r.radius = radial.radius
+		}
+		copied := make([]Gradient_Stop, len(stops), context.temp_allocator)
+		copy(copied, stops)
+		r.stops = u64(uintptr(raw_data(copied)))
+		r.stops_len = u64(len(copied))
+		r.size_kind = u32(l.size)
+		r.size = {l.w, l.h}
+		if at, ok := l.position.?; ok {
+			r.positioned = 1
+			r.position = at
+		}
+		r.repeat = u32(l.repeat)
+		r.luminance = 1 if l.luminance else 0
+		r.composite = u32(l.composite)
+	}
+	return {prop = EXTRA_MASK_LAYERS, a = u64(uintptr(raw_data(raw))), b = u64(len(raw))}
+}
 // The mask moving `x`, `y` points every `duration` ms, over and over, at
 // most `fps` steps a second, on the engine's clock (a shimmer).
 mask_sweep :: proc(x, y: f32, duration: f64, fps: f64 = 60) -> Prop {

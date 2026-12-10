@@ -88,6 +88,7 @@ pub(super) const AREA: Area = Area {
         ("MASK_SIZE", extra::MASK_SIZE),
         ("MASK_POSITION", extra::MASK_POSITION),
         ("MASK_REPEAT", extra::MASK_REPEAT),
+        ("MASK_LAYERS", extra::MASK_LAYERS),
     ],
 };
 
@@ -215,6 +216,10 @@ pub mod extra {
     /// Which ways the mask tiles the element from where it lies, showing
     /// only inside it: `a` 0 once, 1 across and down, 2 across, 3 down.
     pub const MASK_REPEAT: u16 = AT + 37;
+    /// Masks over each other (CSS's comma-separated `mask`, the first on
+    /// top): `a`'s `b` [`crate::native::RawMaskLayer`]s, live for the
+    /// build.
+    pub const MASK_LAYERS: u16 = AT + 38;
 }
 
 /// An effect now: a handle, the view's (its count given), or null for
@@ -976,6 +981,84 @@ pub(super) unsafe fn apply(view: View, own: &[RawProp]) -> View {
     }
 }
 
+/// `extra::MASK_LAYERS`'s layers, those it can make.
+///
+/// # Safety
+/// `p`'s layers, their stops and bitmaps are live.
+unsafe fn mask_layers(p: &RawProp) -> Vec<zgx::scene::MaskLayer> {
+    use zgx::decoration::ImageRepeat;
+    use zgx::scene::{MaskComposite, MaskImage, MaskLayout, MaskMode, MaskSize};
+    if p.a == 0 || p.b == 0 {
+        return Vec::new();
+    }
+    // SAFETY: the caller's.
+    let raw = unsafe {
+        std::slice::from_raw_parts(
+            p.a as usize as *const crate::native::RawMaskLayer,
+            p.b as usize,
+        )
+    };
+    let image = |l: &crate::native::RawMaskLayer| -> Option<MaskImage> {
+        if l.image != 0 {
+            // SAFETY: the caller's.
+            return unsafe { handle::<ImageData>(l.image) }.map(MaskImage::Image);
+        }
+        let shape = [l.center[0], l.center[1], l.radius];
+        let gradient = RawProp {
+            prop: 0,
+            tag: if l.radial == 1 {
+                tag::RADIAL
+            } else {
+                tag::GRADIENT
+            },
+            slot: 0,
+            word: l.angle.to_bits(),
+            a: l.stops,
+            b: l.stops_len,
+            c: &shape as *const [f32; 3] as usize as u64,
+        };
+        // SAFETY: the caller's, and `shape` lives through the call.
+        match unsafe { crate::native::gradient_lit(&gradient) }? {
+            crate::node::Lit::Gradient(g) => {
+                Some(MaskImage::Gradient(crate::lower::gradient_of(&g)))
+            }
+            _ => None,
+        }
+    };
+    raw.iter()
+        .filter_map(|l| {
+            Some(zgx::scene::MaskLayer {
+                image: image(l)?,
+                layout: MaskLayout {
+                    size: match l.size_kind {
+                        1 => MaskSize::Fraction(l.size[0], l.size[1]),
+                        2 => MaskSize::Cover,
+                        3 => MaskSize::Contain,
+                        _ => MaskSize::Given,
+                    },
+                    position: (l.positioned == 1).then_some((l.position[0], l.position[1])),
+                    repeat: match l.repeat {
+                        1 => ImageRepeat::Repeat,
+                        2 => ImageRepeat::RepeatX,
+                        3 => ImageRepeat::RepeatY,
+                        _ => ImageRepeat::NoRepeat,
+                    },
+                    mode: match l.luminance {
+                        1 => MaskMode::Luminance,
+                        _ => MaskMode::Alpha,
+                    },
+                },
+                composite: match l.composite {
+                    1 => MaskComposite::Subtract,
+                    2 => MaskComposite::Intersect,
+                    3 => MaskComposite::Exclude,
+                    _ => MaskComposite::Add,
+                },
+            })
+        })
+        .collect()
+}
+
 /// [`apply`] but the effect.
 ///
 /// # Safety
@@ -996,6 +1079,8 @@ unsafe fn shaded(mut view: View, own: &[RawProp]) -> View {
             extra::MASK_SIZE => mask_size = Some(*p),
             extra::MASK_POSITION => mask_position = Some(pair(p.a)),
             extra::MASK_REPEAT => mask_repeat = Some(p.a),
+            // SAFETY: the caller's.
+            extra::MASK_LAYERS => view = view.mask_layers(unsafe { mask_layers(p) }),
             extra::SHADER_CLOCK => shader_clock = on(p),
             extra::LAYER_CLOCK => layer_clock = on(p),
             extra::LAYER_ON => match p.tag {

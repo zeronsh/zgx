@@ -2774,6 +2774,12 @@ export type NodeProps = {
 	-- `{ bitmap, w = …, h = …, x = …, y = …, sweep = … }`, or sized and placed
 	-- in the box: `{ bitmap, size = "cover", position = { 0.5, 0.5 } }`.
 	mask: (Bitmap | MaskOptions)?,
+	-- Masks over each other (CSS's comma-separated `mask`, the first on
+	-- top): each an image or a gradient, sized, placed and tiled as `mask`,
+	-- shown by its alpha or luminance and composited over the layers after
+	-- it (`mask-composite`). Composited at the box's size, again as it
+	-- changes.
+	mask_layers: { MaskLayer }?,
 	bg_shader: Shader?,
 	-- Up to four vec4s: lists of numbers, or colors (0 to 1).
 	shader_params: { read [number]: Color | { number } }?,
@@ -2915,6 +2921,21 @@ export type MaskOptions = {
 	-- Which ways it tiles the box from where it lies (CSS `mask-repeat`);
 	-- tiling, nothing shows outside the box.
 	tile: BgRepeat?,
+}
+-- One of `mask_layers`: an image, a linear gradient or a radial one (as
+-- `mask_gradient` and `mask_radial` take), its size, place and tiling as
+-- `mask` has them, what of it shows the node, and how it goes over the
+-- layers after it: added (unsaid), subtracting them, where they are too
+-- (`intersect`), or where one is and not both (`exclude`).
+export type MaskLayer = {
+	image: Bitmap?,
+	gradient: Gradient?,
+	radial: RadialGradient?,
+	size: ("cover" | "contain" | { number })?,
+	position: { number }?,
+	tile: BgRepeat?,
+	mode: MaskMode?,
+	composite: ("add" | "subtract" | "intersect" | "exclude")?,
 }
 -- The mask moving `x`, `y` points from where it starts, over and over every
 -- `duration` ms, at `frame_rate` steps a second at most (60): the engine

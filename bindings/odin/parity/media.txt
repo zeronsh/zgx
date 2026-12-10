@@ -37,6 +37,7 @@ NodeProps.layer_params                        layer_params
 NodeProps.layer_reach                         layer_reach
 NodeProps.layer_shader                        layer_shader
 NodeProps.mask                                mask_by
+NodeProps.mask_layers                         mask_layers
 NodeProps.shader_clock                        shader_clock
 NodeProps.shader_params                       shader_param
 Path.arc                                      path_arc

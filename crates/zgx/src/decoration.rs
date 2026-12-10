@@ -592,15 +592,17 @@ impl Gradient {
                 })
             }
             Self::Radial { center, radius, .. } => {
-                // The farthest corner, in fractions of the box.
-                let far = [(0., 0.), (1., 0.), (0., 1.), (1., 1.)]
-                    .into_iter()
-                    .map(|(x, y): (f32, f32)| (x - center.0).hypot(y - center.1))
-                    .fold(0f32, f32::max);
-                let reach = radius * far;
+                // CSS's `ellipse farthest-corner`: shaped as the farthest
+                // sides have it, through the farthest corner (√2 of them),
+                // as `radial_shader` draws a background.
+                let reach = |c: f32| c.max(1. - c) * std::f32::consts::SQRT_2 * radius;
+                let (across, down) = (reach(center.0), reach(center.1));
                 Box::new(move |x, y| {
-                    let d = (x / width - center.0).hypot(y / height - center.1);
-                    if reach > 0. { d / reach } else { 1. }
+                    if across > 0. && down > 0. {
+                        ((x / width - center.0) / across).hypot((y / height - center.1) / down)
+                    } else {
+                        1.
+                    }
                 })
             }
         };

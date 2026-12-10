@@ -610,6 +610,70 @@ fn luminance_masks_show_by_their_colours() {
     }
 }
 
+/// A mask of several layers (CSS's comma-separated `mask` with
+/// `mask-composite`): a left half over a whole box, composited each way,
+/// shows the node where the composite does; a layer's luminance counts.
+#[test]
+fn mask_layers_composite_over_each_other() {
+    use zgx::scene::{MaskComposite, MaskImage, MaskLayer, MaskSize};
+    let _gpu_fixture = gpu_fixture();
+    let solid = |rgba: [u8; 4]| {
+        MaskImage::Image(Arc::new(
+            zgx::image::ImageData::new(1, 1, rgba.to_vec()).unwrap(),
+        ))
+    };
+    let left = MaskLayout {
+        size: MaskSize::Fraction(0.5, 1.),
+        position: Some((0., 0.)),
+        ..Default::default()
+    };
+    let whole = MaskLayout {
+        size: MaskSize::Fraction(1., 1.),
+        ..Default::default()
+    };
+    for (direct, mut gpu) in renderers() {
+        let mut scene = scene();
+        let label = rect(&mut scene, 40., 80., (80., 40.), RED);
+        for (composite, mode, want) in [
+            (MaskComposite::Add, MaskMode::Alpha, [255, 128]),
+            (MaskComposite::Subtract, MaskMode::Alpha, [127, 0]),
+            (MaskComposite::Intersect, MaskMode::Alpha, [128, 0]),
+            (MaskComposite::Exclude, MaskMode::Alpha, [127, 128]),
+            // Opaque grey (sRGB 128) by its luminance: half, where by its
+            // alpha it'd show whole.
+            (MaskComposite::Add, MaskMode::Luminance, [255, 128]),
+        ] {
+            let below = match mode {
+                MaskMode::Alpha => solid([0, 0, 0, 128]),
+                MaskMode::Luminance => solid([128, 128, 128, 255]),
+            };
+            let layers = [
+                MaskLayer {
+                    image: solid([0, 0, 0, 255]),
+                    layout: left,
+                    composite,
+                },
+                MaskLayer {
+                    image: below,
+                    layout: MaskLayout { mode, ..whole },
+                    composite: MaskComposite::Add,
+                },
+            ];
+            scene.set_mask_layers(label, Some(layers.into()));
+            let (_, p) = render(&mut gpu, &mut scene);
+            let got = [60, 100].map(|x| pixel(&p, x, 100)[3]);
+            let near = got.iter().zip(want).all(|(g, w)| g.abs_diff(w) <= 2);
+            assert!(
+                near,
+                "{composite:?} {mode:?}: {got:?}, not {want:?}; direct={direct}"
+            );
+        }
+        scene.set_mask_layers(label, None);
+        let (_, p) = render(&mut gpu, &mut scene);
+        assert_eq!(pixel(&p, 100, 100)[3], 255, "unmasked; direct={direct}");
+    }
+}
+
 #[test]
 fn blurs_match_a_gaussian_at_every_width() {
     let _gpu_fixture = gpu_fixture();

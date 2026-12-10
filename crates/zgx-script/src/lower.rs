@@ -4644,6 +4644,9 @@ fn build(node: &Rc<Node>, vm: &Rc<Vm>, low: &Rc<Lowering>, mut cx: Option<&mut C
         )
     });
     let mut view = kind_view(node, vm, low, cx.as_deref_mut(), element.as_deref());
+    if let Some(layers) = &node.rare().mask_layers {
+        view = view.mask_layers(layers.clone());
+    }
     if let Some(mask) = &node.rare().mask {
         view = view
             .mask(mask.image.clone(), mask.size)
@@ -8300,7 +8303,7 @@ fn line_style(name: &str) -> zgx::decoration::BorderStyle {
     }
 }
 /// A `gradient` or `radial` literal as a `Gradient` over a node's box.
-fn gradient_of(gradient: &crate::node::GradientLit) -> zgx::decoration::Gradient {
+pub(crate) fn gradient_of(gradient: &crate::node::GradientLit) -> zgx::decoration::Gradient {
     match gradient {
         crate::node::GradientLit::Linear(angle, stops) => zgx::decoration::Gradient::Linear {
             angle: *angle,

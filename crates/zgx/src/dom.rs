@@ -2725,7 +2725,9 @@ fn rare_css(r: &crate::style::RareStyles, text: bool, css: &mut String) {
         );
     }
     if let Some(cold) = &r.cold {
-        if let Some(gradient) = cold.mask_gradient() {
+        if let Some(layers) = cold.mask_layers() {
+            mask_layers_css(css, layers);
+        } else if let Some(gradient) = cold.mask_gradient() {
             mask_css(css, gradient, cold.mask_layout());
         }
         if let Some(z) = cold.z {
@@ -2754,16 +2756,47 @@ fn rare_css(r: &crate::style::RareStyles, text: bool, css: &mut String) {
     }
 }
 
-/// A gradient mask (`Styled::mask_gradient`) and its layout as CSS's
-/// `mask-*`: drawn once unless it tiles, as zgx draws it (CSS repeats by
-/// default), over the border box.
+/// A gradient mask (`Styled::mask_gradient`) as CSS's `mask`, sized,
+/// placed, tiled and shown as its layout says.
 fn mask_css(
     css: &mut String,
     gradient: &crate::decoration::Gradient,
     layout: Option<crate::scene::MaskLayout>,
 ) {
+    let layout = layout.unwrap_or_default();
+    masks_css(css, &[(Some(gradient), layout, None)]);
+}
+
+/// Mask layers (`Styled::mask_layers`) as CSS's comma-separated `mask`
+/// lists, with `mask-composite`. An image layer is `none`: zgx-dom maps no
+/// image masks yet.
+fn mask_layers_css(css: &mut String, layers: &[crate::scene::MaskLayer]) {
+    use crate::scene::MaskImage;
+    let all: Vec<_> = layers
+        .iter()
+        .map(|layer| {
+            let gradient = match &layer.image {
+                MaskImage::Gradient(gradient) => Some(gradient),
+                MaskImage::Image(_) => None,
+            };
+            (gradient, layer.layout, Some(layer.composite))
+        })
+        .collect();
+    masks_css(css, &all);
+}
+
+/// A mask layer as `masks_css` writes it: a gradient (or `none`), its
+/// layout and how it goes over those after it.
+type CssMask<'a> = (
+    Option<&'a crate::decoration::Gradient>,
+    crate::scene::MaskLayout,
+    Option<crate::scene::MaskComposite>,
+);
+
+/// Masks as CSS's lists, one value a layer, the first on top.
+fn masks_css(css: &mut String, layers: &[CssMask]) {
     use crate::decoration::{Gradient, ImageRepeat};
-    use crate::scene::{MaskMode, MaskSize};
+    use crate::scene::{MaskComposite, MaskMode, MaskSize};
     let stops = |list: &mut dyn Iterator<Item = crate::canvas::GradientStop>, scale: f32| {
         let all: Vec<String> = list
             .map(|stop| {
@@ -2773,50 +2806,83 @@ fn mask_css(
             .collect();
         all.join(",")
     };
-    match gradient {
-        Gradient::Linear { angle, stops: list } => {
-            let _ = write!(
-                css,
-                "mask-image:linear-gradient({}deg,{});",
-                num(angle.to_degrees() + 90.),
-                stops(&mut list.iter().copied(), 1.)
-            );
-        }
-        Gradient::Radial {
+    let list =
+        |value: &dyn Fn(&CssMask) -> String| layers.iter().map(value).collect::<Vec<_>>().join(",");
+    let images = list(&|(gradient, _, _)| match gradient {
+        None => "none".into(),
+        Some(Gradient::Linear { angle, stops: list }) => format!(
+            "linear-gradient({}deg,{})",
+            num(angle.to_degrees() + 90.),
+            stops(&mut list.iter().copied(), 1.)
+        ),
+        Some(Gradient::Radial {
             center,
             radius,
             stops: list,
-        } => {
-            let _ = write!(
-                css,
-                "mask-image:radial-gradient(ellipse farthest-corner at {}% {}%,{});",
-                num(center.0 * 100.),
-                num(center.1 * 100.),
-                stops(&mut list.stops(), *radius)
-            );
-        }
-    }
-    let layout = layout.unwrap_or_default();
-    match layout.size {
-        MaskSize::Given => {}
-        MaskSize::Fraction(x, y) => {
-            let _ = write!(css, "mask-size:{}% {}%;", num(x * 100.), num(y * 100.));
-        }
-        MaskSize::Cover => css.push_str("mask-size:cover;"),
-        MaskSize::Contain => css.push_str("mask-size:contain;"),
-    }
-    if let Some((x, y)) = layout.position {
-        let _ = write!(css, "mask-position:{}% {}%;", num(x * 100.), num(y * 100.));
-    }
-    css.push_str(match layout.repeat {
-        ImageRepeat::NoRepeat => "mask-repeat:no-repeat;",
-        ImageRepeat::Repeat => "mask-repeat:repeat;",
-        ImageRepeat::RepeatX => "mask-repeat:repeat-x;",
-        ImageRepeat::RepeatY => "mask-repeat:repeat-y;",
+        }) => format!(
+            "radial-gradient(ellipse farthest-corner at {}% {}%,{})",
+            num(center.0 * 100.),
+            num(center.1 * 100.),
+            stops(&mut list.stops(), *radius)
+        ),
     });
-    css.push_str("mask-origin:border-box;");
-    if layout.mode == MaskMode::Luminance {
-        css.push_str("mask-mode:luminance;");
+    let _ = write!(css, "mask-image:{images};");
+    if layers
+        .iter()
+        .any(|(_, layout, _)| layout.size != MaskSize::Given)
+    {
+        let sizes = list(&|(_, layout, _)| match layout.size {
+            MaskSize::Given => "auto".into(),
+            MaskSize::Fraction(x, y) => format!("{}% {}%", num(x * 100.), num(y * 100.)),
+            MaskSize::Cover => "cover".into(),
+            MaskSize::Contain => "contain".into(),
+        });
+        let _ = write!(css, "mask-size:{sizes};");
+    }
+    if layers
+        .iter()
+        .any(|(_, layout, _)| layout.position.is_some())
+    {
+        let places = list(&|(_, layout, _)| {
+            let (x, y) = layout.position.unwrap_or((0., 0.));
+            format!("{}% {}%", num(x * 100.), num(y * 100.))
+        });
+        let _ = write!(css, "mask-position:{places};");
+    }
+    let repeats = list(&|(_, layout, _)| {
+        match layout.repeat {
+            ImageRepeat::NoRepeat => "no-repeat",
+            ImageRepeat::Repeat => "repeat",
+            ImageRepeat::RepeatX => "repeat-x",
+            ImageRepeat::RepeatY => "repeat-y",
+        }
+        .into()
+    });
+    let _ = write!(css, "mask-repeat:{repeats};mask-origin:border-box;");
+    if layers
+        .iter()
+        .any(|(_, layout, _)| layout.mode == MaskMode::Luminance)
+    {
+        let modes = list(&|(_, layout, _)| {
+            match layout.mode {
+                MaskMode::Alpha => "alpha",
+                MaskMode::Luminance => "luminance",
+            }
+            .into()
+        });
+        let _ = write!(css, "mask-mode:{modes};");
+    }
+    if layers.iter().any(|(_, _, composite)| composite.is_some()) {
+        let composites = list(&|(_, _, composite)| {
+            match composite.unwrap_or_default() {
+                MaskComposite::Add => "add",
+                MaskComposite::Subtract => "subtract",
+                MaskComposite::Intersect => "intersect",
+                MaskComposite::Exclude => "exclude",
+            }
+            .into()
+        });
+        let _ = write!(css, "mask-composite:{composites};");
     }
 }
 

@@ -1171,3 +1171,70 @@ fn a_views_id_and_classes_are_the_elements_own() {
     mounted.unmount();
     host.remove();
 }
+
+/// Mask layers become CSS's comma-separated `mask` lists, the first on
+/// top, with `mask-composite`; an image layer is `none`.
+#[wasm_bindgen_test]
+fn mask_layers_become_css_mask_lists() {
+    use std::sync::Arc;
+    use zgx::canvas::GradientStop;
+    use zgx::decoration::{Gradient, ImageRepeat, RadialStops};
+    use zgx::scene::{MaskComposite, MaskImage, MaskLayer, MaskLayout, MaskMode, MaskSize};
+    let runtime = Runtime::new();
+    let host = host();
+    let [black, clear] = [Color(0, 0, 0, 255), Color(0, 0, 0, 0)];
+    let stop = |offset, color| GradientStop { offset, color };
+    let layers = [
+        MaskLayer {
+            image: MaskImage::Gradient(Gradient::Radial {
+                center: (0.5, 0.5),
+                radius: 1.,
+                stops: RadialStops::from([stop(0., black), stop(1., clear)]),
+            }),
+            layout: MaskLayout::default(),
+            composite: MaskComposite::Add,
+        },
+        MaskLayer {
+            image: MaskImage::Gradient(Gradient::Linear {
+                angle: 0.,
+                stops: Arc::new([stop(0., black), stop(1., clear)]),
+            }),
+            layout: MaskLayout {
+                size: MaskSize::Fraction(0.5, 1.),
+                position: Some((1., 0.)),
+                repeat: ImageRepeat::RepeatX,
+                mode: MaskMode::Luminance,
+            },
+            composite: MaskComposite::Subtract,
+        },
+        MaskLayer {
+            image: MaskImage::Image(Arc::new(
+                zgx::image::ImageData::new(1, 1, vec![255; 4]).unwrap(),
+            )),
+            layout: MaskLayout::default(),
+            composite: MaskComposite::Exclude,
+        },
+    ];
+    let _mounted = zgx_dom::mount(
+        &runtime,
+        &host,
+        row().child(column().w(40.).h(20.).mask_layers(layers)),
+    );
+    let node = first(&host).children().item(0).unwrap();
+    let style = web_sys::window()
+        .unwrap()
+        .get_computed_style(&node)
+        .unwrap()
+        .unwrap();
+    let got = |name: &str| style.get_property_value(name).unwrap();
+    assert_eq!(
+        got("mask-image"),
+        "radial-gradient(rgb(0, 0, 0) 0%, rgba(0, 0, 0, 0) 100%), \
+         linear-gradient(90deg, rgb(0, 0, 0) 0%, rgba(0, 0, 0, 0) 100%), none"
+    );
+    assert_eq!(got("mask-size"), "auto, 50% 100%, auto");
+    assert_eq!(got("mask-position"), "0% 0%, 100% 0%, 0% 0%");
+    assert_eq!(got("mask-repeat"), "no-repeat, repeat-x, no-repeat");
+    assert_eq!(got("mask-mode"), "alpha, luminance, alpha");
+    assert_eq!(got("mask-composite"), "add, subtract, exclude");
+}

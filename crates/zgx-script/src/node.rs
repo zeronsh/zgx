@@ -88,6 +88,10 @@ pub(crate) struct NodeRare {
     /// `mask = { bitmap, w, h, x, y }`: the content shows through the
     /// bitmap's alpha, drawn at `w`×`h` from (`x`, `y`).
     pub mask: Option<Mask>,
+    /// `mask_layers = { { gradient = … }, { image = bitmap, composite =
+    /// "subtract" } }`: masks over each other (CSS's comma-separated
+    /// `mask`, the first on top).
+    pub mask_layers: Option<Arc<[zgx::scene::MaskLayer]>>,
     /// `theme = …`: the subtree's theme scope.
     pub theme: Option<ThemeSpec>,
     /// `provide = { name = value }`: values the components and rows built
@@ -110,6 +114,7 @@ impl NodeRare {
         layout: None,
         layout_id: None,
         mask: None,
+        mask_layers: None,
         theme: None,
         provide: None,
         variant_interaction: None,
@@ -193,6 +198,57 @@ fn mask_layout(t: &mlua::Table) -> mlua::Result<Option<zgx::scene::MaskLayout>> 
             }
         }),
     )
+}
+const MASK_LAYER: &str = "each of `mask_layers` takes `image = ui.bitmap(…)`, `gradient = { … }` or `radial = { … }`, and `size`, `position`, `tile` as `mask` does, `mode = \"alpha\"` or `\"luminance\"` and `composite = \"add\"`, `\"subtract\"`, `\"intersect\"` or `\"exclude\"` (how it goes over the layers after it)";
+/// One of `mask_layers`: its picture, layout, mode and composite.
+fn mask_layer(lua: &mlua::Lua, t: &mlua::Table) -> mlua::Result<zgx::scene::MaskLayer> {
+    use zgx::scene::{MaskComposite, MaskImage, MaskMode};
+    let wrong = |what: &str| mlua::Error::runtime(format!("{MASK_LAYER}; {what}"));
+    let gradient = |key: &str, ty: Ty| -> mlua::Result<Option<MaskImage>> {
+        let value = t.get::<mlua::Value>(key)?;
+        if value.is_nil() {
+            return Ok(None);
+        }
+        match lit(&Value::from_lua(value, lua)?, ty) {
+            Some(Lit::Gradient(gradient)) => Ok(Some(MaskImage::Gradient(
+                crate::lower::gradient_of(&gradient),
+            ))),
+            _ => Err(wrong(&format!("its `{key}` isn't one"))),
+        }
+    };
+    let image = match t.get::<Option<mlua::AnyUserData>>("image")? {
+        Some(image) => MaskImage::Image(image.borrow::<BitmapUd>()?.0.clone()),
+        None => match gradient("gradient", Ty::Gradient)? {
+            Some(image) => image,
+            None => {
+                gradient("radial", Ty::Radial)?.ok_or_else(|| wrong("one has none of the three"))?
+            }
+        },
+    };
+    let mut layout = mask_layout(t)?.unwrap_or_default();
+    layout.mode = match t.get::<Option<mlua::LuaString>>("mode")? {
+        None => MaskMode::Alpha,
+        Some(s) => match &*s.to_str()? {
+            "alpha" => MaskMode::Alpha,
+            "luminance" => MaskMode::Luminance,
+            other => return Err(wrong(&format!("not mode \"{other}\""))),
+        },
+    };
+    let composite = match t.get::<Option<mlua::LuaString>>("composite")? {
+        None => MaskComposite::Add,
+        Some(s) => match &*s.to_str()? {
+            "add" => MaskComposite::Add,
+            "subtract" => MaskComposite::Subtract,
+            "intersect" => MaskComposite::Intersect,
+            "exclude" => MaskComposite::Exclude,
+            other => return Err(wrong(&format!("not composite \"{other}\""))),
+        },
+    };
+    Ok(zgx::scene::MaskLayer {
+        image,
+        layout,
+        composite,
+    })
 }
 /// A mask moving `by` from its offset every `period`, over and over, at
 /// `rate` steps a second at most (`NodeHandle::sweep_mask`).
@@ -5256,6 +5312,21 @@ fn fill_from(
                     sweep,
                     layout,
                 });
+            }
+            "mask_layers" => {
+                let list = match value {
+                    mlua::Value::Table(list) => list,
+                    other => {
+                        return Err(mlua::Error::runtime(format!(
+                            "`mask_layers` takes a list of layers, not {}",
+                            other.type_name()
+                        )));
+                    }
+                };
+                let layers = (list.sequence_values::<mlua::Table>())
+                    .map(|layer| mask_layer(lua, &layer?))
+                    .collect::<mlua::Result<Vec<_>>>()?;
+                node.rare_mut().mask_layers = Some(layers.into());
             }
             "layout_id" => node.rare_mut().layout_id = Some(lua.unpack::<String>(value)?.into()),
             "layout" => {
