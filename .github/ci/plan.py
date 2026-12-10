@@ -576,11 +576,16 @@ XEON_LINUX_LABEL = "xeon-linux"
 XEON_LINUX_BEHIND = 6  # Linux jobs already waiting for xeon-linux: past this, hosted
 
 
-def linux_runner(enabled: bool, own: bool, image: bool | None, jobs: list[dict], now: float) -> tuple[bool, str]:
+def linux_runner(enabled: bool, own: bool, image: bool | None, jobs: list[dict], now: float,
+                 seed: bool = False) -> tuple[bool, str]:
     """Whether the Linux jobs run on xeon-linux, and why (or why not).
 
     `image`: whether ghcr has the CI image of this tree's tag (None: couldn't
-    tell). `jobs`: recent jobs that asked for xeon-linux, as perf_runner's."""
+    tell). `jobs`: recent jobs that asked for xeon-linux, as perf_runner's.
+    `seed`: a push to main, whose jobs there write xeon's warm caches (its
+    job-end hook, zgx-xeon-cache): it waits its turn rather than go hosted, or
+    the caches age while xeon is busy (Dec 10: gpu, wasm and probes never
+    written in a day)."""
     if not enabled:
         return False, "hosted: the ZGX_LINUX_XEON variable isn't 1"
     if not own:
@@ -590,9 +595,11 @@ def linux_runner(enabled: bool, own: bool, image: bool | None, jobs: list[dict],
     if not image:
         return False, "hosted: the CI image of this tree isn't built (main builds it: linux-image.yml)"
     late = [j for j in jobs if j["status"] == "queued" and now - j["created"] > XEON_LATE]
+    started = [j["started"] for j in jobs if j["started"]]
+    if seed and started and now - max(started) <= XEON_ALIVE:
+        return True, "xeon-linux: main's push writes its warm caches"
     if late:
         return False, f"hosted: xeon-linux left `{late[0]['name']}` queued {int((now - late[0]['created']) // 60)} min"
-    started = [j["started"] for j in jobs if j["started"]]
     if not started or now - max(started) > XEON_ALIVE:
         return False, f"hosted: no job started on xeon-linux in the last {XEON_ALIVE // 60} min (heartbeat)"
     waiting = sum(1 for j in jobs if j["status"] == "queued")
@@ -872,6 +879,7 @@ def main() -> int:
             why["perf"] = f"{why['perf']}; {reason}"
     image_ref = ""
     linux_xeon = False
+    seed = event == "push" and payload.get("ref") == "refs/heads/main"
     if linux:
         image = None
         if linux_on and own and read_error is None:
@@ -883,8 +891,8 @@ def main() -> int:
         if read_error is not None and linux_on and own:
             linux_xeon, reason = False, f"hosted: couldn't read xeon's jobs ({read_error})"
         else:
-            linux_xeon, reason = linux_runner(linux_on, own, image, seen[XEON_LINUX_LABEL], time.time())
-        if linux_xeon:
+            linux_xeon, reason = linux_runner(linux_on, own, image, seen[XEON_LINUX_LABEL], time.time(), seed=seed)
+        if linux_xeon and not seed:
             try:
                 queued = queued_runs(repo)
             except (OSError, KeyError, ValueError):
