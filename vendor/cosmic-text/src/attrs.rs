@@ -189,6 +189,12 @@ impl FontFeatures {
     /// have it, as `HYPHENS`.
     pub const HAN: FeatureTag = FeatureTag::new(b"_han");
 
+    /// zgx: a paragraph whose base level is right to left (CSS's
+    /// `direction: rtl`), not found from its first strong character, so a
+    /// line beginning in English ends at its left: on a line's default
+    /// attributes (`BufferLine::shape`). No font can have it, as `HYPHENS`.
+    pub const RTL: FeatureTag = FeatureTag::new(b"_rtl");
+
     pub const fn new() -> Self {
         Self {
             features: Vec::new(),
@@ -202,6 +208,11 @@ impl FontFeatures {
         (self.features.iter())
             .find(|feature| feature.tag == Self::HAN)
             .map_or(0, |feature| feature.value)
+    }
+
+    /// zgx: whether these say a paragraph runs right to left (`RTL`).
+    pub fn rtl(&self) -> bool {
+        (self.features.iter()).any(|feature| feature.tag == Self::RTL && feature.value != 0)
     }
 
     /// zgx: whether these ask for hyphenation (`HYPHENS`).

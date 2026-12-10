@@ -320,6 +320,32 @@ impl FontFeatures {
         let others = others.filter(|(tag, _)| *tag != Self::KEEP_WORDS);
         Self::settled(others.chain(keep.then_some((Self::KEEP_WORDS, 1))))
     }
+    /// zgx's own tag (`_rtl`, never given to a font, as `HYPHENS`): a text's
+    /// paragraphs run right to left (CSS's `direction: rtl`), the bidi
+    /// algorithm's base level. The scene sets it from its node's direction
+    /// (`Scene::set_font`): in the features, not a field of `FontStyle`, so
+    /// text left to right (most) compares, copies and builds as it did.
+    #[doc(hidden)]
+    pub const RTL: [u8; 4] = *b"_rtl";
+    /// Whether these say paragraphs run right to left (`RTL`).
+    #[doc(hidden)]
+    pub fn rtl(&self) -> bool {
+        self.settings()
+            .iter()
+            .any(|(tag, value)| *tag == Self::RTL && *value != 0)
+    }
+    /// These features, with paragraphs right to left or not (`RTL`).
+    #[doc(hidden)]
+    #[cold]
+    #[inline(never)]
+    pub fn with_rtl(&self, rtl: bool) -> Self {
+        if self.rtl() == rtl {
+            return self.clone();
+        }
+        let others = self.settings().iter().copied();
+        let others = others.filter(|(tag, _)| *tag != Self::RTL);
+        Self::settled(others.chain(rtl.then_some((Self::RTL, 1))))
+    }
     /// zgx's own tag for the language a text's Han characters are in
     /// (`_han`, never given to a font, as `HYPHENS`): its `lang`'s
     /// (`Styled::lang`), which the shaper takes their fallback fonts by.
@@ -569,10 +595,6 @@ pub struct FontStyle {
     pub masked: bool,
     /// Underlined (CSS `text-decoration: underline`): inherited.
     pub underline: Option<TextUnderline>,
-    /// Its paragraphs run right to left (CSS's `direction: rtl`), the bidi
-    /// algorithm's base level: set by the scene from its node's direction.
-    #[doc(hidden)]
-    pub rtl: bool,
 }
 /// An underline under text, `offset` logical pixels below the baseline
 /// (CSS `text-underline-offset`; unset, a tenth of the font size).
@@ -606,7 +628,6 @@ impl Default for FontStyle {
             },
             masked: false,
             underline: None,
-            rtl: false,
         }
     }
 }

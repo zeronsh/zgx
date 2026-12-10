@@ -162,7 +162,7 @@ pub struct ShapeBuffer {
     family: bool,
 
     /// zgx: whether the line being shaped is a paragraph whose base level
-    /// is right to left (`BufferLine::set_rtl`): false outside
+    /// is right to left (`FontFeatures::RTL`): false outside
     /// `BufferLine::shape`.
     pub(crate) rtl: bool,
 }
@@ -2491,7 +2491,7 @@ impl ShapeLine {
     }
 
     /// zgx: `build` for a paragraph whose base level is right to left
-    /// (`BufferLine::set_rtl`), whatever its first strong character: the
+    /// (`FontFeatures::RTL`), whatever its first strong character: the
     /// bidi analysis at that level, so English in it ends at its left.
     #[cold]
     #[inline(never)]
