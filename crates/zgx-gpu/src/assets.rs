@@ -839,6 +839,17 @@ mod tests {
             [true, false, true, true, false, true]
         );
     }
+    /// A non-scaling stroke keeps its width under its group's scale, as in
+    /// Chrome: one pixel wide under `scale(4)`, not four.
+    #[cfg(feature = "svg")]
+    #[test]
+    fn a_non_scaling_stroke_keeps_its_width_under_a_scale() {
+        let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" width="20" height="10"><g transform="scale(4)"><path d="M0 1.125H5" stroke="#000" vector-effect="non-scaling-stroke"/></g></svg>"##;
+        let image = super::decode_svg(svg, 20, 10).unwrap();
+        // The line's centre is at 4.5: one row, the 4th, whole.
+        let alpha = |y: usize| image.pixels()[(y * 20 + 10) * 4 + 3];
+        assert_eq!([3, 4, 5].map(alpha), [0, 255, 0]);
+    }
     /// A radial gradient's focal radius (`fr`): the first stop fills the
     /// circle it bounds.
     #[cfg(feature = "svg")]
