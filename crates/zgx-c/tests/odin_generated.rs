@@ -160,6 +160,7 @@ fn generated() -> String {
         ("RADIAL", tag::RADIAL),
         ("SHADOWS", tag::SHADOWS),
         ("STATE_TEXT", tag::STATE_TEXT),
+        ("FILTERS", tag::FILTERS),
     ] {
         writeln!(w, "TAG_{name} :: u8({value})").unwrap();
     }
@@ -315,6 +316,8 @@ const TAKES: &[(&str, &[&str])] = &[
     ("Shadow_Token Token shadows", &["shadow"]),
     // Shadows as CSS's, and a gradient's angle and stops.
     ("shadows", &["inset_shadow", "drop_shadow", "text_shadow"]),
+    // CSS's colour filters, in order.
+    ("filters", &["filter"]),
     ("gradient", &["gradient", "mask_gradient", "text_gradient"]),
     // A radial gradient's centre, radius and stops.
     ("radial", &["radial", "mask_radial", "text_radial"]),
@@ -416,7 +419,7 @@ const TAKES: &[(&str, &[&str])] = &[
 /// canvas's brush. The other's file groups them under the name: the style's proc
 /// `{name}_style`, or its procs `{name}_style_{kind}` (a group holds no
 /// group).
-const ELEMENTS_TOO: &[&str] = &["grid", "blur", "size", "radial"];
+const ELEMENTS_TOO: &[&str] = &["grid", "blur", "size", "radial", "filter"];
 
 fn styles() -> String {
     let mut out = String::new();
@@ -501,6 +504,12 @@ fn styles() -> String {
                         "shadows",
                         format!(
                             "(shadows: ..Shadow) -> Prop {{return shadows_prop(.{id}, shadows)}}"
+                        ),
+                    ),
+                    "filters" => (
+                        "filters",
+                        format!(
+                            "(steps: ..Filter_Step) -> Prop {{return filters_prop(.{id}, steps)}}"
                         ),
                     ),
                     "radial" => (

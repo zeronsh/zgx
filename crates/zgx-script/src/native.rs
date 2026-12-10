@@ -172,6 +172,8 @@ pub mod tag {
     /// document an editor holds once with its binding, an edit costing the
     /// chunks it touched (`compose::text_area_value`).
     pub const STATE_TEXT: u8 = 20;
+    /// A `filter` list: `a` points at `b` [`RawFilter`](super::RawFilter)s.
+    pub const FILTERS: u8 = 21;
 }
 
 /// A gradient's stop: where (0 to 1) and its colour, 0xRRGGBBAA.
@@ -193,6 +195,16 @@ pub struct RawShadow {
     pub blur: f32,
     pub spread: f32,
     pub rgba: u32,
+}
+/// A step of a `filter` list: what it does (1 brightness, 2 contrast,
+/// 3 grayscale, 4 saturate, 5 sepia, 6 hue-rotate, 7 invert, 8 opacity) and
+/// its amount, as CSS's.
+#[doc(hidden)]
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct RawFilter {
+    pub kind: u32,
+    pub amount: f32,
 }
 
 /// The words styles take (`items`, `justify`, `direction`, `overflow`…),
@@ -1380,7 +1392,7 @@ pub(crate) fn lit(p: &RawProp) -> Option<Lit> {
             }
             return MADE.with(|made| made.get(p.word as usize).cloned());
         }
-        tag::STR | tag::PAIR..=tag::SHADOWS => return rare_lit(p),
+        tag::STR | tag::PAIR..=tag::SHADOWS | tag::FILTERS => return rare_lit(p),
         _ => return None,
     })
 }
@@ -1422,6 +1434,32 @@ fn rare_lit(p: &RawProp) -> Option<Lit> {
                     .into(),
             )
         }
+        tag::FILTERS => {
+            use zgx::decoration::Filter;
+            let raw = match p.a {
+                0 => &[][..],
+                // SAFETY: as the gradients'.
+                a => unsafe {
+                    std::slice::from_raw_parts(a as usize as *const RawFilter, p.b as usize)
+                },
+            };
+            let steps = raw.iter().map(|step| {
+                let a = step.amount;
+                Some(match step.kind {
+                    1 => Filter::Brightness(a),
+                    2 => Filter::Contrast(a),
+                    3 => Filter::Grayscale(a),
+                    4 => Filter::Saturate(a),
+                    5 => Filter::Sepia(a),
+                    6 => Filter::HueRotate(a),
+                    7 => Filter::Invert(a),
+                    8 => Filter::Opacity(a),
+                    _ => return None,
+                })
+            });
+            let steps = steps.collect::<Option<_>>()?;
+            Lit::Rare(std::sync::Arc::new(crate::node::RareLit::Filters(steps)))
+        }
         _ => return None,
     })
 }
@@ -1435,7 +1473,7 @@ fn rgba(word: u32) -> Color {
 /// # Safety
 /// `p`'s stops (and a radial's centre) are live.
 unsafe fn gradient_lit(p: &RawProp) -> Option<Lit> {
-    use crate::node::{GradientLit, RadialLit};
+    use crate::node::{RadialLit, RareLit};
     use zgx::canvas::GradientStop;
     if p.a == 0 || p.b < 2 {
         return None;
@@ -1451,9 +1489,7 @@ unsafe fn gradient_lit(p: &RawProp) -> Option<Lit> {
         .collect();
     let gradient = match p.tag {
         // CSS angles (0 points up, clockwise); zgx's are clockwise from +x.
-        tag::GRADIENT => {
-            GradientLit::Linear((f32::from_bits(p.word) - 90.).to_radians(), stops.into())
-        }
+        tag::GRADIENT => RareLit::Linear((f32::from_bits(p.word) - 90.).to_radians(), stops.into()),
         _ => {
             let [cx, cy, radius] = match p.c {
                 0 => [0.5, 0.5, 1.],
@@ -1464,14 +1500,14 @@ unsafe fn gradient_lit(p: &RawProp) -> Option<Lit> {
                 Ok(two) => two.into(),
                 Err(three) => <[GradientStop; 3]>::try_from(three).ok()?.into(),
             };
-            GradientLit::Radial(RadialLit {
+            RareLit::Radial(RadialLit {
                 center: (cx, cy),
                 radius,
                 stops,
             })
         }
     };
-    Some(Lit::Gradient(std::sync::Arc::new(gradient)))
+    Some(Lit::Rare(std::sync::Arc::new(gradient)))
 }
 
 /// What a text node shows: its literal, or its parts with the states among

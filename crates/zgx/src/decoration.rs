@@ -311,18 +311,140 @@ pub struct ShaderUniforms {
     /// Sixteen user values, as four vec4s.
     pub params: [[f32; 4]; 4],
 }
-/// The layer shader `hue_rotate`, `sepia` and `invert` share: the layer's
-/// colours through the matrix in its uniforms, in the straight sRGB values
-/// CSS filters them in. One for a thread: its pipeline is made once.
+/// One step of CSS's `filter` list (`Styled::filter`), its amount as CSS
+/// writes it: `HueRotate` in degrees, the rest as fractions (`1.5` for
+/// `150%`). Brightness, contrast and saturate take any amount from 0; the
+/// rest stop at 1.
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Filter {
+    Brightness(f32),
+    Contrast(f32),
+    Grayscale(f32),
+    Saturate(f32),
+    Sepia(f32),
+    HueRotate(f32),
+    Invert(f32),
+    Opacity(f32),
+}
+impl Filter {
+    /// The step CSS's function `name` makes (`"hue-rotate"` or
+    /// `"hue_rotate"`), or `None` for one it isn't.
+    pub fn parse(name: &str, amount: f32) -> Option<Self> {
+        Some(match name {
+            "brightness" => Self::Brightness(amount),
+            "contrast" => Self::Contrast(amount),
+            "grayscale" => Self::Grayscale(amount),
+            "saturate" => Self::Saturate(amount),
+            "sepia" => Self::Sepia(amount),
+            "hue_rotate" | "hue-rotate" => Self::HueRotate(amount),
+            "invert" => Self::Invert(amount),
+            "opacity" => Self::Opacity(amount),
+            _ => return None,
+        })
+    }
+    /// Its code in `color_filter_shader`'s uniforms and its amount, in the
+    /// range CSS takes (negatives and NaN as 0), or `None` where it changes
+    /// nothing.
+    fn code(self) -> Option<(f32, f32)> {
+        let (code, amount, none) = match self {
+            Self::Brightness(a) => (1., a.max(0.), 1.),
+            Self::Contrast(a) => (2., a.max(0.), 1.),
+            Self::Grayscale(a) => (3., a.clamp(0., 1.).max(0.), 0.),
+            Self::Saturate(a) => (4., a.max(0.), 1.),
+            Self::Sepia(a) => (5., a.clamp(0., 1.).max(0.), 0.),
+            Self::HueRotate(a) => (6., if a.is_finite() { a % 360. } else { 0. }, 0.),
+            Self::Invert(a) => (7., a.clamp(0., 1.).max(0.), 0.),
+            Self::Opacity(a) => (8., a.clamp(0., 1.).max(0.), 1.),
+        };
+        (amount != none).then_some((code, amount))
+    }
+}
+/// How many steps `color_filter_shader` takes: its uniforms hold eight.
+pub const FILTER_STEPS: usize = 8;
+/// `color_filter_shader`'s uniforms for `steps`, after those `before` holds,
+/// in order: steps changing nothing are left out, and those past
+/// `FILTER_STEPS` dropped. `None` when no step is left.
+#[doc(hidden)]
+pub fn filter_uniforms(
+    before: Option<&ShaderUniforms>,
+    steps: impl IntoIterator<Item = Filter>,
+) -> Option<ShaderUniforms> {
+    let mut uniforms = before.copied().unwrap_or_default();
+    let mut at = (0..FILTER_STEPS)
+        .find(|&i| uniforms.params[i / 2][i % 2 * 2] == 0.)
+        .unwrap_or(FILTER_STEPS);
+    for (code, amount) in steps.into_iter().filter_map(Filter::code) {
+        if at == FILTER_STEPS {
+            break;
+        }
+        uniforms.params[at / 2][at % 2 * 2] = code;
+        uniforms.params[at / 2][at % 2 * 2 + 1] = amount;
+        at += 1;
+    }
+    (at > 0).then_some(uniforms)
+}
+/// The layer shader CSS's colour filters share (`Styled::filter`, and
+/// `hue_rotate`, `sepia` and `invert`): the layer's colours through each
+/// step its uniforms hold (`filter_uniforms`), in turn, in the straight sRGB
+/// values CSS filters them in, clamped after each as Chrome's are. One for a
+/// thread: its pipeline is made once.
 pub fn color_filter_shader() -> Arc<FillShader> {
     thread_local! {
         static SHADER: Arc<FillShader> = FillShader::new(
-            "fn layer(input: LayerInput) -> vec4<f32> {
-    let c = input.color.rgb;
-    let r = dot(input.params[0].xyz, c) + input.params[0].w;
-    let g = dot(input.params[1].xyz, c) + input.params[1].w;
-    let b = dot(input.params[2].xyz, c) + input.params[2].w;
-    return vec4(clamp(vec3(r, g, b), vec3(0.0), vec3(1.0)), input.color.a);
+            "fn zgx_color_step(c: vec4<f32>, step: vec2<f32>) -> vec4<f32> {
+    let a = step.y;
+    var rgb = c.rgb;
+    var alpha = c.a;
+    switch u32(step.x) {
+        case 1u: { rgb = rgb * a; }
+        case 2u: { rgb = (rgb - 0.5) * a + 0.5; }
+        case 3u: { rgb = mix(rgb, vec3(dot(rgb, vec3(0.2126, 0.7152, 0.0722))), a); }
+        case 4u: { rgb = mix(vec3(dot(rgb, vec3(0.213, 0.715, 0.072))), rgb, a); }
+        case 5u: {
+            let s = vec3(
+                dot(rgb, vec3(0.393, 0.769, 0.189)),
+                dot(rgb, vec3(0.349, 0.686, 0.168)),
+                dot(rgb, vec3(0.272, 0.534, 0.131)),
+            );
+            rgb = mix(rgb, s, a);
+        }
+        case 6u: {
+            let t = radians(a);
+            let k = cos(t);
+            let s = sin(t);
+            rgb = vec3(
+                dot(rgb, vec3(0.213 + k * 0.787 - s * 0.213, 0.715 - k * 0.715 - s * 0.715, 0.072 - k * 0.072 + s * 0.928)),
+                dot(rgb, vec3(0.213 - k * 0.213 + s * 0.143, 0.715 + k * 0.285 + s * 0.140, 0.072 - k * 0.072 - s * 0.283)),
+                dot(rgb, vec3(0.213 - k * 0.213 - s * 0.787, 0.715 - k * 0.715 + s * 0.715, 0.072 + k * 0.928 + s * 0.072)),
+            );
+        }
+        case 7u: { rgb = mix(rgb, 1.0 - rgb, a); }
+        case 8u: { alpha = alpha * a; }
+        default: {}
+    }
+    return vec4(clamp(rgb, vec3(0.0), vec3(1.0)), alpha);
+}
+fn layer(input: LayerInput) -> vec4<f32> {
+    let p = input.params;
+    var c = input.color;
+    // Unrolled, for the oldest compilers. A code of 0 ends the list.
+    if p[0].x == 0.0 { return c; }
+    c = zgx_color_step(c, p[0].xy);
+    if p[0].z == 0.0 { return c; }
+    c = zgx_color_step(c, p[0].zw);
+    if p[1].x == 0.0 { return c; }
+    c = zgx_color_step(c, p[1].xy);
+    if p[1].z == 0.0 { return c; }
+    c = zgx_color_step(c, p[1].zw);
+    if p[2].x == 0.0 { return c; }
+    c = zgx_color_step(c, p[2].xy);
+    if p[2].z == 0.0 { return c; }
+    c = zgx_color_step(c, p[2].zw);
+    if p[3].x == 0.0 { return c; }
+    c = zgx_color_step(c, p[3].xy);
+    if p[3].z == 0.0 { return c; }
+    return zgx_color_step(c, p[3].zw);
 }",
             None,
         );

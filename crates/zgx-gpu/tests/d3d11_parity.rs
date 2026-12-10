@@ -602,15 +602,10 @@ fn shader_frames(scale: f32, glass: bool) -> Vec<Vec<u8>> {
                     );
                 }
                 (Some(_), None) => {
-                    let matrix = hue_rotate_matrix(120.);
+                    let turned = [zgx::decoration::Filter::HueRotate(120.)];
+                    let uniforms = zgx::decoration::filter_uniforms(None, turned).unwrap();
                     scene.set_layer_shader(id, Some(color_filter_shader()));
-                    scene.set_layer_uniforms(
-                        id,
-                        ShaderUniforms {
-                            time: 0.,
-                            params: [matrix[0], matrix[1], matrix[2], [0.; 4]],
-                        },
-                    );
+                    scene.set_layer_uniforms(id, uniforms);
                 }
             }
         }

@@ -1393,6 +1393,53 @@ fn grayscale_is_saturate_at_one_less() {
 }
 
 #[test]
+fn a_filter_list_steps_in_order() {
+    let mut h = Harness::inline(
+        r##"local amount = ui.state("amount", 1)
+        return ui.column {
+            ui.div { id = "list", w = 20, h = 20, bg = "#ff0000",
+                filter = { {"contrast", 2}, {"sepia", 1} } },
+            ui.div { id = "then", w = 20, h = 20, bg = "#ff0000",
+                hue_rotate = 90, filter = { {"contrast", 2} } },
+            ui.div { id = "followed", w = 20, h = 20, bg = "#ff0000",
+                filter = function() return { {"hue-rotate", 30}, {"invert", amount:get()} } end },
+            ui.div { id = "none", w = 20, h = 20, bg = "#ff0000", filter = false },
+            ui.button { id = "less", "less", on_click = function() amount:set(0.25) end },
+        }"##,
+    );
+    h.frames(2);
+    assert_eq!(h.host.error().get(), None);
+    let steps = |h: &mut Harness, id: &str| {
+        let node = h.find(id).unwrap();
+        let scene = h.ui.scene.borrow();
+        scene
+            .layer_shader(node)
+            .map(|layer| layer.uniforms.params[0])
+    };
+    assert_eq!(steps(&mut h, "list"), Some([2., 2., 5., 1.]));
+    assert_eq!(
+        steps(&mut h, "then"),
+        Some([2., 2., 6., 90.]),
+        "the list, then the hue"
+    );
+    assert_eq!(steps(&mut h, "followed"), Some([6., 30., 7., 1.]));
+    assert_eq!(steps(&mut h, "none"), None);
+    h.click("less");
+    h.frames(2);
+    assert_eq!(
+        steps(&mut h, "followed"),
+        Some([6., 30., 7., 0.25]),
+        "following its state"
+    );
+}
+
+#[test]
+#[should_panic(expected = "`filter` takes a list")]
+fn a_filter_list_with_a_step_it_lacks_says_so() {
+    Harness::inline(r##"return ui.div { w = 20, h = 20, filter = { {"blur", 2} } }"##);
+}
+
+#[test]
 #[should_panic(expected = "two or three stops")]
 fn a_radial_gradient_with_too_many_stops_says_so() {
     Harness::inline(

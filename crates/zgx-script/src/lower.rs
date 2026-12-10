@@ -8268,18 +8268,19 @@ fn line_style(name: &str) -> zgx::decoration::BorderStyle {
     }
 }
 /// A `gradient` or `radial` literal as a `Gradient` over a node's box.
-fn gradient_of(gradient: &crate::node::GradientLit) -> zgx::decoration::Gradient {
-    match gradient {
-        crate::node::GradientLit::Linear(angle, stops) => zgx::decoration::Gradient::Linear {
+fn gradient_of(gradient: &crate::node::RareLit) -> Option<zgx::decoration::Gradient> {
+    Some(match gradient {
+        crate::node::RareLit::Linear(angle, stops) => zgx::decoration::Gradient::Linear {
             angle: *angle,
             stops: stops.clone(),
         },
-        crate::node::GradientLit::Radial(radial) => zgx::decoration::Gradient::Radial {
+        crate::node::RareLit::Radial(radial) => zgx::decoration::Gradient::Radial {
             center: radial.center,
             radius: radial.radius,
             stops: radial.stops,
         },
-    }
+        crate::node::RareLit::Filters(_) => return None,
+    })
 }
 /// `resolve` for a `ui.map`: out of line, as few styles have one, to keep
 /// `resolve` the size it was.
@@ -10782,29 +10783,24 @@ pub(crate) fn apply<S: Styled>(s: S, prop: Prop, lit: &Lit) -> S {
         (Hidden, Lit::Bool(false)) => s.visible(),
         (Invisible, Lit::Bool(true)) => s.invisible(),
         (Bg, Lit::Color(c)) => s.bg(*c),
-        (TextGradient | TextRadial, Lit::Gradient(gradient)) => {
-            s.text_gradient(gradient_of(gradient))
-        }
-        (MaskGradient | MaskRadial, Lit::Gradient(gradient)) => {
-            s.mask_gradient(match &**gradient {
-                crate::node::GradientLit::Linear(angle, stops) => {
-                    zgx::decoration::Gradient::Linear {
-                        angle: *angle,
-                        stops: stops.clone(),
-                    }
-                }
-                crate::node::GradientLit::Radial(radial) => zgx::decoration::Gradient::Radial {
-                    center: radial.center,
-                    radius: radial.radius,
-                    stops: radial.stops,
-                },
-            })
-        }
-        (Gradient | Radial, Lit::Gradient(gradient)) => match &**gradient {
-            crate::node::GradientLit::Linear(angle, stops) => s.bg_gradient(*angle, stops.clone()),
-            crate::node::GradientLit::Radial(radial) => {
+        (TextGradient | TextRadial, Lit::Rare(gradient)) => match gradient_of(gradient) {
+            Some(gradient) => s.text_gradient(gradient),
+            None => s,
+        },
+        (MaskGradient | MaskRadial, Lit::Rare(gradient)) => match gradient_of(gradient) {
+            Some(gradient) => s.mask_gradient(gradient),
+            None => s,
+        },
+        (Gradient | Radial, Lit::Rare(gradient)) => match &**gradient {
+            crate::node::RareLit::Linear(angle, stops) => s.bg_gradient(*angle, stops.clone()),
+            crate::node::RareLit::Radial(radial) => {
                 s.bg_radial(radial.center, radial.radius, radial.stops)
             }
+            crate::node::RareLit::Filters(_) => s,
+        },
+        (Filter, Lit::Rare(rare)) => match &**rare {
+            crate::node::RareLit::Filters(steps) => s.filter(steps.iter().copied()),
+            _ => s,
         },
         (TextColor, Lit::Color(c)) => s.text_color(*c),
         (Rounded, Lit::Num(v)) => s.rounded(*v),

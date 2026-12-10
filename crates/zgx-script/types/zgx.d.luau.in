@@ -657,6 +657,10 @@ export type Sides = { number }
 export type ShadowSpec = { x: number?, y: number?, blur: number?, spread: number?, color: Color? }
 -- Or a shadow token (`"$shadow.md"`, an app's own too).
 export type Shadow = string | ShadowSpec | { ShadowSpec } | false
+-- A CSS `filter` list, in order: `{ {"contrast", 2}, {"sepia", 1} }`, each a
+-- name (brightness, contrast, grayscale, saturate, sepia, hue_rotate, invert,
+-- opacity) and an amount.
+export type Filter = { { string | number } } | false
 -- Stops are colors (evenly spaced) or `{ offset, color }` pairs.
 -- A radial gradient: two or three colours from the centre to the edge, or with
 -- `center` (fractions of the box) and `radius` (1 reaches the farthest corner).
@@ -2300,6 +2304,11 @@ export type Styles = {
 	hue_rotate: number?,
 	sepia: number?,
 	invert: number?,
+	-- CSS `filter`'s colour functions, each on what the one before made, its
+	-- colours clamped between: `{ {"contrast", 2}, {"sepia", 1} }` (eight at
+	-- most). `hue_rotate`, `sepia` and `invert` add a step after it;
+	-- `brightness`, `contrast` and `saturate` apply after all of it.
+	filter: Filter?,
 	-- Mixes the node with what lies beneath it (CSS `mix-blend-mode`).
 	blend: BlendMode?,
 	blur: number?,
@@ -2515,6 +2524,7 @@ export type StyleProps = {
 	hue_rotate: Reactive<number>?,
 	sepia: Reactive<number>?,
 	invert: Reactive<number>?,
+	filter: Reactive<Filter>?,
 	blend: Reactive<BlendMode>?,
 	blur: Reactive<number>?,
 	backdrop_blur: Reactive<Num>?,

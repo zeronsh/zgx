@@ -2876,39 +2876,62 @@ pub trait Styled: Sized {
         cold.geometry_tag = Some(tag);
         self
     }
+    /// CSS `filter` as a list of colour functions, each applied to what
+    /// the one before it made, its colours clamped between as Chrome's are:
+    /// `.filter([Filter::Contrast(2.), Filter::Sepia(1.)])`. Paints its
+    /// subtree into a layer that composites through a shader, so it costs
+    /// what a layer does, and only here; it takes the place of a
+    /// `layer_shader`. Up to `FILTER_STEPS` steps (steps changing nothing
+    /// don't count); an empty list takes the filter away. `hue_rotate`,
+    /// `sepia` and `invert` add a step after it, and `brightness`, `contrast`
+    /// and `saturate` apply after all of it.
+    #[doc(hidden)]
+    fn filter(self, steps: impl IntoIterator<Item = crate::decoration::Filter>) -> Self {
+        self.filter_steps(false, steps)
+    }
     /// CSS `filter: hue-rotate()`: colours turned `degrees` round the hue
     /// circle. Unlike `brightness` and `saturate`, paints its subtree into a
     /// layer that composites through a shader, so it costs what a layer
-    /// does, and only here. Several of these apply in the order given; it
-    /// takes the place of a `layer_shader`.
+    /// does, and only here. Several of these apply in the order given, after
+    /// a `filter` list; it takes the place of a `layer_shader`.
     fn hue_rotate(self, degrees: f32) -> Self {
-        self.color_filter(crate::scene::hue_rotate_matrix(degrees))
+        self.filter_steps(true, [crate::decoration::Filter::HueRotate(degrees)])
     }
     /// CSS `filter: sepia()`, `amount` from 0 to 1 (see `hue_rotate`).
     fn sepia(self, amount: f32) -> Self {
-        self.color_filter(crate::scene::sepia_matrix(amount))
+        self.filter_steps(true, [crate::decoration::Filter::Sepia(amount)])
     }
     /// CSS `filter: invert()`, `amount` from 0 to 1 (see `hue_rotate`).
     fn invert(self, amount: f32) -> Self {
-        self.color_filter(crate::scene::invert_matrix(amount))
+        self.filter_steps(true, [crate::decoration::Filter::Invert(amount)])
     }
+    /// `filter`'s `steps`, after those already set (`after`) or in their
+    /// place.
     #[doc(hidden)]
-    fn color_filter(mut self, matrix: crate::scene::ColorMatrix) -> Self {
+    fn filter_steps(
+        mut self,
+        after: bool,
+        steps: impl IntoIterator<Item = crate::decoration::Filter>,
+    ) -> Self {
         let shader = crate::decoration::color_filter_shader();
         let rare = self.styles_mut().rare_mut();
         let cold = rare.cold.get_or_insert_default();
-        // After one already set, this one applies to what it made.
-        let before = (rare.layer_shader.as_ref())
-            .and_then(|set| set.as_ref())
-            .filter(|set| std::sync::Arc::ptr_eq(set, &shader))
-            .and(cold.layer_uniforms)
-            .map(|uniforms| [uniforms.params[0], uniforms.params[1], uniforms.params[2]]);
-        let matrix = crate::scene::compose_color(Some(matrix), before).unwrap_or(matrix);
-        cold.layer_uniforms = Some(crate::decoration::ShaderUniforms {
-            time: 0.,
-            params: [matrix[0], matrix[1], matrix[2], [0.; 4]],
-        });
-        rare.layer_shader = Some(Some(shader));
+        let set = rare.layer_shader.as_ref().and_then(|set| set.as_ref());
+        let ours = set.is_some_and(|set| std::sync::Arc::ptr_eq(set, &shader));
+        let before = cold.layer_uniforms.filter(|_| after && ours);
+        match crate::decoration::filter_uniforms(before.as_ref(), steps) {
+            Some(uniforms) => {
+                cold.layer_uniforms = Some(uniforms);
+                rare.layer_shader = Some(Some(shader));
+            }
+            // None left: taken away, over a filter a base style set too, not
+            // an app's own layer shader.
+            None if ours || set.is_none() => {
+                cold.layer_uniforms = None;
+                rare.layer_shader = Some(None);
+            }
+            None => {}
+        }
         self
     }
     /// Clip the view and its descendants to its box inset by these pixels
