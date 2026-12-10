@@ -13,8 +13,10 @@
 //	})
 package zgx
 
+import "base:runtime"
 import "core:fmt"
 import "core:slice"
+import "core:strings"
 
 // The `containers` area works once enabled: the first of its procs an app uses
 // enables it, so an app that uses none doesn't link it (zgx_area_containers).
@@ -579,4 +581,95 @@ presence_enter :: proc(s: ^Presence_State) {
 	s.enter_timer = after(0, proc(s: ^Presence_State) {
 		release_animation(animate(fmt.tprintf("#%s", presence_id(s.entering)), s.p.enter, s.p.opts))
 	}, s)
+}
+
+// Themes, read, registered and followed (`set_theme`, `load_theme` and
+// `declare` are zgx.odin's).
+
+// Switches to `name` unless the app chose a theme: a default a reload
+// keeps (Luau's `ui.theme.default`).
+default_theme :: proc(name: string) -> bool {
+	return zgx_theme_default(current_runtime, raw_data(name), uint(len(name)))
+}
+// Registers the theme `json` holds (a theme file's JSON, or a VS Code
+// colour theme's): its name, made with `allocator`, or why not.
+register_theme :: proc(json: string, allocator := context.allocator) -> (name: string, ok: bool) {
+	said: string
+	ok = zgx_theme_register(current_runtime, raw_data(json), uint(len(json)), keep_why, &said, nil)
+	return strings.clone(said, allocator), ok
+}
+// Every theme's name, made with `allocator`.
+theme_names :: proc(allocator := context.allocator) -> []string {
+	Names :: struct {
+		out: [dynamic]string,
+	}
+	names := Names{out = make([dynamic]string, allocator)}
+	zgx_theme_names(current_runtime, proc "c" (data, _: rawptr, at: [^]u8, n: uint) {
+		context = handler_context
+		names := (^Names)(data)
+		append(&names.out, strings.clone(string(at[:n]), names.out.allocator))
+	}, &names, nil)
+	return names.out[:]
+}
+Theme_Kind :: enum u32 {
+	Dark,
+	Light,
+	High_Contrast,
+	High_Contrast_Light,
+}
+// The applied theme's name (made with `allocator`) and kind, followed: an
+// effect or computed reading them runs again as the theme changes.
+current_theme :: proc(allocator := context.temp_allocator) -> (name: string, kind: Theme_Kind) {
+	said: string
+	kind = Theme_Kind(zgx_theme_current(current_runtime, keep_why, &said, nil))
+	return strings.clone(said, allocator), kind
+}
+// Switches between `dark` and `light` as the system's appearance changes;
+// `follow_system_theme(nil)` stops.
+follow_system_theme :: proc(themes: Maybe([2]string)) {
+	pair, on := themes.?
+	if !on {
+		zgx_theme_follow_system(current_runtime, nil, 0, nil, 0)
+		return
+	}
+	zgx_theme_follow_system(current_runtime, raw_data(pair[0]), uint(len(pair[0])), raw_data(pair[1]), uint(len(pair[1])))
+}
+// What a token holds in the applied theme: a colour, a number, a font's
+// name or text (`string`), or shadows; nil where nothing sets it.
+Token_Value :: union {
+	Rgba,
+	f64,
+	string,
+	[]Shadow,
+}
+// Token `t`'s value, followed; strings and shadows made with `allocator`.
+token_value :: proc(t: Token, allocator := context.temp_allocator) -> Token_Value {
+	Got :: struct {
+		text:      string,
+		shadows:   []Shadow,
+		allocator: runtime.Allocator,
+	}
+	got := Got{allocator = allocator}
+	color: u32
+	number: f64
+	kind := zgx_theme_get(current_runtime, t.id, &color, &number, proc "c" (data, _: rawptr, at: [^]u8, n: uint) {
+		context = handler_context
+		got := (^Got)(data)
+		got.text = strings.clone(string(at[:n]), got.allocator)
+	}, proc "c" (data, _: rawptr, at: [^]Shadow, n: uint) {
+		context = handler_context
+		got := (^Got)(data)
+		got.shadows = slice.clone(at[:n], got.allocator)
+	}, &got, nil)
+	switch kind {
+	case 1:
+		return Rgba{color}
+	case 2:
+		return number
+	case 3, 5:
+		return got.text
+	case 4:
+		return got.shadows
+	}
+	return nil
 }

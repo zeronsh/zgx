@@ -2,6 +2,7 @@
 # One line per item: its Odin proc, or an exception with its reason
 # (crates/zgx-c/tests/odin_parity.rs).
 Locale.get                                    locale_get
+Locale.locales                                locales
 Locale.peek                                   locale_peek
 Locale.set                                    set_locale
 MarkdownViewProps.autolinks                   autolinks
@@ -102,3 +103,44 @@ ui.rich                                       rich
 ui.shortcut_text                              shortcut_text
 ui.span                                       span
 ui.t                                          t
+
+rust:zgx::i18n                         i18n
+rust:zgx::i18n::Arg                    Message_Arg
+rust:zgx::i18n::ArgValue               Message_Value
+rust:zgx::i18n::Argument               not-for-apps: a message's arguments as zgx's lint and the types it writes read them
+rust:zgx::i18n::ArgumentKind           not-for-apps: how a message uses an argument, as zgx's lint and the types it writes read it
+rust:zgx::i18n::Catalog                i18n
+rust:zgx::i18n::Catalog::is_empty      i18n
+rust:zgx::i18n::Catalog::keys          not-for-apps: a locale file's keys, as zgx's lint and the types it writes read them
+rust:zgx::i18n::Catalog::len           i18n
+rust:zgx::i18n::Catalog::parse         i18n
+rust:zgx::i18n::DateLength             t
+rust:zgx::i18n::I18n                   i18n
+rust:zgx::i18n::I18n::current          locale
+rust:zgx::i18n::I18n::direction        locale_direction
+rust:zgx::i18n::I18n::files            not-for-apps: the locale files a watcher keeps an eye on, which the desktop host reloads
+rust:zgx::i18n::I18n::insert           i18n
+rust:zgx::i18n::I18n::load             i18n
+rust:zgx::i18n::I18n::load_dir         i18n
+rust:zgx::i18n::I18n::locales          locales
+rust:zgx::i18n::I18n::new              i18n
+rust:zgx::i18n::I18n::on_issue         i18n
+rust:zgx::i18n::I18n::refresh_system   not-for-apps: the desktop host reading the system's preferred languages again as they change
+rust:zgx::i18n::I18n::requested        locale_get
+rust:zgx::i18n::I18n::set_locale       set_locale
+rust:zgx::i18n::I18n::t                t
+rust:zgx::i18n::I18nError              i18n
+rust:zgx::i18n::IntoArg                Message_Value
+rust:zgx::i18n::Issue                  i18n
+rust:zgx::i18n::IssueKind              i18n
+rust:zgx::i18n::Message                t
+rust:zgx::i18n::Message::arg           t
+rust:zgx::i18n::Message::arg_with      t
+rust:zgx::i18n::Message::get           get
+rust:zgx::i18n::Message::key           message_key
+rust:zgx::i18n::ParseError             i18n
+rust:zgx::i18n::Pattern                t
+rust:zgx::i18n::Pattern::parse         t
+rust:zgx::i18n::plural_categories      not-for-apps: the plural cases a locale needs, as zgx's lint checks locale files with
+rust:zgx::i18n::set_system_languages   not-for-apps: the desktop host telling zgx how to read the system's preferred languages
+rust:zgx::i18n::system_languages       set_locale

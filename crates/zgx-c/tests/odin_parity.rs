@@ -109,8 +109,6 @@ const ODIN_LACKS: &[(&str, &str)] = &[
     ("HookFilter", "a filter of an element's items"),
     ("ClipboardContent", "html and an app's own types"),
     ("FetchOptions", "multipart bodies"),
-    ("ThemeApi", "reading, registering and following themes"),
-    ("ThemeTable", "a registered theme's name and kind"),
     ("MarkdownOptions", "lazy parsing and the first block"),
 ];
 
@@ -457,6 +455,11 @@ const ZGX_MODULES: &[&str] = &[
     "shader_drive",
     "gpu_view",
     "native_surface",
+    "theme",
+    "i18n",
+    "semantics",
+    "actions",
+    "keyed",
 ];
 
 /// The public app-facing Rust API: `rust:zgx::compose::<element>`,

@@ -867,6 +867,10 @@ export type MessageKey = string
 declare extern type Locale with
 	-- The locale shown: the one asked for, or preferred, as the app has it.
 	read current: string
+	-- The way the locale shown runs.
+	read direction: "ltr" | "rtl"
+	-- The locales the app has, the source first.
+	function locales(self): { string }
 	function get(self): string?
 	function peek(self): string?
 	function set(self, locale: string?): ()

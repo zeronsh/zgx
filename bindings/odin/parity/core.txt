@@ -86,6 +86,21 @@ Tokens.surface                            Color_Token
 Tokens.terminal                           Color_Token
 Tokens.text                               Color_Token
 Tokens.warning                            Color_Token
+ThemeApi.current                              current_theme
+ThemeApi.default                              default_theme
+ThemeApi.follow_system                        follow_system_theme
+ThemeApi.get                                  token_value
+ThemeApi.kind                                 current_theme
+ThemeApi.load                                 load_theme
+ThemeApi.names                                theme_names
+ThemeApi.register                             register_theme
+ThemeApi.set                                  set_theme
+ThemeApi.strict                               luau-only: the design lint reads a script's styles for colours no token names; Odin's styles take tokens by type
+ThemeApi.tokens                               declare
+ThemeTable.extends                            register_theme
+ThemeTable.name                               register_theme
+ThemeTable.tokens                             register_theme
+ThemeTable.type                               register_theme
 rust:View::active                         active
 rust:View::child                          column
 rust:View::child_when                     show
@@ -150,3 +165,142 @@ ui.theme                                  set_theme
 ui.toggle                                 toggle
 ui.tokens                                 token
 ui.variants                               variants
+
+rust:zgx::theme                           theme
+rust:zgx::theme::Appearance                      follow_system_theme
+rust:zgx::theme::ColorToken                      Color_Token
+rust:zgx::theme::DARK                            set_theme
+rust:zgx::theme::Field                           declare
+rust:zgx::theme::FontToken                       Font_Token
+rust:zgx::theme::LIGHT                           set_theme
+rust:zgx::theme::NumberToken                     Number_Token
+rust:zgx::theme::ShadowToken                     Shadow_Token
+rust:zgx::theme::SystemPreferences               prefers
+rust:zgx::theme::TERMINAL_ANSI                   Color_Token
+rust:zgx::theme::TextToken                       token
+rust:zgx::theme::Theme                           make_theme
+rust:zgx::theme::Theme::extending                register_theme
+rust:zgx::theme::Theme::from_json                register_theme
+rust:zgx::theme::Theme::from_vscode              register_theme
+rust:zgx::theme::Theme::from_vscode_with         load_theme
+rust:zgx::theme::Theme::get                      token_value
+rust:zgx::theme::Theme::new                      register_theme
+rust:zgx::theme::Theme::to_json                  not-for-apps: writing a theme back out as JSON, what zgx's own tools do with themes they convert
+rust:zgx::theme::Theme::tokens                   register_theme
+rust:zgx::theme::Theme::with                     register_theme
+rust:zgx::theme::Theme::with_expr                register_theme
+rust:zgx::theme::ThemeError                      register_theme
+rust:zgx::theme::ThemeKind                       Theme_Kind
+rust:zgx::theme::ThemeKind::as_str               Theme_Kind
+rust:zgx::theme::ThemeKind::is_dark              Theme_Kind
+rust:zgx::theme::ThemeKind::parse                Theme_Kind
+rust:zgx::theme::ThemeOverride                   make_theme
+rust:zgx::theme::ThemeOverride::fixed_text_size  make_theme.fixed_text_size
+rust:zgx::theme::ThemeOverride::is_empty         make_theme
+rust:zgx::theme::ThemeOverride::new              make_theme
+rust:zgx::theme::ThemeOverride::theme            make_theme.name
+rust:zgx::theme::ThemeOverride::with             make_theme.tokens
+rust:zgx::theme::ThemeOverride::with_expr        make_theme.tokens
+rust:zgx::theme::ThemeReader                     not-for-apps: a Rust app's theme files compiled into its binary; Odin reads them with #load and registers them with register_theme
+rust:zgx::theme::ThemeScope                      theme
+rust:zgx::theme::ThemeScope::child               theme
+rust:zgx::theme::ThemeScope::color               token_value
+rust:zgx::theme::ThemeScope::color_untracked     token_value
+rust:zgx::theme::ThemeScope::font                token_value
+rust:zgx::theme::ThemeScope::get                 token_value
+rust:zgx::theme::ThemeScope::get_untracked       token_value
+rust:zgx::theme::ThemeScope::is_defined          token_value
+rust:zgx::theme::ThemeScope::number              token_value
+rust:zgx::theme::ThemeScope::number_untracked    token_value
+rust:zgx::theme::ThemeScope::revision            not-for-apps: a count the scene compares to restyle what reads tokens, which Odin's styles and token_value follow
+rust:zgx::theme::ThemeScope::set_override        theme
+rust:zgx::theme::ThemeScope::shadows             token_value
+rust:zgx::theme::ThemeScope::signal_count        not-for-apps: how many token signals a scope keeps, for zgx's memory reports and tests
+rust:zgx::theme::ThemeScope::text                token_value
+rust:zgx::theme::ThemeScope::theme_kind          current_theme
+rust:zgx::theme::ThemeScope::theme_name          current_theme
+rust:zgx::theme::Themed                          token
+rust:zgx::theme::Themes                          theme_names
+rust:zgx::theme::Themes::color                   token_value
+rust:zgx::theme::Themes::current                 current_theme
+rust:zgx::theme::Themes::declare                 declare
+rust:zgx::theme::Themes::declare_expr            declare
+rust:zgx::theme::Themes::files                   not-for-apps: the theme files a watcher keeps an eye on, which the desktop host reloads
+rust:zgx::theme::Themes::follow_system           follow_system_theme
+rust:zgx::theme::Themes::follows_system          follow_system_theme
+rust:zgx::theme::Themes::get                     token_value
+rust:zgx::theme::Themes::kind                    current_theme
+rust:zgx::theme::Themes::load                    load_theme
+rust:zgx::theme::Themes::names                   theme_names
+rust:zgx::theme::Themes::number                  token_value
+rust:zgx::theme::Themes::of                      current_theme
+rust:zgx::theme::Themes::register                register_theme
+rust:zgx::theme::Themes::reload_if_changed       not-for-apps: the desktop host reading changed theme files again as it watches them
+rust:zgx::theme::Themes::rest                    not-for-apps: what a window at rest frees of theme scopes no longer used, which the host runs
+rust:zgx::theme::Themes::revision                not-for-apps: a count the scene compares to restyle what reads tokens, which Odin's styles and token_value follow
+rust:zgx::theme::Themes::root                    theme
+rust:zgx::theme::Themes::set                     set_theme
+rust:zgx::theme::Themes::set_default             default_theme
+rust:zgx::theme::Themes::set_reader              not-for-apps: a Rust app's theme files compiled into its binary; Odin reads them with #load and registers them with register_theme
+rust:zgx::theme::Themes::set_system_appearance   not-for-apps: the desktop host reporting the system's appearance, which follow_system_theme follows
+rust:zgx::theme::Themes::set_system_preferences  not-for-apps: the desktop host reporting the system's display settings, which prefers reads
+rust:zgx::theme::Themes::set_system_text_scale   not-for-apps: the desktop host reporting the system's text size, which every theme's font sizes follow
+rust:zgx::theme::Themes::set_system_tokens       not-for-apps: the desktop host giving tokens the platform's values (macOS's selection colours)
+rust:zgx::theme::Themes::system_appearance       follow_system_theme
+rust:zgx::theme::Themes::system_preferences      prefers
+rust:zgx::theme::Themes::system_text_scale       not-for-apps: the system's text size as the host reported it, which every theme's font sizes already follow
+rust:zgx::theme::Themes::theme                   make_theme
+rust:zgx::theme::Themes::token_names             not-for-apps: every token's name, for zgx's tools (the inspector, the types zgx writes)
+rust:zgx::theme::TokenId                         Token
+rust:zgx::theme::TokenId::name                   token
+rust:zgx::theme::TokenInput                      Theme_Token
+rust:zgx::theme::TokenInput::kind                Theme_Token
+rust:zgx::theme::TokenInput::parse               Theme_Token.expr
+rust:zgx::theme::TokenInput::refers_to           Theme_Token.expr
+rust:zgx::theme::TokenKind                       Token_Value
+rust:zgx::theme::TokenValue                      Token_Value
+rust:zgx::theme::TokenValue::color               Token_Value
+rust:zgx::theme::TokenValue::font                Token_Value
+rust:zgx::theme::TokenValue::kind                Token_Value
+rust:zgx::theme::TokenValue::number              Token_Value
+rust:zgx::theme::TokenValue::shadows             Token_Value
+rust:zgx::theme::TokenValue::text                Token_Value
+rust:zgx::theme::alpha                           odin-core: Odin's Rgba is a u32 an app does arithmetic on, and a token's theme expression has alpha() for what it derives
+rust:zgx::theme::family_name                     token_value
+rust:zgx::theme::font_family                     font
+rust:zgx::theme::hex                             odin-core: core:fmt writes an Rgba's u32 as hex (%08x), as a theme expression writes a colour
+rust:zgx::theme::interned                        not-for-apps: every token named so far, for zgx's tools (the inspector, the types zgx writes)
+rust:zgx::theme::linux_look                      not-for-apps: the GNOME look the desktop host gives the built-in themes on Linux
+rust:zgx::theme::lookup                          token
+rust:zgx::theme::mix                             odin-core: Odin's Rgba is a u32 an app does arithmetic on, and a token's theme expression has mix() for what it derives
+rust:zgx::theme::over                            odin-core: Odin's Rgba is a u32 an app does arithmetic on, and a token's theme expression composites with over()
+rust:zgx::theme::parse_color                     Theme_Token.expr
+rust:zgx::theme::standard                        Color_Token
+rust:zgx::theme::standard_kind                   Token_Value
+rust:zgx::theme::standard_unset                  token_value
+rust:zgx::theme::tok                             Color_Token
+rust:zgx::theme::token                           token
+rust:zgx::theme::windows_look                    not-for-apps: the Windows 11 look the desktop host gives the built-in themes on Windows
+rust:zgx::keyed                           each
+rust:zgx::keyed::KeyedChildren                   each
+rust:zgx::keyed::KeyedChildren::get              each
+rust:zgx::keyed::KeyedChildren::get_mut          each
+rust:zgx::keyed::KeyedChildren::keys             each
+rust:zgx::keyed::KeyedChildren::mount            each
+rust:zgx::keyed::KeyedChildren::reconcile        each
+rust:zgx::keyed::KeyedChildren::root             each
+rust:zgx::keyed::KeyedChildren::services_mut     not-for-apps: the services a Rust view provides its keyed children, which Odin's provide and use give each row
+rust:zgx::keyed::ReconcileError                  each
+rust:zgx::keyed::ReconcileReport                 each
+rust:zgx::semantics                       role
+rust:zgx::semantics::Live                        Live
+rust:zgx::semantics::PopupKind                   Popup_Kind
+rust:zgx::semantics::Role                        aria_role
+rust:zgx::semantics::ScrollAxis                  not-for-apps: a scroll view's axis as its semantics plumbing tells assistive technology; Odin's scroll elements set it
+rust:zgx::semantics::SemanticNode                Semantics
+rust:zgx::semantics::SemanticNode::new           aria_role
+rust:zgx::semantics::SemanticRare                Semantics
+rust:zgx::semantics::SemanticRevision            not-for-apps: the host's token for sending assistive technology only what changed
+rust:zgx::semantics::Semantics                   not-for-apps: the host's store of what assistive technology reads; apps set it through each element's role, label and live, and describe reads it headless
+rust:zgx::semantics::SortOrder                   not-for-apps: a column header's sort as a component's semantics plumbing tells assistive technology (Data_Grid's sortable columns set it)
+rust:zgx::semantics::TablePlace                  not-for-apps: a grid's and its cells' places as a component's semantics plumbing tells assistive technology (Data_Grid sets them)

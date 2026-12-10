@@ -149,6 +149,24 @@ void *zgx_headless_download(zgx_text_fn f, void *data, void *user);
  * network again. */
 void zgx_headless_sockets(zgx_headless *headless, bool echo);
 
+/* Themes, read, registered and followed (zgx.h declares, loads and sets
+ * them). `zgx_theme_current` lends the applied theme's name and returns its
+ * kind (0 dark, 1 light, 2 high contrast, 3 high contrast light), both
+ * followed; `zgx_theme_get` a token's value: 0 unset, 1 a colour (into
+ * `color`), 2 a number, 3 a font's name or 5 text (lent to `text`), 4
+ * shadows (lent to `shadows`). A null `dark` stops following the system. */
+typedef struct zgx_token_shadow {
+    float x, y, blur, spread;
+    uint32_t color;
+} zgx_token_shadow;
+typedef void (*zgx_token_shadows_fn)(void *data, void *user, const zgx_token_shadow *at, size_t len);
+bool zgx_theme_default(const zgx_runtime *runtime, const uint8_t *name, size_t len);
+bool zgx_theme_register(const zgx_runtime *runtime, const uint8_t *json, size_t len, zgx_text_fn f, void *data, void *user);
+void zgx_theme_names(const zgx_runtime *runtime, zgx_text_fn f, void *data, void *user);
+uint32_t zgx_theme_current(const zgx_runtime *runtime, zgx_text_fn f, void *data, void *user);
+void zgx_theme_follow_system(const zgx_runtime *runtime, const uint8_t *dark, size_t dark_len, const uint8_t *light, size_t light_len);
+uint32_t zgx_theme_get(const zgx_runtime *runtime, uint32_t token, uint32_t *color, double *number, zgx_text_fn text, zgx_token_shadows_fn shadows, void *data, void *user);
+
 #ifdef __cplusplus
 }
 #endif

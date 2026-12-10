@@ -221,6 +221,12 @@ foreign lib {
 	zgx_theme_declare :: proc(runtime: Raw_Runtime, token: u32, expr: [^]u8, len: uint) -> bool ---
 	zgx_theme_load :: proc(runtime: Raw_Runtime, path: [^]u8, len: uint) -> bool ---
 	zgx_theme_set :: proc(runtime: Raw_Runtime, name: [^]u8, len: uint) -> bool ---
+	zgx_theme_default :: proc(runtime: Raw_Runtime, name: [^]u8, len: uint) -> bool ---
+	zgx_theme_register :: proc(runtime: Raw_Runtime, json: [^]u8, len: uint, f: Raw_Text_Fn, data, user: rawptr) -> bool ---
+	zgx_theme_names :: proc(runtime: Raw_Runtime, f: Raw_Text_Fn, data, user: rawptr) ---
+	zgx_theme_current :: proc(runtime: Raw_Runtime, f: Raw_Text_Fn, data, user: rawptr) -> u32 ---
+	zgx_theme_follow_system :: proc(runtime: Raw_Runtime, dark: [^]u8, dark_len: uint, light: [^]u8, light_len: uint) ---
+	zgx_theme_get :: proc(runtime: Raw_Runtime, token: u32, color: ^u32, number: ^f64, text: Raw_Text_Fn, shadows: proc "c" (data, user: rawptr, at: [^]Shadow, len: uint), data, user: rawptr) -> u32 ---
 
 	zgx_app_run :: proc(window: ^Raw_Window, setup: Raw_Setup, data: rawptr) -> i32 ---
 	zgx_app_runtime :: proc(app: Raw_App) -> Raw_Runtime ---
@@ -550,6 +556,8 @@ foreign lib {
 	zgx_locale_set :: proc(locale: [^]u8, len: uint) ---
 	zgx_locale_get :: proc(tracked: bool, f: Raw_Text_Fn, data, user: rawptr) -> bool ---
 	zgx_locale_current :: proc(f: Raw_Text_Fn, data, user: rawptr) -> bool ---
+	zgx_locale_direction :: proc() -> u32 ---
+	zgx_locales :: proc(f: Raw_Text_Fn, data, user: rawptr) -> bool ---
 	zgx_markdown_view_on :: proc() ---
 	zgx_markdown :: proc(text: [^]u8, len: uint, flags: u32, f: Raw_Text_Fn, data, user: rawptr) ---
 	zgx_markdown_parser_new :: proc(flags: u32) -> rawptr ---

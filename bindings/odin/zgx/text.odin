@@ -396,6 +396,27 @@ locale :: proc(allocator := context.temp_allocator) -> (current: string, ok: boo
 	ok = zgx_locale_current(read_into, &into, nil)
 	return into.text, ok
 }
+Locale_Direction :: enum u32 {
+	Ltr,
+	Rtl,
+}
+// The way the locale shown runs (followed): right to left for Arabic or
+// Hebrew; left to right with no catalog loaded.
+locale_direction :: proc() -> Locale_Direction {return Locale_Direction(zgx_locale_direction())}
+// The locales the app has, the source first, made with `allocator`; none
+// with no catalog loaded.
+locales :: proc(allocator := context.allocator) -> []string {
+	Found :: struct {
+		out: [dynamic]string,
+	}
+	found := Found{out = make([dynamic]string, allocator)}
+	zgx_locales(proc "c" (data, _: rawptr, at: [^]u8, n: uint) {
+		context = handler_context
+		found := (^Found)(data)
+		append(&found.out, strings.clone(string(at[:n]), found.out.allocator))
+	}, &found, nil)
+	return found.out[:]
+}
 
 // A copy out of a selectable region, heard whole: what `on_selection_copy`
 // is given, lent for the call (Luau's `on_copy` request).

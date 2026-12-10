@@ -164,6 +164,7 @@ messages_follow_their_locale_and_arguments :: proc(t: ^testing.T) {
 	files := [?][2]string {
 		{"en.json", `{"inbox": {"count": "{n, plural, one {# message} other {# messages}}"}, "hi": "Hello {name}"}`},
 		{"fr.json", `{"inbox": {"count": "{n, plural, one {# message} other {# messages}}"}, "hi": "Bonjour {name}"}`},
+		{"ar.json", `{"hi": "مرحبا {name}"}`},
 	}
 	for f in files {
 		path, _ := filepath.join({dir, f[0]}, context.temp_allocator)
@@ -204,6 +205,12 @@ messages_follow_their_locale_and_arguments :: proc(t: ^testing.T) {
 	testing.expect(t, key_ok && key == "inbox.count")
 	_, plain := ui.message_key(name)
 	testing.expect(t, !plain)
+	// Each locale it has, and the way the one shown runs.
+	testing.expect_value(t, len(ui.locales(context.temp_allocator)), 3)
+	testing.expect_value(t, ui.locale_direction(), ui.Locale_Direction.Ltr)
+	ui.set_locale("ar")
+	testing.expect_value(t, ui.locale_direction(), ui.Locale_Direction.Rtl)
+	testing.expect(t, ui.has_text(h, "مرحبا Ada!"))
 	// The system's languages again.
 	ui.set_locale(nil)
 	_, asked = ui.locale_peek()

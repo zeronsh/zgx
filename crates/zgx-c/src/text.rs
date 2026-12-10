@@ -511,6 +511,37 @@ pub unsafe extern "C" fn zgx_locale_current(
     true
 }
 
+/// The way the locale shown runs (followed): 1 right to left, 0 left to
+/// right, as it is with no catalog loaded.
+#[unsafe(no_mangle)]
+pub extern "C" fn zgx_locale_direction() -> u32 {
+    match i18n().map(|i18n| i18n.direction()) {
+        Some(zgx::scene::Direction::Rtl) => 1,
+        _ => 0,
+    }
+}
+
+/// The locales the app has, the source first, each lent to `f` in turn;
+/// false, `f` not called, with no catalog loaded.
+///
+/// # Safety
+/// `f` is called with `data` and `user` during the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_locales(
+    f: crate::platform::TextFn,
+    data: *mut std::ffi::c_void,
+    user: *mut std::ffi::c_void,
+) -> bool {
+    let Some(i18n) = i18n() else {
+        return false;
+    };
+    for locale in i18n.locales() {
+        // SAFETY: the caller's.
+        unsafe { f(data, user, locale.as_ptr(), locale.len()) };
+    }
+    true
+}
+
 // Markdown parsed into blocks (Luau's `ui.markdown`), for an app drawing
 // them its own way.
 
