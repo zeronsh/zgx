@@ -2305,7 +2305,7 @@ export type Styles = {
 	-- Margins at the start or end of a line, following `dir`.
 	ms: Length?,
 	me: Length?,
-	gap: Num?,
+	gap: Length?,
 	gap_x: Length?,
 	gap_y: Length?,
 	-- Flex and grid.
@@ -2552,7 +2552,7 @@ export type StyleProps = {
 	ml: Reactive<Length>?,
 	ms: Reactive<Length>?,
 	me: Reactive<Length>?,
-	gap: Reactive<Num>?,
+	gap: Reactive<Length>?,
 	gap_x: Reactive<Length>?,
 	gap_y: Reactive<Length>?,
 	-- Flex and grid.
@@ -3499,7 +3499,7 @@ export type Props_mb = Reactive<Length>?
 export type Props_ml = Reactive<Length>?
 export type Props_ms = Reactive<Length>?
 export type Props_me = Reactive<Length>?
-export type Props_gap = Reactive<Num>?
+export type Props_gap = Reactive<Length>?
 export type Props_gap_x = Reactive<Length>?
 export type Props_gap_y = Reactive<Length>?
 export type Props_direction = Reactive<Direction>?

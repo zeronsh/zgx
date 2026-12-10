@@ -182,3 +182,29 @@ fn snapped_boxes_keep_whole_point_edges_and_still_meet() {
     assert_eq!(a.x + a.width, b.x, "the shared edge rounds the same way");
     assert!(loose.x.fract() != 0., "without snap: {loose:?}");
 }
+
+/// `gap` takes a percentage, as CSS's does: of the container's own width
+/// between columns and its height between rows.
+#[test]
+fn a_gap_takes_a_percentage_each_way() {
+    let mut h = Harness::inline(
+        r##"return ui.column { w = 400, h = 300, items = "start",
+            ui.row { w = 200, gap = "10%",
+                ui.div { id = "a", w = 10, h = 10 },
+                ui.div { id = "b", w = 10, h = 10 },
+            },
+            ui.div { grid = true, cols = 2, rows = "10 10", w = 200, h = 100, gap = "10%",
+                ui.div { id = "c", h = 10 },
+                ui.div { id = "d", h = 10 },
+                ui.div { id = "e", h = 10 },
+            },
+        }"##,
+    );
+    h.frames(2);
+    assert_eq!(h.error(), None);
+    assert_eq!(h.rect("b").x - h.rect("a").x, 30.);
+    // 20 between the columns, 10 between the rows.
+    let (c, d, e) = (h.rect("c"), h.rect("d"), h.rect("e"));
+    assert_eq!(d.x - (c.x + c.width), 20.);
+    assert_eq!(e.y - (c.y + c.height), 10.);
+}

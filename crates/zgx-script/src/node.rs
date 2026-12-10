@@ -2334,7 +2334,7 @@ props! {
     "m" => M: Len, "mx" => Mx: Len, "my" => My: Len,
     "mt" => Mt: Len, "mr" => Mr: Len, "mb" => Mb: Len, "ml" => Ml: Len,
     "ms" => Ms: Len, "me" => Me: Len,
-    "gap" => Gap: Num, "gap_x" => GapX: Len, "gap_y" => GapY: Len,
+    "gap" => Gap: Len, "gap_x" => GapX: Len, "gap_y" => GapY: Len,
     // Flex and grid.
     "dir" => Dir: Str,
     "direction" => Direction: Str, "grow" => Grow: Num, "shrink" => Shrink: Num, "basis" => Basis: Len,
