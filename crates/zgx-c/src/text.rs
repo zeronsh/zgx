@@ -55,19 +55,32 @@ pub(crate) fn measuring() -> Rc<RefCell<zgx::scene::Scene>> {
     })
 }
 
-/// The text rasterizer pictures made with no window share.
+/// The text rasterizer pictures made with no window draw with, kept
+/// between them with the fonts it has: taken for a picture and given back
+/// after, never held while one draws, so pictures made on several threads
+/// draw at once. A picture that finds none in its fonts makes its own; one
+/// is kept.
 type Raster = Option<(Vec<Arc<[u8]>>, zgx_gpu::text::CpuTextRaster)>;
 static RASTER: Mutex<Raster> = Mutex::new(None);
-/// `f` given the rasterizer, in the system's and the app's fonts.
+/// `f` given a rasterizer, in the system's and the app's fonts.
 pub(crate) fn with_raster<R>(f: impl FnOnce(&mut zgx_gpu::text::CpuTextRaster) -> R) -> R {
     let fonts = fonts();
-    let mut held = RASTER.lock().unwrap_or_else(|e| e.into_inner());
-    if !held.as_ref().is_some_and(|(had, _)| same(had, &fonts)) {
+    // Taken, not locked while `f` draws: locked, a big picture (seconds)
+    // kept every other thread's waiting.
+    let kept = RASTER
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .take_if(|(had, _)| same(had, &fonts));
+    let (fonts, mut text) = kept.unwrap_or_else(|| {
         let mut text = zgx_gpu::text::CpuTextRaster::default();
         each_font(&fonts, |font| text.register_font(font));
-        *held = Some((fonts, text));
-    }
-    f(&mut held.as_mut().expect("made just now").1)
+        (fonts, text)
+    });
+    let made = f(&mut text);
+    // Given back, over one in other fonts (the app's changed) or one
+    // another picture gave back meanwhile.
+    *RASTER.lock().unwrap_or_else(|e| e.into_inner()) = Some((fonts, text));
+    made
 }
 
 /// The largest font file `zgx_load_font` takes: what `FontData` reads.
@@ -583,5 +596,31 @@ pub unsafe extern "C" fn zgx_markdown_parser_free(parser: *mut zgx_script::markd
     if !parser.is_null() {
         // SAFETY: the caller's.
         drop(unsafe { Box::from_raw(parser) });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{sync::mpsc, thread, time::Duration};
+
+    #[test]
+    fn a_picture_draws_while_another_does() {
+        // The rasterizer was locked for the whole of a picture: one made on
+        // another thread meanwhile waited for it to end.
+        let (entered, drawing) = mpsc::channel();
+        let (end, ended) = mpsc::channel::<()>();
+        let first = thread::spawn(move || {
+            super::with_raster(|_| {
+                entered.send(()).unwrap();
+                let _ = ended.recv_timeout(Duration::from_secs(10));
+            })
+        });
+        drawing.recv().unwrap();
+        let (made, came) = mpsc::channel();
+        thread::spawn(move || made.send(super::with_raster(|_| "made")));
+        let at_once = came.recv_timeout(Duration::from_secs(5));
+        let _ = end.send(());
+        first.join().unwrap();
+        assert!(at_once.is_ok(), "a picture waited for another to draw");
     }
 }
