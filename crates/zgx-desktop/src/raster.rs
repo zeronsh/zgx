@@ -2895,6 +2895,53 @@ mod extended_tests {
 mod isolation_tests {
     use super::*;
     use zgx::scene::{Layout, Style, Transform};
+    /// Without `set_isolated`, as CSS's opacity: overlapping children of a
+    /// translucent node group; children apart each take its opacity.
+    #[test]
+    fn translucent_overlap_groups_unisolated_and_apart_stays_per_child() {
+        let square = |left: f32| Style {
+            absolute: true,
+            width: Some(10.),
+            height: Some(10.),
+            margin: zgx::scene::Insets {
+                left,
+                top: left,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut pixels = Vec::new();
+        for second in [5., 10.] {
+            let mut scene = Scene::new(20., 20.);
+            scene.set_kind(scene.root(), NodeKind::Container(Layout::Overlay));
+            let group = scene.append(
+                scene.root(),
+                NodeKind::Container(Layout::Overlay),
+                square(0.),
+            );
+            scene.append(group, NodeKind::Rect(Color(255, 0, 0, 255)), square(0.));
+            scene.append(group, NodeKind::Rect(Color(0, 0, 255, 255)), square(second));
+            scene.set_effects(
+                group,
+                Effects {
+                    opacity: 0.5,
+                    ..Default::default()
+                },
+            );
+            let mut raster = Raster::new(20, 20);
+            let d = scene.flush().damage;
+            raster.render(&scene, &d);
+            assert_eq!(scene.is_layer(group), second == 5.);
+            pixels.push(raster.pixels.clone());
+        }
+        // Overlapping: no red under the blue.
+        let p = pixels[0][7 * 20 + 7];
+        assert!(((p >> 16) & 255) < 20, "red under the blue: {p:#x}");
+        assert!((p & 255) > 100, "{p:#x}");
+        // Apart: as each at half; the corner they share is neither's.
+        assert_eq!(pixels[1][2 * 20 + 2], pixels[0][2 * 20 + 2]);
+        assert_eq!(pixels[1][12 * 20 + 12], pixels[0][12 * 20 + 12]);
+    }
     #[test]
     fn opacity_is_applied_once_to_overlapping_children() {
         let mut scene = Scene::new(40., 30.);

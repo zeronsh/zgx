@@ -1,0 +1,46 @@
+# The `platform` area (bindings/odin/zgx/platform.odin).
+# One line per item: its Odin proc, or an exception with its reason
+# (crates/zgx-c/tests/odin_parity.rs).
+Download.ask                         ask_download
+Download.cancel                      cancel_download
+Download.mime                        Download
+Download.name                        Download
+Download.save_temp                   luau-only: internal to Luau and subject to change (the host's own download folder); Odin saves where it names (save_download)
+Download.save_to                     save_download
+Download.url                         Download
+Folder.file                          odin-core: Odin reaches a picked folder's files with core:os (no script sandbox to pass)
+Folder.forget                        forget_folder
+Folder.list                          odin-core: Odin lists a picked folder with core:os (no script sandbox to pass)
+Folder.name                          odin-core: a folder is its path (core:path/filepath's base)
+Folder.read                          odin-core: Odin reads a picked folder's files with core:os (no script sandbox to pass)
+Folder.write                         odin-core: Odin writes a picked folder's files with core:os (no script sandbox to pass)
+rust:zgx_desktop::FileDialogError    open_files
+rust:zgx_desktop::FileDialogOptions  Picker
+rust:zgx_desktop::FileDialogResult   open_files
+rust:zgx_desktop::FileDialogs        open_files
+rust:zgx_desktop::FileFilter         File_Filter
+rust:zgx_desktop::OpenUrlError       open_url
+rust:zgx_desktop::PromptButtons      Prompt_Buttons
+rust:zgx_desktop::PromptLevel        Prompt_Level
+rust:zgx_desktop::PromptOptions      Prompt_Options
+rust:zgx_desktop::PromptResponse     Prompt_Response
+rust:zgx_desktop::file_dialog        open_files
+rust:zgx_desktop::open_url           open_url
+ui.badge                             badge
+ui.clipboard                         clipboard_read
+ui.controls                          luau-only: a script's own tests and guides drive the window it runs in; zgx's Rust API has no such driver for apps, and Odin's tests drive theirs through Headless (click, press_key, has_text, describe)
+ui.fetch                             fetch
+ui.modifiers                         modifiers
+ui.notify                            notify
+ui.on_open                           on_open
+ui.open_files                        open_files
+ui.open_folder                       open_folder
+ui.prefers                           prefers
+ui.press                             luau-only: a script's own tests and guides drive the window it runs in; zgx's Rust API has no such driver for apps, and Odin's tests drive theirs through Headless (click, press_key, has_text, describe)
+ui.read_file                         odin-core: Odin reads the files a dialog picked with core:os (no script sandbox to pass)
+ui.remembered_folder                 remembered_folder
+ui.save_file                         save_file
+ui.socket                            socket
+ui.text_of                           luau-only: a script's own tests and guides drive the window it runs in; zgx's Rust API has no such driver for apps, and Odin's tests drive theirs through Headless (click, press_key, has_text, describe)
+ui.write_file                        odin-core: Odin writes where a save dialog said with core:os (no script sandbox to pass)
+ui.zip                               luau-only: zgx's Rust API has no zip writer either; it streams a script's entries to a picked file on a thread as its memory is capped, where an Odin app writes files itself (core:os) with the archive code it links

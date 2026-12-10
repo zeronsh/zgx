@@ -468,8 +468,14 @@ enum Kind {
         multiline: bool,
     },
     Component(Builder),
+    /// A tooltip's wrapper (`View::tooltip`): a component, told apart so
+    /// what filters its text finds it (`View::filter_tooltip`).
+    Tooltip(Builder),
     /// `confined`: a box holding what it mounts, portals included.
     Confined(Box<View>),
+    /// `portable`: its key, what it mounts, and a node mounted elsewhere it
+    /// takes as its subtree if its key names none yet (`portable_adopting`).
+    Portable(Rc<str>, Box<View>, Option<NodeId>),
     Provider(Box<dyn FnOnce(&mut Context)>, Box<View>),
     Slot(Slot),
     Region(RegionBuilder),
@@ -522,14 +528,47 @@ pub struct View {
     events: Vec<EventListener>,
     focusable: Option<bool>,
     id: Option<String>,
-    contents: Contents,
+    /// Whose box it lays out as, and whether selectors find it.
+    bits: Bits,
     mounted: Vec<Box<dyn FnOnce(NodeHandle)>>,
     /// What few views set, boxed: views move by value through every
     /// builder call and mount level, and most carry none of it.
     rare: Option<Box<Rare>>,
 }
+/// Whose box a view lays out as (`Contents`, the low bits), and whether
+/// selectors find it (`TARGETED`): one byte, made in one store, as
+/// `contents` alone was (a field more in every view's making took `div`,
+/// `row` and `column` past what thin LTO imports into their callers).
+#[derive(Clone, Copy, PartialEq)]
+struct Bits(u8);
+impl Bits {
+    /// Its id, classes, hook name or label were given (`View::id`,
+    /// `class`, `hook`, `label`): what selectors find, made a mount point
+    /// as it mounts while the thread composes (`set_targeting`).
+    const TARGETED: u8 = 0x80;
+    fn contents(self) -> Contents {
+        match self.0 & !Self::TARGETED {
+            0 => Contents::Own,
+            1 => Contents::Child,
+            _ => Contents::ChildIfUnstyled,
+        }
+    }
+    fn set_contents(&mut self, contents: Contents) {
+        self.0 = (self.0 & Self::TARGETED) | contents as u8;
+    }
+    fn targeted(self) -> bool {
+        self.0 & Self::TARGETED != 0
+    }
+    fn set_targeted(&mut self, on: bool) {
+        match on {
+            true => self.0 |= Self::TARGETED,
+            false => self.0 &= !Self::TARGETED,
+        }
+    }
+}
 /// Whose box a view lays out as (`View::contents`).
 #[derive(Clone, Copy, PartialEq)]
+#[repr(u8)]
 enum Contents {
     /// Its own.
     Own,
@@ -671,9 +710,111 @@ pub(crate) struct Rare {
     /// `conditional`'s, to the DOM.
     #[cfg(feature = "dom")]
     pub(crate) dom_conditional: Vec<__dom::Region>,
+    /// Its classes and hook name (`View::class`, `View::hook`).
+    pub(crate) targets: Option<Box<Targets>>,
     /// Its context menu, to the DOM (`context_menu`, `DOM_ONLY`).
     #[cfg(feature = "dom")]
     pub(crate) dom_menu: Option<__dom::DomMenu>,
+}
+/// What selectors find a view by besides its id: its classes, apart by
+/// spaces, and its hook name; for a tooltip's wrapper, which selectors
+/// find in its view's place, that view's id, role and label too
+/// (`View::lift_targets`).
+#[derive(Default)]
+pub(crate) struct Targets {
+    pub(crate) classes: String,
+    pub(crate) hook: Option<String>,
+    pub(crate) id: Option<String>,
+    pub(crate) role: Option<Role>,
+    pub(crate) label: Option<String>,
+}
+/// What selectors match of a view (`View::targets`): its id, classes and
+/// hook name, and its role and accessible label.
+#[doc(hidden)]
+pub struct ViewTargets<'a> {
+    pub id: Option<&'a str>,
+    pub classes: &'a str,
+    pub hook: Option<&'a str>,
+    pub role: Option<Role>,
+    pub label: Option<&'a str>,
+}
+/// What a named view becomes as it mounts (`set_targeting`).
+type Targeting = fn(View) -> View;
+thread_local! {
+    static TARGETING: Cell<Option<Targeting>> = const { Cell::new(None) };
+}
+/// What a view given an id, classes or a hook becomes as it mounts on this
+/// thread (a composition's mount point: zgx-script's registry sets it);
+/// `None`, as it was.
+#[doc(hidden)]
+pub fn set_targeting(targeting: Option<Targeting>) {
+    TARGETING.with(|t| t.set(targeting));
+}
+/// A debug build's note of named views mounted on a runtime while its
+/// thread composed nothing (no targeting): they are no mount points, and
+/// its first composition says so once (`composes`).
+#[cfg(debug_assertions)]
+#[derive(Default)]
+struct NamedEarly {
+    named: Cell<bool>,
+    told: Cell<bool>,
+}
+/// A named view mounting on `runtime` (a debug build): noted if its
+/// thread composes nothing yet.
+#[cfg(debug_assertions)]
+#[cold]
+#[inline(never)]
+fn named_mounting(runtime: &Runtime) {
+    if TARGETING.with(Cell::get).is_none() {
+        runtime.extension(|_| NamedEarly::default()).named.set(true);
+    }
+}
+/// `runtime` composes from now on (its first registry, zgx-script's): in a
+/// debug build, if views named (`View::id`, `class`, `hook`, `label`)
+/// mounted on it before, it says once that selectors don't find them, and
+/// that its composition is made before they mount. A release build does
+/// nothing.
+#[doc(hidden)]
+pub fn composes(runtime: &Runtime) {
+    #[cfg(debug_assertions)]
+    if let Some(early) = runtime.existing_extension::<NamedEarly>()
+        && early.named.get()
+        && !early.told.replace(true)
+    {
+        eprintln!(
+            "zgx: views named by id, class, hook or label mounted before this runtime's \
+             first composition, and its selectors don't find them: make the composition \
+             (`Composition::of(runtime)` or `host.composition()`) before mounting them"
+        );
+    }
+    #[cfg(not(debug_assertions))]
+    let _ = runtime;
+}
+/// Whether `runtime` said its first composition came after named views
+/// mounted (`composes`): a debug build's, for tests; never in a release
+/// build.
+#[doc(hidden)]
+pub fn told_late(runtime: &Runtime) -> bool {
+    #[cfg(debug_assertions)]
+    return runtime
+        .existing_extension::<NamedEarly>()
+        .is_some_and(|early| early.told.get());
+    #[cfg(not(debug_assertions))]
+    {
+        let _ = runtime;
+        false
+    }
+}
+/// A view given an id, classes or a hook, as the thread's targeting makes
+/// it, once.
+#[cold]
+#[inline(never)]
+fn targeted(mut view: View) -> View {
+    view.bits.set_targeted(false);
+    match TARGETING.with(Cell::get) {
+        Some(targeting) => targeting(view),
+        None => view,
+    }
 }
 /// `Rare::merge_into`'s part for assistive technology (a control a row already
 /// stands for, hidden from outside it): each part the outer view set wins.
@@ -692,6 +833,34 @@ fn merge_accessibility(
             Some(own) => (*outer).merge_into(own),
             None => inner.accessibility = Some(outer),
         }
+    }
+}
+
+/// `Rare::merge_into`'s part for a view composition targets (rare: out of
+/// line, so `refine` stays as it was for every other view).
+#[cold]
+#[inline(never)]
+// Boxed as `Rare` holds it: a pointer passed, nothing moved in `refine`.
+#[allow(clippy::boxed_local)]
+fn merge_targets(outer: Box<Targets>, inner: &mut Rare) {
+    let own = inner.targets.get_or_insert_default();
+    if !outer.classes.is_empty() {
+        if !own.classes.is_empty() {
+            own.classes.push(' ');
+        }
+        own.classes.push_str(&outer.classes);
+    }
+    if outer.hook.is_some() {
+        own.hook = outer.hook;
+    }
+    if outer.id.is_some() {
+        own.id = outer.id;
+    }
+    if outer.role.is_some() {
+        own.role = outer.role;
+    }
+    if outer.label.is_some() {
+        own.label = outer.label;
     }
 }
 impl Rare {
@@ -718,6 +887,9 @@ impl Rare {
     }
     /// `View::refine`'s part: what an outer view sets over its inner one.
     fn merge_into(self, inner: &mut Rare) {
+        if let Some(outer) = self.targets {
+            merge_targets(outer, inner);
+        }
         if self.trigger_id.is_some() {
             inner.trigger_id = self.trigger_id;
         }
@@ -1022,7 +1194,7 @@ impl View {
             events: Vec::new(),
             focusable: None,
             id: None,
-            contents: Contents::Own,
+            bits: Bits(Contents::Own as u8),
             mounted: Vec::new(),
 
             rare: None,
@@ -1037,14 +1209,14 @@ impl View {
     /// origin. For a region that shows one view at a time (`switch`) and
     /// should not be a layout box of its own; see `Scene::set_contents`.
     pub fn contents(mut self) -> Self {
-        self.contents = Contents::Child;
+        self.bits.set_contents(Contents::Child);
         self
     }
     /// Undo `contents`: a box of its own again, for a host that puts a
     /// region it built in a flow of its own choosing after all (with
     /// `display_contents`, its children in its parent's).
     pub fn not_contents(mut self) -> Self {
-        self.contents = Contents::Own;
+        self.bits.set_contents(Contents::Own);
         self
     }
     /// A checkbox's mixed state, while `mixed` is true: a dash in place of
@@ -1339,6 +1511,221 @@ impl View {
         self.children.push(child.into());
         self
     }
+    /// Add `child` before the existing children (what an owner adds as an
+    /// element's first child).
+    #[doc(hidden)]
+    pub fn first_child(mut self, child: impl Into<View>) -> Self {
+        self.children.insert(0, child.into());
+        self
+    }
+    /// Whether it is an element children are added to (a container, a
+    /// button, a scroll), not a text, a widget or a region.
+    #[doc(hidden)]
+    pub fn holds_children(&self) -> bool {
+        matches!(
+            self.kind,
+            Kind::Container(_) | Kind::Button | Kind::Scroll { .. }
+        )
+    }
+    /// A text (`text`, `text_fn`) showing what `f` makes of its content,
+    /// followed as `text_fn`'s function is; any other view as it is (what
+    /// filters a text at a point composition reaches).
+    #[doc(hidden)]
+    pub fn filter_text(mut self, f: impl Fn(String) -> String + 'static) -> Self {
+        self.kind = match std::mem::replace(&mut self.kind, Kind::Button) {
+            Kind::Text(text) => Kind::BoundText(Box::new(move || f(text.clone()))),
+            Kind::BoundText(mut text) => Kind::BoundText(Box::new(move || f(text()))),
+            kind => kind,
+        };
+        self
+    }
+    /// Styles `f` sets over the view's own and its `reactive_style`'s,
+    /// given the view's own as it was built (`written`) and its
+    /// `reactive_style`'s so far (`out`) to read, followed as what `f`
+    /// reads changes (what filters a style at a point composition
+    /// reaches). Setting none leaves the view's as they are.
+    #[doc(hidden)]
+    pub fn more_style(mut self, mut f: impl FnMut(&Styles, &mut Option<Styles>) + 'static) -> Self {
+        let mut own = self.reactive_style.take();
+        let written = self.styles.clone();
+        self.reactive_style = Some(Box::new(move |out: &mut Option<Styles>| {
+            if let Some(own) = &mut own {
+                own(out);
+            }
+            f(&written, out);
+        }));
+        self
+    }
+    /// Whether it is disabled as `f` makes of whether it was, followed as
+    /// what `f` reads changes (what filters `disabled` at a point
+    /// composition reaches).
+    #[doc(hidden)]
+    pub fn filter_disabled(mut self, mut f: impl FnMut(bool) -> bool + 'static) -> Self {
+        let mut own = self.disabled.take();
+        self.disabled = Some(Box::new(move || f(own.as_mut().is_some_and(|own| own()))));
+        self
+    }
+    /// The name assistive technology reads for it as `f` makes of its own
+    /// (none: unnamed), followed as `accessible_label_when`'s is (what
+    /// filters a label at a point composition reaches).
+    #[doc(hidden)]
+    pub fn filter_label(
+        mut self,
+        mut f: impl FnMut(Option<String>) -> Option<String> + 'static,
+    ) -> Self {
+        // A menu item's own is its label, the name it draws.
+        let item = match &self.kind {
+            Kind::MenuItem(label) => Some(label.clone()),
+            _ => None,
+        };
+        let rare = self.rare_mut();
+        let written = rare.accessible_label.take().or(item);
+        let mut followed = rare.accessibility.as_mut().and_then(|a| a.label.take());
+        let accessibility = self.accessibility_mut();
+        accessibility.label = Some(Box::new(move || {
+            let own = match &mut followed {
+                Some(followed) => Some(followed()),
+                None => written.clone(),
+            };
+            f(own).unwrap_or_default()
+        }));
+        accessibility.label_optional = true;
+        self
+    }
+    /// Its tooltip's text, if it has one of text (`tooltip`), as `f` makes
+    /// of it, followed as what `f` reads changes (what filters a tooltip at
+    /// a point composition reaches). Any other view stays as it is.
+    #[doc(hidden)]
+    pub fn filter_tooltip(mut self, f: impl Fn(String) -> String + 'static) -> Self {
+        self.kind = match std::mem::replace(&mut self.kind, Kind::Button) {
+            Kind::Tooltip(build) => {
+                let f: Rc<dyn Fn(String) -> String> = Rc::new(f);
+                Kind::Tooltip(Box::new(move |cx| {
+                    crate::compose_tooltip::filtering(f, || build(cx))
+                }))
+            }
+            kind => kind,
+        };
+        self
+    }
+    /// Whether its outermost layer is a tooltip (`tooltip`).
+    #[doc(hidden)]
+    pub fn has_tooltip(&self) -> bool {
+        matches!(self.kind, Kind::Tooltip(_))
+    }
+    /// The view a tooltip is over (`tooltip`) as `f` makes it, as the
+    /// tooltip mounts: what filters an element with a tooltip at a point
+    /// composition reaches change the element, not what shows its tooltip.
+    /// Any other view stays as it is.
+    #[doc(hidden)]
+    pub fn map_tooltip_anchor(mut self, f: impl FnOnce(View) -> View + 'static) -> Self {
+        self.kind = match std::mem::replace(&mut self.kind, Kind::Button) {
+            Kind::Tooltip(build) => Kind::Tooltip(Box::new(move |cx| {
+                crate::compose_tooltip::anchored(Box::new(f), || build(cx))
+            })),
+            kind => kind,
+        };
+        self
+    }
+    /// Its own children (those it has now) in the order `f` gives, given
+    /// their ids, as their places now (`None`: as they are), reordered as
+    /// what `f` reads changes: moved, not made again (what filters an
+    /// element's `order` at a point composition reaches). Children added
+    /// after this are left where they are.
+    #[doc(hidden)]
+    pub fn order_children_when(
+        mut self,
+        mut f: impl FnMut(&[Option<String>]) -> Option<Vec<usize>> + 'static,
+    ) -> Self {
+        if self.children.len() < 2 {
+            return self;
+        }
+        let ids: Vec<Option<String>> = self.children.iter().map(|child| child.id.clone()).collect();
+        let slots: Rc<RefCell<Vec<Option<NodeId>>>> =
+            Rc::new(RefCell::new(vec![None; self.children.len()]));
+        for (at, child) in self.children.iter_mut().enumerate() {
+            let slots = slots.clone();
+            child.mounted.push(Box::new(move |handle: NodeHandle| {
+                slots.borrow_mut()[at] = Some(handle.node())
+            }));
+        }
+        self.on_mount(move |handle| {
+            let Some(mut ui) = handle.ui() else {
+                return;
+            };
+            let (parent, scene) = (handle.node(), ui.scene.clone());
+            ui.bind(parent, move || {
+                let order = f(&ids);
+                let own: Vec<NodeId> = slots.borrow().iter().flatten().copied().collect();
+                let mut scene = scene.borrow_mut();
+                let now = scene.children(parent).to_vec();
+                // Where its own children are, the others staying put.
+                let places: Vec<usize> = now
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, id)| own.contains(id))
+                    .map(|(at, _)| at)
+                    .collect();
+                let wanted: Vec<NodeId> = match order {
+                    Some(order) => order
+                        .iter()
+                        .filter_map(|&at| own.get(at).copied())
+                        .collect(),
+                    None => own.clone(),
+                };
+                if wanted.len() != places.len() {
+                    return;
+                }
+                let mut next = now.clone();
+                for (place, id) in places.iter().zip(wanted) {
+                    next[*place] = id;
+                }
+                if next != now {
+                    scene.reorder_children(parent, &next);
+                }
+            });
+        })
+    }
+    /// Its event listeners heard through `f`: each event is given to `f`
+    /// with what runs them, which it calls or not (what filters a handler
+    /// at a point composition reaches). A view with none stays without.
+    #[doc(hidden)]
+    pub fn filter_events(
+        mut self,
+        mut f: impl FnMut(&mut EventContext, &mut dyn FnMut(&mut EventContext)) + 'static,
+    ) -> Self {
+        if self.events.is_empty() {
+            return self;
+        }
+        let mut listeners = std::mem::take(&mut self.events);
+        self.events.push(Box::new(move |cx: &mut EventContext| {
+            f(cx, &mut |cx: &mut EventContext| {
+                for listener in &mut listeners {
+                    listener(cx);
+                    if cx.stopped_immediately() {
+                        break;
+                    }
+                }
+            })
+        }));
+        self
+    }
+    /// Its click handler, if it has one, called through `f`, given the
+    /// handler and the modifier keys held (what filters a click at a point
+    /// composition reaches). A view with none stays without.
+    #[doc(hidden)]
+    pub fn filter_click(
+        mut self,
+        f: impl Fn(&Rc<dyn Fn(crate::input::Modifiers)>, crate::input::Modifiers) + 'static,
+    ) -> Self {
+        if let Some(click) = self.click.take() {
+            let click = std::cell::RefCell::new(click);
+            let original: Rc<dyn Fn(crate::input::Modifiers)> =
+                Rc::new(move |modifiers| (click.borrow_mut())(modifiers));
+            self.click = Some(Box::new(move |modifiers| f(&original, modifiers)));
+        }
+        self
+    }
     /// Add `children` after the existing children, in order.
     pub fn children(mut self, children: impl IntoIterator<Item = View>) -> Self {
         let children = children.into_iter();
@@ -1425,9 +1812,101 @@ impl View {
         self.rare_mut().dom_conditional.push(dom);
         self
     }
-    /// Name the view, so tests and `ViewHandle::find` can reach its node.
+    /// Name the view, so tests and `ViewHandle::find` can reach its node,
+    /// and a composition's `#id` targets it.
     pub fn id(mut self, id: impl Into<String>) -> Self {
         self.id = Some(id.into());
+        self.bits.set_targeted(true);
+        self
+    }
+    /// Classes a composition's `.class` targets find it by, apart by
+    /// spaces, after any it has (the DOM's `class` too).
+    #[doc(hidden)]
+    pub fn class(mut self, classes: impl AsRef<str>) -> Self {
+        let own = &mut self.rare_mut().targets.get_or_insert_default().classes;
+        for class in classes.as_ref().split_whitespace() {
+            if !own.is_empty() {
+                own.push(' ');
+            }
+            own.push_str(class);
+        }
+        self.bits.set_targeted(true);
+        self
+    }
+    /// The name a composition's `hook:name` targets find it by.
+    #[doc(hidden)]
+    pub fn hook(mut self, name: impl Into<String>) -> Self {
+        self.rare_mut().targets.get_or_insert_default().hook = Some(name.into());
+        self.bits.set_targeted(true);
+        self
+    }
+    /// `accessible_label` under a script element's name for it, and a
+    /// name selectors find it by: a composition's `role:button "Save"`
+    /// (its role its own, `role`, or its kind's: a button's).
+    /// `accessible_label` alone names it to assistive technology only.
+    #[doc(hidden)]
+    pub fn label(self, label: impl Into<String>) -> Self {
+        let mut view = self.accessible_label(label);
+        view.bits.set_targeted(true);
+        view
+    }
+    /// What selectors match of it: its id, classes, hook name, role and
+    /// accessible label.
+    #[doc(hidden)]
+    pub fn targets(&self) -> ViewTargets<'_> {
+        let rare = self.rare.as_deref();
+        let targets = rare.and_then(|rare| rare.targets.as_deref());
+        ViewTargets {
+            id: self
+                .id
+                .as_deref()
+                .or_else(|| targets.and_then(|t| t.id.as_deref())),
+            classes: targets.map_or("", |t| t.classes.as_str()),
+            hook: targets.and_then(|t| t.hook.as_deref()),
+            role: rare
+                .and_then(|rare| rare.accessibility.as_deref())
+                .and_then(|a| a.role)
+                .or_else(|| targets.and_then(|t| t.role))
+                .or(matches!(self.kind, Kind::Button).then_some(Role::Button)),
+            label: rare
+                .and_then(|rare| rare.accessible_label.as_deref())
+                .or_else(|| targets.and_then(|t| t.label.as_deref())),
+        }
+    }
+    /// Whether it names itself to a composition (`id`, `class`, `hook`,
+    /// `label`).
+    pub(crate) fn is_targeted(&self) -> bool {
+        self.bits.targeted()
+    }
+    /// Its names, for what wraps it to be found by in its place (a
+    /// tooltip's wrapper: what filters its tooltip reaches the wrapper),
+    /// and it no target of its own.
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn names(&mut self) -> Box<Targets> {
+        self.bits.set_targeted(false);
+        let found = self.targets();
+        Box::new(Targets {
+            classes: found.classes.to_owned(),
+            hook: found.hook.map(str::to_owned),
+            id: found.id.map(str::to_owned),
+            role: found.role,
+            label: found.label.map(str::to_owned),
+        })
+    }
+    /// Found by `targets` ([`View::names`]).
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn lifted(mut self, targets: Box<Targets>) -> View {
+        self.rare_mut().targets = Some(targets);
+        self.bits.set_targeted(true);
+        self
+    }
+    /// Not a target of its own, whatever names it has: a script's element
+    /// (whose script composes it) or a native tree's.
+    #[doc(hidden)]
+    pub fn untargeted(mut self) -> Self {
+        self.bits.set_targeted(false);
         self
     }
     /// Run `callback` when the view is clicked, or pressed from the keyboard
@@ -1442,6 +1921,19 @@ impl View {
         callback: impl FnMut(crate::input::Modifiers) + 'static,
     ) -> Self {
         self.click = Some(Box::new(callback));
+        self
+    }
+    /// Run `first` as the view is activated, before the click handler it
+    /// has (a control's own, or `on_click`'s): a control's sound.
+    #[doc(hidden)]
+    pub fn before_click(mut self, mut first: impl FnMut() + 'static) -> Self {
+        let mut then = self.click.take();
+        self.click = Some(Box::new(move |held| {
+            first();
+            if let Some(then) = &mut then {
+                then(held);
+            }
+        }));
         self
     }
     /// Append an owned listener for capture, target and bubble events.
@@ -2313,6 +2805,17 @@ impl View {
         self.rare_mut().row_text = Some(std::rc::Rc::new(text));
         self
     }
+    /// Whether it is a virtual list: what takes `row_text`.
+    #[doc(hidden)]
+    pub fn is_virtual_list(&self) -> bool {
+        matches!(self.kind, Kind::VirtualList(_))
+    }
+    /// Whether it is a component: built as it mounts, what is set on it
+    /// set on the view it builds (a measured list's, say).
+    #[doc(hidden)]
+    pub fn is_component(&self) -> bool {
+        matches!(self.kind, Kind::Component(_))
+    }
     /// `row_text`, for a list that also says how many rows it has
     /// (`count`): a copy's hook asked where a selection ends past them all
     /// reads the count, building no row.
@@ -2365,8 +2868,8 @@ impl View {
         if self.focusable.is_some() {
             inner.focusable = self.focusable;
         }
-        if self.contents != Contents::Own {
-            inner.contents = self.contents;
+        if self.bits.contents() != Contents::Own {
+            inner.bits.set_contents(self.bits.contents());
         }
         inner.styles.merge(&self.styles);
         inner.children.extend(self.children);
@@ -2434,6 +2937,9 @@ impl View {
         }
         if self.id.is_some() {
             inner.id = self.id;
+        }
+        if self.bits.targeted() {
+            inner.bits.set_targeted(true);
         }
         inner.mounted.extend(self.mounted);
         if let Some(rare) = self.rare {
@@ -3602,6 +4108,24 @@ pub fn hoist(
 pub fn confined(child: View) -> View {
     View::new(Kind::Confined(Box::new(child)))
 }
+/// `view`, moved rather than built again when a rebuild takes it out and
+/// mounts the same `key` again before the next frame: its nodes, its
+/// state and its effects kept under its new parent (what a wrapper coming or
+/// going around an element keeps). A key not mounted again by then goes as
+/// any removal does. One mount at a time per key; `view` is mounted as it
+/// is (styles on the portable itself are not applied on a move).
+#[doc(hidden)]
+pub fn portable(key: impl Into<Rc<str>>, view: View) -> View {
+    View::new(Kind::Portable(key.into(), Box::new(view), None))
+}
+/// `portable`, which first takes `mounted`, a node mounted elsewhere (not
+/// as a portable), as its key's subtree if the key names none yet: an
+/// element made once becomes portable as it first moves, and costs nothing
+/// until then. `view` mounts only if neither is there.
+#[doc(hidden)]
+pub fn portable_adopting(key: impl Into<Rc<str>>, mounted: Option<NodeId>, view: View) -> View {
+    View::new(Kind::Portable(key.into(), Box::new(view), mounted))
+}
 /// A signal-controlled modal portal. Children and fluent styles describe its panel.
 pub fn modal(label: impl Into<String>, open: Signal<bool>) -> View {
     View::new(Kind::Modal {
@@ -3785,6 +4309,12 @@ pub fn editor_view(label: String, value: crate::widgets::EditorValue, multiline:
 /// state, services and tasks, and returns its view.
 pub fn component(build: impl FnOnce(&mut Context) -> View + 'static) -> View {
     View::new(Kind::Component(Box::new(build)))
+}
+impl View {
+    /// A tooltip's wrapper: a component, told apart (`filter_tooltip`).
+    pub(crate) fn tooltip_kind(build: impl FnOnce(&mut Context) -> View + 'static) -> View {
+        View::new(Kind::Tooltip(Box::new(build)))
+    }
 }
 /// `child`, with `value` provided to its subtree: components inside read it
 /// with [`Context::service`].
@@ -3993,7 +4523,7 @@ fn switch_with<K: PartialEq + Clone + 'static, const KEEP_FOCUS: bool, H: Hold>(
     if __dom::DOM_ONLY {
         let (_, _, region) = __dom::share_switch(select, build);
         let mut view = __dom::region_only(region);
-        view.contents = Contents::ChildIfUnstyled;
+        view.bits.set_contents(Contents::ChildIfUnstyled);
         return view;
     }
     #[cfg(feature = "dom")]
@@ -4051,7 +4581,7 @@ fn switch_with<K: PartialEq + Clone + 'static, const KEEP_FOCUS: bool, H: Hold>(
             selected = Some(key);
         });
     })));
-    region.contents = Contents::ChildIfUnstyled;
+    region.bits.set_contents(Contents::ChildIfUnstyled);
     #[cfg(feature = "dom")]
     let region = __dom::attach(region, dom);
     region
@@ -6335,6 +6865,28 @@ impl Drop for IdRegistration {
         }
     }
 }
+/// `compose::portable`: the subtree its key names moved here, or mounted.
+#[cold]
+#[inline(never)]
+fn mount_portable(
+    ui: &mut Ui,
+    parent: NodeId,
+    key: Rc<str>,
+    child: View,
+    adopt: Option<NodeId>,
+    view: View,
+    environment: Environment,
+) -> NodeId {
+    if let Some(mounted) = adopt {
+        ui.adopt_portable(&key, mounted);
+    }
+    if let Some(root) = ui.take_portable(&key, parent) {
+        return root;
+    }
+    let root = mount(ui, parent, view.refine(child), environment);
+    ui.mounted_portable(key, root);
+    root
+}
 /// `compose::confined`: a box clipping what it holds, portals included.
 #[cold]
 #[inline(never)]
@@ -6368,14 +6920,24 @@ pub(crate) fn mount(
     if crate::stack_low(depth) {
         return crate::on_segment(|| mount(ui, parent, view, environment));
     }
+    if view.bits.targeted() {
+        #[cfg(debug_assertions)]
+        named_mounting(&ui.runtime);
+        view = targeted(view);
+    }
     // Extract closures while retaining the root refinements on their wrapper.
     let kind = std::mem::replace(&mut view.kind, Kind::Container(Layout::Column));
     // Each kind mounts in a function of its own: mounting recurses once per
     // view, and in a debug build every value a function holds takes stack.
     ui.set_mount_depth(depth + 1);
     let root = match kind {
-        Kind::Component(build) => mount_component(ui, parent, build, view, environment),
+        Kind::Component(build) | Kind::Tooltip(build) => {
+            mount_component(ui, parent, build, view, environment)
+        }
         Kind::Confined(child) => mount_confined(ui, parent, *child, environment),
+        Kind::Portable(key, child, adopt) => {
+            mount_portable(ui, parent, key, *child, adopt, view, environment)
+        }
         Kind::Provider(provide, child) => {
             mount_provider(ui, parent, provide, *child, view, environment)
         }
@@ -8649,8 +9211,8 @@ fn open_element(
         }
         _ => unreachable!(),
     };
-    let as_child = view.contents != Contents::Own
-        && (view.contents == Contents::Child
+    let as_child = view.bits.contents() != Contents::Own
+        && (view.bits.contents() == Contents::Child
             || (view.styles.set_bits() == 0 && view.reactive_style.is_none()));
     if as_child {
         ui.scene.borrow_mut().set_contents(root, true);
@@ -10868,6 +11430,8 @@ pub(crate) struct Accessibility {
     modal: bool,
     focus_group: Option<crate::input::FocusGroup>,
     label: Option<Box<dyn FnMut() -> String>>,
+    /// `View::filter_label`: `label` names it only while it says something.
+    label_optional: bool,
     /// `View::adjustable`: what moves a custom slider (boxed: few views
     /// have one).
     adjust: Option<Box<Adjust>>,
@@ -10922,6 +11486,7 @@ impl Accessibility {
         }
         if outer.label.is_some() {
             inner.label = outer.label;
+            inner.label_optional = outer.label_optional;
         }
         if outer.adjust.is_some() {
             inner.adjust = outer.adjust;
@@ -10978,6 +11543,7 @@ fn apply_accessibility(ui: &mut Ui, root: NodeId, accessibility: Accessibility, 
         modal,
         focus_group,
         label,
+        label_optional,
         adjust,
     } = accessibility;
     // Composite widgets keep one Tab stop, as a browser's do.
@@ -11039,16 +11605,20 @@ fn apply_accessibility(ui: &mut Ui, root: NodeId, accessibility: Accessibility, 
     // that while none does (`Ui::set_assistive_technology`).
     let assistive = ui.assistive();
     if let Some(mut label) = label {
-        let tree = ui.semantics.clone();
-        tree.borrow_mut().update(root, |node| node.named = true);
         let assistive = assistive.clone();
-        ui.bind(root, move || {
-            if !assistive.get() {
-                return;
-            }
-            let label = label();
-            tree.borrow_mut().update(root, |node| node.label = label);
-        });
+        if label_optional {
+            optional_label(ui, root, assistive, label);
+        } else {
+            let tree = ui.semantics.clone();
+            tree.borrow_mut().update(root, |node| node.named = true);
+            ui.bind(root, move || {
+                if !assistive.get() {
+                    return;
+                }
+                let label = label();
+                tree.borrow_mut().update(root, |node| node.label = label);
+            });
+        }
     }
     if let Some(mut level) = level_when {
         let tree = ui.semantics.clone();
@@ -11243,6 +11813,49 @@ fn name_from_content(ui: &Ui, scene: &crate::scene::Scene, id: NodeId) {
         name_content(ui, scene, id);
     }
 }
+/// `root`'s label that may say nothing (`label_optional`, a mount point's
+/// filter): saying something it names `root`; saying nothing, `root` is
+/// named as one without a label is, by its content if that names it (a
+/// button's text), not by an empty name over it. Bound apart from a label
+/// that always names, which neither checks nor holds the `Ui`.
+#[cold]
+#[inline(never)]
+fn optional_label(
+    ui: &mut Ui,
+    root: NodeId,
+    assistive: Signal<bool>,
+    mut label: Box<dyn FnMut() -> String>,
+) {
+    let (tree, weak) = (ui.semantics.clone(), ui.downgrade());
+    ui.bind(root, move || {
+        if !assistive.get() {
+            return;
+        }
+        let label = label();
+        let named = !label.is_empty();
+        tree.borrow_mut().update(root, |node| {
+            node.named = named;
+            if named {
+                node.label = label;
+            }
+        });
+        if !named && let Some(ui) = weak.upgrade() {
+            unnamed_label(&ui, root);
+        }
+    });
+}
+/// `id`'s label as a label saying nothing leaves it (`label_optional`):
+/// from its content where that names it, else none.
+#[cold]
+#[inline(never)]
+fn unnamed_label(ui: &Ui, id: NodeId) {
+    let scene = ui.scene.borrow();
+    if named_by_content(&ui.semantics.borrow(), id) {
+        name_content(ui, &scene, id);
+    } else {
+        ui.semantics.borrow_mut().set_label(id, "");
+    }
+}
 /// `id`'s label from its text, its content naming it.
 fn name_content(ui: &Ui, scene: &crate::scene::Scene, id: NodeId) {
     let mut parts = Vec::new();
@@ -11278,6 +11891,11 @@ impl NodeHandle {
     /// The mounted node.
     pub fn node(&self) -> NodeId {
         self.node
+    }
+    /// The `Ui` it is mounted in, if it still exists.
+    #[doc(hidden)]
+    pub fn ui(&self) -> Option<Ui> {
+        self.ui.upgrade()
     }
     /// Whether it is `ui`'s (a window's, as nodes are: their ids say nothing
     /// in another).
@@ -11802,11 +12420,14 @@ impl ViewHandle {
     pub fn find(&self, id: &str) -> Option<NodeId> {
         let ui = self.ui.upgrade()?;
         let registry = self.registry.borrow();
+        let scene = ui.scene.borrow();
+        // A parked portable's nodes are live, out of the tree.
+        let parked = ui.storage.portables.any_parked.get();
         registry
             .get(id)?
             .iter()
             .copied()
-            .find(|node| ui.scene.borrow().contains(*node))
+            .find(|node| scene.contains(*node) && (!parked || scene.attached(*node)))
     }
     /// Every mounted node named `id` in this tree (rows of a list may share
     /// one), in the order they were made.
@@ -11819,10 +12440,11 @@ impl ViewHandle {
         registry
             .get(id)
             .map(|nodes| {
+                let parked = ui.storage.portables.any_parked.get();
                 nodes
                     .iter()
                     .copied()
-                    .filter(|n| scene.contains(*n))
+                    .filter(|n| scene.contains(*n) && (!parked || scene.attached(*n)))
                     .collect()
             })
             .unwrap_or_default()
@@ -12040,6 +12662,77 @@ mod button_label_tests {
             ui.semantics.borrow().get(button).unwrap().label,
             "Save deep"
         );
+    }
+
+    /// A label that says nothing (a filter passing none on) leaves a
+    /// button named by its content, as one without a label is; one that
+    /// says something names it, and saying nothing again names it by its
+    /// content again.
+    #[test]
+    fn a_label_saying_nothing_leaves_a_button_named_by_its_content() {
+        let mut ui = Ui::new(200., 100.);
+        let said = ui.signal(None::<String>);
+        let read = said.clone();
+        let handle = ui.mount(
+            button()
+                .id("b")
+                .untargeted()
+                .child(text("Save"))
+                .filter_label(move |own| read.get().or(own)),
+        );
+        let button = handle.find("b").unwrap();
+        let label = |ui: &Ui| ui.semantics.borrow().get(button).unwrap().label.clone();
+        assert_eq!(label(&ui), "Save");
+        said.set(Some("Store".into()));
+        assert_eq!(label(&ui), "Store");
+        said.set(None);
+        assert_eq!(label(&ui), "Save");
+    }
+}
+#[cfg(test)]
+mod menu_item_label_tests {
+    use super::*;
+    use crate::reactive::Signal;
+    use crate::scene::NodeKind;
+
+    fn drawn(ui: &Ui) -> Vec<String> {
+        let scene = ui.scene.borrow();
+        let mut out = Vec::new();
+        let mut stack = vec![scene.root()];
+        while let Some(at) = stack.pop() {
+            if let NodeKind::Text { text, .. } = scene.kind(at) {
+                out.push(text.to_string());
+            }
+            stack.extend(scene.children(at).iter().copied());
+        }
+        out
+    }
+
+    /// A filter at a menu item (a composition's mount point) is given the
+    /// item's label as its own: passing it on, the item draws and is named
+    /// by it, not by nothing; saying something else, it draws that.
+    #[test]
+    fn a_menu_items_label_filtered_is_its_own_label_passed_on() {
+        let mut ui = Ui::new(400., 300.);
+        let said: Signal<Option<String>> = ui.signal(None);
+        let read = said.clone();
+        let open = ui.signal(true);
+        let handle = ui.mount(
+            menu("Edit", open, text("Menu")).child(
+                menu_item("Copy")
+                    .id("copy")
+                    .filter_label(move |own| read.get().or(own)),
+            ),
+        );
+        ui.prepare_frame();
+        assert!(drawn(&ui).contains(&"Copy".to_string()), "{:?}", drawn(&ui));
+        let item = handle.find("copy").unwrap();
+        let label = |ui: &Ui| ui.semantics.borrow().get(item).unwrap().label.clone();
+        assert_eq!(label(&ui), "Copy");
+        said.set(Some("Duplicate".into()));
+        ui.prepare_frame();
+        assert!(drawn(&ui).contains(&"Duplicate".to_string()));
+        assert_eq!(label(&ui), "Duplicate");
     }
 }
 #[cfg(test)]

@@ -1,0 +1,4 @@
+---
+section: added
+---
+- **anime's timelines, timers, staggers, engine and utils in Odin** (zgx-c, `bindings/odin`): `ui.timeline` plays what `ui.timeline_add`, `ui.timeline_set`, `ui.timeline_call`, `ui.timeline_sync` and `ui.timeline_label` add at anime's positions (`"+=100"`, `"<"`, `"label-=50"`), its children taking its `defaults`; `ui.timer` is an animation of nothing. `ui.stagger` gives a value per target (from an index, the centre or the ends, in a line or a grid, or a range spread over them), `ui.round(n)` rounds in Rust and a modifier proc maps each value, `ui.ease` names an ease with its parameters. `ui.set_engine_speed`, `ui.engine_pause` and the rest are anime's `engine`; `ui.utils_get`, `ui.utils_remove` and `ui.clean_inline_styles` its `utils`. The stagger parameters scripts give are read by the same code.

@@ -1,0 +1,382 @@
+// zgx-components' controls: tree, data grid, calendar, date and time
+// fields, command palette, editor, form, router.
+//
+// This area's numbers are `generated_components.odin`'s, its C functions
+// `crates/zgx-c/src/components.rs`'s (declared in foreign.odin, whose
+// `foreign import` is its file's alone), its
+// views `zgx_script::native::areas::components`'s; what it still lacks of Luau's
+// API is `bindings/odin/parity/components.txt`'s.
+//
+// Each is named by its `ui.label`, its value a state, both ways: a date as
+// "2026-10-23", a time as "09:30", an id as itself, each empty for none. A
+// list a state holds (a tree's open ids, a grid's selected rows) is one item
+// a line: `lines_of` and `set_lines` read and write one. The procs given are
+// called as the component shows; text they return is read as they return it.
+//
+//	ui.tree({children = files_in, open = open, value = chosen, on_activate = open_file}, {ui.label("Files")})
+package zgx
+
+import "base:runtime"
+import "core:strconv"
+import "core:strings"
+
+// A state's lines, empty ones left out (made with `allocator`).
+lines_of :: proc(s: Str, allocator := context.temp_allocator) -> []string {
+	text := get_str(s, allocator)
+	out := make([dynamic]string, 0, 8, allocator)
+	for line in strings.split_lines_iterator(&text) {
+		if line != "" {append(&out, line)}
+	}
+	return out[:]
+}
+// Sets a state to `items`, one a line.
+set_lines :: proc(s: Str, items: []string) {
+	set_str(s, strings.join(items, "\n", context.temp_allocator))
+}
+// The rows (from 0) a state holds, one a line.
+rows_of :: proc(s: Str, allocator := context.temp_allocator) -> []int {
+	lines := lines_of(s, context.temp_allocator)
+	out := make([dynamic]int, 0, len(lines), allocator)
+	for l in lines {
+		if n, ok := strconv.parse_int(l); ok {append(&out, n)}
+	}
+	return out[:]
+}
+// Sets a state to `rows`, one a line.
+set_rows :: proc(s: Str, rows: []int) {
+	b := strings.builder_make(context.temp_allocator)
+	for r, i in rows {
+		if i > 0 {strings.write_byte(&b, '\n')}
+		strings.write_int(&b, r)
+	}
+	set_str(s, strings.to_string(b))
+}
+
+// Tree.
+
+// An item: its id (unique in the tree), what it shows (empty: its id), and
+// whether it has children (a chevron opens it).
+Tree_Item :: struct {
+	id, label: string,
+	parent:    bool,
+}
+// A tree: `children` gives an item's children ("" the roots; nil while they
+// load, until a state it read changes), `open` its open items' ids (one a
+// line) and `value` the chosen id, both ways. `on_open` is told as an item
+// first opens; `on_activate` on Enter or a double click.
+Tree :: struct {
+	children:    proc(parent: string) -> Maybe([]Tree_Item),
+	open, value: Str,
+	on_open:     proc(id: string),
+	on_activate: proc(id: string),
+}
+@(private)
+Raw_Tree_Item :: struct {
+	id, label: Raw_Str,
+	parent:    bool,
+}
+@(private)
+call_tree_children :: proc "c" (data, _: rawptr, parent: [^]u8, n: uint, out: [^]Raw_Tree_Item, cap: uint) -> i64 {
+	context = handler_context
+	items, ok := (cast(proc(parent: string) -> Maybe([]Tree_Item))data)(string(parent[:n])).?
+	if !ok {return -1}
+	for item, i in items[:min(len(items), int(cap))] {
+		out[i] = {raw_str(item.id), raw_str(item.label), item.parent}
+	}
+	return i64(len(items))
+}
+@(private)
+fn_prop :: #force_inline proc(prop: u16, call, f: rawptr) -> Raw_Prop {
+	return {prop = prop, tag = TAG_FN, a = u64(uintptr(call)), b = u64(uintptr(f))}
+}
+@(private)
+state_prop :: #force_inline proc(prop: u16, tag: u8, s: rawptr) -> Raw_Prop {
+	return {prop = prop, tag = tag, a = u64(uintptr(s))}
+}
+tree :: proc(t: Tree, args: []Arg = nil) -> Node {
+	own: [5]Raw_Prop
+	n := 0
+	own[n] = state_prop(EXTRA_COMPONENT_VALUE, TAG_STATE_STR, rawptr(t.value));n += 1
+	own[n] = state_prop(EXTRA_TREE_OPEN, TAG_STATE_STR, rawptr(t.open));n += 1
+	own[n] = fn_prop(EXTRA_TREE_CHILDREN, rawptr(call_tree_children), rawptr(t.children));n += 1
+	if t.on_open != nil {own[n] = fn_prop(EXTRA_ON_OPEN, rawptr(call_submit), rawptr(t.on_open));n += 1}
+	if t.on_activate != nil {own[n] = fn_prop(EXTRA_ON_ACTIVATE, rawptr(call_submit), rawptr(t.on_activate));n += 1}
+	return node(KIND_TREE, args, own[:n])
+}
+
+// Data grid.
+
+// A column: its id, title (empty: its id), width and least width (points;
+// 0: 120 and the grid's), and whether a header click sorts by it, its cells
+// edit, and they align to the end (numbers).
+Grid_Column :: struct {
+	id, title:                     string,
+	width, min_width:              f32,
+	sortable, editable, align_end: bool,
+}
+// A grid of `rows` rows under `columns`, each cell's text `cell`'s (row
+// from 0, as it shows). `sort` (a column's id, empty none) and
+// `sort_descending` are set by its headers, and the app gives its rows in
+// that order. The current cell is `row` (-1 none) and `column`, the
+// selected rows `selection` (one a line: `rows_of`), each both ways.
+// `on_edit` keeps an edit (without it nothing edits), `on_activate` runs on
+// a double click or Enter, `on_columns` hears them resized or moved.
+Data_Grid :: struct {
+	columns:         []Grid_Column,
+	rows:            Int,
+	cell:            proc(row: int, column: string) -> string,
+	sort:            Str,
+	sort_descending: Bool,
+	row:             Int,
+	column:          Str,
+	selection:       Str,
+	on_edit:         proc(row: int, column, text: string),
+	on_activate:     proc(row: int),
+	on_columns:      proc(columns: []Grid_Column),
+}
+@(private)
+Raw_Grid_Column :: struct {
+	id, title:        Raw_Str,
+	width, min_width: f32,
+	flags:            u32,
+}
+@(private)
+call_grid_cell :: proc "c" (data, _: rawptr, row: u64, column: [^]u8, n: uint) -> Raw_Str {
+	context = handler_context
+	return raw_str((cast(proc(row: int, column: string) -> string)data)(int(row), string(column[:n])))
+}
+@(private)
+call_grid_edit :: proc "c" (data, _: rawptr, row: u64, column: [^]u8, column_len: uint, text: [^]u8, n: uint) {
+	context = handler_context
+	(cast(proc(row: int, column, text: string))data)(int(row), string(column[:column_len]), string(text[:n]))
+}
+@(private)
+call_grid_row :: proc "c" (data, _: rawptr, row: u64) {
+	context = handler_context
+	(cast(proc(row: int))data)(int(row))
+}
+@(private)
+call_grid_columns :: proc "c" (data, _: rawptr, raw: [^]Raw_Grid_Column, n: uint) {
+	context = handler_context
+	columns := make([]Grid_Column, n, context.temp_allocator)
+	for &c, i in columns {
+		r := raw[i]
+		c = {
+			id        = string(r.id.at[:r.id.len]),
+			title     = string(r.title.at[:r.title.len]),
+			width     = r.width,
+			min_width = r.min_width,
+			sortable  = r.flags & 1 != 0,
+			editable  = r.flags & 2 != 0,
+			align_end = r.flags & 4 != 0,
+		}
+	}
+	(cast(proc(columns: []Grid_Column))data)(columns)
+}
+data_grid :: proc(g: Data_Grid, args: []Arg = nil) -> Node {
+	columns := make([]Raw_Grid_Column, len(g.columns), context.temp_allocator)
+	for c, i in g.columns {
+		columns[i] = {
+			raw_str(c.id),
+			raw_str(c.title),
+			c.width,
+			c.min_width,
+			u32(c.sortable) | u32(c.editable) << 1 | u32(c.align_end) << 2,
+		}
+	}
+	own: [11]Raw_Prop
+	n := 0
+	own[n] = {prop = EXTRA_GRID_COLUMNS, tag = TAG_INDEX, a = u64(uintptr(raw_data(columns))), b = u64(len(columns))};n += 1
+	own[n] = state_prop(EXTRA_GRID_ROWS, TAG_STATE_INT, rawptr(g.rows));n += 1
+	if g.cell != nil {own[n] = fn_prop(EXTRA_GRID_CELL, rawptr(call_grid_cell), rawptr(g.cell));n += 1}
+	if g.sort != nil {own[n] = state_prop(EXTRA_GRID_SORT, TAG_STATE_STR, rawptr(g.sort));n += 1}
+	if g.sort_descending != nil {own[n] = state_prop(EXTRA_GRID_SORT_DESCENDING, TAG_STATE_BOOL, rawptr(g.sort_descending));n += 1}
+	if g.row != nil {own[n] = state_prop(EXTRA_COMPONENT_VALUE, TAG_STATE_INT, rawptr(g.row));n += 1}
+	if g.column != nil {own[n] = state_prop(EXTRA_GRID_COLUMN, TAG_STATE_STR, rawptr(g.column));n += 1}
+	if g.selection != nil {own[n] = state_prop(EXTRA_GRID_SELECTION, TAG_STATE_STR, rawptr(g.selection));n += 1}
+	if g.on_edit != nil {own[n] = fn_prop(EXTRA_ON_EDIT, rawptr(call_grid_edit), rawptr(g.on_edit));n += 1}
+	if g.on_activate != nil {own[n] = fn_prop(EXTRA_ON_ACTIVATE, rawptr(call_grid_row), rawptr(g.on_activate));n += 1}
+	if g.on_columns != nil {own[n] = fn_prop(EXTRA_ON_COLUMNS, rawptr(call_grid_columns), rawptr(g.on_columns));n += 1}
+	return node(KIND_DATA_GRID, args, own[:n])
+}
+
+// Dates and times.
+
+// A calendar's or date picker's: its `value` (a `Str`, "2026-10-23"), the
+// first and last day that can be chosen, the week's first day (0 Sunday),
+// the days that can't be (`unavailable`, given the weekday), how the picker
+// shows a date (`format`), and who is told it changed (`on_change`).
+Calendar :: struct {
+	value:         Str,
+	min, max:      string,
+	first_weekday: int,
+	unavailable:   proc(day: string, weekday: int) -> bool,
+	format:        proc(day: string) -> string,
+	on_change:     proc(day: string),
+}
+@(private)
+call_day :: proc "c" (data, _: rawptr, day: [^]u8, n: uint, weekday: u32) -> bool {
+	context = handler_context
+	return (cast(proc(day: string, weekday: int) -> bool)data)(string(day[:n]), int(weekday))
+}
+@(private)
+call_day_text :: proc "c" (data, _: rawptr, day: [^]u8, n: uint) -> Raw_Str {
+	context = handler_context
+	return raw_str((cast(proc(day: string) -> string)data)(string(day[:n])))
+}
+@(private)
+calendar_node :: proc(kind: u16, c: Calendar, args: []Arg) -> Node {
+	own: [7]Raw_Prop
+	n := 0
+	own[n] = state_prop(EXTRA_COMPONENT_VALUE, TAG_STATE_STR, rawptr(c.value));n += 1
+	if c.on_change != nil {own[n] = fn_prop(EXTRA_COMPONENT_ON_CHANGE, rawptr(call_submit), rawptr(c.on_change));n += 1}
+	if c.min != "" {own[n] = string_prop(EXTRA_DATE_MIN, c.min);n += 1}
+	if c.max != "" {own[n] = string_prop(EXTRA_DATE_MAX, c.max);n += 1}
+	if c.first_weekday != 0 {own[n] = {prop = EXTRA_FIRST_WEEKDAY, tag = TAG_NUM, a = transmute(u64)f64(c.first_weekday)};n += 1}
+	if c.unavailable != nil {own[n] = fn_prop(EXTRA_UNAVAILABLE, rawptr(call_day), rawptr(c.unavailable));n += 1}
+	if c.format != nil {own[n] = fn_prop(EXTRA_DATE_FORMAT, rawptr(call_day_text), rawptr(c.format));n += 1}
+	return node(kind, args, own[:n])
+}
+// A month of days to choose `c.value` from, the month changing with its
+// arrows or the keyboard.
+calendar :: proc(c: Calendar, args: []Arg = nil) -> Node {return calendar_node(KIND_CALENDAR, c, args)}
+// A button showing `c.value` that opens a calendar to choose it from.
+date_picker :: proc(c: Calendar, args: []Arg = nil) -> Node {return calendar_node(KIND_DATE_PICKER, c, args)}
+// A time of day in `value` (a `Str`, "09:30": empty until each segment has
+// one), in hour and minute segments (and AM/PM with `hour12`), minutes by
+// `minute_step` (1 to 30).
+Time_Field :: struct {
+	value:       Str,
+	hour12:      bool,
+	minute_step: int,
+	on_change:   proc(time: string),
+}
+time_field :: proc(t: Time_Field, args: []Arg = nil) -> Node {
+	own: [4]Raw_Prop
+	n := 0
+	own[n] = state_prop(EXTRA_COMPONENT_VALUE, TAG_STATE_STR, rawptr(t.value));n += 1
+	if t.on_change != nil {own[n] = fn_prop(EXTRA_COMPONENT_ON_CHANGE, rawptr(call_submit), rawptr(t.on_change));n += 1}
+	if t.hour12 {own[n] = {prop = EXTRA_HOUR12, tag = TAG_BOOL, word = 1};n += 1}
+	if t.minute_step > 0 {own[n] = {prop = EXTRA_MINUTE_STEP, tag = TAG_NUM, a = transmute(u64)f64(t.minute_step)};n += 1}
+	return node(KIND_TIME_FIELD, args, own[:n])
+}
+// A day's count in a month (1 to 12) of a year.
+days_in_month :: proc(year, month: int) -> int {return int(zgx_days_in_month(i32(year), u8(month)))}
+is_leap_year :: proc(year: int) -> bool {return zgx_is_leap_year(i32(year))}
+
+// Command palette.
+
+// A command: its id (what `on_run` is given), title, and detail and keys
+// shown beside it (empty: none).
+Palette_Command :: struct {
+	id, title, detail, keys: string,
+}
+@(private)
+Raw_Palette_Command :: struct {
+	id, title, detail, keys: Raw_Str,
+}
+// `commands` to search as typed, shown while `open`; Enter runs `on_run`
+// with the highlighted one's id, after it closes. With no `commands` (nil)
+// it lists the app's (`command`), and without `on_run` runs them.
+Command_Palette :: struct {
+	open:     Bool,
+	commands: []Palette_Command,
+	on_run:   proc(id: string),
+}
+command_palette :: proc(p: Command_Palette, args: []Arg = nil) -> Node {
+	commands := make([]Raw_Palette_Command, len(p.commands), context.temp_allocator)
+	for c, i in p.commands {
+		commands[i] = {raw_str(c.id), raw_str(c.title), raw_str(c.detail), raw_str(c.keys)}
+	}
+	own: [3]Raw_Prop
+	n := 0
+	own[n] = state_prop(EXTRA_COMPONENT_VALUE, TAG_STATE_BOOL, rawptr(p.open));n += 1
+	if p.commands != nil {
+		own[n] = {prop = EXTRA_COMMANDS, tag = TAG_INDEX, a = u64(uintptr(raw_data(commands))), b = u64(len(commands))};n += 1
+	}
+	if p.on_run != nil {own[n] = fn_prop(EXTRA_ON_RUN, rawptr(call_submit), rawptr(p.on_run));n += 1}
+	return node(KIND_COMMAND_PALETTE, args, own[:n])
+}
+// How well `candidate` matches `query` typed fuzzily (higher better), as the
+// palette ranks; not ok if it doesn't.
+fuzzy_score :: proc(query, candidate: string) -> (score: int, ok: bool) {
+	s: i32
+	ok = zgx_fuzzy_score(raw_data(query), uint(len(query)), raw_data(candidate), uint(len(candidate)), &s)
+	return int(s), ok
+}
+
+// Editors: an input's or text area's, through a ref it holds (`ui.ref(r)`).
+
+// Undoes its last step, as ⌘Z does; whether there was one.
+editor_undo :: proc(r: Ref) -> bool {return zgx_editor_step(rawptr(r), 0)}
+// Redoes the last step undone, as ⌘⇧Z does; whether there was one.
+editor_redo :: proc(r: Ref) -> bool {return zgx_editor_step(rawptr(r), 1)}
+editor_can_undo :: proc(r: Ref) -> bool {return zgx_editor_step(rawptr(r), 2)}
+editor_can_redo :: proc(r: Ref) -> bool {return zgx_editor_step(rawptr(r), 3)}
+// Puts line `line` (from 0) at `align` of its view, its caret left where it
+// is; whether it is an editor.
+editor_scroll_to_line :: proc(r: Ref, line: int, align := Row_Align.Nearest) -> bool {
+	return zgx_editor_scroll_to_line(rawptr(r), u64(max(line, 0)), u32(align))
+}
+// The byte (from 0) a click at `x`, `y` (the window's points) would put the
+// caret at: where a drop goes. Not ok before it is laid out.
+editor_offset_at :: proc(r: Ref, x, y: f32) -> (offset: int, ok: bool) {
+	at: u64
+	ok = zgx_editor_offset_at(rawptr(r), x, y, &at)
+	return int(at), ok
+}
+// An atom: a range of its text that edits as one unit (a mention, a chip),
+// named by `key`, carrying `data` (JSON) and shown over `bg` (`"#3b82f6"`),
+// `name` what a reader hears for it. Its bytes `from..<to`. `style` is how
+// it shows over its text area's `ui.atom_style`, field by field: given by
+// `ui.atoms` (editing.odin), never read back.
+Atom :: struct {
+	key:      string,
+	from, to: int,
+	data, bg: string,
+	name:     string,
+	style:    Maybe(Atom_Style),
+}
+@(private)
+Raw_Atom :: struct {
+	key:            Raw_Str,
+	from, to:       u64,
+	data, bg, name: Raw_Str,
+}
+// Makes `label` an atom over bytes `atom.from..<atom.to` (both 0: at the
+// caret, over the selection), one undo step; its key (`atom.key`, or a fresh
+// one), not ok for a read-only editor or a range that isn't text.
+editor_insert_atom :: proc(r: Ref, label: string, atom: Atom = {}, allocator := context.temp_allocator) -> (key: string, ok: bool) {
+	raw := Raw_Atom{raw_str(atom.key), u64(atom.from), u64(atom.to), raw_str(atom.data), raw_str(atom.bg), raw_str(atom.name)}
+	if atom.from == 0 && atom.to == 0 {raw.from = 1}
+	into := Read_Into{allocator = allocator}
+	ok = zgx_editor_insert_atom(rawptr(r), raw_data(label), uint(len(label)), &raw, read_into, &into, nil)
+	return into.text, ok
+}
+@(private)
+Atoms_Into :: struct {
+	out:       [dynamic]Atom,
+	allocator: runtime.Allocator,
+}
+@(private)
+call_atoms :: proc "c" (data, _: rawptr, atoms: [^]Raw_Atom, n: uint) {
+	context = handler_context
+	into := (^Atoms_Into)(data)
+	text :: proc(s: Raw_Str, a: runtime.Allocator) -> string {return strings.clone(string(s.at[:s.len]), a)}
+	for a in atoms[:n] {
+		append(&into.out, Atom{
+			key  = text(a.key, into.allocator),
+			from = int(a.from),
+			to   = int(a.to),
+			data = text(a.data, into.allocator),
+			bg   = text(a.bg, into.allocator),
+			name = text(a.name, into.allocator),
+		})
+	}
+}
+// Its atoms in order (made with `allocator`); not ok if it isn't an editor.
+editor_atoms :: proc(r: Ref, allocator := context.temp_allocator) -> (atoms: []Atom, ok: bool) {
+	into := Atoms_Into{make([dynamic]Atom, allocator), allocator}
+	ok = zgx_editor_atoms(rawptr(r), call_atoms, &into, nil)
+	return into.out[:], ok
+}

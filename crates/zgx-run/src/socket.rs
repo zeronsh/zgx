@@ -24,7 +24,16 @@ use zgx_script::{Message, ScriptHost, Socket, SocketRequest};
 /// Give `host` the default connector, as `run` does before a host's own
 /// setup (which may replace it).
 pub fn install(host: &ScriptHost) {
-    host.socket_connector(Connection::start);
+    host.socket_connector(start);
+}
+
+/// A connection to `request`'s URL for `socket`, until it ends (zgx-c's
+/// sockets use it too).
+pub(crate) fn start(
+    request: SocketRequest,
+    socket: Socket,
+) -> impl Future<Output = Result<(), String>> + use<> {
+    Connection::start(request, socket)
 }
 
 /// The most bytes handed to the connection's thread and not yet written:

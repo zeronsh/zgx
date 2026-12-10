@@ -1,6 +1,6 @@
 // Times table pages in headless Chrome: each page has buttons with
-// data-id run, runlots, add, update, clear and swaprows, and a
-// [data-id=rows] element whose children are rows (a label second, a remove
+// id (or data-id) run, runlots, add, update, clear and swaprows, and a
+// rows element whose children are rows (a label second, a remove
 // control third), as examples/bench.rs builds.
 //
 //   node run.mjs name=dir [name=dir…]   (each dir served, its index.html run)
@@ -67,7 +67,7 @@ const OPS = {
 async function timeOp(page, op, run) {
   return page.evaluate(
     async ({ setup, act, run }) => {
-      const q = (id) => document.querySelector(`[data-id="${id}"]`);
+      const q = (id) => document.querySelector(`[id="${id}"], [data-id="${id}"]`);
       const rows = () => q("rows");
       const press = (step) => {
         if (step === "select") rows().children[(run * 7) % 1000].children[1].click();
@@ -113,7 +113,7 @@ const median = (xs) => {
 // painted (`window.firstFrame`, ms from the navigation's start).
 const firstFrame = () => {
   const seen = () => {
-    if (window.firstFrame !== undefined || !document.querySelector('[data-id="run"]')) return false;
+    if (window.firstFrame !== undefined || !document.querySelector('[id="run"], [data-id="run"]')) return false;
     requestAnimationFrame(() => {
       window.firstFrame = performance.now();
     });
@@ -135,7 +135,7 @@ for (const { name } of pages) {
   await page.goto(`${base}/${name}/`);
   await page.waitForFunction(() => window.ready === true);
   results[name] = {};
-  const virtual = await page.evaluate(() => !!document.querySelector('[data-id="runvirtual"]'));
+  const virtual = await page.evaluate(() => !!document.querySelector('[id="runvirtual"], [data-id="runvirtual"]'));
   for (const [label, op] of Object.entries(OPS)) {
     if (op.optional && !virtual) {
       results[name][label] = NaN;
@@ -151,11 +151,11 @@ for (const { name } of pages) {
   await page.waitForFunction(() => window.ready === true);
   const mem = {};
   mem.ready = await memory(page, cdp);
-  await page.evaluate(() => document.querySelector('[data-id="run"]').click());
+  await page.evaluate(() => document.querySelector('[id="run"], [data-id="run"]').click());
   mem.rows1k = await memory(page, cdp);
-  await page.evaluate(() => document.querySelector('[data-id="runlots"]').click());
+  await page.evaluate(() => document.querySelector('[id="runlots"], [data-id="runlots"]').click());
   mem.rows10k = await memory(page, cdp);
-  await page.evaluate(() => document.querySelector('[data-id="clear"]').click());
+  await page.evaluate(() => document.querySelector('[id="clear"], [data-id="clear"]').click());
   mem.cleared = await memory(page, cdp);
   if (virtual) {
     // 10,000 rows through a virtual list, on a page of its own: what it
@@ -163,12 +163,12 @@ for (const { name } of pages) {
     // step, from Chrome's own counters), scrolled 280 px a frame for 60.
     await page.goto(`${base}/${name}/`);
     await page.waitForFunction(() => window.ready === true);
-    await page.evaluate(() => document.querySelector('[data-id="runvirtual"]').click());
+    await page.evaluate(() => document.querySelector('[id="runvirtual"], [data-id="runvirtual"]').click());
     mem.virtual10k = await memory(page, cdp);
     const before = await cdp.send("Performance.getMetrics");
     const steps = 60;
     const mounted = await page.evaluate(async (steps) => {
-      const list = document.querySelector('[data-id="vrows"]');
+      const list = document.querySelector('[id="vrows"], [data-id="vrows"]');
       const frame = () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
       for (let i = 0; i < steps; i++) {
         list.scrollTop += 280;

@@ -21,7 +21,7 @@ A role and a name are the ones the app's source gives: an element's `role` (or t
 
 **Stable points:** `hook = "name"` declares a point the app documents and keeps. Every other `id` and every selector is the app's internals: targeting them works, and may break with the app's next version. `zgx types` (d) emits the declared hooks and every id, so a script's checker sees which it uses.
 
-Only the root script's elements are targets. What a script adds is never matched by another script's target, nor by its own: a replacement matching its own target would replace itself without end.
+Every owner's elements are targets: the root script's, and what other scripts and native code added. Each element carries its origin, the owner that made it, and a build inside what an owner added carries the hooks applied above it (`registry::Applied`). A hook never applies at its own owner's elements, and never inside what it built: a replacement matching its own target doesn't replace itself, each hook applies once at most along a path, and owners targeting each other's additions end.
 
 ## Placing
 

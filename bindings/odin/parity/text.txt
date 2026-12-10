@@ -1,0 +1,90 @@
+# The `text` area (bindings/odin/zgx/text.odin).
+# One line per item: its Odin proc, or an exception with its reason
+# (crates/zgx-c/tests/odin_parity.rs).
+Locale.get                             locale_get
+Locale.peek                            locale_peek
+Locale.set                             set_locale
+MarkdownViewProps.autolinks            autolinks
+MarkdownViewProps.breaks               breaks
+MarkdownViewProps.copy                 code_copy
+MarkdownViewProps.html_marks           html_marks
+MarkdownViewProps.literal              luau-only: braces are a Luau template's; an Odin string is shown as written, and a state is given as itself.
+MarkdownViewProps.paths                paths
+Message.get                            get
+Message.key                            message_key
+NodeProps.selectable                          selectable
+NodeProps.selected_text_color                 selected_text_color
+NodeProps.selection_color                     selection_color
+NodeProps.selection_radius                    selection_radius
+RichProps.context_menu                        context_menu
+RichProps.literal                             luau-only: braces are a Luau template's; an Odin string is shown as written, and a state is given as itself.
+SelectionCopy.html                     on_selection_copy
+SelectionCopy.leaves                   on_selection_copy
+SelectionCopy.rows                     on_selection_copy
+SelectionCopy.text                     on_selection_copy
+SpanProps.bg                                  bg
+SpanProps.bold                                bold
+SpanProps.box                                 inline_box
+SpanProps.color                               color
+SpanProps.context_menu                        context_menu
+SpanProps.fade_in                             fade_in
+SpanProps.font                                font_name
+SpanProps.hover                               link_hover
+SpanProps.href                                href
+SpanProps.icon                                span_icon
+SpanProps.italic                              italic
+SpanProps.label                               label
+SpanProps.lang                                lang
+SpanProps.line_height                         line_height
+SpanProps.literal                             luau-only: braces are a Luau template's; an Odin string is shown as written, and a state is given as itself.
+SpanProps.on_click                            on_click
+SpanProps.padding                             px
+SpanProps.radius                              rounded
+SpanProps.strike                              strike
+SpanProps.text_size                           text_size
+SpanProps.underline                           style
+SpanProps.underline_color                     underline_color
+SpanProps.underline_offset                    style
+SpanProps.underline_style                     underline_style
+SpanProps.underline_thickness                 underline_thickness
+SpanProps.weight                              weight
+rust:View::characters                         characters
+rust:View::row_text                           row_text
+rust:View::selectable                         selectable
+rust:View::selected_text_color                selected_text_color
+rust:View::selected_text_color_when           selected_text_color
+rust:View::selection_color                    selection_color
+rust:View::selection_color_when               selection_color
+rust:View::selection_radius                   selection_radius
+rust:View::selection_radius_when              selection_radius
+rust:zgx::compose::RichTextView               rich
+rust:zgx::compose::SpanHover                  link_hover
+rust:zgx::compose::SpanIcon                   span_icon
+rust:zgx::compose::TextSpan                   span
+rust:zgx::compose::rich_text                  rich
+rust:zgx::compose::rich_text_signal           rich
+rust:zgx::compose::text_message        t
+rust:zgx::compose::text_span                  span
+rust:zgx_desktop::FontData                    load_font
+rust:zgx_gpu::TextServices             not-for-apps: shaping and measuring with no GPU, which a renderer installs on its scene; the host installs it, and measure_text measures with it.
+rust:zgx_gpu::measure_text                    measure_text
+rust:zgx_gpu::prepared                 not-for-apps: the renderer's cache of shaped text (shape once, lay out at many widths), which text and measure_text go through.
+rust:zgx_gpu::set_desktop_sans_serif   not-for-apps: the desktop host sets the Linux desktop's interface font (GNOME's, KDE's) before its first window, for Odin apps too.
+rust:zgx_gpu::text                     not-for-apps: shaped geometry for hit testing, carets and bidi selections, which zgx's inputs, textareas and selectable text use.
+rust:zgx_text::TextServices            not-for-apps: shaping and measuring with no GPU, which a renderer installs on its scene; the host installs it, and measure_text measures with it.
+rust:zgx_text::measure_text                   measure_text
+rust:zgx_text::prepared                not-for-apps: the renderer's cache of shaped text (shape once, lay out at many widths), which text and measure_text go through.
+rust:zgx_text::set_desktop_sans_serif  not-for-apps: the desktop host sets the Linux desktop's interface font (GNOME's, KDE's) before its first window, for Odin apps too.
+rust:zgx_text::text                    not-for-apps: shaped geometry for hit testing, carets and bidi selections, which zgx's inputs, textareas and selectable text use.
+ui.highlighter                         luau-only: a native module's line highlighter handed to a Luau textarea; an Odin textarea highlights with an Odin proc (highlight).
+ui.i18n                                i18n
+ui.load_font                                  load_font
+ui.locale                              locale
+ui.markdown                            markdown
+ui.markdown_view                       markdown_view
+ui.measure_text                               measure_text
+ui.number                              number
+ui.rich                                       rich
+ui.shortcut_text                       shortcut_text
+ui.span                                       span
+ui.t                                   t
