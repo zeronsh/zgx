@@ -711,7 +711,8 @@ pub extern "C" fn zgx_window_set_frame_rate(id: WindowId, hz: f64) {
 /// Window `id` does `what`: 0 asks to be the active window, 1 starts a
 /// native move (from a press on a custom title bar), 2 closes as if its
 /// close button were pressed (the app may refuse), 3 closes at once, 4
-/// reads its bounds and displays again.
+/// reads its bounds and displays again, 5 repaints all of it on its next
+/// frame.
 #[unsafe(no_mangle)]
 pub extern "C" fn zgx_window_do(id: WindowId, what: u32) {
     let Some(h) = handle(id) else {
@@ -723,8 +724,118 @@ pub extern "C" fn zgx_window_do(id: WindowId, what: u32) {
         2 => h.request_close(),
         3 => h.close(),
         4 => h.refresh_window_info(),
+        5 => h.request_redraw(),
         _ => {}
     }
+}
+
+/// Shows `menu`'s entries as a native pop-up menu at `x`, `y` (points from
+/// the top left of window `id`'s content; macOS, elsewhere nothing): a
+/// chosen item's action goes to the menu action handler
+/// (`zgx_on_menu_action`), and the press that opened it ends as it closes.
+/// False without the window.
+///
+/// # Safety
+/// `menu` is as [`zgx_set_menus`]' are, live for the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_window_context_menu(
+    id: WindowId,
+    menu: *const RawMenu,
+    x: f64,
+    y: f64,
+) -> bool {
+    let Some(h) = handle(id) else {
+        return false;
+    };
+    // SAFETY: the caller's.
+    let entries = unsafe { self::menu(&*menu) }.entries;
+    h.show_context_menu(entries, x, y);
+    true
+}
+
+thread_local! {
+    /// The window whose content a build function is making (its context),
+    /// while it does: what `zgx_window_on_close_request` and
+    /// `zgx_window_on_closed` add to.
+    static BUILDING: Cell<*mut WindowContext> = const { Cell::new(std::ptr::null_mut()) };
+}
+
+/// Makes `cx` the window being built (null: none) until the next call: the
+/// one before, to put back.
+pub(crate) fn set_building(cx: *mut WindowContext) -> *mut WindowContext {
+    BUILDING.replace(cx)
+}
+
+/// What a window asks as it's asked to close: true lets it.
+pub type CloseFn = unsafe extern "C" fn(data: *mut c_void, user: *mut c_void) -> bool;
+
+/// Called while a window's content is built (its build function, or the
+/// app's first window's): `f` is asked as the window is asked to close
+/// (its close button, `zgx_window_do`'s 2, the app menu's Quit), false
+/// keeping it open, in place of one given before. `free`, if given, is
+/// called with `data` and `user` once the window has closed. False, and
+/// `free` called at once, outside a window's build.
+///
+/// # Safety
+/// `f` and `free` may be called with `data` and `user` until `free` has
+/// been.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_window_on_close_request(
+    f: CloseFn,
+    data: *mut c_void,
+    user: *mut c_void,
+    free: Option<Callback>,
+) -> bool {
+    let pack = Pack {
+        f,
+        data,
+        user,
+        free,
+    };
+    let cx = BUILDING.get();
+    if cx.is_null() {
+        return false;
+    }
+    // SAFETY: a window being built: its context lives through the build.
+    let cx = unsafe { &mut *cx };
+    // SAFETY: the caller's.
+    cx.on_close_requested(move || unsafe { (pack.f)(pack.data, pack.user) });
+    true
+}
+
+/// Called while a window's content is built: `f` runs once as the window
+/// closes, before its state goes (each given runs, in order), then `free`,
+/// if given. A session's end on macOS closes windows without asking: save
+/// here. False, and `free` called at once, outside a window's build.
+///
+/// # Safety
+/// `f` and `free` may be called with `data` and `user` until `free` has
+/// been.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_window_on_closed(
+    f: Callback,
+    data: *mut c_void,
+    user: *mut c_void,
+    free: Option<Callback>,
+) -> bool {
+    let pack = Pack {
+        f,
+        data,
+        user,
+        free,
+    };
+    let cx = BUILDING.get();
+    if cx.is_null() {
+        return false;
+    }
+    // SAFETY: a window being built: its context lives through the build.
+    let cx = unsafe { &mut *cx };
+    cx.on_closed(move || {
+        // SAFETY: the caller's.
+        unsafe { (pack.f)(pack.data, pack.user) };
+        drop(pack);
+    });
+    true
 }
 
 // Opening windows.
@@ -957,7 +1068,9 @@ fn setup(
             .effect(move || window.set_visible(visible.get()));
         cx.on_closed(move || drop(follow));
     }
+    let was = set_building(cx);
     let view = build(id);
+    set_building(was);
     let handle = cx.render(hosted(view));
     zgx_script::native::areas::text::mounted(handle);
 }

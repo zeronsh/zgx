@@ -76,13 +76,21 @@ Zip.add_canvas                       luau-only: zgx's Rust API has no zip writer
 Zip.close                            luau-only: zgx's Rust API has no zip writer either; it streams a script's entries to a picked file on a thread as its memory is capped, where an Odin app writes files itself (core:os) with the archive code it links
 rust:zgx_desktop::FileDialogError    open_files
 rust:zgx_desktop::FileDialogOptions  Picker
+rust:zgx_desktop::FileDialogOptions::directory  Picker.directory
+rust:zgx_desktop::FileDialogOptions::file_name  Picker.file_name
+rust:zgx_desktop::FileDialogOptions::filter     Picker.filters
+rust:zgx_desktop::FileDialogOptions::new        Picker
 rust:zgx_desktop::FileDialogResult   open_files
 rust:zgx_desktop::FileDialogs        open_files
 rust:zgx_desktop::FileFilter         File_Filter
+rust:zgx_desktop::FileFilter::new               File_Filter
 rust:zgx_desktop::OpenUrlError       open_url
 rust:zgx_desktop::PromptButtons      Prompt_Buttons
 rust:zgx_desktop::PromptLevel        Prompt_Level
 rust:zgx_desktop::PromptOptions      Prompt_Options
+rust:zgx_desktop::PromptOptions::buttons        Prompt_Options.buttons
+rust:zgx_desktop::PromptOptions::level          Prompt_Options.level
+rust:zgx_desktop::PromptOptions::new            Prompt_Options
 rust:zgx_desktop::PromptResponse     Prompt_Response
 rust:zgx_desktop::file_dialog        open_files
 rust:zgx_desktop::open_url           open_url

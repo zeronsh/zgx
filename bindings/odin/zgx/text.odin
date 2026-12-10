@@ -226,6 +226,19 @@ load_font :: proc(bytes: []u8, allocator := context.allocator) -> (families: []s
 	}
 	return f.names[:], ""
 }
+// `load_font`, the families `bytes` holds shaped with it in place of the
+// font they had (one loaded before, or the system's): every window's text
+// measures, lays out and draws again. A family not had before is added.
+replace_font :: proc(bytes: []u8, allocator := context.allocator) -> (families: []string, why: string) {
+	f := Families {
+		names = make([dynamic]string, allocator),
+	}
+	if !zgx_replace_font(raw_data(bytes), uint(len(bytes)), call_family, call_family_why, &f, nil) {
+		delete(f.names)
+		return nil, f.why
+	}
+	return f.names[:], ""
+}
 // The points `text` takes, as the app lays it out, without mounting
 // anything (as `ui.canvas_measure_text`; `style.width` wraps it).
 measure_text :: proc(text: string, style := Text_Style{size = 14}) -> (w, h: f32) {

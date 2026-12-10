@@ -509,9 +509,11 @@ unsafe fn run(app: zgx_desktop::Application, shown: bool, setup: Setup, data: *m
         post::POSTS.start(Box::new(move || wake.wake()));
         windows::keep_main(cx, shown);
         windows::follow_first(cx);
+        let was = windows::set_building(cx);
         let mut app = App { cx };
         // SAFETY: the caller's.
         unsafe { setup(data, &mut app) };
+        windows::set_building(was);
     });
     // Ended: what waits is freed unrun, and a post from now on only frees.
     post::POSTS.end();

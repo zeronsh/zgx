@@ -412,6 +412,9 @@ foreign lib {
 	zgx_window_set_appearance :: proc(window: u64, appearance: u32) ---
 	zgx_window_set_frame_rate :: proc(window: u64, hz: f64) ---
 	zgx_window_do :: proc(window: u64, what: u32) ---
+	zgx_window_context_menu :: proc(window: u64, menu: ^Raw_Menu, x, y: f64) -> bool ---
+	zgx_window_on_close_request :: proc(f: proc "c" (data, user: rawptr) -> bool, data, user: rawptr, free: proc "c" (data, user: rawptr)) -> bool ---
+	zgx_window_on_closed :: proc(f: proc "c" (data, user: rawptr), data, user: rawptr, free: proc "c" (data, user: rawptr)) -> bool ---
 	zgx_window_open :: proc(options: ^Raw_Window_Options, build: proc "c" (data, user: rawptr, window: u64) -> Raw_View, data, user: rawptr, free: Raw_Free) -> u64 ---
 	zgx_window_declare :: proc(open: rawptr, options: ^Raw_Window_Options, build: proc "c" (data, user: rawptr, window: u64) -> Raw_View, data, user: rawptr, free: Raw_Free) -> u64 ---
 	zgx_window_forget :: proc(declared: u64) ---
@@ -530,6 +533,7 @@ foreign lib {
 
 	// The text area's (crates/zgx-c/src/text.rs).
 	zgx_load_font :: proc(bytes: [^]u8, len: uint, family: Raw_Text_Fn, why: Raw_Text_Fn, data, user: rawptr) -> bool ---
+	zgx_replace_font :: proc(bytes: [^]u8, len: uint, family: Raw_Text_Fn, why: Raw_Text_Fn, data, user: rawptr) -> bool ---
 	zgx_fade_now :: proc() -> f64 ---
 	zgx_number :: proc(n: f64, decimals: i32, flags, sign: u32, currency: [^]u8, currency_len: uint, f: Raw_Text_Fn, data, user: rawptr) ---
 	zgx_shortcut_text :: proc(keys: [^]u8, len: uint, f: Raw_Text_Fn, data, user: rawptr) ---

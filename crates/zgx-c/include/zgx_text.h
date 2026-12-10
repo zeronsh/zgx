@@ -10,6 +10,10 @@ extern "C" {
  * and with none: each family it holds told to `family`; false, `why` told,
  * if it isn't a font (`zgx_text_fn`: zgx_platform.h). */
 bool zgx_load_font(const uint8_t *bytes, size_t len, zgx_text_fn family, zgx_text_fn why, void *data, void *user);
+/* zgx_load_font, its families shaped with it in place of the font they had
+ * (a bundled one loaded before, or the system's); a family not had before
+ * is added. */
+bool zgx_replace_font(const uint8_t *bytes, size_t len, zgx_text_fn family, zgx_text_fn why, void *data, void *user);
 /* Milliseconds since the Unix epoch on zgx's clock: a span's fade start. */
 double zgx_fade_now(void);
 /* `n` as Luau's `ui.number` formats it, lent to `f`: `decimals` after the

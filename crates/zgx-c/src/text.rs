@@ -91,9 +91,47 @@ pub unsafe extern "C" fn zgx_load_font(
     data: *mut std::ffi::c_void,
     user: *mut std::ffi::c_void,
 ) -> bool {
+    // SAFETY: the caller's.
+    unsafe { load_font(bytes, len, false, family, why, data, user) }
+}
+
+/// [`zgx_load_font`], its families shaped with it in place of the font
+/// they had (a bundled one loaded before, or the system's): every window's
+/// text measures, lays out and draws again. A family not had before is
+/// added, as `zgx_load_font` adds it.
+///
+/// # Safety
+/// As [`zgx_load_font`]'s.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_replace_font(
+    bytes: *const u8,
+    len: usize,
+    family: Option<crate::platform::TextFn>,
+    why: Option<crate::platform::TextFn>,
+    data: *mut std::ffi::c_void,
+    user: *mut std::ffi::c_void,
+) -> bool {
+    // SAFETY: the caller's.
+    unsafe { load_font(bytes, len, true, family, why, data, user) }
+}
+
+/// A font loaded, or in place of the families it holds (`replace`).
+///
+/// # Safety
+/// As [`zgx_load_font`]'s.
+unsafe fn load_font(
+    bytes: *const u8,
+    len: usize,
+    replace: bool,
+    family: Option<crate::platform::TextFn>,
+    why: Option<crate::platform::TextFn>,
+    data: *mut std::ffi::c_void,
+    user: *mut std::ffi::c_void,
+) -> bool {
     // SAFETY: the caller's (each).
     let fail = |e: &str| unsafe {
-        crate::media::told(why, data, user, &format!("ui.load_font: {e}"));
+        let call = if replace { "replace_font" } else { "load_font" };
+        crate::media::told(why, data, user, &format!("ui.{call}: {e}"));
         false
     };
     if bytes.is_null() || len == 0 {
@@ -115,7 +153,11 @@ pub unsafe extern "C" fn zgx_load_font(
         }
     }
     // The app's windows', where one runs.
-    if let Some(platform) = zgx_script::native::areas::reactive::platform()
+    if replace && let Some((factory, _)) = crate::windows::factory() {
+        if let Err(e) = factory.replace_font(font.clone()) {
+            return fail(e);
+        }
+    } else if let Some(platform) = zgx_script::native::areas::reactive::platform()
         && let Err(e) = platform.0.add_font(bytes)
         && e != "no fonts are added here"
     {
