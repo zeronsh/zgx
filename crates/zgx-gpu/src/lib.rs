@@ -902,13 +902,18 @@ fn region_index(regions: &mut Vec<Region>, region: Option<Region>) -> f32 {
 /// How a quad is drawn, where drawing is split (see `push_draw`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Shading {
-    /// Corners, borders, shadows, fades, masks or transforms: `shade`.
+    /// Corners, borders, shadows, fades, masks or transforms: `shade`, a
+    /// box shadow's corner tiles too.
     Full,
     /// Colour, or colour times a texture sample: `basic`.
     Basic,
     /// An opaque flat colour: `basic` without blending, which reads every
     /// pixel it writes. Same pixels.
     Opaque,
+    /// `Full` without a box shadow's corner tiles (`fs_plain`, their code
+    /// left out: draw.wgsl), where `shading` finds a quad reads none. Draws
+    /// whatever `Full` draws but a tiled shadow, to the same bytes.
+    Plain,
     /// `shade` with corners `CornerCurve::Continuous`, where `shape.w` says
     /// so (`continuous_source`): its own pipeline, compiled when a box first
     /// asks for it. Draws whatever `Full` draws, to the same bytes.
@@ -944,6 +949,16 @@ enum Shading {
     /// box, marks, selection and shadows under its filled glyphs.
     Behind,
 }
+/// A quad the basic shader can't draw: `Shading::Plain` unless a box
+/// shadow read from its corner tiles (`shape.y` their side, `shape.z` its
+/// sigma, as draw.wgsl asks: not a continuous corner's, nor transformed).
+#[inline(always)]
+fn full_shading(quad: &Quad) -> Shading {
+    match quad.shape[1] > 0. && quad.shape[2] > 0. && quad.shape[3] < 1.5 {
+        true if quad.options[2] < 0.5 => Shading::Full,
+        _ => Shading::Plain,
+    }
+}
 fn shading(quad: &Quad, scale: f32) -> Shading {
     // A panel with square corners and no border only antialiases its edges:
     // on whole device pixels, coverage is exactly what rasterizing gives.
@@ -971,7 +986,7 @@ fn shading(quad: &Quad, scale: f32) -> Shading {
         && quad.mask[0] <= 0.
         && quad.mask[3] <= 0.;
     if !plain {
-        Shading::Full
+        full_shading(quad)
     } else if quad.options[1] <= 0.5 && quad.color[3] >= 1. {
         Shading::Opaque
     } else {
@@ -987,10 +1002,15 @@ struct QuadPipelines {
     /// whose frames Metal encodes directly (metal_frame.rs) needs none.
     shader: std::cell::OnceCell<wgpu::ShaderModule>,
     layout: wgpu::PipelineLayout,
-    full: std::cell::OnceCell<wgpu::RenderPipeline>,
-    full_clear: std::cell::OnceCell<wgpu::RenderPipeline>,
+    /// `Shading::Plain`'s (`Stage::Plain`), and replacing (a region's
+    /// background, where drawing isn't split).
+    plain: std::cell::OnceCell<wgpu::RenderPipeline>,
+    plain_clear: std::cell::OnceCell<wgpu::RenderPipeline>,
     basic: std::cell::OnceCell<wgpu::RenderPipeline>,
     basic_clear: std::cell::OnceCell<wgpu::RenderPipeline>,
+    /// `Shading::Full`'s (`Stage::Full`), and that of a shading whose own
+    /// pipeline isn't there.
+    full: std::cell::OnceCell<wgpu::RenderPipeline>,
     /// `Shading::SourceIn`'s and `Shading::Behind`'s: gradient text's.
     source_in: std::cell::OnceCell<wgpu::RenderPipeline>,
     behind: std::cell::OnceCell<wgpu::RenderPipeline>,
@@ -1018,19 +1038,20 @@ struct Polylines {
 impl QuadPipelines {
     /// The pipeline drawing quads of `shading`.
     fn get(&self, shading: Shading) -> &wgpu::RenderPipeline {
-        let (cell, basic, blend) = match shading {
+        let (cell, stage, blend) = match shading {
+            Shading::Plain => (&self.plain, Stage::Plain, Some(OVER)),
             Shading::Full
             | Shading::Fill(_)
             | Shading::Filter(_)
             | Shading::Blend
             | Shading::FilterBlend(_)
             | Shading::ImageEffect
-            | Shading::Continuous => (&self.full, false, Some(OVER)),
-            Shading::Basic => (&self.basic, true, Some(OVER)),
-            Shading::Opaque => (&self.basic_clear, true, None),
+            | Shading::Continuous => (&self.full, Stage::Full, Some(OVER)),
+            Shading::Basic => (&self.basic, Stage::Basic, Some(OVER)),
+            Shading::Opaque => (&self.basic_clear, Stage::Basic, None),
             Shading::Polyline => return &self.polylines().pipeline,
-            Shading::SourceIn => (&self.source_in, false, Some(SOURCE_IN)),
-            Shading::Behind => (&self.behind, false, Some(BEHIND)),
+            Shading::SourceIn => (&self.source_in, Stage::Full, Some(SOURCE_IN)),
+            Shading::Behind => (&self.behind, Stage::Full, Some(BEHIND)),
         };
         if let Some(pipeline) = cell.get() {
             return pipeline;
@@ -1043,7 +1064,7 @@ impl QuadPipelines {
                 &self.layout,
                 blend,
                 None,
-                basic,
+                stage,
             )
         })
     }
@@ -1053,8 +1074,8 @@ impl QuadPipelines {
     fn take_warm(&self) {
         if let Some(warm) = self.warm.take() {
             let _ = self.shader.set(warm.shader);
-            let _ = self.full.set(warm.full);
-            let _ = self.full_clear.set(warm.full_clear);
+            let _ = self.plain.set(warm.plain);
+            let _ = self.plain_clear.set(warm.plain_clear);
             let _ = self.basic.set(warm.basic);
             let _ = self.basic_clear.set(warm.basic_clear);
         }
@@ -1105,12 +1126,19 @@ impl QuadPipelines {
         if basic {
             self.get(Shading::Opaque)
         } else {
-            if let Some(pipeline) = self.full_clear.get() {
+            if let Some(pipeline) = self.plain_clear.get() {
                 return pipeline;
             }
             self.take_warm();
-            self.full_clear.get_or_init(|| {
-                quad_pipeline(&self.device, self.shader(), &self.layout, None, None, false)
+            self.plain_clear.get_or_init(|| {
+                quad_pipeline(
+                    &self.device,
+                    self.shader(),
+                    &self.layout,
+                    None,
+                    None,
+                    Stage::Plain,
+                )
             })
         }
     }
@@ -1169,8 +1197,15 @@ fn push_draw(
     let mut start = draw.start;
     while start < draw.end {
         let kind = kind_of(&quads[start as usize]);
+        let tiled = matches!(kind, Shading::Full);
         let mut end = start + 1;
-        while end < draw.end && kind_of(&quads[end as usize]) == kind {
+        // (A tiled shadow's run takes its box's plain quads after it: `fs`
+        // draws them as `fs_plain` does, and a box apart from its shadow made
+        // a shadowed card two draws, which cost more than the tiles' code.)
+        while end < draw.end && {
+            let next = kind_of(&quads[end as usize]);
+            next == kind || tiled && matches!(next, Shading::Plain)
+        } {
             end += 1;
         }
         // One run (the usual item): the draw's own bounds.
@@ -3342,6 +3377,53 @@ fn cull_glyphs(
     }
     (viewport, Some(kept.unwrap_or_default()))
 }
+/// `cull_glyphs` of a text's glyphs, its box and the clip it inherits
+/// `own` (`inherited_clip`). Not inlined: that box and clip, live across
+/// the glyphs' loop inlined in `render_flat_taking`, slowed every glyph.
+#[inline(never)]
+fn text_glyphs_clip(
+    quads: &mut Vec<Quad>,
+    start: usize,
+    clip: Rect,
+    viewport: Rect,
+    scale: f32,
+    drop_outside: bool,
+    own: (Rect, Option<Rect>),
+) -> (Rect, Option<Rect>) {
+    let culled = cull_glyphs(quads, start, clip, viewport, scale, drop_outside);
+    match culled.0 == viewport {
+        true => culled,
+        false => inherited_clip(culled, &quads[start..], own, viewport, scale),
+    }
+}
+/// The clip of a text's glyphs that its own clip cuts (`cull_glyphs`), its
+/// own being its box over the clip it inherits: where they all lie within
+/// its box, the clip it inherits cuts them alike, and the texts beside it
+/// under that clip draw as one (an editor's lines running past its edge,
+/// each of which its own clip, a row apart from the next, kept apart).
+#[cold]
+#[inline(never)]
+fn inherited_clip(
+    (clip, drawn): (Rect, Option<Rect>),
+    quads: &[Quad],
+    (bounds, inherited): (Rect, Option<Rect>),
+    viewport: Rect,
+    scale: f32,
+) -> (Rect, Option<Rect>) {
+    let wide = match inherited.unwrap_or(viewport).intersection(viewport) {
+        Some(wide) if wide != clip => wide,
+        _ => return (clip, drawn),
+    };
+    let limit = snap_out(bounds, scale);
+    let within = match drawn {
+        Some(glyphs) => rect_inside(glyphs, limit),
+        None => quads.iter().all(|quad| inside(quad, limit)),
+    };
+    match within {
+        true => (wide, drawn),
+        false => (clip, drawn),
+    }
+}
 /// Close the open item range (`render_flat`'s `item_ranges`): its quads'
 /// count, its room (`pad`: a text's spare quads, added empty, capped so spare
 /// padding never pushes a frame past `KEPT_QUAD_LIMIT`) and where its draws
@@ -4441,7 +4523,7 @@ struct Picks<'p> {
 impl<'p> Picks<'p> {
     fn get(&self, shading: Shading) -> &'p wgpu::RenderPipeline {
         match shading {
-            Shading::Full
+            Shading::Plain
             | Shading::Fill(_)
             | Shading::Filter(_)
             | Shading::Blend
@@ -4450,6 +4532,10 @@ impl<'p> Picks<'p> {
             | Shading::Continuous => self.full,
             Shading::Basic => self.basic,
             Shading::Opaque => self.opaque,
+            // Its own beside the plain stage (`Stage::Plain`, a layer's
+            // frames); single-pass presentation's, `fs_both`, draws a shadow's
+            // corner tiles.
+            Shading::Full => self.quads.map_or(self.full, |quads| quads.get(shading)),
             Shading::Polyline => self.polyline.expect("made for a frame with polylines"),
             // Drawn in a gradient text's layer alone (`gradient_text_quads`).
             Shading::SourceIn | Shading::Behind => {
@@ -4510,9 +4596,11 @@ fn merged_shading(a: Shading, b: Shading) -> Option<Shading> {
     let cost = |shading| match shading {
         Shading::Opaque => Some(0),
         Shading::Basic => Some(1),
-        Shading::Full => Some(2),
+        Shading::Plain => Some(2),
         // Draws all of those, and is never drawn by them.
-        Shading::Continuous => Some(3),
+        Shading::Full => Some(3),
+        // Draws all of those too (its shader is `shade`, its corners asked).
+        Shading::Continuous => Some(4),
         Shading::Fill(_)
         | Shading::Filter(_)
         | Shading::Blend
@@ -5311,8 +5399,9 @@ impl GpuContext {
             device: device.clone(),
             shader: Default::default(),
             layout: quad_layout.clone(),
+            plain: Default::default(),
+            plain_clear: Default::default(),
             full: Default::default(),
-            full_clear: Default::default(),
             basic: Default::default(),
             basic_clear: Default::default(),
             source_in: Default::default(),
@@ -12932,13 +13021,14 @@ impl GpuRenderer {
                 });
                 let (draw_clip, culled_bounds) = match item.effects.blur_radius <= 0. {
                     true if filled_runs.is_some() || canvas_tiled => (clip, None),
-                    true if glyphs_alone => cull_glyphs(
+                    true if glyphs_alone => text_glyphs_clip(
                         &mut quads,
                         start as usize,
                         clip,
                         viewport,
                         self.scale,
                         self.cull_glyphs,
+                        (item.bounds, item.clip),
                     ),
                     true => cull_on_cpu(
                         &mut quads,
@@ -14179,6 +14269,7 @@ impl GpuRenderer {
                 (
                     _,
                     Shading::Full
+                    | Shading::Plain
                     | Shading::Basic
                     | Shading::Opaque
                     | Shading::Polyline
@@ -15075,7 +15166,7 @@ impl GpuRenderer {
             }
             let quads = &self.context.inner.quads;
             let picks = Picks {
-                full: quads.get(Shading::Full),
+                full: quads.get(Shading::Plain),
                 clear: quads.clear(false),
                 basic: quads.get(Shading::Basic),
                 opaque: quads.get(Shading::Opaque),
@@ -15250,7 +15341,10 @@ impl GpuRenderer {
                     &inner.quad_layout,
                     blend.then_some(OVER),
                     Some(format),
-                    basic,
+                    match basic {
+                        true => Stage::Basic,
+                        false => Stage::Plain,
+                    },
                 )
             };
             let direct = |blend, basic| {
@@ -15686,7 +15780,9 @@ impl GpuRenderer {
                                 open.pixels
                             } + if merged == shading { 0. } else { pixels };
                             let budget = match merged {
-                                Shading::Full | Shading::Continuous => PROMOTED_FULL_PIXELS,
+                                Shading::Full | Shading::Plain | Shading::Continuous => {
+                                    PROMOTED_FULL_PIXELS
+                                }
                                 _ => PROMOTED_PIXELS,
                             };
                             (promoted <= budget).then_some((merged, promoted))
@@ -21048,7 +21144,7 @@ pub(crate) fn single_use_module(
 /// shades a quad carrying uniforms (`mask.y`: their record in the region
 /// table, plus one) with `fill`'s colour and the rest as `shade` does.
 pub(crate) fn fill_source(user: &str) -> String {
-    fill_source_of(wgsl!("draw.wgsl"), user)
+    fill_source_of(DRAW_SHARED, user)
 }
 /// [`fill_source`], `draw` the quad shader or what stands for it
 /// (`shader_check`).
@@ -21089,7 +21185,7 @@ fn layer_frame((rect, uv): (Rect, [f32; 4]), node: Rect) -> [f32; 4] {
 /// `layer` and shades the result as `shade` does. The quad's `fade` is the
 /// node's box and `point` its untransformed position, so `p` is the node's.
 pub(crate) fn filter_source(user: &str) -> String {
-    filter_source_of(wgsl!("draw.wgsl"), wgsl!("blend.wgsl"), user)
+    filter_source_of(DRAW_SHARED, wgsl!("blend.wgsl"), user)
 }
 /// [`filter_source`], `draw` and `blend` the quad shader and blend.wgsl or
 /// what stands for them (`shader_check`).
@@ -21143,7 +21239,7 @@ fn zgx_backdrop(p:vec2<f32>)->vec4<f32> {
  zgx_pixels=inverse;
  zgx_origin=v.position.xy-inverse*p;
  let c=clamp(layer(LayerInput(zgx_sample(p),p,v.fade.zw,u.round0.x,viewport.z,array<vec4<f32>,4>(u.radii0,u.round1,u.radii1,u.fade_box),u.fade)),vec4f(),vec4(1.));
- return shade_texel(v,vec4(c.rgb*c.a,c.a),true);
+ return shade_texel(v,vec4(c.rgb*c.a,c.a),true,true);
 }
 @fragment fn zgx_filter(input:Out)->@location(0) vec4<f32> { return zgx_filtered(input); }
 @fragment fn zgx_filter_blended(input:Out)->@location(0) vec4<f32> {
@@ -21283,7 +21379,7 @@ const BLEND_PLAIN: u64 = 0;
 pub(crate) fn blend_source() -> String {
     format!(
         "{}\n{}\n{}",
-        wgsl!("draw.wgsl"),
+        DRAW_SHARED,
         wgsl!("blend.wgsl"),
         "@fragment fn zgx_blended(input:Out)->@location(0) vec4<f32> {
  return zgx_blend(shade(input),zgx_beneath(input.position),u32(input.mask.z));
@@ -22355,14 +22451,26 @@ fn parsed_module(
         Err(_) => wgpu::ShaderSource::Wgsl(wgsl()),
     }
 }
+/// A quad pipeline's fragment stage (draw.wgsl's).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Stage {
+    /// `basic`: `Shading::Basic`'s and `Shading::Opaque`'s.
+    Basic,
+    /// `fs_plain`: `Shading::Plain`'s.
+    Plain,
+    /// `shade`, a shadow's corner tiles too: `Shading::Full`'s, gradient
+    /// text's, and those of shadings whose own pipeline isn't there.
+    Full,
+}
 fn quad_pipeline(
     device: &wgpu::Device,
     shader: &wgpu::ShaderModule,
     layout: &wgpu::PipelineLayout,
     blend: Option<wgpu::BlendState>,
     drawable: Option<wgpu::TextureFormat>,
-    basic: bool,
+    stage: Stage,
 ) -> wgpu::RenderPipeline {
+    let basic = stage == Stage::Basic;
     let all = wgpu::vertex_attr_array![0=>Float32x4,1=>Float32x4,2=>Float32x4,3=>Float32x4,4=>Float32x4,5=>Float32x4,6=>Float32x4,7=>Float32x4];
     // `basic` reads rect, uv, colour and options only.
     let basic_attributes = [all[0], all[1], all[2], all[4]];
@@ -22393,11 +22501,12 @@ fn quad_pipeline(
         fragment: Some(wgpu::FragmentState {
             module: shader,
             // Single-pass presentation draws with the full shader alone.
-            entry_point: Some(match (basic, drawable.is_some()) {
-                (true, true) => "fs_basic_both",
-                (true, false) => "fs_basic",
-                (false, true) => "fs_both",
-                (false, false) => "fs",
+            entry_point: Some(match (stage, drawable.is_some()) {
+                (Stage::Basic, true) => "fs_basic_both",
+                (Stage::Basic, false) => "fs_basic",
+                (_, true) => "fs_both",
+                (Stage::Plain, false) => "fs_plain",
+                (Stage::Full, false) => "fs",
             }),
             compilation_options: Default::default(),
             targets: if drawable.is_some() {
@@ -22609,10 +22718,18 @@ fn image_effect_quad(
         mask: NO_MASK,
     }
 }
+/// draw.wgsl without the quad pipelines' own stages (`wgsl::QUADS_OWN` on):
+/// what the modules built on it take (shader fills, layer shaders, blended
+/// layers, polylines, image effects), each parsed at its first use.
+const DRAW_SHARED: &str =
+    match wgsl!("draw.wgsl").split_at_checked(wgsl::shared_len(wgsl!("draw.wgsl"))) {
+        Some((shared, _)) => shared,
+        None => wgsl!("draw.wgsl"),
+    };
 /// The image effects' module: the quad shader (draw.wgsl), whose vertex
 /// stage, clip regions and shading they share, and image_effects.wgsl.
 pub(crate) fn image_effect_source() -> String {
-    format!("{}\n{}", wgsl!("draw.wgsl"), wgsl!("image_effects.wgsl"))
+    format!("{}\n{}", DRAW_SHARED, wgsl!("image_effects.wgsl"))
 }
 /// draw.wgsl's lines working out a box's corner, and what they become for
 /// continuous corners: a second `shade` that way, not a copy to keep in step.
@@ -22788,7 +22905,7 @@ pub fn shader_modules() -> Vec<(&'static str, String)> {
 fn polyline_source(areas: bool) -> String {
     let strokes = wgsl!("polyline.wgsl");
     if areas {
-        return format!("{}\n{strokes}\n{}", wgsl!("draw.wgsl"), wgsl!("area.wgsl"));
+        return format!("{}\n{strokes}\n{}", DRAW_SHARED, wgsl!("area.wgsl"));
     }
     // Without the branch to areas, not only their shader: FXC's optimizer
     // still overflowed on a branch to a stub returning nothing, where the
@@ -22797,11 +22914,7 @@ fn polyline_source(areas: bool) -> String {
         strokes.contains(AREA_BRANCH),
         "polyline.wgsl's branch to areas"
     );
-    format!(
-        "{}\n{}",
-        wgsl!("draw.wgsl"),
-        strokes.replace(AREA_BRANCH, "")
-    )
+    format!("{}\n{}", DRAW_SHARED, strokes.replace(AREA_BRANCH, ""))
 }
 /// The line of polyline.wgsl's `zgx_polyline` that hands an area to
 /// area.wgsl's `zgx_area`.
@@ -24224,6 +24337,38 @@ mod raster_step_tests {
 
 #[cfg(test)]
 mod parsed_tests {
+    /// The modules built on draw.wgsl take it up to the quad pipelines'
+    /// own stages, and none of those: what they leave out is only `fs` and
+    /// the rest of those stages.
+    #[test]
+    fn shared_draw_leaves_out_the_quad_stages_alone() {
+        let all = wgsl!("draw.wgsl");
+        let own = &all[super::DRAW_SHARED.len()..];
+        assert!(all.starts_with(super::DRAW_SHARED));
+        assert!(own.starts_with(crate::wgsl::QUADS_OWN), "{own}");
+        for line in own.lines() {
+            assert!(
+                line.starts_with("@fragment fn fs")
+                    || line.starts_with("@vertex fn vs_basic")
+                    || line.starts_with("fn basic(")
+                    || line.starts_with("struct Basic ")
+                    || line.starts_with(' ')
+                    || line == "}",
+                "draw.wgsl's quad stages hold {line}"
+            );
+        }
+        for (_, source) in [
+            ("image effects", super::image_effect_source()),
+            (
+                "fill",
+                super::fill_source("fn fill(input:FillInput)->vec4<f32> { return vec4f(); }"),
+            ),
+            ("polylines", super::polyline_source(true)),
+        ] {
+            assert!(!source.contains(crate::wgsl::QUADS_OWN));
+            naga::front::wgsl::parse_str(&source).expect("parses without the quad stages");
+        }
+    }
     /// The modules zgx-gpu parsed when built (`parsed_module`) are its WGSL
     /// as naga parses it now.
     #[test]

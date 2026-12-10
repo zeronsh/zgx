@@ -111,5 +111,5 @@ fn supersampled(v:Out)->vec4<f32> {
  if v.options.w<-1.5 {tex=supersampled(v);}
  else if v.options.w<-.5 {tex=characters(v); v.color=vec4(1.,1.,1.,v.color.a);}
  else {tex=dithered(v);}
- return shade_texel(v,tex,true);
+ return shade_texel(v,tex,true,true);
 }

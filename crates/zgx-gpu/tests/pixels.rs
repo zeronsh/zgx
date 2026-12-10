@@ -6507,6 +6507,58 @@ fn what_a_clip_cuts_and_what_lies_inside_it_share_a_draw() {
     );
 }
 
+/// Lines of text running past a clipping box's edge share draws: their
+/// glyphs lie within their own boxes, so the box's clip cuts them as their
+/// own (each a row of it) does, and an editor's lines draw as one, not a
+/// draw a line. Every pixel is as each line cut alone.
+#[test]
+fn lines_running_past_a_clip_share_a_draw() {
+    let _gpu_fixture = gpu_fixture();
+    use zgx::{compose::prelude::*, widgets::Ui};
+    let render = |own_boxes: bool| {
+        let mut gpu = GpuRenderer::new(600, 400).unwrap();
+        gpu.set_scale_factor(2.);
+        let mut ui = Ui::new(300., 200.);
+        gpu.install_text(&mut ui.scene.borrow_mut());
+        let line = |i: usize| {
+            let text = text(format!("{i} MWMWMWMWMWMWMWMWMWMWMWMWMWMW"))
+                .text_size(13.)
+                .text_wrap(false)
+                .text_color(rgb(0x202020));
+            // Each line in a clipping box of its own, the column's width:
+            // drawn apart, a clip a line.
+            match own_boxes {
+                true => row().w(100.3).h(16.).overflow_hidden().child(text),
+                false => row().h(16.).child(text),
+            }
+        };
+        let lines = column()
+            .w(100.3)
+            .h(160.)
+            .overflow_hidden()
+            .children((0..10).map(line));
+        ui.mount(div().size(300., 200.).bg(rgb(0xffffff)).child(lines));
+        ui.prepare_frame();
+        let damage = ui.scene.borrow_mut().flush().damage;
+        let draws = gpu.render(&ui.scene.borrow(), &damage).unwrap().draw_calls;
+        (draws, gpu.readback().unwrap())
+    };
+    let (draws, shared) = render(false);
+    // Thirteen before: a draw a line whose glyphs the edge cut.
+    assert!(draws <= 4, "{draws} draw calls");
+    let (apart, own) = render(true);
+    assert!(apart >= 10, "{apart} draw calls, each line clipped alone");
+    let differing = shared
+        .chunks(4)
+        .zip(own.chunks(4))
+        .filter(|(a, b)| a != b)
+        .count();
+    assert_eq!(
+        differing, 0,
+        "{differing} pixels differ from lines cut alone"
+    );
+}
+
 /// Opaque rounded and bordered panels draw a flat interior with the basic
 /// shader and only their edge bands with the full one: the same bytes as one
 /// quad, at fractional positions and sizes, per-corner radii and any scale.

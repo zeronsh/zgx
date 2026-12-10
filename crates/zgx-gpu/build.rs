@@ -59,7 +59,8 @@ fn parsed() {
         String::from_utf8(stripped).expect("WGSL is UTF-8")
     };
     let draw = text("draw.wgsl");
-    let effects = format!("{draw}\n{}", text("image_effects.wgsl"));
+    let shared = &draw[..wgsl::shared_len(&draw)];
+    let effects = format!("{shared}\n{}", text("image_effects.wgsl"));
     for (name, source) in [("draw", draw), ("image_effects", effects)] {
         let bytes = naga::front::wgsl::parse_str(&source)
             .ok()
