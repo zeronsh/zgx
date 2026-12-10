@@ -56,6 +56,21 @@ Query.min_height                          Query.min_h
 Query.min_width                           Query.min_w
 Query.style                               when_container.args
 TextProps.literal                         odin-core: Odin's text shows a string as it is, braces and all: it is never a template (a state or a computed follows a value).
+ThemeApi.current                          theme_name
+ThemeApi.default                          default_theme
+ThemeApi.follow_system                    follow_system_theme
+ThemeApi.get                              token_value
+ThemeApi.kind                             theme_kind
+ThemeApi.load                             load_theme
+ThemeApi.names                            theme_names
+ThemeApi.register                         register_theme
+ThemeApi.set                              set_theme
+ThemeApi.strict                           luau-only: the design lint is zgx-script's own check of a script's styles as it runs them; Odin code never runs through it, its styles typed at compile time.
+ThemeApi.tokens                           declare
+ThemeTable.extends                        register_theme.extends
+ThemeTable.name                           register_theme.name
+ThemeTable.tokens                         register_theme.tokens
+ThemeTable.type                           register_theme.kind
 Tokens.accent                             Color_Token
 Tokens.backdrop                           Color_Token
 Tokens.background                         Color_Token

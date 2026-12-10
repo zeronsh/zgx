@@ -43,6 +43,9 @@ typedef struct zgx_theme_token {
  * NULL if a token is no token or its expression no value of it. Let go of
  * with zgx_theme_release once no tree being built names it. */
 const void *zgx_theme_new(const uint8_t *name, size_t len, const zgx_theme_token *tokens, size_t count, bool fixed_text_size);
+/* A theme named `name` of `kind`, from `extends` (empty: its kind's
+ * built-in), setting `count` tokens to expressions. */
+bool zgx_theme_register(const zgx_runtime *runtime, zgx_str name, uint32_t kind, zgx_str extends, const zgx_theme_token *tokens, size_t count);
 void zgx_theme_release(const void *theme);
 
 /* A focus hold, for ZGX_EXTRA_SWITCH_KEEP_FOCUS: a switch given it finds

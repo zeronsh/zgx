@@ -221,6 +221,13 @@ foreign lib {
 	zgx_theme_declare :: proc(runtime: Raw_Runtime, token: u32, expr: [^]u8, len: uint) -> bool ---
 	zgx_theme_load :: proc(runtime: Raw_Runtime, path: [^]u8, len: uint) -> bool ---
 	zgx_theme_set :: proc(runtime: Raw_Runtime, name: [^]u8, len: uint) -> bool ---
+	zgx_theme_default :: proc(runtime: Raw_Runtime, name: [^]u8, len: uint) -> bool ---
+	zgx_theme_current :: proc(runtime: Raw_Runtime, f: Raw_Text_Fn, data, user: rawptr) ---
+	zgx_theme_kind :: proc(runtime: Raw_Runtime) -> u32 ---
+	zgx_theme_names :: proc(runtime: Raw_Runtime, f: Raw_Text_Fn, data, user: rawptr) -> uint ---
+	zgx_theme_register :: proc(runtime: Raw_Runtime, name: Raw_Str, kind: u32, extends: Raw_Str, tokens: [^]Raw_Theme_Token, count: uint) -> bool ---
+	zgx_theme_follow_system :: proc(runtime: Raw_Runtime, dark, light: Raw_Str) ---
+	zgx_theme_get :: proc(runtime: Raw_Runtime, token: u32, f: proc "c" (data, user: rawptr, value: ^Raw_Token_Value), data, user: rawptr) ---
 
 	zgx_app_run :: proc(window: ^Raw_Window, setup: Raw_Setup, data: rawptr) -> i32 ---
 	zgx_app_runtime :: proc(app: Raw_App) -> Raw_Runtime ---

@@ -26,6 +26,7 @@
 package zgx
 
 import "base:runtime"
+import "core:strings"
 
 // An element written into the tree being built: its place in it.
 Node :: distinct u32
@@ -1336,6 +1337,107 @@ load_theme :: proc(path: string) -> bool {
 // Switches to the theme named `name` (`"zgx-light"`, or one loaded).
 set_theme :: proc(name: string) -> bool {
 	return zgx_theme_set(current_runtime, raw_data(name), uint(len(name)))
+}
+// Switches to `name` unless the app chose a theme (`set_theme`) or follows
+// the system: a default an app sets as it starts.
+default_theme :: proc(name: string) -> bool {
+	return zgx_theme_default(current_runtime, raw_data(name), uint(len(name)))
+}
+// The applied theme's name, made with `allocator`: read in a computed
+// value or an effect, followed (Luau's `ui.theme.current`).
+theme_name :: proc(allocator := context.allocator) -> string {
+	into := Read_Into{allocator = allocator}
+	zgx_theme_current(current_runtime, read_into, &into, nil)
+	return into.text
+}
+// Whether a theme is dark or light, and whether high contrast.
+Theme_Kind :: enum u32 {
+	Dark,
+	Light,
+	High_Contrast,
+	High_Contrast_Light,
+}
+// The applied theme's kind, followed as `theme_name` is.
+theme_kind :: proc() -> Theme_Kind {return Theme_Kind(zgx_theme_kind(current_runtime))}
+// Every registered theme's name, built-ins first, made with `allocator`.
+theme_names :: proc(allocator := context.allocator) -> []string {
+	Names :: struct {
+		list:      [dynamic]string,
+		allocator: runtime.Allocator,
+	}
+	names := Names{make([dynamic]string, allocator), allocator}
+	zgx_theme_names(current_runtime, proc "c" (data, _: rawptr, at: [^]u8, len: uint) {
+		context = handler_context
+		n := cast(^Names)data
+		append(&n.list, strings.clone(string(at[:len]), n.allocator))
+	}, &names, nil)
+	return names.list[:]
+}
+// Registers a theme named `name` (Luau's `ui.theme.register`): of `kind`,
+// starting from `extends` (its kind's built-in theme if empty), with
+// `tokens` set to theme expressions. `set_theme(name)` applies it; a theme
+// shown that is or extends it restyles. False for an empty name or an
+// expression that doesn't parse.
+register_theme :: proc(name: string, kind := Theme_Kind.Dark, extends := "", tokens: []Theme_Token = nil) -> bool {
+	raw := make([]Raw_Theme_Token, len(tokens), context.temp_allocator)
+	for t, i in tokens {raw[i] = {t.token.id, raw_data(t.expr), uint(len(t.expr))}}
+	return zgx_theme_register(current_runtime, raw_str(name), u32(kind), raw_str(extends), raw_data(raw), uint(len(raw)))
+}
+// Follows the system's appearance: `dark` while it is dark, `light` while
+// it is light. Both empty stop following, as `set_theme` does.
+follow_system_theme :: proc(dark, light: string) {
+	zgx_theme_follow_system(current_runtime, raw_str(dark), raw_str(light))
+}
+// A token's value: a colour, a number, a font's family name or text (an
+// easing curve), or box shadows; nil where nothing sets it.
+Token_Value :: union {
+	Rgba,
+	f32,
+	string,
+	[]Shadow,
+}
+@(private)
+Raw_Token_Value :: struct {
+	tag, rgba:    u32,
+	number:       f64,
+	text:         Raw_Str,
+	shadows:      [^]Raw_Shadow,
+	shadow_count: uint,
+}
+@(private)
+Raw_Shadow :: struct {
+	x, y, blur, spread: f32,
+	rgba:               u32,
+}
+// Token `t`'s value in the applied theme (Luau's `ui.theme.get`), its text
+// and shadows made with `allocator`: read in a computed value or an
+// effect, followed.
+token_value :: proc(t: Token, allocator := context.allocator) -> Token_Value {
+	Got :: struct {
+		value:     Token_Value,
+		allocator: runtime.Allocator,
+	}
+	got := Got{allocator = allocator}
+	zgx_theme_get(current_runtime, t.id, proc "c" (data, _: rawptr, v: ^Raw_Token_Value) {
+		context = handler_context
+		g := cast(^Got)data
+		switch v.tag {
+		case 1:
+			g.value = Rgba{v.rgba}
+		case 2:
+			g.value = f32(v.number)
+		case 3, 4:
+			g.value = strings.clone(string(v.text.at[:v.text.len]), g.allocator)
+		case 5:
+			list := make([]Shadow, v.shadow_count, g.allocator)
+			for &s, i in list {
+				r := v.shadows[i]
+				s = {r.x, r.y, r.blur, r.spread, Rgba{r.rgba}}
+			}
+			g.value = list
+		}
+	}, &got, nil)
+	return got.value
 }
 
 // An app: a window (`windows.odin`'s `Window`), run until it closes.

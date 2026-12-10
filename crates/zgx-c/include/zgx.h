@@ -147,6 +147,31 @@ uint32_t zgx_token(const uint8_t *name, size_t len);
 bool zgx_theme_declare(const zgx_runtime *runtime, uint32_t token, const uint8_t *expr, size_t len);
 bool zgx_theme_load(const zgx_runtime *runtime, const uint8_t *path, size_t len);
 bool zgx_theme_set(const zgx_runtime *runtime, const uint8_t *name, size_t len);
+/* Applies `name` unless the app chose a theme or follows the system. */
+bool zgx_theme_default(const zgx_runtime *runtime, const uint8_t *name, size_t len);
+/* The applied theme's name, lent to `f`; its kind (0 dark, 1 light, 2 high
+ * contrast, 3 high contrast light). Both followed in a computed or effect. */
+void zgx_theme_current(const zgx_runtime *runtime, void (*f)(void *data, void *user, const uint8_t *at, size_t len), void *data, void *user);
+uint32_t zgx_theme_kind(const zgx_runtime *runtime);
+/* Each registered theme's name lent to `f` in turn: how many. */
+size_t zgx_theme_names(const zgx_runtime *runtime, void (*f)(void *data, void *user, const uint8_t *at, size_t len), void *data, void *user);
+/* `dark` while the system is dark, `light` while light; both empty stop. */
+void zgx_theme_follow_system(const zgx_runtime *runtime, zgx_str dark, zgx_str light);
+/* A token's value, lent for the call: tag 0 unset, 1 colour (0xRRGGBBAA),
+ * 2 number, 3 font family name, 4 text, 5 box shadows. */
+typedef struct zgx_shadow {
+    float x, y, blur, spread;
+    uint32_t rgba;
+} zgx_shadow;
+typedef struct zgx_token_value {
+    uint32_t tag, rgba;
+    double number;
+    zgx_str text;
+    const zgx_shadow *shadows;
+    size_t shadow_count;
+} zgx_token_value;
+typedef void (*zgx_token_value_fn)(void *data, void *user, const zgx_token_value *value);
+void zgx_theme_get(const zgx_runtime *runtime, uint32_t token, zgx_token_value_fn f, void *data, void *user);
 
 int32_t zgx_app_run(const zgx_window *window, zgx_setup setup, void *data);
 const zgx_runtime *zgx_app_runtime(zgx_app *app);

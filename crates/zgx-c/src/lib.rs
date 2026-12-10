@@ -441,6 +441,252 @@ pub unsafe extern "C" fn zgx_theme_set(
     }
 }
 
+/// Applies the theme `name` unless the app chose one (`zgx_theme_set`) or
+/// follows the system: a default (Luau's `ui.theme.default`). False if no
+/// theme has that name.
+///
+/// # Safety
+/// `runtime` is live; `name` is `len` bytes, live for the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_theme_default(
+    runtime: *const Runtime,
+    name: *const u8,
+    len: usize,
+) -> bool {
+    // SAFETY: the caller's.
+    match unsafe { text(name, len) } {
+        // SAFETY: the caller's.
+        Some(name) => Themes::of(unsafe { &*runtime }).set_default(name).is_ok(),
+        None => false,
+    }
+}
+
+/// The applied theme's name, lent to `f` (with `data` and `user`) for the
+/// call; read in a computed value or an effect, followed.
+///
+/// # Safety
+/// `runtime` is live; `f` is called with `data` and `user` during the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_theme_current(
+    runtime: *const Runtime,
+    f: platform::TextFn,
+    data: *mut c_void,
+    user: *mut c_void,
+) {
+    // SAFETY: the caller's.
+    let name = Themes::of(unsafe { &*runtime }).current();
+    // SAFETY: the caller's.
+    unsafe { f(data, user, name.as_ptr(), name.len()) };
+}
+
+/// The applied theme's kind: 0 dark, 1 light, 2 high contrast (dark), 3
+/// high contrast light; followed as `zgx_theme_current` is.
+///
+/// # Safety
+/// `runtime` is live.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_theme_kind(runtime: *const Runtime) -> u32 {
+    // SAFETY: the caller's.
+    let themes = Themes::of(unsafe { &*runtime });
+    // (The kind changes with the name: following it follows the kind.)
+    themes.current();
+    match themes.kind() {
+        zgx::theme::ThemeKind::Dark => 0,
+        zgx::theme::ThemeKind::Light => 1,
+        zgx::theme::ThemeKind::HighContrast => 2,
+        zgx::theme::ThemeKind::HighContrastLight => 3,
+    }
+}
+
+/// Every registered theme's name, built-ins first, each lent to `f` (with
+/// `data` and `user`) in turn: how many.
+///
+/// # Safety
+/// `runtime` is live; `f` is called with `data` and `user` during the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_theme_names(
+    runtime: *const Runtime,
+    f: platform::TextFn,
+    data: *mut c_void,
+    user: *mut c_void,
+) -> usize {
+    // SAFETY: the caller's.
+    let names = Themes::of(unsafe { &*runtime }).names();
+    for name in &names {
+        // SAFETY: the caller's.
+        unsafe { f(data, user, name.as_ptr(), name.len()) };
+    }
+    names.len()
+}
+
+/// Registers a theme named `name`, of `kind` (as `zgx_theme_kind`'s),
+/// starting from `extends` (empty: its kind's built-in theme) with
+/// `count` tokens set, each a theme expression (Luau's
+/// `ui.theme.register`): `zgx_theme_set` applies it by its name, and a
+/// theme applied already that it is or extends restyles. False for a kind
+/// that isn't one, an empty name, or an expression that doesn't parse.
+///
+/// # Safety
+/// `runtime` is live; the texts and `tokens` (`count`, each with its
+/// expression) are live for the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_theme_register(
+    runtime: *const Runtime,
+    name: platform::RawStr,
+    kind: u32,
+    extends: platform::RawStr,
+    tokens: *const containers::RawThemeToken,
+    count: usize,
+) -> bool {
+    use zgx::theme::{Theme, ThemeKind};
+    let kind = match kind {
+        0 => ThemeKind::Dark,
+        1 => ThemeKind::Light,
+        2 => ThemeKind::HighContrast,
+        3 => ThemeKind::HighContrastLight,
+        _ => return false,
+    };
+    // SAFETY: the caller's.
+    let (Some(name), Some(extends)) = (unsafe { text(name.at, name.len) }, unsafe {
+        text(extends.at, extends.len)
+    }) else {
+        return false;
+    };
+    if name.is_empty() {
+        return false;
+    }
+    let mut theme = Theme::new(name, kind);
+    if !extends.is_empty() {
+        theme = theme.extending(extends);
+    }
+    let tokens = match count {
+        0 => &[][..],
+        // SAFETY: the caller's.
+        _ => unsafe { std::slice::from_raw_parts(tokens, count) },
+    };
+    for token in tokens {
+        // SAFETY: the caller's.
+        let (Some(id), Some(expr)) = (TokenId::from_raw(token.token), unsafe {
+            text(token.expr, token.len)
+        }) else {
+            return false;
+        };
+        match theme.with_expr(id, expr) {
+            Ok(with) => theme = with,
+            Err(_) => return false,
+        }
+    }
+    // SAFETY: the caller's.
+    Themes::of(unsafe { &*runtime }).register(theme);
+    true
+}
+
+/// Follows the system's appearance (Luau's `ui.theme.follow_system`):
+/// `dark` while it is dark, `light` while it is light; both empty stop
+/// following.
+///
+/// # Safety
+/// `runtime` is live; the texts are live for the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_theme_follow_system(
+    runtime: *const Runtime,
+    dark: platform::RawStr,
+    light: platform::RawStr,
+) {
+    // SAFETY: the caller's.
+    let (dark, light) = unsafe { (text(dark.at, dark.len), text(light.at, light.len)) };
+    let pair = match (dark, light) {
+        (Some(dark), Some(light)) if !(dark.is_empty() && light.is_empty()) => Some((dark, light)),
+        _ => None,
+    };
+    // SAFETY: the caller's.
+    Themes::of(unsafe { &*runtime }).follow_system(pair);
+}
+
+/// A box shadow of a token's value: its offset, blur (twice the radius, as
+/// CSS's) and spread in points, and its colour (`0xRRGGBBAA`).
+#[repr(C)]
+pub struct RawShadow {
+    pub x: f32,
+    pub y: f32,
+    pub blur: f32,
+    pub spread: f32,
+    pub rgba: u32,
+}
+/// A token's value, lent for the call: `tag` 0 unset, 1 a colour (`rgba`,
+/// `0xRRGGBBAA`), 2 a number, 3 a font's family name (`text`), 4 text (an
+/// easing curve), 5 box shadows (`shadow_count` at `shadows`).
+#[repr(C)]
+pub struct RawTokenValue {
+    pub tag: u32,
+    pub rgba: u32,
+    pub number: f64,
+    pub text: platform::RawStr,
+    pub shadows: *const RawShadow,
+    pub shadow_count: usize,
+}
+/// A token's value, lent for the call.
+pub type TokenValueFn =
+    unsafe extern "C" fn(data: *mut c_void, user: *mut c_void, value: *const RawTokenValue);
+
+/// Token `token`'s value in the applied theme, lent to `f` (with `data` and
+/// `user`) for the call (Luau's `ui.theme.get`); read in a computed value
+/// or an effect, followed.
+///
+/// # Safety
+/// `runtime` is live; `f` is called with `data` and `user` during the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_theme_get(
+    runtime: *const Runtime,
+    token: u32,
+    f: TokenValueFn,
+    data: *mut c_void,
+    user: *mut c_void,
+) {
+    use zgx::theme::TokenValue;
+    let rgba = |zgx::scene::Color(r, g, b, a): zgx::scene::Color| u32::from_be_bytes([r, g, b, a]);
+    let value = match TokenId::from_raw(token) {
+        // SAFETY: the caller's.
+        Some(token) => Themes::of(unsafe { &*runtime }).get(token),
+        None => TokenValue::Unset,
+    };
+    let mut raw = RawTokenValue {
+        tag: 0,
+        rgba: 0,
+        number: 0.,
+        text: platform::RawStr::of(""),
+        shadows: std::ptr::null(),
+        shadow_count: 0,
+    };
+    let family: String;
+    let shadows: Vec<RawShadow>;
+    match &value {
+        TokenValue::Unset => {}
+        TokenValue::Color(c) => (raw.tag, raw.rgba) = (1, rgba(*c)),
+        TokenValue::Number(n) => (raw.tag, raw.number) = (2, f64::from(*n)),
+        TokenValue::Font(f) => {
+            family = zgx::theme::family_name(f);
+            (raw.tag, raw.text) = (3, platform::RawStr::of(&family));
+        }
+        TokenValue::Text(t) => (raw.tag, raw.text) = (4, platform::RawStr::of(t)),
+        TokenValue::Shadow(list) => {
+            shadows = list
+                .iter()
+                .map(|s| RawShadow {
+                    x: s.offset.x,
+                    y: s.offset.y,
+                    blur: s.blur_radius * 2.,
+                    spread: s.spread,
+                    rgba: rgba(s.color),
+                })
+                .collect();
+            (raw.tag, raw.shadows, raw.shadow_count) = (5, shadows.as_ptr(), shadows.len());
+        }
+    }
+    // SAFETY: the caller's.
+    unsafe { f(data, user, &raw) };
+}
+
 // Composition: owners adding at the elements selectors name.
 mod compose;
 pub use compose::*;

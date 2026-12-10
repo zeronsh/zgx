@@ -238,3 +238,68 @@ a_style_follows_a_state_mapped :: proc(t: ^testing.T) {
 	bar, _ = ui.headless_bounds(h, "bar", 1)
 	testing.expect_value(t, bar[2], 210)
 }
+
+@(private = "file")
+theme_seen: struct {
+	runs: int,
+	last: ui.Theme_Kind,
+}
+
+// The app reads the applied theme (followed), registers its own, sets a
+// default and follows the system, as Luau's ui.theme does.
+@(test)
+the_app_reads_registers_and_follows_themes :: proc(t: ^testing.T) {
+	theme_seen = {}
+	h := ui.headless()
+	defer ui.destroy(h)
+	ui.mount(h, ui.text({"x"}))
+	has :: proc(list: []string, name: string) -> bool {
+		for n in list {if n == name {return true}}
+		return false
+	}
+	testing.expect(t, has(ui.theme_names(context.temp_allocator), "zgx-light"))
+	testing.expect_value(t, ui.theme_name(context.temp_allocator), "zgx-dark")
+	e := ui.effect(proc() {theme_seen.runs += 1; theme_seen.last = ui.theme_kind()})
+	defer ui.release_effect(e)
+	testing.expect_value(t, theme_seen.runs, 1)
+	testing.expect_value(t, theme_seen.last, ui.Theme_Kind.Dark)
+
+	// A theme of the app's own, from the light one, its accent set.
+	accent := ui.token("accent")
+	testing.expect(t, ui.register_theme("app-paper", .Light, "zgx-light", {{accent, "#e5484d"}}))
+	testing.expect(t, !ui.register_theme("", .Light))
+	testing.expect(t, has(ui.theme_names(context.temp_allocator), "app-paper"))
+	testing.expect(t, ui.set_theme("app-paper"))
+	ui.wait(h, 0)
+	testing.expect_value(t, ui.theme_name(context.temp_allocator), "app-paper")
+	testing.expect_value(t, theme_seen.runs, 2)
+	testing.expect_value(t, theme_seen.last, ui.Theme_Kind.Light)
+
+	// Its tokens' values, of each kind.
+	colour, is_colour := ui.token_value(accent, context.temp_allocator).(ui.Rgba)
+	testing.expect(t, is_colour)
+	testing.expect_value(t, colour.rgba, 0xe5484dff)
+	size, is_number := ui.token_value(ui.token("font.size.md"), context.temp_allocator).(f32)
+	testing.expect(t, is_number && size > 0)
+	family, is_font := ui.token_value(ui.token("font.sans"), context.temp_allocator).(string)
+	testing.expect(t, is_font && len(family) > 0)
+	shadows, is_shadow := ui.token_value(ui.token("shadow.md"), context.temp_allocator).([]ui.Shadow)
+	testing.expect(t, is_shadow && len(shadows) > 0)
+	testing.expect(t, ui.token_value(ui.token("theme_test.never_set"), context.temp_allocator) == nil)
+
+	// A default doesn't undo the app's choice.
+	testing.expect(t, ui.default_theme("zgx-dark"))
+	ui.wait(h, 0)
+	testing.expect_value(t, ui.theme_name(context.temp_allocator), "app-paper")
+	testing.expect(t, !ui.default_theme("no-such-theme"))
+
+	// Following the system (dark here) applies its dark one, until stopped.
+	ui.follow_system_theme("zgx-dark", "app-paper")
+	ui.wait(h, 0)
+	testing.expect_value(t, ui.theme_name(context.temp_allocator), "zgx-dark")
+	testing.expect_value(t, theme_seen.last, ui.Theme_Kind.Dark)
+	ui.follow_system_theme("", "")
+	testing.expect(t, ui.set_theme("app-paper"))
+	ui.wait(h, 0)
+	testing.expect_value(t, ui.theme_name(context.temp_allocator), "app-paper")
+}
