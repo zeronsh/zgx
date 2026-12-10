@@ -2286,6 +2286,31 @@ struct Local {
     /// kept as either changes: one test where each step of a walk would
     /// compare the transform with the identity field by field.
     maps: bool,
+    /// Its back hidden (`Scene::set_backface_hidden`): turned to face away,
+    /// it shows nothing. Kept here, not in `LocalTransform`, which styles
+    /// and transitions copy whole.
+    backface_hidden: bool,
+}
+impl Local {
+    /// Whether it shows nothing as `transform` turns it: its back hidden
+    /// and the tilt turning its front from the eye, as Chrome decides it
+    /// (the z scale of the inverse, cos `rotate_x` · cos `rotate_y`, below
+    /// 0; a flat mirror, a negative scale, faces the eye still).
+    #[inline(always)]
+    fn hides(&self, transform: &LocalTransform) -> bool {
+        self.backface_hidden && transform.rotate_x.cos() * transform.rotate_y.cos() < 0.
+    }
+}
+/// What maps a node shown as nothing (`Local::hides`): all of it to its
+/// origin, as a scale of 0 does, so it and what it holds paint nothing and
+/// take no damage nor pointer by the paths every transform takes.
+#[cold]
+#[inline(never)]
+fn hidden_map(transform: &LocalTransform, bounds: Rect) -> crate::affine::Affine {
+    crate::affine::Affine::scale(0., 0.).around(
+        bounds.x + bounds.width * transform.origin.0,
+        bounds.y + bounds.height * transform.origin.1,
+    )
 }
 /// The nodes that may paint other than as plain items (isolated,
 /// transformed, an effect's layer, faded or an image with an effect), for
@@ -2663,6 +2688,9 @@ impl Node {
         let Some(local) = self.local.as_deref() else {
             return crate::affine::Projective::IDENTITY;
         };
+        if local.hides(&local.transform) {
+            return hidden_map(&local.transform, bounds).into();
+        }
         let map = local.transform.projective(bounds);
         match local.zoom {
             1. => map,
@@ -2675,6 +2703,9 @@ impl Node {
         let Some(local) = self.local.as_deref() else {
             return crate::affine::Affine::IDENTITY;
         };
+        if local.hides(&local.transform) {
+            return hidden_map(&local.transform, bounds);
+        }
         let matrix = local.transform.matrix(bounds);
         match local.zoom {
             1. => matrix,
@@ -2703,6 +2734,11 @@ impl Node {
         match &mut self.local {
             // Zoomed: it maps either way.
             Some(local) if local.zoom != 1. => local.transform = transform,
+            // Its back hidden: kept for a turn to come.
+            Some(local) if local.backface_hidden => {
+                local.transform = transform;
+                local.maps = !transform.is_identity();
+            }
             _ if transform == LocalTransform::IDENTITY => self.local = None,
             Some(local) => {
                 local.transform = transform;
@@ -2714,19 +2750,27 @@ impl Node {
                     zoom: 1.,
                     placed: None,
                     maps: !transform.is_identity(),
+                    backface_hidden: false,
                 }))
             }
         }
     }
     fn set_local_and_zoom(&mut self, transform: LocalTransform, zoom: f32) {
+        let backface_hidden = self
+            .local
+            .as_deref()
+            .is_some_and(|local| local.backface_hidden);
         let local = Local {
             transform,
             zoom,
             placed: None,
             maps: !transform.is_identity() || zoom != 1.,
+            backface_hidden,
         };
         match &mut self.local {
-            _ if transform == LocalTransform::IDENTITY && zoom == 1. => self.local = None,
+            _ if transform == LocalTransform::IDENTITY && zoom == 1. && !backface_hidden => {
+                self.local = None
+            }
             Some(old) => **old = local,
             None => self.local = Some(Box::new(local)),
         }
@@ -5575,6 +5619,47 @@ impl Scene {
         self.damage_subtree(id);
         self.invalidate(id, COMPOSITE);
     }
+    /// Hide `id`'s back, as CSS `backface-visibility: hidden`: turned by
+    /// its tilt (`LocalTransform::rotate_x`, `rotate_y`) to face away, it
+    /// and its subtree show nothing and take no pointer (a card's two faces
+    /// back to back). Kept across transforms, a turn through none too.
+    #[doc(hidden)]
+    pub fn set_backface_hidden(&mut self, id: NodeId, hidden: bool) {
+        if !self.contains(id) || self.backface_hidden(id) == hidden {
+            return;
+        }
+        self.damage_subtree(id);
+        let node = self.node_mut(id);
+        match &mut node.local {
+            Some(local) => local.backface_hidden = hidden,
+            None => {
+                node.local = Some(Box::new(Local {
+                    transform: LocalTransform::IDENTITY,
+                    zoom: 1.,
+                    placed: None,
+                    maps: false,
+                    backface_hidden: true,
+                }))
+            }
+        }
+        if let Some(local) = node.local.as_deref()
+            && !hidden
+            && local.transform == LocalTransform::IDENTITY
+            && local.zoom == 1.
+        {
+            node.local = None;
+        }
+        self.sync_cold(id);
+        self.geometry_revision = self.geometry_revision.wrapping_add(1);
+        self.damage_subtree(id);
+        self.invalidate(id, COMPOSITE);
+    }
+    /// Whether `id`'s back is hidden (`set_backface_hidden`).
+    #[doc(hidden)]
+    pub fn backface_hidden(&self, id: NodeId) -> bool {
+        self.contains(id)
+            && (self.node(id).local.as_deref()).is_some_and(|local| local.backface_hidden)
+    }
     /// `id`'s zoom (`set_zoom`): 1 unless set.
     pub fn zoom(&self, id: NodeId) -> f32 {
         self.node(id).zoom()
@@ -7525,7 +7610,10 @@ impl Scene {
                 (point, inherited_clip)
             } else {
                 let projective = match local {
-                    Some(local) => local.projective(bounds),
+                    Some(local) => match node.local.as_deref() {
+                        Some(own) if own.hides(&local) => hidden_map(&local, bounds).into(),
+                        _ => local.projective(bounds),
+                    },
                     _ => node.projective(bounds),
                 };
                 // Clipped around it, or flattened to nothing, nothing in it is hit.
@@ -9765,7 +9853,8 @@ impl Scene {
                 || cold.languages.contains_key(&id)
                 || cold.drop_shadows.contains_key(&id)
                 || cold.authored_borders.contains_key(&id)
-        }) || self.has_own_text_shadows(id);
+        }) || self.has_own_text_shadows(id)
+            || self.backface_hidden(id);
         self.set_special(id, COLD, cold);
     }
     /// Paint and hit `id` by `z` among its siblings, higher over lower, equal
@@ -29030,6 +29119,49 @@ mod local_transform_tests {
         assert!(tilt.projective(bounds).affine().is_none());
         // The affine matrix is the map before the tilt (here none).
         assert_eq!(item.matrix(), Some(crate::affine::Affine::IDENTITY));
+    }
+    /// A back hidden (`set_backface_hidden`) takes no pointer (nor paints:
+    /// zgx-gpu's transforms tests) only where the tilt turns the face from the eye (`rotate_x`
+    /// or `rotate_y` past a quarter turn, not both), as Chrome decides it; a
+    /// flat mirror (a negative scale) faces the eye still. It stays through
+    /// a turn by no transform at all, and shown again shows the back.
+    #[test]
+    fn a_hidden_back_shows_nothing_only_facing_away() {
+        use std::f32::consts::PI;
+        let mut scene = Scene::new(200., 200.);
+        let id = scene.append(
+            scene.root(),
+            NodeKind::Container(Layout::Overlay),
+            fixed(100., 100.),
+        );
+        let held = scene.append(id, NodeKind::Rect(Color(9, 9, 9, 255)), fixed(100., 100.));
+        let face = |rotate_x: f32, rotate_y: f32, scale: f32| LocalTransform {
+            rotate_x,
+            rotate_y,
+            scale: (scale, 1.),
+            ..LocalTransform::IDENTITY
+        };
+        let shows = |scene: &mut Scene| {
+            scene.flush();
+            scene.hit_test(50., 50.) == Some(held)
+        };
+        scene.set_backface_hidden(id, true);
+        for (transform, shown) in [
+            (face(0., PI, 1.), false),
+            (face(PI * 0.6, 0., 1.), false),
+            (face(PI, PI, 1.), true),
+            (face(0., PI * 0.4, 1.), true),
+            (face(0., 0., -1.), true),
+            (LocalTransform::IDENTITY, true),
+            (face(0., PI, 1.), false),
+        ] {
+            scene.set_local_transform(id, transform);
+            assert_eq!(shows(&mut scene), shown, "{transform:?}");
+        }
+        assert!(scene.backface_hidden(id));
+        scene.set_backface_hidden(id, false);
+        assert!(!scene.backface_hidden(id));
+        assert!(shows(&mut scene));
     }
     #[test]
     fn equal_and_normalized_writes_do_nothing() {
