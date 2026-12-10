@@ -604,3 +604,12 @@ after. Its image is the one `Render` draws, byte for byte (zgx-text's
 bitmap, thickened, slanted and pixel-font glyphs aren't kept. The map is
 made by the first glyph kept, holds at most 2,048 outlines, and is dropped
 by `SwashCache::release_hinted` (zgx-gpu's `trim`, a renderer at rest).
+
+Up to 32 shape plans are kept (`NUM_SHAPE_PLANS`), not 6, first made first
+dropped as before. A feed in several scripts, faces and feature sets (a chat
+in Latin, CJK, Cyrillic and Devanagari, with bold and code) uses about 94
+plans; with 6 kept its next words kept wanting the plans just pushed out,
+and zgx's startup bench made 600 (7% of its start). At 32 it makes 121 (64
+make 103, 128 make 94). The cache grows only as plans are made: about 1 KB a
+plan (360 bytes a slot and the plan's own), so 34 KB held at most, where 6
+held 9 KB. `FontSystem::shape_plans_made` counts them for a test.
