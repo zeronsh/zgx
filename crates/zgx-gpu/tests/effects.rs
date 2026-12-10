@@ -562,6 +562,58 @@ fn drop_shadows_follow_the_alpha_of_what_casts_them() {
     }
 }
 
+/// A masked drop shadow is masked where it lands, as CSS masks what its
+/// filter made: an image opaque on its left half, masked clear there and
+/// opaque on its right, shows nothing of itself, but its shadow, moved
+/// right by half its width, shows through the mask's opaque half; and none
+/// of it past the box, where the mask doesn't reach.
+#[test]
+fn a_masked_drop_shadow_is_masked_where_it_lands() {
+    let _gpu_fixture = gpu_fixture();
+    let half = mask_image(&[255, 0]);
+    for (direct, mut gpu) in renderers() {
+        let mut scene = scene();
+        let image = scene.append(
+            scene.root(),
+            NodeKind::Image(half.clone()),
+            Style {
+                width: Some(80.),
+                height: Some(40.),
+                ..Default::default()
+            },
+        );
+        scene.set_transform(image, Transform { x: 40., y: 20. });
+        scene.set_mask(
+            image,
+            Some(ImageMask {
+                image: mask_image(&[0, 255]),
+                offset: (0., 0.),
+                size: (80., 40.),
+            }),
+        );
+        let green = Color(0, 255, 0, 255);
+        scene.set_drop_shadow(
+            image,
+            Some(DropShadow {
+                offset: Transform { x: 40., y: 10. },
+                blur: 0.,
+                color: green,
+            }),
+        );
+        let (_, p) = render(&mut gpu, &mut scene);
+        assert_eq!(pixel(&p, 60, 40)[3], 0, "direct={direct}: masked away");
+        // Its source is the image filtered up, a texel or two shy of whole.
+        let shadow = pixel(&p, 100, 40);
+        assert!(
+            shadow[0] == 0 && shadow[2] == 0 && shadow[1] == shadow[3] && shadow[3] > 240,
+            "direct={direct}: {shadow:?}"
+        );
+        assert_eq!(pixel(&p, 100, 25)[3], 0, "direct={direct}: above it");
+        assert_eq!(pixel(&p, 100, 65)[3], 0, "direct={direct}: past the box");
+        assert_eq!(pixel(&p, 130, 40)[3], 0, "direct={direct}: past the box");
+    }
+}
+
 /// A drop-shadowed caster half out of its clip, then, in one frame, its
 /// child resized (its ink worked out again) and the caster moved wholly out
 /// of the clip: its shadow, still inside, still draws (the paint walk culls

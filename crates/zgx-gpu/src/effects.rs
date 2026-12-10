@@ -283,16 +283,19 @@ impl GpuRenderer {
             };
             let content = item.effects.filter_blur > 0. || scene.mask(item.id).is_some();
             // Its content's slot, and its shadow's: the content's blur and
-            // the shadow's together, as CSS chains them, tinted.
+            // the shadow's together, as CSS chains them, tinted. CSS masks
+            // what the filter made, so the shadow is masked where it lands:
+            // its mask lies back by the shadow's offset.
             let purposes = [
-                content.then_some((Purpose::Content, item.effects.filter_blur, None)),
+                content.then_some((Purpose::Content, item.effects.filter_blur, None, (0., 0.))),
                 shadow.map(|shadow| {
                     let blur = item.effects.filter_blur.hypot(shadow.blur);
                     let c = shadow.color;
-                    (Purpose::Shadow, blur, Some([c.0, c.1, c.2]))
+                    let moved = (shadow.offset.x, shadow.offset.y);
+                    (Purpose::Shadow, blur, Some([c.0, c.1, c.2]), moved)
                 }),
             ];
-            for (purpose, blur, tint) in purposes.into_iter().flatten() {
+            for (purpose, blur, tint, moved) in purposes.into_iter().flatten() {
                 let mask = scene.mask(item.id);
                 let Some(layer) = self.layers.get(&item.id) else {
                     continue;
@@ -357,14 +360,14 @@ impl GpuRenderer {
                         let (x, step_x) = along(
                             mask.size.0,
                             width,
-                            bounds.x + origin.0,
+                            bounds.x + origin.0 + moved.0,
                             item.bounds.x + drawn_from.0,
                             mask.offset.0,
                         );
                         let (y, step_y) = along(
                             mask.size.1,
                             height,
-                            bounds.y + origin.1,
+                            bounds.y + origin.1 + moved.1,
                             item.bounds.y + drawn_from.1,
                             mask.offset.1,
                         );
