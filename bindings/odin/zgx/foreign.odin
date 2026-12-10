@@ -529,6 +529,8 @@ foreign lib {
 	zgx_markdown :: proc(text: [^]u8, len: uint, flags: u32, f: Raw_Text_Fn, data, user: rawptr) ---
 	zgx_markdown_parser_new :: proc(flags: u32) -> rawptr ---
 	zgx_markdown_parser_set :: proc(parser: rawptr, text: [^]u8, len: uint, f: Raw_Text_Fn, data, user: rawptr) ---
+	zgx_markdown_parser_set_lazy :: proc(parser: rawptr, text: [^]u8, len: uint, threshold: uint, f: Raw_Text_Fn, data, user: rawptr) ---
+	zgx_markdown_parser_step :: proc(parser: rawptr, budget: uint, first: i64, f: Raw_Text_Fn, data, user: rawptr) -> bool ---
 	zgx_markdown_parser_free :: proc(parser: rawptr) ---
 
 	// The anim area's (crates/zgx-c/src/anim.rs).

@@ -512,6 +512,11 @@ Markdown_Block_Kind :: enum {
 	Table,
 	// A picture on a line of its own: `src`, `alt`.
 	Image,
+	// Not parsed yet (`markdown_parse_lazy`): `hint` what it will be by
+	// its first token (`"p"`, `"h"`, `"code"`, `"ul"`…), `lines` how many,
+	// `from` and `to` its bytes in the text (from 1, inclusive), to stand
+	// in at about its size.
+	Pending,
 }
 Markdown_Block :: struct {
 	kind:   Markdown_Block_Kind,
@@ -539,6 +544,11 @@ Markdown_Block :: struct {
 	// A picture's source and alt text.
 	src:    string,
 	alt:    string,
+	// A pending block's.
+	hint:   string,
+	lines:  int,
+	from:   int,
+	to:     int,
 }
 @(private)
 markdown_flags :: proc(o: Markdown_Options) -> u32 {
@@ -563,6 +573,25 @@ markdown_parse :: proc(p: Markdown_Parser, text: string, allocator := context.al
 	into := Read_Into{allocator = context.temp_allocator}
 	zgx_markdown_parser_set(rawptr(p), raw_data(text), uint(len(text)), read_into, &into, nil)
 	return markdown_read(into.text, allocator)
+}
+// A text landing whole (a long reply loaded at once), as Luau's
+// `ui.markdown { key, lazy }`: one of `threshold` bytes or more comes back
+// at once, each block but the last `.Pending` until `markdown_parse_pending`
+// parses it; a shorter text, or one that extends the last, parses as
+// `markdown_parse` does.
+markdown_parse_lazy :: proc(p: Markdown_Parser, text: string, threshold := 4096, allocator := context.allocator) -> []Markdown_Block {
+	into := Read_Into{allocator = context.temp_allocator}
+	zgx_markdown_parser_set_lazy(rawptr(p), raw_data(text), uint(len(text)), uint(max(threshold, 0)), read_into, &into, nil)
+	return markdown_read(into.text, allocator)
+}
+// Parses about `budget` bytes of the pending blocks, block `first` (from
+// 1, as Luau's `first`; 0 for none) before the others, then from the end
+// back: the blocks now, and whether any are still pending. Called a frame
+// apart (`ui.every(8, …)`) until it says none are, as Luau's `lazy` does.
+markdown_parse_pending :: proc(p: Markdown_Parser, first := 0, budget := 8192, allocator := context.allocator) -> (blocks: []Markdown_Block, more: bool) {
+	into := Read_Into{allocator = context.temp_allocator}
+	more = zgx_markdown_parser_step(rawptr(p), uint(max(budget, 0)), i64(first - 1), read_into, &into, nil)
+	return markdown_read(into.text, allocator), more
 }
 release_markdown_parser :: proc(p: Markdown_Parser) {zgx_markdown_parser_free(rawptr(p))}
 
@@ -650,6 +679,9 @@ md_blocks :: proc(v: json.Value, allocator: runtime.Allocator) -> []Markdown_Blo
 			for a, i in align {b.align[i] = md_str(a, allocator)}
 		case "img":
 			b.kind, b.src, b.alt = .Image, md_str(o["src"], allocator), md_str(o["alt"], allocator)
+		case "pending":
+			b.kind, b.hint, b.lines = .Pending, md_str(o["hint"], allocator), md_int(o["lines"])
+			b.from, b.to = md_int(o["from"]), md_int(o["to"])
 		case:
 			continue
 		}

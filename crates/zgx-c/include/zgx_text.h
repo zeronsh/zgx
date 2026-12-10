@@ -63,6 +63,12 @@ typedef struct zgx_markdown_parser zgx_markdown_parser;
 zgx_markdown_parser *zgx_markdown_parser_new(uint32_t flags);
 /* The text so far; its blocks lent to `f` as zgx_markdown's. */
 void zgx_markdown_parser_set(zgx_markdown_parser *parser, const uint8_t *text, size_t len, zgx_text_fn f, void *data, void *user);
+/* A text landing whole: from `threshold` bytes, its blocks but the last
+ * pending ({"t":"pending",…}) until zgx_markdown_parser_step parses them. */
+void zgx_markdown_parser_set_lazy(zgx_markdown_parser *parser, const uint8_t *text, size_t len, size_t threshold, zgx_text_fn f, void *data, void *user);
+/* About `budget` bytes of pending blocks, block `first` (from 0; -1 none)
+ * first; the blocks lent to `f`, and whether any are still pending. */
+bool zgx_markdown_parser_step(zgx_markdown_parser *parser, size_t budget, int64_t first, zgx_text_fn f, void *data, void *user);
 void zgx_markdown_parser_free(zgx_markdown_parser *parser);
 
 /* Selects all of the selectable region holding the text showing exactly
