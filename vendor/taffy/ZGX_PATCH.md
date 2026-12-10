@@ -54,10 +54,17 @@ caches as they were.
    cell probed at `MinContent` (width 0, one word per line) whose min-content
    width or `min_w` then became its column or flex width returned that
    one-word-per-line height as its row height.
+7. In `src/tree/taffy_tree.rs`, a leaf with a measure function lays out
+   through `MeasuredBox`, its style without padding or border, because
+   zgx's measure sizes the whole box. Its style keeps them for the layout
+   around it, so a flex line floors a flex base at them and weighs a
+   shrinking leaf by its content alone, as CSS does. Before, zgx gave its
+   leaves no padding: `basis = 0` with 50 of padding grew from 0, not 50.
 
 Drop the fork when a taffy release keeps the gaps, keys children's
 results by their parent's layout mode, passes known sizes to a leaf's
-layout, measures an automatic minimum only, and does not reuse
+layout, measures an automatic minimum only, lets a measure function size
+a leaf's whole box, and does not reuse
 constrained-axis cache entries for pinned dimensions (the zgx tests are
 `crates/zgx/tests/layout_gaps.rs`, `layout_history.rs`,
 `viewports_within.rs`, `grid_tracks.rs`'s
