@@ -807,6 +807,8 @@ pub(crate) fn canvas_on(
                 rect: Rect::new(0., 0., width, height),
             }
         }
+        // A background this renderer predates: the fill alone.
+        Some(_) => Brush::Solid(style.fill),
     };
     if !matches!(detail.background, Some(Background::Layers(_))) {
         canvas.fill(outer.clone(), background);

@@ -22385,9 +22385,8 @@ fn area_quad(
                 Some(stops),
             )
         }
-        Brush::Radial { .. } | Brush::Conic { .. } | Brush::Css { .. } | Brush::Slash { .. } => {
-            return None;
-        }
+        // Radial, conic, CSS's and slashed brushes, and any later one, rasterize.
+        _ => return None,
     };
     let (mut x0, mut y0, mut x1, mut y1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
     for [x, y] in top.iter().chain(&bottom) {
