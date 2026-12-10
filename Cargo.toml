@@ -12,6 +12,7 @@ exclude = [
     "vendor/arboard",
     "vendor/cosmic-text",
     "vendor/harfrust",
+    "vendor/skrifa",
     "vendor/swash",
     "vendor/mlua",
     "vendor/mlua-sys",

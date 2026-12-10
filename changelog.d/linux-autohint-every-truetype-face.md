@@ -1,0 +1,4 @@
+---
+section: changed
+---
+- **On Linux every TrueType face is autohinted lightly, and each face's glyph styles are kept between launches** (zgx-swash, zgx-skrifa, zgx-text): faces with instructions of their own (DejaVu, Liberation) now hint as Chrome draws them under fontconfig's slight hinting, which autohints them too, not by their instructions. The autohinter first sorts a face's glyphs by walking its whole character map, about half a million instructions a face: that is done once on a machine, kept beside the system font cache (`autohint-styles-v1`, a file a face by its content, removed after 30 days unread), and read back at later launches. Against headless Chrome on Linux, text in DejaVu (`line_height_system`) went from 2.57 to 0.64 of 255 a channel off at 1x, layout from 1.37 to 0.68, all scenes from 0.51 to 0.39.

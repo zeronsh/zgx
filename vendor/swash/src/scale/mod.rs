@@ -222,6 +222,9 @@ mod hinting_cache;
 mod proxy;
 
 use hinting_cache::HintingCache;
+// zgx: where autohinted faces' glyph styles are kept between processes.
+#[doc(hidden)]
+pub use hinting_cache::{set_style_store, StyleStore};
 use image::*;
 use outline::*;
 use skrifa::{
