@@ -2425,6 +2425,10 @@ struct Host {
     /// matter, so animating geometry need not be hit-tested every frame.
     pointer_inside: bool,
     ime_geometry: Option<Rect>,
+    /// The editor, text revision and selection Wayland's input method was
+    /// last told the text around (`sync_ime_surrounding`).
+    #[cfg(all(target_os = "linux", zgx_winit_patched))]
+    ime_surrounding: Option<(NodeId, u64, usize, usize)>,
     ime_target: Option<NodeId>,
     /// A password field has the keyboard (`native_ime::password_focused`):
     /// on macOS, secure keyboard entry is on meanwhile.
@@ -2864,6 +2868,8 @@ impl Host {
             cursor_query: None,
             pointer_inside: false,
             ime_geometry: None,
+            #[cfg(all(target_os = "linux", zgx_winit_patched))]
+            ime_surrounding: None,
             ime_target: None,
             password: false,
             native,
@@ -3275,6 +3281,14 @@ impl Host {
             }
             if target.is_some() {
                 window.set_ime_purpose(purpose);
+                // Told with the enable, or the compositor drops it.
+                #[cfg(all(target_os = "linux", zgx_winit_patched))]
+                if !self.x11 {
+                    let editor =
+                        crate::native_ime::editable_editor(&self.context.ui, self.native_focused);
+                    self.ime_surrounding =
+                        crate::native_ime::tell_surrounding(window, editor.as_ref(), None);
+                }
                 window.set_ime_allowed(true);
             }
             #[cfg(windows)]
@@ -3298,6 +3312,13 @@ impl Host {
             if let Some(window) = &self.window {
                 window.set_ime_allowed(false);
                 crate::native_ime::discard_native_composition(window);
+                #[cfg(all(target_os = "linux", zgx_winit_patched))]
+                if !self.x11 {
+                    let editor =
+                        crate::native_ime::editable_editor(&self.context.ui, self.native_focused);
+                    self.ime_surrounding =
+                        crate::native_ime::tell_surrounding(window, editor.as_ref(), None);
+                }
                 window.set_ime_allowed(true);
             }
         }
@@ -4200,6 +4221,12 @@ impl Host {
     }
     /// Tell the input method where the focused editor or page edits.
     fn sync_ime_area(&mut self, window: &Window) {
+        // What the input method was told is forgotten with the area (focus,
+        // the input method turned off or on): told again.
+        #[cfg(all(target_os = "linux", zgx_winit_patched))]
+        if self.ime_geometry.is_none() {
+            self.ime_surrounding = None;
+        }
         let ui = &self.context.ui;
         let editor = crate::native_ime::editable_editor(ui, self.native_focused);
         // The clause an input method converts, else the caret, where they
@@ -4251,6 +4278,11 @@ impl Host {
                 }
             }
             self.ime_geometry = caret;
+        }
+        #[cfg(all(target_os = "linux", zgx_winit_patched))]
+        if !self.x11 {
+            self.ime_surrounding =
+                crate::native_ime::tell_surrounding(window, editor.as_ref(), self.ime_surrounding);
         }
     }
     /// X11's and Wayland's primary selection follows what is selected in

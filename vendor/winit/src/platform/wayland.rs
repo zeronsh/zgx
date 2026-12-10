@@ -102,6 +102,15 @@ pub trait WindowExtWayland {
     /// surface, in logical pixels: negative by the decorations winit draws when
     /// it draws them; [`None`] if the window is X11 window.
     fn xdg_window_geometry_origin(&self) -> Option<(i32, i32)>;
+
+    /// zgx patch: tell the input method the text around the caret: `text`,
+    /// within text-input-v3's 4000 bytes, the caret and the selection's
+    /// anchor UTF-8 byte offsets in it, the preedit left out
+    /// (`zwp_text_input_v3.set_surrounding_text`). Told again as the text
+    /// input is enabled, so set it before allowing the IME (wlroots forwards
+    /// it only if the enable carried it); forgotten when the IME is
+    /// disallowed. A no-op on X11.
+    fn set_ime_surrounding_text(&self, text: &str, cursor: usize, anchor: usize);
 }
 
 impl WindowExtWayland for Window {
@@ -135,6 +144,21 @@ impl WindowExtWayland for Window {
             crate::platform_impl::Window::X(_) => None,
             #[cfg(wayland_platform)]
             crate::platform_impl::Window::Wayland(window) => Some(window.window_geometry_origin()),
+        }
+    }
+
+    #[inline]
+    fn set_ime_surrounding_text(&self, text: &str, cursor: usize, anchor: usize) {
+        #[allow(clippy::single_match)]
+        match &self.window {
+            #[cfg(x11_platform)]
+            crate::platform_impl::Window::X(_) => {
+                let _ = (text, cursor, anchor);
+            },
+            #[cfg(wayland_platform)]
+            crate::platform_impl::Window::Wayland(window) => {
+                window.set_ime_surrounding_text(text, cursor, anchor)
+            },
         }
     }
 }

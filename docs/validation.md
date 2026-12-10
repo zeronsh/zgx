@@ -1015,6 +1015,16 @@ one, the client sends each field's content purpose with the input method's
 enable (`set_content_type` with email, then digits), as HTML's `inputmode`
 asks. What an input method or on-screen keyboard makes of it is not asserted.
 
+`wayland-ime-state` (`wayland_ime_state_smoke.py`) runs `native_ime` in Sway
+with an input method of the probe's own (`wayland_input_method.py`, on
+`zwp_input_method_v2`) in place of Fcitx5, so it reads what the client tells
+it. Focusing the field, it is told the text around the caret (empty, cause
+other: `set_surrounding_text`, `set_text_change_cause`); committing "hello",
+the text "hello" with the caret at 5, cause input method; Left, the caret at
+4, cause other; while a preedit shows, nothing new (the text excludes the
+preedit); then deleting one byte each side of the caret and committing "p"
+in one update leaves "help", as GTK and Chrome apply `delete_surrounding_text`.
+
 The [initial passing run](platform-validation/wayland-ime/native/result.json)
 and [metadata](platform-validation/wayland-ime/metadata.json) preserve 162 inputs
 and a freshly rebuilt native fixture. No Rust code changed. Later functional

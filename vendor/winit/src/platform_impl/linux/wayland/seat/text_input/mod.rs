@@ -73,7 +73,9 @@ impl Dispatch<ZwpTextInputV3, TextInputData, WinitState> for TextInputState {
 
                 if window.ime_allowed() {
                     text_input.enable();
-                    text_input.set_content_type_by_purpose(window.ime_purpose());
+                    // zgx patch: and the text around the caret (an enable
+                    // resets what the input method was told).
+                    window.send_ime_state(text_input);
                     text_input.commit();
                     state.events_sink.push_window_event(WindowEvent::Ime(Ime::Enabled), window_id);
                 }
@@ -115,6 +117,10 @@ impl Dispatch<ZwpTextInputV3, TextInputData, WinitState> for TextInputState {
                 text_input_data.pending_preedit = None;
                 text_input_data.pending_commit = text;
             },
+            // zgx patch: deleted around the caret on `done`, before the commit.
+            TextInputEvent::DeleteSurroundingText { before_length, after_length } => {
+                text_input_data.pending_delete = Some((before_length as usize, after_length as usize));
+            },
             TextInputEvent::Done { .. } => {
                 let window_id = match text_input_data.surface.as_ref() {
                     Some(surface) => wayland::make_wid(surface),
@@ -123,10 +129,27 @@ impl Dispatch<ZwpTextInputV3, TextInputData, WinitState> for TextInputState {
 
                 // Clear preedit, unless all we'll be doing next is sending a new preedit.
                 if text_input_data.pending_commit.is_some()
+                    || text_input_data.pending_delete.is_some()
                     || text_input_data.pending_preedit.is_none()
                 {
                     state.events_sink.push_window_event(
                         WindowEvent::Ime(Ime::Preedit(String::new(), None)),
+                        window_id,
+                    );
+                }
+
+                // zgx patch: the input method changed the text (the next
+                // surrounding text told says so), deleting first, as the
+                // protocol orders it.
+                if text_input_data.pending_commit.is_some() || text_input_data.pending_delete.is_some()
+                {
+                    if let Some(window) = windows.get(&window_id) {
+                        window.lock().unwrap().ime_changed_text();
+                    }
+                }
+                if let Some((before_bytes, after_bytes)) = text_input_data.pending_delete.take() {
+                    state.events_sink.push_window_event(
+                        WindowEvent::Ime(Ime::DeleteSurrounding { before_bytes, after_bytes }),
                         window_id,
                     );
                 }
@@ -148,9 +171,6 @@ impl Dispatch<ZwpTextInputV3, TextInputData, WinitState> for TextInputState {
                         window_id,
                     );
                 }
-            },
-            TextInputEvent::DeleteSurroundingText { .. } => {
-                // Not handled.
             },
             _ => {},
         }
@@ -194,6 +214,9 @@ pub struct TextInputDataInner {
 
     /// The preedit to submit on `done`.
     pending_preedit: Option<Preedit>,
+
+    /// zgx patch: the bytes to delete before and after the caret on `done`.
+    pending_delete: Option<(usize, usize)>,
 }
 
 /// The state of the preedit.

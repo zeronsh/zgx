@@ -306,6 +306,28 @@ content purpose could not say email, URL, number, digits or phone (zgx's
 those content purposes (`seat/text_input/mod.rs`); other platforms ignore a
 purpose, as before. zgx-desktop sets it as an editor takes the input method.
 
+## Wayland: an input method reads the text around the caret, and deletes there
+
+text-input-v3 lets a client tell an input method the text around the
+caret (`set_surrounding_text`, with `set_text_change_cause`: whether the
+input method's own edit changed it) and an input method delete there
+(`delete_surrounding_text`, applied before its commit in the same `done`).
+winit sent neither and dropped the deletion, so an input method could not
+predict from the text before the caret nor correct what it had committed,
+as it does in GTK and Chrome.
+
+`platform::wayland::WindowExtWayland::set_ime_surrounding_text` (a no-op
+on X11) tells it, the cause input method after a `done` that committed or
+deleted (`ime_changed_text`), else other; it is kept and sent again as the
+input method is enabled and as the window gets the text input
+(`send_ime_state`, `window/state.rs`), and forgotten when the input method
+is turned off. Set before the input method is allowed, the enable carries
+it: wlroots forwards surrounding text only if the enable's commit had it. `Ime::DeleteSurrounding { before_bytes, after_bytes }`
+(`event.rs`) comes after the `done`'s empty preedit and before its commit
+(`seat/text_input/mod.rs`). zgx-desktop tells it the caret's line and
+applies the deletion; `scripts/wayland_ime_state_smoke.py` (zgx) checks
+both with an input method of its own.
+
 ## macOS: a trackpad's swipe between pages
 
 Safari, Finder and Xcode go back and forward on a trackpad's swipe between
