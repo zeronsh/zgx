@@ -1860,21 +1860,10 @@ fn glyphs_of<'a>(
         None => styled_glyphs(glyphs, runs, scale, |_, _| 0),
     }
 }
-/// The scale below which text is drawn for a low-density screen: glyphs on
-/// whole device pixels (`styled_glyphs`, on Linux: `WHOLE_PIXEL_GLYPHS`)
-/// and their coverage firmed (`FIRMS_GLYPHS`). At 2x and over, where a
-/// pixel is too small to see, glyphs keep their subpixel places and
-/// outlines' plain coverage.
+/// The scale below which text is drawn for a low-density screen: glyph
+/// coverage firmed where `FIRMS_GLYPHS` says. At 2x and over, where a
+/// pixel is too small to see, outlines keep their plain coverage.
 const SHARP_TEXT_BELOW: f32 = 2.;
-/// Whether glyphs below `SHARP_TEXT_BELOW` go on whole device pixels, as
-/// Linux's text does under full hinting: not on macOS, whose own text keeps
-/// them within the pixel at 1x too (AppKit's text fields place them by
-/// thirds of a pixel, Chrome's by quarters; on whole pixels, a glyph half a
-/// pixel along drew up to 3 levels a pixel off Chrome's), nor on Windows,
-/// where Chrome asks DirectWrite for subpixel places at every scale (a
-/// Geist 'p' on a whole pixel put its stem in one column at 222, where
-/// Chrome's spans two at 146 and 108).
-const WHOLE_PIXEL_GLYPHS: bool = !cfg!(any(target_os = "macos", target_os = "windows"));
 /// A glyph quad's `options.y` below `SHARP_TEXT_BELOW`: a mask whose coverage
 /// `draw.wgsl` firms by its colour (`firm`).
 const FIRM_GLYPH: f32 = 1.25;
@@ -1915,28 +1904,13 @@ fn styled_glyphs<'a>(
     while let Some(run) = runs.next() {
         // Most texts are one line: one allocation at its size.
         glyphs.reserve(run.glyphs.len());
-        // Below 2x, the line's start on a whole pixel, and each glyph on one
-        // counted from there: a line that only moves keeps its spacing (on
-        // Linux: `WHOLE_PIXEL_GLYPHS`).
-        let sharp = WHOLE_PIXEL_GLYPHS && scale < SHARP_TEXT_BELOW;
         // Each line's baseline on a whole device pixel, where CSS puts it.
         let baseline = baselines.of(&run, &runs, scale);
-        let line_start = match run.glyphs.first() {
-            Some(glyph) if sharp => (glyph.x + glyph.font_size * glyph.x_offset) * scale,
-            _ => 0.,
-        };
         for glyph in run.glyphs {
-            // Below 2x, each glyph on the nearest whole device pixel (its
-            // subpixel bin zero), as fully hinted Linux text is: a stem a quarter
-            // pixel off lands on two columns at part strength, which reads
-            // as blur on a ~96 dpi screen. Its line keeps its layout.
-            let p = if sharp {
-                let exact = (glyph.x + glyph.font_size * glyph.x_offset) * scale;
-                let placed = line_start.round() + (exact - line_start).round();
-                glyph.physical((placed - exact, 0.), scale)
-            } else {
-                glyph.physical((0., 0.), scale)
-            };
+            // Each glyph in its subpixel place at every scale, as Chrome's
+            // text is on macOS (by quarters), Linux (as fontconfig hints by
+            // default) and Windows (DirectWrite's, by sixths).
+            let p = glyph.physical((0., 0.), scale);
             let run_index = style(run.line_i, glyph);
             let key = p.cache_key;
             // macOS: hinted at 1x only, as Core Text draws (`hinted_at`).
