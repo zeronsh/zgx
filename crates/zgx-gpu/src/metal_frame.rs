@@ -79,16 +79,17 @@ pub(crate) struct MetalFrame {
     device: Retained<ProtocolObject<dyn MTLDevice>>,
     /// (wgpu's, whose Metal queue is replaced as a window rests: `renew_queue`.)
     queue: wgpu::Queue,
-    full: Pipeline,
-    full_clear: Pipeline,
+    /// `Shading::Plain`'s (`fs_plain`), blending and replacing.
+    plain: Pipeline,
+    plain_clear: Pipeline,
     basic: Pipeline,
     opaque: Pipeline,
     copy_offset: Pipeline,
-    /// The quads' library (draw.metal), for `shadow`.
+    /// The quads' library (draw.metal), for `full`.
     draw: Library,
-    /// `Shading::Shadow`'s pipeline (`shade`, `full` being `shade_plain`),
-    /// made with the first frame drawing a tiled shadow (`None`: it wasn't).
-    shadow: std::cell::OnceCell<Option<Pipeline>>,
+    /// `Shading::Full`'s pipeline (`fs`, a shadow's corner tiles too), made
+    /// with the first frame drawing one (`None`: it wasn't).
+    full: std::cell::OnceCell<Option<Pipeline>>,
     /// Compiled with the first filter (None: not here).
     blur: std::cell::OnceCell<Option<Blur>>,
     /// Layer effects' pipelines (effects.wgsl), with the first effect.
@@ -201,8 +202,8 @@ pub(crate) struct BlurRecords<'a> {
 /// and copies' pipelines, and the backdrop blur's.
 pub(crate) struct Parts {
     device: Retained<ProtocolObject<dyn MTLDevice>>,
-    full: Pipeline,
-    full_clear: Pipeline,
+    plain: Pipeline,
+    plain_clear: Pipeline,
     basic: Pipeline,
     opaque: Pipeline,
     copy_offset: Pipeline,
@@ -237,8 +238,8 @@ impl Parts {
             library.pipeline(&raw, vertex, fragment, MTLPixelFormat::BGRA8Unorm, blend)
         };
         Ok(Self {
-            full: pipeline(&draw, "vs", "fs_plain", Blend::Over)?,
-            full_clear: pipeline(&draw, "vs", "fs_plain", Blend::Replace)?,
+            plain: pipeline(&draw, "vs", "fs_plain", Blend::Over)?,
+            plain_clear: pipeline(&draw, "vs", "fs_plain", Blend::Replace)?,
             basic: pipeline(&draw, "vs_basic", "fs_basic", Blend::Over)?,
             opaque: pipeline(&draw, "vs_basic", "fs_basic", Blend::Replace)?,
             copy_offset: pipeline(&copy, "vs", "fs", Blend::Replace)?,
@@ -278,8 +279,8 @@ impl MetalFrame {
         };
         let Parts {
             device: raw,
-            full,
-            full_clear,
+            plain,
+            plain_clear,
             basic,
             opaque,
             copy_offset,
@@ -287,13 +288,13 @@ impl MetalFrame {
             blur,
         } = parts;
         Ok(Self {
-            full,
-            full_clear,
+            plain,
+            plain_clear,
             basic,
             opaque,
             copy_offset,
             draw,
-            shadow: std::cell::OnceCell::new(),
+            full: std::cell::OnceCell::new(),
             device: raw,
             queue: queue.clone(),
             blur: blur.map_or_else(std::cell::OnceCell::new, |blur| {
@@ -609,7 +610,7 @@ impl MetalFrame {
         });
         let [full, basic, opaque] = pipelines.as_ref()?;
         match shading {
-            Shading::Full => Some(full.clone()),
+            Shading::Full | Shading::Plain => Some(full.clone()),
             Shading::Basic => Some(basic.clone()),
             Shading::Opaque => Some(opaque.clone()),
             _ => None,
@@ -617,9 +618,9 @@ impl MetalFrame {
     }
     fn pipeline(&self, shading: Shading) -> Pipeline {
         match shading {
-            Shading::Full => self.full.clone(),
-            Shading::Shadow => self
-                .shadow
+            Shading::Plain => self.plain.clone(),
+            Shading::Full => self
+                .full
                 .get_or_init(|| {
                     self.draw
                         .pipeline(
@@ -632,7 +633,7 @@ impl MetalFrame {
                         .ok()
                 })
                 .clone()
-                .unwrap_or_else(|| self.full.clone()),
+                .unwrap_or_else(|| self.plain.clone()),
             Shading::Basic => self.basic.clone(),
             Shading::Opaque => self.opaque.clone(),
             Shading::Polyline => self
@@ -646,26 +647,26 @@ impl MetalFrame {
                 .get(&id)
                 .and_then(Compiled::get)
                 .map(|pipeline| pipeline.0.clone())
-                .unwrap_or_else(|| self.full.clone()),
+                .unwrap_or_else(|| self.plain.clone()),
             Shading::ImageEffect => self
                 .image_effects
                 .get()
                 .cloned()
                 .flatten()
-                .unwrap_or_else(|| self.full.clone()),
+                .unwrap_or_else(|| self.plain.clone()),
             Shading::Continuous => self
                 .corners
                 .get()
                 .cloned()
                 .flatten()
-                .unwrap_or_else(|| self.full.clone()),
+                .unwrap_or_else(|| self.plain.clone()),
             // Frames with layer shaders or blend modes take the wgpu path,
             // as layers' own frames (gradient text's) do.
             Shading::Filter(_)
             | Shading::Blend
             | Shading::FilterBlend(_)
             | Shading::SourceIn
-            | Shading::Behind => self.full.clone(),
+            | Shading::Behind => self.plain.clone(),
         }
     }
 }
@@ -676,7 +677,7 @@ enum Bound {
     Quads(Shading),
     /// As `Quads`, sampling the nearest texel (`Pass::nearest`).
     Nearest(Shading),
-    FullClear,
+    PlainClear,
     CopyOffset,
 }
 
@@ -994,7 +995,7 @@ impl Frame {
             Bound::Nearest(shading) => frame
                 .nearest_pipeline(shading)
                 .unwrap_or_else(|| frame.pipeline(shading)),
-            Bound::FullClear => frame.full_clear.clone(),
+            Bound::PlainClear => frame.plain_clear.clone(),
             Bound::CopyOffset => frame.copy_offset.clone(),
         };
         self.encoder.setRenderPipelineState(&pipeline);
@@ -1039,7 +1040,7 @@ impl Frame {
         let bound = match (shading, clear) {
             (
                 Shading::Full
-                | Shading::Shadow
+                | Shading::Plain
                 | Shading::Fill(_)
                 | Shading::Filter(_)
                 | Shading::Blend
@@ -1050,7 +1051,7 @@ impl Frame {
                 | Shading::Behind
                 | Shading::Continuous,
                 true,
-            ) => Bound::FullClear,
+            ) => Bound::PlainClear,
             (Shading::Basic | Shading::Opaque, true) => Bound::Quads(Shading::Opaque),
             (shading, false) if self.nearest => Bound::Nearest(shading),
             (shading, false) => Bound::Quads(shading),

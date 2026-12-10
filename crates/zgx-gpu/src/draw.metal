@@ -445,18 +445,6 @@ metal::float4 shade(
     return _e4;
 }
 
-metal::float4 shade_plain(
-    Out input_2,
-    constant metal::float4& viewport,
-    metal::texture2d<float, metal::access::sample> atlas,
-    device type_6 const& regions,
-    metal::sampler tex_sampler,
-    constant _mslBufferSizes& _buffer_sizes
-) {
-    metal::float4 _e4 = shade_texel(input_2, metal::float4 {}, false, false, viewport, atlas, regions, tex_sampler, _buffer_sizes);
-    return _e4;
-}
-
 metal::float4 basic(
     Basic v_8,
     metal::texture2d<float, metal::access::sample> atlas,
@@ -614,8 +602,8 @@ fragment fs_plainOutput fs_plain(
         metal::coord::normalized
     );
     const Out v_2 = { position_3, varyings_2.uv, {}, varyings_2.color, varyings_2.point, {}, varyings_2.fade, varyings_2.options, varyings_2.shape, varyings_2.border, varyings_2.mask };
-    metal::float4 _e1 = shade_plain(v_2, viewport, atlas, regions, tex_sampler, _buffer_sizes);
-    return fs_plainOutput { _e1 };
+    metal::float4 _e4 = shade_texel(v_2, metal::float4 {}, false, false, viewport, atlas, regions, tex_sampler, _buffer_sizes);
+    return fs_plainOutput { _e4 };
 }
 
 

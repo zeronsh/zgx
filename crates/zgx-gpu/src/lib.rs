@@ -902,17 +902,18 @@ fn region_index(regions: &mut Vec<Region>, region: Option<Region>) -> f32 {
 /// How a quad is drawn, where drawing is split (see `push_draw`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Shading {
-    /// Corners, borders, shadows, fades, masks or transforms: `shade`.
+    /// Corners, borders, shadows, fades, masks or transforms: `shade`, a
+    /// box shadow's corner tiles too.
     Full,
     /// Colour, or colour times a texture sample: `basic`.
     Basic,
     /// An opaque flat colour: `basic` without blending, which reads every
     /// pixel it writes. Same pixels.
     Opaque,
-    /// A box shadow read from its corner tiles (`shadow_tile`): `shade`, the
-    /// full shader being `shade_plain`, without their code (draw.wgsl).
-    /// Draws whatever `Full` draws, to the same bytes.
-    Shadow,
+    /// `Full` without a box shadow's corner tiles (`fs_plain`, their code
+    /// left out: draw.wgsl), where `shading` finds a quad reads none. Draws
+    /// whatever `Full` draws but a tiled shadow, to the same bytes.
+    Plain,
     /// `shade` with corners `CornerCurve::Continuous`, where `shape.w` says
     /// so (`continuous_source`): its own pipeline, compiled when a box first
     /// asks for it. Draws whatever `Full` draws, to the same bytes.
@@ -948,27 +949,14 @@ enum Shading {
     /// box, marks, selection and shadows under its filled glyphs.
     Behind,
 }
-/// A quad the basic shader can't draw: `Shading::Shadow` if a box shadow
-/// read from its corner tiles (`shape.y` their side, `shape.z` its sigma,
-/// as draw.wgsl asks: not a continuous corner's, nor transformed).
+/// A quad the basic shader can't draw: `Shading::Plain` unless a box
+/// shadow read from its corner tiles (`shape.y` their side, `shape.z` its
+/// sigma, as draw.wgsl asks: not a continuous corner's, nor transformed).
 #[inline(always)]
 fn full_shading(quad: &Quad) -> Shading {
     match quad.shape[1] > 0. && quad.shape[2] > 0. && quad.shape[3] < 1.5 {
-        true if quad.options[2] < 0.5 => Shading::Shadow,
-        _ => Shading::Full,
-    }
-}
-/// A full draw not split into runs (`push_draw`): `Shading::Shadow` whole
-/// if a shadow among its quads reads its corner tiles.
-#[cold]
-#[inline(never)]
-fn unsplit_shading(quads: &[Quad]) -> Shading {
-    match quads
-        .iter()
-        .any(|quad| full_shading(quad) == Shading::Shadow)
-    {
-        true => Shading::Shadow,
-        false => Shading::Full,
+        true if quad.options[2] < 0.5 => Shading::Full,
+        _ => Shading::Plain,
     }
 }
 fn shading(quad: &Quad, scale: f32) -> Shading {
@@ -1014,13 +1002,15 @@ struct QuadPipelines {
     /// whose frames Metal encodes directly (metal_frame.rs) needs none.
     shader: std::cell::OnceCell<wgpu::ShaderModule>,
     layout: wgpu::PipelineLayout,
-    full: std::cell::OnceCell<wgpu::RenderPipeline>,
-    full_clear: std::cell::OnceCell<wgpu::RenderPipeline>,
+    /// `Shading::Plain`'s (`Stage::Plain`), and replacing (a region's
+    /// background, where drawing isn't split).
+    plain: std::cell::OnceCell<wgpu::RenderPipeline>,
+    plain_clear: std::cell::OnceCell<wgpu::RenderPipeline>,
     basic: std::cell::OnceCell<wgpu::RenderPipeline>,
     basic_clear: std::cell::OnceCell<wgpu::RenderPipeline>,
-    /// `Shading::Shadow`'s (`Stage::Full`), and that of a shading whose
-    /// own pipeline isn't there.
-    shadow: std::cell::OnceCell<wgpu::RenderPipeline>,
+    /// `Shading::Full`'s (`Stage::Full`), and that of a shading whose own
+    /// pipeline isn't there.
+    full: std::cell::OnceCell<wgpu::RenderPipeline>,
     /// `Shading::SourceIn`'s and `Shading::Behind`'s: gradient text's.
     source_in: std::cell::OnceCell<wgpu::RenderPipeline>,
     behind: std::cell::OnceCell<wgpu::RenderPipeline>,
@@ -1049,14 +1039,14 @@ impl QuadPipelines {
     /// The pipeline drawing quads of `shading`.
     fn get(&self, shading: Shading) -> &wgpu::RenderPipeline {
         let (cell, stage, blend) = match shading {
-            Shading::Full => (&self.full, Stage::Plain, Some(OVER)),
-            Shading::Shadow
+            Shading::Plain => (&self.plain, Stage::Plain, Some(OVER)),
+            Shading::Full
             | Shading::Fill(_)
             | Shading::Filter(_)
             | Shading::Blend
             | Shading::FilterBlend(_)
             | Shading::ImageEffect
-            | Shading::Continuous => (&self.shadow, Stage::Full, Some(OVER)),
+            | Shading::Continuous => (&self.full, Stage::Full, Some(OVER)),
             Shading::Basic => (&self.basic, Stage::Basic, Some(OVER)),
             Shading::Opaque => (&self.basic_clear, Stage::Basic, None),
             Shading::Polyline => return &self.polylines().pipeline,
@@ -1084,8 +1074,8 @@ impl QuadPipelines {
     fn take_warm(&self) {
         if let Some(warm) = self.warm.take() {
             let _ = self.shader.set(warm.shader);
-            let _ = self.full.set(warm.full);
-            let _ = self.full_clear.set(warm.full_clear);
+            let _ = self.plain.set(warm.plain);
+            let _ = self.plain_clear.set(warm.plain_clear);
             let _ = self.basic.set(warm.basic);
             let _ = self.basic_clear.set(warm.basic_clear);
         }
@@ -1136,11 +1126,11 @@ impl QuadPipelines {
         if basic {
             self.get(Shading::Opaque)
         } else {
-            if let Some(pipeline) = self.full_clear.get() {
+            if let Some(pipeline) = self.plain_clear.get() {
                 return pipeline;
             }
             self.take_warm();
-            self.full_clear.get_or_init(|| {
+            self.plain_clear.get_or_init(|| {
                 quad_pipeline(
                     &self.device,
                     self.shader(),
@@ -1170,7 +1160,7 @@ const SPLIT_PIXELS: f32 = 32_768.;
 fn push_draw(
     draws: &mut Vec<Draw>,
     quads: &[Quad],
-    mut draw: Draw,
+    draw: Draw,
     split: bool,
     polylines: bool,
     scale: f32,
@@ -1188,9 +1178,6 @@ fn push_draw(
                 | Shading::ImageEffect
                 | Shading::Continuous
         );
-    if !split && matches!(draw.shading, Shading::Full) {
-        draw.shading = unsplit_shading(&quads[draw.start as usize..draw.end as usize]);
-    }
     if !(split || polylines) || draw.end <= draw.start {
         draws.push(draw);
         return;
@@ -1210,14 +1197,14 @@ fn push_draw(
     let mut start = draw.start;
     while start < draw.end {
         let kind = kind_of(&quads[start as usize]);
-        let shadow = matches!(kind, Shading::Shadow);
+        let tiled = matches!(kind, Shading::Full);
         let mut end = start + 1;
-        // (A shadow's run takes its box's full quads after it: `fs` draws
-        // them as `fs_plain` does, and a box apart from its shadow made a
-        // shadowed card two draws, which cost more than the tiles' code.)
+        // (A tiled shadow's run takes its box's plain quads after it: `fs`
+        // draws them as `fs_plain` does, and a box apart from its shadow made
+        // a shadowed card two draws, which cost more than the tiles' code.)
         while end < draw.end && {
             let next = kind_of(&quads[end as usize]);
-            next == kind || shadow && matches!(next, Shading::Full)
+            next == kind || tiled && matches!(next, Shading::Plain)
         } {
             end += 1;
         }
@@ -4532,7 +4519,7 @@ struct Picks<'p> {
 impl<'p> Picks<'p> {
     fn get(&self, shading: Shading) -> &'p wgpu::RenderPipeline {
         match shading {
-            Shading::Full
+            Shading::Plain
             | Shading::Fill(_)
             | Shading::Filter(_)
             | Shading::Blend
@@ -4541,9 +4528,10 @@ impl<'p> Picks<'p> {
             | Shading::Continuous => self.full,
             Shading::Basic => self.basic,
             Shading::Opaque => self.opaque,
-            // Its own beside a full shader without the tiles (`Stage::Plain`);
-            // single-pass presentation's, `fs_both`, draws them.
-            Shading::Shadow => self.quads.map_or(self.full, |quads| quads.get(shading)),
+            // Its own beside the plain stage (`Stage::Plain`, a layer's
+            // frames); single-pass presentation's, `fs_both`, draws a shadow's
+            // corner tiles.
+            Shading::Full => self.quads.map_or(self.full, |quads| quads.get(shading)),
             Shading::Polyline => self.polyline.expect("made for a frame with polylines"),
             // Drawn in a gradient text's layer alone (`gradient_text_quads`).
             Shading::SourceIn | Shading::Behind => {
@@ -4604,9 +4592,9 @@ fn merged_shading(a: Shading, b: Shading) -> Option<Shading> {
     let cost = |shading| match shading {
         Shading::Opaque => Some(0),
         Shading::Basic => Some(1),
-        Shading::Full => Some(2),
+        Shading::Plain => Some(2),
         // Draws all of those, and is never drawn by them.
-        Shading::Shadow => Some(3),
+        Shading::Full => Some(3),
         // Draws all of those too (its shader is `shade`, its corners asked).
         Shading::Continuous => Some(4),
         Shading::Fill(_)
@@ -5407,9 +5395,9 @@ impl GpuContext {
             device: device.clone(),
             shader: Default::default(),
             layout: quad_layout.clone(),
+            plain: Default::default(),
+            plain_clear: Default::default(),
             full: Default::default(),
-            full_clear: Default::default(),
-            shadow: Default::default(),
             basic: Default::default(),
             basic_clear: Default::default(),
             source_in: Default::default(),
@@ -10720,7 +10708,7 @@ impl GpuRenderer {
         let draw = &mut kept.draws[kept_item.draws.start as usize];
         draw.shading = match self.split_shading {
             true => shading(stored, self.scale),
-            false => full_shading(stored),
+            false => Shading::Full,
         };
         draw.clip = match whole_clip || rect_inside(rect, limit) {
             true => viewport,
@@ -10803,7 +10791,7 @@ impl GpuRenderer {
                     kept.draws[kept_item.draws.start as usize] = Draw {
                         shading: match self.split_shading {
                             true => shading(&quad, self.scale),
-                            false => full_shading(&quad),
+                            false => Shading::Full,
                         },
                         source: TextureSource::Atlas,
                         blur: None,
@@ -14213,7 +14201,6 @@ impl GpuRenderer {
                 .map(|shader| state.device.app_shader(shader, kind, wait));
             // Glass not compiled yet isn't drawn, as Direct3D 12's blended
             // draw waits for its pipeline; anything else draws as painted.
-            // (`fs`, which draws a shadow's corner tiles, as the shader does.)
             let glass = kind == AppShader::FilterBlend;
             match ready {
                 Some(Some(true)) => {}
@@ -14221,11 +14208,11 @@ impl GpuRenderer {
                     awaited = true;
                     match glass {
                         true => draw.end = draw.start,
-                        false => draw.shading = Shading::Shadow,
+                        false => draw.shading = Shading::Full,
                     }
                 }
                 _ if glass => draw.end = draw.start,
-                _ => draw.shading = Shading::Shadow,
+                _ => draw.shading = Shading::Full,
             }
         }
         self.images_awaited |= awaited;
@@ -14256,7 +14243,7 @@ impl GpuRenderer {
             // the rest of the box is drawn.
             if draw.shading == Shading::Continuous && draw.end > draw.start {
                 d3d11_frame::left_out("continuous corners (drawn circular)");
-                draw.shading = Shading::Shadow;
+                draw.shading = Shading::Full;
             }
         }
     }
@@ -14278,7 +14265,7 @@ impl GpuRenderer {
                 (
                     _,
                     Shading::Full
-                    | Shading::Shadow
+                    | Shading::Plain
                     | Shading::Basic
                     | Shading::Opaque
                     | Shading::Polyline
@@ -15175,7 +15162,7 @@ impl GpuRenderer {
             }
             let quads = &self.context.inner.quads;
             let picks = Picks {
-                full: quads.get(Shading::Full),
+                full: quads.get(Shading::Plain),
                 clear: quads.clear(false),
                 basic: quads.get(Shading::Basic),
                 opaque: quads.get(Shading::Opaque),
@@ -15789,7 +15776,7 @@ impl GpuRenderer {
                                 open.pixels
                             } + if merged == shading { 0. } else { pixels };
                             let budget = match merged {
-                                Shading::Full | Shading::Shadow | Shading::Continuous => {
+                                Shading::Full | Shading::Plain | Shading::Continuous => {
                                     PROMOTED_FULL_PIXELS
                                 }
                                 _ => PROMOTED_PIXELS,
@@ -22465,9 +22452,9 @@ fn parsed_module(
 enum Stage {
     /// `basic`: `Shading::Basic`'s and `Shading::Opaque`'s.
     Basic,
-    /// `shade_plain`: `Shading::Full`'s.
+    /// `fs_plain`: `Shading::Plain`'s.
     Plain,
-    /// `shade`, a shadow's corner tiles too: `Shading::Shadow`'s, gradient
+    /// `shade`, a shadow's corner tiles too: `Shading::Full`'s, gradient
     /// text's, and those of shadings whose own pipeline isn't there.
     Full,
 }

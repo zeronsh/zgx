@@ -108,12 +108,6 @@ fn shadow_outside(v:Out)->f32 {
  return 1.-rounded(box,radii,0.,v.point);
 }
 fn shade(input:Out)->vec4<f32> { return shade_texel(input,vec4f(),false,true); }
-// `shade` but a box shadow's corner tiles, which it reads as blurred as the
-// shadow's sigma (`tiles`, false here: the compiler leaves their code out).
-// Code a fragment shader holds slows every pixel it shades, taken or not
-// (the tiles' cost every full quad 2 to 4% of the GPU's time): `Shading::Full`
-// draws with this, and a tiled shadow's quads with `shade` (`Shading::Shadow`).
-fn shade_plain(input:Out)->vec4<f32> { return shade_texel(input,vec4f(),false,false); }
 // Where `at` (a pixel's centre, device pixels) lies from the middle of
 // `box` (logical), in logical units: the box's middle on a 64th of a device
 // pixel, so a box moved by whole pixels gives what it gave.
@@ -122,7 +116,7 @@ fn centred(at:vec2<f32>, box:vec4<f32>)->vec2<f32> {
 }
 // `shade` with the texel `given` when `has_texel` (image_effects.wgsl's,
 // which works it out), rather than sampled at `uv`; a shadow's corner tiles
-// when `tiles` (`shade_plain`).
+// when `tiles` (`fs_plain` reads none).
 fn shade_texel(input:Out, given:vec4<f32>, has_texel:bool, tiles:bool)->vec4<f32> {
  // Where the pixel is, in logical units: from its own position, so a quad
  // drawn in pieces (`push_panel`) shades every pixel as the whole would. A
@@ -224,7 +218,12 @@ fn shade_texel(input:Out, given:vec4<f32>, has_texel:bool, tiles:bool)->vec4<f32
  return tinted(v.mask.x,select(vec4(color.rgb*color.a,color.a),vec4(rgb*scale,color.a),premultiplied));
 }
 @fragment fn fs(v:Out)->@location(0) vec4<f32> { return shade(v); }
-@fragment fn fs_plain(v:Out)->@location(0) vec4<f32> { return shade_plain(v); }
+// `fs` but a box shadow's corner tiles, which it reads as blurred as the
+// shadow's sigma (`tiles` false: the compiler leaves their code out). Code a
+// fragment shader holds slows every pixel it shades, taken or not (the
+// tiles' cost every full quad 2 to 4% of the GPU's time): `Shading::Plain`
+// draws with this, a tiled shadow's quads with `fs` (`Shading::Full`).
+@fragment fn fs_plain(v:Out)->@location(0) vec4<f32> { return shade_texel(v,vec4f(),false,false); }
 // Single-pass presentation: the same colour to the retained target and the drawable.
 struct Both { @location(0) retained:vec4<f32>, @location(1) drawable:vec4<f32> }
 @fragment fn fs_both(v:Out)->Both { let c=shade(v); return Both(c,c); }

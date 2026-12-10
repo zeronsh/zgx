@@ -76,8 +76,8 @@ static THREADED: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
 /// draw.wgsl's and copy_offset.wgsl's entry points, compiled ahead.
 const DRAW_VS: &[u8] = include_bytes!("dxbc/draw_vs.dxbc");
 const DRAW_FS: &[u8] = include_bytes!("dxbc/draw_fs.dxbc");
-/// `fs` without a shadow's corner tiles: `Shading::Full`'s (draw.wgsl's
-/// `shade_plain`).
+/// `fs` without a shadow's corner tiles: `Shading::Plain`'s (draw.wgsl's
+/// `fs_plain`).
 const DRAW_FS_PLAIN: &[u8] = include_bytes!("dxbc/draw_fs_plain.dxbc");
 const BASIC_VS: &[u8] = include_bytes!("dxbc/draw_vs_basic.dxbc");
 const BASIC_FS: &[u8] = include_bytes!("dxbc/draw_fs_basic.dxbc");
@@ -151,8 +151,10 @@ pub(crate) fn left_out_so_far() -> Vec<&'static str> {
 /// What a draw binds: shaders, their input layout and blending.
 #[derive(Clone, Copy, PartialEq)]
 enum Bound {
-    Full,
-    FullClear,
+    /// `fs_plain`: `Shading::Plain`'s, and the vertex stage, layout and
+    /// blending app shaders' pixel stages draw with.
+    Plain,
+    PlainClear,
     Basic,
     Opaque,
     Copy,
@@ -160,8 +162,8 @@ enum Bound {
     /// Gradient text's (`Shading::SourceIn`, `Shading::Behind`).
     SourceIn,
     Behind,
-    /// `Shading::Shadow`'s: `fs`, `Full` being `fs_plain`.
-    Shadow,
+    /// `Shading::Full`'s: `fs`, a shadow's corner tiles too.
+    Full,
 }
 
 /// What an app's shader draws as: a shader fill (`Shading::Fill`) or a
@@ -459,8 +461,8 @@ impl Device {
             state.ok_or_else(|| GpuError("Direct3D 11 made no blend state".into()))
         };
         let (full_vs, basic_vs) = (vertex(DRAW_VS)?, vertex(BASIC_VS)?);
-        let (full_fs, basic_fs) = (pixel(DRAW_FS_PLAIN)?, pixel(BASIC_FS)?);
-        let shadow_fs = pixel(DRAW_FS)?;
+        let (plain_fs, basic_fs) = (pixel(DRAW_FS_PLAIN)?, pixel(BASIC_FS)?);
+        let full_fs = pixel(DRAW_FS)?;
         let (full_layout, basic_layout) = (layout(&quads, DRAW_VS)?, layout(&quads, BASIC_VS)?);
         // Premultiplied alpha, as wgpu's PREMULTIPLIED_ALPHA_BLENDING, or
         // the colour replacing the target's; and lib.rs's SOURCE_IN and
@@ -479,8 +481,8 @@ impl Device {
             blend: blend.clone(),
         };
         let pipelines = [
-            pipeline(&full_vs, &full_fs, &full_layout, &over),
-            pipeline(&full_vs, &full_fs, &full_layout, &replace),
+            pipeline(&full_vs, &plain_fs, &full_layout, &over),
+            pipeline(&full_vs, &plain_fs, &full_layout, &replace),
             pipeline(&basic_vs, &basic_fs, &basic_layout, &over),
             pipeline(&basic_vs, &basic_fs, &basic_layout, &replace),
             Pipeline {
@@ -495,9 +497,9 @@ impl Device {
                 layout: layout(&quads, POLYLINE_VS)?,
                 blend: over.clone(),
             },
-            pipeline(&full_vs, &shadow_fs, &full_layout, &source_in),
-            pipeline(&full_vs, &shadow_fs, &full_layout, &behind),
-            pipeline(&full_vs, &shadow_fs, &full_layout, &over),
+            pipeline(&full_vs, &full_fs, &full_layout, &source_in),
+            pipeline(&full_vs, &full_fs, &full_layout, &behind),
+            pipeline(&full_vs, &full_fs, &full_layout, &over),
         ];
         // Replacing, as effects.wgsl's pipelines write (no blending).
         let effect_vs = vertex(EFFECTS_VS)?;
@@ -1419,7 +1421,7 @@ impl Chain {
         let rtv = target.rtv.clone().expect("a render target");
         let context = &device.context;
         // Replacing, as a pass's pipeline writes (no blending).
-        let replace = &device.pipelines[Bound::FullClear as usize].blend;
+        let replace = &device.pipelines[Bound::PlainClear as usize].blend;
         // SAFETY: Live objects of this device, bound to its context; the
         // target is no texture it samples (`inputs` binds another, or
         // `nothing`), and what it last sampled is unbound before the target
@@ -2264,7 +2266,7 @@ impl Frame<'_> {
         };
         // Replacing (no blending), with the full pipeline's vertex stage
         // and layout.
-        self.bind(Bound::FullClear);
+        self.bind(Bound::PlainClear);
         self.current = None;
         self.scissor(rect);
         // SAFETY: A pixel stage reading what the full vertex stage writes
@@ -2391,7 +2393,7 @@ impl Frame<'_> {
                 shader
             });
             if let Some(pixel) = pixel {
-                self.bind(Bound::Full);
+                self.bind(Bound::Plain);
                 self.current = None;
                 // SAFETY: A pixel stage reading what the full vertex stage
                 // writes (draw.wgsl's `Out`), in the registers it binds.
@@ -2412,7 +2414,7 @@ impl Frame<'_> {
                 .get(&key)
                 .and_then(|entry| entry.pixel.as_ref()?.as_ref())
             {
-                self.bind(Bound::Full);
+                self.bind(Bound::Plain);
                 self.current = None;
                 // SAFETY: A pixel stage reading what the full vertex stage
                 // writes (the same `Out`, from draw.wgsl), in the registers it
@@ -2425,17 +2427,17 @@ impl Frame<'_> {
         }
         let bound = match (shading, clear) {
             (Shading::Basic | Shading::Opaque, true) => Bound::Opaque,
-            (_, true) => Bound::FullClear,
+            (_, true) => Bound::PlainClear,
             (Shading::Basic, false) => Bound::Basic,
             (Shading::Opaque, false) => Bound::Opaque,
             (Shading::Polyline, false) => Bound::Polyline,
             (Shading::SourceIn, false) => Bound::SourceIn,
             (Shading::Behind, false) => Bound::Behind,
             // Continuous corners drawn circular (`GpuRenderer::d3d11_leave_out`)
-            // and shaders still compiling come as `Shadow`.
-            (Shading::Shadow, false) => Bound::Shadow,
+            // and shaders still compiling come as `Full`.
+            (Shading::Full, false) => Bound::Full,
             // Nothing else is drawn here (`GpuRenderer::d3d11_lacks`).
-            (_, false) => Bound::Full,
+            (_, false) => Bound::Plain,
         };
         self.bind(bound);
         self.draw(instances);
