@@ -725,3 +725,16 @@ fn messages_loaded_on_an_interface_end_with_it() {
 // Composition.
 #[path = "abi/compose.rs"]
 mod compose;
+
+/// A set `basis` wins over `w` along a row, from Odin as from Luau.
+#[test]
+fn a_set_basis_wins_over_the_width() {
+    let h = Headless::new();
+    let mut t = Tree::default();
+    let label = t.node(kind::TEXT, &[str_prop("inner")], &[]);
+    let inner = t.node(kind::COLUMN, &[num("w", 50.), num("h", 10.)], &[label]);
+    let item = t.node(kind::COLUMN, &[num("w", 200.), num("basis", 80.)], &[inner]);
+    t.node(kind::ROW, &[num("w", 400.)], &[item]);
+    h.mount(&t);
+    assert_eq!(bounds(&h, "inner", 2)[2], 80.);
+}
