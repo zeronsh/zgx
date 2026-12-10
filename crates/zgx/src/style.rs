@@ -865,6 +865,8 @@ pub(crate) struct LayerStyles {
     pub(crate) drop_shadow: Option<crate::scene::DropShadow>,
     /// `Styled::clip_shape`.
     pub(crate) clip_shape: Option<crate::scene::ClipShape>,
+    /// `Styled::clip_shape_box`.
+    pub(crate) clip_shape_box: Option<crate::scene::ShapeBox>,
 }
 impl ColdStyles {
     /// What paints it as a layer, to set one.
@@ -886,6 +888,10 @@ impl ColdStyles {
     /// `Styled::clip_shape`.
     pub(crate) fn clip_shape(&self) -> Option<&crate::scene::ClipShape> {
         self.layers.as_ref()?.clip_shape.as_ref()
+    }
+    /// `Styled::clip_shape_box`.
+    pub(crate) fn clip_shape_box(&self) -> Option<crate::scene::ShapeBox> {
+        self.layers.as_ref()?.clip_shape_box
     }
 }
 /// How an image sits in its box: `Styled::object_fit` and `object_position`.
@@ -1115,6 +1121,9 @@ impl RareStyles {
                 }
                 if theirs.clip_shape.is_some() {
                     mine.clip_shape = theirs.clip_shape.clone();
+                }
+                if theirs.clip_shape_box.is_some() {
+                    mine.clip_shape_box = theirs.clip_shape_box;
                 }
             }
             if theirs.z.is_some() {
@@ -2954,6 +2963,15 @@ pub trait Styled: Sized {
     fn clip_shape(mut self, shape: crate::scene::ClipShape) -> Self {
         let cold = self.styles_mut().rare_mut().cold.get_or_insert_default();
         cold.layers_mut().clip_shape = Some(shape);
+        self
+    }
+    /// Take `clip_shape`'s lengths of `reference` (CSS `clip-path`'s
+    /// geometry box: `ShapeBox::Padding`, `Content` or `Margin`) rather than
+    /// the view's border box.
+    #[doc(hidden)]
+    fn clip_shape_box(mut self, reference: crate::scene::ShapeBox) -> Self {
+        let cold = self.styles_mut().rare_mut().cold.get_or_insert_default();
+        cold.layers_mut().clip_shape_box = Some(reference);
         self
     }
     /// Where `mask`'s image lies, from the node's laid-out origin.

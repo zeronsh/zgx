@@ -199,7 +199,7 @@ fn gradients_and_shadows_from_arrays_reach_the_scene() {
 #[test]
 fn a_clip_shape_from_a_binding_reaches_the_scene() {
     use zgx::layout::Length::{Percent, Px};
-    use zgx::scene::{ClipShape, ShapeRadius};
+    use zgx::scene::{ClipShape, ShapeBox, ShapeRadius};
     let pack = |x: f32, y: f32| u64::from(x.to_bits()) | (u64::from(y.to_bits()) << 32);
     let clip = |a: f32, b: u64, at: (f32, f32)| RawProp {
         prop: style("clip_path"),
@@ -276,8 +276,9 @@ fn a_clip_shape_from_a_binding_reaches_the_scene() {
             c: 0,
             ..clip(0., 0, (0., 0.))
         },
+        // The word's second byte names the box: 2, the content box.
         RawProp {
-            word: 4,
+            word: 4 | 2 << 8,
             a: sides.as_ptr() as usize as u64,
             b: 4,
             c: 0,
@@ -318,10 +319,17 @@ fn a_clip_shape_from_a_binding_reaches_the_scene() {
     ui.mount(unsafe { zgx_script::native::build(&raw) });
     ui.prepare_frame();
     let scene = ui.scene.borrow();
-    let shapes: Vec<_> = nodes(&ui)
+    let clipped: Vec<_> = nodes(&ui)
         .into_iter()
-        .filter_map(|at| scene.clip_shape(at).cloned())
+        .filter(|&at| scene.clip_shape(at).is_some())
         .collect();
+    let shapes: Vec<_> = clipped
+        .iter()
+        .map(|&at| scene.clip_shape(at).cloned().unwrap())
+        .collect();
+    let boxes: Vec<_> = clipped.iter().map(|&at| scene.clip_shape_box(at)).collect();
+    assert_eq!(boxes[..7], [ShapeBox::Border; 7]);
+    assert_eq!(boxes[7], ShapeBox::Content);
     let middle = (Percent(0.5), Percent(0.5));
     assert_eq!(
         shapes,

@@ -2558,6 +2558,47 @@ mod tests {
         assert_eq!(at(56, 14), 0xff0000);
     }
     #[test]
+    fn clip_shapes_take_their_lengths_of_the_box_they_name() {
+        use zgx::layout::Length::Percent;
+        use zgx::scene::{ClipShape, ShapeBox, ShapeRadius};
+        let mut s = scene();
+        let red = rectangle(&mut s, 30., Color(255, 0, 0, 255));
+        s.set_style(
+            red,
+            Style {
+                width: Some(30.),
+                height: Some(30.),
+                padding: 5.,
+                ..Default::default()
+            },
+        );
+        let mut raster = Raster::new(100, 80);
+        // Half the content box across and down: 10 round about (45, 25),
+        // where of the border box it'd be 15.
+        let half = ShapeRadius::Length(Percent(0.5));
+        s.set_clip_shape(
+            red,
+            Some(ClipShape::Ellipse {
+                radii: (half, half),
+                at: (Percent(0.5), Percent(0.5)),
+            }),
+        );
+        s.set_clip_shape_box(red, ShapeBox::Content);
+        let (pixels, full) = incremental_and_full(&mut raster, &mut s);
+        assert_eq!(pixels, full);
+        let at = |pixels: &[u32], x: usize, y: usize| pixels[y * 100 + x];
+        assert_eq!(at(&pixels, 45, 25), 0xff0000);
+        assert_eq!(at(&pixels, 37, 25), 0xff0000);
+        assert_eq!(at(&pixels, 32, 25), 0x10141c);
+        assert_eq!(at(&pixels, 45, 13), 0x10141c);
+        // Of the border box again, its mask is made anew.
+        s.set_clip_shape_box(red, ShapeBox::Border);
+        let (pixels, full) = incremental_and_full(&mut raster, &mut s);
+        assert_eq!(pixels, full);
+        assert_eq!(at(&pixels, 32, 25), 0xff0000);
+        assert_eq!(at(&pixels, 45, 13), 0xff0000);
+    }
+    #[test]
     fn ellipse_clip_shapes_cut_their_box_by_their_coverage() {
         use zgx::layout::Length::Percent;
         let mut s = scene();

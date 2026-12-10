@@ -742,13 +742,13 @@ fn gradient_text_reaches_the_scene() {
 #[test]
 fn clip_path_circles_reach_the_scene_and_follow_state() {
     use zgx::layout::Length::{Percent, Px};
-    use zgx::scene::{ClipInset, ClipShape, ShapeRadius};
+    use zgx::scene::{ClipInset, ClipShape, ShapeBox, ShapeRadius};
     let mut h = Harness::inline(
         r##"local r = ui.state("r", 10)
         return ui.column {
             ui.div { id = "plain", w = 20, h = 20, clip_path = { circle = true } },
             ui.div { id = "placed", w = 20, h = 20,
-                clip_path = { circle = "farthest_side", at = { 4, "25%" } } },
+                clip_path = { circle = "farthest_side", at = { 4, "25%" }, box = "content_box" } },
             ui.div { id = "part", w = 20, h = 20, clip_path = { circle = "40%" } },
             ui.div { id = "live", w = 20, h = 20,
                 clip_path = function() return { circle = r:get() } end },
@@ -761,7 +761,8 @@ fn clip_path_circles_reach_the_scene_and_follow_state() {
             ui.div { id = "drawn", w = 20, h = 20,
                 clip_path = { path = "M0 0 H20 L10 20 Z", fill = "evenodd" } },
             ui.div { id = "framed", w = 20, h = 20, clip_path = { inset = 2, round = { 4, "10%" } } },
-            ui.div { id = "shut", w = 20, h = 20, clip_path = { inset = { 0, 1, "50%" } } },
+            ui.div { id = "shut", w = 20, h = 20,
+                clip_path = { inset = { 0, 1, "50%" }, box = "margin_box" } },
             ui.button { id = "grow", on_click = function() r:set(30) end, "grow" } }"##,
     );
     h.ui.prepare_frame();
@@ -819,6 +820,12 @@ fn clip_path_circles_reach_the_scene_and_follow_state() {
                 }),
             ]
         );
+        // `box` names the box the shape's lengths are of; unsaid, the border box.
+        let boxes = [ids[0], ids[1], ids[9]].map(|id| scene.clip_shape_box(id));
+        assert_eq!(
+            boxes,
+            [ShapeBox::Border, ShapeBox::Content, ShapeBox::Margin]
+        );
     }
     h.click("grow");
     h.frames(2);
@@ -848,6 +855,14 @@ fn clip_path_circles_reach_the_scene_and_follow_state() {
     .err()
     .expect("path data that isn't is an error");
     assert!(error.contains("path = "), "{error}");
+    let code =
+        r##"return ui.div { w = 20, h = 20, clip_path = { circle = true, box = "stroke_box" } }"##;
+    let error = zgx_script::testing::TestApp::try_new(|runtime| {
+        zgx_script::ScriptHost::inline(runtime, "app", code)
+    })
+    .err()
+    .expect("a box it doesn't know is an error");
+    assert!(error.contains("\"padding_box\""), "{error}");
 }
 
 /// `mask_gradient` and `mask_radial` reach the scene as gradient masks.

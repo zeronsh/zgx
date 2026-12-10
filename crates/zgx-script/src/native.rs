@@ -1450,7 +1450,9 @@ fn rare_lit(p: &RawProp) -> Option<Lit> {
 /// A clip shape as a script's (`node::clip_shape`), as `tag::CLIP_SHAPE`
 /// packs it: a polygon's corners (kind 2) are `a`'s `b` `RawClipPoint`s,
 /// a path's data (kind 3) `a`'s `b` bytes of UTF-8; `c` 1 for the even-odd
-/// rule. An inset (kind 4) is `a`'s four `RawClipPoint`s, top, right,
+/// rule. `word`'s second byte is the box its lengths are of: 0 the border
+/// box, 1 the padding box, 2 the content box, 3 the margin box. An inset
+/// (kind 4) is `a`'s four `RawClipPoint`s, top, right,
 /// bottom and left: `x` that side's inset, `y` the radius of the corner
 /// clockwise before it (top-left, top-right, bottom-right, bottom-left).
 ///
@@ -1479,7 +1481,7 @@ unsafe fn clip_lit(p: &RawProp) -> Option<Lit> {
         length(f32::from_bits(p.c as u32), p.b & 0x100 != 0),
         length(f32::from_bits((p.c >> 32) as u32), p.b & 0x200 != 0),
     );
-    let shape = match p.word {
+    let shape = match p.word & 0xff {
         0 => ClipShape::Circle {
             radius: radius(p.b, p.a)?,
             at,
@@ -1532,8 +1534,15 @@ unsafe fn clip_lit(p: &RawProp) -> Option<Lit> {
         }
         _ => return None,
     };
+    let reference = match (p.word >> 8) & 0xff {
+        0 => zgx::scene::ShapeBox::Border,
+        1 => zgx::scene::ShapeBox::Padding,
+        2 => zgx::scene::ShapeBox::Content,
+        3 => zgx::scene::ShapeBox::Margin,
+        _ => return None,
+    };
     Some(Lit::Gradient(std::sync::Arc::new(
-        crate::node::GradientLit::Shape(shape),
+        crate::node::GradientLit::Shape(shape, reference),
     )))
 }
 fn rgba(word: u32) -> Color {

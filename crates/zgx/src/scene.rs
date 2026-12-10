@@ -1017,6 +1017,21 @@ pub enum ClipShape {
         radii: [crate::layout::Length; 4],
     },
 }
+/// The box a clip shape's lengths are of (CSS `clip-path`'s geometry box,
+/// `Scene::set_clip_shape_box`): its border box unless said.
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ShapeBox {
+    /// Its border box (`border-box`): its laid-out box.
+    #[default]
+    Border,
+    /// Inside its border (`padding-box`).
+    Padding,
+    /// Inside its border and padding (`content-box`).
+    Content,
+    /// Out to its margins (`margin-box`).
+    Margin,
+}
 /// A clip shape's radius (`ClipShape`): a length (a percentage of the box's
 /// diagonal over √2, as CSS's), or to the box's sides nearest or farthest
 /// from its centre.
@@ -1253,8 +1268,7 @@ impl ClipShape {
     /// Its coverage in a box `size` large at `scale` pixels a point, times
     /// `own`'s alpha (a mask the node has of its own), as a mask: a pixel
     /// around it, on whole pixels from the box's corner.
-    fn coverage(&self, size: (f32, f32), scale: f32, own: Option<&ImageMask>) -> Option<ImageMask> {
-        let bounds = Rect::new(0., 0., size.0, size.1);
+    fn coverage(&self, bounds: Rect, scale: f32, own: Option<&ImageMask>) -> Option<ImageMask> {
         let around = self.bounds(bounds);
         let drawn = scale > 0.
             && around.width > 0.
@@ -1319,24 +1333,28 @@ impl ClipShape {
 struct NodeClip {
     inset: Option<ClipInset>,
     shape: Option<ClipShape>,
+    /// The box the shape's lengths are of.
+    reference: ShapeBox,
 }
 impl NodeClip {
-    /// The box it clips to in `bounds`: the inset box, and around the shape.
-    fn apply(&self, bounds: Rect) -> Rect {
+    /// The box it clips to in `bounds`, its shape's lengths of `frame`
+    /// (`Scene::shape_frame`): the inset box, and around the shape.
+    fn apply(&self, bounds: Rect, frame: Rect) -> Rect {
         let inset = self.inset.map(|inset| inset.apply(bounds));
         match (&self.shape, inset) {
             (Some(shape), Some(inset)) => {
-                shape.bounds(bounds).intersection(inset).unwrap_or_default()
+                shape.bounds(frame).intersection(inset).unwrap_or_default()
             }
-            (Some(shape), None) => shape.bounds(bounds),
+            (Some(shape), None) => shape.bounds(frame),
             (None, inset) => inset.unwrap_or(bounds),
         }
     }
-    /// Whether `point` is inside its shape (if it has one) in `bounds`.
-    fn shape_holds(&self, bounds: Rect, point: (f32, f32)) -> bool {
+    /// Whether `point` is inside its shape (if it has one), its lengths of
+    /// `frame`.
+    fn shape_holds(&self, frame: Rect, point: (f32, f32)) -> bool {
         self.shape
             .as_ref()
-            .is_none_or(|shape| shape.contains(bounds, point))
+            .is_none_or(|shape| shape.contains(frame, point))
     }
 }
 /// A node cut by its clip shape's mask (`ColdMaps::clip_masks`).
@@ -1345,8 +1363,9 @@ struct ClipMask {
     /// The mask it has of its own (`Scene::set_mask`), which the shape's
     /// coverage is multiplied by.
     own: Option<ImageMask>,
-    /// The box size and pixel scale it was made at.
-    made: Option<((f32, f32), f32)>,
+    /// The shape's frame (from the box's corner) and pixel scale it was
+    /// made at.
+    made: Option<(Rect, f32)>,
 }
 /// An alpha mask over a node (CSS `mask-image` with `mask-position` and
 /// `mask-size`, no repeat): its subtree, rendered as a layer and after any
@@ -6409,6 +6428,72 @@ impl Scene {
     pub fn clip_shape(&self, id: NodeId) -> Option<&ClipShape> {
         self.node(id).clip_inset.as_deref()?.shape.as_ref()
     }
+    /// The box `id`'s clip shape's lengths are of (`set_clip_shape_box`).
+    #[doc(hidden)]
+    pub fn clip_shape_box(&self, id: NodeId) -> ShapeBox {
+        self.node(id)
+            .clip_inset
+            .as_deref()
+            .map_or_else(ShapeBox::default, |own| own.reference)
+    }
+    /// Take `id`'s clip shape's lengths of `reference` (CSS `clip-path`'s
+    /// geometry box: `padding-box`, `content-box`, `margin-box`) rather
+    /// than its border box, following its border, padding and margins as
+    /// they're laid out. Without a shape it waits for one.
+    #[doc(hidden)]
+    pub fn set_clip_shape_box(&mut self, id: NodeId, reference: ShapeBox) {
+        if self.clip_shape_box(id) == reference {
+            return;
+        }
+        let (inset, shape) = (self.clip_inset(id), self.clip_shape(id).cloned());
+        self.set_clip(
+            id,
+            NodeClip {
+                inset,
+                shape,
+                reference,
+            },
+        );
+        // A mask of the shape's coverage: made again at the next flush.
+        if let Some(cut) = (self.cold.as_mut()).and_then(|cold| cold.clip_masks.get_mut(&id)) {
+            cut.made = None;
+        }
+    }
+    /// The box `own`'s shape's lengths are of for node `id` laid out at
+    /// `bounds` (its `ShapeBox`): `bounds` itself unless it says another.
+    #[inline]
+    fn shape_frame(&self, id: NodeId, own: &NodeClip, bounds: Rect) -> Rect {
+        match own.reference {
+            ShapeBox::Border => bounds,
+            reference => self.reference_box(id, reference, bounds),
+        }
+    }
+    /// `bounds` (node `id`'s border box) in to its padding or content box,
+    /// or out to its margin box, as laid out.
+    #[cold]
+    #[inline(never)]
+    fn reference_box(&self, id: NodeId, reference: ShapeBox, bounds: Rect) -> Rect {
+        let by = match reference {
+            ShapeBox::Border => Insets::default(),
+            ShapeBox::Padding => self.layout_border(id),
+            ShapeBox::Content => self.content_insets(id),
+            ShapeBox::Margin => {
+                let m = self.layout_margin(id);
+                Insets {
+                    top: -m.top,
+                    right: -m.right,
+                    bottom: -m.bottom,
+                    left: -m.left,
+                }
+            }
+        };
+        Rect::new(
+            bounds.x + by.left,
+            bounds.y + by.top,
+            (bounds.width - by.left - by.right).max(0.),
+            (bounds.height - by.top - by.bottom).max(0.),
+        )
+    }
     /// Whether `id` has `inset`, `transform` and `local` already, compared
     /// as `set_clip_inset`, `set_transform` and `set_local_transform`
     /// compare them: a style writing its paint again every frame (one
@@ -6441,7 +6526,15 @@ impl Scene {
             return;
         }
         let shape = self.clip_shape(id).cloned();
-        self.set_clip(id, NodeClip { inset, shape });
+        let reference = self.clip_shape_box(id);
+        self.set_clip(
+            id,
+            NodeClip {
+                inset,
+                shape,
+                reference,
+            },
+        );
     }
     /// Clip `id` and its descendants to `shape` in its box (see
     /// `ClipShape`), or with `None` stop: painted and hit only inside it.
@@ -6454,7 +6547,15 @@ impl Scene {
         }
         let masks = shape.as_ref().is_some_and(ClipShape::masks);
         let inset = self.clip_inset(id);
-        self.set_clip(id, NodeClip { inset, shape });
+        let reference = self.clip_shape_box(id);
+        self.set_clip(
+            id,
+            NodeClip {
+                inset,
+                shape,
+                reference,
+            },
+        );
         // Cut by a mask: made at the next flush, over the mask it has.
         let held = self.cold.as_ref().and_then(|cold| cold.clip_masks.get(&id));
         match (masks, held.is_some()) {
@@ -7755,10 +7856,15 @@ impl Scene {
             // Clipped by its inset and shape too, in its own space: outside
             // its shape, nothing it holds is hit.
             let clip = match node.clip_inset.as_deref() {
-                Some(own) if own.shape_holds(bounds, point) => {
-                    clip.intersection(own.apply(bounds)).unwrap_or_default()
+                Some(own) => {
+                    let frame = self.shape_frame(id, own, bounds);
+                    match own.shape_holds(frame, point) {
+                        true => clip
+                            .intersection(own.apply(bounds, frame))
+                            .unwrap_or_default(),
+                        false => Rect::default(),
+                    }
                 }
-                Some(_) => Rect::default(),
                 None => clip,
             };
             let painted = |transform: crate::affine::Affine| {
@@ -7931,10 +8037,15 @@ impl Scene {
             // Clipped by its inset and shape too, in its own space: outside
             // its shape, nothing it holds is hit.
             let clip = match node.clip_inset.as_deref() {
-                Some(own) if own.shape_holds(bounds, point) => {
-                    clip.intersection(own.apply(bounds)).unwrap_or_default()
+                Some(own) => {
+                    let frame = self.shape_frame(id, own, bounds);
+                    match own.shape_holds(frame, point) {
+                        true => clip
+                            .intersection(own.apply(bounds, frame))
+                            .unwrap_or_default(),
+                        false => Rect::default(),
+                    }
                 }
-                Some(_) => Rect::default(),
                 None => clip,
             };
             let painted = |transform: crate::affine::Affine| {
@@ -10643,14 +10754,22 @@ impl Scene {
                 continue;
             }
             let bounds = self.world_bounds(*id);
-            let made = ((bounds.width, bounds.height), scale);
+            // Its frame from the box's corner.
+            let frame = match self.node(*id).clip_inset.as_deref() {
+                Some(own) => {
+                    let corner = Rect::new(0., 0., bounds.width, bounds.height);
+                    self.shape_frame(*id, own, corner)
+                }
+                None => continue,
+            };
+            let made = (frame, scale);
             if cut.made == Some(made) {
                 continue;
             }
             cut.made = Some(made);
             let mask = self
                 .clip_shape(*id)
-                .and_then(|shape| shape.coverage(made.0, scale, cut.own.as_ref()));
+                .and_then(|shape| shape.coverage(frame, scale, cut.own.as_ref()));
             self.show_through(*id, mask);
         }
         if let Some(maps) = &mut self.cold {
@@ -14246,6 +14365,39 @@ impl Scene {
             bottom: padding.bottom.max(0.) + border.bottom,
             left: padding.left.max(0.) + border.left,
         }
+    }
+    /// `id`'s margins as laid out: points, or a percentage of its parent's
+    /// content width, as CSS's; `auto` as none.
+    #[cold]
+    #[inline(never)]
+    pub(super) fn layout_margin(&self, id: NodeId) -> Insets {
+        use crate::layout::Length;
+        let node = self.node(id);
+        let mut margin = node.style.margin;
+        let Some(options) = node.style.layout_options.as_deref() else {
+            return margin;
+        };
+        let basis = match node.parent {
+            Some(parent) => {
+                let inside = self.content_insets(parent);
+                self.node(parent).bounds.width - inside.left - inside.right
+            }
+            None => self.viewport.width,
+        };
+        for (target, value) in [
+            (&mut margin.top, options.margin.top),
+            (&mut margin.right, options.margin.right),
+            (&mut margin.bottom, options.margin.bottom),
+            (&mut margin.left, options.margin.left),
+        ] {
+            match value {
+                Some(Length::Px(v)) if v.is_finite() => *target = v,
+                Some(Length::Percent(f)) if f.is_finite() => *target = f * basis,
+                Some(_) => *target = 0.,
+                None => {}
+            }
+        }
+        margin
     }
     /// The containing block of absolute node `id` when it is not its parent:
     /// the nearest `relative` ancestor above the parent, the search
@@ -19984,6 +20136,8 @@ macro_rules! layer_items_walk_impl {
                 // Its clip inset: on its item and descendants here, on the
                 // composite of an untransformed layer (after its effect), and
                 // inside a transformed one, where its own space is.
+                // Its shape's lengths are of `frame` (`Scene::shape_frame`).
+                let mut frame = bounds;
                 let inset = node
                     .clip_inset
                     .as_deref()
@@ -19992,7 +20146,10 @@ macro_rules! layer_items_walk_impl {
                         (false, true) => !transformed,
                         (false, false) => true,
                     })
-                    .map(|own| own.apply(bounds));
+                    .map(|own| {
+                        frame = scene.shape_frame(id, own, bounds);
+                        own.apply(bounds, frame)
+                    });
                 let clip = match inset {
                     None => clip,
                     Some(inset) => Some(
@@ -20012,7 +20169,7 @@ macro_rules! layer_items_walk_impl {
                 }
                 .filter(|shape| !shape.masks());
                 if let Some(shape) = shape {
-                    child_rounded = shape.rounded(child_rounded, bounds);
+                    child_rounded = shape.rounded(child_rounded, frame);
                     item_rounded = child_rounded;
                 } else if let Some(inset) = inset {
                     if child_rounded != rounded {
@@ -20325,7 +20482,12 @@ impl<'a> Iterator for PaintIter<'a> {
             &node.style,
             self.scene.overflow_of(id, node),
         );
-        let inset = node.clip_inset.as_deref().map(|own| own.apply(bounds));
+        // Its shape's lengths are of `frame` (`Scene::shape_frame`).
+        let mut frame = bounds;
+        let inset = node.clip_inset.as_deref().map(|own| {
+            frame = self.scene.shape_frame(id, own, bounds);
+            own.apply(bounds, frame)
+        });
         let clip = match inset {
             Some(inset) => clip.intersection(inset).unwrap_or_default(),
             None => clip,
@@ -20347,7 +20509,7 @@ impl<'a> Iterator for PaintIter<'a> {
             .and_then(|own| own.shape.as_ref())
             .filter(|shape| !shape.masks());
         if let Some(shape) = shape {
-            child_rounded = shape.rounded(child_rounded, bounds);
+            child_rounded = shape.rounded(child_rounded, frame);
         } else if let Some(inset) = inset
             && child_rounded != rounded
         {
