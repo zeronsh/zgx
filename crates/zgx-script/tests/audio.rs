@@ -438,8 +438,18 @@ fn a_reload_stops_the_voices_and_streams_the_old_script_started() {
         )
     };
     std::fs::write(&app, code("0.1")).unwrap();
+    // A play waiting on its sound past 250 ms is dropped as late: on the
+    // test's clock, so a loaded machine's slow decode drops nothing. The
+    // stall stands in for one.
+    let clock = zgx::clock::VirtualClock::new();
     let path = app.clone();
-    let mut s = Sounding::with(move |runtime| ScriptHost::new(runtime, path));
+    let mut s = Sounding::with(move |runtime| {
+        let host = ScriptHost::new(runtime, path);
+        host.hold_sound_loads(true);
+        host
+    });
+    std::thread::sleep(Duration::from_millis(300));
+    s.app.host.hold_sound_loads(false);
     s.ready(1);
     let first = s.render(0.1);
     assert!(
@@ -457,6 +467,7 @@ fn a_reload_stops_the_voices_and_streams_the_old_script_started() {
         (after.last().unwrap() - 0.2).abs() < 0.01,
         "not both scripts' at once: {after:?}"
     );
+    drop(clock);
 }
 
 #[test]
