@@ -59,21 +59,15 @@ impl Shaping {
             #[cfg(feature = "swash")]
             Self::Basic => shape_skip(font_system, glyphs, line, attrs_list, start_run, end_run),
             #[cfg(not(feature = "shape-run-cache"))]
-            Self::Advanced => {
-                let start = glyphs.len();
-                shape_run(
-                    glyphs,
-                    font_system,
-                    line,
-                    attrs_list,
-                    start_run,
-                    end_run,
-                    span_rtl,
-                );
-                if font_system.shape_buffer.family {
-                    family_strut(&mut glyphs[start..], font_system, attrs_list, start_run);
-                }
-            }
+            Self::Advanced => shape_run(
+                glyphs,
+                font_system,
+                line,
+                attrs_list,
+                start_run,
+                end_run,
+                span_rtl,
+            ),
             #[cfg(feature = "shape-run-cache")]
             Self::Advanced => shape_run_cached(
                 glyphs,
@@ -153,9 +147,8 @@ pub struct ShapeBuffer {
     /// `BufferLine::shape`.
     pub(crate) leads: bool,
 
-    /// zgx: whether the run `shape_run` just shaped is text past ASCII in a
-    /// family with no face of its own, which started from its scripts'
-    /// fallback, for its caller (`family_strut`): false outside it.
+    /// zgx: whether the run `shape_run` is shaping is text past ASCII, for
+    /// its family's strut (`family_strut`): false outside it.
     family: bool,
 }
 
@@ -612,17 +605,20 @@ fn shape_run(
         scripts
     };
     // zgx patch: ASCII is all Common or Latin; only other text is looked up,
-    // and whether a cluster asks for emoji presentation with it.
+    // and whether a cluster asks for emoji presentation with it. Other text
+    // is marked for its family's strut (`family_strut`), here where ASCII
+    // never comes.
     let run = &line[start_run..end_run];
-    let ascii = run.is_ascii();
-    let emoji = !ascii
-        && run_scripts(
+    let emoji = !run.is_ascii() && {
+        font_system.shape_buffer.family = true;
+        run_scripts(
             run,
             &mut scripts,
             attrs_list,
             start_run,
             &mut font_system.shape_buffer.han,
-        );
+        )
+    };
 
     log::trace!("      Run {:?}: '{}'", &scripts, &line[start_run..end_run],);
 
@@ -648,20 +644,20 @@ fn shape_run(
     // character is missing from it.
     let mut searched = true;
     let font = match kept {
+        // zgx: a family with a face of its own keeps its face's strut.
         Some(font) if attrs.family == Family::Monospace => {
+            font_iter.font_system().shape_buffer.family = false;
             searched = false;
             font
         }
         Some(font) => {
+            font_iter.font_system().shape_buffer.family = false;
             font_iter.pass_default();
             font
         }
         None => {
             // zgx patch: its family has no face of its own: what its search
             // found for runs of these scripts.
-            if !ascii {
-                font_iter.font_system().shape_buffer.family = true;
-            }
             if let Some((font, place)) = font_iter.first_fallback(&attrs, &scripts) {
                 font_iter.pass_to(place);
                 font
@@ -672,6 +668,7 @@ fn shape_run(
                 let Some(font) = font_iter.next() else {
                     drop(font_iter);
                     font_system.shape_buffer.scripts = scripts;
+                    font_system.shape_buffer.family = false;
                     no_font();
                     return;
                 };
@@ -695,6 +692,7 @@ fn shape_run(
         drop(font_iter);
         shape_skip_glyphs_as(glyphs, &font, line, attrs_list, start_run, end_run, Some('\u{2022}'));
         font_system.shape_buffer.scripts = scripts;
+        font_system.shape_buffer.family = false;
         return;
     }
 
@@ -820,6 +818,15 @@ fn shape_run(
 
     // Restore the scripts buffer.
     font_system.shape_buffer.scripts = scripts;
+
+    // zgx: text past ASCII in a family with no face of its own keeps its
+    // family's first face's strut (`family_strut`). Here, with what is at
+    // hand: after the call, the run cache's lookup (inlined into
+    // `Shaping::run`) took 11 instructions more, and a wrapper 19 more for
+    // each run shaped.
+    if font_system.shape_buffer.family {
+        family_strut(&mut glyphs[glyph_start..], font_system, &attrs);
+    }
 }
 
 /// zgx: `glyphs` (a fallback face's) take `font`'s ascent and descent,
@@ -846,18 +853,13 @@ fn own_strut(font: &Font, glyphs: &mut [ShapeGlyph]) {
 /// line's baseline whatever faces draw it, as Blink's line box does at a set
 /// line height: its primary font's (`InlineBoxState::ComputeTextMetrics`).
 /// A CJK, Hebrew or emoji face's deeper descent put the baseline a pixel or
-/// two higher than Chrome's. Out of `shape_run`, which only marks the run
-/// (`ShapeBuffer::family`): a run with a face of its own shapes as it did.
+/// two higher than Chrome's. Out of line: `shape_run` marks text past ASCII
+/// (`ShapeBuffer::family`), unmarks it where its family has a face of its
+/// own (kept once its search gave it), and calls it last.
 #[cold]
 #[inline(never)]
-fn family_strut(
-    glyphs: &mut [ShapeGlyph],
-    font_system: &mut FontSystem,
-    attrs_list: &AttrsList,
-    start_run: usize,
-) {
+fn family_strut(glyphs: &mut [ShapeGlyph], font_system: &mut FontSystem, attrs: &Attrs<'_>) {
     font_system.shape_buffer.family = false;
-    let attrs = attrs_list.get_span(start_run);
     let metrics = font_system.primary_line_metrics(
         (attrs.family, attrs.weight, attrs.style),
         || attrs.clone(),
@@ -1041,9 +1043,6 @@ fn shape_run_cached(
         end_run,
         span_rtl,
     );
-    if font_system.shape_buffer.family {
-        family_strut(&mut cache_glyphs, font_system, attrs_list, start_run);
-    }
     glyphs.extend_from_slice(&cache_glyphs);
     for glyph in cache_glyphs.iter_mut() {
         // Adjust glyph start and end to remove run position
