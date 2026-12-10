@@ -2185,6 +2185,10 @@ fn apply_rare(
             cold.and_then(|cold| cold.image_rendering)
                 .unwrap_or_default(),
         );
+        scene.set_backface_hidden(
+            node,
+            cold.and_then(|cold| cold.backface_hidden).unwrap_or(false),
+        );
         scene.set_outline_style(
             node,
             cold.and_then(|cold| cold.outline_style).unwrap_or_default(),
@@ -3247,6 +3251,34 @@ mod tests {
         }
     }
 
+    /// `backface_hidden` reaches the scene, and a style without it takes
+    /// it back.
+    #[test]
+    fn a_hidden_back_is_set_and_taken_back() {
+        let mut ui = Ui::new(200., 200.);
+        let node = ui.container(ui.root(), Layout::Column, Style::default());
+        let hidden = ui.signal(true);
+        let read = hidden.clone();
+        let inherited = inherited(&ui);
+        mount_style(
+            &mut ui,
+            node,
+            Styles::new().rotate_y(std::f32::consts::PI),
+            inherited,
+            Some(Box::new(move || match read.get() {
+                true => Styles::new().backface_hidden(true),
+                false => Styles::new(),
+            })),
+            Variants::default(),
+            None,
+            false,
+        );
+        assert!(ui.scene.borrow().backface_hidden(node));
+        hidden.set(false);
+        assert!(!ui.scene.borrow().backface_hidden(node));
+        hidden.set(true);
+        assert!(ui.scene.borrow().backface_hidden(node));
+    }
     #[test]
     fn consecutive_resizes_keep_external_paint() {
         let mut ui = Ui::new(200., 200.);

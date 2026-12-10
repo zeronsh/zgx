@@ -844,6 +844,8 @@ pub(crate) struct ColdStyles {
     pub(crate) text_shadows: Option<std::sync::Arc<[crate::scene::TextShadow]>>,
     /// `Styled::image_rendering`.
     pub(crate) image_rendering: Option<crate::image::ImageRendering>,
+    /// `Styled::backface_hidden`.
+    pub(crate) backface_hidden: Option<bool>,
     /// `Styled::image_slice`. Behind a pointer: inline, its 36 bytes would
     /// make every `ColdStyles` larger to copy and compare, and allocate it
     /// a size class up, in apps without nine-slices.
@@ -1115,6 +1117,9 @@ impl RareStyles {
             }
             if theirs.image_rendering.is_some() {
                 mine.image_rendering = theirs.image_rendering;
+            }
+            if theirs.backface_hidden.is_some() {
+                mine.backface_hidden = theirs.backface_hidden;
             }
             if theirs.image_slice.is_some() {
                 mine.image_slice = theirs.image_slice.clone();
@@ -2582,6 +2587,18 @@ pub trait Styled: Sized {
             .cold
             .get_or_insert_default()
             .image_rendering = Some(rendering);
+        self
+    }
+    /// Its back hidden, as CSS `backface-visibility: hidden`: turned by its
+    /// tilt (`rotate_x`, `rotate_y`) to face away, it and what it holds
+    /// show nothing and take no pointer (a card's two faces, back to back).
+    #[doc(hidden)]
+    fn backface_hidden(mut self, hidden: bool) -> Self {
+        self.styles_mut()
+            .rare_mut()
+            .cold
+            .get_or_insert_default()
+            .backface_hidden = Some(hidden);
         self
     }
     /// Draw the outline solid, dashed or dotted (CSS `outline-style`; see
