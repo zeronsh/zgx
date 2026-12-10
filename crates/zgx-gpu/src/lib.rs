@@ -20715,26 +20715,57 @@ fn push_image_slices(
             if dw <= 0. || dh <= 0. || us[column + 1] <= us[column] || vs[row + 1] <= vs[row] {
                 continue;
             }
-            // Half a texel in at the cuts inside the image, so a piece's
-            // smoothing never takes in its neighbour's pixels.
-            let inner = |at: usize, half: f32| if at == 0 || at == 3 { 0. } else { half };
-            let (hu, hv) = (0.5 / iw, 0.5 / ih);
-            let u0 = us[column] + inner(column, hu);
-            let u1 = (us[column + 1] - inner(column + 1, hu)).max(u0);
-            let v0 = vs[row] + inner(row, hv);
-            let v1 = (vs[row + 1] - inner(row + 1, hv)).max(v0);
-            quads.push(Quad {
-                rect: [xs[column], ys[row], dw, dh],
-                uv: [u0, v0, u1 - u0, v1 - v0],
-                color: [1., 1., 1., opacity],
-                fade,
-                options: [edge_fade, 2., 0., 0.],
-                shape: [0.; 4],
-                border: [0.; 4],
-                mask: NO_MASK,
-            });
+            let across = slice_spans(
+                [xs[column], xs[column + 1]],
+                [us[column], us[column + 1]],
+                iw,
+                column,
+            );
+            let down = slice_spans([ys[row], ys[row + 1]], [vs[row], vs[row + 1]], ih, row);
+            for &(x0, x1, u0, u1) in across.iter().flatten() {
+                for &(y0, y1, v0, v1) in down.iter().flatten() {
+                    quads.push(Quad {
+                        rect: [x0, y0, x1 - x0, y1 - y0],
+                        uv: [u0, v0, u1 - u0, v1 - v0],
+                        color: [1., 1., 1., opacity],
+                        fade,
+                        options: [edge_fade, 2., 0., 0.],
+                        shape: [0.; 4],
+                        border: [0.; 4],
+                        mask: NO_MASK,
+                    });
+                }
+            }
         }
     }
+}
+/// A nine-slice piece's span along one axis, from `at` (0 to 2: its place
+/// among the three) mapping box positions `[d0, d1]` to texture `[t0, t1]`
+/// of an image `texels` wide, as up to three (from, to, t_from, t_to): its
+/// texels drawn where they fall, as Blink's pieces are (`kStrict` source
+/// rects), but read no nearer a cut inside the image than half a texel, so
+/// smoothing never takes in the next piece's pixels, the reads past that
+/// held at it.
+fn slice_spans(
+    [d0, d1]: [f32; 2],
+    [t0, t1]: [f32; 2],
+    texels: f32,
+    at: usize,
+) -> [Option<(f32, f32, f32, f32)>; 3] {
+    let half = 0.5 / texels;
+    let lo = if at == 0 { t0 } else { t0 + half };
+    let hi = if at == 2 { t1 } else { t1 - half };
+    if lo >= hi {
+        let middle = (t0 + t1) / 2.;
+        return [Some((d0, d1, middle, middle)), None, None];
+    }
+    let at_t = |t: f32| d0 + (t - t0) / (t1 - t0) * (d1 - d0);
+    let (p_lo, p_hi) = (at_t(lo), at_t(hi));
+    [
+        (p_lo > d0).then_some((d0, p_lo, lo, lo)),
+        Some((p_lo, p_hi, lo, hi)),
+        (p_hi < d1).then_some((p_hi, d1, hi, hi)),
+    ]
 }
 /// The most pieces one line decoration is drawn in: past that, the rest of a
 /// very long run goes without.
