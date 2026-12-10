@@ -10894,7 +10894,7 @@ fn mount_image(
     source: Signal<Option<std::sync::Arc<crate::image::ImageData>>>,
     fit: Signal<crate::style::ImagePlacement>,
 ) {
-    use crate::scene::{Style, Transform};
+    use crate::scene::Style;
     let viewport = ui.container(
         root,
         Layout::Overlay,
@@ -10952,20 +10952,24 @@ fn mount_image(
                 ..Default::default()
             },
         );
+        // Placed by layout, not by a translation after it: its own edges
+        // go to whole device pixels where it lies (`set_pixel_scale`), as
+        // Blink snaps an image's object-fit rect (`ToPixelSnappedRect`),
+        // not its box's edges at the viewport's corner, moved a fraction
+        // after.
         scene.set_style(
             bitmap,
             Style {
                 width: Some(image_width),
                 height: Some(image_height),
                 absolute: true,
+                margin: crate::scene::Insets {
+                    left: (width - image_width) * placement.position.0,
+                    top: (height - image_height) * placement.position.1,
+                    right: 0.,
+                    bottom: 0.,
+                },
                 ..Default::default()
-            },
-        );
-        scene.set_transform(
-            bitmap,
-            Transform {
-                x: (width - image_width) * placement.position.0,
-                y: (height - image_height) * placement.position.1,
             },
         );
     });
