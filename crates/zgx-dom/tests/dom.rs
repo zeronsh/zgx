@@ -1179,7 +1179,9 @@ fn mask_layers_become_css_mask_lists() {
     use std::sync::Arc;
     use zgx::canvas::GradientStop;
     use zgx::decoration::{Gradient, ImageRepeat, RadialStops};
-    use zgx::scene::{MaskComposite, MaskImage, MaskLayer, MaskLayout, MaskMode, MaskSize};
+    use zgx::scene::{
+        MaskBox, MaskComposite, MaskImage, MaskLayer, MaskLayout, MaskMode, MaskSize,
+    };
     let runtime = Runtime::new();
     let host = host();
     let [black, clear] = [Color(0, 0, 0, 255), Color(0, 0, 0, 0)];
@@ -1193,6 +1195,8 @@ fn mask_layers_become_css_mask_lists() {
             }),
             layout: MaskLayout::default(),
             composite: MaskComposite::Add,
+            origin: MaskBox::Border,
+            clip: MaskBox::Border,
         },
         MaskLayer {
             image: MaskImage::Gradient(Gradient::Linear {
@@ -1206,6 +1210,8 @@ fn mask_layers_become_css_mask_lists() {
                 mode: MaskMode::Luminance,
             },
             composite: MaskComposite::Subtract,
+            origin: MaskBox::Content,
+            clip: MaskBox::Padding,
         },
         MaskLayer {
             image: MaskImage::Image(Arc::new(
@@ -1213,6 +1219,8 @@ fn mask_layers_become_css_mask_lists() {
             )),
             layout: MaskLayout::default(),
             composite: MaskComposite::Exclude,
+            origin: MaskBox::Border,
+            clip: MaskBox::Border,
         },
     ];
     let _mounted = zgx_dom::mount(
@@ -1237,4 +1245,6 @@ fn mask_layers_become_css_mask_lists() {
     assert_eq!(got("mask-repeat"), "no-repeat, repeat-x, no-repeat");
     assert_eq!(got("mask-mode"), "alpha, luminance, alpha");
     assert_eq!(got("mask-composite"), "add, subtract, exclude");
+    assert_eq!(got("mask-origin"), "border-box, content-box, border-box");
+    assert_eq!(got("mask-clip"), "border-box, padding-box, border-box");
 }

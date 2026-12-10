@@ -615,7 +615,7 @@ fn luminance_masks_show_by_their_colours() {
 /// shows the node where the composite does; a layer's luminance counts.
 #[test]
 fn mask_layers_composite_over_each_other() {
-    use zgx::scene::{MaskComposite, MaskImage, MaskLayer, MaskSize};
+    use zgx::scene::{MaskBox, MaskComposite, MaskImage, MaskLayer, MaskSize};
     let _gpu_fixture = gpu_fixture();
     let solid = |rgba: [u8; 4]| {
         MaskImage::Image(Arc::new(
@@ -652,11 +652,15 @@ fn mask_layers_composite_over_each_other() {
                     image: solid([0, 0, 0, 255]),
                     layout: left,
                     composite,
+                    origin: MaskBox::Border,
+                    clip: MaskBox::Border,
                 },
                 MaskLayer {
                     image: below,
                     layout: MaskLayout { mode, ..whole },
                     composite: MaskComposite::Add,
+                    origin: MaskBox::Border,
+                    clip: MaskBox::Border,
                 },
             ];
             scene.set_mask_layers(label, Some(layers.into()));

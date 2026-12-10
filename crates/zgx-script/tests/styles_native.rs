@@ -301,7 +301,7 @@ fn a_masks_size_and_position_from_a_binding_reach_the_scene() {
 #[test]
 fn mask_layers_from_a_binding_reach_the_scene() {
     use zgx::decoration::{Gradient, ImageRepeat};
-    use zgx::scene::{MaskComposite, MaskImage, MaskMode, MaskSize};
+    use zgx::scene::{MaskBox, MaskComposite, MaskImage, MaskMode, MaskSize};
     use zgx_script::native::RawMaskLayer;
     use zgx_script::native::areas::media::extra;
     let image = std::sync::Arc::new(zgx::image::ImageData::new(1, 1, vec![255; 4]).unwrap());
@@ -340,6 +340,8 @@ fn mask_layers_from_a_binding_reach_the_scene() {
             center: [0.25, 0.5],
             radius: 0.5,
             composite: 3,
+            origin: 2,
+            clip: 1,
             ..Default::default()
         },
     ];
@@ -410,4 +412,12 @@ fn mask_layers_from_a_binding_reach_the_scene() {
         })
     ));
     assert_eq!(got[2].composite, MaskComposite::Exclude);
+    assert_eq!(
+        (got[2].origin, got[2].clip),
+        (MaskBox::Content, MaskBox::Padding)
+    );
+    assert_eq!(
+        (got[0].origin, got[0].clip),
+        (MaskBox::Border, MaskBox::Border)
+    );
 }

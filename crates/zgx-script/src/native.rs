@@ -190,7 +190,9 @@ pub struct RawStop {
 /// `size` the fractions), where it lies (`position`, fractions of the room
 /// to spare, if `positioned`), how it tiles as `extra::MASK_REPEAT`'s
 /// kinds, `luminance` 1 to show by it, and how it goes over the layers
-/// after it: `composite` 0 add, 1 subtract, 2 intersect, 3 exclude.
+/// after it: `composite` 0 add, 1 subtract, 2 intersect, 3 exclude. The
+/// boxes it lies in (`origin`) and shows within (`clip`): 0 the border
+/// box, 1 the padding box, 2 the content box.
 #[doc(hidden)]
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
@@ -209,6 +211,8 @@ pub struct RawMaskLayer {
     pub repeat: u32,
     pub luminance: u32,
     pub composite: u32,
+    pub origin: u32,
+    pub clip: u32,
 }
 /// A shadow: its offset, blur (CSS's, twice the Gaussian's sigma) and
 /// spread in points, and its colour, 0xRRGGBBAA.

@@ -122,7 +122,7 @@ an_image_shows_a_bitmap_and_a_state_of_a_path :: proc(t: ^testing.T) {
 			ui.mask_layers(
 				{radial = ui.Radial_Gradient{cx = 0.5, cy = 0.5, radius = 1, stops = {{0, ui.rgba(0x000000ff)}, {1, ui.rgba(0x00000000)}}}},
 				{stops = {{0, ui.rgba(0x000000ff)}, {1, ui.rgba(0xffffffff)}}, angle = 90, luminance = true, composite = .Subtract},
-				{image = ring, size = .Fraction, w = 0.5, h = 1, repeat = .Repeat_X, composite = .Exclude},
+				{image = ring, size = .Fraction, w = 0.5, h = 1, repeat = .Repeat_X, composite = .Exclude, origin = .Content_Box, clip = .Padding_Box},
 			),
 			ui.text({"holed"}),
 		}),
