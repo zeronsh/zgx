@@ -2592,6 +2592,24 @@ enum Shows<'a> {
         bounds: Rect,
     },
 }
+/// Layer `id`'s box in window points, as its cache counts from, moved as
+/// pixel snapping painted it (`Scene::snap_kept_item`): its texels land on
+/// pixels with it. Only by the part of a pixel the snap moved it: its item
+/// may be counted from elsewhere by whole pixels (a popup window's, from
+/// the popup's corner), where its cache, kept as the popup moves, isn't.
+fn painted_root(scene: &Scene, id: NodeId, placing: &Placing<'_>) -> Rect {
+    let (world, painted, scale) = (scene.bounds(id), placing.item.bounds, placing.scale);
+    let snapped = |from: f32, to: f32| {
+        let pixels = (to - from) * scale;
+        from + (pixels - pixels.round()) / scale
+    };
+    Rect::new(
+        snapped(world.x, painted.x),
+        snapped(world.y, painted.y),
+        world.width,
+        world.height,
+    )
+}
 /// Whether something reaches past layer `id`'s pixels (a blur, a mask, a
 /// shader, a drop shadow): what of it shows is then not what bounds it.
 fn reaches_past(scene: &Scene, id: NodeId) -> bool {
@@ -8507,7 +8525,7 @@ impl GpuRenderer {
                 false => step_scale(step),
             };
             if cache.step == step && cache.factor == factor.to_bits() {
-                let root = placing.item.bounds;
+                let root = painted_root(scene, id, placing);
                 let serial = scene.flush_serial();
                 let seen = &cache.placement().seen;
                 let before = match seen.frame == serial {
@@ -8573,7 +8591,7 @@ impl GpuRenderer {
         let revision = scene.layer_revision(id);
         // Its box as painted: on pixels where layout put it between them
         // (`Scene::snap_kept_item`), and its texels with it.
-        let root = placing.item.bounds;
+        let root = painted_root(scene, id, placing);
         let local = scene.local_transform(id);
         let zoom = scene.zoom(id);
         // Parked a while once it has none (`LAYER_PARK_FRAMES`).
