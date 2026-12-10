@@ -2471,6 +2471,10 @@ pub fn styles_css_on(styles: &Styles, text: bool, snap: bool, css: &mut String) 
     if !filter.is_empty() {
         let _ = write!(css, "filter:{};", filter.trim_end());
     }
+    // A blend inside mixes within it, as zgx's isolated layer.
+    if o.isolated == Some(true) {
+        css.push_str("isolation:isolate;");
+    }
     if let Some(blur) = o.blur.get() {
         let _ = write!(css, "backdrop-filter:blur({}px);", num(blur));
     }

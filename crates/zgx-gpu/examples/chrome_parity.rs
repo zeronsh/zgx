@@ -18,6 +18,9 @@
 //! and, for text, each line's baseline and each character's left edge (by
 //! its index in the text). Each page, opened at `#geometry`, writes the same
 //! from Chrome's layout; `run.py` compares the two.
+#[path = "chrome_parity/blend.rs"]
+mod blend;
+
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use zgx::canvas::GradientStop;
@@ -963,7 +966,7 @@ fn render(dir: &std::path::Path, scale: f32) {
                 None => scene.name == *want || scene.category == *want,
             })
     };
-    for scene in scenes().into_iter().filter(chosen) {
+    for scene in scenes().into_iter().chain(blend::scenes()).filter(chosen) {
         let (w, h) = (
             (scene.width * scale).round() as u32,
             (scene.height * scale).round() as u32,

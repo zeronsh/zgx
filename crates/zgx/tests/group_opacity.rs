@@ -398,3 +398,58 @@ fn a_group_repaints_its_layer_for_what_it_holds_not_for_its_own_fade() {
     assert!(scene.is_grouped(inner));
     assert_ne!(scene.layer_revision(group), revision);
 }
+
+#[test]
+fn a_blend_or_backdrop_read_alone_under_a_translucent_node_groups() {
+    use zgx::scene::BlendMode;
+    // One child, overlapping nothing: what it blends with or blurs is the
+    // group CSS's opacity makes, so the node groups all the same.
+    let (mut scene, group, [a, _]) = pair(70.);
+    scene.set_blend(a, BlendMode::Difference);
+    scene.set_effects(group, faded(0.8));
+    scene.flush();
+    assert!(scene.is_grouped(group), "a blend inside it groups it");
+    // Watched first, a blend set later looks at it again.
+    let (mut scene, group, [a, _]) = pair(70.);
+    scene.set_effects(group, faded(0.8));
+    scene.flush();
+    assert!(!scene.is_layer(group));
+    scene.set_blend(a, BlendMode::Multiply);
+    scene.flush();
+    assert!(scene.is_grouped(group), "a blend added groups it");
+    // A backdrop blur likewise.
+    let (mut scene, group, [_, b]) = pair(70.);
+    scene.set_effects(group, faded(0.8));
+    scene.flush();
+    scene.set_effects(
+        b,
+        Effects {
+            blur_radius: 6.,
+            ..Effects::default()
+        },
+    );
+    scene.flush();
+    assert!(scene.is_grouped(group), "a backdrop blur added groups it");
+}
+
+#[test]
+fn a_colour_filter_over_a_blend_groups() {
+    use zgx::scene::BlendMode;
+    // A filter of 1 or less applies to each part with no layer; over a
+    // blend, CSS's filter is the group the blend mixes within.
+    let (mut scene, group, [a, _]) = pair(70.);
+    scene.set_effects(
+        group,
+        Effects {
+            brightness: 0.9,
+            ..Effects::default()
+        },
+    );
+    scene.flush();
+    assert!(!scene.is_layer(group), "no blend, no layer");
+    scene.set_blend(a, BlendMode::Multiply);
+    scene.flush();
+    assert!(scene.is_grouped(group) && scene.is_layer(group));
+    let layer = item(&scene, group).expect("its layer paints");
+    assert!(layer.isolated);
+}

@@ -5733,6 +5733,9 @@ impl Scene {
         if mode != BlendMode::Normal && !std::mem::replace(&mut node.promoted, true) {
             self.promoted_count += 1;
         }
+        if mode != BlendMode::Normal {
+            self.reads_under_added(id);
+        }
         self.invalidate(id, COMPOSITE);
     }
     /// Whether any node composites through a layer shader: a renderer that
@@ -5834,7 +5837,10 @@ impl Scene {
         // What it reads depends on what's behind it, as a backdrop blur.
         if reading != was_reading {
             match reading {
-                true => self.cold.get_or_insert_default().backdrop_readers.push(id),
+                true => {
+                    self.cold.get_or_insert_default().backdrop_readers.push(id);
+                    self.reads_under_added(id);
+                }
                 false => {
                     if let Some(cold) = &mut self.cold {
                         cold.backdrop_readers.retain(|entry| *entry != id);
@@ -11272,7 +11278,7 @@ impl Scene {
         }
         let old_blur = blurs(self.node(id).effects.blur_radius);
         if !old_blur && blurs(effects.blur_radius) {
-            self.blur_nodes.push(id);
+            self.blur_added(id);
         }
         if old_blur && !blurs(effects.blur_radius) {
             self.blur_nodes.retain(|entry| *entry != id);
@@ -11351,6 +11357,13 @@ impl Scene {
         self.damage_subtree_with(id, &mut context);
         self.invalidate(id, COMPOSITE);
         self.keep_context(parent, context);
+    }
+    /// `id` came to blur its backdrop.
+    #[cold]
+    #[inline(never)]
+    fn blur_added(&mut self, id: NodeId) {
+        self.blur_nodes.push(id);
+        self.reads_under_added(id);
     }
     /// `id`'s opacity is to be `opacity` from `old`, either at an end, 0
     /// or 1 (`at_an_end`): shown or hidden, its geometry changes;
@@ -11482,11 +11495,57 @@ impl Scene {
             current = node.parent;
         }
     }
+    /// Whether `node` (`id`) mixes with or reads what lies under it: a
+    /// blend, a backdrop blur, a layer shader reading the backdrop. Under a
+    /// translucent node that is the node's group (`overlaps_within`).
+    fn reads_under(&self, id: NodeId, node: &Node) -> bool {
+        node.blend != BlendMode::Normal
+            || blurs(node.effects.blur_radius)
+            || (node.layered
+                && self
+                    .layer_shader(id)
+                    .is_some_and(LayerShader::reads_backdrop))
+    }
+    /// `id` came to blend or read its backdrop (`reads_under`): each
+    /// translucent node above it, up to the layer it reads, that groups
+    /// nothing for want of overlap (`Isolation::Watched`) is looked at
+    /// again as the next flush starts. A colour-filtered node above it, its
+    /// filter applied to each part with no layer, groups now, as CSS's
+    /// filter makes a group the blend mixes within. (A filter set later
+    /// over one already blending doesn't.)
+    #[cold]
+    #[inline(never)]
+    fn reads_under_added(&mut self, id: NodeId) {
+        let mut current = self.node(id).parent;
+        while let Some(at) = current {
+            let node = self.node(at);
+            if node.isolated || node.transformed() || node.effect_layer() {
+                return;
+            }
+            let parent = node.parent;
+            if at != self.root && node.effects.color_matrix().is_some() {
+                self.damage_subtree(at);
+                self.node_mut(at).set_isolation(Isolation::Grouped);
+                self.grouped.push(at);
+                self.invalidate(at, PAINT);
+                self.mark_layers_above(at);
+                return;
+            }
+            if node.isolation() == Isolation::Watched {
+                self.node_mut(at).set_isolation(Isolation::Queued);
+                self.regroup.push(at);
+                self.grouping = true;
+            }
+            current = parent;
+        }
+    }
     /// Whether anything `id` paints overlaps anything else it paints, as far
     /// as their inks tell: its own box against each child's ink, the
     /// children's against each other's, and so on down; a layer inside it
     /// paints as one. Inks are bounds, so overlap may be found where shapes
     /// only come near: a group then, which paints them right all the same.
+    /// Something in it that blends or reads its backdrop needs the group
+    /// too (`reads_under`), overlapping or not.
     fn overlaps_within(&self, id: NodeId, stack: &mut Vec<NodeId>, inks: &mut Vec<Rect>) -> bool {
         stack.clear();
         stack.push(id);
@@ -11518,6 +11577,11 @@ impl Scene {
                 };
                 inks.push(ink);
                 let held = self.tree_node(child);
+                // What it mixes with or reads under it is the group's, as
+                // CSS isolates a translucent node: only a group holds it.
+                if self.reads_under(child, held) {
+                    return true;
+                }
                 if !(held.isolated || held.transformed() || held.effect_layer()) {
                     stack.push(child);
                 }
@@ -11685,7 +11749,7 @@ impl Scene {
         }
         let old_blur = blurs(self.node(id).effects.blur_radius);
         if !old_blur && blurs(effects.blur_radius) {
-            self.blur_nodes.push(id);
+            self.blur_added(id);
         }
         if old_blur && !blurs(effects.blur_radius) {
             self.blur_nodes.retain(|entry| *entry != id);
