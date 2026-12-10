@@ -7706,21 +7706,30 @@ impl Host {
         if let Some(link) = &self.display_link {
             link.consumed();
         }
-        // If a previous drawable frame overran into this refresh (e.g. a
-        // blocking `nextDrawable()` wait finished past this tick's refresh
-        // start), drop the stale tick instead of presenting a second frame
-        // immediately after and locking the 3-drawable pool full.
+        // If a previous drawable frame overran past when this display-link
+        // callback was dispatched (e.g. a queued `CVDisplayLink` event arrived
+        // while the main thread was still presenting), drop the stale tick
+        // instead of presenting a second frame immediately after. Use
+        // `last_dispatched_at` rather than `last_fired_at` (`link.timestamp`)
+        // because ProMotion's `CADisplayLink` dispatches ~3–3.5 ms after
+        // `link.timestamp`, so comparing against `link.timestamp` falsely
+        // drops live 120 Hz refreshes after any ~5 ms frame.
         #[cfg(target_os = "macos")]
         let fired_at = self
             .display_link
             .as_ref()
             .and_then(|link| link.last_fired_at());
         #[cfg(target_os = "macos")]
+        let dispatched_at = self
+            .display_link
+            .as_ref()
+            .and_then(|link| link.last_dispatched_at());
+        #[cfg(target_os = "macos")]
         if self
             .renderer
             .as_ref()
             .is_some_and(|renderer| renderer.drawables_showing())
-            && stale_drawable_tick(fired_at, self.presented_at)
+            && stale_drawable_tick(dispatched_at, self.presented_at)
         {
             zgx_gpu::present_log::log(|| "stale-tick dropped".into());
             return;
@@ -13488,5 +13497,12 @@ mod tests {
         assert!(!stale_drawable_tick(Some(later), Some(now)));
         assert!(!stale_drawable_tick(None, Some(now)));
         assert!(!stale_drawable_tick(Some(earlier), None));
+        // ProMotion case: previous frame finished 0.4 ms after the next
+        // refresh's `link.timestamp`, but 3.0 ms BEFORE `CADisplayLink`
+        // dispatched the callback. Comparing `dispatched_at` (not
+        // `link.timestamp`) keeps the live 120 Hz tick.
+        let presented = now;
+        let dispatched = presented + std::time::Duration::from_millis(3);
+        assert!(!stale_drawable_tick(Some(dispatched), Some(presented)));
     }
 }
