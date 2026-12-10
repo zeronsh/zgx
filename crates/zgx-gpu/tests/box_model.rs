@@ -215,7 +215,7 @@ fn a_gradient_spans_the_padding_box() {
         };
         // As styles lay it (`bg_gradient` on a bordered box).
         quad.decoration =
-            zgx::decoration::css_layers(&quad, &Default::default(), None, Insets::default());
+            zgx::decoration::css_layers(&quad, &Default::default(), None, None, Insets::default());
         assert!(quad.decoration.is_some(), "laid as CSS's");
         scene.append(
             scene.root(),
@@ -279,7 +279,8 @@ fn a_background_takes_its_clip_and_origin() {
                 origin,
                 ..Default::default()
             };
-            quad.decoration = zgx::decoration::css_layers(&quad, &css, None, Insets::all(padding));
+            quad.decoration =
+                zgx::decoration::css_layers(&quad, &css, None, None, Insets::all(padding));
             assert!(quad.decoration.is_some(), "laid as CSS's");
             scene.append(
                 scene.root(),
@@ -368,7 +369,7 @@ fn a_background_lies_in_sized_placed_repeated_tiles() {
             repeat: BackgroundRepeat::parse(repeat),
             ..Default::default()
         };
-        quad.decoration = zgx::decoration::css_layers(&quad, &css, None, Insets::default());
+        quad.decoration = zgx::decoration::css_layers(&quad, &css, None, None, Insets::default());
         scene.append(
             scene.root(),
             NodeKind::Quad(quad),
@@ -486,8 +487,13 @@ fn background_layers_lie_first_on_top() {
         decoration: Some(Arc::new(Decoration::default())),
         ..Default::default()
     };
-    quad.decoration =
-        zgx::decoration::css_layers(&quad, &Default::default(), Some(&layers), Insets::default());
+    quad.decoration = zgx::decoration::css_layers(
+        &quad,
+        &Default::default(),
+        Some(&layers),
+        None,
+        Insets::default(),
+    );
     scene.append(
         scene.root(),
         NodeKind::Quad(quad),
@@ -518,8 +524,13 @@ fn layered(layers: &[zgx::decoration::LayerStyle]) -> Vec<u8> {
         decoration: Some(Arc::new(Decoration::default())),
         ..Default::default()
     };
-    quad.decoration =
-        zgx::decoration::css_layers(&quad, &Default::default(), Some(layers), Insets::default());
+    quad.decoration = zgx::decoration::css_layers(
+        &quad,
+        &Default::default(),
+        Some(layers),
+        None,
+        Insets::default(),
+    );
     scene.append(
         scene.root(),
         NodeKind::Quad(quad),
@@ -564,6 +575,76 @@ fn a_background_tile_laid_once_lies_on_whole_pixels() {
     assert_eq!(pixel(&p, 100, 91), RED, "its first row, whole");
     assert_eq!(pixel(&p, 100, 110), RED, "its last row, whole");
     assert_eq!(pixel(&p, 100, 111), DARK, "the row below it");
+}
+/// A border image cut in nine: a 3 by 3 image, red corners, green edges and
+/// a blue middle, cut a pixel in, over a box (50, 50) 100 square with a
+/// 10-point border: corners in the border's corners, edges along it, the
+/// middle (`fill`) over the box inside, and without `fill` the box's colour
+/// there. The border's colour isn't drawn.
+#[test]
+fn a_border_image_lies_in_nine_pieces() {
+    use zgx::decoration::{BorderImageSlice, CssBorderImage, LayerPaint};
+    const GREEN: [u8; 4] = [0, 255, 0, 255];
+    const BLUE: [u8; 4] = [0, 0, 255, 255];
+    let image = {
+        let mut pixels = Vec::new();
+        for y in 0..3 {
+            for x in 0..3 {
+                pixels.extend(match (x == 1, y == 1) {
+                    (true, true) => BLUE,
+                    (false, false) => RED,
+                    _ => GREEN,
+                });
+            }
+        }
+        Arc::new(zgx::image::ImageData::new(3, 3, pixels).unwrap())
+    };
+    let framed = |slice: &str| {
+        let _gpu_fixture = gpu_fixture();
+        let mut scene = Scene::new(SIZE as f32, SIZE as f32);
+        let mut quad = QuadStyle {
+            fill: color(DARK),
+            border_width: 10.,
+            border_color: color(RED),
+            decoration: Some(Arc::new(Decoration::default())),
+            ..Default::default()
+        };
+        let css = CssBorderImage {
+            slice: BorderImageSlice::parse(slice),
+            ..Default::default()
+        };
+        let border_image = Some(css.with(LayerPaint::Image(image.clone())));
+        quad.decoration = zgx::decoration::css_layers(
+            &quad,
+            &Default::default(),
+            None,
+            border_image,
+            Insets::default(),
+        );
+        scene.append(
+            scene.root(),
+            NodeKind::Quad(quad),
+            Style {
+                margin: Insets {
+                    left: 50.,
+                    top: 50.,
+                    ..Default::default()
+                },
+                ..fixed(100., 100.)
+            },
+        );
+        let mut gpu = GpuRenderer::new(SIZE, SIZE).unwrap();
+        render(&mut gpu, &mut scene)
+    };
+    let p = framed("1 fill");
+    assert_eq!(pixel(&p, 55, 55), RED, "the top-left corner");
+    assert_eq!(pixel(&p, 144, 144), RED, "the bottom-right corner");
+    assert_eq!(pixel(&p, 100, 55), GREEN, "the top edge");
+    assert_eq!(pixel(&p, 55, 100), GREEN, "the left edge");
+    assert_eq!(pixel(&p, 100, 100), BLUE, "the middle, filled");
+    let p = framed("1");
+    assert_eq!(pixel(&p, 100, 55), GREEN, "the top edge");
+    assert_eq!(pixel(&p, 100, 100), DARK, "the box's colour in the middle");
 }
 /// Translucent gradient tiles meet without overlapping: the row where one
 /// starts is as light as the rest, not painted twice.

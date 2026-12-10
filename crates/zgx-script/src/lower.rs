@@ -4819,8 +4819,9 @@ fn styled(
     // A background image: over `bg`, under the border and children, cut by
     // the corners. It goes in the node's one reactive style, after anything
     // animated, so an animated `bg` keeps it.
-    // Background layers too (a node with them carries a `bg_image` of
-    // `false`, so this one scan finds them), each image loaded by its path.
+    // Background layers and a border image too (a node with either carries
+    // a `bg_image` of `false`, so this one scan finds them), each image
+    // loaded by its path.
     let bg_image = node
         .props
         .iter()
@@ -6241,17 +6242,22 @@ fn remote_status_in(
     ready.get()
 }
 /// What a node shows beside its `bg_image` (boxed, as few nodes have any):
-/// its background layers, and its image if the `bg_image` found first was
-/// the `false` beside them (`node::RARE_FIELDS`).
+/// its background layers and border image, and its image if the
+/// `bg_image` found first was the `false` beside them
+/// (`node::RARE_FIELDS`).
 struct Pictures {
     image: Option<(Owned, ObjectFit)>,
     layers: Option<Owned>,
+    border: Option<Owned>,
 }
-/// `node`'s `Pictures`: none if it has no layers.
+/// `node`'s `Pictures`: none if it has neither layers nor a border image.
 #[cold]
 #[inline(never)]
 fn pictures(node: &Node) -> Option<Box<Pictures>> {
-    let layers = node.rare.as_deref()?.bg_layers.as_ref()?;
+    let rare = node.rare.as_deref()?;
+    if rare.bg_layers.is_none() && rare.border_image.is_none() {
+        return None;
+    }
     let marked = node
         .props
         .iter()
@@ -6265,7 +6271,8 @@ fn pictures(node: &Node) -> Option<Box<Pictures>> {
         .map(|(_, source)| (resolve_owned(source), bg_fit(node)));
     Some(Box::new(Pictures {
         image,
-        layers: Some(resolve_owned(layers)),
+        layers: rare.bg_layers.as_ref().map(resolve_owned),
+        border: rare.border_image.as_ref().map(resolve_owned),
     }))
 }
 /// `node`'s `bg_fit`.
@@ -6282,14 +6289,24 @@ fn bg_fit(node: &Node) -> ObjectFit {
     });
     fit.unwrap_or(ObjectFit::Cover)
 }
-/// `styles` with `pictures` resolved: an image and its `bg_layers`, each
-/// image loaded by path, a layer whose image hasn't loaded left out
-/// until it has.
+/// `styles` with `pictures` resolved: an image, its `bg_layers` and its
+/// `border_image`, each image loaded by path, a layer whose image hasn't
+/// loaded left out until it has (and a border drawn as its colour).
 #[cold]
 #[inline(never)]
 fn with_pictures(styles: Styles, pictures: &Pictures, low: &Lowering, vm: &Rc<Vm>) -> Styles {
     use crate::node::{GradientLit, LayerSource};
     use zgx::decoration::{LayerPaint, LayerStyle};
+    let paint = |source: &LayerSource| {
+        Some(match source {
+            LayerSource::Linear(angle, stops) => LayerPaint::Linear {
+                angle: *angle,
+                stops: stops.clone(),
+            },
+            LayerSource::Image(image) => LayerPaint::Image(image.clone()),
+            LayerSource::Path(path) => LayerPaint::Image(load_image(vm, low, path)?),
+        })
+    };
     let image =
         pictures
             .image
@@ -6318,21 +6335,33 @@ fn with_pictures(styles: Styles, pictures: &Pictures, low: &Lowering, vm: &Rc<Vm
             .iter()
             .filter_map(|layer| {
                 Some(LayerStyle {
-                    paint: match &layer.paint {
-                        LayerSource::Linear(angle, stops) => LayerPaint::Linear {
-                            angle: *angle,
-                            stops: stops.clone(),
-                        },
-                        LayerSource::Image(image) => LayerPaint::Image(image.clone()),
-                        LayerSource::Path(path) => LayerPaint::Image(load_image(vm, low, path)?),
-                    },
+                    paint: paint(&layer.paint)?,
                     css: layer.css,
                 })
             })
             .collect();
         styles = styles.bg_layers(layers);
     }
-    styles
+    // A path, a bitmap or a gradient (Odin's come as a string or a gradient).
+    let border =
+        pictures
+            .border
+            .as_ref()
+            .and_then(|source| match resolve(source, Ty::Source, None, vm)? {
+                Lit::Str(path) => paint(&LayerSource::Path(Arc::from(&*path))),
+                Lit::Gradient(g) => match &*g {
+                    GradientLit::Linear(angle, stops) => {
+                        paint(&LayerSource::Linear(*angle, stops.clone()))
+                    }
+                    GradientLit::Layers(list) => paint(&list.first()?.paint),
+                    GradientLit::Radial(_) => None,
+                },
+                _ => None,
+            });
+    match border {
+        Some(paint) => styles.border_image(paint),
+        None => styles,
+    }
 }
 /// `s` with `layers` (`GradientLit::Layers`), as a native tree gives them:
 /// their gradients and bitmaps, as no path loads here (nor a native tree's
@@ -6362,6 +6391,29 @@ fn given_layers<S: Styled>(s: S, layers: &crate::node::GradientLit) -> S {
         })
         .collect();
     s.bg_layers(layers)
+}
+/// `s` with a native tree's `border_image` given as a gradient (a path
+/// loads nowhere here).
+#[cold]
+#[inline(never)]
+fn given_border_image<S: Styled>(s: S, paint: &crate::node::GradientLit) -> S {
+    use crate::node::{GradientLit, LayerSource};
+    use zgx::decoration::LayerPaint;
+    let (angle, stops) = match paint {
+        GradientLit::Linear(angle, stops) => (angle, stops),
+        GradientLit::Layers(list) => match list.first().map(|layer| &layer.paint) {
+            Some(LayerSource::Linear(angle, stops)) => (angle, stops),
+            Some(LayerSource::Image(image)) => {
+                return s.border_image(LayerPaint::Image(image.clone()));
+            }
+            _ => return s,
+        },
+        GradientLit::Radial(_) => return s,
+    };
+    s.border_image(LayerPaint::Linear {
+        angle: *angle,
+        stops: stops.clone(),
+    })
 }
 /// `src`'s picture, if it has one to show: a picture that can't be (a file
 /// gone or not a picture, a remote one that failed) is logged and draws
@@ -11078,9 +11130,24 @@ pub(crate) fn apply<S: Styled>(s: S, prop: Prop, lit: &Lit) -> S {
             s.fade_sides(c.top_left, c.top_right, c.bottom_right, c.bottom_left)
         }
         (Layer, Lit::Bool(v)) => s.isolated(*v),
+        (BorderImageSlice, Lit::Str(css)) => match zgx::decoration::BorderImageSlice::parse(css) {
+            Some(slice) => s.border_image_slice(slice),
+            None => s,
+        },
+        (BorderImageWidth, Lit::Str(css)) => match zgx::decoration::BorderImageWidth::parse(css) {
+            Some(width) => s.border_image_width(width),
+            None => s,
+        },
+        (BorderImageRepeat, Lit::Str(css)) => {
+            match zgx::decoration::BorderImageRepeat::parse(css) {
+                Some(repeat) => s.border_image_repeat(repeat),
+                None => s,
+            }
+        }
         // A native tree's (a script's are read apart, `node::RARE_FIELDS`).
         (BgLayers, Lit::Gradient(layers)) => given_layers(s, layers),
-        (BgImage | BgFit | BgLayers, _) => s,
+        (BorderImage, Lit::Gradient(paint)) => given_border_image(s, paint),
+        (BgImage | BgFit | BgLayers | BorderImage, _) => s,
         (ObjectPosition, Lit::Pair(x, y)) => s.object_position(*x, *y),
         (ImageRendering, Lit::Str(v)) => s.image_rendering(match &**v {
             "pixelated" => zgx::image::ImageRendering::Pixelated,

@@ -852,6 +852,14 @@ text_gradient :: #force_inline proc(angle: f32, stops: ..Gradient_Stop) -> Prop 
 
 bg_layers :: #force_inline proc(layers: ..Background_Layer) -> Prop {return layers_prop(.Bg_Layers, layers)}
 
+@(private = "file")
+border_image_text :: #force_inline proc(v: string) -> Prop {return text_prop(.Border_Image, v)}
+@(private = "file")
+border_image_gradient :: #force_inline proc(angle: f32, stops: ..Gradient_Stop) -> Prop {return gradient_prop(.Border_Image, angle, stops)}
+@(private = "file")
+border_image_followed :: #force_inline proc(s: Str) -> Group {return followed(.Border_Image, TAG_STATE_STR, rawptr(s))}
+border_image :: proc {border_image_text, border_image_gradient, border_image_followed}
+
 @(private)
 radial_style :: #force_inline proc(r: Radial_Gradient) -> Prop {return radial_prop(.Radial, r)}
 
@@ -978,6 +986,24 @@ clip_path_text :: #force_inline proc(v: string) -> Prop {return text_prop(.Clip_
 @(private = "file")
 clip_path_followed :: #force_inline proc(s: Str) -> Group {return followed(.Clip_Path, TAG_STATE_STR, rawptr(s))}
 clip_path :: proc {clip_path_text, clip_path_followed}
+
+@(private = "file")
+border_image_repeat_text :: #force_inline proc(v: string) -> Prop {return text_prop(.Border_Image_Repeat, v)}
+@(private = "file")
+border_image_repeat_followed :: #force_inline proc(s: Str) -> Group {return followed(.Border_Image_Repeat, TAG_STATE_STR, rawptr(s))}
+border_image_repeat :: proc {border_image_repeat_text, border_image_repeat_followed}
+
+@(private = "file")
+border_image_slice_text :: #force_inline proc(v: string) -> Prop {return text_prop(.Border_Image_Slice, v)}
+@(private = "file")
+border_image_slice_followed :: #force_inline proc(s: Str) -> Group {return followed(.Border_Image_Slice, TAG_STATE_STR, rawptr(s))}
+border_image_slice :: proc {border_image_slice_text, border_image_slice_followed}
+
+@(private = "file")
+border_image_width_text :: #force_inline proc(v: string) -> Prop {return text_prop(.Border_Image_Width, v)}
+@(private = "file")
+border_image_width_followed :: #force_inline proc(s: Str) -> Group {return followed(.Border_Image_Width, TAG_STATE_STR, rawptr(s))}
+border_image_width :: proc {border_image_width_text, border_image_width_followed}
 
 @(private = "file")
 border_style_text :: #force_inline proc(v: string) -> Prop {return text_prop(.Border_Style, v)}

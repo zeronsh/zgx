@@ -105,6 +105,9 @@ pub(crate) struct NodeRare {
     /// top. Here, not in `props` (`RARE_FIELDS`): a node's props are read
     /// one by one, and a test for these cost every node.
     pub bg_layers: Option<Source>,
+    /// `border_image = "frame.png" | gradient`: the border drawn from a
+    /// picture cut in nine (here for the same reason).
+    pub border_image: Option<Source>,
 }
 impl NodeRare {
     pub(crate) const NONE: NodeRare = NodeRare {
@@ -120,6 +123,7 @@ impl NodeRare {
         selection_colors: None,
         tooltip: None,
         bg_layers: None,
+        border_image: None,
     };
 }
 /// What `theme = …` gives a subtree: fixed, or a state or function that
@@ -2345,6 +2349,9 @@ pub(crate) enum Ty {
     /// Background layers (`bg_layers`): a list of tables, each a
     /// `gradient` or a `bg_image` with its `bg_clip`, `bg_size`...
     Layers,
+    /// A picture: a path, a bitmap or a linear gradient (`border_image`),
+    /// as one layer of `Layers`.
+    Source,
 }
 
 macro_rules! props {
@@ -2444,8 +2451,11 @@ props! {
     "clip_path" => ClipPath: Str,
     "bg_clip" => BgClip: Str, "bg_origin" => BgOrigin: Str,
     "bg_size" => BgSize: Str, "bg_position" => BgPosition: Str, "bg_repeat" => BgRepeat: Str,
-    // A script's `bg_layers` is read by name, into `NodeRare` (`RARE_FIELDS`).
+    // A script's `bg_layers` and `border_image` are read by name, into
+    // `NodeRare` (`RARE_FIELDS`).
     "bg_layers" => BgLayers: Layers,
+    "border_image" => BorderImage: Source, "border_image_slice" => BorderImageSlice: Str,
+    "border_image_width" => BorderImageWidth: Str, "border_image_repeat" => BorderImageRepeat: Str,
 }
 
 /// Per-script data the `ui` library reads.
@@ -3600,6 +3610,28 @@ fn layer_lit(table: &Value) -> Option<LayerLit> {
         },
     })
 }
+/// A `border_image`: a path, a bitmap or a linear gradient, as one layer.
+#[cold]
+#[inline(never)]
+fn source_lit(value: &Value) -> Option<Lit> {
+    let paint = match value {
+        Value::Str(path) => LayerSource::Path(Arc::from(&**path)),
+        Value::Image(image) => LayerSource::Image(image.clone()),
+        gradient => match lit(gradient, Ty::Gradient)? {
+            Lit::Gradient(g) => match &*g {
+                GradientLit::Linear(angle, stops) => LayerSource::Linear(*angle, stops.clone()),
+                _ => return None,
+            },
+            _ => return None,
+        },
+    };
+    Some(Lit::Gradient(Arc::new(GradientLit::Layers(Arc::from([
+        LayerLit {
+            paint,
+            css: Default::default(),
+        },
+    ])))))
+}
 pub(crate) fn lit(value: &Value, ty: Ty) -> Option<Lit> {
     if let Value::Str(s) = value
         && let Some(name) = s.strip_prefix('$')
@@ -3721,6 +3753,7 @@ pub(crate) fn lit(value: &Value, ty: Ty) -> Option<Lit> {
                 stops.into(),
             )))
         }
+        (Ty::Source, v) => source_lit(v)?,
         (Ty::Layers, Value::List(items)) => Lit::Gradient(Arc::new(GradientLit::Layers(
             items
                 .iter()
@@ -4963,7 +4996,7 @@ fn style_key(name: &str) -> Option<Prop> {
 }
 /// Style properties a node keeps in `NodeRare`, read by name (an atom of
 /// their own would put them in `props`).
-const RARE_FIELDS: &[&str] = &["bg_layers"];
+const RARE_FIELDS: &[&str] = &["bg_layers", "border_image"];
 impl Prop {
     /// The property `style_key` gave a string as its atom.
     fn of_atom(atom: i32) -> Option<Prop> {
@@ -5600,13 +5633,21 @@ fn fill_from(
                 };
                 let source = source_linted(lua, prop.ty(), name, value, lint)?;
                 match prop {
-                    // Kept apart, and read here as it has no atom
+                    // Kept apart, and read here as they have no atom
                     // (`RARE_FIELDS`), with a `bg_image` of `false` beside
                     // so that the one scan `lower::styled` makes for a
-                    // background image finds it.
-                    Prop::BgLayers => {
-                        node.rare_mut().bg_layers = Some(source);
-                        node.props.push((Prop::BgImage, Source::Lit(Lit::Bool(false))));
+                    // background image finds them.
+                    Prop::BgLayers | Prop::BorderImage => {
+                        let marked = node.rare().bg_layers.is_some()
+                            || node.rare().border_image.is_some();
+                        let rare = node.rare_mut();
+                        match prop {
+                            Prop::BgLayers => rare.bg_layers = Some(source),
+                            _ => rare.border_image = Some(source),
+                        }
+                        if !marked {
+                            node.props.push((Prop::BgImage, Source::Lit(Lit::Bool(false))));
+                        }
                     }
                     _ => node.props.push((prop, source)),
                 }

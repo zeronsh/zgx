@@ -829,6 +829,11 @@ pub(crate) struct ColdStyles {
     pub(crate) background: crate::decoration::CssBackground,
     /// `Styled::bg_layers`.
     pub(crate) background_layers: Option<std::sync::Arc<[crate::decoration::LayerStyle]>>,
+    /// `Styled::border_image`.
+    pub(crate) border_image: Option<crate::decoration::LayerPaint>,
+    /// `Styled::border_image_slice`, `border_image_width` and
+    /// `border_image_repeat`.
+    pub(crate) border_image_css: crate::decoration::CssBorderImage,
     /// `Styled::display_contents`.
     pub(crate) display_contents: bool,
     /// `Styled::sticky_top`.
@@ -1141,6 +1146,13 @@ impl RareStyles {
             if theirs.background_layers.is_some() {
                 mine.background_layers = theirs.background_layers.clone();
             }
+            if theirs.border_image.is_some() {
+                mine.border_image = theirs.border_image.clone();
+            }
+            let (image, theirs_image) = (&mut mine.border_image_css, &theirs.border_image_css);
+            image.slice = theirs_image.slice.or(image.slice);
+            image.width = theirs_image.width.or(image.width);
+            image.repeat = theirs_image.repeat.or(image.repeat);
             mine.display_contents |= theirs.display_contents;
             if let Some(template) = &theirs.grid_template {
                 match &mut mine.grid_template {
@@ -2637,6 +2649,44 @@ pub trait Styled: Sized {
     ) -> Self {
         let cold = self.styles_mut().rare_mut().cold.get_or_insert_default();
         cold.background_layers = Some(layers.into());
+        self
+    }
+    /// Draw its border from `paint`, an image or a gradient the size of the
+    /// box, cut in nine (CSS's `border-image`; see
+    /// `decoration::BorderImage`): in the border's place, as wide as it is
+    /// unless `border_image_width` says otherwise, cut where
+    /// `border_image_slice` says (CSS's: at its edges, `100%`) and filling
+    /// its sides as `border_image_repeat` says (stretched).
+    #[doc(hidden)]
+    fn border_image(mut self, paint: crate::decoration::LayerPaint) -> Self {
+        let cold = self.styles_mut().rare_mut().cold.get_or_insert_default();
+        cold.border_image = Some(paint);
+        self
+    }
+    /// Where its `border_image` is cut (CSS's `border-image-slice`;
+    /// `BorderImageSlice::parse` reads CSS's syntax).
+    #[doc(hidden)]
+    fn border_image_slice(mut self, slice: crate::decoration::BorderImageSlice) -> Self {
+        let cold = self.styles_mut().rare_mut().cold.get_or_insert_default();
+        cold.border_image_css.slice = Some(slice);
+        self
+    }
+    /// How wide its `border_image`'s pieces lie (CSS's
+    /// `border-image-width`; `BorderImageWidth::parse` reads CSS's
+    /// syntax).
+    #[doc(hidden)]
+    fn border_image_width(mut self, width: crate::decoration::BorderImageWidth) -> Self {
+        let cold = self.styles_mut().rare_mut().cold.get_or_insert_default();
+        cold.border_image_css.width = Some(width);
+        self
+    }
+    /// How its `border_image`'s edges and middle fill their sides (CSS's
+    /// `border-image-repeat`; `BorderImageRepeat::parse` reads CSS's
+    /// syntax).
+    #[doc(hidden)]
+    fn border_image_repeat(mut self, repeat: crate::decoration::BorderImageRepeat) -> Self {
+        let cold = self.styles_mut().rare_mut().cold.get_or_insert_default();
+        cold.border_image_css.repeat = Some(repeat);
         self
     }
     /// How its gradient or image repeats out to the clip (CSS's
