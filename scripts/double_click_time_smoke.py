@@ -118,7 +118,9 @@ def main():
                     read = subprocess.run(["xclip", "-o", "-selection", "primary"], env=env,
                                           capture_output=True, text=True, timeout=5)
                     return read.stdout if read.returncode == 0 else ""
-                deadline = time.monotonic() + 2
+                # A word selected is waited for, as late as a busy runner's
+                # app is; none, for the time one would take.
+                deadline = time.monotonic() + (10 if milliseconds > gap * 1000 else 2)
                 while time.monotonic() < deadline:
                     if primary() in ("select", "these", "words"):
                         break
