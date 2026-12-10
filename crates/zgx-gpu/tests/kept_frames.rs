@@ -886,3 +886,127 @@ fn a_text_outgrowing_its_room_still_paints_under_what_is_painted_after_it() {
     // again (after the first change gives it room).
     assert!(patched >= 9, "{patched} of 11 frames patched");
 }
+
+/// A group below opacity 1 (over a fill of its own: a layer) beside a bar
+/// repainting most of the window, so that frames draw from the kept frame.
+/// `inside` changes a value in the group (its layer painted again, its
+/// composite made again in the kept frame), `fade` its opacity, `bar` the
+/// bar's colour.
+fn grouped(bar: Signal<u32>, inside: Signal<u32>, fade: Signal<u32>) -> View {
+    div()
+        .size(SIZE.0, SIZE.1)
+        .bg(Color(14, 18, 24, 255))
+        .text_color(Color(229, 237, 247, 255))
+        .font_family("Geist")
+        .child(div().absolute().size(SIZE.0, 140.).reactive_style(move || {
+            Styles::new().bg(Color(30, (bar.get() * 37 % 200) as u8, 90, 255))
+        }))
+        .children((0..60).map(|at| {
+            div()
+                .absolute()
+                .ml(8. + 23. * (at % 20) as f32)
+                .mt(146. + 12. * (at / 20) as f32)
+                .size(18., 8.)
+                .bg(Color(40, 50, 64, 255))
+        }))
+        .child(
+            div()
+                .absolute()
+                .ml(240.)
+                .mt(184.)
+                .size(150., 70.)
+                .rounded(6.)
+                .bg(Color(60, 90, 140, 255))
+                .reactive_style(move || Styles::new().opacity(0.5 + (fade.get() % 3) as f32 * 0.2))
+                .child(
+                    text_signal(move || format!("{} items", inside.get() * 7))
+                        .text_size(12.)
+                        .absolute()
+                        .ml(8.)
+                        .mt(8.)
+                        .size(100., 16.),
+                )
+                .child(
+                    div()
+                        .absolute()
+                        .ml(8.)
+                        .mt(30.)
+                        .size(90., 30.)
+                        .bg(Color(255, 196, 61, 200)),
+                )
+                .child(
+                    div()
+                        .absolute()
+                        .ml(40.)
+                        .mt(40.)
+                        .size(90., 24.)
+                        .bg(Color(220, 80, 90, 180)),
+                ),
+        )
+}
+
+/// A frame holding a group below opacity 1 is kept: its composite is one
+/// item of the kept frame. Frames where the group's content changes (its
+/// layer painted again and composited from the kept frame, or the kept
+/// frame kept current while the frame draws as usual), where its opacity
+/// changes and where neither does patch, each as drawn afresh.
+#[test]
+fn a_window_with_a_group_below_opacity_one_patches_its_kept_frame() {
+    let window = |state: (u32, u32, u32)| {
+        let mut gpu = GpuRenderer::new((SIZE.0 * 2.) as u32, (SIZE.1 * 2.) as u32).unwrap();
+        gpu.set_scale_factor(2.);
+        FontData::new(GEIST.to_vec())
+            .unwrap()
+            .install(&mut gpu.text_system().borrow_mut());
+        let mut ui = Ui::new(SIZE.0, SIZE.1);
+        gpu.install_text(&mut ui.scene.borrow_mut());
+        let signals = (ui.signal(state.0), ui.signal(state.1), ui.signal(state.2));
+        ui.mount(grouped(
+            signals.0.clone(),
+            signals.1.clone(),
+            signals.2.clone(),
+        ));
+        (ui, gpu, signals)
+    };
+    let draw = |ui: &mut Ui, gpu: &mut GpuRenderer| {
+        ui.prepare_frame();
+        let report = ui.scene.borrow_mut().flush();
+        gpu.render(&ui.scene.borrow(), &report.damage).unwrap()
+    };
+    let (mut ui, mut gpu, (bar, inside, fade)) = window((1, 1, 0));
+    draw(&mut ui, &mut gpu);
+    assert!(
+        gpu.debug_kept_items().is_some(),
+        "a frame with a group below opacity 1 is kept"
+    );
+    let mut state = (1, 1, 0);
+    let mut patched = 0;
+    for frame in 0..24u32 {
+        // The bar most frames (drawn from the kept frame), the group's
+        // value every other frame (alone, too: a frame drawn as usual,
+        // the kept frame kept current) and its opacity every fifth.
+        if frame % 4 != 3 {
+            state.0 += 1;
+            bar.set(state.0);
+        }
+        if frame % 2 == 1 {
+            state.1 += 1;
+            inside.set(state.1);
+        }
+        if frame % 5 == 4 {
+            state.2 += 1;
+            fade.set(state.2);
+        }
+        let stats = draw(&mut ui, &mut gpu);
+        patched += usize::from(stats.patched_items > 0);
+        let (mut fresh, mut fresh_gpu, _) = window(state);
+        draw(&mut fresh, &mut fresh_gpu);
+        assert!(
+            gpu.readback().unwrap() == fresh_gpu.readback().unwrap(),
+            "frame {frame} {state:?} differs from the window drawn afresh (patched {})",
+            stats.patched_items
+        );
+    }
+    assert!(patched >= 16, "{patched} of 24 frames patched");
+    assert!(gpu.debug_kept_items().is_some(), "still kept");
+}
