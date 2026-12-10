@@ -317,7 +317,7 @@ const TAKES: &[(&str, &[&str])] = &[
     // Shadows as CSS's, and a gradient's angle and stops.
     ("shadows", &["inset_shadow", "drop_shadow", "text_shadow"]),
     // CSS's colour filters, in order.
-    ("filters", &["filter"]),
+    ("filters", &["filter", "backdrop_filter"]),
     ("gradient", &["gradient", "mask_gradient", "text_gradient"]),
     // A radial gradient's centre, radius and stops.
     ("radial", &["radial", "mask_radial", "text_radial"]),

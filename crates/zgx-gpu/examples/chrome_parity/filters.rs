@@ -338,10 +338,25 @@ pub(super) fn scenes() -> Vec<Scene> {
         scene("backdrop_color", "filters", (330., 100.), PAPER, {
             let mut items = stripes(10., 10., 310., 80.);
             items.extend([
-                pane(25., 15., |v| v, "grayscale(1)"),
-                pane(100., 15., |v| v, "invert(1)"),
-                pane(175., 15., |v| v, "brightness(0.5)"),
-                pane(250., 15., |v| v, "hue-rotate(120deg) saturate(2)"),
+                pane(
+                    25.,
+                    15.,
+                    |v| v.backdrop_filter([Grayscale(1.)]),
+                    "grayscale(1)",
+                ),
+                pane(100., 15., |v| v.backdrop_filter([Invert(1.)]), "invert(1)"),
+                pane(
+                    175.,
+                    15.,
+                    |v| v.backdrop_filter([Brightness(0.5)]),
+                    "brightness(0.5)",
+                ),
+                pane(
+                    250.,
+                    15.,
+                    |v| v.backdrop_filter([HueRotate(120.), Saturate(2.)]),
+                    "hue-rotate(120deg) saturate(2)",
+                ),
             ]);
             items
         }),

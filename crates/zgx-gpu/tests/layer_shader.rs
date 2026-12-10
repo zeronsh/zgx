@@ -287,6 +287,49 @@ fn a_filter_list_applies_in_order_clamping_between() {
     }
 }
 
+/// `backdrop_filter`: what lies behind the box, inside its rounded corners,
+/// filtered under its own content, which it leaves; past them, as it was.
+#[test]
+fn a_backdrop_filter_filters_what_lies_behind_inside_its_corners() {
+    use zgx::compose::prelude::*;
+    use zgx::decoration::Filter::*;
+    use zgx::widgets::Ui;
+    let _gpu = gpu_fixture();
+    let mut gpu = GpuRenderer::new(SIZE, SIZE).unwrap();
+    let mut ui = Ui::new(SIZE as f32, SIZE as f32);
+    let blue = Color(0, 0, 255, 255);
+    let content = div().absolute().left(40.).top(40.).size(20., 20.).bg(blue);
+    let pane = div()
+        .absolute()
+        .left(50.)
+        .top(50.)
+        .size(100., 100.)
+        .rounded(30.);
+    let pane = pane.backdrop_filter([Grayscale(1.)]).child(content);
+    ui.mount(div().size(200., 200.).bg(RED).child(pane));
+    ui.prepare_frame();
+    let damage = ui.scene.borrow_mut().flush().damage;
+    gpu.render(&ui.scene.borrow(), &damage).unwrap();
+    let p = gpu.readback().unwrap();
+    // Red's luma, 0.2126 of 255.
+    assert!(
+        near(pixel(&p, 70, 130), [54, 54, 54, 255]),
+        "{:?}",
+        pixel(&p, 70, 130)
+    );
+    assert_eq!(
+        pixel(&p, 100, 100),
+        [0, 0, 255, 255],
+        "its own content, unfiltered"
+    );
+    assert_eq!(pixel(&p, 30, 100), [255, 0, 0, 255], "beside it");
+    assert_eq!(
+        pixel(&p, 52, 52),
+        [255, 0, 0, 255],
+        "past its rounded corner"
+    );
+}
+
 /// Its pixels what lies behind it, moved along by `params[0].x` points (a
 /// shift of the backdrop), or as it is where that's 0.
 const SHIFTED_BACKDROP: &str = "

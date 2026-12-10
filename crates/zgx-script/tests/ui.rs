@@ -1434,6 +1434,26 @@ fn a_filter_list_steps_in_order() {
 }
 
 #[test]
+fn a_backdrop_filter_list_filters_through_its_own_shader() {
+    let mut h = Harness::inline(
+        r##"return ui.div { id = "pane", w = 20, h = 20,
+            backdrop_filter = { {"grayscale", 1}, {"brightness", 0.5} } }"##,
+    );
+    h.frames(2);
+    assert_eq!(h.host.error().get(), None);
+    let node = h.find("pane").unwrap();
+    let scene = h.ui.scene.borrow();
+    let layer = scene.layer_shader(node).unwrap();
+    let shader = layer.shader.as_ref().unwrap();
+    assert!(std::sync::Arc::ptr_eq(
+        shader,
+        &zgx::decoration::backdrop_filter_shader()
+    ));
+    assert!(shader.reads_backdrop());
+    assert_eq!(layer.uniforms.params[0], [3., 1., 1., 0.5]);
+}
+
+#[test]
 #[should_panic(expected = "`filter` takes a list")]
 fn a_filter_list_with_a_step_it_lacks_says_so() {
     Harness::inline(r##"return ui.div { w = 20, h = 20, filter = { {"blur", 2} } }"##);

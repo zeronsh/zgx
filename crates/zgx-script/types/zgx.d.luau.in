@@ -2309,6 +2309,10 @@ export type Styles = {
 	-- most). `hue_rotate`, `sepia` and `invert` add a step after it;
 	-- `brightness`, `contrast` and `saturate` apply after all of it.
 	filter: Filter?,
+	-- CSS `backdrop-filter`'s colour functions, as `filter`'s list: what lies
+	-- behind the box, inside its rounded corners, filtered under its content
+	-- (after `backdrop_blur`). One of `filter` and it at a time.
+	backdrop_filter: Filter?,
 	-- Mixes the node with what lies beneath it (CSS `mix-blend-mode`).
 	blend: BlendMode?,
 	blur: number?,
@@ -2525,6 +2529,7 @@ export type StyleProps = {
 	sepia: Reactive<number>?,
 	invert: Reactive<number>?,
 	filter: Reactive<Filter>?,
+	backdrop_filter: Reactive<Filter>?,
 	blend: Reactive<BlendMode>?,
 	blur: Reactive<number>?,
 	backdrop_blur: Reactive<Num>?,

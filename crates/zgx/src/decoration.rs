@@ -384,15 +384,10 @@ pub fn filter_uniforms(
     }
     (at > 0).then_some(uniforms)
 }
-/// The layer shader CSS's colour filters share (`Styled::filter`, and
-/// `hue_rotate`, `sepia` and `invert`): the layer's colours through each
-/// step its uniforms hold (`filter_uniforms`), in turn, in the straight sRGB
-/// values CSS filters them in, clamped after each as Chrome's are. One for a
-/// thread: its pipeline is made once.
-pub fn color_filter_shader() -> Arc<FillShader> {
-    thread_local! {
-        static SHADER: Arc<FillShader> = FillShader::new(
-            "fn zgx_color_step(c: vec4<f32>, step: vec2<f32>) -> vec4<f32> {
+/// What the shaders of CSS's colour filters share: `zgx_color_steps`, the
+/// steps in their uniforms (`filter_uniforms`) in turn, in the straight
+/// sRGB values CSS filters them in, clamped after each as Chrome's are.
+const COLOR_STEPS: &str = "fn zgx_color_step(c: vec4<f32>, step: vec2<f32>) -> vec4<f32> {
     let a = step.y;
     var rgb = c.rgb;
     var alpha = c.a;
@@ -425,9 +420,9 @@ pub fn color_filter_shader() -> Arc<FillShader> {
     }
     return vec4(clamp(rgb, vec3(0.0), vec3(1.0)), alpha);
 }
-fn layer(input: LayerInput) -> vec4<f32> {
-    let p = input.params;
-    var c = input.color;
+// The colour `steps` (`filter_uniforms`) make of `c`, one after another.
+fn zgx_color_steps(color: vec4<f32>, p: array<vec4<f32>, 4>) -> vec4<f32> {
+    var c = color;
     // Unrolled, for the oldest compilers. A code of 0 ends the list.
     if p[0].x == 0.0 { return c; }
     c = zgx_color_step(c, p[0].xy);
@@ -445,11 +440,62 @@ fn layer(input: LayerInput) -> vec4<f32> {
     c = zgx_color_step(c, p[3].xy);
     if p[3].z == 0.0 { return c; }
     return zgx_color_step(c, p[3].zw);
-}",
+}
+";
+/// The layer shader CSS's colour filters share (`Styled::filter`, and
+/// `hue_rotate`, `sepia` and `invert`): the layer's colours through
+/// `COLOR_STEPS`. One for a thread: its pipeline is made once.
+pub fn color_filter_shader() -> Arc<FillShader> {
+    thread_local! {
+        static SHADER: Arc<FillShader> = FillShader::new(
+            format!("{COLOR_STEPS}fn layer(input: LayerInput) -> vec4<f32> {{
+    return zgx_color_steps(input.color, input.params);
+}}"),
             None,
         );
     }
     SHADER.with(Arc::clone)
+}
+/// The layer shader of CSS's `backdrop-filter` colour functions
+/// (`Styled::backdrop_filter`): what lies behind the box, inside its
+/// rounded corners, through `COLOR_STEPS`, under the box's own content.
+/// Apart from `color_filter_shader`, so a filter on a view's own content
+/// never reads what's behind it. One for a thread.
+pub fn backdrop_filter_shader() -> Arc<FillShader> {
+    thread_local! {
+        static SHADER: Arc<FillShader> = FillShader::new(
+            format!("{COLOR_STEPS}fn layer(input: LayerInput) -> vec4<f32> {{
+    // Inside the box's rounded corners (top left, top right, bottom
+    // right, bottom left), a device pixel's antialiasing at the curve.
+    let half = input.size * 0.5;
+    let q = input.p - half;
+    let r = select(
+        select(input.radii.w, input.radii.z, q.x > 0.0),
+        select(input.radii.x, input.radii.y, q.x > 0.0),
+        q.y < 0.0,
+    );
+    let d = abs(q) - half + vec2(r);
+    let outside = length(max(d, vec2(0.0))) + min(max(d.x, d.y), 0.0) - r;
+    let inside = clamp(0.5 - outside * input.scale, 0.0, 1.0);
+    let behind = zgx_color_steps(zgx_backdrop(input.p), input.params);
+    let under = behind.a * inside;
+    let a = input.color.a + under * (1.0 - input.color.a);
+    let rgb = input.color.rgb * input.color.a + behind.rgb * under * (1.0 - input.color.a);
+    return vec4(rgb / max(a, 0.00001), a);
+}}"),
+            None,
+        );
+    }
+    SHADER.with(Arc::clone)
+}
+
+/// Whether `shader` is one of zgx's colour filters' (`color_filter_shader`,
+/// `backdrop_filter_shader`): what a view looks like, so frames wait for it
+/// to compile, as they do for any of zgx's own.
+#[doc(hidden)]
+pub fn is_color_filter(shader: &FillShader) -> bool {
+    let source = shader.source();
+    source == color_filter_shader().source() || source == backdrop_filter_shader().source()
 }
 
 /// The fill shader `Styled::bg_radial` shares: `params[0]` its centre, as
