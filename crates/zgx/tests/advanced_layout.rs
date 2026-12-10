@@ -575,3 +575,102 @@ fn a_set_basis_wins_over_the_size_along_the_axis() {
     near(column.height, 40.);
     near(column.width, 60.);
 }
+/// Flexible lengths resolve as CSS's (css-flexbox 9.7), as Chrome lays these
+/// rows out: from each item's base before its own limits, an item that
+/// meets one frozen there and the room shared again, and flex factors that
+/// sum to less than one sharing out only that much of it.
+#[test]
+fn flexible_lengths_resolve_as_css_does() {
+    let mut ui = Ui::new(400., 900.);
+    let line = |w: f32, kids: Vec<View>| row().w(w).h(40.).children(kids);
+    let grows = |id: &'static str, g: f32| div().id(id).flex_grow(g);
+    let view = ui.mount(
+        column()
+            .items_start()
+            // Factors summing to 0.5 share out half the free 260.
+            .child(line(
+                300.,
+                vec![grows("f1", 0.2).w(20.), grows("f2", 0.3).w(20.)],
+            ))
+            // Grown to 150 each, the first is raised to its 200 and frozen.
+            .child(line(
+                300.,
+                vec![grows("m1", 1.).min_w(200.), grows("m2", 1.)],
+            ))
+            .child(line(
+                300.,
+                vec![
+                    grows("n1", 1.).min_w(120.),
+                    grows("n2", 1.).min_w(130.),
+                    grows("n3", 2.),
+                ],
+            ))
+            .child(line(
+                300.,
+                vec![
+                    grows("x1", 1.).max_w(40.),
+                    grows("x2", 1.).min_w(200.),
+                    grows("x3", 1.),
+                ],
+            ))
+            // A base of 50 under a 100 minimum still grows from 50.
+            .child(line(
+                300.,
+                vec![grows("w1", 1.).w(50.).min_w(100.), grows("w2", 1.).w(50.)],
+            ))
+            .child(line(
+                300.,
+                vec![grows("w3", 1.).w(150.).max_w(100.), grows("w4", 1.).w(50.)],
+            ))
+            // Shrink factors summing to 0.5 take half the overflow.
+            .child(line(
+                200.,
+                vec![
+                    div().id("s1").w(150.).flex_shrink(0.25),
+                    div().id("s2").w(150.).flex_shrink(0.25),
+                ],
+            ))
+            // A 300 base held to 150 shrinks from 300, by its basis.
+            .child(line(
+                200.,
+                vec![div().id("s3").w(300.).max_w(150.), div().id("s4").w(150.)],
+            ))
+            .child(
+                column()
+                    .w(100.)
+                    .h(300.)
+                    .child(grows("c1", 1.).min_h(200.))
+                    .child(grows("c2", 1.)),
+            ),
+    );
+    ui.prepare_frame();
+    let width = |id: &str| bounds(&ui, &view, id).width;
+    for (id, chrome) in [
+        ("f1", 72.),
+        ("f2", 98.),
+        ("m1", 200.),
+        ("m2", 100.),
+        ("n1", 120.),
+        ("n2", 130.),
+        ("n3", 50.),
+        ("x1", 40.),
+        ("x2", 200.),
+        ("x3", 60.),
+        ("w1", 150.),
+        ("w2", 150.),
+        ("w3", 100.),
+        ("w4", 200.),
+        ("s1", 125.),
+        ("s2", 125.),
+        ("s3", 133.33),
+        ("s4", 66.67),
+    ] {
+        assert!(
+            (width(id) - chrome).abs() < 0.01,
+            "{id}: {} != Chrome's {chrome}",
+            width(id)
+        );
+    }
+    near(bounds(&ui, &view, "c1").height, 200.);
+    near(bounds(&ui, &view, "c2").height, 100.);
+}
