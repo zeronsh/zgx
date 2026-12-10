@@ -1287,6 +1287,8 @@ pub(crate) struct InputRare {
     pub(crate) active_descendant: Option<Source>,
     /// `on_paste`: hears a person's paste first (`View::on_paste`).
     pub(crate) on_paste: Option<Function>,
+    /// `on_submit(text)`: Enter in a one-line input, ⌘Enter in a textarea.
+    pub(crate) on_submit: Option<Handler>,
     /// `overscroll = "contain"`: a wheel over it stays with it.
     pub(crate) contain: bool,
     /// `read_only = true` (or a state or function of one): selectable and
@@ -1943,6 +1945,9 @@ pub(crate) struct SpanIcon {
 pub(crate) const WINDOW_DRAG: u8 = 1;
 /// `Node::press_flags`: a press on it leaves focus where it is.
 pub(crate) const KEEPS_FOCUS: u8 = 2;
+/// `Node::press_flags`: a node holding another in its place where scripts
+/// add (`lower::in_place`): never a target itself.
+pub(crate) const IN_PLACE: u8 = 4;
 
 /// A node's tooltip (`tooltip`, `tooltip_placement`).
 #[derive(Default, Clone)]
@@ -2171,7 +2176,7 @@ pub(crate) struct SpringParams {
 }
 /// How far from its goal a spring is `t` seconds on and how fast it is going, from
 /// `left` away at `speed`: stiffness and damping for a mass of 1, in closed form.
-fn spring_at(left: f64, speed: f64, stiffness: f64, damping: f64, t: f64) -> (f64, f64) {
+pub(crate) fn spring_at(left: f64, speed: f64, stiffness: f64, damping: f64, t: f64) -> (f64, f64) {
     let half = damping / 2.;
     let rest = half * half - stiffness;
     if rest > 1e-6 {
@@ -2434,22 +2439,28 @@ pub(crate) struct Env {
     pub assets: Rc<crate::lower::Assets>,
     /// What a load writes to state that outlives it, while one runs.
     pub journal: Rc<crate::journal::Journal>,
-    /// Its host's number once its load is done: from then on what it adds
-    /// at the app's elements applies at once. None while it loads.
-    pub live: std::cell::Cell<Option<u64>>,
-    /// Its identity among the host's scripts (`Entry::identity`), given to
-    /// a script beside the root; the root's is its host's app's.
-    pub identity: RefCell<Option<Rc<str>>>,
+    /// Whether its load is done: from then on what it adds at the app's
+    /// elements applies at once (`added_live` finds its host). A flag in
+    /// what `root` leaves of its word: an app that never adds while it
+    /// shows holds nothing more for it.
+    pub live: std::cell::Cell<bool>,
 }
+/// A script beside the root's identity among its host's scripts
+/// (`Entry::identity`), what it adds while the app shows goes under: app
+/// data of its VM, set only for such a script (the root's is its app's).
+pub(crate) struct Identity(pub Rc<str>);
 /// What a script adds to a slot: the slot, who added it (`ui.slot`'s
 /// `from`) and the node.
 pub(crate) type Contribution = (String, Rc<str>, Rc<Node>);
-/// Where a script's node goes against the element it targets.
+/// Where a script's node goes against the element it targets: beside it,
+/// in its place, or its first or last child.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Place {
     Before,
     After,
     Replace,
+    Prepend,
+    Append,
 }
 /// What a script adds at an element of the app's: a node (`ui.contribute
 /// { target, before | after | replace }`) or filters (`ui.filter`).
@@ -2462,6 +2473,10 @@ pub(crate) struct HookContribution {
     /// script's path from the app's folder, which names it in messages
     /// where two scripts share a file name. Set as it is registered.
     pub key: Rc<str>,
+    /// Its owner, set as it is registered: what it builds is that owner's
+    /// (an element's origin), and it never applies at that owner's own
+    /// elements (`registry::Applied`).
+    pub by: Option<crate::registry::OwnerKey>,
     /// Its script, which runs the filters.
     pub vm: Weak<Vm>,
     /// Where it applies now and what went wrong (`ScriptHost::contributions`).
@@ -2487,19 +2502,34 @@ pub(crate) enum Adds {
     Node(Place, Piece),
     /// What each filtered prop is passed through, in the order written.
     Filters(Vec<(Filtered, FilterFn)>),
+    /// The element, not built at all (`remove = true`).
+    Remove,
+    /// The element inside what a function makes of it (`wrap`).
+    Wrap(WrapFn),
+}
+/// What a `wrap` makes of the element: a script's function given `el` (a
+/// node lowering to the element) and returning a node, or a host's.
+#[derive(Clone)]
+pub(crate) enum WrapFn {
+    /// As `Piece::Node`.
+    Lua(crate::script_only::ScriptOnly<Function>),
+    Rust(Rc<dyn Fn(zgx::compose::View) -> zgx::compose::View>),
 }
 /// What a contribution shows: a script's node, or a view the host's code
 /// builds each time it mounts (`Composition::contribute`).
 #[derive(Clone)]
 pub(crate) enum Piece {
-    Node(Rc<Node>),
+    /// Dropped by the script side (`ScriptOnly`): native code holding
+    /// entries links none of a node's.
+    Node(crate::script_only::ScriptOnly<Rc<Node>>),
     Built(Rc<dyn Fn() -> zgx::compose::View>),
 }
 /// What a filtered prop is passed through: a script's function, or the
 /// host's (`Composition::filter`).
 #[derive(Clone)]
 pub(crate) enum FilterFn {
-    Lua(Function),
+    /// As `Piece::Node`.
+    Lua(crate::script_only::ScriptOnly<Function>),
     Rust(Rc<dyn Fn(Value) -> Value>),
 }
 impl HookContribution {
@@ -2524,7 +2554,35 @@ impl HookContribution {
             Adds::Node(Place::Before, _) => "before",
             Adds::Node(Place::After, _) => "after",
             Adds::Node(Place::Replace, _) => "replace",
+            Adds::Node(Place::Prepend, _) => "prepend",
+            Adds::Node(Place::Append, _) => "append",
             Adds::Filters(_) => "filter",
+            Adds::Remove => "remove",
+            Adds::Wrap(_) => "wrap",
+        }
+    }
+    /// What it puts in the element's place, if it does: a piece
+    /// (`replace`), or nothing (`remove`).
+    pub(crate) fn in_place(&self) -> Option<Option<&Piece>> {
+        match &self.adds {
+            Adds::Node(Place::Replace, piece) => Some(Some(piece)),
+            Adds::Remove => Some(None),
+            _ => None,
+        }
+    }
+    /// Whether it adds beside the element (before or after it).
+    pub(crate) fn beside(&self) -> bool {
+        matches!(&self.adds, Adds::Node(Place::Before | Place::After, _))
+    }
+    /// Whether it adds inside the element (its first or last child).
+    pub(crate) fn inside(&self) -> bool {
+        matches!(&self.adds, Adds::Node(Place::Prepend | Place::Append, _))
+    }
+    /// What it wraps the element in, if it does.
+    pub(crate) fn wraps(&self) -> Option<&WrapFn> {
+        match &self.adds {
+            Adds::Wrap(wrap) => Some(wrap),
+            _ => None,
         }
     }
     /// What it shows, if it adds it `place`.
@@ -2535,11 +2593,10 @@ impl HookContribution {
         }
     }
 }
-/// What a script's `ui.filter` may pass through a function of its own: the
+/// What `ui.filter` passes through a function (or sets to a value): the
 /// element's text and name, whether it is hidden or disabled, its tooltip's
-/// text, the items a `ui.each` or a `ui.list` (`data`) shows and the order
-/// of its children. Nothing else of the element's: its
-/// handlers, styles and state stay the app's.
+/// text, the items a `ui.each` or a `ui.list` (`data`) shows, the order of
+/// its children, any of its styles, its classes, and its handlers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Filtered {
     Text,
@@ -2549,17 +2606,80 @@ pub(crate) enum Filtered {
     Tooltip,
     Items,
     Order,
+    /// A style (`bg`, `p`, `opacity`…), as the element's table writes it.
+    Style(Prop),
+    /// Its classes, as one string of names (`"card selected"`).
+    Class,
+    /// A handler (`on_click`, by its name in [`HANDLERS`]): a script's
+    /// function is given the element's (`original`) and what it is
+    /// called with; a host's is given those as a list, and what it returns
+    /// is what the element's is called with (nil: it isn't).
+    On(&'static str),
 }
+/// The handlers `ui.filter` passes through: those holding a `Handler`.
+pub(crate) const HANDLERS: [&str; 17] = [
+    "on_click",
+    "on_press",
+    "on_release",
+    "on_aux_click",
+    "on_double_click",
+    "on_pointer_lock",
+    "on_navigate",
+    "on_file_drop",
+    "on_file_hover",
+    "on_hover",
+    "on_pointer_move",
+    "on_key",
+    "on_key_up",
+    "on_focus",
+    "on_blur",
+    "on_wheel",
+    "on_pinch",
+];
 impl Filtered {
-    pub(crate) const ALL: [(&'static str, Filtered); 7] = [
-        ("text", Filtered::Text),
-        ("label", Filtered::Label),
-        ("hidden", Filtered::Hidden),
-        ("disabled", Filtered::Disabled),
-        ("tooltip", Filtered::Tooltip),
-        ("items", Filtered::Items),
-        ("order", Filtered::Order),
-    ];
+    /// The one `name` names, if it is filtered.
+    pub(crate) fn parse(name: &str) -> Option<Filtered> {
+        Some(match name {
+            "text" => Filtered::Text,
+            "label" => Filtered::Label,
+            "hidden" => Filtered::Hidden,
+            "disabled" => Filtered::Disabled,
+            "tooltip" => Filtered::Tooltip,
+            "items" => Filtered::Items,
+            "order" => Filtered::Order,
+            "class" => Filtered::Class,
+            name if name.starts_with("on_") => {
+                Filtered::On(HANDLERS.iter().copied().find(|on| *on == name)?)
+            }
+            name => Filtered::Style(Prop::parse(name)?),
+        })
+    }
+}
+/// `events`' handler named `name` (one of [`HANDLERS`]).
+pub(crate) fn handler_slot<'a>(
+    events: &'a mut Events,
+    name: &str,
+) -> Option<&'a mut Option<Handler>> {
+    Some(match name {
+        "on_click" => &mut events.click,
+        "on_press" => &mut events.press,
+        "on_release" => &mut events.release,
+        "on_aux_click" => &mut events.rare.get_or_insert_default().aux_click,
+        "on_double_click" => &mut events.rare.get_or_insert_default().double_click,
+        "on_pointer_lock" => &mut events.rare.get_or_insert_default().pointer_lock,
+        "on_navigate" => &mut events.rare.get_or_insert_default().navigate,
+        "on_file_drop" => &mut events.rare.get_or_insert_default().file_drop,
+        "on_file_hover" => &mut events.rare.get_or_insert_default().file_hover,
+        "on_hover" => &mut events.hover,
+        "on_pointer_move" => &mut events.pointer_move,
+        "on_key" => &mut events.key,
+        "on_key_up" => &mut events.key_up,
+        "on_focus" => &mut events.focus,
+        "on_blur" => &mut events.blur,
+        "on_wheel" => &mut events.wheel,
+        "on_pinch" => &mut events.pinch,
+        _ => return None,
+    })
 }
 /// Each slot's contributions, by slot, with who added each.
 pub(crate) type Slots =
@@ -2626,27 +2746,37 @@ impl MapSpec {
     /// gives `to`'s start, or 0: a finite value, never NaN.
     pub(crate) fn value(&self) -> f32 {
         let at = self.source.with(|v| v.as_f64()).filter(|v| v.is_finite());
-        let [a, b] = [self.from[0].get(), self.from[1].get()];
-        let [c, d] = [self.to[0].get(), self.to[1].get()];
-        let Some(start) = c else {
-            return 0.;
-        };
-        let (Some(at), Some(a), Some(b), Some(d)) = (at, a, b, d) else {
-            return start as f32;
-        };
-        let width = b - a;
-        if width == 0. || !width.is_finite() {
-            return start as f32;
-        }
-        let mut t = (at - a) / width;
-        if self.clamp {
-            t = t.clamp(0., 1.);
-        }
-        let value = start + t * (d - start);
-        match value.is_finite() {
-            true => value as f32,
-            false => start as f32,
-        }
+        let from = [self.from[0].get(), self.from[1].get()];
+        let to = [self.to[0].get(), self.to[1].get()];
+        map_number(at, from, to, self.clamp)
+    }
+}
+/// [`MapSpec::value`], its numbers read (`None`, one not finite): a native
+/// tree's `ui.map` too.
+pub(crate) fn map_number(
+    at: Option<f64>,
+    [a, b]: [Option<f64>; 2],
+    [c, d]: [Option<f64>; 2],
+    clamp: bool,
+) -> f32 {
+    let Some(start) = c else {
+        return 0.;
+    };
+    let (Some(at), Some(a), Some(b), Some(d)) = (at, a, b, d) else {
+        return start as f32;
+    };
+    let width = b - a;
+    if width == 0. || !width.is_finite() {
+        return start as f32;
+    }
+    let mut t = (at - a) / width;
+    if clamp {
+        t = t.clamp(0., 1.);
+    }
+    let value = start + t * (d - start);
+    match value.is_finite() {
+        true => value as f32,
+        false => start as f32,
     }
 }
 pub(crate) struct MapUd(pub Rc<MapSpec>);
@@ -2998,8 +3128,8 @@ fn module_override(env: &Env, table: &Table) -> mlua::Result<(String, ModuleOver
     ))
 }
 
-/// `ui.contribute { target, before | after | replace }`: the target read,
-/// and one place.
+/// `ui.contribute { target, before | after | replace | prepend | append =
+/// node }` or `{ target, remove = true }`: the target read, and one place.
 fn hook_contribution(env: &Env, table: &Table, owner: Rc<str>) -> mlua::Result<HookContribution> {
     let written: String = table
         .get::<Option<String>>("target")?
@@ -3010,58 +3140,110 @@ fn hook_contribution(env: &Env, table: &Table, owner: Rc<str>) -> mlua::Result<H
         ("before", Place::Before),
         ("after", Place::After),
         ("replace", Place::Replace),
+        ("prepend", Place::Prepend),
+        ("append", Place::Append),
     ] {
         let value: mlua::Value = table.get(key)?;
         if !value.is_nil() {
-            placed.push((place, expect_node(value, &format!("`{key}`"))?));
+            placed.push(Adds::Node(
+                place,
+                Piece::Node(crate::script_only::ScriptOnly::new(expect_node(
+                    value,
+                    &format!("`{key}`"),
+                )?)),
+            ));
         }
     }
-    let [(place, node)] = <[_; 1]>::try_from(placed).map_err(|_| {
+    match table.get::<mlua::Value>("wrap")? {
+        mlua::Value::Nil => {}
+        mlua::Value::Function(f) => placed.push(Adds::Wrap(WrapFn::Lua(
+            crate::script_only::ScriptOnly::new(f),
+        ))),
+        other => {
+            return Err(mlua::Error::runtime(format!(
+                "ui.contribute {{ target = \"{written}\" }}: `wrap` is a function of the element, \
+                 not {}",
+                other.type_name()
+            )));
+        }
+    }
+    match table.get::<mlua::Value>("remove")? {
+        mlua::Value::Nil | mlua::Value::Boolean(false) => {}
+        mlua::Value::Boolean(true) => placed.push(Adds::Remove),
+        other => {
+            return Err(mlua::Error::runtime(format!(
+                "ui.contribute {{ target = \"{written}\" }}: `remove` is true, not {}",
+                other.type_name()
+            )));
+        }
+    }
+    let [adds] = <[_; 1]>::try_from(placed).map_err(|_| {
         mlua::Error::runtime(format!(
-            "ui.contribute {{ target = \"{written}\" }}: one of `before`, `after` or `replace`"
+            "ui.contribute {{ target = \"{written}\" }}: one of `before`, `after`, `replace`, \
+             `prepend`, `append`, `wrap` or `remove = true`"
         ))
     })?;
     Ok(HookContribution {
         target,
-        adds: Adds::Node(place, Piece::Node(node)),
+        adds,
         owner,
         vm: env.vm.clone(),
         stats: Rc::default(),
         priority: priority_of(table, "ui.contribute", &written)?,
         key: Rc::default(),
+        by: None,
         site: None,
     })
 }
-/// `ui.filter { target, text = fn, … }`: the target read, and the props it
-/// passes through functions (`Filtered`).
+/// `ui.filter { target, text = fn, bg = "#f00", style = { … }, on_click =
+/// fn, … }`: the target read, and what it passes through functions or sets
+/// (`Filtered`).
 fn hook_filter(env: &Env, table: &Table, owner: Rc<str>) -> mlua::Result<HookContribution> {
     let written: String = table
         .get::<Option<String>>("target")?
         .ok_or_else(|| mlua::Error::runtime("ui.filter: `target` names the element"))?;
     let target = crate::driver::Static::parse(&written).map_err(mlua::Error::runtime)?;
-    for pair in table.pairs::<String, mlua::Value>() {
-        let (key, _) = pair?;
-        if key != "target"
-            && key != "priority"
-            && !Filtered::ALL.iter().any(|(name, _)| *name == key)
-        {
-            return Err(mlua::Error::runtime(format!(
-                "ui.filter {{ target = \"{written}\" }}: `{key}` is not filtered; \
-                 one of text, label, hidden, disabled, tooltip, items or order"
-            )));
-        }
-    }
     let mut filters = Vec::new();
-    for (key, filtered) in Filtered::ALL {
-        match table.get::<mlua::Value>(key)? {
-            mlua::Value::Nil => {}
-            mlua::Value::Function(f) => filters.push((filtered, FilterFn::Lua(f))),
-            other => {
-                return Err(mlua::Error::runtime(format!(
-                    "ui.filter {{ target = \"{written}\" }}: `{key}` takes a function of its \
-                     value, not {}",
-                    other.type_name()
-                )));
+    for pair in table.pairs::<String, mlua::Value>() {
+        let (key, value) = pair?;
+        match key.as_str() {
+            "target" | "priority" => {}
+            "style" => {
+                let mlua::Value::Table(styles) = value else {
+                    return Err(mlua::Error::runtime(format!(
+                        "ui.filter {{ target = \"{written}\" }}: `style` is a table of styles \
+                         (style = {{ bg = \"$accent\", p = 8 }}), not {}",
+                        value.type_name()
+                    )));
+                };
+                for pair in styles.pairs::<String, mlua::Value>() {
+                    let (key, value) = pair?;
+                    let Some(prop) = Prop::parse(&key) else {
+                        return Err(mlua::Error::runtime(format!(
+                            "ui.filter {{ target = \"{written}\" }}: `style.{key}` is no style"
+                        )));
+                    };
+                    filters.push((Filtered::Style(prop), filter_fn(&written, &key, value)?));
+                }
+            }
+            name => {
+                let Some(filtered) = Filtered::parse(name) else {
+                    return Err(mlua::Error::runtime(format!(
+                        "ui.filter {{ target = \"{written}\" }}: `{name}` is not filtered; \
+                         text, label, hidden, disabled, tooltip, items, order, class, a style \
+                         (or style = {{ … }}) or a handler (on_click = function(original, …))"
+                    )));
+                };
+                if let Filtered::On(on) = filtered
+                    && !matches!(value, mlua::Value::Function(_))
+                {
+                    return Err(mlua::Error::runtime(format!(
+                        "ui.filter {{ target = \"{written}\" }}: `{on}` takes a function given \
+                         the element's handler and what it is called with, not {}",
+                        value.type_name()
+                    )));
+                }
+                filters.push((filtered, filter_fn(&written, name, value)?));
             }
         }
     }
@@ -3079,8 +3261,26 @@ fn hook_filter(env: &Env, table: &Table, owner: Rc<str>) -> mlua::Result<HookCon
         stats: Rc::default(),
         priority,
         key: Rc::default(),
+        by: None,
         site: None,
     })
+}
+/// What a filter key's value does: a function passes the value through
+/// it; a state sets the value to what the state holds, followed; any other
+/// value sets it.
+fn filter_fn(written: &str, key: &str, value: mlua::Value) -> mlua::Result<FilterFn> {
+    if let mlua::Value::Function(f) = value {
+        return Ok(FilterFn::Lua(crate::script_only::ScriptOnly::new(f)));
+    }
+    if let Some(state) = state_of(&value) {
+        return Ok(FilterFn::Rust(Rc::new(move |_| state.get())));
+    }
+    let given = crate::value::convert(value, None).map_err(|error| {
+        mlua::Error::runtime(format!(
+            "ui.filter {{ target = \"{written}\" }}: `{key}` takes a function or a value: {error}"
+        ))
+    })?;
+    Ok(FilterFn::Rust(Rc::new(move |_| given.clone())))
 }
 /// A contribution's `priority`: where it goes among what other owners add
 /// at its target (lower first; 0 unless given), a whole number.
@@ -3991,7 +4191,7 @@ pub(crate) fn line_style(name: &str) -> mlua::Result<zgx::rich_text::LineStyle> 
     })
 }
 /// A `role` as ARIA names it.
-fn a11y_role(name: &str) -> Option<zgx::semantics::Role> {
+pub(crate) fn a11y_role(name: &str) -> Option<zgx::semantics::Role> {
     use zgx::semantics::Role;
     Some(match name {
         "group" => Role::Group,
@@ -4188,6 +4388,7 @@ const LATE_FIELDS: &[&str] = &[
     "ahead",
     "at_end",
     "on_paste",
+    "on_submit",
     "overscroll",
     "wheel_across",
     "paging",
@@ -4244,7 +4445,7 @@ fn atom_field(
 /// A key no style property names, taken where it lies once the walk finds
 /// it, so no style key compares against it: an input's caret (few set it,
 /// read only from those that do), the node's declared point (`hook`), an
-/// input's `on_paste`, `active_descendant`, `read_only`,
+/// input's `on_paste`, `on_submit`, `active_descendant`, `read_only`,
 /// `autocorrect`, `smart_punctuation` and `drop_caret`, a
 /// popover's `at_caret`; `inputmode` is read by `ui.input` itself, `on_end` and
 /// `end_distance` by `ui.list`. Any other key is unknown.
@@ -4345,6 +4546,11 @@ fn late_field(lua: &Lua, node: &mut Node, name: &str, value: mlua::Value) -> mlu
         "on_paste" => {
             if let Kind::Input { rare, .. } = &mut node.kind {
                 rare.get_or_insert_default().on_paste = Some(lua.unpack(value)?);
+            }
+        }
+        "on_submit" => {
+            if let Kind::Input { rare, .. } = &mut node.kind {
+                rare.get_or_insert_default().on_submit = Some(handler(value)?);
             }
         }
         "read_only" => {
@@ -5724,10 +5930,9 @@ pub(crate) fn install_composition(lua: &Lua, ui: &Table) -> mlua::Result<()> {
                 (mlua::Value::Table(table), None) => {
                     let mut hook = hook_contribution(&env, &table, owner)?;
                     hook.site = crate::call_site(lua);
-                    if let Some(host) = env.live.get() {
-                        let identity = env.identity.borrow().clone();
+                    if env.live.get() {
                         drop(env);
-                        return added_live(lua, host, identity, hook);
+                        return added_live(lua, hook);
                     }
                     env.hooks.borrow_mut().push(hook);
                     drop(env);
@@ -5736,7 +5941,8 @@ pub(crate) fn install_composition(lua: &Lua, ui: &Table) -> mlua::Result<()> {
                 _ => {
                     return Err(mlua::Error::runtime(
                         "ui.contribute takes a slot's name and a node, or \
-                         { target = \"#id\", before = node | after = node | replace = node }",
+                         { target = \"#id\", before | after | replace | prepend | append = node } \
+                         or { target = \"#id\", remove = true }",
                     ));
                 }
             }
@@ -5749,10 +5955,9 @@ pub(crate) fn install_composition(lua: &Lua, ui: &Table) -> mlua::Result<()> {
             let env = env(lua)?;
             let mut hook = hook_filter(&env, &table, env.owner.clone())?;
             hook.site = crate::call_site(lua);
-            if let Some(host) = env.live.get() {
-                let identity = env.identity.borrow().clone();
+            if env.live.get() {
                 drop(env);
-                return added_live(lua, host, identity, hook);
+                return added_live(lua, hook);
             }
             env.hooks.borrow_mut().push(hook);
             drop(env);
@@ -5768,18 +5973,17 @@ pub(crate) fn install_composition(lua: &Lua, ui: &Table) -> mlua::Result<()> {
 /// rest.
 #[cold]
 #[inline(never)]
-fn added_live(
-    lua: &Lua,
-    host: u64,
-    identity: Option<Rc<str>>,
-    hook: HookContribution,
-) -> mlua::Result<()> {
-    let runtime = env(lua)?.runtime.clone();
+fn added_live(lua: &Lua, hook: HookContribution) -> mlua::Result<()> {
+    let (runtime, journal) = {
+        let env = env(lua)?;
+        (env.runtime.clone(), env.journal.clone())
+    };
     let registry = crate::registry::Registry::of(&runtime);
-    let identity = match identity {
-        Some(identity) => identity,
-        None => crate::root_identity(&registry, host)
-            .ok_or_else(|| mlua::Error::runtime("ui.contribute: the script's host has gone"))?,
+    let (host, root) = crate::live_host(&registry, &journal)
+        .ok_or_else(|| mlua::Error::runtime("ui.contribute: the script's host has gone"))?;
+    let identity = match lua.app_data_ref::<Identity>() {
+        Some(identity) => identity.0.clone(),
+        None => root,
     };
     registry.add_script(host, identity, hook);
     Ok(())

@@ -3,7 +3,7 @@
 //
 //	bindings/odin/build.sh
 //	odin run bindings/odin/examples/counter \
-//	  -collection:lib=bindings/odin -collection:foreign=bindings/odin/foreign
+//	  -collection:lib=bindings/odin -collection:foreign=bindings/odin/zgx/foreign
 package counter
 
 import ui "lib:zgx"
@@ -33,7 +33,7 @@ app :: proc() -> ui.Node {
 	ui.declare(tokens[.Card], "{surface.raised}")
 	ui.declare(tokens[.Accent], "#3b82f6")
 	ui.declare(tokens[.Accent_Hover], "#2563eb")
-	button_style = ui.recipe(Tone,
+	button_style = ui.variants(Tone,
 		base = {ui.px(12), ui.py(6), ui.rounded(.MD)},
 		options = {
 			.Solid = {

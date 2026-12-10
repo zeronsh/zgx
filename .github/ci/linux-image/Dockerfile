@@ -17,7 +17,7 @@ COPY .github/linux-packages.txt /tmp/linux-packages.txt
 RUN apt-get update -qq \
  && apt-get install -y -qq --no-install-recommends \
       sudo git curl wget ca-certificates build-essential python3 python3-venv xz-utils zstd unzip jq file \
-      lsb-release gnupg less locales tzdata nodejs libglib2.0-bin gh dbus psmisc procps iproute2 xdg-utils \
+      lsb-release gnupg less vim locales tzdata nodejs libglib2.0-bin gh dbus psmisc procps iproute2 xdg-utils \
       fontconfig fonts-dejavu-core fonts-dejavu-extra fonts-dejavu-mono fonts-lato fonts-liberation \
       fonts-noto-color-emoji clang lld \
       libgtk-3-0t64 libnss3 libatk-bridge2.0-0t64 libgbm1 libasound2t64 libxkbcommon0 libxcomposite1 \

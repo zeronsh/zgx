@@ -30,6 +30,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::rc::{Rc, Weak};
 
 use crate::node::{HookContribution, Node, Slots};
+use crate::script_only::ScriptOnly;
 
 /// Who added an entry. Ordered as derived: a native owner named as a
 /// script's file is still another owner.
@@ -42,10 +43,12 @@ pub(crate) enum OwnerKey {
 }
 
 /// What one owner added: to named slots (each with the script's name,
-/// which `ui.slot { from }` reads), and at the app's elements.
+/// which `ui.slot { from }` reads), and at the app's elements. A script's
+/// nodes drop by the script side (`ScriptOnly`): native owners' calls
+/// reach this, and link none of the script engine for it.
 #[derive(Default)]
 struct Owned {
-    slots: Vec<(String, Rc<str>, Rc<Node>)>,
+    slots: Vec<(String, Rc<str>, ScriptOnly<Rc<Node>>)>,
     hooks: Vec<Rc<HookContribution>>,
 }
 
@@ -68,6 +71,14 @@ thread_local! {
     /// The last owner's number: never one given twice, so an owner taken
     /// back stays so, and one of another runtime is none of this one's.
     static NUMBER: Cell<u64> = const { Cell::new(0) };
+    /// How many registries the thread has: a native tree built while none
+    /// is reads none of what selectors match (`any`).
+    static REGISTRIES: Cell<u32> = const { Cell::new(0) };
+}
+/// Whether the thread has a registry: native trees and named Rust views
+/// built now are mount points (`native::build`, `points::targeted`).
+pub(crate) fn any() -> bool {
+    REGISTRIES.with(Cell::get) > 0
 }
 fn number() -> u64 {
     NUMBER.with(|n| {
@@ -87,6 +98,25 @@ pub(crate) struct Registry {
     native: RefCell<HashMap<u64, OwnerKey>>,
     /// Changes waiting for the builds holding them (`Hold`).
     pending: RefCell<Vec<Change>>,
+    /// What native trees' mount points follow (`native::mount_point`): a
+    /// signal per id (`#id`) and hook (`hook:name`) native owners' targets
+    /// name, one for the rest (`""`), made as a mount point first reads it.
+    native_signals: RefCell<HashMap<String, zgx::reactive::Signal<u32>>>,
+}
+/// Told as a runtime's registry is made: what native trees and points
+/// built before it follow, made as one first reads it.
+struct Made(zgx::reactive::Signal<u32>);
+/// The signal telling a runtime's registry was made.
+pub(crate) fn made_signal(runtime: &zgx::reactive::Runtime) -> zgx::reactive::Signal<u32> {
+    runtime
+        .extension(|runtime| Made(runtime.signal(0)))
+        .0
+        .clone()
+}
+impl Drop for Registry {
+    fn drop(&mut self) {
+        REGISTRIES.with(|n| n.set(n.get() - 1));
+    }
 }
 
 impl Registry {
@@ -96,11 +126,33 @@ impl Registry {
     }
     /// The runtime's registry, made now if it isn't.
     pub(crate) fn of(runtime: &zgx::reactive::Runtime) -> Rc<Registry> {
-        runtime.extension(|_| Registry {
-            owners: RefCell::default(),
-            scripts: RefCell::default(),
-            native: RefCell::default(),
-            pending: RefCell::default(),
+        if let Some(registry) = Self::existing(runtime) {
+            return registry;
+        }
+        let registry = Self::made(runtime);
+        #[cfg(feature = "native")]
+        crate::native::compose_on();
+        // Rust views named from now on are mount points (`View::id`…).
+        zgx::compose::set_targeting(Some(crate::points::targeted));
+        // Views named before don't become so: a debug build says so.
+        zgx::compose::composes(runtime);
+        // Native trees and points built before it follow this
+        // (`made_signal`).
+        if let Some(made) = runtime.existing_extension::<Made>() {
+            made.0.update(|n| *n = n.wrapping_add(1));
+        }
+        registry
+    }
+    fn made(runtime: &zgx::reactive::Runtime) -> Rc<Registry> {
+        runtime.extension(|_| {
+            REGISTRIES.with(|n| n.set(n.get() + 1));
+            Registry {
+                owners: RefCell::default(),
+                scripts: RefCell::default(),
+                native: RefCell::default(),
+                pending: RefCell::default(),
+                native_signals: RefCell::default(),
+            }
         })
     }
     /// What script `identity` of `host` adds now, in place of what it
@@ -126,6 +178,9 @@ impl Registry {
             if let Some(n) = existing {
                 self.scripts.borrow_mut().remove(&(host, identity));
                 let gone = self.owners.borrow_mut().remove(&(key, n));
+                if let Some(gone) = &gone {
+                    self.tell_native_of(&gone.hooks);
+                }
                 drop(gone);
             }
             return;
@@ -134,17 +189,30 @@ impl Registry {
         self.scripts
             .borrow_mut()
             .insert((host, identity.clone()), n);
-        let hooks = hooks
+        let slots = slots
+            .into_iter()
+            .map(|(slot, name, node)| (slot, name, ScriptOnly::new(node)))
+            .collect();
+        let hooks: Vec<Rc<HookContribution>> = hooks
             .into_iter()
             .map(|mut hook| {
                 hook.key = identity.clone();
+                hook.by = Some(key.clone());
                 Rc::new(hook)
             })
             .collect();
+        // Told once in: a mount point told reads the owners at once.
+        let told = (!self.native_signals.borrow().is_empty()).then(|| hooks.clone());
         let was = self
             .owners
             .borrow_mut()
             .insert((key, n), Owned { slots, hooks });
+        if let Some(told) = told {
+            self.tell_native_of(&told);
+        }
+        if let Some(was) = &was {
+            self.tell_native_of(&was.hooks);
+        }
         // Dropped outside the borrow: what it held (a script's functions)
         // may run code as it goes.
         drop(was);
@@ -167,6 +235,9 @@ impl Registry {
                 })
                 .collect()
         };
+        for owned in &gone {
+            self.tell_native_of(&owned.hooks);
+        }
         drop(gone);
     }
     /// `host` gone: its scripts' additions with it.
@@ -194,7 +265,8 @@ impl Registry {
     /// end; whether it was now.
     pub(crate) fn add(self: &Rc<Self>, owner: u64, mut hook: HookContribution) -> bool {
         if let Some(name) = self.name(owner) {
-            hook.key = name;
+            hook.key = name.clone();
+            hook.by = Some(OwnerKey::Native { id: name });
         }
         self.change(Change::Add(owner, Rc::new(hook)))
     }
@@ -223,6 +295,10 @@ impl Registry {
                 }
             }
         };
+        hook.by = Some(OwnerKey::Script {
+            host,
+            id: identity.clone(),
+        });
         hook.key = identity;
         if self.change(Change::Add(n, Rc::new(hook))) {
             self.changed();
@@ -256,27 +332,106 @@ impl Registry {
     fn apply(&self, change: Change) {
         match change {
             Change::Add(owner, hook) => {
-                let mut owners = self.owners.borrow_mut();
-                if let Some((_, owned)) = owners.iter_mut().find(|((_, n), _)| *n == owner) {
-                    owned.hooks.push(hook);
-                }
+                let told = {
+                    let mut owners = self.owners.borrow_mut();
+                    match owners.iter_mut().find(|((_, n), _)| *n == owner) {
+                        Some((_, owned)) => {
+                            // Every owner's: mount points take script owners'
+                            // entries too (`native_at`).
+                            let told = Some(crate::lower::signal_key(&hook.target));
+                            owned.hooks.push(hook);
+                            told
+                        }
+                        None => None,
+                    }
+                };
+                self.tell_native(told);
             }
             Change::Retract(owner) => {
                 let gone = {
                     let mut owners = self.owners.borrow_mut();
                     let key = owners.keys().find(|(_, n)| *n == owner).cloned();
-                    key.and_then(|key| owners.remove(&key))
+                    key.and_then(|key| owners.remove(&key).map(|owned| (key, owned)))
                 };
+                if let Some((_, owned)) = &gone {
+                    for hook in &owned.hooks {
+                        self.tell_native(Some(crate::lower::signal_key(&hook.target)));
+                    }
+                }
                 // Outside the borrow: what it held may run code as it goes.
                 drop(gone);
             }
         }
     }
+    /// The native trees' mount points following `key` told: a native
+    /// owner's entry there came or went (`""`: one whose target names
+    /// neither an id nor a hook, which every mount point follows).
+    fn tell_native(&self, key: Option<String>) {
+        let told = key.and_then(|key| self.native_signals.borrow().get(&key).cloned());
+        if let Some(signal) = told {
+            signal.update(|n| *n = n.wrapping_add(1));
+        }
+    }
+    /// The native trees' mount points following `hooks`' targets told, as a
+    /// script's load or reload adds or takes them back: a native tree
+    /// outside its host shows the change too. Nothing while no native tree
+    /// follows a key.
+    fn tell_native_of(&self, hooks: &[Rc<HookContribution>]) {
+        if self.native_signals.borrow().is_empty() {
+            return;
+        }
+        for hook in hooks {
+            self.tell_native(Some(crate::lower::signal_key(&hook.target)));
+        }
+    }
+    /// The signal native mount points of `key` follow, made the first time.
+    pub(crate) fn native_signal(
+        &self,
+        runtime: &zgx::reactive::Runtime,
+        key: &str,
+    ) -> zgx::reactive::Signal<u32> {
+        if let Some(signal) = self.native_signals.borrow().get(key) {
+            return signal.clone();
+        }
+        let signal = runtime.signal(0);
+        self.native_signals
+            .borrow_mut()
+            .insert(key.to_owned(), signal.clone());
+        signal
+    }
+    /// What native owners add at `node` of a native tree or a Rust view's
+    /// point (`points`), in the registry's order (one-part targets: a
+    /// native tree marks no ancestors), as `applied` lets them: none of
+    /// the element's own owner's, nor one that made what holds it.
+    pub(crate) fn native_at(
+        &self,
+        node: &crate::points::Selectable,
+        applied: Option<&Applied>,
+    ) -> Vec<Rc<HookContribution>> {
+        let owners = self.owners.borrow();
+        // A script owner's node is built only where a host can (`script_piece`).
+        let scripts = SCRIPT_PIECE.with(Cell::get).is_some();
+        let mut at: Vec<(i32, Rc<HookContribution>)> = owners
+            .iter()
+            .filter(|((key, _), _)| scripts || matches!(key, OwnerKey::Native { .. }))
+            .flat_map(|(_, owned)| owned.hooks.iter())
+            .filter(|hook| {
+                hook.target.ancestors.is_empty()
+                    && node.matches(&hook.target)
+                    && applied.is_none_or(|applied| applied.lets(hook))
+            })
+            .map(|hook| (hook.priority, hook.clone()))
+            .collect();
+        at.sort_by_key(|(priority, _)| *priority);
+        at.into_iter().map(|(_, hook)| hook).collect()
+    }
     /// Every host on its runtime that has loaded told that it changed:
-    /// each shows it where it applies.
+    /// each shows it where it applies. Through the function the first
+    /// host to load gave (`link`): with none, there is none to tell, and
+    /// native code reaching this links none of the hosts' code.
     pub(crate) fn changed(&self) {
-        for host in hosts_of(self) {
-            crate::ScriptHost(host).composition_changed();
+        if let Some(tell) = TELL_HOSTS.with(Cell::get) {
+            tell(self);
         }
     }
     /// What applies at `host`'s app (its scripts' and every native owner's),
@@ -293,7 +448,7 @@ impl Registry {
             for (slot, name, node) in &owned.slots {
                 slots.entry(slot.clone()).or_default().push((
                     name.clone(),
-                    node.clone(),
+                    Rc::clone(node),
                     Rc::default(),
                 ));
             }
@@ -307,6 +462,50 @@ impl Registry {
         (slots, indexed)
     }
 }
+
+/// The hooks applied above an element, nearest first, on a path through
+/// what owners add: the element's origin is the nearest's owner (none: the
+/// app's own). Built only inside what an owner added; the app's elements
+/// carry none, and pay nothing for it. A hook never applies at its own
+/// owner's elements, nor inside what it made: so each applies once at
+/// most on a path, and owners targeting each other's additions end.
+/// Script nodes carry it in their lowering (`lower::Lowering::applied`),
+/// views native code builds as a service (`provide`), which native mount
+/// points read.
+pub(crate) struct Applied {
+    hook: Weak<HookContribution>,
+    /// The owner of what is inside it: `hook`'s.
+    by: Option<OwnerKey>,
+    parent: Option<Rc<Applied>>,
+}
+impl Applied {
+    /// `hook`'s path: `above`, and it.
+    pub(crate) fn inside(above: Option<&Rc<Applied>>, hook: &Rc<HookContribution>) -> Rc<Applied> {
+        Rc::new(Applied {
+            hook: Rc::downgrade(hook),
+            by: hook.by.clone(),
+            parent: above.cloned(),
+        })
+    }
+    /// Whether `hook` may apply at an element on this path: not its
+    /// owner's own, and not inside what it made.
+    pub(crate) fn lets(&self, hook: &HookContribution) -> bool {
+        if hook.by.is_some() && hook.by == self.by {
+            return false;
+        }
+        let mut at = Some(self);
+        while let Some(here) = at {
+            if std::ptr::eq(here.hook.as_ptr(), hook) {
+                return false;
+            }
+            at = here.parent.as_deref();
+        }
+        true
+    }
+}
+/// What a native owner's view is built with: its path, as a service the
+/// mount points in it read (`points::mount_point`).
+pub(crate) struct AppliedHere(pub Rc<Applied>);
 
 /// While one lives, changes native code makes to a registry wait (an
 /// interface is building from it); as the last ends, each registry's apply
@@ -347,24 +546,118 @@ impl Drop for Hold {
 
 /// A host among the thread's that have loaded, linked in place (`Inner`
 /// holds it): a registry made after they loaded, or changed while they
-/// show, finds them with nothing allocated as they load.
+/// show, finds them with nothing allocated as they load. Two words: linked
+/// is the first host, or one with a host before it.
 #[derive(Default)]
 pub(crate) struct HostLink {
     prev: Cell<*const crate::Inner>,
     next: Cell<*const crate::Inner>,
-    linked: Cell<bool>,
+}
+/// Whether `host` (at `me`) is linked.
+fn linked(link: &HostLink, me: *const crate::Inner) -> bool {
+    !link.prev.get().is_null() || FIRST_HOST.with(Cell::get) == me
 }
 thread_local! {
     /// The first of the thread's hosts that have loaded (`HostLink`).
     static FIRST_HOST: Cell<*const crate::Inner> = const { Cell::new(std::ptr::null()) };
+    /// What tells a registry's hosts it changed (`Registry::changed`), set
+    /// as a host first loads.
+    static TELL_HOSTS: Cell<Option<fn(&Registry)>> = const { Cell::new(None) };
+    /// What builds a script owner's node at a mount point outside the
+    /// scripts' trees (a native tree's element, a Rust `point`), in its own
+    /// host, set as a host first loads: native code alone has none, and its
+    /// points take native owners' entries only.
+    static SCRIPT_PIECE: Cell<Option<ScriptPiece>> = const { Cell::new(None) };
+    /// What passes a value through a script owner's filter at a mount
+    /// point outside the scripts' trees, in its own VM: set as a host
+    /// first loads, as `SCRIPT_PIECE` is.
+    static SCRIPT_FILTER: Cell<Option<ScriptFilter>> = const { Cell::new(None) };
+    static SCRIPT_HANDLER: Cell<Option<ScriptHandler>> = const { Cell::new(None) };
+}
+/// What calls a handler: given what it is called with, what it returns.
+pub(crate) type Call = Rc<dyn Fn(Vec<crate::Value>) -> crate::Value>;
+/// `SCRIPT_HANDLER`'s function: script owner `hook`'s handler filter `f`
+/// called with the element's handler (`original`) and `args`.
+pub(crate) type ScriptHandler =
+    fn(&HookContribution, &crate::node::FilterFn, Call, Vec<crate::Value>) -> crate::Value;
+/// Script owner `hook`'s handler filter `f` called with the element's
+/// handler (`original`) and `args`, if a host has loaded (else the
+/// element's called).
+pub(crate) fn script_handler(
+    hook: &HookContribution,
+    f: &crate::node::FilterFn,
+    original: Call,
+    args: Vec<crate::Value>,
+) -> crate::Value {
+    match SCRIPT_HANDLER.with(Cell::get) {
+        Some(call) => call(hook, f, original, args),
+        None => original(args),
+    }
+}
+/// `SCRIPT_FILTER`'s function: `value` through script owner `hook`'s
+/// filter `f`, what it returns (or `value`, if it fails: reported).
+pub(crate) type ScriptFilter =
+    fn(&HookContribution, &crate::node::FilterFn, crate::Value) -> crate::Value;
+/// `value` through script owner `hook`'s filter `f`, if a host has loaded
+/// (else as it is).
+pub(crate) fn script_filter(
+    hook: &HookContribution,
+    f: &crate::node::FilterFn,
+    value: crate::Value,
+) -> crate::Value {
+    match SCRIPT_FILTER.with(Cell::get) {
+        Some(pass) => pass(hook, f, value),
+        None => value,
+    }
+}
+/// `SCRIPT_PIECE`'s function: the view of script owner `hook`'s node on the
+/// path `applied`, or, given what makes the element (`inner`), what its
+/// wrap makes of it, built in its owner's host, if that host is loaded.
+pub(crate) type ScriptPiece = fn(
+    &zgx::reactive::Runtime,
+    &Rc<HookContribution>,
+    Rc<Applied>,
+    Option<crate::lower::Make>,
+) -> Option<zgx::compose::View>;
+/// Script owner `hook`'s node at a mount point, on the path `applied`.
+pub(crate) fn script_piece(
+    runtime: &zgx::reactive::Runtime,
+    hook: &Rc<HookContribution>,
+    applied: Rc<Applied>,
+) -> Option<zgx::compose::View> {
+    SCRIPT_PIECE
+        .with(Cell::get)
+        .and_then(|build| build(runtime, hook, applied, None))
+}
+/// What script owner `hook`'s wrap makes of the element `inner` makes at a
+/// mount point, on the path `applied`.
+pub(crate) fn script_wrap(
+    runtime: &zgx::reactive::Runtime,
+    hook: &Rc<HookContribution>,
+    applied: Rc<Applied>,
+    inner: crate::lower::Make,
+) -> Option<zgx::compose::View> {
+    SCRIPT_PIECE
+        .with(Cell::get)
+        .and_then(|build| build(runtime, hook, applied, Some(inner)))
+}
+/// `registry`'s hosts told it changed.
+fn tell_hosts(registry: &Registry) {
+    for host in hosts_of(registry) {
+        crate::ScriptHost(host).composition_changed();
+    }
 }
 /// `host` among the thread's hosts, if it isn't.
 pub(crate) fn link(host: &Rc<crate::Inner>) {
     let link = &host.link;
-    if link.linked.get() {
+    let me = Rc::as_ptr(host);
+    if linked(link, me) {
         return;
     }
-    let me = Rc::as_ptr(host);
+    TELL_HOSTS.with(|tell| tell.set(Some(tell_hosts)));
+    SCRIPT_PIECE.with(|piece| piece.set(Some(crate::script_piece_at_point)));
+    SCRIPT_FILTER.with(|filter| filter.set(Some(crate::lower::passed_by)));
+    SCRIPT_HANDLER.with(|handler| handler.set(Some(crate::lower::handled_by)));
     let first = FIRST_HOST.with(Cell::get);
     link.prev.set(std::ptr::null());
     link.next.set(first);
@@ -373,15 +666,17 @@ pub(crate) fn link(host: &Rc<crate::Inner>) {
         unsafe { &*first }.link.prev.set(me);
     }
     FIRST_HOST.with(|f| f.set(me));
-    link.linked.set(true);
 }
 /// `host` no longer among them: as it drops, or moves (`configure`).
 pub(crate) fn unlink(host: &crate::Inner) {
     let link = &host.link;
-    if !link.linked.replace(false) {
+    if !linked(link, host) {
         return;
     }
-    let (prev, next) = (link.prev.get(), link.next.get());
+    let (prev, next) = (
+        link.prev.replace(std::ptr::null()),
+        link.next.replace(std::ptr::null()),
+    );
     if prev.is_null() {
         FIRST_HOST.with(|f| f.set(next));
     } else {

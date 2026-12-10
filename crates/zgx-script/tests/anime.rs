@@ -577,6 +577,10 @@ fn on_scroll_syncs_progress_to_the_scroll_offset() {
     );
     h.ui.prepare_frame();
     h.settle();
+    // Linked as it mounts, before layout: placed by the first frame, at its
+    // start (not its end, as when it read bounds not laid out yet).
+    h.frame();
+    close(h.opacity("t"), 0., "before it enters");
     h.click("half");
     // Entering at 600 - 200 = 400, leaving at 600 + 50 = 650.
     close(h.opacity("t") * 100., 50., "half way through");
@@ -2062,4 +2066,27 @@ fn finished_animations_of_states_and_tables_let_their_properties_go() {
         (0, 0),
         "ended (their handles kept): nothing owned"
     );
+}
+
+/// An animation built in `on_mount` (asking its duration) reads its
+/// target's size before layout: the width it was given, not zero.
+#[test]
+fn a_size_read_before_layout_is_the_size_given() {
+    let mut h = Harness::inline(
+        r##"local log = ui.state("log", "")
+        return ui.column {
+            ui.div { id = "box", w = 40, h = 10, on_mount = function(el)
+                local a = anime.animate(el, { width = 200, duration = 300, ease = "linear" })
+                log:set(tostring(a.duration))
+            end },
+            ui.text { "{log}", id = "log" },
+        }"##,
+    );
+    h.frame();
+    assert_eq!(h.host.error().get(), None);
+    assert_eq!(h.text("log"), "300");
+    h.run_ms(150.);
+    let node = h.find("box").unwrap();
+    let width = h.ui.scene.borrow().bounds(node).width;
+    close(width, 120., "half way from 40");
 }

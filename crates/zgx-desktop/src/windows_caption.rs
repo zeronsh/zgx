@@ -295,6 +295,7 @@ impl CaptionLook {
         let inside = div()
             .absolute()
             .id(format!("{id}-glyph"))
+            .untargeted()
             .reactive_style(move || {
                 let geometry = at.geometry.get();
                 let (x, y) = geometry.glyph_at();
@@ -306,6 +307,7 @@ impl CaptionLook {
             });
         div()
             .id(id)
+            .untargeted()
             .overflow_hidden()
             .reactive_style(move || {
                 let geometry = look.geometry.get();

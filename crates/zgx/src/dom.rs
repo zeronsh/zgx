@@ -1129,14 +1129,24 @@ pub fn element(mut view: View, parent: &Scope) -> Element {
     let mut resources = Resources::new();
     let runtime = &parent.runtime;
     loop {
+        // Given an id, classes or a hook: as the thread's composition
+        // makes it, as a mount does (`set_targeting`).
+        if view.bits.targeted() {
+            #[cfg(debug_assertions)]
+            super::named_mounting(runtime);
+            view = super::targeted(view);
+        }
         let kind = std::mem::replace(&mut view.kind, Kind::Container(Layout::Column));
         match kind {
-            Kind::Component(build) => {
+            Kind::Component(build) | Kind::Tooltip(build) => {
                 let mut cx = scope.as_ref().unwrap_or(parent).context();
                 let inner = runtime.untracked(|| build(&mut cx));
                 resources.extend(finish(cx));
                 view = view.refine(inner);
             }
+            // A moved subtree is built anew here: the DOM keeps no
+            // detached elements across a rebuild (yet).
+            Kind::Portable(_, child, _) => view = view.refine(*child),
             Kind::Provider(provide, child) => {
                 let scope = scope.get_or_insert_with(|| parent.clone());
                 scope.environment.services = scope.environment.services.child();
@@ -1253,7 +1263,12 @@ pub fn element(mut view: View, parent: &Scope) -> Element {
                     Kind::Svg { .. } => ElementKind::Unsupported("svg"),
                     #[cfg(target_os = "macos")]
                     Kind::NativeSurface { .. } => ElementKind::Unsupported("native surface"),
-                    Kind::Component(_) | Kind::Provider(..) | Kind::Slot(_) | Kind::Confined(_) => {
+                    Kind::Component(_)
+                    | Kind::Tooltip(_)
+                    | Kind::Provider(..)
+                    | Kind::Slot(_)
+                    | Kind::Confined(_)
+                    | Kind::Portable(..) => {
                         unreachable!()
                     }
                 };
@@ -1855,7 +1870,8 @@ fn primitive(
     let mut bound_attrs: Vec<BoundAttr> = Vec::new();
     let mut conditional = Vec::new();
     if let Some(id) = view.id.take() {
-        attrs.push(("data-id", id));
+        // The DOM's own `id`, as the app wrote it: `[id=…]` finds it.
+        attrs.push(("id", id));
     }
     match view.focusable {
         Some(true) => attrs.push(("tabindex", "0".into())),
@@ -1868,6 +1884,7 @@ fn primitive(
         let Rare {
             accessible_label,
             accessibility,
+            targets,
             dom_conditional,
             selectable,
             keymap: map,
@@ -1883,6 +1900,10 @@ fn primitive(
         }
         if let Some(label) = accessible_label {
             attrs.push(("aria-label", label));
+        }
+        // Its classes (`View::class`), the DOM's own `class` beside zgx's.
+        if let Some(targets) = targets.filter(|t| !t.classes.is_empty()) {
+            attrs.push(("class", targets.classes));
         }
         match selectable {
             Some(true) => attrs.push(("data-selectable", "1".into())),
@@ -2042,7 +2063,7 @@ fn primitive(
         on_mount: std::mem::take(&mut view.mounted),
         scope: own_scope,
         resources,
-        contents: view.contents != super::Contents::Own,
+        contents: view.bits.contents() != super::Contents::Own,
         dropped,
         listeners,
         keymap,

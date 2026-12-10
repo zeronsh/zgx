@@ -162,6 +162,22 @@ pub struct ObjectId {
     index: u32,
     generation: u32,
 }
+impl ObjectId {
+    /// It as one number, never 0 (for a C interface's handles).
+    #[doc(hidden)]
+    pub fn to_bits(self) -> u64 {
+        (u64::from(self.generation) << 32 | u64::from(self.index)) + 1
+    }
+    /// What [`Self::to_bits`] made; `None` for 0.
+    #[doc(hidden)]
+    pub fn from_bits(bits: u64) -> Option<Self> {
+        let bits = bits.checked_sub(1)?;
+        Some(Self {
+            index: bits as u32,
+            generation: (bits >> 32) as u32,
+        })
+    }
+}
 /// How light passes through a mesh (`World::set_transmission`): glass,
 /// water, thin plastic. What is behind it shows through, bent by its index
 /// of refraction, blurred by its roughness and tinted by its colour, and
@@ -317,6 +333,22 @@ impl Spot {
 pub struct LightId {
     index: u32,
     generation: u32,
+}
+impl LightId {
+    /// It as one number, never 0 (for a C interface's handles).
+    #[doc(hidden)]
+    pub fn to_bits(self) -> u64 {
+        (u64::from(self.generation) << 32 | u64::from(self.index)) + 1
+    }
+    /// What [`Self::to_bits`] made; `None` for 0.
+    #[doc(hidden)]
+    pub fn from_bits(bits: u64) -> Option<Self> {
+        let bits = bits.checked_sub(1)?;
+        Some(Self {
+            index: bits as u32,
+            generation: (bits >> 32) as u32,
+        })
+    }
 }
 
 /// What an object is: a mesh of `geometry` in `material`, or nothing drawn

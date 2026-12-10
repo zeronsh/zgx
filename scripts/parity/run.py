@@ -14,6 +14,10 @@ goes to report.txt and report.json too.
 
     cargo build -p zgx-gpu --example chrome_parity
     python3 scripts/parity/run.py --chrome <chrome-headless-shell> [--out DIR]
+        [--only flex_chips,shadows,text_*]
+
+`--only` runs the scenes named, those of the categories named, and those
+whose names start with a name ending in `*`.
 
 Compare each OS's zgx with Chrome on the same OS. On Linux, Chrome hints
 fonts as fontconfig says (`fc-match -v sans-serif`), as a desktop Chrome
@@ -177,6 +181,11 @@ def main():
     )
     parser.add_argument("--out", default=None, help="where the pictures go")
     parser.add_argument("--scales", default="1,2")
+    parser.add_argument(
+        "--only",
+        default="",
+        help="scenes to run, by name or category, comma separated; a name ending in * is a prefix",
+    )
     args = parser.parse_args()
     out = os.path.abspath(args.out or tempfile.mkdtemp(prefix="chrome-parity-"))
     gpu = GPU_FLAGS.get(platform.system(), [])
@@ -189,7 +198,11 @@ def main():
     for scale in args.scales.split(","):
         results[scale] = {}
         drawn = subprocess.run(
-            [args.bin, "render", out, scale], check=True, capture_output=True, text=True
+            [args.bin, "render", out, scale],
+            check=True,
+            capture_output=True,
+            text=True,
+            env={**os.environ, "ZGX_PARITY_ONLY": args.only},
         )
         if not report:
             report += [line for line in drawn.stderr.splitlines() if line.startswith("zgx on")] + [""]

@@ -12,12 +12,18 @@ on:
   push:
     tags: ["v*"]
   workflow_dispatch:
+    inputs:
+      only_foreign:
+        description: "The foreign job alone (the Odin library and package), without the crates' dry run"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 jobs:
   dry-run:
+    if: ${{ !inputs.only_foreign }}
     strategy:
       fail-fast: false
       matrix:
@@ -106,6 +112,23 @@ jobs:
             exit 1
           esac
           ls -l target/foreign/zgx/${{ matrix.platform }}/static target/foreign/zgx/${{ matrix.platform }}/shared
+      # The archive as an app gets it: opm installs zgx's Odin package by
+      # version, outside this checkout, with this archive as its release's,
+      # and counter is built and run against it. Odin ships no macos-amd64
+      # build, so that archive is only built (scripts/odin_tools.sh).
+      - name: The Odin package, installed by opm
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PYTHON: ${{ runner.os == 'Windows' && 'python' || 'python3' }}
+        run: |
+          set -eu
+          rc=0
+          tools=$(scripts/odin_tools.sh "$RUNNER_TEMP/odin-tools") || rc=$?
+          if [ "$rc" = 3 ]; then echo "::notice::no Odin build for ${{ matrix.platform }}: the package isn't checked there"; exit 0; fi
+          [ "$rc" = 0 ]
+          archive=$(ls target/foreign/zgx-foreign-${{ matrix.platform }}.*)
+          ODIN=$(echo "$tools" | sed -n 1p) OPM=$(echo "$tools" | sed -n 2p) \
+            scripts/odin_package_check.sh "$archive"
       - uses: actions/upload-artifact@v4
         with:
           name: zgx-foreign-${{ matrix.platform }}

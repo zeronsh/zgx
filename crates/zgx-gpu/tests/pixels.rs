@@ -7851,3 +7851,86 @@ fn a_wide_backdrop_blur_averages_down_by_eight_in_two_halves() {
     let (_, through_wgpu) = frame(12., false);
     assert!(through_wgpu == pixels, "wgpu draws what Metal does");
 }
+
+/// A line of normal height at a device scale is as tall as Chrome lays it
+/// out there: its font's ascent, descent and gap each rounded to a whole
+/// device pixel. 12 px of Geist is 31 device pixels at 2x (Chrome's), not
+/// twice 1x's 16; what follows it starts there. At 1x nothing moves, and a
+/// scene given its scale after its text lays it out again.
+#[test]
+fn a_normal_line_at_a_device_scale_rounds_its_metrics_there() {
+    let _gpu_fixture = gpu_fixture();
+    use zgx::{compose::prelude::*, widgets::Ui};
+    const GEIST: &[u8] =
+        include_bytes!("../../zgx-desktop/examples/support/fonts/GeistVariable.ttf");
+    // The first device row of the blue box under a line of `size`, drawn
+    // at `scale`; the scale given before the text mounts, or after its
+    // first frame; the line a text's, or a rich paragraph's (whose runs
+    // hold fonts of their own).
+    let first_blue = |size: f32, scale: f32, before: bool, rich: bool| -> usize {
+        let (w, h) = ((80. * scale) as u32, (60. * scale) as u32);
+        let mut gpu = GpuRenderer::new(w, h).unwrap();
+        gpu.set_scale_factor(scale);
+        zgx_gpu::text::FontData::new(GEIST)
+            .unwrap()
+            .install(&mut gpu.text_system().borrow_mut());
+        let mut ui = Ui::new(80., 60.);
+        if before {
+            ui.scene.borrow_mut().set_pixel_scale(scale);
+        }
+        gpu.install_text(&mut ui.scene.borrow_mut());
+        ui.mount(
+            column()
+                .size(80., 60.)
+                .bg(rgb(0xffffff))
+                .child(if rich {
+                    rich_text()
+                        .child(text_span("Ag"))
+                        .font_family("Geist")
+                        .text_size(size)
+                        .text_color(rgb(0xffffff))
+                        .into()
+                } else {
+                    text("Ag")
+                        .font_family("Geist")
+                        .text_size(size)
+                        .text_color(rgb(0xffffff))
+                })
+                .child(div().w(10.).h(10.).bg(rgb(0x2563eb))),
+        );
+        let draw = |ui: &mut Ui, gpu: &mut GpuRenderer| {
+            ui.prepare_frame();
+            let damage = ui.scene.borrow_mut().flush().damage;
+            gpu.render(&ui.scene.borrow(), &damage).unwrap();
+        };
+        draw(&mut ui, &mut gpu);
+        if !before {
+            ui.scene.borrow_mut().set_pixel_scale(scale);
+            draw(&mut ui, &mut gpu);
+        }
+        let pixels = gpu.readback().unwrap();
+        let x = (5. * scale) as usize;
+        (0..h as usize)
+            .find(|y| {
+                let at = (y * w as usize + x) * 4;
+                pixels[at..at + 3] == [0x25, 0x63, 0xeb]
+            })
+            .expect("the blue box drawn")
+    };
+    for rich in [false, true] {
+        for before in [true, false] {
+            let at = |size, scale| first_blue(size, scale, before, rich);
+            let case = format!("rich {rich}, scale before mount {before}");
+            // Chrome's line boxes: 16 and 23 at 1x; 31, 47, 67 and 73 at
+            // 2x (26 px of Geist was 68, its text a device pixel low).
+            assert_eq!(at(12., 1.), 16, "12 at 1x, {case}");
+            assert_eq!(at(18., 1.), 23, "18 at 1x, {case}");
+            assert_eq!(at(12., 2.), 31, "12 at 2x, {case}");
+            assert_eq!(at(18., 2.), 47, "18 at 2x, {case}");
+            assert_eq!(at(26., 2.), 67, "26 at 2x, {case}");
+            assert_eq!(at(28., 2.), 73, "28 at 2x, {case}");
+            // 13 px rounds the same either way: 34.
+            assert_eq!(at(13., 2.), 34, "13 at 2x, {case}");
+        }
+    }
+}

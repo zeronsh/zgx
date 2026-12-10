@@ -111,7 +111,7 @@ fn listeners_hear_each_phase_and_their_decisions_apply() {
                 },
             )),
     );
-    let inner = find(&host, "[data-id=inner]");
+    let inner = find(&host, "[id=inner]");
     assert!(pointer(&inner, "pointerdown"));
     assert_eq!(
         *heard.borrow(),
@@ -166,7 +166,7 @@ fn keymaps_take_keys_first_and_route_their_actions() {
             })
             .child(button().id("field").child(text("Focus here"))),
     );
-    let field = find(&host, "[data-id=field]");
+    let field = find(&host, "[id=field]");
     field.focus().unwrap();
     // Matched: its action handled, the key's default prevented.
     assert!(!key(&field, "s", true));
@@ -268,8 +268,8 @@ fn rows_stamped_from_a_template_keep_their_listeners() {
         )),
     );
     // Rows after the first two are stamped from a template.
-    pointer(&find(&host, "[data-id=row4]"), "pointerdown");
-    pointer(&find(&host, "[data-id=row1]"), "pointerdown");
+    pointer(&find(&host, "[id=row4]"), "pointerdown");
+    pointer(&find(&host, "[id=row1]"), "pointerdown");
     assert_eq!(*heard.borrow(), [4, 1]);
     mounted.unmount();
     host.remove();
@@ -324,7 +324,7 @@ fn a_drag_from_a_listener_drops_on_what_takes_it() {
                     .child(text("Bin")),
             ),
     );
-    let (card, bin) = (find(&host, "[data-id=card]"), find(&host, "[data-id=bin]"));
+    let (card, bin) = (find(&host, "[id=card]"), find(&host, "[id=bin]"));
     let (c, b) = (
         card.get_bounding_client_rect(),
         bin.get_bounding_client_rect(),
@@ -409,7 +409,7 @@ fn a_drag_from_another_app_given_up_over_the_page_ends() {
                     }),
             ),
     );
-    let rich = find(&host, "[data-id=rich]");
+    let rich = find(&host, "[id=rich]");
     let r = rich.get_bounding_client_rect();
     let (x, y) = ((r.left() + 20.) as i32, (r.top() + 20.) as i32);
     let drag = |kind: &str| {
@@ -428,7 +428,7 @@ fn a_drag_from_another_app_given_up_over_the_page_ends() {
     // Given up over the page: no element entered, no drop.
     drag("dragleave");
     assert_eq!(*log.borrow(), ["left"]);
-    let (card, bin) = (find(&host, "[data-id=card]"), find(&host, "[data-id=bin]"));
+    let (card, bin) = (find(&host, "[id=card]"), find(&host, "[id=bin]"));
     let (c, b) = (
         card.get_bounding_client_rect(),
         bin.get_bounding_client_rect(),
@@ -484,7 +484,7 @@ async fn a_drag_near_a_scroll_views_edge_scrolls_it_and_only_there() {
                 }),
             )),
     );
-    let (card, list) = (find(&host, "[data-id=card]"), find(&host, "[data-id=list]"));
+    let (card, list) = (find(&host, "[id=card]"), find(&host, "[id=list]"));
     let (c, l) = (
         card.get_bounding_client_rect(),
         list.get_bounding_client_rect(),

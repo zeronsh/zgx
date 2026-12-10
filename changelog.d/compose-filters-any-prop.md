@@ -1,0 +1,4 @@
+---
+section: added
+---
+- **Filters take any style, an element's classes and its handlers** (zgx-script, zgx-c): `ui.filter { target, w = fn, style = { … }, class = fn, on_click = function(original, …) … end }` passes any style, the classes, or a handler (given the element's, to call or not) through a function, or sets a prop to a value or a state; `Owner::filter` takes the same props, and C's `zgx_filter_number` and `zgx_filter_handler` (Odin's `ui.filter` with a `proc(f64) -> f64` or a `proc() -> bool`) a style's number and whether a handler runs. Native trees' elements and Rust points take every one of them, from scripts and native owners alike: label, disabled, tooltip, class, order, every style (each filter given the element's own value, read back) and all 17 handlers; C and Odin owners filter `order` as text, the children's keys apart by spaces.

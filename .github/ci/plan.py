@@ -72,6 +72,10 @@ SUITE_JOBS = {
 }
 # Job -> the runner it takes.
 JOBS = {job: runner for jobs in SUITE_JOBS.values() for job, runner in jobs}
+# A planned job run as steps of another of ci.yml's jobs, on its runner: the
+# plan selects each as before, and the job runs the steps of those selected.
+# macOS's runners are few and zeron's too: one a run, not two.
+FOLDED = {"macos-metal": "macos"}
 
 # perf's builds count their scenes side by side, and `perf` merges their
 # tables into one verdict: the planner selects `perf`, and its parts follow.
@@ -181,12 +185,12 @@ CRATE_JOBS = {
     "comparisons/workload": WORKSPACE + ("linux-gpu", "linux-probes", "perf", "macos-metal"),
     "crates/zgx": ALL,
     "crates/zgx-3d": WORKSPACE + ("linux-gpu", "linux-probes", "perf"),
-    "crates/zgx-audio": WORKSPACE + ("linux-wasm", "linux-probes"),
+    "crates/zgx-audio": WORKSPACE + ("linux-wasm", "linux-probes", "linux-odin", "perf"),
     "crates/zgx-c": WORKSPACE + ("linux-odin", "perf"),
-    "crates/zgx-components": WORKSPACE + ("linux-gpu", "linux-probes", "perf", "macos-metal"),
+    "crates/zgx-components": WORKSPACE + ("linux-gpu", "linux-probes", "linux-odin", "perf", "macos-metal"),
     "crates/zgx-desktop": WORKSPACE + ("linux-gpu", "linux-probes", "linux-odin", "perf", "macos-metal"),
     "crates/zgx-dom": WORKSPACE + ("linux-wasm",),
-    "crates/zgx-fx": WORKSPACE + ("linux-gpu", "perf", "macos-metal", "windows-d3d11"),
+    "crates/zgx-fx": WORKSPACE + ("linux-gpu", "linux-odin", "perf", "macos-metal", "windows-d3d11"),
     "crates/zgx-ghostty-sys": WORKSPACE,
     "crates/zgx-gpu": ALL,
     "crates/zgx-ladybird-sys": WORKSPACE,
@@ -196,7 +200,7 @@ CRATE_JOBS = {
     "crates/zgx-module/macros": WORKSPACE + ("perf",),
     "crates/zgx-run": WORKSPACE + ("linux-gpu", "linux-probes", "perf", "macos-metal"),
     "crates/zgx-script": WORKSPACE + ("linux-wasm", "linux-gpu", "linux-probes", "linux-odin", "perf", "macos-metal"),
-    "crates/zgx-terminal": WORKSPACE + ("linux-probes", "perf"),
+    "crates/zgx-terminal": WORKSPACE + ("linux-probes", "linux-odin", "perf"),
     "crates/zgx-text": ALL,
     "crates/zgx-video": WORKSPACE + ("linux-gpu", "perf"),
     "scripts/perf/fingerprint": WORKSPACE + ("linux-gpu", "linux-probes", "perf", "macos-metal"),
@@ -276,6 +280,8 @@ SCRIPT_RULES: list[tuple[tuple[str, ...], list[str]]] = [
     # The native probes: Linux's (linux-lint tests their list's core counts).
     (("linux-lint", "linux-probes"), ["scripts/linux_smokes.py", "scripts/platform_smoke.py"]),
     (("linux-probes",), ["scripts/*_smoke.py"]),
+    # The Odin package's install check and its tools: linux-odin runs them.
+    (("linux-odin",), ["scripts/odin_*.sh"]),
     # Any other script the Linux jobs may run.
     (LINUX, ["scripts/**"]),
     # Markdown nothing compiles (Markdown inside a crate's sources or
@@ -455,6 +461,7 @@ def workflow_jobs(old: str, new: str) -> tuple[str, ...]:
         if part not in JOBS:
             return ALL
         jobs.add("perf" if part in PERF_PARTS + (PERF_XEON,) else part)
+        jobs.update(job for job, host in FOLDED.items() if host == part)
     return tuple(job for job in ALL if job in jobs)
 
 
@@ -471,7 +478,8 @@ def action_jobs(workflow: str, path: str) -> tuple[str, ...]:
     if not users or any(part not in JOBS for part in users):
         return ALL
     return tuple(job for job in ALL
-                 if job in users or (job == "perf" and users & set(PERF_PARTS + (PERF_XEON,))))
+                 if job in users or FOLDED.get(job) in users
+                 or (job == "perf" and users & set(PERF_PARTS + (PERF_XEON,))))
 
 
 def select(paths: list[str] | None, event: str, labels: set[str] = frozenset(),
@@ -593,6 +601,29 @@ def linux_runner(enabled: bool, own: bool, image: bool | None, jobs: list[dict],
     return True, "xeon-linux"
 
 
+# Under a backlog the queue linux_runner reads is blind: it reads the last few
+# runs of ci.yml, and with dozens queued those are pushes not yet planned, so
+# xeon-linux looks idle to every run and its four runners would take the Linux
+# jobs of all of them (six a run, Dec 9: 57 runs queued). Then one run in
+# XEON_LINUX_SHARE takes xeon-linux, about what four runners clear beside the
+# hosted pool's twenty, and the rest stay hosted.
+XEON_BACKLOG_RUNS = 10  # runs of ci.yml queued at once: a backlog
+XEON_LINUX_SHARE = 4
+
+
+def backlog_share(queued: int | None, run: int) -> tuple[bool, str]:
+    """Whether run number `run` may take xeon-linux with `queued` runs of ci.yml queued (None: couldn't tell)."""
+    if queued is None:
+        return False, "hosted: couldn't count the runs queued"
+    if queued >= XEON_BACKLOG_RUNS and run % XEON_LINUX_SHARE:
+        return False, f"hosted: {queued} runs queued, and xeon-linux takes one run in {XEON_LINUX_SHARE} then"
+    return True, "xeon-linux"
+
+
+def queued_runs(repo: str) -> int:
+    return api(f"/repos/{repo}/actions/workflows/ci.yml/runs?status=queued&per_page=1")["total_count"]
+
+
 def epoch(timestamp: str | None) -> float | None:
     return calendar.timegm(time.strptime(timestamp, "%Y-%m-%dT%H:%M:%SZ")) if timestamp else None
 
@@ -658,10 +689,10 @@ def admitting(jobs: dict[str, bool], setting: str | None) -> bool:
 
 def reservation(running: dict[str, list[tuple[str, str]]], event: str = "", ref: str = "") -> dict[str, int]:
     counts = {"linux": 1, "windows": 0, "macos": 0}  # 1: the `CI result` job
-    for jobs in running.values():
-        for _, runner in jobs:
-            if runner in counts:  # not xeon: no hosted runner
-                counts[runner] += 1
+    # A runner a job of ci.yml: those folded into another, one with it.
+    for job, runner in {(FOLDED.get(job, job), runner) for jobs in running.values() for job, runner in jobs}:
+        if runner in counts:  # not xeon: no hosted runner
+            counts[runner] += 1
     return counts
 
 
@@ -853,6 +884,12 @@ def main() -> int:
             linux_xeon, reason = False, f"hosted: couldn't read xeon's jobs ({read_error})"
         else:
             linux_xeon, reason = linux_runner(linux_on, own, image, seen[XEON_LINUX_LABEL], time.time())
+        if linux_xeon:
+            try:
+                queued = queued_runs(repo)
+            except (OSError, KeyError, ValueError):
+                queued = None
+            linux_xeon, reason = backlog_share(queued, int(os.environ.get("GITHUB_RUN_NUMBER", "0")))
         for job in LINUX:
             if jobs[job]:
                 why[job] = f"{why[job]}; {reason}"
