@@ -183,14 +183,38 @@ fn rust_items(src: &str) -> BTreeSet<String> {
 
 /// `impl View { pub fn … }`'s methods in `src`, not hidden.
 fn view_methods(src: &str, into: &mut BTreeSet<String>) {
+    impl_methods(
+        src,
+        |line| {
+            line.trim_end().ends_with(" View {")
+                && (line.starts_with("impl View {") || line.starts_with("impl<"))
+        },
+        into,
+    );
+}
+
+/// What an app holds beside its views, whose methods it calls: each
+/// type's file and `impl` line.
+const CORE_TYPES: &[(&str, &str, &str)] = &[
+    ("Runtime", "reactive.rs", "impl Runtime {"),
+    ("Effect", "reactive.rs", "impl Effect {"),
+    ("Signal", "reactive.rs", "impl<T: 'static> Signal<T> {"),
+    ("Tasks", "compose.rs", "impl Tasks {"),
+    ("Context", "compose.rs", "impl Context {"),
+    ("NodeHandle", "compose.rs", "impl NodeHandle {"),
+];
+
+/// The methods, not hidden, of the `impl` blocks in `src` whose first line
+/// `head` accepts.
+fn impl_methods(src: &str, head: impl Fn(&str) -> bool, into: &mut BTreeSet<String>) {
     let mut depth = 0usize;
-    let mut in_view = false;
+    let mut inside = false;
     let mut hidden = false;
     for line in src.lines() {
-        if depth == 0 && line.starts_with("impl") && line.trim_end().ends_with(" View {") {
-            in_view = line.starts_with("impl View {") || line.starts_with("impl<");
+        if depth == 0 && line.starts_with("impl") {
+            inside = head(line);
         }
-        if in_view && depth == 1 {
+        if inside && depth == 1 {
             let t = line.trim_start();
             if t.starts_with("#[doc(hidden)]") {
                 hidden = true;
@@ -214,7 +238,7 @@ fn view_methods(src: &str, into: &mut BTreeSet<String>) {
             }
         }
         if depth == 0 {
-            in_view = false;
+            inside = false;
         }
     }
 }
@@ -256,6 +280,15 @@ fn rust() -> BTreeSet<String> {
     }
     for m in methods {
         items.insert(format!("rust:View::{m}"));
+    }
+    for (ty, file, head) in CORE_TYPES {
+        let src = std::fs::read_to_string(src_dir.join(file)).unwrap();
+        let mut methods = BTreeSet::new();
+        impl_methods(&src, |line| line.trim_end() == *head, &mut methods);
+        assert!(!methods.is_empty(), "{ty}'s methods in {file}");
+        for m in methods {
+            items.insert(format!("rust:{ty}::{m}"));
+        }
     }
     for krate in APP_CRATES {
         let src = read(&format!("crates/{krate}/src/lib.rs"));

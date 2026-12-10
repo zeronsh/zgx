@@ -384,6 +384,73 @@ append_items :: proc(l: Items, words: ..u64) {
 	replace_items(l, all)
 }
 
+// What a component reads of its node, through a ref's first: Rust's
+// `NodeHandle`'s.
+
+// Whether `inner`'s first node lies inside `r`'s (a descendant, not the
+// node itself), in the same window.
+ref_holds :: proc(r, inner: Ref) -> bool {return zgx_ref_holds(rawptr(r), rawptr(inner))}
+// Whether a text field holds keyboard focus in `r`'s interface: a bare-key
+// shortcut (`j`, `k`) gives way to typing then.
+editing :: proc(r: Ref) -> bool {return zgx_ref_editing(rawptr(r))}
+// Whether assistive technology reads `r`'s interface now: in a computed
+// value or an effect, followed as a reader starts and stops (what only a
+// reader needs is made then).
+assistive_technology :: proc(r: Ref) -> bool {return zgx_ref_assistive(rawptr(r))}
+// The refresh period of the display `r`'s interface shows on, in
+// milliseconds (0 while none shows): how often what arrives from elsewhere
+// is worth reading for a frame.
+refresh_interval :: proc(r: Ref) -> f64 {return zgx_ref_refresh_ms(rawptr(r))}
+// Where the pointer last was over `r`'s window (where it stays while
+// locked), in points; not ok outside it.
+pointer_at :: proc(r: Ref) -> (at: [2]f32, ok: bool) {
+	ok = zgx_ref_pointer(rawptr(r), &at)
+	return
+}
+// Where `r`'s first element is laid out (x, y, width, height), followed:
+// a computed value or an effect reading it runs again after a layout moves
+// or resizes it (`ref_bounds` reads once). Not ok while none is mounted.
+layout_bounds :: proc(r: Ref) -> (rect: [4]f32, ok: bool) {
+	ok = zgx_ref_layout_bounds(rawptr(r), &rect)
+	return
+}
+// A number that changes when text's geometry may have (the window's scale
+// factor, the font backend), followed: what measures text by device pixels
+// measures again then. 0 while `r` holds no element.
+text_geometry :: proc(r: Ref) -> u64 {return zgx_ref_text_geometry(rawptr(r))}
+// `f` once after the next frame's layout, before it is drawn: where a
+// change just put things (`ref_bounds`). False if `r` holds no node.
+after_layout_plain :: proc(r: Ref, f: proc()) -> bool {return zgx_ref_after_layout(rawptr(r), call_plain, rawptr(f), nil)}
+after_layout_data :: proc(r: Ref, f: proc(data: ^$T), data: ^T) -> bool {
+	return zgx_ref_after_layout(rawptr(r), call_with, rawptr(f), data)
+}
+after_layout :: proc {
+	after_layout_plain,
+	after_layout_data,
+}
+// `f` after every layout pass that changes the layout (not frames that only
+// move, fade or scroll), until `r`'s first node is removed.
+on_layout_plain :: proc(r: Ref, f: proc()) -> bool {return zgx_ref_on_layout(rawptr(r), call_plain, rawptr(f), nil)}
+on_layout_data :: proc(r: Ref, f: proc(data: ^$T), data: ^T) -> bool {
+	return zgx_ref_on_layout(rawptr(r), call_with, rawptr(f), data)
+}
+on_layout :: proc {
+	on_layout_plain,
+	on_layout_data,
+}
+// Calls `f`, what it reads not followed by the computed value or effect
+// running it (a component built inside one).
+untracked_plain :: proc(f: proc()) {zgx_untracked(current_runtime, call_plain, rawptr(f), nil)}
+untracked_data :: proc(f: proc(data: ^$T), data: ^T) {zgx_untracked(current_runtime, call_with, rawptr(f), data)}
+untracked :: proc {
+	untracked_plain,
+	untracked_data,
+}
+// Runs what waits to follow the states set so far now, even inside a
+// `batch` (React's `flushSync`): for code about to read what an effect
+// writes.
+flush_sync :: proc() {zgx_settle(current_runtime)}
+
 // A state's value, not followed: a computed value or an effect reading it
 // isn't run again as it changes (Luau's `state:peek()`). For handlers, and
 // what an effect should read but not follow.

@@ -110,6 +110,23 @@ void zgx_frames_free(const zgx_frame_measure *measure);
  * node above provided under `name` (false when none did). */
 bool zgx_use_context(const uint8_t *name, size_t len, uint64_t *out);
 
+/* Through a ref's first node: whether other's lies inside it; whether a
+ * text field holds focus; whether assistive technology reads (followed);
+ * the display's refresh period in ms; the pointer's place (two floats); f
+ * once after the next layout, or after each that changes it. */
+bool zgx_ref_holds(const void *r, const void *other);
+bool zgx_ref_editing(const void *r);
+bool zgx_ref_assistive(const void *r);
+double zgx_ref_refresh_ms(const void *r);
+bool zgx_ref_pointer(const void *r, float *out);
+bool zgx_ref_layout_bounds(const void *r, float *out);
+uint64_t zgx_ref_text_geometry(const void *r);
+bool zgx_ref_after_layout(const void *r, zgx_callback f, void *data, void *user);
+bool zgx_ref_on_layout(const void *r, zgx_callback f, void *data, void *user);
+/* f with what it reads not followed; what waits to run, now. */
+void zgx_untracked(const zgx_runtime *runtime, zgx_callback f, void *data, void *user);
+void zgx_settle(const zgx_runtime *runtime);
+
 #ifdef __cplusplus
 }
 #endif

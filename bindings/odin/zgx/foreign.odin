@@ -272,6 +272,17 @@ foreign lib {
 	zgx_timer_running :: proc(timer: rawptr) -> bool ---
 	zgx_timer_stop :: proc(timer: rawptr) ---
 	zgx_use_context :: proc(name: [^]u8, len: uint, out: ^u64) -> bool ---
+	zgx_ref_holds :: proc(r, other: rawptr) -> bool ---
+	zgx_ref_editing :: proc(r: rawptr) -> bool ---
+	zgx_ref_assistive :: proc(r: rawptr) -> bool ---
+	zgx_ref_refresh_ms :: proc(r: rawptr) -> f64 ---
+	zgx_ref_pointer :: proc(r: rawptr, out: ^[2]f32) -> bool ---
+	zgx_ref_layout_bounds :: proc(r: rawptr, out: ^[4]f32) -> bool ---
+	zgx_ref_text_geometry :: proc(r: rawptr) -> u64 ---
+	zgx_ref_after_layout :: proc(r: rawptr, f: proc "c" (data, user: rawptr), data, user: rawptr) -> bool ---
+	zgx_ref_on_layout :: proc(r: rawptr, f: proc "c" (data, user: rawptr), data, user: rawptr) -> bool ---
+	zgx_untracked :: proc(runtime: Raw_Runtime, f: proc "c" (data, user: rawptr), data, user: rawptr) ---
+	zgx_settle :: proc(runtime: Raw_Runtime) ---
 	zgx_frames_begin :: proc(window_ms: f64, done: proc "c" (data, user: rawptr, frames: ^Raw_Frames), data, user: rawptr) -> rawptr ---
 	zgx_frames_finish :: proc(measure: rawptr) ---
 	zgx_frames_free :: proc(measure: rawptr) ---
