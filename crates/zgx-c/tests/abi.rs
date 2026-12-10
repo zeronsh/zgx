@@ -725,3 +725,44 @@ fn messages_loaded_on_an_interface_end_with_it() {
 // Composition.
 #[path = "abi/compose.rs"]
 mod compose;
+
+/// A length's text styles as a script's does: percentages, size math and
+/// `"auto"` margins (`ui.w("50%")`, `ui.w("min-content")`, `ui.ml("auto")`).
+#[test]
+fn a_lengths_text_styles_as_a_scripts() {
+    let h = Headless::new();
+    let text = |name: &str, s: &'static str| {
+        p(
+            style(name),
+            tag::STR,
+            0,
+            s.as_ptr() as u64,
+            s.len() as u64,
+            0,
+        )
+    };
+    let mut t = Tree::default();
+    let wrap = p(style("wrap"), tag::BOOL, 1, 0, 0, 0);
+    let boxed = |t: &mut Tree, label: &'static str, props: &[RawProp]| {
+        let label = t.node(kind::TEXT, &[str_prop(label), wrap], &[]);
+        t.node(kind::COLUMN, props, &[label])
+    };
+    let half = boxed(&mut t, "half", &[text("w", "50%")]);
+    let calc = boxed(&mut t, "calc", &[text("w", "calc(50% - 10px)")]);
+    let narrow = boxed(&mut t, "two words", &[text("w", "min-content")]);
+    let pushed = boxed(&mut t, "pushed", &[text("ml", "auto"), num("w", 40.)]);
+    t.node(
+        kind::COLUMN,
+        &[num("w", 300.)],
+        &[half, calc, narrow, pushed],
+    );
+    h.mount(&t);
+    let half = bounds(&h, "half", 1);
+    assert_eq!(half[2], 150.);
+    assert_eq!(bounds(&h, "calc", 1)[2], 140.);
+    // As wide as its longest word, its two on two lines.
+    let narrow = bounds(&h, "two words", 1);
+    assert!(narrow[2] < 60. && narrow[3] > half[3], "{narrow:?}");
+    // Its auto margin takes the room to its left.
+    assert_eq!(bounds(&h, "pushed", 1)[0] - half[0], 260.);
+}

@@ -213,7 +213,7 @@ fn generated() -> String {
 /// after the style (`ui.p(8)`, `ui.p(.Space_4)`, `ui.p(tokens[.Gutter])`).
 const TAKES: &[(&str, &[&str])] = &[
     (
-        "f32 Space Token Percent",
+        "f32 Space Token Percent string",
         &[
             "w",
             "h",

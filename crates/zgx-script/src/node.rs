@@ -3453,6 +3453,17 @@ fn refused_lit(value: &Value, ty: Ty, name: &str) -> mlua::Result<Lit> {
         format!("`{name}` expects a {ty:?}, got {value:?}")
     })))
 }
+/// A length style's text from the bindings (C, Odin), as a script's
+/// lowers: `"auto"`, `"50%"` or `"12px"`, or size math (`"min-content"`,
+/// `"calc(50% - 8px)"`) where `prop` takes it; nothing for what doesn't
+/// parse.
+pub(crate) fn text_length(prop: Prop, text: &str) -> Option<Lit> {
+    if let Some(length) = length(&Value::Str(text.into())) {
+        return Some(Lit::Len(length));
+    }
+    (takes_size_math(prop.name()) && text.parse::<SizeCalc>().is_ok())
+        .then(|| Lit::Str(text.into()))
+}
 /// Whether the property `name` takes `calc(…)` and the like.
 fn takes_size_math(name: &str) -> bool {
     matches!(name, "w" | "h" | "min_w" | "max_w" | "min_h" | "max_h")

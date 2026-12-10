@@ -148,7 +148,8 @@ What's the same:
   Styles are the same props with the same tokens (`.Space_4`, `.Text_Primary`,
   `.MD`); an app names tokens of its own once (`ui.name_tokens`) and
   declares them as theme expressions (`ui.declare(t, "{surface.raised}")`).
-  Recipes and variants (`ui.variants`, `ui.variant`), hover, focus and
+  A length takes Luau's texts too: `ui.ml("auto")`, `ui.w("50%")`,
+  `ui.w("min-content")`, `ui.max_h("calc(100% - 48px)")`. Recipes and variants (`ui.variants`, `ui.variant`), hover, focus and
   active styles, container queries, all of Luau's.
 - **States.** `ui.state(0)` (an `Int`), `ui.state(1.5)` (`Num`),
   `ui.state(true)` (`Bool`), `ui.state("")` (`Str`), `ui.items_of(...)`
