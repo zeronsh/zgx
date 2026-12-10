@@ -757,11 +757,15 @@ fn clip_path_circles_reach_the_scene_and_follow_state() {
                 clip_path = { polygon = { { 0, 0 }, { "100%", 4 }, { 2, "50%" } } } },
             ui.div { id = "star", w = 20, h = 20,
                 clip_path = { polygon = { { 0, 0 }, { 1, 1 }, { 2, 0 } }, fill = "evenodd" } },
+            ui.div { id = "drawn", w = 20, h = 20,
+                clip_path = { path = "M0 0 H20 L10 20 Z", fill = "evenodd" } },
             ui.button { id = "grow", on_click = function() r:set(30) end, "grow" } }"##,
     );
     h.ui.prepare_frame();
-    let ids =
-        ["plain", "placed", "part", "live", "oval", "wedge", "star"].map(|id| h.find(id).unwrap());
+    let ids = [
+        "plain", "placed", "part", "live", "oval", "wedge", "star", "drawn",
+    ]
+    .map(|id| h.find(id).unwrap());
     let middle = (Percent(0.5), Percent(0.5));
     let circle = |radius, at| Some(ClipShape::Circle { radius, at });
     {
@@ -791,6 +795,10 @@ fn clip_path_circles_reach_the_scene_and_follow_state() {
                     points: [(Px(0.), Px(0.)), (Px(1.), Px(1.)), (Px(2.), Px(0.))].into(),
                     even_odd: true,
                 }),
+                Some(ClipShape::Path {
+                    path: zgx::canvas::Path::from_svg("M0 0 H20 L10 20 Z").unwrap(),
+                    even_odd: true,
+                }),
             ]
         );
     }
@@ -815,6 +823,13 @@ fn clip_path_circles_reach_the_scene_and_follow_state() {
     .err()
     .expect("a fill rule it doesn't know is an error");
     assert!(error.contains("polygon"), "{error}");
+    let code = r##"return ui.div { w = 20, h = 20, clip_path = { path = "M0 0 Q1" } }"##;
+    let error = zgx_script::testing::TestApp::try_new(|runtime| {
+        zgx_script::ScriptHost::inline(runtime, "app", code)
+    })
+    .err()
+    .expect("path data that isn't is an error");
+    assert!(error.contains("path = "), "{error}");
 }
 
 /// `mask_gradient` and `mask_radial` reach the scene as gradient masks.

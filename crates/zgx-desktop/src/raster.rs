@@ -2590,6 +2590,28 @@ mod tests {
         assert_ne!(at(45, 24), 0x10141c);
     }
     #[test]
+    fn path_clip_shapes_cut_their_box_by_their_coverage() {
+        let mut s = scene();
+        let red = rectangle(&mut s, 30., Color(255, 0, 0, 255));
+        let mut raster = Raster::new(100, 80);
+        // A half disc on the box's top edge, 15 about (45, 10), bulging down.
+        let path = zgx::canvas::Path::from_svg("M0 0 A15 15 0 0 0 30 0Z").unwrap();
+        s.set_clip_shape(
+            red,
+            Some(zgx::scene::ClipShape::Path {
+                path,
+                even_odd: false,
+            }),
+        );
+        let (pixels, full) = incremental_and_full(&mut raster, &mut s);
+        assert_eq!(pixels, full);
+        let at = |x: usize, y: usize| pixels[y * 100 + x];
+        assert_eq!(at(45, 15), 0xff0000);
+        assert_eq!(at(45, 23), 0xff0000);
+        assert_eq!(at(45, 27), 0x10141c);
+        assert_eq!(at(32, 20), 0x10141c);
+    }
+    #[test]
     fn rotated_layers_sample_through_their_matrix_and_repair_damage() {
         let mut s = scene();
         let background = s.root();

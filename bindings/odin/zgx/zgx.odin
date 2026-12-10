@@ -332,6 +332,7 @@ Clip_Shape :: union {
 	Clip_Circle,
 	Clip_Ellipse,
 	Clip_Polygon,
+	Clip_Path,
 }
 // A circle (CSS `circle()`): its radius in points, `ui.pct` of the box's
 // diagonal over √2, or to its nearest or farthest side (unsaid, the
@@ -359,6 +360,14 @@ Clip_Ellipse :: struct {
 // until the tree is mounted.
 Clip_Polygon :: struct {
 	points:   []Clip_Point,
+	even_odd: bool,
+}
+// A path (CSS `path()`): SVG path data, its points in points from the
+// box's top-left, filled as a polygon is. Its data is copied to the temp
+// allocator, live until the tree is mounted; data that isn't path data
+// clips nothing away.
+Clip_Path :: struct {
+	d:        string,
 	even_odd: bool,
 }
 Clip_Point :: struct {
@@ -460,6 +469,17 @@ clip_prop :: proc(s: Style, c: Clip_Shape) -> Prop {
 			word = 2,
 			a = u64(uintptr(raw_data(raw))),
 			b = u64(len(raw)),
+			c = 1 if shape.even_odd else 0,
+		}
+	case Clip_Path:
+		d := make([]u8, len(shape.d), context.temp_allocator)
+		copy(d, shape.d)
+		return {
+			prop = u16(s),
+			tag = TAG_CLIP_SHAPE,
+			word = 3,
+			a = u64(uintptr(raw_data(d))),
+			b = u64(len(d)),
 			c = 1 if shape.even_odd else 0,
 		}
 	}

@@ -1447,10 +1447,11 @@ fn rare_lit(p: &RawProp) -> Option<Lit> {
 }
 /// A clip shape as a script's (`node::clip_shape`), as `tag::CLIP_SHAPE`
 /// packs it: a polygon's corners (kind 2) are `a`'s `b` `RawClipPoint`s,
-/// `c` 1 for the even-odd rule.
+/// a path's data (kind 3) `a`'s `b` bytes of UTF-8; `c` 1 for the even-odd
+/// rule.
 ///
 /// # Safety
-/// A polygon's corners are live.
+/// A polygon's corners and a path's data are live.
 #[cold]
 #[inline(never)]
 unsafe fn clip_lit(p: &RawProp) -> Option<Lit> {
@@ -1499,6 +1500,15 @@ unsafe fn clip_lit(p: &RawProp) -> Option<Lit> {
                     })
                     .collect::<Vec<_>>()
                     .into(),
+                even_odd: p.c & 1 != 0,
+            }
+        }
+        3 if p.a != 0 => {
+            // SAFETY: the caller's.
+            let bytes =
+                unsafe { std::slice::from_raw_parts(p.a as usize as *const u8, p.b as usize) };
+            ClipShape::Path {
+                path: zgx::canvas::Path::from_svg(std::str::from_utf8(bytes).ok()?).ok()?,
                 even_odd: p.c & 1 != 0,
             }
         }

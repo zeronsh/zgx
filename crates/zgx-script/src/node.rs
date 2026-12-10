@@ -2126,10 +2126,11 @@ pub(crate) enum GradientLit {
     Shape(zgx::scene::ClipShape),
 }
 /// What `clip_path` is told when it can't cut what it was given.
-const CLIP_PATH: &str = "`clip_path` takes { circle = radius, at = { x, y } }, { ellipse = { rx, ry }, at = { x, y } } or { polygon = { { x, y }, … }, fill = \"evenodd\"? }: a radius in points, \"50%\", \"closest_side\" or \"farthest_side\", a centre or corner in points or percent";
+const CLIP_PATH: &str = "`clip_path` takes { circle = radius, at = { x, y } }, { ellipse = { rx, ry }, at = { x, y } } { polygon = { { x, y }, … }, fill = \"evenodd\"? } or { path = \"M0 0 L…\", fill = \"evenodd\"? }: a radius in points, \"50%\", \"closest_side\" or \"farthest_side\", a centre or corner in points or percent";
 /// A `clip_path` table: `{ circle = radius, at = { x, y } }`,
-/// `{ ellipse = { rx, ry }, at = { x, y } }` or
-/// `{ polygon = { { x, y }, … }, fill = "evenodd" }`.
+/// `{ ellipse = { rx, ry }, at = { x, y } }`,
+/// `{ polygon = { { x, y }, … }, fill = "evenodd" }` or
+/// `{ path = "M0 0 L…", fill = "evenodd" }` (SVG path data).
 fn clip_shape(value: &Value) -> Option<zgx::scene::ClipShape> {
     use zgx::scene::{ClipShape, ShapeRadius};
     let radius = |value: &Value| {
@@ -2140,6 +2141,21 @@ fn clip_shape(value: &Value) -> Option<zgx::scene::ClipShape> {
             radius => ShapeRadius::Length(length(radius)?),
         })
     };
+    let even_odd = || match value.field("fill") {
+        None | Some(Value::Nil) => Some(false),
+        Some(Value::Str(s)) if &**s == "nonzero" => Some(false),
+        Some(Value::Str(s)) if &**s == "evenodd" => Some(true),
+        Some(_) => None,
+    };
+    if let Some(path) = value.field("path") {
+        let Value::Str(d) = path else {
+            return None;
+        };
+        return Some(ClipShape::Path {
+            path: zgx::canvas::Path::from_svg(d).ok()?,
+            even_odd: even_odd()?,
+        });
+    }
     if let Some(polygon) = value.field("polygon") {
         let Value::List(corners) = polygon else {
             return None;
@@ -2151,15 +2167,9 @@ fn clip_shape(value: &Value) -> Option<zgx::scene::ClipShape> {
                 _ => None,
             })
             .collect::<Option<Vec<_>>>()?;
-        let even_odd = match value.field("fill") {
-            None | Some(Value::Nil) => false,
-            Some(Value::Str(s)) if &**s == "nonzero" => false,
-            Some(Value::Str(s)) if &**s == "evenodd" => true,
-            Some(_) => return None,
-        };
         return Some(ClipShape::Polygon {
             points: points.into(),
-            even_odd,
+            even_odd: even_odd()?,
         });
     }
     let half = Length::Percent(0.5);
