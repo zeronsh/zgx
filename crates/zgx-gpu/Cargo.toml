@@ -162,6 +162,10 @@ required-features = ["gif"]
 name = "gif_memory"
 required-features = ["gif"]
 
+[[test]]
+name = "animated_webp"
+required-features = ["webp"]
+
 # A counting global allocator: a process of its own.
 [[test]]
 name = "border_allocations"

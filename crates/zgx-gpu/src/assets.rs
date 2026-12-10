@@ -57,6 +57,17 @@ fn webp_is_animated(bytes: &[u8]) -> bool {
 }
 /// An animated WebP's frames, composited, and how long each shows; it loops
 /// for ever (the container's loop count isn't read).
+/// How long an animated image's frame shows, as browsers show it: as long as
+/// its file says, or 100 ms where that's 10 ms or less, 0 included (Blink's
+/// `BitmapImage::FrameDurationAtIndex`, as Firefox before it). Such files
+/// were made for browsers, which never played them faster.
+#[cfg(any(feature = "gif", feature = "webp"))]
+fn shown_duration(stated: std::time::Duration) -> std::time::Duration {
+    match stated <= std::time::Duration::from_millis(10) {
+        true => std::time::Duration::from_millis(100),
+        false => stated,
+    }
+}
 #[cfg(feature = "webp")]
 #[doc(hidden)]
 pub fn decode_webp_animation(bytes: &[u8]) -> Result<Arc<zgx::animation::Animation>, GpuError> {
@@ -75,8 +86,9 @@ pub fn decode_webp_animation(bytes: &[u8]) -> Result<Arc<zgx::animation::Animati
             return Err(GpuError("WebP exceeds 4096 frames".into()));
         }
         let (numer, denom) = frame.delay().numer_denom_ms();
-        let duration =
-            std::time::Duration::from_secs_f64(f64::from(numer) / f64::from(denom.max(1)) / 1000.);
+        let duration = shown_duration(std::time::Duration::from_secs_f64(
+            f64::from(numer) / f64::from(denom.max(1)) / 1000.,
+        ));
         let buffer = frame.into_buffer();
         let (width, height) = buffer.dimensions();
         total += buffer.as_raw().len();
@@ -575,8 +587,8 @@ fn render_svg(_: &[u8], _: u32, _: u32, _: &mut tiny_skia::Pixmap) -> Result<(),
 /// disposal into full straight-alpha frames. Background disposal is
 /// transparent, matching GUI image compositing rather than filling the
 /// window with GIF palette background. Absent looping extension plays once;
-/// finite repetitions add to the initial play. Zero-delay GIF frames use
-/// 100 ms; other delays floor at 10 ms.
+/// finite repetitions add to the initial play. Each frame shows as long as
+/// browsers show it (`shown_duration`).
 ///
 /// Frames that fit `GIF_KEPT` between them are kept, decoded once. A larger
 /// GIF (long, or large) keeps its file and its first frame: the rest are
@@ -720,11 +732,10 @@ impl GifFrames {
             ImageData::new(self.width, self.height, canvas.clone())
                 .map_err(|e| GpuError(e.into()))?,
         );
-        let delay = if frame.delay == 0 {
-            100
-        } else {
-            u64::from(frame.delay) * 10
-        };
+        // In hundredths of a second.
+        let delay = shown_duration(std::time::Duration::from_millis(
+            u64::from(frame.delay) * 10,
+        ));
         match frame.dispose {
             gif::DisposalMethod::Background => {
                 for y in 0..fh {
@@ -735,7 +746,7 @@ impl GifFrames {
             gif::DisposalMethod::Previous => *canvas = previous.unwrap(),
             _ => {}
         }
-        Ok(Some((image, std::time::Duration::from_millis(delay))))
+        Ok(Some((image, delay)))
     }
 }
 /// A streamed GIF's frames (`Animation::streamed`), decoded from its file

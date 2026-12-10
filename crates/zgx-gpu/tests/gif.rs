@@ -60,6 +60,18 @@ fn gif_offsets_disposal_timing_and_repeat_extension_are_preserved() {
     assert!(zgx_gpu::assets::decode_gif(b"invalid").is_err());
 }
 
+/// A frame of 10 ms or less shows for 100 ms, as browsers show it: GIFs
+/// made for them say 0 or 1 hundredth to mean "as fast as allowed", which
+/// they never played faster. Longer ones show as long as they say.
+#[test]
+fn a_gif_frame_of_ten_ms_or_less_shows_a_hundred_as_in_browsers() {
+    let data = zgx_gpu::assets::decode_gif(&fixture(None)).unwrap();
+    let durations: Vec<_> = data.frames().iter().map(|f| f.duration).collect();
+    let ms = Duration::from_millis;
+    // Hundredths 2, 3, 0 and 1.
+    assert_eq!(durations, [ms(20), ms(30), ms(100), ms(100)]);
+}
+
 /// A `width` by `height` GIF of `frames` frames, frame `i` filled with
 /// palette colour `i % 256` (red `i`, green `255 - i`, blue `i * 7`), each
 /// 20 ms, looping.
