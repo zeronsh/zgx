@@ -342,13 +342,19 @@ fn a_change_to_one_part_is_told_where_it_is_and_shows_once_made() {
         1.
     ));
 }
+/// Shadows a card: one makes the box's raster take half a second in a
+/// debug build on an M5, sixty times the frame's wait (`CHANGE_WAIT`). Four
+/// made these tests take 30 to 50 s on a CI runner, sharing the tile
+/// threads with the other tests, and over 60 on a loaded one, past their
+/// 20 s waits (Dec 9).
+const SHADOWS: usize = 1;
 /// A drawing whose every tile takes long to make: blurred shadows all over.
 fn slow(shade: u8) -> Arc<Canvas> {
     let mut canvas = Canvas::new();
     for row in 0..8 {
         for col in 0..10 {
             let card = Rect::new(col as f32 * 90., row as f32 * 70., 80., 60.);
-            for _ in 0..4 {
+            for _ in 0..SHADOWS {
                 canvas.shadow(
                     Path::rounded_rect(card, 8.).unwrap(),
                     Color(0, 0, 0, 40),
