@@ -221,6 +221,25 @@ impl Key {
         Self::hash_span(&mut hasher, &(0..text.len()), font, font_size, (0., 0.));
         hasher.finish()
     }
+    /// `Key::of(rich, false).hash()` of `text` as one run of `font` at
+    /// `font_size`: the key a clamped or ellipsized plain text is measured
+    /// by (`clamped_measure`).
+    #[cold]
+    #[inline(never)]
+    fn one_run_hash(text: &str, font_size: f32, font: &FontStyle) -> u64 {
+        let mut hasher = FxHasher::default();
+        text.hash(&mut hasher);
+        false.hash(&mut hasher);
+        Self::hash_span(&mut hasher, &(0..text.len()), font, font_size, (0., 0.));
+        hasher.finish()
+    }
+    /// Whether this is `one_run_hash`'s key.
+    fn is_one_run(&self, text: &str, font_size: f32, font: &FontStyle) -> bool {
+        !self.caret_row
+            && *self.text == *text
+            && matches!(&self.spans[..], [(range, f, size, padding)]
+                if *range == (0..text.len()) && f == font && *size == font_size && *padding == (0., 0.))
+    }
     /// `plain_hash`, from `text`'s bytes' hash (`TextHash`; as `Key::rich_hash_with`).
     #[cold]
     #[inline(never)]
@@ -1746,11 +1765,40 @@ impl TextCache {
         {
             return Some(baseline);
         }
+        if let Some(baseline) =
+            self.first_baseline_measured(fonts, text, font_size, font, width, scale)
+        {
+            return baseline;
+        }
         first_baseline_in(
             self.layout_plain(fonts, text, font_size, font, width)
                 .runs(None),
             scale,
         )
+    }
+    /// `first_baseline_plain` from the lines a clamped or ellipsized plain
+    /// text was measured from (`clamped_measure`, its runs one), where it
+    /// was: those lines uncut are the ones `layout_plain` would shape again.
+    #[cold]
+    #[inline(never)]
+    fn first_baseline_measured(
+        &mut self,
+        fonts: &mut FontSystem,
+        text: &str,
+        font_size: f32,
+        font: &FontStyle,
+        width: Option<f32>,
+        scale: f32,
+    ) -> Option<Option<f32>> {
+        let hash = Key::one_run_hash(text, font_size, font);
+        let entry = self.entries.get(&hash)?;
+        if !entry.shaped() || !entry.key.is_one_run(text, font_size, font) {
+            return None;
+        }
+        Some(first_baseline_in(
+            self.laid_out(fonts, hash, width).runs(None),
+            scale,
+        ))
     }
     /// `first_baseline_plain` for `rich` (only for texts `handles` accepts),
     /// from the lines `layout` gives the renderer.
@@ -2791,6 +2839,46 @@ mod tests {
                 "{text:?}"
             );
         }
+    }
+    /// A clamped or ellipsized plain text whose face lacks a glyph takes its
+    /// first baseline from the lines it was measured from, shaping nothing
+    /// again: the baseline of the same text laid out plain.
+    #[test]
+    fn a_cut_texts_first_baseline_reads_the_lines_it_was_measured_from() {
+        use zgx::text_layout::TextLayout;
+        let mut fonts = FontSystem::new();
+        let mut cache = TextCache::default();
+        let font = FontStyle {
+            weight: 600,
+            ..Default::default()
+        };
+        // An emoji: not the face's, so its metrics alone don't give it.
+        let text: Arc<str> = "Léa 👩‍💻 with a name long enough to be cut short".into();
+        let clamped = rich(&text, &[(text.len(), font.clone(), 15.)]).with_options(
+            zgx::text_layout::TextOptions {
+                overflow: zgx::text_layout::TextOverflow::Ellipsis,
+                line_clamp: std::num::NonZeroU32::new(1),
+            },
+        );
+        cache.measure(&mut fonts, &clamped, Some(120.));
+        let shaped = cache.shaped;
+        for scale in [1., 1.5, 2.] {
+            let laid = ShapedText::with_font(&mut fonts, text.clone(), 15., None, &font)
+                .first_baseline(scale);
+            assert!(laid.is_some());
+            let found =
+                cache.first_baseline_plain(&mut fonts, &text, 15., &font, Some(120.), scale);
+            assert_eq!(found, laid, "at {scale}x");
+        }
+        assert_eq!(cache.shaped, shaped, "shaped again for its baseline");
+        // Not measured: laid out plain.
+        let other: Arc<str> = "Kofi 👩‍💻".into();
+        assert!(
+            cache
+                .first_baseline_plain(&mut fonts, &other, 15., &font, None, 1.)
+                .is_some()
+        );
+        assert_eq!(cache.shaped, shaped + 1);
     }
     /// A text's first baseline found from its prepared lines is the one
     /// shaping it whole gives (`TextLayout::first_baseline`), plain and
