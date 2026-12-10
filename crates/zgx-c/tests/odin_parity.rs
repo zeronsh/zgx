@@ -104,8 +104,6 @@ const ODIN_LACKS: &[(&str, &str)] = &[
         "rows' enter, exit and initial motion, reorder and item_label",
     ),
     ("HookFilter", "a filter of an element's items"),
-    ("ClipboardContent", "html and an app's own types"),
-    ("FetchOptions", "multipart bodies"),
     ("ThemeApi", "reading, registering and following themes"),
     ("ThemeTable", "a registered theme's name and kind"),
     ("ShaderPass", "a layer shader's passes"),

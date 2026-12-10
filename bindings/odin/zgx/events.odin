@@ -218,11 +218,33 @@ list_keys :: proc(on := true) -> Prop {return area_flag(in_events(EXTRA_LIST_NAV
 
 // A copy out of a selectable region (Command-C, the Edit menu, its context
 // menu): `f` gets the selection's text and HTML and answers with what goes
-// on the clipboard (`ok` false: the selection's own text).
+// on the clipboard (`ok` false: the selection's own text): text and HTML,
+// or a `Clipboard_Content` with types of the app's own beside them.
 //
 //	ui.on_copy(proc(text, html: string) -> (string, string, bool) {return strings.to_upper(text), "", true})
-on_copy :: proc(f: proc(text, html: string) -> (out_text, out_html: string, ok: bool)) -> Prop {
+on_copy :: proc {
+	on_copy_text,
+	on_copy_content,
+}
+on_copy_text :: proc(f: proc(text, html: string) -> (out_text, out_html: string, ok: bool)) -> Prop {
 	return drag_prop(in_events(EXTRA_ON_COPY), rawptr(call_copy), rawptr(f))
+}
+on_copy_content :: proc(f: proc(text, html: string) -> (out: Clipboard_Content, ok: bool)) -> Prop {
+	return drag_prop(in_events(EXTRA_ON_COPY), rawptr(call_copy_content), rawptr(f))
+}
+@(private)
+call_copy_content :: proc "c" (data, _: rawptr, text: [^]u8, text_len: uint, html: [^]u8, html_len: uint, out: rawptr) -> bool {
+	context = handler_context
+	c, ok := (cast(proc(_, _: string) -> (Clipboard_Content, bool))data)(string(text[:text_len]), string(html[:html_len]))
+	if !ok {return false}
+	copy_answered(out, c)
+	return true
+}
+// A copy handler's answer, written into `out`.
+@(private)
+copy_answered :: proc(out: rawptr, c: Clipboard_Content) {
+	zgx_copy_answer(out, raw_str(c.text), raw_str(c.html), len(c.html) > 0)
+	for t in c.types {zgx_copy_answer_type(out, raw_str(t.mime), raw_str(t.text))}
 }
 @(private)
 call_copy :: proc "c" (data, _: rawptr, text: [^]u8, text_len: uint, html: [^]u8, html_len: uint, out: rawptr) -> bool {

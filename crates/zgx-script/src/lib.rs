@@ -198,6 +198,8 @@ mod zip;
 pub use bundle::{Bundle, BundleFile, MemoryFiles, build};
 pub use calls::{Body, Request, Response};
 #[doc(hidden)]
+pub use calls::{Part, Upload, with_upload};
+#[doc(hidden)]
 pub use calls::{ServerEvent, TextStream};
 pub use command::{Command, DroppedShortcut};
 pub use design::DesignLint;

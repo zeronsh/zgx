@@ -384,6 +384,20 @@ pub unsafe fn copy_answer(out: *mut c_void, text: &str, html: Option<&str>) {
     ));
 }
 
+/// A type of the app's own beside the answer [`copy_answer`] wrote:
+/// `mime` and its `text`.
+///
+/// # Safety
+///
+/// As [`copy_answer`]'s, after it.
+pub unsafe fn copy_answer_type(out: *mut c_void, mime: &str, text: &str) {
+    // SAFETY: the caller's.
+    let out = unsafe { &mut *out.cast::<Option<zgx::widgets::ClipboardContent>>() };
+    if let Some(content) = out {
+        content.types.push((mime.to_owned(), text.to_owned()));
+    }
+}
+
 pub type PasteFn = unsafe extern "C" fn(
     data: *mut c_void,
     user: *mut c_void,

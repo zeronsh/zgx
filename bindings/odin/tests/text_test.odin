@@ -270,3 +270,37 @@ markdown_parses_into_blocks_and_streams :: proc(t: ^testing.T) {
 	grown = ui.markdown_parse(p, "A **bold** reply.\n\nNext", context.temp_allocator)
 	testing.expect(t, len(grown) == 2 && grown[1].runs[0].text == "Next")
 }
+
+CITE_TYPES := []ui.Clipboard_Type{{"application/x-cite", "q1"}}
+CASE_TYPES := []ui.Clipboard_Type{{"application/x-case", "upper"}}
+
+// A copy handler answering with types of the app's own puts them beside
+// the text and HTML.
+@(test)
+a_copy_answers_with_types_of_the_apps_own :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	ui.mount(h, ui.column({
+		ui.selectable(),
+		ui.on_selection_copy(proc(c: ui.Selection_Copy) -> (ui.Clipboard_Content, bool) {
+			return {text = c.text, html = "<q>quoted</q>", types = CITE_TYPES}, true
+		}),
+		ui.text({ui.id("q1"), "quoted"}),
+	}))
+	copied, html, ok := ui.copy_selection(h, "quoted")
+	testing.expect(t, ok)
+	testing.expect_value(t, copied, "quoted")
+	testing.expect_value(t, html, "<q>quoted</q>")
+	cite, cited := ui.clipboard_read_type("application/x-cite", context.temp_allocator)
+	testing.expect(t, cited)
+	testing.expect_value(t, cite, "q1")
+	// on_copy answers so too (headless drives no editor's copy: mounted).
+	ui.mount(h, ui.column({
+		ui.selectable(),
+		ui.on_copy(proc(text, html: string) -> (ui.Clipboard_Content, bool) {
+			return {text = "upper", types = CASE_TYPES}, true
+		}),
+		ui.text({"lower"}),
+	}))
+	testing.expect(t, ui.has_text(h, "lower"))
+}

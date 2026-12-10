@@ -1,6 +1,9 @@
 # The `platform` area (bindings/odin/zgx/platform.odin).
 # One line per item: its Odin proc, or an exception with its reason
 # (crates/zgx-c/tests/odin_parity.rs).
+ClipboardContent.html                Clipboard_Content.html
+ClipboardContent.text                Clipboard_Content.text
+ClipboardContent.types               Clipboard_Content.types
 ClipboardReadRequest.allow           answer_clipboard_read
 ClipboardReadRequest.deny            answer_clipboard_read
 Control.at_end                       luau-only: a script's own tests and guides drive the window it runs in; zgx's Rust API has no such driver for apps, and Odin's tests drive theirs through Headless (click, press_key, has_text, describe)
@@ -31,6 +34,15 @@ Download.save_to                     save_download
 Download.url                         Download
 DownloadOptions.on_finish            save_download.status
 DownloadOptions.on_progress          save_download.status
+FetchOptions.body                    Fetch_Options.body
+FetchOptions.file                    Fetch_Options.file
+FetchOptions.headers                 Fetch_Options.headers
+FetchOptions.method                  Fetch_Options.method
+FetchOptions.multipart               Fetch_Options.multipart
+FetchOptions.on_chunk                Fetch_Options.on_chunk
+FetchOptions.on_event                Fetch_Options.on_event
+FetchOptions.on_progress             Fetch_Options.on_progress
+FetchOptions.raise                   Response.ok
 FilePickerOptions.directory          Picker.directory
 FilePickerOptions.filters            Picker.filters
 FilePickerOptions.multiple           Picker.multiple
