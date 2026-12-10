@@ -2905,6 +2905,9 @@ export type MaskOptions = {
 	-- Where it lies in the box, following it: `{ x, y }` fractions of the
 	-- room to spare (CSS `mask-position` in percent); in place of `x`, `y`.
 	position: { number }?,
+	-- Which ways it tiles the box from where it lies (CSS `mask-repeat`);
+	-- tiling, nothing shows outside the box.
+	tile: BgRepeat?,
 }
 -- The mask moving `x`, `y` points from where it starts, over and over every
 -- `duration` ms, at `frame_rate` steps a second at most (60): the engine

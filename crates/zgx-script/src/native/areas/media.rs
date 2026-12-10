@@ -87,6 +87,7 @@ pub(super) const AREA: Area = Area {
         ("GPU_VIEW", extra::GPU_VIEW),
         ("MASK_SIZE", extra::MASK_SIZE),
         ("MASK_POSITION", extra::MASK_POSITION),
+        ("MASK_REPEAT", extra::MASK_REPEAT),
     ],
 };
 
@@ -211,6 +212,9 @@ pub mod extra {
     /// Where the mask lies in the box, following it: fractions of the room
     /// to spare in `a` (two `f32`s).
     pub const MASK_POSITION: u16 = AT + 36;
+    /// Which ways the mask tiles the element from where it lies, showing
+    /// only inside it: `a` 0 once, 1 across and down, 2 across, 3 down.
+    pub const MASK_REPEAT: u16 = AT + 37;
 }
 
 /// An effect now: a handle, the view's (its count given), or null for
@@ -978,7 +982,7 @@ pub(super) unsafe fn apply(view: View, own: &[RawProp]) -> View {
 /// As [`crate::native::build`]'s.
 unsafe fn shaded(mut view: View, own: &[RawProp]) -> View {
     let (mut fill, mut layer, mut mask, mut sweep) = (None, None, None, None);
-    let (mut mask_size, mut mask_position) = (None, None);
+    let (mut mask_size, mut mask_position, mut mask_repeat) = (None, None, None);
     let (mut shader_clock, mut layer_clock, mut layer_on, mut layer_on_state) =
         (false, false, true, None);
     let (mut bleed, mut reach, mut params_fn) = (0., 0., None);
@@ -991,6 +995,7 @@ unsafe fn shaded(mut view: View, own: &[RawProp]) -> View {
             extra::MASK_SWEEP => sweep = Some(*p),
             extra::MASK_SIZE => mask_size = Some(*p),
             extra::MASK_POSITION => mask_position = Some(pair(p.a)),
+            extra::MASK_REPEAT => mask_repeat = Some(p.a),
             extra::SHADER_CLOCK => shader_clock = on(p),
             extra::LAYER_CLOCK => layer_clock = on(p),
             extra::LAYER_ON => match p.tag {
@@ -1026,6 +1031,15 @@ unsafe fn shaded(mut view: View, own: &[RawProp]) -> View {
         }
         if let Some((x, y)) = mask_position {
             view = view.mask_position(x, y);
+        }
+        if let Some(repeat) = mask_repeat {
+            use zgx::decoration::ImageRepeat;
+            view = view.mask_repeat(match repeat {
+                1 => ImageRepeat::Repeat,
+                2 => ImageRepeat::RepeatX,
+                3 => ImageRepeat::RepeatY,
+                _ => ImageRepeat::NoRepeat,
+            });
         }
         if let Some(s) = sweep {
             let by = pair(s.a);

@@ -104,9 +104,26 @@ struct Shelf {
 }
 /// What a slot was drawn from: equal, it composites as it is.
 /// A mask in a slot's key: its image, the texel at the slot's corner, the
-/// step, and the size of the texture they're in (at the size drawn, the step
-/// alone can't tell).
-type MaskKey = (u64, [i32; 2], [u32; 2], [u32; 2]);
+/// step, the size of the texture they're in (at the size drawn, the step
+/// alone can't tell), and how it tiles (`TiledMask`).
+type MaskKey = (
+    u64,
+    [i32; 2],
+    [u32; 2],
+    [u32; 2],
+    Option<([bool; 2], [i32; 4])>,
+);
+/// Which ways a mask tiles, and the box it shows in: slot texels from the
+/// quad's origin (x0, y0, x1, y1).
+type TiledMask = ([bool; 2], [f32; 4]);
+/// A slot's mask: its image, the mask texel at the quad's origin and the
+/// step per slot texel, the size of the texture they're in, and how it tiles.
+type WantedMask = (
+    std::sync::Arc<zgx::image::ImageData>,
+    [f32; 4],
+    [u32; 2],
+    Option<TiledMask>,
+);
 #[derive(Clone, Copy, PartialEq)]
 struct Key {
     revision: u64,
@@ -223,8 +240,9 @@ struct Want {
     factor: f32,
     pad: u32,
     sigma: f32,
-    /// The image, the mask texel at the slot's corner and its step.
-    mask: Option<(std::sync::Arc<zgx::image::ImageData>, [f32; 4], [u32; 2])>,
+    /// The image, the mask texel at the slot's corner and its step, and how
+    /// it tiles.
+    mask: Option<WantedMask>,
 }
 impl Want {
     fn room(&self) -> (u32, u32) {
@@ -371,7 +389,28 @@ impl GpuRenderer {
                             item.bounds.y + drawn_from.1,
                             offset.1,
                         );
-                        Some((image, [x, y, step_x, step_y], [width, height]))
+                        // Tiling, it shows only in the box: its slot texels.
+                        let tiled = layout
+                            .map(|layout| layout.repeat.axes())
+                            .filter(|&(across, down)| across || down)
+                            .map(|(across, down)| {
+                                let first = (
+                                    (item.bounds.x + drawn_from.0 - bounds.x - origin.0) / texel
+                                        + 1.,
+                                    (item.bounds.y + drawn_from.1 - bounds.y - origin.1) / texel
+                                        + 1.,
+                                );
+                                (
+                                    [across, down],
+                                    [
+                                        first.0,
+                                        first.1,
+                                        first.0 + box_size.0 / texel,
+                                        first.1 + box_size.1 / texel,
+                                    ],
+                                )
+                            });
+                        Some((image, [x, y, step_x, step_y], [width, height], tiled))
                     }
                     None => None,
                 };
@@ -381,14 +420,18 @@ impl GpuRenderer {
                     content,
                     sigma: sigma.to_bits(),
                     tint,
-                    mask: mask.as_ref().map(|(image, [x, y, step_x, step_y], held)| {
-                        (
-                            image.id(),
-                            [(x * 64.).round() as i32, (y * 64.).round() as i32],
-                            [step_x.to_bits(), step_y.to_bits()],
-                            *held,
-                        )
-                    }),
+                    mask: mask
+                        .as_ref()
+                        .map(|(image, [x, y, step_x, step_y], held, tiled)| {
+                            let sixty_fourths = |value: f32| (value * 64.).round() as i32;
+                            (
+                                image.id(),
+                                [sixty_fourths(*x), sixty_fourths(*y)],
+                                [step_x.to_bits(), step_y.to_bits()],
+                                *held,
+                                tiled.map(|(axes, clip)| (axes, clip.map(sixty_fourths))),
+                            )
+                        }),
                 };
                 wanted.push(Want {
                     node: item.id,
@@ -510,12 +553,23 @@ impl GpuRenderer {
             let (x, y) = (slot.at.0 as f32, slot.at.1 as f32);
             let room = want.room();
             let rect = [x, y, room.0 as f32, room.1 as f32];
-            let inside = [
+            let mut inside = [
                 x + 1.,
                 y + 1.,
                 x + 1. + want.interior.0 as f32,
                 y + 1. + want.interior.1 as f32,
             ];
+            // A tiling mask's flags (effects.wgsl), and its box.
+            let mut masked = if want.mask.is_some() { 1. } else { 0. };
+            if let Some((_, _, _, Some(([across, down], clip)))) = &want.mask {
+                masked += if *across { 2. } else { 0. } + if *down { 4. } else { 0. };
+                inside = [
+                    inside[0].max(x + clip[0]),
+                    inside[1].max(y + clip[1]),
+                    inside[2].min(x + clip[2]),
+                    inside[3].min(y + clip[3]),
+                ];
+            }
             let quad = |color: [f32; 4], options: [f32; 4]| Quad {
                 rect,
                 uv: size,
@@ -525,16 +579,16 @@ impl GpuRenderer {
                 shape: want
                     .mask
                     .as_ref()
-                    .map_or([0.; 4], |(_, mapping, _)| *mapping),
+                    .map_or([0.; 4], |(_, mapping, ..)| *mapping),
                 // A shadow's tint (effects.wgsl), or none (-1).
                 border: match want.key.tint {
                     Some([r, g, b]) => [
-                        if want.mask.is_some() { 1. } else { 0. },
+                        masked,
                         f32::from(r) / 255.,
                         f32::from(g) / 255.,
                         f32::from(b) / 255.,
                     ],
-                    None => [if want.mask.is_some() { 1. } else { 0. }, -1., 0., 0.],
+                    None => [masked, -1., 0., 0.],
                 },
                 mask: crate::NO_MASK,
             };

@@ -191,11 +191,13 @@ fn gradients_and_shadows_from_arrays_reach_the_scene() {
     );
 }
 
-/// A mask's size and place in its box, as a binding writes them (`MASK`,
-/// then `MASK_SIZE` and `MASK_POSITION`), reach the scene as a script's
-/// `size` and `position` do; a mask without them has none.
+/// A mask's size, place and tiling in its box, as a binding writes them
+/// (`MASK`, then `MASK_SIZE`, `MASK_POSITION` and `MASK_REPEAT`), reach the
+/// scene as a script's `size`, `position` and `tile` do; a mask without
+/// them has none.
 #[test]
 fn a_masks_size_and_position_from_a_binding_reach_the_scene() {
+    use zgx::decoration::ImageRepeat;
     use zgx::scene::{MaskLayout, MaskSize};
     use zgx_script::native::areas::media::extra;
     let image = std::sync::Arc::new(zgx::image::ImageData::new(1, 1, vec![255; 4]).unwrap());
@@ -217,7 +219,11 @@ fn a_masks_size_and_position_from_a_binding_reach_the_scene() {
             extra(extra::MASK_SIZE, 2, 0),
             extra(extra::MASK_POSITION, pack(0.5, 1.), 0),
         ],
-        vec![mask, extra(extra::MASK_SIZE, 1, pack(0.25, 0.5))],
+        vec![
+            mask,
+            extra(extra::MASK_SIZE, 1, pack(0.25, 0.5)),
+            extra(extra::MASK_REPEAT, 2, 0),
+        ],
         vec![mask],
     ];
     let mut tree = (Vec::new(), Vec::new());
@@ -270,10 +276,12 @@ fn a_masks_size_and_position_from_a_binding_reach_the_scene() {
             Some(MaskLayout {
                 size: MaskSize::Cover,
                 position: Some((0.5, 1.)),
+                repeat: ImageRepeat::NoRepeat,
             }),
             Some(MaskLayout {
                 size: MaskSize::Fraction(0.25, 0.5),
                 position: None,
+                repeat: ImageRepeat::RepeatX,
             }),
             None,
         ]

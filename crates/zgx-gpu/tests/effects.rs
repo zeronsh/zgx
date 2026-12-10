@@ -378,7 +378,14 @@ fn masks_size_and_place_themselves_in_their_box() {
             (first, last)
         };
         let mut layout = |size, position| {
-            scene.set_mask_layout(label, Some(MaskLayout { size, position }));
+            scene.set_mask_layout(
+                label,
+                Some(MaskLayout {
+                    size,
+                    position,
+                    ..Default::default()
+                }),
+            );
             let (_, p) = render(&mut gpu, &mut scene);
             shown(&row(&p))
         };
@@ -418,6 +425,7 @@ fn masks_size_and_place_themselves_in_their_box() {
             Some(MaskLayout {
                 size: quarter,
                 position: Some((0.5, 0.)),
+                ..Default::default()
             }),
         );
         let mut style = scene.style(label);
@@ -426,6 +434,81 @@ fn masks_size_and_place_themselves_in_their_box() {
         let (_, p) = render(&mut gpu, &mut scene);
         let wide: Vec<bool> = (40..160).map(|x| pixel(&p, x, 100)[3] > 128).collect();
         assert_eq!(shown(&wide), (45, 75), "direct={direct}");
+    }
+}
+
+/// A tiling mask (`MaskLayout::repeat`, CSS's `mask-repeat`) repeats from
+/// where it lies, filtered across its seams, all the way across the box;
+/// and shows nothing outside the box, where its tiles would reach a blur's
+/// spread.
+#[test]
+fn tiling_masks_repeat_across_their_box_and_stop_at_it() {
+    use zgx::decoration::ImageRepeat;
+    let _gpu_fixture = gpu_fixture();
+    for (direct, mut gpu) in renderers() {
+        let mut scene = scene();
+        let label = rect(&mut scene, 40., 80., (80., 40.), RED);
+        // Stripes: an opaque texel and a clear one, 10 px a pair, across.
+        scene.set_mask(
+            label,
+            Some(ImageMask {
+                image: mask_image(&[255, 0]),
+                offset: (0., 0.),
+                size: (10., 40.),
+            }),
+        );
+        let tiled = |repeat| {
+            Some(MaskLayout {
+                repeat,
+                ..Default::default()
+            })
+        };
+        scene.set_mask_layout(label, tiled(ImageRepeat::RepeatX));
+        let (_, p) = render(&mut gpu, &mut scene);
+        for x in (42..120).step_by(10) {
+            let (on, off) = (pixel(&p, x, 100)[3], pixel(&p, x + 5, 100)[3]);
+            assert!(on >= 250 && off <= 5, "x {x}: {on}, {off}; direct={direct}");
+        }
+        // Either side of a seam (50 px in), filtered across it: 0.4 and
+        // 0.6 of the way from the clear texel to the opaque one.
+        let seam = (pixel(&p, 89, 100)[3], pixel(&p, 90, 100)[3]);
+        assert!(
+            (90..=115).contains(&seam.0) && (140..=165).contains(&seam.1),
+            "seam {seam:?}; direct={direct}"
+        );
+        // Once, the first pair alone.
+        scene.set_mask_layout(label, tiled(ImageRepeat::NoRepeat));
+        let (_, p) = render(&mut gpu, &mut scene);
+        assert_eq!(pixel(&p, 52, 100)[3], 0, "direct={direct}");
+        assert!(pixel(&p, 42, 100)[3] >= 250, "direct={direct}");
+        // Blurred, its spread reaches above the box, where a tile down
+        // from 10 px above would show it: the box stops it.
+        scene.set_effects(
+            label,
+            Effects {
+                filter_blur: 3.,
+                ..Default::default()
+            },
+        );
+        scene.set_mask(
+            label,
+            Some(ImageMask {
+                image: mask_image(&[255]),
+                offset: (0., 0.),
+                size: (80., 10.),
+            }),
+        );
+        scene.set_mask_layout(label, tiled(ImageRepeat::NoRepeat));
+        scene.set_mask_offset(label, (0., -10.));
+        let (_, p) = render(&mut gpu, &mut scene);
+        assert!(pixel(&p, 80, 78)[3] > 40, "spread; direct={direct}");
+        assert_eq!(pixel(&p, 80, 100)[3], 0, "once; direct={direct}");
+        scene.set_mask_layout(label, tiled(ImageRepeat::RepeatY));
+        let (_, p) = render(&mut gpu, &mut scene);
+        assert_eq!(pixel(&p, 80, 78), [0; 4], "outside; direct={direct}");
+        assert!(pixel(&p, 80, 100)[3] >= 250, "inside; direct={direct}");
+        assert!(pixel(&p, 80, 118)[3] > 100, "bottom; direct={direct}");
+        assert_eq!(pixel(&p, 80, 121), [0; 4], "below; direct={direct}");
     }
 }
 

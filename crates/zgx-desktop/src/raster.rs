@@ -668,36 +668,47 @@ impl Raster {
             }
         }
         // The mask's alpha at a matte pixel, filtered between its texels
-        // and held at its edges, as the GPU's; none past its image.
+        // and held at its edges, as the GPU's; none past its image. Tiling,
+        // it wraps that way, and shows only inside the box.
         let node = (item.bounds.x + self.origin.0, item.bounds.y + self.origin.1);
         let mask = scene.mask(item.id);
-        let placed = mask.map(|mask| {
-            let layout = scene.mask_layout(item.id);
-            mask.placed(layout, (item.bounds.width, item.bounds.height), 1.)
-        });
+        let layout = scene.mask_layout(item.id);
+        let placed =
+            mask.map(|mask| mask.placed(layout, (item.bounds.width, item.bounds.height), 1.));
+        let (across, down) = layout.map_or((false, false), |layout| layout.repeat.axes());
         let masked = |sx: f32, sy: f32| -> f32 {
             let (Some(mask), Some((offset, size))) = (mask, placed) else {
                 return 1.;
             };
             let image = &mask.image;
+            let (at_x, at_y) = (x + sx - node.0, y + sy - node.1);
+            let boxed =
+                at_x >= 0. && at_y >= 0. && at_x < item.bounds.width && at_y < item.bounds.height;
+            if (across || down) && !boxed {
+                return 0.;
+            }
             // The two texels either side of a point along an axis, and how
             // far it is from the first to the second.
-            let texels = |at: f32, node: f32, offset: f32, size: f32, pixels: u32| {
-                let u = (at - node - offset) / size * pixels as f32;
-                (size > 0. && u >= 0. && u < pixels as f32).then(|| {
+            let texels = |at: f32, offset: f32, size: f32, pixels: u32, wraps: bool| {
+                let mut u = (at - offset) / size * pixels as f32;
+                let count = pixels as f32;
+                if wraps {
+                    u = u.rem_euclid(count);
+                }
+                (size > 0. && u >= 0. && u < count).then(|| {
                     let t = u - 0.5;
-                    let last = pixels as f32 - 1.;
+                    let last = count - 1.;
                     let first = t.floor();
-                    (
-                        first.clamp(0., last) as usize,
-                        (first + 1.).clamp(0., last) as usize,
-                        t - first,
-                    )
+                    let (a, b) = match wraps {
+                        true => (first.rem_euclid(count), (first + 1.).rem_euclid(count)),
+                        false => (first.clamp(0., last), (first + 1.).clamp(0., last)),
+                    };
+                    (a as usize, b as usize, t - first)
                 })
             };
             let (Some((x0, x1, fx)), Some((y0, y1, fy))) = (
-                texels(x + sx, node.0, offset.0, size.0, image.width()),
-                texels(y + sy, node.1, offset.1, size.1, image.height()),
+                texels(at_x, offset.0, size.0, image.width(), across),
+                texels(at_y, offset.1, size.1, image.height(), down),
             ) else {
                 return 0.;
             };
@@ -2650,6 +2661,59 @@ mod tests {
         assert_eq!(pixels, full);
         assert_eq!(at(&pixels, 35, 25), 0x10141c);
         assert_eq!(at(&pixels, 50, 25), 0xff0000);
+    }
+    #[test]
+    fn tiling_masks_repeat_across_their_box_and_stop_at_it() {
+        use zgx::decoration::ImageRepeat;
+        let mut s = scene();
+        let red = rectangle(&mut s, 30., Color(255, 0, 0, 255));
+        let mut raster = Raster::new(100, 80);
+        let at = |pixels: &[u32], x: usize, y: usize| pixels[y * 100 + x];
+        let image = |alphas: &[u8]| {
+            let pixels: Vec<u8> = alphas.iter().flat_map(|a| [255, 255, 255, *a]).collect();
+            std::sync::Arc::new(zgx::image::ImageData::new(alphas.len() as u32, 1, pixels).unwrap())
+        };
+        let tiled = |repeat| {
+            Some(zgx::scene::MaskLayout {
+                repeat,
+                ..Default::default()
+            })
+        };
+        // Stripes, 6 px a pair, all the way across the box.
+        s.set_mask(
+            red,
+            Some(zgx::scene::ImageMask {
+                image: image(&[255, 0]),
+                offset: (0., 0.),
+                size: (6., 30.),
+            }),
+        );
+        s.set_mask_layout(red, tiled(ImageRepeat::RepeatX));
+        let (pixels, full) = incremental_and_full(&mut raster, &mut s);
+        assert_eq!(pixels, full);
+        for x in (31..60).step_by(6) {
+            assert_eq!(at(&pixels, x, 25), 0xff0000, "x {x}");
+            assert_eq!(at(&pixels, x + 3, 25), 0x10141c, "x {}", x + 3);
+        }
+        // A band above the box, tiling down, blurred: the box stops it.
+        s.set_filter_blur(red, 3.);
+        s.set_mask(
+            red,
+            Some(zgx::scene::ImageMask {
+                image: image(&[255]),
+                offset: (0., -10.),
+                size: (30., 10.),
+            }),
+        );
+        s.set_mask_layout(red, tiled(ImageRepeat::NoRepeat));
+        let (pixels, _) = incremental_and_full(&mut raster, &mut s);
+        assert!((at(&pixels, 45, 8) >> 16) & 255 > 0x30);
+        assert_eq!(at(&pixels, 45, 25), 0x10141c);
+        s.set_mask_layout(red, tiled(ImageRepeat::RepeatY));
+        let (pixels, full) = incremental_and_full(&mut raster, &mut s);
+        assert_eq!(pixels, full);
+        assert_eq!(at(&pixels, 45, 8), 0x10141c);
+        assert!((at(&pixels, 45, 25) >> 16) & 255 > 0xf0);
     }
     #[test]
     fn rotated_layers_sample_through_their_matrix_and_repair_damage() {

@@ -963,7 +963,7 @@ impl ClipInset {
     }
 }
 /// An alpha mask over a node (CSS `mask-image` with `mask-position` and
-/// `mask-size`, no repeat): its subtree, rendered as a layer and after any
+/// `mask-size`; `MaskLayout` tiles it): its subtree, rendered as a layer and after any
 /// `Effects::filter_blur`, shows by the image's alpha, filtered between its texels. The
 /// image is drawn `size` large with its top-left `offset` from the node's
 /// laid-out origin, in the node's own (untransformed) space; outside it
@@ -990,6 +990,9 @@ pub struct MaskLayout {
     /// box the same fractions of what overhangs); `None`, at its
     /// `ImageMask::offset`.
     pub position: Option<(f32, f32)>,
+    /// Which ways it tiles the box from where it lies (CSS's
+    /// `mask-repeat`); tiling, it shows only inside the box.
+    pub repeat: crate::decoration::ImageRepeat,
 }
 /// A mask image's size in its box (`MaskLayout::size`).
 #[doc(hidden)]
@@ -1047,9 +1050,29 @@ impl ImageMask {
         if scale.is_nan() || scale <= 0. {
             return (at, drawn);
         }
+        // A way it tiles keeps its place and size: Blink's pattern steps by
+        // the tile's own size from where it lies.
         let snap = |value: f32| (value * scale + 0.5).floor() / scale;
-        let (x, y) = (snap(at.0), snap(at.1));
-        ((x, y), (snap(at.0 + drawn.0) - x, snap(at.1 + drawn.1) - y))
+        let (across, down) = layout.repeat.axes();
+        let (x, y) = (
+            if across { at.0 } else { snap(at.0) },
+            if down { at.1 } else { snap(at.1) },
+        );
+        (
+            (x, y),
+            (
+                if across {
+                    drawn.0
+                } else {
+                    snap(at.0 + drawn.0) - x
+                },
+                if down {
+                    drawn.1
+                } else {
+                    snap(at.1 + drawn.1) - y
+                },
+            ),
+        )
     }
     /// Nonfinite components zeroed, so equal writes compare equal.
     fn normalized(mut self) -> Self {

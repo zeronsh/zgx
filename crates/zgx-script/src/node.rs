@@ -140,8 +140,9 @@ pub(crate) struct Mask {
     pub layout: Option<zgx::scene::MaskLayout>,
 }
 /// A mask table's `size` (`"cover"`, `"contain"` or fractions of the box,
-/// `{ w, h }`) and `position` (fractions of the room to spare, `{ x, y }`),
-/// if it says either.
+/// `{ w, h }`), `position` (fractions of the room to spare, `{ x, y }`) and
+/// `tile` (`"repeat"`, `"repeat_x"`, `"repeat_y"` or `"no_repeat"`: CSS's
+/// `mask-repeat`, a word Luau keeps), if it says any.
 fn mask_layout(t: &mlua::Table) -> mlua::Result<Option<zgx::scene::MaskLayout>> {
     use zgx::scene::MaskSize;
     let size = match t.get::<mlua::Value>("size")? {
@@ -167,10 +168,28 @@ fn mask_layout(t: &mlua::Table) -> mlua::Result<Option<zgx::scene::MaskLayout>> 
         Some(pair) => Some((pair.get::<f32>(1)?, pair.get::<f32>(2)?)),
         None => None,
     };
+    use zgx::decoration::ImageRepeat;
+    let repeat = match t.get::<Option<mlua::LuaString>>("tile")? {
+        Some(s) => Some(match &*s.to_str()? {
+            "repeat" => ImageRepeat::Repeat,
+            "repeat_x" => ImageRepeat::RepeatX,
+            "repeat_y" => ImageRepeat::RepeatY,
+            "no_repeat" => ImageRepeat::NoRepeat,
+            other => {
+                return Err(mlua::Error::runtime(format!(
+                    "a mask's `tile` is \"repeat\", \"repeat_x\", \"repeat_y\" or \"no_repeat\", not \"{other}\""
+                )));
+            }
+        }),
+        None => None,
+    };
     Ok(
-        (size.is_some() || position.is_some()).then(|| zgx::scene::MaskLayout {
-            size: size.unwrap_or_default(),
-            position,
+        (size.is_some() || position.is_some() || repeat.is_some()).then(|| {
+            zgx::scene::MaskLayout {
+                size: size.unwrap_or_default(),
+                position,
+                repeat: repeat.unwrap_or_default(),
+            }
         }),
     )
 }
