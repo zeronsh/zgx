@@ -2594,24 +2594,6 @@ enum Shows<'a> {
         bounds: Rect,
     },
 }
-/// Layer `id`'s box in window points, as its cache counts from, moved as
-/// pixel snapping painted it (`Scene::snap_kept_item`): its texels land on
-/// pixels with it. Only by the part of a pixel the snap moved it: its item
-/// may be counted from elsewhere by whole pixels (a popup window's, from
-/// the popup's corner), where its cache, kept as the popup moves, isn't.
-fn painted_root(scene: &Scene, id: NodeId, placing: &Placing<'_>) -> Rect {
-    let (world, painted, scale) = (scene.bounds(id), placing.item.bounds, placing.scale);
-    let snapped = |from: f32, to: f32| {
-        let pixels = (to - from) * scale;
-        from + (pixels - pixels.round()) / scale
-    };
-    Rect::new(
-        snapped(world.x, painted.x),
-        snapped(world.y, painted.y),
-        world.width,
-        world.height,
-    )
-}
 /// Whether something reaches past layer `id`'s pixels (a blur, a mask, a
 /// shader, a drop shadow): what of it shows is then not what bounds it.
 fn reaches_past(scene: &Scene, id: NodeId) -> bool {
@@ -8493,6 +8475,21 @@ impl GpuRenderer {
     /// budget has left: it then rasterizes coarser, never fails).
     /// `placing`: what says where its texels land in the target it
     /// composites into, and what of it can show there.
+    /// A popup window's renderer moved by (`dx`, `dy`) points
+    /// (`set_plane_rect`): its items, counted from its corner, are where
+    /// they were, and its kept layers' boxes, in window points, move with
+    /// it. Here, not where a layer is placed each frame: a popup moves
+    /// rarely, and every frame of every window places its layers.
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn popup_moved(&mut self, dx: f32, dy: f32) {
+        for cache in self.layers.values_mut() {
+            cache.bounds.x += dx;
+            cache.bounds.y += dy;
+            cache.content.x += dx;
+            cache.content.y += dy;
+        }
+    }
     #[allow(clippy::too_many_arguments)]
     fn prepare_layer(
         &mut self,
@@ -8530,7 +8527,7 @@ impl GpuRenderer {
                 false => step_scale(step),
             };
             if cache.step == step && cache.factor == factor.to_bits() {
-                let root = painted_root(scene, id, placing);
+                let root = placing.item.bounds;
                 let serial = scene.flush_serial();
                 let seen = &cache.placement().seen;
                 let before = match seen.frame == serial {
@@ -8596,7 +8593,7 @@ impl GpuRenderer {
         let revision = scene.layer_revision(id);
         // Its box as painted: on pixels where layout put it between them
         // (`Scene::snap_kept_item`), and its texels with it.
-        let root = painted_root(scene, id, placing);
+        let root = placing.item.bounds;
         let local = scene.local_transform(id);
         let zoom = scene.zoom(id);
         // Parked a while once it has none (`LAYER_PARK_FRAMES`).
