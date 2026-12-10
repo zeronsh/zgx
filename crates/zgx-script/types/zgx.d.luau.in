@@ -657,6 +657,19 @@ export type Sides = { number }
 export type ShadowSpec = { x: number?, y: number?, blur: number?, spread: number?, color: Color? }
 -- Or a shadow token (`"$shadow.md"`, an app's own too).
 export type Shadow = string | ShadowSpec | { ShadowSpec } | false
+-- One of CSS's colour filter functions and its amount (`hue_rotate` in
+-- degrees), as `ui.sepia(1)` makes it: the table `{ sepia = 1 }`, one field.
+export type ColorFunction = {
+	brightness: number?,
+	contrast: number?,
+	grayscale: number?,
+	saturate: number?,
+	sepia: number?,
+	hue_rotate: number?,
+	invert: number?,
+}
+-- Colour filter functions in their order: `{ ui.brightness(1.4), ui.sepia(1) }`.
+export type ColorFunctions = { ColorFunction } | false
 -- Stops are colors (evenly spaced) or `{ offset, color }` pairs.
 -- A radial gradient: two or three colours from the centre to the edge, or with
 -- `center` (fractions of the box) and `radius` (1 reaches the farthest corner).
@@ -2298,6 +2311,12 @@ export type Styles = {
 	hue_rotate: number?,
 	sepia: number?,
 	invert: number?,
+	-- CSS `filter`'s colour functions as one list, applied in its order, each
+	-- clamped before the next: `{ ui.contrast(2), ui.sepia(1) }`. It
+	-- replaces what `brightness` to `invert` set, which apply in that fixed order.
+	filter_colors: ColorFunctions?,
+	-- `backdrop-filter`'s colour functions, in order, after `backdrop_blur`.
+	backdrop_colors: ColorFunctions?,
 	-- Mixes the node with what lies beneath it (CSS `mix-blend-mode`).
 	blend: BlendMode?,
 	blur: number?,
@@ -2512,6 +2531,8 @@ export type StyleProps = {
 	hue_rotate: Reactive<number>?,
 	sepia: Reactive<number>?,
 	invert: Reactive<number>?,
+	filter_colors: Reactive<ColorFunctions>?,
+	backdrop_colors: Reactive<ColorFunctions>?,
 	blend: Reactive<BlendMode>?,
 	blur: Reactive<number>?,
 	backdrop_blur: Reactive<Num>?,
@@ -4314,6 +4335,16 @@ declare ui: {
 	-- or not a picture, a remote one not yet arrived (asked for now: a
 	-- function reading it again answers once it has).
 	image_size: (src: string) -> (number?, number?),
+	-- CSS's colour filter functions, for `filter_colors` and
+	-- `backdrop_colors` lists: `{ ui.contrast(2), ui.sepia(1) }`.
+	brightness: (amount: number) -> ColorFunction,
+	contrast: (amount: number) -> ColorFunction,
+	grayscale: (amount: number) -> ColorFunction,
+	saturate: (amount: number) -> ColorFunction,
+	sepia: (amount: number) -> ColorFunction,
+	-- In degrees.
+	hue_rotate: (degrees: number) -> ColorFunction,
+	invert: (amount: number) -> ColorFunction,
 	svg: (props: SvgProps) -> Node,
 	canvas: (props: CanvasProps) -> Node,
 	-- A 3D scene: meshes, lights and a camera, drawn only when what they

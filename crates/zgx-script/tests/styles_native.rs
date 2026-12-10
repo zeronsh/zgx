@@ -8,7 +8,9 @@ use zgx::canvas::GradientStop;
 use zgx::decoration::Background;
 use zgx::scene::{BoxShadow, Color, NodeId, NodeKind, QuadStyle, Transform};
 use zgx::widgets::Ui;
-use zgx_script::native::{RawNode, RawProp, RawShadow, RawStop, RawTree, kind, prop_names, tag};
+use zgx_script::native::{
+    RawColorFunction, RawNode, RawProp, RawShadow, RawStop, RawTree, kind, prop_names, tag,
+};
 
 fn style(name: &str) -> u16 {
     prop_names().position(|n| n == name).expect(name) as u16
@@ -189,4 +191,65 @@ fn gradients_and_shadows_from_arrays_reach_the_scene() {
         ),
         (2., 4., 3., shadow.color)
     );
+}
+
+#[test]
+fn colour_function_lists_from_arrays_reach_the_scene_in_their_order() {
+    use zgx::scene::ColorFunction as F;
+    let functions = [
+        RawColorFunction {
+            kind: 2,
+            amount: 2.,
+        },
+        RawColorFunction {
+            kind: 5,
+            amount: 1.,
+        },
+    ];
+    let props = [
+        array("filter_colors", tag::COLORS, &functions),
+        array("backdrop_colors", tag::COLORS, &functions[1..]),
+        num("w", 20.),
+        num("h", 20.),
+    ];
+    let nodes_raw = [
+        RawNode {
+            kind: kind::DIV,
+            flags: 0,
+            props: 0,
+            props_len: props.len() as u32,
+            kids: 0,
+            kids_len: 0,
+        },
+        RawNode {
+            kind: kind::COLUMN,
+            flags: 0,
+            props: props.len() as u32,
+            props_len: 0,
+            kids: 0,
+            kids_len: 1,
+        },
+    ];
+    let kids = [0u32];
+    let raw = RawTree {
+        nodes: nodes_raw.as_ptr(),
+        nodes_len: nodes_raw.len(),
+        props: props.as_ptr(),
+        props_len: props.len(),
+        kids: kids.as_ptr(),
+        kids_len: kids.len(),
+    };
+    let mut ui = Ui::new(400., 300.);
+    // SAFETY: a whole tree, its arrays live through the call.
+    ui.mount(unsafe { zgx_script::native::build(&raw) });
+    ui.prepare_frame();
+    let scene = ui.scene.borrow();
+    let filtered = nodes(&ui)
+        .into_iter()
+        .find(|&id| scene.layer_shader(id).is_some())
+        .expect("a filtered node");
+    let chain =
+        zgx::decoration::color_filter_chain(&scene.layer_shader(filtered).unwrap().uniforms);
+    assert_eq!(chain, [F::Contrast(2.), F::Sepia(1.)]);
+    assert_eq!(scene.backdrop_colors(filtered), [F::Sepia(1.)]);
 }

@@ -632,6 +632,32 @@ pub(crate) fn install_map(lua: &Lua, ui: &Table) -> mlua::Result<()> {
     )?;
     Ok(())
 }
+/// The colour filter functions of a `filter_colors` or `backdrop_colors`
+/// list, `ui.sepia(1)`: each the table `{ sepia = 1 }`, which a list may
+/// hold as well. Made the first time a script names one.
+pub(crate) const COLOR_FUNCTIONS: [&str; 7] = [
+    "brightness",
+    "contrast",
+    "grayscale",
+    "saturate",
+    "sepia",
+    "hue_rotate",
+    "invert",
+];
+pub(crate) fn install_color_functions(lua: &Lua, ui: &Table) -> mlua::Result<()> {
+    for name in COLOR_FUNCTIONS {
+        let key = lua.create_string(name)?;
+        ui.set(
+            name,
+            lua.create_function(move |lua, amount: f64| {
+                let function = lua.create_table_with_capacity(0, 1)?;
+                function.raw_set(&key, amount)?;
+                Ok(function)
+            })?,
+        )?;
+    }
+    Ok(())
+}
 /// `ui.glass`, made the first time a script names it.
 pub(crate) fn install_glass(lua: &Lua, ui: &Table) -> mlua::Result<()> {
     ui.set(
@@ -2132,6 +2158,8 @@ pub(crate) enum Lit {
     Pair(f32, f32),
     Len(Length),
     Shadows(Arc<[BoxShadow]>),
+    /// CSS filter functions in their order (`filter_colors`).
+    Colors(Arc<[zgx::scene::ColorFunction]>),
     Gradient(Arc<GradientLit>),
     Corners(Corners),
     /// A theme token (`"$surface.raised"`), resolved when the node styles.
@@ -2288,6 +2316,9 @@ pub(crate) enum Ty {
     /// How a grid places items without a place (`"row"`, `"dense"`…).
     GridFlow,
     Shadow,
+    /// CSS's colour filter functions, in order: `{ { brightness = 1.4 },
+    /// { sepia = 1 } }`.
+    Colors,
     Gradient,
     Radial,
     Corners,
@@ -2379,6 +2410,7 @@ props! {
     "slice" => Slice: Corners,
     "geometry" => Geometry: Str,
     "corner_curve" => CornerCurve: Str,
+    "filter_colors" => FilterColors: Colors, "backdrop_colors" => BackdropColors: Colors,
     // Transforms: after layout, about `origin` (fractions of the node).
     // Last, so that `is_transform` is a single comparison.
     "x" => X: Num, "y" => Y: Num,
@@ -3502,6 +3534,32 @@ fn grid_lit(value: &Value, ty: Ty) -> Option<Lit> {
     })
 }
 
+/// A list of CSS colour filter functions, each a table of one of
+/// `brightness`, `contrast`, `grayscale`, `saturate`, `sepia`,
+/// `hue_rotate` (degrees) or `invert` and its amount; `false` or `nil` none.
+/// Out of line: every literal comes through `lit`.
+#[cold]
+#[inline(never)]
+fn color_functions(value: &Value) -> Option<Lit> {
+    use zgx::scene::ColorFunction as F;
+    let items: &[Value] = match value {
+        Value::List(items) => &items[..],
+        Value::Bool(false) | Value::Nil => &[],
+        _ => return None,
+    };
+    let one = |item: &Value| {
+        // In `ColorFunction::code`'s order, from 1.
+        let mut found = (COLOR_FUNCTIONS.iter().zip(1u8..)).filter_map(|(name, code)| {
+            F::from_code(f32::from(code), item.field(name)?.as_f64()? as f32)
+        });
+        let function = found.next()?;
+        found.next().is_none().then_some(function)
+    };
+    Some(Lit::Colors(
+        items.iter().map(one).collect::<Option<Vec<_>>>()?.into(),
+    ))
+}
+
 /// Converts a value to a property's type, or `None` if it does not fit.
 pub(crate) fn lit(value: &Value, ty: Ty) -> Option<Lit> {
     if let Value::Str(s) = value
@@ -3539,6 +3597,7 @@ pub(crate) fn lit(value: &Value, ty: Ty) -> Option<Lit> {
         }
         (Ty::Shadow, v @ Value::Map(_)) => Lit::Shadows(Arc::from([shadow(v)?])),
         (Ty::Shadow, Value::Bool(false) | Value::Nil) => Lit::Shadows(Arc::from([])),
+        (Ty::Colors, v) => return color_functions(v),
         (Ty::Radial, v) => {
             let (center, radius, stops) = match v {
                 Value::List(stops) => ((0.5, 0.5), 1., stops.clone()),

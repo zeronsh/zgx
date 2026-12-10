@@ -326,6 +326,29 @@ radial_prop :: proc(s: Style, r: Radial_Gradient) -> Prop {
 		c = u64(uintptr(shape)),
 	}
 }
+// A CSS colour filter function: its kind and amount (`hue_rotate` in
+// degrees), as `filter_colors` and `backdrop_colors` list them in order:
+//
+//	ui.filter_colors({.Brightness, 1.4}, {.Contrast, 0.7}, {.Sepia, 1})
+Color_Function :: struct {
+	kind:   Color_Function_Kind,
+	amount: f32,
+}
+Color_Function_Kind :: enum u32 {
+	Brightness = 1,
+	Contrast   = 2,
+	Grayscale  = 3,
+	Saturate   = 4,
+	Sepia      = 5,
+	Hue_Rotate = 6,
+	Invert     = 7,
+}
+@(private)
+colors_prop :: proc(s: Style, functions: []Color_Function) -> Prop {
+	copied := make([]Color_Function, len(functions), context.temp_allocator)
+	copy(copied, functions)
+	return {prop = u16(s), tag = TAG_COLORS, a = u64(uintptr(raw_data(copied))), b = u64(len(copied))}
+}
 @(private)
 shadows_prop :: proc(s: Style, shadows: []Shadow) -> Prop {
 	copied := make([]Shadow, len(shadows), context.temp_allocator)

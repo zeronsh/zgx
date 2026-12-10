@@ -160,6 +160,7 @@ fn generated() -> String {
         ("RADIAL", tag::RADIAL),
         ("SHADOWS", tag::SHADOWS),
         ("STATE_TEXT", tag::STATE_TEXT),
+        ("COLORS", tag::COLORS),
     ] {
         writeln!(w, "TAG_{name} :: u8({value})").unwrap();
     }
@@ -314,6 +315,8 @@ const TAKES: &[(&str, &[&str])] = &[
     ("Shadow_Token Token shadows", &["shadow"]),
     // Shadows as CSS's, and a gradient's angle and stops.
     ("shadows", &["inset_shadow", "drop_shadow", "text_shadow"]),
+    // CSS's colour filter functions, in their order.
+    ("colors", &["filter_colors", "backdrop_colors"]),
     ("gradient", &["gradient", "mask_gradient", "text_gradient"]),
     // A radial gradient's centre, radius and stops.
     ("radial", &["radial", "mask_radial", "text_radial"]),
@@ -500,6 +503,12 @@ fn styles() -> String {
                         "shadows",
                         format!(
                             "(shadows: ..Shadow) -> Prop {{return shadows_prop(.{id}, shadows)}}"
+                        ),
+                    ),
+                    "colors" => (
+                        "colors",
+                        format!(
+                            "(functions: ..Color_Function) -> Prop {{return colors_prop(.{id}, functions)}}"
                         ),
                     ),
                     "radial" => (

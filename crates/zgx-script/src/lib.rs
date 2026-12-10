@@ -5556,6 +5556,7 @@ impl ScriptHost {
             canvas::install,
         );
         lazy.ui(&["glass"], node::install_glass);
+        lazy.ui(&node::COLOR_FUNCTIONS, node::install_color_functions);
         lazy.ui(&["host_view"], node::install_host_view);
         lazy.ui(&["frames"], frames::install);
         lazy.ui(&["map"], node::install_map);
