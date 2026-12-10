@@ -734,7 +734,8 @@ fn gradient_text_reaches_the_scene() {
 }
 
 /// `clip_path = { circle = …, at = … }` clips a node to a circle (CSS's
-/// `clip-path: circle()`): a radius in points, percent or to a side, a
+/// `clip-path: circle()`), `{ ellipse = { rx, ry }, … }` to an ellipse: a
+/// radius in points, percent or to a side, a
 /// centre in points or percent (the middle unsaid), following a state; a
 /// shape it can't cut is an error saying what it takes.
 #[test]
@@ -750,10 +751,12 @@ fn clip_path_circles_reach_the_scene_and_follow_state() {
             ui.div { id = "part", w = 20, h = 20, clip_path = { circle = "40%" } },
             ui.div { id = "live", w = 20, h = 20,
                 clip_path = function() return { circle = r:get() } end },
+            ui.div { id = "oval", w = 20, h = 20,
+                clip_path = { ellipse = { "farthest_side", 6 }, at = { "25%", 10 } } },
             ui.button { id = "grow", on_click = function() r:set(30) end, "grow" } }"##,
     );
     h.ui.prepare_frame();
-    let ids = ["plain", "placed", "part", "live"].map(|id| h.find(id).unwrap());
+    let ids = ["plain", "placed", "part", "live", "oval"].map(|id| h.find(id).unwrap());
     let middle = (Percent(0.5), Percent(0.5));
     let circle = |radius, at| Some(ClipShape::Circle { radius, at });
     {
@@ -766,6 +769,10 @@ fn clip_path_circles_reach_the_scene_and_follow_state() {
                 circle(ShapeRadius::FarthestSide, (Px(4.), Percent(0.25))),
                 circle(ShapeRadius::Length(Percent(0.4)), middle),
                 circle(ShapeRadius::Length(Px(10.)), middle),
+                Some(ClipShape::Ellipse {
+                    radii: (ShapeRadius::FarthestSide, ShapeRadius::Length(Px(6.))),
+                    at: (Percent(0.25), Px(10.)),
+                }),
             ]
         );
     }

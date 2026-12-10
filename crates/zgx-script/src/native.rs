@@ -172,11 +172,13 @@ pub mod tag {
     /// document an editor holds once with its binding, an edit costing the
     /// chunks it touched (`compose::text_area_value`).
     pub const STATE_TEXT: u8 = 20;
-    /// A clip shape (`clip_path`): `word` its kind, 0 a circle. A circle's
-    /// radius is `a` (an `f32`'s bits) by `b`'s low byte (0 points, 1 a
-    /// fraction of the box's diagonal over √2, 2 to the nearest side, 3 the
-    /// farthest), its centre `c` (two `f32`s, x in the low half), each a
-    /// fraction of the box where `b`'s bit 8 (x) or 9 (y) is set.
+    /// A clip shape (`clip_path`): `word` its kind, 0 a circle, 1 an
+    /// ellipse. A circle's radius is `a` (an `f32`'s bits) by `b`'s low
+    /// byte (0 points, 1 a fraction of the box's diagonal over √2, 2 to the
+    /// nearest side, 3 the farthest); an ellipse's radii `a`'s halves (x
+    /// low) by `b`'s low byte and its third (fractions of the box's width
+    /// and height). Its centre is `c` (two `f32`s, x in the low half), each
+    /// a fraction of the box where `b`'s bit 8 (x) or 9 (y) is set.
     pub const CLIP_SHAPE: u8 = 21;
 }
 
@@ -1439,16 +1441,15 @@ fn rare_lit(p: &RawProp) -> Option<Lit> {
 fn clip_lit(p: &RawProp) -> Option<Lit> {
     use zgx::layout::Length;
     use zgx::scene::{ClipShape, ShapeRadius};
-    if p.word != 0 {
-        return None;
-    }
-    let value = f32::from_bits(p.a as u32);
-    let radius = match p.b & 0xff {
-        0 => ShapeRadius::Length(Length::Px(value)),
-        1 => ShapeRadius::Length(Length::Percent(value)),
-        2 => ShapeRadius::ClosestSide,
-        3 => ShapeRadius::FarthestSide,
-        _ => return None,
+    let radius = |kind: u64, bits: u64| {
+        let value = f32::from_bits(bits as u32);
+        Some(match kind & 0xff {
+            0 => ShapeRadius::Length(Length::Px(value)),
+            1 => ShapeRadius::Length(Length::Percent(value)),
+            2 => ShapeRadius::ClosestSide,
+            3 => ShapeRadius::FarthestSide,
+            _ => return None,
+        })
     };
     let length = |value: f32, fraction: bool| match fraction {
         true => Length::Percent(value),
@@ -1458,7 +1459,17 @@ fn clip_lit(p: &RawProp) -> Option<Lit> {
         length(f32::from_bits(p.c as u32), p.b & 0x100 != 0),
         length(f32::from_bits((p.c >> 32) as u32), p.b & 0x200 != 0),
     );
-    let shape = ClipShape::Circle { radius, at };
+    let shape = match p.word {
+        0 => ClipShape::Circle {
+            radius: radius(p.b, p.a)?,
+            at,
+        },
+        1 => ClipShape::Ellipse {
+            radii: (radius(p.b, p.a)?, radius(p.b >> 16, p.a >> 32)?),
+            at,
+        },
+        _ => return None,
+    };
     Some(Lit::Gradient(std::sync::Arc::new(
         crate::node::GradientLit::Shape(shape),
     )))

@@ -269,3 +269,64 @@ fn circles_cut_a_box_and_what_it_holds_and_take_the_pointer_inside() {
         assert_eq!(scene.clip_shape(card), None);
     }
 }
+
+/// An ellipse clip shape (CSS `clip-path: ellipse()`) cuts the box and what
+/// it holds by a mask of its coverage, its edge antialiased; a mask the
+/// node has of its own is multiplied in, and shows whole again once the
+/// shape goes. Hit tests find nothing outside it.
+#[test]
+fn ellipses_cut_by_their_coverage_and_keep_the_nodes_own_mask() {
+    let _gpu_fixture = gpu_fixture();
+    for (direct, mut gpu) in renderers() {
+        let mut scene = scene();
+        scene.set_pixel_scale(1.);
+        let card = card(&mut scene, 0.);
+        // 50 across and 25 down, about (100, 100).
+        scene.set_clip_shape(
+            card,
+            Some(ClipShape::Ellipse {
+                radii: (
+                    ShapeRadius::Length(Percent(0.5)),
+                    ShapeRadius::Length(Percent(0.25)),
+                ),
+                at: (Percent(0.5), Percent(0.5)),
+            }),
+        );
+        let (_, p) = render(&mut gpu, &mut scene);
+        assert_eq!(pixel(&p, 100, 100), RED, "direct={direct}");
+        assert_eq!(pixel(&p, 52, 100), RED, "direct={direct}");
+        assert_eq!(pixel(&p, 100, 76), RED, "direct={direct}");
+        assert_eq!(pixel(&p, 100, 72), CLEAR, "direct={direct}");
+        assert_eq!(pixel(&p, 60, 60), CLEAR, "direct={direct}");
+        // Along its edge, pixels partly covered.
+        let partial = (125..150)
+            .filter(|x| (20..235).contains(&pixel(&p, *x, 117)[3]))
+            .count();
+        assert!(partial >= 1, "direct={direct}");
+        let child = scene.children(card)[0];
+        assert_eq!(scene.hit_test(100., 100.), Some(child));
+        assert_eq!(scene.hit_test(140., 120.), Some(scene.root()));
+        // Its own mask, the left half: both.
+        let half = std::sync::Arc::new(
+            zgx::image::ImageData::new(2, 1, vec![255, 255, 255, 255, 0, 0, 0, 0]).unwrap(),
+        );
+        scene.set_mask(
+            card,
+            Some(ImageMask {
+                image: half,
+                offset: (0., 0.),
+                size: (100., 100.),
+            }),
+        );
+        let (_, p) = render(&mut gpu, &mut scene);
+        assert_eq!(pixel(&p, 60, 100), RED, "direct={direct}");
+        assert_eq!(pixel(&p, 140, 100), CLEAR, "direct={direct}");
+        assert_eq!(pixel(&p, 60, 60), CLEAR, "direct={direct}");
+        assert_eq!(scene.own_mask(card).map(|m| m.size), Some((100., 100.)));
+        // The shape gone, its own mask shows whole.
+        scene.set_clip_shape(card, None);
+        let (_, p) = render(&mut gpu, &mut scene);
+        assert_eq!(pixel(&p, 60, 60), RED, "direct={direct}");
+        assert_eq!(pixel(&p, 140, 100), CLEAR, "direct={direct}");
+    }
+}

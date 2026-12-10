@@ -71,6 +71,7 @@ pub mod zoom;
 
 pub mod affine;
 pub mod background;
+mod clip_raster;
 
 pub mod compose;
 mod compose_checkbox;

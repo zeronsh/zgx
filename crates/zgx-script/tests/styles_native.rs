@@ -213,6 +213,11 @@ fn a_clip_shape_from_a_binding_reaches_the_scene() {
         clip(4., 0x200, (2., 0.)),
         clip(0.4, 1 | 0x100, (0.25, 6.)),
         clip(0., 3 | 0x300, (0.5, 0.5)),
+        RawProp {
+            word: 1,
+            a: pack(0.5, 7.),
+            ..clip(0., 1 | (3 << 16) | 0x100, (0.25, 6.))
+        },
     ];
     let mut tree = (Vec::new(), Vec::new());
     for p in &props {
@@ -226,14 +231,14 @@ fn a_clip_shape_from_a_binding_reaches_the_scene() {
         });
         tree.1.extend([*p, num("w", 20.), num("h", 20.)]);
     }
-    let kids = [0u32, 1, 2, 3];
+    let kids = [0u32, 1, 2, 3, 4];
     tree.0.push(RawNode {
         kind: kind::COLUMN,
         flags: 0,
         props: tree.1.len() as u32,
         props_len: 0,
         kids: 0,
-        kids_len: 4,
+        kids_len: 5,
     });
     let raw = RawTree {
         nodes: tree.0.as_ptr(),
@@ -271,6 +276,10 @@ fn a_clip_shape_from_a_binding_reaches_the_scene() {
             ClipShape::Circle {
                 radius: ShapeRadius::FarthestSide,
                 at: middle,
+            },
+            ClipShape::Ellipse {
+                radii: (ShapeRadius::Length(Percent(0.5)), ShapeRadius::FarthestSide),
+                at: (Percent(0.25), Px(6.)),
             },
         ]
     );

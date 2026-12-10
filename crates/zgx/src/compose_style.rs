@@ -980,7 +980,7 @@ pub(crate) fn mount_style_with_intrinsic(
         local: ui.scene.borrow().local_transform(node),
         isolated: ui.scene.borrow().is_isolated(node),
         clipped: Some(Clipped {
-            mask: ui.scene.borrow().mask(node).cloned(),
+            mask: ui.scene.borrow().own_mask(node).cloned(),
             inset: ui.scene.borrow().clip_inset(node),
         })
         .filter(|clipped| clipped.mask.is_some() || clipped.inset.is_some())

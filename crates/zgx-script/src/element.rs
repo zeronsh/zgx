@@ -247,7 +247,7 @@ impl Element {
         if let Some(m) = self.animated.borrow().mask {
             return m;
         }
-        self.read(|scene, id| scene.mask(id).map_or((0., 0.), |m| m.offset))
+        self.read(|scene, id| scene.own_mask(id).map_or((0., 0.), |m| m.offset))
             .unwrap_or_default()
     }
     /// The clip inset now, in points (`[top, right, bottom, left]`).
