@@ -1507,6 +1507,10 @@ fn a_pane_dragged_by_its_grip_is_a_small_picture_of_it_below_the_pointer() {
 fn a_pane_resting_on_another_tab_springs_it_open_and_drops_among_its_panes() {
     use std::time::{Duration, Instant};
     let mut app = App::new();
+    // A delay no stall of a loaded machine reaches (the sleep stands in for
+    // one): the spring opens when the test moves past it, not before it looks.
+    let delay = Duration::from_secs(60);
+    app.h.ui.input.set_spring_delay(Some(delay));
     app.run("split_right");
     app.run("new_tab");
     // The new tab's pane, over the first tab's name (two panes): anywhere
@@ -1515,6 +1519,8 @@ fn a_pane_resting_on_another_tab_springs_it_open_and_drops_among_its_panes() {
     let first = app.tab_names()[0];
     app.press_grip(pane);
     app.drag_to((first.x + first.width / 2., first.y + first.height / 2.));
+    std::thread::sleep(Duration::from_millis(600));
+    app.settle();
     // Moving about on it does not start the delay again.
     let due = app
         .h
@@ -1528,7 +1534,7 @@ fn a_pane_resting_on_another_tab_springs_it_open_and_drops_among_its_panes() {
     // The delay passes: it flashes, then shows.
     app.h
         .ui
-        .advance_interactions(Instant::now() + Duration::from_secs(2))
+        .advance_interactions(Instant::now() + delay + Duration::from_secs(1))
         .unwrap();
     assert!(
         app.wait_until(|app| app.panes().len() == 2),
