@@ -676,6 +676,7 @@ impl Raster {
         let placed =
             mask.map(|mask| mask.placed(layout, (item.bounds.width, item.bounds.height), 1.));
         let (across, down) = layout.map_or((false, false), |layout| layout.repeat.axes());
+        let luma = layout.is_some_and(|layout| layout.mode == zgx::scene::MaskMode::Luminance);
         let masked = |sx: f32, sy: f32| -> f32 {
             let (Some(mask), Some((offset, size))) = (mask, placed) else {
                 return 1.;
@@ -712,8 +713,19 @@ impl Raster {
             ) else {
                 return 0.;
             };
+            // Its alpha, or its luminance times that (Rec. 709's weights).
             let alpha = |tx: usize, ty: usize| {
-                image.pixels()[(ty * image.width() as usize + tx) * 4 + 3] as f32 / 255.
+                let at = (ty * image.width() as usize + tx) * 4;
+                let p = &image.pixels()[at..at + 4];
+                let a = f32::from(p[3]) / 255.;
+                if !luma {
+                    return a;
+                }
+                let y = (0.2126 * f32::from(p[0])
+                    + 0.7152 * f32::from(p[1])
+                    + 0.0722 * f32::from(p[2]))
+                    / 255.;
+                if image.is_premultiplied() { y } else { y * a }
             };
             let top = alpha(x0, y0) + (alpha(x1, y0) - alpha(x0, y0)) * fx;
             let bottom = alpha(x0, y1) + (alpha(x1, y1) - alpha(x0, y1)) * fx;
@@ -2714,6 +2726,37 @@ mod tests {
         assert_eq!(pixels, full);
         assert_eq!(at(&pixels, 45, 8), 0x10141c);
         assert!((at(&pixels, 45, 25) >> 16) & 255 > 0xf0);
+    }
+    #[test]
+    fn luminance_masks_show_by_their_colours() {
+        let mut s = scene();
+        let red = rectangle(&mut s, 30., Color(255, 0, 0, 255));
+        let mut raster = Raster::new(100, 80);
+        let at = |pixels: &[u32], x: usize, y: usize| pixels[y * 100 + x];
+        // Opaque black, then opaque white, 15 px each.
+        let pixels = [[0, 0, 0, 255], [255; 4]].concat();
+        s.set_mask(
+            red,
+            Some(zgx::scene::ImageMask {
+                image: std::sync::Arc::new(zgx::image::ImageData::new(2, 1, pixels).unwrap()),
+                offset: (0., 0.),
+                size: (30., 30.),
+            }),
+        );
+        let mode = |mode| {
+            Some(zgx::scene::MaskLayout {
+                mode,
+                ..Default::default()
+            })
+        };
+        s.set_mask_layout(red, mode(zgx::scene::MaskMode::Luminance));
+        let (pixels, full) = incremental_and_full(&mut raster, &mut s);
+        assert_eq!(pixels, full);
+        assert_eq!(at(&pixels, 32, 25), 0x10141c);
+        assert_eq!(at(&pixels, 57, 25), 0xff0000);
+        s.set_mask_layout(red, mode(zgx::scene::MaskMode::Alpha));
+        let (pixels, _) = incremental_and_full(&mut raster, &mut s);
+        assert_eq!(at(&pixels, 32, 25), 0xff0000);
     }
     #[test]
     fn rotated_layers_sample_through_their_matrix_and_repair_damage() {

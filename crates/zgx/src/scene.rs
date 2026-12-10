@@ -993,6 +993,20 @@ pub struct MaskLayout {
     /// Which ways it tiles the box from where it lies (CSS's
     /// `mask-repeat`); tiling, it shows only inside the box.
     pub repeat: crate::decoration::ImageRepeat,
+    /// What of its pixels shows the node (CSS's `mask-mode`).
+    pub mode: MaskMode,
+}
+/// What of a mask's pixels shows its node (`MaskLayout::mode`, CSS's
+/// `mask-mode`).
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum MaskMode {
+    /// Their alpha.
+    #[default]
+    Alpha,
+    /// Their luminance (Rec. 709's weights over their sRGB values, as
+    /// Chrome's) times their alpha: white shows the node, black hides it.
+    Luminance,
 }
 /// A mask image's size in its box (`MaskLayout::size`).
 #[doc(hidden)]
@@ -1021,7 +1035,12 @@ impl ImageMask {
         size: (f32, f32),
         scale: f32,
     ) -> ((f32, f32), (f32, f32)) {
-        let Some(layout) = layout else {
+        // A mode alone leaves it where it's given.
+        let Some(layout) = layout.filter(|layout| {
+            layout.size != MaskSize::Given
+                || layout.position.is_some()
+                || layout.repeat != crate::decoration::ImageRepeat::NoRepeat
+        }) else {
             return (self.offset, self.size);
         };
         let pixels = (self.image.width() as f32, self.image.height() as f32);
@@ -10245,7 +10264,7 @@ impl Scene {
                 continue;
             }
             *made = size;
-            let mask = gradient.image(size.0, size.1).map(|image| ImageMask {
+            let mask = gradient.colors(size.0, size.1).map(|image| ImageMask {
                 image: Arc::new(image),
                 offset: (0., 0.),
                 size,

@@ -193,12 +193,12 @@ fn gradients_and_shadows_from_arrays_reach_the_scene() {
 
 /// A mask's size, place and tiling in its box, as a binding writes them
 /// (`MASK`, then `MASK_SIZE`, `MASK_POSITION` and `MASK_REPEAT`), reach the
-/// scene as a script's `size`, `position` and `tile` do; a mask without
-/// them has none.
+/// scene as a script's `size`, `position` and `tile` do, and `mask_mode` as
+/// a script's style does; a mask without them has none.
 #[test]
 fn a_masks_size_and_position_from_a_binding_reach_the_scene() {
     use zgx::decoration::ImageRepeat;
-    use zgx::scene::{MaskLayout, MaskSize};
+    use zgx::scene::{MaskLayout, MaskMode, MaskSize};
     use zgx_script::native::areas::media::extra;
     let image = std::sync::Arc::new(zgx::image::ImageData::new(1, 1, vec![255; 4]).unwrap());
     let handle = std::sync::Arc::as_ptr(&image) as u64;
@@ -225,6 +225,7 @@ fn a_masks_size_and_position_from_a_binding_reach_the_scene() {
             extra(extra::MASK_REPEAT, 2, 0),
         ],
         vec![mask],
+        vec![mask, array("mask_mode", tag::STR, b"luminance")],
     ];
     let mut tree = (Vec::new(), Vec::new());
     for p in &props {
@@ -239,14 +240,14 @@ fn a_masks_size_and_position_from_a_binding_reach_the_scene() {
         tree.1
             .extend(p.iter().copied().chain([num("w", 20.), num("h", 20.)]));
     }
-    let kids = [0u32, 1, 2];
+    let kids = [0u32, 1, 2, 3];
     tree.0.push(RawNode {
         kind: kind::COLUMN,
         flags: 0,
         props: tree.1.len() as u32,
         props_len: 0,
         kids: 0,
-        kids_len: 3,
+        kids_len: 4,
     });
     let raw = RawTree {
         nodes: tree.0.as_ptr(),
@@ -265,7 +266,7 @@ fn a_masks_size_and_position_from_a_binding_reach_the_scene() {
         .into_iter()
         .filter(|at| scene.mask(*at).is_some())
         .collect();
-    assert_eq!(masked.len(), 3);
+    assert_eq!(masked.len(), 4);
     let layouts: Vec<_> = masked
         .iter()
         .map(|at| scene.mask_layout(*at).copied())
@@ -277,13 +278,19 @@ fn a_masks_size_and_position_from_a_binding_reach_the_scene() {
                 size: MaskSize::Cover,
                 position: Some((0.5, 1.)),
                 repeat: ImageRepeat::NoRepeat,
+                mode: MaskMode::Alpha,
             }),
             Some(MaskLayout {
                 size: MaskSize::Fraction(0.25, 0.5),
                 position: None,
                 repeat: ImageRepeat::RepeatX,
+                mode: MaskMode::Alpha,
             }),
             None,
+            Some(MaskLayout {
+                mode: MaskMode::Luminance,
+                ..Default::default()
+            }),
         ]
     );
 }

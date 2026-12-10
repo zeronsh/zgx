@@ -1030,6 +1030,12 @@ image_rendering_followed :: #force_inline proc(s: Str) -> Group {return followed
 image_rendering :: proc {image_rendering_text, image_rendering_followed}
 
 @(private = "file")
+mask_mode_text :: #force_inline proc(v: string) -> Prop {return text_prop(.Mask_Mode, v)}
+@(private = "file")
+mask_mode_followed :: #force_inline proc(s: Str) -> Group {return followed(.Mask_Mode, TAG_STATE_STR, rawptr(s))}
+mask_mode :: proc {mask_mode_text, mask_mode_followed}
+
+@(private = "file")
 outline_style_text :: #force_inline proc(v: string) -> Prop {return text_prop(.Outline_Style, v)}
 @(private = "file")
 outline_style_followed :: #force_inline proc(s: Str) -> Group {return followed(.Outline_Style, TAG_STATE_STR, rawptr(s))}

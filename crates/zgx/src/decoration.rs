@@ -508,7 +508,8 @@ impl RadialStops {
 /// A linear or radial gradient over a node's box, at whatever size it is
 /// laid out. As a mask (`Scene::set_mask_gradient`, CSS's `mask-image`
 /// with a gradient) its alpha shows the subtree: where it's opaque the
-/// subtree shows, where it's transparent it doesn't, its colours aside.
+/// subtree shows, where it's transparent it doesn't, its colours aside
+/// unless its `MaskMode` reads their luminance.
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum Gradient {
@@ -533,18 +534,12 @@ pub enum Gradient {
     },
 }
 impl Gradient {
-    /// Its alpha over a `width` by `height` box, one texel a point (at most
-    /// `MASK_TEXELS` a side, each then covering more), sampled at each
-    /// texel's middle: a mask image (`ImageMask`) of the box.
-    pub(crate) fn image(&self, width: f32, height: f32) -> Option<crate::image::ImageData> {
-        self.raster(width, height, false)
-    }
-    /// Its colours over a `width` by `height` box, as `image` samples its
-    /// alpha: what gradient text shows (`Scene::set_text_gradient`).
+    /// Its colours over a `width` by `height` box, one texel a point (at
+    /// most `MASK_TEXELS` a side, each then covering more), sampled at each
+    /// texel's middle: a mask image of the box (`ImageMask`, whose
+    /// `MaskMode` reads their alpha or luminance), and what gradient text
+    /// shows (`Scene::set_text_gradient`).
     pub(crate) fn colors(&self, width: f32, height: f32) -> Option<crate::image::ImageData> {
-        self.raster(width, height, true)
-    }
-    fn raster(&self, width: f32, height: f32, colored: bool) -> Option<crate::image::ImageData> {
         if !(width.is_finite() && height.is_finite()) || width <= 0. || height <= 0. {
             return None;
         }
@@ -556,11 +551,16 @@ impl Gradient {
             Self::Linear { stops, .. } => stops.to_vec(),
             Self::Radial { stops, .. } => stops.stops().collect(),
         };
-        // Its colour at `t`, or white of its alpha alone.
+        // Its colour at `t`, premultiplied: mixed so, as CSS's gradients
+        // are (`transparent` to white is white fading, not grey).
         let color = |t: f32| -> [u8; 4] {
             let t = if t.is_finite() { t.clamp(0., 1.) } else { 0. };
             let at = stops.iter().position(|stop| stop.offset >= t);
-            let channels = |c: crate::scene::Color| [c.0, c.1, c.2, c.3].map(f32::from);
+            let channels = |c: crate::scene::Color| {
+                let a = f32::from(c.3);
+                let by = |v: u8| f32::from(v) * a / 255.;
+                [by(c.0), by(c.1), by(c.2), a]
+            };
             let c = match at {
                 None => stops.last().map_or([255.; 4], |stop| channels(stop.color)),
                 Some(0) => channels(stops[0].color),
@@ -576,8 +576,7 @@ impl Gradient {
                     std::array::from_fn(|k| b[k] + (a[k] - b[k]) * f)
                 }
             };
-            let c = c.map(|v| v.round().clamp(0., 255.) as u8);
-            if colored { c } else { [255, 255, 255, c[3]] }
+            c.map(|v| v.round().clamp(0., 255.) as u8)
         };
         let t: Box<dyn Fn(f32, f32) -> f32> = match *self {
             Self::Linear { angle, .. } => {
@@ -613,7 +612,7 @@ impl Gradient {
                 pixels.extend(color(t(x, y)));
             }
         }
-        crate::image::ImageData::new(columns, rows, pixels).ok()
+        crate::image::ImageData::new_premultiplied(columns, rows, pixels).ok()
     }
 }
 /// The most texels a gradient mask's image has a side (`Gradient::image`).

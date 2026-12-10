@@ -65,6 +65,11 @@ bool inside(Out v_2)
     return _e16;
 }
 
+float shows(float4 t, bool luma)
+{
+    return (luma ? dot(t.xyz, float3(0.2126, 0.7152, 0.0722)) : t.w);
+}
+
 VertexOutput_vs vs(Job job, uint i : SV_VertexID)
 {
     Out o = (Out)0;
@@ -291,46 +296,51 @@ float4 fs_down(FragmentInput_fs_down fragmentinput_fs_down) : SV_Target0
     if ((v_1.border.x > 0.5)) {
         uint flags = naga_f2u32((v_1.border.x + 0.5));
         bool2 wraps = bool2(((flags & 2u) != 0u), ((flags & 4u) != 0u));
+        bool luma_1 = ((flags & 8u) != 0u);
         float2 dims = float2(NagaDimensions2D(mask));
         m = (v_1.shape.xy + ((v_1.position.xy - v_1.rect.xy) * v_1.shape.zw));
-        float2 _e122 = m;
-        float2 _e123 = m;
-        float2 _e124 = m;
-        m = (wraps ? (_e123 - (floor((_e124 / dims)) * dims)) : _e122);
-        float2 _e130 = m;
-        if (all((_e130 >= (0.0).xx))) {
-            float2 _e137 = m;
-            local_2 = all((_e137 < dims));
+        float2 _e126 = m;
+        float2 _e127 = m;
+        float2 _e128 = m;
+        m = (wraps ? (_e127 - (floor((_e128 / dims)) * dims)) : _e126);
+        float2 _e134 = m;
+        if (all((_e134 >= (0.0).xx))) {
+            float2 _e141 = m;
+            local_2 = all((_e141 < dims));
         } else {
             local_2 = false;
         }
-        bool _e141 = local_2;
-        if (_e141) {
-            float2 _e142 = m;
-            float2 t = (_e142 - (0.5).xx);
-            float2 f_1 = frac(t);
+        bool _e145 = local_2;
+        if (_e145) {
+            float2 _e146 = m;
+            float2 t_1 = (_e146 - (0.5).xx);
+            float2 f_1 = frac(t_1);
             int2 n_1 = naga_f2i32(dims);
             int2 last = asint(asuint(n_1) - asuint((int(1)).xx));
-            int2 i_1 = naga_f2i32(floor(t));
+            int2 i_1 = naga_f2i32(floor(t_1));
             int2 a = (wraps ? naga_mod(asint(asuint(i_1) + asuint(n_1)), n_1) : clamp(i_1, (int(0)).xx, last));
             int2 b = (wraps ? naga_mod(asint(asuint(i_1) + asuint((int(1)).xx)), n_1) : clamp(asint(asuint(i_1) + asuint((int(1)).xx)), (int(0)).xx, last));
-            float4 _e172 = mask.Load(int3(a, int(0)));
-            float4 _e179 = mask.Load(int3(int2(b.x, a.y), int(0)));
-            float top = lerp(_e172.w, _e179.w, f_1.x);
-            float4 _e188 = mask.Load(int3(int2(a.x, b.y), int(0)));
-            float4 _e192 = mask.Load(int3(b, int(0)));
-            float bottom = lerp(_e188.w, _e192.w, f_1.x);
-            float4 _e196 = color;
-            color = (_e196 * lerp(top, bottom, f_1.y));
+            float4 _e176 = mask.Load(int3(a, int(0)));
+            const float _e177 = shows(_e176, luma_1);
+            float4 _e183 = mask.Load(int3(int2(b.x, a.y), int(0)));
+            const float _e184 = shows(_e183, luma_1);
+            float top = lerp(_e177, _e184, f_1.x);
+            float4 _e192 = mask.Load(int3(int2(a.x, b.y), int(0)));
+            const float _e193 = shows(_e192, luma_1);
+            float4 _e196 = mask.Load(int3(b, int(0)));
+            const float _e197 = shows(_e196, luma_1);
+            float bottom = lerp(_e193, _e197, f_1.x);
+            float4 _e200 = color;
+            color = (_e200 * lerp(top, bottom, f_1.y));
         } else {
             color = (0.0).xxxx;
         }
     }
     if ((v_1.border.y >= 0.0)) {
-        float _e209 = color.w;
-        float _e212 = color.w;
-        color = float4((v_1.border.yzw * _e209), _e212);
+        float _e213 = color.w;
+        float _e216 = color.w;
+        color = float4((v_1.border.yzw * _e213), _e216);
     }
-    float4 _e214 = color;
-    return _e214;
+    float4 _e218 = color;
+    return _e218;
 }
