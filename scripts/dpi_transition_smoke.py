@@ -16,12 +16,6 @@ from platform_smoke import stop
 from PIL import Image
 
 
-def on_device_pixel(v, scale):
-    """`v` rounded onto `scale`'s device pixels, halves up, as Blink snaps
-    a caret (after its 64ths of a pixel, `LayoutUnit`)."""
-    return math.floor(round(v * scale * 64) / 64 + .5) / scale
-
-
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=pathlib.Path)
@@ -165,13 +159,13 @@ def main():
                 assert "editor=Rect { x: 20.0, y: 54.0, width: 400.0, height: 44.0 }" in report, report
                 # The single line, the own pitch at 16 px of the face zgx
                 # draws monospace in (`font_pitch.py`), is centred in the
-                # 44-pixel box, its top on the scale's device pixels as
-                # Chrome's caret is (`ClampAndRound`, halves up).
+                # 44-pixel box. (Reported once the Report button took the
+                # focus: the field's caret is hidden, where layout puts it.
+                # A shown one's top lands on device pixels, as Chrome's:
+                # `caret_place.rs`.)
                 line = font_pitch.pitch(font_pitch.zgx_monospace(), 16)
-                scale = 1200 / float(re.search(r"viewport=\(([\d.]+)", report)[1])
                 caret = re.search(r"caret=Rect \{ x: [\d.]+, y: ([\d.]+), width: 1\.0, height: ([\d.]+) \}", report)
-                top = on_device_pixel(54 + (44 - line) / 2, scale)
-                assert caret and abs(float(caret[1]) - top) < 1e-3 and float(caret[2]) == line, (line, top, report)
+                assert caret and (float(caret[1]), float(caret[2])) == (54 + (44 - line) / 2, line), (line, report)
             # One 16px monospace advance (0.55-0.65 em, whichever system face
             # answers) past the 28px text origin: one place at every scale,
             # each report that place rounded onto its scale's device pixels,
