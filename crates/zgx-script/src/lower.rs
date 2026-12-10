@@ -932,7 +932,9 @@ fn hooked_children(
     if inner {
         children.push(inside(node, low, crate::node::Place::Append));
     }
-    view.children(children)
+    // Taken as built: `children` would copy every view into a vector of
+    // its own.
+    view.children_vec(children)
 }
 /// A childless container that is a mount point, where owners may add its
 /// first and last child: built with regions for them.
