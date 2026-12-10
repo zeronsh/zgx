@@ -2132,6 +2132,37 @@ fn shadow_hole_radius(own: [f32; 4], corners: [f32; 4]) -> f32 {
         .filter(|(_, shadow)| *shadow <= 0.)
         .fold(0., |most, (own, _)| most.max(*own))
 }
+/// A text's clip where some text paints past its box (`texts_past_box`):
+/// its box reaching as far below and above as its underlines and overlines
+/// can draw (`Scene::line_reach`), as CSS's draw past it, then where its
+/// shadows
+/// paint (`shadowed`). Out of line: most scenes have neither.
+#[cold]
+#[inline(never)]
+fn past_box(
+    scene: &Scene,
+    item: &zgx::scene::PaintItem,
+    clip: Rect,
+    own: Rect,
+    own_clip: &mut Option<Rect>,
+) -> Rect {
+    let reach = scene.line_reach(item.id);
+    let own = match reach > 0. {
+        true => {
+            let reaching = Rect {
+                y: item.bounds.y - reach,
+                height: item.bounds.height + 2. * reach,
+                ..item.bounds
+            };
+            clip.intersection(reaching).unwrap_or_default()
+        }
+        false => own,
+    };
+    match scene.has_text_shadows() {
+        true => shadowed(scene, item.id, item.bounds, clip, own, own_clip),
+        false => own,
+    }
+}
 /// A shadowed text's clip: `clip` (its ancestors') over its box and where
 /// its shadows paint, each its box moved by the shadow's offset and grown by
 /// three sigmas (as the scene counts their damage). Its own clip, `own`,
@@ -11010,8 +11041,8 @@ impl GpuRenderer {
                 {
                     let clip = item.clip.unwrap_or(viewport);
                     let own = clip.intersection(item.bounds).unwrap_or_default();
-                    match scene.has_text_shadows() {
-                        true => shadowed(scene, item.id, item.bounds, clip, own, &mut own_clip),
+                    match scene.texts_past_box() {
+                        true => past_box(scene, &item, clip, own, &mut own_clip),
                         false => own,
                     }
                 } else {
@@ -12130,6 +12161,7 @@ impl GpuRenderer {
                                             laid.runs(Some(bounds.height)),
                                             font_size,
                                             line,
+                                            self.scale,
                                         )
                                     });
                                 Err((glyphs, underlines, Some(laid.key()), None))
@@ -12149,6 +12181,7 @@ impl GpuRenderer {
                                     &starts,
                                     rich,
                                     &mut fonts,
+                                    self.scale,
                                 );
                                 Err((glyphs, decorations, Some(laid.key()), None))
                             } else if let Some(rich) = &rich {
@@ -12196,11 +12229,14 @@ impl GpuRenderer {
                                     ),
                                     match (&rich, item.font.underline) {
                                         (Some(rich), _) => {
-                                            text::rich_decorations(&b, rich, &mut fonts)
+                                            text::rich_decorations(&b, rich, &mut fonts, self.scale)
                                         }
-                                        (None, Some(line)) => {
-                                            text::plain_underlines(b.layout_runs(), font_size, line)
-                                        }
+                                        (None, Some(line)) => text::plain_underlines(
+                                            b.layout_runs(),
+                                            font_size,
+                                            line,
+                                            self.scale,
+                                        ),
                                         (None, None) => Vec::new(),
                                     },
                                     None,
@@ -17010,70 +17046,165 @@ impl GpuRenderer {
             out.push(rich_decoration_quad(d));
             return Ok(());
         }
+        // In device pixels, as Blink strokes it (`DrawLineAsStroke`,
+        // `PaintWavyTextDecoration`): its rows and thickness whole already
+        // (`text::rich_decorations`), its ends on whole pixels.
         let b = d.bounds;
-        let thick = b.height.max(0.5);
+        let s = self.scale;
+        let thick = (b.height * s).round().max(1.);
+        let top = (b.y * s).round();
+        let (start, end) = ((b.x * s).trunc(), ((b.x + b.width) * s).trunc());
         let color = rgba(d.color, 1.);
-        let piece = |x: f32, y: f32, width: f32, height: f32, radius: f32| TextQuad {
-            rect: [x, y, width, height],
-            color,
+        // A box in device pixels as a quad in points, its colour's alpha
+        // `cover`.
+        let piece = |x: f32, width: f32, cover: f32| TextQuad {
+            rect: [x / s, top / s, width / s, thick / s],
+            color: [color[0], color[1], color[2], color[3] * cover],
             uv: [0.; 4],
-            paint: if radius > 0. {
-                [radius, 0., 0., 1.]
-            } else {
-                [0.; 4]
-            },
-        };
-        let right = b.x + b.width;
-        // A row of `length`s, `step` apart, the last cut at the run's end.
-        let row = |length: f32, step: f32, radius: f32, out: &mut Vec<TextQuad>| {
-            for k in 0..LINE_PIECES {
-                let x = b.x + k as f32 * step;
-                if x >= right {
-                    break;
-                }
-                out.push(piece(x, b.y, length.min(right - x), thick, radius));
-            }
+            paint: [0.; 4],
         };
         match style {
+            // The second line a device pixel past the first, as Blink's
+            // `ComputeLineData` puts it (its thickness and a pixel on), or
+            // before it for an overline.
             LineStyle::Double => {
-                out.push(piece(b.x, b.y, b.width, thick, 0.));
-                out.push(piece(b.x, b.y + 2. * thick, b.width, thick, 0.));
+                out.push(rich_decoration_quad(d));
+                let step = b.height + 1. / s;
+                out.push(rich_decoration_quad(&text::RichDecoration {
+                    bounds: Rect {
+                        y: b.y + if d.over { -step } else { step },
+                        ..b
+                    },
+                    ..*d
+                }));
             }
-            LineStyle::Dotted => row(thick, 2. * thick, thick / 2., out),
-            LineStyle::Dashed => row(3. * thick, 5. * thick, 0., out),
-            _ => {
-                // One period, in pixels: seamless, its gutter wrapping round.
-                let line = (thick * self.scale).max(1.);
-                let (period, height) = ((line * 6.).round() as u32, (line * 4.).ceil() as u32 + 2);
-                let key = WAVE_CELL | (line * 16.).round() as u64;
+            LineStyle::Dotted if thick > 3. => {
+                // Round dots, from a tile in the atlas: a disc as wide as
+                // the line, antialiased, a texel of room round it.
+                let side = thick as u32 + 2;
+                let key = WAVE_CELL | 1 << 40 | (thick * 16.).round() as u64;
                 let (x, y) = match self.image_cells.get(&key) {
                     Some(&(x, y, _, _)) => (x, y),
                     None => {
-                        let cell = self.atlas_cell(period, height, |rgba| {
-                            let row = (period + 2) as usize * 4;
-                            let (amplitude, middle) = (line, height as f32 / 2. + 0.5);
-                            let wave = std::f32::consts::TAU / period as f32;
+                        let cell = self.atlas_cell(side, side, |rgba| {
+                            let row = (side + 2) as usize * 4;
+                            let middle = (side + 2) as f32 / 2.;
                             for (k, texel) in rgba.as_chunks_mut::<4>().0.iter_mut().enumerate() {
-                                let (cx, cy) = (k * 4 % row / 4, k * 4 / row);
-                                let px = cx as f32 - 0.5;
-                                let distance = (cy as f32 + 0.5
-                                    - middle
-                                    - amplitude * (px * wave).sin())
-                                .abs()
-                                    / (1. + (amplitude * wave * (px * wave).cos()).powi(2)).sqrt();
-                                let coverage = (0.5 + line / 2. - distance).clamp(0., 1.);
+                                let (cx, cy) = ((k * 4 % row / 4) as f32, (k * 4 / row) as f32);
+                                let distance = (cx + 0.5 - middle).hypot(cy + 0.5 - middle);
+                                let coverage = (thick / 2. + 0.5 - distance).clamp(0., 1.);
                                 texel.fill((coverage * 255.).round() as u8);
                             }
                         })?;
-                        self.image_cells
-                            .insert(key, (cell.0, cell.1, period, height));
+                        self.image_cells.insert(key, (cell.0, cell.1, side, side));
                         stats.glyph_uploads += 1;
                         cell
                     }
                 };
-                let (tile, tall) = (period as f32 / self.scale, height as f32 / self.scale);
                 let atlas = self.atlas_size as f32;
-                let top = b.y + thick / 2. - tall / 2.;
+                let half = side as f32 / 2.;
+                for (centre, ..) in line_dashes(true, thick, end - start).take(LINE_PIECES) {
+                    out.push(TextQuad {
+                        rect: [
+                            (start + centre - half) / s,
+                            (top + thick / 2. - half) / s,
+                            side as f32 / s,
+                            side as f32 / s,
+                        ],
+                        color,
+                        uv: [
+                            x as f32 / atlas,
+                            y as f32 / atlas,
+                            side as f32 / atlas,
+                            side as f32 / atlas,
+                        ],
+                        paint: [0., 2., 0., 0.],
+                    });
+                }
+            }
+            LineStyle::Dotted | LineStyle::Dashed => {
+                // Square dots and dashes, their ends antialiased as Skia
+                // fills a rect: whole pixels solid, a partly covered pixel at
+                // either end at the share it covers.
+                for (x, width, _) in
+                    line_dashes(style == LineStyle::Dotted, thick, end - start).take(LINE_PIECES)
+                {
+                    let (from, to) = (start + x, start + x + width);
+                    let (inner, outer) = (from.ceil(), to.floor());
+                    if outer < inner {
+                        out.push(piece(outer, 1., to - from));
+                        continue;
+                    }
+                    if outer > inner {
+                        out.push(piece(inner, outer - inner, 1.));
+                    }
+                    if from < inner {
+                        out.push(piece(inner - 1., 1., inner - from));
+                    }
+                    if to > outer {
+                        out.push(piece(outer, 1., to - outer));
+                    }
+                }
+            }
+            _ => {
+                // Blink's wave (`MakeWave`): a cubic a period long, its
+                // control points half along and `reach` above and below its
+                // middle, stroked `thick` wide, its middle a half pixel down
+                // the row past the line's thickness and a pixel (an
+                // underline's `wavy_offset`; an overline's as far before it),
+                // or on its row (a line-through's).
+                let period = 1. + 2. * (2. * thick + 0.5).round();
+                let reach = 0.5 + (3. * thick + 0.5).round();
+                let middle = top
+                    + 0.5
+                    + match (d.strike, d.over) {
+                        (true, _) => 0.,
+                        (_, true) => -(thick + 1.),
+                        _ => thick + 1.,
+                    };
+                // An odd number of rows round the middle, which is half a
+                // pixel down one, so the tile starts on a whole row.
+                let rows = 2 * ((0.29 * reach + thick / 2.).ceil() as u32 + 1) + 1;
+                let key = WAVE_CELL | (thick * 16.).round() as u64;
+                let (x, y) = match self.image_cells.get(&key) {
+                    Some(&(x, y, _, _)) => (x, y),
+                    None => {
+                        let width = period as u32;
+                        let curve = wave_curve(period, reach);
+                        let cell = self.atlas_cell(width, rows, |rgba| {
+                            // Each texel's distance from the curve, wrapping
+                            // round a period, as an antialiased stroke's edge.
+                            let row = (width + 2) as usize * 4;
+                            for (k, texel) in rgba.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                                let (cx, cy) = (k * 4 % row / 4, k * 4 / row);
+                                // (A texel of gutter round the cell.)
+                                let px = cx as f32 - 0.5;
+                                let py = cy as f32 - 0.5 - rows as f32 / 2.;
+                                let distance = [-period, 0., period]
+                                    .iter()
+                                    .flat_map(|shift| {
+                                        curve.windows(2).map(move |w| {
+                                            segment_distance(
+                                                (px, py),
+                                                (w[0].0 + shift, w[0].1),
+                                                (w[1].0 + shift, w[1].1),
+                                            )
+                                        })
+                                    })
+                                    .fold(f32::INFINITY, f32::min);
+                                let coverage = (0.5 + thick / 2. - distance).clamp(0., 1.);
+                                texel.fill((coverage * 255.).round() as u8);
+                            }
+                        })?;
+                        self.image_cells.insert(key, (cell.0, cell.1, width, rows));
+                        stats.glyph_uploads += 1;
+                        cell
+                    }
+                };
+                let atlas = self.atlas_size as f32;
+                let (tile, tall) = (period / s, rows as f32 / s);
+                let tile_top = (middle - rows as f32 / 2.) / s;
+                let right = b.x + b.width;
                 for k in 0..LINE_PIECES {
                     let left = b.x + k as f32 * tile;
                     if left >= right {
@@ -17081,13 +17212,13 @@ impl GpuRenderer {
                     }
                     let part = ((right - left) / tile).min(1.);
                     out.push(TextQuad {
-                        rect: [left, top, tile * part, tall],
+                        rect: [left, tile_top, tile * part, tall],
                         color,
                         uv: [
                             x as f32 / atlas,
                             y as f32 / atlas,
-                            period as f32 * part / atlas,
-                            height as f32 / atlas,
+                            period * part / atlas,
+                            rows as f32 / atlas,
                         ],
                         paint: [0., 2., 0., 0.],
                     });
@@ -20744,8 +20875,88 @@ fn push_image_slices(
 /// very long run goes without.
 const LINE_PIECES: usize = 4096;
 /// Where wave tiles sit among `image_cells`, whose ids count up from 1: this
-/// bit and the wave's thickness in sixteenths of a pixel.
+/// bit and the wave's thickness in sixteenths of a pixel (with `1 << 40`, a
+/// dotted line's round dot that thick).
 const WAVE_CELL: u64 = 1 << 63;
+/// The dots or dashes of a dotted or dashed text line `thick` device pixels
+/// thick and `length` long, as Blink strokes it (`DashEffectFromStrokeStyle`):
+/// each one's start (a round dot's centre), length and whether it is a
+/// round dot, from the line's start. Dashes are three thicknesses long and
+/// two apart (two and one from 3 pixels thick), their gap evened out to end
+/// the line on a dash (`SelectBestDashGap`); dots as long and as far apart
+/// as the line is thick, square up to 3 pixels, and round past that, evened
+/// out. A line too short for two is one.
+fn line_dashes(dotted: bool, thick: f32, length: f32) -> impl Iterator<Item = (f32, f32, bool)> {
+    let (dash, gap, round) = if dotted && thick > 3. {
+        // Round dots, their ends drawn in from the line's.
+        let gap = best_dash_gap(length, thick, thick) + thick - 0.01;
+        (0., gap, true)
+    } else {
+        // Square dots as far apart as they are long, or dashes, whose gap
+        // alone is evened out.
+        let (on, off) = match (dotted, thick >= 3.) {
+            (true, _) => (1., 1.),
+            (false, true) => (2., 1.),
+            (false, false) => (3., 2.),
+        };
+        let (dash, gap) = (on * thick, off * thick);
+        if length <= 2. * dash {
+            (length, length, false)
+        } else if length <= 2. * dash + gap {
+            let scaled = length / (2. * dash + gap);
+            (dash * scaled, gap * scaled, false)
+        } else if dotted {
+            (dash, gap, false)
+        } else {
+            (dash, best_dash_gap(length, dash, gap), false)
+        }
+    };
+    let (first, last) = if round {
+        (thick / 2., length - thick / 2.)
+    } else {
+        (0., length)
+    };
+    (0..)
+        .map(move |k| first + k as f32 * (dash + gap))
+        .take_while(move |&x| if round { x <= last + 0.01 } else { x < last })
+        .map(move |x| (x, if round { 0. } else { dash.min(last - x) }, round))
+}
+/// The gap between dashes `dash` long along an open line `length` long that
+/// comes closest to `gap` with a whole number of dashes ending on one
+/// (Blink's `SelectBestDashGap`).
+fn best_dash_gap(length: f32, dash: f32, gap: f32) -> f32 {
+    let fewer = ((length + gap) / (dash + gap)).floor();
+    let more = fewer + 1.;
+    let fewer_gap = (length - fewer * dash) / (fewer - 1.);
+    let more_gap = (length - more * dash) / (more - 1.);
+    if more_gap <= 0. || (fewer_gap - gap).abs() < (more_gap - gap).abs() {
+        fewer_gap
+    } else {
+        more_gap
+    }
+}
+/// Points along one period of Blink's wave (`WavyCenterlinePath`), `period`
+/// long and down `reach` and up again at its control points: from its middle
+/// down, then up, back to its middle.
+fn wave_curve(period: f32, reach: f32) -> Vec<(f32, f32)> {
+    (0..=48)
+        .map(|k| {
+            let t = k as f32 / 48.;
+            let u = 1. - t;
+            (
+                period * (1.5 * t * u + t * t * t),
+                3. * reach * t * u * (u - t),
+            )
+        })
+        .collect()
+}
+/// How far `p` is from the segment from `a` to `b`.
+fn segment_distance(p: (f32, f32), a: (f32, f32), b: (f32, f32)) -> f32 {
+    let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+    let along =
+        (((p.0 - a.0) * dx + (p.1 - a.1) * dy) / (dx * dx + dy * dy).max(1e-6)).clamp(0., 1.);
+    (p.0 - a.0 - along * dx).hypot(p.1 - a.1 - along * dy)
+}
 /// Where shadows' corner tiles sit among `image_cells`: this bit and a hash
 /// of their corners and sigma.
 const SHADOW_CELL: u64 = 1 << 62;
@@ -23456,7 +23667,7 @@ pub fn plain_glyph_places(
     let laid = cache.layout_plain(fonts, text, font_size, font, Some(wrap));
     let glyphs = styled_glyphs(Vec::new(), laid.runs(Some(height)), scale, |_, _| 0);
     let underlines = font.underline.map_or_else(Vec::new, |line| {
-        text::plain_underlines(laid.runs(Some(height)), font_size, line)
+        text::plain_underlines(laid.runs(Some(height)), font_size, line, scale)
             .into_iter()
             .map(|d| d.bounds)
             .collect()
@@ -23508,7 +23719,8 @@ pub fn rich_glyph_places(
             Some(rich),
             scale,
         );
-        let decorations = text::rich_decorations_in(laid.runs(Some(height)), &starts, rich, fonts);
+        let decorations =
+            text::rich_decorations_in(laid.runs(Some(height)), &starts, rich, fonts, scale);
         return (places(glyphs), decorations, Some(laid.key()));
     }
     let buffer = text::rich_buffer(fonts, rich, Some(wrap), Some(height));
@@ -23519,7 +23731,7 @@ pub fn rich_glyph_places(
         Some(rich),
         scale,
     );
-    let decorations = text::rich_decorations(&buffer, rich, fonts);
+    let decorations = text::rich_decorations(&buffer, rich, fonts, scale);
     (places(glyphs), decorations, None)
 }
 /// After a frame that laid text out from `fonts` and `cache` without a

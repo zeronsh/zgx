@@ -2691,7 +2691,8 @@ pub trait Styled: Sized {
         self
     }
     /// How far below the baseline an underline sits (CSS's
-    /// `text-underline-offset`; unset, a tenth of the font size). Inherited.
+    /// `text-underline-offset`; unset, as CSS's `auto`: a device pixel, or
+    /// half the line's thickness where that is more). Inherited.
     fn underline_offset(mut self, px: f32) -> Self {
         self.styles_mut().rare_mut().underline_offset = px.is_finite().then_some(px);
         self

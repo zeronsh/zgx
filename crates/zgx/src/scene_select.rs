@@ -387,6 +387,7 @@ impl Scene {
             Some(shadows) => maps.text_shadows.insert(id, shadows),
             None => maps.text_shadows.remove(&id),
         };
+        self.past_box = !maps.text_shadows.is_empty() || !maps.lined.is_empty();
         self.sync_cold(id);
         self.invalidate(id, PAINTED);
     }
@@ -905,6 +906,113 @@ impl Scene {
             self.add_damage_as::<false>(rect);
         }
         self.cold.get_or_insert_default().shadows_shown = now;
+    }
+    /// Whether any text paints past its box: shadows, or underlines and
+    /// overlines that draw past it (`line_reach`). Renderers look no further
+    /// if not.
+    #[doc(hidden)]
+    #[inline(always)]
+    pub fn texts_past_box(&self) -> bool {
+        self.past_box
+    }
+    /// How far below and above its box text node `id`'s underlines and
+    /// overlines can draw (`TextUnderline::reach`, `RichText::line_reach`),
+    /// as CSS's draw past it: 0 with none, and for text laid out otherwise (a line clamp,
+    /// an ellipsis), which clips what overflows. As the last flush found.
+    #[doc(hidden)]
+    pub fn line_reach(&self, id: NodeId) -> f32 {
+        self.cold
+            .as_ref()
+            .filter(|cold| !cold.lined.is_empty())
+            .and_then(|cold| cold.lined.get(&id).copied())
+            .unwrap_or(0.)
+    }
+    /// `line_reach` worked out from node `id` as it is.
+    fn reach_past_box(&self, id: NodeId) -> f32 {
+        let node = self.node(id);
+        if node.style.text_options != Default::default() {
+            return 0.;
+        }
+        match &node.kind {
+            NodeKind::Text { font_size, .. } => node
+                .font
+                .underline
+                .map_or(0., |line| line.reach(*font_size)),
+            NodeKind::RichText { text } if text.options() == Default::default() => {
+                text.line_reach()
+            }
+            _ => 0.,
+        }
+    }
+    /// Texts whose underlines or overlines draw past their box
+    /// (`line_reach`), found
+    /// among those that changed (`dirty`), repainted where they showed and
+    /// show, box and lines, and all of it where they changed: their lines
+    /// draw past their box and their glyphs' ink (`text_ink`), which is all
+    /// the text damage paths cover. Only a process that made such a line
+    /// asks (`text_layout::lines_past_box`), so those paths stay as they
+    /// were.
+    #[cold]
+    #[inline(never)]
+    pub(super) fn damage_text_lines(&mut self, dirty: &[NodeId]) {
+        let mut changed = Vec::new();
+        for &id in dirty {
+            if !self.contains(id) {
+                continue;
+            }
+            let reach = self.reach_past_box(id);
+            let held = self
+                .cold
+                .as_ref()
+                .is_some_and(|cold| cold.lined.contains_key(&id));
+            if reach > 0. {
+                self.cold.get_or_insert_default().lined.insert(id, reach);
+                self.set_special(id, super::COLD, true);
+                changed.push(id);
+            } else if held {
+                if let Some(cold) = &mut self.cold {
+                    cold.lined.remove(&id);
+                }
+                self.sync_cold(id);
+            }
+        }
+        let lined: Vec<(NodeId, f32)> = self
+            .cold
+            .as_ref()
+            .map(|cold| cold.lined.iter().map(|(id, reach)| (*id, *reach)).collect())
+            .unwrap_or_default();
+        let mut now = super::NodeMap::default();
+        for (text, reach) in lined {
+            if !self.contains(text) || !self.shown(text) {
+                continue;
+            }
+            let bounds = self.world_bounds(text);
+            let reaching = Rect {
+                y: bounds.y - reach,
+                height: bounds.height + 2. * reach,
+                ..bounds
+            };
+            now.insert(text, self.window_rect(text, reaching));
+        }
+        let Some(maps) = self.cold.as_mut() else {
+            return;
+        };
+        let was = std::mem::take(&mut maps.lines_shown);
+        let rects: Vec<Rect> = was
+            .iter()
+            .filter(|(text, rect)| now.get(*text) != Some(*rect))
+            .chain(
+                now.iter()
+                    .filter(|(text, rect)| was.get(*text) != Some(*rect) || changed.contains(text)),
+            )
+            .map(|(_, rect)| *rect)
+            .collect();
+        self.past_box = !maps.text_shadows.is_empty() || !maps.lined.is_empty();
+        maps.lines_shown = now;
+        // `add_damage`'s body here, not a call (`damage_text_shadows`).
+        for rect in rects {
+            self.add_damage_as::<false>(rect);
+        }
     }
     /// The selection highlight shown on text node `id`, if any.
     pub fn text_highlight(&self, id: NodeId) -> Option<&TextHighlight> {
