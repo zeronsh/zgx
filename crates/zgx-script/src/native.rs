@@ -789,17 +789,18 @@ impl Copied {
 /// A tree no hook makes elements of (the thread has no registry, no
 /// animation and no ids on): most trees, and every tree of an app that
 /// composes nothing. Its nodes of the core's first kinds, without an
-/// area's properties or a name, are made as they were before any of those
-/// existed (`Plain::made`), each a node's test from `made::<false>`'s path;
-/// any other, with what it holds, goes through `made::<false>`
-/// (`Plain::rare`). A C app's build and its lists' rows take only this.
+/// area's properties, are made as they were before any of those existed
+/// (`Plain::made`), each a node's test from `made::<false>`'s path, named
+/// or not (a name makes nothing without a hook); any other, with what it
+/// holds, goes through `made::<false>` (`Plain::rare`). A C app's build and
+/// its lists' rows take only this.
 struct Plain<'a> {
     nodes: &'a [RawNode],
     props: &'a [RawProp],
     kids: &'a [u32],
-    /// Whether it names an element (`flag::NAMED`), once a rare node asked
-    /// (`build` keeps a tree that does): a tree whose nodes are all plain
-    /// names none.
+    /// Whether it names an element (`flag::NAMED`), once a named node was
+    /// made or a rare node asked (`build` keeps a tree that does): a tree
+    /// whose nodes are all plain and unnamed names none.
     named: std::cell::Cell<Option<bool>>,
 }
 impl Plain<'_> {
@@ -832,8 +833,13 @@ impl Plain<'_> {
     unsafe fn made(&self, at: usize) -> View {
         let (raw, props, kids) = (&self.nodes[at], self.props, self.kids);
         if raw.flags & (flag::AREA | flag::NAMED) != 0 {
-            // SAFETY: the caller's.
-            return unsafe { self.rare(at) };
+            if raw.flags & flag::AREA != 0 {
+                // SAFETY: the caller's.
+                return unsafe { self.rare(at) };
+            }
+            // A name, with no hook to give it to, makes nothing more
+            // (`made::<false>`'s), but its tree is kept (`build`).
+            self.named.set(Some(true));
         }
         let own = props
             .get(raw.props as usize..(raw.props as usize).saturating_add(raw.props_len as usize))
@@ -899,8 +905,8 @@ impl Plain<'_> {
         }
         view
     }
-    /// Node `at`, of a later kind or with an area's properties or a name,
-    /// made whole by `made::<false>`.
+    /// Node `at`, of a later kind or with an area's properties, made whole
+    /// by `made::<false>`.
     ///
     /// # Safety
     /// As [`build`]'s.
