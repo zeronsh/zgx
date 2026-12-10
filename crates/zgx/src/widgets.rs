@@ -5172,6 +5172,15 @@ impl Ui {
     pub fn paging_gesture(&self, phase: crate::input::ScrollGesture) {
         crate::paging::gesture(self, phase);
     }
+    /// When the platform says the scroll being dispatched happened (its
+    /// event's own time, on this thread's clock), until set again; `None`:
+    /// when it arrives. Paged views measure how fast the fingers lifted by
+    /// it, as `UIScrollView` does by its touches' times: an app busy drawing
+    /// takes a swipe's events together, so when they arrive says little.
+    #[doc(hidden)]
+    pub fn set_scroll_time(&self, at: Option<Instant>) {
+        crate::paging::set_scroll_time(at);
+    }
     pub(crate) fn paging_state(&self) -> &RefCell<crate::paging::State> {
         &self.storage.paging
     }
