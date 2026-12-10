@@ -19151,6 +19151,27 @@ fn own_clip<const FITTED: bool>(
         inherited[0],
     ]
 }
+/// Whether `rect`'s edges lie on device pixels at `scale` (1 unknown).
+fn on_pixels(rect: Rect, scale: f32) -> bool {
+    let scale = if scale > 0. { scale } else { 1. };
+    let whole = |v: f32| ((v * scale).round() - v * scale).abs() < 1e-3;
+    whole(rect.x) && whole(rect.y) && whole(rect.x + rect.width) && whole(rect.y + rect.height)
+}
+/// A clip inset off device pixels (`on_pixels`) as a square rounded clip
+/// ahead of `inherited`, cutting its edges antialiased. Out of line: most
+/// insets lie on pixels, and most nodes have none.
+#[cold]
+#[inline(never)]
+fn square_clip(inherited: RoundedClip, inset: Rect) -> RoundedClip {
+    [
+        Some(RoundRect {
+            rect: inset,
+            radii: [0.; 4],
+            feather: Feather::new(0.),
+        }),
+        inherited[0],
+    ]
+}
 /// A node's own rounded clip (`clip[0]`, from `rounded_clip`) on its inset
 /// box instead, its corners held to half that box's shorter side as they are
 /// to the box's: a round box stays round as its inset closes in (an oval
@@ -19434,13 +19455,19 @@ macro_rules! layer_items_walk_impl {
                         clip.map_or(inset, |clip| clip.intersection(inset).unwrap_or_default()),
                     ),
                 };
-                // Its rounded clip rounds the inset box instead.
+                // Its rounded clip rounds the inset box instead. Without
+                // one, an inset edge between device pixels cuts as CSS's
+                // `clip-path` does, antialiased: a square rounded clip,
+                // which the scissor (rounded out) leaves its pixel to.
                 let mut item_rounded = rounded;
-                if let Some(inset) = inset
-                    && child_rounded != rounded
-                {
-                    child_rounded = round_inset(child_rounded, inset);
-                    item_rounded = child_rounded;
+                if let Some(inset) = inset {
+                    if child_rounded != rounded {
+                        child_rounded = round_inset(child_rounded, inset);
+                        item_rounded = child_rounded;
+                    } else if !on_pixels(inset, scene.pixel_scale) {
+                        child_rounded = square_clip(rounded, inset);
+                        item_rounded = child_rounded;
+                    }
                 }
                 let own = Own {
                     mask,
