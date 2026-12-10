@@ -532,3 +532,46 @@ fn an_accepted_grid_span_does_not_panic_in_layout() {
         );
     }
 }
+/// A set basis is an item's size along its parent's axis before growing
+/// or shrinking, over its width (or height in a column), as CSS's
+/// `flex-basis` is; its size across stays its own.
+#[test]
+fn a_set_basis_wins_over_the_size_along_the_axis() {
+    let mut ui = Ui::new(500., 400.);
+    let view = ui.mount(
+        column()
+            .w(400.)
+            .items_start()
+            .child(
+                row()
+                    .items_start()
+                    .child(
+                        div()
+                            .id("row")
+                            .w(200.)
+                            .h(30.)
+                            .flex_basis(80.)
+                            .child(div().w(50.).h(10.)),
+                    )
+                    .child(div().id("next").w(20.).h(10.)),
+            )
+            .child(
+                column().h(300.).child(
+                    div()
+                        .id("column")
+                        .w(60.)
+                        .h(200.)
+                        .flex_basis(40.)
+                        .child(div().w(10.).h(5.)),
+                ),
+            ),
+    );
+    ui.prepare_frame();
+    let row = bounds(&ui, &view, "row");
+    near(row.width, 80.);
+    near(row.height, 30.);
+    near(bounds(&ui, &view, "next").x, 80.);
+    let column = bounds(&ui, &view, "column");
+    near(column.height, 40.);
+    near(column.width, 60.);
+}
