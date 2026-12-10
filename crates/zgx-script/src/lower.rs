@@ -8246,7 +8246,8 @@ fn refused(value: &Value, ty: Ty, vm: &Vm, from: Option<&mlua::Function>) -> Opt
     if ty == Ty::Len
         && let Value::Str(text) = value
     {
-        // `basis` takes it; any other length ignores it.
+        // `basis` takes it (and the sizing keywords, size math below); any
+        // other length ignores it.
         if &**text == "content" {
             return Some(Lit::Str(text.clone()));
         }
@@ -10760,7 +10761,10 @@ pub(crate) fn apply<S: Styled>(s: S, prop: Prop, lit: &Lit) -> S {
             grid_text(s, prop, text)
         }
         (W | H | MinW | MaxW | MinH | MaxH, Lit::Str(size)) => size_math(s, prop, size),
-        (Basis, Lit::Str(_)) => s.flex_basis_content(),
+        (Basis, Lit::Str(text)) => match zgx::layout::BasisContent::parse(text) {
+            Some(content) => s.flex_basis_sized(content),
+            None => s,
+        },
         (Z, Lit::Num(v)) => s.z(*v as i32),
         (StickyTop, Lit::Num(v)) => s.sticky_top(*v),
         (ColStart, Lit::Num(v)) => s.col_start(*v as i16),

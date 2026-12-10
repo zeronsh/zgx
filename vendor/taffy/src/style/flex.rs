@@ -40,6 +40,25 @@ pub trait FlexboxContainerStyle: CoreStyle {
     }
 }
 
+/// Which of its content's sizes a flex item's basis is: zgx's (see
+/// ZGX_PATCH.md). Any but `None` passes over the item's main size.
+#[derive(Copy, Clone, PartialEq, Eq, Debug, Default)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+pub enum FlexBasisContent {
+    /// Its basis is `flex_basis` (or its main size, when that is `auto`)
+    #[default]
+    None,
+    /// CSS `flex-basis: content`: its content's size, as `auto` with no main size
+    Content,
+    /// CSS `flex-basis: max-content`
+    MaxContent,
+    /// CSS `flex-basis: min-content`
+    MinContent,
+    /// CSS `flex-basis: fit-content`: its max-content size within the room,
+    /// at least its min-content size
+    FitContent,
+}
+
 /// The set of styles required for a Flexbox item (child of a Flexbox container)
 pub trait FlexboxItemStyle: CoreStyle {
     /// Sets the initial main axis size of the item
@@ -47,10 +66,11 @@ pub trait FlexboxItemStyle: CoreStyle {
     fn flex_basis(&self) -> Dimension {
         Style::<Self::CustomIdent>::DEFAULT.flex_basis
     }
-    /// Whether the item's basis is its content (CSS `flex-basis: content`)
+    /// Which of its content's sizes the item's basis is, if any (CSS
+    /// `flex-basis: content`, `max-content`, `min-content`, `fit-content`)
     #[inline(always)]
-    fn flex_basis_content(&self) -> bool {
-        false
+    fn flex_basis_content(&self) -> FlexBasisContent {
+        FlexBasisContent::None
     }
     /// The relative rate at which this item grows when it is expanding to fill space
     #[inline(always)]

@@ -30,6 +30,43 @@ pub enum Display {
     /// Out of layout and interaction (CSS `display: none`).
     None,
 }
+/// Which of its content's sizes a flex item's basis is (CSS `flex-basis`'s
+/// keywords), passing over its own width or height.
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BasisContent {
+    /// `content`: its content's size, as a box sized by its content.
+    Content,
+    /// `max-content`: as wide (or tall) as its content lays out unbounded.
+    MaxContent,
+    /// `min-content`: as narrow as its content goes (its longest word).
+    MinContent,
+    /// `fit-content`: its max-content size within the room, at least its
+    /// min-content size.
+    FitContent,
+}
+impl BasisContent {
+    /// The CSS keyword.
+    pub fn css(self) -> &'static str {
+        match self {
+            Self::Content => "content",
+            Self::MaxContent => "max-content",
+            Self::MinContent => "min-content",
+            Self::FitContent => "fit-content",
+        }
+    }
+    /// The keyword's: `"content"`, `"max-content"`, `"min-content"` or
+    /// `"fit-content"`.
+    pub fn parse(text: &str) -> Option<Self> {
+        Some(match text {
+            "content" => Self::Content,
+            "max-content" => Self::MaxContent,
+            "min-content" => Self::MinContent,
+            "fit-content" => Self::FitContent,
+            _ => return None,
+        })
+    }
+}
 /// Whether a flex container's children wrap onto more lines (CSS
 /// `flex-wrap`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -149,10 +186,11 @@ pub struct LayoutOptions {
     /// Its size along its parent's main axis before growing or shrinking
     /// (CSS `flex-basis`).
     pub basis: Option<Length>,
-    /// Its basis is its content's size, not its own (CSS `flex-basis:
-    /// content`), while `basis` is `auto`.
+    /// Its basis is one of its content's sizes, not its own (CSS
+    /// `flex-basis: content`, `max-content`, `min-content`, `fit-content`),
+    /// while `basis` is `auto`.
     #[doc(hidden)]
-    pub basis_content: Option<bool>,
+    pub basis_content: Option<BasisContent>,
     /// Its alignment across its parent's axis, overriding the parent's
     /// (CSS `align-self`).
     pub align_self: Option<Align>,

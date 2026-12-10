@@ -59,6 +59,10 @@ caches as they were.
    item's base size is its content's, measured as an `auto` basis with no
    main size is, its `width` (or `height` in a column) passed over. Taffy
    0.9 has no `content` basis, and an item with a size took the size.
+   `max-content`, `min-content` and `fit-content` (`FlexBasisContent`) pass
+   over it too, and measure the item's base size under `MaxContent`,
+   `MinContent`, or within the container's room (`fit-content`, at least
+   its min-content size), as Chrome does.
 
 Drop the fork when a taffy release keeps the gaps, keys children's
 results by their parent's layout mode, passes known sizes to a leaf's

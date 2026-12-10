@@ -2520,8 +2520,10 @@ fn layout_css(o: &crate::layout::LayoutOptions, css: &mut String) {
     if o.reverse == Some(true) {
         css.push_str("--zr:1;");
     }
-    if o.basis_content == Some(true) && o.basis == Some(Length::Auto) {
-        css.push_str("flex-basis:content;");
+    if let Some(content) = o.basis_content
+        && o.basis == Some(Length::Auto)
+    {
+        let _ = write!(css, "flex-basis:{};", content.css());
     } else if let Some(basis) = o.basis {
         let _ = write!(css, "flex-basis:{};", length(basis));
     }

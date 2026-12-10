@@ -20,7 +20,7 @@ use crate::sys::DefaultCheapStr;
 #[cfg(feature = "block_layout")]
 pub use self::block::{BlockContainerStyle, BlockItemStyle, TextAlign};
 #[cfg(feature = "flexbox")]
-pub use self::flex::{FlexDirection, FlexWrap, FlexboxContainerStyle, FlexboxItemStyle};
+pub use self::flex::{FlexBasisContent, FlexDirection, FlexWrap, FlexboxContainerStyle, FlexboxItemStyle};
 #[cfg(feature = "grid")]
 pub use self::grid::{
     GenericGridPlacement, GenericGridTemplateComponent, GenericRepetition, GridAutoFlow, GridContainerStyle,
@@ -467,10 +467,11 @@ pub struct Style<S: CheapCloneStr = DefaultCheapStr> {
     /// Sets the initial main axis size of the item
     #[cfg(feature = "flexbox")]
     pub flex_basis: Dimension,
-    /// The item's basis is its content (CSS `flex-basis: content`): its
-    /// main size is not its basis. zgx's (see ZGX_PATCH.md).
+    /// Which of its content's sizes the item's basis is (CSS `flex-basis:
+    /// content` and the like): its main size is not its basis. zgx's (see
+    /// ZGX_PATCH.md).
     #[cfg(feature = "flexbox")]
-    pub flex_basis_content: bool,
+    pub flex_basis_content: FlexBasisContent,
     /// The relative rate at which this item grows when it is expanding to fill space
     ///
     /// 0.0 is the default value, and this value must be positive.
@@ -568,7 +569,7 @@ impl<S: CheapCloneStr> Style<S> {
         #[cfg(feature = "flexbox")]
         flex_basis: Dimension::AUTO,
         #[cfg(feature = "flexbox")]
-        flex_basis_content: false,
+        flex_basis_content: FlexBasisContent::None,
         // Grid
         #[cfg(feature = "grid")]
         grid_template_rows: GridTrackVec::new(),
@@ -828,7 +829,7 @@ impl<S: CheapCloneStr> FlexboxItemStyle for Style<S> {
         self.flex_basis
     }
     #[inline(always)]
-    fn flex_basis_content(&self) -> bool {
+    fn flex_basis_content(&self) -> FlexBasisContent {
         self.flex_basis_content
     }
     #[inline(always)]
@@ -852,7 +853,7 @@ impl<T: FlexboxItemStyle> FlexboxItemStyle for &'_ T {
         (*self).flex_basis()
     }
     #[inline(always)]
-    fn flex_basis_content(&self) -> bool {
+    fn flex_basis_content(&self) -> FlexBasisContent {
         (*self).flex_basis_content()
     }
     #[inline(always)]
@@ -1140,7 +1141,7 @@ mod tests {
             #[cfg(feature = "flexbox")]
             flex_basis: super::Dimension::AUTO,
             #[cfg(feature = "flexbox")]
-            flex_basis_content: false,
+            flex_basis_content: super::FlexBasisContent::None,
             size: Size::auto(),
             min_size: Size::auto(),
             max_size: Size::auto(),
