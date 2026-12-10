@@ -41,6 +41,42 @@ overlays_open_and_close_by_their_state :: proc(t: ^testing.T) {
 	testing.expect_value(t, ran, 1)
 }
 
+Toasts_Seen :: struct {
+	runs, showing: int,
+}
+
+@(test)
+the_toasts_showing_are_read_followed_and_cleared :: proc(t: ^testing.T) {
+	h := ui.headless()
+	defer ui.destroy(h)
+	ui.mount(h, ui.column({ui.text({"content"})}))
+	seen: Toasts_Seen
+	e := ui.effect(proc(s: ^Toasts_Seen) {
+		s.runs += 1
+		s.showing = len(ui.toasts_showing())
+	}, &seen)
+	defer ui.release_effect(e)
+	testing.expect_value(t, seen.showing, 0)
+	first := ui.toast({title = "Saved", kind = .Error})
+	second := ui.toast({title = "Copied", kind = .Error})
+	ui.wait(h, 0)
+	shown := ui.toasts_showing()
+	testing.expect_value(t, len(shown), 2)
+	if len(shown) == 2 {
+		testing.expect_value(t, shown[0], ui.Toast_Showing{first, "Saved"})
+		testing.expect_value(t, shown[1], ui.Toast_Showing{second, "Copied"})
+	}
+	// Followed: an effect reading them runs again as they change.
+	testing.expect_value(t, seen.showing, 2)
+	ui.dismiss_toast(first)
+	testing.expect_value(t, seen.showing, 1)
+	ui.clear_toasts()
+	testing.expect_value(t, seen.showing, 0)
+	testing.expect_value(t, len(ui.toasts_showing()), 0)
+	ui.wait(h, 1000)
+	testing.expect(t, !ui.has_text(h, "Copied"))
+}
+
 undone: int
 
 @(test)

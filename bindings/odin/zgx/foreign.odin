@@ -380,8 +380,11 @@ foreign lib {
 	zgx_toast :: proc(runtime: Raw_Runtime, toast: ^Raw_Toast) -> u64 ---
 	zgx_set_tooltip_timing :: proc(timing: ^Tooltip_Timing) ---
 	zgx_dismiss_toast :: proc(runtime: Raw_Runtime, id: u64) ---
+	zgx_clear_toasts :: proc(runtime: Raw_Runtime) ---
+	zgx_toasts_showing :: proc(runtime: Raw_Runtime, f: proc "c" (data, user: rawptr, id: u64, title: [^]u8, len: uint), data, user: rawptr) -> uint ---
 	// The components area's (crates/zgx-c/src/components.rs).
 	zgx_days_in_month :: proc(year: i32, month: u8) -> u8 ---
+	zgx_local_seconds :: proc() -> i64 ---
 	zgx_is_leap_year :: proc(year: i32) -> bool ---
 	zgx_fuzzy_score :: proc(query: [^]u8, query_len: uint, candidate: [^]u8, candidate_len: uint, score: ^i32) -> bool ---
 	zgx_editor_step :: proc(r: rawptr, which: u32) -> bool ---

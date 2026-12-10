@@ -19,6 +19,11 @@ typedef struct zgx_toast_spec {
 } zgx_toast_spec;
 uint64_t zgx_toast(const zgx_runtime *runtime, const zgx_toast_spec *toast);
 void zgx_dismiss_toast(const zgx_runtime *runtime, uint64_t id);
+void zgx_clear_toasts(const zgx_runtime *runtime);
+/* Each toast showing, oldest first, to `f`: its id and title, lent for the
+ * call. How many there are; read in an effect, it follows them. */
+typedef void (*zgx_toast_fn)(void *data, void *user, uint64_t id, const uint8_t *title, size_t len);
+size_t zgx_toasts_showing(const zgx_runtime *runtime, zgx_toast_fn f, void *data, void *user);
 
 /* How tooltips wait on this thread from now on, in ms (null: the system's
  * again): the rest before one shows; how soon after another the next is a

@@ -370,7 +370,7 @@ fn app_api(krate: &str, into: &mut BTreeMap<String, Option<String>>) {
 /// The app crates whose whole API is listed (`app_api`): their modules'
 /// items and their types' methods. The rest list their top-level items
 /// until each is added.
-const WHOLE_CRATES: &[&str] = &["zgx-fx", "zgx-text", "zgx-terminal"];
+const WHOLE_CRATES: &[&str] = &["zgx-fx", "zgx-text", "zgx-terminal", "zgx-components"];
 
 /// The crates apps use beside zgx: each one's top-level items.
 const APP_CRATES: &[&str] = &[
