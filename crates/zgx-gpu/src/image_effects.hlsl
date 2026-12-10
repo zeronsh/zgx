@@ -675,6 +675,20 @@ float4 dithered(Out v_10)
     return float4((((peak > ((bayer + 0.5) / 16.0)) ? (straight_1 / (max(peak, 1e-5)).xxx) : (straight_1 * 0.08)) * tex_3.w), tex_3.w);
 }
 
+float4 supersampled(Out v_11)
+{
+    float2 dx_1 = ddx_fine(v_11.uv);
+    float2 dy_1 = ddy_fine(v_11.uv);
+    float2 x_1 = float2((length(float2(dx_1.x, dy_1.x)) * 0.25), 0.0);
+    float2 y = float2(0.0, (length(float2(dx_1.y, dy_1.y)) * 0.25));
+    float4 _e27 = atlas.SampleLevel(tex_sampler, ((v_11.uv - x_1) - y), 0.0);
+    float4 _e34 = atlas.SampleLevel(tex_sampler, ((v_11.uv + x_1) - y), 0.0);
+    float4 _e42 = atlas.SampleLevel(tex_sampler, ((v_11.uv - x_1) + y), 0.0);
+    float4 _e50 = atlas.SampleLevel(tex_sampler, ((v_11.uv + x_1) + y), 0.0);
+    float4 s = (((_e27 + _e34) + _e42) + _e50);
+    return (s * 0.25);
+}
+
 Out ConstructOut(float4 arg0, float2 arg1, float4 arg2, float2 arg3, float4 arg4, float4 arg5, float4 arg6, float4 arg7, float4 arg8) {
     Out ret = (Out)0;
     ret.position = arg0;
@@ -784,19 +798,26 @@ float4 zgx_image_effect(FragmentInput_zgx_image_effect fragmentinput_zgx_image_e
     }
     v_5 = input;
     float _e10 = v_5.options.w;
-    if ((_e10 < -0.5)) {
+    if ((_e10 < -1.5)) {
         Out _e13 = v_5;
-        const float4 _e14 = characters(_e13);
+        const float4 _e14 = supersampled(_e13);
         tex = _e14;
-        float _e21 = v_5.color.w;
-        v_5.color = float4(1.0, 1.0, 1.0, _e21);
     } else {
-        Out _e23 = v_5;
-        const float4 _e24 = dithered(_e23);
-        tex = _e24;
+        float _e17 = v_5.options.w;
+        if ((_e17 < -0.5)) {
+            Out _e20 = v_5;
+            const float4 _e21 = characters(_e20);
+            tex = _e21;
+            float _e28 = v_5.color.w;
+            v_5.color = float4(1.0, 1.0, 1.0, _e28);
+        } else {
+            Out _e30 = v_5;
+            const float4 _e31 = dithered(_e30);
+            tex = _e31;
+        }
     }
-    Out _e25 = v_5;
-    float4 _e26 = tex;
-    const float4 _e28 = shade_texel(_e25, _e26, true);
-    return _e28;
+    Out _e32 = v_5;
+    float4 _e33 = tex;
+    const float4 _e35 = shade_texel(_e32, _e33, true);
+    return _e35;
 }
