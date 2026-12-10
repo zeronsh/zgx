@@ -16,7 +16,7 @@ import tempfile
 import time
 
 from platform_smoke import stop, wait_for_wm
-from sway_host import sway_config
+from sway_host import sway_config, wait_for_sway_frame
 from wayland_pointer import VirtualPointer
 
 TARGETS = ("tip", "card", "row", "overlay")
@@ -180,6 +180,7 @@ def wayland(binary, output, target):
             while not (sockets := [p for p in pathlib.Path(private).glob("wayland-*") if p.suffix != ".lock"]):
                 assert time.monotonic() < deadline, "no sway socket"
                 time.sleep(.05)
+            wait_for_sway_frame(env, output, OUTPUT)
             display = sockets[0].name
             env["WAYLAND_DISPLAY"] = display
             env.pop("DISPLAY")

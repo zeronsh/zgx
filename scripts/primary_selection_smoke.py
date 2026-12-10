@@ -18,7 +18,7 @@ import tempfile
 import time
 
 from platform_smoke import stop, wait_for_wm
-from sway_host import wait_for_sway_host, sway_config
+from sway_host import wait_for_sway_host, sway_config, wait_for_sway_frame
 
 
 def main():
@@ -60,6 +60,7 @@ def main():
                                   "default_border none\nfor_window [title=\"zgx primary selection\"] floating enable\n")
                 sway = launch("sway", ["sway", "--unsupported-gpu", "--config", str(config)], env)
                 host = wait_for_sway_host(env, args.output, sway)
+                wait_for_sway_frame(env, args.output, (1200, 800))
                 deadline = time.monotonic() + 10
                 while True:
                     sockets = list(pathlib.Path(private).glob("sway-ipc*.sock"))

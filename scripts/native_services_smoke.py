@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Exercise native Wayland file dialogs through a private GTK portal."""
-from sway_host import openbox_command, wait_for_openbox, sway_config
+from sway_host import openbox_command, wait_for_openbox, sway_config, wait_for_sway_frame
 import argparse
 import json
 import os
@@ -72,6 +72,7 @@ def main():
                 if time.monotonic()>deadline: raise RuntimeError('Sway host window missing')
                 time.sleep(.05)
             window = match.group(1)
+            wait_for_sway_frame(env, args.output, (1200, 800))
             def xdo(*parts):
                 subprocess.run(['xdotool', *map(str, parts)], env=env, check=True)
             xdo('windowfocus','--sync',window)

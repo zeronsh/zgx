@@ -18,7 +18,7 @@ import subprocess
 import time
 
 from platform_smoke import private_runtime, stop
-from sway_host import sway_config
+from sway_host import sway_config, wait_for_sway_frame
 
 
 def strings(trace, method):
@@ -76,6 +76,7 @@ def run_session(args, mode, index, cursor_delay_ms):
                 if time.monotonic()>deadline: raise RuntimeError('Sway host window missing')
                 time.sleep(.05)
             window = match.group(1)
+            wait_for_sway_frame(env, args.output, (1200, 800))
             def xdo(*parts):
                 subprocess.run(['xdotool', *map(str, parts)], env=env, check=True)
             xdo('windowfocus','--sync',window)

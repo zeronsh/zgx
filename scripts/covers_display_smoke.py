@@ -10,7 +10,7 @@ Before, it asked for the output's mode in logical pixels (winit takes a
 physical size at the scale a window has as it is first configured, 1 where
 the compositor has said none by then, as Hyprland hasn't): at 1.5, half as
 large again as the output."""
-from sway_host import openbox_command, wait_for_openbox, sway_config
+from sway_host import openbox_command, wait_for_openbox, sway_config, wait_for_sway_frame
 import argparse
 import json
 import os
@@ -68,6 +68,7 @@ def main():
                     raise RuntimeError("owned compositor startup failed")
                 time.sleep(.05)
             env.update(WAYLAND_DISPLAY=displays[0].name, SWAYSOCK=str(sockets[0]))
+            wait_for_sway_frame(env, args.output, MODE)
 
             def ipc(*parts):
                 return json.loads(subprocess.check_output(["swaymsg", "-s", str(sockets[0]), *map(str, parts)],

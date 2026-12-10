@@ -17,7 +17,7 @@ import tempfile
 import time
 
 from platform_smoke import stop, wait_for_wm
-from sway_host import wait_for_sway_host, sway_config
+from sway_host import wait_for_sway_host, sway_config, wait_for_sway_frame
 
 TITLE = "zgx selectable text"
 LINE = "A transcript line in a virtual list of 10,000 (line {})"
@@ -62,6 +62,7 @@ def main():
                                   f"default_border none\nfor_window [title=\"{TITLE}\"] floating enable\n")
                 sway = launch("sway", ["sway", "--unsupported-gpu", "--config", str(config)], env)
                 host = wait_for_sway_host(env, args.output, sway)
+                wait_for_sway_frame(env, args.output, (1200, 800))
                 deadline = time.monotonic() + 10
                 while True:
                     sockets = list(pathlib.Path(private).glob("sway-ipc*.sock"))

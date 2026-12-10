@@ -2,7 +2,7 @@
 """Owned X11/Wayland desktop: window controls and native application D-Bus events."""
 import argparse, json, os, pathlib, re, select, shutil, subprocess, time
 from platform_smoke import private_runtime, stop
-from sway_host import openbox_command, wait_for_openbox, wait_for_sway_host, sway_config
+from sway_host import openbox_command, wait_for_openbox, wait_for_sway_host, sway_config, wait_for_sway_frame
 
 def main():
     p=argparse.ArgumentParser(description=__doc__)
@@ -30,6 +30,7 @@ def main():
                 config=pathlib.Path(private,'sway.conf');sway_config(config, 'xwayland disable\nseat seat0 fallback true\noutput * mode 1200x800\ndefault_border none\nfor_window [title="zgx native platform"] floating enable\n')
                 (a.output/'sway.conf').write_text(config.read_text());sway=launch('sway',['sway','--unsupported-gpu','--config',str(config)])
                 host=wait_for_sway_host(env,a.output,sway)
+                wait_for_sway_frame(env,a.output,(1200,800))
                 deadline=time.monotonic()+10
                 while True:
                     sockets=list(pathlib.Path(private).glob('sway-ipc*.sock'));displays=[x for x in pathlib.Path(private).glob('wayland-*') if x.suffix!='.lock']
