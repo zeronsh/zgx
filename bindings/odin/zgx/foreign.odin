@@ -539,6 +539,7 @@ foreign lib {
 	zgx_anime_table_new :: proc() -> rawptr ---
 	zgx_anime_table_free :: proc(table: rawptr) ---
 	zgx_anime_put :: proc(table: rawptr, key: [^]u8, key_len: uint, value: ^Raw_Anime_Value) ---
+	zgx_anime_ready :: proc() -> bool ---
 	zgx_animate :: proc(targets: [^]u8, len: uint, params: rawptr, why: Raw_Text_Fn, data, user: rawptr) -> rawptr ---
 	zgx_anime_set :: proc(targets: [^]u8, len: uint, props: rawptr, why: Raw_Text_Fn, data, user: rawptr) -> bool ---
 	zgx_animation_do :: proc(animation: rawptr, op: u32, arg: f64) -> f64 ---

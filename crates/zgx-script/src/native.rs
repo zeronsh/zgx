@@ -644,6 +644,9 @@ fn keep(view: View, copy: Copied, built: (bool, bool)) -> View {
             let Some(copy) = copy.take() else {
                 return;
             };
+            // The tree's own cleanups: the build in its place calls them as
+            // it goes, not this one (what they let go of, it holds).
+            let carried = copy.cleanups();
             // SAFETY: the copy's texts, and the caller's states and
             // functions, live as long as the view.
             let again = unsafe { tree_view(&copy.raw(), composed) };
@@ -663,9 +666,29 @@ fn keep(view: View, copy: Copied, built: (bool, bool)) -> View {
                     scene.reorder_children(parent, &order);
                 }
                 drop(scene);
+                let was = CARRIED.replace(carried);
                 ui.remove(node);
+                CARRIED.set(was);
             });
         });
+    })
+}
+
+thread_local! {
+    /// While a kept tree's first build goes for the one in its place: the
+    /// tree's own `on_cleanup` calls, which that build makes again and calls
+    /// as it goes (`carried`).
+    static CARRIED: std::cell::Cell<Vec<(u64, u64, u64)>> = const { std::cell::Cell::new(Vec::new()) };
+}
+/// Whether cleanup `call` (function, data, user) goes with a kept tree's
+/// build that another took the place of: the data it lets go of is that
+/// one's now.
+pub(crate) fn carried(call: (u64, u64, u64)) -> bool {
+    CARRIED.with(|c| {
+        let calls = c.take();
+        let found = calls.contains(&call);
+        c.set(calls);
+        found
     })
 }
 
@@ -714,6 +737,14 @@ impl Copied {
             kids: kids.into(),
             _text: text,
         }
+    }
+    /// Its `on_cleanup` calls (function, data, user).
+    fn cleanups(&self) -> Vec<(u64, u64, u64)> {
+        self.props
+            .iter()
+            .filter(|p| p.prop == areas::reactive::extra::ON_CLEANUP && p.tag == tag::FN)
+            .map(|p| (p.a, p.b, p.c))
+            .collect()
     }
     fn raw(&self) -> RawTree {
         RawTree {

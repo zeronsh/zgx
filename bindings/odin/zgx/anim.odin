@@ -188,7 +188,7 @@ Anime_Value :: union {
 	Path_Value,
 }
 // One tween of a property: where it goes (and from where), when and how.
-// A duration or delay below 0 is the animation's.
+// A duration or delay left 0 is the animation's.
 Tween :: struct {
 	to, from:        Anime_Scalar,
 	duration, delay: f64,
@@ -335,7 +335,7 @@ anime_raw :: proc(v: Anime_Value) -> Raw_Anime_Value {
 		t := zgx_anime_table_new()
 		if e.to != nil {anime_put(t, "to", anime_scalar(e.to))}
 		if e.from != nil {anime_put(t, "from", anime_scalar(e.from))}
-		if e.duration >= 0 {anime_put(t, "duration", {tag = ANIME_NUM, num = e.duration})}
+		if e.duration > 0 {anime_put(t, "duration", {tag = ANIME_NUM, num = e.duration})}
 		if e.delay > 0 {anime_put(t, "delay", {tag = ANIME_NUM, num = e.delay})}
 		if e.ease != "" {anime_put(t, "ease", anime_text(e.ease))}
 		return {tag = ANIME_TABLE, ptr = t}

@@ -41,9 +41,12 @@ Each_Motion :: struct {
 	live:        int,
 	watch:       Effect,
 	started:     bool,
-	next:        u64,
 	// Where a drag would drop.
 	target:      ^Each_Entry,
+	// Entries whose rows went: let go of at the next change, once their
+	// rows are surely gone (a row's own cleanup runs too as a kept tree is
+	// built again, its entry still shown).
+	dead:        [dynamic]^Each_Entry,
 	// Rows to play `enter` on once mounted, and the timer that does.
 	entering:    [dynamic]u64,
 	enter_timer: Timer,
@@ -54,6 +57,10 @@ Each_Motion :: struct {
 each_entries: map[^Each_Entry]struct{}
 @(private, thread_local)
 each_leaving: map[Animation]^Each_Entry
+// Every row's number, its id's: unique on the thread, as what anime's
+// selectors find is.
+@(private, thread_local)
+each_rows: u64
 
 @(private)
 moves :: proc(e: Each) -> bool {
@@ -105,6 +112,8 @@ clone_props :: proc(props: []Anime_Prop) -> []Anime_Prop {
 // made, and rows whose keys went leave (playing `exit`) or just go.
 @(private)
 each_change :: proc(s: ^Each_Motion, keys: []u64) {
+	for en in s.dead {each_entry_free(en)}
+	clear(&s.dead)
 	live := make(map[u64]^Each_Entry, len(s.entries), context.temp_allocator)
 	for en in s.entries {
 		if !en.leaving {live[en.key] = en}
@@ -120,11 +129,11 @@ each_change :: proc(s: ^Each_Motion, keys: []u64) {
 				set(en.at, i)
 			}
 		} else {
-			s.next += 1
+			each_rows += 1
 			en = new(Each_Entry)
 			en^ = {
 				s        = s,
-				gen      = s.next,
+				gen      = each_rows,
 				key      = k,
 				index    = i,
 				at       = state(i),
@@ -154,6 +163,8 @@ each_change :: proc(s: ^Each_Motion, keys: []u64) {
 				release_animation(a)
 				each_gone(en)
 			})
+		} else {
+			append(&s.dead, en)
 		}
 	}
 	// Leaving rows keep their place in the order (it decides what paints
@@ -206,18 +217,20 @@ each_gone :: proc(en: ^Each_Entry) {
 			break
 		}
 	}
+	append(&s.dead, en)
 	set(s.count, len(s.entries))
 }
 
 @(private)
 each_motion_row :: proc(r: Row) -> Node {
 	s := cast(^Each_Motion)r.data
+	// Rows that enter and leave are found by id: the engine made before the
+	// first row is, its elements anime's from the start.
+	if len(s.e.enter) > 0 || len(s.e.exit) > 0 {zgx_anime_ready()}
 	en := s.entries[r.index]
 	item := Row{index = en.index, key = en.key, at = en.at, data = s.e.data}
 	args := make([dynamic]Arg, context.temp_allocator)
-	append(&args, id(fmt.tprintf("zgx-each-%d", en.gen)), ref(en.r), on_cleanup(proc(data: rawptr) {
-			each_entry_free(cast(^Each_Entry)data)
-		}, en))
+	append(&args, ref(en.r))
 	if s.e.animate {
 		append(&args, layout(.Position))
 		if s.e.move_ms > 0 {append(&args, layout_duration(s.e.move_ms))}
@@ -281,7 +294,10 @@ each_motion_row :: proc(r: Row) -> Node {
 			}, en),
 		)
 	}
-	append(&args, s.e.row(item))
+	// What enters and leaves: inside the row, apart from what slides it
+	// (anime's id and a layout move on one node would end the exit as it
+	// starts).
+	append(&args, column({id(fmt.tprintf("zgx-each-%d", en.gen)), s.e.row(item)}))
 	if s.e.reorder != nil {
 		// Where a drag would drop, over the row's edge.
 		append(&args, div({absolute(), left(0), right(0), top(0), h(2), bg(.Accent), aria_hidden(), hidden(en.no_above)}))
@@ -306,7 +322,7 @@ each_target :: proc(s: ^Each_Motion, en: ^Each_Entry, after: bool) {
 	}
 }
 
-// A row unmounted: its entry goes (unless the list took it first).
+// An entry whose row went, or the list's as it goes.
 @(private)
 each_entry_free :: proc(en: ^Each_Entry) {
 	if en not_in each_entries {return}
@@ -342,7 +358,9 @@ each_motion_free :: proc(s: ^Each_Motion) {
 	release_effect(s.watch)
 	if s.enter_timer != nil {stop(s.enter_timer)}
 	for en in s.entries {each_entry_free(en)}
+	for en in s.dead {each_entry_free(en)}
 	delete(s.entries)
+	delete(s.dead)
 	delete(s.entering)
 	delete(s.e.enter)
 	delete(s.e.exit)
