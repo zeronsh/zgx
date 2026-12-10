@@ -209,3 +209,63 @@ fn inset_edges_between_pixels_cover_their_pixel_partly() {
         );
     }
 }
+
+/// A circle clip shape (CSS `clip-path: circle()`) cuts the box and what it
+/// holds to the circle, its edge antialiased; as a layer, its composite
+/// too. Hit tests find nothing outside it, nor anything it holds there.
+#[test]
+fn circles_cut_a_box_and_what_it_holds_and_take_the_pointer_inside() {
+    let _gpu_fixture = gpu_fixture();
+    for (direct, mut gpu) in renderers() {
+        let mut scene = scene();
+        let card = card(&mut scene, 0.);
+        let circle = |radius| ClipShape::Circle {
+            radius,
+            at: (Percent(0.5), Percent(0.5)),
+        };
+        scene.set_clip_shape(card, Some(circle(ShapeRadius::ClosestSide)));
+        let (_, p) = render(&mut gpu, &mut scene);
+        assert_eq!(pixel(&p, 100, 100), RED, "direct={direct}");
+        assert_eq!(pixel(&p, 52, 100), RED, "direct={direct}");
+        assert_eq!(pixel(&p, 56, 56), CLEAR, "direct={direct}");
+        assert_eq!(pixel(&p, 143, 143), CLEAR, "direct={direct}");
+        // 50.2 from the centre: a fifth of the pixel covered, about.
+        let edge = pixel(&p, 135, 135)[3];
+        assert!((20..=110).contains(&edge), "edge {edge}; direct={direct}");
+        let child = scene.children(card)[0];
+        assert_eq!(scene.hit_test(100., 100.), Some(child));
+        assert_eq!(scene.hit_test(56., 56.), Some(scene.root()));
+        // A quarter of the diagonal over √2 (25 px), at the top left.
+        scene.set_clip_shape(
+            card,
+            Some(ClipShape::Circle {
+                radius: ShapeRadius::Length(Percent(0.25)),
+                at: (Px(25.), Px(25.)),
+            }),
+        );
+        let (_, p) = render(&mut gpu, &mut scene);
+        assert_eq!(pixel(&p, 75, 75), RED, "direct={direct}");
+        assert_eq!(pixel(&p, 75, 52), RED, "direct={direct}");
+        assert_eq!(pixel(&p, 100, 100), CLEAR, "direct={direct}");
+        // A layer: cut as it composites.
+        scene.set_clip_shape(card, Some(circle(ShapeRadius::FarthestSide)));
+        scene.set_effects(
+            card,
+            Effects {
+                opacity: 0.5,
+                ..Default::default()
+            },
+        );
+        let (_, p) = render(&mut gpu, &mut scene);
+        let half = pixel(&p, 100, 100)[3];
+        assert!((120..=135).contains(&half), "half {half}; direct={direct}");
+        // Farthest side: 50 too, in a square box.
+        assert_eq!(pixel(&p, 56, 56), CLEAR, "direct={direct}");
+        // Unset, the box shows whole.
+        scene.set_clip_shape(card, None);
+        scene.set_effects(card, Effects::default());
+        let (_, p) = render(&mut gpu, &mut scene);
+        assert_eq!(pixel(&p, 56, 56), RED, "direct={direct}");
+        assert_eq!(scene.clip_shape(card), None);
+    }
+}

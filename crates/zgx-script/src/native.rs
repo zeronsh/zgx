@@ -172,6 +172,12 @@ pub mod tag {
     /// document an editor holds once with its binding, an edit costing the
     /// chunks it touched (`compose::text_area_value`).
     pub const STATE_TEXT: u8 = 20;
+    /// A clip shape (`clip_path`): `word` its kind, 0 a circle. A circle's
+    /// radius is `a` (an `f32`'s bits) by `b`'s low byte (0 points, 1 a
+    /// fraction of the box's diagonal over √2, 2 to the nearest side, 3 the
+    /// farthest), its centre `c` (two `f32`s, x in the low half), each a
+    /// fraction of the box where `b`'s bit 8 (x) or 9 (y) is set.
+    pub const CLIP_SHAPE: u8 = 21;
 }
 
 /// A gradient's stop: where (0 to 1) and its colour, 0xRRGGBBAA.
@@ -1380,7 +1386,7 @@ pub(crate) fn lit(p: &RawProp) -> Option<Lit> {
             }
             return MADE.with(|made| made.get(p.word as usize).cloned());
         }
-        tag::STR | tag::PAIR..=tag::SHADOWS => return rare_lit(p),
+        tag::STR | tag::PAIR..=tag::SHADOWS | tag::CLIP_SHAPE => return rare_lit(p),
         _ => return None,
     })
 }
@@ -1403,6 +1409,7 @@ fn rare_lit(p: &RawProp) -> Option<Lit> {
         }),
         // SAFETY: the caller's: the tree's arrays, live while it builds.
         tag::GRADIENT | tag::RADIAL => return unsafe { gradient_lit(p) },
+        tag::CLIP_SHAPE => return clip_lit(p),
         tag::SHADOWS if p.a != 0 => {
             // SAFETY: as the gradients'.
             let raw = unsafe {
@@ -1424,6 +1431,37 @@ fn rare_lit(p: &RawProp) -> Option<Lit> {
         }
         _ => return None,
     })
+}
+/// A clip shape as a script's (`node::clip_shape`), as `tag::CLIP_SHAPE`
+/// packs it.
+#[cold]
+#[inline(never)]
+fn clip_lit(p: &RawProp) -> Option<Lit> {
+    use zgx::layout::Length;
+    use zgx::scene::{ClipShape, ShapeRadius};
+    if p.word != 0 {
+        return None;
+    }
+    let value = f32::from_bits(p.a as u32);
+    let radius = match p.b & 0xff {
+        0 => ShapeRadius::Length(Length::Px(value)),
+        1 => ShapeRadius::Length(Length::Percent(value)),
+        2 => ShapeRadius::ClosestSide,
+        3 => ShapeRadius::FarthestSide,
+        _ => return None,
+    };
+    let length = |value: f32, fraction: bool| match fraction {
+        true => Length::Percent(value),
+        false => Length::Px(value),
+    };
+    let at = (
+        length(f32::from_bits(p.c as u32), p.b & 0x100 != 0),
+        length(f32::from_bits((p.c >> 32) as u32), p.b & 0x200 != 0),
+    );
+    let shape = ClipShape::Circle { radius, at };
+    Some(Lit::Gradient(std::sync::Arc::new(
+        crate::node::GradientLit::Shape(shape),
+    )))
 }
 fn rgba(word: u32) -> Color {
     let [r, g, b, a] = word.to_be_bytes();

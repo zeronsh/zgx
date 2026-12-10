@@ -160,6 +160,7 @@ fn generated() -> String {
         ("RADIAL", tag::RADIAL),
         ("SHADOWS", tag::SHADOWS),
         ("STATE_TEXT", tag::STATE_TEXT),
+        ("CLIP_SHAPE", tag::CLIP_SHAPE),
     ] {
         writeln!(w, "TAG_{name} :: u8({value})").unwrap();
     }
@@ -317,6 +318,8 @@ const TAKES: &[(&str, &[&str])] = &[
     ("gradient", &["gradient", "mask_gradient", "text_gradient"]),
     // A radial gradient's centre, radius and stops.
     ("radial", &["radial", "mask_radial", "text_radial"]),
+    // A clip shape: a circle.
+    ("clip", &["clip_path"]),
     ("Font_Token Token", &["font"]),
     // A grid's columns: a count, or tracks ("1fr 2fr", "repeat(3, 1fr)").
     ("f32 string", &["cols", "rows"]),
@@ -505,6 +508,10 @@ fn styles() -> String {
                     "radial" => (
                         "radial",
                         format!("(r: Radial_Gradient) -> Prop {{return radial_prop(.{id}, r)}}"),
+                    ),
+                    "clip" => (
+                        "clip",
+                        format!("(c: Clip_Shape) -> Prop {{return clip_prop(.{id}, c)}}"),
                     ),
                     "gradient" => (
                         "gradient",

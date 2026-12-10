@@ -863,6 +863,8 @@ pub(crate) struct LayerStyles {
     pub(crate) text: Option<crate::decoration::Gradient>,
     /// `Styled::drop_shadow`.
     pub(crate) drop_shadow: Option<crate::scene::DropShadow>,
+    /// `Styled::clip_shape`.
+    pub(crate) clip_shape: Option<crate::scene::ClipShape>,
 }
 impl ColdStyles {
     /// What paints it as a layer, to set one.
@@ -880,6 +882,10 @@ impl ColdStyles {
     /// `Styled::drop_shadow`.
     pub(crate) fn drop_shadow(&self) -> Option<crate::scene::DropShadow> {
         self.layers.as_ref()?.drop_shadow
+    }
+    /// `Styled::clip_shape`.
+    pub(crate) fn clip_shape(&self) -> Option<&crate::scene::ClipShape> {
+        self.layers.as_ref()?.clip_shape.as_ref()
     }
 }
 /// How an image sits in its box: `Styled::object_fit` and `object_position`.
@@ -1106,6 +1112,9 @@ impl RareStyles {
                 }
                 if theirs.drop_shadow.is_some() {
                     mine.drop_shadow = theirs.drop_shadow;
+                }
+                if theirs.clip_shape.is_some() {
+                    mine.clip_shape = theirs.clip_shape.clone();
                 }
             }
             if theirs.z.is_some() {
@@ -2936,6 +2945,15 @@ pub trait Styled: Sized {
             .fields_mut(bit::CLIP_INSET)
             .overflow_mut()
             .clip_inset = Some(inset);
+        self
+    }
+    /// Clip the view and its descendants to `shape` in its box (CSS
+    /// `clip-path`'s basic shapes, `ClipShape`): painted, antialiased, and
+    /// hit only inside it; inside `clip_inset` too, if it has one.
+    #[doc(hidden)]
+    fn clip_shape(mut self, shape: crate::scene::ClipShape) -> Self {
+        let cold = self.styles_mut().rare_mut().cold.get_or_insert_default();
+        cold.layers_mut().clip_shape = Some(shape);
         self
     }
     /// Where `mask`'s image lies, from the node's laid-out origin.

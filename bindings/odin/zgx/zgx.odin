@@ -326,6 +326,63 @@ radial_prop :: proc(s: Style, r: Radial_Gradient) -> Prop {
 		c = u64(uintptr(shape)),
 	}
 }
+// A clip shape (CSS `clip-path`): the element and what it holds paint, and
+// take the pointer, only inside it, its edge antialiased.
+Clip_Shape :: union {
+	Clip_Circle,
+}
+// A circle (CSS `circle()`): its radius in points, `ui.pct` of the box's
+// diagonal over √2, or to its nearest or farthest side (unsaid, the
+// nearest); its centre in points or `ui.pct` of the box (unsaid, the middle).
+Clip_Circle :: struct {
+	radius: union {
+		f32,
+		Percent,
+		Clip_Side,
+	},
+	x, y:   union {
+		f32,
+		Percent,
+	},
+}
+Clip_Side :: enum u8 {
+	Closest_Side,
+	Farthest_Side,
+}
+@(private)
+clip_prop :: proc(s: Style, c: Clip_Shape) -> Prop {
+	switch shape in c {
+	case Clip_Circle:
+		value, kind: f32 = 0, 2
+		switch r in shape.radius {
+		case f32:
+			value, kind = r, 0
+		case Percent:
+			value, kind = r.fraction, 1
+		case Clip_Side:
+			kind = 2 if r == .Closest_Side else 3
+		}
+		at := [2]f32{0.5, 0.5}
+		fractions: u64 = 0x300
+		for side, i in ([2]type_of(shape.x){shape.x, shape.y}) {
+			switch v in side {
+			case f32:
+				at[i] = v
+				fractions &~= 0x100 << uint(i)
+			case Percent:
+				at[i] = v.fraction
+			}
+		}
+		return {
+			prop = u16(s),
+			tag = TAG_CLIP_SHAPE,
+			a = u64(transmute(u32)value),
+			b = u64(kind) | fractions,
+			c = pack(at[0], at[1]),
+		}
+	}
+	return {prop = u16(s), tag = TAG_CLIP_SHAPE, word = 0xff}
+}
 @(private)
 shadows_prop :: proc(s: Style, shadows: []Shadow) -> Prop {
 	copied := make([]Shadow, len(shadows), context.temp_allocator)

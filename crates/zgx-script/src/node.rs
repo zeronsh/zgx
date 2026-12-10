@@ -2116,12 +2116,33 @@ pub(crate) struct RadialLit {
     pub radius: f32,
     pub stops: zgx::decoration::RadialStops,
 }
-/// One `Lit` variant for both: a third with a heap pointer takes `Lit`'s drop
-/// out of line, and every styled node pays for it.
+/// One `Lit` variant for both, and a clip shape (`clip_path`): a third with
+/// a heap pointer takes `Lit`'s drop out of line, and every styled node pays
+/// for it.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum GradientLit {
     Linear(f32, Arc<[GradientStop]>),
     Radial(RadialLit),
+    Shape(zgx::scene::ClipShape),
+}
+/// What `clip_path` is told when it can't cut what it was given.
+const CLIP_PATH: &str = "`clip_path` takes { circle = radius, at = { x, y } }: a radius in points, \"50%\", \"closest_side\" or \"farthest_side\", a centre in points or percent";
+/// A `clip_path` table: `{ circle = radius, at = { x, y } }`.
+fn clip_shape(value: &Value) -> Option<zgx::scene::ClipShape> {
+    use zgx::scene::ShapeRadius;
+    let radius = match value.field("circle")? {
+        Value::Str(s) if &**s == "closest_side" => ShapeRadius::ClosestSide,
+        Value::Str(s) if &**s == "farthest_side" => ShapeRadius::FarthestSide,
+        Value::Bool(true) => ShapeRadius::ClosestSide,
+        radius => ShapeRadius::Length(length(radius)?),
+    };
+    let half = Length::Percent(0.5);
+    let at = match value.field("at") {
+        None | Some(Value::Nil) => (half, half),
+        Some(Value::List(at)) if at.len() == 2 => (length(&at[0])?, length(&at[1])?),
+        Some(_) => return None,
+    };
+    Some(zgx::scene::ClipShape::Circle { radius, at })
 }
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Lit {
@@ -2290,6 +2311,8 @@ pub(crate) enum Ty {
     Shadow,
     Gradient,
     Radial,
+    /// A clip shape: `{ circle = radius, at = { x, y } }`.
+    ClipShape,
     Corners,
     /// Wrapping: a boolean, or `"balance"`.
     Wrap,
@@ -2386,6 +2409,8 @@ props! {
     "rotate" => Rotate: Num, "skew" => Skew: Num, "skew_x" => SkewX: Num, "skew_y" => SkewY: Num,
     "rotate_x" => RotateX: Num, "rotate_y" => RotateY: Num, "perspective" => Perspective: Num,
     "origin" => Origin: Pair,
+    // A clip shape (CSS `clip-path`).
+    "clip_path" => ClipPath: ClipShape,
 }
 
 /// Per-script data the `ui` library reads.
@@ -3439,6 +3464,7 @@ fn refused_lit(value: &Value, ty: Ty, name: &str) -> mlua::Result<Lit> {
             .err()
             .map(|why| format!("`{name}`: {why}")),
         (Ty::Radial, _) => return Err(mlua::Error::runtime(RADIAL_STOPS)),
+        (Ty::ClipShape, _) => return Err(mlua::Error::runtime(CLIP_PATH)),
         (Ty::Len, Value::Str(s)) => match s.parse::<SizeCalc>() {
             Ok(_) if takes_size_math(name) => return Ok(Lit::Str(s.clone())),
             Ok(_) => Some(format!(
@@ -3624,6 +3650,7 @@ pub(crate) fn lit(value: &Value, ty: Ty) -> Option<Lit> {
                 stops.into(),
             )))
         }
+        (Ty::ClipShape, v) => Lit::Gradient(Arc::new(GradientLit::Shape(clip_shape(v)?))),
         (Ty::Corners, Value::List(r)) if r.len() == 4 => Lit::Corners(Corners {
             top_left: r[0].as_f64()? as f32,
             top_right: r[1].as_f64()? as f32,

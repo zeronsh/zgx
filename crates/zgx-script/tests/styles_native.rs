@@ -190,3 +190,88 @@ fn gradients_and_shadows_from_arrays_reach_the_scene() {
         (2., 4., 3., shadow.color)
     );
 }
+
+/// A clip shape as a binding packs it (`tag::CLIP_SHAPE`): a circle's
+/// radius in points, a fraction or to a side, its centre in points or
+/// fractions; the scene has it as a script's `clip_path` gives it.
+#[test]
+fn a_clip_shape_from_a_binding_reaches_the_scene() {
+    use zgx::layout::Length::{Percent, Px};
+    use zgx::scene::{ClipShape, ShapeRadius};
+    let pack = |x: f32, y: f32| u64::from(x.to_bits()) | (u64::from(y.to_bits()) << 32);
+    let clip = |a: f32, b: u64, at: (f32, f32)| RawProp {
+        prop: style("clip_path"),
+        tag: tag::CLIP_SHAPE,
+        slot: 0,
+        word: 0,
+        a: u64::from(a.to_bits()),
+        b,
+        c: pack(at.0, at.1),
+    };
+    let props = [
+        clip(0., 2 | 0x300, (0.5, 0.5)),
+        clip(4., 0x200, (2., 0.)),
+        clip(0.4, 1 | 0x100, (0.25, 6.)),
+        clip(0., 3 | 0x300, (0.5, 0.5)),
+    ];
+    let mut tree = (Vec::new(), Vec::new());
+    for p in &props {
+        tree.0.push(RawNode {
+            kind: kind::DIV,
+            flags: 0,
+            props: tree.1.len() as u32,
+            props_len: 3,
+            kids: 0,
+            kids_len: 0,
+        });
+        tree.1.extend([*p, num("w", 20.), num("h", 20.)]);
+    }
+    let kids = [0u32, 1, 2, 3];
+    tree.0.push(RawNode {
+        kind: kind::COLUMN,
+        flags: 0,
+        props: tree.1.len() as u32,
+        props_len: 0,
+        kids: 0,
+        kids_len: 4,
+    });
+    let raw = RawTree {
+        nodes: tree.0.as_ptr(),
+        nodes_len: tree.0.len(),
+        props: tree.1.as_ptr(),
+        props_len: tree.1.len(),
+        kids: kids.as_ptr(),
+        kids_len: kids.len(),
+    };
+    let mut ui = Ui::new(400., 300.);
+    // SAFETY: a whole tree, live through the call.
+    ui.mount(unsafe { zgx_script::native::build(&raw) });
+    ui.prepare_frame();
+    let scene = ui.scene.borrow();
+    let shapes: Vec<_> = nodes(&ui)
+        .into_iter()
+        .filter_map(|at| scene.clip_shape(at).cloned())
+        .collect();
+    let middle = (Percent(0.5), Percent(0.5));
+    assert_eq!(
+        shapes,
+        [
+            ClipShape::Circle {
+                radius: ShapeRadius::ClosestSide,
+                at: middle,
+            },
+            ClipShape::Circle {
+                radius: ShapeRadius::Length(Px(4.)),
+                at: (Px(2.), Percent(0.)),
+            },
+            ClipShape::Circle {
+                radius: ShapeRadius::Length(Percent(0.4)),
+                at: (Percent(0.25), Px(6.)),
+            },
+            ClipShape::Circle {
+                radius: ShapeRadius::FarthestSide,
+                at: middle,
+            },
+        ]
+    );
+}

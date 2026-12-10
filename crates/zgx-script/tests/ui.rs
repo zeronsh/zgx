@@ -733,6 +733,57 @@ fn gradient_text_reaches_the_scene() {
     assert!(scene.is_layer(ids[0]) && !scene.is_layer(ids[2]));
 }
 
+/// `clip_path = { circle = …, at = … }` clips a node to a circle (CSS's
+/// `clip-path: circle()`): a radius in points, percent or to a side, a
+/// centre in points or percent (the middle unsaid), following a state; a
+/// shape it can't cut is an error saying what it takes.
+#[test]
+fn clip_path_circles_reach_the_scene_and_follow_state() {
+    use zgx::layout::Length::{Percent, Px};
+    use zgx::scene::{ClipShape, ShapeRadius};
+    let mut h = Harness::inline(
+        r##"local r = ui.state("r", 10)
+        return ui.column {
+            ui.div { id = "plain", w = 20, h = 20, clip_path = { circle = true } },
+            ui.div { id = "placed", w = 20, h = 20,
+                clip_path = { circle = "farthest_side", at = { 4, "25%" } } },
+            ui.div { id = "part", w = 20, h = 20, clip_path = { circle = "40%" } },
+            ui.div { id = "live", w = 20, h = 20,
+                clip_path = function() return { circle = r:get() } end },
+            ui.button { id = "grow", on_click = function() r:set(30) end, "grow" } }"##,
+    );
+    h.ui.prepare_frame();
+    let ids = ["plain", "placed", "part", "live"].map(|id| h.find(id).unwrap());
+    let middle = (Percent(0.5), Percent(0.5));
+    let circle = |radius, at| Some(ClipShape::Circle { radius, at });
+    {
+        let scene = h.ui.scene.borrow();
+        let shapes = ids.map(|id| scene.clip_shape(id).cloned());
+        assert_eq!(
+            shapes,
+            [
+                circle(ShapeRadius::ClosestSide, middle),
+                circle(ShapeRadius::FarthestSide, (Px(4.), Percent(0.25))),
+                circle(ShapeRadius::Length(Percent(0.4)), middle),
+                circle(ShapeRadius::Length(Px(10.)), middle),
+            ]
+        );
+    }
+    h.click("grow");
+    h.frames(2);
+    assert_eq!(
+        h.ui.scene.borrow().clip_shape(ids[3]).cloned(),
+        circle(ShapeRadius::Length(Px(30.)), middle)
+    );
+    let code = r##"return ui.div { w = 20, h = 20, clip_path = { square = 3 } }"##;
+    let error = zgx_script::testing::TestApp::try_new(|runtime| {
+        zgx_script::ScriptHost::inline(runtime, "app", code)
+    })
+    .err()
+    .expect("a shape it can't cut is an error");
+    assert!(error.contains("circle = radius"), "{error}");
+}
+
 /// `mask_gradient` and `mask_radial` reach the scene as gradient masks.
 #[test]
 fn gradient_masks_reach_the_scene() {
