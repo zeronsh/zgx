@@ -201,12 +201,21 @@ float4 fs_across(FragmentInput_fs_across fragmentinput_fs_across) : SV_Target0
     return (_e112 / (_e113).xxxx);
 }
 
+int2 naga_mod(int2 lhs, int2 rhs) {
+    int2 divisor = ((lhs == int(-2147483647 - 1) & rhs == -1) | (rhs == 0)) ? 1 : rhs;
+    return lhs - (lhs / divisor) * divisor;
+}
+
 int2 naga_f2i32(float2 value) {
     return int2(clamp(value, -2147483600.0, 2147483500.0));
 }
 
 int4 naga_f2i32(float4 value) {
     return int4(clamp(value, -2147483600.0, 2147483500.0));
+}
+
+uint naga_f2u32(float value) {
+    return uint(clamp(value, 0.0, 4294967000.0));
 }
 
 float4 fs_down(FragmentInput_fs_down fragmentinput_fs_down) : SV_Target0
@@ -218,6 +227,7 @@ float4 fs_down(FragmentInput_fs_down fragmentinput_fs_down) : SV_Target0
     int k_1 = (int)0;
     bool local_1 = (bool)0;
     float4 color = (float4)0;
+    float2 m = (float2)0;
     bool local_2 = (bool)0;
 
     const bool _e1 = inside(v_1);
@@ -279,27 +289,48 @@ float4 fs_down(FragmentInput_fs_down fragmentinput_fs_down) : SV_Target0
     float _e85 = total_1;
     color = (_e84 / (_e85).xxxx);
     if ((v_1.border.x > 0.5)) {
-        float2 m = floor((v_1.shape.xy + ((v_1.position.xy - v_1.rect.xy) * v_1.shape.zw)));
+        uint flags = naga_f2u32((v_1.border.x + 0.5));
+        bool2 wraps = bool2(((flags & 2u) != 0u), ((flags & 4u) != 0u));
         float2 dims = float2(NagaDimensions2D(mask));
-        if (all((m >= (0.0).xx))) {
-            local_2 = all((m < dims));
+        m = (v_1.shape.xy + ((v_1.position.xy - v_1.rect.xy) * v_1.shape.zw));
+        float2 _e122 = m;
+        float2 _e123 = m;
+        float2 _e124 = m;
+        m = (wraps ? (_e123 - (floor((_e124 / dims)) * dims)) : _e122);
+        float2 _e130 = m;
+        if (all((_e130 >= (0.0).xx))) {
+            float2 _e137 = m;
+            local_2 = all((_e137 < dims));
         } else {
             local_2 = false;
         }
-        bool _e117 = local_2;
-        if (_e117) {
-            float4 _e118 = color;
-            float4 _e122 = mask.Load(int3(naga_f2i32(m), int(0)));
-            color = (_e118 * _e122.w);
+        bool _e141 = local_2;
+        if (_e141) {
+            float2 _e142 = m;
+            float2 t = (_e142 - (0.5).xx);
+            float2 f_1 = frac(t);
+            int2 n_1 = naga_f2i32(dims);
+            int2 last = asint(asuint(n_1) - asuint((int(1)).xx));
+            int2 i_1 = naga_f2i32(floor(t));
+            int2 a = (wraps ? naga_mod(asint(asuint(i_1) + asuint(n_1)), n_1) : clamp(i_1, (int(0)).xx, last));
+            int2 b = (wraps ? naga_mod(asint(asuint(i_1) + asuint((int(1)).xx)), n_1) : clamp(asint(asuint(i_1) + asuint((int(1)).xx)), (int(0)).xx, last));
+            float4 _e172 = mask.Load(int3(a, int(0)));
+            float4 _e179 = mask.Load(int3(int2(b.x, a.y), int(0)));
+            float top = lerp(_e172.w, _e179.w, f_1.x);
+            float4 _e188 = mask.Load(int3(int2(a.x, b.y), int(0)));
+            float4 _e192 = mask.Load(int3(b, int(0)));
+            float bottom = lerp(_e188.w, _e192.w, f_1.x);
+            float4 _e196 = color;
+            color = (_e196 * lerp(top, bottom, f_1.y));
         } else {
             color = (0.0).xxxx;
         }
     }
     if ((v_1.border.y >= 0.0)) {
-        float _e134 = color.w;
-        float _e137 = color.w;
-        color = float4((v_1.border.yzw * _e134), _e137);
+        float _e209 = color.w;
+        float _e212 = color.w;
+        color = float4((v_1.border.yzw * _e209), _e212);
     }
-    float4 _e139 = color;
-    return _e139;
+    float4 _e214 = color;
+    return _e214;
 }
