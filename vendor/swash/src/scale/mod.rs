@@ -222,6 +222,9 @@ mod hinting_cache;
 mod proxy;
 
 use hinting_cache::HintingCache;
+// zgx: where autohinted faces' glyph styles are kept between processes.
+#[doc(hidden)]
+pub use hinting_cache::{set_style_store, StyleStore};
 use image::*;
 use outline::*;
 use skrifa::{
@@ -454,6 +457,7 @@ impl<'a> ScalerBuilder<'a> {
             (true, Some(outlines)) => {
                 let key = hinting_cache::HintingKey {
                     id: self.id,
+                    font: self.font,
                     outlines,
                     size: skrifa_size,
                     coords: self.coords,
