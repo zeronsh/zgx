@@ -785,7 +785,8 @@ fn empty_boxes_are_their_padding_or_their_size() {
 
 /// An empty box is the size it is given, however it is given: its width
 /// and height, a percentage of its parent, its parent's stretch across,
-/// within its minimum and maximum, and never below zero.
+/// within its minimum and maximum, and never below zero or its padding and
+/// border (the first's 7 gives way to its 3 + 3 + 1 + 1, as in CSS).
 #[test]
 fn sized_empty_boxes_are_the_size_they_are_given() {
     let (ui, handle) = mount(
@@ -805,7 +806,7 @@ fn sized_empty_boxes_are_the_size_they_are_given() {
         let r = rect(&ui, &handle, id);
         (r.width, r.height)
     };
-    assert_eq!(size("fixed"), (12., 7.));
+    assert_eq!(size("fixed"), (12., 8.));
     assert_eq!(size("half"), (100., 5.));
     assert_eq!(size("floor"), (30., 4.));
     assert_eq!(size("ceiling"), (60., 4.));
@@ -864,5 +865,49 @@ fn a_child_aligns_itself_across() {
         assert_eq!(r("tall").height, 40., "taffy {taffy}");
         assert_eq!(r("low").y - r("tall").y, 30., "taffy {taffy}");
         assert_eq!(r("right").x - r("overlay").x, 80., "taffy {taffy}");
+    }
+}
+
+// Sizes under padding ---------------------------------------------------------
+
+#[test]
+fn a_box_is_never_smaller_than_its_padding_and_border() {
+    // CSS's border-box: a set size under a box's padding and border gives
+    // way to them. Chrome's numbers, on both paths.
+    for taffy in [false, true] {
+        let extra = || taffy.then(advanced);
+        let (ui, view) = mount(
+            column()
+                .items_start()
+                .child(
+                    row()
+                        .items_start()
+                        .child(div().id("p").w(2.).h(2.).pt(6.).pb(6.).pl(12.).pr(12.))
+                        .child(div().id("p2").w(10.).h(10.))
+                        .children(extra()),
+                )
+                .child(
+                    row()
+                        .items_start()
+                        .child(div().id("b").w(4.).h(4.).border(5.).border_color(RED))
+                        .child(div().id("b2").w(10.).h(10.))
+                        .children(extra()),
+                )
+                .child(
+                    column()
+                        .items_start()
+                        .child(div().id("c").w(20.).h(2.).p(8.))
+                        .child(div().id("c2").w(10.).h(10.))
+                        .children(extra()),
+                ),
+        );
+        let at = |id: &str| rect(&ui, &view, id);
+        let path = if taffy { "taffy" } else { "ordinary" };
+        assert_eq!((at("p").width, at("p").height), (24., 12.), "{path}");
+        assert_eq!(at("p2").x, 24., "{path}");
+        assert_eq!((at("b").width, at("b").height), (10., 10.), "{path}");
+        assert_eq!(at("b2").x, 10., "{path}");
+        assert_eq!((at("c").width, at("c").height), (20., 16.), "{path}");
+        assert_eq!(at("c2").y - at("c").y, 16., "{path}");
     }
 }
