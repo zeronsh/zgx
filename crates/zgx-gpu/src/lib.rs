@@ -11699,7 +11699,13 @@ impl GpuRenderer {
                                         self.continuous_box(&mut quads, start, fill_shading, false);
                                 }
                             } else if let Some((key, uv)) = (!style.has_border() || ring)
-                                .then(|| axis_gradient(style, bounds))
+                                .then(|| {
+                                    axis_gradient(
+                                        style,
+                                        bounds,
+                                        ring && style.border_color.3 == 255,
+                                    )
+                                })
                                 .flatten()
                             {
                                 // A gradient along one axis: a ramp texture
@@ -21173,22 +21179,37 @@ const RAMP: u32 = 256;
 /// `style`'s linear gradient, when it runs straight down or across `bounds`
 /// (any other angle rasterizes): its ramp and the texture coordinates that
 /// stretch the ramp's ends to the gradient's (padded past them by the
-/// sampler's clamping).
+/// sampler's clamping). A gradient lies over the padding box, repeated under
+/// the border (as `decoration::canvas` tiles it): clamped, so only under a
+/// border that hides it (`covered`).
 #[inline(always)]
-fn axis_gradient(style: &zgx::scene::QuadStyle, bounds: Rect) -> Option<(RampKey, [f32; 4])> {
-    use zgx::{canvas::Point, decoration::Background};
+fn axis_gradient(
+    style: &zgx::scene::QuadStyle,
+    bounds: Rect,
+    covered: bool,
+) -> Option<(RampKey, [f32; 4])> {
+    use zgx::{canvas::Point, decoration::Background, scene::Insets};
     let (w, h) = (bounds.width, bounds.height);
     if !(w > 0. && h > 0.) {
         return None;
     }
     let (start, end, stops) = match style.decoration.as_deref()?.background.as_ref()? {
         Background::Linear { angle, stops } => {
-            // As `decoration::canvas` places them.
+            let room = style.layout_border();
+            if !covered && room != Insets::default() {
+                return None;
+            }
+            let (x, y) = (room.left, room.top);
+            let (pw, ph) = (w - x - room.right, h - y - room.bottom);
+            if !(pw > 0. && ph > 0.) {
+                return None;
+            }
             let (sin, cos) = angle.sin_cos();
-            let half = (w * cos.abs() + h * sin.abs()) * 0.5;
+            let half = (pw * cos.abs() + ph * sin.abs()) * 0.5;
+            let (cx, cy) = (x + pw * 0.5, y + ph * 0.5);
             (
-                Point::new(w * 0.5 - cos * half, h * 0.5 - sin * half),
-                Point::new(w * 0.5 + cos * half, h * 0.5 + sin * half),
+                Point::new(cx - cos * half, cy - sin * half),
+                Point::new(cx + cos * half, cy + sin * half),
                 stops,
             )
         }

@@ -75,7 +75,8 @@ impl BorderStyle {
 pub enum Background {
     /// A brush: one colour, a gradient or stripes.
     Brush(Brush),
-    /// Angle in clockwise radians; endpoints span the allocated box.
+    /// Angle in clockwise radians; endpoints span the padding box, and it
+    /// repeats under the border (CSS's `background-origin` and `-clip`).
     Linear {
         /// The direction, in radians clockwise from left to right.
         angle: f32,
