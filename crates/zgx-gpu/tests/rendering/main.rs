@@ -47,6 +47,8 @@ mod gpu_views;
 mod growing_columns;
 #[path = "../icon_snap.rs"]
 mod icon_snap;
+#[path = "../image_snap.rs"]
+mod image_snap;
 #[path = "../incremental_render_equivalence.rs"]
 mod incremental_render_equivalence;
 #[path = "../media_limits.rs"]
