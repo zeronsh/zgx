@@ -288,3 +288,28 @@ fn a_moved_layer_repaints_what_changed_after_the_move_where_it_was() {
         "the bar: {damage:?}"
     );
 }
+#[test]
+fn an_offset_given_as_it_mounts_holds_until_layout_clamps_it() {
+    let mut ui = Ui::new(400., 300.);
+    // A position restored as the view mounts, inside what it can scroll:
+    // it shows there, as CSS's `scrollTop` set before the first paint does.
+    let restored = ui.signal(45.);
+    // One past its end: the end, once layout knows where that is.
+    let past = ui.signal(1000.);
+    let rows = |n| (0..n).map(|_| div().h(30.).shrink_0());
+    let view = ui.mount(
+        row()
+            .items_start()
+            .child(scroll(restored.clone()).w(90.).h(120.).children(rows(8)))
+            .child(scroll(past.clone()).w(90.).h(120.).children(rows(6))),
+    );
+    ui.prepare_frame();
+    assert_eq!((restored.get(), past.get()), (45., 60.));
+    let scene = ui.scene.borrow();
+    let first_row = |pane: usize| {
+        let viewport = scene.children(scene.children(view.node())[pane])[0];
+        scene.children(scene.children(viewport)[0])[0]
+    };
+    assert_eq!(scene.bounds(first_row(0)).y, -45.);
+    assert_eq!(scene.bounds(first_row(1)).y, -60.);
+}

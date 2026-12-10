@@ -10661,7 +10661,14 @@ fn mount_scroll(
             applied.set(position);
             pinned.set(position >= limit - 0.5);
         }
-        if requested != position {
+        // Before its first layout its sizes are unknown (an extent of 0): it
+        // shows what it can, but an offset it was given (a position restored
+        // as it mounts) holds until layout says how far it can scroll, as
+        // CSS's `scrollTop` lays out before it clamps.
+        if requested != position && {
+            let scene = scene.borrow();
+            !scene.layout_pending(root) && !scene.layout_pending(content)
+        } {
             offset.set(position);
         }
         let mut scene = scene.borrow_mut();
