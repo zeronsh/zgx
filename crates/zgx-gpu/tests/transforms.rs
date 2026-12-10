@@ -999,3 +999,60 @@ fn layers_not_drawn_give_way_to_a_moving_layer_and_its_new_text() {
         assert_eq!(gpu.debug_cache_stats().layers_coarser, 0, "frame {frame}");
     }
 }
+
+/// The red pixels of a card tilted steeply in perspective (rotateY 50°
+/// under perspective(150px), about its middle) at `x`, in a window wide
+/// enough for every place tried; and the blue of its drop shadow, if
+/// `shadowed`.
+fn steep_card_at(direct: bool, x: f32, shadowed: bool) -> (usize, usize) {
+    let (width, height) = (640, 200);
+    let mut gpu = GpuRenderer::new(width, height).unwrap();
+    gpu.set_direct_metal(direct);
+    let mut scene = Scene::new(width as f32, height as f32);
+    scene.set_kind(scene.root(), NodeKind::Container(Layout::Overlay));
+    let root = scene.root();
+    let card = rect(&mut scene, root, x, 50., (80., 100.), RED);
+    scene.set_local_transform(
+        card,
+        LocalTransform {
+            rotate_y: 50f32.to_radians(),
+            perspective: 150.,
+            ..LocalTransform::IDENTITY
+        },
+    );
+    if shadowed {
+        scene.set_drop_shadow(
+            card,
+            Some(DropShadow {
+                offset: Transform { x: 0., y: 30. },
+                blur: 0.,
+                color: BLUE,
+            }),
+        );
+    }
+    let damage = scene.flush().damage;
+    gpu.render(&scene, &damage).unwrap();
+    let pixels = gpu.readback().unwrap();
+    let count = |color: [u8; 4]| pixels.chunks(4).filter(|c| c == &color).count();
+    (count([255, 0, 0, 255]), count([0, 0, 255, 255]))
+}
+
+#[test]
+fn a_steep_tilt_draws_alike_wherever_its_box_lies() {
+    // Its map, about the window's corner, has a divisor there near 0 (the
+    // card at 140) or past the eye (at 480): its composite quad was culled
+    // as if not in perspective, or drawn from behind the eye.
+    let _gpu_fixture = gpu_fixture();
+    for (direct, shadowed) in [(true, false), (false, false), (true, true), (false, true)] {
+        let near = steep_card_at(direct, 20., shadowed);
+        assert!(near.0 > 4000, "direct {direct}: {near:?}");
+        assert_eq!(near.1 > 500, shadowed, "direct {direct}: {near:?}");
+        for x in [140., 300., 480.] {
+            let far = steep_card_at(direct, x, shadowed);
+            assert!(
+                far.0.abs_diff(near.0) <= near.0 / 100 && far.1.abs_diff(near.1) <= near.1 / 50,
+                "direct {direct}, shadowed {shadowed}, at {x}: {far:?} (red, blue), {near:?} at 20"
+            );
+        }
+    }
+}
