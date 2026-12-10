@@ -52,11 +52,33 @@ def main():
         """The green levels of the popover's row `y`, in window points."""
         return [image.getpixel((origin[0] + x, origin[1] + y))[1] for x in range(LEFT, RIGHT)]
 
-    def judge(name, image, origin, y, where):
+    def judge(found, name, image, origin, y, where):
         levels = row(image, origin, y)
         low, high = min(levels), max(levels)
-        checks[f"{name}: {where} row {y}"] = [low, high]
+        found[f"{name}: {where} row {y}"] = [low, high]
         return high - low <= 12 and low >= FILL + 20
+
+    def judged(name, glass, image, origin):
+        found = {}
+        if glass == "over":
+            # 120 tall, ending 4 above the anchor.
+            ok = judge(found, name, image, origin, ANCHOR_TOP - 4 - 60, "over the window")
+            found[f"{name}: glass over the window blurs what's under it"] = ok
+        else:
+            # 4 below the anchor, with 12 points over the window: the
+            # middle of them, whose blur reads the window alone.
+            ok = judge(found, name, image, origin, WINDOW[1] - 6, "at the edge")
+            found[f"{name}: glass reaching past the edge blurs the part over the window"] = ok
+            past = judge(found, name, image, origin, WINDOW[1] + 60, "past the edge")
+            found[f"{name}: past the edge the glass goes on"] = past
+            # Outside its bottom left corner, rounded: what's behind it, not
+            # the window's pixels (a frame on a surface mixes the blur with
+            # a copy of its own, not of what it blurs).
+            corner = image.getpixel((origin[0] + 16, origin[1] + ANCHOR_TOP + 28 + 4 + 119))[1]
+            behind = image.getpixel((origin[0] + 10, origin[1] + ANCHOR_TOP + 28 + 4 + 119))[1]
+            found[f"{name}: corner and what's behind it"] = [corner, behind]
+            found[f"{name}: outside its corner it shows what's behind it"] = abs(corner - behind) <= 12
+        return found
 
     def shots(name, env, shot, origin_of, focus=lambda: None):
         for glass in ("over", "past"):
@@ -64,29 +86,19 @@ def main():
                          dict(env, POPUP_PROBE_GLASS=glass))
             time.sleep(1)
             focus()
-            # It opens by itself 4 s in, the window focused by then.
+            # It opens by itself 4 s in, the window focused by then. On a
+            # loaded machine the popover, and the compositor's blur under
+            # it, show later: shot again until they do, for 20 s more.
             time.sleep(6)
-            assert app.poll() is None, f"{name} {glass}: the probe exited"
-            image = shot(f"{name}-{glass}")
-            origin = origin_of(image)
-            if glass == "over":
-                # 120 tall, ending 4 above the anchor.
-                ok = judge(name, image, origin, ANCHOR_TOP - 4 - 60, "over the window")
-                checks[f"{name}: glass over the window blurs what's under it"] = ok
-            else:
-                # 4 below the anchor, with 12 points over the window: the
-                # middle of them, whose blur reads the window alone.
-                ok = judge(name, image, origin, WINDOW[1] - 6, "at the edge")
-                checks[f"{name}: glass reaching past the edge blurs the part over the window"] = ok
-                past = judge(name, image, origin, WINDOW[1] + 60, "past the edge")
-                checks[f"{name}: past the edge the glass goes on"] = past
-                # Outside its bottom left corner, rounded: what's behind it, not
-                # the window's pixels (a frame on a surface mixes the blur with
-                # a copy of its own, not of what it blurs).
-                corner = image.getpixel((origin[0] + 16, origin[1] + ANCHOR_TOP + 28 + 4 + 119))[1]
-                behind = image.getpixel((origin[0] + 10, origin[1] + ANCHOR_TOP + 28 + 4 + 119))[1]
-                checks[f"{name}: corner and what's behind it"] = [corner, behind]
-                checks[f"{name}: outside its corner it shows what's behind it"] = abs(corner - behind) <= 12
+            deadline = time.monotonic() + 20
+            while True:
+                assert app.poll() is None, f"{name} {glass}: the probe exited"
+                image = shot(f"{name}-{glass}")
+                found = judged(name, glass, image, origin_of(image))
+                if all(ok is not False for ok in found.values()) or time.monotonic() > deadline:
+                    break
+                time.sleep(.5)
+            checks.update(found)
             stop(app)
             processes.remove(app)
 
@@ -125,8 +137,12 @@ def main():
                 return int(values["X"]), int(values["Y"])
 
             def x_focus():
-                found = subprocess.run(["xdotool", "search", "--onlyvisible", "--name", "Popup probe"],
-                                       env=env, capture_output=True, text=True).stdout.split()
+                # Shown first: a loaded machine maps it more than a second in.
+                deadline = time.monotonic() + 20
+                while not (found := subprocess.run(["xdotool", "search", "--onlyvisible", "--name", "Popup probe"],
+                                                   env=env, capture_output=True, text=True).stdout.split()):
+                    assert time.monotonic() < deadline, "the probe's window never showed"
+                    time.sleep(.1)
                 subprocess.run(["xdotool", "windowactivate", "--sync", found[0]], env=env, check=True)
 
             shots("x11", env, x_shot, x_origin, x_focus)
