@@ -1,0 +1,4 @@
+---
+section: added
+---
+- **Odin: forms** (`bindings/odin`): Luau's `ui.form` in Odin. Fields are an enum's values, each with its first value (text, a number, a whole number or a flag), so a misspelled one doesn't compile, and a control binds to one with `ui.field(ui.form_field(f, Field.Email))`. A field's check runs as the field changes, and as another field it reads does. Its `error` shows once it has been left or a submit was tried. `form_submit` focuses the first wrong field (top, then left) or calls the app's `submit`; the form is `pending` until `form_done` answers that submit's ticket, with a failure or not (then `on_success`). `form_cancel` stops a submit, and its answer isn't heard. `form_reset` and `form_fill` (from a loaded record, followed; a field already edited keeps its edit) set what `dirty` compares with. Built on the controls' `field`.

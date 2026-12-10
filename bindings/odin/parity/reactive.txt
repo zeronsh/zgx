@@ -1,0 +1,109 @@
+# The `reactive` area (bindings/odin/zgx/reactive.odin).
+# One line per item: its Odin proc, or an exception with its reason
+# (crates/zgx-c/tests/odin_parity.rs).
+Element.blur                      blur
+Element.focus                     focus
+Element.has_class                 luau-only: a script reads back what it declared on an element it reached by an event or a selector; Odin reaches elements only through its own refs, whose id and class it gave them
+Element.height                    ref_bounds
+Element.id                        luau-only: a script reads back what it declared on an element it reached by an event or a selector; Odin reaches elements only through its own refs, whose id and class it gave them
+Element.lock_pointer              lock_pointer
+Element.mounted                   mounted
+Element.replace_selection         replace_selection
+Element.scroll_info               scroll_info
+Element.scroll_into_view          scroll_into_view
+Element.scroll_to_row             scroll_to_row
+Element.select_all                select_all
+Element.selection                 selection
+Element.selection_bytes           selection_bytes
+Element.set_selection             set_selection
+Element.set_selection_bytes       set_selection_bytes
+Element.snapshot                  snapshot
+Element.tag                       luau-only: a script reads back what it declared on an element it reached by an event or a selector; Odin reaches elements only through its own refs, whose id and class it gave them
+Element.text_metrics              text_metrics
+Element.unlock_pointer            unlock_pointer
+Element.width                     ref_bounds
+Element.x                         ref_bounds
+Element.y                         ref_bounds
+FrameMeasure.finish               finish_frames
+NodeProps.provide                 provide
+NodeProps.ref                     ref
+Ref.count                         count
+Ref.element                       luau-only: Odin acts on a ref's first mounted element through the ref itself (focus(r), bounds(r)): no element handle to get
+Ref.elements                      luau-only: Odin acts on a ref's elements through the ref itself (count(r), and the first's bounds, focus and selection): no element handles to list
+Ref.get                           luau-only: Odin acts on a ref's first mounted element through the ref itself (focus(r), bounds(r)): no element handle to get
+Ref.height                        ref_bounds
+Ref.mounted                       mounted
+Ref.peek                          luau-only: Odin acts on a ref's first mounted element through the ref itself (focus(r), bounds(r)): no element handle to get
+Ref.width                         ref_bounds
+State.add                         add
+State.append                      append_items
+State.at                          item_at
+State.count                       count_items
+State.find                        find
+State.get                         get
+State.index_of                    index_of
+State.insert                      insert_at
+# State.len: `len` is Odin's builtin (a proc of that name would shadow it), so `count_items`, as State.count.
+State.len                         count_items
+State.patch                       luau-only: Odin's states each hold one value (Int, Num, Bool, Str, Items), never a table of fields to merge into; an app's struct of states sets each
+State.peek                        peek
+State.push                        push
+State.remove                      remove_at
+State.set                         set
+State.set_key                     set_key
+State.sub                         sub
+State.toggle                      toggle
+State.update                      update
+UiError.__concat                  luau-only: a script's errors are values with string methods; Odin's failures are strings beside what failed (fetch's Response.error, status and body; a dialog's or a notification's why), read with core:strings
+UiError.__tostring                luau-only: a script's errors are values with string methods; Odin's failures are strings beside what failed (fetch's Response.error, status and body; a dialog's or a notification's why), read with core:strings
+UiError.body                      luau-only: a script's errors are values with string methods; Odin's failures are strings beside what failed (fetch's Response.error, status and body; a dialog's or a notification's why), read with core:strings
+UiError.find                      luau-only: a script's errors are values with string methods; Odin's failures are strings beside what failed (fetch's Response.error, status and body; a dialog's or a notification's why), read with core:strings
+UiError.gsub                      luau-only: a script's errors are values with string methods; Odin's failures are strings beside what failed (fetch's Response.error, status and body; a dialog's or a notification's why), read with core:strings
+UiError.kind                      luau-only: a script's errors are values with string methods; Odin's failures are strings beside what failed (fetch's Response.error, status and body; a dialog's or a notification's why), read with core:strings
+UiError.len                       luau-only: a script's errors are values with string methods; Odin's failures are strings beside what failed (fetch's Response.error, status and body; a dialog's or a notification's why), read with core:strings
+UiError.lower                     luau-only: a script's errors are values with string methods; Odin's failures are strings beside what failed (fetch's Response.error, status and body; a dialog's or a notification's why), read with core:strings
+UiError.match                     luau-only: a script's errors are values with string methods; Odin's failures are strings beside what failed (fetch's Response.error, status and body; a dialog's or a notification's why), read with core:strings
+UiError.message                   luau-only: a script's errors are values with string methods; Odin's failures are strings beside what failed (fetch's Response.error, status and body; a dialog's or a notification's why), read with core:strings
+UiError.status                    luau-only: a script's errors are values with string methods; Odin's failures are strings beside what failed (fetch's Response.error, status and body; a dialog's or a notification's why), read with core:strings
+UiError.sub                       luau-only: a script's errors are values with string methods; Odin's failures are strings beside what failed (fetch's Response.error, status and body; a dialog's or a notification's why), read with core:strings
+UiError.upper                     luau-only: a script's errors are values with string methods; Odin's failures are strings beside what failed (fetch's Response.error, status and body; a dialog's or a notification's why), read with core:strings
+UiError.value                     luau-only: a script's errors are values with string methods; Odin's failures are strings beside what failed (fetch's Response.error, status and body; a dialog's or a notification's why), read with core:strings
+rust:zgx::compose::Context        component
+rust:zgx::compose::Followed       label
+rust:zgx::compose::FollowedLabel  label
+rust:zgx::compose::LocalFuture    odin-core: Odin runs work off the interface's thread with core:thread and comes back with post (or answers by callback: fetch's done, after); its handlers are plain procs, never futures or coroutines
+rust:zgx::compose::NodeHandle     ref
+rust:zgx::compose::TaskRunner     odin-core: Odin runs work off the interface's thread with core:thread and comes back with post (or answers by callback: fetch's done, after); its handlers are plain procs, never futures or coroutines
+rust:zgx::compose::TaskToken      odin-core: Odin runs work off the interface's thread with core:thread and comes back with post (or answers by callback: fetch's done, after); its handlers are plain procs, never futures or coroutines
+rust:zgx::compose::Tasks          odin-core: Odin runs work off the interface's thread with core:thread and comes back with post (or answers by callback: fetch's done, after); its handlers are plain procs, never futures or coroutines
+rust:zgx::compose::ViewHandle     ref
+rust:zgx::compose::component      component
+rust:zgx::compose::provide        provide
+rust:zgx::compose::provide_with   provide
+rust:zgx_desktop::ScopedTask      odin-core: Odin runs work off the interface's thread with core:thread and comes back with post (or answers by callback: fetch's done, after); its handlers are plain procs, never futures or coroutines
+rust:zgx_desktop::TaskSpawner     odin-core: Odin runs work off the interface's thread with core:thread and comes back with post (or answers by callback: fetch's done, after); its handlers are plain procs, never futures or coroutines
+ui.action                         luau-only: a bridge between a script and its host or other scripts; an Odin app is the host, holding its states and procs itself, and hosts no scripts
+ui.actions                        luau-only: a bridge between a script and its host or other scripts; an Odin app is the host, holding its states and procs itself, and hosts no scripts
+ui.after                          after
+ui.async                          odin-core: Odin runs work off the interface's thread with core:thread and comes back with post (or answers by callback: fetch's done, after); its handlers are plain procs, never futures or coroutines
+ui.batch                          batch
+ui.debounced                      luau-only: zgx's Rust API has no debounced state either; it keeps a script's timer restarts out of the VM, where an Odin app restarts an after from an effect in compiled code
+ui.effect                         effect
+ui.every                          every
+ui.frames                         measure_frames
+ui.invoke                         luau-only: a bridge between a script and its host or other scripts; an Odin app is the host, holding its states and procs itself, and hosts no scripts
+ui.now                            now
+ui.on_cleanup                     on_cleanup
+ui.on_mount                       on_mount
+ui.optimistic                     odin-core: Odin runs work off the interface's thread with core:thread and comes back with post (or answers by callback: fetch's done, after); its handlers are plain procs, never futures or coroutines
+ui.paged                          odin-core: Odin runs work off the interface's thread with core:thread and comes back with post (or answers by callback: fetch's done, after); its handlers are plain procs, never futures or coroutines
+ui.persist                        luau-only: zgx's Rust API has no persisted state either; it keeps a script's values in its host's storage, where an Odin app reads and writes its own files (core:os, core:encoding/json)
+ui.ref                            ref
+ui.resource                       odin-core: Odin runs work off the interface's thread with core:thread and comes back with post (or answers by callback: fetch's done, after); its handlers are plain procs, never futures or coroutines
+ui.shared                         luau-only: a bridge between a script and its host or other scripts; an Odin app is the host, holding its states and procs itself, and hosts no scripts
+ui.sleep                          luau-only: suspends a script's coroutine (a task); Rust awaits zgx's timer in a task, Odin waits with after, a proc run once later
+ui.sorted                         luau-only: zgx's Rust API has no sorted state either; it moves a script's sorting into Rust for speed, where an Odin app sorts in compiled code (core:slice) and places items with insert_at
+ui.task                           odin-core: Odin runs work off the interface's thread with core:thread and comes back with post (or answers by callback: fetch's done, after); its handlers are plain procs, never futures or coroutines
+ui.try                            luau-only: catches an error a script raised; Rust and Odin return failures as values beside the result, so there is nothing to catch
+ui.use_context                    use_context
+ui.use_state                      state

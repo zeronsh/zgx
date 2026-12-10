@@ -1,0 +1,105 @@
+# Odin's core: the elements, state, styles by recipe, themes and composition it started with.
+# One line per item: its Odin proc, or an exception with its reason
+# (crates/zgx-c/tests/odin_parity.rs).
+JsonData.__iter                           luau-only: ui.json's data, for Lua tables; Odin has core:encoding/json.
+JsonData.__len                            luau-only: ui.json's data, for Lua tables; Odin has core:encoding/json.
+ListProps.ahead                           list_ahead
+ListProps.at_end                          on_at_end
+ListProps.count                           list
+ListProps.data                            list
+ListProps.end_distance                    on_list_end
+ListProps.estimate                        list
+ListProps.follow                          list
+ListProps.height                          list
+ListProps.heights                         list
+ListProps.key                             list
+ListProps.keyboard                        list_keys
+ListProps.label                           label
+ListProps.measured                        list
+ListProps.offset                          list
+ListProps.on_end                          on_list_end
+ListProps.on_start                        on_list_start
+ListProps.overscan                        list
+ListProps.overscroll                      overscroll_contain
+ListProps.row                             list
+ListProps.row_text                        row_text
+ListProps.scroll_padding                  scroll_padding
+ListProps.scrollbar                       scrollbar
+ListProps.start_distance                  on_list_start
+ListProps.sticky                          list
+ListProps.sticky_top                      list
+ListProps.virtualize                      virtualize_in_ancestor
+NodeProps.active                          active
+NodeProps.class                           class
+NodeProps.disabled                        disabled
+NodeProps.focus                           focus
+NodeProps.hook                            hook
+NodeProps.hover                           hover
+NodeProps.id                              id
+NodeProps.theme                           theme
+NodeProps.variants                        variant
+TextProps.literal                         odin-core: Odin's text shows a string as it is, braces and all: it is never a template (a state or a computed follows a value).
+rust:View::active                         active
+rust:View::child                          column
+rust:View::child_when                     show
+rust:View::children                       column
+rust:View::children_vec                   column
+rust:View::disabled                       disabled
+rust:View::disabled_style                 disabled
+rust:View::disabled_when                  disabled
+rust:View::focus                          focus
+rust:View::hover                          hover
+rust:View::id                             id
+rust:View::on_click                       on_click
+rust:View::reactive_interaction           variant
+rust:View::reactive_style                 variant
+rust:zgx::compose::RowAlign               Row_Align
+rust:zgx::compose::RowsWatch              list
+rust:zgx::compose::Slot                   odin-core: a Rust child closure built later, inside its parent's providers; an Odin child is a Node built where it is written
+rust:zgx::compose::VariableHeights        list
+rust:zgx::compose::View                   Node
+rust:zgx::compose::button                 button
+rust:zgx::compose::column                 column
+rust:zgx::compose::div                    div
+rust:zgx::compose::measured_rows          list
+rust:zgx::compose::measured_rows_watched  list
+rust:zgx::compose::measured_virtual_list  list
+rust:zgx::compose::prelude                not-for-apps: a Rust re-export module; each of its items has its own line
+rust:zgx::compose::row                    row
+rust:zgx::compose::text                   text
+rust:zgx::compose::text_signal            text
+rust:zgx::compose::theme_scope            theme
+rust:zgx::compose::theme_scope_with       theme
+rust:zgx::compose::variable_virtual_list  list
+rust:zgx::compose::virtual_list           list
+ui.add                                    add
+ui.args                                   odin-core: zgx-run's launch arguments after the script; an Odin app is the executable and reads core:os args.
+ui.button                                 button
+ui.call                                   luau-only: a script calling its Rust host for a result; an Odin app is its own host and calls its procs.
+ui.call_sync                              luau-only: a script calling its Rust host now; an Odin app is its own host and calls its procs.
+ui.column                                 column
+ui.component                              luau-only: Luau needs it to make an instance per use; an Odin proc returning a Node already is one.
+ui.computed                               computed
+ui.contribute                             contribute
+ui.div                                    div
+ui.filter                                 filter
+ui.focus_snapshot                         luau-only: internal to zgx-script's reload (puts focus back after a hot reload), documented as subject to change.
+ui.json                                   luau-only: JSON for Lua tables; Odin has core:encoding/json, marshalling its own types.
+ui.list                                   list
+ui.map                                    mapped
+ui.module                                 luau-only: a script reaching the native modules its app loaded; Odin calls native code directly.
+ui.null                                   luau-only: JSON null for a Lua table (nil drops the key); Odin's core:encoding/json has nil and Maybe.
+ui.object                                 luau-only: marks a Lua table as a JSON object (an empty table is ambiguous); Odin's types say which.
+ui.override                               luau-only: replaces one of an app's Luau modules; Odin apps have no script modules to replace.
+ui.raw                                    luau-only: lets a value past zgx-script's design lint, which Odin code never runs through.
+ui.row                                    row
+ui.selector                               luau-only: marks text as a target for Luau's contribute and filter; Odin's take the target text itself (`role:button "Save"`).
+ui.set                                    set
+ui.slot                                   luau-only: deprecated in Luau: a named element is a slot already, which contribute reaches (Odin's id with contribute).
+ui.sort                                   odin-core: a fast path around Luau calling a comparator per pair; Odin's core:slice sort_by is native code already.
+ui.state                                  state
+ui.text                                   text
+ui.theme                                  set_theme
+ui.toggle                                 toggle
+ui.tokens                                 token
+ui.variants                               variants

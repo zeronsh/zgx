@@ -25,12 +25,16 @@ use ureq::{
         },
     },
 };
-use zgx_script::{Body, Request, Response, ScriptHost};
+use zgx_script::{Body, Request, Response};
 
-/// Give `host` the default fetcher, as `run` does before a host's own
-/// setup (which may replace it).
-pub fn install(host: &ScriptHost) {
-    host.streaming_fetcher(Fetching::start);
+/// Make `request`, its body written to `body` as it arrives: the fetcher
+/// `run` gives a host before its own setup (which may replace it), and
+/// zgx-c's `zgx_fetch` (which builds this file as its own).
+pub(crate) fn start(
+    request: Request,
+    body: Body,
+) -> impl Future<Output = Result<Response, String>> + 'static {
+    Fetching::start(request, body)
 }
 
 /// An answer's status and headers.
@@ -68,7 +72,7 @@ impl Fetching {
         let shared = Shared::default();
         let heard = shared.clone();
         std::thread::Builder::new()
-            .name("zgx-run fetch".into())
+            .name("zgx fetch".into())
             .spawn(move || read(request, heard))
             .expect("a thread for the request");
         Self { shared, body }
@@ -246,7 +250,11 @@ fn new_agent() -> ureq::Agent {
     let config = ureq::Agent::config_builder()
         .http_status_as_error(false)
         .max_redirects(0)
-        .user_agent(concat!("zgx-run/", env!("CARGO_PKG_VERSION")))
+        .user_agent(concat!(
+            env!("CARGO_PKG_NAME"),
+            "/",
+            env!("CARGO_PKG_VERSION")
+        ))
         .timeout_connect(Some(std::time::Duration::from_secs(30)))
         .timeout_per_read(minutes(5))
         .timeout_per_write(minutes(5));

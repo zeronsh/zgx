@@ -3781,6 +3781,11 @@ pub struct Scene {
     /// the one its text is in. Kept out of the cold maps so that a text in
     /// a scene with none pays one test for it (`set_font`).
     languages: bool,
+    /// A font set is adjusted before it is kept (`set_font_adjusted`): a
+    /// node says a language (`languages`), or the pixel scale rounds a
+    /// normal line otherwise (`LineHeight::normal_at`). One test in
+    /// `set_font` for both, and only for a font that changed.
+    adjusts_fonts: bool,
     /// Two counts in one word, each a single test: below `SPECIAL_UNIT`,
     /// the nodes whose children's changes and styles need looking at
     /// (contents nodes, zoomed ones and parents painting raised children in
@@ -3895,6 +3900,10 @@ pub struct Scene {
     /// Nodes the hit walk visited (`hit_nodes_walked`), debug builds alone.
     #[cfg(debug_assertions)]
     hit_walked: std::cell::Cell<u64>,
+    /// Nodes layout and the paint walk visited (`nodes_walked`), debug
+    /// builds alone.
+    #[cfg(debug_assertions)]
+    walked: std::cell::Cell<u64>,
     cursor_styles: usize,
     /// Scroll content translated since the last flush: its exact transform before
     /// the first move, and how often it moved again (see `resolve_moves`).
@@ -4150,6 +4159,7 @@ impl Scene {
             overfull: Vec::new(),
             relative_count: 0,
             languages: false,
+            adjusts_fonts: false,
             contents_count: 0,
             corner_boxes: 0,
             kinds_watched: false,
@@ -4195,6 +4205,8 @@ impl Scene {
             hit_memo: Default::default(),
             #[cfg(debug_assertions)]
             hit_walked: Default::default(),
+            #[cfg(debug_assertions)]
+            walked: Default::default(),
             cursor_styles: 0,
             contents_styles: Default::default(),
             hidden_when_empty: Default::default(),
@@ -4556,6 +4568,18 @@ impl Scene {
             !self.slots[id.index as usize].dead,
             "layout or paint reached a removed node"
         );
+        #[cfg(debug_assertions)]
+        self.walked.set(self.walked.get() + 1);
+    }
+    /// How many nodes layout (measuring and placing) and the paint walk
+    /// have visited so far: a test's measure of their work. Debug builds
+    /// count; a release build says 0.
+    #[doc(hidden)]
+    pub fn nodes_walked(&self) -> u64 {
+        #[cfg(debug_assertions)]
+        return self.walked.get();
+        #[cfg(not(debug_assertions))]
+        0
     }
     /// Always false: a scene keeps its root.
     pub fn is_empty(&self) -> bool {
@@ -7810,8 +7834,8 @@ impl Scene {
         if node.font == *font && node.align_logical == logical {
             return;
         }
-        if self.languages {
-            return self.set_font_in_language(id, font.clone(), logical);
+        if self.adjusts_fonts {
+            return self.set_font_adjusted(id, font.clone(), logical);
         }
         self.store_font(id, font.clone(), logical);
     }
@@ -7834,11 +7858,12 @@ impl Scene {
             return;
         }
         // The language its text is in, where it or what holds it says one
-        // (`language_features`): looked at only for a font that changed (a
-        // text that took one compares unequal until it has taken it again).
-        // Most text is in no scene that says a language.
-        if self.languages {
-            return self.set_font_in_language(id, font, logical);
+        // (`language_features`), and a normal line at the pixel scale
+        // (`LineHeight::normal_at`): looked at only for a font that changed
+        // (a text that took one compares unequal until it has taken it
+        // again). Most text is in a scene that says no language, at 1x.
+        if self.adjusts_fonts {
+            return self.set_font_adjusted(id, font, logical);
         }
         self.store_font(id, font, logical);
     }
@@ -7856,17 +7881,26 @@ impl Scene {
         self.invalidate(id, PAINT);
         self.invalidate_layout(id);
     }
-    /// `set_font` in a scene where a node says a language: `font` given
-    /// the one its text is in (`language_features`) first.
+    /// `set_font` in a scene that adjusts fonts (`adjusts_fonts`): `font`
+    /// given the language its text is in (`language_features`), where a
+    /// node says one, and a normal line the pixel scale's
+    /// (`LineHeight::normal_at`): its font's metrics round at the device's
+    /// pixels, as Chrome's do there (12 px of Geist is 15.5 points at 2x,
+    /// not 16).
     #[cold]
     #[inline(never)]
-    fn set_font_in_language(
+    fn set_font_adjusted(
         &mut self,
         id: NodeId,
         mut font: crate::text_layout::FontStyle,
         logical: Option<crate::text_layout::TextAlign>,
     ) {
-        font.features = self.language_features(id, &font.features);
+        if font.line_height.is_normal() {
+            font.line_height = crate::text_layout::LineHeight::normal_at(self.pixel_scale);
+        }
+        if self.languages {
+            font.features = self.language_features(id, &font.features);
+        }
         if self.node(id).font == font && self.node(id).align_logical == logical {
             return;
         }
@@ -8370,7 +8404,7 @@ impl Scene {
     ) -> Box<dyn crate::text_layout::TextLayout> {
         if let Some(shaper) = &self.font_shaper {
             shaper.shape(text, size, width, font)
-        } else if font.line_height != crate::text_layout::LineHeight::NORMAL
+        } else if !font.line_height.is_normal()
             || font.letter_spacing != crate::text_layout::LetterSpacing::ZERO
             || !matches!(
                 font.align,
@@ -8398,7 +8432,7 @@ impl Scene {
             // aligned (its rows moved as the font says) at its own line height.
             Some(shaper)
                 if font.letter_spacing != crate::text_layout::LetterSpacing::ZERO
-                    || font.line_height == crate::text_layout::LineHeight::NORMAL =>
+                    || font.line_height.is_normal() =>
             {
                 Box::new(crate::text_layout::FallbackTextLayout::spaced(
                     shaper, text, size, width, font,
@@ -8422,7 +8456,7 @@ impl Scene {
         let font = font.clone();
         if let Some(shaper) = self.font_shaper.clone() {
             std::rc::Rc::new(move |text, width| shaper.shape(text, size, width, &font))
-        } else if font.line_height != crate::text_layout::LineHeight::NORMAL
+        } else if !font.line_height.is_normal()
             || font.letter_spacing != crate::text_layout::LetterSpacing::ZERO
         {
             match self.text_shaper.clone() {
@@ -8468,7 +8502,7 @@ impl Scene {
     ) -> (f32, f32) {
         if let Some(shaper) = &self.font_shaper {
             shaper.shape(text, size, width, font).size()
-        } else if font.line_height != crate::text_layout::LineHeight::NORMAL
+        } else if !font.line_height.is_normal()
             || font.letter_spacing != crate::text_layout::LetterSpacing::ZERO
         {
             self.measure_text_with_metrics(text, size, width, font)
@@ -8998,6 +9032,74 @@ impl Scene {
     /// `remove` from a box of a fixed size (`append_held`).
     pub(crate) fn remove_held(&mut self, id: NodeId) {
         self.remove_as::<false, true>(id, 0);
+    }
+    /// Take `id` and its subtree out of the tree, keeping them: damaged where
+    /// they painted, and with no parent until [`Scene::attach`] gives them
+    /// one (`compose::portable`, a subtree moved rather than built again).
+    /// Nothing reaches a detached subtree; panics for the root.
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn detach(&mut self, id: NodeId) {
+        self.settle_children();
+        self.content_revision = self.content_revision.wrapping_add(1);
+        assert_ne!(id, self.root, "cannot detach scene root");
+        self.damage_subtree(id);
+        let parent = self.node(id).parent.unwrap();
+        self.finish_pending_children();
+        self.node_mut(parent)
+            .children
+            .get_mut()
+            .retain(|child| *child != id);
+        self.node_mut(id).parent = None;
+        self.invalidate_layout(parent);
+        if self.kept_any.get() {
+            self.children_moved(parent);
+        }
+        self.children_changed(parent);
+    }
+    /// Give `id`, a subtree [`Scene::detach`] took out, `parent` as its last
+    /// child: laid out and painted again there.
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn attach(&mut self, id: NodeId, parent: NodeId) {
+        self.settle_children();
+        self.finish_pending_children();
+        self.content_revision = self.content_revision.wrapping_add(1);
+        debug_assert!(self.node(id).parent.is_none(), "attach of an attached node");
+        self.node_mut(id).parent = Some(parent);
+        self.node_mut(parent).children.get_mut().push(id);
+        self.mark_subtree_moved(id);
+        self.invalidate_layout(parent);
+        self.children_changed(parent);
+    }
+    /// Whether `id` is live and reached from the root, not in a subtree
+    /// [`Scene::detach`] took out.
+    pub(crate) fn attached(&self, id: NodeId) -> bool {
+        let mut at = id;
+        while self.contains(at) {
+            if at == self.root {
+                return true;
+            }
+            match self.node(at).parent {
+                Some(parent) => at = parent,
+                None => return false,
+            }
+        }
+        false
+    }
+    /// Every node of `id`'s subtree laid out and painted again, as nodes new
+    /// to their place are (`attach`).
+    fn mark_subtree_moved(&mut self, id: NodeId) {
+        let mut stack = vec![id];
+        while let Some(at) = stack.pop() {
+            let node = self.node_mut(at);
+            node.dirty |= LAYOUT | PAINT;
+            node.arrange_dirty = true;
+            node.ink.set(None);
+            node.bounds_valid.set(0);
+            self.dirty.push(at);
+            stack.extend_from_slice(self.children(at));
+        }
     }
     /// `append_held`, for a caller off the hot path (a canvas's text cut
     /// by a clip or wrapped): `append_held` keeps its one caller, a
@@ -9658,10 +9760,6 @@ impl Scene {
     pub fn numeric_step(&self, id: NodeId) -> Option<f64> {
         self.cold.as_ref()?.steps.get(&id).copied()
     }
-    /// Whether any node says a language (`set_language`).
-    fn has_languages(&self) -> bool {
-        self.languages
-    }
     /// `features`, a text's of node `id`, with the language its text is in:
     /// their own where they say one (a span's `lang`), else the nearest of
     /// `id` and its ancestors' (`set_language`), marked inherited to be
@@ -9683,37 +9781,51 @@ impl Scene {
         });
         features.with_inherited_han(han)
     }
-    /// `rich`, paragraph `id`'s, its runs taking the language their text is
-    /// in (`language_features`), where any node says one. (Runs as a
-    /// paragraph builds them carry no inherited language: one a language
-    /// gave is taken away with it, `retake_languages`.)
+    /// `rich`, paragraph `id`'s, its runs' fonts adjusted as a text's are
+    /// (`set_font_adjusted`): taking the language their text is in
+    /// (`language_features`), where any node says one, and a normal line the
+    /// pixel scale's (`LineHeight::normal_at`). (Runs as a paragraph builds
+    /// them carry neither: what a language or a scale gave is taken away
+    /// with it, `retake_languages`, `set_pixel_scale`.)
     pub(crate) fn rich_with_languages(
         &self,
         id: NodeId,
         rich: std::sync::Arc<crate::rich_text::RichText>,
     ) -> std::sync::Arc<crate::rich_text::RichText> {
-        if !self.has_languages() {
+        if !self.adjusts_fonts {
             return rich;
         }
-        self.relayered(id, &rich).map_or(rich, std::sync::Arc::new)
+        self.relayered(id, &rich, self.languages)
+            .map_or(rich, std::sync::Arc::new)
     }
-    /// `rich` with its runs' languages taken again, if any changed.
+    /// `rich` with its runs' fonts adjusted again (`rich_with_languages`),
+    /// if any changed: their languages taken again where `languages` (in a
+    /// scene that says one, or after one changed: what it gave is taken
+    /// away).
     #[cold]
     #[inline(never)]
     fn relayered(
         &self,
         id: NodeId,
         rich: &crate::rich_text::RichText,
+        languages: bool,
     ) -> Option<crate::rich_text::RichText> {
+        let line = crate::text_layout::LineHeight::normal_at(self.pixel_scale);
         let mut changed = false;
         let runs: Vec<_> = rich
             .runs()
             .iter()
             .map(|run| {
-                let features = self.language_features(id, &run.font.features);
-                changed |= features != run.font.features;
                 let mut run = run.clone();
-                run.font.features = features;
+                if languages {
+                    let features = self.language_features(id, &run.font.features);
+                    changed |= features != run.font.features;
+                    run.font.features = features;
+                }
+                if run.font.line_height.is_normal() {
+                    changed |= run.font.line_height != line;
+                    run.font.line_height = line;
+                }
                 run
             })
             .collect();
@@ -9742,7 +9854,7 @@ impl Scene {
                     }
                 }
                 NodeKind::RichText { text } => {
-                    if let Some(rich) = self.relayered(node, text) {
+                    if let Some(rich) = self.relayered(node, text, true) {
                         self.set_kind(
                             node,
                             NodeKind::RichText {
@@ -9773,6 +9885,7 @@ impl Scene {
         };
         maps.language_revision += 1;
         self.languages = !maps.languages.is_empty();
+        self.adjusts_fonts = self.languages || rounds_lines(self.pixel_scale);
         self.sync_cold(id);
         self.retake_languages(id);
     }
@@ -10288,6 +10401,7 @@ impl Scene {
             if maps.languages.remove(&id).is_some() {
                 maps.language_revision += 1;
                 self.languages = !maps.languages.is_empty();
+                self.adjusts_fonts = self.languages || rounds_lines(self.pixel_scale);
             }
             if maps.drop_shadows.remove(&id).is_some() {
                 self.filtered.set(self.filtered.get() - 1);
@@ -16795,6 +16909,7 @@ impl Scene {
             return;
         }
         self.pixel_scale = scale;
+        self.adjusts_fonts = self.languages || rounds_lines(scale);
         self.watch_kinds();
         // Which boxes lie off the new grid (`off_grid`), each node's.
         self.off_grid_count = 0;
@@ -16823,6 +16938,46 @@ impl Scene {
         }
         for id in boxes {
             self.round_again(id);
+        }
+        // Normal lines round at the new scale (`set_font_adjusted`): each node's
+        // is stored so, and text lays out again (a box only holds its font
+        // for what it holds, as `set_font_text_shaper` relays text alone).
+        let scaled = crate::text_layout::LineHeight::normal_at(scale);
+        let lines: Vec<NodeId> = self
+            .ids()
+            .filter(|id| {
+                let line = self.node(*id).font.line_height;
+                line.is_normal() && line != scaled
+            })
+            .collect();
+        for id in lines {
+            let text = matches!(self.node(id).kind, NodeKind::Text { .. });
+            if text {
+                self.damage_subtree(id);
+            }
+            self.node_mut(id).font.line_height = scaled;
+            if text {
+                self.invalidate(id, PAINT);
+                self.invalidate_layout(id);
+            }
+        }
+        // A paragraph's runs carry fonts of their own (`relayered`).
+        let paragraphs: Vec<NodeId> = self
+            .ids()
+            .filter(|id| matches!(self.node(*id).kind, NodeKind::RichText { .. }))
+            .collect();
+        for id in paragraphs {
+            let NodeKind::RichText { text } = &self.node(id).kind else {
+                continue;
+            };
+            if let Some(rich) = self.relayered(id, text, self.languages) {
+                self.set_kind(
+                    id,
+                    NodeKind::RichText {
+                        text: std::sync::Arc::new(rich),
+                    },
+                );
+            }
         }
     }
     /// Box `id`'s border on device pixels at a new pixel scale, from the
@@ -18694,6 +18849,11 @@ fn snap_clip(rect: Rect, scale: f32) -> Rect {
 /// rounds a box's painted edges (`LayoutUnit::Round`). The pixels painted
 /// are those whose centres lie in `rect`, a centre on its left or top edge
 /// left to the box before it. A box with any size keeps a pixel each way.
+/// Whether a normal line rounds otherwise at pixel scale `scale`
+/// (`LineHeight::normal_at`): at any but 1x, or none.
+fn rounds_lines(scale: f32) -> bool {
+    crate::text_layout::LineHeight::normal_at(scale) != crate::text_layout::LineHeight::NORMAL
+}
 fn snap_box(rect: Rect, scale: f32) -> Rect {
     // `floor` without a call: x86-64's baseline has no rounding
     // instruction. Truncation is `floor` for what's at or above zero;
@@ -19877,7 +20037,9 @@ mod tests {
         .unwrap()
         .with_inline_boxes(vec![InlineBox::new(0)])
         .unwrap();
-        let relayered = scene.relayered(id, &rich).expect("its features changed");
+        let relayered = scene
+            .relayered(id, &rich, true)
+            .expect("its features changed");
         assert_eq!(relayered.inline_boxes().len(), 1);
         assert!(relayered.has_inline_boxes());
     }

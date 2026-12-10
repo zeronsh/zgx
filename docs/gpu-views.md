@@ -72,6 +72,36 @@ A frame that switches a view between its layer and the window's frame costs abou
 
 `scripts/viewport_probe.swift` captures `ZGX_MODE=switch viewport_workload` flipping between the two every quarter second, over magenta, and counts captures where magenta shows.
 
+## Native painters (C and Odin)
+
+An app in C or Odin paints a view with its own Metal, Vulkan or Direct3D 12 commands (`zgx_gpu_view_new` in `zgx_media.h`, Odin's `ui.gpu_view_new` and `ui.gpu_view`; in Rust, `zgx_gpu::native_view::view`). zgx lends it the renderer's device, queue and the frame's texture as handles:
+
+| backend | device | queue | texture |
+| --- | --- | --- | --- |
+| Metal | `id<MTLDevice>` | `id<MTLCommandQueue>` | `id<MTLTexture>` |
+| Vulkan | `VkDevice` (with the instance, physical device, queue family and `vkGetInstanceProcAddr`) | `VkQueue` | `VkImage` |
+| Direct3D 12 | `ID3D12Device` | `ID3D12CommandQueue` | `ID3D12Resource` |
+
+The frame also carries the texture's format as the backend numbers it (and the sRGB format to view it as, 0 where it can't be), its size in device pixels, the scale, and the time in seconds since the view was made, so a painter asks nothing outside the call.
+
+The contract:
+- **When.** The painter runs on the UI thread while a renderer prepares a frame that shows the view (the same moments as a wgpu painter's, above), once for each box showing it, before that frame's own commands.
+- **Synchronisation.** It records into the texture and submits on the queue it is given before it returns. zgx submits the frame sampling the texture after it, on the same queue, so queue order and zgx's barrier make the writes visible. There is no fence or semaphore for the app to manage.
+- **The texture's state.** As the painter starts, the texture is in its render-target state (Vulkan `COLOR_ATTACHMENT_OPTIMAL`, Direct3D 12 `RENDER_TARGET`, Metal tracked), and the painter leaves it so. zgx moves it there first, so wgpu's barrier before sampling covers the painter's work.
+- **No zgx calls from the painter.** It doesn't set states, build, or invalidate; to keep painting, animate the view. Every pixel is drawn, premultiplied.
+- **Ownership.** The device, queue and texture are zgx's, lent for the call. The app doesn't retain, release or keep them, and the texture changes with the box's size. What the app makes with the device (pipelines, buffers, command pools) is its own until `retire`.
+- **`retire`.** It runs on the UI thread, never during a paint, while the device still lives, with the device's handles (no texture). It runs:
+  - before a frame is painted on another device;
+  - when the view is released and no box shows it;
+  - when the renderer that last painted the view goes (its window closed, the app ended).
+
+  A view that never painted never retires.
+- **`free`.** It runs once for the app's data, after the view's last paint and retire.
+- **Unsupported backends.** Under GL, and wherever the device has no native handles, nothing is painted: the box shows nothing and `zgx_gpu_view_backend` returns `ZGX_GPU_UNSUPPORTED`, so an app can show something else.
+- **Direct3D 11.** Under Direct3D 11 the painter gets zgx's Direct3D 12 device on the same adapter (`view_host`), and zgx's fence hands the frame over to Direct3D 11.
+
+`crates/zgx-gpu/tests/native_views.rs` clears natively on each backend and reads back the pixels: Metal on macOS, Vulkan on Linux (lavapipe in CI), Direct3D 12 on Windows (WARP), and through Direct3D 11's hand-over. It also checks when `retire` and `free` run. `bindings/odin/tests/gpu_view_test.odin` does the same from Odin, clearing with Metal on macOS.
+
 ## Devices
 
 `frame.device` and `frame.queue` are the ones the view is drawn with. They are the renderer's own where it draws with wgpu (Metal, Direct3D 12, Vulkan, GL). They may be another where it draws otherwise, so a painter makes its resources from the frame it is given and drops them in `device_changed` (a lost device made anew, the view shown in a window on another adapter).

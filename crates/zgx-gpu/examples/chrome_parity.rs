@@ -958,7 +958,18 @@ fn render(dir: &std::path::Path, scale: f32) {
     std::fs::create_dir_all(dir).unwrap();
     let font = base64(GEIST);
     let mut index = String::new();
-    for scene in scenes() {
+    // `run.py --only`: the scenes named, or of the categories named, or
+    // whose names start with one ending in `*` (`text_*`); none, every one.
+    let only = std::env::var("ZGX_PARITY_ONLY").unwrap_or_default();
+    let wanted: Vec<&str> = only.split(',').filter(|s| !s.is_empty()).collect();
+    let chosen = |scene: &Scene| {
+        wanted.is_empty()
+            || wanted.iter().any(|want| match want.strip_suffix('*') {
+                Some(prefix) => scene.name.starts_with(prefix),
+                None => scene.name == *want || scene.category == *want,
+            })
+    };
+    for scene in scenes().into_iter().filter(chosen) {
         let (w, h) = (
             (scene.width * scale).round() as u32,
             (scene.height * scale).round() as u32,
