@@ -667,7 +667,8 @@ impl Raster {
                 white.blur(full[0], radius);
             }
         }
-        // The mask's alpha at a matte pixel, nearest, none past its image.
+        // The mask's alpha at a matte pixel, filtered between its texels
+        // and held at its edges, as the GPU's; none past its image.
         let node = (item.bounds.x + self.origin.0, item.bounds.y + self.origin.1);
         let mask = scene.mask(item.id);
         let placed = mask.map(|mask| {
@@ -679,17 +680,33 @@ impl Raster {
                 return 1.;
             };
             let image = &mask.image;
-            let texel = |at: f32, node: f32, offset: f32, size: f32, pixels: u32| {
-                let texel = ((at - node - offset) / size * pixels as f32).floor();
-                (size > 0. && texel >= 0. && texel < pixels as f32).then_some(texel as usize)
+            // The two texels either side of a point along an axis, and how
+            // far it is from the first to the second.
+            let texels = |at: f32, node: f32, offset: f32, size: f32, pixels: u32| {
+                let u = (at - node - offset) / size * pixels as f32;
+                (size > 0. && u >= 0. && u < pixels as f32).then(|| {
+                    let t = u - 0.5;
+                    let last = pixels as f32 - 1.;
+                    let first = t.floor();
+                    (
+                        first.clamp(0., last) as usize,
+                        (first + 1.).clamp(0., last) as usize,
+                        t - first,
+                    )
+                })
             };
-            let (Some(tx), Some(ty)) = (
-                texel(x + sx, node.0, offset.0, size.0, image.width()),
-                texel(y + sy, node.1, offset.1, size.1, image.height()),
+            let (Some((x0, x1, fx)), Some((y0, y1, fy))) = (
+                texels(x + sx, node.0, offset.0, size.0, image.width()),
+                texels(y + sy, node.1, offset.1, size.1, image.height()),
             ) else {
                 return 0.;
             };
-            image.pixels()[(ty * image.width() as usize + tx) * 4 + 3] as f32 / 255.
+            let alpha = |tx: usize, ty: usize| {
+                image.pixels()[(ty * image.width() as usize + tx) * 4 + 3] as f32 / 255.
+            };
+            let top = alpha(x0, y0) + (alpha(x1, y0) - alpha(x0, y0)) * fx;
+            let bottom = alpha(x0, y1) + (alpha(x1, y1) - alpha(x0, y1)) * fx;
+            top + (bottom - top) * fy
         };
         // Mixed with the pixels under it by its blend mode.
         let mode = scene.blend(item.id);
@@ -2624,7 +2641,10 @@ mod tests {
         let (pixels, full) = incremental_and_full(&mut raster, &mut s);
         assert_eq!(pixels, full);
         assert_eq!(at(&pixels, 35, 25), 0xff0000);
-        assert_eq!(at(&pixels, 50, 25), 0x10141c);
+        assert_eq!(at(&pixels, 55, 25), 0x10141c);
+        // Between its texels, filtered: about half.
+        let between = (at(&pixels, 45, 25) >> 16) & 255;
+        assert!((0x70..0x90).contains(&between), "{between:#x}");
         s.set_mask_offset(red, (15., 0.));
         let (pixels, full) = incremental_and_full(&mut raster, &mut s);
         assert_eq!(pixels, full);

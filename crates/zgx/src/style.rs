@@ -2849,7 +2849,7 @@ pub trait Styled: Sized {
         self
     }
     /// Show the node's content through `image`'s alpha (CSS `mask-image`,
-    /// no repeat, nearest sampling), drawn `size` (logical pixels) large at
+    /// no repeat, filtered as Chrome filters it), drawn `size` (logical pixels) large at
     /// `mask_offset` from the node's origin; outside the image nothing shows.
     /// The subtree paints once into a cached layer, so moving the mask (a
     /// shimmer, a progress fill) only composites it again.
