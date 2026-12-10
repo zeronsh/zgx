@@ -9401,7 +9401,7 @@ impl GpuRenderer {
                 .device
                 .create_shader_module(wgpu::ShaderModuleDescriptor {
                     label: Some("image effects"),
-                    source: wgpu::ShaderSource::Wgsl(image_effect_source().into()),
+                    source: parsed_module(IMAGE_EFFECTS_MODULE, || image_effect_source().into()),
                 });
             fill_pipeline(
                 &self.device,
@@ -22335,8 +22335,25 @@ const BEHIND: wgpu::BlendState = {
 fn quad_shader(device: &wgpu::Device) -> wgpu::ShaderModule {
     device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("quads"),
-        source: wgpu::ShaderSource::Wgsl(wgsl!("draw.wgsl").into()),
+        source: parsed_module(DRAW_MODULE, || wgsl!("draw.wgsl").into()),
     })
+}
+/// draw.wgsl as naga parsed it when zgx-gpu was built (build.rs).
+const DRAW_MODULE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/draw.naga"));
+/// The image effects' module (`image_effect_source`) parsed so.
+const IMAGE_EFFECTS_MODULE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/image_effects.naga"));
+/// A module parsed when zgx-gpu was built (`bytes`, build.rs), read back:
+/// a renderer starts without parsing its WGSL, about 7 million
+/// instructions an app (wgpu still validates it). One naga couldn't parse
+/// there (empty) is parsed from its `wgsl` here.
+fn parsed_module(
+    bytes: &[u8],
+    wgsl: impl FnOnce() -> std::borrow::Cow<'static, str>,
+) -> wgpu::ShaderSource<'static> {
+    match bincode::deserialize::<naga::Module>(bytes) {
+        Ok(module) => wgpu::ShaderSource::Naga(std::borrow::Cow::Owned(module)),
+        Err(_) => wgpu::ShaderSource::Wgsl(wgsl()),
+    }
 }
 fn quad_pipeline(
     device: &wgpu::Device,
@@ -24201,6 +24218,25 @@ mod raster_step_tests {
                     );
                 }
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod parsed_tests {
+    /// The modules zgx-gpu parsed when built (`parsed_module`) are its WGSL
+    /// as naga parses it now.
+    #[test]
+    fn built_modules_are_their_wgsl_parsed() {
+        let modules = [
+            (super::DRAW_MODULE, wgsl!("draw.wgsl").to_owned()),
+            (super::IMAGE_EFFECTS_MODULE, super::image_effect_source()),
+        ];
+        for (bytes, source) in modules {
+            let module = naga::front::wgsl::parse_str(&source).expect("its WGSL parses");
+            assert!(!bytes.is_empty(), "parsed when built");
+            assert!(bincode::deserialize::<naga::Module>(bytes).is_ok());
+            assert_eq!(bincode::serialize(&module).expect("serializes"), bytes);
         }
     }
 }

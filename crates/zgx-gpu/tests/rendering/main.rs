@@ -43,6 +43,8 @@ mod edge_fade;
 mod effects;
 #[path = "../every_shader.rs"]
 mod every_shader;
+#[path = "../fractional_edges.rs"]
+mod fractional_edges;
 #[path = "../gpu_views.rs"]
 mod gpu_views;
 #[path = "../growing_columns.rs"]
