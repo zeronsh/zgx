@@ -46,6 +46,7 @@ pub enum CornerCurve {
 }
 /// How a border is drawn.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[non_exhaustive]
 pub enum BorderStyle {
     /// One unbroken line.
     #[default]
