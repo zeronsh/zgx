@@ -2474,11 +2474,138 @@ pub fn styles_css_on(styles: &Styles, text: bool, snap: bool, css: &mut String) 
     if let Some(blur) = o.blur.get() {
         let _ = write!(css, "backdrop-filter:blur({}px);", num(blur));
     }
+    let cold = s.rare.as_ref().and_then(|r| r.cold.as_deref());
+    let shape = cold.and_then(|c| c.clip_shape());
+    if o.clip_inset.is_some() || shape.is_some() {
+        let reference = cold.and_then(|c| c.clip_shape_box()).unwrap_or_default();
+        clip_css(css, o.clip_inset, shape, reference);
+    }
     if let Some(options) = &s.layout_options {
         layout_css(options, css);
     }
     if let Some(rare) = &s.rare {
         rare_css(rare, text, css);
+    }
+}
+
+/// A clip shape (`Styled::clip_shape`) as CSS's `clip-path`, or else a
+/// clip inset (`Styled::clip_inset`) as its `inset()`.
+fn clip_css(
+    css: &mut String,
+    inset: Option<crate::scene::ClipInset>,
+    shape: Option<&crate::scene::ClipShape>,
+    reference: crate::scene::ShapeBox,
+) {
+    use crate::canvas::Segment;
+    use crate::scene::{ClipShape, ShapeBox, ShapeRadius};
+    // A shape takes no `auto`: as 0, as zgx cuts it.
+    let length_css = |value| match value {
+        crate::layout::Length::Auto => "0".into(),
+        value => length(value),
+    };
+    let reference = match reference {
+        ShapeBox::Border => "",
+        ShapeBox::Padding => " padding-box",
+        ShapeBox::Content => " content-box",
+        ShapeBox::Margin => " margin-box",
+    };
+    let radius = |radius: ShapeRadius| match radius {
+        ShapeRadius::Length(length) => length_css(length),
+        ShapeRadius::ClosestSide => "closest-side".into(),
+        ShapeRadius::FarthestSide => "farthest-side".into(),
+    };
+    let at = |(x, y)| format!("at {} {}", length_css(x), length_css(y));
+    let rule = |even_odd: bool| if even_odd { "evenodd," } else { "" };
+    match shape {
+        Some(ClipShape::Circle { radius: r, at: c }) => {
+            let _ = write!(
+                css,
+                "clip-path:circle({} {}){reference};",
+                radius(*r),
+                at(*c)
+            );
+        }
+        Some(ClipShape::Ellipse { radii, at: c }) => {
+            let _ = write!(
+                css,
+                "clip-path:ellipse({} {} {}){reference};",
+                radius(radii.0),
+                radius(radii.1),
+                at(*c)
+            );
+        }
+        Some(ClipShape::Polygon { points, even_odd }) => {
+            let corners: Vec<String> = points
+                .iter()
+                .map(|&(x, y)| format!("{} {}", length_css(x), length_css(y)))
+                .collect();
+            let _ = write!(
+                css,
+                "clip-path:polygon({}{}){reference};",
+                rule(*even_odd),
+                corners.join(",")
+            );
+        }
+        Some(ClipShape::Path { path, even_odd }) => {
+            let mut d = String::new();
+            let p = |d: &mut String, point: crate::canvas::Point| {
+                let _ = write!(d, "{} {} ", num(point.x), num(point.y));
+            };
+            for segment in path.segments() {
+                match *segment {
+                    Segment::Move(to) => {
+                        d.push('M');
+                        p(&mut d, to);
+                    }
+                    Segment::Line(to) => {
+                        d.push('L');
+                        p(&mut d, to);
+                    }
+                    Segment::Quadratic(c, to) => {
+                        d.push('Q');
+                        p(&mut d, c);
+                        p(&mut d, to);
+                    }
+                    Segment::Cubic(a, b, to) => {
+                        d.push('C');
+                        p(&mut d, a);
+                        p(&mut d, b);
+                        p(&mut d, to);
+                    }
+                    Segment::Close => d.push_str("Z "),
+                }
+            }
+            let _ = write!(
+                css,
+                "clip-path:path({}'{}'){reference};",
+                rule(*even_odd),
+                d.trim_end()
+            );
+        }
+        Some(ClipShape::Inset { inset: i, radii }) => {
+            let r: Vec<String> = radii.iter().map(|&r| length_css(r)).collect();
+            let _ = write!(
+                css,
+                "clip-path:inset({} {} {} {} round {}){reference};",
+                length_css(i.top),
+                length_css(i.right),
+                length_css(i.bottom),
+                length_css(i.left),
+                r.join(" ")
+            );
+        }
+        None => {
+            if let Some(i) = inset {
+                let _ = write!(
+                    css,
+                    "clip-path:inset({} {} {} {});",
+                    length_css(i.top),
+                    length_css(i.right),
+                    length_css(i.bottom),
+                    length_css(i.left)
+                );
+            }
+        }
     }
 }
 
