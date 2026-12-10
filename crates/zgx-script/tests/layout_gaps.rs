@@ -182,3 +182,22 @@ fn snapped_boxes_keep_whole_point_edges_and_still_meet() {
     assert_eq!(a.x + a.width, b.x, "the shared edge rounds the same way");
     assert!(loose.x.fract() != 0., "without snap: {loose:?}");
 }
+
+/// An SVG with `aspect` and a width takes its height from the ratio, not
+/// its 24-point default (CSS `aspect-ratio`); without `aspect` it keeps it.
+#[test]
+fn an_svg_with_a_ratio_takes_its_height_from_it() {
+    let mut h = Harness::inline(
+        r##"local art = "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 4 1'/>"
+        return ui.column { items = "start",
+            ui.svg { id = "ratio", code = art, w = 200, aspect = 4 },
+            ui.svg { id = "plain", code = art, w = 200 },
+        }"##,
+    );
+    h.frames(1);
+    let ratio = h.rect("ratio");
+    assert_eq!((ratio.width, ratio.height), (200., 50.));
+    let plain = h.rect("plain");
+    assert_eq!((plain.width, plain.height), (200., 24.));
+    assert_eq!(h.error(), None);
+}

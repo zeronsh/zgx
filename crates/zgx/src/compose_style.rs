@@ -1737,7 +1737,10 @@ fn apply_resolved(
     layout_target: bool,
 ) -> crate::scene::Style {
     let mut style = originals.style.as_deref().cloned().unwrap_or_default();
+    // Whether its own styles give it a ratio (`ratio_sizes`).
+    let mut ratio = false;
     if let Some(resolved_options) = &resolved.layout_options {
+        ratio = resolved_options.aspect_ratio.is_some();
         if let Some(original) = &style.layout_options {
             let mut options = **original;
             options.merge(**resolved_options);
@@ -1823,6 +1826,9 @@ fn apply_resolved(
         if resolved.height.is_none() && resolved.height_percent.is_none() {
             style.height = Some(height + padding.top.max(0.) + padding.bottom.max(0.));
         }
+    }
+    if ratio {
+        ratio_sizes(resolved, &mut style);
     }
 
     let mut content_options = crate::layout::LayoutOptions::default();
@@ -2047,6 +2053,31 @@ fn apply_resolved(
         }
     }
     style
+}
+/// A box its own styles give a ratio (CSS `aspect-ratio`) and a size on
+/// one axis alone: its size on the other follows from the ratio, not from
+/// what it holds (an image's pixels) or a default it was made with (an
+/// SVG's 24 points), as CSS's ratio overrides a replaced box's natural one.
+#[cold]
+#[inline(never)]
+fn ratio_sizes(resolved: &Styles, style: &mut crate::scene::Style) {
+    let usable = style
+        .layout_options
+        .as_deref()
+        .and_then(|options| options.aspect_ratio)
+        .is_some_and(|ratio| ratio.is_finite() && ratio > 0.);
+    if !usable {
+        return;
+    }
+    let wide = resolved.width.is_some() || resolved.width_percent.is_some();
+    let tall = resolved.height.is_some() || resolved.height_percent.is_some();
+    if wide && !tall {
+        (style.height, style.height_percent) = (None, None);
+        style.intrinsic_height = false;
+    } else if tall && !wide {
+        (style.width, style.width_percent) = (None, None);
+        style.intrinsic_width = false;
+    }
 }
 /// What a style with rare properties sets as it's applied, or clears from
 /// `node` having lost them.
