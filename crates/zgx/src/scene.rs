@@ -15081,12 +15081,13 @@ impl Scene {
             .force_width
             .or(style.width)
             .or_else(|| percentage(style.width_percent, constraints.percent_width))
-            .map(|w| dimension(w, style.min_width, style.max_width));
+            // No smaller than its padding and border, as CSS's border-box.
+            .map(|w| dimension(w, style.min_width, style.max_width).max(horizontal_padding));
         let explicit_h = constraints
             .force_height
             .or(style.height)
             .or_else(|| percentage(style.height_percent, constraints.percent_height))
-            .map(|h| dimension(h, style.min_height, style.max_height));
+            .map(|h| dimension(h, style.min_height, style.max_height).max(vertical_padding));
         let available_w = explicit_w
             .or_else(|| {
                 constraints
@@ -15998,7 +15999,7 @@ impl Scene {
             .force_width
             .or(style.width)
             .or_else(|| percentage(style.width_percent, constraints.percent_width))
-            .map(|w| dimension(w, style.min_width, style.max_width))?;
+            .map(|w| dimension(w, style.min_width, style.max_width).max(horizontal_padding))?;
         let explicit_h = constraints
             .force_height
             .or(style.height)
@@ -16192,8 +16193,9 @@ impl Scene {
     }
     /// An empty box whose size its style or constraints fix (a bar, a
     /// swatch), as the rest of `measure_uncached` works it out: its width and
-    /// height, with no padding, children or advanced layout to weigh, and
-    /// its style read in place rather than copied. `None` for any other node.
+    /// height, no smaller than its padding and border, with no children or
+    /// advanced layout to weigh, and its style read in place rather than
+    /// copied. `None` for any other node.
     fn measure_sized_box(&mut self, id: NodeId, constraints: Constraints) -> Option<(f32, f32)> {
         // Checked by `measured`, through `measure_uncached`.
         let node = self.tree_node(id);
@@ -16215,10 +16217,24 @@ impl Scene {
             .or(style.height)
             .or_else(|| percentage(style.height_percent, constraints.percent_height))?;
         // Each clamped to its limits once: a second clamp would not move it.
-        let size = (
+        let mut size = (
             dimension(explicit_w, style.min_width, style.max_width),
             dimension(explicit_h, style.min_height, style.max_height),
         );
+        // No smaller than its padding and border, as CSS's border-box.
+        let bordered = match &node.kind {
+            NodeKind::Panel { quad, .. } => {
+                quad.border_width != 0.0
+                    || quad
+                        .decoration
+                        .as_ref()
+                        .is_some_and(|d| d.border_widths.is_some())
+            }
+            _ => false,
+        };
+        if style.padding != 0.0 || style.padding_edges.is_some() || bordered {
+            size = self.sized_box_floor(id, size);
+        }
         // As `measure_uncached` leaves it: no advanced layout, and the last
         // result's lists, when this pass replaces it, kept for this one.
         let pass = self.layout_pass;
@@ -16251,6 +16267,20 @@ impl Scene {
         children.clear();
         self.store_measurement(id, constraints, size, children);
         Some(size)
+    }
+    /// `size` raised to sized box `id`'s padding and border, each way.
+    #[cold]
+    #[inline(never)]
+    fn sized_box_floor(&self, id: NodeId, size: (f32, f32)) -> (f32, f32) {
+        let style = &self.tree_node(id).style;
+        let padding = style.padding_edges.unwrap_or(Insets::all(style.padding));
+        let border = self.layout_border(id);
+        (
+            size.0
+                .max(padding.left.max(0.0) + padding.right.max(0.0) + border.left + border.right),
+            size.1
+                .max(padding.top.max(0.0) + padding.bottom.max(0.0) + border.top + border.bottom),
+        )
     }
     /// Wrapping plain text `id`'s size at `limit`, measured with the widths
     /// it holds for (`set_font_text_reach_measurer`): one measured at
