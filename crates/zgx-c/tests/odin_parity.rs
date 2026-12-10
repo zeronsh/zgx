@@ -1,10 +1,12 @@
 //! Odin has everything an app can do with zgx: every call, element,
-//! property, event and method of Luau's API (`zgx.d.luau.in`), every style
-//! (zgx-script's property table) and the public app-facing Rust API (zgx's
-//! elements and `View`'s methods, and each app-facing crate's items).
+//! property, event and method of Luau's API (`zgx.d.luau.in`), every field
+//! of its option tables (`FetchOptions.on_chunk`), every style (zgx-script's
+//! property table) and the public app-facing Rust API (zgx's elements and
+//! `View`'s methods, and each app-facing crate's items).
 //!
 //! Each is a line of `bindings/odin/parity/<area>.txt`, saying what Odin has
-//! for it:
+//! for it: a proc, type or constant, a struct's field (`Fetch_Options.body`)
+//! or a proc's parameter (`tween.ease`):
 //!
 //! ```text
 //! ui.checkbox        checkbox                 the Odin proc (any file of bindings/odin/zgx)
@@ -44,8 +46,10 @@ fn member(line: &str) -> Option<&str> {
 }
 
 /// Every item of Luau's API, by its name: `ui.<member>`, `anime.<member>`,
-/// `audio.<member>`, `<Type>.<member>` (an extern type's, `State`'s, or a
-/// `*Props` type's own fields).
+/// `audio.<member>`, `<Type>.<member>` (an extern type's, or an exported
+/// table type's own fields: `State`'s, a `*Props` type's, and every option
+/// table's, as `FetchOptions.on_chunk`). The tables listing styles are the
+/// property table's, each style read from it (`styles`).
 fn luau() -> BTreeSet<String> {
     let src = read("crates/zgx-script/types/zgx.d.luau.in");
     let mut items = BTreeSet::new();
@@ -74,8 +78,8 @@ fn luau() -> BTreeSet<String> {
         {
             within = Some(name);
         } else if let Some(name) = head("export type ")
-            // `StyleProps` is the property table's, read from it (`styles`).
-            && (name == "State" || (name.ends_with("Props") && name != "StyleProps"))
+            && !STYLE_TABLES.contains(&name.as_str())
+            && !ODIN_LACKS.iter().any(|(lacking, _)| *lacking == name)
             && line.ends_with('{')
         {
             within = Some(name);
@@ -83,6 +87,31 @@ fn luau() -> BTreeSet<String> {
     }
     items
 }
+
+/// Luau's tables of styles: each style is the property table's
+/// (`style.<name>`), so their fields are not items again.
+const STYLE_TABLES: &[&str] = &["StyleProps", "Styles", "ElementParams", "ElementKeys"];
+
+/// Option tables Odin can't yet give every field of, each with what it
+/// lacks: their fields are not checked until it can. Each goes as the
+/// change giving Odin what it lacks lists its fields; a new table is
+/// checked from the start.
+const ODIN_LACKS: &[(&str, &str)] = &[
+    ("Timing", "a whole animation's keyframes, and playback_ease"),
+    ("Tween", "composition and modifier"),
+    (
+        "EachOptions",
+        "rows' enter, exit and initial motion, reorder and item_label",
+    ),
+    ("HookFilter", "a filter of an element's items"),
+    ("ClipboardContent", "html and an app's own types"),
+    ("FetchOptions", "multipart bodies"),
+    ("ThemeApi", "reading, registering and following themes"),
+    ("ThemeTable", "a registered theme's name and kind"),
+    ("ShaderPass", "a layer shader's passes"),
+    ("LayerShaderOptions", "passes, images and geometry"),
+    ("MarkdownOptions", "lazy parsing and the first block"),
+];
 
 /// Names a Rust item list declares at its top level, not hidden:
 /// `pub fn|struct|enum|trait|type|const|mod name` and what `pub use` brings.
@@ -254,21 +283,97 @@ fn styles() -> BTreeSet<String> {
     zgx_c::prop_names().map(|n| format!("style.{n}")).collect()
 }
 
-/// Every proc, type and constant the Odin package declares (`name ::`).
+/// Every proc, type and constant the Odin package declares (`name ::`),
+/// each struct's fields (`Type.field`) and each proc's parameters
+/// (`proc.param`): what a Luau option table's field is in Odin.
 fn odin_names() -> BTreeSet<String> {
     let dir = root().join("bindings/odin/zgx");
     let mut names = BTreeSet::new();
+    let word = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
     for entry in std::fs::read_dir(&dir).expect("the Odin package") {
         let path = entry.unwrap().path();
         if path.extension().is_none_or(|x| x != "odin") {
             continue;
         }
-        for line in std::fs::read_to_string(&path).unwrap().lines() {
-            let Some((name, _)) = line.split_once(" ::") else {
+        let src = std::fs::read_to_string(&path).unwrap();
+        let mut lines = src.lines();
+        while let Some(line) = lines.next() {
+            let Some((name, rest)) = line.split_once(" ::") else {
                 continue;
             };
-            if !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
-                names.insert(name.to_string());
+            if !word(name) {
+                continue;
+            }
+            names.insert(name.to_string());
+            let rest = rest.trim_start();
+            if rest.starts_with("struct") && rest.trim_end().ends_with('{') {
+                // A field a line, one tab in: `\tname: type,` (or
+                // `\ta, b: type,`), up to the closing brace.
+                for field in lines.by_ref() {
+                    if field.starts_with('}') {
+                        break;
+                    }
+                    let Some(field) = field.strip_prefix('\t') else {
+                        continue;
+                    };
+                    if field.starts_with(['\t', '/']) {
+                        continue;
+                    }
+                    if let Some((these, _)) = field.split_once(':') {
+                        for f in these.split(',').map(str::trim).filter(|f| word(f)) {
+                            names.insert(format!("{name}.{f}"));
+                        }
+                    }
+                }
+            } else if let Some(sig) = rest.strip_prefix("proc(") {
+                // Its parameters, up to the parenthesis closing the list.
+                let (mut sig, mut depth) = (sig.to_string(), 1usize);
+                let mut params = String::new();
+                loop {
+                    for c in sig.chars() {
+                        match c {
+                            '(' => depth += 1,
+                            ')' => depth -= 1,
+                            _ => {}
+                        }
+                        if depth == 0 {
+                            break;
+                        }
+                        params.push(c);
+                    }
+                    if depth == 0 {
+                        break;
+                    }
+                    match lines.next() {
+                        Some(more) => sig = more.to_string(),
+                        None => break,
+                    }
+                }
+                // Split at the commas between parameters, not inside a
+                // type's brackets or a default's braces.
+                let (mut part, mut nest) = (String::new(), 0i32);
+                let mut parts = Vec::new();
+                for c in params.chars() {
+                    match c {
+                        '(' | '[' | '{' => nest += 1,
+                        ')' | ']' | '}' => nest -= 1,
+                        ',' if nest == 0 => {
+                            parts.push(std::mem::take(&mut part));
+                            continue;
+                        }
+                        _ => {}
+                    }
+                    part.push(c);
+                }
+                parts.push(part);
+                for part in parts {
+                    let part = part.trim().trim_start_matches("#any_int ");
+                    let head = part.split([':', '=']).next().unwrap_or_default().trim();
+                    let head = head.trim_start_matches('$').trim_start_matches("..");
+                    if word(head) {
+                        names.insert(format!("{name}.{head}"));
+                    }
+                }
             }
         }
     }
@@ -316,7 +421,12 @@ fn manifest(problems: &mut Vec<String>) -> BTreeMap<String, (String, Says)> {
                     problems.push(format!("{at}: {item}'s exception gives no reason"));
                 }
                 Says::Exception
-            } else if says.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+            } else if says
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.')
+                && !says.starts_with('.')
+                && !says.ends_with('.')
+            {
                 Says::Odin(says.to_string())
             } else {
                 problems.push(format!(

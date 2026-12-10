@@ -25,8 +25,31 @@ Element.width                     ref_bounds
 Element.x                         ref_bounds
 Element.y                         ref_bounds
 FrameMeasure.finish               finish_frames
+FrameSample.blocked_ms            Frame_Sample.blocked_ms
+FrameSample.capped                Frame_Sample.capped
+FrameSample.duration_ms           Frame_Sample.duration_ms
+FrameSample.frames                Frame_Sample.times
+FrameSample.long_frames           Frame_Sample.long_frames
+FrameSample.settled_ms            Frame_Sample.settled_ms
+FrameSample.start_ms              Frame_Sample.start_ms
+FrameSample.times                 Frame_Sample.times
 NodeProps.provide                 provide
 NodeProps.ref                     ref
+Paged.done                        odin-core: Odin runs work off the interface's thread with core:thread and comes back with post (or answers by callback: fetch's done, after); its handlers are plain procs, never futures or coroutines
+Paged.error                       odin-core: Odin runs work off the interface's thread with core:thread and comes back with post (or answers by callback: fetch's done, after); its handlers are plain procs, never futures or coroutines
+Paged.items                       odin-core: Odin runs work off the interface's thread with core:thread and comes back with post (or answers by callback: fetch's done, after); its handlers are plain procs, never futures or coroutines
+Paged.loading                     odin-core: Odin runs work off the interface's thread with core:thread and comes back with post (or answers by callback: fetch's done, after); its handlers are plain procs, never futures or coroutines
+Paged.more                        odin-core: Odin runs work off the interface's thread with core:thread and comes back with post (or answers by callback: fetch's done, after); its handlers are plain procs, never futures or coroutines
+Paged.reload                      odin-core: Odin runs work off the interface's thread with core:thread and comes back with post (or answers by callback: fetch's done, after); its handlers are plain procs, never futures or coroutines
+Paged.status                      odin-core: Odin runs work off the interface's thread with core:thread and comes back with post (or answers by callback: fetch's done, after); its handlers are plain procs, never futures or coroutines
+Promise.after                     odin-core: Odin runs work off the interface's thread with core:thread and comes back with post (or answers by callback: fetch's done, after); its handlers are plain procs, never futures or coroutines
+Promise.await                     odin-core: Odin runs work off the interface's thread with core:thread and comes back with post (or answers by callback: fetch's done, after); its handlers are plain procs, never futures or coroutines
+Promise.cancel                    cancel_fetch
+Promise.done                      odin-core: Odin runs work off the interface's thread with core:thread and comes back with post (or answers by callback: fetch's done, after); its handlers are plain procs, never futures or coroutines
+Promise.error                     odin-core: Odin runs work off the interface's thread with core:thread and comes back with post (or answers by callback: fetch's done, after); its handlers are plain procs, never futures or coroutines
+Promise.value                     odin-core: Odin runs work off the interface's thread with core:thread and comes back with post (or answers by callback: fetch's done, after); its handlers are plain procs, never futures or coroutines
+ReadOnlyState.get                 get
+ReadOnlyState.peek                peek
 Ref.count                         count
 Ref.element                       luau-only: Odin acts on a ref's first mounted element through the ref itself (focus(r), bounds(r)): no element handle to get
 Ref.elements                      luau-only: Odin acts on a ref's elements through the ref itself (count(r), and the first's bounds, focus and selection): no element handles to list
@@ -35,6 +58,14 @@ Ref.height                        ref_bounds
 Ref.mounted                       mounted
 Ref.peek                          luau-only: Odin acts on a ref's first mounted element through the ref itself (focus(r), bounds(r)): no element handle to get
 Ref.width                         ref_bounds
+Resource.data                     odin-core: Odin runs work off the interface's thread with core:thread and comes back with post (or answers by callback: fetch's done, after); its handlers are plain procs, never futures or coroutines
+Resource.error                    odin-core: Odin runs work off the interface's thread with core:thread and comes back with post (or answers by callback: fetch's done, after); its handlers are plain procs, never futures or coroutines
+Resource.loading                  odin-core: Odin runs work off the interface's thread with core:thread and comes back with post (or answers by callback: fetch's done, after); its handlers are plain procs, never futures or coroutines
+Resource.reload                   odin-core: Odin runs work off the interface's thread with core:thread and comes back with post (or answers by callback: fetch's done, after); its handlers are plain procs, never futures or coroutines
+Resource.status                   odin-core: Odin runs work off the interface's thread with core:thread and comes back with post (or answers by callback: fetch's done, after); its handlers are plain procs, never futures or coroutines
+SortedSpec.by                     luau-only: zgx's Rust API has no sorted state either; it moves a script's sorting into Rust for speed, where an Odin app sorts in compiled code (core:slice) and places items with insert_at
+SortedSpec.descending             luau-only: zgx's Rust API has no sorted state either; it moves a script's sorting into Rust for speed, where an Odin app sorts in compiled code (core:slice) and places items with insert_at
+SortedSpec.filter                 luau-only: zgx's Rust API has no sorted state either; it moves a script's sorting into Rust for speed, where an Odin app sorts in compiled code (core:slice) and places items with insert_at
 State.add                         add
 State.append                      append_items
 State.at                          item_at
@@ -54,6 +85,8 @@ State.set_key                     set_key
 State.sub                         sub
 State.toggle                      toggle
 State.update                      update
+Task.cancel                       odin-core: Odin runs work off the interface's thread with core:thread and comes back with post (or answers by callback: fetch's done, after); its handlers are plain procs, never futures or coroutines
+Task.cancelled                    odin-core: Odin runs work off the interface's thread with core:thread and comes back with post (or answers by callback: fetch's done, after); its handlers are plain procs, never futures or coroutines
 UiError.__concat                  luau-only: a script's errors are values with string methods; Odin's failures are strings beside what failed (fetch's Response.error, status and body; a dialog's or a notification's why), read with core:strings
 UiError.__tostring                luau-only: a script's errors are values with string methods; Odin's failures are strings beside what failed (fetch's Response.error, status and body; a dialog's or a notification's why), read with core:strings
 UiError.body                      luau-only: a script's errors are values with string methods; Odin's failures are strings beside what failed (fetch's Response.error, status and body; a dialog's or a notification's why), read with core:strings

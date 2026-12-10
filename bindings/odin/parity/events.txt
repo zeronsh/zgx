@@ -1,6 +1,14 @@
 # The `events` area (bindings/odin/zgx/events.odin).
 # One line per item: its Odin proc, or an exception with its reason
 # (crates/zgx-c/tests/odin_parity.rs).
+KeyEvent.alt                       Event.held
+KeyEvent.cmd                       Event.held
+KeyEvent.code                      Event.code
+KeyEvent.ctrl                      Event.held
+KeyEvent.editing                   Event.held
+KeyEvent.key                       Event.key
+KeyEvent.meta                      Event.held
+KeyEvent.shift                     Event.held
 NodeProps.capture_keys             capture_keys
 NodeProps.drag_export              drag_export
 NodeProps.drag_moves_window        drag_moves_window
@@ -44,6 +52,19 @@ NodeProps.pointer_events           pointer_events
 NodeProps.visible_margin           visible_margin
 NodeProps.window_drag              window_drag
 NodeProps.zoomable                 zoomable
+PointerEvent.alt                   Event.held
+PointerEvent.clicks                Event.clicks
+PointerEvent.cmd                   Event.held
+PointerEvent.ctrl                  Event.held
+PointerEvent.dx                    Event.dx
+PointerEvent.dy                    Event.dy
+PointerEvent.local_x               Event.local_x
+PointerEvent.local_y               Event.local_y
+PointerEvent.locked                Event.held
+PointerEvent.meta                  Event.held
+PointerEvent.shift                 Event.held
+PointerEvent.x                     Event.x
+PointerEvent.y                     Event.y
 rust:View::at_caret                at_caret
 rust:View::capture_keys            capture_keys
 rust:View::drag_export             drag_export

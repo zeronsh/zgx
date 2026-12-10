@@ -6,6 +6,9 @@ MenuItemProps.keep_open                keep_open
 MenuItemProps.label                    menu_item
 MenuItemProps.radio                    menu_radio
 MenuItemProps.shortcut                 shortcut
+ModalPlacement.inset                   modal_placement.inset
+ModalPlacement.x                       modal_placement.x
+ModalPlacement.y                       modal_placement.y
 ModalProps.autofocus                   autofocus
 ModalProps.build                       build
 ModalProps.dismiss_on_backdrop         dismiss_on_backdrop
@@ -21,6 +24,9 @@ NodeProps.tooltip                      tooltip
 NodeProps.tooltip_delay                tooltip_delay
 NodeProps.tooltip_interactive          tooltip_interactive
 NodeProps.tooltip_placement            tooltip_placement
+Placement.align                        placement.align
+Placement.offset                       placement.offset
+Placement.side                         placement.side
 PopoverProps.anchor                    popover
 PopoverProps.arrow                     arrow
 PopoverProps.at_caret                  at_caret
@@ -38,6 +44,11 @@ SubmenuProps.on_close                  on_close
 SubmenuProps.open                      submenu
 SubmenuProps.placement                 placement
 SubmenuProps.trigger                   submenu
+ToastOptions.action                    Toast.action
+ToastOptions.body                      Toast.body
+ToastOptions.duration                  Toast.duration_ms
+ToastOptions.kind                      Toast.kind
+ToastOptions.title                     Toast.title
 rust:View::arrow                       arrow
 rust:View::context_menu                context_menu
 rust:View::context_menu_below          context_menu_below
