@@ -2934,6 +2934,30 @@ mod rich_tests {
         assert!(!from_bytes(zgx::text_layout::FontFamily::SansSerif));
     }
 
+    /// A face that kerns by its `kern` table alone (no GPOS) still kerns:
+    /// harfrust makes the table's caches when a plan first kerns by it, not
+    /// as the face loads. ZgxKernOnly's A and V are 600 units wide, and AV
+    /// kerns -200: at 100 px the pair is 100 px wide, not 120 (HarfBuzz
+    /// takes half from each glyph's advance).
+    #[test]
+    fn a_face_kerning_by_its_kern_table_alone_kerns() {
+        let mut db = cosmic_text::fontdb::Database::new();
+        db.load_font_data(include_bytes!("../../zgx-gpu/tests/fonts/ZgxKernOnly.ttf").to_vec());
+        let mut fonts = FontSystem::new_with_locale_and_db("en-US".into(), db);
+        let font = FontStyle {
+            family: zgx::text_layout::FontFamily::Named("ZgxKernOnly".into()),
+            ..Default::default()
+        };
+        let mut width = |text: &str| {
+            let shaped = ShapedText::with_font(&mut fonts, text, 100., None, &font);
+            (shaped.buffer.layout_runs())
+                .flat_map(|run| run.glyphs.iter().map(|glyph| glyph.w))
+                .sum::<f32>()
+        };
+        assert!((width("AV") - 100.).abs() < 0.01, "{}", width("AV"));
+        assert!((width("AA") - 120.).abs() < 0.01, "{}", width("AA"));
+    }
+
     /// A face not variable in weight is one font at every weight: bold text
     /// in an app's regular face (thickened) shares its instance, not a
     /// second parse and shaper of the same face. A variable face keeps one

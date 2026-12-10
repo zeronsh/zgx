@@ -41,6 +41,13 @@ kerning pairs and mark anchors work their deltas out again the same way.
    shaper is built (`tracking`), not parsed and interpolated again for
    every run shaped (zgx-harfrust 0.5.5). zgx gives every face with one its
    point size (Chrome's SF advances include it), so every run in SF read it.
+7. `src/hb/aat/mod.rs`: a `kern` table's subtables' caches (each one's
+   glyph sets) are made when a plan first kerns by the table
+   (`AatCache::kern_subtables`, read by `src/hb/kerning.rs`), not as the
+   face loads (zgx-harfrust 0.5.6). A face with GPOS kerning as well
+   (DejaVu Sans, Linux's usual font) never kerns by it, and the sets cost
+   it some 350,000 instructions as it loaded. Without `std` they are made
+   at load as before. The caches are the same whenever they're made.
 
 A shaper's instance is fixed for its life, so a glyph's advance and a delta
 set's delta are too, and so is its point size: no cache changes a glyph, offset or advance.

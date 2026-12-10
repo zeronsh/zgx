@@ -18,8 +18,28 @@ use read_fonts::{
 #[derive(Default)]
 pub struct AatCache {
     pub morx: Vec<MorxSubtableCache>,
-    pub kern: Vec<KernSubtableCache>,
+    /// zgx: the `kern` table's subtables' caches, made when a plan first
+    /// kerns by it (`kern_subtables`), not as the face loads: a face with
+    /// GPOS kerning as well (DejaVu Sans, most of Linux's text) never does,
+    /// and the caches' glyph sets cost a face some 350,000 instructions.
+    #[cfg(feature = "std")]
+    kern: std::sync::OnceLock<Vec<KernSubtableCache>>,
+    #[cfg(not(feature = "std"))]
+    kern: Vec<KernSubtableCache>,
     pub kerx: Vec<KerxSubtableCache>,
+    num_glyphs: u32,
+}
+
+/// Each of `kern`'s subtables' cache.
+fn kern_caches(kern: &Kern, num_glyphs: u32) -> Vec<KernSubtableCache> {
+    let mut caches = Vec::new();
+    for subtable in kern.subtables() {
+        let Ok(subtable) = subtable else {
+            continue;
+        };
+        caches.push(KernSubtableCache::new(&subtable, num_glyphs));
+    }
+    caches
 }
 
 impl AatCache {
@@ -46,16 +66,11 @@ impl AatCache {
                 }
             }
         }
+        #[cfg(not(feature = "std"))]
         if let Ok(kern) = font.kern() {
-            for subtable in kern.subtables() {
-                let Ok(subtable) = subtable else {
-                    continue;
-                };
-                cache
-                    .kern
-                    .push(KernSubtableCache::new(&subtable, num_glyphs));
-            }
+            cache.kern = kern_caches(&kern, num_glyphs);
         }
+        cache.num_glyphs = num_glyphs;
         if let Ok(kerx) = font.kerx() {
             for subtable in kerx.subtables().iter() {
                 let Ok(subtable) = subtable else {
@@ -68,13 +83,25 @@ impl AatCache {
         }
         cache
     }
+
+    /// zgx: `kern`'s subtables' caches (the face's `kern` table), made the
+    /// first time they're asked for.
+    pub(crate) fn kern_subtables(&self, kern: &Kern) -> &[KernSubtableCache] {
+        #[cfg(feature = "std")]
+        return self.kern.get_or_init(|| kern_caches(kern, self.num_glyphs));
+        #[cfg(not(feature = "std"))]
+        {
+            let _ = kern;
+            &self.kern
+        }
+    }
 }
 
 #[derive(Clone, Default)]
 pub struct AatTables<'a> {
     pub morx: Option<(Morx<'a>, &'a [MorxSubtableCache])>,
     pub ankr: Option<Ankr<'a>>,
-    pub kern: Option<(Kern<'a>, &'a [KernSubtableCache])>,
+    pub kern: Option<(Kern<'a>, &'a AatCache)>,
     pub kerx: Option<(Kerx<'a>, &'a [KerxSubtableCache])>,
     pub trak: Option<Trak<'a>>,
     pub feat: Option<Feat<'a>>,
@@ -90,7 +117,7 @@ impl<'a> AatTables<'a> {
         let kern = table_ranges
             .kern
             .resolve_table(font)
-            .map(|table| (table, cache.kern.as_slice()));
+            .map(|table| (table, cache));
         let kerx = table_ranges
             .kerx
             .resolve_table(font)
