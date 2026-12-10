@@ -127,6 +127,15 @@ impl GeometryPacer {
         self.held = None;
         TreeUpdateKind::Full
     }
+    /// Defer any pending geometry update until at least `until` (e.g. while an
+    /// active scroll gesture is running), so the update flushes cleanly as soon
+    /// as scrolling settles without stalling mid-scroll frames.
+    pub(crate) fn defer(&mut self, until: std::time::Instant) {
+        self.held = Some(match self.held {
+            Some(existing) if existing > until => existing,
+            _ => until,
+        });
+    }
     /// When a held geometry change goes out, if one is held.
     pub(crate) fn deadline(&self) -> Option<std::time::Instant> {
         self.held
@@ -5428,5 +5437,27 @@ mod language_tests {
         scene.flush();
         scene.remove(line);
         assert!(field_lines(&scene, &[(0, line)], "hello").is_none());
+    }
+
+    #[test]
+    fn geometry_pacer_defer_pushes_deadline_forward_without_dropping_pending_sync() {
+        let mut pacer = GeometryPacer::default();
+        let t0 = std::time::Instant::now();
+        assert_eq!(
+            pacer.update_kind(t0, false, true),
+            Some(TreeUpdateKind::Full)
+        );
+        let later = t0 + GEOMETRY_EVERY;
+        pacer.defer(later);
+        assert_eq!(pacer.deadline(), Some(later));
+        // Deferring to an earlier deadline never moves the held deadline backward.
+        pacer.defer(t0 + std::time::Duration::from_millis(20));
+        assert_eq!(pacer.deadline(), Some(later));
+        // Once past the deferred deadline, a full sync runs and clears held.
+        assert_eq!(
+            pacer.update_kind(later, false, false),
+            Some(TreeUpdateKind::Full)
+        );
+        assert_eq!(pacer.deadline(), None);
     }
 }

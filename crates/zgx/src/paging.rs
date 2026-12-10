@@ -275,7 +275,8 @@ impl Paged {
     }
     /// Steps due by `now`; whether it moved.
     fn step(&self, ui: &Ui, now: Instant) -> bool {
-        if self.next.get().is_none_or(|next| next > now) {
+        let jitter = ui.refresh_interval() / 4;
+        if self.next.get().is_none_or(|next| next > now + jitter) {
             return false;
         }
         let Some(target) = self.target.get() else {
