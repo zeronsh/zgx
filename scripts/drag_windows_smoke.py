@@ -5,7 +5,8 @@ window covering that strip (xmessage), it does not, and released there it
 is torn off, as over the desktop; tab_windows' tab torn off opens in a
 window of its own with the tab under the pointer where it was grabbed; and
 that window's only tab moves the window itself (`drag_moves_window`),
-following the pointer to the pixel, and dropped on the other window's strip
+following the pointer to the pixel, each step of it when the window has
+caught up with the one before, and dropped on the other window's strip
 merges into it."""
 import argparse
 import json
@@ -166,6 +167,29 @@ def main():
         # threshold step) stays under it.
         checks["only tab moves its window"] = (mx - tx, my - ty) == (end[0] - start[0] - 12, end[1] - start[1] - 4)
         checks["moved window stays"] = bool(named("Inbox"))
+        # Step by step, each step waited for until the window has followed
+        # it: the pointer is then at the same place in the window after each
+        # step, which X11 still reports as a move, so the window follows
+        # every step (it stopped a step short when winit took only a move in
+        # the window for one).
+        px, py = mx + grab[0], my + grab[1]
+        ended = log.read_text().count("TAB_END Inbox")
+        run("xdotool", "mousemove", px, py, "mousedown", 1)
+        run("xdotool", "mousemove", px + 12, py + 4)
+        followed = 0
+        for step in range(1, 5):
+            run("xdotool", "mousemove", px + 12 + 20 * step, py + 4 + 10 * step)
+            deadline = time.monotonic() + 5
+            while geometry(torn)[:2] != (mx + 20 * step, my + 10 * step) and time.monotonic() < deadline:
+                time.sleep(.05)
+            if geometry(torn)[:2] != (mx + 20 * step, my + 10 * step):
+                break
+            followed = step
+        run("xdotool", "mouseup", 1)
+        until("the stepped drag's end", lambda: log.read_text().count("TAB_END Inbox") > ended, app, log)
+        checks["steps the window followed, of 4"] = followed
+        checks["follows each step"] = followed == 4
+        mx, my, _, _ = settled(torn)
         # Onto the other window's strip: it merges there, its window gone.
         x, y, _, _ = geometry(one)
         drag((mx + grab[0], my + grab[1]), (x + 400, y + grab[1]))
@@ -175,7 +199,7 @@ def main():
         (args.output / "result.json").write_text(json.dumps(checks, indent=2) + "\n")
         assert all(checks[key] for key in ("not over another app's window", "torn off under the pointer",
                                            "only tab moves its window", "moved window stays",
-                                           "merges into the other strip")), checks
+                                           "follows each step", "merges into the other strip")), checks
         print("PASS: X11 drags between windows: dropped on the other window's strip, not through another app's "
               "window, a tab torn off opens under the pointer, and a window's only tab moves it and merges")
     finally:
