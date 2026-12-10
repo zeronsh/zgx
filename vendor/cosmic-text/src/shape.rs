@@ -96,10 +96,6 @@ pub struct ShapeBuffer {
     /// will remove the one that was least recently added (not least recently used).
     shape_plan_cache: VecDeque<(fontdb::ID, harfrust::ShapePlan)>,
 
-    /// zgx: where the plan last used is in `shape_plan_cache`, looked at before the rest: a run of
-    /// text in one face and script finds its plan with one comparison, and no plan moves.
-    shape_plan_last: usize,
-
     /// zgx: shape plans made, all told. For tests.
     pub(crate) plans_made: u64,
 
@@ -279,32 +275,35 @@ fn shape_fallback(
         .instance(Some(font.shaper_instance()))
         .language(language.as_ref());
 
-    let font_id = font.id();
-    let fits = |(id, plan): &(fontdb::ID, harfrust::ShapePlan)| *id == font_id && key.matches(plan);
-    let cache = &mut scratch.shape_plan_cache;
-    let at = match cache.get(scratch.shape_plan_last) {
-        Some(last) if fits(last) => scratch.shape_plan_last,
-        _ => match cache.iter().position(fits) {
-            Some(at) => at,
-            None => {
-                let plan = harfrust::ShapePlan::new(
-                    font.shaper(),
-                    buffer.direction(),
-                    Some(buffer.script()),
-                    buffer.language().as_ref(),
-                    &rb_font_features,
-                );
-                scratch.plans_made += 1;
-                if cache.len() >= NUM_SHAPE_PLANS {
-                    cache.pop_front();
-                }
-                cache.push_back((font_id, plan));
-                cache.len() - 1
+    // zgx: looked for front to back, as upstream: a plan of another face is
+    // passed by its id alone. (Looking at the last used first cost a
+    // comparison more where two plans of one face take turns.)
+    let shape_plan = match scratch
+        .shape_plan_cache
+        .iter()
+        .find(|(id, plan)| *id == font.id() && key.matches(plan))
+    {
+        Some((_font_id, plan)) => plan,
+        None => {
+            let plan = harfrust::ShapePlan::new(
+                font.shaper(),
+                buffer.direction(),
+                Some(buffer.script()),
+                buffer.language().as_ref(),
+                &rb_font_features,
+            );
+            scratch.plans_made += 1;
+            if scratch.shape_plan_cache.len() >= NUM_SHAPE_PLANS {
+                scratch.shape_plan_cache.pop_front();
             }
-        },
+            scratch.shape_plan_cache.push_back((font.id(), plan));
+            &scratch
+                .shape_plan_cache
+                .back()
+                .expect("we just pushed the shape plan")
+                .1
+        }
     };
-    scratch.shape_plan_last = at;
-    let shape_plan = &cache[at].1;
 
     let glyph_buffer = font
         .shaper()
