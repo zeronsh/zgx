@@ -71,13 +71,20 @@ caches as they were.
    height is its content's, so the room down the block stays the
    block's: a picture moving in a scrolling terminal keeps its cached
    layout.
+9. In `src/compute/leaf.rs` and `src/compute/flexbox.rs`, a box of an
+   aspect ratio and no height of its own is no shorter than its content
+   (CSS's automatic minimum height for a ratio): its content is measured
+   and the ratio's height is the floor, so text taller than the ratio
+   grows it rather than spilling out. Upstream fixed the ratio's height,
+   and an absolute box passed it to its own layout as known.
 
 Drop the fork when a taffy release keeps the gaps, keys children's
 results by their parent's layout mode, passes known sizes to a leaf's
 layout, measures an automatic minimum only, does not reuse
 constrained-axis cache entries for pinned dimensions, takes a stretched
-item's line size as its hypothetical cross size, and gives an absolute box
-the room its insets leave (the zgx tests are
+item's line size as its hypothetical cross size, gives an absolute box the
+room its insets leave, and keeps a ratio's box as tall as its content (the
+zgx tests are
 `crates/zgx/tests/layout_gaps.rs`, `layout_history.rs`,
 `viewports_within.rs`, `grid_tracks.rs`'s
 `a_min_content_grid_track_sizes_its_row_to_the_wrapped_height`,
@@ -87,4 +94,5 @@ the room its insets leave (the zgx tests are
 `a_flex_item_naming_its_minimum_is_not_laid_out_at_min_content` and
 `a_stretched_item_in_a_taffy_line_of_fixed_height_is_laid_out_once`,
 and `layout_box_model.rs`'s
-`an_absolute_box_of_text_wraps_in_the_room_its_insets_leave`).
+`an_absolute_box_of_text_wraps_in_the_room_its_insets_leave` and
+`an_absolute_box_of_a_ratio_is_as_tall_as_its_text`).

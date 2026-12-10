@@ -2130,11 +2130,8 @@ fn perform_absolute_layout_on_absolute_children(
             child_style.inset().bottom.maybe_resolve(inset_relative_size.height, |val, basis| tree.calc(val, basis));
 
         // Compute known dimensions from min/max/inherent size styles
-        let style_size = child_style
-            .size()
-            .maybe_resolve(inset_relative_size, |val, basis| tree.calc(val, basis))
-            .maybe_apply_aspect_ratio(aspect_ratio)
-            .maybe_add(box_sizing_adjustment);
+        let own_size = child_style.size().maybe_resolve(inset_relative_size, |val, basis| tree.calc(val, basis));
+        let style_size = own_size.maybe_apply_aspect_ratio(aspect_ratio).maybe_add(box_sizing_adjustment);
         let min_size = child_style
             .min_size()
             .maybe_resolve(inset_relative_size, |val, basis| tree.calc(val, basis))
@@ -2176,6 +2173,11 @@ fn perform_absolute_layout_on_absolute_children(
             Some(_) => container_width,
             None => shrink_to_fit_room(inset_relative_size.width, left, right, margin),
         };
+        // zgx: a height its aspect ratio alone gives it, its own layout works out
+        // (`leaf::ratio_measured_height`): no shorter than its content.
+        if aspect_ratio.is_some() {
+            ratio_height_from_content(&mut known_dimensions, own_size.height, top, bottom);
+        }
         let layout_output = tree.perform_child_layout(
             child,
             known_dimensions,
@@ -2376,6 +2378,23 @@ fn shrink_to_fit_room(inner: f32, left: Option<f32>, right: Option<f32>, margin:
         inner - left.unwrap_or(0.0) - right.unwrap_or(0.0) - margin.left.unwrap_or(0.0) - margin.right.unwrap_or(0.0),
         0.0,
     )
+}
+
+/// zgx: an absolute box of an aspect ratio and no height of its own, not
+/// pinned top and bottom, is laid out with no known height: its own layout
+/// works out the ratio's height as a floor under its content's
+/// (`leaf::ratio_measured_height`). Out of line: few boxes have a ratio.
+#[cold]
+#[inline(never)]
+fn ratio_height_from_content(
+    known: &mut Size<Option<f32>>,
+    own_height: Option<f32>,
+    top: Option<f32>,
+    bottom: Option<f32>,
+) {
+    if own_height.is_none() && (top.is_none() || bottom.is_none()) {
+        known.height = None;
+    }
 }
 
 /// Computes the total space taken up by gaps in an axis given:
