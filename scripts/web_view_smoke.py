@@ -724,17 +724,25 @@ def page_checks(session, ime, transparent=False, unaccelerated=False):
     # A server whose certificate isn't trusted: the app hears it, told it
     # can't proceed (WebKitGTK could only trust it for the session), and
     # proceeding still leaves the load failed: no page from it.
+    # Five times: WebKit connects ahead of each load the app makes, and a
+    # certificate refused on that connection cancelled the load instead
+    # ("Operation was cancelled", no certificate error) for 9% of loads on a
+    # loaded runner until zgx loaded it again.
     tls_server = TRUST[0][0]
-    connections, pressed = len(tls_server.connections), time.strftime("%H:%M:%S")
-    session.key("ctrl+t")
-    try:
-        session.wait(lambda: any(line.startswith("127.0.0.1 can_proceed=false") for line in session.lines("CERT ")),
-                     "the certificate error never reached the app")
-    except AssertionError as error:
-        # Whether WebKit reached the server, and how the load ended if it did.
-        seen = tls_server.connections[connections:] or ["no connection"]
-        raise AssertionError(f"{error}; after Ctrl+T at {pressed} the server saw {seen}; the app's failed loads: "
-                             f"{session.lines('FAILED ') or 'none'}") from None
+    for attempt in range(5):
+        certs, failed = session.lines("CERT "), len(session.lines("FAILED "))
+        connections, pressed = len(tls_server.connections), time.strftime("%H:%M:%S")
+        session.key("ctrl+t")
+        try:
+            session.wait(lambda: any(line.startswith("127.0.0.1 can_proceed=false")
+                                     for line in session.lines("CERT ")[len(certs):]),
+                         "the certificate error never reached the app")
+            session.wait(lambda: len(session.lines("FAILED ")) > failed, "the load never failed")
+        except AssertionError as error:
+            # Whether WebKit reached the server, and how the load ended if it did.
+            seen = tls_server.connections[connections:] or ["no connection"]
+            raise AssertionError(f"{error} (load {attempt + 1}); after Ctrl+T at {pressed} the server saw {seen}; "
+                                 f"the app's failed loads: {session.lines('FAILED ')[failed:] or 'none'}") from None
     time.sleep(2)
     if any("tls" in message for message, _, _ in session.messages()):
         raise AssertionError("a page loaded past a certificate the app couldn't proceed past")

@@ -489,6 +489,12 @@ struct Page {
     /// The link last reported under the pointer (`on_mouse_target`).
     hovered: RefCell<Option<String>>,
     html: RefCell<Option<(String, Option<String>)>>,
+    /// The address the app last loaded (`Command::LoadUrl`) until it
+    /// commits, and how often it was loaded again after a cancel no one
+    /// asked for (`on_load_failed`); `retrying` while that load's own end
+    /// and the next one's start are the app's one navigation.
+    asked: Rc<RefCell<Option<(String, u8)>>>,
+    retrying: Rc<Cell<bool>>,
     /// The app's zoom of the page, and device pixels a point.
     zoom: Cell<(f64, f64)>,
     decisions: RefCell<HashMap<u64, Ptr>>,
@@ -751,6 +757,8 @@ impl Gtk {
                 hovered: RefCell::new(None),
                 draw_queued: Cell::new(false),
                 html: RefCell::new(None),
+                asked: Rc::default(),
+                retrying: Rc::default(),
                 zoom: Cell::new((1., 1.)),
                 decisions: RefCell::new(HashMap::new()),
                 next_decision: Cell::new(0),
@@ -1763,6 +1771,21 @@ impl Page {
         // strings live through each call.
         unsafe {
             let view = self.view;
+            // Another navigation of the app's: no load made again for the
+            // last (`on_load_failed`).
+            if matches!(
+                command,
+                Command::LoadUrl(_)
+                    | Command::LoadHtml { .. }
+                    | Command::Reload
+                    | Command::Stop
+                    | Command::GoBack
+                    | Command::GoForward
+                    | Command::GoToHistory(_)
+            ) {
+                self.asked.replace(None);
+                self.retrying.set(false);
+            }
             match command {
                 Command::LoadUrl(url) => {
                     self.html.replace(None);
@@ -1772,6 +1795,7 @@ impl Page {
                         url
                     };
                     (api.webkit_web_view_load_uri)(view, c(&url).as_ptr());
+                    self.asked.replace(Some((url, 0)));
                 }
                 Command::LoadHtml { html, base_url } => {
                     let base = base_url.as_deref().map(c);
@@ -2753,6 +2777,13 @@ unsafe extern "C" fn on_load_changed(_: Ptr, event: c_int, data: Ptr) {
     // SAFETY: GTK passes this handler's page.
     let page = unsafe { page(data) };
     let url = page.uri();
+    // A load made again (`on_load_failed`): its failure's end and the new
+    // one's start aren't the app's to hear.
+    if page.retrying.get() && (event == 0 || event == 3) {
+        page.retrying.set(event == 3);
+        page.report(true);
+        return;
+    }
     match event {
         // WEBKIT_LOAD_STARTED.
         0 => page.post(move |web| {
@@ -2761,6 +2792,7 @@ unsafe extern "C" fn on_load_changed(_: Ptr, event: c_int, data: Ptr) {
         }),
         // WEBKIT_LOAD_COMMITTED: a new document, whose images come anew.
         2 => {
+            page.asked.replace(None);
             page.forget_images();
             page.post(move |web| web.emit(WebViewEvent::NavigationCommitted { url }))
         }
@@ -2779,22 +2811,94 @@ unsafe extern "C" fn on_load_changed(_: Ptr, event: c_int, data: Ptr) {
         page.report_plug();
     }
 }
+/// `page`'s `url` loaded again in `after` milliseconds (on GTK's thread,
+/// not inside a signal of the load it replaces), unless another navigation
+/// came first: the app's (`asked` changed) or the page's (its start ended
+/// `retrying`).
+fn load_after(page: &Page, url: &str, after: u32) {
+    let api = gtk::api().expect("GTK runs");
+    type Later = (
+        Ptr,
+        String,
+        Rc<RefCell<Option<(String, u8)>>>,
+        Rc<Cell<bool>>,
+        u8,
+    );
+    unsafe extern "C" fn load(data: Ptr) -> gtk::gboolean {
+        let api = gtk::api().expect("GTK runs");
+        // SAFETY: the box made below, taken back once here.
+        let (view, url, asked, retrying, tries) = *unsafe { Box::from_raw(data as *mut Later) };
+        let wanted = retrying.get()
+            && asked
+                .borrow()
+                .as_ref()
+                .is_some_and(|(asked, now)| *asked == url && *now == tries);
+        // SAFETY: the view referenced below, live until released here.
+        unsafe {
+            if wanted {
+                (api.webkit_web_view_load_uri)(view, c(&url).as_ptr());
+            }
+            (api.g_object_unref)(view);
+        }
+        0
+    }
+    let tries = page.asked.borrow().as_ref().map_or(0, |(_, tries)| *tries);
+    let later: Box<Later> = Box::new((
+        // SAFETY: the page's live view, referenced for the callback.
+        unsafe { (api.g_object_ref)(page.view) },
+        url.to_owned(),
+        page.asked.clone(),
+        page.retrying.clone(),
+        tries,
+    ));
+    // SAFETY: `load` takes back the box it's given.
+    unsafe { (api.g_timeout_add_full)(0, after, load, Box::into_raw(later) as Ptr, None) };
+}
 unsafe extern "C" fn on_load_failed(
     _: Ptr,
-    _: c_int,
+    event: c_int,
     uri: *const c_char,
     error: *const gtk::GError,
     data: Ptr,
 ) -> gtk::gboolean {
+    let api = gtk::api().expect("GTK runs");
     // SAFETY: GTK passes the failing URI, the error and this handler's page.
-    let (page, url, message, code) = unsafe {
+    let (page, url, message, code, domain) = unsafe {
         (
             page(data),
             string(uri),
             string((*error).message),
             (*error).code,
+            (*error).domain,
         )
     };
+    // G_IO_ERROR_CANCELLED, as the app's load began (WEBKIT_LOAD_STARTED):
+    // no one cancelled it (the app's stop, or a new navigation, is
+    // WebKit's 302 below). WebKit opens a connection for each load the app
+    // makes ahead of it, which the load takes over while it's still being
+    // made; a certificate that connection's own check refuses cancels it,
+    // and the load with it, instead of failing on the certificate (9% of
+    // loads of an untrusted server on a loaded runner, Dec 10). Loaded
+    // again, at once and then further apart: the next load may be cancelled
+    // as well, likelier each time while the machine is as slow (12 loads of
+    // 150 needed a second, 2 a third, 1 a fourth).
+    // SAFETY: a static string.
+    let io = unsafe { (api.g_quark_from_static_string)(c"g-io-error-quark".as_ptr()) };
+    let again = (event == 0 && domain == io && code == 19)
+        .then(|| match page.asked.borrow_mut().as_mut() {
+            Some((asked, tries)) if *asked == url && *tries < 5 => {
+                let after = if *tries == 0 { 0 } else { 100 << *tries };
+                *tries += 1;
+                Some(after)
+            }
+            _ => None,
+        })
+        .flatten();
+    if let Some(after) = again {
+        page.retrying.set(true);
+        load_after(page, &url, after);
+        return 1;
+    }
     // WEBKIT_NETWORK_ERROR_CANCELLED (a new navigation replaced it), and
     // WEBKIT_POLICY_ERROR_FRAME_LOAD_INTERRUPTED_BY_POLICY_CHANGE (a policy
     // cancelled it, or a download).
