@@ -213,6 +213,8 @@ pub(crate) fn canvas_on(
                 rect: Rect::new(0., 0., width, height),
             }
         }
+        // A background this renderer predates: the fill alone.
+        Some(_) => Brush::Solid(style.fill),
     };
     canvas.fill(outer.clone(), background);
     let borders = detail

@@ -170,6 +170,8 @@ fn brush_words(ops: &mut Ops, brush: &Brush) {
             spacing.to_bits(),
             width.to_bits(),
         ]),
+        // A brush this target predates: transparent.
+        _ => ops.words.extend_from_slice(&[0, 0]),
     }
 }
 

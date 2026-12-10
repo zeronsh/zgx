@@ -374,6 +374,7 @@ pub struct GradientStop {
 }
 /// What fills or strokes a path.
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub enum Brush {
     /// One colour.
     Solid(Color),

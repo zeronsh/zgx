@@ -3170,6 +3170,8 @@ fn paint_commands<'a>(
                     sk::Transform::from_scale(spacing / side as f32, spacing / side as f32),
                 )
             }
+            // A brush this renderer predates paints nothing.
+            _ => continue,
         };
         match command {
             Draw::Fill { rule, .. } => pixmap.fill_path(
