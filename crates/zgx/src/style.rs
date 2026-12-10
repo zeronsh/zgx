@@ -2782,6 +2782,15 @@ pub trait Styled: Sized {
             .saturate = Some(value).into();
         self
     }
+    /// CSS `filter: grayscale()`, `amount` from 0 (none) to 1 (grey): a
+    /// disabled control's icon. It is `saturate(1 - amount)` (its luma
+    /// weights CSS's for saturate, a rounding from grayscale's: within a
+    /// level of 255), so it costs nothing a saturate doesn't, and one of the
+    /// two set replaces the other.
+    fn grayscale(self, amount: f32) -> Self {
+        // NaN clamps to itself: none.
+        self.saturate(1. - amount.clamp(0., 1.).max(0.))
+    }
     /// Show the node's content through `image`'s alpha (CSS `mask-image`,
     /// no repeat, nearest sampling), drawn `size` (logical pixels) large at
     /// `mask_offset` from the node's origin; outside the image nothing shows.

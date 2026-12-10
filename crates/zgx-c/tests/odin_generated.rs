@@ -267,6 +267,7 @@ const TAKES: &[(&str, &[&str])] = &[
             "brightness",
             "contrast",
             "saturate",
+            "grayscale",
             "hue_rotate",
             "sepia",
             "invert",

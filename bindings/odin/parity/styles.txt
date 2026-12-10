@@ -55,6 +55,7 @@ style.gap_x             gap_x
 style.gap_y             gap_y
 style.geometry          geometry
 style.gradient          gradient
+style.grayscale         grayscale
 style.grid              grid
 style.grid_column       grid_column
 style.grid_row          grid_row

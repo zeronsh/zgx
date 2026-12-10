@@ -2295,6 +2295,8 @@ export type Styles = {
 	brightness: number?,
 	contrast: number?,
 	saturate: number?,
+	-- CSS `grayscale()`, 0 to 1: `saturate = 1 - amount` (one replaces the other).
+	grayscale: number?,
 	hue_rotate: number?,
 	sepia: number?,
 	invert: number?,
@@ -2509,6 +2511,7 @@ export type StyleProps = {
 	brightness: Reactive<number>?,
 	contrast: Reactive<number>?,
 	saturate: Reactive<number>?,
+	grayscale: Reactive<number>?,
 	hue_rotate: Reactive<number>?,
 	sepia: Reactive<number>?,
 	invert: Reactive<number>?,

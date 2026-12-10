@@ -135,15 +135,13 @@ pub(super) fn scenes() -> Vec<Scene> {
                 (&|v: View| v.contrast(3.), "contrast(3)"),
             ],
         ),
-        // zgx has no grayscale: saturate(1 − amount) is the nearest, its
-        // luma weights a rounding apart (0.213 against 0.2126).
         swatches(
             "filter_grayscale",
             [
-                (&|v: View| v.saturate(0.), "grayscale(1)"),
-                (&|v: View| v.saturate(0.25), "grayscale(0.75)"),
-                (&|v: View| v.saturate(0.5), "grayscale(0.5)"),
-                (&|v: View| v.saturate(0.8), "grayscale(0.2)"),
+                (&|v: View| v.grayscale(1.), "grayscale(1)"),
+                (&|v: View| v.grayscale(0.75), "grayscale(0.75)"),
+                (&|v: View| v.grayscale(0.5), "grayscale(0.5)"),
+                (&|v: View| v.grayscale(0.2), "grayscale(0.2)"),
             ],
         ),
         swatches(
@@ -320,7 +318,7 @@ pub(super) fn scenes() -> Vec<Scene> {
                 ringed(
                     254.,
                     16.,
-                    |v| v.saturate(0.).brightness(1.4),
+                    |v| v.grayscale(1.).brightness(1.4),
                     "grayscale(1) brightness(1.4)",
                 ),
             ],

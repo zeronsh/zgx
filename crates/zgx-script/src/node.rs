@@ -2379,6 +2379,7 @@ props! {
     "slice" => Slice: Corners,
     "geometry" => Geometry: Str,
     "corner_curve" => CornerCurve: Str,
+    "grayscale" => Grayscale: Num,
     // Transforms: after layout, about `origin` (fractions of the node).
     // Last, so that `is_transform` is a single comparison.
     "x" => X: Num, "y" => Y: Num,

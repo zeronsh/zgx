@@ -4785,7 +4785,9 @@ fn styled(
         element.set_base_color([
             literal(Prop::Brightness).unwrap_or(1.),
             literal(Prop::Contrast).unwrap_or(1.),
-            literal(Prop::Saturate).unwrap_or(1.),
+            literal(Prop::Saturate)
+                .or_else(|| literal(Prop::Grayscale).map(|g| 1. - g.clamp(0., 1.)))
+                .unwrap_or(1.),
         ]);
         let mut corners = None;
         for (prop, lit) in &statics {
@@ -10866,6 +10868,7 @@ pub(crate) fn apply<S: Styled>(s: S, prop: Prop, lit: &Lit) -> S {
         (Brightness, Lit::Num(v)) => s.brightness(*v),
         (Contrast, Lit::Num(v)) => s.contrast(*v),
         (Saturate, Lit::Num(v)) => s.saturate(*v),
+        (Grayscale, Lit::Num(v)) => s.grayscale(*v),
         (HueRotate, Lit::Num(v)) => s.hue_rotate(*v),
         (Sepia, Lit::Num(v)) => s.sepia(*v),
         (Invert, Lit::Num(v)) => s.invert(*v),

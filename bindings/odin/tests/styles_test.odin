@@ -43,7 +43,7 @@ paint_filter_and_transform_styles_build :: proc(t: ^testing.T) {
 			ui.w(40), ui.h(40),
 			ui.rounded_tl(4), ui.rounded_tr(.SM), ui.rounded_br(6), ui.rounded_bl(2),
 			ui.outline(1), ui.outline_offset(2), ui.border(1), ui.border_over(),
-			ui.brightness(1.1), ui.contrast(0.9), ui.saturate(1.2), ui.hue_rotate(30), ui.sepia(0.1),
+			ui.brightness(1.1), ui.contrast(0.9), ui.saturate(1.2), ui.grayscale(0.5), ui.hue_rotate(30), ui.sepia(0.1),
 			ui.invert(0), ui.blur(2), ui.backdrop_blur(4), ui.tint(ui.rgb(0xff0000)),
 			ui.x(5), ui.y(5), ui.scale(1.1), ui.scale_x(1), ui.scale_y(1), ui.rotate(10),
 			ui.skew(1), ui.skew_x(1), ui.skew_y(1), ui.rotate_x(5), ui.rotate_y(5), ui.perspective(400),
