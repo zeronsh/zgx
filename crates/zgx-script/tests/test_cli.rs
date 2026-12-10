@@ -1271,7 +1271,14 @@ return ui.column {
     assert_eq!(code, Some(0), "{text}");
 
     // Opting back into root `limits` via `zgx.json` is enforced by `zgx test`.
+    // The budget is CPU time, so the handler spins until it is stopped (10 s
+    // of the wall clock at most): 80 ms of the wall clock was under 20 of CPU
+    // on a loaded machine, and finished (Dec 10).
     std::fs::write(dir.join("zgx.json"), r#"{ "limits": { "call_ms": 20 } }"#).unwrap();
+    let app = std::fs::read_to_string(dir.join("app.luau")).unwrap();
+    let endless = app.replace("spin(0.08)\n        status", "spin(10)\n        status");
+    assert_ne!(endless, app, "the handler's spin");
+    std::fs::write(dir.join("app.luau"), endless).unwrap();
     let (code, text) = run(&dir, &[]);
     assert_eq!(
         code,
