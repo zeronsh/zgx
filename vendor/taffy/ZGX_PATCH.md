@@ -54,15 +54,28 @@ caches as they were.
    cell probed at `MinContent` (width 0, one word per line) whose min-content
    width or `min_w` then became its column or flex width returned that
    one-word-per-line height as its row height.
+7. In `src/compute/flexbox.rs`, a stretched item of an aspect ratio in a
+   single-line container of a definite cross size takes its flex base size
+   from that cross size through the ratio (flexbox 9.2 step 3, rule B: a
+   stretched item's cross size is definite there, 9.4 step 11); upstream
+   measured it as content, so `aspect-ratio: 2` in a 26-high row was 0
+   wide where Chrome makes it 52. And a min or max size passes through the
+   ratio only to an axis whose preferred size is auto (CSS Sizing 4 §5.2):
+   `width: 30px; aspect-ratio: 1; max-height: 20px` was 20 wide, where
+   Chrome keeps it 30 (20 high).
 
 Drop the fork when a taffy release keeps the gaps, keys children's
 results by their parent's layout mode, passes known sizes to a leaf's
-layout, measures an automatic minimum only, and does not reuse
+layout, measures an automatic minimum only, sizes a stretched item of an
+aspect ratio from its cross size and keeps a set size from a transferred
+limit, and does not reuse
 constrained-axis cache entries for pinned dimensions (the zgx tests are
 `crates/zgx/tests/layout_gaps.rs`, `layout_history.rs`,
 `viewports_within.rs`, `grid_tracks.rs`'s
 `a_min_content_grid_track_sizes_its_row_to_the_wrapped_height`,
 `layout_automatic_minimum.rs`'s
 `taffy_laid_out_rows_size_a_squeezed_wrapping_text_to_its_wrapped_height`,
-and `scene.rs`'s
-`a_flex_item_naming_its_minimum_is_not_laid_out_at_min_content`).
+`scene.rs`'s
+`a_flex_item_naming_its_minimum_is_not_laid_out_at_min_content`, and
+`advanced_layout.rs`'s
+`a_stretched_aspect_ratio_sizes_from_the_row_and_a_cap_keeps_a_set_width`).
