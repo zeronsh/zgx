@@ -110,6 +110,17 @@ void zgx_frames_free(const zgx_frame_measure *measure);
  * node above provided under `name` (false when none did). */
 bool zgx_use_context(const uint8_t *name, size_t len, uint64_t *out);
 
+/* Persisted states: each key one JSON file in the storage (an application
+ * id's data directory, else dir; neither: none), read as it is first asked
+ * for, saved within 250 ms of a change; NULL if key holds another type's.
+ * zgx_persist_save saves now and waits. */
+bool zgx_persist_storage(const uint8_t *app_id, size_t app_id_len, const uint8_t *dir, size_t dir_len);
+const void *zgx_persist_int(const zgx_runtime *runtime, const uint8_t *key, size_t len, int64_t initial);
+const void *zgx_persist_num(const zgx_runtime *runtime, const uint8_t *key, size_t len, double initial);
+const void *zgx_persist_bool(const zgx_runtime *runtime, const uint8_t *key, size_t len, bool initial);
+const void *zgx_persist_str(const zgx_runtime *runtime, const uint8_t *key, size_t len, const uint8_t *initial, size_t initial_len);
+void zgx_persist_save(void);
+
 #ifdef __cplusplus
 }
 #endif

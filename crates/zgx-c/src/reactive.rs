@@ -830,3 +830,98 @@ pub unsafe extern "C" fn zgx_use_context(name: *const u8, len: usize, out: *mut 
     unsafe { *out = value };
     true
 }
+
+// Persisted states (`ui.persist`): each key one JSON file in the app's
+// storage, read as it is first asked for, saved within 250 ms of a change,
+// off the interface's thread.
+
+/// Where this thread's persisted states are saved from now on: the
+/// platform's directory for application `app_id`'s data (`~/Library/
+/// Application Support/<id>`, `%APPDATA%\\<id>`, `$XDG_DATA_HOME/<id>`), or,
+/// with no id, `dir` itself; neither: nowhere (they last until the app
+/// quits). False for an id that isn't one name.
+///
+/// # Safety
+/// `app_id` and `dir` are as long as they say, live for the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_persist_storage(
+    app_id: *const u8,
+    app_id_len: usize,
+    dir: *const u8,
+    dir_len: usize,
+) -> bool {
+    // SAFETY: the caller's.
+    let (app_id, dir) = unsafe { (crate::text(app_id, app_id_len), crate::text(dir, dir_len)) };
+    let to = match (
+        app_id.filter(|a| !a.is_empty()),
+        dir.filter(|d| !d.is_empty()),
+    ) {
+        (Some(id), _) => match zgx_script::app_data_dir(id) {
+            Some(dir) => Some(dir),
+            None => return false,
+        },
+        (None, Some(dir)) => Some(dir.into()),
+        (None, None) => None,
+    };
+    zgx_script::native::areas::reactive::persist_dir(to);
+    true
+}
+
+macro_rules! persisted {
+    ($($ty:ty: $new:ident;)*) => {$(
+        #[doc = concat!("The `", stringify!($ty), "` state saved under `key`: its file's value the")]
+        /// first time it is asked for (`initial` with none), the same state
+        /// after; what it is set to is saved. Null if `key` holds a state
+        /// of another type.
+        ///
+        /// # Safety
+        /// `runtime` is live; `key` is `len` bytes, live for the call.
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn $new(
+            runtime: *const Runtime,
+            key: *const u8,
+            len: usize,
+            initial: $ty,
+        ) -> *const c_void {
+            // SAFETY: the caller's.
+            let (runtime, key) = unsafe { (&*runtime, crate::text(key, len).unwrap_or("")) };
+            zgx_script::native::areas::reactive::persisted(runtime, key, initial)
+                .map_or(std::ptr::null(), |state| state.into_raw().cast())
+        }
+    )*};
+}
+persisted! {
+    i64: zgx_persist_int;
+    f64: zgx_persist_num;
+    bool: zgx_persist_bool;
+}
+
+/// The text state saved under `key` (`initial` the `initial_len` bytes at
+/// `initial`), as [`zgx_persist_int`].
+///
+/// # Safety
+/// `runtime` is live; `key` and `initial` are as long as they say, live
+/// for the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_persist_str(
+    runtime: *const Runtime,
+    key: *const u8,
+    len: usize,
+    initial: *const u8,
+    initial_len: usize,
+) -> *const c_void {
+    // SAFETY: the caller's.
+    let (runtime, key) = unsafe { (&*runtime, crate::text(key, len).unwrap_or("")) };
+    // SAFETY: the caller's.
+    let initial =
+        String::from_utf8_lossy(unsafe { crate::bytes(initial, initial_len) }).into_owned();
+    zgx_script::native::areas::reactive::persisted(runtime, key, initial)
+        .map_or(std::ptr::null(), |state| state.into_raw().cast())
+}
+
+/// Saves the persisted states that changed now, returning once they are
+/// on disk (an app's quit saves them as well).
+#[unsafe(no_mangle)]
+pub extern "C" fn zgx_persist_save() {
+    zgx_script::native::areas::reactive::save_persisted();
+}
