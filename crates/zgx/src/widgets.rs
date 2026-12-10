@@ -2903,10 +2903,20 @@ pub struct Ui {
 const RECLAIM_NOW: usize = 256;
 /// Nodes freed between looks at the clock (`Ui::reclaim`).
 const RECLAIM_CHUNK: usize = 64;
+/// Each `Ui::reclaim` frees at least this fraction of what is left to free,
+/// a frame that removed a large subtree itself (which looks at no clock)
+/// too: large subtrees going every frame (a list rebuilding rows of
+/// hundreds of nodes as it streams) are freed as fast as they go, with at
+/// most this many frames' worth waiting, rather than a chunk a frame while
+/// the rest piles up to `RECLAIM_BACKLOG`. What waits keeps what it held:
+/// a script's nodes, a Lua reference per handler and reactive prop, and
+/// Luau has about a million of them (zgx-script's "out of auxiliary stack
+/// space").
+const RECLAIM_SHARE: usize = 8;
 /// Removed nodes left to free beyond which a removal frees the excess at
-/// once, whatever it takes: memory stays bounded however often large
-/// subtrees go.
-const RECLAIM_BACKLOG: usize = 1 << 18;
+/// once, whatever it takes: memory (and the Lua references a script's
+/// nodes hold) stays bounded however often large subtrees go.
+const RECLAIM_BACKLOG: usize = 1 << 16;
 /// What freeing removed nodes may take of a frame being prepared. A chunk
 /// can overrun it while the system allocator returns pages (6–9 ms on
 /// macOS over the first); mimalloc doesn't (zgx-desktop's `mimalloc`).
@@ -7283,8 +7293,9 @@ impl Ui {
     pub fn reclaiming(&self) -> bool {
         !self.storage.dying.borrow().is_empty()
     }
-    /// Free what removed nodes held, a chunk at least and for at most
-    /// `budget` past it: whether some is left for the next call.
+    /// Free what removed nodes held, a chunk or a share of what is left
+    /// (`RECLAIM_SHARE`), whichever is more, and for at most `budget` past
+    /// it: whether some is left for the next call.
     pub fn reclaim(&self, budget: std::time::Duration) -> bool {
         // Most frames free nothing: no look at the clock for them.
         if !self.reclaiming() {
@@ -7292,11 +7303,13 @@ impl Ui {
             return false;
         }
         let started = crate::time::Instant::now();
+        // Its share of what is left first, then a chunk at a time between
+        // looks at the clock.
+        let mut count = RECLAIM_CHUNK.max(self.storage.dying.borrow().len() / RECLAIM_SHARE);
         loop {
-            // A chunk at a time between looks at the clock.
             let chunk: Vec<NodeId> = {
                 let mut dying = self.storage.dying.borrow_mut();
-                let count = RECLAIM_CHUNK.min(dying.len());
+                let count = std::mem::replace(&mut count, RECLAIM_CHUNK).min(dying.len());
                 dying.drain(..count).collect()
             };
             if chunk.is_empty() {
