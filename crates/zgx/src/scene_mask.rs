@@ -397,6 +397,33 @@ mod tests {
         assert!(at(&mask, 10, 7) < 55, "{}", at(&mask, 10, 7));
     }
 
+    /// A radial gradient off the centre is CSS's `ellipse farthest-corner`:
+    /// shaped as its farthest sides have it, not as the box is.
+    #[test]
+    fn off_centre_radials_take_the_farthest_sides_shape() {
+        use crate::decoration::RadialStops;
+        let stops = RadialStops::from([
+            GradientStop {
+                offset: 0.,
+                color: Color(0, 0, 0, 255),
+            },
+            GradientStop {
+                offset: 1.,
+                color: Color(0, 0, 0, 0),
+            },
+        ]);
+        let off = Gradient::Radial {
+            center: (0.25, 0.5),
+            radius: 1.,
+            stops,
+        };
+        let image = off.colors(8., 8.).unwrap();
+        // At (0.9375, 0.5625) of the box: 0.69 across of 0.75√2, 0.06 down
+        // of 0.5√2, so 0.65 of the way out (the box's shape would give 0.77).
+        let alpha = at(&image, 7, 4);
+        assert!((86..=90).contains(&alpha), "{alpha}");
+    }
+
     #[test]
     fn a_node_takes_its_layers_mask_at_its_size_and_follows_it() {
         let mut scene = Scene::new(100., 100.);
