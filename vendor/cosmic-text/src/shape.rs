@@ -1183,6 +1183,8 @@ fn override_fake_italic(
     font: &Font,
     attrs: &Attrs,
 ) -> CacheKeyFlags {
+    // zgx: with its face's (`CacheKeyFlags::SYSTEM_FACE`).
+    let cache_key_flags = cache_key_flags | font.face_flags;
     if !font.italic_or_oblique && (attrs.style == Style::Italic || attrs.style == Style::Oblique) {
         cache_key_flags | CacheKeyFlags::FAKE_ITALIC
     } else {

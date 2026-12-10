@@ -604,3 +604,16 @@ after. Its image is the one `Render` draws, byte for byte (zgx-text's
 bitmap, thickened, slanted and pixel-font glyphs aren't kept. The map is
 made by the first glyph kept, holds at most 2,048 outlines, and is dropped
 by `SwashCache::release_hinted` (zgx-gpu's `trim`, a renderer at rest).
+
+## A glyph's face marked the system's (zgx-cosmic-text 0.19.17)
+
+Shaping gives each glyph whose face came from a file (a system font,
+`fontdb::Source::File` or `SharedFile`) `CacheKeyFlags::SYSTEM_FACE`, one
+flag a face (`Font::face_flags`), none to a face from bytes (an app's
+font). Chrome on Linux asks fontconfig the render style of a system font,
+which places its glyphs within the pixel at a device scale above 1, and a
+descent rounded down there lends the ascent a pixel (Blink's
+`FontMetrics::AscentDescentWithHacks`); a web font takes the renderer's own
+style and keeps its rounding. zgx-text's `Baselines` reads the flag of a
+line's first glyph. Rasterizers ignore it; a face's glyphs all carry it or
+none do, so no glyph is drawn or kept twice for it.

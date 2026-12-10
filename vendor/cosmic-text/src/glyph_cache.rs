@@ -25,6 +25,11 @@ bitflags::bitflags! {
         /// the renderer, for Core Text to draw the glyph at; swash ignores
         /// it.
         const SMOOTHING = 0b111 << 6;
+        /// zgx: the glyph's face is the system's (a font file, not bytes an
+        /// app gave), set by shaping: Chrome on Linux rounds a system
+        /// font's ascent and descent as for one placed within the pixel,
+        /// a web font's not (zgx-text's `Baselines`). Rasterizers ignore it.
+        const SYSTEM_FACE = 1 << 9;
     }
 }
 
