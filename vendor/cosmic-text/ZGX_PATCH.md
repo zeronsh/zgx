@@ -559,6 +559,17 @@ half leading above floored: zgx-text's `Baselines`). A CSS line box
 baseline stays where layout put it. The flag sits in the line's padding, as
 any more would make every line larger and each copy of one longer.
 
+## Shape plans kept (zgx-cosmic-text 0.19.17)
+
+`ShapeBuffer` keeps 32 harfrust shape plans, not 6, the last used first: a
+plan found further on swaps with the first, and a new one past 32 removes
+the last. A plan is a face's for one script, direction, language and set of
+features, and an app's text uses more than six at once (regular, bold,
+italic and mono runs; fallback faces for CJK, Cyrillic, Devanagari and
+emoji): with six, kept in the order they were made, plans were made again
+and again (startup_bench's first frame made 600, each walking its face's
+GSUB and GPOS). A run of text in one face and script finds its plan first.
+
 ## The platform's fallback, tracked
 
 `FontSystem::set_platform_fallback` installs a platform's own choice of face

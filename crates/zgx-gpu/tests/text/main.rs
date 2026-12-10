@@ -37,6 +37,8 @@ mod line_mark_selection;
 mod low_density_text;
 #[path = "../rtl_editors.rs"]
 mod rtl_editors;
+#[path = "../shape_plans_kept.rs"]
+mod shape_plans_kept;
 #[path = "../span_box.rs"]
 mod span_box;
 #[path = "../span_corners.rs"]

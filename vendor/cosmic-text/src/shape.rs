@@ -82,14 +82,23 @@ impl Shaping {
     }
 }
 
-const NUM_SHAPE_PLANS: usize = 6;
+// zgx: 32 plans, not 6. A plan is a face's for one script, direction,
+// language and feature set, and an app's text (bold, italic and mono runs,
+// fallback faces for CJK, Cyrillic, Devanagari and emoji) used more than
+// six at once: plans were made again and again (an app's first frame, 600
+// made; each made walks its face's GSUB and GPOS).
+const NUM_SHAPE_PLANS: usize = 32;
 
 /// A set of buffers containing allocations for shaped text.
 #[derive(Default)]
 pub struct ShapeBuffer {
-    /// Cache for harfrust shape plans. Stores up to [`NUM_SHAPE_PLANS`] plans at once. Inserting a new one past that
-    /// will remove the one that was least recently added (not least recently used).
+    /// Cache for harfrust shape plans. Stores up to [`NUM_SHAPE_PLANS`] plans at once. zgx: the plan last
+    /// used is first (a plan found further on swaps with the first, so a run of text in one face and
+    /// script finds its plan at once), and a new one past that removes the last.
     shape_plan_cache: VecDeque<(fontdb::ID, harfrust::ShapePlan)>,
+
+    /// zgx: shape plans made, all told. For tests.
+    pub(crate) plans_made: u64,
 
     /// Buffer for holding unicode text.
     harfrust_buffer: Option<harfrust::UnicodeBuffer>,
@@ -267,12 +276,13 @@ fn shape_fallback(
         .instance(Some(font.shaper_instance()))
         .language(language.as_ref());
 
-    let shape_plan = match scratch
+    let found = scratch
         .shape_plan_cache
         .iter()
-        .find(|(id, plan)| *id == font.id() && key.matches(plan))
-    {
-        Some((_font_id, plan)) => plan,
+        .position(|(id, plan)| *id == font.id() && key.matches(plan));
+    match found {
+        Some(0) => {}
+        Some(at) => scratch.shape_plan_cache.swap(0, at),
         None => {
             let plan = harfrust::ShapePlan::new(
                 font.shaper(),
@@ -281,17 +291,18 @@ fn shape_fallback(
                 buffer.language().as_ref(),
                 &rb_font_features,
             );
+            scratch.plans_made += 1;
             if scratch.shape_plan_cache.len() >= NUM_SHAPE_PLANS {
-                scratch.shape_plan_cache.pop_front();
+                scratch.shape_plan_cache.pop_back();
             }
-            scratch.shape_plan_cache.push_back((font.id(), plan));
-            &scratch
-                .shape_plan_cache
-                .back()
-                .expect("we just pushed the shape plan")
-                .1
+            scratch.shape_plan_cache.push_front((font.id(), plan));
         }
-    };
+    }
+    let shape_plan = &scratch
+        .shape_plan_cache
+        .front()
+        .expect("the plan is first")
+        .1;
 
     let glyph_buffer = font
         .shaper()

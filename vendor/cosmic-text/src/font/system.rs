@@ -571,6 +571,13 @@ impl FontSystem {
         Some(hyphenator(word, &self.locale))
     }
 
+    /// zgx: shape plans made so far (`ShapeBuffer`'s cache keeps them). For
+    /// tests.
+    #[doc(hidden)]
+    pub fn zgx_shape_plans_made(&self) -> u64 {
+        self.shape_buffer.plans_made
+    }
+
     /// zgx: about the bytes shaping holds on the heap between runs, for a
     /// memory report: its reused buffers (`ShapeBuffer::heap_bytes`) and the
     /// caches its font searches keep (matches, first fonts and fallbacks,
