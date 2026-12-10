@@ -596,6 +596,8 @@ jobs:
           # isn't one: Chrome is told to let it (no other args are given).
           echo '{"goog:chromeOptions":{"args":["--autoplay-policy=no-user-gesture-required"]}}' > crates/zgx-dom/webdriver.json
           cargo clippy -p zgx-dom --features luau --target wasm32-unknown-unknown --all-targets --locked -- -D warnings
+          # C and Odin apps' library in the browser (it links zgx-script's Luau).
+          cargo clippy -p zgx-c --target wasm32-unknown-unknown --locked -- -D warnings
           cargo clippy -p zgx-dom --features audio-effects,audio-vorbis,audio-mp3,audio-opus,audio-streams --target wasm32-unknown-unknown --all-targets --locked -- -D warnings
           # The audio tests wait out real sound (holds, stalls, a context
           # suspending between tests): past the runner's 20 s for a whole run.
