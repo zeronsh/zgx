@@ -101,6 +101,8 @@ rust:View::trigger                 submenu
 rust:View::trigger_id              trigger_id
 rust:View::window_drag             window_drag
 rust:zgx::compose::FocusHold       Focus_Hold
+rust:zgx::compose::FocusHold::release                      free_focus_hold
+rust:zgx::compose::FocusHold::take                         take_focus
 rust:zgx::compose::Keys            each
 ui.shortcut_owner                  shortcut_owner
 

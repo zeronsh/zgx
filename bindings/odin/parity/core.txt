@@ -119,6 +119,19 @@ rust:zgx::compose::RowAlign               Row_Align
 rust:zgx::compose::RowsWatch              list
 rust:zgx::compose::Slot                   odin-core: a Rust child closure built later, inside its parent's providers; an Odin child is a Node built where it is written
 rust:zgx::compose::VariableHeights        list
+rust:zgx::compose::VariableHeights::anchor_end      list
+rust:zgx::compose::VariableHeights::content_height  list
+rust:zgx::compose::VariableHeights::is_empty        list
+rust:zgx::compose::VariableHeights::len             list
+rust:zgx::compose::VariableHeights::new             list
+rust:zgx::compose::VariableHeights::replace         list
+rust:zgx::compose::VariableHeights::resize          list
+rust:zgx::compose::VariableHeights::row_at          list
+rust:zgx::compose::VariableHeights::row_height      list
+rust:zgx::compose::VariableHeights::row_offset      scroll_to_row
+rust:zgx::compose::VariableHeights::set_height      list
+rust:zgx::compose::VariableHeights::set_heights     list
+rust:zgx::compose::VariableHeights::try_new         list
 rust:zgx::compose::View                   Node
 rust:zgx::compose::button                 button
 rust:zgx::compose::column                 column
@@ -304,3 +317,18 @@ rust:zgx::semantics::SemanticRevision            not-for-apps: the host's token 
 rust:zgx::semantics::Semantics                   not-for-apps: the host's store of what assistive technology reads; apps set it through each element's role, label and live, and describe reads it headless
 rust:zgx::semantics::SortOrder                   not-for-apps: a column header's sort as a component's semantics plumbing tells assistive technology (Data_Grid's sortable columns set it)
 rust:zgx::semantics::TablePlace                  not-for-apps: a grid's and its cells' places as a component's semantics plumbing tells assistive technology (Data_Grid sets them)
+rust:zgx::compose                                rich
+rust:zgx::view                                   mount
+rust:zgx::view::ViewScope                           mount
+rust:zgx::view::ViewScope::append                   column
+rust:zgx::view::ViewScope::bind_text                text
+rust:zgx::view::ViewScope::child                    column
+rust:zgx::view::ViewScope::clear_children           each
+rust:zgx::view::ViewScope::effect                   effect
+rust:zgx::view::ViewScope::mount                    mount
+rust:zgx::view::ViewScope::retain                   on_cleanup
+rust:zgx::view::ViewScope::root                     ref
+rust:zgx::view::ViewScope::services                 use_context
+rust:zgx::view::ViewScope::services_mut             provide
+rust:zgx::view::ViewScope::spawn                    odin-core: Odin runs work off the interface's thread with core:thread and comes back with post (or answers by callback: fetch's done, after); its handlers are plain procs, never futures or coroutines
+rust:zgx::view::ViewScope::text                     text

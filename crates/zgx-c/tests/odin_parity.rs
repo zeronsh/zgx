@@ -487,6 +487,11 @@ const APP_CRATES: &[&str] = &[
 /// its items and its types' methods); the rest are listed by their compose
 /// elements, `View`'s methods and `CORE_TYPES`' until each is added.
 const ZGX_MODULES: &[&str] = &[
+    "animation",
+    "components",
+    "compose",
+    "view",
+    "virtual_list",
     "reactive",
     "collections",
     "task",

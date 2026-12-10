@@ -130,6 +130,8 @@ anime.text                          text_split
 anime.timeline                      timeline
 anime.utils                         utils_get
 rust:zgx::compose::TextFade         fade_in
+rust:zgx::compose::TextFade::at      fade_in
+rust:zgx::compose::TextFade::fading  fade_in
 rust:zgx::compose::fade_now         fade_now
 ui.loop                             loop
 ui.spring                           spring

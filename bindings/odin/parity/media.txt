@@ -375,3 +375,19 @@ rust:zgx::svg::SvgData::tint                         tint
 rust:zgx::svg::SvgData::tinted                       tint
 rust:zgx::svg::SvgData::transform                    transformation
 rust:zgx::svg::SvgData::transformed                  transformation
+rust:zgx::animation                                  image
+rust:zgx::animation::Animation                       image
+rust:zgx::animation::Animation::at                   not-for-apps: an animated picture's decoded frames, which a decoder fills from its file and the image element plays (image, playing)
+rust:zgx::animation::Animation::bytes                not-for-apps: an animated picture's decoded frames, which a decoder fills from its file and the image element plays (image, playing)
+rust:zgx::animation::Animation::cycle_duration       image
+rust:zgx::animation::Animation::frame                not-for-apps: an animated picture's decoded frames, which a decoder fills from its file and the image element plays (image, playing)
+rust:zgx::animation::Animation::frames               not-for-apps: an animated picture's decoded frames, which a decoder fills from its file and the image element plays (image, playing)
+rust:zgx::animation::Animation::is_empty             not-for-apps: an animated picture's decoded frames, which a decoder fills from its file and the image element plays (image, playing)
+rust:zgx::animation::Animation::is_streamed          not-for-apps: an animated picture's decoded frames, which a decoder fills from its file and the image element plays (image, playing)
+rust:zgx::animation::Animation::len                  not-for-apps: an animated picture's decoded frames, which a decoder fills from its file and the image element plays (image, playing)
+rust:zgx::animation::Animation::loop_count           image
+rust:zgx::animation::Animation::new                  not-for-apps: an animated picture's decoded frames, which a decoder fills from its file and the image element plays (image, playing)
+rust:zgx::animation::Animation::streamed             not-for-apps: an animated picture's decoded frames, which a decoder fills from its file and the image element plays (image, playing)
+rust:zgx::animation::Frame                           not-for-apps: an animated picture's decoded frames, which a decoder fills from its file and the image element plays (image, playing)
+rust:zgx::animation::FrameStream                     not-for-apps: an animated picture's decoded frames, which a decoder fills from its file and the image element plays (image, playing)
+rust:zgx::animation::LoopCount                       image

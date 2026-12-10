@@ -110,3 +110,24 @@ ui.scroll_x                                   scroll_x
 ui.show                                       show
 ui.split                                      split
 ui.switch                                     switch_view
+
+rust:zgx::virtual_list                        list
+rust:zgx::virtual_list::HeightError                  list
+rust:zgx::virtual_list::HeightIndex                  list
+rust:zgx::virtual_list::HeightIndex::content_height  list
+rust:zgx::virtual_list::HeightIndex::count           list
+rust:zgx::virtual_list::HeightIndex::new             list
+rust:zgx::virtual_list::HeightIndex::replace         list
+rust:zgx::virtual_list::HeightIndex::resize          list
+rust:zgx::virtual_list::HeightIndex::row_at          list
+rust:zgx::virtual_list::HeightIndex::row_height      list
+rust:zgx::virtual_list::HeightIndex::row_offset      scroll_to_row
+rust:zgx::virtual_list::HeightIndex::rows            list
+rust:zgx::virtual_list::HeightIndex::set_height      list
+rust:zgx::virtual_list::HeightIndex::try_new         list
+rust:zgx::virtual_list::HeightIndex::visible_range   list
+rust:zgx::virtual_list::VirtualList                  list
+rust:zgx::virtual_list::VirtualList::content_height  list
+rust:zgx::virtual_list::VirtualList::new             list
+rust:zgx::virtual_list::VirtualList::row_offset      scroll_to_row
+rust:zgx::virtual_list::VirtualList::visible_range   list

@@ -185,13 +185,22 @@ rust:Signal::with_untracked       peek
 rust:Tasks::spawn                 odin-core: Odin runs work off the interface's thread with core:thread and comes back with post (or answers by callback: fetch's done, after); its handlers are plain procs, never futures or coroutines
 rust:zgx::compose::Context        component
 rust:zgx::compose::Followed       label
+rust:zgx::compose::Followed::get               get
 rust:zgx::compose::FollowedLabel  label
+rust:zgx::compose::FollowedLabel::around       label
+rust:zgx::compose::FollowedLabel::take         label
 rust:zgx::compose::LocalFuture    odin-core: Odin runs work off the interface's thread with core:thread and comes back with post (or answers by callback: fetch's done, after); its handlers are plain procs, never futures or coroutines
 rust:zgx::compose::NodeHandle     ref
 rust:zgx::compose::TaskRunner     odin-core: Odin runs work off the interface's thread with core:thread and comes back with post (or answers by callback: fetch's done, after); its handlers are plain procs, never futures or coroutines
 rust:zgx::compose::TaskToken      odin-core: Odin runs work off the interface's thread with core:thread and comes back with post (or answers by callback: fetch's done, after); its handlers are plain procs, never futures or coroutines
 rust:zgx::compose::Tasks          odin-core: Odin runs work off the interface's thread with core:thread and comes back with post (or answers by callback: fetch's done, after); its handlers are plain procs, never futures or coroutines
 rust:zgx::compose::ViewHandle     ref
+rust:zgx::compose::ViewHandle::find            ref
+rust:zgx::compose::ViewHandle::find_all        ref
+rust:zgx::compose::ViewHandle::ids             ref
+rust:zgx::compose::ViewHandle::is_mounted      mounted
+rust:zgx::compose::ViewHandle::node            ref
+rust:zgx::compose::ViewHandle::unmount         show
 rust:zgx::compose::component      component
 rust:zgx::compose::provide        provide
 rust:zgx::compose::provide_with   provide
