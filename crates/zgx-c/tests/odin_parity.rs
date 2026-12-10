@@ -384,9 +384,14 @@ fn app_api(krate: &str, into: &mut BTreeMap<String, Option<String>>) {
     for file in sources {
         let src = std::fs::read_to_string(&file).unwrap();
         for ty in impl_types(&src) {
-            // The type this file declares, if it does; else the first.
+            // The type this file declares, if it does; else the first,
+            // unless this file has one of its own apps don't see (a
+            // `pub(crate) struct Navigation` beside input's).
             let Some(key) = types.get(&ty).and_then(|found| {
                 let here = found.iter().find(|(at, _)| *at == file);
+                if here.is_none() && declares_unseen(&src, &ty) {
+                    return None;
+                }
                 here.or(found.first()).map(|(_, key)| key)
             }) else {
                 continue;
@@ -398,6 +403,25 @@ fn app_api(krate: &str, into: &mut BTreeMap<String, Option<String>>) {
             }
         }
     }
+}
+
+/// Whether `src` declares a struct, enum or type alias named `ty` that
+/// isn't public (`struct Rows`, `pub(crate) struct Navigation`).
+fn declares_unseen(src: &str, ty: &str) -> bool {
+    src.lines().any(|line| {
+        let line = line.trim_start();
+        let rest = line
+            .strip_prefix("pub(crate) ")
+            .or_else(|| line.strip_prefix("pub(super) "))
+            .unwrap_or(line);
+        ["struct ", "enum ", "type "].iter().any(|kind| {
+            rest.strip_prefix(kind).is_some_and(|after| {
+                after.strip_prefix(ty).is_some_and(|tail| {
+                    !tail.starts_with(|c: char| c.is_alphanumeric() || c == '_')
+                })
+            })
+        }) && !line.starts_with("pub ")
+    })
 }
 
 /// The crates apps use beside zgx, each listed whole (`app_api`): its
@@ -464,6 +488,10 @@ const ZGX_MODULES: &[&str] = &[
     "text_layout",
     "rich_text",
     "text_edit",
+    "input",
+    "outside_drag",
+    "frame_hold",
+    "callback_site",
 ];
 
 /// The public app-facing Rust API: `rust:zgx::compose::<element>`,
