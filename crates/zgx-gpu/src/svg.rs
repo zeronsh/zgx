@@ -131,9 +131,11 @@ impl SvgCache {
         {
             return Err(GpuError("invalid SVG size".into()));
         }
+        // Whole device pixels, a size worked out in them (`snap_edges`)
+        // not a pixel more for a float's last bit.
         let (width, height) = (
-            (width * scale).ceil() as u32,
-            (height * scale).ceil() as u32,
+            (width * scale - 1e-3).ceil().max(1.) as u32,
+            (height * scale - 1e-3).ceil().max(1.) as u32,
         );
         if (u64::from(width) * u64::from(height))
             .checked_mul(4)

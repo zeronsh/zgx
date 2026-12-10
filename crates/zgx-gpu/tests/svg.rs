@@ -310,3 +310,41 @@ fn an_icon_draws_as_its_artwork_at_its_boxs_size() {
         }
     }
 }
+
+/// At a size that isn't whole device pixels (37 points at 1.5x, 55.5), an
+/// SVG covers the pixels its edges round to (56) and its raster lands a
+/// texel a pixel, as Chrome paints an SVG image: its last column whole, not
+/// a 56-pixel raster squeezed into 55.5 and half of a column.
+#[test]
+fn an_svg_at_a_fractional_size_covers_the_pixels_its_edges_round_to() {
+    let mut scene = Scene::new(100., 60.);
+    scene.set_pixel_scale(1.5);
+    scene.set_kind(scene.root(), NodeKind::Container(Layout::Overlay));
+    // Red on the left, a column of green a twelfth wide on the right.
+    let source = Arc::new(
+        SvgData::new(&br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect width="22" height="24" fill="red"/><rect x="22" width="2" height="24" fill="#00ff00"/></svg>"##[..])
+            .unwrap(),
+    );
+    let node = scene.append(
+        scene.root(),
+        NodeKind::Svg(source),
+        Style {
+            width: Some(37.),
+            height: Some(37.),
+            ..Default::default()
+        },
+    );
+    scene.set_transform(node, Transform { x: 50., y: 10. });
+    let mut gpu = GpuRenderer::new(150, 90).unwrap();
+    gpu.set_scale_factor(1.5);
+    let report = scene.flush();
+    gpu.render(&scene, &report.damage).unwrap();
+    let pixels = gpu.readback().unwrap();
+    let at = |x: usize, y: usize| <[u8; 4]>::try_from(&pixels[(y * 150 + x) * 4..][..4]).unwrap();
+    // 75 to 130.5 rounds to columns 75 to 130; rows 15 to 70.
+    assert_eq!(at(75, 40), [255, 0, 0, 255], "its first column");
+    assert_eq!(at(130, 40), [0, 255, 0, 255], "its last column, whole");
+    assert_eq!(at(131, 40)[3], 0, "past it");
+    // A twelfth of 56: columns 126 to 130 green, 125 red.
+    assert_eq!(at(125, 40), [255, 0, 0, 255], "drawn a texel a pixel");
+}

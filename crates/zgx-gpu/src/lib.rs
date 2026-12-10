@@ -11757,15 +11757,22 @@ impl GpuRenderer {
                             continue;
                         }
                         let before = self.svgs.rasterizations();
+                        // Where nothing transforms it, on the device pixels
+                        // its edges round to, rasterized at their size and
+                        // drawn a texel a pixel, as Blink paints an SVG image
+                        // into its snapped rect (`ToPixelSnappedRect`): not
+                        // a raster a fraction larger squeezed into its box.
+                        let snapped = (svg.transform() == zgx::affine::Affine::IDENTITY)
+                            .then(|| snap_edges(fade, self.scale));
+                        let (width, height) =
+                            snapped.map_or((bounds.width, bounds.height), |r| (r[2], r[3]));
+                        // Narrower than half a pixel: none of it shows.
+                        if width <= 0. || height <= 0. {
+                            continue;
+                        }
                         // An SVG that won't draw (bad markup, too large) shows
                         // nothing; it is the content's fault, not the frame's.
-                        let image = match self.svgs.get(
-                            item.id,
-                            svg,
-                            bounds.width,
-                            bounds.height,
-                            self.scale,
-                        ) {
+                        let image = match self.svgs.get(item.id, svg, width, height, self.scale) {
                             Ok(image) => image,
                             Err(error) => {
                                 if self.failed_svgs.insert(svg.source_id()) {
@@ -11779,12 +11786,7 @@ impl GpuRenderer {
                         // once no node shows them (a new source prunes).
                         let transform = image.paint_transform(bounds);
                         let transformed = image.transform() != zgx::affine::Affine::IDENTITY;
-                        // On whole device pixels where nothing transforms it,
-                        // as text's origin is (`snap_origin`).
-                        let fade = match transformed {
-                            true => fade,
-                            false => snap_origin(fade, self.scale),
-                        };
+                        let fade = snapped.unwrap_or(fade);
                         // Icon-sized rasters live in the glyph atlas and batch with
                         // text; larger ones keep a texture of their own.
                         let uv = if image.width() <= ATLAS_IMAGE_MAX
@@ -22683,17 +22685,29 @@ fn blit_group(
         }],
     })
 }
-/// `r` grown to whole physical pixels, as `scissor` rounds it.
+/// `rect` (x, y, width, height) with each edge on its nearest device pixel,
+/// a half rounding right or down, as Blink snaps a painted rect.
+fn snap_edges(rect: [f32; 4], scale: f32) -> [f32; 4] {
+    let snap = |value: f32| (value * scale + 0.5).floor() / scale;
+    let (x, y) = (snap(rect[0]), snap(rect[1]));
+    [
+        x,
+        y,
+        snap(rect[0] + rect[2]) - x,
+        snap(rect[1] + rect[3]) - y,
+    ]
+}
 /// `rect` (x, y, width, height) moved so its origin lies on a whole device
 /// pixel, its size kept: as a text node's origin is where its glyphs are
-/// drawn, so an image or SVG beside text rounds as it does and the
-/// two move together, a half pixel going down as Blink's
+/// drawn, so an image beside text rounds as it does and the two
+/// move together, a half pixel going down as Blink's
 /// `ToPixelSnappedRect` takes it (an icon on a line whose top is a quarter
 /// point off at 2x is drawn whole, not straddling two rows).
 fn snap_origin(rect: [f32; 4], scale: f32) -> [f32; 4] {
     let snap = |value: f32| (value * scale).round() / scale;
     [snap(rect[0]), snap(rect[1]), rect[2], rect[3]]
 }
+/// `r` grown to whole physical pixels, as `scissor` rounds it.
 fn snap_out(r: Rect, scale: f32) -> Rect {
     let x = (r.x * scale).floor() / scale;
     let y = (r.y * scale).floor() / scale;
