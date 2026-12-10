@@ -932,7 +932,11 @@ No Rust source changed in this step; the previous 565-test/29-doctest validation
 remains the Rust baseline. Six new Python sampler regression tests also pass
 and preserve failed-trial evidence without emitting successful CSV rows.
 
-This covers Sway nested over X11 with pixman and a llvmpipe-rendered client.
+This covers Sway's headless backend with pixman and a llvmpipe-rendered
+client, its keys from a virtual keyboard (`wayland_keyboard.py`). Nested
+over X11, as it first ran, a loaded runner's wlroots X11 output sheared the
+composed frame across the output (the window's rows smeared over its whole
+width), as it did the web view's Wayland probes.
 Native macOS, hardware GPU composition, compositor backdrop blur and OS-native
 blur materials remain unverified.
 
