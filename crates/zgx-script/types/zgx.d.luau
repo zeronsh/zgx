@@ -2422,7 +2422,7 @@ export type Styles = {
 	-- How an image (or a background image) is sampled drawn larger or
 	-- smaller (CSS's `image-rendering`): "pixelated", the nearest pixel, its
 	-- edges hard (pixel art, a QR code); "auto", smooth.
-	image_rendering: ("auto" | "pixelated")?,
+	image_rendering: ("auto" | "smooth" | "pixelated" | "crisp_edges")?,
 	slice: Sides?,
 	tint: Color?,
 	-- When its file decodes (HTML's `decoding`): "auto", where a picture up
@@ -2621,7 +2621,7 @@ export type StyleProps = {
 	layer: Reactive<boolean>?,
 	object_position: Reactive<{ number }>?,
 	fit: Reactive<Fit>?,
-	image_rendering: ("auto" | "pixelated")?,
+	image_rendering: ("auto" | "smooth" | "pixelated" | "crisp_edges")?,
 	slice: Reactive<Sides>?,
 	tint: Reactive<Color>?,
 	decode: ("auto" | "sync" | "async")?,
@@ -3563,7 +3563,7 @@ export type Props_corner_curve = ("circular" | "continuous")?
 export type Props_layer = Reactive<boolean>?
 export type Props_object_position = Reactive<{ number }>?
 export type Props_fit = Reactive<Fit>?
-export type Props_image_rendering = ("auto" | "pixelated")?
+export type Props_image_rendering = ("auto" | "smooth" | "pixelated" | "crisp_edges")?
 export type Props_slice = Reactive<Sides>?
 export type Props_tint = Reactive<Color>?
 export type Props_decode = ("auto" | "sync" | "async")?
