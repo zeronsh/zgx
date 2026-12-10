@@ -102,3 +102,70 @@ fn a_turned_squares_edges_ramp_over_one_pixel() {
         (worst.1, worst.2)
     );
 }
+
+/// Text in a layer turned off the right angles, then turned back and scaled
+/// twice (rasterized at the scale it had turned), draws as text in a layer
+/// only ever turned by quarters does: the texture it drew turned, finer
+/// than it shows, is not kept for the same scale unturned; nor, once no
+/// layer is turned (hidden a frame), are the shapes it made finer.
+#[test]
+fn text_turned_back_draws_as_text_never_turned_finer() {
+    use zgx::scene::{Color, Effects, Layout, LocalTransform, NodeKind, Scene, Style, Transform};
+    let drawn = |angle: f32| {
+        let mut gpu = GpuRenderer::new(W as u32, W as u32).unwrap();
+        gpu.set_scale_factor(1.);
+        let mut scene = Scene::new(W, W);
+        scene.set_pixel_scale(1.);
+        gpu.install_text(&mut scene);
+        let root = scene.root();
+        scene.set_kind(root, NodeKind::Container(Layout::Overlay));
+        let fixed = |width: f32, height: f32| Style {
+            width: Some(width),
+            height: Some(height),
+            ..Default::default()
+        };
+        let card = scene.append(root, NodeKind::Container(Layout::Overlay), fixed(60., 30.));
+        scene.set_transform(card, Transform { x: 10., y: 25. });
+        let text = NodeKind::Text {
+            text: "Turned back".into(),
+            font_size: 13.,
+            color: Color(0, 0, 0, 255),
+        };
+        scene.append(card, text, fixed(60., 30.));
+        let mut frame = |scene: &mut Scene| {
+            let damage = scene.flush().damage;
+            gpu.render(scene, &damage).unwrap();
+            gpu.readback().unwrap()
+        };
+        let turned = LocalTransform {
+            rotate: angle,
+            ..LocalTransform::IDENTITY
+        };
+        scene.set_local_transform(card, turned);
+        frame(&mut scene);
+        // Unturned and hidden: the frame after the last turned one still
+        // draws with turned layers' code, the next without it.
+        let doubled = LocalTransform {
+            scale: (2., 2.),
+            ..LocalTransform::IDENTITY
+        };
+        scene.set_local_transform(card, doubled);
+        let hidden = Effects {
+            opacity: 0.,
+            ..Default::default()
+        };
+        scene.set_effects(card, hidden);
+        frame(&mut scene);
+        frame(&mut scene);
+        scene.set_effects(card, Effects::default());
+        frame(&mut scene)
+    };
+    let quarter = drawn(std::f32::consts::FRAC_PI_2);
+    let tilted = drawn(30f32.to_radians());
+    let differ = quarter
+        .chunks(4)
+        .zip(tilted.chunks(4))
+        .filter(|(a, b)| a != b)
+        .count();
+    assert_eq!(differ, 0, "{differ} pixels differ");
+}

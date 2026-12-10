@@ -2595,7 +2595,7 @@ fn rasterize_scaled(
     // Laid out in points once, placed at this scale each time.
     let lines = raster.layout(text, size, width, height, font);
     let runs = crate::text::LaidRuns::new(&lines);
-    let glyphs = crate::styled_glyphs(Vec::new(), runs, scale, fine, |_, _| 0);
+    let glyphs = crate::styled_glyphs::<true>(Vec::new(), runs, scale, fine, |_, _| 0);
     let smoothing = crate::text::smoothing(color);
     glyphs
         .into_iter()

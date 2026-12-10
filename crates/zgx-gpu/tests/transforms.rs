@@ -351,9 +351,10 @@ fn raster_scale_rerenders_only_when_it_changes() {
     assert_eq!(hold(&mut gpu, &mut scene, tick).layer_repaints, 1);
     assert_eq!(hold(&mut gpu, &mut scene, tick).layer_repaints, 0);
     // Turned off the right angles at scale 1: twice as fine, which the
-    // 2.5x raster held still is.
+    // 2.5x raster held still is, though drawn once more: its text goes on
+    // the pixels it shows on now (`LayerCache::fine`).
     scene.set_local_transform(card, rotated(0.2));
-    assert_eq!(render(&mut gpu, &mut scene).0.layer_repaints, 0);
+    assert_eq!(render(&mut gpu, &mut scene).0.layer_repaints, 1);
     // Off the right angles, rotation and skew at scale 1 never re-render.
     for angle in [0.5, 1.0, 2.0, 3.0] {
         scene.set_local_transform(
