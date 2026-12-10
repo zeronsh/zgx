@@ -1119,3 +1119,23 @@ fn a_views_id_and_classes_are_the_elements_own() {
     mounted.unmount();
     host.remove();
 }
+
+/// `fixed` is CSS's `position: fixed`.
+#[wasm_bindgen_test]
+fn fixed_reaches_css() {
+    let runtime = Runtime::new();
+    let host = host();
+    let _mounted = zgx_dom::mount(
+        &runtime,
+        &host,
+        column().child(column().w(10.).h(10.).fixed().top(3.).left(4.)),
+    );
+    let view = first(&host);
+    let element = view.children().item(0).unwrap();
+    let position = (web_sys::window().unwrap().get_computed_style(&element))
+        .unwrap()
+        .unwrap()
+        .get_property_value("position")
+        .unwrap();
+    assert_eq!(position, "fixed");
+}

@@ -1066,6 +1066,12 @@ relative_followed :: #force_inline proc(s: Bool) -> Group {return followed(.Rela
 relative :: proc {relative_on, relative_followed}
 
 @(private = "file")
+fixed_on :: #force_inline proc(on := true) -> Prop {return flag(.Fixed, on)}
+@(private = "file")
+fixed_followed :: #force_inline proc(s: Bool) -> Group {return followed(.Fixed, TAG_STATE_BOOL, rawptr(s))}
+fixed :: proc {fixed_on, fixed_followed}
+
+@(private = "file")
 flex_wrap_on :: #force_inline proc(on := true) -> Prop {return flag(.Flex_Wrap, on)}
 @(private = "file")
 flex_wrap_followed :: #force_inline proc(s: Bool) -> Group {return followed(.Flex_Wrap, TAG_STATE_BOOL, rawptr(s))}

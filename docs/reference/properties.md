@@ -25,6 +25,7 @@ The types: `Color` is `"#rgb"`, `"#rrggbb"`, `"#rrggbbaa"`, `"rgb(…)"`, `"rgba
 | `aspect` | `number` | | width over height; supplies the missing side |
 | `absolute` | `boolean` | `false` | out of the flow, placed by insets (see [Position](#position)) |
 | `relative` | `boolean` | `false` | a containing block for absolute descendants |
+| `fixed` | `boolean` | `false` | held at its insets from the window wherever what holds it scrolls (CSS `position: fixed`): laid out as `absolute`, then moved there; without insets on an axis it stays where that puts it; percentages of `w` and `h` are still its parent's, and ancestors' clips still clip it |
 | `top`, `left`, `right`, `bottom` | `Length` | | insets of an absolute node |
 | `inset_start`, `inset_end` | `Length` | | its inset from the start or end of a line (CSS's `inset-inline-start`/`-end`): `left` and `right` left to right, `right` and `left` with `dir = "rtl"` |
 | `dir` | `"ltr" \| "rtl"` | its parent's (`"ltr"` at the root) | which way lines run in it and what it holds (HTML's `dir`): `"rtl"` runs rows from the right, starts a column's children and text at the right, and turns the `ps`/`pe`, `ms`/`me`, `inset_start`/`inset_end` edges round; `pl`, `ml` and `left` stay on the left A function or state follows: [text from people](#which-way-text-from-people-runs), which may run either way |

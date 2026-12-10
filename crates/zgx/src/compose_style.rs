@@ -2072,6 +2072,7 @@ fn apply_rare(
         scene.set_z(node, cold.and_then(|cold| cold.z).unwrap_or(0));
         scene.set_display_contents(node, cold.is_some_and(|cold| cold.display_contents));
         scene.set_sticky(node, cold.and_then(|cold| cold.sticky_top));
+        scene.set_fixed(node, cold.is_some_and(|cold| cold.fixed));
         scene.set_size_calcs(node, cold.and_then(|cold| cold.size_calcs.as_ref()));
         if scene.set_text_balance(node, cold.and_then(|cold| cold.text_balance)) {
             // Lines moved in boxes that did not: what follows their geometry
