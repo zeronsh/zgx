@@ -2123,17 +2123,35 @@ pub(crate) struct RadialLit {
 pub(crate) enum GradientLit {
     Linear(f32, Arc<[GradientStop]>),
     Radial(RadialLit),
-    Shape(zgx::scene::ClipShape),
+    /// A clip shape, its lengths of the box it names.
+    Shape(zgx::scene::ClipShape, zgx::scene::ShapeBox),
 }
 /// What `clip_path` is told when it can't cut what it was given.
-const CLIP_PATH: &str = "`clip_path` takes { circle = radius, at = { x, y } }, { ellipse = { rx, ry }, at = { x, y } }, { inset = { top, right, bottom, left }, round = radius or { top_left, top_right, bottom_right, bottom_left }? }, { polygon = { { x, y }, … }, fill = \"evenodd\"? } or { path = \"M0 0 L…\", fill = \"evenodd\"? }: a radius in points, \"50%\", \"closest_side\" or \"farthest_side\", a centre or corner in points or percent";
+const CLIP_PATH: &str = "`clip_path` takes { circle = radius, at = { x, y } }, { ellipse = { rx, ry }, at = { x, y } }, { inset = { top, right, bottom, left }, round = radius or { top_left, top_right, bottom_right, bottom_left }? }, { polygon = { { x, y }, … }, fill = \"evenodd\"? } or { path = \"M0 0 L…\", fill = \"evenodd\"? }: a radius in points, \"50%\", \"closest_side\" or \"farthest_side\", a centre or corner in points or percent, of the box `box` names: \"border_box\" (unsaid), \"padding_box\", \"content_box\" or \"margin_box\"";
 /// A `clip_path` table: `{ circle = radius, at = { x, y } }`,
 /// `{ ellipse = { rx, ry }, at = { x, y } }`,
 /// `{ inset = { top, right, bottom, left }, round = { … } }` (one to four
 /// of each, as CSS's shorthands take them),
 /// `{ polygon = { { x, y }, … }, fill = "evenodd" }` or
-/// `{ path = "M0 0 L…", fill = "evenodd" }` (SVG path data).
-fn clip_shape(value: &Value) -> Option<zgx::scene::ClipShape> {
+/// `{ path = "M0 0 L…", fill = "evenodd" }` (SVG path data); `box` names
+/// the box its lengths are of (`"content_box"`; unsaid, the border box).
+fn clip_shape(value: &Value) -> Option<(zgx::scene::ClipShape, zgx::scene::ShapeBox)> {
+    use zgx::scene::ShapeBox;
+    let reference = match value.field("box") {
+        None | Some(Value::Nil) => ShapeBox::Border,
+        Some(Value::Str(s)) => match &**s {
+            "border_box" => ShapeBox::Border,
+            "padding_box" => ShapeBox::Padding,
+            "content_box" => ShapeBox::Content,
+            "margin_box" => ShapeBox::Margin,
+            _ => return None,
+        },
+        Some(_) => return None,
+    };
+    Some((shape_of(value)?, reference))
+}
+/// `clip_shape`'s shape.
+fn shape_of(value: &Value) -> Option<zgx::scene::ClipShape> {
     use zgx::scene::{ClipShape, ShapeRadius};
     let radius = |value: &Value| {
         Some(match value {
@@ -3727,7 +3745,10 @@ pub(crate) fn lit(value: &Value, ty: Ty) -> Option<Lit> {
                 stops.into(),
             )))
         }
-        (Ty::ClipShape, v) => Lit::Gradient(Arc::new(GradientLit::Shape(clip_shape(v)?))),
+        (Ty::ClipShape, v) => {
+            let (shape, reference) = clip_shape(v)?;
+            Lit::Gradient(Arc::new(GradientLit::Shape(shape, reference)))
+        }
         (Ty::Corners, Value::List(r)) if r.len() == 4 => Lit::Corners(Corners {
             top_left: r[0].as_f64()? as f32,
             top_right: r[1].as_f64()? as f32,

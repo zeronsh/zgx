@@ -8278,7 +8278,7 @@ fn gradient_of(gradient: &crate::node::GradientLit) -> zgx::decoration::Gradient
             stops: radial.stops,
         },
         // (Never a gradient prop's: `clip_path`'s alone. None.)
-        crate::node::GradientLit::Shape(_) => zgx::decoration::Gradient::Linear {
+        crate::node::GradientLit::Shape(..) => zgx::decoration::Gradient::Linear {
             angle: 0.,
             stops: std::sync::Arc::from([]),
         },
@@ -10790,8 +10790,8 @@ pub(crate) fn apply<S: Styled>(s: S, prop: Prop, lit: &Lit) -> S {
         }
         // A clip shape shares the arm: an arm more costs every prop's apply.
         (MaskGradient | MaskRadial | ClipPath, Lit::Gradient(gradient)) => {
-            if let crate::node::GradientLit::Shape(shape) = &**gradient {
-                return s.clip_shape(shape.clone());
+            if let crate::node::GradientLit::Shape(shape, reference) = &**gradient {
+                return s.clip_shape(shape.clone()).clip_shape_box(*reference);
             }
             s.mask_gradient(match &**gradient {
                 crate::node::GradientLit::Linear(angle, stops) => {
@@ -10805,7 +10805,7 @@ pub(crate) fn apply<S: Styled>(s: S, prop: Prop, lit: &Lit) -> S {
                     radius: radial.radius,
                     stops: radial.stops,
                 },
-                crate::node::GradientLit::Shape(_) => unreachable!("taken above"),
+                crate::node::GradientLit::Shape(..) => unreachable!("taken above"),
             })
         }
         (Gradient | Radial, Lit::Gradient(gradient)) => match &**gradient {
@@ -10813,7 +10813,7 @@ pub(crate) fn apply<S: Styled>(s: S, prop: Prop, lit: &Lit) -> S {
             crate::node::GradientLit::Radial(radial) => {
                 s.bg_radial(radial.center, radial.radius, radial.stops)
             }
-            crate::node::GradientLit::Shape(_) => s,
+            crate::node::GradientLit::Shape(..) => s,
         },
         (TextColor, Lit::Color(c)) => s.text_color(*c),
         (Rounded, Lit::Num(v)) => s.rounded(*v),

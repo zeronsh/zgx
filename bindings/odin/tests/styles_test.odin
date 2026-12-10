@@ -221,7 +221,7 @@ text_and_mask_gradients_radials_and_text_shadows_build :: proc(t: ^testing.T) {
 clip_paths_take_the_pointer_only_inside_their_shape :: proc(t: ^testing.T) {
 	h := ui.headless()
 	defer ui.destroy(h)
-	clicks: [9]int
+	clicks: [11]int
 	count :: proc(n: ^int) {n^ += 1}
 	ui.mount(h, ui.column({
 		// The middle of the box, inside its circle (the nearest side's).
@@ -265,6 +265,17 @@ clip_paths_take_the_pointer_only_inside_their_shape :: proc(t: ^testing.T) {
 		ui.div({ui.w(80), ui.h(40), ui.clip_path(ui.Clip_Inset{sides = {0, 0, ui.pct(87.5), 0}}),
 			ui.button({ui.w(80), ui.h(40), ui.on_click(count, &clicks[8]), "shut"}),
 		}),
+		// A circle 45 round about the content box's corner, 30 points of
+		// padding in, holds the button's middle (28 from it); about the
+		// border box's corner it doesn't (71).
+		ui.div({ui.w(100), ui.h(100), ui.p(30),
+			ui.clip_path(ui.Clip_Circle{radius = 45, x = 0, y = 0, box = .Content_Box}),
+			ui.button({ui.w(40), ui.h(40), ui.on_click(count, &clicks[9]), "in"}),
+		}),
+		ui.div({ui.w(100), ui.h(100), ui.p(30),
+			ui.clip_path(ui.Clip_Circle{radius = 45, x = 0, y = 0}),
+			ui.button({ui.w(40), ui.h(40), ui.on_click(count, &clicks[10]), "out"}),
+		}),
 	}))
 	ui.wait(h, 0)
 	testing.expect(t, ui.click(h, "inside"))
@@ -276,6 +287,8 @@ clip_paths_take_the_pointer_only_inside_their_shape :: proc(t: ^testing.T) {
 	ui.click(h, "lid")
 	testing.expect(t, ui.click(h, "framed"))
 	ui.click(h, "shut")
+	testing.expect(t, ui.click(h, "in"))
+	ui.click(h, "out")
 	ui.wait(h, 0)
-	testing.expect_value(t, clicks, [9]int{1, 0, 0, 1, 0, 1, 0, 1, 0})
+	testing.expect_value(t, clicks, [11]int{1, 0, 0, 1, 0, 1, 0, 1, 0, 1, 0})
 }

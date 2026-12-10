@@ -320,6 +320,78 @@ fn rounded_insets_cut_by_their_own_radii_drawn_in_where_they_overlap() {
     }
 }
 
+/// A clip shape's lengths of another box (CSS `clip-path`'s geometry box):
+/// a circle to the nearest side of the content box is the padding in from
+/// the border box's; of the margin box, the margins out. Hit tests follow.
+#[test]
+fn shapes_take_their_lengths_of_the_box_they_name() {
+    let _gpu_fixture = gpu_fixture();
+    for (direct, mut gpu) in renderers() {
+        let mut scene = scene();
+        let root = scene.root();
+        // 100 square with 10 of padding, holding red all over its box.
+        let card = scene.append(
+            root,
+            NodeKind::Panel {
+                layout: Layout::Overlay,
+                quad: QuadStyle::default(),
+            },
+            Style {
+                padding: 10.,
+                margin: Insets::all(10.),
+                ..fixed(100., 100.)
+            },
+        );
+        scene.set_transform(card, Transform { x: 40., y: 40. });
+        let red = scene.append(
+            card,
+            NodeKind::Rect(Color(255, 0, 0, 255)),
+            Style {
+                absolute: true,
+                ..fixed(100., 100.)
+            },
+        );
+        scene.set_transform(red, Transform { x: -10., y: -10. });
+        scene.flush();
+        let b = scene.bounds(card);
+        let (cx, cy) = (b.x + b.width / 2., b.y + b.height / 2.);
+        // A pixel `d` from the middle along a diagonal.
+        let at = |d: f32| {
+            let k = d / std::f32::consts::SQRT_2;
+            ((cx + k) as u32, (cy + k) as u32)
+        };
+        let shape = ClipShape::Circle {
+            radius: ShapeRadius::ClosestSide,
+            at: (Percent(0.5), Percent(0.5)),
+        };
+        scene.set_clip_shape(card, Some(shape));
+        for (reference, radius) in [
+            (ShapeBox::Content, 40.),
+            (ShapeBox::Border, 50.),
+            (ShapeBox::Margin, 60.),
+        ] {
+            scene.set_clip_shape_box(card, reference);
+            let (_, p) = render(&mut gpu, &mut scene);
+            let (inside, outside) = (at(radius - 3.), at(radius + 3.));
+            let label = format!("{reference:?}; direct={direct}");
+            assert_eq!(pixel(&p, inside.0, inside.1), RED, "{label}");
+            assert_eq!(pixel(&p, outside.0, outside.1)[3], 0, "{label}");
+            let k = (radius + 3.) / std::f32::consts::SQRT_2;
+            assert_ne!(
+                scene.hit_test(cx + k, cy + k),
+                Some(red),
+                "hit outside; {label}"
+            );
+            let k = (radius - 3.) / std::f32::consts::SQRT_2;
+            assert_eq!(
+                scene.hit_test(cx + k, cy + k),
+                Some(red),
+                "hit inside; {label}"
+            );
+        }
+    }
+}
+
 /// An ellipse clip shape (CSS `clip-path: ellipse()`) cuts the box and what
 /// it holds by a mask of its coverage, its edge antialiased; a mask the
 /// node has of its own is multiplied in, and shows whole again once the

@@ -832,14 +832,17 @@ export type Fit = "fill" | "contain" | "cover" | "none" | "scale_down"
 -- the box's width and height); centred at `at`, points or percent (the
 -- middle unsaid). Or the box inset, one to four sides (top, right, bottom,
 -- left, as CSS's shorthand), its corners rounded by one to four radii of
--- their own (top-left, top-right, bottom-right, bottom-left).
+-- their own (top-left, top-right, bottom-right, bottom-left). `box` names
+-- the box its lengths and percentages are of (CSS's reference box): the
+-- border box (unsaid), padding, content or margin box.
 export type ClipRadius = number | string | boolean
+export type ClipBox = "border_box" | "padding_box" | "content_box" | "margin_box"
 export type ClipPath =
-	{ circle: ClipRadius, at: { number | string }? }
-	| { ellipse: { ClipRadius } | boolean, at: { number | string }? }
-	| { inset: number | string | { number | string }, round: (number | string | { number | string })? }
-	| { polygon: { { number | string } }, fill: ("nonzero" | "evenodd")? }
-	| { path: string, fill: ("nonzero" | "evenodd")? }
+	{ circle: ClipRadius, at: { number | string }?, box: ClipBox? }
+	| { ellipse: { ClipRadius } | boolean, at: { number | string }?, box: ClipBox? }
+	| { inset: number | string | { number | string }, round: (number | string | { number | string })?, box: ClipBox? }
+	| { polygon: { { number | string } }, fill: ("nonzero" | "evenodd")?, box: ClipBox? }
+	| { path: string, fill: ("nonzero" | "evenodd")?, box: ClipBox? }
 export type TextAlign = "start" | "end" | "left" | "center" | "right"
 -- "mono" (or "monospace"), "sans" ("sans-serif"), "serif", or a family name.
 -- A family name, or a font token (`FontToken`).

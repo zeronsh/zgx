@@ -344,6 +344,7 @@ Clip_Circle :: struct {
 		f32,
 		Percent,
 	},
+	box:    Clip_Box,
 }
 // An ellipse (CSS `ellipse()`): its radii across and down in points,
 // `ui.pct` of the box's width and height, or to its nearest or farthest
@@ -354,6 +355,7 @@ Clip_Ellipse :: struct {
 		f32,
 		Percent,
 	},
+	box:    Clip_Box,
 }
 // The box inset (CSS `inset(… round …)`): each side's inset (top, right,
 // bottom, left) and each corner's radius (top-left, top-right,
@@ -368,6 +370,7 @@ Clip_Inset :: struct {
 		f32,
 		Percent,
 	},
+	box:   Clip_Box,
 }
 // A polygon (CSS `polygon()`): its corners in points or `ui.pct` of the
 // box's width and height, filled by the nonzero rule or, with `even_odd`,
@@ -376,6 +379,7 @@ Clip_Inset :: struct {
 Clip_Polygon :: struct {
 	points:   []Clip_Point,
 	even_odd: bool,
+	box:      Clip_Box,
 }
 // A path (CSS `path()`): SVG path data, its points in points from the
 // box's top-left, filled as a polygon is. Its data is copied to the temp
@@ -384,6 +388,16 @@ Clip_Polygon :: struct {
 Clip_Path :: struct {
 	d:        string,
 	even_odd: bool,
+	box:      Clip_Box,
+}
+// The box a clip shape's lengths are of (CSS `clip-path`'s geometry box):
+// its border box unless said, or inside its border, inside its padding
+// too, or out to its margins.
+Clip_Box :: enum u8 {
+	Border_Box,
+	Padding_Box,
+	Content_Box,
+	Margin_Box,
 }
 Clip_Point :: struct {
 	x, y: union {
@@ -458,7 +472,7 @@ clip_prop :: proc(s: Style, c: Clip_Shape) -> Prop {
 	case Clip_Circle:
 		value, kind := clip_radius(shape.radius)
 		at, fractions := clip_centre(shape.x, shape.y)
-		return {prop = u16(s), tag = TAG_CLIP_SHAPE, a = u64(transmute(u32)value), b = kind | fractions, c = at}
+		return {prop = u16(s), tag = TAG_CLIP_SHAPE, word = u32(shape.box) << 8, a = u64(transmute(u32)value), b = kind | fractions, c = at}
 	case Clip_Ellipse:
 		rx, x_kind := clip_radius(shape.rx)
 		ry, y_kind := clip_radius(shape.ry)
@@ -466,7 +480,7 @@ clip_prop :: proc(s: Style, c: Clip_Shape) -> Prop {
 		return {
 			prop = u16(s),
 			tag = TAG_CLIP_SHAPE,
-			word = 1,
+			word = 1 | u32(shape.box) << 8,
 			a = pack(rx, ry),
 			b = x_kind | y_kind << 16 | fractions,
 			c = at,
@@ -478,7 +492,7 @@ clip_prop :: proc(s: Style, c: Clip_Shape) -> Prop {
 			radius, radius_fraction := clip_length(shape.radii[i])
 			raw[i] = {side, radius, side_fraction | radius_fraction << 1}
 		}
-		return {prop = u16(s), tag = TAG_CLIP_SHAPE, word = 4, a = u64(uintptr(raw_data(raw))), b = 4}
+		return {prop = u16(s), tag = TAG_CLIP_SHAPE, word = 4 | u32(shape.box) << 8, a = u64(uintptr(raw_data(raw))), b = 4}
 	case Clip_Polygon:
 		raw := make([]Raw_Clip_Point, len(shape.points), context.temp_allocator)
 		for point, i in shape.points {
@@ -489,7 +503,7 @@ clip_prop :: proc(s: Style, c: Clip_Shape) -> Prop {
 		return {
 			prop = u16(s),
 			tag = TAG_CLIP_SHAPE,
-			word = 2,
+			word = 2 | u32(shape.box) << 8,
 			a = u64(uintptr(raw_data(raw))),
 			b = u64(len(raw)),
 			c = 1 if shape.even_odd else 0,
@@ -500,7 +514,7 @@ clip_prop :: proc(s: Style, c: Clip_Shape) -> Prop {
 		return {
 			prop = u16(s),
 			tag = TAG_CLIP_SHAPE,
-			word = 3,
+			word = 3 | u32(shape.box) << 8,
 			a = u64(uintptr(raw_data(d))),
 			b = u64(len(d)),
 			c = 1 if shape.even_odd else 0,
