@@ -758,8 +758,8 @@ fn a_tree_thousands_deep_lays_out_on_a_small_stack() {
 
 // Empty boxes ----------------------------------------------------------------
 
-/// An empty box is as large as its padding and border, within its limits,
-/// unless sized: a gap between nothing adds nothing, in a row, a column or
+/// An empty box is as large as its padding and border, within its limits
+/// (a smaller maximum gives way to them, as in CSS), unless sized: a gap between nothing adds nothing, in a row, a column or
 /// an overlay, and resizing it lays out again.
 #[test]
 fn empty_boxes_are_their_padding_or_their_size() {
@@ -780,7 +780,7 @@ fn empty_boxes_are_their_padding_or_their_size() {
     assert_eq!(size("column"), (6., 12.));
     assert_eq!(size("overlay"), (30., 8.));
     assert_eq!(size("sized"), (12., 7.));
-    assert_eq!(size("capped"), (40., 25.));
+    assert_eq!(size("capped"), (40., 40.));
 }
 
 /// An empty box is the size it is given, however it is given: its width
@@ -910,4 +910,52 @@ fn a_box_is_never_smaller_than_its_padding_and_border() {
         assert_eq!((at("c").width, at("c").height), (20., 16.), "{path}");
         assert_eq!(at("c2").y - at("c").y, 16., "{path}");
     }
+}
+
+#[test]
+fn a_maximum_under_a_box_s_padding_and_border_gives_way_to_them() {
+    // CSS's border-box: a box's padding and border hold it open past a
+    // smaller `max-width` or `max-height`, growing, flexed or holding a
+    // wider child. Chrome's numbers.
+    let (ui, view) = mount(
+        column()
+            .w(400.)
+            .items_start()
+            .child(
+                row()
+                    .w(300.)
+                    .items_start()
+                    .child(div().id("a").max_w(10.).pl(20.).pr(20.).h(10.).grow())
+                    .child(div().id("g").h(10.).grow()),
+            )
+            .child(
+                column()
+                    .h(100.)
+                    .items_start()
+                    .child(div().id("d").max_h(4.).pt(6.).pb(6.).w(10.).grow())
+                    .child(div().id("e").w(10.).h(10.)),
+            )
+            .child(
+                row()
+                    .w(300.)
+                    .items_start()
+                    .child(
+                        row()
+                            .id("h")
+                            .max_w(10.)
+                            .pl(15.)
+                            .pr(15.)
+                            .h(10.)
+                            .child(div().w(30.).h(10.)),
+                    )
+                    .child(div().id("i").w(10.).h(10.)),
+            ),
+    );
+    let at = |id: &str| rect(&ui, &view, id);
+    assert_eq!(at("a").width, 40.);
+    assert_eq!((at("g").x, at("g").width), (40., 260.));
+    assert_eq!(at("d").height, 12.);
+    assert_eq!(at("e").y - at("d").y, 12.);
+    assert_eq!(at("h").width, 30.);
+    assert_eq!(at("i").x, 30.);
 }

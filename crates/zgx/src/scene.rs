@@ -15226,12 +15226,16 @@ impl Scene {
                             explicit_w.unwrap_or(natural_w + horizontal_padding),
                             style.min_width,
                             style.max_width,
-                        ) - horizontal_padding,
+                        )
+                        .max(horizontal_padding)
+                            - horizontal_padding,
                         dimension(
                             explicit_h.unwrap_or(natural_h + vertical_padding),
                             style.min_height,
                             style.max_height,
-                        ) - vertical_padding,
+                        )
+                        .max(vertical_padding)
+                            - vertical_padding,
                     )
                 };
                 // Stretched along an axis the container sizes to its widest
@@ -15361,16 +15365,20 @@ impl Scene {
                 (natural_w, natural_h)
             }
         };
+        // No smaller than its padding and border, even held by a smaller
+        // maximum, as CSS's border-box.
         width = dimension(
             explicit_w.unwrap_or(width + horizontal_padding),
             style.min_width,
             style.max_width,
-        );
+        )
+        .max(horizontal_padding);
         height = dimension(
             explicit_h.unwrap_or(height + vertical_padding),
             style.min_height,
             style.max_height,
-        );
+        )
+        .max(vertical_padding);
         self.store_measurement(id, constraints, (width, height), children);
         (width, height)
     }
