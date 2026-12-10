@@ -2748,6 +2748,27 @@ fn rare_css(r: &crate::style::RareStyles, text: bool, css: &mut String) {
         if cold.text_balance == Some(true) {
             css.push_str("text-wrap:balance;");
         }
+        if let Some(sizes) = &cold.size_calcs {
+            size_calcs_css(sizes, css);
+        }
+    }
+}
+
+/// Size math and sizes by content (`w_calc` and the like), as CSS's own.
+#[cold]
+#[inline(never)]
+fn size_calcs_css(sizes: &crate::size_calc::SizeCalcs, css: &mut String) {
+    for (property, size) in [
+        ("width", &sizes.width),
+        ("height", &sizes.height),
+        ("min-width", &sizes.min_width),
+        ("max-width", &sizes.max_width),
+        ("min-height", &sizes.min_height),
+        ("max-height", &sizes.max_height),
+    ] {
+        if let Some(size) = size {
+            let _ = write!(css, "{property}:{};", size.css());
+        }
     }
 }
 
