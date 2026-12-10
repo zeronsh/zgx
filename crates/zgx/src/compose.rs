@@ -2,7 +2,7 @@
 //! reactive properties update individual nodes without rebuilding their component.
 use crate::{
     affine::Affine,
-    compose_style::{Typography, Variants, mount_style_with_intrinsic},
+    compose_style::{Typography, mount_style_with_intrinsic},
     input::{EventContext, EventPhase, InputEvent, Navigation, PointerButton},
     reactive::{Runtime, ServiceScope, Signal},
     scene::{Layout, NodeId, NodeKind},
@@ -521,16 +521,17 @@ pub struct View {
     kind: Kind,
     styles: Styles,
     children: Vec<View>,
-    variants: Variants,
+    /// Its hover, active, focus and disabled styles; `disabled`, `events`
+    /// and `focusable` are in `rare`: few views set them, and every
+    /// by-value move copies the view whole.
+    variants: crate::compose_style::ViewVariants,
     reactive_style: Option<crate::compose_style::DynamicStyle>,
-    disabled: Option<Box<dyn FnMut() -> bool>>,
     click: Option<Box<dyn FnMut(crate::input::Modifiers)>>,
-    events: Vec<EventListener>,
-    focusable: Option<bool>,
     id: Option<String>,
     /// Whose box it lays out as, and whether selectors find it.
     bits: Bits,
-    mounted: Vec<Box<dyn FnOnce(NodeHandle)>>,
+    /// What runs once it mounts, chained (`on_mount`): one box, no list.
+    mounted: Option<Box<dyn FnOnce(NodeHandle)>>,
     /// What few views set, boxed: views move by value through every
     /// builder call and mount level, and most carry none of it.
     rare: Option<Box<Rare>>,
@@ -715,6 +716,14 @@ pub(crate) struct Rare {
     /// Its context menu, to the DOM (`context_menu`, `DOM_ONLY`).
     #[cfg(feature = "dom")]
     pub(crate) dom_menu: Option<__dom::DomMenu>,
+    /// `View::disabled`, `disabled_when`: whether it takes input, followed.
+    pub(crate) disabled: Option<Box<dyn FnMut() -> bool>>,
+    /// `View::on_event` and the handlers built on it.
+    pub(crate) events: Vec<EventListener>,
+    /// `View::focusable`: whether it takes focus, where it said.
+    pub(crate) focusable: Option<bool>,
+    /// `View::reactive_interaction`.
+    pub(crate) reactive_interaction: Option<crate::compose_style::InteractionStyles>,
 }
 /// What selectors find a view by besides its id: its classes, apart by
 /// spaces, and its hook name; for a tooltip's wrapper, which selectors
@@ -887,6 +896,13 @@ impl Rare {
     }
     /// `View::refine`'s part: what an outer view sets over its inner one.
     fn merge_into(self, inner: &mut Rare) {
+        inner.events.extend(self.events);
+        if self.focusable.is_some() {
+            inner.focusable = self.focusable;
+        }
+        if self.disabled.is_some() {
+            inner.disabled = self.disabled;
+        }
         if let Some(outer) = self.targets {
             merge_targets(outer, inner);
         }
@@ -1187,15 +1203,12 @@ impl View {
             kind,
             styles: Styles::new(),
             children: Vec::new(),
-            variants: Variants::default(),
+            variants: Default::default(),
             reactive_style: None,
-            disabled: None,
             click: None,
-            events: Vec::new(),
-            focusable: None,
             id: None,
             bits: Bits(Contents::Own as u8),
-            mounted: Vec::new(),
+            mounted: None,
 
             rare: None,
         }
@@ -1561,8 +1574,8 @@ impl View {
     /// composition reaches).
     #[doc(hidden)]
     pub fn filter_disabled(mut self, mut f: impl FnMut(bool) -> bool + 'static) -> Self {
-        let mut own = self.disabled.take();
-        self.disabled = Some(Box::new(move || f(own.as_mut().is_some_and(|own| own()))));
+        let mut own = self.rare.as_mut().and_then(|rare| rare.disabled.take());
+        self.rare_mut().disabled = Some(Box::new(move || f(own.as_mut().is_some_and(|own| own()))));
         self
     }
     /// The name assistive technology reads for it as `f` makes of its own
@@ -1645,7 +1658,7 @@ impl View {
             Rc::new(RefCell::new(vec![None; self.children.len()]));
         for (at, child) in self.children.iter_mut().enumerate() {
             let slots = slots.clone();
-            child.mounted.push(Box::new(move |handle: NodeHandle| {
+            child.push_mounted(Box::new(move |handle: NodeHandle| {
                 slots.borrow_mut()[at] = Some(handle.node())
             }));
         }
@@ -1694,11 +1707,15 @@ impl View {
         mut self,
         mut f: impl FnMut(&mut EventContext, &mut dyn FnMut(&mut EventContext)) + 'static,
     ) -> Self {
-        if self.events.is_empty() {
+        let Some(rare) = self
+            .rare
+            .as_deref_mut()
+            .filter(|rare| !rare.events.is_empty())
+        else {
             return self;
-        }
-        let mut listeners = std::mem::take(&mut self.events);
-        self.events.push(Box::new(move |cx: &mut EventContext| {
+        };
+        let mut listeners = std::mem::take(&mut rare.events);
+        rare.events.push(Box::new(move |cx: &mut EventContext| {
             f(cx, &mut |cx: &mut EventContext| {
                 for listener in &mut listeners {
                     listener(cx);
@@ -1944,7 +1961,7 @@ impl View {
     /// Inspect `EventContext::phase` to select a phase. Listeners run in declaration
     /// order, before built-in handlers; component wrapper listeners follow inner ones.
     pub fn on_event(mut self, callback: impl FnMut(&mut EventContext) + 'static) -> Self {
-        self.events.push(Box::new(callback));
+        self.rare_mut().events.push(Box::new(callback));
         self
     }
     /// Add scoped bindings and literal key contexts to this retained component.
@@ -2001,7 +2018,7 @@ impl View {
     /// Override whether this root accepts focus and participates in Tab traversal.
     /// Registering an event listener alone does not make a passive view focusable.
     pub fn focusable(mut self, focusable: bool) -> Self {
-        self.focusable = Some(focusable);
+        self.rare_mut().focusable = Some(focusable);
         self
     }
     /// Styles merged over the view's own while the pointer is over it.
@@ -2034,18 +2051,18 @@ impl View {
         mut self,
         styles: impl FnMut() -> Option<[Option<Styles>; 4]> + 'static,
     ) -> Self {
-        self.variants.reactive = Some(Box::new(styles));
+        self.rare_mut().reactive_interaction = Some(Box::new(styles));
         self
     }
     /// Disable the view: it takes no clicks or focus, shows its
     /// `disabled_style`, and assistive technology reports it disabled.
     pub fn disabled(mut self, disabled: bool) -> Self {
-        self.disabled = Some(Box::new(move || disabled));
+        self.rare_mut().disabled = Some(Box::new(move || disabled));
         self
     }
     /// `disabled`, followed: it changes as what `disabled` reads does.
     pub fn disabled_when(mut self, disabled: impl FnMut() -> bool + 'static) -> Self {
-        self.disabled = Some(Box::new(disabled));
+        self.rare_mut().disabled = Some(Box::new(disabled));
         self
     }
     /// Keep an editor selectable and focusable while preventing user edits.
@@ -2209,8 +2226,9 @@ impl View {
     pub fn adjustable_keys(mut self) -> Self {
         let adjust = self.accessibility_mut().adjust.as_mut();
         adjust.expect("adjustable_keys follows adjustable").keys = true;
-        if self.focusable.is_none() {
-            self.focusable = Some(true);
+        let rare = self.rare_mut();
+        if rare.focusable.is_none() {
+            rare.focusable = Some(true);
         }
         self
     }
@@ -2312,8 +2330,18 @@ impl View {
     }
     /// Run `f` with the mounted node once the view has mounted.
     pub fn on_mount(mut self, f: impl FnOnce(NodeHandle) + 'static) -> Self {
-        self.mounted.push(Box::new(f));
+        self.push_mounted(Box::new(f));
         self
+    }
+    /// `f` to run once it mounts, after what is already given.
+    fn push_mounted(&mut self, f: Box<dyn FnOnce(NodeHandle)>) {
+        self.mounted = Some(match self.mounted.take() {
+            None => f,
+            Some(first) => Box::new(move |handle: NodeHandle| {
+                first(handle.clone());
+                f(handle)
+            }),
+        });
     }
     /// [`scroll_padding`](Self::scroll_padding), followed: `padding` is read
     /// again whenever what it reads changes (a composer growing).
@@ -2870,10 +2898,6 @@ impl View {
     }
     // Wrapper properties refine the component's actual root without an extra layout box.
     fn refine(self, mut inner: View) -> View {
-        inner.events.extend(self.events);
-        if self.focusable.is_some() {
-            inner.focusable = self.focusable;
-        }
         if self.bits.contents() != Contents::Own {
             inner.bits.set_contents(self.bits.contents());
         }
@@ -2887,12 +2911,18 @@ impl View {
                 }
             }
         }
-        merge_variant(&mut inner.variants.hover, self.variants.hover);
-        merge_variant(&mut inner.variants.active, self.variants.active);
-        merge_variant(&mut inner.variants.focus, self.variants.focus);
-        merge_variant(&mut inner.variants.disabled, self.variants.disabled);
-        if let Some(outer) = self.variants.reactive {
-            inner.variants.reactive = Some(match inner.variants.reactive.take() {
+        let outer = self.variants;
+        merge_variant(&mut inner.variants.hover, outer.hover);
+        merge_variant(&mut inner.variants.active, outer.active);
+        merge_variant(&mut inner.variants.focus, outer.focus);
+        merge_variant(&mut inner.variants.disabled, outer.disabled);
+        let mut outer_rare = self.rare;
+        if let Some(outer) = outer_rare
+            .as_mut()
+            .and_then(|r| r.reactive_interaction.take())
+        {
+            let rest = inner.rare_mut();
+            rest.reactive_interaction = Some(match rest.reactive_interaction.take() {
                 // Both change: each's latest, the outer's over the inner's.
                 Some(original) => {
                     let (mut original, mut outer) = (original, outer);
@@ -2935,9 +2965,6 @@ impl View {
                 None => outer,
             });
         }
-        if self.disabled.is_some() {
-            inner.disabled = self.disabled;
-        }
         if self.click.is_some() {
             inner.click = self.click;
         }
@@ -2947,8 +2974,10 @@ impl View {
         if self.bits.targeted() {
             inner.bits.set_targeted(true);
         }
-        inner.mounted.extend(self.mounted);
-        if let Some(rare) = self.rare {
+        if let Some(mounted) = self.mounted {
+            inner.push_mounted(mounted);
+        }
+        if let Some(rare) = outer_rare {
             rare.merge_into(inner.rare_mut());
         }
         inner
@@ -3847,9 +3876,6 @@ fn mount_ancestor_list(
     let mut defaults = Styles::new();
     defaults.merge(&view.styles);
     view.styles = defaults;
-    if keyboard_navigation && view.variants.focus.is_none() {
-        view.variants.defaults[2] = Some(focus_ring(&view.styles));
-    }
     let (contain, edges) = match rare {
         Some(rare) => (rare.overscroll_contain, rare.edges.take()),
         None => (false, None),
@@ -7042,7 +7068,7 @@ fn mount_overlay(
             false,
         ),
         Kind::Submenu { label, open } => {
-            dim_when_disabled(&mut view);
+            dim_when_disabled(&mut view.variants.disabled);
             // The app's own trigger row (a menu item with content), or the
             // label with a chevron.
             let trigger = view.rare.as_mut().and_then(|r| r.portal.as_mut());
@@ -7108,7 +7134,7 @@ fn mount_portal(
             ..Default::default()
         },
     );
-    if is_submenu && let Some(mut disabled) = view.disabled.take() {
+    if is_submenu && let Some(mut disabled) = view.rare.as_mut().and_then(|r| r.disabled.take()) {
         let weak = ui.downgrade();
         ui.bind(owner, move || {
             let disabled = disabled();
@@ -7449,7 +7475,7 @@ fn mount_portal_panel(
     });
     let explicit_placement = placement;
     let placement = placement.unwrap_or_default();
-    let panel_focusable = view.focusable.unwrap_or(true);
+    let panel_focusable = view.rare.as_ref().and_then(|r| r.focusable).unwrap_or(true);
     let layout_target = is_menu.then(|| ui.signal(None));
     if layout_target.is_some() || view.rare.is_some() {
         view.rare_mut().layout_target = layout_target.clone();
@@ -7854,9 +7880,9 @@ impl WidgetStyles {
 }
 /// Dimmed while disabled, as native controls are, unless the view says
 /// how it looks then (`disabled_style`).
-fn dim_when_disabled(view: &mut View) {
-    if view.variants.disabled.is_none() {
-        view.variants.disabled = Some(Box::new(Styles::new().opacity(0.45)));
+fn dim_when_disabled(disabled: &mut Option<Box<Styles>>) {
+    if disabled.is_none() {
+        *disabled = Some(Box::new(Styles::new().opacity(0.45)));
     }
 }
 /// A view disabled, or under one that is: what its children read (an
@@ -8598,7 +8624,10 @@ fn mount_element(
             || view.variants.active.is_some()
             || view.variants.focus.is_some()
             || view.variants.disabled.is_some()
-            || view.variants.reactive.is_some();
+            || view
+                .rare
+                .as_ref()
+                .is_some_and(|r| r.reactive_interaction.is_some());
         if boxed {
             let label = View::new(kind);
             view.children.push(label);
@@ -8726,7 +8755,7 @@ struct Opened {
     pointer_events: Option<Box<dyn FnMut() -> bool>>,
     accessible_label: Option<String>,
     accessibility: Option<Box<Accessibility>>,
-    mounted: Vec<Box<dyn FnOnce(NodeHandle)>>,
+    mounted: Option<Box<dyn FnOnce(NodeHandle)>>,
     /// Whether the view said if it takes focus.
     focusable_set: bool,
     environment: Environment,
@@ -8763,6 +8792,10 @@ fn open_element(
 ) -> Opened {
     // A text holds no views (above): no one reads what it passes on.
     let leaf = matches!(kind, Kind::Text(_) | Kind::BoundText(_));
+    // Its interaction styles, out of the view: what a widget adds (its own
+    // hover, press, focus and disabled looks) is written here, not into a
+    // box made for it, and the whole goes to its style below.
+    let mut variants = view.variants.take(rare.as_deref_mut());
     let is_scroll = matches!(kind, Kind::Scroll { .. });
     let mut scroll_offset = None;
     let is_image = matches!(kind, Kind::Image { .. });
@@ -8947,7 +8980,7 @@ fn open_element(
         }
         Kind::Container(layout) => ui.container(parent, layout, Default::default()),
         Kind::MenuItem(label) => {
-            dim_when_disabled(&mut view);
+            dim_when_disabled(&mut variants.disabled);
             // An item draws its label, unless it brings content of its own
             // (an icon, the label, a shortcut): the label stays its
             // accessible name and what typing finds it by.
@@ -8961,11 +8994,11 @@ fn open_element(
             }
             defaults.merge(&view.styles);
             view.styles = defaults;
-            if view.variants.hover.is_none() {
-                view.variants.defaults[0] = Some(|| widget_style(|w| &w.menu_hover));
+            if variants.hover.is_none() {
+                variants.defaults[0] = Some(|| widget_style(|w| &w.menu_hover));
             }
-            if view.variants.focus.is_none() {
-                view.variants.defaults[2] = Some(menu_focus(&view.styles));
+            if variants.focus.is_none() {
+                variants.defaults[2] = Some(menu_focus(&view.styles));
             }
             let root = ui.container(parent, Layout::Row, Default::default());
             let mut semantic = SemanticNode::new(Role::MenuItem, label.clone());
@@ -9017,18 +9050,18 @@ fn open_element(
             root
         }
         Kind::Button => {
-            dim_when_disabled(&mut view);
+            dim_when_disabled(&mut variants.disabled);
             let mut defaults = widget_style(|w| &w.button);
             defaults.merge(&view.styles);
             view.styles = defaults;
-            if view.variants.hover.is_none() {
-                view.variants.defaults[0] = Some(|| widget_style(|w| &w.button_hover));
+            if variants.hover.is_none() {
+                variants.defaults[0] = Some(|| widget_style(|w| &w.button_hover));
             }
-            if view.variants.active.is_none() {
-                view.variants.defaults[1] = Some(|| widget_style(|w| &w.button_pressed));
+            if variants.active.is_none() {
+                variants.defaults[1] = Some(|| widget_style(|w| &w.button_pressed));
             }
-            if view.variants.focus.is_none() {
-                view.variants.defaults[2] = Some(focus_ring(&view.styles));
+            if variants.focus.is_none() {
+                variants.defaults[2] = Some(focus_ring(&view.styles));
             }
             ui.container(parent, Layout::Row, Default::default())
         }
@@ -9044,13 +9077,13 @@ fn open_element(
             let mut defaults = Styles::new().gap(6.).items_center().px(4.).py(4.);
             defaults.merge(&view.styles);
             view.styles = defaults;
-            if view.variants.hover.is_none() {
-                view.variants.defaults[0] = Some(|| widget_style(|w| &w.button_hover));
+            if variants.hover.is_none() {
+                variants.defaults[0] = Some(|| widget_style(|w| &w.button_hover));
             }
-            if view.variants.focus.is_none() {
-                view.variants.defaults[2] = Some(focus_ring(&view.styles));
+            if variants.focus.is_none() {
+                variants.defaults[2] = Some(focus_ring(&view.styles));
             }
-            dim_when_disabled(&mut view);
+            dim_when_disabled(&mut variants.disabled);
             let root = ui.container(parent, Layout::Row, Default::default());
             let mut semantics = SemanticNode::new(Role::CheckBox, label.clone());
             semantics.checked = Some(value.get());
@@ -9077,7 +9110,7 @@ fn open_element(
             root
         }
         Kind::Progress { label, value } => {
-            dim_when_disabled(&mut view);
+            dim_when_disabled(&mut variants.disabled);
             assert!(view.children.is_empty(), "progress views own their fill");
             let mut defaults = widget_style(|w| &w.progress);
             defaults.merge(&view.styles);
@@ -9095,7 +9128,7 @@ fn open_element(
             value,
             range,
         } => {
-            dim_when_disabled(&mut view);
+            dim_when_disabled(&mut variants.disabled);
             assert!(
                 view.children.is_empty(),
                 "slider views own their rail and thumb"
@@ -9103,8 +9136,8 @@ fn open_element(
             let mut defaults = widget_style(|w| &w.slider);
             defaults.merge(&view.styles);
             view.styles = defaults;
-            if view.variants.focus.is_none() {
-                view.variants.defaults[2] = Some(focus_ring(&view.styles));
+            if variants.focus.is_none() {
+                variants.defaults[2] = Some(focus_ring(&view.styles));
             }
             let root = ui.container(parent, Layout::Overlay, Default::default());
             let mut semantic = SemanticNode::new(Role::Slider, label);
@@ -9120,7 +9153,7 @@ fn open_element(
             value,
             multiline,
         } => {
-            dim_when_disabled(&mut view);
+            dim_when_disabled(&mut variants.disabled);
             let mut defaults = widget_style(|w| match multiline {
                 true => &w.editor,
                 false => &w.editor_line,
@@ -9134,8 +9167,8 @@ fn open_element(
                 defaults = defaults.border_over(false);
             }
             view.styles = defaults;
-            if view.variants.focus.is_none() {
-                view.variants.defaults[2] = Some(focus_ring(&view.styles));
+            if variants.focus.is_none() {
+                variants.defaults[2] = Some(focus_ring(&view.styles));
             }
             let handle = ui.text_input_styled(parent, label, value, multiline);
             let root = handle.node;
@@ -9177,6 +9210,9 @@ fn open_element(
                 .and_then(|r| r.edges.as_deref())
                 .is_some_and(|edges| edges.ancestor)
             {
+                if keyboard_navigation && variants.focus.is_none() {
+                    variants.defaults[2] = Some(focus_ring(&view.styles));
+                }
                 let (root, built) = mount_ancestor_list(
                     ui,
                     parent,
@@ -9194,8 +9230,8 @@ fn open_element(
                 let mut defaults = Styles::new().overflow_hidden();
                 defaults.merge(&view.styles);
                 view.styles = defaults;
-                if keyboard_navigation && view.variants.focus.is_none() {
-                    view.variants.defaults[2] = Some(focus_ring(&view.styles));
+                if keyboard_navigation && variants.focus.is_none() {
+                    variants.defaults[2] = Some(focus_ring(&view.styles));
                 }
                 region = Some(virtual_region(
                     build,
@@ -9238,9 +9274,9 @@ fn open_element(
         Some(false) => ui.scene.borrow_mut().set_user_select(root, Some(false)),
         None => {}
     }
-    let focusable = view
-        .focusable
-        .unwrap_or(interactive || is_editor || is_slider || keyboard_navigation);
+    let own_focusable = rare.as_deref().and_then(|r| r.focusable);
+    let focusable =
+        own_focusable.unwrap_or(interactive || is_editor || is_slider || keyboard_navigation);
     // Prepend in reverse so declaration order is preserved even when a primitive
     // constructor (such as an editor) already registered its default handlers.
     if let Some(preview) = rare.as_deref_mut().and_then(|r| r.drag_preview.take()) {
@@ -9282,9 +9318,13 @@ fn open_element(
             environment.clone(),
         );
     }
-    for callback in view.events.into_iter().rev() {
-        let binding = ui.input.listen_first(root, callback);
-        ui.retain(root, binding);
+    if let Some(r) = rare.as_deref_mut()
+        && !r.events.is_empty()
+    {
+        for callback in std::mem::take(&mut r.events).into_iter().rev() {
+            let binding = ui.input.listen_first(root, callback);
+            ui.retain(root, binding);
+        }
     }
     if let Some(r) = rare.as_deref()
         && r.mount_flags != 0
@@ -9408,13 +9448,14 @@ fn open_element(
         false => rare.as_deref_mut().and_then(|r| r.layout_target.take()),
     };
     let image_fit = is_image.then(|| ui.signal(crate::style::ImagePlacement::default()));
-    if view.disabled.is_some()
+    let mut disabled = rare.as_deref_mut().and_then(|r| r.disabled.take());
+    if disabled.is_some()
         || environment
             .rare
             .as_ref()
             .is_some_and(|r| r.disabled.is_some())
     {
-        view.disabled = inherit_disabled(ui, root, &mut environment, view.disabled, &view.variants);
+        disabled = inherit_disabled(ui, root, &mut environment, disabled, &variants);
     }
     environment.typography = mount_style_with_intrinsic(
         ui,
@@ -9422,8 +9463,8 @@ fn open_element(
         view.styles,
         environment.typography,
         view.reactive_style,
-        view.variants,
-        view.disabled,
+        variants,
+        disabled,
         focusable,
         image_intrinsic,
         layout_target,
@@ -9765,7 +9806,7 @@ fn open_element(
         accessible_label: rare.as_deref_mut().and_then(|r| r.accessible_label.take()),
         accessibility: rare.and_then(|r| r.accessibility.take()),
         mounted: view.mounted,
-        focusable_set: view.focusable.is_some(),
+        focusable_set: own_focusable.is_some(),
         environment,
         root,
         child_parent,
@@ -9950,7 +9991,7 @@ fn close_element(ui: &mut Ui, opened: Opened) -> NodeId {
     }
     ui.close_element(root);
     update_button_labels(ui, root);
-    for mounted in mounted {
+    if let Some(mounted) = mounted {
         mounted(NodeHandle {
             ui: ui.downgrade(),
             node: root,
@@ -13244,3 +13285,14 @@ mod keyed_removal_tests {
 #[doc(hidden)]
 #[path = "dom.rs"]
 pub mod __dom;
+#[cfg(test)]
+mod view_size_tests {
+    /// A view moves whole through every builder call and level of mounting:
+    /// past 512 bytes, each move copies another 128 (`memcpy`'s step). What
+    /// few views set is boxed (`rare`, `variants`) to keep it under.
+    #[test]
+    fn a_view_is_at_most_512_bytes() {
+        let size = std::mem::size_of::<super::View>();
+        assert!(size <= 512, "a view is {size} bytes");
+    }
+}
