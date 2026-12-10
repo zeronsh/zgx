@@ -1,5 +1,5 @@
-//! On macOS a text's glyphs keep its place within the pixel, by quarters,
-//! as Chrome's there do (Skia's subpixel glyphs): a label a quarter pixel
+//! On macOS and Linux a text's glyphs keep its place within the pixel, by
+//! quarters, as Chrome's there do (Skia's subpixel glyphs): a label a quarter pixel
 //! along (a flex item after others of fractional widths) is drawn a
 //! quarter pixel along, not rounded to the nearest whole pixel with every
 //! glyph in it. Each glyph is on the quarter nearest its own place.
@@ -17,13 +17,19 @@ fn ink_middle(x: f32) -> f32 {
 /// The middle of the ink of `text` drawn from `x`, at 1x, of the columns
 /// from `from` on.
 fn ink_middle_of(text: &str, x: f32, from: usize) -> f32 {
-    let (w, h) = (60, 30);
+    ink_middle_at(text, x, from, 1.)
+}
+
+/// The middle of the ink of `text` drawn from `x` at `scale`, in device
+/// pixels, of the columns from `from` on.
+fn ink_middle_at(text: &str, x: f32, from: usize, scale: f32) -> f32 {
+    let (w, h) = (60, 40);
     let mut gpu = GpuRenderer::new(w, h).expect("a GPU adapter");
-    gpu.set_scale_factor(1.);
+    gpu.set_scale_factor(scale);
     FontData::new(GEIST.to_vec())
         .unwrap()
         .install(&mut gpu.text_system().borrow_mut());
-    let mut scene = Scene::new(w as f32, h as f32);
+    let mut scene = Scene::new(w as f32 / scale, h as f32 / scale);
     gpu.install_text(&mut scene);
     scene.set_kind(scene.root(), NodeKind::Container(Layout::Overlay));
     let node = scene.append(
@@ -101,6 +107,24 @@ fn a_text_a_quarter_pixel_along_is_drawn_a_quarter_pixel_along() {
         assert!(
             (moved - along).abs() < 0.1,
             "drawn {moved} px along for {along}"
+        );
+    }
+}
+
+/// At a fractional scale a box's place falls between device pixels: a text
+/// 10 px along is 12.5 device pixels along at 1.25x and 17.5 at 1.75x,
+/// where Chrome draws its glyphs, not on the whole pixel either side.
+#[test]
+fn a_text_between_pixels_at_a_fractional_scale_is_drawn_there() {
+    for scale in [1.25_f32, 1.75] {
+        let device = 10. * scale;
+        assert_eq!(device.fract(), 0.5);
+        let whole = ink_middle_at("l", device.floor() / scale, 0, scale);
+        let between = ink_middle_at("l", 10., 0, scale);
+        let moved = between - whole;
+        assert!(
+            (moved - 0.5).abs() < 0.1,
+            "at {scale}x drawn {moved} device px past the whole pixel for 0.5"
         );
     }
 }
