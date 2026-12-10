@@ -3,7 +3,8 @@
 `_NET_WM_USER_TIME` (vendor/winit/ZGX_PATCH.md), which window managers
 weigh against focus stealing, as GTK sets it.
 
-Checks, with window_probe opening Second 3 s after First:
+Checks, with window_probe opening Second 6 s after it starts (after the
+click and the key, on a loaded machine too):
 
 - before any input, First carries none (an app's first window is focused as
   launched);
@@ -31,7 +32,7 @@ def main():
     args.output.mkdir(parents=True, exist_ok=True)
     processes, checks = [], {}
     try:
-        env = dict(os.environ, WINIT_X11_SCALE_FACTOR="1", XDG_RUNTIME_DIR="/tmp", WINDOW_PROBE_SECOND_MS="3000",
+        env = dict(os.environ, WINIT_X11_SCALE_FACTOR="1", XDG_RUNTIME_DIR="/tmp", WINDOW_PROBE_SECOND_MS="6000",
                    DBUS_SESSION_BUS_ADDRESS="unix:path=/nonexistent")
         env.pop("WAYLAND_DISPLAY", None)
         xvfb = subprocess.Popen(["Xvfb", "-r", "-noreset", "-displayfd", "1", "-screen", "0", "1280x900x24", "-ac"], env=env,
@@ -62,17 +63,24 @@ def main():
             found = re.search(r"= (\d+)", run("xprop", "-id", id, "_NET_WM_USER_TIME"))
             return int(found.group(1)) if found else None
 
+        def changed(id, since, seconds=10):
+            """Its user time once it isn't `since`: a loaded machine's app
+            takes the input later than a fixed wait. `since` if it never
+            changes."""
+            deadline = time.monotonic() + seconds
+            while (now := user_time(id)) == since and time.monotonic() < deadline:
+                time.sleep(.05)
+            return now
+
         first = window("First")
         time.sleep(.3)
         checks["before any input"] = user_time(first)
         shell = dict(line.split("=", 1) for line in run("xdotool", "getwindowgeometry", "--shell",
                                                         first).splitlines())
         run("xdotool", "mousemove", int(shell["X"]) + 200, int(shell["Y"]) + 150, "click", 1)
-        time.sleep(.3)
-        checks["after a click"] = user_time(first)
+        checks["after a click"] = changed(first, checks["before any input"])
         run("xdotool", "key", "a")
-        time.sleep(.3)
-        checks["after a key"] = user_time(first)
+        checks["after a key"] = changed(first, checks["after a click"])
         second = window("Second")
         time.sleep(.3)
         checks["second window's"] = user_time(second)
