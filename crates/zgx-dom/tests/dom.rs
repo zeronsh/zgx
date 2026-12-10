@@ -69,6 +69,36 @@ fn bound_text_updates_its_node_alone() {
     assert_eq!(live - zgx_dom::live_nodes(), 5);
 }
 
+/// A backdrop blur and the colour functions after it are one
+/// `backdrop-filter`, in their order.
+#[wasm_bindgen_test]
+fn backdrop_colours_follow_the_blur_in_one_backdrop_filter() {
+    use zgx::scene::ColorFunction;
+    let runtime = Runtime::new();
+    let host = host();
+    let _mounted = zgx_dom::mount(
+        &runtime,
+        &host,
+        column().child(
+            column()
+                .w(40.)
+                .h(40.)
+                .backdrop_blur(4.)
+                .backdrop_colors(&[ColorFunction::Saturate(1.8), ColorFunction::HueRotate(90.)]),
+        ),
+    );
+    let pane = first(&host).children().item(0).unwrap();
+    let style = web_sys::window()
+        .unwrap()
+        .get_computed_style(&pane)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        style.get_property_value("backdrop-filter").unwrap(),
+        "blur(4px) saturate(1.8) hue-rotate(90deg)"
+    );
+}
+
 #[wasm_bindgen_test]
 fn styles_become_shared_classes_and_css() {
     let runtime = Runtime::new();

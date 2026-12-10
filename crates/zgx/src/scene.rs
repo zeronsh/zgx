@@ -1345,6 +1345,99 @@ pub fn compose_color(
         [column(0), column(1), column(2), column(3) + o[3]]
     }))
 }
+/// One of CSS's colour filter functions, as a `backdrop-filter` lists them
+/// (`Scene::set_backdrop_colors`): each amount as CSS takes it (1 changes
+/// nothing for brightness, contrast and saturate; 0 for the rest; degrees
+/// for hue-rotate).
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ColorFunction {
+    Brightness(f32),
+    Contrast(f32),
+    Grayscale(f32),
+    Saturate(f32),
+    Sepia(f32),
+    HueRotate(f32),
+    Invert(f32),
+}
+impl ColorFunction {
+    /// Its map of straight-alpha RGB, by the Filter Effects spec's matrices.
+    pub fn matrix(self) -> ColorMatrix {
+        let scaled = |m: f32, o: f32| [[m, 0., 0., o], [0., m, 0., o], [0., 0., m, o]];
+        // Saturate's and grayscale's: luma weights, kept, the rest by `s`.
+        let saturated = |s: f32, [r, g, b]: [f32; 3]| {
+            [
+                [r + (1. - r) * s, g - g * s, b - b * s, 0.],
+                [r - r * s, g + (1. - g) * s, b - b * s, 0.],
+                [r - r * s, g - g * s, b + (1. - b) * s, 0.],
+            ]
+        };
+        match self {
+            Self::Brightness(b) => scaled(b.max(0.), 0.),
+            Self::Contrast(k) => scaled(k.max(0.), 0.5 - 0.5 * k.max(0.)),
+            Self::Saturate(s) => saturated(s.max(0.), [0.213, 0.715, 0.072]),
+            Self::Grayscale(a) => saturated(1. - a.clamp(0., 1.), [0.2126, 0.7152, 0.0722]),
+            Self::Sepia(a) => sepia_matrix(a),
+            Self::HueRotate(degrees) => hue_rotate_matrix(degrees),
+            Self::Invert(a) => invert_matrix(a),
+        }
+    }
+    /// It in CSS (`brightness(1.2)`, `hue-rotate(90deg)`).
+    pub fn css(self) -> String {
+        let (name, value, unit) = match self {
+            Self::Brightness(v) => ("brightness", v, ""),
+            Self::Contrast(v) => ("contrast", v, ""),
+            Self::Grayscale(v) => ("grayscale", v, ""),
+            Self::Saturate(v) => ("saturate", v, ""),
+            Self::Sepia(v) => ("sepia", v, ""),
+            Self::HueRotate(v) => ("hue-rotate", v, "deg"),
+            Self::Invert(v) => ("invert", v, ""),
+        };
+        format!("{name}({value}{unit})")
+    }
+}
+/// The most maps a chain of colour functions draws with (`color_steps`).
+#[doc(hidden)]
+pub const COLOR_STEPS: usize = 4;
+/// What a node's backdrop colour filters are (`Scene::set_backdrop_colors`).
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct BackdropColors {
+    pub(crate) functions: Arc<[ColorFunction]>,
+    pub(crate) steps: Box<[ColorMatrix]>,
+}
+/// `functions` as CSS applies them, each step's colours clamped to 0..1
+/// before the next: as few maps as that allows, each to be clamped after.
+/// Functions compose into one map while no clamp between them could change
+/// a colour (every colour in 0..1 stays there); one that could ends a step.
+/// Past `COLOR_STEPS`, the rest compose into the last without their clamps.
+#[doc(hidden)]
+pub fn color_steps(functions: &[ColorFunction]) -> Vec<ColorMatrix> {
+    // Whether `map` keeps every colour of the unit cube inside it.
+    let within = |map: &ColorMatrix| {
+        map.iter().all(|row| {
+            let low = row[3] + row[..3].iter().map(|w| w.min(0.)).sum::<f32>();
+            let high = row[3] + row[..3].iter().map(|w| w.max(0.)).sum::<f32>();
+            low >= -1e-6 && high <= 1. + 1e-6
+        })
+    };
+    let mut steps = Vec::new();
+    let mut map: Option<ColorMatrix> = None;
+    for function in functions {
+        let next = compose_color(Some(function.matrix()), map).expect("a map");
+        if within(&next) || steps.len() + 1 == COLOR_STEPS {
+            map = Some(next);
+        } else {
+            steps.push(next);
+            map = None;
+        }
+    }
+    steps.extend(map);
+    steps
+}
+/// A backdrop filter of colours alone reads the backdrop as a blur does: a
+/// blur this narrow, which changes no pixel (`Scene::set_backdrop_colors`).
+#[doc(hidden)]
+pub const BACKDROP_READ: f32 = 1e-3;
 /// How a container lays out its children.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Layout {
@@ -2396,6 +2489,8 @@ struct ColdMaps {
     language_revision: u64,
     /// Drop shadows (`set_drop_shadow`).
     drop_shadows: NodeMap<DropShadow>,
+    /// Backdrop colour filters (`set_backdrop_colors`).
+    pub(crate) backdrop_colors: NodeMap<BackdropColors>,
     /// Nodes whose layer shaders read what's behind them: as a backdrop
     /// blur, what they show depends on that. (Here, cold: few scenes have
     /// any, and the scene's own layout is what every frame's walk reads.)
@@ -3806,6 +3901,9 @@ pub struct Scene {
     filtered: std::cell::Cell<usize>,
     /// Nodes that ever had one, a content blur or a mask (`Node::promoted`).
     promoted_count: usize,
+    /// Whether any node has backdrop colour filters (`set_backdrop_colors`):
+    /// what an effects write asks before looking for its node's.
+    backdrop_colored: bool,
     text_measurer: Option<Box<dyn TextMeasurer>>,
     /// Each `snap` box's size as given, and when it last changed while it's
     /// taken to be moving.
@@ -4236,6 +4334,7 @@ impl Scene {
             transformed: 0,
             filtered: std::cell::Cell::new(0),
             promoted_count: 0,
+            backdrop_colored: false,
             text_measurer: None,
             text_shaper: None,
             snap_sizes: Default::default(),
@@ -9775,6 +9874,7 @@ impl Scene {
                 || cold.text_gradients.contains_key(&id)
                 || cold.languages.contains_key(&id)
                 || cold.drop_shadows.contains_key(&id)
+                || cold.backdrop_colors.contains_key(&id)
                 || cold.authored_borders.contains_key(&id)
         }) || self.has_own_text_shadows(id);
         self.set_special(id, COLD, cold);
@@ -10535,6 +10635,9 @@ impl Scene {
             if maps.drop_shadows.remove(&id).is_some() {
                 self.filtered.set(self.filtered.get() - 1);
             }
+            if maps.backdrop_colors.remove(&id).is_some() {
+                self.backdrop_colored = !maps.backdrop_colors.is_empty();
+            }
         }
     }
     /// Hit `id` and what it holds where an animation is taking it, not
@@ -11272,7 +11375,10 @@ impl Scene {
     // Both entry points keep their own body: public calls do not pay for
     // another call, and styles do not normalize inherited fields again.
     #[inline(always)]
-    fn write_effects(&mut self, id: NodeId, effects: Effects) {
+    fn write_effects(&mut self, id: NodeId, mut effects: Effects) {
+        if self.backdrop_colored {
+            effects = self.backdrop_read(id, effects);
+        }
         if self.node(id).effects == effects {
             return;
         }
@@ -29939,6 +30045,78 @@ mod local_transform_tests {
     /// A drop-shadowed node's ink, and its parent's, reach out to its
     /// shadow after a flush (so the paint walk keeps a shadow whose caster
     /// is clipped away); the shadow gone, back to the box.
+    /// A chain of colour functions draws with one map while no clamp
+    /// between them could change a colour, and a step more where one could.
+    #[test]
+    fn colour_chains_split_where_a_clamp_between_matters() {
+        use ColorFunction as F;
+        // Darkening then desaturating stays inside 0..1: one map.
+        assert_eq!(
+            color_steps(&[F::Brightness(0.8), F::Saturate(0.5)]).len(),
+            1
+        );
+        assert_eq!(color_steps(&[F::Grayscale(1.), F::Sepia(0.4)]).len(), 1);
+        // Brightness past 1 can push a channel past 1 before contrast.
+        assert_eq!(
+            color_steps(&[F::Brightness(1.4), F::Contrast(0.7)]).len(),
+            2
+        );
+        // A hue turned leaves the cube: clamped before what follows.
+        assert_eq!(color_steps(&[F::HueRotate(90.), F::Invert(0.3)]).len(), 2);
+        // Composed, the steps give what the functions one by one give.
+        let rgb = [0.8, 0.5, 0.2];
+        let apply = |map: &ColorMatrix, c: [f32; 3]| {
+            map.map(|row| (row[0] * c[0] + row[1] * c[1] + row[2] * c[2] + row[3]).clamp(0., 1.))
+        };
+        let chain = [F::Brightness(1.4), F::Contrast(0.7), F::Saturate(1.2)];
+        let by_steps = color_steps(&chain).iter().fold(rgb, |c, m| apply(m, c));
+        let one_by_one = chain.iter().fold(rgb, |c, f| apply(&f.matrix(), c));
+        for (a, b) in by_steps.iter().zip(one_by_one) {
+            assert!((a - b).abs() < 1e-5, "{by_steps:?} {one_by_one:?}");
+        }
+        // Past the most steps, the rest compose into the last.
+        let long = [F::HueRotate(90.); 7];
+        assert_eq!(color_steps(&long).len(), COLOR_STEPS);
+    }
+    /// Backdrop colours alone read the backdrop through a blur too narrow
+    /// to change it, kept through later effects, gone with them or the node.
+    #[test]
+    fn backdrop_colours_read_the_backdrop_and_go_with_their_node() {
+        let mut scene = Scene::new(100., 100.);
+        let root = scene.root();
+        let pane = scene.append(root, NodeKind::Container(Layout::Column), Style::default());
+        scene.set_backdrop_colors(pane, &[ColorFunction::Invert(1.)]);
+        assert_eq!(scene.effects(pane).blur_radius, BACKDROP_READ);
+        assert_eq!(scene.backdrop_color_steps(pane).len(), 1);
+        // A fade written later keeps the read.
+        scene.set_effects(
+            pane,
+            Effects {
+                opacity: 0.5,
+                ..Effects::default()
+            },
+        );
+        assert_eq!(scene.effects(pane).blur_radius, BACKDROP_READ);
+        // A blur of its own stays as it was set.
+        scene.set_effects(
+            pane,
+            Effects {
+                blur_radius: 6.,
+                ..Effects::default()
+            },
+        );
+        scene.set_backdrop_colors(pane, &[]);
+        assert_eq!(scene.effects(pane).blur_radius, 6.);
+        scene.set_effects(pane, Effects::default());
+        scene.set_backdrop_colors(pane, &[ColorFunction::Sepia(1.)]);
+        scene.set_backdrop_colors(pane, &[]);
+        assert_eq!(scene.effects(pane).blur_radius, 0.);
+        // Removed with its node.
+        scene.set_backdrop_colors(pane, &[ColorFunction::Sepia(1.)]);
+        scene.remove(pane);
+        assert!(!scene.backdrop_colored);
+        assert!(scene.cold.as_ref().unwrap().backdrop_colors.is_empty());
+    }
     #[test]
     fn drop_shadows_reach_the_ink() {
         let (mut scene, id) = placed(40., 20.);
