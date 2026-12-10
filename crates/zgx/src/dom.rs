@@ -2731,8 +2731,15 @@ fn rare_css(r: &crate::style::RareStyles, text: bool, css: &mut String) {
         if cold.display_contents {
             css.push_str("display:contents;");
         }
-        if let Some(top) = cold.sticky_top {
-            let _ = write!(css, "position:sticky;top:{}px;", num(top));
+        let sides = cold.sticky_sides.unwrap_or_default();
+        if cold.sticky_top.is_some() || sides.iter().any(Option::is_some) {
+            css.push_str("position:sticky;");
+            let insets = [cold.sticky_top, sides[0], sides[1], sides[2]];
+            for (edge, inset) in ["top", "right", "bottom", "left"].into_iter().zip(insets) {
+                if let Some(inset) = inset {
+                    let _ = write!(css, "{edge}:{}px;", num(inset));
+                }
+            }
         }
         if let Some(template) = &cold.grid_template {
             if let Some(columns) = &template.columns {

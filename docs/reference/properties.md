@@ -68,6 +68,7 @@ The types: `Color` is `"#rgb"`, `"#rrggbb"`, `"#rrggbbaa"`, `"rgb(…)"`, `"rgba
 | `invisible` | `boolean` | `false` | not drawn, keeping its space |
 | `z` | `number` | `0` | paint and hit it over siblings with a lower `z`, under those with a higher; equal stays in document order (see [Stacking](#stacking)) |
 | `sticky_top` | `number` | none | inside a scroll view, hold this far below its top as it scrolls past, inside the parent ([sticky](#sticky)) |
+| `sticky_bottom`, `sticky_left`, `sticky_right` | `number` | none | the same from the scroll view's bottom (held above it until scrolled into place), left or right edge; `sticky_top` and `sticky_left` win where two conflict |
 
 ### Hit at target
 
@@ -168,7 +169,7 @@ return ui.scroll { w = 240, h = 300, section("Inbox"), section("Sent") }
 - It keeps its place in layout: what follows it doesn't move up, as with CSS.
 - It paints and takes hits over its siblings, as `z = 1` would; a `z` of its own replaces that.
 - Its parent's box ends the hold, and a `ui.each` is a box around its rows: give each row a section of its own, with the header inside.
-- It sticks to the nearest scroll view, and only to the top of a vertical one. There's no `sticky_bottom` or `sticky_left` yet.
+- It sticks to the nearest scroll view: `sticky_top` and `sticky_bottom` down it, `sticky_left` and `sticky_right` across it (a `scroll_x`), each as far as its parent's box goes.
 - A sticky element inside another sticky element overshoots: stick one of them.
 - `ui.list` has its own `sticky` rows, built over a list that doesn't keep them all ([scrolling](scrolling.md)). On `ui.list` itself, `sticky_top` is their inset.
 

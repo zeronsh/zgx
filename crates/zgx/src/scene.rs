@@ -2460,14 +2460,40 @@ struct Flat;
 struct HiddenWhenEmpty;
 /// A box whose width its content doesn't size (`Scene::set_contained`).
 struct Contained;
-/// A node holding at `top` below its scroll view's top (`Scene::set_sticky`).
+/// A node holding at its insets from its scroll view's edges
+/// (`Scene::set_sticky_insets`).
 #[derive(Clone, Copy)]
 struct Sticky {
-    top: f32,
-    /// Its translation but for sticking: what a style or an animation gave it.
-    own: f32,
+    insets: StickyInsets,
+    /// Its translation but for sticking (x, y): what a style or an
+    /// animation gave it.
+    own: (f32, f32),
     /// The translation this last gave it: any other is a new `own`.
-    placed: f32,
+    placed: (f32, f32),
+}
+/// How far from each edge of the scroll view around it a node holds once
+/// scrolling would take it past (CSS's `position: sticky` insets); `None`
+/// on an edge it doesn't hold at.
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct StickyInsets {
+    pub top: Option<f32>,
+    pub right: Option<f32>,
+    pub bottom: Option<f32>,
+    pub left: Option<f32>,
+}
+impl StickyInsets {
+    /// Those that are numbers, or `None` if it holds at no edge.
+    fn held(self) -> Option<Self> {
+        let edge = |inset: Option<f32>| inset.filter(|inset| inset.is_finite());
+        let insets = Self {
+            top: edge(self.top),
+            right: edge(self.right),
+            bottom: edge(self.bottom),
+            left: edge(self.left),
+        };
+        (insets != Self::default()).then_some(insets)
+    }
 }
 /// `Node::special`: a contents node.
 const CONTENTS: u8 = 1;
@@ -9684,29 +9710,45 @@ impl Scene {
     /// sticky`), or as laid out with `None`. It paints over its siblings
     /// unless it has a `z` of its own.
     pub fn set_sticky(&mut self, id: NodeId, top: Option<f32>) {
-        let top = top.filter(|top| top.is_finite());
+        let insets = StickyInsets {
+            top,
+            ..StickyInsets::default()
+        };
+        self.set_sticky_insets(id, insets);
+    }
+    /// `set_sticky` at any of its scroll view's edges: holding `bottom`
+    /// above its bottom as it scrolls into view from below, `left` and
+    /// `right` from its sides in a view that scrolls across. Where two
+    /// conflict, `top` and `left` win, as in CSS.
+    #[doc(hidden)]
+    pub fn set_sticky_insets(&mut self, id: NodeId, insets: StickyInsets) {
+        let insets = insets.held();
         let held = self.cold.as_ref().and_then(|cold| cold.sticky.get(&id));
-        if held.map(|sticky| sticky.top) == top {
+        if held.map(|sticky| sticky.insets) == insets {
             return;
         }
-        let y = self.node(id).transform.y;
+        let transform = self.node(id).transform;
+        let at = (transform.x, transform.y);
         let maps = self.cold.get_or_insert_default();
-        match top {
-            Some(top) => {
+        match insets {
+            Some(insets) => {
                 let entry = maps.sticky.entry(id).or_insert(Sticky {
-                    top,
-                    own: y,
-                    placed: y,
+                    insets,
+                    own: at,
+                    placed: at,
                 });
-                entry.top = top;
+                entry.insets = insets;
             }
             None => {
                 if let Some(sticky) = maps.sticky.remove(&id) {
                     let mut transform = self.node(id).transform;
-                    if transform.y == sticky.placed {
-                        transform.y = sticky.own;
-                        self.set_transform(id, transform);
+                    if transform.x == sticky.placed.0 {
+                        transform.x = sticky.own.0;
                     }
+                    if transform.y == sticky.placed.1 {
+                        transform.y = sticky.own.1;
+                    }
+                    self.set_transform(id, transform);
                 }
             }
         }
@@ -10250,12 +10292,16 @@ impl Scene {
                 continue;
             }
             let mut transform = self.node(*id).transform;
-            if transform.y != entry.placed {
-                entry.own = transform.y;
+            if transform.x != entry.placed.0 {
+                entry.own.0 = transform.x;
             }
-            entry.placed = entry.own + self.sticky_offset(*id, entry.top);
-            if transform.y != entry.placed {
-                transform.y = entry.placed;
+            if transform.y != entry.placed.1 {
+                entry.own.1 = transform.y;
+            }
+            let (x, y) = self.sticky_offset(*id, entry.insets);
+            entry.placed = (entry.own.0 + x, entry.own.1 + y);
+            if (transform.x, transform.y) != entry.placed {
+                (transform.x, transform.y) = entry.placed;
                 self.set_transform(*id, transform);
             }
         }
@@ -10263,25 +10309,82 @@ impl Scene {
             maps.sticky = sticky;
         }
     }
-    /// How far below its place `id` holds to stay `top` below its scroll
-    /// view's top, its box staying inside its parent's content box.
-    fn sticky_offset(&self, id: NodeId, top: f32) -> f32 {
+    /// How far across and down from its place `id` holds to stay at its
+    /// insets from its scroll view's edges, its box staying inside its
+    /// parent's content box.
+    fn sticky_offset(&self, id: NodeId, insets: StickyInsets) -> (f32, f32) {
         let Some(content) = self.ancestors(id).find(|node| self.node(*node).scroll_copy) else {
-            return 0.;
+            return (0., 0.);
         };
         // A `contents` parent has no box: the block is the one it lays out in.
         let Some(block) = self.ancestors(id).find(|node| !self.node(*node).contents()) else {
-            return 0.;
+            return (0., 0.);
         };
         let (own, inside) = (self.node(id).bounds, self.node(block).bounds);
         let (style, block_style) = (self.style(id), self.style(block));
-        let padding = block_style
-            .padding_edges
-            .map_or(block_style.padding, |edges| edges.bottom);
-        let room = inside.y + inside.height - padding - own.y - own.height - style.margin.bottom;
-        let scrolled = -self.node(content).transform.y;
-        let natural = own.y - self.node(content).bounds.y;
-        (scrolled + top - natural).min(room).max(0.)
+        let padding = block_style.padding_edges.unwrap_or(Insets {
+            top: block_style.padding,
+            right: block_style.padding,
+            bottom: block_style.padding,
+            left: block_style.padding,
+        });
+        let scroller = self.node(content);
+        // What of the content the scroll view shows: its own box.
+        let view = scroller
+            .parent
+            .map_or(scroller.bounds, |view| self.node(view).bounds);
+        // Along one axis: where it lies in the content (`natural`), how far
+        // the view has scrolled, and the room its parent gives it before
+        // (`back`) and after (`ahead`).
+        let hold = |start: Option<f32>,
+                    end: Option<f32>,
+                    natural: f32,
+                    length: f32,
+                    scrolled: f32,
+                    view: f32,
+                    back: f32,
+                    ahead: f32| {
+            let start = start.map_or(0., |inset| (scrolled + inset - natural).min(ahead).max(0.));
+            if start > 0. {
+                return start;
+            }
+            end.map_or(0., |inset| {
+                -(natural + length + inset - scrolled - view)
+                    .min(back)
+                    .max(0.)
+            })
+        };
+        let x = match (insets.left, insets.right) {
+            (None, None) => 0.,
+            (left, right) => hold(
+                left,
+                right,
+                own.x - scroller.bounds.x,
+                own.width,
+                -scroller.transform.x,
+                view.width,
+                own.x - inside.x - padding.left - style.margin.left,
+                inside.x + inside.width - padding.right - own.x - own.width - style.margin.right,
+            ),
+        };
+        let y = match (insets.top, insets.bottom) {
+            (None, None) => 0.,
+            (top, bottom) => hold(
+                top,
+                bottom,
+                own.y - scroller.bounds.y,
+                own.height,
+                -scroller.transform.y,
+                view.height,
+                own.y - inside.y - padding.top - style.margin.top,
+                inside.y + inside.height
+                    - padding.bottom
+                    - own.y
+                    - own.height
+                    - style.margin.bottom,
+            ),
+        };
+        (x, y)
     }
     /// `id`'s `z` (0 unless raised).
     pub fn z(&self, id: NodeId) -> i32 {
@@ -23741,9 +23844,12 @@ mod tests {
         scene.cold.get_or_insert_default().sticky.insert(
             dead_sticky,
             Sticky {
-                top: 0.0,
-                own: 0.0,
-                placed: 0.0,
+                insets: StickyInsets {
+                    top: Some(0.0),
+                    ..StickyInsets::default()
+                },
+                own: (0.0, 0.0),
+                placed: (0.0, 0.0),
             },
         );
         scene.place_sticky();

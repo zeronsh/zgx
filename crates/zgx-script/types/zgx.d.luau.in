@@ -2239,6 +2239,10 @@ export type Styles = {
 	-- `z-index`; focus and the accessibility tree keep document order.
 	z: number?,
 	sticky_top: number?,
+	-- The same from the bottom, left or right edge of the scroll view.
+	sticky_bottom: number?,
+	sticky_left: number?,
+	sticky_right: number?,
 	hidden: boolean?,
 	invisible: boolean?,
 	-- Paint.
@@ -2470,6 +2474,9 @@ export type StyleProps = {
 	-- Inside a scroll view, hold this far below its top as it scrolls past,
 	-- inside the parent (CSS's `position: sticky` with `top`).
 	sticky_top: Reactive<number>?,
+	sticky_bottom: Reactive<number>?,
+	sticky_left: Reactive<number>?,
+	sticky_right: Reactive<number>?,
 	hidden: Reactive<boolean>?,
 	invisible: Reactive<boolean>?,
 	-- Paint.

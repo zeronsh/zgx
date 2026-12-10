@@ -828,6 +828,8 @@ pub(crate) struct ColdStyles {
     pub(crate) display_contents: bool,
     /// `Styled::sticky_top`.
     pub(crate) sticky_top: Option<f32>,
+    /// `Styled::sticky_right`, `sticky_bottom` and `sticky_left`.
+    pub(crate) sticky_sides: Option<[Option<f32>; 3]>,
     /// `Styled::object_position`.
     pub(crate) object_position: Option<(f32, f32)>,
     /// `Styled::text_shadow` and `text_shadows`.
@@ -1110,6 +1112,17 @@ impl RareStyles {
             }
             if theirs.z.is_some() {
                 mine.z = theirs.z;
+            }
+            if theirs.sticky_top.is_some() {
+                mine.sticky_top = theirs.sticky_top;
+            }
+            if let Some(sides) = theirs.sticky_sides {
+                let mine = mine.sticky_sides.get_or_insert_default();
+                for (mine, theirs) in mine.iter_mut().zip(sides) {
+                    if theirs.is_some() {
+                        *mine = theirs;
+                    }
+                }
             }
             if theirs.corner_curve.is_some() {
                 mine.corner_curve = theirs.corner_curve;
@@ -1708,6 +1721,28 @@ pub trait Styled: Sized {
     fn sticky_top(mut self, top: f32) -> Self {
         let cold = self.styles_mut().rare_mut().cold.get_or_insert_default();
         cold.sticky_top = Some(top);
+        self
+    }
+    /// `sticky_top` from the right edge, in a view that scrolls across.
+    #[doc(hidden)]
+    fn sticky_right(mut self, right: f32) -> Self {
+        let cold = self.styles_mut().rare_mut().cold.get_or_insert_default();
+        cold.sticky_sides.get_or_insert_default()[0] = Some(right);
+        self
+    }
+    /// `sticky_top` from the bottom: held this far above the view's bottom
+    /// while it would be below it, as far as its parent's box goes.
+    #[doc(hidden)]
+    fn sticky_bottom(mut self, bottom: f32) -> Self {
+        let cold = self.styles_mut().rare_mut().cold.get_or_insert_default();
+        cold.sticky_sides.get_or_insert_default()[1] = Some(bottom);
+        self
+    }
+    /// `sticky_top` from the left edge, in a view that scrolls across.
+    #[doc(hidden)]
+    fn sticky_left(mut self, left: f32) -> Self {
+        let cold = self.styles_mut().rare_mut().cold.get_or_insert_default();
+        cold.sticky_sides.get_or_insert_default()[2] = Some(left);
         self
     }
     /// Its width from its containing block's (CSS's `calc()`, `min()`,

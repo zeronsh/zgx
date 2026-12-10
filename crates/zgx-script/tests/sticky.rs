@@ -82,3 +82,19 @@ fn on_a_list_it_is_the_inset_of_the_rows_not_a_place() {
     );
     assert_eq!(h.error(), None);
 }
+
+/// `sticky_bottom` holds a footer laid out below the view at its bottom.
+#[test]
+fn sticky_bottom_holds_an_element_above_the_views_bottom() {
+    let mut h = Harness::inline(
+        r##"return ui.scroll { w = 100, h = 100,
+            ui.column {
+                ui.div { w = 100, h = 280 },
+                ui.div { id = "foot", w = 100, h = 20, sticky_bottom = 4 },
+            },
+        }"##,
+    );
+    // Laid out at 280: held 4 above the view's bottom.
+    assert_eq!(y(&mut h, "foot"), 76.);
+    assert_eq!(h.error(), None);
+}
