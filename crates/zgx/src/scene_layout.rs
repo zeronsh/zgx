@@ -368,6 +368,8 @@ fn style_with(
         flex_grow: finite(style.flex_grow).max(0.),
         flex_shrink: finite(style.flex_shrink).max(0.),
         flex_basis: options.basis.map_or(t::Dimension::auto(), dim),
+        flex_basis_content: options.basis_content == Some(true)
+            && options.basis == Some(Length::Auto),
         align_items: Some(align(style.align)),
         align_self: options.align_self.map(align),
         align_content: options.align_content.map(content),
@@ -503,21 +505,25 @@ impl Scene {
         let root = cache.root;
         cache
             .tree
-            .compute_layout_with_measure(root, space, |known, space, _, context, _| {
+            .compute_layout_with_measure(root, space, |known, space, _, context, style| {
                 let Some(child) = context.copied() else {
                     return t::Size::ZERO;
                 };
-                let size = self.measure(
-                    child,
-                    Constraints {
-                        width: known.width.or_else(|| bound(space.width)),
-                        height: known.height.or_else(|| bound(space.height)),
-                        percent_width: bases.0,
-                        percent_height: bases.1,
-                        force_width: known.width,
-                        force_height: known.height,
-                    },
-                );
+                let constraints = Constraints {
+                    width: known.width.or_else(|| bound(space.width)),
+                    height: known.height.or_else(|| bound(space.height)),
+                    percent_width: bases.0,
+                    percent_height: bases.1,
+                    force_width: known.width,
+                    force_height: known.height,
+                };
+                let size = if style.flex_basis_content
+                    && (known.width.is_none() || known.height.is_none())
+                {
+                    self.measure_content_basis(child, constraints)
+                } else {
+                    self.measure(child, constraints)
+                };
                 t::Size {
                     width: size.0,
                     height: size.1,
@@ -671,6 +677,52 @@ impl Scene {
         (node.style.max_width, node.style.layout_options) = saved_max;
         (node.measurement, node.alternates, node.sizes) = kept;
         width
+    }
+    /// `id` measured for a basis of `content` (CSS `flex-basis: content`):
+    /// on each axis taffy leaves open, its own size and largest size set
+    /// aside, as `max_content_width` sets aside a width, so that it is what
+    /// it holds. Its kept results are set aside with them.
+    #[cold]
+    #[inline(never)]
+    fn measure_content_basis(&mut self, id: NodeId, probe: Constraints) -> (f32, f32) {
+        let (width, height) = (probe.force_width.is_none(), probe.force_height.is_none());
+        let node = self.node_mut(id);
+        let style = &mut node.style;
+        let saved = (
+            (style.width, style.width_percent, style.max_width),
+            (style.height, style.height_percent, style.max_height),
+            style.layout_options.clone(),
+        );
+        if width {
+            (style.width, style.width_percent, style.max_width) = (None, None, None);
+        }
+        if height {
+            (style.height, style.height_percent, style.max_height) = (None, None, None);
+        }
+        if let Some(options) = style.layout_options.as_mut() {
+            let options = std::sync::Arc::make_mut(options);
+            if width {
+                options.max_width = None;
+            }
+            if height {
+                options.max_height = None;
+            }
+        }
+        let kept = (
+            node.measurement.take(),
+            std::mem::take(&mut node.alternates),
+            std::mem::take(&mut node.sizes),
+        );
+        let size = self.measure(id, probe);
+        let node = self.node_mut(id);
+        let style = &mut node.style;
+        (
+            (style.width, style.width_percent, style.max_width),
+            (style.height, style.height_percent, style.max_height),
+            style.layout_options,
+        ) = saved;
+        (node.measurement, node.alternates, node.sizes) = kept;
+        size
     }
     /// The sizes `ids` work out from the containing block, for new `bases`.
     #[cold]

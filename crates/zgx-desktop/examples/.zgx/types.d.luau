@@ -2446,6 +2446,8 @@ export type Styles = {
 	dir: ("ltr" | "rtl")?,
 	grow: number?,
 	shrink: number?,
+	-- Its size along the parent's axis before growing or shrinking (CSS
+	-- `flex-basis`); "content" starts from its content's size, not `w`/`h`.
 	basis: Length?,
 	flex_wrap: boolean?,
 	wrap_reverse: boolean?,

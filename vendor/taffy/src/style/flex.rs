@@ -47,6 +47,11 @@ pub trait FlexboxItemStyle: CoreStyle {
     fn flex_basis(&self) -> Dimension {
         Style::<Self::CustomIdent>::DEFAULT.flex_basis
     }
+    /// Whether the item's basis is its content (CSS `flex-basis: content`)
+    #[inline(always)]
+    fn flex_basis_content(&self) -> bool {
+        false
+    }
     /// The relative rate at which this item grows when it is expanding to fill space
     #[inline(always)]
     fn flex_grow(&self) -> f32 {

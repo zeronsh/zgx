@@ -126,6 +126,36 @@ fn reverse_basis_grow_and_self_alignment() {
     near(two.x, 0.);
     near(one.y, 60.);
 }
+/// A basis of `content` starts from the content's size, as CSS's
+/// `flex-basis: content` does, where an `auto` basis takes the width.
+#[test]
+fn a_content_basis_passes_over_the_width() {
+    let mut ui = Ui::new(500., 200.);
+    let boxed = |id: &'static str, inner: f32| div().id(id).w(200.).child(div().w(inner).h(10.));
+    let view = ui.mount(
+        column()
+            .w(400.)
+            .child(
+                row()
+                    .child(boxed("content", 50.).flex_basis_content())
+                    .child(boxed("auto", 50.)),
+            )
+            .child(
+                row()
+                    .child(boxed("grown_a", 50.).flex_basis_content().grow())
+                    .child(boxed("grown_b", 100.).flex_basis_content().grow()),
+            ),
+    );
+    ui.prepare_frame();
+    let content = bounds(&ui, &view, "content");
+    near(content.width, 50.);
+    let auto = bounds(&ui, &view, "auto");
+    near(auto.x, 50.);
+    near(auto.width, 200.);
+    // 250 left over, half each.
+    near(bounds(&ui, &view, "grown_a").width, 175.);
+    near(bounds(&ui, &view, "grown_b").width, 225.);
+}
 #[test]
 fn absolute_insets_aspect_and_auto_margins() {
     let mut ui = Ui::new(400., 300.);

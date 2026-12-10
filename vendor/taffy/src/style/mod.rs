@@ -467,6 +467,10 @@ pub struct Style<S: CheapCloneStr = DefaultCheapStr> {
     /// Sets the initial main axis size of the item
     #[cfg(feature = "flexbox")]
     pub flex_basis: Dimension,
+    /// The item's basis is its content (CSS `flex-basis: content`): its
+    /// main size is not its basis. zgx's (see ZGX_PATCH.md).
+    #[cfg(feature = "flexbox")]
+    pub flex_basis_content: bool,
     /// The relative rate at which this item grows when it is expanding to fill space
     ///
     /// 0.0 is the default value, and this value must be positive.
@@ -563,6 +567,8 @@ impl<S: CheapCloneStr> Style<S> {
         flex_shrink: 1.0,
         #[cfg(feature = "flexbox")]
         flex_basis: Dimension::AUTO,
+        #[cfg(feature = "flexbox")]
+        flex_basis_content: false,
         // Grid
         #[cfg(feature = "grid")]
         grid_template_rows: GridTrackVec::new(),
@@ -822,6 +828,10 @@ impl<S: CheapCloneStr> FlexboxItemStyle for Style<S> {
         self.flex_basis
     }
     #[inline(always)]
+    fn flex_basis_content(&self) -> bool {
+        self.flex_basis_content
+    }
+    #[inline(always)]
     fn flex_grow(&self) -> f32 {
         self.flex_grow
     }
@@ -840,6 +850,10 @@ impl<T: FlexboxItemStyle> FlexboxItemStyle for &'_ T {
     #[inline(always)]
     fn flex_basis(&self) -> Dimension {
         (*self).flex_basis()
+    }
+    #[inline(always)]
+    fn flex_basis_content(&self) -> bool {
+        (*self).flex_basis_content()
     }
     #[inline(always)]
     fn flex_grow(&self) -> f32 {
@@ -1125,6 +1139,8 @@ mod tests {
             flex_shrink: 1.0,
             #[cfg(feature = "flexbox")]
             flex_basis: super::Dimension::AUTO,
+            #[cfg(feature = "flexbox")]
+            flex_basis_content: false,
             size: Size::auto(),
             min_size: Size::auto(),
             max_size: Size::auto(),

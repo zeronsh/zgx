@@ -2483,7 +2483,7 @@ pub fn styles_css_on(styles: &Styles, text: bool, snap: bool, css: &mut String) 
 }
 
 fn layout_css(o: &crate::layout::LayoutOptions, css: &mut String) {
-    use crate::layout::{ContentAlign, Display, FlexWrap};
+    use crate::layout::{ContentAlign, Display, FlexWrap, Length};
     if let Some(display) = o.display {
         css.push_str(match display {
             Display::Flex => "display:flex;",
@@ -2520,7 +2520,9 @@ fn layout_css(o: &crate::layout::LayoutOptions, css: &mut String) {
     if o.reverse == Some(true) {
         css.push_str("--zr:1;");
     }
-    if let Some(basis) = o.basis {
+    if o.basis_content == Some(true) && o.basis == Some(Length::Auto) {
+        css.push_str("flex-basis:content;");
+    } else if let Some(basis) = o.basis {
         let _ = write!(css, "flex-basis:{};", length(basis));
     }
     if let Some(a) = o.align_self {

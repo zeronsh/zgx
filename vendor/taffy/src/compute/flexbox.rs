@@ -698,6 +698,8 @@ fn determine_flex_base_size(
             .flex_basis()
             .maybe_resolve(container_width, |val, basis| tree.calc(val, basis))
             .maybe_add(box_sizing_adjustment);
+        // zgx: a basis of `content` passes over its main size (ZGX_PATCH.md).
+        let basis_content = child_style.flex_basis_content();
 
         drop(child_style);
 
@@ -711,7 +713,7 @@ fn determine_flex_base_size(
 
             // Note: `child.size` has already been resolved against aspect_ratio in generate_anonymous_flex_items
             // So B will just work here by using main_size without special handling for aspect_ratio
-            let main_size = child.size.main(dir);
+            let main_size = if basis_content { None } else { child.size.main(dir) };
             if let Some(flex_basis) = flex_basis.or(main_size) {
                 break 'flex_basis flex_basis;
             };
