@@ -94,6 +94,50 @@ impl SizeCalc {
         Some(self.work_out(Within { basis, content }))
     }
 }
+// For the DOM target, which only zgx-dom builds.
+#[cfg(any(feature = "dom", test))]
+impl SizeCalc {
+    /// As CSS writes it, for a browser to work out: `calc(…)` of points,
+    /// percentages, `min(…)` and `max(…)`; or a content keyword alone,
+    /// which CSS takes only as a whole value, as zgx parses it.
+    pub(crate) fn css(&self) -> String {
+        let last = self.exprs.len() as u32 - 1;
+        let at = |index: u32| self.exprs[index as usize];
+        match at(last) {
+            Expr::MinContent => return "min-content".into(),
+            Expr::MaxContent => return "max-content".into(),
+            // `fit-content(limit)`: max(min-content, min(limit, max-content)).
+            Expr::Max(least, within) if at(least) == Expr::MinContent => {
+                if let Expr::Min(limit, most) = at(within)
+                    && at(most) == Expr::MaxContent
+                {
+                    return match at(limit) {
+                        Expr::Room => "fit-content".into(),
+                        Expr::Points(_) | Expr::Percent(_) => {
+                            format!("fit-content({})", self.css_of(limit))
+                        }
+                        _ => format!("fit-content(calc({}))", self.css_of(limit)),
+                    };
+                }
+            }
+            _ => {}
+        }
+        format!("calc({})", self.css_of(last))
+    }
+    fn css_of(&self, at: u32) -> String {
+        match self.exprs[at as usize] {
+            Expr::Points(value) => format!("{value}px"),
+            Expr::Percent(share) => format!("{}%", share * 100.),
+            Expr::Sum(a, b) => format!("({} + {})", self.css_of(a), self.css_of(b)),
+            Expr::Scale(value, by) => format!("({} * {by})", self.css_of(value)),
+            Expr::Min(a, b) => format!("min({}, {})", self.css_of(a), self.css_of(b)),
+            Expr::Max(a, b) => format!("max({}, {})", self.css_of(a), self.css_of(b)),
+            Expr::MinContent => "min-content".into(),
+            Expr::MaxContent => "max-content".into(),
+            Expr::Room => "100%".into(),
+        }
+    }
+}
 impl fmt::Debug for SizeCalc {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         self.exprs.fmt(f)
@@ -336,6 +380,28 @@ impl Parser<'_> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn it_writes_itself_as_css() {
+        let css = |written: &str| written.parse::<SizeCalc>().unwrap().css();
+        assert_eq!(css("min-content"), "min-content");
+        assert_eq!(css("max-content"), "max-content");
+        assert_eq!(css("fit-content"), "fit-content");
+        assert_eq!(css("fit-content(320px)"), "fit-content(320px)");
+        assert_eq!(css("min(50%, 400px)"), "calc(min(50%, 400px))");
+        assert_eq!(
+            css("clamp(10px, 20%, 40px)"),
+            "calc(max(10px, min(20%, 40px)))"
+        );
+        for written in [
+            "calc(100% - 24px)",
+            "fit-content(calc(50% + 8px))",
+            "calc(2 * 30%)",
+        ] {
+            // Valid CSS a browser works out as zgx does: parsed back, the same.
+            let again = css(written);
+            assert_eq!(again.parse::<SizeCalc>().unwrap().css(), again, "{written}");
+        }
+    }
     use super::*;
 
     fn at(written: &str, basis: f32) -> f32 {

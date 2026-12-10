@@ -1119,3 +1119,34 @@ fn a_views_id_and_classes_are_the_elements_own() {
     mounted.unmount();
     host.remove();
 }
+
+/// Size math and sizes by content reach CSS as CSS's own, which the
+/// browser works out as native zgx does.
+#[wasm_bindgen_test]
+fn size_math_and_content_sizes_reach_css() {
+    let size = |written: &str| -> zgx::size_calc::SizeCalc { written.parse().unwrap() };
+    let runtime = Runtime::new();
+    let host = host();
+    let _mounted = zgx_dom::mount(
+        &runtime,
+        &host,
+        column()
+            .w(300.)
+            .h(300.)
+            .items_start()
+            .child(column().w_calc(size("calc(100% - 24px)")).h(10.))
+            .child(column().w(1000.).max_w_calc(size("min(50%, 100px)")).h(10.))
+            .child(
+                column()
+                    .w(50.)
+                    .h(5.)
+                    .min_h_calc(size("min-content"))
+                    .child(column().w(10.).h(30.)),
+            ),
+    );
+    let view = first(&host);
+    let rect = |at: u32| view.children().item(at).unwrap().get_bounding_client_rect();
+    assert_eq!(rect(0).width(), 276.);
+    assert_eq!(rect(1).width(), 100.);
+    assert_eq!(rect(2).height(), 30.);
+}
