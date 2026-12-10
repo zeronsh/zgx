@@ -34,6 +34,23 @@ def at(log, name, seconds=20):
     raise AssertionError(f"no AT {name}: {log.read_text(errors='replace')[-2000:]}")
 
 
+def until(check, seconds=10):
+    """`check()` once it holds, else its last answer after `seconds`: a
+    busy runner's app or compositor may be late, never wrong."""
+    deadline = time.monotonic() + seconds
+    while not (found := check()) and time.monotonic() < deadline:
+        time.sleep(.05)
+    return found
+
+
+def heard_hover(log, since):
+    return any(line.startswith("HOVER") for line in said(log, since))
+
+
+def showed_popup(log, since):
+    return any("popup show" in line for line in said(log, since))
+
+
 def said(log, since):
     lines = log.read_text(errors="replace").splitlines()[since:]
     return [re.sub(r"^PRESENT \S+ ", "", l) for l in lines if l.startswith("HOVER") or "popup show" in l or "popup configured" in l]
@@ -75,7 +92,7 @@ def x11(binary, output, target):
         front, _ = launch("front")
         run("xdotool", "windowmove", "--sync", front, str(origin[0] - 20), str(pointer[1] + 24))
         run("xdotool", "windowactivate", "--sync", front)
-        time.sleep(.5)
+        until(lambda: int(run("xdotool", "getactivewindow") or "0") == int(front))
 
         def top_level(window):
             """The child of the root holding `window`: its frame, under a window manager."""
@@ -106,13 +123,18 @@ def x11(binary, output, target):
         since = len(log.read_text(errors="replace").splitlines())
         run("xdotool", "mousemove", str(pointer[0] - 3), str(pointer[1]))
         run("xdotool", "mousemove", str(pointer[0]), str(pointer[1]))
+        # Heard, then time for what mustn't happen (a popup, a raise) to.
+        until(lambda: heard_hover(log, since))
         time.sleep(1.5)
         after = read()
         heard = said(log, since)
         # Forward, the pointer where it was: what was wanted shows.
         run("xdotool", "windowactivate", "--sync", back)
-        time.sleep(1.5)
-        forward = read()
+        if target == "overlay":
+            time.sleep(1.5)
+            forward = read()
+        else:
+            forward = until(lambda: (lambda now: now if now["popups"] else None)(read())) or read()
         return {"before": before, "after": after, "said": heard, "forward": forward}
     finally:
         for process in reversed(processes):
@@ -150,7 +172,7 @@ def x11_second_window(binary, output):
         pointer = (origin[0] + round(x), origin[1] + round(y))
         run("xdotool", "mousemove", str(pointer[0] - 3), str(pointer[1]))
         run("xdotool", "mousemove", str(pointer[0]), str(pointer[1]))
-        time.sleep(1.5)
+        until(lambda: showed_popup(log, 0))
         return {"said": said(log, 0), "active is second": int(run("xdotool", "getactivewindow") or "0") == int(second, 16)}
     finally:
         for process in reversed(processes):
@@ -201,14 +223,19 @@ def wayland(binary, output, target):
                             return hit
                 return find(json.loads(msg("-t", "get_tree")))
 
+            def mapped(pid):
+                if not until(lambda: (node(pid) or {}).get("visible"), 20):
+                    raise AssertionError(f"sway never showed {pid}'s window")
+
             back, log = launch("back")
             x, y = at(log, target)
+            mapped(back.pid)
             msg(f"[pid={back.pid}]", "move", "position", "100", "100")
             front, _ = launch("front")
-            time.sleep(1)
+            mapped(front.pid)
             msg(f"[pid={front.pid}]", "move", "position", "80", str(100 + round(y) + 24))
             msg(f"[pid={front.pid}]", "focus")
-            time.sleep(.3)
+            until(lambda: node(front.pid)["focused"])
             read = lambda: {"front focused": bool(node(front.pid)["focused"]), "back focused": bool(node(back.pid)["focused"])}
             before = read()
             since = len(log.read_text(errors="replace").splitlines())
@@ -217,13 +244,17 @@ def wayland(binary, output, target):
             pointer.move_to(rect["x"] + round(x) - 3, rect["y"] + round(y), *OUTPUT)
             time.sleep(.05)
             pointer.move_to(rect["x"] + round(x), rect["y"] + round(y), *OUTPUT)
+            until(lambda: heard_hover(log, since))
             time.sleep(1.5)
             shot = output / f"wayland-{target}.png"
             subprocess.run(["grim", str(shot)], env=env, check=False)
             after, heard = read(), said(log, since)
             # Forward, the pointer where it was: what was wanted shows.
             msg(f"[pid={back.pid}]", "focus")
-            time.sleep(1.5)
+            if target == "overlay":
+                time.sleep(1.5)
+            else:
+                until(lambda: showed_popup(log, since))
             forward = said(log, since)
             pointer.close()
             return {"before": before, "after": after, "said": heard, "forward said": forward}
