@@ -10901,7 +10901,8 @@ pub(crate) fn apply<S: Styled>(s: S, prop: Prop, lit: &Lit) -> S {
         (BgImage | BgFit, _) => s,
         (ObjectPosition, Lit::Pair(x, y)) => s.object_position(*x, *y),
         (ImageRendering, Lit::Str(v)) => s.image_rendering(match &**v {
-            "pixelated" => zgx::image::ImageRendering::Pixelated,
+            // CSS's `crisp-edges`, which Chrome draws as `pixelated`.
+            "pixelated" | "crisp_edges" | "crisp-edges" => zgx::image::ImageRendering::Pixelated,
             _ => zgx::image::ImageRendering::Auto,
         }),
         (Fit, Lit::Str(v)) => s.object_fit(match &**v {
