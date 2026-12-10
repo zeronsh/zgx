@@ -2534,6 +2534,30 @@ mod tests {
         assert_eq!(at(58, 38), 0x10141c);
     }
     #[test]
+    fn inset_clip_shapes_cut_their_box_with_corners_of_their_own() {
+        use zgx::layout::Length::Px;
+        let mut s = scene();
+        let red = rectangle(&mut s, 30., Color(255, 0, 0, 255));
+        let mut raster = Raster::new(100, 80);
+        // The box (30, 10)-(60, 40) inset 3: (33, 13)-(57, 37), its
+        // top-left corner 10 round.
+        s.set_clip_shape(
+            red,
+            Some(zgx::scene::ClipShape::Inset {
+                inset: zgx::scene::ClipInset::px(3., 3., 3., 3.),
+                radii: [Px(10.), Px(0.), Px(0.), Px(0.)],
+            }),
+        );
+        let (pixels, full) = incremental_and_full(&mut raster, &mut s);
+        assert_eq!(pixels, full);
+        let at = |x: usize, y: usize| pixels[y * 100 + x];
+        assert_eq!(at(45, 25), 0xff0000);
+        assert_eq!(at(31, 25), 0x10141c);
+        assert_eq!(at(34, 14), 0x10141c);
+        assert_eq!(at(56, 36), 0xff0000);
+        assert_eq!(at(56, 14), 0xff0000);
+    }
+    #[test]
     fn ellipse_clip_shapes_cut_their_box_by_their_coverage() {
         use zgx::layout::Length::Percent;
         let mut s = scene();

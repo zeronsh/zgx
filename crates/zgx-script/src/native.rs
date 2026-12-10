@@ -178,7 +178,8 @@ pub mod tag {
     /// nearest side, 3 the farthest); an ellipse's radii `a`'s halves (x
     /// low) by `b`'s low byte and its third (fractions of the box's width
     /// and height). Its centre is `c` (two `f32`s, x in the low half), each
-    /// a fraction of the box where `b`'s bit 8 (x) or 9 (y) is set.
+    /// a fraction of the box where `b`'s bit 8 (x) or 9 (y) is set. Kinds 2
+    /// (a polygon), 3 (a path) and 4 (an inset) as `clip_lit` reads them.
     pub const CLIP_SHAPE: u8 = 21;
 }
 
@@ -191,7 +192,8 @@ pub struct RawStop {
     pub rgba: u32,
 }
 /// A clip polygon's corner (`tag::CLIP_SHAPE` kind 2): its place, and
-/// which of x (bit 0) and y (bit 1) are fractions of the box.
+/// which of x (bit 0) and y (bit 1) are fractions of the box. An inset's
+/// side and corner radius (kind 4) alike.
 #[doc(hidden)]
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
@@ -1448,7 +1450,9 @@ fn rare_lit(p: &RawProp) -> Option<Lit> {
 /// A clip shape as a script's (`node::clip_shape`), as `tag::CLIP_SHAPE`
 /// packs it: a polygon's corners (kind 2) are `a`'s `b` `RawClipPoint`s,
 /// a path's data (kind 3) `a`'s `b` bytes of UTF-8; `c` 1 for the even-odd
-/// rule.
+/// rule. An inset (kind 4) is `a`'s four `RawClipPoint`s, top, right,
+/// bottom and left: `x` that side's inset, `y` the radius of the corner
+/// clockwise before it (top-left, top-right, bottom-right, bottom-left).
 ///
 /// # Safety
 /// A polygon's corners and a path's data are live.
@@ -1501,6 +1505,20 @@ unsafe fn clip_lit(p: &RawProp) -> Option<Lit> {
                     .collect::<Vec<_>>()
                     .into(),
                 even_odd: p.c & 1 != 0,
+            }
+        }
+        4 if p.a != 0 && p.b == 4 => {
+            // SAFETY: the caller's.
+            let raw = unsafe { std::slice::from_raw_parts(p.a as usize as *const RawClipPoint, 4) };
+            let side = |at: usize| length(raw[at].x, raw[at].fractions & 1 != 0);
+            ClipShape::Inset {
+                inset: zgx::scene::ClipInset {
+                    top: side(0),
+                    right: side(1),
+                    bottom: side(2),
+                    left: side(3),
+                },
+                radii: std::array::from_fn(|at| length(raw[at].y, raw[at].fractions & 2 != 0)),
             }
         }
         3 if p.a != 0 => {

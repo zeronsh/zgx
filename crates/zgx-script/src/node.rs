@@ -2126,9 +2126,11 @@ pub(crate) enum GradientLit {
     Shape(zgx::scene::ClipShape),
 }
 /// What `clip_path` is told when it can't cut what it was given.
-const CLIP_PATH: &str = "`clip_path` takes { circle = radius, at = { x, y } }, { ellipse = { rx, ry }, at = { x, y } } { polygon = { { x, y }, … }, fill = \"evenodd\"? } or { path = \"M0 0 L…\", fill = \"evenodd\"? }: a radius in points, \"50%\", \"closest_side\" or \"farthest_side\", a centre or corner in points or percent";
+const CLIP_PATH: &str = "`clip_path` takes { circle = radius, at = { x, y } }, { ellipse = { rx, ry }, at = { x, y } }, { inset = { top, right, bottom, left }, round = radius or { top_left, top_right, bottom_right, bottom_left }? }, { polygon = { { x, y }, … }, fill = \"evenodd\"? } or { path = \"M0 0 L…\", fill = \"evenodd\"? }: a radius in points, \"50%\", \"closest_side\" or \"farthest_side\", a centre or corner in points or percent";
 /// A `clip_path` table: `{ circle = radius, at = { x, y } }`,
 /// `{ ellipse = { rx, ry }, at = { x, y } }`,
+/// `{ inset = { top, right, bottom, left }, round = { … } }` (one to four
+/// of each, as CSS's shorthands take them),
 /// `{ polygon = { { x, y }, … }, fill = "evenodd" }` or
 /// `{ path = "M0 0 L…", fill = "evenodd" }` (SVG path data).
 fn clip_shape(value: &Value) -> Option<zgx::scene::ClipShape> {
@@ -2147,6 +2149,34 @@ fn clip_shape(value: &Value) -> Option<zgx::scene::ClipShape> {
         Some(Value::Str(s)) if &**s == "evenodd" => Some(true),
         Some(_) => None,
     };
+    if let Some(inset) = value.field("inset") {
+        // One to four lengths, as CSS's shorthands: `[a, b, c, d]` from
+        // what's said.
+        let four = |value: Option<&Value>| -> Option<[Length; 4]> {
+            let all = match value {
+                None | Some(Value::Nil) => vec![Length::Px(0.)],
+                Some(Value::List(list)) => list.iter().map(length).collect::<Option<Vec<_>>>()?,
+                Some(one) => vec![length(one)?],
+            };
+            Some(match all[..] {
+                [a] => [a; 4],
+                [a, b] => [a, b, a, b],
+                [a, b, c] => [a, b, c, b],
+                [a, b, c, d] => [a, b, c, d],
+                _ => return None,
+            })
+        };
+        let [top, right, bottom, left] = four(Some(inset))?;
+        return Some(ClipShape::Inset {
+            inset: zgx::scene::ClipInset {
+                top,
+                right,
+                bottom,
+                left,
+            },
+            radii: four(value.field("round"))?,
+        });
+    }
     if let Some(path) = value.field("path") {
         let Value::Str(d) = path else {
             return None;
