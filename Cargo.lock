@@ -5505,6 +5505,7 @@ dependencies = [
 name = "zgx-components"
 version = "0.2.1"
 dependencies = [
+ "web-time",
  "zgx",
  "zgx-desktop",
 ]
@@ -5618,6 +5619,7 @@ dependencies = [
  "web-sys",
  "web-time",
  "zgx",
+ "zgx-components",
  "zgx-script",
 ]
 

@@ -715,6 +715,10 @@ pub(crate) struct Rare {
     /// Its context menu, to the DOM (`context_menu`, `DOM_ONLY`).
     #[cfg(feature = "dom")]
     pub(crate) dom_menu: Option<__dom::DomMenu>,
+    /// A checkbox's box, to the DOM (`checkbox`): given by the checkbox,
+    /// so only apps with one carry its drawing.
+    #[cfg(feature = "dom")]
+    pub(crate) dom_indicator: Option<__dom::Indicator>,
 }
 /// What selectors find a view by besides its id: its classes, apart by
 /// spaces, and its hook name; for a tooltip's wrapper, which selectors
@@ -4243,11 +4247,17 @@ pub fn radio_group(label: impl Into<String>) -> View {
 /// its indicator and label; additional `.child`/`.children` are rejected at mount.
 /// An optional `.on_click` callback runs after the value has toggled.
 pub fn checkbox(label: impl Into<String>, value: Signal<bool>) -> View {
-    View::new(Kind::Checkbox {
+    #[allow(unused_mut)]
+    let mut view = View::new(Kind::Checkbox {
         label: label.into(),
         value,
         mixed: None,
-    })
+    });
+    #[cfg(feature = "dom")]
+    {
+        view.rare_mut().dom_indicator = Some(crate::compose_checkbox::indicator);
+    }
+    view
 }
 /// A progress indicator: values normalize to 0..=1; NaN is indeterminate
 /// (work of unknown size), a stretch of the fill sweeping across.
