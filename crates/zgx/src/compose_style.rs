@@ -1361,11 +1361,13 @@ pub(crate) fn mount_style_with_intrinsic(
                 .untracked(|| ui.set_disabled(node, is_disabled));
         }
         if let Some(output) = &object_fit {
+            let cold = resolved.rare().cold.as_ref();
             output.set(crate::style::ImagePlacement {
                 fit: resolved.overflow().object_fit.unwrap_or_default(),
-                position: (resolved.rare().cold.as_ref())
+                position: cold
                     .and_then(|cold| cold.object_position)
                     .unwrap_or((0.5, 0.5)),
+                slice: cold.and_then(|cold| cold.image_slice.as_deref().copied()),
             });
         }
         // Only observe inherited typography when a field is actually inherited

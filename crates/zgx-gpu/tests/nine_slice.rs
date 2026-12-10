@@ -104,3 +104,45 @@ fn widths_past_the_box_shrink_together() {
         "the bottom-right corner"
     );
 }
+
+/// Sliced through a view's `image_slice`, in a box not the image's shape:
+/// its corners keep their widths and its edges stretch between them, as a
+/// scene's slice does, and the view's fit doesn't move them (CSS's
+/// `border-image` covers the box).
+#[test]
+fn a_views_sliced_image_keeps_its_corners_in_a_box_of_another_shape() {
+    use zgx::compose::prelude::*;
+    use zgx::widgets::Ui;
+    let _gpu = gpu_fixture();
+    for fit in [ObjectFit::Fill, ObjectFit::Contain] {
+        let mut ui = Ui::new(SIZE as f32, SIZE as f32);
+        let sliced = image("cells", cells()).w(60.).h(40.).object_fit(fit);
+        ui.mount(
+            div()
+                .size(60., 60.)
+                .child(sliced.image_slice([3.; 4], [10.; 4])),
+        );
+        ui.prepare_frame();
+        let damage = ui.scene.borrow_mut().flush().damage;
+        let mut gpu = GpuRenderer::new(SIZE, SIZE).unwrap();
+        gpu.render(&ui.scene.borrow(), &damage).unwrap();
+        let pixels = gpu.readback().unwrap();
+        // Corners 10 points square; stretched whole, the top left cell
+        // would reach 20 across and 13 down.
+        let points = [
+            ((5, 5), 0),
+            ((15, 5), 1),
+            ((55, 5), 2),
+            ((5, 15), 3),
+            ((30, 20), 4),
+        ];
+        for ((x, y), cell) in points.into_iter().chain([((55, 35), 8), ((45, 35), 7)]) {
+            let got = at(&pixels, x, y);
+            let wanted = CELLS[cell];
+            assert!(
+                near(got, wanted),
+                "{fit:?} ({x}, {y}): {got:?}, not {wanted:?}"
+            );
+        }
+    }
+}

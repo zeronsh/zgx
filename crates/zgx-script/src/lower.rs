@@ -8741,7 +8741,7 @@ fn lower_image(node: &Node, vm: &Rc<Vm>, low: &Rc<Lowering>) -> View {
             };
             let (fallback, low3) = (fallback.clone(), low.clone());
             // How the picture fills its box (`fit`, `object_position`,
-            // `image_rendering`) is the picture's own: the node's styles go
+            // `image_rendering`, `slice`) is the picture's own: the node's styles go
             // on the switch around it, which draws no picture.
             let placed = placement(node, vm);
             zgx::compose::switch(shown, move |ready, _| {
@@ -8757,14 +8757,14 @@ fn lower_image(node: &Node, vm: &Rc<Vm>, low: &Rc<Lowering>) -> View {
 }
 
 /// A `ui.image`'s placement props (`fit`, `object_position`,
-/// `image_rendering`), set on a view of its picture: literal ones once, the
+/// `image_rendering`, `slice`), set on a view of its picture: literal ones once, the
 /// rest as they change. For a picture inside its node's view (a `fallback`'s
 /// switch), which takes the node's styles.
 fn placement(node: &Node, vm: &Rc<Vm>) -> impl Fn(View) -> View + 'static {
     let placing = |prop: &Prop| {
         matches!(
             prop,
-            Prop::Fit | Prop::ObjectPosition | Prop::ImageRendering
+            Prop::Fit | Prop::ObjectPosition | Prop::ImageRendering | Prop::Slice
         )
     };
     let mut statics = Vec::new();
