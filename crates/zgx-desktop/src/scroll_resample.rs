@@ -143,6 +143,7 @@ impl ScrollResampler {
     }
     /// When the most recent scroll input arrived, for `input_to_shown` latency
     /// telemetry.
+    #[cfg(target_os = "macos")]
     pub fn last_input(&self) -> Option<Instant> {
         self.last_input
     }
