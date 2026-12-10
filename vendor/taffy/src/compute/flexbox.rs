@@ -5,7 +5,7 @@ use crate::style::{
     AlignContent, AlignItems, AlignSelf, AvailableSpace, FlexWrap, JustifyContent, LengthPercentageAuto, Overflow,
     Position,
 };
-use crate::style::{CoreStyle, FlexDirection, FlexboxContainerStyle, FlexboxItemStyle};
+use crate::style::{CoreStyle, FlexBasisContent, FlexDirection, FlexboxContainerStyle, FlexboxItemStyle};
 use crate::style_helpers::{TaffyMaxContent, TaffyMinContent};
 use crate::tree::{Layout, LayoutInput, LayoutOutput, RunMode, SizingMode};
 use crate::tree::{LayoutFlexboxContainer, LayoutPartialTreeExt, NodeId};
@@ -713,7 +713,10 @@ fn determine_flex_base_size(
 
             // Note: `child.size` has already been resolved against aspect_ratio in generate_anonymous_flex_items
             // So B will just work here by using main_size without special handling for aspect_ratio
-            let main_size = if basis_content { None } else { child.size.main(dir) };
+            let main_size = match basis_content {
+                FlexBasisContent::None => child.size.main(dir),
+                _ => None,
+            };
             if let Some(flex_basis) = flex_basis.or(main_size) {
                 break 'flex_basis flex_basis;
             };
@@ -745,11 +748,17 @@ fn determine_flex_base_size(
             let child_available_space = Size::MAX_CONTENT
                 .with_main(
                     dir,
-                    // Map AvailableSpace::Definite to AvailableSpace::MaxContent
-                    if available_space.main(dir) == AvailableSpace::MinContent {
-                        AvailableSpace::MinContent
-                    } else {
-                        AvailableSpace::MaxContent
+                    // zgx: a basis of `min-content` measures under that, and
+                    // one of `fit-content` within the room (ZGX_PATCH.md).
+                    match (basis_content, available_space.main(dir)) {
+                        (FlexBasisContent::MinContent, _) => AvailableSpace::MinContent,
+                        (FlexBasisContent::MaxContent, _) => AvailableSpace::MaxContent,
+                        (FlexBasisContent::FitContent, AvailableSpace::Definite(room)) => {
+                            AvailableSpace::Definite((room - child.margin.main_axis_sum(dir)).max(0.0))
+                        }
+                        // Map AvailableSpace::Definite to AvailableSpace::MaxContent
+                        (_, AvailableSpace::MinContent) => AvailableSpace::MinContent,
+                        _ => AvailableSpace::MaxContent,
                     },
                 )
                 .with_cross(dir, cross_axis_available_space);

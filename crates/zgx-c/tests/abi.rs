@@ -767,6 +767,43 @@ fn a_lengths_text_styles_as_a_scripts() {
     assert_eq!(bounds(&h, "pushed", 1)[0] - half[0], 260.);
 }
 
+/// `basis = "min-content"` from Odin as from Luau: a wrapping row's widest
+/// chip, not its `w`.
+#[test]
+fn a_min_content_basis_is_a_scripts() {
+    let h = Headless::new();
+    let least = "min-content";
+    let basis = p(
+        style("basis"),
+        tag::STR,
+        0,
+        least.as_ptr() as u64,
+        least.len() as u64,
+        0,
+    );
+    let mut t = Tree::default();
+    let label = t.node(kind::TEXT, &[str_prop("chip")], &[]);
+    let chip = |t: &mut Tree, w: f64, kids: &[u32]| {
+        t.node(
+            kind::COLUMN,
+            &[num("w", w), num("h", 10.), num("shrink", 0.)],
+            kids,
+        )
+    };
+    let first = chip(&mut t, 30., &[label]);
+    let second = chip(&mut t, 40., &[]);
+    let third = chip(&mut t, 50., &[]);
+    let wraps = p(style("flex_wrap"), tag::BOOL, 1, 0, 0, 0);
+    let item = t.node(
+        kind::ROW,
+        &[num("w", 100.), num("shrink", 0.), wraps, basis],
+        &[first, second, third],
+    );
+    t.node(kind::ROW, &[num("w", 300.)], &[item]);
+    h.mount(&t);
+    assert_eq!(bounds(&h, "chip", 2)[2], 50.);
+}
+
 /// `basis = "content"` from Odin as from Luau: the content's width, not `w`.
 #[test]
 fn a_content_basis_is_a_scripts() {

@@ -93,6 +93,15 @@ fn align(value: Align) -> t::AlignItems {
         Align::Stretch => t::AlignItems::Stretch,
     }
 }
+fn basis_content(value: crate::layout::BasisContent) -> t::FlexBasisContent {
+    use crate::layout::BasisContent as B;
+    match value {
+        B::Content => t::FlexBasisContent::Content,
+        B::MaxContent => t::FlexBasisContent::MaxContent,
+        B::MinContent => t::FlexBasisContent::MinContent,
+        B::FitContent => t::FlexBasisContent::FitContent,
+    }
+}
 fn content(value: ContentAlign) -> t::AlignContent {
     match value {
         ContentAlign::Start => t::AlignContent::Start,
@@ -368,8 +377,10 @@ fn style_with(
         flex_grow: finite(style.flex_grow).max(0.),
         flex_shrink: finite(style.flex_shrink).max(0.),
         flex_basis: options.basis.map_or(t::Dimension::auto(), dim),
-        flex_basis_content: options.basis_content == Some(true)
-            && options.basis == Some(Length::Auto),
+        flex_basis_content: match options.basis_content {
+            Some(content) if options.basis == Some(Length::Auto) => basis_content(content),
+            _ => t::FlexBasisContent::None,
+        },
         align_items: Some(align(style.align)),
         align_self: options.align_self.map(align),
         align_content: options.align_content.map(content),
@@ -479,6 +490,14 @@ fn available(value: Option<f32>) -> t::AvailableSpace {
 /// every opportunity and report their widest unbreakable piece. Treating it
 /// as unbounded (max-content) made a shrink-to-fit box as wide as its
 /// unwrapped content: a wrapping row inside a narrower column overflowed it.
+/// How a flex item with a basis of its content is measured for it: as asked,
+/// at its min-content size, or (`fit-content`) within the room.
+#[derive(Clone, Copy)]
+enum BasisProbe {
+    Measured,
+    Least,
+    Fit(f32),
+}
 fn bound(value: t::AvailableSpace) -> Option<f32> {
     match value {
         t::AvailableSpace::Definite(v) => Some(v),
@@ -532,9 +551,20 @@ impl Scene {
                 };
                 let size = if let Some(row) = flex_row
                     && open(row)
-                    && style.flex_basis_content
+                    && style.flex_basis_content != t::FlexBasisContent::None
                 {
-                    self.measure_content_basis(child, constraints, row)
+                    let main = match row {
+                        true => space.width,
+                        false => space.height,
+                    };
+                    let probe = match (main, style.flex_basis_content) {
+                        (t::AvailableSpace::MinContent, _) => BasisProbe::Least,
+                        (t::AvailableSpace::Definite(room), t::FlexBasisContent::FitContent) => {
+                            BasisProbe::Fit(room)
+                        }
+                        _ => BasisProbe::Measured,
+                    };
+                    self.measure_content_basis(child, constraints, row, probe)
                 } else {
                     self.measure(child, constraints)
                 };
@@ -692,8 +722,9 @@ impl Scene {
         (node.measurement, node.alternates, node.sizes) = kept;
         width
     }
-    /// `id` measured for its content as a flex item of a basis of `content`
-    /// (CSS `flex-basis: content`): its own size and largest size along the
+    /// `id` measured for its content as a flex item of a basis of its
+    /// content (CSS `flex-basis: content`, `max-content`, `min-content`,
+    /// `fit-content`; `sized` says which size): its own size and largest size along the
     /// line's main axis (`row`: a row's) set aside, as `max_content_width`
     /// sets aside a width, so that it is what it holds (taffy's content-size
     /// probe, which leaves a leaf's own size out). Its kept results are set aside with them, and so are those
@@ -701,7 +732,13 @@ impl Scene {
     /// with its own style).
     #[cold]
     #[inline(never)]
-    fn measure_content_basis(&mut self, id: NodeId, probe: Constraints, row: bool) -> (f32, f32) {
+    fn measure_content_basis(
+        &mut self,
+        id: NodeId,
+        probe: Constraints,
+        row: bool,
+        sized: BasisProbe,
+    ) -> (f32, f32) {
         let mut chain = vec![id];
         let mut at = id;
         while self.node(at).contents()
@@ -743,6 +780,49 @@ impl Scene {
                 (saved, kept)
             })
             .collect();
+        // Its min-content size along the axis (a `min-content` basis, or
+        // the automatic minimum's probe): what its content needs at the
+        // least, a wrapping row its widest item. A `fit-content` one's is
+        // the room, no less than that and no more than its max-content
+        // size. Laid out there.
+        let along = match sized {
+            BasisProbe::Measured => None,
+            BasisProbe::Least => Some(self.min_content(id, probe, row)),
+            BasisProbe::Fit(room) => {
+                let least = self.min_content(id, probe, row);
+                let unbounded = match row {
+                    true => Constraints {
+                        width: None,
+                        force_width: None,
+                        ..probe
+                    },
+                    false => Constraints {
+                        height: None,
+                        force_height: None,
+                        ..probe
+                    },
+                };
+                let most = self.measure(id, unbounded);
+                let most = if row { most.0 } else { most.1 };
+                Some(room.min(most).max(least))
+            }
+        };
+        let probe = if let Some(size) = along {
+            match row {
+                true => Constraints {
+                    width: Some(size),
+                    force_width: Some(size),
+                    ..probe
+                },
+                false => Constraints {
+                    height: Some(size),
+                    force_height: Some(size),
+                    ..probe
+                },
+            }
+        } else {
+            probe
+        };
         let size = self.measure(id, probe);
         for (&id, (saved, kept)) in chain.iter().zip(saved) {
             let node = self.node_mut(id);

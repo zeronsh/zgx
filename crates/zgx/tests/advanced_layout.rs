@@ -156,6 +156,77 @@ fn a_content_basis_passes_over_the_width() {
     near(bounds(&ui, &view, "grown_a").width, 175.);
     near(bounds(&ui, &view, "grown_b").width, 225.);
 }
+/// A basis of `max-content`, `min-content` or `fit-content` starts from that
+/// size of the content, passing over the width (the height down a column),
+/// as Chrome lays out `flex-basis`'s keywords: a wrapping row of 30, 40 and
+/// 50 px chips is 120 wide at most and 50 at least.
+#[test]
+fn a_sized_basis_starts_from_that_size_of_the_content() {
+    use zgx::layout::BasisContent::{FitContent, MaxContent, MinContent};
+    let mut ui = Ui::new(500., 400.);
+    let chips = |id: &'static str, widths: &[f32]| {
+        row()
+            .id(id)
+            .w(100.)
+            .flex_wrap()
+            .shrink_0()
+            .children(widths.iter().map(|&w| div().w(w).h(10.).shrink_0()))
+    };
+    let three = [30., 40., 50.];
+    let view = ui.mount(
+        column()
+            .items_start()
+            .child(
+                row()
+                    .w(300.)
+                    .child(chips("max", &three).flex_basis_sized(MaxContent)),
+            )
+            .child(
+                row()
+                    .w(300.)
+                    .child(chips("min", &three).flex_basis_sized(MinContent)),
+            )
+            .child(
+                row()
+                    .w(300.)
+                    .child(chips("fit", &three).flex_basis_sized(FitContent)),
+            )
+            .child(
+                row()
+                    .w(80.)
+                    .child(chips("narrow", &three).flex_basis_sized(FitContent)),
+            )
+            .child(
+                row()
+                    .w(300.)
+                    .child(chips("a", &three).flex_basis_sized(MinContent).grow())
+                    .child(chips("b", &[20., 25.]).flex_basis_sized(MinContent).grow()),
+            )
+            .child(
+                column().w(80.).h(200.).child(
+                    div()
+                        .id("down")
+                        .h(10.)
+                        .shrink_0()
+                        .flex_basis_sized(MaxContent)
+                        .child(row().flex_wrap().children(three.map(|w| div().w(w).h(10.)))),
+                ),
+            ),
+    );
+    ui.prepare_frame();
+    let size = |id: &str| {
+        let r = bounds(&ui, &view, id);
+        (r.width, r.height)
+    };
+    assert_eq!(size("max"), (120., 10.));
+    assert_eq!(size("min"), (50., 30.));
+    assert_eq!(size("fit"), (120., 10.));
+    assert_eq!(size("narrow"), (80., 20.));
+    // From 50 and 25, the 225 left over shared half each.
+    near(size("a").0, 162.5);
+    near(size("b").0, 137.5);
+    assert_eq!(size("down"), (80., 20.));
+}
 #[test]
 fn absolute_insets_aspect_and_auto_margins() {
     let mut ui = Ui::new(400., 300.);

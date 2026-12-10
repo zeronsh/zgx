@@ -65,6 +65,31 @@ fn what_is_not_a_length_says_why() {
     }
 }
 
+/// `basis = "max-content"`, `"min-content"` and `"fit-content"` start a flex
+/// item from that size of its content, as Chrome's `flex-basis` keywords:
+/// a wrapping row of 30, 40 and 50 wide chips is 120 at most, 50 at least.
+#[test]
+fn a_sized_basis_starts_from_that_size_of_its_content() {
+    let mut h = Harness::inline(
+        r##"local function chips(id, basis)
+            return ui.row { id = id, w = 100, flex_wrap = true, shrink = 0, basis = basis,
+                ui.div { w = 30, h = 10, shrink = 0 },
+                ui.div { w = 40, h = 10, shrink = 0 },
+                ui.div { w = 50, h = 10, shrink = 0 },
+            }
+        end
+        return ui.column { items = "start",
+            ui.row { w = 300, chips("max", "max-content") },
+            ui.row { w = 300, chips("min", "min-content") },
+            ui.row { w = 80, chips("fit", "fit-content") },
+        }"##,
+    );
+    assert_eq!(width(&mut h, "max"), 120.);
+    assert_eq!(width(&mut h, "min"), 50.);
+    assert_eq!(width(&mut h, "fit"), 80.);
+    assert_eq!(h.error(), None);
+}
+
 /// `basis = "content"` starts a flex item from its content's size, not its
 /// `w` (CSS `flex-basis: content`), and a state can switch it back.
 #[test]
