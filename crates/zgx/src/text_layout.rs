@@ -146,6 +146,13 @@ pub enum TextAlign {
     Start,
     /// At the left.
     Left,
+    /// Both edges (CSS's `justify`): each line but a paragraph's last
+    /// widened at its spaces to fill the width, the last at the start.
+    // Beside the alignments that place a line at its start, so a match
+    // tells the three from the rest with one comparison (`text_ink` ran
+    // two instructions more per text with it last).
+    #[doc(hidden)]
+    Justify,
     /// Centred.
     Center,
     /// At the right.
@@ -153,10 +160,6 @@ pub enum TextAlign {
     /// At the end of the line (CSS's `end`): the right left to right, the
     /// left right to left. A number column's alignment.
     End,
-    /// Both edges (CSS's `justify`): each line but a paragraph's last
-    /// widened at its spaces to fill the width, the last at the start.
-    #[doc(hidden)]
-    Justify,
 }
 /// Display-only overflow policy. Editor documents are never truncated.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
