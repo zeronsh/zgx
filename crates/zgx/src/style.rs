@@ -2350,9 +2350,10 @@ pub trait Styled: Sized {
             .paint_background = Some(Some(crate::decoration::Background::Image { image, fit }));
         self
     }
-    /// A radial gradient (CSS `radial-gradient`): an ellipse the box's shape
-    /// about `center` (fractions of the box, `(0.5, 0.5)` its middle), `radius`
-    /// 1 reaching its farthest corner, in two or three `stops` from the centre
+    /// A radial gradient (CSS `radial-gradient`): an ellipse about `center`
+    /// (fractions of the box, `(0.5, 0.5)` its middle), its shape the
+    /// farthest sides' (the box's when centred), `radius` 1 reaching its
+    /// farthest corner, in two or three `stops` from the centre
     /// to the edge. Drawn by a shader for each pixel: no raster, and nothing
     /// for other boxes; boxes only, not a canvas's `Brush`.
     fn bg_radial(

@@ -408,9 +408,10 @@ pub enum Gradient {
         /// The alphas along it, in offset order.
         stops: Arc<[crate::canvas::GradientStop]>,
     },
-    /// An ellipse the box's shape about `center` (fractions of the box),
-    /// `radius` 1 reaching its farthest corner, as `Styled::bg_radial`
-    /// (CSS's `radial-gradient`): a vignette.
+    /// An ellipse about `center` (fractions of the box), `radius` 1
+    /// reaching its farthest corner, as `Styled::bg_radial` (CSS's
+    /// `radial-gradient`, `farthest-corner`: its shape the farthest
+    /// sides', so the box's when centred): a vignette.
     Radial {
         /// Its middle, in fractions of the box.
         center: (f32, f32),
@@ -481,15 +482,17 @@ impl Gradient {
                 })
             }
             Self::Radial { center, radius, .. } => {
-                // The farthest corner, in fractions of the box.
-                let far = [(0., 0.), (1., 0.), (0., 1.), (1., 1.)]
-                    .into_iter()
-                    .map(|(x, y): (f32, f32)| (x - center.0).hypot(y - center.1))
-                    .fold(0f32, f32::max);
-                let reach = radius * far;
+                // CSS's `farthest-corner` ellipse, as `radial_shader` draws:
+                // the farthest sides' ellipse, its shape theirs, grown by
+                // √2 to reach the farthest corner (in fractions of the box).
+                let reach = |c: f32| c.max(1. - c) * std::f32::consts::SQRT_2 * radius;
+                let (rx, ry) = (reach(center.0), reach(center.1));
                 Box::new(move |x, y| {
-                    let d = (x / width - center.0).hypot(y / height - center.1);
-                    if reach > 0. { d / reach } else { 1. }
+                    if rx > 0. && ry > 0. {
+                        ((x / width - center.0) / rx).hypot((y / height - center.1) / ry)
+                    } else {
+                        1.
+                    }
                 })
             }
         };
@@ -569,4 +572,43 @@ pub struct Decoration {
     /// in the shader quads already run for rounded clips: no layer, no
     /// mask. 0 cuts.
     pub clip_feather: f32,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Off its middle, a radial mask's ellipse is CSS's `farthest-corner`
+    /// one, as `bg_radial` draws: the farthest sides' shape, grown to reach
+    /// the farthest corner, not the box's shape.
+    #[test]
+    fn an_off_centre_radial_mask_is_the_farthest_corner_ellipse() {
+        let stop = |offset, alpha| crate::canvas::GradientStop {
+            offset,
+            color: crate::scene::Color(0, 0, 0, alpha),
+        };
+        let mask = Gradient::Radial {
+            center: (0.2, 0.5),
+            radius: 1.,
+            stops: RadialStops::from([stop(0., 255), stop(1., 0)]),
+        }
+        .image(100., 50.)
+        .unwrap();
+        let alpha = |x: u32, y: u32| mask.pixels()[((y * 100 + x) * 4 + 3) as usize];
+        // Its radii: 80 × √2 across, 25 × √2 down. Its right edge and its
+        // bottom edge, below the centre, are each 1 / √2 of the way out.
+        let expected = (255. * (1. - std::f32::consts::FRAC_1_SQRT_2)).round() as u8;
+        for (x, y) in [(99, 25), (20, 49)] {
+            let (dx, dy) = (x as f32 + 0.5 - 20., y as f32 + 0.5 - 25.);
+            let t = (dx / 80.).hypot(dy / 25.) * std::f32::consts::FRAC_1_SQRT_2;
+            let near = (255. * (1. - t)).round() as u8;
+            assert!(
+                alpha(x, y).abs_diff(near) <= 1 && near.abs_diff(expected) <= 4,
+                "({x}, {y}): {} for {near}",
+                alpha(x, y)
+            );
+        }
+        // The farthest corners, and past them nothing.
+        assert!(alpha(99, 0) <= 4 && alpha(99, 49) <= 4);
+    }
 }
