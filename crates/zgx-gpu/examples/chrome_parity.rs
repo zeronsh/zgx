@@ -27,6 +27,9 @@ use zgx::scene::{BoxShadow, Color, Insets, Transform};
 use zgx::widgets::Ui;
 use zgx_gpu::GpuRenderer;
 
+#[path = "chrome_parity/layout.rs"]
+mod layout;
+
 const GEIST: &[u8] = include_bytes!("../../zgx-desktop/examples/support/fonts/GeistVariable.ttf");
 const INK: Color = Color(24, 24, 27, 255);
 const BLUE: Color = Color(37, 99, 235, 255);
@@ -799,6 +802,9 @@ fn scenes() -> Vec<Scene> {
             chips_scene
         },
     ]
+    .into_iter()
+    .chain(layout::scenes())
+    .collect()
 }
 
 /// Opened at `#geometry`, a page writes where Chrome laid out each element

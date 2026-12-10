@@ -261,7 +261,7 @@ A third table compares geometry: where zgx's layout puts things against where Ch
 - lines: each text line's baseline (`Scene::text_baseline` at the line's start against the line's characters' top plus the font's ascent, which an empty inline-block measures).
 - glyphs: each character's left edge (the line's carets against a `Range` over the character).
 
-Each gives the largest offset, the mean offset, and how many are more than half a pixel off out of how many were measured. A line missing on one side counts as off without bound. `report.json` holds all three tables by scene and category for each scale.
+Each gives the largest offset, the mean offset, and how many are more than half a pixel off out of how many were measured. The layout scenes (`geo_*`, in [`chrome_parity/layout.rs`](../crates/zgx-gpu/examples/chrome_parity/layout.rs)) give every box an id and a fill, for flex, grid, percentages and fractional sizes, padding and borders, absolute insets, text-sized items and scroll views, so the geometry table compares each edge and the pictures how each snaps. A line missing on one side counts as off without bound. `report.json` holds all three tables by scene and category for each scale.
 
 ```sh
 cargo build -p zgx-gpu --example chrome_parity
