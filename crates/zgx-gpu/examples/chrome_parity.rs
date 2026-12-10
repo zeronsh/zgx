@@ -29,6 +29,8 @@ use zgx_gpu::GpuRenderer;
 
 #[path = "chrome_parity/borders.rs"]
 mod borders;
+#[path = "chrome_parity/filters.rs"]
+mod filters;
 
 const GEIST: &[u8] = include_bytes!("../../zgx-desktop/examples/support/fonts/GeistVariable.ttf");
 const INK: Color = Color(24, 24, 27, 255);
@@ -811,6 +813,7 @@ fn scenes() -> Vec<Scene> {
     .chain(borders::scenes())
     .chain(shadows::scenes())
     .chain(outlines::scenes())
+    .chain(filters::scenes())
     .collect()
 }
 

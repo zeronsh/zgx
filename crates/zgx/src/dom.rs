@@ -2474,7 +2474,10 @@ pub fn styles_css_on(styles: &Styles, text: bool, snap: bool, css: &mut String) 
     if let Some(v) = o.saturate.get() {
         let _ = write!(filter, "saturate({}) ", num(v));
     }
-    if !filter.is_empty() {
+    // CSS's own `filter`, as given: what the styles above were made from.
+    if let Some(given) = (s.rare.as_ref()).and_then(|r| r.cold.as_ref()?.css_filter()) {
+        let _ = write!(css, "filter:{};", given.css());
+    } else if !filter.is_empty() {
         let _ = write!(css, "filter:{};", filter.trim_end());
     }
     if let Some(blur) = o.blur.get() {

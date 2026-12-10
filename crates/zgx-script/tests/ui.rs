@@ -743,6 +743,44 @@ fn borders_and_outlines_take_css_relief_styles() {
     }
 }
 
+/// `filter` takes CSS's `filter`, its functions in order: colour steps the
+/// layer shader takes, `blur()` the content blur, `drop-shadow()` the drop
+/// shadow (its blur Chrome's deviation), and brightness alone the colour
+/// effect, with no layer. Following a state, it changes with it.
+#[test]
+fn filter_takes_css_filters() {
+    let mut h = Harness::inline(
+        r##"local f = ui.state("f", "brightness(0.5)")
+        return ui.column {
+            ui.div { id = "chain", w = 40, h = 20, bg = "#fff", filter = "sepia(1) hue-rotate(90deg)" },
+            ui.div { id = "shadow", w = 40, h = 20, bg = "#fff",
+                filter = "blur(2px) drop-shadow(1px 2px 3px #000)" },
+            ui.div { id = "followed", w = 40, h = 20, bg = "#fff", filter = f },
+            ui.button { id = "swap", on_click = function() f:set("grayscale(1)") end } }"##,
+    );
+    h.ui.prepare_frame();
+    let ids = ["chain", "shadow", "followed"].map(|id| h.find(id).unwrap());
+    {
+        let scene = h.ui.scene.borrow();
+        let chain = scene.layer_shader(ids[0]).expect("its steps");
+        assert_eq!(chain.uniforms.params[0], [7., 1., 5., 90.]);
+        assert_eq!(scene.filter_blur(ids[1]), 2.);
+        let shadow = scene.drop_shadow(ids[1]).expect("a drop shadow");
+        assert_eq!(
+            (shadow.offset.x, shadow.offset.y, shadow.blur),
+            (1., 2., 3.)
+        );
+        assert_eq!(scene.effects(ids[2]).brightness, 0.5);
+        assert!(scene.layer_shader(ids[2]).is_none());
+    }
+    h.click("swap");
+    h.ui.prepare_frame();
+    let scene = h.ui.scene.borrow();
+    assert_eq!(scene.effects(ids[2]).brightness, 1.);
+    let gray = scene.layer_shader(ids[2]).expect("a grayscale step");
+    assert_eq!(gray.uniforms.params[0], [3., 1., 0., 0.]);
+}
+
 /// `text_gradient` and `text_radial` fill text with a gradient; text
 /// without one is no layer.
 #[test]

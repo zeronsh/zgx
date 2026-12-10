@@ -211,6 +211,47 @@ fn color_filters_give_the_numbers_css_does() {
     }
 }
 
+/// CSS's `filter` (`css_filter`), against the numbers CSS gives, each step
+/// clamped to 0 to 1 before the next: brightness 2 then contrast 0.5 leaves
+/// 0.8 at 0.75, not past 1, and sepia then hue-rotate leaves white's blue
+/// short of 255. A colour-icon filter of six steps turns black green.
+#[test]
+fn css_filters_clamp_each_step_as_css_does() {
+    use zgx::compose::prelude::*;
+    use zgx::decoration::CssFilter;
+    use zgx::widgets::Ui;
+    let _gpu = gpu_fixture();
+    const WHITE: Color = Color(255, 255, 255, 255);
+    const LIGHT: Color = Color(204, 204, 204, 255);
+    const BLACK: Color = Color(0, 0, 0, 255);
+    let cases: [(&str, Color, [u8; 3]); 7] = [
+        ("grayscale(1)", RED, [54, 54, 54]),
+        ("brightness(0.5)", RED, [128, 0, 0]),
+        ("brightness(2) contrast(0.5)", LIGHT, [191, 191, 191]),
+        ("sepia(1) hue-rotate(90deg)", WHITE, [239, 255, 253]),
+        ("brightness(1.5) saturate(0.5)", RED, [155, 27, 27]),
+        (
+            "invert(48%) sepia(79%) saturate(2476%) hue-rotate(86deg) brightness(118%) contrast(119%)",
+            BLACK,
+            [0, 237, 0],
+        ),
+        ("none", RED, [255, 0, 0]),
+    ];
+    for (css, color, expected) in cases {
+        let filter = CssFilter::parse(css).unwrap_or_else(|| panic!("{css} reads"));
+        let mut gpu = GpuRenderer::new(SIZE, SIZE).unwrap();
+        let mut ui = Ui::new(SIZE as f32, SIZE as f32);
+        ui.mount(div().size(100., 100.).bg(color).css_filter(filter));
+        ui.prepare_frame();
+        let damage = ui.scene.borrow_mut().flush().damage;
+        gpu.render(&ui.scene.borrow(), &damage).unwrap();
+        let pixels = gpu.readback().unwrap();
+        let got = pixel(&pixels, 50, 50);
+        let wanted = [expected[0], expected[1], expected[2], 255];
+        assert!(near(got, wanted), "{css}: {got:?}, not {wanted:?}");
+    }
+}
+
 /// Its pixels what lies behind it, moved along by `params[0].x` points (a
 /// shift of the backdrop), or as it is where that's 0.
 const SHIFTED_BACKDROP: &str = "

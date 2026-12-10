@@ -115,6 +115,7 @@ pub mod size_calc;
 pub mod image_cache;
 pub mod memory;
 
+mod css_filter;
 pub mod decoration;
 pub mod glass;
 pub mod shader_drive;
