@@ -8,7 +8,9 @@ use zgx::canvas::GradientStop;
 use zgx::decoration::Background;
 use zgx::scene::{BoxShadow, Color, NodeId, NodeKind, QuadStyle, Transform};
 use zgx::widgets::Ui;
-use zgx_script::native::{RawNode, RawProp, RawShadow, RawStop, RawTree, kind, prop_names, tag};
+use zgx_script::native::{
+    RawClipPoint, RawNode, RawProp, RawShadow, RawStop, RawTree, kind, prop_names, tag,
+};
 
 fn style(name: &str) -> u16 {
     prop_names().position(|n| n == name).expect(name) as u16
@@ -208,6 +210,23 @@ fn a_clip_shape_from_a_binding_reaches_the_scene() {
         b,
         c: pack(at.0, at.1),
     };
+    let corners = [
+        RawClipPoint {
+            x: 0.5,
+            y: 0.,
+            fractions: 1,
+        },
+        RawClipPoint {
+            x: 20.,
+            y: 1.,
+            fractions: 2,
+        },
+        RawClipPoint {
+            x: 0.,
+            y: 10.,
+            fractions: 0,
+        },
+    ];
     let props = [
         clip(0., 2 | 0x300, (0.5, 0.5)),
         clip(4., 0x200, (2., 0.)),
@@ -217,6 +236,13 @@ fn a_clip_shape_from_a_binding_reaches_the_scene() {
             word: 1,
             a: pack(0.5, 7.),
             ..clip(0., 1 | (3 << 16) | 0x100, (0.25, 6.))
+        },
+        RawProp {
+            word: 2,
+            a: corners.as_ptr() as usize as u64,
+            b: corners.len() as u64,
+            c: 1,
+            ..clip(0., 0, (0., 0.))
         },
     ];
     let mut tree = (Vec::new(), Vec::new());
@@ -231,14 +257,14 @@ fn a_clip_shape_from_a_binding_reaches_the_scene() {
         });
         tree.1.extend([*p, num("w", 20.), num("h", 20.)]);
     }
-    let kids = [0u32, 1, 2, 3, 4];
+    let kids = [0u32, 1, 2, 3, 4, 5];
     tree.0.push(RawNode {
         kind: kind::COLUMN,
         flags: 0,
         props: tree.1.len() as u32,
         props_len: 0,
         kids: 0,
-        kids_len: 5,
+        kids_len: 6,
     });
     let raw = RawTree {
         nodes: tree.0.as_ptr(),
@@ -280,6 +306,15 @@ fn a_clip_shape_from_a_binding_reaches_the_scene() {
             ClipShape::Ellipse {
                 radii: (ShapeRadius::Length(Percent(0.5)), ShapeRadius::FarthestSide),
                 at: (Percent(0.25), Px(6.)),
+            },
+            ClipShape::Polygon {
+                points: [
+                    (Percent(0.5), Px(0.)),
+                    (Px(20.), Percent(1.)),
+                    (Px(0.), Px(10.)),
+                ]
+                .into(),
+                even_odd: true,
             },
         ]
     );

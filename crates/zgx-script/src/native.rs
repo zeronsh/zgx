@@ -190,6 +190,16 @@ pub struct RawStop {
     pub offset: f32,
     pub rgba: u32,
 }
+/// A clip polygon's corner (`tag::CLIP_SHAPE` kind 2): its place, and
+/// which of x (bit 0) and y (bit 1) are fractions of the box.
+#[doc(hidden)]
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct RawClipPoint {
+    pub x: f32,
+    pub y: f32,
+    pub fractions: u32,
+}
 /// A shadow: its offset, blur (CSS's, twice the Gaussian's sigma) and
 /// spread in points, and its colour, 0xRRGGBBAA.
 #[doc(hidden)]
@@ -1411,7 +1421,8 @@ fn rare_lit(p: &RawProp) -> Option<Lit> {
         }),
         // SAFETY: the caller's: the tree's arrays, live while it builds.
         tag::GRADIENT | tag::RADIAL => return unsafe { gradient_lit(p) },
-        tag::CLIP_SHAPE => return clip_lit(p),
+        // SAFETY: as the gradients'.
+        tag::CLIP_SHAPE => return unsafe { clip_lit(p) },
         tag::SHADOWS if p.a != 0 => {
             // SAFETY: as the gradients'.
             let raw = unsafe {
@@ -1435,10 +1446,14 @@ fn rare_lit(p: &RawProp) -> Option<Lit> {
     })
 }
 /// A clip shape as a script's (`node::clip_shape`), as `tag::CLIP_SHAPE`
-/// packs it.
+/// packs it: a polygon's corners (kind 2) are `a`'s `b` `RawClipPoint`s,
+/// `c` 1 for the even-odd rule.
+///
+/// # Safety
+/// A polygon's corners are live.
 #[cold]
 #[inline(never)]
-fn clip_lit(p: &RawProp) -> Option<Lit> {
+unsafe fn clip_lit(p: &RawProp) -> Option<Lit> {
     use zgx::layout::Length;
     use zgx::scene::{ClipShape, ShapeRadius};
     let radius = |kind: u64, bits: u64| {
@@ -1468,6 +1483,25 @@ fn clip_lit(p: &RawProp) -> Option<Lit> {
             radii: (radius(p.b, p.a)?, radius(p.b >> 16, p.a >> 32)?),
             at,
         },
+        2 if p.a != 0 => {
+            // SAFETY: the caller's.
+            let raw = unsafe {
+                std::slice::from_raw_parts(p.a as usize as *const RawClipPoint, p.b as usize)
+            };
+            ClipShape::Polygon {
+                points: raw
+                    .iter()
+                    .map(|p| {
+                        (
+                            length(p.x, p.fractions & 1 != 0),
+                            length(p.y, p.fractions & 2 != 0),
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .into(),
+                even_odd: p.c & 1 != 0,
+            }
+        }
         _ => return None,
     };
     Some(Lit::Gradient(std::sync::Arc::new(

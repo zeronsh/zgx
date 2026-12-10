@@ -753,10 +753,15 @@ fn clip_path_circles_reach_the_scene_and_follow_state() {
                 clip_path = function() return { circle = r:get() } end },
             ui.div { id = "oval", w = 20, h = 20,
                 clip_path = { ellipse = { "farthest_side", 6 }, at = { "25%", 10 } } },
+            ui.div { id = "wedge", w = 20, h = 20,
+                clip_path = { polygon = { { 0, 0 }, { "100%", 4 }, { 2, "50%" } } } },
+            ui.div { id = "star", w = 20, h = 20,
+                clip_path = { polygon = { { 0, 0 }, { 1, 1 }, { 2, 0 } }, fill = "evenodd" } },
             ui.button { id = "grow", on_click = function() r:set(30) end, "grow" } }"##,
     );
     h.ui.prepare_frame();
-    let ids = ["plain", "placed", "part", "live", "oval"].map(|id| h.find(id).unwrap());
+    let ids =
+        ["plain", "placed", "part", "live", "oval", "wedge", "star"].map(|id| h.find(id).unwrap());
     let middle = (Percent(0.5), Percent(0.5));
     let circle = |radius, at| Some(ClipShape::Circle { radius, at });
     {
@@ -772,6 +777,19 @@ fn clip_path_circles_reach_the_scene_and_follow_state() {
                 Some(ClipShape::Ellipse {
                     radii: (ShapeRadius::FarthestSide, ShapeRadius::Length(Px(6.))),
                     at: (Percent(0.25), Px(10.)),
+                }),
+                Some(ClipShape::Polygon {
+                    points: [
+                        (Px(0.), Px(0.)),
+                        (Percent(1.), Px(4.)),
+                        (Px(2.), Percent(0.5))
+                    ]
+                    .into(),
+                    even_odd: false,
+                }),
+                Some(ClipShape::Polygon {
+                    points: [(Px(0.), Px(0.)), (Px(1.), Px(1.)), (Px(2.), Px(0.))].into(),
+                    even_odd: true,
                 }),
             ]
         );
@@ -789,6 +807,14 @@ fn clip_path_circles_reach_the_scene_and_follow_state() {
     .err()
     .expect("a shape it can't cut is an error");
     assert!(error.contains("circle = radius"), "{error}");
+    let code = r##"return ui.div { w = 20, h = 20,
+        clip_path = { polygon = { { 0, 0 }, { 1, 1 } }, fill = "odd" } }"##;
+    let error = zgx_script::testing::TestApp::try_new(|runtime| {
+        zgx_script::ScriptHost::inline(runtime, "app", code)
+    })
+    .err()
+    .expect("a fill rule it doesn't know is an error");
+    assert!(error.contains("polygon"), "{error}");
 }
 
 /// `mask_gradient` and `mask_radial` reach the scene as gradient masks.

@@ -330,3 +330,63 @@ fn ellipses_cut_by_their_coverage_and_keep_the_nodes_own_mask() {
         assert_eq!(pixel(&p, 140, 100), CLEAR, "direct={direct}");
     }
 }
+/// A polygon clip shape (CSS `clip-path: polygon()`) cuts by its coverage
+/// too; where it crosses itself, the even-odd rule leaves out what is wound
+/// twice and the nonzero one keeps it. Hit tests follow the same rule.
+#[test]
+fn polygons_cut_by_their_coverage_and_fill_by_their_rule() {
+    let _gpu_fixture = gpu_fixture();
+    let pct = |x: f32, y: f32| (Percent(x / 100.), Percent(y / 100.));
+    for (direct, mut gpu) in renderers() {
+        let mut scene = scene();
+        scene.set_pixel_scale(1.);
+        let card = card(&mut scene, 0.);
+        // A triangle: its apex at the top's middle.
+        let triangle = [pct(50., 0.), pct(100., 100.), pct(0., 100.)];
+        scene.set_clip_shape(
+            card,
+            Some(ClipShape::Polygon {
+                points: triangle.into(),
+                even_odd: false,
+            }),
+        );
+        let (_, p) = render(&mut gpu, &mut scene);
+        assert_eq!(pixel(&p, 100, 140), RED, "direct={direct}");
+        assert_eq!(pixel(&p, 100, 56), RED, "direct={direct}");
+        assert_eq!(pixel(&p, 75, 90), CLEAR, "direct={direct}");
+        assert_eq!(pixel(&p, 140, 60), CLEAR, "direct={direct}");
+        // Along its sides, pixels partly covered.
+        let partial = (50..100)
+            .filter(|x| (20..235).contains(&pixel(&p, *x, 101)[3]))
+            .count();
+        assert!(partial >= 1, "direct={direct}");
+        let child = scene.children(card)[0];
+        assert_eq!(scene.hit_test(100., 140.), Some(child));
+        assert_eq!(scene.hit_test(70., 80.), Some(scene.root()));
+        // A star drawn in one stroke: its middle is wound twice.
+        let star: std::sync::Arc<[_]> = [
+            pct(50., 0.),
+            pct(79., 90.),
+            pct(2., 35.),
+            pct(98., 35.),
+            pct(21., 90.),
+        ]
+        .into();
+        for even_odd in [false, true] {
+            scene.set_clip_shape(
+                card,
+                Some(ClipShape::Polygon {
+                    points: star.clone(),
+                    even_odd,
+                }),
+            );
+            let (_, p) = render(&mut gpu, &mut scene);
+            let middle = if even_odd { CLEAR } else { RED };
+            assert_eq!(pixel(&p, 100, 110), middle, "direct={direct} {even_odd}");
+            assert_eq!(pixel(&p, 100, 60), RED, "direct={direct} {even_odd}");
+            assert_eq!(pixel(&p, 100, 145), CLEAR, "direct={direct} {even_odd}");
+            let hit = if even_odd { scene.root() } else { child };
+            assert_eq!(scene.hit_test(100., 110.), Some(hit));
+        }
+    }
+}

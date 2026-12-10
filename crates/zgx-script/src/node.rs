@@ -2126,9 +2126,10 @@ pub(crate) enum GradientLit {
     Shape(zgx::scene::ClipShape),
 }
 /// What `clip_path` is told when it can't cut what it was given.
-const CLIP_PATH: &str = "`clip_path` takes { circle = radius, at = { x, y } } or { ellipse = { rx, ry }, at = { x, y } }: a radius in points, \"50%\", \"closest_side\" or \"farthest_side\", a centre in points or percent";
-/// A `clip_path` table: `{ circle = radius, at = { x, y } }` or
-/// `{ ellipse = { rx, ry }, at = { x, y } }`.
+const CLIP_PATH: &str = "`clip_path` takes { circle = radius, at = { x, y } }, { ellipse = { rx, ry }, at = { x, y } } or { polygon = { { x, y }, … }, fill = \"evenodd\"? }: a radius in points, \"50%\", \"closest_side\" or \"farthest_side\", a centre or corner in points or percent";
+/// A `clip_path` table: `{ circle = radius, at = { x, y } }`,
+/// `{ ellipse = { rx, ry }, at = { x, y } }` or
+/// `{ polygon = { { x, y }, … }, fill = "evenodd" }`.
 fn clip_shape(value: &Value) -> Option<zgx::scene::ClipShape> {
     use zgx::scene::{ClipShape, ShapeRadius};
     let radius = |value: &Value| {
@@ -2139,6 +2140,28 @@ fn clip_shape(value: &Value) -> Option<zgx::scene::ClipShape> {
             radius => ShapeRadius::Length(length(radius)?),
         })
     };
+    if let Some(polygon) = value.field("polygon") {
+        let Value::List(corners) = polygon else {
+            return None;
+        };
+        let points = corners
+            .iter()
+            .map(|corner| match corner {
+                Value::List(xy) if xy.len() == 2 => Some((length(&xy[0])?, length(&xy[1])?)),
+                _ => None,
+            })
+            .collect::<Option<Vec<_>>>()?;
+        let even_odd = match value.field("fill") {
+            None | Some(Value::Nil) => false,
+            Some(Value::Str(s)) if &**s == "nonzero" => false,
+            Some(Value::Str(s)) if &**s == "evenodd" => true,
+            Some(_) => return None,
+        };
+        return Some(ClipShape::Polygon {
+            points: points.into(),
+            even_odd,
+        });
+    }
     let half = Length::Percent(0.5);
     let at = match value.field("at") {
         None | Some(Value::Nil) => (half, half),
