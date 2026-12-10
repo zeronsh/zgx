@@ -63,3 +63,37 @@ fn fluent_paint_cascade_retains_layout_and_solid_background_clears_gradient() {
     assert!(detail.background.is_none());
     assert_eq!(detail.border_widths.unwrap().left, 8.);
 }
+
+/// `BackgroundLayout::place`: a background on whole device pixels as Blink
+/// snaps its dest rect (its origin, then its far edge from there), save
+/// each way it tiles, where it lies and its size as they are.
+#[test]
+fn a_background_snaps_save_the_ways_it_tiles() {
+    use zgx::decoration::{BackgroundLayout, ImageRepeat};
+    use zgx::scene::Rect;
+    use zgx::style::ObjectFit;
+    let bounds = Rect::new(10., 10., 76., 50.);
+    let layout = |repeat| BackgroundLayout {
+        position: (0.5, 0.5),
+        size: Some((50.5, 12.5)),
+        repeat,
+    };
+    let at = |repeat, scale| layout(repeat).place(ObjectFit::None, (8., 8.), bounds, scale);
+    // Unsnapped: x 22.75, y 28.75. Once: 23 and 23 + 50.5 to 74 (51 wide),
+    // 29 and 29 + 12.5 to 42 (13 high).
+    assert_eq!(at(ImageRepeat::NoRepeat, 1.), Rect::new(23., 29., 51., 13.));
+    // Across: its x and width as they are; its y and height snapped.
+    assert_eq!(
+        at(ImageRepeat::RepeatX, 1.),
+        Rect::new(22.75, 29., 50.5, 13.)
+    );
+    assert_eq!(
+        at(ImageRepeat::Repeat, 1.),
+        Rect::new(22.75, 28.75, 50.5, 12.5)
+    );
+    // At 2x, on half points: 22.75 × 2 = 45.5 goes to 46.
+    assert_eq!(
+        at(ImageRepeat::NoRepeat, 2.),
+        Rect::new(23., 29., 50.5, 12.5)
+    );
+}

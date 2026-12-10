@@ -2369,6 +2369,19 @@ pub trait Styled: Sized {
         }
         self
     }
+    /// Which ways its `bg_image` tiles the view from where it lies (CSS
+    /// `background-repeat`; none by default). Set after `bg_image`.
+    #[doc(hidden)]
+    fn bg_repeat(mut self, repeat: crate::decoration::ImageRepeat) -> Self {
+        if let Some(Some(crate::decoration::Background::Image { layout, .. })) = &mut self
+            .styles_mut()
+            .fields_mut(bit::PAINT_BACKGROUND)
+            .paint_background
+        {
+            layout.repeat = repeat;
+        }
+        self
+    }
     /// Its `bg_image`'s width and height in points, in place of the size its
     /// fit gives it (CSS `background-size: 24px 16px`). Set after
     /// `bg_image`.

@@ -12,6 +12,7 @@ style.bg                bg
 style.bg_fit            bg_fit
 style.bg_image          bg_image
 style.bg_position       bg_position
+style.bg_repeat         bg_repeat
 style.bg_size           bg_size
 style.blend             blend
 style.blur              blur

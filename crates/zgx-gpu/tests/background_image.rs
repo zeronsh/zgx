@@ -363,3 +363,65 @@ fn a_background_larger_than_its_box_keeps_its_resolution() {
         assert_eq!(pixel(&p, 61, 60), WHITE, "direct {direct}");
     }
 }
+
+/// `bg_repeat` (CSS `background-repeat`): the image tiles the box from
+/// where it lies, across, down or both, wrapping round (its texels go on
+/// across each seam as Chrome's do); pixelated too.
+#[test]
+fn background_images_tile_their_box_from_where_they_lie() {
+    use zgx::{compose::prelude::*, decoration::ImageRepeat, widgets::Ui};
+    let _gpu_fixture = gpu_fixture();
+    let quarters = self::image(2, 2, &[RED, GREEN, BLUE, WHITE]);
+    let grey = [50, 50, 50, 255];
+    let placed = |gpu: &mut GpuRenderer, place: &dyn Fn(View) -> View| {
+        let mut ui = Ui::new(SIZE as f32, SIZE as f32);
+        let square = div()
+            .size(100., 100.)
+            .bg(GREY)
+            .bg_image(quarters.clone(), ObjectFit::None);
+        ui.mount(div().pl(40.).pt(40.).child(place(square)));
+        ui.prepare_frame();
+        let damage = ui.scene.borrow_mut().flush().damage;
+        gpu.render(&ui.scene.borrow(), &damage).unwrap();
+        gpu.readback().unwrap()
+    };
+    for (direct, mut gpu) in renderers() {
+        // Both ways from the top left: a texel a pixel, all over.
+        let p = placed(&mut gpu, &|v| {
+            v.bg_position(0., 0.).bg_repeat(ImageRepeat::Repeat)
+        });
+        assert_eq!(pixel(&p, 40, 40), RED, "direct {direct}");
+        assert_eq!(pixel(&p, 41, 40), GREEN);
+        assert_eq!(pixel(&p, 40, 41), BLUE);
+        assert_eq!(pixel(&p, 139, 139), WHITE);
+        assert_eq!(pixel(&p, 98, 121), BLUE);
+        assert_eq!(pixel(&p, 140, 140), [0; 4], "nothing past the box");
+        // Centred (at 89), tiling back to the box's left edge: an odd
+        // number of texels before it, so it starts on the right column.
+        let p = placed(&mut gpu, &|v| v.bg_repeat(ImageRepeat::Repeat));
+        assert_eq!(pixel(&p, 89, 89), RED, "direct {direct}");
+        assert_eq!(pixel(&p, 40, 89), GREEN);
+        assert_eq!(pixel(&p, 40, 40), WHITE);
+        // Across only, along its row; down only, along its column.
+        let p = placed(&mut gpu, &|v| {
+            v.bg_position(0., 0.).bg_repeat(ImageRepeat::RepeatX)
+        });
+        assert_eq!(pixel(&p, 120, 41), BLUE, "direct {direct}");
+        assert_eq!(pixel(&p, 120, 42), grey);
+        let p = placed(&mut gpu, &|v| {
+            v.bg_position(0., 0.).bg_repeat(ImageRepeat::RepeatY)
+        });
+        assert_eq!(pixel(&p, 41, 120), GREEN, "direct {direct}");
+        assert_eq!(pixel(&p, 42, 120), grey);
+        // Pixelated and tiled: each texel 2 by 2 pixels, square.
+        let p = placed(&mut gpu, &|v| {
+            v.bg_position(0., 0.)
+                .bg_size(4., 4.)
+                .bg_repeat(ImageRepeat::Repeat)
+                .image_rendering(zgx::image::ImageRendering::Pixelated)
+        });
+        assert_eq!(pixel(&p, 81, 81), RED, "direct {direct}");
+        assert_eq!(pixel(&p, 82, 81), GREEN);
+        assert_eq!(pixel(&p, 83, 83), WHITE);
+    }
+}

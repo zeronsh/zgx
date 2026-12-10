@@ -3870,8 +3870,8 @@ fn bg_image_paints_and_survives_an_animated_bg() {
     );
 }
 
-/// `bg_position` and `bg_size` reach the box's background image, as
-/// the Rust `bg_position` and `bg_size` place it.
+/// `bg_position`, `bg_size` and `bg_repeat` reach the box's background
+/// image, as the Rust ones of those names set it.
 #[test]
 fn bg_position_and_size_place_the_background_image() {
     let png = concat!(
@@ -3880,7 +3880,7 @@ fn bg_position_and_size_place_the_background_image() {
     )
     .replace('\\', "/");
     let mut h = common::Harness::inline(&format!(
-        r##"return ui.div {{ id = "d", w = 40, h = 40, bg_image = "{png}", bg_fit = "none", bg_position = {{ 0, 1 }}, bg_size = {{ 8, 4 }} }}"##
+        r##"return ui.div {{ id = "d", w = 40, h = 40, bg_image = "{png}", bg_fit = "none", bg_position = {{ 0, 1 }}, bg_size = {{ 8, 4 }}, bg_repeat = "repeat_y" }}"##
     ));
     h.frame();
     let node = h.find("d").unwrap();
@@ -3900,6 +3900,7 @@ fn bg_position_and_size_place_the_background_image() {
     assert_eq!(*fit, zgx::style::ObjectFit::None);
     assert_eq!(layout.position, (0., 1.));
     assert_eq!(layout.size, Some((8., 4.)));
+    assert_eq!(layout.repeat, zgx::decoration::ImageRepeat::RepeatY);
 }
 
 #[test]

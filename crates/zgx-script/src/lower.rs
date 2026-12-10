@@ -4839,6 +4839,15 @@ fn styled(
                 match (prop, value) {
                     (Prop::BgPosition, Source::Lit(Lit::Pair(x, y))) => layout.position = (*x, *y),
                     (Prop::BgSize, Source::Lit(Lit::Pair(w, h))) => layout.size = Some((*w, *h)),
+                    (Prop::BgRepeat, Source::Lit(Lit::Str(v))) => {
+                        use zgx::decoration::ImageRepeat;
+                        layout.repeat = match &**v {
+                            "repeat" => ImageRepeat::Repeat,
+                            "repeat_x" => ImageRepeat::RepeatX,
+                            "repeat_y" => ImageRepeat::RepeatY,
+                            _ => ImageRepeat::NoRepeat,
+                        };
+                    }
                     _ => {}
                 }
             }
@@ -4975,7 +4984,8 @@ fn styled(
                 Some((image, (fit, layout))) => {
                     let styles = styles
                         .bg_image(image, fit)
-                        .bg_position(layout.position.0, layout.position.1);
+                        .bg_position(layout.position.0, layout.position.1)
+                        .bg_repeat(layout.repeat);
                     match layout.size {
                         Some((width, height)) => styles.bg_size(width, height),
                         None => styles,
@@ -10915,7 +10925,7 @@ pub(crate) fn apply<S: Styled>(s: S, prop: Prop, lit: &Lit) -> S {
             s.fade_sides(c.top_left, c.top_right, c.bottom_right, c.bottom_left)
         }
         (Layer, Lit::Bool(v)) => s.isolated(*v),
-        (BgImage | BgFit | BgPosition | BgSize, _) => s,
+        (BgImage | BgFit | BgPosition | BgSize | BgRepeat, _) => s,
         (ObjectPosition, Lit::Pair(x, y)) => s.object_position(*x, *y),
         (ImageRendering, Lit::Str(v)) => s.image_rendering(match &**v {
             "pixelated" => zgx::image::ImageRendering::Pixelated,
