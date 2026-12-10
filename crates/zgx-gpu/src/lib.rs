@@ -5685,8 +5685,6 @@ pub struct GpuRenderer {
     refresh_started: Option<std::time::Instant>,
     #[cfg(target_os = "macos")]
     input_started: Option<std::time::Instant>,
-    #[cfg(target_os = "macos")]
-    refresh_ms: f64,
     /// Trimmed, and nothing drawn since: the next input wakes the GPU
     /// (`warm_up`).
     #[cfg(target_os = "macos")]
@@ -6367,8 +6365,6 @@ impl GpuRenderer {
             refresh_started: None,
             #[cfg(target_os = "macos")]
             input_started: None,
-            #[cfg(target_os = "macos")]
-            refresh_ms: 8.333,
             #[cfg(target_os = "macos")]
             gpu_time: std::cell::Cell::new(None),
             #[cfg(any(target_os = "macos", d3d11))]
@@ -17304,7 +17300,6 @@ impl GpuRenderer {
             let frame_started = self.frame_started.map(to_host);
             let refresh_started = self.refresh_started.map(to_host);
             let input_started = self.input_started.take().map(to_host);
-            let refresh_ms = self.refresh_ms;
             let next = device.and_then(|device| {
                 present
                     .layer
@@ -17319,7 +17314,6 @@ impl GpuRenderer {
                             started: frame_started,
                             refresh_started,
                             input_at: input_started,
-                            refresh_ms,
                         },
                     )
             });
@@ -19010,13 +19004,10 @@ impl GpuRenderer {
         &mut self,
         refresh_started: Option<std::time::Instant>,
         input_started: Option<std::time::Instant>,
-        refresh_ms: f64,
+        _refresh_ms: f64,
     ) {
         self.refresh_started = refresh_started;
         self.input_started = input_started;
-        if refresh_ms.is_finite() && refresh_ms > 0. {
-            self.refresh_ms = refresh_ms;
-        }
     }
     /// Whether full-rate frames present as drawables now (macOS): the host
     /// paces them on the view's own display link then.

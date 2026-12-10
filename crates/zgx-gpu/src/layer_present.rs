@@ -637,14 +637,13 @@ impl Probe {
         drawable.present();
     }
 }
-/// Host-clock timestamps (seconds) and display refresh period for one
-/// drawable frame, used by `CAImageQueue` depth draining and presentation logs.
+/// Host-clock timestamps (seconds) for one drawable frame, used by
+/// presentation telemetry logs.
 #[derive(Clone, Copy, Default)]
 pub struct DrawableTiming {
     pub started: Option<f64>,
     pub refresh_started: Option<f64>,
     pub input_at: Option<f64>,
-    pub refresh_ms: f64,
 }
 /// When the window server showed each drawable (`addPresentedHandler`), as
 /// the gaps between successive presented drawables and the count it skipped:
@@ -738,8 +737,7 @@ impl Feedback {
         state.t2s.clear();
         state.t2s_after = state.presented.saturating_add(4);
     }
-    /// Clear `t2s` history across a `plain <-> drawable` handover so depth
-    /// draining waits for fresh samples from the newly active stream.
+    /// Clear `t2s` history across a `plain <-> drawable` handover.
     fn reset_depth_window(&self) {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         state.t2s.clear();
@@ -812,6 +810,7 @@ impl Feedback {
     }
     /// Median and latest `t2s` (refresh start to panel scanout) over the last
     /// `n` fresh post-handover/post-gap drawables.
+    #[cfg(test)]
     pub(crate) fn recent_t2s_ms(&self, n: usize) -> Option<(u64, f64, f64)> {
         let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         if n == 0 || state.presented < state.t2s_after || state.t2s.len() < n {
@@ -915,122 +914,6 @@ impl Feedback {
 /// refresh after its work completes: the system schedules them, as GPUI's.
 /// Each drawable's surface keeps what it held, so a frame repaints what
 /// changed since that drawable was last presented (`Buffer::drawable`).
-/// Queue-depth drain controller for `CAMetalLayer` drawables.
-///
-/// On macOS WindowServer, async `CAMetalLayer` drawables normally land at `N+2`
-/// (~2.0 * refresh). If warmup filled `CAImageQueue` to depth 2 (`N+3`, ~3.0 *
-/// refresh), skipping one tick drains the extra queued frame (-1 refresh latency).
-/// However, under some compositor conditions (e.g. frosted translucency or
-/// side-by-side windows) WindowServer enforces an `N+3` floor regardless of
-/// queue depth; if a completed drain fails to bring `t2s` down by at least half
-/// a refresh, latch `ineffective` so we stop injecting repeated dropped frames
-/// until `reset()` (drawable hide/resize) or `t2s` organically drops below
-/// `2.25 * refresh_ms`.
-struct DepthDrain {
-    cooldown: u32,
-    slow: u32,
-    fast: u32,
-    backoff: u32,
-    warmup_drained: bool,
-    ineffective: bool,
-    pending_check_t2s: Option<f64>,
-    last_checked_presented: u64,
-}
-impl Default for DepthDrain {
-    fn default() -> Self {
-        Self {
-            cooldown: 0,
-            slow: 0,
-            fast: 0,
-            backoff: 1,
-            warmup_drained: false,
-            ineffective: false,
-            pending_check_t2s: None,
-            last_checked_presented: 0,
-        }
-    }
-}
-impl DepthDrain {
-    fn reset(&mut self) {
-        self.cooldown = 0;
-        self.slow = 0;
-        self.fast = 0;
-        self.backoff = 1;
-        self.warmup_drained = false;
-        self.ineffective = false;
-        self.pending_check_t2s = None;
-    }
-    fn on_watch_rephase(&mut self) {
-        self.cooldown = 10;
-        self.slow = 0;
-        self.pending_check_t2s = None;
-    }
-    /// Observe fresh `t2s` telemetry for a presented drawable. Returns `true`
-    /// when the host should skip one tick to drain an extra queued frame.
-    fn observe(
-        &mut self,
-        presented: u64,
-        median_t2s: f64,
-        latest_t2s: f64,
-        refresh_ms: f64,
-    ) -> bool {
-        if self.cooldown > 0 {
-            self.cooldown -= 1;
-            return false;
-        }
-        if refresh_ms <= 2.
-            || refresh_ms >= 25.
-            || presented <= self.last_checked_presented
-            || presented < 4
-        {
-            return false;
-        }
-        self.last_checked_presented = presented;
-        let threshold_ms = refresh_ms * 2.25;
-        if let Some(before) = self.pending_check_t2s.take()
-            && median_t2s > threshold_ms
-            && median_t2s > before - refresh_ms * 0.5
-        {
-            // WindowServer stayed at the same N+3 floor after draining; stop
-            // injecting artificial frame drops until conditions change.
-            self.ineffective = true;
-            self.slow = 0;
-            return false;
-        }
-        if median_t2s > threshold_ms && latest_t2s > threshold_ms {
-            if self.ineffective {
-                return false;
-            }
-            self.fast = 0;
-            self.slow += 1;
-            let threshold = if !self.warmup_drained {
-                1
-            } else {
-                8 * self.backoff.max(1)
-            };
-            if self.slow >= threshold {
-                self.slow = 0;
-                self.cooldown = 10;
-                self.pending_check_t2s = Some(median_t2s);
-                if self.warmup_drained {
-                    self.backoff = (self.backoff.max(1) * 2).min(64);
-                } else {
-                    self.warmup_drained = true;
-                }
-                return true;
-            }
-        } else {
-            self.slow = 0;
-            self.ineffective = false;
-            self.fast = self.fast.saturating_add(1);
-            if self.fast >= 32 {
-                self.backoff = 1;
-            }
-        }
-        false
-    }
-}
-
 struct Drawables {
     layer: Retained<CAMetalLayer>,
     /// The drawable the frame being drawn presents.
@@ -1043,8 +926,6 @@ struct Drawables {
     /// and, once they do, the last wait, until the host skips a tick.
     watch: crate::phase_watch::PhaseWatch,
     rephase: Option<std::time::Duration>,
-    /// Warmup/backlog queue-depth monitor (`DepthDrain`).
-    depth_drain: DepthDrain,
 }
 /// Hides the plain layer's tiles once the video layer above it shows a
 /// frame: until then they show the frame before; after, under a window's
@@ -1649,7 +1530,6 @@ impl Layer {
             feedback: Default::default(),
             watch: Default::default(),
             rephase: None,
-            depth_drain: DepthDrain::default(),
         });
     }
     /// The next drawable for a full-rate frame of `width` by `height`
@@ -1667,7 +1547,6 @@ impl Layer {
             started,
             refresh_started,
             input_at,
-            refresh_ms,
         } = timing;
         let opaque = self.opaque.get();
         let size = CGSize::new(width as f64, height as f64);
@@ -1675,7 +1554,6 @@ impl Layer {
         let drawables = self.drawables.as_mut()?;
         if drawables.layer.drawableSize() != size {
             drawables.layer.setDrawableSize(size);
-            drawables.depth_drain.reset();
         }
         if drawables.layer.isOpaque() != opaque {
             transaction(|| drawables.layer.setOpaque(opaque));
@@ -1694,31 +1572,22 @@ impl Layer {
             drawables.layer.nextDrawable()?
         };
         let waited = asked.elapsed();
+        // Only rephase when `nextDrawable()` actually stalls on a full drawable
+        // pool (`PhaseWatch`). Speculatively skipping ticks based on `t2s` when
+        // `nextDrawable()` did not block injects visible 16.67 ms dropped frames
+        // whenever WindowServer holds an N+3 compositor floor or a single frame
+        // momentarily crosses WindowServer's tight N+2 latch deadline.
         if drawables.watch.observe(waited) {
             drawables.rephase = Some(waited);
-            drawables.depth_drain.on_watch_rephase();
-        } else if let Some((presented, median_t2s, latest_t2s)) =
-            drawables.feedback.recent_t2s_ms(3)
-            && drawables
-                .depth_drain
-                .observe(presented, median_t2s, latest_t2s, refresh_ms)
-        {
-            crate::present_log::log(|| {
-                format!(
-                    "drawables-drain t2s={median_t2s:.2}ms refresh={refresh_ms:.2}ms presented={presented}"
-                )
-            });
-            drawables.rephase = Some(std::time::Duration::from_secs_f64(median_t2s / 1e3));
         }
-        // Always attach the lightweight presented handler on async drawables so
-        // `CAImageQueue` depth draining and hardware presentation telemetry have
-        // closed-loop hardware `presentedTime` feedback. Skip transactional
-        // `plain -> drawable` handover frames AND the single frame switching
-        // `presentsWithTransaction` back to false: macOS completes those
-        // transitional drawables immediately with `presentedTime() == 0.0`,
+        // Attach the presented handler only when hardware presentation telemetry
+        // is requested (present log or drawables-vs-tiles trial). Skip
+        // transactional `plain -> drawable` handover frames AND the single frame
+        // switching `presentsWithTransaction` back to false: macOS completes
+        // those transitional drawables immediately with `presentedTime() == 0.0`,
         // which would falsely count as a skipped frame.
         let log_each = crate::present_log::enabled();
-        if !transactional && !was_transactional && (feedback || log_each || drawables.shown) {
+        if !transactional && !was_transactional && (feedback || log_each) {
             watch_presented(
                 &drawable,
                 &drawables.feedback,
@@ -1833,7 +1702,6 @@ impl Layer {
             && drawables.shown
         {
             drawables.shown = false;
-            drawables.depth_drain.reset();
             drawables.feedback.reset_depth_window();
             drawables.layer.setHidden(true);
             // Do NOT clear `drawables.layer.setContents(None)` here: unlike
@@ -2281,50 +2149,5 @@ mod feedback_tests {
         // Handover reset clears stale samples too.
         fb.reset_depth_window();
         assert!(fb.recent_t2s_ms(3).is_none());
-    }
-
-    #[test]
-    fn depth_drain_latches_ineffective_under_compositor_n_plus_3_floor() {
-        let mut drain = super::DepthDrain::default();
-        let refresh = 8.333;
-        // First N+3 sample at presented=4 triggers one warmup drain.
-        assert!(drain.observe(4, 25.0, 25.0, refresh));
-        // Cooldown suppresses 10 ticks, then WindowServer still reports 25.0 ms.
-        for p in 5..=400 {
-            assert!(
-                !drain.observe(p, 25.0, 25.0, refresh),
-                "must not repeatedly inject dropped frames when N+3 floor persists (p={p})"
-            );
-        }
-        assert!(drain.ineffective);
-        // If WindowServer organically drops back to N+2, ineffective clears
-        // and a real later backlog can still drain.
-        assert!(!drain.observe(401, 16.66, 16.66, refresh));
-        assert!(!drain.ineffective);
-        let mut drained_again = false;
-        for p in 402..=420 {
-            if drain.observe(p, 25.0, 25.0, refresh) {
-                drained_again = true;
-                break;
-            }
-        }
-        assert!(drained_again, "real backlog drains after N+2 recovery");
-    }
-
-    #[test]
-    fn depth_drain_stays_armed_when_drain_actually_reduces_latency() {
-        let mut drain = super::DepthDrain::default();
-        let refresh = 8.333;
-        assert!(drain.observe(4, 25.0, 25.0, refresh));
-        // Cooldown expires, post-drain measurement drops to N+2 (16.67 ms).
-        for p in 5..=20 {
-            assert!(!drain.observe(p, 16.67, 16.67, refresh));
-        }
-        assert!(!drain.ineffective);
-        // Reset also clears ineffective state (e.g. after hide_drawables / resize).
-        drain.ineffective = true;
-        drain.reset();
-        assert!(!drain.ineffective);
-        assert!(drain.observe(21, 25.0, 25.0, refresh));
     }
 }
