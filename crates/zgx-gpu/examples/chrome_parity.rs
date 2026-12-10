@@ -29,6 +29,8 @@ use zgx_gpu::GpuRenderer;
 
 #[path = "chrome_parity/backdrop.rs"]
 mod backdrop;
+#[path = "chrome_parity/filters.rs"]
+mod filters;
 
 const GEIST: &[u8] = include_bytes!("../../zgx-desktop/examples/support/fonts/GeistVariable.ttf");
 const INK: Color = Color(24, 24, 27, 255);
@@ -969,6 +971,7 @@ fn render(dir: &std::path::Path, scale: f32) {
     for scene in scenes()
         .into_iter()
         .chain(backdrop::scenes())
+        .chain(filters::scenes())
         .filter(chosen)
     {
         let (w, h) = (
