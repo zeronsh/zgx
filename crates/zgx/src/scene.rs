@@ -3759,6 +3759,10 @@ pub struct Scene {
     popup_anchors: Vec<(NodeId, NodeId)>,
     popups_promoted: Vec<NodeId>,
     blur_nodes: Vec<NodeId>,
+    /// Something has blended or read its backdrop (`reads_under_added`):
+    /// from then on a node coming to filter colours looks for it beneath
+    /// (`filter_over_readers`). Never cleared: a scene with none never looks.
+    read_under: bool,
     /// `paints_plainly`'s walks that ran (tests).
     #[cfg(test)]
     plain_walks_run: std::cell::Cell<usize>,
@@ -4190,6 +4194,7 @@ impl Scene {
             popup_anchors: Vec::new(),
             popups_promoted: Vec::new(),
             blur_nodes: Vec::new(),
+            read_under: false,
             #[cfg(test)]
             plain_walks_run: std::cell::Cell::new(0),
             overflow_fades: Vec::new(),
@@ -11271,6 +11276,9 @@ impl Scene {
         if self.node(id).effects == effects {
             return;
         }
+        if self.read_under {
+            self.filter_over_readers(id, &effects);
+        }
         // Shown or hidden, translucent or not: only where either is at an end.
         let old = self.node(id).effects.opacity;
         if either_at_an_end(old, effects.opacity) {
@@ -11511,11 +11519,12 @@ impl Scene {
     /// nothing for want of overlap (`Isolation::Watched`) is looked at
     /// again as the next flush starts. A colour-filtered node above it, its
     /// filter applied to each part with no layer, groups now, as CSS's
-    /// filter makes a group the blend mixes within. (A filter set later
-    /// over one already blending doesn't.)
+    /// filter makes a group the blend mixes within (and one filtered later
+    /// over it groups then: `filter_over_readers`).
     #[cold]
     #[inline(never)]
     fn reads_under_added(&mut self, id: NodeId) {
+        self.read_under = true;
         let mut current = self.node(id).parent;
         while let Some(at) = current {
             let node = self.node(at);
@@ -11524,11 +11533,7 @@ impl Scene {
             }
             let parent = node.parent;
             if at != self.root && node.effects.color_matrix().is_some() {
-                self.damage_subtree(at);
-                self.node_mut(at).set_isolation(Isolation::Grouped);
-                self.grouped.push(at);
-                self.invalidate(at, PAINT);
-                self.mark_layers_above(at);
+                self.group_now(at);
                 return;
             }
             if node.isolation() == Isolation::Watched {
@@ -11537,6 +11542,53 @@ impl Scene {
                 self.grouping = true;
             }
             current = parent;
+        }
+    }
+    /// `id` groups as CSS's filter or opacity makes it a group, at once:
+    /// its painted parts are damaged, and each layer holding it repaints.
+    fn group_now(&mut self, id: NodeId) {
+        self.damage_subtree(id);
+        self.node_mut(id).set_isolation(Isolation::Grouped);
+        self.grouped.push(id);
+        self.invalidate(id, PAINT);
+        self.mark_layers_above(id);
+    }
+    /// `id` comes to filter colours (`effects`), applied to each part with
+    /// no layer, over something it holds that blends or reads its backdrop
+    /// (`reads_under`), in its own layer (a layer inside it holds its own):
+    /// it groups now, as when the blend comes second (`reads_under_added`),
+    /// so the blend mixes within the filtered group, as CSS's.
+    #[cold]
+    #[inline(never)]
+    fn filter_over_readers(&mut self, id: NodeId, effects: &Effects) {
+        let node = self.node(id);
+        if id == self.root
+            || node.isolation() == Isolation::Grouped
+            || node.isolated
+            || node.transformed()
+            || node.effect_layer()
+            || node.effects.color_matrix().is_some()
+            || effects.color_matrix().is_none()
+        {
+            return;
+        }
+        let mut stack = std::mem::take(&mut self.overlap_stack);
+        stack.clear();
+        stack.extend(self.children_raw(self.node(id)));
+        let mut found = false;
+        while let Some(at) = stack.pop() {
+            let held = self.node(at);
+            if self.reads_under(at, held) {
+                found = true;
+                break;
+            }
+            if !(held.isolated || held.transformed() || held.effect_layer()) {
+                stack.extend(self.children_raw(held));
+            }
+        }
+        self.overlap_stack = stack;
+        if found {
+            self.group_now(id);
         }
     }
     /// Whether anything `id` paints overlaps anything else it paints, as far
@@ -11742,6 +11794,9 @@ impl Scene {
     // so the public setter does not gain calls from the style specialization.
     #[inline(always)]
     fn effects_changing(&mut self, id: NodeId, effects: &Effects) {
+        if self.read_under {
+            self.filter_over_readers(id, effects);
+        }
         // Shown or hidden, translucent or not: only where either is at an end.
         let old = self.node(id).effects.opacity;
         if either_at_an_end(old, effects.opacity) {
