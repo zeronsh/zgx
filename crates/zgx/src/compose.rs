@@ -10901,7 +10901,7 @@ fn mount_image(
     source: Signal<Option<std::sync::Arc<crate::image::ImageData>>>,
     fit: Signal<crate::style::ImagePlacement>,
 ) {
-    use crate::scene::{Style, Transform};
+    use crate::scene::Style;
     let viewport = ui.container(
         root,
         Layout::Overlay,
@@ -10959,20 +10959,27 @@ fn mount_image(
                 ..Default::default()
             },
         );
+        // Placed by layout, not a translation: with a pixel scale its box
+        // is snapped where it lies, each edge rounded, as Chrome paints an
+        // image (a translation is kept exact on a box snapped without it:
+        // 46.67 high at 36.67 was rows 37 to 83, Chrome's 37 to 82).
+        let at = |offset: f32| Some(crate::layout::Length::Px(offset));
+        let inset = crate::layout::LayoutOptions {
+            inset: crate::layout::EdgeLengths {
+                left: at((width - image_width) * placement.position.0),
+                top: at((height - image_height) * placement.position.1),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
         scene.set_style(
             bitmap,
             Style {
+                layout_options: Some(std::sync::Arc::new(inset)),
                 width: Some(image_width),
                 height: Some(image_height),
                 absolute: true,
                 ..Default::default()
-            },
-        );
-        scene.set_transform(
-            bitmap,
-            Transform {
-                x: (width - image_width) * placement.position.0,
-                y: (height - image_height) * placement.position.1,
             },
         );
     });
