@@ -296,6 +296,40 @@ set_selection_bytes :: proc(r: Ref, anchor: int, focus := -1) -> bool {
 replace_selection :: proc(r: Ref, text: string) -> bool {
 	return zgx_ref_replace_selection(rawptr(r), raw_data(text), uint(len(text)))
 }
+// A caret move or a deletion `edit` runs, as its key does it (Luau's
+// `el:edit`).
+Edit :: enum u32 {
+	Left,
+	Right,
+	Word_Left,
+	Word_Right,
+	Line_Start,
+	Line_End,
+	Paragraph_Up,
+	Paragraph_Down,
+	Paragraph_Start_Up,
+	Paragraph_Start_Down,
+	Document_Start,
+	Document_End,
+	Backspace,
+	Delete_Word_Backward,
+	Delete_Forward,
+	Delete_Word_Forward,
+	Delete_To_Line_Start,
+	Delete_To_Line_End,
+	Transpose,
+}
+// Runs `e` on an input as its key would, a move extending the selection
+// with `extend` (one step of undo for a change): whether the selection or
+// the text changed. False for other elements, and for a change to a
+// read-only field.
+edit :: proc(r: Ref, e: Edit, extend := false) -> bool {return zgx_ref_edit(rawptr(r), u32(e), extend)}
+// Bounds an input's undo and redo stacks each to `entries` steps and
+// `bytes` of the text they keep: a long log's field that keeps little
+// history. False for other elements.
+set_history_limits :: proc(r: Ref, entries, bytes: int) -> bool {
+	return zgx_ref_history_limits(rawptr(r), u64(max(entries, 0)), u64(max(bytes, 0)))
+}
 // How far a scroll view or list is scrolled along its axis and how far it
 // can go, in points; `at_start`, `at_end` within half a point of either.
 // Not ok for other elements.

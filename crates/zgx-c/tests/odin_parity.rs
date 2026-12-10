@@ -460,6 +460,10 @@ const ZGX_MODULES: &[&str] = &[
     "semantics",
     "actions",
     "keyed",
+    "text",
+    "text_layout",
+    "rich_text",
+    "text_edit",
 ];
 
 /// The public app-facing Rust API: `rust:zgx::compose::<element>`,

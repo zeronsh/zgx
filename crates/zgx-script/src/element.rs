@@ -1625,6 +1625,55 @@ impl UserData for ElementUd {
             settle(lua);
             Ok(true)
         });
+        // A caret move or a deletion, as its key does it: `el:edit("word_left")`,
+        // `el:edit("line_end", true)` extending the selection there,
+        // `el:edit("delete_word_backward")` (one step of undo). Whether the
+        // selection or the text changed; false for other elements, and for
+        // a change to a read-only field.
+        methods.add_method("edit", |lua, e, (name, extend): (String, Option<bool>)| {
+            let Some(edit) = zgx::text_edit::EditAction::parse(&name) else {
+                let names: Vec<_> = zgx::text_edit::EditAction::ALL
+                    .iter()
+                    .map(|(n, _)| *n)
+                    .collect();
+                return Err(mlua::Error::runtime(format!(
+                    "el:edit(`{name}`): one of {}",
+                    names.join(", ")
+                )));
+            };
+            settle(lua);
+            let Some(editor) = e.0.handle.get().and_then(NodeHandle::editor) else {
+                return Ok(false);
+            };
+            let changed =
+                off_clock(lua, |_| editor.edit(edit, extend.unwrap_or(false))).unwrap_or(false);
+            // The state it is bound to holds the new text when this returns.
+            settle(lua);
+            Ok(changed)
+        });
+        // Its undo and redo stacks bounded each to `entries` steps and
+        // `bytes` of the text they keep: a long log's field that keeps
+        // little history. False for other elements.
+        methods.add_method(
+            "set_history_limits",
+            |_, e, (entries, bytes): (f64, f64)| {
+                let Some(editor) = e.0.handle.get().and_then(NodeHandle::editor) else {
+                    return Ok(false);
+                };
+                let clamp = |n: f64| {
+                    if n >= usize::MAX as f64 {
+                        usize::MAX
+                    } else {
+                        n.max(0.) as usize
+                    }
+                };
+                editor
+                    .editor
+                    .borrow_mut()
+                    .set_history_limits(clamp(entries), clamp(bytes));
+                Ok(true)
+            },
+        );
         // A picture of the element as the window last showed it, at most
         // `max_width` pixels wide (480 if not given): the `src` of an image
         // showing it, replaced on each call; nil if it is not laid out, or

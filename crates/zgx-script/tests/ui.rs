@@ -5603,6 +5603,56 @@ fn a_progress_bar_takes_a_number_or_a_function() {
     assert!(h.find("number").is_some() && h.find("function").is_some());
 }
 
+/// `el:edit` moves the caret and deletes as keys do, a move extending the
+/// selection with `extend`; `el:set_history_limits` bounds what undo keeps.
+#[test]
+fn an_input_moves_and_deletes_as_its_keys_do() {
+    let mut h = Harness::inline(
+        r##"local text = ui.state("text", "one two three")
+        local box = ui.ref()
+        local said = ui.state("said", "")
+        local function run(name, extend)
+            local el = box:get()
+            local changed = el:edit(name, extend)
+            local a, f = el:selection()
+            said:set(string.format("%s %d %d %s", tostring(changed), a, f, text:get()))
+        end
+        ui.command { id = "end", run = function() box:get():set_selection(13) end }
+        ui.command { id = "word_left", run = function() run("word_left", true) end }
+        ui.command { id = "delete", run = function() run("backspace") end }
+        ui.command { id = "again", run = function() run("document_end") end }
+        ui.command { id = "undo", run = function() said:set(tostring(ui.editor.undo(box:get()))) end }
+        ui.command { id = "limit", run = function() box:get():set_history_limits(0, 0) end }
+        ui.command { id = "bad", run = function()
+            local _, err = pcall(function() box:get():edit("sideways") end)
+            said:set(tostring(err))
+        end }
+        return ui.column {
+            ui.input { id = "box", ref = box, value = text, w = 200 },
+            ui.text { id = "said", "{said}" },
+        }"##,
+    );
+    h.frames(1);
+    assert_eq!(h.host.error().get(), None);
+    let run = |h: &mut Harness, command: &str| {
+        assert!(h.host.run_command(command), "{command}");
+        h.frames(1);
+        h.text("said")
+    };
+    run(&mut h, "end");
+    assert_eq!(run(&mut h, "word_left"), "true 13 8 one two three");
+    assert_eq!(run(&mut h, "delete"), "true 8 8 one two ");
+    assert_eq!(run(&mut h, "again"), "false 8 8 one two ");
+    assert_eq!(run(&mut h, "undo"), "true");
+    // Nothing kept: nothing to undo.
+    run(&mut h, "end");
+    run(&mut h, "word_left");
+    run(&mut h, "delete");
+    run(&mut h, "limit");
+    assert_eq!(run(&mut h, "undo"), "false");
+    assert!(run(&mut h, "bad").contains("el:edit(`sideways`): one of left, right"));
+}
+
 #[test]
 fn a_paste_is_heard_first_and_may_be_taken() {
     let mut h = Harness::inline(

@@ -313,6 +313,8 @@ foreign lib {
 	zgx_ref_selection :: proc(r: rawptr, bytes: bool, out: ^[2]u64) -> bool ---
 	zgx_ref_set_selection :: proc(r: rawptr, anchor, focus: u64, bytes: bool) -> bool ---
 	zgx_ref_replace_selection :: proc(r: rawptr, text: [^]u8, len: uint) -> bool ---
+	zgx_ref_edit :: proc(r: rawptr, edit: u32, extend: bool) -> bool ---
+	zgx_ref_history_limits :: proc(r: rawptr, entries, bytes: u64) -> bool ---
 	zgx_ref_scroll_info :: proc(r: rawptr, out: ^[2]f32) -> bool ---
 	zgx_ref_text_metrics :: proc(r: rawptr, width: f32, out: ^Text_Metrics) -> bool ---
 	zgx_ref_snapshot :: proc(r: rawptr, max_width: u32) -> rawptr ---
@@ -349,6 +351,7 @@ foreign lib {
 	zgx_state_text_new :: proc(runtime: Raw_Runtime, text: [^]u8, len: uint) -> rawptr ---
 	zgx_state_text_get :: proc(state: rawptr, out: [^]u8, cap: uint) -> uint ---
 	zgx_state_text_set :: proc(state: rawptr, text: [^]u8, len: uint) ---
+	zgx_state_text_append :: proc(state: rawptr, text: [^]u8, len: uint) ---
 	zgx_state_text_release :: proc(state: rawptr) ---
 	zgx_ids_on :: proc() ---
 	zgx_tab_label :: proc(out: rawptr, label: Raw_Str, closable: bool) ---

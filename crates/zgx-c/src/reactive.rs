@@ -691,6 +691,46 @@ pub unsafe extern "C" fn zgx_ref_replace_selection(
     true
 }
 
+/// Runs edit `edit` on an input as its key would (`zgx::text_edit::EditAction`'s
+/// order: 0 left … 18 transpose), a move extending the selection with
+/// `extend`: whether the selection or the text changed. False for other
+/// elements, an edit past the last, and a change to a read-only field.
+///
+/// # Safety
+/// `r` is a live ref.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_ref_edit(r: *const c_void, edit: u32, extend: bool) -> bool {
+    let Some(&(_, edit)) = zgx::text_edit::EditAction::ALL.get(edit as usize) else {
+        return false;
+    };
+    // SAFETY: the caller's.
+    unsafe { editor_of(r) }.is_some_and(|editor| editor.edit(edit, extend))
+}
+
+/// Bounds an input's undo and redo stacks each to `entries` steps and
+/// `bytes` of the text they keep (`TextEditor::set_history_limits`): a
+/// long log's field that keeps little history. False for other elements.
+///
+/// # Safety
+/// `r` is a live ref.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zgx_ref_history_limits(
+    r: *const c_void,
+    entries: u64,
+    bytes: u64,
+) -> bool {
+    // SAFETY: the caller's.
+    let Some(editor) = (unsafe { editor_of(r) }) else {
+        return false;
+    };
+    let clamp = |n: u64| usize::try_from(n).unwrap_or(usize::MAX);
+    editor
+        .editor
+        .borrow_mut()
+        .set_history_limits(clamp(entries), clamp(bytes));
+    true
+}
+
 /// How far a scroll view or list is scrolled along its axis and how far
 /// it can go, in points, written to `out`. False for other elements.
 ///

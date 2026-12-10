@@ -1303,6 +1303,28 @@ export type Socket = {
 	reconnect: () -> (),
 }
 
+-- A caret move or a deletion `el:edit` runs.
+export type EditName =
+	| "left"
+	| "right"
+	| "word_left"
+	| "word_right"
+	| "line_start"
+	| "line_end"
+	| "paragraph_up"
+	| "paragraph_down"
+	| "paragraph_start_up"
+	| "paragraph_start_down"
+	| "document_start"
+	| "document_end"
+	| "backspace"
+	| "delete_word_backward"
+	| "delete_forward"
+	| "delete_word_forward"
+	| "delete_to_line_start"
+	| "delete_to_line_end"
+	| "transpose"
+
 -- A mounted node a script reaches: through `on_mount`, `on_resize`, a ref
 -- or an animation's function values.
 declare extern type Element with
@@ -1351,6 +1373,12 @@ declare extern type Element with
 	-- The selection replaced by `text`, as typing it would (one step of
 	-- undo): a search's Replace.
 	function replace_selection(self, text: string): boolean
+	-- A caret move or a deletion, as its key does it, a move extending the
+	-- selection with `extend`: whether the selection or the text changed.
+	function edit(self, edit: EditName, extend: boolean?): boolean
+	-- Its undo and redo stacks bounded each to `entries` steps and `bytes`
+	-- of the text they keep: false for other elements.
+	function set_history_limits(self, entries: number, bytes: number): boolean
 	-- An editor's text measured at `width` points, whatever its own size,
 	-- without insets or placeholder: its widest hard line, its height
 	-- wrapped at `width`. Read in an effect, it follows the text, an IME

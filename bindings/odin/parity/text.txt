@@ -144,3 +144,83 @@ rust:zgx::i18n::Pattern::parse         t
 rust:zgx::i18n::plural_categories      not-for-apps: the plural cases a locale needs, as zgx's lint checks locale files with
 rust:zgx::i18n::set_system_languages   not-for-apps: the desktop host telling zgx how to read the system's preferred languages
 rust:zgx::i18n::system_languages       set_locale
+rust:zgx::rich_text                    rich
+rust:zgx::rich_text::Decoration                          span
+rust:zgx::rich_text::Decoration::color                   underline_color
+rust:zgx::rich_text::Decoration::line                    strike
+rust:zgx::rich_text::Decoration::line_style              underline_style
+rust:zgx::rich_text::Decoration::new                     span
+rust:zgx::rich_text::Decoration::offset                  underline_offset
+rust:zgx::rich_text::Decoration::offset_px               underline_offset
+rust:zgx::rich_text::Decoration::thickness               underline_thickness
+rust:zgx::rich_text::INLINE_BOX_CHAR                     not-for-apps: the character an inline box stands as in a rich text's string, which inline_box puts there
+rust:zgx::rich_text::INLINE_BOX_TEXT                     not-for-apps: the character an inline box stands as in a rich text's string, which inline_box puts there
+rust:zgx::rich_text::InlineAlign                         inline_box
+rust:zgx::rich_text::InlineBox                           inline_box
+rust:zgx::rich_text::InlineBox::extents                  inline_box
+rust:zgx::rich_text::InlineBox::new                      inline_box
+rust:zgx::rich_text::LineStyle                           Underline_Style
+rust:zgx::rich_text::RichText                            rich
+rust:zgx::rich_text::RichText::has_inline_boxes          not-for-apps: whether a paragraph holds inline boxes, which its layout reads
+rust:zgx::rich_text::RichText::inline_boxes              not-for-apps: a paragraph's inline boxes as its layout places them
+rust:zgx::rich_text::RichText::min_content_lines         not-for-apps: a paragraph's narrowest lines, which layout sizes a box that fits its content by
+rust:zgx::rich_text::RichText::new                       rich
+rust:zgx::rich_text::RichText::options                   rich
+rust:zgx::rich_text::RichText::recoloured                not-for-apps: a paragraph with its colours changed and its shaping kept, which a theme's change makes
+rust:zgx::rich_text::RichText::remade                    not-for-apps: a paragraph made again from its runs, which the scene does as one changes
+rust:zgx::rich_text::RichText::runs                      span
+rust:zgx::rich_text::RichText::same_shape                not-for-apps: whether two paragraphs lay out alike, which the scene compares to skip shaping
+rust:zgx::rich_text::RichText::storage_bytes             not-for-apps: the memory a paragraph holds, for zgx's memory reports
+rust:zgx::rich_text::RichText::text                      rich
+rust:zgx::rich_text::RichText::text_arc                  rich
+rust:zgx::rich_text::RichText::with_box_sizes            not-for-apps: a paragraph with its inline boxes' sizes, which layout gives it as it measures them
+rust:zgx::rich_text::RichText::with_inline_boxes         inline_box
+rust:zgx::rich_text::RichText::with_options              rich
+rust:zgx::rich_text::TextMeasure                         measure_text
+rust:zgx::rich_text::TextMeasure::measure                measure_text
+rust:zgx::rich_text::TextRun                             span
+rust:zgx::rich_text::fallback_measure                    measure_text
+rust:zgx::text_layout                  measure_text
+rust:zgx::text_layout::FallbackTextLayout                not-for-apps: the layout zgx measures with where no fonts are loaded (a headless test's), which measure_text uses there by itself
+rust:zgx::text_layout::FontFamily                        font_name
+rust:zgx::text_layout::FontFeatures                      font_features
+rust:zgx::text_layout::FontFeatures::han                 lang
+rust:zgx::text_layout::FontFeatures::han_of              lang
+rust:zgx::text_layout::FontFeatures::hyphens             font_features
+rust:zgx::text_layout::FontFeatures::is_inline_box       not-for-apps: whether a run's features are an inline box's, which inline_box sets and layout reads
+rust:zgx::text_layout::FontFeatures::new                 font_features
+rust:zgx::text_layout::FontFeatures::settings            font_features
+rust:zgx::text_layout::FontFeatures::storage_bytes       not-for-apps: the memory a run's features hold, for zgx's memory reports
+rust:zgx::text_layout::FontFeatures::with_han            lang
+rust:zgx::text_layout::FontFeatures::with_hyphens        font_features
+rust:zgx::text_layout::FontFeatures::without_inline_box  not-for-apps: a run's features without its inline box, which an ellipsis cut from a box's run takes
+rust:zgx::text_layout::FontStyle                         Text_Style
+rust:zgx::text_layout::FontStyle::storage_bytes          not-for-apps: the memory a run's style holds, for zgx's memory reports
+rust:zgx::text_layout::FontTextShaper                    not-for-apps: the shaper a desktop host gives the scene, with the fonts it loaded (load_font adds to them)
+rust:zgx::text_layout::GraphemeRanges                    odin-core: core:unicode/utf8's decode_grapheme_clusters splits a string into what reads as one character
+rust:zgx::text_layout::HYPHENATION                       not-for-apps: whether this build of zgx hyphenates, which font_features "hyphens" asks of it
+rust:zgx::text_layout::LetterSpacing                     letter_spacing
+rust:zgx::text_layout::LetterSpacing::cell               letter_spacing
+rust:zgx::text_layout::LetterSpacing::cells              letter_spacing
+rust:zgx::text_layout::LetterSpacing::pixels             letter_spacing
+rust:zgx::text_layout::LetterSpacing::px                 letter_spacing
+rust:zgx::text_layout::LineCarets                        not-for-apps: the caret places a laid-out line gives a field, which it moves through itself
+rust:zgx::text_layout::LineHeight                        line_height
+rust:zgx::text_layout::LineHeight::pixels                line_height
+rust:zgx::text_layout::LineHeight::px                    line_height
+rust:zgx::text_layout::LineHeight::resolve               line_height
+rust:zgx::text_layout::TextAffinity                      not-for-apps: which side of a line break a caret draws at, which a field keeps as it is clicked or moved through
+rust:zgx::text_layout::TextAlign                         align
+rust:zgx::text_layout::TextLayout                        not-for-apps: a laid-out paragraph as the renderer and fields read it (text_metrics and measure_text give its sizes)
+rust:zgx::text_layout::TextOptions                       Text_Style
+rust:zgx::text_layout::TextOverflow                      truncate
+rust:zgx::text_layout::TextPosition                      Caret
+rust:zgx::text_layout::TextShaper                        not-for-apps: what shapes and lays out text for the scene, which a desktop host gives it (load_font adds fonts)
+rust:zgx::text_layout::TextUnderline                     underline_offset
+rust:zgx::text_layout::TextUnderline::new                underline_offset
+rust:zgx::text_layout::TextUnderline::offset             underline_offset
+rust:zgx::text_layout::break_opportunities               not-for-apps: where a paragraph's lines may break, which layout reads
+rust:zgx::text_layout::empty_line_width                  not-for-apps: how wide an empty line's caret room is, which a field's layout reads
+rust:zgx::text_layout::grapheme_ranges                   odin-core: core:unicode/utf8's decode_grapheme_clusters splits a string into what reads as one character
+rust:zgx::text_layout::has_rtl                           not-for-apps: whether a text runs right to left, which a field's arrows read to go the way it shows
+rust:zgx::text_layout::min_content_lines                 not-for-apps: a paragraph's narrowest lines, which layout sizes a box that fits its content by

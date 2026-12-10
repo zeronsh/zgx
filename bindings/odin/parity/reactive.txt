@@ -2,6 +2,7 @@
 # One line per item: its Odin proc, or an exception with its reason
 # (crates/zgx-c/tests/odin_parity.rs).
 Element.blur                      blur
+Element.edit                      edit
 Element.focus                     focus
 Element.has_class                 luau-only: a script reads back what it declared on an element it reached by an event or a selector; Odin reaches elements only through its own refs, whose id and class it gave them
 Element.height                    ref_bounds
@@ -15,6 +16,7 @@ Element.scroll_to_row             scroll_to_row
 Element.select_all                select_all
 Element.selection                 selection
 Element.selection_bytes           selection_bytes
+Element.set_history_limits        set_history_limits
 Element.set_selection             set_selection
 Element.set_selection_bytes       set_selection_bytes
 Element.snapshot                  snapshot
