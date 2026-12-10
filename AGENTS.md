@@ -1,6 +1,6 @@
 # Working on zgx
 
-zgx is a retained-mode GUI framework: Rust core (`crates/zgx`), the component library built on it (`crates/zgx-components`: data grid, tree, dates, combobox, tabs, toasts…), wgpu renderer (`crates/zgx-gpu`), winit desktop host (`crates/zgx-desktop`), Luau scripting (`crates/zgx-script`, the components' `ui.*` behind its default `components` feature). Read `README.md` once, then the doc for what you touch.
+zgx is a retained-mode GUI framework: Rust core (`crates/zgx`), the component library built on it (`crates/zgx-components`: data grid, tree, dates, combobox, tabs, toasts…), wgpu renderer (`crates/zgx-gpu`), the animation engine every language shares (`crates/zgx-anime`: easings, animated values), winit desktop host (`crates/zgx-desktop`), Luau scripting (`crates/zgx-script`, the components' `ui.*` behind its default `components` feature). Read `README.md` once, then the doc for what you touch.
 
 ## Build, run, test
 

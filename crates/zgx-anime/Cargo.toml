@@ -1,0 +1,15 @@
+[package]
+name = "zgx-anime"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+readme = "README.md"
+rust-version.workspace = true
+description = "zgx's animation engine: easings (anime.js's and CSS's timing functions), animated values and their interpolation, staggers and SVG motion paths. Shared by zgx-script, zgx-c and Rust apps; an app that doesn't animate pays nothing."
+keywords = ["gui", "ui", "animation", "easing"]
+categories = ["gui"]
+
+[dependencies]
+# Canvas paths, measured for motion along them (`svg::canvas_length`).
+zgx = { path = "../zgx", version = "0.2.1", default-features = false }

@@ -1,5 +1,6 @@
 //! The `anime` global: anime.js v4's API for scripts. Methods work both as
 //! `anim.play()` (as in JavaScript) and `anim:play()`.
+use super::ease::At as _;
 use super::{
     build::{self, Ctx, Params, TlOp},
     ease::{Ease, Spring},

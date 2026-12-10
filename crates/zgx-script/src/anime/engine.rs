@@ -4,6 +4,7 @@
 //! Nothing runs while nothing plays: the task waits without asking for
 //! frames. Script code runs per frame only for callbacks a script set
 //! (`onUpdate`, `onRender`, function eases or modifiers).
+use super::ease::At as _;
 use super::{
     ease::Ease,
     param::{ClipOwner, Func, Tbl},

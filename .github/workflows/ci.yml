@@ -372,6 +372,9 @@ jobs:
       # what the i18n lint finds, and each feature may add lazy `ui`
       # modules (`lazy_ui::` checks each against what its maker sets).
       - run: cargo test -p zgx-script --all-features --lib --bins --tests --locked
+      # The animation engine zgx-script, zgx-c and Rust apps share: its eases
+      # against CSS's and anime.js's, its values, staggers and paths.
+      - run: cargo test -p zgx-anime --locked
       # The one test gated on `not(feature = "gltf")` with `scene3d` on.
       - run: "cargo test -p zgx-script --features scene3d --test ui --locked -- scene3d::"
       # Devtools tracing (zgx's `trace`, off by default; zgx-script's

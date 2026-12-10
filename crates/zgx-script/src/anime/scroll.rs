@@ -3,6 +3,7 @@
 //! It reacts to the container's scroll offset (no polling): with `sync`, the
 //! animation follows the scroll (exactly, eased, or smoothed over frames);
 //! without, it plays on entering and reverses on leaving (`repeat`).
+use super::ease::At as _;
 use super::{
     build::{self, Ctx},
     ease::Ease,
