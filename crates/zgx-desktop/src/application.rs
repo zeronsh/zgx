@@ -1353,6 +1353,32 @@ impl Rest {
 /// A window that has presented nothing for this long releases animation-only
 /// renderer memory.
 const TRIM_DELAY: std::time::Duration = std::time::Duration::from_millis(1500);
+/// Minimum interval between repeated idle trims while a window still has
+/// active frame demand (e.g. a continuous `anime.createTimer` such as an FPS
+/// counter that only repaints when its number dips). Without this floor, a
+/// full script GC + drawable teardown stall causes the timer to dip and repaint,
+/// re-arming another trim 1.5 s later in an infinite stutter loop.
+const ANIMATING_TRIM_INTERVAL: std::time::Duration = std::time::Duration::from_secs(30);
+/// When an overdue trim should be deferred instead of running right now.
+fn defer_trim_until(
+    now: std::time::Instant,
+    scrolling: bool,
+    wants_frame: bool,
+    stage: TrimStage,
+    last_trim_at: Option<std::time::Instant>,
+) -> Option<std::time::Instant> {
+    if scrolling {
+        return Some(now + TRIM_DELAY);
+    }
+    if wants_frame
+        && stage == TrimStage::Trim
+        && let Some(last) = last_trim_at
+        && now.saturating_duration_since(last) < ANIMATING_TRIM_INTERVAL
+    {
+        return Some(last + ANIMATING_TRIM_INTERVAL);
+    }
+    None
+}
 /// A window idle this long past that gives back its GPU queue
 /// (`GpuRenderer::rest_queue`): idle that long, a queue starts as slowly as a
 /// new one, so the next frame pays no more for it than it would anyway.
@@ -2139,6 +2165,8 @@ struct Host {
     /// What `trim_at` is for: renderer memory, then the GPU queue
     /// (`QUEUE_REST_DELAY`), then the glyph atlas (`ATLAS_TRIM_DELAY`).
     trim_stage: TrimStage,
+    /// When `TrimStage::Trim` last ran (`ANIMATING_TRIM_INTERVAL`).
+    last_trim_at: Option<std::time::Instant>,
     /// What's owed at rest after the trim (`TrimStage::Rest`).
     rest: Rest,
     /// When this window last gave its GPU queue back, while no frame has used
@@ -2595,6 +2623,7 @@ impl Host {
             refresh_frame: false,
             trim_at: None,
             trim_stage: TrimStage::Trim,
+            last_trim_at: None,
             rest: Rest::none(),
             queue_rested: None,
             lone_wake: None,
@@ -3333,7 +3362,11 @@ impl Host {
                 self.native
                     .plan(&scene, &window, renderer, self.scale_factor as f32, zoom)?
             }
-            _ => Vec::new(),
+            Some(renderer) => {
+                renderer.present_with_native_views(false);
+                Vec::new()
+            }
+            None => Vec::new(),
         };
         let extended;
         let damage = if planned.is_empty() || forced {
@@ -7140,82 +7173,94 @@ impl Host {
             self.frame_save_at = None;
             self.save_frame();
         }
-        if self
-            .release_images_at
-            .is_some_and(|at| std::time::Instant::now() >= at)
-        {
-            self.release_images_at = None;
-            zgx::image::release_decoded();
-        }
-        if self
-            .release_rows_at
-            .is_some_and(|at| std::time::Instant::now() >= at)
-        {
-            self.release_rows_at = None;
-            self.context.ui.release_kept_rows()?;
-            // And what that freed goes back to the system: a whole trim, which
-            // owes what goes later at rest again.
-            self.trim_at = Some(std::time::Instant::now());
-            self.trim_stage = TrimStage::Trim;
-        }
-        if self
-            .trim_at
-            .is_some_and(|at| std::time::Instant::now() >= at)
-        {
-            self.trim_at = None;
-            if self.trim_stage == TrimStage::Trim {
-                // What a large removal left where no frame came to free it,
-                // and garbage scripts made (`zgx::idle`), first: what they
-                // free, the trims below give back.
-                while self.context.ui.reclaim(zgx::widgets::RECLAIM_BUDGET) {}
-                zgx::idle::trim(&self.context.ui.runtime);
-                if let Some(renderer) = &mut self.renderer {
-                    renderer.trim();
-                }
-                // What goes later, each at its own delay past this trim: the
-                // glyph atlas (a window that grew one), and Metal's queue once
-                // a frame would find it cold anyway.
-                self.rest = self.rest.after_trim(
-                    std::time::Instant::now(),
-                    self.renderer.as_ref().is_some_and(|r| r.atlas_grown()),
-                    self.renderer.is_some() && cfg!(target_os = "macos"),
-                );
-                // A lone wake gives the queue back now (`lone_wake`).
-                if queue_rests_at_trim(self.lone_wake.take(), self.context.ui.acted_at())
-                    && *QUEUE_REST_LONE
-                    && self.rest.queue
-                {
-                    self.rest.queue = false;
-                    if let Some(renderer) = &mut self.renderer {
-                        renderer.rest_queue();
-                    }
-                    self.queue_rested = Some(std::time::Instant::now());
-                }
-                self.trim_stage = TrimStage::Rest;
-                self.native.trim();
-                self.context.ui.scene.borrow_mut().rest();
-                self.context.ui.semantics.borrow_mut().rest();
-                zgx::theme::Themes::of(&self.context.ui.runtime).rest();
-                self.tree.rest();
-                release_freed_heap();
+        let idle_now = std::time::Instant::now();
+        let scrolling_now = self.scroll_live(idle_now);
+        if self.release_images_at.is_some_and(|at| idle_now >= at) {
+            if scrolling_now {
+                self.release_images_at = Some(idle_now + TRIM_DELAY);
             } else {
-                let now = std::time::Instant::now();
-                if self.rest.atlas && now >= self.rest.at + ATLAS_TRIM_DELAY {
-                    self.rest.atlas = false;
-                    if let Some(renderer) = &mut self.renderer {
-                        renderer.trim_atlas();
-                    }
-                }
-                if self.rest.queue && now >= self.rest.at + QUEUE_REST_DELAY {
-                    self.rest.queue = false;
-                    if let Some(renderer) = &mut self.renderer {
-                        renderer.rest_queue();
-                    }
-                    self.queue_rested = Some(now);
-                }
+                self.release_images_at = None;
+                zgx::image::release_decoded();
             }
-            // The next of what's still owed.
-            self.trim_at = self.rest.next();
+        }
+        if self.release_rows_at.is_some_and(|at| idle_now >= at) {
+            if scrolling_now {
+                self.release_rows_at = Some(idle_now + TRIM_DELAY);
+            } else {
+                self.release_rows_at = None;
+                self.context.ui.release_kept_rows()?;
+                // And what that freed goes back to the system: a whole trim, which
+                // owes what goes later at rest again.
+                self.trim_at = Some(idle_now);
+                self.trim_stage = TrimStage::Trim;
+            }
+        }
+        if self.trim_at.is_some_and(|at| idle_now >= at) {
+            if let Some(until) = defer_trim_until(
+                idle_now,
+                scrolling_now,
+                self.frames.wants_frame(),
+                self.trim_stage,
+                self.last_trim_at,
+            ) {
+                self.trim_at = Some(until);
+            } else {
+                self.trim_at = None;
+                if self.trim_stage == TrimStage::Trim {
+                    self.last_trim_at = Some(idle_now);
+                    // What a large removal left where no frame came to free it,
+                    // and garbage scripts made (`zgx::idle`), first: what they
+                    // free, the trims below give back.
+                    while self.context.ui.reclaim(zgx::widgets::RECLAIM_BUDGET) {}
+                    zgx::idle::trim(&self.context.ui.runtime);
+                    if let Some(renderer) = &mut self.renderer {
+                        renderer.trim();
+                    }
+                    // What goes later, each at its own delay past this trim: the
+                    // glyph atlas (a window that grew one), and Metal's queue once
+                    // a frame would find it cold anyway.
+                    self.rest = self.rest.after_trim(
+                        std::time::Instant::now(),
+                        self.renderer.as_ref().is_some_and(|r| r.atlas_grown()),
+                        self.renderer.is_some() && cfg!(target_os = "macos"),
+                    );
+                    // A lone wake gives the queue back now (`lone_wake`).
+                    if queue_rests_at_trim(self.lone_wake.take(), self.context.ui.acted_at())
+                        && *QUEUE_REST_LONE
+                        && self.rest.queue
+                    {
+                        self.rest.queue = false;
+                        if let Some(renderer) = &mut self.renderer {
+                            renderer.rest_queue();
+                        }
+                        self.queue_rested = Some(std::time::Instant::now());
+                    }
+                    self.trim_stage = TrimStage::Rest;
+                    self.native.trim();
+                    self.context.ui.scene.borrow_mut().rest();
+                    self.context.ui.semantics.borrow_mut().rest();
+                    zgx::theme::Themes::of(&self.context.ui.runtime).rest();
+                    self.tree.rest();
+                    release_freed_heap();
+                } else {
+                    let now = std::time::Instant::now();
+                    if self.rest.atlas && now >= self.rest.at + ATLAS_TRIM_DELAY {
+                        self.rest.atlas = false;
+                        if let Some(renderer) = &mut self.renderer {
+                            renderer.trim_atlas();
+                        }
+                    }
+                    if self.rest.queue && now >= self.rest.at + QUEUE_REST_DELAY {
+                        self.rest.queue = false;
+                        if let Some(renderer) = &mut self.renderer {
+                            renderer.rest_queue();
+                        }
+                        self.queue_rested = Some(now);
+                    }
+                }
+                // The next of what's still owed.
+                self.trim_at = self.rest.next();
+            }
         }
         loop {
             let task = self.pending.borrow_mut().pop_front();
@@ -7571,6 +7616,9 @@ impl Host {
         #[cfg(target_os = "macos")]
         if let Some(link) = &mut self.display_link {
             let refresh = 1. / self.frame_interval.as_secs_f64();
+            let panel_max = link
+                .max_refresh_hz()
+                .map_or(refresh, |hz| refresh.max(hz as f64));
             // Scrolling and other input run at the display's full rate: frames
             // paced to a reduced rate (animations that asked for one) would
             // otherwise hold what input changed until their next tick, a drag
@@ -7578,8 +7626,8 @@ impl Host {
             let inputting = self.input_until.is_some_and(|until| now < until);
             let rate = self
                 .frames
-                .demanded_rate(refresh)
-                .filter(|rate| !scrolling && !inputting && *rate < refresh - 0.5);
+                .demanded_rate(panel_max)
+                .filter(|rate| !scrolling && !inputting && *rate < panel_max - 0.5);
             // Animating at the display's rate, or scrolling into CAMetalLayer
             // drawables, the link paces every frame: locked to the display (and
             // in phase with the layer's drawable pool via `CADisplayLink`),
@@ -7609,7 +7657,7 @@ impl Host {
             // 8.0%, near a composited view's 9.1%.
             link.set_view_clock(drawables);
             if wanted && drawables {
-                link.set_preferred_rate_with_max(refresh as f32, rate);
+                link.set_preferred_rate(rate);
             }
             // Once the link has reported the grid, the timer continues it:
             // a scroll starting after a pause, or the grid going stale, keeps
@@ -10538,6 +10586,42 @@ mod tests {
         );
         // A queue that never rested (a window's first frames): not lone.
         assert_eq!(lone_wake(None, tick), None);
+    }
+    #[test]
+    fn idle_trim_defers_while_scrolling_or_repeatedly_animating() {
+        use super::{ANIMATING_TRIM_INTERVAL, TRIM_DELAY, TrimStage, defer_trim_until};
+        let now = std::time::Instant::now();
+        // Live scroll always defers idle trim past the scroll.
+        assert_eq!(
+            defer_trim_until(now, true, false, TrimStage::Trim, None),
+            Some(now + TRIM_DELAY)
+        );
+        assert_eq!(
+            defer_trim_until(now, true, false, TrimStage::Rest, None),
+            Some(now + TRIM_DELAY)
+        );
+        // Truly idle window trims immediately even right after a prior trim.
+        assert_eq!(
+            defer_trim_until(now, false, false, TrimStage::Trim, Some(now)),
+            None
+        );
+        // Continuous frame timer (e.g. FPS counter): first trim runs, then
+        // throttles repeated trims to `ANIMATING_TRIM_INTERVAL`.
+        assert_eq!(
+            defer_trim_until(now, false, true, TrimStage::Trim, None),
+            None
+        );
+        let recent = now;
+        let soon = recent + std::time::Duration::from_secs(2);
+        assert_eq!(
+            defer_trim_until(soon, false, true, TrimStage::Trim, Some(recent)),
+            Some(recent + ANIMATING_TRIM_INTERVAL)
+        );
+        let later = recent + ANIMATING_TRIM_INTERVAL;
+        assert_eq!(
+            defer_trim_until(later, false, true, TrimStage::Trim, Some(recent)),
+            None
+        );
     }
     #[test]
     fn rest_gives_back_the_atlas_then_the_queue() {
