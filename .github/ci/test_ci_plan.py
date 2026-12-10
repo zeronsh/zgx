@@ -152,14 +152,16 @@ class RuleTests(unittest.TestCase):
 
     def test_packages_take_the_jobs_that_build_them(self):
         self.check([
-            # Every job compiles zgx and its renderer.
-            ("crates/zgx/src/layout.rs", ALL), ("crates/zgx-gpu/build.rs", ALL),
+            # Every job compiles zgx; every one but the browser's (zgx-dom
+            # draws there) its renderer.
+            ("crates/zgx/src/layout.rs", ALL),
+            ("crates/zgx-gpu/build.rs", tuple(j for j in ALL if j != "linux-wasm")),
             # Luau and the script host: not Direct3D 11's zgx-gpu tests.
             ("crates/zgx-script/src/windows.rs", tuple(j for j in ALL if j != "windows-d3d11")),
             # The browser's: no GPU, desktop, Odin or perf job.
             ("crates/zgx-dom/src/lib.rs", WORKSPACE + ("linux-wasm",)),
-            # zgx-c: Odin's and perf's (micro_c_bench).
-            ("crates/zgx-c/src/lib.rs", WORKSPACE + ("linux-odin", "perf")),
+            # zgx-c: the browser's, Odin's and perf's (micro_c_bench).
+            ("crates/zgx-c/src/lib.rs", WORKSPACE + ("linux-wasm", "linux-odin", "perf")),
             ("crates/zgx-module/fixture/src/lib.rs", WORKSPACE + ("perf",)),
             ("crates/zgx-desktop/examples/heavy_headless.rs", plan.CRATE_JOBS["crates/zgx-desktop"]),
             ("comparisons/workload/src/lib.rs", plan.CRATE_JOBS["comparisons/workload"]),
