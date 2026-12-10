@@ -46,3 +46,44 @@ fn a_fallback_faces_line_keeps_its_familys_baseline() {
         );
     }
 }
+
+/// A family with no face installed (macOS's sans-serif names one it lacks)
+/// starts a run from its scripts' fallback: CJK, Hebrew and emoji there sit
+/// on the baseline of the face the family takes first, as its Latin text
+/// does. Their faces' deeper descents put them a device pixel high.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_family_with_no_face_keeps_its_first_faces_baseline() {
+    let gpu = zgx_gpu::GpuRenderer::new(16, 16).expect("a GPU adapter");
+    let mut fonts = cosmic_text::FontSystem::new();
+    let cache = gpu.text_cache();
+    let mut cache = cache.borrow_mut();
+    let font = FontStyle {
+        family: FontFamily::SansSerif,
+        line_height: LineHeight::px(20.),
+        ..Default::default()
+    };
+    for scale in [1., 2.] {
+        let mut baseline = |text: &str| {
+            let text: Arc<str> = text.into();
+            let (places, ..) = zgx_gpu::plain_glyph_places(
+                &mut fonts, &mut cache, &text, 16., &font, 1_000., 100., scale,
+            )
+            .expect("plain text");
+            let face = fonts.db().face(places[0].0.font_id).unwrap();
+            (places[0].2, face.families[0].0.clone())
+        };
+        let (own, own_face) = baseline("Hello");
+        for text in ["日本語", "שלום", "😀"] {
+            let (other, other_face) = baseline(text);
+            assert_ne!(
+                own_face, other_face,
+                "{text} drawn by its scripts' fallback"
+            );
+            assert_eq!(
+                other, own,
+                "{text} ({other_face}) in sans-serif at {scale}x, on {own_face}'s baseline"
+            );
+        }
+    }
+}

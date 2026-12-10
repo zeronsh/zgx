@@ -59,15 +59,21 @@ impl Shaping {
             #[cfg(feature = "swash")]
             Self::Basic => shape_skip(font_system, glyphs, line, attrs_list, start_run, end_run),
             #[cfg(not(feature = "shape-run-cache"))]
-            Self::Advanced => shape_run(
-                glyphs,
-                font_system,
-                line,
-                attrs_list,
-                start_run,
-                end_run,
-                span_rtl,
-            ),
+            Self::Advanced => {
+                let start = glyphs.len();
+                shape_run(
+                    glyphs,
+                    font_system,
+                    line,
+                    attrs_list,
+                    start_run,
+                    end_run,
+                    span_rtl,
+                );
+                if font_system.shape_buffer.family {
+                    family_strut(&mut glyphs[start..], font_system, attrs_list, start_run);
+                }
+            }
             #[cfg(feature = "shape-run-cache")]
             Self::Advanced => shape_run_cached(
                 glyphs,
@@ -146,6 +152,11 @@ pub struct ShapeBuffer {
     /// only (`BufferLine::set_leads`), for its words: false outside
     /// `BufferLine::shape`.
     pub(crate) leads: bool,
+
+    /// zgx: whether the run `shape_run` just shaped is text past ASCII in a
+    /// family with no face of its own, which started from its scripts'
+    /// fallback, for its caller (`family_strut`): false outside it.
+    family: bool,
 }
 
 impl ShapeBuffer {
@@ -603,7 +614,8 @@ fn shape_run(
     // zgx patch: ASCII is all Common or Latin; only other text is looked up,
     // and whether a cluster asks for emoji presentation with it.
     let run = &line[start_run..end_run];
-    let emoji = !run.is_ascii()
+    let ascii = run.is_ascii();
+    let emoji = !ascii
         && run_scripts(
             run,
             &mut scripts,
@@ -635,9 +647,6 @@ fn shape_run(
     // faces it gives next: with that face kept, it is done only when a
     // character is missing from it.
     let mut searched = true;
-    // zgx: whether the run's family has no face of its own here, so the
-    // run starts from its scripts' fallback (macOS's sans-serif).
-    let unkept = kept.is_none();
     let font = match kept {
         Some(font) if attrs.family == Family::Monospace => {
             searched = false;
@@ -650,6 +659,9 @@ fn shape_run(
         None => {
             // zgx patch: its family has no face of its own: what its search
             // found for runs of these scripts.
+            if !ascii {
+                font_iter.font_system().shape_buffer.family = true;
+            }
             if let Some((font, place)) = font_iter.first_fallback(&attrs, &scripts) {
                 font_iter.pass_to(place);
                 font
@@ -701,14 +713,6 @@ fn shape_run(
         emoji_presentation_missing(line, &glyphs[glyph_start..], &mut missing);
     }
 
-    // zgx: the run's own face's ascent and descent, which a fallback face's
-    // glyphs keep (`primary_strut`), where any are missing from it.
-    let strut = (!missing.is_empty()).then(|| {
-        let metrics = font.metrics();
-        let em = metrics.units_per_em as f32;
-        (metrics.ascent / em, -metrics.descent / em)
-    });
-
     //TODO: improve performance!
     while !missing.is_empty() {
         if !searched {
@@ -716,29 +720,32 @@ fn shape_run(
             // The kept face again, the search now where it would be.
             let _ = font_iter.next();
         }
-        let Some(font) = font_iter.next() else {
+        let Some(fb_font) = font_iter.next() else {
             break;
         };
 
         log::trace!(
             "Evaluating fallback with font '{}'",
-            font_iter.face_name(font.id())
+            font_iter.face_name(fb_font.id())
         );
         let mut fb_glyphs = Vec::new();
         let scratch = font_iter.shape_caches();
         let mut fb_missing = shape_fallback(
             scratch,
             &mut fb_glyphs,
-            &font,
+            &fb_font,
             line,
             attrs_list,
             start_run,
             end_run,
             span_rtl,
         );
-        if emoji && !font.is_color() {
+        if emoji && !fb_font.is_color() {
             emoji_presentation_missing(line, &fb_glyphs, &mut fb_missing);
         }
+        // zgx: a fallback face's glyphs keep the run's own face's ascent
+        // and descent, which place the line's baseline (`own_strut`).
+        own_strut(&font, &mut fb_glyphs);
 
         // Insert all matching glyphs
         let mut fb_i = 0;
@@ -797,20 +804,6 @@ fn shape_run(
     // Debug missing font fallbacks
     font_iter.check_missing(&line[start_run..end_run]);
 
-    // zgx: a run that started from its scripts' fallback (CJK in macOS's
-    // sans-serif, which names no face installed) keeps its family's face's
-    // ascent and descent, as a fallback face's glyphs do.
-    let strut = match unkept && !run.is_ascii() {
-        true => primary_strut(font_system, &attrs).or(strut),
-        false => strut,
-    };
-    if let Some((ascent, descent)) = strut {
-        for glyph in &mut glyphs[glyph_start..] {
-            glyph.ascent = ascent;
-            glyph.descent = descent;
-        }
-    }
-
     // zgx: a span's padding widens its first glyph (before it) and its
     // last (after it), and a grid of cells (kept in the padding) gives each
     // cluster its cells: out of line, for a run with padding only. Most text
@@ -829,18 +822,53 @@ fn shape_run(
     font_system.shape_buffer.scripts = scripts;
 }
 
-/// zgx: the ascent and descent (em) of the face `attrs`'s family takes
-/// first (`FontSystem::primary_line_metrics`, found once), which place a
-/// line's baseline whatever faces draw it, as Blink's line box does at a
-/// set line height: its primary font's (`InlineBoxState::ComputeTextMetrics`).
-/// A CJK, Hebrew or emoji face's deeper descent put the baseline a pixel or
-/// two higher than Chrome's.
+/// zgx: `glyphs` (a fallback face's) take `font`'s ascent and descent,
+/// which place a line's baseline whatever faces draw it, as Blink's line box
+/// does at a set line height: its primary font's
+/// (`InlineBoxState::ComputeTextMetrics`).
 #[cold]
 #[inline(never)]
-fn primary_strut(font_system: &mut FontSystem, attrs: &Attrs) -> Option<(f32, f32)> {
-    let ([ascent, descent, _], _) = font_system
-        .primary_line_metrics((attrs.family, attrs.weight, attrs.style), || attrs.clone(), |_| false)?;
-    Some((ascent, descent))
+fn own_strut(font: &Font, glyphs: &mut [ShapeGlyph]) {
+    let metrics = font.metrics();
+    let em = metrics.units_per_em as f32;
+    let (ascent, descent) = (metrics.ascent / em, -metrics.descent / em);
+    for glyph in glyphs {
+        glyph.ascent = ascent;
+        glyph.descent = descent;
+    }
+}
+
+/// zgx: a run's `glyphs` (`shape_run`'s, from `start_run`) when it is text
+/// past ASCII in a family with no face of its own here, which started from
+/// its scripts' fallback (CJK in macOS's sans-serif, which names no face
+/// installed): they keep the ascent and descent (em) of the face its family takes
+/// first (`FontSystem::primary_line_metrics`, found once), which place a
+/// line's baseline whatever faces draw it, as Blink's line box does at a set
+/// line height: its primary font's (`InlineBoxState::ComputeTextMetrics`).
+/// A CJK, Hebrew or emoji face's deeper descent put the baseline a pixel or
+/// two higher than Chrome's. Out of `shape_run`, which only marks the run
+/// (`ShapeBuffer::family`): a run with a face of its own shapes as it did.
+#[cold]
+#[inline(never)]
+fn family_strut(
+    glyphs: &mut [ShapeGlyph],
+    font_system: &mut FontSystem,
+    attrs_list: &AttrsList,
+    start_run: usize,
+) {
+    font_system.shape_buffer.family = false;
+    let attrs = attrs_list.get_span(start_run);
+    let metrics = font_system.primary_line_metrics(
+        (attrs.family, attrs.weight, attrs.style),
+        || attrs.clone(),
+        |_| false,
+    );
+    if let Some(([ascent, descent, _], _)) = metrics {
+        for glyph in glyphs {
+            glyph.ascent = ascent;
+            glyph.descent = descent;
+        }
+    }
 }
 
 /// zgx: a padded run's `glyphs` (`line` its text, `attrs` its first
@@ -1013,6 +1041,9 @@ fn shape_run_cached(
         end_run,
         span_rtl,
     );
+    if font_system.shape_buffer.family {
+        family_strut(&mut cache_glyphs, font_system, attrs_list, start_run);
+    }
     glyphs.extend_from_slice(&cache_glyphs);
     for glyph in cache_glyphs.iter_mut() {
         // Adjust glyph start and end to remove run position
