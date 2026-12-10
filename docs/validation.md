@@ -270,6 +270,19 @@ python3 scripts/parity/run.py --chrome <chrome-headless-shell> [--out DIR]
 
 Compare zgx with Chrome on the same OS. Chrome draws text and edges differently on each OS, so one OS's Chrome is no reference for another. Chrome's GPU raster runs on ANGLE: Metal on macOS, GL on Linux, Chrome's default there. Headless Chrome on Linux falls back to software raster without those flags. On Ubuntu 23.10 and later, AppArmor leaves an unpacked Chrome without a sandbox, so the script passes `--no-sandbox` on Linux. It loads only the pages the script writes. On Linux, Chrome hints fonts as the machine's fontconfig says for sans-serif (`--font-render-hinting`), as a desktop Chrome follows it. The headless shell otherwise hints fully, and Blink puts glyphs on whole pixels only where hinting is full: with fontconfig's default, slight hinting, a desktop Chrome places them at fractions of a pixel, as zgx does. The report's first lines name the hinting. Chrome there also draws its text greyscale (`--disable-lcd-text`): where fontconfig names the screen's subpixel order, a desktop Chrome antialiases text in LCD subpixels, a rendering mode zgx doesn't have, so its text is compared with Chrome's greyscale text. The report names the adapter zgx drew on. On macOS, zgx draws text as heavy as AppKit's (font smoothing, `text::set_font_smoothing`): 17% more coverage than unsmoothed in black and 30% in white. Chrome draws without smoothing. That weight is a deliberate difference, the native look, not a gap, so the harness draws zgx's text unsmoothed to compare the rest. Smoothed, the text scenes' mean difference is 0.4 to 1.6 higher at 1x and 0.6 to 2.1 higher at 2x. Repeated runs on one machine give identical numbers. Nothing the harness writes is committed: no pictures and no Chrome.
 
+## Layout corpus
+
+`crates/zgx-gpu/examples/layout_corpus.rs` holds about 330 small layout cases, each written once as a fragment of HTML. The cases cover flex (grow, shrink, basis, wrap, alignment, gaps, limits, auto margins, nesting), grid (tracks, `fr`, `minmax`, `fit-content`, `min-content` and `max-content` tracks, `auto-fill` and `auto-fit`, spans, placement, dense flow, table-like grids), absolute and relative positioning, percentages, aspect ratios, padding and borders, scroll viewports (nested, and as flex items), and text in flex and grid, with images inline. `overflow: auto` makes a scroll viewport, and `[img:16]` in a text is a 16 px square image. zgx lays each case out with the renderer's text and writes every box with an id. The same cases go into one page, and `scripts/layout_corpus.py` measures that page in headless Chrome. It lists every box more than 0.01 px from where zgx put it, and writes `mismatches.json`. A name prefix runs a subset.
+
+```sh
+cargo run -p zgx-gpu --example layout_corpus -- <out dir> [name prefix]
+python3 scripts/layout_corpus.py --chrome <chrome-headless-shell> <out dir>
+```
+
+Some differences are known and kept:
+- A box shrink-wraps its text to the widest line it breaks into (`text_col_center`, `x_text_center_wrap`).
+- Chrome's 1/64 px layout unit leaves a few hundredths of a pixel in thirds (`grid_fr_gap`, `justify_around`).
+
 ## Text in every script
 
 Real text, shaped in each system's own fonts, as an editor shows, walks, selects and deletes it. [`text_scripts.rs`](../crates/zgx-gpu/tests/text_scripts.rs) runs in every platform's CI job, beside `editor_selection.rs`. The [probe](platform-validation/text-scripts/app.luau) is the same text in a real window (`zgx-run --inspect`), its marks row selected with `zgx inspect drag`. The captures are below.
