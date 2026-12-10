@@ -2290,6 +2290,10 @@ struct Shaped {
     /// and its level isn't worked out again each frame.
     #[cfg(target_os = "macos")]
     smoothed_for: Option<zgx::scene::Color>,
+    /// The quarter of a device pixel its glyphs' keys are shifted by, its
+    /// origin's on the pixel grid (`phase_glyphs`, macOS).
+    #[cfg(target_os = "macos")]
+    phase: u8,
     atlas_epoch: u64,
     last_used: u64,
     /// The prepared text these glyphs were laid out from, kept while drawn.
@@ -2355,6 +2359,78 @@ fn smooth_glyphs(shaped: &mut Shaped, color: zgx::scene::Color) {
     }
     shaped.smoothing = Some(want);
     shaped.smoothed_for = Some(color);
+    shaped.atlas_epoch = u64::MAX;
+}
+/// A text's glyph origin in device pixels, `at`, as macOS's Chrome places
+/// its glyphs: within the pixel, by quarters (Skia's subpixel glyphs), the
+/// text's place along the line kept rather than rounded to a whole pixel.
+/// The whole pixel its glyphs are placed from, and the quarter past it
+/// their keys are shifted by (`phase_glyphs`).
+#[cfg(target_os = "macos")]
+fn glyph_phase(at: f32) -> (f32, u8) {
+    let quarters = (at * 4.).round();
+    ((quarters * 0.25).floor(), quarters.rem_euclid(4.) as u8)
+}
+/// A glyph's key and x (whole pixels) moved `by` quarters of a pixel:
+/// its subpixel bin moved on, a pixel along where it passes the last.
+#[cfg(target_os = "macos")]
+fn shift_glyph(mut key: cosmic_text::CacheKey, x: f32, by: i32) -> (cosmic_text::CacheKey, f32) {
+    use cosmic_text::SubpixelBin;
+    let bin = match key.x_bin {
+        SubpixelBin::Zero => 0,
+        SubpixelBin::One => 1,
+        SubpixelBin::Two => 2,
+        SubpixelBin::Three => 3,
+    } + by;
+    key.x_bin = [
+        SubpixelBin::Zero,
+        SubpixelBin::One,
+        SubpixelBin::Two,
+        SubpixelBin::Three,
+    ][bin.rem_euclid(4) as usize];
+    (key, x + bin.div_euclid(4) as f32)
+}
+/// Where a renderer of its own (the desktop raster, a canvas picture) draws
+/// a text whose glyph origin is `at` device pixels, as this one does: the
+/// whole pixel its glyphs are placed from, and on macOS the quarter past it
+/// they keep (`glyph_phase`; none elsewhere). Its glyphs then go through
+/// `phase_glyph`.
+#[doc(hidden)]
+#[inline]
+pub fn text_origin(at: f32) -> (f32, u8) {
+    #[cfg(target_os = "macos")]
+    return glyph_phase(at);
+    #[cfg(not(target_os = "macos"))]
+    (at.round(), 0)
+}
+/// A glyph's key and x (whole pixels) at `phase` quarters past its text's
+/// origin (`text_origin`): as laid out where `phase` is none.
+#[doc(hidden)]
+#[inline]
+pub fn phase_glyph(key: cosmic_text::CacheKey, x: f32, phase: u8) -> (cosmic_text::CacheKey, f32) {
+    #[cfg(target_os = "macos")]
+    if phase != 0 {
+        return shift_glyph(key, x, i32::from(phase));
+    }
+    let _ = phase;
+    (key, x)
+}
+/// Shift `shaped`'s glyphs to `phase` quarters of a pixel past their
+/// origin's whole pixel (`glyph_phase`), unless they are already: each
+/// glyph's subpixel bin moved on, a pixel along where it passes the last.
+/// Its quads then hold other glyphs, placed again from the new ones.
+#[cfg(target_os = "macos")]
+fn phase_glyphs(shaped: &mut Shaped, phase: u8) {
+    if shaped.phase == phase {
+        return;
+    }
+    // Back as well as on: from a quarter past to none is three back, not
+    // one on (a pixel along).
+    let by = phase as i32 - shaped.phase as i32;
+    for glyph in &mut shaped.glyphs {
+        (glyph.key, glyph.x) = shift_glyph(glyph.key, glyph.x, by);
+    }
+    shaped.phase = phase;
     shaped.atlas_epoch = u64::MAX;
 }
 /// The atlas's key: cosmic-text's, losslessly, with its scalar fields
@@ -12078,7 +12154,7 @@ impl GpuRenderer {
                             // and its glyphs with how they are thickened.)
                             let mut twin_colored = false;
                             #[cfg(target_os = "macos")]
-                            let mut twin_smoothing = (None, None);
+                            let mut twin_smoothing = (None, None, 0);
                             let twin = content
                                 .and_then(|content| self.shaped_like.get(&content))
                                 .and_then(|id| self.shapes.get(id))
@@ -12096,7 +12172,8 @@ impl GpuRenderer {
                                     spare_glyphs.extend_from_slice(&twin.glyphs);
                                     #[cfg(target_os = "macos")]
                                     {
-                                        twin_smoothing = (twin.smoothing, twin.smoothed_for);
+                                        twin_smoothing =
+                                            (twin.smoothing, twin.smoothed_for, twin.phase);
                                     }
                                     let placed = twin.atlas_epoch == self.atlas_epoch;
                                     if placed {
@@ -12224,6 +12301,8 @@ impl GpuRenderer {
                                 smoothing: twin_smoothing.0,
                                 #[cfg(target_os = "macos")]
                                 smoothed_for: twin_smoothing.1,
+                                #[cfg(target_os = "macos")]
+                                phase: twin_smoothing.2,
                                 atlas_epoch: epoch.unwrap_or(0),
                                 last_used: self.frame,
                                 prepared,
@@ -12254,7 +12333,21 @@ impl GpuRenderer {
                         let (x, y) = (snap(bounds.x), snap(bounds.y));
                         // Its glyphs' origin: right of its box's, its lines
                         // balanced and centred or right-aligned.
+                        #[cfg(not(target_os = "macos"))]
                         let glyph_x = snap(bounds.x + inset);
+                        // On macOS, within the pixel by quarters (`glyph_phase`).
+                        #[cfg(target_os = "macos")]
+                        let glyph_x = {
+                            let (whole, phase) = glyph_phase((bounds.x + inset) * self.scale);
+                            let held = match fresh.as_mut() {
+                                Some(shaped) => Some(shaped),
+                                None => self.shapes.get_mut(&item.id),
+                            };
+                            if let Some(shaped) = held {
+                                phase_glyphs(shaped, phase);
+                            }
+                            whole / self.scale
+                        };
                         // Partly outside its clip (a long document scrolled in a
                         // view): its lines that reach the clip, as quads made this
                         // frame (`visible_glyphs`), rather than every glyph's.
@@ -25460,6 +25553,8 @@ mod atlas_glyph_errors_tests {
             smoothing: None,
             #[cfg(target_os = "macos")]
             smoothed_for: None,
+            #[cfg(target_os = "macos")]
+            phase: 0,
             atlas_epoch: 0,
             last_used: 0,
             prepared: None,
