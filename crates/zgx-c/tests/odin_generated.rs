@@ -379,6 +379,7 @@ const TAKES: &[(&str, &[&str])] = &[
             "border_image_width",
             "isolation",
             "border_style",
+            "box_sizing",
             "corner_curve",
             "cursor",
             "decode",
