@@ -2731,6 +2731,31 @@ fn add_layer_stats(stats: &mut GpuStats, result: &GpuStats) {
     stats.layer_repaints += 1;
     stats.damaged_pixels += result.damaged_pixels;
 }
+/// What preparing layers did (`prepare_layer`'s `stats`: the layers
+/// painted, in part or from cache, and all painting them took), added to a
+/// frame's `stats`, as `render_once` adds its own layers'.
+fn add_prepared(stats: &mut GpuStats, layers: &GpuStats) {
+    stats.layer_repaints += layers.layer_repaints;
+    stats.layer_partial_repaints += layers.layer_partial_repaints;
+    stats.layer_cache_hits += layers.layer_cache_hits;
+    stats.layer_texture_allocations += layers.layer_texture_allocations;
+    stats.damaged_pixels += layers.damaged_pixels;
+    stats.draw_calls += layers.draw_calls;
+    stats.render_passes += layers.render_passes;
+    stats.backdrop_copies += layers.backdrop_copies;
+    stats.blur_passes += layers.blur_passes;
+    stats.effect_passes += layers.effect_passes;
+    stats.instances += layers.instances;
+    stats.shaped_nodes += layers.shaped_nodes;
+    stats.glyph_uploads += layers.glyph_uploads;
+    stats.image_uploads += layers.image_uploads;
+    stats.native_surface_imports += layers.native_surface_imports;
+    stats.native_surface_conversions += layers.native_surface_conversions;
+    stats.canvas_rasterizations += layers.canvas_rasterizations;
+    stats.svg_rasterizations += layers.svg_rasterizations;
+    stats.geometry_rebuilds += layers.geometry_rebuilds;
+    stats.vertex_buffer_allocations += layers.vertex_buffer_allocations;
+}
 /// Frames a transformed layer's texture outlives its transform, so an
 /// animation passing through identity finds its pixels again instead of
 /// repainting into a new allocation. The scene keeps counting the node's
@@ -2807,6 +2832,8 @@ struct Kept {
     ordered: u32,
     /// Dead zeroed quad slots abandoned when growing texts moved to the tail.
     wasted: usize,
+    /// The nodes whose layers it composites (`KeptItem::layer`).
+    layers: Vec<NodeId>,
 }
 /// Each node's first item in a kept frame (`Kept::by_node`): a node's slot
 /// number indexes a dense table while the frame's nodes are numbered close
@@ -2958,6 +2985,9 @@ struct KeptItem {
     draws: std::ops::Range<u32>,
     /// A plain box's clip and compositing, to patch a move of it alone.
     boxed: Option<KeptBox>,
+    /// It composites a layer (`plain_layer`): what lies in it is in its
+    /// texture, not the kept frame, and a change there splices it.
+    layer: bool,
     /// The item after its subtree's (its own, its descendants' and its
     /// border pass): the run a splice replaces.
     end: u32,
@@ -2994,6 +3024,41 @@ fn subtree_ends(scene: &Scene, items: &mut [KeptItem], base: u32) {
     for (_, first) in open {
         items[first].end = after;
     }
+}
+/// A layer a kept frame holds the composite of (`Kept`): a group painted
+/// apart for its opacity (or a colour filter), composited as a plain
+/// textured quad. Not one with an effect (a blur, a mask, a layer shader,
+/// a blend mode, a drop shadow) or a transform, whose composite draws
+/// otherwise.
+fn plain_layer(scene: &Scene, item: &zgx::scene::PaintItem<'_>) -> bool {
+    item.isolated
+        && item.projective().is_none()
+        && item.effects.blur_radius <= 0.
+        && !scene.blurs_or_masks(item.id)
+        && scene.blend(item.id) == zgx::scene::BlendMode::Normal
+        && scene.layer_shader(item.id).is_none()
+        && !(scene.has_drop_shadows() && scene.drop_shadow(item.id).is_some())
+}
+/// The kept layer `id` lies in, as a splice of it (its item, the one after,
+/// and it): its nearest ancestor the kept frame holds, if a layer's.
+fn kept_layer_holding(scene: &Scene, kept: &Kept, id: NodeId) -> Option<(usize, usize, NodeId)> {
+    let mut at = scene.parent(id);
+    while let Some(node) = at {
+        if let Some(first) = kept.by_node.get(node, &kept.items) {
+            let item = &kept.items[first];
+            return item.layer.then_some((first, item.end as usize, node));
+        }
+        at = scene.parent(node);
+    }
+    None
+}
+/// The nodes whose layers `items` composite (`Kept::layers`).
+fn kept_layers(items: &[KeptItem]) -> Vec<NodeId> {
+    items
+        .iter()
+        .filter(|item| item.layer)
+        .map(|item| item.id)
+        .collect()
 }
 /// Paint that changes without the scene marking its node: a native
 /// surface shows each frame its source gives it.
@@ -5631,6 +5696,15 @@ pub struct GpuRenderer {
     /// its texture from another corner than it had: all of it may differ
     /// where it shows, not only where the scene's damage says.
     layer_shifted: bool,
+    /// Where layers a kept frame's patch prepared drew from another corner
+    /// (`prepare_kept_layers`): the frame, drawn as usual, repaints there.
+    kept_shifted: Vec<Rect>,
+    /// What preparing those layers did, for the frame's stats
+    /// (`add_prepared`).
+    kept_prepared: GpuStats,
+    /// The layers it prepared, which a frame drawn as usual after it
+    /// finds current and counts no more.
+    kept_prepared_ids: Vec<NodeId>,
     layer_origin: (f32, f32),
     shapes: FxHashMap<NodeId, Shaped>,
     /// For text the prepared cache doesn't lay out, a node shaped from each
@@ -6576,6 +6650,9 @@ impl GpuRenderer {
             band_pool: Vec::new(),
             layer_frame: 0,
             layer_shifted: false,
+            kept_shifted: Vec::new(),
+            kept_prepared: GpuStats::default(),
+            kept_prepared_ids: Vec::new(),
             layer_origin: (0., 0.),
             shapes: FxHashMap::default(),
             shaped_like: FxHashMap::default(),
@@ -7856,6 +7933,11 @@ impl GpuRenderer {
         }
     }
     fn render_once(&mut self, scene: &Scene, damage: &[Rect]) -> Result<GpuStats, GpuError> {
+        // (What a kept frame's patch prepared counts in this frame alone.)
+        if !self.redrawing_shifted {
+            self.kept_prepared = GpuStats::default();
+            self.kept_prepared_ids.clear();
+        }
         // Layer shaders with inputs: their pipelines and this frame's passes,
         // before anything draws them.
         if scene.has_layer_inputs() {
@@ -7976,6 +8058,18 @@ impl GpuRenderer {
             self.patched = true;
             self.rendered_serial = Some(scene.flush_serial());
             return Ok(stats);
+        }
+        // A layer its patch prepared drew from another corner: the frame
+        // drawn as usual repaints all of it that shows.
+        if !self.kept_shifted.is_empty() {
+            let shifted = std::mem::take(&mut self.kept_shifted);
+            if !self.redrawing_shifted {
+                let damage: Vec<Rect> = damage.iter().copied().chain(shifted).collect();
+                self.redrawing_shifted = true;
+                let again = self.render_once(scene, &damage);
+                self.redrawing_shifted = false;
+                return again;
+            }
         }
         // A kept frame lost before it patched once (one kept each frame a
         // fling repaints whole, lost to the next): after a few, frames drawn
@@ -8117,6 +8211,7 @@ impl GpuRenderer {
                     shows: Shows::Known(viewport),
                 };
                 self.layer_shifted = false;
+                let hits = layer_stats.layer_cache_hits;
                 self.prepare_layer(
                     scene,
                     item.id,
@@ -8127,6 +8222,12 @@ impl GpuRenderer {
                     &mut layer_stats,
                     LAYER_ROOM,
                 )?;
+                // Prepared already by a patch that drew no frame: counted
+                // there.
+                if layer_stats.layer_cache_hits > hits && self.kept_prepared_ids.contains(&item.id)
+                {
+                    layer_stats.layer_cache_hits -= 1;
+                }
                 if std::mem::take(&mut self.layer_shifted)
                     && let Some(cache) = self.layers.get(&item.id)
                 {
@@ -8168,8 +8269,9 @@ impl GpuRenderer {
             }
         }
         self.prepare_effects(scene, &items, self.plane_offset().unwrap_or_default())?;
-        // Kept only if every item draws flat (no layer, no effect) from
-        // what the scene marks when it changes.
+        // Kept only if every item draws flat (no effect; a layer only as a
+        // plain composite, `plain_layer`) from what the scene marks when it
+        // changes.
         let keep = keep
             && !stacked
             && self.effect_jobs.is_empty()
@@ -8177,7 +8279,9 @@ impl GpuRenderer {
             && !self.views.as_ref().is_some_and(|views| views.has_planes())
             && items
                 .iter()
-                .all(|item| !item.isolated && !changes_unmarked(item.kind));
+                .all(|item| {
+                    (!item.isolated || plain_layer(scene, item)) && !changes_unmarked(item.kind)
+                });
         self.banding = banding;
         let mut stats = match keep {
             true => self.render_keeping(scene, items, inherited, damage, merged, viewport)?,
@@ -8189,6 +8293,8 @@ impl GpuRenderer {
         stats.layer_partial_repaints = layer_stats.layer_partial_repaints;
         stats.layer_cache_hits = layer_stats.layer_cache_hits;
         stats.layer_texture_allocations = layer_stats.layer_texture_allocations;
+        // (And those the kept frame's patch prepared, kept current.)
+        add_prepared(&mut stats, &std::mem::take(&mut self.kept_prepared));
         stats.damaged_pixels += layer_stats.damaged_pixels;
         stats.draw_calls += layer_stats.draw_calls;
         stats.render_passes += layer_stats.render_passes;
@@ -9885,6 +9991,7 @@ impl GpuRenderer {
                 _ => None,
             })
             .collect();
+        let layers: Vec<bool> = items.iter().map(|item| item.isolated).collect();
         self.patch_clips.clear();
         let made =
             self.render_flat::<PATCH>(scene, items, &[viewport], Some(vec![viewport]), true)?;
@@ -9925,8 +10032,9 @@ impl GpuRenderer {
             .zip(inherited)
             .zip(&ranges)
             .zip(boxed)
+            .zip(layers)
             .map(
-                |(((id, inherited), &(start, len, room, first, end)), boxed)| KeptItem {
+                |((((id, inherited), &(start, len, room, first, end)), boxed), layer)| KeptItem {
                     id,
                     inherited,
                     start,
@@ -9934,6 +10042,7 @@ impl GpuRenderer {
                     room,
                     draws: first..end,
                     boxed,
+                    layer,
                     end: 0,
                 },
             )
@@ -9941,6 +10050,7 @@ impl GpuRenderer {
         let mut items = items;
         subtree_ends(scene, &mut items, 0);
         let by_node = KeptIndex::new(&items);
+        let layers = kept_layers(&items);
         self.item_ranges = ranges;
         self.kept = Some(Box::new(Kept {
             quads,
@@ -9959,6 +10069,7 @@ impl GpuRenderer {
             upload: upload::KeptQuads::new(),
             ordered: len as u32,
             wasted: 0,
+            layers,
         }));
         Ok(drawn)
     }
@@ -10029,6 +10140,14 @@ impl GpuRenderer {
                 continue;
             }
             let Some(first) = first else {
+                // In a layer the kept frame composites: that layer spliced
+                // (painted again where it changed, and composited).
+                if !kept.layers.is_empty()
+                    && let Some(layer) = kept_layer_holding(scene, &kept, id)
+                {
+                    splices.push(layer);
+                    continue;
+                }
                 // Not kept: mounted since, or left out by the kept frame's
                 // walk, which records only what can show. One that still
                 // can't paints nothing here; any other comes in a splice.
@@ -10039,6 +10158,7 @@ impl GpuRenderer {
             };
             // (A box with continuous corners isn't made alone, as plain ones are.)
             if flags & (zgx::scene::repaint::COMPOSITE | zgx::scene::repaint::CHILDREN) != 0
+                || kept.items[first].layer
                 || !scene.children(id).is_empty()
                 || (curves && scene.corner_curve(id) != CornerCurve::Circular)
             {
@@ -10119,6 +10239,17 @@ impl GpuRenderer {
                 }
             }
         }
+        // Layers whose content changed with no repaint read here (a
+        // picture they waited on): spliced too.
+        for &layer in &kept.layers {
+            if self.layers.get(&layer).is_none_or(|cache| {
+                cache.revision != scene.layer_revision(layer) || cache.incomplete
+            }) && scene.contains(layer)
+                && let Some(first) = kept.by_node.get(layer, &kept.items)
+            {
+                splices.push((first, kept.items[first].end as usize, layer));
+            }
+        }
         // Outermost first, nested ones dropped.
         splices.sort_unstable_by_key(|&(first, _, _)| first);
         splices.dedup_by(|inner, outer| inner.0 < outer.1);
@@ -10138,12 +10269,17 @@ impl GpuRenderer {
         let walked: usize = splices.iter().map(|&(first, end, _)| end - first).sum();
         let splices_pay = walked as f32 <= SPLICE_SHARE * kept.items.len() as f32
             && regions.iter().map(area).sum::<f32>() >= SPLICE_DAMAGE * area(&viewport);
+        // Layers' composites alone: each one item made again, as cheap as
+        // a leaf, whatever the damage.
+        let layers_alone = splices
+            .iter()
+            .all(|&(first, end, _)| kept.items[first].layer && end == first + 1);
         // (Such frames count as frames that wouldn't patch: keeping again
         // backs off, `would_patch`.)
-        if !splices.is_empty() && !splices_pay {
+        if !splices.is_empty() && !splices_pay && !layers_alone {
             self.patchable.refused = true;
         }
-        if (!splices.is_empty() && (!from_kept || !splices_pay))
+        if (!splices.is_empty() && !layers_alone && (!from_kept || !splices_pay))
             || !leaving.iter().all(|&place| spliced(place))
             || !entering.iter().all(|&id| {
                 splices
@@ -10275,7 +10411,7 @@ impl GpuRenderer {
             return Ok(self.recycle_kept(*kept));
         }
         if !splices.is_empty() {
-            match self.splice(scene, &mut kept, &splices, viewport)? {
+            match self.splice(scene, &mut kept, &splices, damage, viewport)? {
                 Some(made) => {
                     if kept_overgrown(kept.quads.len(), kept.wasted) {
                         stats.patched_items = 0;
@@ -10338,6 +10474,7 @@ impl GpuRenderer {
         let mut drawn = drawn?;
         drawn.patched_items = stats.patched_items;
         drawn.add_made(&stats);
+        add_prepared(&mut drawn, &std::mem::take(&mut self.kept_prepared));
         self.kept = Some(kept);
         Ok(Some(drawn))
     }
@@ -10569,6 +10706,7 @@ impl GpuRenderer {
         scene: &Scene,
         kept: &mut Kept,
         splices: &[(usize, usize, NodeId)],
+        damage: &[Rect],
         viewport: Rect,
     ) -> Result<Option<GpuStats>, GpuError> {
         let mut walked = Vec::new();
@@ -10578,9 +10716,9 @@ impl GpuRenderer {
         for &(first, _, root) in splices {
             let items = scene.layer_items_from(root, &kept.items[first].inherited, &mut out);
             if out.len() != items.len()
-                || items
-                    .iter()
-                    .any(|item| item.isolated || changes_unmarked(item.kind))
+                || items.iter().any(|item| {
+                    (item.isolated && !plain_layer(scene, item)) || changes_unmarked(item.kind)
+                })
             {
                 return Ok(None);
             }
@@ -10588,6 +10726,17 @@ impl GpuRenderer {
             walked.extend(items);
             inherited.append(&mut out);
         }
+        // Their layers brought up to date first, as a frame drawn whole
+        // prepares its own.
+        let mut layer_stats = GpuStats::default();
+        let prepared = !walked.iter().any(|item| item.isolated)
+            || self.prepare_kept_layers(scene, &walked, damage, viewport, &mut layer_stats)?;
+        add_prepared(&mut self.kept_prepared, &layer_stats);
+        if !prepared {
+            return Ok(None);
+        }
+        let layers: Vec<bool> = walked.iter().map(|item| item.isolated).collect();
+        let made_layers = layers.contains(&true);
         let ids: Vec<NodeId> = walked.iter().map(|item| item.id).collect();
         self.patch_clips = std::mem::take(&mut kept.clips);
         let made =
@@ -10612,6 +10761,7 @@ impl GpuRenderer {
         }
         // Each splice's items, numbered where they were made.
         let mut ids = ids.into_iter();
+        let mut layers = layers.into_iter();
         let mut inherited = inherited.into_iter();
         let mut made_items: Vec<Vec<KeptItem>> = Vec::with_capacity(splices.len());
         let mut at = 0;
@@ -10626,6 +10776,7 @@ impl GpuRenderer {
                     room,
                     draws: first..end,
                     boxed: None,
+                    layer: layers.next().expect("an item"),
                     end: 0,
                 })
                 .collect();
@@ -10721,9 +10872,51 @@ impl GpuRenderer {
         kept.by_node
             .patch(&kept.items, renumbered, replaced, splices);
         self.item_ranges = ranges;
+        if !kept.layers.is_empty() || made_layers {
+            kept.layers = kept_layers(&kept.items);
+        }
         let mut made = made;
         made.patched_items = counts.iter().sum();
         Ok(Some(made))
+    }
+    /// Bring the layers among `items` up to date, as `render_once` does for
+    /// a frame's (`prepare_layer`), for a kept frame to composite them.
+    /// False where one drew from another corner (`layer_shifted`): all of
+    /// it may differ where it shows, which the frame then repaints
+    /// (`Kept::shifted`) rather than patch.
+    fn prepare_kept_layers(
+        &mut self,
+        scene: &Scene,
+        items: &[zgx::scene::PaintItem<'_>],
+        damage: &[Rect],
+        viewport: Rect,
+        stats: &mut GpuStats,
+    ) -> Result<bool, GpuError> {
+        for item in items {
+            if !item.isolated || item.effects.opacity <= 0. {
+                continue;
+            }
+            let shown = self.shown(item, damage, viewport);
+            let placing = Placing {
+                item,
+                origin: self.layer_origin,
+                scale: self.scale,
+                shows: Shows::Known(viewport),
+            };
+            self.layer_shifted = false;
+            self.prepare_layer(scene, item.id, 1., true, shown, &placing, stats, LAYER_ROOM)?;
+            self.kept_prepared_ids.push(item.id);
+            if std::mem::take(&mut self.layer_shifted) {
+                if let Some(cache) = self.layers.get(&item.id) {
+                    let window = cache.content.expand(1.);
+                    if let Some(window) = window.intersection(item.clip.unwrap_or(viewport)) {
+                        self.kept_shifted.push(window);
+                    }
+                }
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
     /// `merged`: `damage` merged into regions already (`merge_damage`).
     fn render_flat<const MODE: u8>(
@@ -25058,6 +25251,7 @@ mod kept_index_tests {
                 room: 0,
                 draws: 0..0,
                 boxed: None,
+                layer: false,
                 end: (ids[at..].iter().rposition(|&other| other == id).unwrap() + at + 1) as u32,
             })
             .collect()
@@ -28511,6 +28705,7 @@ mod geometry_budget_and_surface_tests {
             upload: super::upload::KeptQuads::new(),
             ordered: 0,
             wasted: 0,
+            layers: Vec::new(),
         };
         gpu.recycle_kept(make_kept(KEPT_QUAD_LIMIT + 16));
         assert_eq!(
