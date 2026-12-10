@@ -29,7 +29,7 @@ import tempfile
 import time
 
 from platform_smoke import stop, wait_for_wm
-from sway_host import wait_for_sway_host, sway_config
+from sway_host import wait_for_sway_host, sway_config, wait_for_sway_frame
 
 TITLE = "zgx frame clock"
 # The window's area, in megapixels, at scale 1.
@@ -67,6 +67,7 @@ def desktop(private, processes, output, wayland):
                         f"default_border none\nfor_window [title=\"{TITLE}\"] floating enable\n")
     sway = launch("sway", ["sway", "--unsupported-gpu", "--config", str(config)], env)
     host = wait_for_sway_host(env, output, sway)
+    wait_for_sway_frame(env, output, (1200, 800))
     deadline = time.monotonic() + 10
     while True:
         sockets = list(pathlib.Path(private).glob("sway-ipc*.sock"))

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Exercise a native Wayland client across live Sway output scale 1 -> 2 -> 1."""
-from sway_host import openbox_command, wait_for_openbox, sway_config
+from sway_host import openbox_command, wait_for_openbox, sway_config, wait_for_sway_frame
 import argparse
 import font_pitch
 import json
@@ -71,6 +71,7 @@ def main():
                 time.sleep(.05)
             (args.output / "x11-tree.log").write_text(tree)
             window = match.group(1)
+            wait_for_sway_frame(env, args.output, (1200, 800))
             xdo("windowfocus", "--sync", window)
             client_env = dict(env, WAYLAND_DEBUG="1", WINIT_UNIX_BACKEND="wayland")
             client_env.pop("DISPLAY", None)
@@ -104,13 +105,12 @@ def main():
                     # click and key, and the editor's focus, kept from the
                     # stage before, can't tell the two apart: so wait for
                     # the client's own log (WAYLAND_DEBUG) to show a commit
-                    # after the key's release. Once (CI, lavapipe) a shot
-                    # held zgx's frame copied 1024 pixels a row into the
-                    # 1200-pixel buffers lavapipe's software swap chain
-                    # declared (docs/validation.md): shoot again for a few
-                    # seconds while the editor's fill is missing, keeping the
-                    # first shot as dpi-N-early.png. One still scrambled at
-                    # the end fails.
+                    # after the key's release. A shot can lag the commit:
+                    # shoot again for a few seconds while the editor's fill
+                    # is missing, keeping the first shot as dpi-N-early.png.
+                    # (A shot scrambled 1024 pixels a row was Sway's output
+                    # stuck at 1024x768, which wait_for_sway_frame mends
+                    # before the client starts: docs/validation.md.)
                     deadline = time.monotonic() + 5
                     while time.monotonic() < deadline:
                         with (args.output / "protocol.log").open() as log:

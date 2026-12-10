@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Check native Wayland source-over alpha on an owned nested Sway compositor."""
-from sway_host import openbox_command, wait_for_openbox, sway_config
+from sway_host import openbox_command, wait_for_openbox, sway_config, wait_for_sway_frame
 import argparse
 import json
 import os
@@ -95,6 +95,7 @@ def main():
                 time.sleep(.05)
             (args.output / "x11-tree.log").write_text(tree)
             outer_window = match.group(1)
+            wait_for_sway_frame(env, args.output, (1200, 800))
             xdo("windowfocus", "--sync", outer_window)
             native_env = dict(env, WINIT_UNIX_BACKEND="wayland")
             native_env.pop("DISPLAY", None)

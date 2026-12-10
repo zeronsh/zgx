@@ -33,7 +33,7 @@ import time
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from platform_smoke import release_mounts, stop, wait_for_wm  # noqa: E402
-from sway_host import sway_config  # noqa: E402
+from sway_host import sway_config, wait_for_sway_frame  # noqa: E402
 
 APP = pathlib.Path(__file__).resolve().parent / "pointer_lock" / "app.luau"
 
@@ -179,6 +179,7 @@ def main():
                 return found.group(1) if found else None
 
             host = until("sway's window", host_window, 10)
+            wait_for_sway_frame(sway_env, args.output, (960, 640))
             xdo("windowactivate", "--sync", host)
             wayland = dict(sway_env, WAYLAND_DISPLAY=socket, WAYLAND_DEBUG="1", WINIT_UNIX_BACKEND="wayland")
             wayland.pop("DISPLAY", None)
