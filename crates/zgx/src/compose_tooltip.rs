@@ -82,15 +82,27 @@ impl View {
     /// Show `tip` over this view while the pointer rests on it (see the
     /// module). Call it last: what follows styles the tooltip's panel.
     pub fn tooltip(self, tip: impl Into<Tooltip>) -> View {
+        let tip = tip.into();
+        if self.is_targeted() {
+            return named(self, tip);
+        }
         // A bare button stays one for a menu opening from it.
         let bare = self.is_bare_button();
-        let wrapped = wrap(self, tip.into());
+        let wrapped = wrap(self, tip);
         if bare {
             wrapped.wrapping_bare_button()
         } else {
             wrapped
         }
     }
+}
+
+/// Named, a view is found with its tooltip: the wrapper takes its names.
+#[cold]
+#[inline(never)]
+fn named(mut anchor: View, tip: Tooltip) -> View {
+    let names = anchor.names();
+    anchor.tooltip(tip).lifted(names)
 }
 
 /// A tooltip showing: its number, what closes it, and whether it is an
@@ -208,12 +220,44 @@ fn after(
     }
 }
 
+/// What a tooltip's text passes through (`View::filter_tooltip`).
+pub(crate) type TextFilter = Rc<dyn Fn(String) -> String>;
+/// What the view under a tooltip becomes (`View::map_tooltip_anchor`).
+pub(crate) type AnchorMap = Box<dyn FnOnce(View) -> View>;
+thread_local! {
+    /// What filters the text of the tooltip building now (`filtering`).
+    static FILTER: RefCell<Option<TextFilter>> = const { RefCell::new(None) };
+    /// What the view under the tooltip building now becomes (`anchored`).
+    static ANCHOR: RefCell<Option<AnchorMap>> = const { RefCell::new(None) };
+    /// Whether either above is set: a tooltip reads them only then, so one
+    /// nothing filters never touches them (each, first used, registers its
+    /// destructor with the thread: an allocation).
+    static SET: Cell<bool> = const { Cell::new(false) };
+}
+/// `build`, a tooltip's, run with the view it is over made by `f`.
+pub(crate) fn anchored(f: AnchorMap, build: impl FnOnce() -> View) -> View {
+    ANCHOR.with(|anchor| *anchor.borrow_mut() = Some(f));
+    SET.with(|set| set.set(true));
+    let built = build();
+    ANCHOR.with(|anchor| anchor.borrow_mut().take());
+    SET.with(|set| set.set(false));
+    built
+}
+/// `build`, a tooltip's, run with its text passed through `f`.
+pub(crate) fn filtering(f: TextFilter, build: impl FnOnce() -> View) -> View {
+    FILTER.with(|filter| *filter.borrow_mut() = Some(f));
+    SET.with(|set| set.set(true));
+    let built = build();
+    FILTER.with(|filter| filter.borrow_mut().take());
+    SET.with(|set| set.set(false));
+    built
+}
 fn wrap(anchor: View, tip: Tooltip) -> View {
     #[cfg(feature = "dom")]
     if crate::compose::__dom::DOM_ONLY {
         return dom_wrap(anchor, tip);
     }
-    crate::compose::component(move |cx| {
+    View::tooltip_kind(move |cx| {
         let runtime = cx.runtime();
         let runner = cx.try_service::<TaskRunner>();
         let Tooltip {
@@ -226,9 +270,29 @@ fn wrap(anchor: View, tip: Tooltip) -> View {
         let delay = delay.unwrap_or(timing.delay);
         // A text tip describes the view to assistive technology, which
         // doesn't see the tip itself; a view tip is the app's to name.
+        // Its text through what filters it (`View::filter_tooltip`): a
+        // panel and a description following it.
+        let (filter, map) = match SET.with(|set| set.replace(false)) {
+            true => (
+                FILTER.with(|filter| filter.borrow_mut().take()),
+                ANCHOR.with(|anchor| anchor.borrow_mut().take()),
+            ),
+            false => (None, None),
+        };
+        let anchor = match map {
+            Some(f) => f(anchor),
+            None => anchor,
+        };
+        let anchor = match (&content, &filter) {
+            (Content::Text(text), Some(filter)) => {
+                let (text, filter) = (text.clone(), filter.clone());
+                anchor.description_when(move || filter(text.clone()))
+            }
+            _ => anchor,
+        };
         let description = match &content {
-            Content::Text(text) => Some(text.clone()),
-            Content::View(_) => None,
+            Content::Text(text) if filter.is_none() => Some(text.clone()),
+            _ => None,
         };
         let content = match content {
             Content::View(view) => *view,
@@ -252,7 +316,10 @@ fn wrap(anchor: View, tip: Tooltip) -> View {
                     None => panel,
                 }
                 .text_wrap(true)
-                .child(crate::compose::text(text))
+                .child(match filter {
+                    Some(filter) => crate::compose::text_signal(move || filter(text.clone())),
+                    None => crate::compose::text(text),
+                })
             }
         };
         let open = runtime.signal(false);

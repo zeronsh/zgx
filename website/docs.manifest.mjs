@@ -61,6 +61,8 @@ export const sets = [
       { slug: 'getting-started', src: 'docs/getting-started.md', title: 'Getting started', intro: true, sections: ['In Rust'], unwrap: true,
         description: 'From nothing to a window, a list, selectable text, a settings window and a shipped app, in Rust.' },
       { slug: 'application', src: 'docs/application.md', title: 'Desktop applications' },
+      { slug: 'odin', src: 'docs/odin.md', title: 'Apps in Odin',
+        description: 'An app in Odin through the C ABI, with no script engine: installing the package, building and testing.' },
       '---Views---',
       { slug: 'composition', src: 'docs/composition.md', title: 'Components and composition' },
       { slug: 'layout', src: 'docs/layout.md', title: 'Layout' },

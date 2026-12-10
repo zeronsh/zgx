@@ -1,9 +1,11 @@
 //! Per-side border widths a pixel scale rounds paint from a decoration the
 //! renderer keeps rounded (`DeviceBorders`): frames repainting them make
-//! as many allocations as frames repainting widths already whole. A
-//! counting allocator of this test's own process measures it.
+//! no more allocations than frames repainting widths already whole. A
+//! counting allocator of this test's own process measures it, on the test's
+//! thread alone: the GPU driver's own threads allocate as they please.
 use std::{
     alloc::{GlobalAlloc, Layout as Memory, System},
+    cell::Cell,
     sync::{
         Arc,
         atomic::{AtomicUsize, Ordering},
@@ -14,22 +16,31 @@ use zgx_gpu::GpuRenderer;
 
 struct Counting;
 static ALLOCATIONS: AtomicUsize = AtomicUsize::new(0);
+thread_local! {
+    /// Whether this thread's allocations are counted.
+    static COUNTED: Cell<bool> = const { Cell::new(false) };
+}
+fn count() {
+    if COUNTED.with(Cell::get) {
+        ALLOCATIONS.fetch_add(1, Ordering::Relaxed);
+    }
+}
 // SAFETY: Every call goes to the system allocator unchanged; only calls
 // are counted.
 unsafe impl GlobalAlloc for Counting {
     unsafe fn alloc(&self, layout: Memory) -> *mut u8 {
-        ALLOCATIONS.fetch_add(1, Ordering::Relaxed);
+        count();
         unsafe { System.alloc(layout) }
     }
     unsafe fn alloc_zeroed(&self, layout: Memory) -> *mut u8 {
-        ALLOCATIONS.fetch_add(1, Ordering::Relaxed);
+        count();
         unsafe { System.alloc_zeroed(layout) }
     }
     unsafe fn dealloc(&self, at: *mut u8, layout: Memory) {
         unsafe { System.dealloc(at, layout) };
     }
     unsafe fn realloc(&self, at: *mut u8, layout: Memory, size: usize) -> *mut u8 {
-        ALLOCATIONS.fetch_add(1, Ordering::Relaxed);
+        count();
         unsafe { System.realloc(at, layout, size) }
     }
 }
@@ -94,9 +105,11 @@ fn allocations(sides: Insets) -> usize {
         frame(&mut scene, at);
     }
     let before = ALLOCATIONS.load(Ordering::Relaxed);
+    COUNTED.with(|counted| counted.set(true));
     for at in 4..4 + FRAMES {
         frame(&mut scene, at);
     }
+    COUNTED.with(|counted| counted.set(false));
     ALLOCATIONS.load(Ordering::Relaxed) - before
 }
 
@@ -114,10 +127,11 @@ fn rounded_per_side_widths_allocate_nothing_more_in_steady_frames() {
         bottom: 0.5,
         left: 3.75,
     });
-    // Exact: the same calls in each, in a process of its own; one
-    // allocation a box a frame would be 500 more.
-    assert_eq!(
-        rounded, whole,
-        "allocations over {FRAMES} frames rounding against whole widths"
+    // One allocation a box a frame would be 500 more. Not exact: the Metal
+    // driver allocates on this thread too, a few calls more or fewer from
+    // run to run (272 against 282 alike).
+    assert!(
+        rounded < whole + PANELS,
+        "allocations over {FRAMES} frames: {rounded} rounding against {whole} whole widths"
     );
 }

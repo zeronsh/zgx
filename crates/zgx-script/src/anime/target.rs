@@ -194,7 +194,7 @@ thread_local! {
 pub(crate) enum Target {
     Element(Rc<Element>),
     State(Signal<Value>),
-    Table(mlua::Table),
+    Table(super::script::ScriptTable),
 }
 impl Target {
     /// Identifies the target while it lives.
@@ -202,7 +202,7 @@ impl Target {
         match self {
             Target::Element(e) => Rc::as_ptr(e) as usize,
             Target::State(s) => s.addr(),
-            Target::Table(t) => t.to_pointer() as usize,
+            Target::Table(t) => t.addr(),
         }
     }
     pub fn same(&self, other: &Target) -> bool {
@@ -245,7 +245,7 @@ impl Target {
             Target::Element(e) => read_element(e, key),
             Target::State(s) => value_to_v(&s.with_untracked(Clone::clone)),
             Target::Table(t) => match key {
-                Key::Field(name) => value_to_v(&t.raw_get::<Value>(&**name).unwrap_or_default()),
+                Key::Field(name) => value_to_v(&t.read(name)),
                 _ => V::Num(0.),
             },
         }
@@ -265,12 +265,7 @@ impl Target {
             }
             Target::Table(t) => {
                 if let Key::Field(name) = key {
-                    let _ = match v_to_value(v, unit) {
-                        Value::Num(n) => t.raw_set(&**name, n),
-                        Value::Str(s) => t.raw_set(&**name, &*s),
-                        Value::Bool(b) => t.raw_set(&**name, b),
-                        _ => Ok(()),
-                    };
+                    t.write(name, v_to_value(v, unit));
                 }
                 false
             }
@@ -382,8 +377,23 @@ fn read_element(e: &Element, key: &Key) -> V {
                         } as f64)
                     }
                     Prop::Border => V::Num(quad.map_or(0., |q| q.border_width) as f64),
-                    Prop::W => V::Num(bounds.width as f64),
-                    Prop::H => V::Num(bounds.height as f64),
+                    Prop::W | Prop::H => {
+                        let (laid, given) = match prop {
+                            Prop::W => (bounds.width, style.width),
+                            _ => (bounds.height, style.height),
+                        };
+                        // Not laid out yet (mounted this pass): the size
+                        // it was given, or the clip builds again on its
+                        // first frame.
+                        V::Num(if bounds.width == 0. && bounds.height == 0. {
+                            given.unwrap_or_else(|| {
+                                UNMEASURED.with(|u| u.set(true));
+                                0.
+                            })
+                        } else {
+                            laid
+                        } as f64)
+                    }
                     Prop::TextSize => V::Num(match scene.kind(id) {
                         NodeKind::Text { font_size, .. } => *font_size as f64,
                         _ => 16.,

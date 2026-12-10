@@ -273,6 +273,11 @@ name = "shared_device_loss"
 [[test]]
 name = "shared_device_rest"
 
+# GPU views painted natively: a device made and retired per test, in a
+# process of its own as the other device tests.
+[[test]]
+name = "native_views"
+
 [[test]]
 name = "smoothing_atlas"
 

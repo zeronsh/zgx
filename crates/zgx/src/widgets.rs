@@ -3418,6 +3418,8 @@ pub(crate) struct UiStorage {
     /// What spare time is for (`crate::spare`).
     spare: crate::spare::SpareWork,
     editors: RefCell<crate::scene::NodeMap<EditorHandle>>,
+    /// Subtrees moved rather than built again (`compose::portable`).
+    pub(crate) portables: crate::portable::Portables,
     /// What takes a person's paste, for the few editors asked to (`View::on_paste`).
     paste_hooks: RefCell<crate::scene::NodeMap<PasteHook>>,
     /// What decides what a copy or cut puts on the clipboard, for the few
@@ -3842,6 +3844,7 @@ impl Ui {
             removed: Cell::new(false),
             spare: Default::default(),
             editors: RefCell::default(),
+            portables: Default::default(),
             paste_hooks: RefCell::default(),
             copy_hooks: RefCell::default(),
             editor_layout: RefCell::new(None),
@@ -5902,6 +5905,10 @@ impl Ui {
         if self.storage.preparing_frame.get() {
             return Ok(());
         }
+        // Portables taken out and not mounted again since go now.
+        if self.storage.portables.any_parked.get() {
+            self.remove_parked();
+        }
         // Drain any folded-row drag-end notifications deferred during a caught
         // panic unwind before settling geometry for the next frame or event.
         self.input.flush_deferred_drag_end();
@@ -7302,6 +7309,162 @@ impl Ui {
             }
         }
     }
+    /// Park the portables in `node`'s subtree, each taken out of the tree
+    /// with its own subtree, for its key's next mount: whether `node` was
+    /// one (nothing left to remove).
+    #[cold]
+    #[inline(never)]
+    fn park_portables(&self, node: NodeId) -> bool {
+        if let Some(from) = self.storage.portables.moved_away(node)
+            && self.scene.borrow().contains(from)
+        {
+            return true;
+        }
+        let ids = {
+            let scene = self.scene.borrow();
+            let mut ids = vec![node];
+            let mut i = 0;
+            while i < ids.len() {
+                ids.extend_from_slice(scene.children(ids[i]));
+                i += 1;
+            }
+            ids
+        };
+        let roots = self.storage.portables.roots_in(&ids);
+        // Outermost first (`ids` is breadth first): one inside another goes
+        // with it.
+        let mut parked: Vec<NodeId> = Vec::new();
+        for root in roots {
+            let inside = {
+                let scene = self.scene.borrow();
+                let mut at = scene.parent(root);
+                let mut inside = false;
+                while let Some(p) = at {
+                    if parked.contains(&p) {
+                        inside = true;
+                        break;
+                    }
+                    if p == node {
+                        break;
+                    }
+                    at = scene.parent(p);
+                }
+                inside
+            };
+            if inside {
+                continue;
+            }
+            self.scene.borrow_mut().detach(root);
+            self.storage.portables.park(root);
+            parked.push(root);
+        }
+        parked.first() == Some(&node)
+    }
+    /// Remove the portables still parked: their key was not mounted again,
+    /// nor any inside them (they go too, at once).
+    #[cold]
+    #[inline(never)]
+    fn remove_parked(&self) {
+        for parked in self.storage.portables.take_parked() {
+            self.remove_parked_one(parked);
+        }
+    }
+    /// Remove the parked portable `parked`, and every portable inside it.
+    fn remove_parked_one(&self, parked: NodeId) {
+        if !self.scene.borrow().contains(parked) {
+            return;
+        }
+        let inside = {
+            let scene = self.scene.borrow();
+            let mut ids = vec![parked];
+            let mut i = 0;
+            while i < ids.len() {
+                ids.extend_from_slice(scene.children(ids[i]));
+                i += 1;
+            }
+            ids
+        };
+        self.storage.portables.forget_in(&inside);
+        let root = self.scene.borrow().root();
+        self.scene.borrow_mut().attach(parked, root);
+        let _held = self.runtime.hold_effects();
+        self.remove_as(parked, usize::MAX);
+    }
+    /// Mount `key`'s portable under `parent`: the one parked or mounted
+    /// elsewhere, moved here (its state kept), if there is one.
+    pub(crate) fn take_portable(&self, key: &str, parent: NodeId) -> Option<NodeId> {
+        if self.storage.portables.live.get() == 0 {
+            return None;
+        }
+        let from = {
+            let scene = self.scene.borrow();
+            let root = self
+                .storage
+                .portables
+                .state
+                .borrow()
+                .keys
+                .get(key)
+                .copied()?;
+            match scene.contains(root) {
+                true => scene.parent(root),
+                false => None,
+            }
+        };
+        // Out of a parked one (`parked_top`), that one goes now: what is
+        // left of it would show a hole if mounted again, and its regions,
+        // live until it goes, would find a child gone.
+        let broken = match from {
+            Some(from) if self.storage.portables.any_parked.get() => self
+                .parked_top(from)
+                .filter(|&top| self.parked_top(parent) != Some(top)),
+            _ => None,
+        };
+        let root = self.storage.portables.take(key, from)?;
+        let mut scene = self.scene.borrow_mut();
+        if !scene.contains(root) {
+            return None;
+        }
+        if from.is_some() {
+            scene.detach(root);
+        }
+        scene.attach(root, parent);
+        drop(scene);
+        if let Some(top) = broken {
+            self.remove_parked_one(top);
+        }
+        Some(root)
+    }
+    /// The parked portable `node` is in (or is), if it is in one.
+    #[cold]
+    #[inline(never)]
+    fn parked_top(&self, node: NodeId) -> Option<NodeId> {
+        let scene = self.scene.borrow();
+        let mut top = node;
+        while let Some(parent) = scene.parent(top) {
+            top = parent;
+        }
+        let parked =
+            top != scene.root() && self.storage.portables.state.borrow().parked.contains(&top);
+        parked.then_some(top)
+    }
+    /// `root`, mounted as no portable, as `key`'s if the key names none.
+    pub(crate) fn adopt_portable(&self, key: &std::rc::Rc<str>, root: NodeId) {
+        let named = self
+            .storage
+            .portables
+            .state
+            .borrow()
+            .keys
+            .contains_key(&**key);
+        if !named && self.scene.borrow().contains(root) {
+            self.storage.portables.mounted(key.clone(), root);
+        }
+    }
+    /// `root`, just mounted as `key`'s portable.
+    pub(crate) fn mounted_portable(&self, key: std::rc::Rc<str>, root: NodeId) {
+        self.storage.portables.mounted(key, root);
+    }
     /// Free what `ids`, nodes a large removal took out of the scene, held.
     fn free_removed(&self, ids: &[NodeId]) {
         let owned: Vec<_> = {
@@ -7428,8 +7591,13 @@ impl Ui {
         self.remove_as(node, index);
     }
     #[inline(never)]
-    fn remove_as(&mut self, node: NodeId, index: usize) {
+    fn remove_as(&self, node: NodeId, index: usize) {
         if !self.scene.borrow().contains(node) {
+            return;
+        }
+        // Portables in it are kept, out of the tree, for their key's next
+        // mount (`compose::portable`): only while any is.
+        if self.storage.portables.live.get() != 0 && self.park_portables(node) {
             return;
         }
         let mut ids = vec![node];
@@ -7496,7 +7664,7 @@ impl Ui {
     /// accessibility tree and input at once, and its nodes are freed over
     /// the next frames. Its effects stop now and its components' resources
     /// (tasks, timers, cleanups) drop now, as a small subtree's do.
-    fn remove_large(&mut self, node: NodeId) {
+    fn remove_large(&self, node: NodeId) {
         let (cached_layout, refocus) = self.before_removal(node);
         // No id names its nodes from here: the scene no longer has them.
         let ids = self.scene.borrow_mut().kill(node);
@@ -7797,7 +7965,9 @@ impl Ui {
         // the text they are for.
         let draw_line_count: Cell<Option<(u64, usize)>> = Cell::new(None);
         let sized_by_content = Cell::new(false);
-        let draw_semantic_revision: Cell<Option<u64>> = Cell::new(None);
+        // The text's revision told to assistive technology, and whether
+        // as a password's.
+        let draw_semantic_revision: Cell<Option<(u64, bool)>> = Cell::new(None);
         let watched_theme = theme.clone();
         let refresh: Rc<dyn Fn()> = Rc::new(move || {
             let e = edit.borrow();
@@ -9133,9 +9303,20 @@ impl Ui {
                 }));
             }
             let mut semantics = sem.borrow_mut();
-            // The text, when it changed (a long document isn't compared on a
-            // scroll); the selection always.
-            if draw_semantic_revision.get() == Some(e.revision()) {
+            // A password's text is a bullet per character to assistive
+            // technology, as a platform's secure field is: never the text.
+            // Otherwise the text, when it changed (a long document isn't
+            // compared on a scroll); the selection always.
+            if draw_hint.secure.get() {
+                secure_semantics(
+                    &mut semantics,
+                    root,
+                    &e,
+                    (selection.anchor, selection.focus),
+                    draw_read_only.get(),
+                    &draw_semantic_revision,
+                );
+            } else if draw_semantic_revision.get() == Some((e.revision(), false)) {
                 semantics.update_text_selection(
                     root,
                     (selection.anchor, selection.focus),
@@ -9157,7 +9338,7 @@ impl Ui {
                         draw_read_only.get(),
                     ),
                 }
-                draw_semantic_revision.set(Some(e.revision()));
+                draw_semantic_revision.set(Some((e.revision(), false)));
             }
             // Its atoms, each one unit to a reader (a text area with atoms
             // alone: most never have one).
@@ -9814,6 +9995,18 @@ impl Ui {
                 }
                 InputEvent::SetTextSelection { anchor, focus } => {
                     let mut edit = editor.borrow_mut();
+                    // A password's offsets count the bullets it tells.
+                    let (anchor, focus) = match hint.secure.get() {
+                        true => {
+                            let text = edit.text();
+                            let at = |told: usize| {
+                                let chars = told / '\u{2022}'.len_utf8();
+                                text.char_indices().nth(chars).map_or(text.len(), |(i, _)| i)
+                            };
+                            (at(anchor), at(focus))
+                        }
+                        false => (anchor, focus),
+                    };
                     edit.set_selection(anchor, focus);
                     position.set(TextPosition {
                         byte_offset: edit.selection().focus,
@@ -12074,6 +12267,30 @@ fn acts(event: &InputEvent) -> bool {
             | InputEvent::SetValue(_)
             | InputEvent::SetNumericValue(_)
     )
+}
+
+/// A password's semantics (a text input's refresh, out of line: most aren't
+/// one): a bullet per character, its selection counted in bullets, the
+/// bullets told again only when the text changed.
+#[cold]
+#[inline(never)]
+fn secure_semantics(
+    semantics: &mut Semantics,
+    root: NodeId,
+    e: &TextEditor,
+    (anchor, focus): (usize, usize),
+    read_only: bool,
+    revision: &Cell<Option<(u64, bool)>>,
+) {
+    let bullets = |at: usize| e.slice(0..at.min(e.len())).chars().count() * '\u{2022}'.len_utf8();
+    let told = (bullets(anchor), bullets(focus));
+    if revision.get() == Some((e.revision(), true)) {
+        semantics.update_text_selection(root, told, read_only);
+    } else {
+        let text = "\u{2022}".repeat(e.text().chars().count());
+        semantics.update_text_input(root, &text, told, read_only);
+        revision.set(Some((e.revision(), true)));
+    }
 }
 
 #[cfg(test)]

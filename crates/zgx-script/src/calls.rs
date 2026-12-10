@@ -105,6 +105,30 @@ impl Body {
     pub(crate) fn kept() -> Self {
         Self::new(None)
     }
+    /// A body for a request no script made (zgx-c's `zgx_fetch`): each
+    /// piece to `sink` (kept whole without), the request's own going out
+    /// to `progress`.
+    #[doc(hidden)]
+    pub fn streaming(sink: Option<Sink>, progress: Option<Progress>) -> Self {
+        let body = Self::new(sink);
+        *body.0.progress.borrow_mut() = progress;
+        body
+    }
+    /// Stops listening, as a script's cancel does: the transport stops.
+    #[doc(hidden)]
+    pub fn cancel(&self) {
+        self.close();
+    }
+    /// Whether the transport told how the request's body went out.
+    #[doc(hidden)]
+    pub fn told(&self) -> bool {
+        self.0.told.get()
+    }
+    /// What was kept whole, then `rest` (what the answer held).
+    #[doc(hidden)]
+    pub fn take_whole(&self, rest: Vec<u8>) -> Vec<u8> {
+        self.whole(rest)
+    }
     /// The request is `script`'s: for one made with no script running (a
     /// sound's file, fetched in the browser).
     #[cfg(all(feature = "audio", target_arch = "wasm32"))]
@@ -865,9 +889,7 @@ struct Listener {
     vm: Weak<Vm>,
     runtime: Runtime,
     promise: Weak<Promise>,
-    /// A character split between pieces, waiting for its end.
-    partial: Vec<u8>,
-    events: Events,
+    stream: TextStream,
     /// The start of the body, kept until the status is known.
     failure: Vec<u8>,
 }
@@ -889,8 +911,7 @@ impl Listener {
             vm: env.vm.clone(),
             runtime: env.runtime.clone(),
             promise: Rc::downgrade(promise),
-            partial: Vec::new(),
-            events: Events::default(),
+            stream: TextStream::default(),
             failure: Vec::new(),
         }))))
     }
@@ -903,6 +924,60 @@ impl Listener {
             self.failure
                 .extend_from_slice(&bytes[..bytes.len().min(room)]);
         }
+        let text = self.stream.text(bytes);
+        self.tell(&text);
+    }
+    /// The body has ended: what is left of a character, as U+FFFD. An event
+    /// with no blank line after it is dropped, as browsers drop it.
+    fn end(&mut self) {
+        let text = self.stream.end();
+        self.tell(&text);
+    }
+    fn tell(&mut self, text: &str) {
+        if text.is_empty() {
+            return;
+        }
+        let Some(vm) = self.vm.upgrade() else {
+            // The script reloaded: nothing hears the rest.
+            if let Some(promise) = self.promise.upgrade() {
+                promise.abort();
+            }
+            return;
+        };
+        let events = match self.on_event {
+            Some(_) => self.stream.events(text),
+            None => Vec::new(),
+        };
+        batch(&self.runtime, || {
+            if let Some(f) = &self.on_chunk
+                && let Err(error) = vm.call_as::<()>("the on_chunk handler", f, text)
+            {
+                vm.report(error);
+            }
+            if let Some(f) = &self.on_event {
+                for event in events {
+                    if let Err(error) = vm.call_as::<()>("the on_event handler", f, event.value()) {
+                        vm.report(error);
+                    }
+                }
+            }
+        });
+    }
+}
+
+/// A streamed body read as text: in whole characters, a character split
+/// between pieces waiting for its end, and server-sent events as each
+/// ends.
+#[doc(hidden)]
+#[derive(Default)]
+pub struct TextStream {
+    /// A character split between pieces, waiting for its end.
+    partial: Vec<u8>,
+    events: Events,
+}
+impl TextStream {
+    /// The text `bytes` end, up to a character still to come.
+    pub fn text(&mut self, bytes: &[u8]) -> String {
         self.partial.extend_from_slice(bytes);
         // Up to a character still to come, which waits for the next piece;
         // bytes that are no UTF-8 at all become U+FFFD, as lossy decoding of
@@ -934,45 +1009,38 @@ impl Listener {
         }
         let whole = self.partial.len() - rest.len();
         self.partial.drain(..whole);
-        self.tell(&text);
+        text
     }
-    /// The body has ended: what is left of a character, as U+FFFD. An event
+    /// The body has ended: what is left of a character, as U+FFFD.
+    pub fn end(&mut self) -> String {
+        String::from_utf8_lossy(&std::mem::take(&mut self.partial)).into_owned()
+    }
+    /// The server-sent events `text` ends (`text/event-stream`). An event
     /// with no blank line after it is dropped, as browsers drop it.
-    fn end(&mut self) {
-        if !self.partial.is_empty() {
-            let text = String::from_utf8_lossy(&std::mem::take(&mut self.partial)).into_owned();
-            self.tell(&text);
-        }
+    pub fn events(&mut self, text: &str) -> Vec<ServerEvent> {
+        self.events.feed(text)
     }
-    fn tell(&mut self, text: &str) {
-        if text.is_empty() {
-            return;
+}
+
+/// A server-sent event: its name (`"message"` unless named), its `data`
+/// lines joined by line breaks, and its id.
+#[doc(hidden)]
+#[derive(Clone, Debug, PartialEq)]
+pub struct ServerEvent {
+    pub event: String,
+    pub data: String,
+    pub id: Option<String>,
+}
+impl ServerEvent {
+    fn value(self) -> Value {
+        let mut fields = vec![
+            ("event", Value::Str(self.event.as_str().into())),
+            ("data", Value::Str(self.data.as_str().into())),
+        ];
+        if let Some(id) = &self.id {
+            fields.push(("id", Value::Str(id.as_str().into())));
         }
-        let Some(vm) = self.vm.upgrade() else {
-            // The script reloaded: nothing hears the rest.
-            if let Some(promise) = self.promise.upgrade() {
-                promise.abort();
-            }
-            return;
-        };
-        let events = match self.on_event {
-            Some(_) => self.events.feed(text),
-            None => Vec::new(),
-        };
-        batch(&self.runtime, || {
-            if let Some(f) = &self.on_chunk
-                && let Err(error) = vm.call_as::<()>("the on_chunk handler", f, text)
-            {
-                vm.report(error);
-            }
-            if let Some(f) = &self.on_event {
-                for event in events {
-                    if let Err(error) = vm.call_as::<()>("the on_event handler", f, event) {
-                        vm.report(error);
-                    }
-                }
-            }
-        });
+        Value::record(fields)
     }
 }
 
@@ -994,7 +1062,7 @@ struct Events {
     started: bool,
 }
 impl Events {
-    fn feed(&mut self, text: &str) -> Vec<Value> {
+    fn feed(&mut self, text: &str) -> Vec<ServerEvent> {
         let mut out = Vec::new();
         let mut text = text;
         // One byte order mark the stream starts with is no part of its
@@ -1023,7 +1091,7 @@ impl Events {
         out
     }
     /// One line: a field, a comment, or (blank) the event's end.
-    fn field(&mut self, line: &str) -> Option<Value> {
+    fn field(&mut self, line: &str) -> Option<ServerEvent> {
         if line.is_empty() {
             if !self.has_data {
                 self.event.clear();
@@ -1033,18 +1101,12 @@ impl Events {
                 true => "message".to_string(),
                 false => std::mem::take(&mut self.event),
             };
-            let mut fields = vec![
-                ("event", Value::Str(event.as_str().into())),
-                (
-                    "data",
-                    Value::Str(std::mem::take(&mut self.data).as_str().into()),
-                ),
-            ];
-            if let Some(id) = &self.id {
-                fields.push(("id", Value::Str(id.as_str().into())));
-            }
             self.has_data = false;
-            return Some(Value::record(fields));
+            return Some(ServerEvent {
+                event,
+                data: std::mem::take(&mut self.data),
+                id: self.id.clone(),
+            });
         }
         let (name, value) = match line.split_once(':') {
             Some(("", _)) => return None,

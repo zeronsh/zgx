@@ -168,12 +168,14 @@ class RuleTests(unittest.TestCase):
 
     def test_disabled_optional_dependencies_do_not_trigger_unrelated_jobs(self):
         # Optional crates that a job does not enable via features should not
-        # trigger that job (e.g. zgx-audio does not trigger perf/macos-metal/linux-gpu).
-        for job in ("linux-gpu", "linux-odin", "macos-metal", "perf"):
+        # trigger that job (e.g. zgx-audio does not trigger macos-metal/linux-gpu;
+        # zgx-c depends on it, so linux-odin and perf's micro_c_bench do).
+        for job in ("linux-gpu", "macos-metal"):
             self.assertNotIn(job, plan.jobs_for("crates/zgx-audio/src/lib.rs"), job)
         for job in ("linux-wasm", "linux-odin", "macos-metal"):
             self.assertNotIn(job, plan.jobs_for("crates/zgx-3d/src/lib.rs"), job)
-        for job in ("linux-gpu", "linux-odin", "macos-metal"):
+        # zgx-c's terminal embed depends on zgx-terminal: linux-odin runs.
+        for job in ("linux-gpu", "macos-metal"):
             self.assertNotIn(job, plan.jobs_for("crates/zgx-terminal/src/lib.rs"), job)
         for job in ("linux-gpu", "linux-probes", "linux-odin", "macos-metal", "perf"):
             self.assertNotIn(job, plan.jobs_for("crates/zgx-ghostty-sys/src/lib.rs"), job)
@@ -219,12 +221,14 @@ class RuleTests(unittest.TestCase):
                         examples_with_tests.add(target["name"])
                     elif tf.parent == src.parent / target["name"]:
                         examples_with_tests.add(target["name"])
-        for job in ("linux-test", "macos"):
-            block = re.search(rf"^  {re.escape(job)}:\n((?:    .*\n|\s*\n)*)", ci, re.M)
-            self.assertIsNotNone(block, job)
-            for ex in sorted(examples_with_tests):
-                self.assertIn(f"--example {ex}", block.group(1),
-                              f"example `{ex}` contains #[test] but is not listed in `{job}` in ci.yml")
+        block = re.search(r"^  linux-test:\n((?:    .*\n|\s*\n)*)", ci, re.M)
+        self.assertIsNotNone(block, "linux-test")
+        # macOS runs them from scripts/macos_tests.py's STEPS.
+        macos = (ROOT / "scripts/macos_tests.py").read_text(encoding="utf-8")
+        for ex in sorted(examples_with_tests):
+            self.assertIn(f"--example {ex}", block.group(1),
+                          f"example `{ex}` contains #[test] but is not listed in `linux-test` in ci.yml")
+            self.assertIn(f'"{ex}"', macos, f"example `{ex}` contains #[test] but is not in scripts/macos_tests.py")
 
     def test_core_and_ci_run_everything(self):
         self.check([

@@ -3878,7 +3878,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.4.3",
+ "getrandom 0.3.4",
  "once_cell",
  "rustix 1.1.5",
  "windows-sys 0.61.2",
@@ -5481,11 +5481,23 @@ dependencies = [
 name = "zgx-c"
 version = "0.2.1"
 dependencies = [
+ "polling",
+ "rustls",
+ "serde_json",
+ "tungstenite",
+ "ureq",
+ "webpki-roots",
  "zgx",
+ "zgx-3d",
+ "zgx-audio",
+ "zgx-components",
  "zgx-desktop",
  "zgx-fingerprint",
+ "zgx-fx",
  "zgx-gpu",
  "zgx-script",
+ "zgx-terminal",
+ "zgx-video",
  "zgx-workload",
 ]
 
@@ -5703,7 +5715,7 @@ dependencies = [
 
 [[package]]
 name = "zgx-mlua-sys"
-version = "0.13.1"
+version = "0.13.2"
 dependencies = [
  "cc",
  "cfg-if",

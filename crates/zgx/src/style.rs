@@ -578,6 +578,91 @@ impl Styles {
         self.set
     }
 }
+/// A style's value as a view holds it ([`Styles::read`]).
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum StyleRead {
+    /// Points, or a plain number (`opacity`, `grow`, a weight).
+    Num(f32),
+    /// A percentage of the containing block, as a fraction (`0.5`).
+    Percent(f32),
+    Color(crate::scene::Color),
+    Bool(bool),
+}
+impl Styles {
+    /// The style a script names `name` (`"w"`, `"bg"`, `"pt"`…) as set
+    /// here, where it is one a view holds as it was given: sizes, padding
+    /// and margins (a side, or all four when they agree), the gap, growing
+    /// and shrinking, colours, text size and weight, corner radius,
+    /// border, opacity, wrapping and the colour filters. `None` where it
+    /// isn't set here, is bound to a theme's token, or is held otherwise
+    /// (what reading back a native element's own style gives a filter).
+    #[doc(hidden)]
+    pub fn read(&self, name: &str) -> Option<StyleRead> {
+        use StyleRead::{Bool, Color, Num, Percent};
+        let f = &self.fields;
+        let num = |v: Opt32| v.get().map(Num);
+        let side = |insets: Option<crate::scene::Insets>, sides: u8, want: u8| {
+            let insets = insets?;
+            let sides = if sides == 0 { 15 } else { sides };
+            if sides & want != want {
+                return None;
+            }
+            let values: Vec<f32> = [
+                (1, insets.top),
+                (2, insets.right),
+                (4, insets.bottom),
+                (8, insets.left),
+            ]
+            .into_iter()
+            .filter(|(bit, _)| want & bit != 0)
+            .map(|(_, v)| v)
+            .collect();
+            values
+                .iter()
+                .all(|v| *v == values[0])
+                .then(|| Num(values[0]))
+        };
+        let pad = |want| side(f.padding, f.padding_sides, want);
+        let margin = |want| side(f.margin, f.margin_sides, want);
+        match name {
+            "w" => num(f.width).or_else(|| f.width_percent.get().map(|p| Percent(p / 100.))),
+            "h" => num(f.height).or_else(|| f.height_percent.get().map(|p| Percent(p / 100.))),
+            "p" => pad(15),
+            "px" => pad(10),
+            "py" => pad(5),
+            "pt" => pad(1),
+            "pr" => pad(2),
+            "pb" => pad(4),
+            "pl" => pad(8),
+            "m" => margin(15),
+            "mx" => margin(10),
+            "my" => margin(5),
+            "mt" => margin(1),
+            "mr" => margin(2),
+            "mb" => margin(4),
+            "ml" => margin(8),
+            "gap" => num(f.gap),
+            "grow" => num(f.flex_grow),
+            "shrink" => num(f.flex_shrink),
+            "bg" => f.background.map(Color),
+            "color" => f.text_color.map(Color),
+            "border_color" => f.border_color.map(Color),
+            "text_size" => num(f.text_size),
+            "weight" => f.font_weight.map(|w| Num(f32::from(w))),
+            "rounded" => num(f.radius),
+            "border" => num(f.border_width),
+            "opacity" => num(f.opacity),
+            "wrap" => f.text_wrap.map(Bool),
+            "clip" => f.clip.map(Bool),
+            "italic" => self.overflow().italic.map(Bool),
+            "brightness" => num(self.overflow().brightness),
+            "contrast" => num(self.overflow().contrast),
+            "saturate" => num(self.overflow().saturate),
+            _ => None,
+        }
+    }
+}
 impl Styles {
     /// Whether `self` and `other` are equal but for their box fields (width,
     /// height, their percentages and margins: what a growing bar changes),

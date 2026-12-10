@@ -1,0 +1,4 @@
+---
+section: added
+---
+- **anime in Odin** (zgx-c, `bindings/odin`): `ui.animate(targets, props, opts)` animates the elements an app named (`ui.id`, `ui.class`) as Luau's `anime.animate` does, by the same engine, each frame in Rust: numbers, texts (`"+=40"`, `"50%"`, colours), keyframe lists, tweens with their own `from`, duration, delay and ease, and values per target; anime's eases, loops, alternation, playback rate and frame rate, composition, and callbacks on begin, update, loop, pause and completion. The animation it returns plays, pauses, seeks, reverses, stretches, completes, cancels and reverts, and says its time, progress and iteration, and `ui.animation_then` hears it complete. `ui.set_now` sets properties at once. An app's elements become anime's as it first animates, so one that never does pays nothing. A headless interface now has frames: `ui.wait` steps what waits on them at 60 Hz.

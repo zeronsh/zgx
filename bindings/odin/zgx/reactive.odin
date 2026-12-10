@@ -1,0 +1,500 @@
+// Effects, batches, timers, the time and refs: Luau's `ui.effect`,
+// `ui.batch`, `ui.every`, `ui.after`, `ui.now`, `ui.on_cleanup` and
+// `ui.ref`, made as zgx-script makes a script's.
+//
+//	shown := ui.ref()
+//	ui.input({ui.ref(shown)})
+//	ui.button({ui.on_click(proc() {ui.focus(shown)}), "Edit"})
+//	tick := ui.every(1000, proc() {ui.add(seconds, 1)})
+//
+// This area's numbers are `generated_reactive.odin`'s, its C functions
+// `crates/zgx-c/src/reactive.rs`'s (declared in foreign.odin, whose
+// `foreign import` is its file's alone), its
+// views `zgx_script::native::areas::reactive`'s; what it still lacks of Luau's
+// API is `bindings/odin/parity/reactive.txt`'s.
+package zgx
+
+@(private)
+Raw_Tick :: #type proc "c" (data: rawptr, user: rawptr) -> bool
+
+// Effects: `f` now, then again each time a state it read changes, until
+// `release_effect` (or the app ends). What it sets updates what shows it
+// after it returns.
+Effect :: distinct rawptr
+
+effect_plain :: proc(f: proc()) -> Effect {
+	return Effect(zgx_effect_new(current_runtime, call_plain, rawptr(f), nil))
+}
+effect_data :: proc(f: proc(data: ^$T), data: ^T) -> Effect {
+	return Effect(zgx_effect_new(current_runtime, call_with, rawptr(f), data))
+}
+effect :: proc {
+	effect_plain,
+	effect_data,
+}
+release_effect :: proc(e: Effect) {zgx_effect_release(rawptr(e))}
+
+// Calls `f`, what it sets updating what follows it once, after it returns.
+batch_plain :: proc(f: proc()) {zgx_batch(current_runtime, call_plain, rawptr(f), nil)}
+batch_data :: proc(f: proc(data: ^$T), data: ^T) {zgx_batch(current_runtime, call_with, rawptr(f), data)}
+batch :: proc {
+	batch_plain,
+	batch_data,
+}
+
+// Timers, on zgx's clock: the app wakes only as one fires. They run on the
+// tasks of the interface shown (one made before it shows starts as it
+// does), until `stop`.
+Timer :: distinct rawptr
+
+@(private)
+tick_plain :: proc "c" (data: rawptr, _: rawptr) -> bool {
+	context = handler_context
+	(cast(proc())data)()
+	return true
+}
+@(private)
+tick_while :: proc "c" (data: rawptr, _: rawptr) -> bool {
+	context = handler_context
+	return (cast(proc() -> bool)data)()
+}
+@(private)
+tick_with :: proc "c" (data: rawptr, user: rawptr) -> bool {
+	context = handler_context
+	(cast(proc(_: rawptr))data)(user)
+	return true
+}
+
+// `f` every `ms` milliseconds (no faster than each millisecond); one
+// returning false stops.
+every_plain :: proc(ms: f64, f: proc()) -> Timer {
+	return Timer(zgx_timer_new(ms, true, tick_plain, rawptr(f), nil))
+}
+every_while :: proc(ms: f64, f: proc() -> bool) -> Timer {
+	return Timer(zgx_timer_new(ms, true, tick_while, rawptr(f), nil))
+}
+every_data :: proc(ms: f64, f: proc(data: ^$T), data: ^T) -> Timer {
+	return Timer(zgx_timer_new(ms, true, tick_with, rawptr(f), data))
+}
+every :: proc {
+	every_plain,
+	every_while,
+	every_data,
+}
+// `f` once, after `ms` milliseconds (0: before the next frame).
+after_plain :: proc(ms: f64, f: proc()) -> Timer {
+	return Timer(zgx_timer_new(ms, false, tick_plain, rawptr(f), nil))
+}
+after_data :: proc(ms: f64, f: proc(data: ^$T), data: ^T) -> Timer {
+	return Timer(zgx_timer_new(ms, false, tick_with, rawptr(f), data))
+}
+after :: proc {
+	after_plain,
+	after_data,
+}
+// Whether a timer still runs: not once its proc stopped it, or it fired
+// once after `after`.
+running :: proc(t: Timer) -> bool {return zgx_timer_running(rawptr(t))}
+// Stops a timer and lets go of it.
+stop :: proc(t: Timer) {zgx_timer_stop(rawptr(t))}
+
+// Context, as React's: `value` given to this node's subtree under `name`,
+// read by `use_context` in the builds of the components below it, the
+// nearest winning. A theme, a session, a store: what every level would
+// otherwise pass on. `name` lives until the tree is built.
+provide :: proc(name: string, value: rawptr) -> Prop {
+	return {prop = EXTRA_PROVIDE, tag = TAG_NUM, a = u64(uintptr(value)), b = u64(uintptr(raw_data(name))), c = u64(len(name))}
+}
+// In a component's build: what the nearest node above provided under
+// `name`; not ok when none did.
+use_context :: proc(name: string) -> (value: rawptr, ok: bool) {
+	v: u64
+	ok = zgx_use_context(raw_data(name), uint(len(name)), &v)
+	return rawptr(uintptr(v)), ok
+}
+// A component: `build` makes its tree as it mounts (given `data`), where
+// `use_context` reads what is provided above it.
+component :: proc(build: proc(data: rawptr) -> Node, data: rawptr = nil) -> Node {
+	own := [1]Raw_Prop{{prop = EXTRA_BUILD_FN, tag = TAG_FN, a = u64(uintptr(rawptr(call_component))), b = u64(uintptr(rawptr(build))), c = u64(uintptr(data))}}
+	return node(KIND_COMPONENT, nil, own[:])
+}
+@(private)
+call_component :: proc "c" (data, user: rawptr, _: u64, out: ^Raw_Tree) {
+	context = handler_context
+	component_build = cast(proc(data: rawptr) -> Node)data
+	row_tree(proc(r: Row) -> Node {return component_build(r.data)}, {data = user}, out)
+}
+@(private, thread_local)
+component_build: proc(data: rawptr) -> Node
+
+// How smoothly the interface's frames came after an action, or over a
+// gesture (`measure_frames`, `begin_frames`): each frame's time from the
+// start in ms (lent for the call); `duration_ms` to the second frame;
+// `settled_ms` the later of that and the end of the last gap over 50 ms;
+// `blocked_ms` the sum of those gaps (each nil when too few frames came,
+// or a window hidden before it was covered); `capped` if it ran 30 s.
+Frame_Sample :: struct {
+	start_ms:                            f64,
+	times:                               []f64,
+	long_frames:                         int,
+	duration_ms, settled_ms, blocked_ms: Maybe(f64),
+	capped:                              bool,
+}
+@(private)
+Raw_Frames :: struct {
+	start_ms:                            f64,
+	times:                               [^]f64,
+	count, long_frames:                  uint,
+	duration_ms, settled_ms, blocked_ms: f64,
+	capped:                              bool,
+}
+// A gesture's measure, until `finish_frames`.
+Frame_Measure :: distinct rawptr
+@(private)
+call_frames :: proc "c" (data, _: rawptr, raw: ^Raw_Frames) {
+	context = handler_context
+	maybe :: proc(v: f64) -> Maybe(f64) {return nil if v != v else v}
+	(cast(proc(_: Frame_Sample))data)({
+		raw.start_ms,
+		raw.times[:raw.count],
+		int(raw.long_frames),
+		maybe(raw.duration_ms),
+		maybe(raw.settled_ms),
+		maybe(raw.blocked_ms),
+		raw.capped,
+	})
+}
+// Runs `action`, then records the frames for `window_ms` (two at least)
+// and tells `done` how they came, as the web's rAF measures a switch.
+// Nothing runs while no measure does.
+measure_frames :: proc(action: proc(), done: proc(s: Frame_Sample), window_ms := 1000.0) {
+	m := zgx_frames_begin(window_ms, call_frames, rawptr(done), nil)
+	action()
+	zgx_frames_free(m)
+}
+// Records frames until `finish_frames` (a drag, a resize), 30 s at most;
+// `done` then hears how they came.
+begin_frames :: proc(done: proc(s: Frame_Sample)) -> Frame_Measure {
+	return Frame_Measure(zgx_frames_begin(0, call_frames, rawptr(done), nil))
+}
+finish_frames :: proc(m: Frame_Measure) {zgx_frames_finish(rawptr(m))}
+
+// The time, in milliseconds since 1970 (a headless interface's own clock's).
+// Not followed: a computed reading it isn't run again as it passes.
+now :: proc() -> f64 {return zgx_now()}
+
+// Called as the element goes (its own, or what holds it, unmounted).
+on_cleanup_plain :: proc(f: proc()) -> Prop {
+	return {prop = EXTRA_ON_CLEANUP, tag = TAG_FN, a = u64(uintptr(rawptr(call_plain))), b = u64(uintptr(rawptr(f)))}
+}
+on_cleanup_data :: proc(f: proc(data: rawptr), data: rawptr) -> Prop {
+	return {prop = EXTRA_ON_CLEANUP, tag = TAG_FN, a = u64(uintptr(rawptr(call_with))), b = u64(uintptr(rawptr(f))), c = u64(uintptr(data))}
+}
+on_cleanup :: proc {
+	on_cleanup_plain,
+	on_cleanup_data,
+}
+
+// Refs: the elements mounted with `ref(r)` among their properties, focused,
+// measured and scrolled to through it. `count`, `mounted` and `bounds`
+// read in an effect or computed follow it as they mount and go. Each acts
+// on the first mounted, if any.
+Ref :: distinct rawptr
+
+// A ref, for elements to hold with `ref(r)`; it lives until `release_ref`.
+make_ref :: proc() -> Ref {return Ref(zgx_ref_new(current_runtime))}
+// The element holds `r` while it is mounted.
+ref_prop :: proc(r: Ref) -> Prop {return {prop = EXTRA_REF, a = u64(uintptr(r))}}
+ref :: proc {
+	make_ref,
+	ref_prop,
+}
+release_ref :: proc(r: Ref) {zgx_ref_release(rawptr(r))}
+
+// How many elements hold `r` now.
+count_ref :: proc(r: Ref) -> int {return int(zgx_ref_count(rawptr(r)))}
+count :: proc {
+	count_ref,
+	count_items,
+}
+// Whether an element holding `r` is mounted.
+mounted :: proc(r: Ref) -> bool {return zgx_ref_count(rawptr(r)) > 0}
+// Where the first element holding `r` is laid out in the window: x, y,
+// width and height. Not ok while none is mounted.
+ref_bounds :: proc(r: Ref) -> (rect: [4]f32, ok: bool) {
+	ok = zgx_ref_bounds(rawptr(r), &rect)
+	return
+}
+bounds :: proc {
+	headless_bounds,
+	ref_bounds,
+}
+// Focuses the element (scrolled into view); whether it took focus.
+focus_ref :: proc(r: Ref) -> bool {return zgx_ref_focus(rawptr(r))}
+// `focus(r)` focuses an element; `focus({...})` styles it while focused.
+focus :: proc {
+	focus_style,
+	focus_ref,
+}
+@(private)
+blur_ref :: proc(r: Ref) {zgx_ref_blur(rawptr(r))}
+// A ref's element lets focus go (`blur(r)`), or the style: its content
+// blurred by a radius in points (`blur(4)`).
+blur :: proc {blur_ref, blur_style_num, blur_style_token}
+// Selects all of its text (an input's, or selectable text's); whether it
+// holds text.
+select_all :: proc(r: Ref) -> bool {return zgx_ref_select_all(rawptr(r))}
+
+// Where a scroll places what it shows.
+Row_Align :: enum u32 {
+	Start,
+	Center,
+	End,
+	// As little scrolling as shows it all (none if it does).
+	Nearest,
+}
+// Scrolls what holds the element until it shows, eased unless the system
+// reduces motion; whether anything holds it.
+scroll_into_view :: proc(r: Ref, block := Row_Align.Start, across := Row_Align.Nearest) -> bool {
+	return zgx_ref_scroll_into_view(rawptr(r), u32(block), u32(across))
+}
+// Scrolls the element (a list) to row `index`; whether it is a list.
+scroll_to_row :: proc(r: Ref, index: int, align := Row_Align.Nearest) -> bool {
+	return zgx_ref_scroll_to_row(rawptr(r), u64(index), u32(align))
+}
+// Locks the pointer to the element (hidden, its moves told as deltas);
+// whether the system locked it.
+lock_pointer :: proc(r: Ref) -> bool {return zgx_ref_lock_pointer(rawptr(r))}
+unlock_pointer :: proc(r: Ref) {zgx_ref_unlock_pointer(rawptr(r))}
+
+// An input's selection, `anchor` to `focus` (where the caret is), in
+// characters (Unicode code points from 0); not ok for other elements.
+selection :: proc(r: Ref) -> (anchor, focus: int, ok: bool) {
+	out: [2]u64
+	ok = zgx_ref_selection(rawptr(r), false, &out)
+	return int(out[0]), int(out[1]), ok
+}
+// The same in bytes from 0 (a search's match, as `strings.index` counts).
+selection_bytes :: proc(r: Ref) -> (anchor, focus: int, ok: bool) {
+	out: [2]u64
+	ok = zgx_ref_selection(rawptr(r), true, &out)
+	return int(out[0]), int(out[1]), ok
+}
+// Selects an input's text from `anchor` to `focus` in characters (`focus`
+// -1: a caret at `anchor`); false for other elements.
+set_selection :: proc(r: Ref, anchor: int, focus := -1) -> bool {
+	f := anchor if focus < 0 else focus
+	return zgx_ref_set_selection(rawptr(r), u64(max(anchor, 0)), u64(max(f, 0)), false)
+}
+// The same in bytes: the selection scrolls into view, focused or not.
+set_selection_bytes :: proc(r: Ref, anchor: int, focus := -1) -> bool {
+	f := anchor if focus < 0 else focus
+	return zgx_ref_set_selection(rawptr(r), u64(max(anchor, 0)), u64(max(f, 0)), true)
+}
+// Replaces an input's selection with `text` as typing it would (one step
+// of undo): a search's Replace, a snippet. False for other elements.
+replace_selection :: proc(r: Ref, text: string) -> bool {
+	return zgx_ref_replace_selection(rawptr(r), raw_data(text), uint(len(text)))
+}
+// How far a scroll view or list is scrolled along its axis and how far it
+// can go, in points; `at_start`, `at_end` within half a point of either.
+// Not ok for other elements.
+Scroll_Info :: struct {
+	offset, range:   f32,
+	at_start, at_end: bool,
+}
+scroll_info :: proc(r: Ref) -> (info: Scroll_Info, ok: bool) {
+	out: [2]f32
+	ok = zgx_ref_scroll_info(rawptr(r), &out)
+	return {out[0], out[1], out[0] <= 0.5, out[0] >= out[1] - 0.5}, ok
+}
+// An input's text measured as if laid out `width` points wide, whatever
+// its own size: its widest line, its width unwrapped, its height wrapped
+// and a line's, without borders or padding; `revision` its text's.
+Text_Metrics :: struct {
+	width, unwrapped_width, wrapped_height, line_height: f32,
+	revision:                                           u64,
+}
+text_metrics :: proc(r: Ref, width: f32) -> (m: Text_Metrics, ok: bool) {
+	ok = zgx_ref_text_metrics(rawptr(r), width, &m)
+	return
+}
+// A picture of the first element as the window last showed it, at most
+// `max_width` pixels wide (a pane's thumbnail: `ui.image({ui.src(b)})`);
+// release it with `release_bitmap`. Nil if it isn't laid out or the host
+// takes none.
+snapshot :: proc(r: Ref, max_width := 480) -> Bitmap {
+	return Bitmap(zgx_ref_snapshot(rawptr(r), u32(max(max_width, 1))))
+}
+
+// Items: a state holding words in order (the app's ids, indexes or
+// handles), changed in place, each change updating what follows it once.
+// `each({items = ids, row = item_row})` makes a row per word, keyed by it:
+// a row keeps its view as its word moves, and only rows whose words came
+// or went are made or dropped. Reads (`count`, `item_at`, `read_items`,
+// `index_of`) in a computed value or an effect follow it.
+//
+//	ids := ui.items_of(1, 2, 3)
+//	ui.push(ids, 4)
+//	ui.remove_at(ids, 0)
+Items :: distinct rawptr
+
+items_of :: proc(words: ..u64) -> Items {
+	return Items(zgx_list_new(current_runtime, raw_data(words), uint(len(words))))
+}
+release_items :: proc(l: Items) {zgx_list_release(rawptr(l))}
+// How many words it holds.
+count_items :: proc(l: Items) -> int {return int(zgx_list_len(rawptr(l)))}
+// The word at `index`; not ok past its end.
+item_at :: proc(l: Items, index: int) -> (word: u64, ok: bool) {
+	ok = zgx_list_at(rawptr(l), u64(index), &word)
+	return
+}
+// Its words, made with `allocator`.
+read_items :: proc(l: Items, allocator := context.allocator) -> []u64 {
+	n := zgx_list_len(rawptr(l))
+	out := make([]u64, n, allocator)
+	zgx_list_read(rawptr(l), raw_data(out), n)
+	return out
+}
+// Where `word` first is, or -1.
+index_of :: proc(l: Items, word: u64) -> int {return int(zgx_list_index_of(rawptr(l), word))}
+// Adds `word` at its end.
+push :: proc(l: Items, word: u64) {zgx_list_push(rawptr(l), word)}
+// Puts `word` at `index` (its end, past it).
+insert_at :: proc(l: Items, index: int, word: u64) {zgx_list_insert(rawptr(l), u64(index), word)}
+// Takes out the word at `index`; not ok (nothing changed) past its end.
+remove_at :: proc(l: Items, index: int) -> (word: u64, ok: bool) {
+	ok = zgx_list_remove(rawptr(l), u64(index), &word)
+	return
+}
+// Sets the word at `index`; false (nothing changed) past its end.
+set_key :: proc(l: Items, index: int, word: u64) -> bool {return zgx_list_set(rawptr(l), u64(index), word)}
+// Moves the word at `from` to `to`: its row moves with it, keeping its view.
+move_item :: proc(l: Items, from, to: int) {zgx_list_move(rawptr(l), u64(from), u64(to))}
+// Holds `words` in place of what it held.
+replace_items :: proc(l: Items, words: []u64) {zgx_list_replace(rawptr(l), raw_data(words), uint(len(words)))}
+// Adds `words` at its end, in one change.
+append_items :: proc(l: Items, words: ..u64) {
+	if len(words) == 0 {return}
+	now := read_items(l, context.temp_allocator)
+	all := make([]u64, len(now) + len(words), context.temp_allocator)
+	copy(all, now)
+	copy(all[len(now):], words)
+	replace_items(l, all)
+}
+
+// A state's value, not followed: a computed value or an effect reading it
+// isn't run again as it changes (Luau's `state:peek()`). For handlers, and
+// what an effect should read but not follow.
+peek_int :: proc(s: Int) -> int {return int(zgx_state_int_peek(rawptr(s)))}
+peek_num :: proc(s: Num) -> f64 {return zgx_state_num_peek(rawptr(s))}
+peek_bool :: proc(s: Bool) -> bool {return zgx_state_bool_peek(rawptr(s))}
+// Copied into the temporary allocator unless given one.
+peek_str :: proc(s: Str, allocator := context.temp_allocator) -> string {
+	n := zgx_state_str_peek(rawptr(s), nil, 0)
+	out := make([]u8, n, allocator)
+	zgx_state_str_peek(rawptr(s), raw_data(out), n)
+	return string(out)
+}
+peek :: proc {
+	peek_int,
+	peek_num,
+	peek_bool,
+	peek_str,
+}
+
+// Sets a state to what `f` makes of its value (read, not followed).
+update_int :: proc(s: Int, f: proc(v: int) -> int) {set_int(s, f(peek_int(s)))}
+update_num :: proc(s: Num, f: proc(v: f64) -> f64) {set_num(s, f(peek_num(s)))}
+update_bool :: proc(s: Bool, f: proc(v: bool) -> bool) {set_bool(s, f(peek_bool(s)))}
+update_str :: proc(s: Str, f: proc(v: string) -> string) {set_str(s, f(peek_str(s)))}
+update :: proc {
+	update_int,
+	update_num,
+	update_bool,
+	update_str,
+}
+
+// Bytes `from` to `to` (not included; past its end, cut short) of a text
+// state's text, only those copied: a draft's line at its caret, not the
+// whole draft. Followed as `get` is; made with `allocator`.
+sub :: proc(s: Str, from, to: int, allocator := context.temp_allocator) -> string {
+	from, to := uint(max(from, 0)), uint(max(to, 0))
+	room: [256]u8
+	n := zgx_state_str_sub(rawptr(s), from, to, &room[0], len(room))
+	out := make([]u8, n, allocator)
+	if n <= len(room) {
+		copy(out, room[:n])
+	} else {
+		zgx_state_str_sub(rawptr(s), from, to, raw_data(out), n)
+	}
+	return string(out)
+}
+
+// Where `query` is in a text state's text, searched where the text is
+// held (a long document isn't copied out): each match's bytes `[from, to)`,
+// not overlapping, at most `limit` (-1: all), ASCII letters' case folded
+// unless `match_case`; `more` whether there were more than `limit`.
+// Followed as `get` is; made with `allocator`.
+Match :: struct {
+	from, to: int,
+}
+find :: proc(s: Str, query: string, match_case := true, limit := -1, allocator := context.temp_allocator) -> (found: []Match, more: bool) {
+	cap := uint(limit) if limit >= 0 else max(uint)
+	room: [32][2]u64
+	n := int(zgx_state_str_find(rawptr(s), raw_data(query), uint(len(query)), match_case, cap, cast([^]u64)&room, len(room), &more))
+	words := room[:min(n, len(room))]
+	if n > len(room) {
+		all := make([][2]u64, n, context.temp_allocator)
+		zgx_state_str_find(rawptr(s), raw_data(query), uint(len(query)), match_case, cap, cast([^]u64)raw_data(all), uint(n), &more)
+		words = all
+	}
+	found = make([]Match, len(words), allocator)
+	for w, i in words {found[i] = {int(w[0]), int(w[1])}}
+	return
+}
+
+
+// A style following a number state at once, mapped in zgx with no proc
+// called as the state changes (`ui.map`): `from`'s start gives `to`'s
+// start, its end `to`'s end, in a line between; `clamp` holds it within
+// `to`. Each end is a number, or a state followed. A range of no width (or
+// an end not a finite number) gives `to`'s start, or 0. A scrollbar
+// thumb's `top` following a list's offset:
+//
+//	ui.mapped(.Top, offset, {0, limit}, {0, track}, clamp = true)
+Map_End :: union {
+	f64,
+	Num,
+}
+mapped_num :: proc(style: Style, source: Num, from, to: [2]Map_End, clamp := false) -> Group {
+	return map_group(style, TAG_STATE_NUM, rawptr(source), from, to, clamp)
+}
+mapped_scroll :: proc(style: Style, source: Scroll, from, to: [2]Map_End, clamp := false) -> Group {
+	return map_group(style, TAG_STATE_F32, rawptr(source), from, to, clamp)
+}
+mapped :: proc {
+	mapped_num,
+	mapped_scroll,
+}
+@(private)
+map_group :: proc(style: Style, tag: u8, source: rawptr, from, to: [2]Map_End, clamp: bool) -> Group {
+	word := u32(style)
+	if clamp {word |= 1 << 16}
+	ends: [4]u64
+	for e, i in ([4]Map_End{from[0], from[1], to[0], to[1]}) {
+		switch v in e {
+		case f64:
+			ends[i] = transmute(u64)v
+		case Num:
+			ends[i] = u64(uintptr(v))
+			word |= 1 << (17 + u32(i))
+		}
+	}
+	b := builder()
+	start := u32(len(b.staged))
+	append(&b.staged, Raw_Prop{prop = EXTRA_MAP, tag = tag, word = word, a = u64(uintptr(source)), b = ends[0], c = ends[1]})
+	append(&b.staged, Raw_Prop{prop = EXTRA_MAP_TO, a = ends[2], b = ends[3]})
+	return {start, 2}
+}
