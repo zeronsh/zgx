@@ -164,20 +164,85 @@ unsafe extern "C" {
 unsafe extern "C" {
     fn IOSurfaceGetID(surface: *const std::ffi::c_void) -> u32;
     fn IOSurfaceLookup(id: u32) -> *const std::ffi::c_void;
+    fn IOSurfaceSetValue(
+        surface: *const std::ffi::c_void,
+        key: *const std::ffi::c_void,
+        value: *const std::ffi::c_void,
+    );
+    fn IOSurfaceCopyValue(
+        surface: *const std::ffi::c_void,
+        key: *const std::ffi::c_void,
+    ) -> *const std::ffi::c_void;
 }
-/// Whether the IOSurface `id` still exists.
-fn surface_exists(id: u32) -> bool {
-    unsafe extern "C" {
-        fn CFRelease(object: *const std::ffi::c_void);
+unsafe extern "C" {
+    fn CFRelease(object: *const std::ffi::c_void);
+    fn CFEqual(one: *const std::ffi::c_void, other: *const std::ffi::c_void) -> u8;
+}
+/// A frame's IOSurface as a test knows it: its id, and a mark of its own.
+/// An id alone names whichever surface has it now: IOSurface gives a new
+/// surface the id of one just gone, and the other tests here make theirs
+/// all the while (one took it, Dec 9, and the surface let go seemed kept).
+struct Surface {
+    id: u32,
+    mark: CFRetained<CFString>,
+}
+fn mark_key() -> CFRetained<CFString> {
+    CFString::from_str("zgx-test-mark")
+}
+impl Surface {
+    fn of(frame: &NativeSurface) -> Self {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let mark = CFString::from_str(&format!(
+            "{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
+        // SAFETY: The buffer is IOSurface-backed; its surface lives as long.
+        // The key and value are CFStrings, which IOSurface retains.
+        let id = unsafe {
+            let surface =
+                CVPixelBufferGetIOSurface(std::ptr::from_ref(frame.pixel_buffer()).cast());
+            IOSurfaceSetValue(
+                surface,
+                std::ptr::from_ref(&*mark_key()).cast(),
+                std::ptr::from_ref(&*mark).cast(),
+            );
+            IOSurfaceGetID(surface)
+        };
+        Self { id, mark }
     }
-    // SAFETY: Lookup returns a +1 reference or null.
-    unsafe {
-        let surface = IOSurfaceLookup(id);
-        if !surface.is_null() {
+    /// Whether it still exists: a surface has its id and its mark.
+    fn exists(&self) -> bool {
+        // SAFETY: Lookup and CopyValue return a +1 reference or null, each
+        // released once; CFEqual reads two live CF objects.
+        unsafe {
+            let surface = IOSurfaceLookup(self.id);
+            if surface.is_null() {
+                return false;
+            }
+            let value = IOSurfaceCopyValue(surface, std::ptr::from_ref(&*mark_key()).cast());
+            let same =
+                !value.is_null() && CFEqual(value, std::ptr::from_ref(&*self.mark).cast()) != 0;
+            if !value.is_null() {
+                CFRelease(value);
+            }
             CFRelease(surface);
+            same
         }
-        !surface.is_null()
     }
+}
+/// The test's own surface is told from another given its id once it goes.
+#[test]
+fn a_surface_gone_is_told_from_one_made_after_with_its_id() {
+    let first = frame(false);
+    let surface = Surface::of(&first);
+    assert!(surface.exists());
+    drop(first);
+    // Made at once, as another test's would be: IOSurface gives it the id
+    // just let go (or another, where something else took that).
+    let after = frame(false);
+    let _ = Surface::of(&after);
+    assert!(!surface.exists(), "a surface gone seemed kept");
 }
 /// A window may go idle on the frame that removed a surface: no frame comes
 /// after to let CoreVideo's cache of it go, so going idle does. (A video
@@ -185,12 +250,7 @@ fn surface_exists(id: u32) -> bool {
 #[test]
 fn a_surface_gone_from_the_scene_is_let_go_as_the_window_rests() {
     let frame = frame(false);
-    // SAFETY: The buffer is IOSurface-backed; its surface lives as long.
-    let id = unsafe {
-        IOSurfaceGetID(CVPixelBufferGetIOSurface(
-            std::ptr::from_ref(frame.pixel_buffer()).cast(),
-        ))
-    };
+    let surface = Surface::of(&frame);
     let mut scene = Scene::new(32., 32.);
     let node = scene.append(
         scene.root(),
@@ -206,7 +266,7 @@ fn a_surface_gone_from_the_scene_is_let_go_as_the_window_rests() {
     gpu.render(&scene, &damage).unwrap();
     // Shown, resting keeps it: the window may draw it again.
     gpu.trim();
-    assert!(surface_exists(id), "let go of a surface still shown");
+    assert!(surface.exists(), "let go of a surface still shown");
     scene.remove(node);
     let damage = scene.flush().damage;
     gpu.render(&scene, &damage).unwrap();
@@ -215,7 +275,7 @@ fn a_surface_gone_from_the_scene_is_let_go_as_the_window_rests() {
     std::thread::sleep(std::time::Duration::from_millis(1200));
     gpu.trim();
     assert!(
-        !surface_exists(id),
+        !surface.exists(),
         "a window at rest kept a surface no node shows"
     );
 }
@@ -224,14 +284,8 @@ fn a_surface_gone_from_the_scene_is_let_go_as_the_window_rests() {
 /// once it rests: playing, it shows a new one every frame.
 #[test]
 fn a_surface_replaced_is_let_go_while_the_window_draws_on() {
-    let id_of = |frame: &NativeSurface| unsafe {
-        // SAFETY: The buffer is IOSurface-backed; its surface lives as long.
-        IOSurfaceGetID(CVPixelBufferGetIOSurface(
-            std::ptr::from_ref(frame.pixel_buffer()).cast(),
-        ))
-    };
     let first = frame(false);
-    let id = id_of(&first);
+    let surface = Surface::of(&first);
     let mut scene = Scene::new(32., 32.);
     let style = Style {
         width: Some(32.),
@@ -253,7 +307,7 @@ fn a_surface_replaced_is_let_go_while_the_window_draws_on() {
     let damage = scene.flush().damage;
     gpu.render(&scene, &damage).unwrap();
     assert!(
-        !surface_exists(id),
+        !surface.exists(),
         "a window drawing on kept a surface no node shows"
     );
     // It polled and flushed to let go of it, and stops a second and a half
