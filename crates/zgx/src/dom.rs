@@ -2381,13 +2381,7 @@ pub fn styles_css_on(styles: &Styles, text: bool, snap: bool, css: &mut String) 
         .rare
         .as_ref()
         .and_then(|rare| rare.border_style)
-        .map(|style| match style {
-            crate::decoration::BorderStyle::Solid => "solid",
-            crate::decoration::BorderStyle::Dashed { length, gap } if length <= gap * 0.5 => {
-                "dotted"
-            }
-            _ => "dashed",
-        })
+        .map(|style| line_style(style, false))
         .unwrap_or("solid");
     match s.border_edges {
         Some(Some(insets)) => {
@@ -2632,6 +2626,21 @@ fn layout_css(o: &crate::layout::LayoutOptions, css: &mut String) {
     }
 }
 
+/// CSS's `border-style` or `outline-style` for a `BorderStyle`: a focus
+/// ring is `auto` on an outline, solid on a border (as zgx draws it).
+fn line_style(style: crate::decoration::BorderStyle, outline: bool) -> &'static str {
+    match style {
+        crate::decoration::BorderStyle::Solid => "solid",
+        style if style.is_css_dashed() => "dashed",
+        style if style.is_focus_ring() => match outline {
+            true => "auto",
+            false => "solid",
+        },
+        crate::decoration::BorderStyle::Dashed { length, gap } if length <= gap * 0.5 => "dotted",
+        _ => "dashed",
+    }
+}
+
 fn rare_css(r: &crate::style::RareStyles, text: bool, css: &mut String) {
     for (property, value) in [
         ("min-width", r.min_width),
@@ -2650,9 +2659,14 @@ fn rare_css(r: &crate::style::RareStyles, text: bool, css: &mut String) {
         });
     }
     if let Some(Some((width, color))) = r.outline {
+        let style = r
+            .cold
+            .as_ref()
+            .and_then(|cold| cold.outline_style)
+            .map_or("solid", |style| line_style(style, true));
         let _ = write!(
             css,
-            "outline:{}px solid {};",
+            "outline:{}px {style} {};",
             num(width),
             color_value(color)
         );

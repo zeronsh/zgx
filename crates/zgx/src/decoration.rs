@@ -69,6 +69,46 @@ impl BorderStyle {
         length: 0.,
         gap: 0.,
     };
+    /// CSS's `dashed`: dashes and gaps in the ratio Chrome draws for the
+    /// line's thickness on screen, three thicknesses on and two off, two and
+    /// one from 3 device pixels thick (`dash_ratio`): `Dashed` of length
+    /// and gap -1, where the thickness isn't known yet.
+    #[doc(hidden)]
+    pub const CSS_DASHED: Self = Self::Dashed {
+        length: -1.,
+        gap: -1.,
+    };
+    /// Whether it is `CSS_DASHED`.
+    #[doc(hidden)]
+    pub fn is_css_dashed(self) -> bool {
+        self == Self::CSS_DASHED
+    }
+    /// CSS's `outline-style: auto`, an outline's (`Scene::set_outline_style`)
+    /// focus ring as Chrome draws it: a ring of the outline's colour two
+    /// device pixels a point wide (whole pixels) centred on its offset, less
+    /// a pixel for a box with a border, and past it a white one half as
+    /// wide, its corners at least 3 points round. The outline's colour is
+    /// the ring's and its width the room it has (2 points hold it); a border
+    /// so styled draws solid.
+    /// `Dashed` of length and gap -2.
+    #[doc(hidden)]
+    pub const FOCUS_RING: Self = Self::Dashed {
+        length: -2.,
+        gap: -2.,
+    };
+    /// Whether it is `FOCUS_RING`.
+    #[doc(hidden)]
+    pub fn is_focus_ring(self) -> bool {
+        self == Self::FOCUS_RING
+    }
+    /// CSS's dashes (`CSS_DASHED`) on a line `thick` device pixels thick,
+    /// as (dash, gap) in those pixels: Blink's `DashLengthRatio` and
+    /// `DashGapRatio`, 3 and 2 times its thickness, 2 and 1 from 3 pixels.
+    #[doc(hidden)]
+    pub fn dash_ratio(thick: f32) -> (f32, f32) {
+        let (on, off) = if thick >= 3. { (2., 1.) } else { (3., 2.) };
+        (on * thick, off * thick)
+    }
 }
 /// What fills a box, in place of or over its `fill` colour.
 #[derive(Clone, Debug, PartialEq)]
