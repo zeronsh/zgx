@@ -123,6 +123,10 @@ pub struct WindowState {
     /// Whether the IME input is allowed for that window.
     ime_allowed: bool,
 
+    /// zgx patch: the IME cursor area last set (surface-local logical
+    /// pixels), told again as a text input enters: its enable reset it.
+    ime_cursor_area: Option<(i32, i32, i32, i32)>,
+
     /// The current IME purpose.
     ime_purpose: ImePurpose,
 
@@ -212,6 +216,7 @@ impl WindowState {
             cursor_visible: true,
             decorate: true,
             fractional_scale,
+            ime_cursor_area: None,
             frame: None,
             frame_callback_state: FrameCallbackState::None,
             seat_focus: Default::default(),
@@ -1048,17 +1053,48 @@ impl WindowState {
             }
             text_input.commit();
         }
+        // zgx patch: the enable reset the cursor area.
+        if allowed {
+            self.send_ime_cursor_area();
+        }
 
         applied
     }
 
     /// Set the IME position.
-    pub fn set_ime_cursor_area(&self, position: LogicalPosition<u32>, size: LogicalSize<u32>) {
+    ///
+    /// zgx patch: the whole logical pixels enclosing the area (its left and
+    /// top rounded down, right and bottom up, as Chrome's `ToEnclosingRect`),
+    /// where its origin and size were each rounded: at a fractional scale
+    /// the input method's candidates covered the caret's last fraction of a
+    /// pixel. A
+    /// thousandth of a pixel off a whole one is that pixel (the scale's
+    /// round trip). Kept, and told again as a text input enters.
+    pub fn set_ime_cursor_area(&mut self, position: LogicalPosition<f64>, size: LogicalSize<f64>) {
         // FIXME: This won't fly unless user will have a way to request IME window per seat, since
         // the ime windows will be overlapping, but winit doesn't expose API to specify for
         // which seat we're setting IME position.
-        let (x, y) = (position.x as i32, position.y as i32);
-        let (width, height) = (size.width as i32, size.height as i32);
+        let snap = |v: f64| {
+            let whole = v.round();
+            if (v - whole).abs() < 1e-3 {
+                whole
+            } else {
+                v
+            }
+        };
+        let (left, top) = (snap(position.x).floor(), snap(position.y).floor());
+        let right = snap(position.x + size.width).ceil();
+        let bottom = snap(position.y + size.height).ceil();
+        self.ime_cursor_area =
+            Some((left as i32, top as i32, (right - left) as i32, (bottom - top) as i32));
+        self.send_ime_cursor_area();
+    }
+
+    /// zgx patch: tell the text inputs the IME cursor area last set.
+    fn send_ime_cursor_area(&self) {
+        let Some((x, y, width, height)) = self.ime_cursor_area else {
+            return;
+        };
         for text_input in self.text_inputs.iter() {
             text_input.set_cursor_rectangle(x, y, width, height);
             text_input.commit();
@@ -1161,6 +1197,15 @@ impl WindowState {
     pub fn text_input_entered(&mut self, text_input: &ZwpTextInputV3) {
         if !self.text_inputs.iter().any(|t| t == text_input) {
             self.text_inputs.push(text_input.clone());
+        }
+        // zgx patch: enabled as it entered, which reset the cursor area: the
+        // input method would otherwise open its candidates at the window's
+        // corner until the caret moves.
+        if self.ime_allowed {
+            if let Some((x, y, width, height)) = self.ime_cursor_area {
+                text_input.set_cursor_rectangle(x, y, width, height);
+                text_input.commit();
+            }
         }
     }
 

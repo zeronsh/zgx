@@ -343,6 +343,20 @@ scrolls that way, and winit had no way to.
 `scripts/macos_swipe_probe.py` (zgx) checks the three-finger path, and the
 two-finger one where the system swipes with two fingers.
 
+## Wayland: an input method's candidates open beside the caret
+
+`set_ime_cursor_area` rounded the area's origin and size to whole logical
+pixels each, so at a fractional scale the rectangle told the input method
+(`set_cursor_rectangle`) ended up to half a pixel inside the caret and its
+candidates covered that much of it. It is now the whole pixels enclosing
+the area (left and top down, right and bottom up, as Chrome's
+`ToEnclosingRect`; `window/state.rs`, `window/mod.rs`). And the rectangle
+was told once: a text input entering (an input method started, or the
+window first focused) is enabled, which resets it, and candidates opened at
+the window's corner until the caret moved. The area is kept and told again
+as a text input enters and as the IME is allowed (`send_ime_cursor_area`).
+`scripts/wayland_ime_caret_smoke.py` (zgx) checks both at scale 1.5.
+
 ## Wayland: a window's blur through `ext-background-effect-v1`
 
 `set_blur` (and `with_blur`) asked only KWin's `org_kde_kwin_blur`, so no
