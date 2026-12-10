@@ -149,6 +149,29 @@ struct Tape {
     objects: bool,
 }
 impl Tape {
+    /// Room for `text`'s document, made once: its strings' bytes are no more
+    /// than `text`'s, and every value but the first and each list's or
+    /// map's first follows a `,` or a `:` (those in strings counted too, as
+    /// spare). A tape grown as read copied itself a dozen times over for a
+    /// large document (an app's bundled data, read as it starts).
+    fn for_text(text: &[u8]) -> Tape {
+        // In runs of 255, counted as bytes: a loop the compiler vectorizes.
+        let marks: usize = text
+            .chunks(255)
+            .map(|run| {
+                let marks: u8 = run
+                    .iter()
+                    .map(|&b| u8::from(matches!(b, b',' | b':' | b'[' | b'{')))
+                    .sum();
+                usize::from(marks)
+            })
+            .sum();
+        Tape {
+            toks: Vec::with_capacity(marks + 1),
+            bytes: Vec::with_capacity(text.len()),
+            objects: false,
+        }
+    }
     fn string(&mut self, s: &str) -> Tok {
         let at = self.bytes.len() as u32;
         self.bytes.extend_from_slice(s.as_bytes());
@@ -240,13 +263,16 @@ impl<'de> Visitor<'de> for KeyOnTape<'_> {
 /// and dropped it). The same tables, counted the same, but that a key an
 /// object gives twice counts twice (its last value kept, as ever).
 pub(crate) fn decode_to_lua(lua: &mlua::Lua, text: &[u8]) -> Result<mlua::Value, DecodeError> {
-    let mut tape = Tape::default();
-    let mut reader = serde_json::Deserializer::from_slice(text);
-    OnTape(&mut tape)
-        .deserialize(&mut reader)
-        .map_err(DecodeError::Json)?;
-    reader.end().map_err(DecodeError::Json)?;
+    let tape = read_tape(text).map_err(DecodeError::Json)?;
     crate::value::tape_to_lua(lua, &tape.toks, &tape.bytes, tape.objects).map_err(DecodeError::Lua)
+}
+/// `text`, which must be JSON whole, onto a tape.
+fn read_tape(text: &[u8]) -> Result<Tape, serde_json::Error> {
+    let mut tape = Tape::for_text(text);
+    let mut reader = serde_json::Deserializer::from_slice(text);
+    OnTape(&mut tape).deserialize(&mut reader)?;
+    reader.end()?;
+    Ok(tape)
 }
 /// Why `decode_to_lua` failed: the JSON, or making its tables.
 pub(crate) enum DecodeError {
@@ -568,9 +594,18 @@ mod tests {
 
     /// `text` both ways: through a value (`parse`, then `to_lua`) and onto
     /// a tape (`decode_to_lua`): the tables read back as the same value, or
-    /// both fail; and the tables and items each counted.
+    /// both fail; and the tables and items each counted. A tape read whole
+    /// fits in the room it was made with.
     fn both_ways(lua: &mlua::Lua, text: &str) -> Option<(Read, Read)> {
         use crate::value::{convert, tables_converted, to_lua, values_converted};
+        if let Ok(tape) = read_tape(text.as_bytes()) {
+            let room = Tape::for_text(text.as_bytes());
+            assert_eq!(
+                (tape.toks.capacity(), tape.bytes.capacity()),
+                (room.toks.capacity(), room.bytes.capacity()),
+                "the tape grew: {text:?}"
+            );
+        }
         let counted = |make: &dyn Fn() -> Option<mlua::Value>| {
             let (tables, items) = (tables_converted(), values_converted());
             let made = make()?;
