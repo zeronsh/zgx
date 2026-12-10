@@ -2471,8 +2471,22 @@ pub fn styles_css_on(styles: &Styles, text: bool, snap: bool, css: &mut String) 
     if !filter.is_empty() {
         let _ = write!(css, "filter:{};", filter.trim_end());
     }
-    if let Some(blur) = o.blur.get() {
-        let _ = write!(css, "backdrop-filter:blur({}px);", num(blur));
+    // Its blur, then its colour functions (`Styled::backdrop_colors`).
+    let colors = (s.rare.as_ref())
+        .and_then(|rare| rare.cold.as_deref())
+        .and_then(|cold| cold.backdrop_colors.as_deref())
+        .unwrap_or_default();
+    if o.blur.get().is_some() || !colors.is_empty() {
+        css.push_str("backdrop-filter:");
+        if let Some(blur) = o.blur.get() {
+            let _ = write!(css, "blur({}px) ", num(blur));
+        }
+        for function in colors {
+            css.push_str(&function.css());
+            css.push(' ');
+        }
+        css.pop();
+        css.push(';');
     }
     if let Some(options) = &s.layout_options {
         layout_css(options, css);

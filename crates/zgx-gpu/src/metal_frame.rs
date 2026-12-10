@@ -152,6 +152,10 @@ struct Blur {
     across: Pipeline,
     down: Pipeline,
     mix: Pipeline,
+    /// `mix` through its filters' colour maps (blur.wgsl's `colored`), made
+    /// when a batch first has some; `None` inside if Metal refused it.
+    colored: std::sync::OnceLock<Option<Pipeline>>,
+    library: Library,
 }
 
 impl Blur {
@@ -173,8 +177,22 @@ impl Blur {
             halves: pipeline("fs_reduce4", half, Blend::Replace)?,
             across: pipeline("fs_across", half, Blend::Replace)?,
             down: pipeline("fs_down", half, Blend::Replace)?,
-            mix: pipeline("fs_mix", MTLPixelFormat::BGRA8Unorm, Blend::Mix)?,
+            mix: pipeline("fs_mix_plain", MTLPixelFormat::BGRA8Unorm, Blend::Mix)?,
+            colored: std::sync::OnceLock::new(),
+            library,
         })
+    }
+    /// The pipeline mixing a batch back: through colour maps if `colored`.
+    fn mixing(&self, device: &ProtocolObject<dyn MTLDevice>, colored: bool) -> &Pipeline {
+        let made = colored.then(|| {
+            self.colored.get_or_init(|| {
+                let format = MTLPixelFormat::BGRA8Unorm;
+                (self.library)
+                    .pipeline(device, "vs", "fs_mix", format, Blend::Mix)
+                    .ok()
+            })
+        });
+        made.and_then(Option::as_ref).unwrap_or(&self.mix)
     }
 }
 
@@ -924,9 +942,12 @@ impl Frame {
         atlas: &ProtocolObject<dyn MTLTexture>,
         records: &BlurRecords<'_>,
         draws: &[(u32, crate::Scissor)],
+        colored: bool,
     ) {
         let blur = frame.blur().expect("checked by `blurs`");
-        self.encoder.setRenderPipelineState(&blur.mix);
+        let device = self.encoder.device();
+        self.encoder
+            .setRenderPipelineState(blur.mixing(&device, colored));
         self.current = None;
         // SAFETY: A live texture for the blur's source slot.
         unsafe {

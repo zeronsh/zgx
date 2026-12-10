@@ -2,8 +2,8 @@
 //! on it. Both are rare, kept beside the nodes: a scene without selectable
 //! text pays a length check for them.
 use super::{
-    COMPOSITE, Color, NodeId, NodeKind, PAINT, PAINTED, Rect, Scene, Transform, clipped_bounds,
-    own_visible,
+    BACKDROP_READ, BackdropColors, COMPOSITE, Color, ColorFunction, ColorMatrix, Effects, NodeId,
+    NodeKind, PAINT, PAINTED, Rect, Scene, Transform, clipped_bounds, color_steps, own_visible,
 };
 use std::collections::HashMap;
 
@@ -799,6 +799,73 @@ impl Scene {
         // Damaged where it reached, then where it reaches (as `set_effects`).
         self.invalidate(id, COMPOSITE);
         self.damage_subtree(id);
+    }
+    /// Filter what lies behind node `id` by CSS's colour `functions` (a
+    /// `backdrop-filter` list after its blur), in order, each step's colours
+    /// clamped to 0..1 as CSS clamps them, though as few maps as that allows
+    /// (`color_steps`); none, no more. They apply to the backdrop after its
+    /// blur (`Effects::blur_radius`); with none, the backdrop is read by a
+    /// blur too narrow to change it (`BACKDROP_READ`), which `effects` then
+    /// shows.
+    #[doc(hidden)]
+    pub fn set_backdrop_colors(&mut self, id: NodeId, functions: &[ColorFunction]) {
+        if !self.contains(id) || self.backdrop_colors(id) == functions {
+            return;
+        }
+        let maps = self.cold.get_or_insert_default();
+        if functions.is_empty() {
+            maps.backdrop_colors.remove(&id);
+        } else {
+            maps.backdrop_colors.insert(
+                id,
+                BackdropColors {
+                    functions: functions.into(),
+                    steps: color_steps(functions).into(),
+                },
+            );
+        }
+        self.backdrop_colored = !maps.backdrop_colors.is_empty();
+        self.sync_cold(id);
+        // Its blur as the filters now need it (`backdrop_read`).
+        let effects = self.node(id).effects;
+        let read = self.backdrop_read(id, effects);
+        if read != effects {
+            self.set_finite_effects(id, read);
+        }
+        self.invalidate(id, COMPOSITE);
+        self.damage_subtree(id);
+    }
+    /// Node `id`'s backdrop colour filters (`set_backdrop_colors`).
+    #[doc(hidden)]
+    pub fn backdrop_colors(&self, id: NodeId) -> &[ColorFunction] {
+        self.backdrop_entry(id)
+            .map_or(&[], |entry| &entry.functions)
+    }
+    /// Node `id`'s backdrop colour filters as the maps they draw with, each
+    /// clamped after (`color_steps`).
+    #[doc(hidden)]
+    pub fn backdrop_color_steps(&self, id: NodeId) -> &[ColorMatrix] {
+        self.backdrop_entry(id).map_or(&[], |entry| &entry.steps)
+    }
+    fn backdrop_entry(&self, id: NodeId) -> Option<&BackdropColors> {
+        self.cold
+            .as_ref()
+            .filter(|_| self.backdrop_colored)
+            .and_then(|cold| cold.backdrop_colors.get(&id))
+    }
+    /// `effects` for node `id` as its backdrop colour filters need them: a
+    /// blur that reads the backdrop while it has some (`BACKDROP_READ`, if
+    /// none was set), and not once it has none.
+    #[cold]
+    #[inline(never)]
+    pub(super) fn backdrop_read(&self, id: NodeId, mut effects: Effects) -> Effects {
+        let colored = self.backdrop_entry(id).is_some();
+        if colored && effects.blur_radius <= 0. {
+            effects.blur_radius = BACKDROP_READ;
+        } else if !colored && effects.blur_radius == BACKDROP_READ {
+            effects.blur_radius = 0.;
+        }
+        effects
     }
     /// Whether any node has a drop shadow.
     #[inline(always)]

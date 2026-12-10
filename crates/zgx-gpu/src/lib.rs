@@ -3393,7 +3393,18 @@ type Backdrop = (
     zgx::scene::Effects,
     [f32; 4],
     [Option<zgx::scene::RoundRect>; 2],
+    ColorSteps,
 );
+/// A backdrop filter's colour maps after its blur, each clamped after
+/// (`Scene::backdrop_color_steps`), and how many it has.
+type ColorSteps = ([zgx::scene::ColorMatrix; zgx::scene::COLOR_STEPS], u32);
+/// Node `id`'s backdrop colour steps (`ColorSteps`).
+fn color_steps_of(scene: &Scene, id: NodeId) -> ColorSteps {
+    let steps = scene.backdrop_color_steps(id);
+    let mut out = [[[0.; 4]; 3]; zgx::scene::COLOR_STEPS];
+    out[..steps.len()].copy_from_slice(steps);
+    (out, steps.len() as u32)
+}
 /// What a draw's quads sample: the glyph atlas, an image (or the effect
 /// atlas) by id, or a cached layer. One of them, never two.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -3460,11 +3471,15 @@ struct VerticalBlur {
     draws: Vec<(u32, Scissor)>,
     /// Drawn with `BlurPipelines::mix` (else over a copy of each area).
     mixed: bool,
+    /// Drawn through its filters' colour maps (`BlurPipelines::colored`).
+    colored: bool,
 }
 /// The blur drawn back by dual-source blending: the blur scaled by how much
 /// of it shows, and that amount for the target's share.
 pub(crate) const BLUR_MIX: &str = "struct Mixed { @location(0) @blend_src(0) color:vec4<f32>, @location(0) @blend_src(1) amount:vec4<f32> }
-@fragment fn fs_mix(v:Vertex)->Mixed{let b=blurs[v.index];let blend=blurred(b,v.p.xy);let a=amount(b,v.p.xy)*blend.weight;return Mixed(blend.color*a,vec4(a));}";
+fn mixed(b:Blur, p:vec2<f32>, colors:bool)->Mixed{let blend=blurred(b,p);let a=amount(b,p)*blend.weight;var color=blend.color;if colors{color=colored(b,color);}return Mixed(color*a,vec4(a));}
+@fragment fn fs_mix(v:Vertex)->Mixed{return mixed(blurs[v.index],v.p.xy,true);}
+@fragment fn fs_mix_plain(v:Vertex)->Mixed{return mixed(blurs[v.index],v.p.xy,false);}";
 /// A filter's header in `blur.wgsl` (`Blur`).
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
@@ -3493,9 +3508,20 @@ struct BlurPlan {
     /// Each slot with its size in texels and whether it is blurred (else a
     /// copy of an area).
     slots: Vec<(SlotRecord, (u32, u32), bool)>,
+    /// The filters' colour maps, a record a map (`BlurRecord::slots`),
+    /// after the slots in the batch's buffer.
+    colors: Vec<SlotRecord>,
     /// The filter and output of each draw back.
     draws: Vec<(u32, Scissor)>,
     mixed: bool,
+}
+impl BlurPlan {
+    /// Its slots' records, then its colour maps' (blur.wgsl's `slots`).
+    fn slot_records(&self) -> Vec<SlotRecord> {
+        (self.slots.iter().map(|slot| slot.0))
+            .chain(self.colors.iter().copied())
+            .collect()
+    }
 }
 /// A backdrop filter a damaged region reaches: its bounds and clip, the
 /// outputs it draws, its effects and corner radii.
@@ -3507,6 +3533,8 @@ struct Filter {
     corners: [f32; 4],
     /// The rounded clips around it.
     rounded: [Option<zgx::scene::RoundRect>; 2],
+    /// Its colour maps after the blur.
+    colors: ColorSteps,
 }
 /// Backdrop blur pipelines (blur.wgsl): average each area down into its
 /// atlas slots, blur them across and down at that size, then draw them back
@@ -3525,7 +3553,11 @@ struct BlurPipelines {
     down: wgpu::RenderPipeline,
     vertical: wgpu::RenderPipeline,
     mix: Option<wgpu::RenderPipeline>,
-    both: Option<(wgpu::TextureFormat, wgpu::RenderPipeline)>,
+    /// `vertical` and `mix` through colour maps (blur.wgsl's `colored`),
+    /// made when a batch first has some: the others leave that code out.
+    colored: Option<(wgpu::RenderPipeline, Option<wgpu::RenderPipeline>)>,
+    /// `fs_both`, for a drawable's format, through colour maps or not.
+    both: Option<(wgpu::TextureFormat, bool, wgpu::RenderPipeline)>,
 }
 impl BlurPipelines {
     fn new(device: &wgpu::Device) -> Self {
@@ -3597,7 +3629,7 @@ impl BlurPipelines {
             pipeline("fs_reduce4", HALVES_FORMAT),
             pipeline("fs_across", BLUR_FORMAT),
             pipeline("fs_down", BLUR_FORMAT),
-            pipeline("fs", FORMAT),
+            pipeline("fs_plain", FORMAT),
         );
         // Bilinear: each sample averages up to four texels (see blur.wgsl).
         let linear = device.create_sampler(&wgpu::SamplerDescriptor {
@@ -3606,23 +3638,7 @@ impl BlurPipelines {
             min_filter: wgpu::FilterMode::Linear,
             ..Default::default()
         });
-        // out = blur * amount + target * (1 - amount), every channel.
-        let mix = dual.then(|| {
-            let component = wgpu::BlendComponent {
-                src_factor: wgpu::BlendFactor::One,
-                dst_factor: wgpu::BlendFactor::OneMinusSrc1,
-                operation: wgpu::BlendOperation::Add,
-            };
-            let target = Some(wgpu::ColorTargetState {
-                format: FORMAT,
-                blend: Some(wgpu::BlendState {
-                    color: component,
-                    alpha: component,
-                }),
-                write_mask: wgpu::ColorWrites::ALL,
-            });
-            Self::pipeline(device, &shader, Some(&layout), "fs_mix", &[target])
-        });
+        let mix = dual.then(|| Self::mix(device, &shader, &layout, "fs_mix_plain"));
         Self {
             shader,
             layout,
@@ -3633,8 +3649,47 @@ impl BlurPipelines {
             down,
             vertical,
             mix,
+            colored: None,
             both: None,
         }
+    }
+    /// The pipeline drawing a blur back by dual-source blending (`entry`):
+    /// out = blur * amount + target * (1 - amount), every channel.
+    fn mix(
+        device: &wgpu::Device,
+        shader: &wgpu::ShaderModule,
+        layout: &wgpu::BindGroupLayout,
+        entry: &str,
+    ) -> wgpu::RenderPipeline {
+        let component = wgpu::BlendComponent {
+            src_factor: wgpu::BlendFactor::One,
+            dst_factor: wgpu::BlendFactor::OneMinusSrc1,
+            operation: wgpu::BlendOperation::Add,
+        };
+        let target = Some(wgpu::ColorTargetState {
+            format: FORMAT,
+            blend: Some(wgpu::BlendState {
+                color: component,
+                alpha: component,
+            }),
+            write_mask: wgpu::ColorWrites::ALL,
+        });
+        Self::pipeline(device, shader, Some(layout), entry, &[target])
+    }
+    /// Make the pipelines drawing back through colour maps (`colored`).
+    fn color(&mut self, device: &wgpu::Device) {
+        if self.colored.is_some() {
+            return;
+        }
+        let target = Some(wgpu::ColorTargetState {
+            format: FORMAT,
+            blend: None,
+            write_mask: wgpu::ColorWrites::ALL,
+        });
+        let vertical = Self::pipeline(device, &self.shader, Some(&self.layout), "fs", &[target]);
+        let mix =
+            (self.mix.is_some()).then(|| Self::mix(device, &self.shader, &self.layout, "fs_mix"));
+        self.colored = Some((vertical, mix));
     }
     fn pipeline(
         device: &wgpu::Device,
@@ -3674,9 +3729,13 @@ impl BlurPipelines {
     }
     /// The pipeline drawing `blur` back over the target.
     fn drawing(&self, blur: &VerticalBlur) -> &wgpu::RenderPipeline {
-        match &self.mix {
+        let (vertical, mix) = match (blur.colored, &self.colored) {
+            (true, Some((vertical, mix))) => (vertical, mix),
+            _ => (&self.vertical, &self.mix),
+        };
+        match mix {
             Some(mix) if blur.mixed => mix,
-            _ => &self.vertical,
+            _ => vertical,
         }
     }
     /// The vertical pipeline writing the target and a `format` drawable.
@@ -3684,8 +3743,13 @@ impl BlurPipelines {
         &mut self,
         device: &wgpu::Device,
         format: wgpu::TextureFormat,
+        colored: bool,
     ) -> &wgpu::RenderPipeline {
-        if self.both.as_ref().is_none_or(|(f, _)| *f != format) {
+        if self
+            .both
+            .as_ref()
+            .is_none_or(|(f, c, _)| (*f, *c) != (format, colored))
+        {
             let target = |format| {
                 Some(wgpu::ColorTargetState {
                     format,
@@ -3697,12 +3761,12 @@ impl BlurPipelines {
                 device,
                 &self.shader,
                 Some(&self.layout),
-                "fs_both",
+                if colored { "fs_both" } else { "fs_both_plain" },
                 &[target(FORMAT), target(format)],
             );
-            self.both = Some((format, pipeline));
+            self.both = Some((format, colored, pipeline));
         }
-        &self.both.as_ref().expect("created above").1
+        &self.both.as_ref().expect("created above").2
     }
 }
 /// Backdrop filters' scratch: two atlases at least the size a batch's slots
@@ -10844,7 +10908,7 @@ impl GpuRenderer {
                 .frame_draws
                 .iter()
                 .filter_map(|draw| {
-                    let (bounds, effects, _, _) = draw.blur.as_deref()?;
+                    let (bounds, effects, _, _, _) = draw.blur.as_deref()?;
                     Some((bounds.intersection(draw.clip)?, effects.blur_radius))
                 })
                 .collect();
@@ -11254,6 +11318,7 @@ impl GpuRenderer {
                                 item.effects,
                                 blur_corners(item.kind, item.bounds),
                                 item.rounded(),
+                                color_steps_of(scene, item.id),
                             ))
                         }),
                     });
@@ -12760,6 +12825,7 @@ impl GpuRenderer {
                                 item.effects,
                                 blur_corners(item.kind, item.bounds),
                                 item.rounded(),
+                                color_steps_of(scene, item.id),
                             ))
                         }),
                         start,
@@ -12910,7 +12976,7 @@ impl GpuRenderer {
         // must not force every unrelated quad into its own render pass.
         let has_damaged_blur = has_blur
             && draws.iter().any(|draw| {
-                draw.blur.as_deref().is_some_and(|&(bounds, _, _, _)| {
+                draw.blur.as_deref().is_some_and(|&(bounds, _, _, _, _)| {
                     damage.iter().any(|region| {
                         region
                             .intersection(draw.clip)
@@ -12922,7 +12988,7 @@ impl GpuRenderer {
             });
         // The part of a filter's output inside `region`, if it reaches it.
         let filtered = |draw: &Draw, region: &Rect| {
-            let &(bounds, _, _, _) = draw.blur.as_deref()?;
+            let &(bounds, _, _, _, _) = draw.blur.as_deref()?;
             region.intersection(draw.clip)?.intersection(bounds)
         };
         // A filter samples everything painted before it, so the filters a
@@ -12944,7 +13010,7 @@ impl GpuRenderer {
                 let blur = draw
                     .blur
                     .as_deref()
-                    .and_then(|(bounds, _, _, _)| bounds.intersection(draw.clip));
+                    .and_then(|(bounds, _, _, _, _)| bounds.intersection(draw.clip));
                 [draw.bounds.intersection(draw.clip), blur]
                     .into_iter()
                     .flatten()
@@ -12958,7 +13024,7 @@ impl GpuRenderer {
                 {
                     continue;
                 }
-                let Some(&(bounds, effects, _, _)) = draw.blur.as_deref() else {
+                let Some(&(bounds, effects, _, _, _)) = draw.blur.as_deref() else {
                     continue;
                 };
                 let area = bounds.intersection(draw.clip);
@@ -12973,7 +13039,7 @@ impl GpuRenderer {
                                 || filters.contains(&k)
                                     && quads.is_none_or(|quads| quads.intersection(area).is_none())
                                     && before.blur.as_deref().is_some_and(
-                                        |&(under, beneath, _, _)| {
+                                        |&(under, beneath, _, _, _)| {
                                             2. * peak_blur(under, &beneath, area)
                                                 <= effects.blur_radius
                                         },
@@ -13187,7 +13253,7 @@ impl GpuRenderer {
             .iter()
             .map(|plan| {
                 let plan = plan.as_ref()?;
-                let slots: Vec<SlotRecord> = plan.slots.iter().map(|slot| slot.0).collect();
+                let slots = plan.slot_records();
                 Some([
                     record(bytemuck::cast_slice(&plan.blurs)),
                     record(bytemuck::cast_slice(&slots)),
@@ -13593,7 +13659,7 @@ impl GpuRenderer {
             .iter()
             .map(|(_, members)| {
                 let plan = self.plan_blur(&batch_filters(&draws, regions, members))?;
-                let slots: Vec<SlotRecord> = plan.slots.iter().map(|slot| slot.0).collect();
+                let slots = plan.slot_records();
                 let rects: Vec<Scissor> = plan
                     .slots
                     .iter()
@@ -13732,7 +13798,13 @@ impl GpuRenderer {
                         slots: bytemuck::cast_slice(slots),
                     };
                     let blur = blur_atlas.as_ref().expect("planned");
-                    pass.mixes(frame, &blur[0], &records, &plan.draws);
+                    pass.mixes(
+                        frame,
+                        &blur[0],
+                        &records,
+                        &plan.draws,
+                        !plan.colors.is_empty(),
+                    );
                     stats.draw_calls += plan.draws.len();
                 }
                 let kept = self.kept_now();
@@ -14310,7 +14382,7 @@ impl GpuRenderer {
             .enumerate()
             .map(|(batch, plan)| {
                 let Some(plan) = plan else { return Ok(None) };
-                let slots: Vec<SlotRecord> = plan.slots.iter().map(|slot| slot.0).collect();
+                let slots = plan.slot_records();
                 Ok(Some([
                     state.set_blur_records(batch, 0, bytemuck::cast_slice(&plan.blurs))?,
                     state.set_blur_records(batch, 1, bytemuck::cast_slice(&slots))?,
@@ -15113,10 +15185,10 @@ impl GpuRenderer {
                 blit_bind: None,
             });
         }
-        if frame.blur.is_some() {
+        if let Some(vertical) = &frame.blur {
             let device = &self.device;
             let blur = self.blur_pipelines.as_mut().expect("filtered");
-            blur.both(device, format);
+            blur.both(device, format, vertical.colored);
         }
         let pipelines = self.single_pass.as_ref().expect("created above");
         let previous = self
@@ -15136,7 +15208,7 @@ impl GpuRenderer {
             let mut stats = GpuStats::default();
             if let Some(blur) = &frame.blur {
                 let both = self.blur_pipelines.as_ref().and_then(|b| b.both.as_ref());
-                let (_, pipeline) = both.expect("created above");
+                let (_, _, pipeline) = both.expect("created above");
                 Self::encode_vertical(&mut pass, pipeline, blur, &mut stats);
             }
             let picks = pipelines
@@ -15587,6 +15659,7 @@ impl GpuRenderer {
         // Each slot with its size in texels and whether it is blurred (else
         // a copy of an area).
         let mut slots: Vec<(SlotRecord, (u32, u32), bool)> = Vec::new();
+        let mut colors = Vec::new();
         let mut draws = Vec::new();
         for filter in filters {
             let Some((ax, ay, aw, ah)) = filter
@@ -15703,15 +15776,36 @@ impl GpuRenderer {
                 ],
                 area,
                 shape: filter.corners.map(|radius| radius * scale),
-                slots: [first, levels.len() as u32, original, 0],
+                // Its colour maps (`BlurPlan::colors`): where the first
+                // lies past the slots (eight a step, set once they're
+                // counted), and how many.
+                slots: [
+                    first,
+                    levels.len() as u32,
+                    original,
+                    (colors.len() as u32) << 3 | filter.colors.1,
+                ],
                 round0: round_box(filter.rounded[0], scale).0,
                 radii0: round_box(filter.rounded[0], scale).1,
                 round1: round_box(filter.rounded[1], scale).0,
                 radii1: round_box(filter.rounded[1], scale).1,
             });
+            colors.extend((filter.colors.0.iter().take(filter.colors.1 as usize)).map(
+                |[r, g, b]| SlotRecord {
+                    atlas: *r,
+                    region: *g,
+                    owner: b.map(f32::to_bits),
+                },
+            ));
         }
         if blurs.is_empty() {
             return None;
+        }
+        // The colour maps follow the slots.
+        for blur in &mut blurs {
+            if blur.slots[3] != 0 {
+                blur.slots[3] += (slots.len() as u32) << 3;
+            }
         }
         // Shelves as wide as the target, tallest slots first.
         let mut order: Vec<usize> = (0..slots.len()).collect();
@@ -15766,6 +15860,7 @@ impl GpuRenderer {
         Some(BlurPlan {
             blurs,
             slots,
+            colors,
             draws,
             mixed,
         })
@@ -15846,6 +15941,14 @@ impl GpuRenderer {
         if self.blur_pipelines.is_none() {
             let warm = self.context.inner.warm_blur.take();
             self.blur_pipelines = Some(warm.unwrap_or_else(|| BlurPipelines::new(&self.device)));
+        }
+        let colored = !plan.colors.is_empty();
+        if colored {
+            let device = &self.device;
+            self.blur_pipelines
+                .as_mut()
+                .expect("made above")
+                .color(device);
         }
         // A popup blurs its window's frame (`set_backdrop`), but what it mixes
         // the blur over stays its own: past a rounded box's curve, its target
@@ -15954,6 +16057,7 @@ impl GpuRenderer {
             offsets,
             draws: draws.clone(),
             mixed,
+            colored,
         })
     }
     /// Draw a batch of filters back over the target, at the start of the
@@ -20232,7 +20336,7 @@ fn batch_filters(draws: &[Draw], regions: &[(Rect, Scissor)], members: &[usize])
         .iter()
         .map(|&i| {
             let draw = &draws[i];
-            let &(bounds, effects, corners, rounded) =
+            let &(bounds, effects, corners, rounded, colors) =
                 draw.blur.as_deref().expect("batched filter");
             Filter {
                 bounds,
@@ -20244,6 +20348,7 @@ fn batch_filters(draws: &[Draw], regions: &[(Rect, Scissor)], members: &[usize])
                 effects,
                 corners,
                 rounded,
+                colors,
             }
         })
         .collect()
