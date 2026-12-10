@@ -715,3 +715,65 @@ fn a_shrinking_child_is_weighed_by_its_content_not_its_padding_or_border() {
     near(bounds(&ui, &view, "c").height, 71.43);
     near(bounds(&ui, &view, "c2").height, 28.57);
 }
+
+#[test]
+fn a_flex_basis_holds_its_padding_and_border_and_shrinking_weighs_content() {
+    // A line with a basis set is taffy's. CSS floors a flex base size at
+    // the padding and border (box-sizing: border-box) and weighs a shrink
+    // factor by the content's part. Chrome's numbers.
+    let mut ui = Ui::new(400., 600.);
+    let zero = || div().flex_basis(Length::Px(0.)).flex_grow(1.);
+    let view = ui.mount(
+        column()
+            .items_start()
+            .child(
+                row()
+                    .w(300.)
+                    .child(zero().id("b1").border(10.))
+                    .child(zero().id("b2").h(10.)),
+            )
+            .child(
+                row()
+                    .w(300.)
+                    .child(zero().id("p1").pl(50.).h(10.))
+                    .child(zero().id("p2").h(10.)),
+            )
+            .child(
+                row()
+                    .w(100.)
+                    .child(div().id("s1").flex_basis(Length::Px(100.)).p(40.))
+                    .child(div().id("s2").flex_basis(Length::Px(100.)).h(10.)),
+            ),
+    );
+    ui.prepare_frame();
+    for (id, chrome) in [
+        ("b1", 160.),
+        ("b2", 140.),
+        ("p1", 175.),
+        ("p2", 125.),
+        ("s1", 83.33),
+        ("s2", 16.67),
+    ] {
+        let width = bounds(&ui, &view, id).width;
+        assert!(
+            (width - chrome).abs() < 0.01,
+            "{id}: {width} != Chrome's {chrome}"
+        );
+    }
+    // A grid item set smaller than its padding gives its row its padding.
+    let mut ui = Ui::new(400., 300.);
+    let view = ui.mount(
+        div()
+            .grid()
+            .id("g")
+            .w(300.)
+            .grid_template_columns("100 1fr".parse().unwrap())
+            .items_start()
+            .child(div().id("a").w(2.).h(2.).p(10.))
+            .child(div().id("b").h(10.)),
+    );
+    ui.prepare_frame();
+    let a = bounds(&ui, &view, "a");
+    assert_eq!((a.width, a.height), (20., 20.));
+    assert_eq!(bounds(&ui, &view, "g").height, 20.);
+}
