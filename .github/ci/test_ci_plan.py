@@ -469,6 +469,18 @@ class LinuxOnXeonTests(unittest.TestCase):
         few = up + [self.beat(status="queued", queued_ago=60)] * (plan.XEON_LINUX_BEHIND - 1)
         self.assertTrue(plan.linux_runner(True, True, True, few, self.NOW)[0])
 
+    def test_a_push_to_main_waits_for_xeon_linux_to_write_its_caches(self):
+        up = [self.beat()]
+        behind = up + [self.beat(status="queued", queued_ago=11 * 60, name="linux-test")] * plan.XEON_LINUX_BEHIND
+        self.assertFalse(plan.linux_runner(True, True, True, behind, self.NOW)[0])
+        on, why = plan.linux_runner(True, True, True, behind, self.NOW, waits="main's push writes its warm caches")
+        self.assertTrue(on)
+        self.assertIn("warm caches", why)
+        # Not when xeon-linux is down, a fork's, or its image isn't built.
+        for args in [(True, True, True, []), (True, True, True, [self.beat(started_ago=46 * 60)]),
+                     (True, False, True, up), (True, True, False, up), (False, True, True, up)]:
+            self.assertFalse(plan.linux_runner(*args, self.NOW, waits="a batch")[0], args)
+
     def test_under_a_backlog_one_run_in_a_share_takes_xeon_linux(self):
         few = plan.XEON_BACKLOG_RUNS - 1
         for run in range(plan.XEON_LINUX_SHARE * 2):
