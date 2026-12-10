@@ -338,8 +338,9 @@ pub struct DebugCacheStats {
     pub svg_raster_bytes: usize,
     /// The vertex buffer's bytes (all of the ring's, `vertex_buffers`).
     pub vertex_buffer_bytes: usize,
-    /// Vertex buffers held: one with a staging copy; up to four with
-    /// vertices written in place, a ring of buffers in flight.
+    /// Vertex buffers held: one with a staging copy; with vertices written
+    /// in place, a ring of buffers in flight, up to four (more while a
+    /// frame repaints layers, each its own, until the next trim).
     pub vertex_buffers: usize,
     /// Cached layer textures.
     pub layer_textures: usize,
@@ -13201,7 +13202,7 @@ impl GpuRenderer {
                 Some((kept, kept_bytes)) => {
                     mapped.write_kept(&parts, kept, *kept_bytes, size_of::<Quad>())
                 }
-                None => mapped.write_parts(&parts),
+                None => mapped.write_parts(&parts, self.in_layer),
             };
             stats.vertex_buffer_allocations += usize::from(allocated);
             self.vertex_capacity = mapped.bytes();
@@ -13570,7 +13571,7 @@ impl GpuRenderer {
             ];
             let (_, allocated) = match &self.kept_upload {
                 Some((kept, bytes)) => mapped.write_kept(&parts, kept, *bytes, size_of::<Quad>()),
-                None => mapped.write_parts(&parts),
+                None => mapped.write_parts(&parts, self.in_layer),
             };
             stats.vertex_buffer_allocations += usize::from(allocated);
             self.vertex_capacity = mapped.bytes();
