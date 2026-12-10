@@ -1395,6 +1395,7 @@ fn scenes() -> Vec<Scene> {
     .chain(backgrounds::scenes())
     .chain(scaled::scenes())
     .chain(layout::scenes())
+    .chain(layout::layout2::scenes())
     .collect()
 }
 
