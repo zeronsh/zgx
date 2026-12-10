@@ -6,7 +6,6 @@ menu/dialog and accessibility fixtures for operator verification. Omitting it
 leaves those checks pending, never reported as passed.
 """
 import argparse
-import concurrent.futures
 import hashlib
 import json
 import os
@@ -16,7 +15,6 @@ import re
 import subprocess
 import sys
 import tarfile
-import time
 from datetime import datetime, timezone
 
 
@@ -36,8 +34,6 @@ def main():
         help="The job's crate tests ran zgx-desktop's library tests (scripts/macos_tests.py): "
              "skip its accessibility:: ones here.",
     )
-    parser.add_argument('--test-jobs', type=int, default=3,
-                        help="zgx-gpu's test binaries run this many at a time.")
     args = parser.parse_args()
     if platform.system() != 'Darwin':
         parser.error('This bundle requires an actual macOS host; cross-compilation is not runtime validation.')
@@ -122,52 +118,7 @@ def main():
                         if key in allowed or isinstance(item, (dict, list))}
             return value
         results['displays'] = display_summary(display_data)
-        # The renderer's test binaries, a few at a time: each draws and reads
-        # back on its own threads, but one at a time the long ones (a test
-        # alone in warp_handover, 14 s) left the runner's cores idle, 259 s
-        # for the 32 (Dec 10). Each binary's output goes to the log whole.
-        build = run('metal-rendering-tests-build',
-                    ['cargo', 'test', '-p', 'zgx-gpu', '--locked', '--no-run', '--message-format=json'], 1800)
-        binaries = []
-        for line in build.splitlines():
-            message = json.loads(line) if line.startswith('{') else {}
-            if message.get('reason') == 'compiler-artifact' and message.get('executable') and message['profile']['test']:
-                binaries.append((message['target']['name'], message['executable']))
-        if not binaries:
-            raise RuntimeError('metal-rendering-tests: no test binary built')
-        crate = root / 'crates' / 'zgx-gpu'
-        version = re.search(r'^version = "([^"]+)"', (crate / 'Cargo.toml').read_text(), re.M)
-        sysroot = subprocess.check_output(['rustc', '--print', 'sysroot'], text=True).strip()
-        test_env = dict(env, CARGO_MANIFEST_DIR=str(crate), CARGO_PKG_NAME='zgx-gpu',
-                        CARGO_PKG_VERSION=version.group(1) if version else '',
-                        # As cargo test sets it: the toolchain's and the build's libraries.
-                        DYLD_FALLBACK_LIBRARY_PATH=os.pathsep.join(
-                            [str(args.target_dir / 'debug' / 'deps'), str(args.target_dir / 'debug'),
-                             os.path.join(sysroot, 'lib'), os.path.expanduser('~/lib'), '/usr/local/lib', '/usr/lib']))
-        def test_binary(binary):
-            name, executable = binary
-            started = time.monotonic()
-            try:
-                process = subprocess.run([executable], cwd=crate, env=test_env, stdout=subprocess.PIPE,
-                                         stderr=subprocess.STDOUT, text=True, timeout=1800)
-                return name, process.returncode, process.stdout, time.monotonic() - started
-            except subprocess.TimeoutExpired as error:
-                return name, None, (error.stdout or b'').decode(errors='replace') + '\n(timed out)\n', time.monotonic() - started
-        started = time.monotonic()
-        with concurrent.futures.ThreadPoolExecutor(max(1, args.test_jobs)) as pool:
-            # The longest first (by last run's order of size): the main suites.
-            outcomes = list(pool.map(test_binary, sorted(binaries, key=lambda b: -os.path.getsize(b[1]))))
-        failed = [name for name, code, _, _ in outcomes if code != 0]
-        with (args.output / 'metal-rendering-tests.log').open('w') as log:
-            for name, code, output, seconds in outcomes:
-                log.write(f'     Running {name} ({seconds:.1f} s, exit {code})\n{output}\n')
-        results['automated'].append({'name': 'metal-rendering-tests', 'binaries': len(binaries),
-                                     'jobs': args.test_jobs, 'seconds': round(time.monotonic() - started, 1),
-                                     'exit_code': 1 if failed else 0, 'failed': failed})
-        print(f'metal-rendering-tests: {len(binaries)} binaries, {args.test_jobs} at a time, '
-              f'{time.monotonic() - started:.0f} s', flush=True)
-        if failed:
-            raise RuntimeError(f'metal-rendering-tests failed ({", ".join(failed)}); inspect its retained log')
+        run('metal-rendering-tests', ['cargo', 'test', '-p', 'zgx-gpu', '--locked'], 1800)
         # The job's crate tests ran zgx-desktop's whole library, these with it.
         if not args.crates_ran:
             run('accessibility-projection-tests', ['cargo', 'test', '-p', 'zgx-desktop', '--lib', 'accessibility::', '--locked'])
