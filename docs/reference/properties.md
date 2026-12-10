@@ -349,6 +349,7 @@ return ui.div {
 | `bg_size` | `string` | | Its `gradient`'s or `bg_image`'s tile size, in CSS's `background-size` syntax: `"cover"`, `"contain"`, or a width and a height, each `auto`, points (`"40px"`) or a percentage of the origin box (`"50% auto"`). By default a gradient's tile is the origin box and an image is sized as `bg_fit` says |
 | `bg_position` | `string` | | Where its first tile lies in the origin box, in CSS's `background-position` syntax: `"center"`, `"right 10px bottom 20%"`, `"25% 75%"`. By default a gradient's lies top left and an image's in the middle |
 | `bg_repeat` | `string` | | How its tiles repeat out to `bg_clip`'s box, in CSS's `background-repeat` syntax: `"repeat"`, `"no-repeat"`, `"space"` (whole tiles spread to the edges), `"round"` (stretched to a whole number), `"repeat-x"`, `"repeat-y"`, or two (across, down). By default a gradient repeats and an image lies once |
+| `bg_layers` | `{ BackgroundLayer }` | | Its background as CSS's list of layers, the first on top, over `bg` (cut to the last layer's clip): each a table of the box's background properties for one layer: a `gradient` or a `bg_image` (a path or a bitmap), and its `bg_clip`, `bg_origin`, `bg_size`, `bg_position` and `bg_repeat`. What a layer leaves unset is the box's own `bg_clip`, `bg_size`… or else CSS's default (the border box, the padding box, its own size, top left, repeated). It replaces `gradient` and `bg_image`; a layer whose image hasn't loaded yet is left out until it has |
 
 ## Size and position animation
 

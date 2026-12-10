@@ -767,6 +767,48 @@ fn a_box_lays_its_background_tiles() {
     assert_eq!(odd.repeat, BackgroundRepeat::default());
 }
 
+/// `bg_layers` lowers a list of tables onto the box's layers, the first on
+/// top, each with CSS's properties in CSS's syntax; a layer whose image
+/// hasn't loaded is left out.
+#[test]
+fn a_box_lays_its_background_layers() {
+    use zgx::decoration::{Background, BackgroundBox, BackgroundRepeat, LayerPaint};
+    let mut h = Harness::inline(
+        r##"return ui.column {
+            ui.div { id = "layered", w = 40, h = 40, bg = "#0f0", bg_repeat = "no-repeat",
+                bg_layers = {
+                    { gradient = { "#f00", "#f00" }, bg_size = "10px 10px", bg_position = "center" },
+                    { bg_image = "missing.png" },
+                    { gradient = { angle = 90, stops = { "#00f", "#fff" } }, bg_clip = "padding-box",
+                        bg_repeat = "repeat-x" },
+                } } }"##,
+    );
+    h.ui.prepare_frame();
+    let id = h.find("layered").unwrap();
+    let scene = h.ui.scene.borrow();
+    let laid = match scene.kind(id) {
+        zgx::scene::NodeKind::Quad(q) | zgx::scene::NodeKind::Panel { quad: q, .. } => {
+            match &q.decoration.as_ref().unwrap().background {
+                Some(Background::Layers(layers)) => layers.clone(),
+                other => panic!("{other:?}"),
+            }
+        }
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(laid.layers.len(), 2, "the unloaded image left out");
+    assert!(matches!(laid.layers[0].paint, LayerPaint::Linear { .. }));
+    assert_eq!(
+        laid.layers[0].repeat,
+        BackgroundRepeat::parse("no-repeat").unwrap(),
+        "the box's own"
+    );
+    assert_eq!(
+        laid.layers[1].repeat,
+        BackgroundRepeat::parse("repeat-x").unwrap()
+    );
+    assert_eq!(laid.clip, BackgroundBox::Padding, "the last one's clip");
+}
+
 /// `border_style = "dotted"` dots the border and `"dashed"` dashes it, as
 /// CSS's; `outline_style` and `outline_dash` break the outline.
 #[test]

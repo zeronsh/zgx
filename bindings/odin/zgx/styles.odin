@@ -850,6 +850,8 @@ mask_gradient :: #force_inline proc(angle: f32, stops: ..Gradient_Stop) -> Prop 
 
 text_gradient :: #force_inline proc(angle: f32, stops: ..Gradient_Stop) -> Prop {return gradient_prop(.Text_Gradient, angle, stops)}
 
+bg_layers :: #force_inline proc(layers: ..Background_Layer) -> Prop {return layers_prop(.Bg_Layers, layers)}
+
 @(private)
 radial_style :: #force_inline proc(r: Radial_Gradient) -> Prop {return radial_prop(.Radial, r)}
 
