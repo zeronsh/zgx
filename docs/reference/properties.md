@@ -52,6 +52,8 @@ The types: `Color` is `"#rgb"`, `"#rrggbb"`, `"#rrggbbaa"`, `"rgb(…)"`, `"rgba
 | `items` | `"start" \| "center" \| "end" \| "baseline" \| "stretch"` | `"stretch"` | children across the axis: stretched to the container's width (a column's) or height (a row's) unless they size themselves there, as in CSS |
 | `justify` | `"start" \| "center" \| "end" \| "between" \| "around" \| "evenly" \| "stretch"` | `"start"` | children along it |
 | `self` | `"start" \| "center" \| "end" \| "baseline" \| "stretch"` | the parent's `items` | this child across the parent's axis |
+| `justify_items` | `"start" \| "center" \| "end" \| "baseline" \| "stretch"` | `"stretch"` | a grid's children in their areas along a line (CSS `justify-items`) |
+| `justify_self` | `"start" \| "center" \| "end" \| "baseline" \| "stretch"` | the grid's `justify_items` | this child in its grid area along a line (CSS `justify-self`) |
 | `content` | `"start" \| "center" \| "end" \| "stretch" \| "between" \| "around" \| "evenly"` | `"start"` | wrapped lines |
 | `grid` | `boolean` | `false` | lay children out in a grid |
 | `cols`, `rows` | `number \| string` | | a number of equal tracks, or a track list as CSS's `grid-template-columns` writes it (see [Grid tracks](#grid-tracks)) |

@@ -2526,6 +2526,12 @@ fn layout_css(o: &crate::layout::LayoutOptions, css: &mut String) {
     if let Some(a) = o.align_self {
         let _ = write!(css, "align-self:{};", align(a));
     }
+    if let Some(a) = o.justify_items {
+        let _ = write!(css, "justify-items:{};", align(a));
+    }
+    if let Some(a) = o.justify_self {
+        let _ = write!(css, "justify-self:{};", align(a));
+    }
     if let Some(a) = o.align_content {
         css.push_str(match a {
             ContentAlign::Start => "align-content:flex-start;",

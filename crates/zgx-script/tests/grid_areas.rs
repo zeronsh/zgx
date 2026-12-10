@@ -60,3 +60,18 @@ fn what_css_rejects_stops_the_script_saying_why() {
         assert!(error.contains(says), "{error}");
     }
 }
+
+#[test]
+fn justify_items_and_self_place_items_along_their_areas() {
+    let mut h = Harness::inline(
+        r##"return ui.div { grid = true, w = 300, cols = 3, justify_items = "center",
+            ui.div { id = "a", w = 40, h = 10 },
+            ui.div { id = "b", w = 40, h = 10, justify_self = "end" },
+            ui.div { id = "c", h = 10, justify_self = "stretch" },
+        }"##,
+    );
+    assert_eq!(rect(&mut h, "a"), Rect::new(30., 0., 40., 10.));
+    assert_eq!(rect(&mut h, "b"), Rect::new(160., 0., 40., 10.));
+    assert_eq!(rect(&mut h, "c"), Rect::new(200., 0., 100., 10.));
+    assert_eq!(h.error(), None);
+}

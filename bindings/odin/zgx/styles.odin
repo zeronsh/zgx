@@ -1031,6 +1031,10 @@ justify :: #force_inline proc(v: Word) -> Prop {return word_prop(.Justify, v)}
 
 self :: #force_inline proc(v: Word) -> Prop {return word_prop(.Self, v)}
 
+justify_items :: #force_inline proc(v: Word) -> Prop {return word_prop(.Justify_Items, v)}
+
+justify_self :: #force_inline proc(v: Word) -> Prop {return word_prop(.Justify_Self, v)}
+
 content :: #force_inline proc(v: Word) -> Prop {return word_prop(.Content, v)}
 
 overflow :: #force_inline proc(v: Word) -> Prop {return word_prop(.Overflow, v)}

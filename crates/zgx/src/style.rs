@@ -1672,6 +1672,20 @@ pub trait Styled: Sized {
         self.styles_mut().layout_options_mut().align_self = Some(value);
         self
     }
+    /// How a grid places each child in its area along a line, unless the
+    /// child sets `justify_self` (CSS `justify-items`).
+    #[doc(hidden)]
+    fn justify_items(mut self, value: Align) -> Self {
+        self.styles_mut().layout_options_mut().justify_items = Some(value);
+        self
+    }
+    /// Place this child in its grid area along a line, overriding its
+    /// grid's `justify_items` (CSS `justify-self`).
+    #[doc(hidden)]
+    fn justify_self(mut self, value: Align) -> Self {
+        self.styles_mut().layout_options_mut().justify_self = Some(value);
+        self
+    }
     /// How a wrapping container spaces its lines across its axis (CSS
     /// `align-content`).
     fn align_content(mut self, value: crate::layout::ContentAlign) -> Self {
