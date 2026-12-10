@@ -136,6 +136,8 @@ return ui.column {
 
 `w`, `min_w` and `max_w` also take `"min-content"`, `"max-content"`, `"fit-content"` and `"fit-content(…)"`, sized by what the element holds, as CSS's are. `max-content` is as wide as its content laid out on one line, `min-content` as narrow as it can wrap (a text with `wrap = true`: its longest word; text that doesn't wrap is as wide as its line either way), and `fit-content` takes the room it's given between the two. `fit-content(320px)` fits within 320 points instead.
 
+`min_h` and `max_h` take them too: each is the element's height at the width it is laid out at, as CSS's `min-height: min-content` and `max-height: max-content` are, so `max_h = "max-content"` keeps a taller `h` down to what it holds. On `h` they lay out as `auto`.
+
 ```lua
 return ui.column {
 	w = 400,

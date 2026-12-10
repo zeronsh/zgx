@@ -64,3 +64,31 @@ fn what_is_not_a_length_says_why() {
         assert!(error.contains(says), "{error}");
     }
 }
+
+/// `min_h` and `max_h` by what the element holds are its height at its
+/// width (CSS's `min-height: min-content`, `max-height: max-content`).
+#[test]
+fn least_and_largest_heights_take_what_it_holds() {
+    let mut h = Harness::inline(
+        r##"local function boxes(props)
+            props.flex_wrap = true
+            for _ = 1, 3 do
+                table.insert(props, ui.div { w = 40, h = 10, shrink = 0 })
+            end
+            return ui.row(props)
+        end
+        return ui.column { w = 100, h = 300,
+            boxes { id = "least", h = 5, min_h = "min-content" },
+            boxes { id = "most", h = 100, max_h = "max-content" },
+        }"##,
+    );
+    h.frames(2);
+    let height = |h: &mut Harness, id: &str| {
+        let node = h.find(id).unwrap();
+        h.ui.scene.borrow().bounds(node).height
+    };
+    // Two lines of 40-wide boxes in 100.
+    assert_eq!(height(&mut h, "least"), 20.);
+    assert_eq!(height(&mut h, "most"), 20.);
+    assert_eq!(h.error(), None);
+}

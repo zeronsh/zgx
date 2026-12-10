@@ -2346,6 +2346,10 @@ struct ColdMaps {
     /// The min-content and max-content widths of those of them that size
     /// themselves by what they hold, as their parent last measured them.
     content_widths: NodeMap<(f32, f32)>,
+    /// The height of those of them whose least or largest height is what
+    /// they hold (`min_h = "min-content"`), at the width their parent last
+    /// laid them out at.
+    content_heights: NodeMap<f32>,
     /// Text shadows, by the node that sets them (`set_text_shadows`).
     text_shadows: NodeMap<Arc<[TextShadow]>>,
     /// Where each shadowed text's shadows showed last flush.
@@ -10096,6 +10100,7 @@ impl Scene {
             None => {
                 maps.size_calcs.remove(&id);
                 maps.content_widths.remove(&id);
+                maps.content_heights.remove(&id);
             }
         }
         self.sync_cold(id);
@@ -10121,6 +10126,17 @@ impl Scene {
     pub(super) fn keep_content_widths(&mut self, id: NodeId, widths: (f32, f32)) -> bool {
         let maps = self.cold.get_or_insert_default();
         maps.content_widths.insert(id, widths) != Some(widths)
+    }
+    /// `id`'s height at its width, if its least or largest height is what
+    /// it holds.
+    pub(super) fn content_height(&self, id: NodeId) -> Option<f32> {
+        let cold = self.cold.as_ref()?;
+        cold.content_heights.get(&id).copied()
+    }
+    /// Keep `id`'s height at its width: whether it changed.
+    pub(super) fn keep_content_height(&mut self, id: NodeId, height: f32) -> bool {
+        let maps = self.cold.get_or_insert_default();
+        maps.content_heights.insert(id, height) != Some(height)
     }
     /// Whether any node has sizes `set_size_calcs` gave it.
     pub(super) fn any_size_calcs(&self) -> bool {
@@ -10380,6 +10396,7 @@ impl Scene {
             maps.balanced.remove(&id);
             maps.text_shadows.remove(&id);
             maps.content_widths.remove(&id);
+            maps.content_heights.remove(&id);
             maps.hit_targets.remove(&id);
             maps.flat.remove(&id);
             maps.flat_parents.remove(&id);

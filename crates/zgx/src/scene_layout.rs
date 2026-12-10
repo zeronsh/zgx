@@ -524,6 +524,84 @@ impl Scene {
                 }
             })
             .expect("retained tree is structurally valid");
+        if cache.content_sized {
+            self.settle_content_heights(cache, ids, keys, space, bases);
+        }
+    }
+    /// Those of `ids` whose least or largest height is what they hold
+    /// (`min_h = "min-content"`), measured at the widths just found, and the
+    /// tree laid out again with them if any changed: once, as their widths
+    /// were measured before.
+    #[cold]
+    #[inline(never)]
+    fn settle_content_heights(
+        &mut self,
+        cache: &mut AdvancedLayoutCache,
+        ids: &[NodeId],
+        keys: &[t::NodeId],
+        space: t::Size<t::AvailableSpace>,
+        bases: (Option<f32>, Option<f32>),
+    ) {
+        let mut changed = false;
+        for (child, key) in ids.iter().zip(keys) {
+            if !self.content_tall(*child) {
+                continue;
+            }
+            let width = cache.tree.layout(*key).expect("computed child").size.width;
+            let height = self.height_at(*child, width, bases);
+            if self.keep_content_height(*child, height) {
+                let mut mapped = cache.tree.style(*key).expect("retained style").clone();
+                self.map_size_calcs(*child, &mut mapped, bases);
+                cache
+                    .tree
+                    .set_style(*key, mapped)
+                    .expect("retained style update");
+                changed = true;
+            }
+        }
+        if changed {
+            cache.content_sized = false;
+            self.compute_retained(cache, ids, keys, space, bases);
+            cache.content_sized = true;
+        }
+    }
+    /// `id`'s height at `width`: what it holds, its own height and its
+    /// least and largest set aside, its kept results with them.
+    fn height_at(&mut self, id: NodeId, width: f32, bases: (Option<f32>, Option<f32>)) -> f32 {
+        let node = self.node_mut(id);
+        let style = &mut node.style;
+        let saved = (
+            (style.height.take(), style.height_percent.take()),
+            (style.min_height.take(), style.max_height.take()),
+            style.layout_options.clone(),
+        );
+        if let Some(options) = style.layout_options.as_mut() {
+            let options = std::sync::Arc::make_mut(options);
+            (options.min_height, options.max_height) = (None, None);
+        }
+        let kept = (
+            node.measurement.take(),
+            std::mem::take(&mut node.alternates),
+            std::mem::take(&mut node.sizes),
+        );
+        let probe = Constraints {
+            width: Some(width),
+            height: None,
+            percent_width: bases.0,
+            percent_height: bases.1,
+            force_width: Some(width),
+            force_height: None,
+        };
+        let height = self.measure(id, probe).1;
+        let node = self.node_mut(id);
+        let style = &mut node.style;
+        (
+            (style.height, style.height_percent),
+            (style.min_height, style.max_height),
+            style.layout_options,
+        ) = saved;
+        (node.measurement, node.alternates, node.sizes) = kept;
+        height
     }
     /// Where the root's in-flow children end along its main axis (`down`:
     /// a column's), with their margins and its padding: its size when
@@ -598,11 +676,26 @@ impl Scene {
             cache.content_sized = sized;
         }
     }
-    /// Whether `id` takes a width from what it holds (`min-content` and the
-    /// like), which its parent measures first.
+    /// Whether `id` takes a width, or a least or largest height, from what
+    /// it holds (`min-content` and the like), which its parent measures.
     fn content_sized(&self, id: NodeId) -> bool {
+        self.content_wide(id) || self.content_tall(id)
+    }
+    /// Whether `id` takes a width from what it holds, which its parent
+    /// measures first.
+    fn content_wide(&self, id: NodeId) -> bool {
         self.size_calcs(id).is_some_and(|sizes| {
             [&sizes.width, &sizes.min_width, &sizes.max_width]
+                .into_iter()
+                .flatten()
+                .any(|size| size.intrinsic())
+        })
+    }
+    /// Whether `id`'s least or largest height is what it holds, which its
+    /// parent measures at the width it finds.
+    fn content_tall(&self, id: NodeId) -> bool {
+        self.size_calcs(id).is_some_and(|sizes| {
+            [&sizes.min_height, &sizes.max_height]
                 .into_iter()
                 .flatten()
                 .any(|size| size.intrinsic())
@@ -625,7 +718,7 @@ impl Scene {
             ..Constraints::default()
         };
         for (child, key) in ids.iter().zip(keys) {
-            if !self.content_sized(*child) {
+            if !self.content_wide(*child) {
                 continue;
             }
             let least = self.min_content(*child, probe, true);
@@ -786,8 +879,10 @@ impl Scene {
             return false;
         };
         // Heights by what the box holds are its height at its width:
-        // `auto`, as CSS lays most boxes out.
+        // `auto`, as CSS lays most boxes out; a least or largest height is
+        // that height, once its parent has measured it at its width.
         let widths = self.content_widths(id);
+        let heights = self.content_height(id).map(|height| (height, height));
         let set = |dimension: &mut t::Dimension,
                    size: &Option<std::sync::Arc<crate::size_calc::SizeCalc>>,
                    basis,
@@ -816,13 +911,13 @@ impl Scene {
             &mut mapped.min_size.height,
             &sizes.min_height,
             bases.1,
-            None,
+            heights,
         );
         set(
             &mut mapped.max_size.height,
             &sizes.max_height,
             bases.1,
-            None,
+            heights,
         );
         true
     }
