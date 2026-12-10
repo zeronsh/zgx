@@ -9040,10 +9040,11 @@ impl Scene {
             parent: rtl,
         };
         let given = (!laid_out_as_given(&style, way)).then(|| style.clone());
-        let style = match given {
-            Some(_) => laid_out_style(style, way),
-            None => style,
-        };
+        // Reassigned only when it changes: a `match` taking it back moved
+        // every node's style once more.
+        if given.is_some() {
+            style = laid_out_style(style, way);
+        }
         let node = Node {
             cursor: None,
             parent: Some(parent),

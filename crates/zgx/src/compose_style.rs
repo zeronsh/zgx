@@ -781,7 +781,7 @@ pub(crate) type DynamicStyle = Box<dyn FnMut(&mut Option<Styles>)>;
 pub(crate) fn mount_style_with_intrinsic(
     ui: &mut Ui,
     node: NodeId,
-    base: Styles,
+    mut base: Styles,
     inherited: Signal<Typography>,
     mut dynamic: Option<DynamicStyle>,
     variants: Variants,
@@ -824,7 +824,6 @@ pub(crate) fn mount_style_with_intrinsic(
             ),
         );
     }
-    let mut base = base;
     let mut reactive = variants.reactive;
     // A node setting no typography (nor through a variant or a dynamic
     // style) shows its parent's: it passes that signal on, not a copy.
