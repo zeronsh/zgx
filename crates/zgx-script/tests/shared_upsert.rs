@@ -186,9 +186,11 @@ fn a_burst_into_a_long_list_is_one_pass() {
     let burst: Vec<Value> = (0..500)
         .map(|i| row(&format!("r{}", i * 20), "burst"))
         .collect();
-    let started = std::time::Instant::now();
+    // On this thread's CPU time: a loaded machine's wall clock also counts
+    // what it gave others (1.02 s of the next test's 500 ms, Dec 10).
+    let cpu = zgx_script::thread_cpu_time();
     assert!(shared.upsert("id", burst).unwrap());
-    let took = started.elapsed();
+    let took = zgx_script::thread_cpu_time() - cpu;
     let written = rows(&shared.get());
     assert_eq!(written.len(), 10_000);
     assert_eq!(written[20], "r20:burst");
@@ -377,9 +379,9 @@ mod placed {
                 },
             )
         }));
-        let started = std::time::Instant::now();
+        let cpu = zgx_script::thread_cpu_time();
         assert!(shared.upsert_at("id", given).unwrap());
-        let took = started.elapsed();
+        let took = zgx_script::thread_cpu_time() - cpu;
         let order = rows(&shared.get());
         assert_eq!(order.len(), 20_500);
         assert_eq!(
