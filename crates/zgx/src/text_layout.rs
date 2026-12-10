@@ -669,6 +669,9 @@ impl TextLayout for Inset {
         let (width, height) = self.inner.size();
         (width + self.dx, height)
     }
+    fn first_baseline(&self, scale: f32) -> Option<f32> {
+        self.inner.first_baseline(scale)
+    }
     fn hit_test(&self, x: f32, y: f32) -> usize {
         self.inner.hit_test(x - self.dx, y)
     }
@@ -748,6 +751,14 @@ pub trait TextLayout {
     }
     /// Its width and height.
     fn size(&self) -> (f32, f32);
+    /// Where its first line's baseline lies below its top, as it is drawn
+    /// at `scale` device pixels a point: what a row aligning its children
+    /// by their baselines aligns (`items_baseline`). `None` (the default):
+    /// it has none, and is aligned by its bottom edge.
+    fn first_baseline(&self, scale: f32) -> Option<f32> {
+        let _ = scale;
+        None
+    }
     /// Returns a UTF-8 byte offset on a grapheme boundary.
     fn hit_test(&self, x: f32, y: f32) -> usize;
     /// The caret's rectangle at UTF-8 offset `byte_offset`.

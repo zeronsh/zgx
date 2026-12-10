@@ -958,6 +958,11 @@ impl zgx::text_layout::TextLayout for ShapedText {
     fn size(&self) -> (f32, f32) {
         ShapedText::size(self)
     }
+    fn first_baseline(&self, scale: f32) -> Option<f32> {
+        let mut runs = self.buffer.layout_runs();
+        let first = runs.next()?;
+        Some(Baselines::default().of(&first, &runs, scale) / scale)
+    }
     fn hit_test(&self, x: f32, y: f32) -> usize {
         ShapedText::hit_test(self, x, y).map_or(0, |cursor| cursor.byte_index)
     }
@@ -1335,6 +1340,16 @@ impl Baselines {
             self.place(run.line_height, offset, runs.strut(), scale);
         }
         round_px((run.line_y - self.kept.less) * scale + self.kept.above)
+    }
+    /// `of` for a text's first line, `line_height` tall, its baseline
+    /// `line_y` below its top, its strut `strut` (`StrutRuns::strut`): as
+    /// a run of those would give, for a line known without laying it out.
+    pub fn of_first(&mut self, line_y: f32, line_height: f32, strut: [f32; 3], scale: f32) -> f32 {
+        let kept = self.kept;
+        if line_height != kept.height || line_y != kept.offset || scale != kept.scale {
+            self.place(line_height, line_y, strut, scale);
+        }
+        round_px((line_y - self.kept.less) * scale + self.kept.above)
     }
     #[cold]
     #[inline(never)]

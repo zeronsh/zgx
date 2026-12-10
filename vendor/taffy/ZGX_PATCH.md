@@ -55,14 +55,24 @@ caches as they were.
    width or `min_w` then became its column or flex width returned that
    one-word-per-line height as its row height.
 
+7. In `src/tree/taffy_tree.rs`, `compute_layout_with_measure_and_baselines`
+   takes a function giving a leaf's first baseline as it is laid out
+   (`RunMode::PerformLayout`), which flexbox and grid align by. Upstream's
+   leaves have none (`first_baselines` is `NONE`), so each was aligned by
+   its bottom edge: in zgx, whose children are taffy's leaves, a row
+   aligning text by baselines aligned their bottoms (11 px text beside
+   20 px text sat 2 px low).
+
 Drop the fork when a taffy release keeps the gaps, keys children's
 results by their parent's layout mode, passes known sizes to a leaf's
-layout, measures an automatic minimum only, and does not reuse
-constrained-axis cache entries for pinned dimensions (the zgx tests are
+layout, measures an automatic minimum only, does not reuse
+constrained-axis cache entries for pinned dimensions, and asks a leaf's
+baseline (the zgx tests are
 `crates/zgx/tests/layout_gaps.rs`, `layout_history.rs`,
 `viewports_within.rs`, `grid_tracks.rs`'s
 `a_min_content_grid_track_sizes_its_row_to_the_wrapped_height`,
 `layout_automatic_minimum.rs`'s
 `taffy_laid_out_rows_size_a_squeezed_wrapping_text_to_its_wrapped_height`,
-and `scene.rs`'s
-`a_flex_item_naming_its_minimum_is_not_laid_out_at_min_content`).
+`scene.rs`'s
+`a_flex_item_naming_its_minimum_is_not_laid_out_at_min_content`, and
+zgx-gpu's `baseline_row.rs`).

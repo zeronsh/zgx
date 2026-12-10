@@ -178,6 +178,23 @@ pub fn install_text(
             .borrow_mut()
             .measure_plain_reach(&mut fonts.borrow_mut(), text, size, font, width)
     });
+    // A text's first baseline (rows aligned by baselines), from the lines
+    // it is drawn from, shaped as it was measured.
+    let (fonts, cache) = (shared_fonts.clone(), shared_cache.clone());
+    scene.set_text_baseline_finder(move |of, width, scale| {
+        let _span = zgx::profile::nested(zgx::profile::Phase::Text);
+        let (mut cache, fonts) = (cache.borrow_mut(), &mut fonts.borrow_mut());
+        match of {
+            zgx::scene::BaselineOf::Plain {
+                text,
+                font_size,
+                font,
+            } => prepared::TextCache::handles_plain(text, font_size)
+                .then(|| cache.first_baseline_plain(fonts, text, font_size, font, width, scale)),
+            zgx::scene::BaselineOf::Rich(rich) => prepared::TextCache::handles(rich)
+                .then(|| cache.first_baseline(fonts, rich, width, scale)),
+        }
+    });
     // Plain text's min-content size, from the words it was shaped into.
     let (fonts, cache) = (shared_fonts.clone(), shared_cache.clone());
     scene.set_font_min_content_measurer(move |text, size, font| {

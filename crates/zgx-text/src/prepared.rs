@@ -221,6 +221,25 @@ impl Key {
         Self::hash_span(&mut hasher, &(0..text.len()), font, font_size, (0., 0.));
         hasher.finish()
     }
+    /// `Key::of(rich, false).hash()` of `text` as one run of `font` at
+    /// `font_size`: the key a clamped or ellipsized plain text is measured
+    /// by (`clamped_measure`).
+    #[cold]
+    #[inline(never)]
+    fn one_run_hash(text: &str, font_size: f32, font: &FontStyle) -> u64 {
+        let mut hasher = FxHasher::default();
+        text.hash(&mut hasher);
+        false.hash(&mut hasher);
+        Self::hash_span(&mut hasher, &(0..text.len()), font, font_size, (0., 0.));
+        hasher.finish()
+    }
+    /// Whether this is `one_run_hash`'s key.
+    fn is_one_run(&self, text: &str, font_size: f32, font: &FontStyle) -> bool {
+        !self.caret_row
+            && *self.text == *text
+            && matches!(&self.spans[..], [(range, f, size, padding)]
+                if *range == (0..text.len()) && f == font && *size == font_size && *padding == (0., 0.))
+    }
     /// `plain_hash`, from `text`'s bytes' hash (`TextHash`; as `Key::rich_hash_with`).
     #[cold]
     #[inline(never)]
@@ -1208,6 +1227,98 @@ enum Need {
     Detached,
 }
 
+/// The first of `runs`' baselines at `scale`, where the renderer draws it
+/// (`Baselines`), in points.
+fn first_baseline_in(mut runs: LayoutRunIter<'_>, scale: f32) -> Option<f32> {
+    let first = runs.next()?;
+    Some(crate::text::Baselines::default().of(&first, &runs, scale) / scale)
+}
+/// The first baseline of plain `text` from its face's metrics alone, where
+/// every one of its glyphs is its face's (no fallback): its first line then
+/// takes that face's ascent and descent, as cosmic-text lays it out
+/// (`max_ascent` over its glyphs, centred in the line's height), and its
+/// strut is the same. No shaping: a text measured some other way (cut
+/// short, `TextCache::handles` refusing its options) is not shaped again
+/// for its baseline. None where a glyph may be another face's, the first
+/// line is empty, or the text is masked: those are laid out.
+#[cold]
+#[inline(never)]
+fn first_baseline_of_face(
+    fonts: &mut FontSystem,
+    faces: &mut Vec<FaceOf>,
+    text: &str,
+    font_size: f32,
+    font: &FontStyle,
+    scale: f32,
+) -> Option<f32> {
+    let first = text
+        .split(['\n', '\r', '\u{2028}', '\u{2029}', '\u{1e}'])
+        .next()?;
+    if font.masked || first.trim().is_empty() {
+        return None;
+    }
+    let size = font_size.max(1.);
+    let face = face_of(fonts, faces, font, size)?;
+    // A truncated line ends in an ellipsis: its face's too.
+    let charmap = face.as_swash().charmap();
+    if first
+        .chars()
+        .chain(['\u{2026}'])
+        .any(|c| charmap.map(c) == 0)
+    {
+        return None;
+    }
+    let metrics = face.metrics();
+    let units = metrics.units_per_em as f32;
+    // As cosmic-text's glyphs and lines (`shape` and `LayoutRunIter`).
+    let ascent = size * (metrics.ascent / units);
+    let descent = size * (-metrics.descent / units);
+    let line_height = crate::text::line_pitch(fonts, font, size);
+    let line_y = 0. + (line_height - (ascent + descent)) / 2.0 + ascent;
+    let strut = [ascent, descent, line_height];
+    Some(crate::text::Baselines::default().of_first(line_y, line_height, strut, scale) / scale)
+}
+/// The face a style's text takes first at a size (`primary_font`), kept by
+/// `TextCache` for `first_baseline_of_face`: finding it walks the font
+/// database's matches each time.
+struct FaceOf {
+    family: zgx::text_layout::FontFamily,
+    weight: u16,
+    italic: bool,
+    size: u32,
+    face: Option<Arc<cosmic_text::Font>>,
+}
+/// Faces `TextCache` keeps at most: an app's few text styles and sizes.
+const FACES: usize = 32;
+/// `font`'s first face at `size`, from `faces` or found and kept there.
+fn face_of(
+    fonts: &mut FontSystem,
+    faces: &mut Vec<FaceOf>,
+    font: &FontStyle,
+    size: f32,
+) -> Option<Arc<cosmic_text::Font>> {
+    let size_bits = size.to_bits();
+    if let Some(kept) = faces.iter().find(|kept| {
+        kept.size == size_bits
+            && kept.weight == font.weight
+            && kept.italic == font.italic
+            && kept.family == font.family
+    }) {
+        return kept.face.clone();
+    }
+    let face = fonts.primary_font(&crate::text::attrs(font, size));
+    if faces.len() == FACES {
+        faces.clear();
+    }
+    faces.push(FaceOf {
+        family: font.family.clone(),
+        weight: font.weight,
+        italic: font.italic,
+        size: size_bits,
+        face: face.clone(),
+    });
+    face
+}
 /// Lines of a prepared text laid out at one width.
 pub struct Laid<'a> {
     lines: &'a [BufferLine],
@@ -1314,6 +1425,8 @@ pub struct TextCache {
     /// shaped (`clamped_measure`); a list of them moving by a row (a mail
     /// archived) measures every row again.
     clamped: Hashed<Clamped>,
+    /// Faces of the styles first baselines were asked of (`face_of`).
+    faces: Vec<FaceOf>,
 }
 /// A clamped or ellipsized text's sizes (`TextCache::clamped`).
 struct Clamped {
@@ -1633,6 +1746,70 @@ impl TextCache {
     ) -> Laid<'_> {
         let hash = self.plain_entry(fonts, text, font_size, font, Need::Layout);
         self.laid_out(fonts, hash, width)
+    }
+    /// Where plain text laid out at `width` has its first line's baseline,
+    /// below its top, as it is drawn at `scale` device pixels a point: from
+    /// the lines `layout_plain` gives the renderer, which measuring shaped
+    /// already and drawing reuses. `None`: it has no line.
+    pub fn first_baseline_plain(
+        &mut self,
+        fonts: &mut FontSystem,
+        text: &Arc<str>,
+        font_size: f32,
+        font: &FontStyle,
+        width: Option<f32>,
+        scale: f32,
+    ) -> Option<f32> {
+        if let Some(baseline) =
+            first_baseline_of_face(fonts, &mut self.faces, text, font_size, font, scale)
+        {
+            return Some(baseline);
+        }
+        if let Some(baseline) =
+            self.first_baseline_measured(fonts, text, font_size, font, width, scale)
+        {
+            return baseline;
+        }
+        first_baseline_in(
+            self.layout_plain(fonts, text, font_size, font, width)
+                .runs(None),
+            scale,
+        )
+    }
+    /// `first_baseline_plain` from the lines a clamped or ellipsized plain
+    /// text was measured from (`clamped_measure`, its runs one), where it
+    /// was: those lines uncut are the ones `layout_plain` would shape again.
+    #[cold]
+    #[inline(never)]
+    fn first_baseline_measured(
+        &mut self,
+        fonts: &mut FontSystem,
+        text: &str,
+        font_size: f32,
+        font: &FontStyle,
+        width: Option<f32>,
+        scale: f32,
+    ) -> Option<Option<f32>> {
+        let hash = Key::one_run_hash(text, font_size, font);
+        let entry = self.entries.get(&hash)?;
+        if !entry.shaped() || !entry.key.is_one_run(text, font_size, font) {
+            return None;
+        }
+        Some(first_baseline_in(
+            self.laid_out(fonts, hash, width).runs(None),
+            scale,
+        ))
+    }
+    /// `first_baseline_plain` for `rich` (only for texts `handles` accepts),
+    /// from the lines `layout` gives the renderer.
+    pub fn first_baseline(
+        &mut self,
+        fonts: &mut FontSystem,
+        rich: &RichText,
+        width: Option<f32>,
+        scale: f32,
+    ) -> Option<f32> {
+        first_baseline_in(self.layout(fonts, rich, width).runs(None), scale)
     }
     /// The entry for plain text. Found, as most lookups are (a layout
     /// measures a text at a few widths, each frame draws it again), it costs
@@ -2580,6 +2757,177 @@ mod tests {
             })
             .collect();
         RichText::new(text, runs).unwrap()
+    }
+
+    /// A text its face holds every glyph of has its first baseline from
+    /// that face's metrics, as shaping and laying it out gives, at every
+    /// scale: unshaped, and with nothing in the cache for it (a text cut
+    /// short is measured outside it).
+    #[test]
+    fn a_first_baseline_from_its_faces_metrics_is_the_laid_out_ones() {
+        use zgx::text_layout::{FontFamily, LineHeight, TextLayout};
+        let mut fonts = FontSystem::new();
+        crate::text::FontData::new(
+            &include_bytes!("../../zgx-desktop/examples/support/fonts/GeistVariable.ttf")[..],
+        )
+        .unwrap()
+        .install(&mut fonts);
+        let styles = [
+            FontStyle::default(),
+            FontStyle {
+                weight: 600,
+                ..Default::default()
+            },
+            FontStyle {
+                family: FontFamily::Named("Geist".into()),
+                ..Default::default()
+            },
+            FontStyle {
+                family: FontFamily::Named("Geist".into()),
+                weight: 700,
+                line_height: LineHeight::px(22.),
+                ..Default::default()
+            },
+        ];
+        // Faces kept across every text, style and size: found once each.
+        let mut faces = Vec::new();
+        let mut kept = TextCache::default();
+        for text in ["Chloé", "Fatima", "20d ago", "Léa Ingrid", "x"] {
+            let text: Arc<str> = text.into();
+            for font in &styles {
+                for size in [11., 13., 15., 16.5, 20.] {
+                    for scale in [1., 1.25, 1.5, 2., 3.] {
+                        let laid =
+                            ShapedText::with_font(&mut fonts, text.clone(), size, None, font)
+                                .first_baseline(scale);
+                        let found = first_baseline_of_face(
+                            &mut fonts, &mut faces, &text, size, font, scale,
+                        );
+                        assert_eq!(found, laid, "{text:?} at {size} in {font:?} at {scale}x");
+                        let again =
+                            kept.first_baseline_plain(&mut fonts, &text, size, font, None, scale);
+                        assert_eq!(again, laid);
+                        let mut cache = TextCache::default();
+                        let asked = cache.first_baseline_plain(
+                            &mut fonts,
+                            &text,
+                            size,
+                            font,
+                            Some(200.),
+                            scale,
+                        );
+                        assert_eq!(asked, laid);
+                        assert_eq!(cache.shaped, 0, "{text:?} shaped for its baseline");
+                    }
+                }
+            }
+        }
+        assert_eq!(kept.shaped, 0);
+        assert_eq!(faces.len(), styles.len() * 5);
+        // A glyph from another face, or an empty first line: laid out.
+        for text in ["émoji 👩‍💻", "\nsecond", "今日は"] {
+            assert_eq!(
+                first_baseline_of_face(
+                    &mut fonts,
+                    &mut faces,
+                    text,
+                    14.,
+                    &FontStyle::default(),
+                    1.
+                ),
+                None,
+                "{text:?}"
+            );
+        }
+    }
+    /// A clamped or ellipsized plain text whose face lacks a glyph takes its
+    /// first baseline from the lines it was measured from, shaping nothing
+    /// again: the baseline of the same text laid out plain.
+    #[test]
+    fn a_cut_texts_first_baseline_reads_the_lines_it_was_measured_from() {
+        use zgx::text_layout::TextLayout;
+        let mut fonts = FontSystem::new();
+        let mut cache = TextCache::default();
+        let font = FontStyle {
+            weight: 600,
+            ..Default::default()
+        };
+        // An emoji: not the face's, so its metrics alone don't give it.
+        let text: Arc<str> = "Léa 👩‍💻 with a name long enough to be cut short".into();
+        let clamped = rich(&text, &[(text.len(), font.clone(), 15.)]).with_options(
+            zgx::text_layout::TextOptions {
+                overflow: zgx::text_layout::TextOverflow::Ellipsis,
+                line_clamp: std::num::NonZeroU32::new(1),
+            },
+        );
+        cache.measure(&mut fonts, &clamped, Some(120.));
+        let shaped = cache.shaped;
+        for scale in [1., 1.5, 2.] {
+            let laid = ShapedText::with_font(&mut fonts, text.clone(), 15., None, &font)
+                .first_baseline(scale);
+            assert!(laid.is_some());
+            let found =
+                cache.first_baseline_plain(&mut fonts, &text, 15., &font, Some(120.), scale);
+            assert_eq!(found, laid, "at {scale}x");
+        }
+        assert_eq!(cache.shaped, shaped, "shaped again for its baseline");
+        // Not measured: laid out plain.
+        let other: Arc<str> = "Kofi 👩‍💻".into();
+        assert!(
+            cache
+                .first_baseline_plain(&mut fonts, &other, 15., &font, None, 1.)
+                .is_some()
+        );
+        assert_eq!(cache.shaped, shaped + 1);
+    }
+    /// A text's first baseline found from its prepared lines is the one
+    /// shaping it whole gives (`TextLayout::first_baseline`), plain and
+    /// rich, at sizes, widths and scales; found after it was measured, it
+    /// shapes nothing again (a row aligned by baselines asks at layout).
+    #[test]
+    fn a_first_baseline_from_prepared_lines_is_the_shaped_ones_and_shapes_nothing() {
+        use zgx::text_layout::TextLayout;
+        let mut fonts = FontSystem::new();
+        let bold = FontStyle {
+            weight: 700,
+            ..Default::default()
+        };
+        let texts = [
+            "Ava",
+            "12m ago",
+            "émoji 👩‍💻 and 今日は words that wrap over lines",
+        ];
+        for text in texts {
+            let text: Arc<str> = text.into();
+            for (size, font) in [(15., &bold), (13., &FontStyle::default())] {
+                for width in [None, Some(60.)] {
+                    for scale in [1., 2.] {
+                        let mut cache = TextCache::default();
+                        cache.measure_plain(&mut fonts, &text, size, font, width);
+                        let shaped = cache.shaped;
+                        let found =
+                            cache.first_baseline_plain(&mut fonts, &text, size, font, width, scale);
+                        assert_eq!(cache.shaped, shaped, "{text:?} shaped again");
+                        let expected =
+                            ShapedText::with_font(&mut fonts, text.clone(), size, width, font)
+                                .first_baseline(scale);
+                        assert!(expected.is_some());
+                        assert_eq!(found, expected, "{text:?} {size} at {width:?}, {scale}x");
+                        let rich = rich(&text, &[(text.len(), font.clone(), size)]);
+                        cache.measure(&mut fonts, &rich, width);
+                        let shaped = cache.shaped;
+                        let found = cache.first_baseline(&mut fonts, &rich, width, scale);
+                        assert_eq!(cache.shaped, shaped, "{text:?} rich shaped again");
+                        let expected =
+                            ShapedText::with_runs(&mut fonts, &rich, width).first_baseline(scale);
+                        assert_eq!(
+                            found, expected,
+                            "{text:?} rich {size} at {width:?}, {scale}x"
+                        );
+                    }
+                }
+            }
+        }
     }
 
     /// A paragraph's ranges found from its prepared lines (`selection`) are
