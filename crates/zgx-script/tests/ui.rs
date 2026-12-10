@@ -1785,6 +1785,20 @@ fn a_keep_open_menu_item_runs_and_leaves_the_menu_open() {
 #[test]
 fn tooltips_show_after_a_rest_and_at_once_after_another() {
     use zgx::input::InputEvent;
+    // On the test's own time, in `wait_ms`'s steps: a reshow counts from when
+    // the last tooltip closed, and a loaded machine's wall clock put that past
+    // the 500 ms a reshow is within (Dec 10).
+    let clock = zgx::clock::VirtualClock::new();
+    let wait_ms = |h: &mut Harness, ms: u64| {
+        for _ in 0..ms.div_ceil(5) {
+            clock.advance(
+                clock.elapsed() + std::time::Duration::from_millis(5),
+                || h.settle(),
+            );
+            h.settle();
+            h.frames(1);
+        }
+    };
     let mut h = Harness::inline(
         r##"return ui.column { p = 40, gap = 10,
             ui.button { id = "a", w = 40, h = 20, tooltip = "Copy link", "a" },
@@ -1819,6 +1833,9 @@ fn tooltips_show_after_a_rest_and_at_once_after_another() {
         !visible(&mut h, "bee"),
         "gone as the pointer leaves (after its fade)"
     );
+    // A loaded machine's pause, past any platform's reshow window (1 s at
+    // most): the test's time stands still meanwhile.
+    std::thread::sleep(std::time::Duration::from_millis(1100));
     to(&mut h, "b");
     // At once (GTK's: after its short wait), just after another.
     wait_ms(&mut h, reshow);
