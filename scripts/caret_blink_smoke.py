@@ -14,6 +14,7 @@ the field showing it shown and hidden (two images, no other):
 - the portal's KDE `CursorBlinkRate` 500: 250 ms each way, still blinking
   past GTK's timeouts (Qt's caret has none)."""
 import argparse
+import collections
 import hashlib
 import json
 import os
@@ -143,35 +144,58 @@ def main():
         xdo(env, "key", "End")
         return time.monotonic()
 
-    def watch(env, box, seconds, shown):
-        """The caret over `seconds`: (time, shown) at each capture, and any
-        image of the field that is neither `shown` nor the first hidden."""
+    def watch(env, box, seconds, shown=None):
+        """The field over `seconds`: (time, shown, key) at each capture, and
+        each image of it by key. Without `shown`, the caret's image is
+        found among them (`caret_image`)."""
         from PIL import ImageGrab
         samples, images = [], {}
         deadline = time.monotonic() + seconds
         while time.monotonic() < deadline:
             at = time.monotonic()
-            image = ImageGrab.grab(bbox=box, xdisplay=env["DISPLAY"]).tobytes()
-            key = hashlib.sha1(image).hexdigest()
+            image = ImageGrab.grab(bbox=box, xdisplay=env["DISPLAY"]).convert("RGB")
+            key = hashlib.sha1(image.tobytes()).hexdigest()
             images.setdefault(key, image)
-            samples.append((at, key == shown, key))
+            samples.append((at, key))
             time.sleep(.008)
-        return samples, set(images)
+        # The screen still catching up as the watch began: a first image
+        # that doesn't come again (the caret where the click put it, an
+        # app's frame or more behind on a loaded X server). The caret's own
+        # images alternate.
+        lead = next((index for index, (_, key) in enumerate(samples) if key != samples[0][1]), len(samples))
+        if lead < len(samples) and all(key != samples[0][1] for _, key in samples[lead:]):
+            images.pop(samples[0][1])
+            samples = samples[lead:]
+        shown = shown or caret_image(images)
+        return [(at, key == shown, key) for at, key in samples], images
+
+    def caret_image(images):
+        """Of the field's two images, the key of the one with the caret:
+        where they differ, the other shows the field's own colour (its
+        commonest). Not a capture right after the click, which a loaded X
+        server can take before the caret has moved to the end."""
+        if len(images) != 2:
+            return None
+        (first, one), (second, other) = ((key, image.tobytes()) for key, image in images.items())
+        pixels = lambda data: [data[at:at + 3] for at in range(0, len(data), 3)]
+        one, other = pixels(one), pixels(other)
+        field = collections.Counter(one).most_common(1)[0][0]
+        differ = [(a, b) for a, b in zip(one, other) if a != b]
+        plain = lambda index: sum(pixel[index] == field for pixel in differ)
+        return second if plain(0) > plain(1) else first
 
     def flips(samples):
-        """Whether the screen showed the caret both ways, shown first: the
+        """Whether the screen showed the caret both ways, and again: the
         captures time no phase, as a loaded rasterizer lands a frame on the
         screen up to 200 ms after the app drew it, and not by the same
         delay each time."""
         changes = [s[1] for index, s in enumerate(samples) if index == 0 or s[1] != samples[index - 1][1]]
-        return len(changes) >= 3 and changes[0]
+        return len(changes) >= 3
 
-    def phases(label, until_time):
-        """How long each whole phase lasted (shown, hidden), in ms, from the
-        frames the app drew (`ZGX_PRESENT_LOG`, on this clock): after the
-        last frame that moved the caret (it moves the IME's area with it),
-        each frame flips it, hidden first. The last phase is cut by
-        `until_time`."""
+    def flip_frames(label, until_time=float("inf")):
+        """The frames the app drew (`ZGX_PRESENT_LOG`, on this clock) from
+        the last that moved the caret (it moves the IME's area with it):
+        each after it flips the caret, hidden first."""
         renders, moved = [], None
         for line in (args.output / f"{label}.log").read_text(errors="replace").splitlines():
             parts = line.split(" ", 3)
@@ -181,24 +205,31 @@ def main():
                 renders.append(float(parts[1]))
             elif parts[2] == "ime" and renders:
                 moved = len(renders) - 1
-        if moved is None:
-            return [], []
-        flipped = renders[moved:]
+        return [] if moved is None else renders[moved:]
+
+    def phases(label, until_time):
+        """How long each whole phase lasted (shown, hidden), in ms, from the
+        frames the app drew (`flip_frames`). The last is cut by `until_time`."""
+        frames = flip_frames(label, until_time)
         whole = [(index % 2 == 0, (after - began) * 1000)
-                 for index, (began, after) in enumerate(zip(flipped, flipped[1:]))]
+                 for index, (began, after) in enumerate(zip(frames, frames[1:]))]
         return ([ms for shown, ms in whole if shown], [ms for shown, ms in whole if not shown])
 
     def blinks(label, env, window, box, seconds):
-        """Focus the editor and time its blink for `seconds`: the shown image
-        (captured at once, solid as it is focused), the images and flips the
-        screen showed, and each phase."""
-        from PIL import ImageGrab
+        """Focus the editor and time its blink for `seconds`: the shown
+        image, the images and flips the screen showed, and each phase."""
         clicked = focus(env, window)
-        time.sleep(.12)
-        shown = hashlib.sha1(ImageGrab.grab(bbox=box, xdisplay=env["DISPLAY"]).tobytes()).hexdigest()
-        samples, images = watch(env, box, seconds, shown)
+        # From its first flip: by then the screen has the caret at the end,
+        # shown or hidden, or soon does (`watch` drops an image before it).
+        until("the caret's first blink", lambda: len(flip_frames(label)) >= 2)
+        samples, images = watch(env, box, seconds)
         on, off = phases(label, time.monotonic())
-        return clicked, shown, flips(samples), images, on, off
+        if len(images) != 2:
+            # What the field showed besides the caret's two images.
+            for index, (key, image) in enumerate(images.items()):
+                image.save(args.output / f"{label}-field-{index}.png")
+                result[f"{label}: field-{index} captures"] = sum(s[2] == key for s in samples)
+        return clicked, caret_image(images), flips(samples), set(images), on, off
 
     def near(measured, expected, slack=.25):
         return bool(measured) and abs(statistics.median(measured) - expected) <= max(expected * slack, 60)
@@ -236,7 +267,10 @@ def main():
             xdo(env, "windowactivate", "--sync", window)
             time.sleep(.4)
             focus(env, window)
-            time.sleep(.12)
+            # Once the caret shows at the end, where the click and End put it.
+            from PIL import ImageGrab
+            until("the caret at the end", lambda: hashlib.sha1(ImageGrab.grab(
+                bbox=box, xdisplay=env["DISPLAY"]).convert("RGB").tobytes()).hexdigest() == shown, 5)
             result["blink off: solid"] = solid(env, box, shown, 1.2)
             stop(other)
             stop(app)
@@ -248,6 +282,7 @@ def main():
             app, window = opened("gnome-app", env)
             box = field(env, window)
             clicked, shown, flipped, images, on, off = blinks("gnome-app", env, window, box, 1.8)
+            result["gnome: images of the field"] = len(images)
             result["gnome: shown, hidden (ms)"] = (on, off)
             result["gnome: 600 ms shown, 300 hidden"] = len(images) == 2 and flipped and near(on, 600) and near(off, 300)
             time.sleep(max(0, clicked + 2.4 - time.monotonic()))
@@ -259,6 +294,7 @@ def main():
             app, window = opened("kde-app", env)
             box = field(env, window)
             clicked, shown, flipped, images, on, off = blinks("kde-app", env, window, box, 1.6)
+            result["kde: images of the field"] = len(images)
             result["kde: shown, hidden (ms)"] = (on, off)
             result["kde: 250 ms each way"] = len(images) == 2 and flipped and near(on, 250) and near(off, 250)
             # Past GTK's longest timeout here: blinking still.
