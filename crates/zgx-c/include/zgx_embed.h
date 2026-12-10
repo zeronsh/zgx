@@ -579,6 +579,22 @@ uint32_t zgx_video_format_of_path(zgx_str path);
 /* `which` 0 keeps alpha, 1 encoded by ffmpeg. */
 bool zgx_video_format_is(uint32_t format, uint32_t which);
 bool zgx_video_ffmpeg(zgx_text_fn f, void *data, void *user);
+/* `parts` (segments of one encoding in `format`) joined into `output`
+ * without encoding again, the WAV `audio` muxed in if given. */
+bool zgx_video_concat(const zgx_str *parts, size_t len, zgx_str output, uint32_t format, zgx_str audio, zgx_text_fn error,
+                      void *data, void *user);
+/* The file a script starts at: `path` if a file, else its directory's
+ * video.luau, app.luau, main.luau or init.luau. */
+bool zgx_video_entry_of(zgx_str path, zgx_text_fn f, zgx_text_fn error, void *data, void *user);
+/* A script followed as it's saved, on this thread's tasks: `listed` told as
+ * each load lists its compositions (the first during the call), `failed` a
+ * load's error; null, why to `error`, with no script there. `free` once
+ * released and its task has ended. */
+typedef struct zgx_video_watch zgx_video_watch;
+zgx_video_watch *zgx_video_watch_new(zgx_str script, zgx_callback listed, zgx_text_fn failed, zgx_text_fn error, void *data,
+                                     void *user, zgx_free free);
+size_t zgx_video_watch_compositions(const zgx_video_watch *watch, zgx_composition_fn each, void *data, void *user);
+void zgx_video_watch_release(zgx_video_watch *watch);
 typedef struct {
     uint32_t format;
     zgx_str output;

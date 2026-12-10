@@ -734,6 +734,11 @@ foreign lib {
 	zgx_video_format_of_path :: proc(path: Raw_Str) -> u32 ---
 	zgx_video_format_is :: proc(format, which: u32) -> bool ---
 	zgx_video_ffmpeg :: proc(f: proc "c" (data, user: rawptr, at: [^]u8, len: uint), data, user: rawptr) -> bool ---
+	zgx_video_concat :: proc(parts: [^]Raw_Str, len: uint, output: Raw_Str, format: u32, audio: Raw_Str, error: proc "c" (data, user: rawptr, at: [^]u8, len: uint), data, user: rawptr) -> bool ---
+	zgx_video_entry_of :: proc(path: Raw_Str, f: proc "c" (data, user: rawptr, at: [^]u8, len: uint), error: proc "c" (data, user: rawptr, at: [^]u8, len: uint), data, user: rawptr) -> bool ---
+	zgx_video_watch_new :: proc(script: Raw_Str, listed: proc "c" (data, user: rawptr), failed, error: proc "c" (data, user: rawptr, at: [^]u8, len: uint), data, user: rawptr, free: proc "c" (data, user: rawptr)) -> rawptr ---
+	zgx_video_watch_compositions :: proc(watch: rawptr, each: proc "c" (data, user: rawptr, c: ^Raw_Composition_Info), data, user: rawptr) -> uint ---
+	zgx_video_watch_release :: proc(watch: rawptr) ---
 	zgx_video_sink_start :: proc(options: ^Raw_Encode_Options, error: proc "c" (data, user: rawptr, at: [^]u8, len: uint), data, user: rawptr) -> rawptr ---
 	zgx_video_sink_push :: proc(sink: rawptr, pixels: [^]u8, len: uint, error: proc "c" (data, user: rawptr, at: [^]u8, len: uint), data, user: rawptr) -> bool ---
 	zgx_video_sink_finish :: proc(sink: rawptr, error: proc "c" (data, user: rawptr, at: [^]u8, len: uint), data, user: rawptr) -> bool ---
