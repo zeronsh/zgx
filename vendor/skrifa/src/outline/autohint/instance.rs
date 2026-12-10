@@ -7,7 +7,10 @@ use super::{
         pen::PathStyle, AdjustedMetrics, DrawError, OutlineGlyph, OutlineGlyphCollection,
         OutlinePen, Target,
     },
-    metrics::{fixed_mul, pix_round, Scale, UnscaledStyleMetricsSet},
+    metrics::{
+        fixed_mul, metrics_from_bytes, metrics_to_bytes, pix_round, scale_style_metrics, Scale,
+        ScaledStyleMetrics, UnscaledStyleMetrics, UnscaledStyleMetricsSet,
+    },
     outline::Outline,
     shape::{Shaper, ShaperMode},
     style::GlyphStyleMap,
@@ -30,8 +33,15 @@ const SHAPER_MODE: ShaperMode = if cfg!(feature = "autohint_shaping") {
 ///
 /// These are invariant per font so can be precomputed and reused for multiple
 /// instances when requesting automatic hinting with [`Engine::Auto`](super::super::hint::Engine::Auto).
+///
+/// zgx: with the face's metrics for each style at its default location, when
+/// made by `with_metrics` or kept with them (`to_bytes`), for every instance
+/// there.
 #[derive(Clone, Debug)]
-pub struct GlyphStyles(Arc<GlyphStyleMap>);
+pub struct GlyphStyles(
+    Arc<GlyphStyleMap>,
+    Option<Arc<alloc::vec::Vec<UnscaledStyleMetrics>>>,
+);
 
 impl GlyphStyles {
     /// Precomputes the full set of glyph styles for the given outlines.
@@ -42,10 +52,26 @@ impl GlyphStyles {
                 .map(|maxp| maxp.num_glyphs() as u32)
                 .unwrap_or_default();
             let shaper = Shaper::new(font, SHAPER_MODE);
-            Self(Arc::new(GlyphStyleMap::new(glyph_count, &shaper)))
+            Self(Arc::new(GlyphStyleMap::new(glyph_count, &shaper)), None)
         } else {
-            Self(Default::default())
+            Self(Default::default(), None)
         }
+    }
+
+    /// zgx: these styles with the face's metrics for each of them at its
+    /// default location, worked out once for every instance there and kept
+    /// with the styles (`to_bytes`).
+    #[doc(hidden)]
+    pub fn with_metrics(self, outlines: &OutlineGlyphCollection) -> Self {
+        let Some(font) = outlines.font() else {
+            return self;
+        };
+        let UnscaledStyleMetricsSet::Precomputed(metrics) =
+            UnscaledStyleMetricsSet::precomputed(font, &[], SHAPER_MODE, &self.0)
+        else {
+            return self;
+        };
+        Self(self.0, Some(Arc::new(metrics)))
     }
 
     /// zgx: these styles as bytes, for a cache kept across processes: a
@@ -53,7 +79,9 @@ impl GlyphStyles {
     /// process (`from_bytes`).
     #[doc(hidden)]
     pub fn to_bytes(&self) -> alloc::vec::Vec<u8> {
-        self.0.to_bytes()
+        let mut bytes = self.0.to_bytes();
+        metrics_to_bytes(self.1.as_deref().map_or(&[], |metrics| metrics), &mut bytes);
+        bytes
     }
 
     /// zgx: the styles `to_bytes` made for the face of `outlines`, or `None`
@@ -61,7 +89,19 @@ impl GlyphStyles {
     #[doc(hidden)]
     pub fn from_bytes(outlines: &OutlineGlyphCollection, bytes: &[u8]) -> Option<Self> {
         let glyph_count = outlines.font()?.maxp().ok()?.num_glyphs() as u32;
-        GlyphStyleMap::from_bytes(bytes, glyph_count).map(|map| Self(Arc::new(map)))
+        let (map, rest) = GlyphStyleMap::from_bytes(bytes, glyph_count)?;
+        let (metrics, rest) = metrics_from_bytes(rest)?;
+        // Every style's metrics, in the map's order, or none kept.
+        let complete = metrics.len() == map.metrics_count()
+            && metrics
+                .iter()
+                .zip(map.metrics_styles())
+                .all(|(metrics, style)| metrics.class_ix as usize == style.index);
+        if !rest.is_empty() || !(metrics.is_empty() || complete) {
+            return None;
+        }
+        let metrics = (!metrics.is_empty()).then(|| Arc::new(metrics));
+        Some(Self(Arc::new(map), metrics))
     }
 }
 
@@ -72,6 +112,10 @@ pub(crate) struct Instance {
     target: Target,
     is_fixed_width: bool,
     style: Style,
+    /// zgx: each style's metrics scaled, for the size drawn, not again for
+    /// each glyph.
+    #[cfg(feature = "std")]
+    scaled: Arc<std::sync::RwLock<alloc::vec::Vec<(usize, Scale, Arc<ScaledStyleMetrics>)>>>,
 }
 
 impl Instance {
@@ -84,14 +128,21 @@ impl Instance {
         lazy_metrics: bool,
     ) -> Self {
         let styles = styles.unwrap_or_else(|| GlyphStyles::new(outlines));
+        let at_default = coords.iter().all(|coord| *coord == F2Dot14::ZERO);
         #[cfg(feature = "std")]
-        let metrics = if lazy_metrics {
+        let metrics = if let (Some(metrics), true) = (&styles.1, at_default) {
+            UnscaledStyleMetricsSet::Shared(metrics.clone())
+        } else if lazy_metrics {
             UnscaledStyleMetricsSet::lazy(&styles.0)
         } else {
             UnscaledStyleMetricsSet::precomputed(font, coords, SHAPER_MODE, &styles.0)
         };
         #[cfg(not(feature = "std"))]
-        let metrics = UnscaledStyleMetricsSet::precomputed(font, coords, SHAPER_MODE, &styles.0);
+        let metrics = if let (Some(metrics), true) = (&styles.1, at_default) {
+            UnscaledStyleMetricsSet::Shared(metrics.clone())
+        } else {
+            UnscaledStyleMetricsSet::precomputed(font, coords, SHAPER_MODE, &styles.0)
+        };
         let is_fixed_width = font
             .post()
             .map(|post| post.is_fixed_pitch() != 0)
@@ -103,7 +154,35 @@ impl Instance {
             target,
             is_fixed_width,
             style,
+            #[cfg(feature = "std")]
+            scaled: Default::default(),
         }
+    }
+
+    /// zgx: the metrics of style `index` scaled by `scale`, kept for the
+    /// next glyph of that style.
+    #[cfg(feature = "std")]
+    fn scaled_metrics(
+        &self,
+        index: usize,
+        metrics: &UnscaledStyleMetrics,
+        scale: Scale,
+    ) -> Arc<ScaledStyleMetrics> {
+        let found = |kept: &[(usize, Scale, Arc<ScaledStyleMetrics>)]| {
+            kept.iter()
+                .find(|(i, s, _)| *i == index && *s == scale)
+                .map(|(_, _, scaled)| scaled.clone())
+        };
+        if let Some(scaled) = found(&self.scaled.read().unwrap()) {
+            return scaled;
+        }
+        let mut kept = self.scaled.write().unwrap();
+        if let Some(scaled) = found(&kept) {
+            return scaled;
+        }
+        let scaled = Arc::new(scale_style_metrics(metrics, scale));
+        kept.push((index, scale, scaled.clone()));
+        scaled
     }
 
     pub fn draw(
@@ -135,7 +214,19 @@ impl Instance {
         );
         let mut outline = Outline::default();
         outline.fill(glyph, coords)?;
-        let hinted_metrics = super::hint::hint_outline(&mut outline, &metrics, &scale, Some(style));
+        #[cfg(feature = "std")]
+        let scaled = self.scaled_metrics(
+            self.styles
+                .0
+                .metrics_index(style)
+                .ok_or(DrawError::GlyphNotFound(glyph_id))?,
+            &metrics,
+            scale,
+        );
+        #[cfg(not(feature = "std"))]
+        let scaled = scale_style_metrics(&metrics, scale);
+        let hinted_metrics =
+            super::hint::hint_outline_scaled(&mut outline, &metrics, &scaled, Some(style));
         let h_advance = outline.advance;
         let mut pp1x = 0;
         let mut pp2x = fixed_mul(h_advance, hinted_metrics.x_scale);

@@ -32,6 +32,7 @@ only once a face needs it, a few faces at a time), and across processes by
 the store an app gives (`set_style_store`, `StyleStore`, `#[doc(hidden)]`):
 read back by a key of the face's content (`face_key`: its table
 directory's tags, checksums, offsets and lengths, and `head`'s checksum
-adjustment and dates, hashed), else worked out and given to it.
-`zgx-skrifa` writes the styles out and reads them back, checked against the
-face. zgx-text keeps them in the cache directory.
+adjustment and dates, hashed), else worked out, with each style's metrics
+at the face's default location (`GlyphStyles::with_metrics`), and given to
+it. `zgx-skrifa` writes the styles out and reads them back, checked against
+the face. zgx-text keeps them in the cache directory.
