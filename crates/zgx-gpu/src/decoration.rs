@@ -1,9 +1,11 @@
 //! Detailed panel paint lowered into retained vector content.
 use crate::GpuError;
+use std::sync::Arc;
 use zgx::{
     canvas::*,
     decoration::{
-        Background, BackgroundBox, BackgroundLayers, BorderStyle, CornerCurve, Corners, LayerPaint,
+        Background, BackgroundBox, BackgroundLayer, BackgroundLayers, BackgroundSize, BorderStyle,
+        CornerCurve, Corners, LayerLength, LayerOffset, LayerPaint, Repeat,
     },
     scene::{Color, Insets, QuadStyle, Rect},
 };
@@ -147,6 +149,104 @@ fn inset(rect: Rect, by: Insets) -> Rect {
         (rect.height - top - side(by.bottom)).max(0.),
     )
 }
+/// The most tiles a background layer draws; past them, one stretched over
+/// its clip.
+const MOST_TILES: usize = 4096;
+/// A background layer's tile size over `area` (CSS's `background-size`, then
+/// `round` repeats stretched to a whole number), its paint `own` size if it
+/// has one (an image's); `None` if it shows nothing.
+fn tile_size(layer: &BackgroundLayer, own: Option<(f32, f32)>, area: Rect) -> Option<(f32, f32)> {
+    let (room_x, room_y) = (area.width, area.height);
+    let (mut width, mut height) = match layer.size {
+        BackgroundSize::Cover | BackgroundSize::Contain => match own {
+            Some((w, h)) => {
+                let (x, y) = (room_x / w, room_y / h);
+                let scale = match layer.size {
+                    BackgroundSize::Cover => x.max(y),
+                    _ => x.min(y),
+                };
+                (w * scale, h * scale)
+            }
+            None => (room_x, room_y),
+        },
+        BackgroundSize::Sized(x, y) => {
+            let side = |length: LayerLength, room: f32| match length {
+                LayerLength::Auto => None,
+                LayerLength::Points(v) => Some(v),
+                LayerLength::Fraction(v) => Some(v * room),
+            };
+            match (side(x, room_x), side(y, room_y), own) {
+                (Some(w), Some(h), _) => (w, h),
+                (Some(w), None, Some((ow, oh))) => (w, w * oh / ow),
+                (None, Some(h), Some((ow, oh))) => (h * ow / oh, h),
+                (None, None, Some(own)) => own,
+                (w, h, None) => (w.unwrap_or(room_x), h.unwrap_or(room_y)),
+            }
+        }
+    };
+    let round = |side: f32, room: f32| match room > 0. {
+        true => room / (room / side).round().max(1.),
+        false => side,
+    };
+    let (across, down) = (
+        layer.repeat.x == Repeat::Round,
+        layer.repeat.y == Repeat::Round,
+    );
+    let (was_width, was_height) = (width, height);
+    if across {
+        width = round(width, room_x);
+    }
+    if down {
+        height = round(height, room_y);
+    }
+    // Rounded one way, its side the other way kept in proportion if auto.
+    let auto = |pick: fn(LayerLength, LayerLength) -> LayerLength| match layer.size {
+        BackgroundSize::Sized(x, y) => pick(x, y) == LayerLength::Auto,
+        _ => false,
+    };
+    if across && !down && auto(|_, y| y) {
+        height = was_height * width / was_width;
+    } else if down && !across && auto(|x, _| x) {
+        width = was_width * height / was_height;
+    }
+    (width.is_finite() && height.is_finite() && width > 0. && height > 0.)
+        .then_some((width, height))
+}
+/// Where a background layer's tiles `size` long start along one side, over
+/// the origin box's side `(start, room)`, its first at `offset` (CSS's
+/// `background-position`), repeated as `repeat` says: those reaching into
+/// `from..to`. `None` if there are more than `MOST_TILES`.
+fn tile_starts(
+    repeat: Repeat,
+    size: f32,
+    (start, room): (f32, f32),
+    offset: LayerOffset,
+    (from, to): (f32, f32),
+) -> Option<Vec<f32>> {
+    let placed = start + offset.fraction * (room - size) + offset.points;
+    let (first, step) = match repeat {
+        Repeat::NoRepeat => return Some(vec![placed]),
+        Repeat::Repeat | Repeat::Round => (placed, size),
+        Repeat::Space => {
+            let fit = (room / size).floor();
+            if fit < 2. {
+                return Some(vec![placed]);
+            }
+            (start, size + (room - fit * size) / (fit - 1.))
+        }
+    };
+    // The first whose end passes `from`, to the last starting before `to`.
+    let low = ((from - first - size) / step).floor() + 1.;
+    let high = ((to - first) / step).ceil();
+    if !(low.is_finite() && high.is_finite()) || high - low > MOST_TILES as f32 {
+        return None;
+    }
+    Some(
+        (low as i64..high as i64)
+            .map(|k| first + k as f32 * step)
+            .collect(),
+    )
+}
 /// Backgrounds as CSS lays them (`Background::Layers`) on a box `size` with
 /// corners `radius`, shaped by `shape`: its `fill` colour cut to the colour's
 /// box, then each layer from the last up (the first lies on top), each laid
@@ -182,69 +282,93 @@ fn laid(
     };
     canvas.fill(cut(boxed(layers.clip)), Brush::Solid(style.fill));
     for layer in layers.layers.iter().rev() {
-        let (clip_box, origin) = (boxed(layer.clip), boxed(layer.origin));
+        let (clip_box, area) = (boxed(layer.clip), boxed(layer.origin));
         let clip = cut(clip_box);
-        match &layer.paint {
+        let own = match &layer.paint {
+            LayerPaint::Linear { angle, .. } if !angle.is_finite() => {
+                return Err(GpuError("nonfinite gradient angle".into()));
+            }
+            LayerPaint::Linear { .. } => None,
+            LayerPaint::Image(image) => Some((image.width() as f32, image.height() as f32)),
+        };
+        let Some((width, height)) = tile_size(layer, own, area) else {
+            continue;
+        };
+        // A gradient's ends span a tile.
+        let gradient = |tile: Rect, angle: f32, stops: &Arc<[GradientStop]>| {
+            let (sin, cos) = angle.sin_cos();
+            let (w, h) = (tile.width, tile.height);
+            let half = (w * cos.abs() + h * sin.abs()) * 0.5;
+            let (cx, cy) = (tile.x + w * 0.5, tile.y + h * 0.5);
+            Brush::linear(
+                Point::new(cx - cos * half, cy - sin * half),
+                Point::new(cx + cos * half, cy + sin * half),
+                stops.clone(),
+            )
+            .map_err(|e| GpuError(e.into()))
+        };
+        // A tile's paint: a gradient, or an image filling it.
+        let paint = |canvas: &mut Canvas, tile: Rect, under: (f32, f32)| match &layer.paint {
             LayerPaint::Linear { angle, stops } => {
-                if !angle.is_finite() {
-                    return Err(GpuError("nonfinite gradient angle".into()));
-                }
-                let (sin, cos) = angle.sin_cos();
-                let gradient = |tile: Rect| {
-                    let (w, h) = (tile.width, tile.height);
-                    let half = (w * cos.abs() + h * sin.abs()) * 0.5;
-                    let (cx, cy) = (tile.x + w * 0.5, tile.y + h * 0.5);
-                    Brush::linear(
-                        Point::new(cx - cos * half, cy - sin * half),
-                        Point::new(cx + cos * half, cy + sin * half),
-                        stops.clone(),
-                    )
-                    .map_err(|e| GpuError(e.into()))
+                // Reaching `under` on into the next tile, which covers it:
+                // no seam where they meet inside a pixel.
+                let reach = Rect::new(tile.x, tile.y, tile.width + under.0, tile.height + under.1);
+                canvas.fill(Path::rectangle(reach), gradient(tile, *angle, stops)?);
+                Ok::<(), GpuError>(())
+            }
+            LayerPaint::Image(image) => {
+                canvas.image(image.clone(), tile, zgx::style::ObjectFit::Fill, 0., 1.);
+                Ok(())
+            }
+        };
+        let columns = tile_starts(
+            layer.repeat.x,
+            width,
+            (area.x, area.width),
+            layer.position.x,
+            (clip_box.x, clip_box.x + clip_box.width),
+        );
+        let rows = tile_starts(
+            layer.repeat.y,
+            height,
+            (area.y, area.height),
+            layer.position.y,
+            (clip_box.y, clip_box.y + clip_box.height),
+        );
+        let tiles = columns.zip(rows);
+        // One gradient tile over the whole clip: the clip filled with it.
+        if let (Some(([x], [y])), LayerPaint::Linear { angle, stops }) =
+            (tiles.as_ref().map(|(c, r)| (&c[..], &r[..])), &layer.paint)
+            && *x <= clip_box.x
+            && *y <= clip_box.y
+            && x + width >= clip_box.x + clip_box.width
+            && y + height >= clip_box.y + clip_box.height
+        {
+            let tile = Rect::new(*x, *y, width, height);
+            canvas.fill(clip, gradient(tile, *angle, stops)?);
+            continue;
+        }
+        match tiles {
+            Some((columns, rows)) if columns.len() * rows.len() <= MOST_TILES => {
+                // Tiles side by side, each reaching into the next.
+                let under = |repeat: Repeat| match repeat {
+                    Repeat::Repeat | Repeat::Round => 1.,
+                    Repeat::NoRepeat | Repeat::Space => 0.,
                 };
-                // The tiles of `size` from `start` that reach into
-                // `from..to`; a tile a sliver wide repeats past counting,
-                // stretched instead.
-                let across = |start: f32, size: f32, from: f32, to: f32| {
-                    let steps =
-                        ((from - start) / size).floor() as i32..((to - start) / size).ceil() as i32;
-                    (size >= 1. && steps.len() <= 8).then_some(steps)
-                };
-                let tiles = across(
-                    origin.x,
-                    origin.width,
-                    clip_box.x,
-                    clip_box.x + clip_box.width,
-                )
-                .zip(across(
-                    origin.y,
-                    origin.height,
-                    clip_box.y,
-                    clip_box.y + clip_box.height,
-                ));
-                match tiles {
-                    Some((columns, rows)) if columns.len() * rows.len() > 1 => {
-                        canvas.clip(clip, FillRule::Winding);
-                        for row in rows {
-                            for column in columns.clone() {
-                                let tile = Rect::new(
-                                    origin.x + column as f32 * origin.width,
-                                    origin.y + row as f32 * origin.height,
-                                    origin.width,
-                                    origin.height,
-                                );
-                                canvas.fill(Path::rectangle(tile), gradient(tile)?);
-                            }
-                        }
-                        canvas.restore();
-                    }
-                    // One tile covers the clip, or none fits: the gradient once.
-                    Some(_) => {
-                        canvas.fill(clip, gradient(origin)?);
-                    }
-                    None => {
-                        canvas.fill(clip, gradient(clip_box)?);
+                let under = (under(layer.repeat.x), under(layer.repeat.y));
+                canvas.clip(clip, FillRule::Winding);
+                for &y in &rows {
+                    for &x in &columns {
+                        paint(canvas, Rect::new(x, y, width, height), under)?;
                     }
                 }
+                canvas.restore();
+            }
+            // Too many to draw: one, stretched over the clip.
+            _ => {
+                canvas.clip(clip, FillRule::Winding);
+                paint(canvas, clip_box, (0., 0.))?;
+                canvas.restore();
             }
         }
     }

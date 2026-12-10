@@ -173,6 +173,9 @@ Style :: enum u16 {
 	Clip_Path = 164,
 	Bg_Clip = 165,
 	Bg_Origin = 166,
+	Bg_Size = 167,
+	Bg_Position = 168,
+	Bg_Repeat = 169,
 }
 
 // A word a style takes (`ui.items(.Center)`), by its place.

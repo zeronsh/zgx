@@ -120,3 +120,107 @@ fn a_bordered_gradient_is_laid_as_css_lays_it() {
     );
     assert!(matches!(background("plain"), Background::Linear { .. }));
 }
+/// `background-size`, `-position` and `-repeat` read in CSS's syntax, and a
+/// gradient whose tiles are sized, placed or repeated laid as layers.
+#[test]
+fn background_tiles_read_css_syntax_and_are_laid_as_layers() {
+    use zgx::decoration::{
+        Background, BackgroundPosition as At, BackgroundRepeat, BackgroundSize as Size,
+        LayerLength::*, LayerOffset, Repeat,
+    };
+    assert_eq!(Size::parse("cover"), Some(Size::Cover));
+    assert_eq!(Size::parse("auto"), Some(Size::Sized(Auto, Auto)));
+    assert_eq!(
+        Size::parse("40px 50%"),
+        Some(Size::Sized(Points(40.), Fraction(0.5)))
+    );
+    assert_eq!(Size::parse("12"), Some(Size::Sized(Points(12.), Auto)));
+    for bad in ["-1px", "a", "1px 2px 3px", ""] {
+        assert_eq!(Size::parse(bad), None, "{bad}");
+    }
+    let at = |fraction, points| LayerOffset { fraction, points };
+    let both = |x, y| Some(At { x, y });
+    assert_eq!(At::parse("center"), Some(At::CENTER));
+    assert_eq!(At::parse("top"), both(at(0.5, 0.), at(0., 0.)));
+    assert_eq!(At::parse("bottom left"), both(at(0., 0.), at(1., 0.)));
+    assert_eq!(At::parse("25% 75%"), both(at(0.25, 0.), at(0.75, 0.)));
+    assert_eq!(At::parse("10px top"), both(at(0., 10.), at(0., 0.)));
+    assert_eq!(
+        At::parse("right 10px bottom 20%"),
+        both(at(1., -10.), at(0.8, 0.))
+    );
+    assert_eq!(
+        At::parse("center bottom 5px"),
+        both(at(0.5, 0.), at(1., -5.))
+    );
+    assert_eq!(At::parse("top 4px left"), both(at(0., 0.), at(0., 4.)));
+    for bad in [
+        "left left",
+        "top 10px",
+        "center 5px top",
+        "left 1px 2px",
+        "",
+    ] {
+        assert_eq!(At::parse(bad), None, "{bad}");
+    }
+    let repeat = |x, y| Some(BackgroundRepeat { x, y });
+    assert_eq!(
+        BackgroundRepeat::parse("repeat-x"),
+        repeat(Repeat::Repeat, Repeat::NoRepeat)
+    );
+    assert_eq!(
+        BackgroundRepeat::parse("space round"),
+        repeat(Repeat::Space, Repeat::Round)
+    );
+    assert_eq!(
+        BackgroundRepeat::parse("round"),
+        repeat(Repeat::Round, Repeat::Round)
+    );
+    assert_eq!(BackgroundRepeat::parse("tile"), None);
+    // And back to CSS, as the DOM backend writes them.
+    assert_eq!(
+        At::parse("right 10px bottom 20%").unwrap().css(),
+        "calc(100% + -10px) 80%"
+    );
+    assert_eq!(Size::parse("40px").unwrap().css(), "40px auto");
+
+    let mut ui = Ui::new(180., 140.);
+    let stops = vec![
+        GradientStop {
+            offset: 0.,
+            color: rgb(0xff0000),
+        },
+        GradientStop {
+            offset: 1.,
+            color: rgb(0x0000ff),
+        },
+    ];
+    let view = ui.mount(
+        div().child(
+            div()
+                .id("tiled")
+                .size(100., 40.)
+                .bg_gradient(0., stops)
+                .bg_size(Size::parse("20px 10px").unwrap())
+                .bg_repeat(BackgroundRepeat::parse("repeat-x").unwrap()),
+        ),
+    );
+    ui.prepare_frame();
+    ui.scene.borrow_mut().flush();
+    let node = view.find("tiled").unwrap();
+    let (NodeKind::Panel { quad, .. } | NodeKind::Quad(quad)) =
+        ui.scene.borrow().kind(node).clone()
+    else {
+        panic!("a quad")
+    };
+    let Some(Background::Layers(laid)) = quad.decoration.unwrap().background.clone() else {
+        panic!("tiles as layers")
+    };
+    let layer = &laid.layers[0];
+    assert_eq!(layer.size, Size::Sized(Points(20.), Points(10.)));
+    assert_eq!(layer.position, At::default(), "CSS's: top left");
+    assert_eq!(
+        layer.repeat,
+        repeat(Repeat::Repeat, Repeat::NoRepeat).unwrap()
+    );
+}

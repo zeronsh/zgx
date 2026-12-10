@@ -13,6 +13,9 @@ style.bg_clip           bg_clip
 style.bg_fit            bg_fit
 style.bg_image          bg_image
 style.bg_origin         bg_origin
+style.bg_position       bg_position
+style.bg_repeat         bg_repeat
+style.bg_size           bg_size
 style.blend             blend
 style.blur              blur
 style.bold              bold

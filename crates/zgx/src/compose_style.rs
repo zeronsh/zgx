@@ -1980,9 +1980,11 @@ fn apply_resolved(
                 || resolved.rare().shadows.is_some()
                 || resolved.rare().inset_shadows.is_some()
                 || resolved.rare().clip_feather.is_some()
-                || resolved.rare().cold.as_deref().is_some_and(|cold| {
-                    cold.background_clip.is_some() || cold.background_origin.is_some()
-                })
+                || resolved
+                    .rare()
+                    .cold
+                    .as_deref()
+                    .is_some_and(|cold| cold.background != Default::default())
             {
                 let mut detail = quad.decoration.as_deref().cloned().unwrap_or_default();
                 if let Some(value) = &resolved.paint_background {
@@ -2014,17 +2016,16 @@ fn apply_resolved(
                 corners = detail.corners.is_some() | sides;
                 let plain = detail == crate::decoration::Decoration::default();
                 quad.decoration = Some(std::sync::Arc::new(detail));
-                // A gradient inside a border, a colour or gradient cut to or
-                // laid over another box: as CSS lays them.
-                let (clip, origin) = resolved
+                // A gradient inside a border, a colour or paint cut to or
+                // laid over another box, tiles sized, placed and repeated:
+                // as CSS lays them.
+                let css = resolved
                     .rare()
                     .cold
                     .as_deref()
-                    .map_or((None, None), |cold| {
-                        (cold.background_clip, cold.background_origin)
-                    });
-                let content =
-                    [clip, origin].contains(&Some(crate::decoration::BackgroundBox::Content));
+                    .map_or_else(Default::default, |cold| cold.background);
+                let content = [css.clip, css.origin]
+                    .contains(&Some(crate::decoration::BackgroundBox::Content));
                 let padding = match content {
                     // The content box is the padding box less the padding.
                     true => style
@@ -2032,8 +2033,7 @@ fn apply_resolved(
                         .unwrap_or(crate::scene::Insets::all(style.padding)),
                     false => crate::scene::Insets::default(),
                 };
-                quad.decoration = match crate::decoration::css_layers(&quad, clip, origin, padding)
-                {
+                quad.decoration = match crate::decoration::css_layers(&quad, &css, padding) {
                     Some(laid) => Some(laid),
                     None => quad.decoration.take().filter(|_| !plain),
                 };

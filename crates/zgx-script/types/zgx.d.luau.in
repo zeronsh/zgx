@@ -2328,11 +2328,19 @@ export type Styles = {
 	-- `rounded` and an animated clip inset, a soft oval that opens.
 	clip_feather: number?,
 	corner_curve: ("circular" | "continuous")?,
-	-- The box its bg colour and gradient are cut to (CSS's background-clip;
-	-- "border-box" by default), and the one its gradient is laid over,
-	-- repeated out to the clip (background-origin; "padding-box").
+	-- The box its bg colour, gradient and image are cut to (CSS's
+	-- background-clip; "border-box" by default), and the one its gradient or
+	-- image is laid over, repeated out to the clip (background-origin;
+	-- "padding-box").
 	bg_clip: ("border-box" | "padding-box" | "content-box")?,
 	bg_origin: ("border-box" | "padding-box" | "content-box")?,
+	-- Its gradient's or image's tiles, in CSS's syntax: their size
+	-- (background-size: "cover", "40px 20px", "50% auto"), where the first
+	-- lies (background-position: "center", "right 10px bottom 20%") and how
+	-- they repeat (background-repeat: "repeat-x", "space", "round").
+	bg_size: string?,
+	bg_position: string?,
+	bg_repeat: string?,
 	layer: boolean?,
 	-- Where an image lies in its box, as fractions of the room to spare:
 	-- { 0.5, 0 } keeps a portrait's top under fit = "cover".
@@ -2541,6 +2549,9 @@ export type StyleProps = {
 	corner_curve: ("circular" | "continuous")?,
 	bg_clip: Reactive<"border-box" | "padding-box" | "content-box">?,
 	bg_origin: Reactive<"border-box" | "padding-box" | "content-box">?,
+	bg_size: Reactive<string>?,
+	bg_position: Reactive<string>?,
+	bg_repeat: Reactive<string>?,
 	layer: Reactive<boolean>?,
 	object_position: Reactive<{ number }>?,
 	fit: Reactive<Fit>?,

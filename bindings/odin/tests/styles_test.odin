@@ -107,6 +107,7 @@ text_styles_reach_layout_and_build :: proc(t: ^testing.T) {
 			ui.w(20), ui.h(20), ui.cursor("pointer"), ui.blend("multiply"), ui.border(1), ui.border_style("dashed"),
 			ui.corner_curve("continuous"), ui.geometry("circle"), ui.bg_image("missing.png"), ui.bg_fit("cover"),
 			ui.bg_clip("padding-box"), ui.bg_origin("content-box"),
+			ui.bg_size("40px auto"), ui.bg_position("right 10px top"), ui.bg_repeat("space round"),
 			ui.fit("contain"), ui.image_rendering("pixelated"), ui.decode("async"),
 		}),
 		ui.div({ui.display("contents"), ui.text({"inside contents"})}),
