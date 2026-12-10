@@ -527,7 +527,7 @@ impl<'a> FontFallbackIter<'a> {
                 .is_some_and(|face| matches!(face.source, fontdb::Source::Binary(_)))
         };
         let apps_only = self.font_match_keys.first().is_some_and(|m_key| {
-            m_key.query && self.face_contains_family(m_key.id, default_family_name) && from_bytes(m_key.id)
+            m_key.query && from_bytes(m_key.id) && self.face_contains_family(m_key.id, default_family_name)
         });
         let in_family = |m_key: &&FontMatchKey| {
             self.face_contains_family(m_key.id, default_family_name) && (!apps_only || from_bytes(m_key.id))

@@ -2934,6 +2934,33 @@ mod rich_tests {
         assert!(!from_bytes(zgx::text_layout::FontFamily::SansSerif));
     }
 
+    /// A face not variable in weight is one font at every weight: bold text
+    /// in an app's regular face (thickened) shares its instance, not a
+    /// second parse and shaper of the same face. A variable face keeps one
+    /// a weight.
+    #[test]
+    fn a_static_face_is_one_font_at_every_weight() {
+        let mut db = cosmic_text::fontdb::Database::new();
+        db.load_font_data(include_bytes!("../../zgx-desktop/assets/DejaVuSans.ttf").to_vec());
+        db.load_font_data(
+            include_bytes!("../../zgx-desktop/examples/support/fonts/GeistVariable.ttf").to_vec(),
+        );
+        let ids: Vec<_> = db.faces().map(|face| face.id).collect();
+        let mut fonts = FontSystem::new_with_locale_and_db("en-US".into(), db);
+        let (dejavu, geist) = (ids[0], ids[1]);
+        let at = |fonts: &mut FontSystem, id, weight| {
+            fonts
+                .get_font(id, cosmic_text::fontdb::Weight(weight))
+                .expect("a font")
+        };
+        let regular = at(&mut fonts, dejavu, 400);
+        assert!(Arc::ptr_eq(&regular, &at(&mut fonts, dejavu, 700)));
+        assert_eq!(fonts.loaded_fonts(), 1);
+        let (light, bold) = (at(&mut fonts, geist, 300), at(&mut fonts, geist, 700));
+        assert!(!Arc::ptr_eq(&light, &bold));
+        assert_eq!(fonts.loaded_fonts(), 3);
+    }
+
     /// A family without the weight asked for draws in its own nearest
     /// face, as CSS's font matching does: Medium text in a family with
     /// Regular alone stays in that family rather than taking another's

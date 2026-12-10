@@ -667,9 +667,14 @@ impl FontSystem {
             + table(&self.font_cache)
     }
 
-    /// zgx: how many fonts are loaded (parsed and kept), for a memory report.
+    /// zgx: how many fonts are loaded (parsed and kept), for a memory report:
+    /// a face's one instance at several weights once.
     pub fn loaded_fonts(&self) -> usize {
-        self.font_cache.values().filter(|font| font.is_some()).count()
+        let mut fonts: Vec<*const Font> =
+            self.font_cache.values().flatten().map(Arc::as_ptr).collect();
+        fonts.sort_unstable();
+        fonts.dedup();
+        fonts.len()
     }
 
     /// Get the database.
@@ -859,6 +864,20 @@ impl FontSystem {
         weight: fontdb::Weight,
         optical: u16,
     ) -> Option<Arc<Font>> {
+        // A face not variable in weight is the same font at every weight:
+        // asked for at another (an app's regular face, bold text drawn in
+        // it, thickened), its one instance, not a second parse and shaper.
+        let made = self
+            .font_cache
+            .iter()
+            .find(|((face, _, size), font)| *face == id && *size == optical && font.is_some())
+            .and_then(|(_, font)| font.clone());
+        if let Some(font) = made {
+            if self.weight_axis(id).is_none() {
+                self.font_cache.insert((id, weight, optical), Some(font.clone()));
+                return Some(font);
+            }
+        }
         #[cfg(feature = "std")]
         unsafe {
             self.db.make_shared_face_data(id);

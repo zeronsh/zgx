@@ -618,3 +618,9 @@ app's faces as fontdb does, in a database of them alone, and
 `default_font_match_key` looks at no system face of a family whose query
 face is an app's. A generic family (`sans-serif`) stays the system's; a
 character the app's faces lack still falls back as before.
+
+So bold text in an app's one regular face draws in that face, thickened,
+asking `get_font` for it at 700: a face not variable in weight (no `wght`
+axis, `weight_axis`) asked for at another weight is given the instance it
+has (`load_font_at`), not parsed again with a second shaper, and
+`loaded_fonts` counts it once.
