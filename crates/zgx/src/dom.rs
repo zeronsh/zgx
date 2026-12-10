@@ -2957,12 +2957,17 @@ fn background_css(css: &mut String, background: &crate::decoration::Background) 
                 .iter()
                 .map(|stop| format!("{} {}%", color_value(stop.color), num(stop.offset * 100.)))
                 .collect();
+            // CSS's angles point up at 0 and turn clockwise; zgx's are
+            // radians clockwise from left to right.
             let _ = write!(
                 css,
                 "background-image:linear-gradient({}deg,{});",
-                num(*angle),
+                num(angle.to_degrees() + 90.),
                 stops.join(",")
             );
+        }
+        Background::Css(gradient) => {
+            let _ = write!(css, "background-image:{};", gradient.css());
         }
         _ => {}
     }

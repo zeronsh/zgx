@@ -117,6 +117,7 @@ pub mod memory;
 
 mod css_clip;
 mod css_filter;
+mod css_gradient;
 pub mod decoration;
 pub mod glass;
 pub mod shader_drive;

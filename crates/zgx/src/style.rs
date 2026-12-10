@@ -2377,6 +2377,18 @@ pub trait Styled: Sized {
         }));
         self
     }
+    /// Fill the background with one of CSS's gradients (`linear-`,
+    /// `radial-` or `conic-gradient`, repeating or not), laid over the box
+    /// at whatever size it is.
+    #[doc(hidden)]
+    fn bg_css_gradient(mut self, gradient: crate::decoration::CssGradient) -> Self {
+        self.styles_mut()
+            .fields_mut(bit::PAINT_BACKGROUND)
+            .paint_background = Some(Some(crate::decoration::Background::Css(
+            std::sync::Arc::new(gradient),
+        )));
+        self
+    }
     /// A background image filling the view as `fit` places it (centred),
     /// over its `bg` colour, cut to its rounded corners, under its border
     /// and children. Set after `bg`, which clears it.
