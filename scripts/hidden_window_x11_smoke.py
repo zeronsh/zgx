@@ -15,7 +15,6 @@ import os
 from pathlib import Path
 import select
 import subprocess
-import threading
 import time
 
 from platform_smoke import stop, wait_for_wm
@@ -130,16 +129,31 @@ def capture(x, dpy, root, window):
 
 def check(x, dpy, root, binary, env, log_path, run):
     with log_path.open("w") as log:
-        app = subprocess.Popen([str(binary)], env=env, stdout=subprocess.PIPE, stderr=log, text=True)
+        app = subprocess.Popen([str(binary)], env=env, stdout=subprocess.PIPE, stderr=log)
+        # Its output read here, never on a thread of its own: the app prints
+        # SHOW (a line, flushed) before it asks to be mapped, so once the
+        # window is seen mapped SHOW is in the pipe. A reading thread could
+        # still be behind it on a busy machine (mapped before SHOW, falsely).
+        os.set_blocking(app.stdout.fileno(), False)
+        out = bytearray()
+
+        def read():
+            while True:
+                try:
+                    chunk = os.read(app.stdout.fileno(), 65536)
+                except BlockingIOError:
+                    break
+                if not chunk:
+                    break
+                out.extend(chunk)
+            return out.decode(errors="replace")
         try:
-            lines = []
-            threading.Thread(target=lambda: lines.extend(app.stdout), daemon=True).start()
             window = None
             shown_at = None
             flats = []
             deadline = time.monotonic() + 20
             while time.monotonic() < deadline:
-                said = "".join(lines)
+                said = read()
                 if window is None and "HIDDEN" in said:
                     found = subprocess.run(["xdotool", "search", "--name", "^zgx hidden window$"], env=env, capture_output=True, text=True).stdout.split()
                     window = int(found[0]) if found else None
@@ -147,11 +161,9 @@ def check(x, dpy, root, binary, env, log_path, run):
                     time.sleep(.01)
                     continue
                 mapped, colours = capture(x, dpy, root, window)
-                if mapped and "SHOW" not in said:
-                    # It may have printed SHOW as it mapped: read again first.
-                    said = "".join(lines)
-                    if "SHOW" not in said:
-                        raise RuntimeError(f"run {run}: mapped before SHOW")
+                # Read after the capture: what it printed before mapping is here.
+                if mapped and "SHOW" not in read():
+                    raise RuntimeError(f"run {run}: mapped before SHOW")
                 if not mapped or colours is None:
                     continue
                 shown_at = shown_at or time.monotonic()
