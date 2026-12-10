@@ -118,6 +118,14 @@ ui.command_palette                    command_palette
 ui.data_grid                          data_grid
 ui.date_picker                        date_picker
 ui.editor                             editor_undo
+ui.editor.atoms                       editor_atoms
+ui.editor.can_redo                    editor_can_redo
+ui.editor.can_undo                    editor_can_undo
+ui.editor.insert_atom                 editor_insert_atom
+ui.editor.offset_at                   editor_offset_at
+ui.editor.redo                        editor_redo
+ui.editor.scroll_to_line              editor_scroll_to_line
+ui.editor.undo                        editor_undo
 ui.form                               form
 ui.router                             router
 ui.time_field                         time_field

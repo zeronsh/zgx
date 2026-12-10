@@ -132,6 +132,10 @@ ui.div                                    div
 ui.filter                                 filter
 ui.focus_snapshot                         luau-only: internal to zgx-script's reload (puts focus back after a hot reload), documented as subject to change.
 ui.json                                   luau-only: JSON for Lua tables; Odin has core:encoding/json, marshalling its own types.
+ui.json.data                              luau-only: JSON for Lua tables; Odin has core:encoding/json, marshalling its own types.
+ui.json.decode                            luau-only: JSON for Lua tables; Odin has core:encoding/json, marshalling its own types.
+ui.json.encode                            luau-only: JSON for Lua tables; Odin has core:encoding/json, marshalling its own types.
+ui.json.load                              luau-only: JSON for Lua tables; Odin has core:encoding/json, marshalling its own types.
 ui.list                                   list
 ui.map                                    mapped
 ui.module                                 luau-only: a script reaching the native modules its app loaded; Odin calls native code directly.
