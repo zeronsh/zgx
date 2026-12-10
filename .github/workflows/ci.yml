@@ -125,6 +125,7 @@ jobs:
       linux_cache: ${{ steps.plan.outputs.linux_cache }}
       pr: ${{ steps.plan.outputs.pr }}
       admit: ${{ steps.plan.outputs.admit }}
+      parity: ${{ steps.plan.outputs.parity }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -633,6 +634,10 @@ jobs:
       # xeon's cache keys are its own (plan.py's linux_cache).
       ZGX_CACHE_KIND: ${{ needs.plan.outputs.linux_cache }}
       XDG_RUNTIME_DIR: /tmp
+      # Whether a Chrome parity scene that moved fails the job ("true"), or
+      # is only reported: its summary and pictures, a warning each
+      # ("false", while the baseline waits for a wave of look changes).
+      ZGX_PARITY_ENFORCE: "false"
     steps:
       - uses: actions/checkout@v4
       # In the image, the checkout is the runner user's and git runs as root.
@@ -694,6 +699,54 @@ jobs:
           ffmpeg -version > /dev/null
           ffprobe -version > /dev/null
           cargo test -p zgx-video --locked
+      # Chrome parity's regression guard (scripts/parity/guard.py): every
+      # scene's difference from Chrome and its geometry against the recorded
+      # baseline, when what the scenes draw with changed (plan.py's
+      # `parity`). Chrome is the pinned headless shell
+      # (scripts/parity/chrome-version), not the image's Chrome: the same
+      # here, hosted or on xeon-linux, as where the baseline was made.
+      - id: parity-chrome
+        if: ${{ !cancelled() && needs.plan.outputs.parity == 'true' }}
+        run: echo "version=$(cat scripts/parity/chrome-version)" >> "$GITHUB_OUTPUT"
+      - if: ${{ !cancelled() && needs.plan.outputs.parity == 'true' }}
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/zgx-parity-chrome-${{ steps.parity-chrome.outputs.version }}
+          key: ${{ env.ZGX_CACHE_KIND }}parity-chrome-${{ steps.parity-chrome.outputs.version }}-${{ runner.os }}-${{ runner.arch }}
+      - name: Chrome parity
+        id: parity
+        if: ${{ !cancelled() && needs.plan.outputs.parity == 'true' }}
+        continue-on-error: ${{ env.ZGX_PARITY_ENFORCE != 'true' }}
+        env:
+          VERSION: ${{ steps.parity-chrome.outputs.version }}
+        run: |
+          chrome="$HOME/.cache/zgx-parity-chrome-$VERSION"
+          if [ ! -x "$chrome/chrome-headless-shell-linux64/chrome-headless-shell" ]; then
+            mkdir -p "$chrome"
+            curl -fsSLo "$RUNNER_TEMP/shell.zip" --retry 3 \
+              "https://storage.googleapis.com/chrome-for-testing-public/$VERSION/linux64/chrome-headless-shell-linux64.zip"
+            unzip -q "$RUNNER_TEMP/shell.zip" -d "$chrome"
+          fi
+          # Chrome's libraries come from the runner (hosted) or the image.
+          if ldd "$chrome/chrome-headless-shell-linux64/chrome-headless-shell" | grep "not found"; then
+            echo "::error title=Chrome parity::the headless shell is missing libraries"; exit 1
+          fi
+          python3 scripts/parity/test_guard.py
+          cargo build -p zgx-gpu --example chrome_parity --locked
+          python3 scripts/parity/run.py --skip-noise --out "$RUNNER_TEMP/parity" \
+            --chrome "$chrome/chrome-headless-shell-linux64/chrome-headless-shell" > /dev/null
+          report_only=$([ "$ZGX_PARITY_ENFORCE" = true ] || echo --report-only)
+          python3 scripts/parity/guard.py check scripts/parity/baseline-linux.json "$RUNNER_TEMP/parity" \
+            --diffs "$RUNNER_TEMP/parity-diff" $report_only
+      - name: Chrome parity's moved scenes
+        if: ${{ !cancelled() && steps.parity.outcome == 'failure' }}
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          retention-days: 7
+          name: parity-diff
+          path: ${{ runner.temp }}/parity-diff
+          if-no-files-found: ignore
       - name: Preserve Vulkan evidence
         if: failure()
         continue-on-error: true
